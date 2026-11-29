@@ -186,8 +186,6 @@ jobs:
           att="$(scripts/setup-bubblewrap.sh | tail -1)"
           echo "COGNATE_BWRAP_TEST_ATTESTATION=$att" >> "$GITHUB_ENV"   # an absolute path
           echo "COGNATE_BWRAP_PATH=$(bun -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).executablePath)' "$att")" >> "$GITHUB_ENV"
-      - name: TEMPORARY red proof (reverted next commit) - break the launcher path
-        run: echo "COGNATE_BWRAP_PATH=/nonexistent/bwrap" >> "$GITHUB_ENV"
       - name: Run every real-bubblewrap test file as a required run
         run: just test-containment
       - name: Upload containment logs
