@@ -23,7 +23,7 @@ describe("verdicts", () => {
     expect(gateVerdict({}, {}).kind).toBe("skip");
     const required = gateVerdict({}, { COGNATE_REQUIRE_BWRAP: "1" });
     expect(required.kind).toBe("fail");
-    expect((required as { reason: string }).reason).toMatch(/would have been skipped/);
+    expect((required as { reason: string }).reason).toMatch(/would have skipped/);
   });
   test("a host that is not Linux is a skip, and a failure when required", () => {
     expect(gateVerdict({}, { COGNATE_BWRAP_TESTS: "1" }, "darwin").kind).toBe("skip");
@@ -54,6 +54,40 @@ describe("verdicts", () => {
   });
 });
 
+describe("the SEA-Forge / RealityTrace / SWE_SEED binaries", () => {
+  const all = ["sea-forge", "realitytrace", "swe-seed"] as const;
+  let host: Record<string, string>;
+  beforeAll(() => { host = { COGNATE_BWRAP_TESTS: "1", COGNATE_BWRAP_TEST_ATTESTATION: attestation }; });
+  const withBins = (extra: Record<string, string>) => ({ ...host, ...extra });
+  test("unset binaries skip, and fail under COGNATE_REQUIRE_SEA_STACK=1 even when bwrap is fine", () => {
+    expect(gateVerdict({ attestation: true, binaries: all }, withBins({})).kind).toBe("skip");
+    const required = gateVerdict({ attestation: true, binaries: all }, withBins({ COGNATE_REQUIRE_SEA_STACK: "1" }));
+    expect(required.kind).toBe("fail");
+    expect((required as { reason: string }).reason).toMatch(/SEA_FORGE_SERVER_BIN is not set.*REALITYTRACE_BIN is not set.*SWE_SEED_BIN is not set/);
+  });
+  test("a binary that is set but missing or not executable fails, never skips, with or without the switch", () => {
+    for (const switchOn of [false, true]) {
+      const verdict = gateVerdict({ attestation: true, binaries: ["sea-forge"] }, withBins({ SEA_FORGE_SERVER_BIN: "/nonexistent/sea-forge-server", ...(switchOn ? { COGNATE_REQUIRE_SEA_STACK: "1" } : {}) }));
+      expect(verdict.kind).toBe("fail");
+      expect((verdict as { reason: string }).reason).toMatch(/SEA_FORGE_SERVER_BIN=\/nonexistent\/sea-forge-server is not an executable file/);
+    }
+  });
+  test("all binaries present and bwrap fine is a run (positive control); only the listed binaries are needed", () => {
+    const run = gateVerdict({ attestation: true, binaries: all }, withBins({ SEA_FORGE_SERVER_BIN: fakeLauncher, REALITYTRACE_BIN: fakeLauncher, SWE_SEED_BIN: fakeLauncher, COGNATE_REQUIRE_SEA_STACK: "1", COGNATE_REQUIRE_BWRAP: "1" }));
+    expect(run.kind).toBe("run");
+    expect(gateVerdict({ attestation: true, binaries: ["sea-forge"] }, withBins({ SEA_FORGE_SERVER_BIN: fakeLauncher, COGNATE_REQUIRE_SEA_STACK: "1" })).kind).toBe("run");
+  });
+  test("a required SEA stack also fails a binary suite that lost its bwrap opt-in, never skips it", () => {
+    const verdict = gateVerdict({ attestation: true, binaries: ["sea-forge"] }, { COGNATE_REQUIRE_SEA_STACK: "1", SEA_FORGE_SERVER_BIN: fakeLauncher }, "linux");
+    expect(verdict.kind).toBe("fail");
+    expect((verdict as { reason: string }).reason).toMatch(/COGNATE_BWRAP_TESTS=1 is not set/);
+  });
+  test("a required SEA stack does not make a plain bwrap suite fail, and the bwrap switch does not require binaries", () => {
+    expect(gateVerdict({ attestation: true }, withBins({ COGNATE_REQUIRE_SEA_STACK: "1" })).kind).toBe("run");
+    expect(gateVerdict({ attestation: true, binaries: ["sea-forge"] }, withBins({ COGNATE_REQUIRE_BWRAP: "1" })).kind).toBe("skip");
+  });
+});
+
 describe("a real bun test of a gated probe", () => {
   const run = (env: Record<string, string>) => {
     const out = Bun.spawnSync([process.execPath, "test", probe], { stdout: "pipe", stderr: "pipe", env: { PATH: "/nonexistent-bin", HOME: dir, ...env } });
@@ -76,6 +110,20 @@ describe("a real bun test of a gated probe", () => {
     expect(r.code).not.toBe(0);
     expect(r.text).toMatch(/\(fail\)/);
     expect(r.text).not.toMatch(/\(skip\)/);
+  });
+  test("required SEA stack with the binary variable unset: a probe that needs the binary FAILS rather than skipping", async () => {
+    const needy = join(dir, "needy.test.ts");
+    await writeFile(needy, `import { gatedTest } from ${JSON.stringify(join(import.meta.dir, "support", "bwrapGate.ts"))};\nconst t = gatedTest({ attestation: true, binaries: ["sea-forge"] });\nt("needs sea-forge", () => {});\n`);
+    const env = { PATH: "/nonexistent-bin", HOME: dir, COGNATE_BWRAP_TESTS: "1", COGNATE_BWRAP_TEST_ATTESTATION: attestation };
+    const plain = Bun.spawnSync([process.execPath, "test", needy], { stdout: "pipe", stderr: "pipe", env });
+    expect(plain.exitCode).toBe(0);
+    expect(plain.stdout.toString() + plain.stderr.toString()).toMatch(/\(skip\)/);
+    const required = Bun.spawnSync([process.execPath, "test", needy], { stdout: "pipe", stderr: "pipe", env: { ...env, COGNATE_REQUIRE_SEA_STACK: "1" } });
+    const text = required.stdout.toString() + required.stderr.toString();
+    expect(required.exitCode).not.toBe(0);
+    expect(text).toMatch(/\(fail\)/);
+    expect(text).not.toMatch(/\(skip\)/);
+    expect(text).toMatch(/SEA_FORGE_SERVER_BIN is not set/);
   });
   test("required with a working launcher: the probe runs and passes (positive control)", () => {
     const r = run({ COGNATE_BWRAP_TESTS: "1", COGNATE_REQUIRE_BWRAP: "1", COGNATE_BWRAP_PATH: fakeLauncher });

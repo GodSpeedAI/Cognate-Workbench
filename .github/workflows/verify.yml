@@ -196,6 +196,76 @@ jobs:
           path: .tmp/containment
           if-no-files-found: ignore
 
+  authority-settlement:
+    # The live SEA-Forge / RealityTrace / SWE_SEED suites (J-SEA-FORGE-AUTHORITY, J-SW01-SETTLEMENT, J-SW02-PROOF-CONTRACT), which carry
+    # ticket #108's end-to-end claims, as a REQUIRED run: COGNATE_REQUIRE_SEA_STACK=1 turns a missing binary or opt-in into a failure
+    # (test/support/bwrapGate.ts) and scripts/test-authority-settlement.sh asserts zero skips, so they can never silently skip on CI.
+    # Binaries come from pinned, SHA-256-verified release assets, plus SWE_SEED built at a pinned full commit SHA (scripts/setup-sea-stack.sh).
+    name: authority-settlement (linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      COGNATE_POSTGRES_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+      COGNATE_CAPABILITY_SINGLE_WRITER: '1'
+      CI: 'true'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.0
+      - uses: extractions/setup-just@dd310ad5a97d8e7b41793f8ef055398d51ad4de6 # v2
+      - name: Install bubblewrap and the build tools for the pinned patched launcher
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap meson ninja-build libcap-dev pkg-config git gcc
+      # RUNNER SETTING, not a product policy change: see the containment job.
+      - name: Allow unprivileged user namespaces on this runner
+        run: |
+          if sysctl -n kernel.apparmor_restrict_unprivileged_userns >/dev/null 2>&1; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+      - run: bun install --frozen-lockfile
+      - name: Cache the pinned patched bubblewrap build
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .tmp/bubblewrap
+          key: bubblewrap-v0.12.0-2a76602a-${{ runner.os }}-${{ hashFiles('scripts/setup-bubblewrap.sh') }}
+      - name: Build the pinned patched bubblewrap and its attestation
+        run: |
+          att="$(scripts/setup-bubblewrap.sh | tail -1)"
+          echo "COGNATE_BWRAP_TEST_ATTESTATION=$att" >> "$GITHUB_ENV"   # an absolute path
+          echo "COGNATE_BWRAP_PATH=$(bun -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).executablePath)' "$att")" >> "$GITHUB_ENV"
+      # Only the SWE_SEED build is cached (its key names the pinned commit through the script hash); the release assets are re-downloaded and re-verified every run.
+      - name: Cache the pinned SWE_SEED build
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .tmp/sea-stack/swe-seed-*
+          key: swe-seed-${{ runner.os }}-${{ hashFiles('scripts/setup-sea-stack.sh') }}
+      - name: Fetch the pinned SEA-Forge, RealityTrace and DomainForge, and build the pinned SWE_SEED
+        run: scripts/setup-sea-stack.sh >> "$GITHUB_ENV"
+      - name: Run the live authority and settlement suites as a required run
+        run: just test-authority-settlement
+      - name: Upload authority-settlement logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: authority-settlement-logs
+          path: .tmp/authority-settlement
+          if-no-files-found: ignore
+
   tauri-linux:
     # Per-commit desktop-shell gate: Rust gates + a debug compile of the Tauri shell.
     # The packaged smoke step lands with the harness (desktop-native-completion B2).
@@ -238,7 +308,7 @@ jobs:
   verify:
     name: verify
     if: always()
-    needs: [checks, test, containment, tauri-linux]
+    needs: [checks, test, containment, authority-settlement, tauri-linux]
     runs-on: ubuntu-latest
     steps:
       - name: Require every verify job to pass

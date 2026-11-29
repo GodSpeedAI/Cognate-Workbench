@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "bun:test";
+import { gatedTest } from "./support/bwrapGate.ts";
 import { LOCAL_OPERATOR, startServer, type AppServer } from "../src/server.ts";
 import { externalAuthorityFromEnv } from "../src/capabilities/governance.ts";
 import { seaForgeCall } from "./support/sea-forge-raw.ts";
@@ -23,8 +24,8 @@ import { createRemoteRuntimeService } from "@godspeedai/cognate-protocol-connect
 
 const BIN = process.env.SEA_FORGE_SERVER_BIN;
 import { assertDomainforgeLockstep, DOMAINFORGE_BIN as DF } from "./support/domainforge.ts";
-const enabled = Boolean(BIN) && process.env.COGNATE_BWRAP_TESTS === "1" && Boolean(process.env.COGNATE_BWRAP_TEST_ATTESTATION) && process.platform === "linux";
-const liveTest = enabled ? test : test.skip;
+// Skips unless opted in; FAILS when COGNATE_REQUIRE_SEA_STACK=1 (the `authority-settlement (linux)` CI job) or a configured binary is unusable.
+const liveTest = gatedTest({ attestation: true, binaries: ["sea-forge"] });
 
 // Consequential agent capabilities escalate; everything else Workbench calls is allowed. First match wins.
 const POLICY = `version: "0.1"

@@ -15,16 +15,17 @@ import { createHash, randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "bun:test";
+import { gatedTest } from "./support/bwrapGate.ts";
 import { LOCAL_OPERATOR, startServer, type AppServer } from "../src/server.ts";
 import type { ProofSourceMode } from "../src/settlement/sweSeed.ts";
 import { bootAimock } from "./helpers.ts";
-import { gitWorkspace, liveSettlementEnabled, startLiveCell, treeDigest, until, type LiveCell } from "./liveSettlement.ts";
+import { gitWorkspace, startLiveCell, treeDigest, until, type LiveCell } from "./liveSettlement.ts";
 import { createClient } from "@godspeedai/cognate-client";
 import { connectTransport, devToken } from "@godspeedai/cognate-protocol-connect-bun";
 import { createRemoteRuntimeService } from "@godspeedai/cognate-protocol-connect";
 
 const SWE = process.env.SWE_SEED_BIN;
-const liveTest = liveSettlementEnabled && Boolean(SWE) ? test : test.skip;
+const liveTest = gatedTest({ attestation: true, binaries: ["sea-forge", "realitytrace", "swe-seed"] });
 
 /** A SWE_SEED eval spec whose `greeting` command_check runs `rule`; `readme` is a file check. */
 const spec = (rule: string) => `id = "wb-greeting"

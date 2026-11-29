@@ -6,6 +6,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { expect } from "bun:test";
+import { gatedTest } from "./support/bwrapGate.ts";
 import { externalAuthorityFromEnv, type ExternalAuthority } from "../src/capabilities/governance.ts";
 import type { ContainmentConfig } from "../src/capabilities/containedWorkspace.ts";
 import type { RealityTraceSettings } from "../src/settlement/realitytrace.ts";
@@ -13,8 +14,8 @@ import type { RealityTraceSettings } from "../src/settlement/realitytrace.ts";
 export const SF = process.env.SEA_FORGE_SERVER_BIN;
 export const RT = process.env.REALITYTRACE_BIN;
 import { assertDomainforgeLockstep, DOMAINFORGE_BIN as DF } from "./support/domainforge.ts";
-/** The live journeys' shared prerequisites: SEA-Forge, RealityTrace and real bwrap on Linux. */
-export const liveSettlementEnabled = Boolean(SF && RT) && process.env.COGNATE_BWRAP_TESTS === "1" && Boolean(process.env.COGNATE_BWRAP_TEST_ATTESTATION) && process.platform === "linux";
+/** The live journeys' shared prerequisites: SEA-Forge, RealityTrace and real bwrap on Linux. Skips unless opted in; FAILS under COGNATE_REQUIRE_SEA_STACK=1. */
+export const liveSettlementTest = gatedTest({ attestation: true, binaries: ["sea-forge", "realitytrace"] });
 
 export const SETTLEMENT_POLICY = `version: "0.1"
 rules:

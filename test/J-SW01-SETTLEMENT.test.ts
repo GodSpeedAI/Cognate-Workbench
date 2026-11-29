@@ -18,12 +18,12 @@ import { expect, test } from "bun:test";
 import { LOCAL_OPERATOR, startServer, type AppServer } from "../src/server.ts";
 import { seaForgeCall } from "./support/sea-forge-raw.ts";
 import { bootAimock } from "./helpers.ts";
-import { gitWorkspace, liveSettlementEnabled, startLiveCell, treeDigest, until, type LiveCell } from "./liveSettlement.ts";
+import { gitWorkspace, liveSettlementTest, startLiveCell, treeDigest, until, type LiveCell } from "./liveSettlement.ts";
 import { createClient } from "@godspeedai/cognate-client";
 import { connectTransport, devToken } from "@godspeedai/cognate-protocol-connect-bun";
 import { createRemoteRuntimeService } from "@godspeedai/cognate-protocol-connect";
 
-const liveTest = liveSettlementEnabled ? test : test.skip;
+const liveTest = liveSettlementTest;
 
 liveTest("J-SW01-SETTLEMENT: SEA-Forge settles an agent's work on RealityTrace's evidence, never on Workbench's word", async () => {
   let cell: LiveCell | undefined;

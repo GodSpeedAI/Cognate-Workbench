@@ -26,6 +26,10 @@ setup-bubblewrap:
 test-containment:
     scripts/test-containment.sh
 
+# The live SEA-Forge / RealityTrace / SWE_SEED suites as a required run (0 skips). Needs scripts/setup-sea-stack.sh's binaries in the environment.
+test-authority-settlement:
+    scripts/test-authority-settlement.sh
+
 verify:
     ./.tmp/pg0/pg0 start --name cognate-dev || true
     bun run verify
