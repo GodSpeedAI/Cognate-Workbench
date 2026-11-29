@@ -1,13 +1,16 @@
 # Current status
 
-**Status revision:** 66
+**Status revision:** 67
 
-**Stage:** CognitiveOS #108 integration: ticket/114-contained-port (launch gate, spawn scope, lifecycle property test) merged
+**Stage:** CI: the real-bubblewrap proof is a required verify job
 
-**Summary:** Merged origin/ticket/114-contained-port at eed0b69 into the integration after the origin/main merge (revision 64). The ticket adds LaunchGate (the only Bun.spawn site), SpawnScope (per-spawn descriptors, handles and cancellation, cancelled by dispose), the M7 sweep measured at launch begin, and test/containedLifecycle.test.ts (fast-check, seed 114, 500 runs). Only the status files conflicted. The ticket's own revision 63 collides with the integration's revision 63 (the #112/#114 merge), so the ticket's record is kept verbatim but renumbered 65; the integration's 63 and 64 keep their numbers. This revision (66) carries forward the open limits and next items of both lines. No dependency changes: fast-check 4.10.2 was already in package.json; frozen install clean.
+**Summary:** New verify job `containment (linux)` runs every real-bubblewrap test file as a required run. COGNATE_REQUIRE_BWRAP=1 turns any would-be skip into a failure, decided in one helper (test/support/bwrapGate.ts) that the five bwrap-gated suites now share: not opted in skips (fails when required); opted in but no launcher, missing attestation or no user namespaces fails. The job builds the pinned patched bubblewrap v0.12.0 (refusing unless the tag resolves to commit 2a76602a), writes its attestation, relaxes the runner's AppArmor user-namespace restriction (a runner setting, not product policy), and runs scripts/test-containment.sh (one bun test process per file, refuses any skip line). It joins the aggregate verify gate. Also fixed the Add Workspace E2E, which asserted copy the product no longer shows because it had never run in CI. Green: run 46221757921 (21 pass, 0 skips; J-RLM-contained-port 1, seccomp 1, J-RW-contained-workspace 5, J-RW-AGGREGATE-CONTAINMENT 3, E2E 1, bwrapGate 10). Red proof: run 46222360179 with the launcher path deliberately broken fails the job with BLOCKED (not a skip). NOTE: the recorded_at of this revision is the output of `date -u` at write time; recorded_at values of earlier revisions written by the #114 agent (60 to 63) were estimated and some lie in the future, so do not read them as clock times.
 
 **Verified:**
 
+- verify run 46221757921 on ci/required-bwrap-containment: all jobs green including containment (linux) and the aggregate verify; containment log has zero (skip) lines.
+- Locally with the existing v0.12.0 attestation: scripts/test-containment.sh 21 pass 0 skip.
+- bwrapGate tests: pure verdicts plus a real bun test of a gated probe under bogus PATH and launcher (fails, does not skip).
 - bun install --frozen-lockfile: no changes
 - bun run typecheck clean; there is no `check` script in package.json
 - bun test (COGNATE_BWRAP_TESTS=1, pg0 instance cwbmerge) containedLifecycle, containedLaunch, containedProfileAuthority, containedSeccomp, envPattern, containedProfileCli, criterion-authority, store-schema-names, store-refuses-newer-schema: 114 pass 0 fail
