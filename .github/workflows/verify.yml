@@ -184,7 +184,7 @@ jobs:
       - name: Build the pinned patched bubblewrap and its attestation
         run: |
           att="$(scripts/setup-bubblewrap.sh | tail -1)"
-          echo "COGNATE_BWRAP_TEST_ATTESTATION=$PWD/$att" >> "$GITHUB_ENV"
+          echo "COGNATE_BWRAP_TEST_ATTESTATION=$att" >> "$GITHUB_ENV"   # an absolute path
           echo "COGNATE_BWRAP_PATH=$(bun -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).executablePath)' "$att")" >> "$GITHUB_ENV"
       - name: Run every real-bubblewrap test file as a required run
         run: just test-containment
