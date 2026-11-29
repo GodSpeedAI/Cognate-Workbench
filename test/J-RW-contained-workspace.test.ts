@@ -16,9 +16,9 @@ import { LOCAL_OPERATOR, startServer, type AppServer } from "../src/server.ts";
 import { AGENT_CONFIG } from "../src/agents/agentConfig.ts";
 import { containedWorldId } from "../src/capabilities/executionWorlds.ts";
 import type { ContainmentConfig } from "../src/capabilities/containedWorkspace.ts";
+import { gatedTest } from "./support/bwrapGate.ts";
 
-const enabled = process.env.COGNATE_BWRAP_TESTS === "1" && process.platform === "linux";
-const integrationTest = enabled ? test : test.skip;
+const integrationTest = gatedTest({ attestation: true });
 const PATCHED_BWRAP_COMMIT = "2a76602a8c71f36c1527cf9fc3417d9149822e0c";
 
 type WorkbenchClient = ReturnType<typeof createClient>;

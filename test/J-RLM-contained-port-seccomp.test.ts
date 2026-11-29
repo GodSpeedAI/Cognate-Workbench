@@ -12,10 +12,10 @@ import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "bun:test";
+import { gatedTest } from "./support/bwrapGate.ts";
 import { scopedPort } from "./support/scopedPort.ts";
 
-const enabled = process.env.COGNATE_BWRAP_TESTS === "1" && process.platform === "linux";
-const realTest = enabled ? test : test.skip;
+const realTest = gatedTest({ attestation: false });
 const sha = (data: string | Buffer): string => createHash("sha256").update(data).digest("hex");
 const CHILD = join(import.meta.dir, "fixtures", "contained-child.py");
 const ctx = { intentId: "intent-h4", runId: "run-h4" };

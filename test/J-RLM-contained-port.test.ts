@@ -22,9 +22,9 @@ import type { StdioSpawnSpec } from "@godspeedai/cognate-runtime-api";
 import { launchPlanDigest } from "../src/capabilities/containedLaunch.ts";
 import type { ContainedStdioSpawnPort, ExitRecord } from "../src/capabilities/containedStdioPort.ts";
 import { scopedPort } from "./support/scopedPort.ts";
+import { gatedTest } from "./support/bwrapGate.ts";
 
-const enabled = process.env.COGNATE_BWRAP_TESTS === "1" && process.platform === "linux";
-const realTest = enabled ? test : test.skip;
+const realTest = gatedTest({ attestation: false });
 const sha = (data: string | Buffer): string => createHash("sha256").update(data).digest("hex");
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 const ctx = { intentId: "intent-114", runId: "run-114" };

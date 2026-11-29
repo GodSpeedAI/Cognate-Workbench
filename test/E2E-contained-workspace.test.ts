@@ -13,9 +13,9 @@ import { createRemoteRuntimeService } from "@godspeedai/cognate-protocol-connect
 import { LOCAL_OPERATOR, startServer, type AppServer } from "../src/server.ts";
 import type { ContainmentConfig } from "../src/capabilities/containedWorkspace.ts";
 import { bootAimock } from "./helpers.ts";
+import { gatedTest } from "./support/bwrapGate.ts";
 
-const enabled = process.env.COGNATE_BWRAP_TESTS === "1" && process.platform === "linux";
-const integrationTest = enabled ? test : test.skip;
+const integrationTest = gatedTest({ attestation: true });
 const clientFor = (app: AppServer) => createClient({
   service: createRemoteRuntimeService(connectTransport(app.url), () => devToken(LOCAL_OPERATOR)),
   caller: LOCAL_OPERATOR,
@@ -69,7 +69,7 @@ integrationTest("Add Workspace explains unavailable containment, then opens and 
     const unavailable = dialog.getByLabel("Linux child containment");
     await unavailable.waitFor();
     expect(await unavailable.isDisabled()).toBe(true);
-    expect(await dialog.getByRole("status").innerText()).toMatch(/not configured|unavailable/i);
+    expect(await dialog.getByRole("status").innerText()).toMatch(/isn't set up|not configured|unavailable/i);
     expect(await dialog.getByLabel("Local · read-only to agents — commands and writes need a contained workspace").isChecked()).toBe(true);
     await dialog.screenshot({ path: join(screenshotDir, "no-config-desktop.png") });
     await dialog.getByRole("button", { name: "Close" }).click();
