@@ -116,6 +116,86 @@ jobs:
           path: .tmp/test-timings.json
           if-no-files-found: ignore
 
+  containment:
+    # The real-bubblewrap proof, as a REQUIRED run: COGNATE_REQUIRE_BWRAP=1 turns any would-be skip into a failure
+    # (test/support/bwrapGate.ts) and scripts/test-containment.sh refuses a `(skip)` line, so containment evidence can never
+    # silently vanish from CI. The test shards leave these files skipped (no COGNATE_BWRAP_TESTS there), so nothing runs twice.
+    name: containment (linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      COGNATE_POSTGRES_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+      COGNATE_CAPABILITY_SINGLE_WRITER: '1'
+      CI: 'true'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.0
+      - uses: extractions/setup-just@dd310ad5a97d8e7b41793f8ef055398d51ad4de6 # v2
+      - name: Install bubblewrap and the build tools for the pinned patched launcher
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap meson ninja-build libcap-dev pkg-config git gcc
+      # RUNNER SETTING, not a product policy change: Ubuntu 24.04 runners restrict unprivileged user namespaces through AppArmor,
+      # which stops any bubblewrap outside a profiled path from creating one. The contained port itself still runs with
+      # --disable-userns and --assert-userns-disabled; this only lets the test launcher create its first namespace on the runner.
+      - name: Allow unprivileged user namespaces on this runner
+        run: |
+          if sysctl -n kernel.apparmor_restrict_unprivileged_userns >/dev/null 2>&1; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+      - run: bun install --frozen-lockfile
+      - name: Playwright version
+        id: pw
+        run: echo "version=$(grep -oP '"playwright@\K[0-9.]+' bun.lock | head -1)" >> "$GITHUB_OUTPUT"
+      - name: Cache Playwright browsers
+        id: pw-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ steps.pw.outputs.version }}-${{ runner.os }}
+      - name: Install Chromium
+        if: steps.pw-cache.outputs.cache-hit != 'true'
+        run: bun x playwright install --with-deps chromium
+      - name: Install Chromium system dependencies
+        if: steps.pw-cache.outputs.cache-hit == 'true'
+        run: bun x playwright install-deps chromium
+      - name: Cache the pinned patched bubblewrap build
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .tmp/bubblewrap
+          key: bubblewrap-v0.12.0-2a76602a-${{ runner.os }}-${{ hashFiles('scripts/setup-bubblewrap.sh') }}
+      # Builds official containers/bubblewrap v0.12.0 (GHSA-pxhw-h44j-8pfx fixed), refuses unless the tag resolves to the pinned
+      # commit, and writes the attestation the contained-workspace tests read (their own checks re-hash and re-verify it).
+      - name: Build the pinned patched bubblewrap and its attestation
+        run: |
+          att="$(scripts/setup-bubblewrap.sh | tail -1)"
+          echo "COGNATE_BWRAP_TEST_ATTESTATION=$PWD/$att" >> "$GITHUB_ENV"
+          echo "COGNATE_BWRAP_PATH=$(bun -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).executablePath)' "$att")" >> "$GITHUB_ENV"
+      - name: Run every real-bubblewrap test file as a required run
+        run: just test-containment
+      - name: Upload containment logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: containment-logs
+          path: .tmp/containment
+          if-no-files-found: ignore
+
   tauri-linux:
     # Per-commit desktop-shell gate: Rust gates + a debug compile of the Tauri shell.
     # The packaged smoke step lands with the harness (desktop-native-completion B2).
@@ -158,7 +238,7 @@ jobs:
   verify:
     name: verify
     if: always()
-    needs: [checks, test, tauri-linux]
+    needs: [checks, test, containment, tauri-linux]
     runs-on: ubuntu-latest
     steps:
       - name: Require every verify job to pass

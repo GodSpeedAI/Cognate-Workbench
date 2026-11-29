@@ -18,6 +18,14 @@ test-shard shard total:
     cp ci/test-timings.json .tmp/test-timings.json
     bun test --timeout 15000 --shard={{shard}}/{{total}} --timings .tmp/test-timings.json --update-timings test
 
+# The real-bubblewrap proof, as a REQUIRED run (COGNATE_REQUIRE_BWRAP=1: a skip is a failure). Build the pinned patched launcher and its
+# attestation first (`just setup-bubblewrap`), export COGNATE_BWRAP_TEST_ATTESTATION and COGNATE_BWRAP_PATH from it, and have PostgreSQL up.
+setup-bubblewrap:
+    scripts/setup-bubblewrap.sh
+
+test-containment:
+    scripts/test-containment.sh
+
 verify:
     ./.tmp/pg0/pg0 start --name cognate-dev || true
     bun run verify
