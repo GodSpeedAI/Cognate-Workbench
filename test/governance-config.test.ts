@@ -26,6 +26,11 @@ describe("external authority configuration", () => {
     expect(() => externalAuthorityFromEnv({ ...full, COGNATE_SEA_FORGE_OPERATOR: "bad actor!" })).toThrow(/COGNATE_SEA_FORGE_OPERATOR/);
   });
 
+  test("one client decides both the admission and the contained launch (startServer refuses two)", () => {
+    const a = externalAuthorityFromEnv(full)!;
+    expect(a.governance.authority).toBe(a.client);
+  });
+
   test("a complete configuration names service, operator, socket and world, and polls for decisions", () => {
     const a = externalAuthorityFromEnv(full)!;
     expect(a.governance.mode).toBe("sea-forge");

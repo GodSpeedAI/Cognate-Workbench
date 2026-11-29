@@ -47,13 +47,15 @@ export function externalAuthorityFromEnv(env: Readonly<Record<string, string | u
   if (operatorId === serviceId) throw new Error(`${ENV_OPERATOR} must differ from the service actor: a requester cannot approve its own escalation`);
   const socketPath = env.COGNATE_SEA_FORGE_SOCKET!.trim();
   const envActor = env.COGNATE_SEA_FORGE_ACTOR?.trim();
+  // ONE client decides both the parent's admission (`governance.authority`) and the contained launch (`client`): startServer refuses two.
+  const client = new SeaForgeAuthority({ socketPath, requestIdPrefix: "workbench", ...(envActor ? { actor: { actor_id: envActor, role: "service" } } : {}) });
   return {
     // Poll SEA-Forge for decided escalations so an approved run resumes on its own.
-    governance: { ...governance, approvalPollMs: governance.approvalPollMs ?? 2_000 } as ExternalAuthority["governance"],
+    governance: { ...governance, authority: client, approvalPollMs: governance.approvalPollMs ?? 2_000 } as ExternalAuthority["governance"],
     socketPath,
     service: { actor_id: serviceId, role: "service" },
     operator: { actor_id: operatorId, role: "operator" },
-    client: new SeaForgeAuthority({ socketPath, requestIdPrefix: "workbench", ...(envActor ? { actor: { actor_id: envActor, role: "service" } } : {}) }),
+    client,
   };
 }
 
