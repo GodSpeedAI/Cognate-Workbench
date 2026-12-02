@@ -1,12 +1,14 @@
 # Current status
 
-**Status revision:** 69
+**Status revision:** 70
 
 **Stage:** CognitiveOS #117: dedicated receipt adapter
 
-**Summary:** Dedicated receipt events record the admitted world and decision references for independent provenance validation.
+**Summary:** Prepared a distinct-UID SEA receipt transport fixture for a future pinned required CI run.
 
 **Verified:**
+
+- Receipt peer fixture shell syntax, shellcheck and typecheck passed; missing required input fails.
 
 - Receipt orchestrator fixture failed before the change and passed 2/2 afterward.
 
@@ -14,6 +16,8 @@
 - Synthetic legacy settlement provenance: 1 passed outside the managed sandbox.
 
 **Limits:**
+
+- The distinct-UID fixture is not yet run or wired into required CI; it checks admission, not final settlement or outbox delivery.
 
 - Receipt relay, dedicated peer identity and mode pin require real distinct-UID and production-store qualification.
 - The Cognate outbox does not yet carry the receipt projection; delivery remains unproven.
