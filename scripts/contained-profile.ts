@@ -5,7 +5,7 @@
 //   bun scripts/contained-profile.ts --config port-config.json --spec spawn-spec.json [--json]
 //
 // port-config.json is a ContainedStdioPortConfig (launcher and executables with sha256 pins, workspaceRoot,
-// writableRoots, optional hostSocket/ceilings/runtimeRoots, and envAllowlist with its envValuePatterns); spawn-spec.json is the StdioSpawnSpec the
+// writableRoots, optional hostSocket/modelEgress/ceilings/runtimeRoots, and envAllowlist with its envValuePatterns); spawn-spec.json is the StdioSpawnSpec the
 // provider will use (argv, cwd inside the workspace, env, restrictions). The digest is identical across runs,
 // workspaces, port instances and host restarts for the same configuration. It reads and hashes the pinned files, so run
 // it on the host that will launch (the launcher is executed once, with --version, after its path checks).

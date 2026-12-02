@@ -5,15 +5,15 @@
 //
 // Enforcement, all in the kernel and observable from outside (see test/J-RLM-contained-port.test.ts):
 //   filesystem  read-only workspace + read-only runtime roots, /tmp is tmpfs, no host home
-//   network     --unshare-all (no interfaces); at most one host unix socket bound in
+//   network     --unshare-all (no interfaces); an optional preconnected, host-metered descriptor
 //   processes   pid namespace + --die-with-parent + own session; teardown SIGKILLs the whole
 //               process group and the namespace, then proves no member survived via /proc
 //   ceilings    prlimit (AS, CPU, NOFILE, NPROC) inside the sandbox; wall-clock and output
 //               bytes enforced by the port
 //   spawn       refused with a typed Cognate code BEFORE any process starts; never an uncontained fallback
 // Not enforced here (reported, not claimed): per-process memory beyond RLIMIT_AS, disk quota, UDP/DNS
-// beyond the namespace itself (it has no interface at all). Seccomp: with no network, only AF_UNIX socket() and io_uring_setup are
-// denied (containedSeccomp.ts); there is no general syscall filter.
+// beyond the namespace itself (it has no interface at all). Seccomp restricts socket families and io_uring_setup
+// on every profile (containedSeccomp.ts); there is no general syscall filter.
 import { closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { readdir, readFile, readlink } from "node:fs/promises";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -24,6 +24,7 @@ import { createHash } from "node:crypto";
 import { currentLease } from "./containedRunContext.ts";
 import { LaunchGate } from "./launchGate.ts";
 import { SpawnScope, type Owned } from "./spawnScope.ts";
+import { hostSocketPair } from "./hostSocketPair.ts";
 import { buildLaunchPlan, launchPlanDigest, measureLauncherVersionSync, refuse, validateConfig, verifyLauncherPath, type ContainedStdioPortConfig, type ExecutionProfile, type LaunchMaterial, type LaunchPlan } from "./containedLaunch.ts";
 
 const O_PATH = 0o10000000;
@@ -215,10 +216,10 @@ export function containedStdioSpawnPort(config: ContainedStdioPortConfig): Conta
   }
 
   /**
-   * Open the workspace and egress socket once and hand bubblewrap the descriptors, so no path is re-resolved after
+   * Open the workspace and executable once and hand bubblewrap the descriptors, so no path is re-resolved after
    * this point. Each descriptor must still be the object the plan recorded (dev/inode and resolved path).
    */
-  function openPinned(plan: LaunchPlan, scope: SpawnScope): { workspace: number; egress: number | undefined; executable: number | undefined } {
+  function openPinned(plan: LaunchPlan, scope: SpawnScope): { workspace: number; executable: number | undefined } {
     // Every descriptor is owned by the spawn's scope the turn it is opened, so any later throw, cancellation or dispose closes it (review L11).
     const pinned = (path: string, flags: number, want: { dev: string; ino: string }, what: string): { fd: number; owned: Owned } => {
       let fd: number;
@@ -232,14 +233,13 @@ export function containedStdioSpawnPort(config: ContainedStdioPortConfig): Conta
       return { fd, owned };
     };
     const workspace = pinned(plan.workspace.path, constants.O_RDONLY | constants.O_DIRECTORY, plan.workspace, "workspace").fd;
-    const egress = plan.egress ? pinned(plan.egress.path, O_PATH, plan.egress, "host socket").fd : undefined;
     // The executable is hashed through the descriptor it is bound by, so the hashed bytes are the bound bytes.
     const exe = pinned(plan.executable.path, O_PATH, plan.executable, "executable");
     let bytes: Buffer;
     try { bytes = readFileSync(`/proc/self/fd/${exe.fd}`); } catch { throw refuse("rlm-port-unavailable", "the executable could not be read through its descriptor"); }
     if (createHash("sha256").update(bytes).digest("hex") !== plan.executable.sha256) throw refuse("rlm-port-unavailable", "the executable digest does not match the host pin");
-    if (plan.executable.bound !== "fd") { exe.owned.release(); return { workspace, egress, executable: undefined }; }
-    return { workspace, egress, executable: exe.fd };
+    if (plan.executable.bound !== "fd") { exe.owned.release(); return { workspace, executable: undefined }; }
+    return { workspace, executable: exe.fd };
   }
 
   /** Allowlisted environment values travel in a private, already-unlinked file passed as fd 4. */
@@ -319,9 +319,22 @@ export function containedStdioSpawnPort(config: ContainedStdioPortConfig): Conta
     if (first.plan.restrictions.network !== "none" && run.reach === "none") {
       throw refuse("rlm-egress-uncontrolled", `the spawn asks for the host socket, but the operator declared network none for the provider of run ${run.runId}`);
     }
+    const wantsEgress = first.plan.restrictions.network !== "none";
+    let prepared: import("./containedEgress.ts").PreparedEgress | undefined;
+    let preparedOwner: Owned | undefined;
+    if (wantsEgress) {
+      if (!run.egress || !first.profile.modelEgress || !cfg.prepareEgress) throw refuse("rlm-egress-uncontrolled", "the host metered egress proxy or its admitted binding is unavailable");
+      const prepare = cfg.prepareEgress;
+      const preparing = Promise.resolve().then(() => prepare(first.profile.modelEgress!, run.egress!, run));
+      preparing.then(value => { if (scope.cancelled) value.close(); }, () => {});
+      try { prepared = await scope.guard("egress-prepare", preparing); }
+      catch { throw refuse("rlm-egress-uncontrolled", "the host metered egress proxy could not be prepared"); }
+      preparedOwner = scope.own(() => prepared!.close());
+    }
     // The decision comes first. No sandbox of any kind (the namespace preflight included) starts before SEA-Forge allows (review M5).
     if (!run.active) throw refuse("rlm-containment-unavailable", `the lease of run ${run.runId} ended before the authority was asked`);
-    await scope.guard("authorize", Promise.resolve(authorize(first.plan, first.digest, ctx, first.profileDigest)));
+    const decisionRef = await scope.guard("authorize", Promise.resolve(authorize(first.plan, first.digest, ctx, first.profileDigest)));
+    if (wantsEgress && (typeof decisionRef !== "string" || !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(decisionRef))) throw refuse("rlm-egress-uncontrolled", "the SEA profile decision is unavailable to the egress meter");
     await preflight(first.material.probeArgv, run, scope);
     // Descriptors are owned by this scope from the turn each is opened; nothing here closes them by hand.
     const fds = openPinned(first.plan, scope);
@@ -333,8 +346,21 @@ export function containedStdioSpawnPort(config: ContainedStdioPortConfig): Conta
     if (again.digest !== first.digest) throw refuse("rlm-containment-unavailable", `launch plan drifted before spawn (${first.digest} -> ${again.digest})`);
     // Hash and exec through one descriptor, immediately before spawn.
     const launcher = await scope.guard("launcher-handle", launcherHandle(scope));
+    let childSocket: number | undefined;
+    if (prepared) {
+      let pair: ReturnType<typeof hostSocketPair>;
+      try { pair = hostSocketPair(); } catch { throw refuse("rlm-egress-uncontrolled", "the host egress socketpair is unavailable"); }
+      scope.own(() => closeSync(pair.child));
+      const hostOwner = scope.own(() => closeSync(pair.host));
+      // attach takes ownership of the host descriptor at entry, including failure and cancellation.
+      hostOwner.transfer();
+      try { await scope.guard("egress-attach", prepared.attach(pair.host, decisionRef as string, first.profileDigest)); }
+      catch { throw refuse("rlm-egress-uncontrolled", "the host metered egress connection could not be attached"); }
+      childSocket = pair.child;
+      // The scope closes the original child descriptor after Bun.spawn has duplicated it.
+    }
     const stdio: (string | number)[] = ["pipe", "pipe", "pipe", fds.workspace, argFd];
-    if (fds.egress !== undefined || fds.executable !== undefined || filterFd !== undefined) stdio.push(fds.egress ?? "ignore");
+    if (wantsEgress || fds.executable !== undefined || filterFd !== undefined) stdio.push(childSocket ?? "ignore");
     if (fds.executable !== undefined || filterFd !== undefined) stdio.push(fds.executable ?? "ignore");
     if (filterFd !== undefined) stdio.push(filterFd);
     // The launch gate checks "open and lease active" and starts the process in this same synchronous turn: nothing can intervene.
@@ -376,6 +402,7 @@ export function containedStdioSpawnPort(config: ContainedStdioPortConfig): Conta
     item.timer = setTimeout(() => stop("wall-clock"), built.ceilings.wallSeconds * 1000);
     (item as { done: Promise<ExitRecord> }).done = (async () => {
       const code = await proc.exited;
+      prepared?.close();
       launcher.close();
       item.nsInode ??= await sandboxNamespace(proc.pid); // usually gone with the launcher; then the namespace stays unknown
       if (item.timer) clearTimeout(item.timer);
@@ -396,6 +423,7 @@ export function containedStdioSpawnPort(config: ContainedStdioPortConfig): Conta
       return record;
     })();
     live.set(id, item);
+    preparedOwner?.transfer();
     // Learn the namespace as soon as the launcher has forked its init, so teardown can sweep it.
     void (async () => { for (let i = 0; i < 40 && !item.nsInode && !item.exit; i++) { item.nsInode ??= await sandboxNamespace(proc.pid); if (!item.nsInode) await sleep(10); } })();
     return { id };

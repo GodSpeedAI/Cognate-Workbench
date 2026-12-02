@@ -112,7 +112,7 @@ returning a Cognate `Component`; many also export their input/result types and c
 
 - [containedLaunch.ts:buildLaunchPlan], [containedLaunch.ts:launchPlanDigest], [containedLaunch.ts:LaunchPlan] —
   SEA-Forge #114: the canonical, digestible record of one contained launch (pinned executable and launcher,
-  full sandbox argv, read-only workspace and egress socket pinned by resolved path and dev/inode, ceilings,
+  full sandbox argv, read-only workspace pinned by resolved path and dev/inode, egress policy, ceilings,
   env digests, run binding). `launchPlanDigest` is the value ticket #116 binds an authority decision to.
   [containedStdioPort.ts:containedStdioSpawnPort] — the host-owned bubblewrap `StdioSpawnPort`, built only from
   `ServerOptions.rlmContainedPort` (absent keeps Cognate's refusing port); host objects are bound into the
@@ -122,7 +122,8 @@ returning a Cognate `Component`; many also export their input/result types and c
   env and allowlisted env names (never ids, dev/inode, per-case host paths or env values). Identical across runs,
   workspaces, port instances and host restarts, so a fixed list of its digests can sit in SEA policy; each plan embeds
   it, `authorize(plan, digest, ctx, executionProfileDigest)` receives both, and the pre-spawn recompute confirms both.
-  The egress socket's resolved path is in the profile (fixed deployment configuration); the workspace is not: it is per
+  The logical egress slot name and fixed destination, model, prices and bounds are in the profile; the slot name is
+  never opened or mounted. The workspace is not in the profile: it is per
   case, SEA authorizes it as the governed request's case resource, and the plan digest pins the exact directory by
   dev/inode. Every allowlisted env name declares a value pattern (`envValuePatterns`, restricted grammar
   and linear-time matcher in [envPattern.ts:compileEnvPattern]: atoms with `? * + {m,n}`, 0<=m<=n<=256, `{0,0}` legal, no
@@ -131,12 +132,22 @@ returning a Cognate `Component`; many also export their input/result types and c
   interpretation or traffic (LD_*, DYLD_*, NODE_*, BUN_*, DENO_*, npm_config_*, PYTHON*, RUBY*, PERL*, GEM_*, BUNDLE_*,
   GIT_*, JAVA_TOOL_OPTIONS, _JAVA_OPTIONS, JDK_JAVA_OPTIONS, CLASSPATH, JAVA_HOME, BASH_ENV, ENV, GCONV_PATH, LOCPATH,
   NLSPATH, SSL_CERT_FILE, SSL_CERT_DIR, *_proxy, *_PROXY, PATH, HOME, TMPDIR, BASH_FUNC_*) are refused at construction.
-  [containedSeccomp.ts:noUnixSocketFilter] — with network `none` the sandbox loads a hand-assembled BPF filter
+  [containedSeccomp.ts:noUnixSocketFilter] — every sandbox loads a hand-assembled BPF filter
   (`--seccomp 7`) that allow-lists socket creation: architecture check (x86_64, aarch64; anything else, x32 and the legacy
   512-547 range included, is killed); `socket()` only for AF_INET, AF_INET6 and AF_NETLINK/NETLINK_ROUTE; `socketpair()` only
   for AF_UNIX stream and seqpacket; everything else is EACCES; `io_uring_setup` is EPERM. Its id and sha256 are in the profile.
-  This closes pathname unix sockets (stream and datagram) under the workspace bind and AF_VSOCK. Egress profiles cannot take it
-  yet (#115: hand the child a pre-connected fd, then filter every profile).
+  This closes pathname unix sockets (stream and datagram) under the workspace bind and AF_VSOCK. Egress profiles receive
+  a preconnected fd 5; the host creates and attaches the socketpair before starting bubblewrap.
+  [containedEgress.ts:prepareHostEgress] — the host compares the admitted frozen model route and prices with the profile,
+  requires a bounded model input, output, request count, request bytes and response bytes, acquires credentials only on
+  the host, and forwards only to the fixed destination without redirects. It books each request before forwarding against
+  the admitted operation using the durable billing CAS; a completed response settles conservatively and an interruption
+  stays reserved. A provider must speak newline-delimited JSON over `SEA_EGRESS_FD`: request fields are `id`, `messages`
+  (role/content strings) and positive `max_tokens`; responses are `{id,result}`. The child cannot select a route or model.
+  The configured input bound must be a hard upper bound on billable input for the selected model, including provider framing;
+  the byte check is an additional admission guard, not proof of a model tokenizer's behavior. Only the OpenAI-compatible
+  chat protocol is supported. Other protocols, missing prices or bounds, a mismatched route, missing credentials or an
+  unavailable ledger refuse before the child starts. External providers must implement this FD protocol themselves.
   [launchGate.ts:LaunchGate], [spawnScope.ts:SpawnScope] — the port's lifetime is two constructs. The gate is the ONLY place a
   launcher process is started: it checks "open and lease active" and calls Bun.spawn / Bun.spawnSync in the same synchronous turn,
   and dispose() closes it as its first statement, so after dispose no launch can begin whatever await a spawn is suspended at. A

@@ -12,6 +12,8 @@ import { readFile, realpath, stat } from "node:fs/promises";
 import { dirname, isAbsolute, relative, sep } from "node:path";
 import { noUnixSocketFilter } from "./containedSeccomp.ts";
 import type { LaunchGate } from "./launchGate.ts";
+import type { EgressAdmission } from "./rlmAdmissionGuard.ts";
+import type { PreparedEgress } from "./containedEgress.ts";
 import { compileEnvPattern, matchEnvPattern, type CompiledEnvPattern } from "./envPattern.ts";
 import { RlmRefusedError } from "@godspeedai/cognate-runtime-bun";
 import type { RlmRefusalCode, StdioSpawnSpec } from "@godspeedai/cognate-runtime-api";
@@ -35,6 +37,19 @@ export interface ContainedCeilings {
   readonly fsizeBytes: number;
 }
 
+/** Operator-approved, credential-free model egress policy; included in the SEA execution profile. */
+export interface ModelEgressPolicy {
+  readonly destination: string;
+  readonly model: string;
+  readonly prices: { readonly inputUsdPerMillion: number; readonly outputUsdPerMillion: number };
+  readonly maxInputTokens: number;
+  readonly maxOutputTokens: number;
+  readonly maxRequests: number;
+  readonly maxRequestBytes: number;
+  readonly maxTotalBytes: number;
+  readonly maxResponseBytes: number;
+}
+
 /** Trusted host configuration for the contained port. Never a request, never agent-supplied. */
 export interface ContainedStdioPortConfig {
   /** The bubblewrap binary. Lives in a possibly user-writable directory, so its digest is pinned and re-verified before every spawn. */
@@ -55,8 +70,11 @@ export interface ContainedStdioPortConfig {
    *  no groups or alternation, matched in linear time); values are also capped at 256 characters. The pattern is part of the execution profile, so an operator approves WHICH values may be set, not
    *  only which names. A name that selects code (an agent path, a config file) can then only ever name what was approved. */
   readonly envValuePatterns?: Readonly<Record<string, string>>;
-  /** The one host-owned unix socket the sandbox may reach (the #115 metering proxy); network is otherwise unshared. */
+  /** Logical host egress slot name; it is never opened or mounted. Network is otherwise unshared. */
   readonly hostSocket?: string;
+  readonly modelEgress?: ModelEgressPolicy;
+  /** Host-composed transport; never accepted from a child request. */
+  readonly prepareEgress?: (policy: ModelEgressPolicy, admission: EgressAdmission, run: { readonly runId: string; readonly active: boolean }) => Promise<PreparedEgress>;
   readonly ceilings?: Partial<ContainedCeilings>;
   /** Longest single stdout line accepted before the sandbox is terminated. Default 65536. */
   readonly maxLineBytes?: number;
@@ -65,7 +83,7 @@ export interface ContainedStdioPortConfig {
   /** Operator attestation that the launcher carries the CVE-2026-87766 fix, for a distro build whose version number is below 0.12.0. */
   readonly launcherPatchedAttested?: boolean;
   /** Authority seam (#116), REQUIRED: called with the plan and digest before every spawn. Throw to refuse. A port cannot be built without it. */
-  readonly authorize: (plan: LaunchPlan, digest: string, ctx: { readonly intentId: string; readonly runId: string }, executionProfileDigest: string) => Promise<void>;
+  readonly authorize: (plan: LaunchPlan, digest: string, ctx: { readonly intentId: string; readonly runId: string }, executionProfileDigest: string) => Promise<string | void>;
 }
 
 export const DEFAULT_CEILINGS: ContainedCeilings = {
@@ -80,7 +98,6 @@ export const DEFAULT_CEILINGS: ContainedCeilings = {
 };
 export const DEFAULT_RUNTIME_ROOTS = ["/usr/bin", "/usr/lib", "/lib", "/lib64"] as const;
 export const SANDBOX_WORKSPACE = "/workspace";
-export const SANDBOX_EGRESS_SOCKET = "/run/egress.sock";
 /** Inherited descriptor numbers: 3 workspace, 4 argument file, 5 egress socket, 6 executable, 7 seccomp program. */
 export const SECCOMP_FD = 7;
 export const SANDBOX_EXECUTABLE_DIR = "/opt/cognate/bin";
@@ -105,22 +122,23 @@ export interface HostIdentity {
  */
 export interface ExecutionProfile {
   readonly version: 1;
+  readonly modelEgress?: ModelEgressPolicy;
   readonly launcher: PinnedBinary & { readonly version: string };
   /** The pinned executable by its configured (logical) path. */
   readonly executable: PinnedBinary;
   readonly sandboxExecutable: string;
   /** The child's arguments after argv[0], as sandbox-side strings. */
   readonly args: readonly string[];
-  /** The network policy by role: the host socket path is a per-deployment host path and stays out. */
+  /** Network policy by role; the configured slot name is recorded separately. */
   readonly restrictions: Omit<LaunchPlan["restrictions"], "network"> & { readonly network: "none" | "host-socket" };
   readonly ceilings: ContainedCeilings;
   readonly maxLineBytes: number;
   readonly mounts: {
     readonly workspace: { readonly sandboxPath: string; readonly mode: "read-only" };
-    /** The egress socket is fixed deployment configuration, so its resolved host path is part of the approval. The
+    /** The egress slot name is fixed deployment configuration and is part of the approval. The
      *  workspace is per case and stays out: SEA authorizes it as the governed request's case resource, and the plan
      *  digest pins the exact directory by dev/inode. */
-    readonly egress: { readonly sandboxPath: string; readonly hostPath: string } | null;
+    readonly egress: { readonly descriptor: 5; readonly hostPath: string } | null;
   };
   /** `sandboxArgv` without the launcher path. */
   readonly flagTemplate: readonly string[];
@@ -129,7 +147,7 @@ export interface ExecutionProfile {
   /** The value pattern of each allowlisted environment name (grammar: envPattern.ts, linear-time matching). */
   readonly envPatterns: Readonly<Record<string, string>>;
   readonly envPatternGrammar: "linear-v1";
-  /** The seccomp filter loaded into the sandbox (id and digest of its bytes), or null when none applies (egress profiles). */
+  /** The seccomp filter loaded into the sandbox (id and digest of its bytes). */
   readonly seccomp: { readonly id: string; readonly sha256: string } | null;
 }
 
@@ -146,8 +164,8 @@ export interface LaunchPlan {
   /** The child's argv exactly as the sandbox will exec it (argv[0] is the sandbox-side executable path). */
   readonly argv: readonly string[];
   /**
-   * The complete argv handed to the launcher, derived deterministically from this plan. The workspace, the egress
-   * socket and an executable outside the runtime roots are bound by inherited file descriptor (3 workspace, 4
+   * The complete argv handed to the launcher, derived deterministically from this plan. The workspace, the preconnected egress
+   * socket and an executable outside the runtime roots use inherited file descriptors (3 workspace, 4
    * argument file, 5 egress socket, 6 executable), not re-resolved by path, and allowlisted environment values
    * travel in fd 4 so they are not visible in the process table. Residual path resolution: the public runtime roots
    * (root-owned directories) and an executable inside them are bound by path; the launcher itself is executed
@@ -161,8 +179,8 @@ export interface LaunchPlan {
     readonly credentials: "none";
     readonly subprocess: "contained";
   };
-  /** The one bound-in host socket (resolved), when network is a host socket. */
-  readonly egress?: HostIdentity;
+  /** Logical host socket slot name; it is never opened or mounted. */
+  readonly egress?: { readonly path: string };
   readonly ceilings: ContainedCeilings;
   readonly maxLineBytes: number;
   /** Fixed, non-secret environment. */
@@ -177,7 +195,7 @@ export interface LaunchPlan {
 export interface LaunchMaterial {
   /** NUL-joined `--setenv NAME VALUE` for the allowlisted caller environment (fd 4). */
   readonly argsFile: string;
-  /** The seccomp program for `--seccomp 7`, when the profile has no network (the digest is in the execution profile). */
+  /** The seccomp program for `--seccomp 7` (the digest is in the execution profile). */
   readonly seccomp?: Buffer;
   /** Namespace and mount probe built structurally, so no spec value can cut it. */
   readonly probeArgv: readonly string[];
@@ -316,7 +334,7 @@ export function resolveCeilings(config: ContainedStdioPortConfig): ContainedCeil
 }
 
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
-const RESERVED_ENV = new Set(["PATH", "HOME", "SEA_EGRESS_SOCKET"]);
+const RESERVED_ENV = new Set(["PATH", "HOME", "SEA_EGRESS_SOCKET", "SEA_EGRESS_FD"]);
 /**
  * Environment names that control how code is found, loaded or interpreted, or where traffic goes. They may not be
  * allowlisted at all, whatever pattern is offered: the dynamic loader (LD_*, DYLD_*), language runtimes, VMs and their
@@ -415,7 +433,7 @@ export interface BuildPlanInput {
 /**
  * Resolve a spec against trusted host configuration into a launch plan. Hashes the launcher and the
  * executable from disk at call time, so recomputing it detects a swapped binary, and records the dev/inode of
- * the workspace and the egress socket so a retargeted path is a different plan. Throws the typed Cognate
+ * the workspace. The egress slot is a logical role, not an opened pathname. Throws the typed Cognate
  * refusal for anything the port cannot enforce; it never narrows silently.
  */
 /** Validate the SHAPE of a spawn spec (types, unknown keys, argv) without touching the filesystem or any process. */
@@ -508,29 +526,17 @@ export async function buildLaunchPlan(input: BuildPlanInput): Promise<{ plan: La
     userEnv[name] = value;
   }
   const envPatterns: Record<string, string> = Object.fromEntries(allowlist.map((name) => [name, config.envValuePatterns![name]!]));
-  const fixedEnv: Record<string, string> = { PATH: `${SANDBOX_EXECUTABLE_DIR}:/usr/bin:/bin`, HOME: "/nonexistent", ...(network === "none" ? {} : { SEA_EGRESS_SOCKET: SANDBOX_EGRESS_SOCKET }) };
+  const fixedEnv: Record<string, string> = { PATH: `${SANDBOX_EXECUTABLE_DIR}:/usr/bin:/bin`, HOME: "/nonexistent", ...(network === "none" ? {} : { SEA_EGRESS_FD: "5" }) };
   const userNames = Object.keys(userEnv).sort();
   const userEnvHmac = Object.fromEntries(userNames.map((name) => [name, createHmac("sha256", input.envKey).update(name).update("\0").update(userEnv[name]!).digest("hex")]));
   const argsFile = userNames.map((name) => `--setenv\0${name}\0${userEnv[name]}\0`).join("");
 
-  // Network: unshared always; one host socket, pinned by resolved path and inode, is the single exception.
-  let egress: HostIdentity | undefined;
-  if (network !== "none") {
-    try {
-      const resolved = await realpath(network.slice("host-socket:".length));
-      const info = await stat(resolved);
-      if (!info.isSocket()) throw new Error("not a socket");
-      egress = identity(resolved, info);
-    } catch {
-      throw refuse("rlm-egress-uncontrolled", `host socket ${network.slice("host-socket:".length)} is not an existing unix socket`);
-    }
-    assertTrustedPath(dirname(egress.path), "host socket directory", "rlm-egress-uncontrolled", true);
-    assertTrustedPath(egress.path, "host socket", "rlm-egress-uncontrolled", false);
-  }
+  // This is a configured role name, not a pathname grant or an availability probe. The host-owned
+  // proxy and meter are prepared independently before spawn and the child receives only fd 5.
+  const egress = network === "none" ? undefined : { path: network.slice("host-socket:".length) };
 
-  // H4: with no network, the sandbox may not create an AF_UNIX socket at all (a pathname socket under the workspace bind is
-  // otherwise reachable). With the egress slot the child needs AF_UNIX, so no filter yet: #115 must hand it a pre-connected fd.
-  const seccomp = network === "none" ? noUnixSocketFilter() : undefined;
+  // The egress endpoint is already connected before the child can use it; all profiles deny new pathname sockets.
+  const seccomp = noUnixSocketFilter();
   const argv = [sandboxExecutable, ...spec.argv.slice(1)];
   const prlimit = ["/usr/bin/prlimit", `--as=${effective.addressSpaceBytes}`, `--cpu=${effective.cpuSeconds}:${effective.cpuSeconds + 1}`, `--nofile=${effective.nofile}`, `--nproc=${effective.nproc}`, `--fsize=${effective.fsizeBytes}`, "--"];
   const common = ["--unshare-all", "--unshare-user", "--disable-userns", "--assert-userns-disabled", "--new-session", "--die-with-parent", "--cap-drop", "ALL", "--clearenv"];
@@ -538,7 +544,6 @@ export async function buildLaunchPlan(input: BuildPlanInput): Promise<{ plan: La
     launcherPath, ...common, ...mounts,
     "--size", String(effective.tmpBytes), "--tmpfs", "/tmp", "--proc", "/proc", "--dev", "/dev", ...executableMount,
     "--ro-bind-fd", "3", SANDBOX_WORKSPACE,
-    ...(egress ? ["--dir", "/run", "--bind-fd", "5", SANDBOX_EGRESS_SOCKET] : []),
     "--chdir", cwd,
     ...Object.entries(fixedEnv).sort(([a], [b]) => (a < b ? -1 : 1)).flatMap(([name, value]) => ["--setenv", name, value]),
     "--args", "4",
@@ -548,6 +553,7 @@ export async function buildLaunchPlan(input: BuildPlanInput): Promise<{ plan: La
   const probeArgv = [launcherPath, ...common, ...mounts, "--proc", "/proc", "--dev", "/dev", "--", "/usr/bin/true"];
   const profile: ExecutionProfile = {
     version: 1,
+    ...(network !== "none" && config.modelEgress ? { modelEgress: structuredClone(config.modelEgress) } : {}),
     launcher: { path: config.launcher.path, sha256: config.launcher.sha256, version: input.launcherVersion },
     executable: { path: pinned.path, sha256: pinned.sha256 },
     sandboxExecutable,
@@ -555,7 +561,7 @@ export async function buildLaunchPlan(input: BuildPlanInput): Promise<{ plan: La
     restrictions: { filesystem: "read-only", network: network === "none" ? "none" : "host-socket", credentials: "none", subprocess: "contained" },
     ceilings: effective,
     maxLineBytes: config.maxLineBytes ?? 65_536,
-    mounts: { workspace: { sandboxPath: SANDBOX_WORKSPACE, mode: "read-only" }, egress: egress ? { sandboxPath: SANDBOX_EGRESS_SOCKET, hostPath: egress.path } : null },
+    mounts: { workspace: { sandboxPath: SANDBOX_WORKSPACE, mode: "read-only" }, egress: egress ? { descriptor: 5, hostPath: egress.path } : null },
     flagTemplate: sandboxArgv.slice(1),
     env: fixedEnv,
     envAllowlist: allowlist,

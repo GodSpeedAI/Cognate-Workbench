@@ -47,7 +47,8 @@ import { providerRoutesProjection } from "./projections/providerRoutes.ts";
 import { expertModelGenerateComponent, type ExpertModelGenerateOptions } from "./capabilities/expertModel.ts";
 import { containedStdioSpawnPort } from "./capabilities/containedStdioPort.ts";
 import type { ContainedStdioPortConfig } from "./capabilities/containedLaunch.ts";
-import { rlmAdmissionGuard } from "./capabilities/rlmAdmissionGuard.ts";
+import { currentEgressAdmission, rlmAdmissionGuard } from "./capabilities/rlmAdmissionGuard.ts";
+import { prepareHostEgress } from "./capabilities/containedEgress.ts";
 import { runInContainedLease } from "./capabilities/containedRunContext.ts";
 import { profileAuthorize, type ProfileAuthority, type ProfileAuthorization } from "./capabilities/containedProfileAuthority.ts";
 import { containedWorkspaceComponent, validateContainmentConfig, type ContainmentConfig } from "./capabilities/containedWorkspace.ts";
@@ -213,7 +214,7 @@ export interface ServerOptions {
   readonly rlmProviders?: readonly RlmProviderRegistration[];
   /** SEA-Forge #114: trusted host configuration for the contained bubblewrap `StdioSpawnPort`. Absent
    *  (the default) keeps Cognate's `unavailableSpawnPort()`: providers that need a port stay refused. */
-  readonly rlmContainedPort?: Omit<ContainedStdioPortConfig, "authorize">;
+  readonly rlmContainedPort?: Omit<ContainedStdioPortConfig, "authorize" | "prepareEgress">;
   /** The authority a contained spawn asks (#116). Absent, the external SEA-Forge authority is used. A test double goes here,
    *  never around it: `profileAuthorize` composes the decision check either way, and there is no way to supply a bare hook. */
   readonly rlmProfileAuthority?: { readonly authority: ProfileAuthority; readonly worldRef: string };
@@ -641,7 +642,10 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   const profileAuthority = options.rlmProfileAuthority ?? (externalAuthority ? { authority: externalAuthority.client, worldRef: externalAuthority.governance.worldRef } : undefined);
   const rlmContainedConfig: ContainedStdioPortConfig | undefined = options.rlmContainedPort
     ? profileAuthority
-      ? { ...(({ authorize: _ignored, ...rest }) => rest)(options.rlmContainedPort as ContainedStdioPortConfig), authorize: profileAuthorize({ authority: profileAuthority.authority, worldRef: profileAuthority.worldRef, actor: SYSTEM_CALLER.actor, tenant: SYSTEM_CALLER.tenant, record: (a) => { profileAuthorizations.push(a); if (profileAuthorizations.length > 256) profileAuthorizations.shift(); } }) }
+      ? { ...(({ authorize: _ignored, prepareEgress: _ignoredEgress, ...rest }) => rest)(options.rlmContainedPort as ContainedStdioPortConfig),
+          authorize: profileAuthorize({ authority: profileAuthority.authority, worldRef: profileAuthority.worldRef, actor: SYSTEM_CALLER.actor, tenant: SYSTEM_CALLER.tenant, record: (a) => { profileAuthorizations.push(a); if (profileAuthorizations.length > 256) profileAuthorizations.shift(); } }),
+          prepareEgress: (policy, admission, run) => prepareHostEgress({ policy, admission, runId: run.runId, active: () => run.active, service: getService(), caller: SYSTEM_CALLER, credential: providerId => secrets.get(`model-provider:${providerId}`) }),
+        }
       : (() => { throw new Error("rlmContainedPort needs SEA-Forge governance (COGNATE_GOVERNANCE=sea-forge) or an rlmProfileAuthority: a contained spawn is never launched without an authority decision"); })()
     : undefined;
   const rlmSpawnPort = rlmContainedConfig ? containedStdioSpawnPort(rlmContainedConfig) : undefined;
@@ -866,7 +870,8 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       const bound = { ...agent, async run(input: Parameters<typeof agent.run>[0], context: Parameters<typeof agent.run>[1]) {
         const providerId = input && typeof input === "object" && !Array.isArray(input) ? (input as Record<string, unknown>).providerId : undefined;
         const reach = typeof providerId === "string" ? rlmRegistry.get(providerId)?.portGovernance?.reach.network : undefined;
-        return runInContainedLease({ runId: context.runId, reach: reach === "host-mediated" ? "host-socket" : "none" }, () => agent.run(input, context));
+        const egress = currentEgressAdmission();
+        return runInContainedLease({ runId: context.runId, reach: reach === "host-mediated" ? "host-socket" : "none", ...(egress ? { egress } : {}) }, () => agent.run(input, context));
       } };
       return rlmGuard.wrap(bound);
     })()],

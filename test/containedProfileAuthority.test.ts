@@ -149,6 +149,11 @@ describe("#116: the hook's own checks (no socket needed)", () => {
   const stub = (decision: unknown) => profileAuthorize({ authority: { decide: async () => decision as never }, worldRef: WORLD, actor: { id: "s", kind: "system" }, tenant: "t" });
   const run = (hook: ReturnType<typeof profileAuthorize>, planDigest: string, claimed: string) => hook(plan(planDigest), "sha256:" + "0".repeat(64), ctx, claimed);
 
+  test("returns the committed profile decision for host-owned egress binding", async () => {
+    const hook = stub({ disposition: "boundary", decisionRef: ULID, constraints: [{ type: "execution_profile", value: D }] });
+    expect(await run(hook, D, D)).toBe(ULID);
+  });
+
   test("a plan that does not embed the digest being authorized refuses without asking SEA-Forge", async () => {
     let asked = 0;
     const hook = profileAuthorize({ authority: { decide: async () => { asked += 1; return { disposition: "boundary", reason: "", decisionRef: ULID, constraints: [{ type: "execution_profile", value: D }] }; } }, worldRef: WORLD, actor: { id: "s", kind: "system" }, tenant: "t" });
@@ -221,6 +226,10 @@ describe("#116 delta-1: the launch is its own policy target, started only after 
   });
 });
 
+const fixturePolicy = { destination: "https://model.example/v1/chat/completions", model: "m", prices: { inputUsdPerMillion: 1, outputUsdPerMillion: 1 }, maxInputTokens: 1024, maxOutputTokens: 8, maxRequests: 4, maxRequestBytes: 1024, maxTotalBytes: 4096, maxResponseBytes: 1024 };
+const fixtureAdmission = { operation: "op", limitUsd: 1, contextTokens: 1032, maxOutputTokens: 8, prices: fixturePolicy.prices, route: { providerId: "p", baseURL: "https://model.example/v1", protocol: "openai-compatible" as const, model: "m" } };
+const fixtureProxy = async () => ({ async attach() { throw new Error("unexpected attachment"); }, close() {} });
+
 describe("#114 delta-2: the run identity and reach come from the runtime, and pinned descriptors never leak", () => {
   let sockDir: string; let sockPath: string; let listener: Server;
   beforeAll(async () => {
@@ -235,9 +244,9 @@ describe("#114 delta-2: the run identity and reach come from the runtime, and pi
   test("M9: the reach comes from the run store, not from arguments the provider passes; a provider naming another run is refused before authority", async () => {
     let asked = 0;
     const authorize = async () => { asked += 1; throw new RlmRefusedError("rlm-containment-unavailable", "rlm-profile-unauthorized: test stop"); };
-    const port = containedStdioSpawnPort({ ...config, hostSocket: sockPath, authorize });
+    const port = containedStdioSpawnPort({ ...config, hostSocket: sockPath, modelEgress: fixturePolicy, prepareEgress: fixtureProxy, authorize });
     try {
-      const inRun = <T>(runId: string, reach: "none" | "host-socket", fn: () => T): T => runInContainedLease({ runId, reach }, fn) as unknown as T;
+      const inRun = <T>(runId: string, reach: "none" | "host-socket", fn: () => T): T => runInContainedLease({ runId, reach, ...(reach === "host-socket" ? { egress: fixtureAdmission } : {}) }, fn) as unknown as T;
       // No run context at all: refused.
       expect((await refused(port.spawn(egressSpec(), { intentId: "i", runId: "run-sock" }))).reason).toMatch(/context/);
       // A no-network provider that names the run id of a (retained) host-socket run: the runtime says it is run-none.
@@ -254,7 +263,7 @@ describe("#114 delta-2: the run identity and reach come from the runtime, and pi
     } finally { await port.dispose(); }
   });
 
-  test("L11: an egress socket that vanishes while authority is pending leaks no descriptor", async () => {
+  test("L11: a prepared egress proxy is closed when authority refuses, without descriptor leaks", async () => {
     const dir = await mkdtemp(join(tmpdir(), "profile-leak-"));
     const sock = join(dir, "e.sock");
     // Descriptors on THIS test's pinned objects only: other files' sandboxes and pipes come and go in the same process, so a raw
@@ -263,14 +272,16 @@ describe("#114 delta-2: the run identity and reach come from the runtime, and pi
     try {
       const sp = { ...spec, restrictions: { network: { outbound: [`host-socket:${sock}`] } } };
       const before = count();
+      let closed = 0;
       for (let i = 0; i < 3; i++) {
         const again = createServer(() => {}); await new Promise<void>((resolve) => again.listen(sock, resolve));
-        const p2 = scopedPort({ ...config, hostSocket: sock, authorize: async () => { await new Promise<void>((resolve) => again.close(() => resolve())); await rm(sock, { force: true }); } });
+        const p2 = scopedPort({ ...config, hostSocket: sock, modelEgress: fixturePolicy, prepareEgress: async () => ({ async attach() { throw new Error("unexpected attachment"); }, close() { closed++; } }), authorize: async () => { await new Promise<void>((resolve) => again.close(() => resolve())); await rm(sock, { force: true }); throw new RlmRefusedError("rlm-containment-unavailable", "authority refused"); } }, fixtureAdmission);
         const e = await refused(p2.spawn(sp, { intentId: "i", runId: "run-leak" }));
-        expect(e.reason).toMatch(/could not be opened|no longer/);
+        expect(e.reason).toContain("authority refused");
         await p2.dispose();
       }
       expect(count()).toBe(before);
+      expect(closed).toBe(3);
     } finally { await rm(dir, { recursive: true, force: true }); }
   });
 });
@@ -363,12 +374,12 @@ describe("#114 delta-3: the run lease is host-owned and revoked, the binding is 
   test("1: a callback that outlives its run cannot spawn: the lease is revoked when the run returns, before any authority request", async () => {
     const e = await egress();
     let asked = 0;
-    const port = containedStdioSpawnPort({ ...config, hostSocket: e.sock, authorize: async () => { asked += 1; throw new RlmRefusedError("rlm-containment-unavailable", "rlm-profile-unauthorized: test stop"); } });
+    const port = containedStdioSpawnPort({ ...config, hostSocket: e.sock, modelEgress: fixturePolicy, prepareEgress: fixtureProxy, authorize: async () => { asked += 1; throw new RlmRefusedError("rlm-containment-unavailable", "rlm-profile-unauthorized: test stop"); } });
     try {
       const sp: StdioSpawnSpec = { ...spec, restrictions: { network: { outbound: [`host-socket:${e.sock}`] } } };
       let later: Promise<unknown> = Promise.resolve();
       // Positive control inside the run: the same spawn reaches the authority.
-      await runInContainedLease({ runId: "r-live", reach: "host-socket" }, async () => {
+      await runInContainedLease({ runId: "r-live", reach: "host-socket", egress: fixtureAdmission }, async () => {
         setTimeout(() => { later = port.spawn(sp, { intentId: "i", runId: "r-live" }).then(() => "spawned", (error) => error); }, 30);
         const inside = await refused(port.spawn(sp, { intentId: "i", runId: "r-live" }));
         expect(inside.reason).toContain("test stop");

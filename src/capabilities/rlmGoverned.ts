@@ -29,6 +29,7 @@ import { RlmRefusedError, type RlmProviderRegistration, type RlmRegistry } from 
 import { ModelBudgetError, priorModelConsumption } from "../experts/economics.ts";
 import type { ExpertsService } from "../experts/service.ts";
 import type { Assignment } from "../experts/types.ts";
+import type { AdmittedInvocation } from "./rlmAdmissionGuard.ts";
 
 /** Solo Experts have no Team limit; this is the baseline Team's `maxDepth` (`state.ts` baselineTeam). */
 const SOLO_MAX_DEPTH = 2;
@@ -92,7 +93,7 @@ export interface GovernedRlmOptions {
   /** True when the host registered the contained `StdioSpawnPort` (`ServerOptions.rlmContainedPort`). */
   readonly containedPort?: boolean;
   /** Called with each invocation this component admits, immediately before it dispatches the child run. */
-  readonly onAdmit?: (invocation: { invocationId: string; input: unknown; principal: string }) => () => void;
+  readonly onAdmit?: (invocation: AdmittedInvocation) => () => void;
   readonly getExperts: () => ExpertsService;
   /** The one durable operator identity; the only non-run caller that may inspect or cancel. */
   readonly operator: Principal;
@@ -232,7 +233,9 @@ export function governedRlmComponent(options: GovernedRlmOptions): Component {
       }
     }
     // The exact child input Cognate's rlm.invoke derives from `derived`, so a guard can refuse any other.
-    const disarm = options.onAdmit?.({ invocationId, input: { invocationId, providerId: selected, runId, depth: derived.parent.depth + 1, maxDepth: derived.parent.maxDepth, task: derived.task, authority: derived.authority, budget: derived.budget, ...(derived.caseContext ? { caseContext: derived.caseContext } : {}) }, principal: parentView.startedBy });
+    const disarm = options.onAdmit?.({ invocationId, input: { invocationId, providerId: selected, runId, depth: derived.parent.depth + 1, maxDepth: derived.parent.maxDepth, task: derived.task, authority: derived.authority, budget: derived.budget, ...(derived.caseContext ? { caseContext: derived.caseContext } : {}) }, principal: parentView.startedBy,
+      ...(entry.portGovernance?.reach.network === "host-mediated" ? { egress: { operation: `sha256:${createHash("sha256").update(invocationId).digest("hex")}`, limitUsd: asked, prices: budget.prices, route: parent.execution.route, ...(budget.contextTokens !== undefined ? { contextTokens: budget.contextTokens } : {}), ...(budget.maxOutputTokens !== undefined ? { maxOutputTokens: budget.maxOutputTokens } : {}) } } : {}),
+    });
     let admitted: { invocationId: string; runId: string; status: string };
     try {
       admitted = (await inner(derived as unknown as Json, ctx)) as unknown as { invocationId: string; runId: string; status: string };

@@ -15,7 +15,21 @@
 import type { AgentDefinition } from "@godspeedai/cognate-runtime-api";
 import { RlmRefusedError } from "@godspeedai/cognate-runtime-bun";
 import { createHash } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { canonicalJson } from "./containedLaunch.ts";
+import type { ModelConfig } from "../components/providerRegistry.ts";
+import type { BillingPrices } from "../experts/billing.ts";
+
+export interface EgressAdmission {
+  readonly operation: string;
+  readonly limitUsd: number;
+  readonly contextTokens?: number;
+  readonly maxOutputTokens?: number;
+  readonly prices: Readonly<BillingPrices>;
+  readonly route: Readonly<ModelConfig>;
+}
+const egressAdmission = new AsyncLocalStorage<EgressAdmission | undefined>();
+export const currentEgressAdmission = (): EgressAdmission | undefined => egressAdmission.getStore();
 
 export interface AdmittedInvocation {
   readonly invocationId: string;
@@ -23,6 +37,7 @@ export interface AdmittedInvocation {
   readonly input: unknown;
   /** The parent run's principal id: the actor Cognate starts the child run as. */
   readonly principal: string;
+  readonly egress?: EgressAdmission;
 }
 
 export interface RlmAdmissionGuard {
@@ -39,14 +54,22 @@ const digestOf = (input: unknown): string => createHash("sha256").update(canonic
 export function rlmAdmissionGuard(options: { readonly ttlMs?: number; readonly now?: () => number } = {}): RlmAdmissionGuard {
   const ttl = options.ttlMs ?? DEFAULT_TTL_MS;
   const now = options.now ?? Date.now;
-  const admitted = new Map<string, { digest: string; principal: string; armedAt: number; consumedBy?: string }>();
+  type Entry = { digest: string; principal: string; armedAt: number; egress?: EgressAdmission; egressDigest: string; consumedBy?: string };
+  const admitted = new Map<string, Entry>();
   return {
     admit(invocation) {
       const digest = digestOf(invocation.input);
+      const egressDigest = digestOf(invocation.egress);
       const existing = admitted.get(invocation.invocationId);
       const live = existing && (existing.consumedBy !== undefined || now() - existing.armedAt <= ttl);
-      if (existing && live && existing.digest === digest && existing.principal === invocation.principal) return () => {}; // a repeat does not re-arm
-      const entry: { digest: string; principal: string; armedAt: number; consumedBy?: string } = { digest, principal: invocation.principal, armedAt: now() };
+      if (existing && live && existing.digest === digest && existing.principal === invocation.principal) {
+        if (existing.egressDigest !== egressDigest) throw new RlmRefusedError("rlm-posture-refused", "the host egress binding changed for an admitted invocation");
+        return () => {}; // a repeat does not re-arm
+      }
+      const route = invocation.egress ? structuredClone(invocation.egress.route) : undefined;
+      if (route?.prices) Object.freeze(route.prices);
+      const binding = invocation.egress && route ? Object.freeze({ ...invocation.egress, prices: Object.freeze({ ...invocation.egress.prices }), route: Object.freeze(route) }) : undefined;
+      const entry: Entry = { digest, principal: invocation.principal, armedAt: now(), egressDigest, ...(binding ? { egress: binding } : {}) };
       admitted.delete(invocation.invocationId);
       admitted.set(invocation.invocationId, entry);
       while (admitted.size > RETAINED) admitted.delete(admitted.keys().next().value as string);
@@ -72,7 +95,7 @@ export function rlmAdmissionGuard(options: { readonly ttlMs?: number; readonly n
             throw new RlmRefusedError("rlm-posture-refused", "this admission was already used by another run");
           }
           entry.consumedBy = context.runId;
-          return agent.run(input, context);
+          return egressAdmission.run(entry.egress, () => agent.run(input, context));
         },
       };
     },

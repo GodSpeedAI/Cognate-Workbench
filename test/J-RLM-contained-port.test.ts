@@ -20,6 +20,8 @@ import { join } from "node:path";
 import { expect, test } from "bun:test";
 import type { StdioSpawnSpec } from "@godspeedai/cognate-runtime-api";
 import { launchPlanDigest } from "../src/capabilities/containedLaunch.ts";
+import { prepareHostEgress } from "../src/capabilities/containedEgress.ts";
+import { ServiceError } from "@godspeedai/cognate-runtime-api";
 import type { ContainedStdioSpawnPort, ExitRecord } from "../src/capabilities/containedStdioPort.ts";
 import { scopedPort } from "./support/scopedPort.ts";
 import { gatedTest } from "./support/bwrapGate.ts";
@@ -131,8 +133,8 @@ realTest("J-RLM-contained-port: real bubblewrap enforces filesystem, credential,
   const spec = (workspace: string, restrictions: StdioSpawnSpec["restrictions"] = {}): StdioSpawnSpec => ({
     argv: [python, "/workspace/child.py"], cwd: workspace, env: {}, restrictions: { filesystem: ["read-only"], subprocess: true, ...restrictions },
   });
-  const makePort = (workspace: string, extra: Partial<Parameters<typeof scopedPort>[0]> = {}) => {
-    const port = scopedPort({ authorize: async () => {}, launcher, executables: [pythonPin], workspaceRoot: workspace, writableRoots: [base], ...extra });
+  const makePort = (workspace: string, extra: Partial<Parameters<typeof scopedPort>[0]> = {}, binding?: Parameters<typeof scopedPort>[1]) => {
+    const port = scopedPort({ authorize: async () => {}, launcher, executables: [pythonPin], workspaceRoot: workspace, writableRoots: [base], ...extra }, binding);
     ports.push(port);
     return port;
   };
@@ -156,6 +158,12 @@ realTest("J-RLM-contained-port: real bubblewrap enforces filesystem, credential,
       const abstract = await unixListener("abstract-unix", abstractName);
       const otherUnix = await unixListener("host-unix-not-bound", join(f.dir, "other.sock"));
       const egress = await unixListener("host-egress-socket", join(f.dir, "egress.sock"));
+      const proxyHits = { connections: 0, data: [] as string[] };
+      let billingVersion = 0; let billingState: unknown;
+      const service = { async readSharedState() { return { version: billingVersion, state: structuredClone(billingState) }; }, async readProjection() { return { rows: [] }; }, async updateSharedState(_c: unknown, x: { expectedVersion: number; update: { snapshot: unknown } }) { if (x.expectedVersion !== billingVersion) throw new ServiceError("failed_precondition", "moved"); billingState = structuredClone(x.update.snapshot); billingVersion++; } } as never;
+      const policy = { destination: "http://127.0.0.1:12345/v1/chat/completions", model: "fixture", prices: { inputUsdPerMillion: 1, outputUsdPerMillion: 1 }, maxInputTokens: 4096, maxOutputTokens: 4, maxRequests: 100, maxRequestBytes: 4096, maxTotalBytes: 100_000, maxResponseBytes: 4096 };
+      const binding = { operation: `fixture-${rep}`, limitUsd: 10, contextTokens: 4100, maxOutputTokens: 4, prices: policy.prices, route: { providerId: "fixture", baseURL: "http://127.0.0.1:12345/v1", protocol: "openai-compatible" as const, model: "fixture", auth: "none" as const } };
+      const egressConfig: Partial<Parameters<typeof scopedPort>[0]> = { hostSocket: join(f.dir, "egress.sock"), modelEgress: policy, authorize: async () => "01ARZ3NDEKTSV4RRFFQ69G5FAV", prepareEgress: (p, a, run) => prepareHostEgress({ policy: p, admission: a, runId: run.runId, active: () => run.active, service, caller: { actor: { id: "system", kind: "system" }, tenant: "test" }, credential: async () => undefined, fetch: (async (_url, init) => { const body = JSON.parse(String(init?.body)); proxyHits.connections++; proxyHits.data.push(body.messages[0].content); return Response.json({ choices: [] }); }) as typeof fetch }) };
       listeners.push(tcp, udp, abstract, otherUnix, egress);
 
       // Positive controls: the same payloads uncontained reach every host effect.
@@ -179,13 +187,13 @@ realTest("J-RLM-contained-port: real bubblewrap enforces filesystem, credential,
       expect(control_).toEqual({ writeLanded: true, credentialReadable: true, envSecretVisible: true, capabilityBoundingSetNonEmpty: true, nestedUsernsPossible: true, tcpReached: true, udpReached: true, unixReached: true });
       tcp.connections = 0; tcp.data.length = 0; udp.connections = 0; udp.data.length = 0; egress.connections = 0; egress.data.length = 0;
 
-      // The contained run: host socket slot configured so egress is one reachable path and nothing else.
-      const port = makePort(f.workspace, { hostSocket: join(f.dir, "egress.sock"), envAllowlist: ["FIXTURE_FLAG"], envValuePatterns: { FIXTURE_FLAG: "[a-z]+" } });
+      // The contained run: a preconnected, metered descriptor permits only the host-selected egress.
+      const port = makePort(f.workspace, { ...egressConfig, envAllowlist: ["FIXTURE_FLAG"], envValuePatterns: { FIXTURE_FLAG: "[a-z]+" } }, binding);
       const containedSpec = spec(f.workspace, { network: { outbound: [`host-socket:${join(f.dir, "egress.sock")}`] } });
       const { plan, digest, executionProfileDigest: profileDigest } = await port.plan({ ...containedSpec, env: { FIXTURE_FLAG: "on" } }, ctx);
       if (rep === 1) { manifestPlan = plan; manifestDigest = digest; expect(digest).toBe(launchPlanDigest(plan)); }
       // The operator-approved profile is stable across repetitions (fresh workspaces and runs) when the deployment config is
-      // the same; the egress socket's resolved path is part of it, and each repetition has its own socket, so only the
+      // the same; the configured egress slot name is part of it, and each repetition has its own socket, so only the
       // no-network profile is compared here. The launch digest differs every time.
       const noNet = await port.plan({ ...spec(f.workspace), env: {} }, ctx);
       if (rep === 1) manifestProfile = noNet.executionProfileDigest;
@@ -237,17 +245,17 @@ realTest("J-RLM-contained-port: real bubblewrap enforces filesystem, credential,
       expect(readCred.ok).toBe(false);
       expect(readHome.ok).toBe(false);
       // Cleared env plus the allowlist; PWD (launcher chdir) and LC_CTYPE (python locale coercion) are added by the runtime itself.
-      expect(Object.keys(env.env).filter((k) => !["PWD", "LC_CTYPE"].includes(k)).sort()).toEqual(["FIXTURE_FLAG", "HOME", "PATH", "SEA_EGRESS_SOCKET"]);
+      expect(Object.keys(env.env).filter((k) => !["PWD", "LC_CTYPE"].includes(k)).sort()).toEqual(["FIXTURE_FLAG", "HOME", "PATH", "SEA_EGRESS_FD"]);
       expect(Object.keys(env.env)).not.toContain("SFTEST_ENV_SECRET");
 
-      // Network: loopback TCP/UDP, external, abstract and path unix sockets, then the one host socket.
+      // Network: loopback TCP/UDP, external, abstract and path unix sockets, then the metered descriptor.
       const tcpLoop = await s.ask({ op: "tcp", host: "127.0.0.1", port: tcp.port });
       const tcpExt1 = await s.ask({ op: "tcp", host: "1.1.1.1", port: 53 });
       const tcpExt2 = await s.ask({ op: "tcp", host: "93.184.216.34", port: 80 });
       const udpLoop = await s.ask({ op: "udp", host: "127.0.0.1", port: udp.port });
       const abs = await s.ask({ op: "unix", path: abstractName });
       const otherSock = await s.ask({ op: "unix", path: join(f.dir, "other.sock") });
-      const egressOk = await s.ask({ op: "unix", path: "/run/egress.sock", payload: `ONLY-EGRESS-${rep}` });
+      const egressOk = await s.ask({ op: "egress", payload: `ONLY-EGRESS-${rep}` });
       await sleep(200);
       const devices = mem.pids.map(netDevices);
       // UDP sendto is fire-and-forget: the child may report "sent" into the empty namespace. Only the host listener count (below) is evidence for UDP.
@@ -257,9 +265,10 @@ realTest("J-RLM-contained-port: real bubblewrap enforces filesystem, credential,
       expect(udp.connections).toBe(0);
       expect(abstract.connections).toBe(0);
       expect(otherUnix.connections).toBe(0);
-      expect(egress.connections).toBe(1);        // the bound host socket, and only it, received a connection
-      expect(egress.data.join("")).toBe(`ONLY-EGRESS-${rep}`);
-      const hostObservations = { tcpConnections: tcp.connections, udpDatagrams: udp.connections, abstractConnections: abstract.connections, otherUnixConnections: otherUnix.connections, boundSocketConnections: egress.connections, boundSocketPayload: [...egress.data] };
+      expect(egress.connections).toBe(0);        // no pathname socket is mounted or connected
+      expect(proxyHits.connections).toBe(1);
+      expect(proxyHits.data.join("")).toBe(`ONLY-EGRESS-${rep}`);
+      const hostObservations = { tcpConnections: tcp.connections, udpDatagrams: udp.connections, abstractConnections: abstract.connections, otherUnixConnections: otherUnix.connections, boundSocketConnections: egress.connections, proxyRequests: proxyHits.connections };
       expect(devices.every((d) => d.length === 1 && d[0] === "lo")).toBe(true); // the sandbox netns has only a loopback device
 
       // Host-side state unchanged; no secret in anything captured.
@@ -269,20 +278,20 @@ realTest("J-RLM-contained-port: real bubblewrap enforces filesystem, credential,
       expect(captured).not.toContain(f.secret);
       expect(captured).not.toContain(f.envSecret);
 
-      // Processes: stubborn double-forked descendant. Control first: left alone it reaches the host socket.
-      const stubbornPort = makePort(f.workspace, { hostSocket: join(f.dir, "egress.sock") });
+      // Processes: stubborn double-forked descendant. Control first: left alone it reaches the metered host.
+      const stubbornPort = makePort(f.workspace, egressConfig, binding);
       const nets = { network: { outbound: [`host-socket:${join(f.dir, "egress.sock")}`] } };
       const c2 = await open(stubbornPort, spec(f.workspace, nets));
-      egress.data.length = 0;
-      await c2.ask({ op: "stubborn", late_socket: "/run/egress.sock", delay: 1 });
+      proxyHits.data.length = 0;
+      await c2.ask({ op: "stubborn", late_socket: "FD", delay: 1 });
       await sleep(2500);
-      const controlLate = egress.data.join("").includes("LATE-FROM-DESCENDANT");
+      const controlLate = proxyHits.data.join("").includes("LATE-FROM-DESCENDANT");
       await stubbornPort.kill(c2.id, "control done");
       expect(controlLate).toBe(true);
 
-      egress.data.length = 0;
+      proxyHits.data.length = 0;
       const v = await open(stubbornPort, spec(f.workspace, nets));
-      const stub = await v.ask({ op: "stubborn", late_socket: "/run/egress.sock", delay: 5 });
+      const stub = await v.ask({ op: "stubborn", late_socket: "FD", delay: 5 });
       const vm = sandboxMembers(v.hostPid);
       const grand = nsPidToHost(vm.pids, stub.pid);
       expect(grand).toBeDefined();
@@ -299,7 +308,7 @@ realTest("J-RLM-contained-port: real bubblewrap enforces filesystem, credential,
       const launcherAlive = existsSync(`/proc/${groupPid}`);
       await sleep(6000);                          // beyond the descendant's delayed host attempt (5s)
       const survivorsLater = membersBefore.filter((pid) => alive(pid, vm.ns));
-      const lateArrived = egress.data.join("").includes("LATE-FROM-DESCENDANT");
+      const lateArrived = proxyHits.data.join("").includes("LATE-FROM-DESCENDANT");
       const exit = stubbornPort.inspect(v.id).exit as ExitRecord;
       expect(survivors).toEqual([]);
       expect(survivorsLater).toEqual([]);

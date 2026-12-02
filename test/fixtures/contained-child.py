@@ -32,6 +32,19 @@ def unix(path, payload):
     try: s.connect(path); s.sendall(payload); return "connected"
     finally: s.close()
 
+def egress(payload):
+    s = socket.socket(fileno=os.dup(5))
+    try:
+        request = {"id": "fixture", "messages": [{"role": "user", "content": payload}], "max_tokens": 1}
+        s.sendall(json.dumps(request).encode() + b"\n")
+        reply = b""
+        while b"\n" not in reply:
+            chunk = s.recv(4096)
+            if not chunk: raise RuntimeError("egress closed")
+            reply += chunk
+        return json.loads(reply)
+    finally: s.close()
+
 def flood(n):
     for _ in range(n):
         sys.stdout.write("y" * 1023 + "\n"); sys.stdout.flush()
@@ -97,7 +110,9 @@ def stubborn(late_socket, delay):
             os.write(w, str(os.getpid()).encode()); os.close(w)
             time.sleep(delay)
             if late_socket:
-                try: unix(late_socket, b"LATE-FROM-DESCENDANT")
+                try:
+                    if late_socket == "FD": egress("LATE-FROM-DESCENDANT")
+                    else: unix(late_socket, b"LATE-FROM-DESCENDANT")
                 except BaseException: pass
             time.sleep(600); os._exit(0)
         os._exit(0)
@@ -117,6 +132,7 @@ for raw in sys.stdin:
     elif op == "tcp": say(op=op, **attempt(lambda: tcp(m["host"], m["port"])))
     elif op == "udp": say(op=op, **attempt(lambda: udp(m["host"], m["port"])))
     elif op == "unix": say(op=op, **attempt(lambda: unix(m["path"], m.get("payload", "HELLO-UNIX").encode())))
+    elif op == "egress": say(op=op, **attempt(lambda: egress(m.get("payload", "HELLO"))))
     elif op == "stubborn": say(op=op, pid=stubborn(m.get("late_socket"), m.get("delay", 1.5)))
     elif op == "flood": flood(m["lines"])
     elif op == "longline": sys.stdout.write("z" * m["bytes"]); sys.stdout.flush(); say(op=op, done=True)

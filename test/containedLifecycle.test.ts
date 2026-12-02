@@ -134,3 +134,39 @@ describe("one scope per spawn owns every resource: randomized dispose and lease-
     console.log(`lifecycle property: seed ${SEED}, ${RUNS} runs, disposed-in-path ${disposed}, revoked-in-path ${revoked}, spawned ${spawnedOk}, refused ${refusedOk}, launcher processes ${started}`);
   }, 900_000);
 });
+
+test("disposing while egress attachment is pending closes its host endpoint and starts no child", async () => {
+  const { closeSync } = await import("node:fs");
+  const policy = { destination: "https://example.test/v1/chat/completions", model: "m", prices: { inputUsdPerMillion: 1, outputUsdPerMillion: 1 }, maxInputTokens: 1024, maxOutputTokens: 8, maxRequests: 4, maxRequestBytes: 1024, maxTotalBytes: 4096, maxResponseBytes: 1024 };
+  const binding = { operation: "op", limitUsd: 1, contextTokens: 1032, maxOutputTokens: 8, prices: policy.prices, route: { providerId: "p", baseURL: "https://example.test/v1", protocol: "openai-compatible" as const, model: "m" } };
+  let attached!: () => void; const started = new Promise<void>(resolve => { attached = resolve; });
+  let hostFd = -1; let closed = false;
+  const port = containedStdioSpawnPort({ ...config, hostSocket: "/unused-slot", modelEgress: policy, authorize: async () => "01ARZ3NDEKTSV4RRFFQ69G5FAV", prepareEgress: async () => ({ async attach(fd) { hostFd = fd; attached(); await new Promise<void>(() => {}); }, close() { if (hostFd >= 0) { closeSync(hostFd); hostFd = -1; } closed = true; } }) });
+  const operation = runInContainedLease({ runId: "r", reach: "host-socket", egress: binding }, () => port.spawn({ ...spec, restrictions: { network: { outbound: ["host-socket:/unused-slot"] } } } as never, { runId: "r", intentId: "i" }));
+  await started;
+  const launchesBeforeDispose = port.__debug().launcherCalls;
+  const socketLink = readlinkSync(`/proc/self/fd/${hostFd}`);
+  const refusal = operation.then(() => "spawned", error => String(error));
+  await port.dispose();
+  expect(await refusal).toContain("egress");
+  expect(closed).toBe(true);
+  expect(port.__debug().launcherCalls).toBe(launchesBeforeDispose);
+  expect(readdirSync("/proc/self/fd").some(fd => { try { return readlinkSync(`/proc/self/fd/${fd}`) === socketLink; } catch { return false; } })).toBe(false);
+});
+
+test("cancelling actual FD attachment closes the host socket and starts no workload", async () => {
+  const { prepareHostEgress } = await import("../src/capabilities/containedEgress.ts");
+  const policy = { destination: "http://127.0.0.1:12345/v1/chat/completions", model: "m", prices: { inputUsdPerMillion: 1, outputUsdPerMillion: 1 }, maxInputTokens: 1024, maxOutputTokens: 8, maxRequests: 4, maxRequestBytes: 1024, maxTotalBytes: 4096, maxResponseBytes: 1024 };
+  const binding = { operation: "op", limitUsd: 1, contextTokens: 1032, maxOutputTokens: 8, prices: policy.prices, route: { providerId: "p", baseURL: "http://127.0.0.1:12345/v1", protocol: "openai-compatible" as const, model: "m", auth: "none" as const } };
+  const service = { async readSharedState() { return { version: 0 }; }, async readProjection() { return { rows: [] }; } } as never;
+  let socketLink = ""; let disposal: Promise<void> | undefined;
+  const port = containedStdioSpawnPort({ ...config, hostSocket: "/unused-slot", modelEgress: policy, authorize: async () => "01ARZ3NDEKTSV4RRFFQ69G5FAV", prepareEgress: async (p, a, run) => { const real = await prepareHostEgress({ policy: p, admission: a, runId: run.runId, active: () => run.active, service, caller: { actor: { id: "s", kind: "system" }, tenant: "t" }, credential: async () => undefined }); return { close: () => real.close(), attach(fd, decision, digest) { socketLink = readlinkSync(`/proc/self/fd/${fd}`); return real.attach(fd, decision, digest); } }; } });
+  const before = port.__debug().launcherCalls;
+  port.__debug().onAwait = label => { if (label === "egress-attach") disposal = port.dispose(); };
+  const refusal = await runInContainedLease({ runId: "r", reach: "host-socket", egress: binding }, () => port.spawn({ ...spec, restrictions: { network: { outbound: ["host-socket:/unused-slot"] } } } as never, { runId: "r", intentId: "i" })).then(() => "spawned", error => String(error));
+  await disposal; await Bun.sleep(100);
+  expect(refusal).toContain("egress");
+  expect(port.__debug().launcherCalls - before).toBe(1); // preflight only
+  expect(socketLink).toStartWith("socket:");
+  expect(readdirSync("/proc/self/fd").some(fd => { try { return readlinkSync(`/proc/self/fd/${fd}`) === socketLink; } catch { return false; } })).toBe(false);
+});

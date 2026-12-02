@@ -117,3 +117,30 @@ describe("rlmAdmissionGuard", () => {
     await h.attempt(input(), "child-3");
   });
 });
+
+test("host-only egress binding follows the claimed run and cannot be replaced on replay", async () => {
+  const { currentEgressAdmission } = await import("../src/capabilities/rlmAdmissionGuard.ts");
+  const guard = rlmAdmissionGuard();
+  const egress = { operation: "p:rlm:r1", limitUsd: 0.5, prices: { inputUsdPerMillion: 1, outputUsdPerMillion: 2 }, route: { providerId: "approved", baseURL: "https://example.test/v1", protocol: "openai-compatible" as const, model: "m" } };
+  guard.admit({ ...admission(), egress });
+  egress.prices.inputUsdPerMillion = 99;
+  const seen: unknown[] = [];
+  const agent = guard.wrap({ id: "agent.rlm", version: "1", async run() { seen.push(currentEgressAdmission()); return {} as never; } });
+  await agent.run(input() as never, { runId: "child-1", actor: { id: PARENT, kind: "agent" } } as never);
+  expect(seen[0]).toMatchObject({ operation: "p:rlm:r1", limitUsd: 0.5, prices: { inputUsdPerMillion: 1 } });
+  expect(currentEgressAdmission()).toBeUndefined();
+  expect(() => guard.admit({ ...admission(), egress })).toThrow();
+});
+
+test("a nested admission without egress cannot inherit the caller's host binding", async () => {
+  const { currentEgressAdmission } = await import("../src/capabilities/rlmAdmissionGuard.ts");
+  const guard = rlmAdmissionGuard();
+  const outer = admission({ egress: { operation: "outer", limitUsd: 1, prices: { inputUsdPerMillion: 1, outputUsdPerMillion: 1 }, route: { providerId: "p", baseURL: "https://example.test/v1", protocol: "openai-compatible", model: "m" } } });
+  const innerInput = input({ invocationId: "p:rlm:inner" });
+  guard.admit(outer); guard.admit(admission({ invocationId: "p:rlm:inner", input: innerInput }));
+  const seen: unknown[] = [];
+  const inner = guard.wrap({ id: "inner", version: "1", async run() { seen.push(currentEgressAdmission()); return {} as never; } });
+  const parent = guard.wrap({ id: "outer", version: "1", async run() { seen.push(currentEgressAdmission()?.operation); await inner.run(innerInput as never, { runId: "child-inner", actor: { id: PARENT, kind: "agent" } } as never); return {} as never; } });
+  await parent.run(input() as never, { runId: "child-outer", actor: { id: PARENT, kind: "agent" } } as never);
+  expect(seen).toEqual(["outer", undefined]);
+});

@@ -325,3 +325,64 @@ describe("J-RLM-contained-port wiring", () => {
     } finally { await rm(f.root, { recursive: true, force: true }); }
   }, 60_000);
 });
+
+// #115: the normal governed rlm.invoke path reaches a real contained provider; its child uses fd 5.
+// The model endpoint and credential mode are local fixtures. This never contacts an external service.
+import { gatedTest } from "./support/bwrapGate.ts";
+import { realpath } from "node:fs/promises";
+import { EXPERTS_BILLING_THREAD, isBillingState } from "../src/experts/billing.ts";
+
+gatedTest({ attestation: false })("J-RLM-egress: governed server invocation reaches a metered contained child", async () => {
+  const root = await mkdtemp(join(tmpdir(), "rlm-egress-server-"));
+  const ws = join(root, "ws"); await mkdir(ws);
+  const slot = join(root, "slot.sock");
+  const listener = createNetServer(); await new Promise<void>(resolve => listener.listen(slot, resolve));
+  let upstream = 0;
+  const endpoint = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) { upstream++; const body = await request.json() as { model: string }; return Response.json({ choices: [], model: body.model }); } });
+  const baseURL = `http://127.0.0.1:${endpoint.port}/v1`;
+  const policy = { destination: `${baseURL}/chat/completions`, model: "pm-model", prices: { inputUsdPerMillion: 1, outputUsdPerMillion: 1 }, maxInputTokens: 4000, maxOutputTokens: 8, maxRequests: 2, maxRequestBytes: 4096, maxTotalBytes: 8192, maxResponseBytes: 4096 };
+  const python = await realpath("/usr/bin/python3"); const launcher = await realpath(process.env.COGNATE_BWRAP_PATH ?? Bun.which("bwrap")!);
+  const script = `import socket,json,os,sys\npid=os.fork()\nif pid:\n os.waitpid(pid,0); sys.exit(0)\ns=socket.socket(fileno=5)\ns.sendall(json.dumps({'id':'one','messages':[{'role':'user','content':'fixture request'}],'max_tokens':1}).encode()+b'\\n')\nr=b''\nwhile b'\\n' not in r:\n c=s.recv(4096)\n if not c:\n  print(json.dumps({'denied':True}),flush=True); sys.exit(0)\n r+=c\nprint(r.decode().strip(),flush=True)`;
+  await writeFile(join(ws, "child.py"), script);
+  const config: ContainedStdioPortConfig = { authorize: async () => {}, launcher: { path: launcher, sha256: createHash("sha256").update(await readFile(launcher)).digest("hex") }, executables: [{ path: python, sha256: createHash("sha256").update(await readFile(python)).digest("hex") }], workspaceRoot: ws, writableRoots: [root], hostSocket: slot, modelEgress: policy };
+  const spawnSpec = { argv: [python, "/workspace/child.py"], cwd: ws, env: {}, restrictions: { network: { outbound: [`host-socket:${slot}`] } } };
+  const profilePort = containedStdioSpawnPort(config);
+  const digest = (await profilePort.executionProfile(spawnSpec)).digest;
+  await profilePort.dispose();
+  const authority = withAuthority(config, [digest]);
+  const output: string[] = []; const views = new Map<string, InvocationView>();
+  const provider: RlmProvider = {
+    id: "fd-fixture",
+    async probe() { return { capabilities: { maxDepth: 2, contextDecomposition: true, providerInternalSubagents: false, streaming: true, isolation: "process", resultDelivery: "return", cancellation: "process", paymentMetering: "unreported" }, toolPolicy: "contained", executable: { version: "1", sha256: "a".repeat(64) } }; },
+    async invoke(_req, spawn, ctx) {
+      await Promise.all([0, 1].map(async () => {
+        const child = await spawn.spawn(spawnSpec, { intentId: ctx.runId, runId: ctx.runId });
+        await spawn.readLines(child.id, line => output.push(line));
+      }));
+      views.set(ctx.runId, { status: "completed", evidence: ["fixture:done"], payment: { currency: "money", spent: "unknown", basis: "unmeasured" }, isolation: "process", lastEventAt: new Date().toISOString(), resultRef: "fixture:result" });
+      return { runId: ctx.runId };
+    },
+    async inspect(id) { return views.get(id)!; }, async cancel() {},
+  };
+  const egressGovernance = { world: "contained-streaming", reach: { filesystem: "workspace-ro", network: "host-mediated", process: "group-kill", lifetime: "parent-death" }, evidence: "process-ledger", egress: { via: "unix-socket", destinations: [policy.destination] } } as const;
+  try {
+    await withExpertApp(responder, async t => {
+      await configureDefaultRoutes(t, { productManager: { providerId: "fd-model", baseURL, protocol: "openai-compatible", model: "pm-model" } });
+      const current = (await t.state()).experts["product-manager"]!;
+      await invoke(t, "expert.save", { expertId: "product-manager", name: current.name, specialization: current.definition.specialization, instructions: current.definition.instructions, tools: current.definition.tools, route: current.definition.route, budget: { contextTokens: 4096, maxOutputTokens: 400, maxCostUsd: 5, prices: policy.prices } });
+      cases["egress-server"] = [{ id: "egress-1", args: { purpose: "Inspect the fixture", acceptance: ["Report"], contextRefs: ["assignment"], tools: ["read"], budget: { limit: 0.004001 } } }];
+      const started = await invoke(t, "team.converse", { teamId: "cognate-team", workspaceId: t.workspaceId, message: "CASE:egress-server", requestId: "egress-server", rlmProvider: "fd-fixture" }) as { assignmentId: string };
+      await waitForAssignment(t, started.assignmentId, a => !!a.handoff && !["queued", "running", "waiting"].includes(a.status), 90_000);
+      expect(upstream).toBe(1);
+      expect(output).toHaveLength(2);
+      const replies = output.map(line => JSON.parse(line));
+      expect(replies.filter(reply => reply.id === "one")).toHaveLength(1);
+      expect(replies.filter(reply => reply.denied === true)).toHaveLength(1);
+      const ledger = await t.app.runtime.service.readSharedState({ actor: { id: "system", kind: "system" }, tenant: LOCAL_OPERATOR.tenant }, { threadId: EXPERTS_BILLING_THREAD });
+      expect(isBillingState(ledger.state)).toBe(true);
+      const entries = Object.values((ledger.state as { reservations: Record<string, { kind: string }> }).reservations).filter(e => e.kind === "rlm-egress");
+      expect(entries).toHaveLength(1);
+      expect(JSON.stringify(entries)).not.toContain("fixture request");
+    }, { rlmProviders: [{ provider, label: "fd fixture", portGovernance: egressGovernance }], ...authority.options });
+  } finally { endpoint.stop(true); await new Promise<void>(resolve => listener.close(() => resolve())); await rm(root, { recursive: true, force: true }); }
+}, 120_000);

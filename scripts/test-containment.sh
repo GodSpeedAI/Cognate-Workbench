@@ -6,6 +6,8 @@ set -uo pipefail
 files=(
   test/J-RLM-contained-port.test.ts
   test/J-RLM-contained-port-seccomp.test.ts
+  test/J-RLM-egress-bwrap.test.ts
+  test/J-RLM-contained-port-server.test.ts
   test/J-RW-contained-workspace.test.ts
   test/J-RW-AGGREGATE-CONTAINMENT.test.ts
   test/E2E-contained-workspace.test.ts

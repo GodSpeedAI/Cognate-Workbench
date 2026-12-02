@@ -98,17 +98,18 @@ describe("launch plan", () => {
     expect(launchPlanDigest({ ...p, launcher: { ...p.launcher, version: "0.13.2" } })).not.toBe(digest);
   });
 
-  test("a host socket is one exact bound path and the only network exception", async () => {
+  test("a host socket slot uses only the preconnected descriptor and seccomp", async () => {
     const sock = join(root, "egress.sock");
     const server = Bun.listen({ unix: sock, socket: { data() {} } });
     try {
       const withSocket = { ...config, hostSocket: sock };
       const p = await plan(spec({ restrictions: { network: { outbound: [`host-socket:${sock}`] } } }), withSocket);
       expect(p.restrictions.network).toBe(`host-socket:${sock}`);
-      expect(p.sandboxArgv.join(" ")).toContain("--bind-fd 5 /run/egress.sock");
+      expect(p.sandboxArgv).not.toContain("--bind-fd");
+      expect(p.sandboxArgv.join(" ")).toContain("--seccomp 7");
       expect(p.egress).toMatchObject({ path: realpathSync(sock) });
       expect(p.sandboxArgv).toContain("--unshare-all");
-      expect(p.env.SEA_EGRESS_SOCKET).toBe("/run/egress.sock");
+      expect(p.env.SEA_EGRESS_FD).toBe("5");
       expect(launchPlanDigest(p)).not.toBe(launchPlanDigest(await plan(spec(), withSocket)));
     } finally { server.stop(true); }
   });
@@ -120,7 +121,7 @@ describe("refusals happen before any spawn, with typed Cognate codes", () => {
       expect((await refusal(plan(spec({ restrictions: { network: { outbound } } })))).code).toBe("rlm-egress-uncontrolled");
     }
     const missing = join(root, "absent.sock");
-    expect((await refusal(plan(spec({ restrictions: { network: { outbound: [`host-socket:${missing}`] } } }), { ...config, hostSocket: missing }))).code).toBe("rlm-egress-uncontrolled");
+    expect((await plan(spec({ restrictions: { network: { outbound: [`host-socket:${missing}`] } } }), { ...config, hostSocket: missing })).egress?.path).toBe(missing);
   });
 
   test("restrictions the port cannot enforce are refused, never narrowed", async () => {
@@ -238,7 +239,7 @@ const okLauncherFor = async (name: string, marker2: string): Promise<{ path: str
   return { path, sha256: sha(text) };
 };
 
-describe("H1: the workspace and the egress socket are pinned, not re-resolved", () => {
+describe("H1: the workspace is pinned and the egress slot is not opened", () => {
   test("the plan records resolved path, dev and inode of the workspace; retargeting a symlinked workspace is a different plan", async () => {
     const a = join(root, "wsA"); const b = join(root, "wsB"); const link = join(root, "ws-link");
     await mkdir(a); await mkdir(b); await symlink(a, link);
@@ -273,20 +274,20 @@ describe("H1: the workspace and the egress socket are pinned, not re-resolved", 
     expect(error.reason).toMatch(/no longer the object|could not be opened/);
   });
 
-  test("a workspace or socket directory others can write to, or that the host user does not own, is refused", async () => {
+  test("an unsafe workspace is refused; an unrelated socket directory is not mounted", async () => {
     const loose = join(root, "loose-ws"); await mkdir(loose); await chmod(loose, 0o775);
     expect((await refusal(plan(spec({ cwd: loose }), { ...config, workspaceRoot: loose }))).code).toBe("rlm-containment-unavailable");
     const sockDir = join(root, "loose-sock"); await mkdir(sockDir); await chmod(sockDir, 0o777);
     const sock = join(sockDir, "e.sock");
     const server = Bun.listen({ unix: sock, socket: { data() {} } });
     try {
-      const e = await refusal(plan(spec({ restrictions: { network: { outbound: [`host-socket:${sock}`] } } }), { ...config, hostSocket: sock }));
-      expect(e.code).toBe("rlm-egress-uncontrolled");
+      const p = await plan(spec({ restrictions: { network: { outbound: [`host-socket:${sock}`] } } }), { ...config, hostSocket: sock });
+      expect(p.sandboxArgv).not.toContain("--bind-fd");
     } finally { server.stop(true); }
     expect((await refusal(plan(spec({ cwd: "/" }), { ...config, workspaceRoot: "/usr" }))).code).toBe("rlm-containment-unavailable"); // root-owned but not the dedicated workspace: cwd outside
   });
 
-  test("a symlinked host socket is resolved and recorded; retargeting it changes the plan", async () => {
+  test("retargeting the logical socket slot cannot alter the plan or grant a pathname", async () => {
     const dir = join(root, "sockdir"); await mkdir(dir);
     const real1 = join(dir, "one.sock"); const real2 = join(dir, "two.sock"); const link = join(dir, "link.sock");
     const s1 = Bun.listen({ unix: real1, socket: { data() {} } });
@@ -296,11 +297,12 @@ describe("H1: the workspace and the egress socket are pinned, not re-resolved", 
       const withSock = { ...config, hostSocket: link };
       const net = spec({ restrictions: { network: { outbound: [`host-socket:${link}`] } } });
       const first = await plan(net, withSock);
-      expect(first.egress?.path).toBe(realpathSync(real1));
+      expect(first.egress?.path).toBe(link);
       await rm(link); await symlink(real2, link);
       const second = await plan(net, withSock);
-      expect(second.egress?.path).toBe(realpathSync(real2));
-      expect(launchPlanDigest(second)).not.toBe(launchPlanDigest(first));
+      expect(second.egress?.path).toBe(link);
+      expect(launchPlanDigest(second)).toBe(launchPlanDigest(first));
+      expect(second.sandboxArgv).not.toContain("--bind-fd");
     } finally { s1.stop(true); s2.stop(true); }
   });
 });
@@ -556,7 +558,7 @@ describe("execution profile: the operator-approved, launch-independent digest (#
 });
 
 describe("delta-2: egress socket in the profile, env names that change what runs, sparse arrays", () => {
-  test("A2: the egress socket's resolved path is part of the profile; the workspace is not", async () => {
+  test("A2: the logical egress slot is part of the profile; the workspace is not", async () => {
     const lc = await okLauncherFor("d2-bwrap", join(root, "d2-ran"));
     const dir = join(root, "d2-socks"); await mkdir(dir);
     const s1 = join(dir, "one.sock"); const s2 = join(dir, "two.sock"); const link = join(dir, "link.sock");
@@ -565,9 +567,9 @@ describe("delta-2: egress socket in the profile, env names that change what runs
       await symlink(s1, link);
       const prof = async (path: string) => (await scopedPort({ ...config, launcher: lc, hostSocket: path }).plan(spec({ restrictions: { network: { outbound: [`host-socket:${path}`] } } }), ctx));
       const one = await prof(s1); const two = await prof(s2); const viaLink = await prof(link);
-      expect(one.executionProfile.mounts.egress).toEqual({ sandboxPath: "/run/egress.sock", hostPath: realpathSync(s1) });
+      expect(one.executionProfile.mounts.egress).toEqual({ descriptor: 5, hostPath: realpathSync(s1) });
       expect(one.executionProfileDigest).not.toBe(two.executionProfileDigest);        // another socket is another approval
-      expect(viaLink.executionProfileDigest).toBe(one.executionProfileDigest);        // a symlink to the same socket is the same one
+      expect(viaLink.executionProfileDigest).not.toBe(one.executionProfileDigest);     // configured role names are approved literally
       expect(JSON.stringify(one.executionProfile)).not.toContain(workspace);          // the workspace stays out
     } finally { l1.stop(true); l2.stop(true); }
   });
@@ -640,4 +642,15 @@ describe("M10: an allowlisted environment name declares the values it accepts, a
     const built = await buildLaunchPlan({ config: withEnv({ FIXTURE_FLAG: "o[nf]f?" }), spec: spec(), ctx, envKey: KEY, launcherVersion: "0.13.1" });
     expect(built.profile.envPatterns).toEqual({ FIXTURE_FLAG: "o[nf]f?" });
   });
+});
+
+test("the SEA execution profile changes with each approved model egress policy", async () => {
+  const policy = { destination: "https://approved.example/v1/chat/completions", model: "m", prices: { inputUsdPerMillion: 1, outputUsdPerMillion: 1 }, maxInputTokens: 1024, maxOutputTokens: 8, maxRequests: 2, maxRequestBytes: 1024, maxTotalBytes: 2048, maxResponseBytes: 1024 };
+  const socket = "/logical-slot";
+  const s = spec({ restrictions: { network: { outbound: [`host-socket:${socket}`] } } });
+  const profile = async (modelEgress: typeof policy) => (await buildLaunchPlan({ config: { ...config, hostSocket: socket, modelEgress }, spec: s, ctx, envKey: KEY, launcherVersion: "0.13.1" })).profileDigest;
+  const original = await profile(policy);
+  expect(await profile({ ...policy, destination: "https://other.example/v1/chat/completions" })).not.toBe(original);
+  expect(await profile({ ...policy, prices: { ...policy.prices, inputUsdPerMillion: 2 } })).not.toBe(original);
+  expect(await profile({ ...policy, maxRequests: 3 })).not.toBe(original);
 });

@@ -105,5 +105,6 @@ export function profileAuthorize(options: ProfileAuthorizeOptions): NonNullable<
     }
     const decisionId = checkProfileDecision(decision, executionProfileDigest);
     options.record?.({ executionProfileDigest, launchPlanDigest, decisionId, runId: ctx.runId, at: new Date().toISOString() });
+    return decisionId;
   };
 }

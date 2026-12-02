@@ -5,11 +5,13 @@
 // snapshots the lease into an immutable binding at spawn entry and checks `active` before authorization and immediately
 // before launch; the provider's `ctx` is used only to compare against that binding at entry.
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { EgressAdmission } from "./rlmAdmissionGuard.ts";
 
 export interface ContainedLease {
   readonly runId: string;
   /** `none`, or `host-socket` when the operator declared the provider's reach as the one host-mediated unix socket. */
   readonly reach: "none" | "host-socket";
+  readonly egress?: EgressAdmission;
   /** True while the admitted run is executing; false for ever once it has returned. */
   readonly active: boolean;
 }
@@ -17,9 +19,9 @@ export interface ContainedLease {
 const store = new AsyncLocalStorage<ContainedLease>();
 
 /** Run `fn` as the admitted child run `spec.runId`: the lease exists for exactly as long as `fn` takes, then is revoked. */
-export async function runInContainedLease<T>(spec: { readonly runId: string; readonly reach: "none" | "host-socket" }, fn: () => T): Promise<Awaited<T>> {
+export async function runInContainedLease<T>(spec: { readonly runId: string; readonly reach: "none" | "host-socket"; readonly egress?: EgressAdmission }, fn: () => T): Promise<Awaited<T>> {
   let active = true;
-  const lease: ContainedLease = Object.freeze({ runId: spec.runId, reach: spec.reach, get active() { return active; } });
+  const lease: ContainedLease = Object.freeze({ runId: spec.runId, reach: spec.reach, ...(spec.egress ? { egress: spec.egress } : {}), get active() { return active; } });
   try {
     return await store.run(lease, fn);
   } finally {
