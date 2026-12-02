@@ -74,7 +74,7 @@ export interface ContainedStdioPortConfig {
   readonly hostSocket?: string;
   readonly modelEgress?: ModelEgressPolicy;
   /** Host-composed transport; never accepted from a child request. */
-  readonly prepareEgress?: (policy: ModelEgressPolicy, admission: EgressAdmission, run: { readonly runId: string; readonly active: boolean }) => Promise<PreparedEgress>;
+  readonly prepareEgress?: (policy: ModelEgressPolicy, admission: EgressAdmission, run: { readonly runId: string; readonly active: boolean; readonly signal: AbortSignal }) => Promise<PreparedEgress>;
   readonly ceilings?: Partial<ContainedCeilings>;
   /** Longest single stdout line accepted before the sandbox is terminated. Default 65536. */
   readonly maxLineBytes?: number;

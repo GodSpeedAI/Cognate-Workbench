@@ -1,10 +1,10 @@
 # Current status
 
-**Status revision:** 72
+**Status revision:** 73
 
 **Stage:** SEA-Forge #115 local gate passed; independent review pending
 
-**Summary:** The isolated checkout contains a host-owned model-egress implementation awaiting independent review. The host attaches a socketpair before launch, uses a profile-bound destination and conservative durable accounting, and restricts egress profiles with seccomp. Direct HTTP/HTTPS transport bypasses inherited proxy settings and refuses redirects. The required local containment gate passed on pinned bubblewrap 0.12.0; the draft still needs independent review.
+**Summary:** Egress aborts when the trusted lease ends or teardown begins, and disposal waits for pending descriptor adoption to close.
 
 **Verified:** `bun run typecheck`; focused local egress, billing, guard, profile and seccomp tests; real bubblewrap 0.13.1 readiness and attachment-failure tests; the same two tests passed against the existing pinned 0.12.0 binary; one migrated containment repetition with the preattached FD; local proxy-bypass, redirect and interrupted-dispatch fixtures. The final normal server journey with direct transport passed with two concurrent contained descendants and one shared cap. `just test-containment` passed 39 tests with zero skips on the pinned 0.12.0 launcher; its log is `.tmp/containment-final.log`. The actual host FD cancellation test passed separately. After the final narrow descriptor-close hardening, pinned-launcher readiness, egress and proxy tests passed 13 tests / 47 assertions, and typecheck passed again.
 

@@ -130,3 +130,48 @@ test("a rejected FD attachment closes the descriptor exactly once", async () => 
   try { expect(replacement).toBe(fd); prepared.close(); prepared.close(); expect(() => fstatSync(replacement)).not.toThrow(); }
   finally { closeSync(replacement); }
 });
+
+test("lease termination aborts a dispatched egress request and retains its reservation", async () => {
+  const { prepareHostEgress } = await import("../src/capabilities/containedEgress.ts");
+  const { currentLease, runInContainedLease } = await import("../src/capabilities/containedRunContext.ts");
+  let version = 0; let state: unknown; let dispatch!: () => void; let interrupted = false;
+  const dispatched = new Promise<void>(resolve => { dispatch = resolve; });
+  const service = { async readSharedState() { return { version, state: structuredClone(state) }; }, async readProjection() { return { rows: [] }; }, async updateSharedState(_c: unknown, x: { update: { snapshot: unknown } }) { state = structuredClone(x.update.snapshot); version++; } } as never;
+  const policy = { destination: "https://approved.example/v1/chat/completions", model: "m", prices: { inputUsdPerMillion: 1_000_000, outputUsdPerMillion: 1_000_000 }, maxInputTokens: 512, maxOutputTokens: 1, maxRequests: 4, maxRequestBytes: 1024, maxTotalBytes: 4096, maxResponseBytes: 1024 };
+  const admission = { operation: "lease", limitUsd: 513, contextTokens: 513, maxOutputTokens: 1, prices: policy.prices, route: { providerId: "p", baseURL: "https://approved.example/v1", protocol: "openai-compatible" as const, model: "m", auth: "bearer" as const } };
+  const child = Bun.spawn(["/usr/bin/python3", "-c", `import os,json\nf=os.fdopen(3,'r+b',buffering=0); f.write(json.dumps({'id':'a','messages':[],'max_tokens':1}).encode()+b'\\n'); f.readline()`], { stdio: ["ignore", "ignore", "pipe", "socket-fd"] });
+  let prepared: Awaited<ReturnType<typeof prepareHostEgress>> | undefined;
+  try {
+    await runInContainedLease({ runId: "r", reach: "host-socket", egress: admission }, async () => {
+      const lease = currentLease()!;
+      prepared = await prepareHostEgress({ policy, admission, runId: "r", active: () => lease.active, signal: lease.signal, service, caller: { actor: { id: "s", kind: "system" }, tenant: "t" }, credential: async () => "fixture", fetch: (async (_url, init) => { dispatch(); await new Promise<void>((_resolve, reject) => init!.signal!.addEventListener("abort", () => { interrupted = true; reject(new Error("aborted")); }, { once: true })); return Response.json({}); }) as typeof fetch });
+      await prepared.attach(child.stdio[3] as number, "01ARZ3NDEKTSV4RRFFQ69G5FAV", `sha256:${"a".repeat(64)}`);
+      await dispatched;
+    });
+    expect(interrupted).toBe(true);
+    expect(Object.values((state as { reservations: Record<string, { status: string }> }).reservations)[0]!.status).toBe("reserved");
+  } finally { prepared?.close(); child.kill(); }
+});
+
+test("a late transport response after lease expiry cannot settle the reservation", async () => {
+  const { prepareHostEgress } = await import("../src/capabilities/containedEgress.ts");
+  const { currentLease, runInContainedLease } = await import("../src/capabilities/containedRunContext.ts");
+  let version = 0; let state: unknown; let dispatch!: () => void; let release!: () => void; const late = new Promise<void>(resolve => { release = resolve; });
+  const dispatched = new Promise<void>(resolve => { dispatch = resolve; });
+  const service = { async readSharedState() { return { version, state: structuredClone(state) }; }, async readProjection() { return { rows: [] }; }, async updateSharedState(_c: unknown, x: { update: { snapshot: unknown } }) { state = structuredClone(x.update.snapshot); version++; } } as never;
+  const policy = { destination: "https://approved.example/v1/chat/completions", model: "m", prices: { inputUsdPerMillion: 1_000_000, outputUsdPerMillion: 1_000_000 }, maxInputTokens: 512, maxOutputTokens: 1, maxRequests: 4, maxRequestBytes: 1024, maxTotalBytes: 4096, maxResponseBytes: 1024 };
+  const admission = { operation: "lease", limitUsd: 513, contextTokens: 513, maxOutputTokens: 1, prices: policy.prices, route: { providerId: "p", baseURL: "https://approved.example/v1", protocol: "openai-compatible" as const, model: "m", auth: "bearer" as const } };
+  const child = Bun.spawn(["/usr/bin/python3", "-c", `import os,json\nf=os.fdopen(3,'r+b',buffering=0); f.write(json.dumps({'id':'a','messages':[],'max_tokens':1}).encode()+b'\\n'); f.readline()`], { stdio: ["ignore", "ignore", "pipe", "socket-fd"] });
+  let prepared: Awaited<ReturnType<typeof prepareHostEgress>> | undefined;
+  try {
+    await runInContainedLease({ runId: "r", reach: "host-socket", egress: admission }, async () => {
+      const lease = currentLease()!;
+      prepared = await prepareHostEgress({ policy, admission, runId: "r", active: () => lease.active, signal: lease.signal, service, caller: { actor: { id: "s", kind: "system" }, tenant: "t" }, credential: async () => "fixture", fetch: (async () => { dispatch(); await late; return Response.json({}); }) as unknown as typeof fetch });
+      await prepared.attach(child.stdio[3] as number, "01ARZ3NDEKTSV4RRFFQ69G5FAV", `sha256:${"a".repeat(64)}`);
+      await dispatched;
+    });
+    release();
+    await Bun.sleep(20);
+    expect(Object.values((state as { reservations: Record<string, { status: string }> }).reservations)[0]!.status).toBe("reserved");
+  } finally { prepared?.close(); child.kill(); }
+});

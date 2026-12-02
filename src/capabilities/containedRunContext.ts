@@ -14,6 +14,7 @@ export interface ContainedLease {
   readonly egress?: EgressAdmission;
   /** True while the admitted run is executing; false for ever once it has returned. */
   readonly active: boolean;
+  readonly signal: AbortSignal;
 }
 
 const store = new AsyncLocalStorage<ContainedLease>();
@@ -21,11 +22,13 @@ const store = new AsyncLocalStorage<ContainedLease>();
 /** Run `fn` as the admitted child run `spec.runId`: the lease exists for exactly as long as `fn` takes, then is revoked. */
 export async function runInContainedLease<T>(spec: { readonly runId: string; readonly reach: "none" | "host-socket"; readonly egress?: EgressAdmission }, fn: () => T): Promise<Awaited<T>> {
   let active = true;
-  const lease: ContainedLease = Object.freeze({ runId: spec.runId, reach: spec.reach, ...(spec.egress ? { egress: spec.egress } : {}), get active() { return active; } });
+  const lifetime = new AbortController();
+  const lease: ContainedLease = Object.freeze({ signal: lifetime.signal, runId: spec.runId, reach: spec.reach, ...(spec.egress ? { egress: spec.egress } : {}), get active() { return active; } });
   try {
     return await store.run(lease, fn);
   } finally {
     active = false;
+    lifetime.abort();
   }
 }
 

@@ -164,9 +164,45 @@ test("cancelling actual FD attachment closes the host socket and starts no workl
   const before = port.__debug().launcherCalls;
   port.__debug().onAwait = label => { if (label === "egress-attach") disposal = port.dispose(); };
   const refusal = await runInContainedLease({ runId: "r", reach: "host-socket", egress: binding }, () => port.spawn({ ...spec, restrictions: { network: { outbound: ["host-socket:/unused-slot"] } } } as never, { runId: "r", intentId: "i" })).then(() => "spawned", error => String(error));
-  await disposal; await Bun.sleep(100);
+  await disposal;
   expect(refusal).toContain("egress");
   expect(port.__debug().launcherCalls - before).toBe(1); // preflight only
   expect(socketLink).toStartWith("socket:");
   expect(readdirSync("/proc/self/fd").some(fd => { try { return readlinkSync(`/proc/self/fd/${fd}`) === socketLink; } catch { return false; } })).toBe(false);
+});
+
+test("dispose waits for pending attachment owner to finish closing its descriptor", async () => {
+  const { closeSync } = await import("node:fs");
+  const policy = { destination: "https://example.test/v1/chat/completions", model: "m", prices: { inputUsdPerMillion: 1, outputUsdPerMillion: 1 }, maxInputTokens: 1024, maxOutputTokens: 8, maxRequests: 4, maxRequestBytes: 1024, maxTotalBytes: 4096, maxResponseBytes: 1024 };
+  const binding = { operation: "op", limitUsd: 1, contextTokens: 1032, maxOutputTokens: 8, prices: policy.prices, route: { providerId: "p", baseURL: "https://example.test/v1", protocol: "openai-compatible" as const, model: "m" } };
+  let attached!: () => void; const started = new Promise<void>(resolve => { attached = resolve; });
+  let finish!: () => void; const adoption = new Promise<void>(resolve => { finish = resolve; });
+  let fd = -1; let closed = false;
+  const port = containedStdioSpawnPort({ ...config, hostSocket: "/unused-slot", modelEgress: policy, authorize: async () => "01ARZ3NDEKTSV4RRFFQ69G5FAV", prepareEgress: async () => ({ async attach(host) { fd = host; attached(); await adoption; }, close() { return adoption.then(() => { if (!closed) { closeSync(fd); closed = true; } }); } }) });
+  const operation = runInContainedLease({ runId: "r", reach: "host-socket", egress: binding }, () => port.spawn({ ...spec, restrictions: { network: { outbound: ["host-socket:/unused-slot"] } } } as never, { runId: "r", intentId: "i" })).catch(() => undefined);
+  await Promise.race([started, operation.then(() => { throw new Error("spawn ended before attachment"); })]);
+  let disposed = false; const stopping = port.dispose().then(() => { disposed = true; });
+  await Bun.sleep(10);
+  expect(disposed).toBe(false);
+  finish(); await stopping; await operation;
+  expect(closed).toBe(true);
+});
+
+test("kill revokes live egress before its first asynchronous teardown step", async () => {
+  const { closeSync } = await import("node:fs");
+  const launcher = join(root, "bin", "slow-bwrap");
+  const script = '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "bubblewrap 0.13.1"; exit 0; fi\ncase " $* " in *" --args "*) exec sleep 60;; *) exit 0;; esac\n';
+  await writeFile(launcher, script); await chmod(launcher, 0o755);
+  const policy = { destination: "https://example.test/v1/chat/completions", model: "m", prices: { inputUsdPerMillion: 1, outputUsdPerMillion: 1 }, maxInputTokens: 1024, maxOutputTokens: 8, maxRequests: 4, maxRequestBytes: 1024, maxTotalBytes: 4096, maxResponseBytes: 1024 };
+  const binding = { operation: "op", limitUsd: 1, contextTokens: 1032, maxOutputTokens: 8, prices: policy.prices, route: { providerId: "p", baseURL: "https://example.test/v1", protocol: "openai-compatible" as const, model: "m" } };
+  let closed = false;
+  const port = containedStdioSpawnPort({ ...config, launcher: { path: launcher, sha256: sha(script) }, hostSocket: "/unused-slot", modelEgress: policy, authorize: async () => "01ARZ3NDEKTSV4RRFFQ69G5FAV", prepareEgress: async () => ({ async attach(fd) { closeSync(fd); }, close() { closed = true; } }) });
+  try {
+    await runInContainedLease({ runId: "r", reach: "host-socket", egress: binding }, async () => {
+      const { id } = await port.spawn({ ...spec, restrictions: { network: { outbound: ["host-socket:/unused-slot"] } } } as never, { runId: "r", intentId: "i" });
+      const stopping = port.kill(id, "test");
+      expect(closed).toBe(true);
+      await stopping;
+    });
+  } finally { await port.dispose(); }
 });

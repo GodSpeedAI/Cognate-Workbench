@@ -75,7 +75,7 @@ import { billingSpend, EXPERTS_BILLING_THREAD, isBillingState, parseBillingPrice
 
 export interface PreparedEgress {
   attach(fd: number, decisionRef: string, profileDigest: string): Promise<void>;
-  close(): void;
+  close(): void | Promise<void>;
 }
 
 /** All configuration and credentials come from the host; no child-supplied route reaches fetch. */
@@ -84,6 +84,7 @@ export async function prepareHostEgress(input: {
   readonly admission: EgressAdmission;
   readonly runId: string;
   readonly active: () => boolean;
+  readonly signal?: AbortSignal;
   readonly service: RuntimeService;
   readonly caller: Caller;
   readonly credential: (providerId: string) => Promise<string | null | undefined>;
@@ -113,9 +114,23 @@ export async function prepareHostEgress(input: {
   if (!input.active()) throw new Error("Egress admission ended");
   let closed = false;
   let socket: Bun.Socket | undefined;
+  let socketClosed!: () => void;
+  const closedSocket = new Promise<void>(resolve => { socketClosed = resolve; });
   const abort = new AbortController();
+  let attachment: Promise<void> | undefined;
+  const revoke = (): void => {
+    if (closed) return;
+    closed = true;
+    abort.abort();
+    socket?.end();
+    input.signal?.removeEventListener("abort", revoke);
+  };
+  input.signal?.addEventListener("abort", revoke, { once: true });
+  if (input.signal?.aborted) revoke();
   return {
-    async attach(fd, decisionRef, profileDigest) {
+    attach(fd, decisionRef, profileDigest) {
+      if (attachment) throw new Error("Egress attachment already started");
+      attachment = (async () => {
       const identity = fstatSync(fd, { bigint: true });
       const closeIfOwned = (): void => { try { const current = fstatSync(fd, { bigint: true }); if (current.dev === identity.dev && current.ino === identity.ino && current.mode === identity.mode) closeSync(fd); } catch { /* already closed */ } };
       if (closed || !input.active()) { closeIfOwned(); throw new Error("Egress admission ended"); }
@@ -131,13 +146,19 @@ export async function prepareHostEgress(input: {
           if (closed || !input.active()) throw new Error("Egress admission ended");
           const headers: Record<string, string> = { "content-type": "application/json" };
           if (credential) headers.authorization = `Bearer ${credential}`;
-          if (!input.fetch) return directModelRequest(policy.destination, headers, JSON.stringify(body), policy.maxResponseBytes, abort.signal);
+          if (!input.fetch) {
+            const result = await directModelRequest(policy.destination, headers, JSON.stringify(body), policy.maxResponseBytes, abort.signal);
+            if (closed || !input.active()) throw new Error("Egress admission ended");
+            return result;
+          }
           const response = await input.fetch(policy.destination, { method: "POST", headers, body: JSON.stringify(body), redirect: "error", signal: abort.signal });
+          if (closed || !input.active()) throw new Error("Egress admission ended");
           if (!response.ok || !response.body) throw new Error("Model request failed");
           const reader = response.body.getReader(); const chunks: Uint8Array[] = []; let length = 0;
           try {
             for (;;) { const part = await reader.read(); if (part.done) break; length += part.value.byteLength; if (length > policy.maxResponseBytes) throw new Error("Model response too large"); chunks.push(part.value); }
           } finally { reader.releaseLock(); }
+          if (closed || !input.active()) throw new Error("Egress admission ended");
           return JSON.parse(Buffer.concat(chunks).toString("utf8"));
         },
       });
@@ -163,10 +184,15 @@ export async function prepareHostEgress(input: {
           if (pending.length > policy.maxRequestBytes) s.end();
         },
         error(s) { s.end(); },
-        close() { closed = true; abort.abort(); },
+        close() { revoke(); socketClosed(); },
       } }); } catch (error) { closeIfOwned(); throw error; }
       if (closed || !input.active()) { socket.end(); throw new Error("Egress admission ended"); }
+      })();
+      return attachment;
     },
-    close() { if (!closed) { closed = true; abort.abort(); socket?.end(); } },
+    close() {
+      revoke();
+      return attachment?.then(async () => { if (socket) await closedSocket; }, async () => { if (socket) await closedSocket; });
+    },
   };
 }

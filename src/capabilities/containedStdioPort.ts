@@ -93,6 +93,7 @@ interface Live {
   readonly plan: LaunchPlan;
   readonly digest: string;
   readonly proc: ReturnType<typeof Bun.spawn>;
+  readonly egress?: import("./containedEgress.ts").PreparedEgress;
   readonly lines: string[];
   sink: ((line: string) => void) | undefined;
   stdoutDone: Promise<void>;
@@ -150,6 +151,20 @@ export function containedStdioSpawnPort(config: ContainedStdioPortConfig): Conta
   if (typeof config.authorize !== "function") throw new Error("contained port: an authorize hook is required; a contained spawn is never launched without an authority decision");
   validateConfig(config);
   const live = new Map<string, Live>();
+  const egressSessions = new Set<import("./containedEgress.ts").PreparedEgress>();
+  const egressClosures = new WeakMap<import("./containedEgress.ts").PreparedEgress, Promise<void>>();
+  const pendingEgressClosures = new Set<Promise<void>>();
+  const closeEgress = (session: import("./containedEgress.ts").PreparedEgress): void => {
+    if (egressClosures.has(session)) return;
+    // close() revokes synchronously; its promise settles after pending FD adoption closes.
+    let close: void | Promise<void>;
+    try { close = session.close(); } catch (error) { close = Promise.reject(error); }
+    const done = Promise.resolve(close).finally(() => { egressSessions.delete(session); });
+    // Observe immediately; disposal still receives the rejection and cannot claim closure.
+    void done.then(() => { pendingEgressClosures.delete(done); }, () => {});
+    pendingEgressClosures.add(done);
+    egressClosures.set(session, done);
+  };
   const finished = new Map<string, Live>();
   const envKey = randomBytes(32);
   let preflighted = false;
@@ -267,6 +282,7 @@ export function containedStdioSpawnPort(config: ContainedStdioPortConfig): Conta
   }
 
   async function teardown(item: Live, why: { reason: ExitReason; detail?: string }): Promise<void> {
+    if (item.egress) closeEgress(item.egress);
     if (item.exit) return;
     item.requested ??= why;
     if (item.timer) clearTimeout(item.timer);
@@ -326,10 +342,11 @@ export function containedStdioSpawnPort(config: ContainedStdioPortConfig): Conta
       if (!run.egress || !first.profile.modelEgress || !cfg.prepareEgress) throw refuse("rlm-egress-uncontrolled", "the host metered egress proxy or its admitted binding is unavailable");
       const prepare = cfg.prepareEgress;
       const preparing = Promise.resolve().then(() => prepare(first.profile.modelEgress!, run.egress!, run));
-      preparing.then(value => { if (scope.cancelled) value.close(); }, () => {});
+      preparing.then(value => { if (scope.cancelled) closeEgress(value); }, () => {});
       try { prepared = await scope.guard("egress-prepare", preparing); }
       catch { throw refuse("rlm-egress-uncontrolled", "the host metered egress proxy could not be prepared"); }
-      preparedOwner = scope.own(() => prepared!.close());
+      egressSessions.add(prepared);
+      preparedOwner = scope.own(() => closeEgress(prepared!));
     }
     // The decision comes first. No sandbox of any kind (the namespace preflight included) starts before SEA-Forge allows (review M5).
     if (!run.active) throw refuse("rlm-containment-unavailable", `the lease of run ${run.runId} ended before the authority was asked`);
@@ -370,7 +387,7 @@ export function containedStdioSpawnPort(config: ContainedStdioPortConfig): Conta
     const digest = first.digest;
     const id = randomUUID();
     const item: Live = {
-      id, owner: { intentId: ctx.intentId, runId: ctx.runId }, plan: built, digest, proc, lines: [], sink: undefined, stderr: "", outputBytes: 0, requested: undefined, exit: undefined, timer: undefined, nsInode: undefined,
+      id, owner: { intentId: ctx.intentId, runId: ctx.runId }, plan: built, digest, proc, egress: prepared, lines: [], sink: undefined, stderr: "", outputBytes: 0, requested: undefined, exit: undefined, timer: undefined, nsInode: undefined,
       stdoutDone: Promise.resolve(), stderrDone: Promise.resolve(),
       done: undefined as unknown as Promise<ExitRecord>,
     };
@@ -402,7 +419,7 @@ export function containedStdioSpawnPort(config: ContainedStdioPortConfig): Conta
     item.timer = setTimeout(() => stop("wall-clock"), built.ceilings.wallSeconds * 1000);
     (item as { done: Promise<ExitRecord> }).done = (async () => {
       const code = await proc.exited;
-      prepared?.close();
+      if (prepared) closeEgress(prepared);
       launcher.close();
       item.nsInode ??= await sandboxNamespace(proc.pid); // usually gone with the launcher; then the namespace stays unknown
       if (item.timer) clearTimeout(item.timer);
@@ -481,9 +498,11 @@ export function containedStdioSpawnPort(config: ContainedStdioPortConfig): Conta
     },
     async dispose() {
       gate.close();                                  // FIRST statement, synchronous: from here no launch can begin, by construction
+      for (const session of [...egressSessions]) closeEgress(session);
       for (const scope of [...scopes]) scope.cancel(disposed());   // every spawn stops at whatever await it is at, and its scope closes what it owns
       await Promise.allSettled([...pending]); // a spawn that already reached Bun.spawn is in `live` by now, so it is torn down below
       await Promise.all([...live.values()].map(async (item) => { await teardown(item, { reason: "killed", detail: "dispose" }); await item.done; }));
+      await Promise.all([...pendingEgressClosures]);
     },
   };
   return port;
