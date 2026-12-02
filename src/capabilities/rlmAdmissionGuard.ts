@@ -22,6 +22,7 @@ import type { BillingPrices } from "../experts/billing.ts";
 
 export interface EgressAdmission {
   readonly operation: string;
+  readonly root: { readonly key: string; readonly limitUsd: number; readonly lineage: string };
   readonly limitUsd: number;
   readonly contextTokens?: number;
   readonly maxOutputTokens?: number;
@@ -68,7 +69,7 @@ export function rlmAdmissionGuard(options: { readonly ttlMs?: number; readonly n
       }
       const route = invocation.egress ? structuredClone(invocation.egress.route) : undefined;
       if (route?.prices) Object.freeze(route.prices);
-      const binding = invocation.egress && route ? Object.freeze({ ...invocation.egress, prices: Object.freeze({ ...invocation.egress.prices }), route: Object.freeze(route) }) : undefined;
+      const binding = invocation.egress && route ? Object.freeze({ ...invocation.egress, root: Object.freeze({ ...invocation.egress.root }), prices: Object.freeze({ ...invocation.egress.prices }), route: Object.freeze(route) }) : undefined;
       const entry: Entry = { digest, principal: invocation.principal, armedAt: now(), egressDigest, ...(binding ? { egress: binding } : {}) };
       admitted.delete(invocation.invocationId);
       admitted.set(invocation.invocationId, entry);

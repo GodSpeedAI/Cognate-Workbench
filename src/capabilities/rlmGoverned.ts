@@ -232,9 +232,34 @@ export function governedRlmComponent(options: GovernedRlmOptions): Component {
         throw refuse("rlm-invocation-ambiguous", `request ${requestId} was already used for different parameters; use a new request id for a different task`);
       }
     }
+    let rootBinding: { key: string; limitUsd: number; lineage: string } | undefined;
+    if (entry.portGovernance?.reach.network === "host-mediated") {
+      const seen = new Set<string>();
+      const lineage: string[] = [];
+      const initial = state.assignments[parent.id];
+      if (!initial || initial.attempt !== parent.attempt) throw refuse("rlm-budget-unverifiable", "the assignment lineage is unavailable");
+      let current: Assignment = initial;
+      const conversationId = parent.conversationId;
+      while (true) {
+        if (!current.id || seen.has(current.id) || current.conversationId !== conversationId || current.execution.assignmentId !== current.id || current.execution.conversationId !== conversationId || !Number.isSafeInteger(current.attempt) || current.attempt < 1 || !Number.isSafeInteger(current.depth) || current.depth < 0) throw refuse("rlm-budget-unverifiable", "the assignment lineage is invalid");
+        seen.add(current.id);
+        lineage.unshift(`${current.id}:${current.attempt}`);
+        if (current.parentId === null) {
+          if (current.depth !== 0 || (current.parentAttempt !== null && current.parentAttempt !== undefined)) throw refuse("rlm-budget-unverifiable", "the root assignment lineage is invalid");
+          break;
+        }
+        const ancestor: Assignment | undefined = state.assignments[current.parentId];
+        if (!ancestor || !Number.isSafeInteger(current.parentAttempt) || current.parentAttempt !== ancestor.attempt || current.depth !== ancestor.depth + 1) throw refuse("rlm-budget-unverifiable", "the assignment parent attempt is unavailable or stale");
+        current = ancestor;
+      }
+      const rootLimit = current.execution.budget?.maxCostUsd;
+      if (typeof rootLimit !== "number" || !Number.isFinite(rootLimit) || rootLimit <= 0) throw refuse("rlm-budget-unverifiable", "the root assignment has no verifiable cost ceiling");
+      rootBinding = { key: `sha256:${createHash("sha256").update(JSON.stringify(["workbench-egress-root-v1", tenant, current.id, current.attempt])).digest("hex")}`, limitUsd: rootLimit, lineage: JSON.stringify(lineage) };
+    }
+
     // The exact child input Cognate's rlm.invoke derives from `derived`, so a guard can refuse any other.
     const disarm = options.onAdmit?.({ invocationId, input: { invocationId, providerId: selected, runId, depth: derived.parent.depth + 1, maxDepth: derived.parent.maxDepth, task: derived.task, authority: derived.authority, budget: derived.budget, ...(derived.caseContext ? { caseContext: derived.caseContext } : {}) }, principal: parentView.startedBy,
-      ...(entry.portGovernance?.reach.network === "host-mediated" ? { egress: { operation: `sha256:${createHash("sha256").update(invocationId).digest("hex")}`, limitUsd: asked, prices: budget.prices, route: parent.execution.route, ...(budget.contextTokens !== undefined ? { contextTokens: budget.contextTokens } : {}), ...(budget.maxOutputTokens !== undefined ? { maxOutputTokens: budget.maxOutputTokens } : {}) } } : {}),
+      ...(entry.portGovernance?.reach.network === "host-mediated" ? { egress: { operation: `sha256:${createHash("sha256").update(invocationId).digest("hex")}`, root: rootBinding!, limitUsd: asked, prices: budget.prices, route: parent.execution.route, ...(budget.contextTokens !== undefined ? { contextTokens: budget.contextTokens } : {}), ...(budget.maxOutputTokens !== undefined ? { maxOutputTokens: budget.maxOutputTokens } : {}) } } : {}),
     });
     let admitted: { invocationId: string; runId: string; status: string };
     try {

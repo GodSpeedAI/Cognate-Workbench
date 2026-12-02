@@ -40,8 +40,14 @@ the connection; it never switches to another route. Providers are responsible fo
 writes and correlating replies. Existing externally supplied RLM providers must implement this
 protocol; the Workbench does not automatically adapt their child executables.
 
-Before forwarding, the billing ledger atomically checks and records the operation's cumulative
-request count, bytes and conservative spend. The entry records the destination, body digest,
+Before forwarding, the billing ledger atomically checks and records both the invocation's and its
+root Assignment attempt's cumulative request count, bytes and conservative spend. The host derives
+the root from the trusted Assignment parent chain, checks each parent attempt and conversation, and
+refuses incomplete or inconsistent lineage. The root cost ceiling comes from the root Assignment's
+frozen budget. The first committed reservation pins its request and byte limits from the approved
+policy in the same ledger CAS; later reservations must match those limits. No charge occurs before
+that reservation. Existing egress records without a root binding fail closed; ordinary legacy
+billing records remain readable. The entry records the destination, body digest,
 byte count, profile digest and committed SEA decision reference, but not the body or credential.
 A received response is settled at the full conservative amount before it is returned. Failed or
 interrupted dispatches remain reserved; ordinary model invocation evidence cannot settle them.

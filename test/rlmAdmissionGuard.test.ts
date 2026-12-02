@@ -121,7 +121,7 @@ describe("rlmAdmissionGuard", () => {
 test("host-only egress binding follows the claimed run and cannot be replaced on replay", async () => {
   const { currentEgressAdmission } = await import("../src/capabilities/rlmAdmissionGuard.ts");
   const guard = rlmAdmissionGuard();
-  const egress = { operation: "p:rlm:r1", limitUsd: 0.5, prices: { inputUsdPerMillion: 1, outputUsdPerMillion: 2 }, route: { providerId: "approved", baseURL: "https://example.test/v1", protocol: "openai-compatible" as const, model: "m" } };
+  const egress = { root: { key: `sha256:${"c".repeat(64)}`, limitUsd: 5, lineage: "root:1" }, operation: "p:rlm:r1", limitUsd: 0.5, prices: { inputUsdPerMillion: 1, outputUsdPerMillion: 2 }, route: { providerId: "approved", baseURL: "https://example.test/v1", protocol: "openai-compatible" as const, model: "m" } };
   guard.admit({ ...admission(), egress });
   egress.prices.inputUsdPerMillion = 99;
   const seen: unknown[] = [];
@@ -135,7 +135,7 @@ test("host-only egress binding follows the claimed run and cannot be replaced on
 test("a nested admission without egress cannot inherit the caller's host binding", async () => {
   const { currentEgressAdmission } = await import("../src/capabilities/rlmAdmissionGuard.ts");
   const guard = rlmAdmissionGuard();
-  const outer = admission({ egress: { operation: "outer", limitUsd: 1, prices: { inputUsdPerMillion: 1, outputUsdPerMillion: 1 }, route: { providerId: "p", baseURL: "https://example.test/v1", protocol: "openai-compatible", model: "m" } } });
+  const outer = admission({ egress: { root: { key: `sha256:${"c".repeat(64)}`, limitUsd: 5, lineage: "root:1" }, operation: "outer", limitUsd: 1, prices: { inputUsdPerMillion: 1, outputUsdPerMillion: 1 }, route: { providerId: "p", baseURL: "https://example.test/v1", protocol: "openai-compatible", model: "m" } } });
   const innerInput = input({ invocationId: "p:rlm:inner" });
   guard.admit(outer); guard.admit(admission({ invocationId: "p:rlm:inner", input: innerInput }));
   const seen: unknown[] = [];

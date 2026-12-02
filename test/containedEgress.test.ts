@@ -38,7 +38,7 @@ test("preconnected child receives only host-routed metered model access", async 
     async readProjection() { return { rows: [] }; },
   } as never;
   const policy = { destination: "https://approved.example/v1/chat/completions", model: "m", prices: { inputUsdPerMillion: 1_000_000, outputUsdPerMillion: 1_000_000 }, maxInputTokens: 512, maxOutputTokens: 1, maxRequests: 4, maxRequestBytes: 1024, maxTotalBytes: 4096, maxResponseBytes: 1024 };
-  const admission = { operation: "op", limitUsd: 513, contextTokens: 513, maxOutputTokens: 1, prices: policy.prices, route: { providerId: "p", baseURL: "https://approved.example/v1", protocol: "openai-compatible" as const, model: "m", auth: "bearer" as const } };
+  const admission = { root: { key: `sha256:${"c".repeat(64)}`, limitUsd: 10000, lineage: "root:1" }, operation: "op", limitUsd: 513, contextTokens: 513, maxOutputTokens: 1, prices: policy.prices, route: { providerId: "p", baseURL: "https://approved.example/v1", protocol: "openai-compatible" as const, model: "m", auth: "bearer" as const } };
   const prepared = await prepareHostEgress({ policy, admission, runId: "child", active: () => true, service, caller: { actor: { id: "s", kind: "system" }, tenant: "t" }, credential: async () => "fixture-secret", fetch: (async (url, init) => { calls.push({ url: String(url), auth: new Headers(init?.headers).get("authorization"), body: JSON.parse(String(init?.body)) }); return Response.json({ choices: [] }); }) as typeof fetch });
   const python = `import os,json\nf=os.fdopen(3,'r+b',buffering=0)\nr=json.dumps({'id':'a','messages':[{'role':'user','content':'hello'}],'max_tokens':1}).encode()+b'\\n'\nf.write(r); print(f.readline().decode().strip(),flush=True); f.write(r); print('EOF:'+str(f.readline()==b''),flush=True)`;
   const child = Bun.spawn(["/usr/bin/python3", "-c", python], { stdio: ["ignore", "pipe", "pipe", "socket-fd"] });
@@ -72,7 +72,7 @@ test("interruption after dispatch leaves conservative spend reserved and unavail
   const service = { async readSharedState() { return { version, state: structuredClone(state) }; }, async readProjection() { return { rows: [] }; }, async updateSharedState(_c: unknown, x: { update: { snapshot: unknown } }) { state = structuredClone(x.update.snapshot); version++; } } as never;
   const caller = { actor: { id: "s", kind: "system" as const }, tenant: "t" };
   const policy = { destination: "https://approved.example/v1/chat/completions", model: "m", prices: { inputUsdPerMillion: 1_000_000, outputUsdPerMillion: 1_000_000 }, maxInputTokens: 512, maxOutputTokens: 1, maxRequests: 4, maxRequestBytes: 1024, maxTotalBytes: 4096, maxResponseBytes: 1024 };
-  const admission = { operation: "uncertain", limitUsd: 513, contextTokens: 513, maxOutputTokens: 1, prices: policy.prices, route: { providerId: "p", baseURL: "https://approved.example/v1", protocol: "openai-compatible" as const, model: "m", auth: "bearer" as const } };
+  const admission = { root: { key: `sha256:${"c".repeat(64)}`, limitUsd: 10000, lineage: "root:1" }, operation: "uncertain", limitUsd: 513, contextTokens: 513, maxOutputTokens: 1, prices: policy.prices, route: { providerId: "p", baseURL: "https://approved.example/v1", protocol: "openai-compatible" as const, model: "m", auth: "bearer" as const } };
   const prepared = await prepareHostEgress({ policy, admission, runId: "r", active: () => true, service, caller, credential: async () => "fixture", fetch: (async (_url, init) => { dispatched(); await new Promise<void>((_resolve, reject) => init!.signal!.addEventListener("abort", () => reject(new Error("interrupted")), { once: true })); return Response.json({}); }) as typeof fetch });
   const script = `import os,json\nf=os.fdopen(3,'r+b',buffering=0); f.write(json.dumps({'id':'a','messages':[],'max_tokens':1}).encode()+b'\\n'); f.readline()`;
   const child = Bun.spawn(["/usr/bin/python3", "-c", script], { stdio: ["ignore", "ignore", "pipe", "socket-fd"] });
@@ -82,14 +82,14 @@ test("interruption after dispatch leaves conservative spend reserved and unavail
     prepared.close(); await child.exited;
     const first = Object.values((state as { reservations: Record<string, { status: string }> }).reservations)[0]!;
     expect(first.status).toBe("reserved");
-    await expect(reserveEgressCall(service, caller, { id: "rlm-egress:uncertain:second", operation: "uncertain", lineage: "descendant", runId: "r2", limitUsd: 513, profileDigest: `sha256:${"a".repeat(64)}`, decisionRef: "01ARZ3NDEKTSV4RRFFQ69G5FAV", destination: policy.destination, bodyDigest: `sha256:${"b".repeat(64)}`, model: "m", prices: policy.prices, inputTokens: 512, reservedOutputTokens: 1, requestBytes: 1, maxRequests: 4, maxTotalBytes: 4096 })).rejects.toThrow();
+    await expect(reserveEgressCall(service, caller, { id: "rlm-egress:uncertain:second", operation: "uncertain", lineage: "descendant", root: { key: `sha256:${"c".repeat(64)}`, limitUsd: 10000, maxRequests: 4, maxTotalBytes: 4096 }, runId: "r2", limitUsd: 513, profileDigest: `sha256:${"a".repeat(64)}`, decisionRef: "01ARZ3NDEKTSV4RRFFQ69G5FAV", destination: policy.destination, bodyDigest: `sha256:${"b".repeat(64)}`, model: "m", prices: policy.prices, inputTokens: 512, reservedOutputTokens: 1, requestBytes: 1, maxRequests: 4, maxTotalBytes: 4096 })).rejects.toThrow();
   } finally { prepared.close(); child.kill(); }
 });
 
 test("preflight rejects policy bounds exceeding the frozen context or output budget", async () => {
   const { prepareHostEgress } = await import("../src/capabilities/containedEgress.ts");
   const policy = { destination: "https://approved.example/v1/chat/completions", model: "m", prices: { inputUsdPerMillion: 1, outputUsdPerMillion: 1 }, maxInputTokens: 512, maxOutputTokens: 10, maxRequests: 2, maxRequestBytes: 1024, maxTotalBytes: 2048, maxResponseBytes: 1024 };
-  const base = { operation: "op", limitUsd: 1, contextTokens: 521, maxOutputTokens: 10, prices: policy.prices, route: { providerId: "p", baseURL: "https://approved.example/v1", protocol: "openai-compatible" as const, model: "m", auth: "none" as const } };
+  const base = { root: { key: `sha256:${"c".repeat(64)}`, limitUsd: 10000, lineage: "root:1" }, operation: "op", limitUsd: 1, contextTokens: 521, maxOutputTokens: 10, prices: policy.prices, route: { providerId: "p", baseURL: "https://approved.example/v1", protocol: "openai-compatible" as const, model: "m", auth: "none" as const } };
   const service = { async readSharedState() { return { version: 0 }; }, async readProjection() { return { rows: [] }; } } as never;
   const options = { policy, admission: base, runId: "r", active: () => true, service, caller: { actor: { id: "s", kind: "system" as const }, tenant: "t" }, credential: async () => undefined };
   await expect(prepareHostEgress(options)).rejects.toThrow();
@@ -101,7 +101,7 @@ test("preflight rejects policy bounds exceeding the frozen context or output bud
 test("preflight fails closed when a global ceiling has unknown prior spend", async () => {
   const { prepareHostEgress } = await import("../src/capabilities/containedEgress.ts");
   const policy = { destination: "https://approved.example/v1/chat/completions", model: "m", prices: { inputUsdPerMillion: 1, outputUsdPerMillion: 1 }, maxInputTokens: 512, maxOutputTokens: 10, maxRequests: 2, maxRequestBytes: 1024, maxTotalBytes: 2048, maxResponseBytes: 1024 };
-  const admission = { operation: "op", limitUsd: 1, contextTokens: 522, maxOutputTokens: 10, prices: policy.prices, route: { providerId: "p", baseURL: "https://approved.example/v1", protocol: "openai-compatible" as const, model: "m", auth: "none" as const } };
+  const admission = { root: { key: `sha256:${"c".repeat(64)}`, limitUsd: 10000, lineage: "root:1" }, operation: "op", limitUsd: 1, contextTokens: 522, maxOutputTokens: 10, prices: policy.prices, route: { providerId: "p", baseURL: "https://approved.example/v1", protocol: "openai-compatible" as const, model: "m", auth: "none" as const } };
   const unknown = { id: "old", kind: "expert-model", prices: null, status: "reserved", sessionId: null };
   const service = { async readSharedState() { return { version: 1, state: { schema: 1, reservations: { old: unknown } } }; }, async readProjection() { return { rows: [{ key: "current", value: { spending: { globalUsd: 10 } } }] }; } } as never;
   await expect(prepareHostEgress({ policy, admission, runId: "r", active: () => true, service, caller: { actor: { id: "s", kind: "system" }, tenant: "t" }, credential: async () => undefined })).rejects.toThrow(/global spend/);
@@ -110,7 +110,7 @@ test("preflight fails closed when a global ceiling has unknown prior spend", asy
 test("preflight refuses an unusable credential without exposing it", async () => {
   const { prepareHostEgress } = await import("../src/capabilities/containedEgress.ts");
   const policy = { destination: "https://approved.example/v1/chat/completions", model: "m", prices: { inputUsdPerMillion: 1, outputUsdPerMillion: 1 }, maxInputTokens: 512, maxOutputTokens: 10, maxRequests: 2, maxRequestBytes: 1024, maxTotalBytes: 2048, maxResponseBytes: 1024 };
-  const admission = { operation: "op", limitUsd: 1, contextTokens: 522, maxOutputTokens: 10, prices: policy.prices, route: { providerId: "p", baseURL: "https://approved.example/v1", protocol: "openai-compatible" as const, model: "m", auth: "bearer" as const } };
+  const admission = { root: { key: `sha256:${"c".repeat(64)}`, limitUsd: 10000, lineage: "root:1" }, operation: "op", limitUsd: 1, contextTokens: 522, maxOutputTokens: 10, prices: policy.prices, route: { providerId: "p", baseURL: "https://approved.example/v1", protocol: "openai-compatible" as const, model: "m", auth: "bearer" as const } };
   const service = { async readSharedState() { throw new Error("must not reach ledger"); } } as never;
   try { await prepareHostEgress({ policy, admission, runId: "r", active: () => true, service, caller: { actor: { id: "s", kind: "system" }, tenant: "t" }, credential: async () => "fixture\nsecret" }); throw new Error("expected refusal"); }
   catch (error) { expect(String(error)).toContain("unusable"); expect(String(error)).not.toContain("fixture"); }
@@ -120,7 +120,7 @@ test("a rejected FD attachment closes the descriptor exactly once", async () => 
   const { openSync, fstatSync, closeSync } = await import("node:fs");
   const { prepareHostEgress } = await import("../src/capabilities/containedEgress.ts");
   const policy = { destination: "http://127.0.0.1:12345/v1/chat/completions", model: "m", prices: { inputUsdPerMillion: 1, outputUsdPerMillion: 1 }, maxInputTokens: 512, maxOutputTokens: 1, maxRequests: 1, maxRequestBytes: 1024, maxTotalBytes: 1024, maxResponseBytes: 1024 };
-  const admission = { operation: "op", limitUsd: 1, contextTokens: 513, maxOutputTokens: 1, prices: policy.prices, route: { providerId: "p", baseURL: "http://127.0.0.1:12345/v1", protocol: "openai-compatible" as const, model: "m" } };
+  const admission = { root: { key: `sha256:${"c".repeat(64)}`, limitUsd: 10000, lineage: "root:1" }, operation: "op", limitUsd: 1, contextTokens: 513, maxOutputTokens: 1, prices: policy.prices, route: { providerId: "p", baseURL: "http://127.0.0.1:12345/v1", protocol: "openai-compatible" as const, model: "m" } };
   const service = { async readSharedState() { return { version: 0 }; }, async readProjection() { return { rows: [] }; } } as never;
   const prepared = await prepareHostEgress({ policy, admission, runId: "r", active: () => true, service, caller: { actor: { id: "s", kind: "system" }, tenant: "t" }, credential: async () => undefined });
   const fd = openSync("/dev/null", "r");
