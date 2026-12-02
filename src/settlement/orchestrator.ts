@@ -178,7 +178,7 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
         let result: { type: string; payload: Json };
         try {
           const verified = await requestReceipt(options.receiptRelay, op, options.authority.service, options.authority.timeoutMs);
-          result = { type: SETTLEMENT_RECORDED, payload: { ...base, operationId: op.operationId, capability: op.capability, status: verified.status, final: true, ...facts, ...governedSettlement(verified.ledgerEntry), ledgerEntry: verified.ledgerEntry, receiptProjection: verified.receipt as Json } };
+          result = { type: SETTLEMENT_RECORDED, payload: { ...base, operationId: op.operationId, worldRef: op.worldRef, decisionEnvelopeId: op.decisionEnvelopeId, capability: op.capability, status: verified.status, final: true, ...facts, ...governedSettlement(verified.ledgerEntry), ledgerEntry: verified.ledgerEntry, receiptProjection: verified.receipt as Json } };
         } catch {
           result = { type: SETTLEMENT_RECORDED, payload: { ...base, operationId: op.operationId, capability: op.capability, status: "refused", final: false, ...facts, ...governedSettlement(null), reason: "SEA receipt outcome is ambiguous; automatic retry is disabled" } };
         }

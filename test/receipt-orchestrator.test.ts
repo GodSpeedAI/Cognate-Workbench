@@ -35,7 +35,7 @@ test("dedicated receipt is recorded once and survives a legacy-mode replay", asy
   await dedicated.settleRun(runId);
   expect(seen).toEqual(["evidence", "dedicated"]);
   expect(recorded).toHaveLength(1);
-  expect(recorded[0]!.payload).toMatchObject({ operationId: "op", status: "settled", final: true, receiptRef: "01LEDGER", receiptProjection: { issuer: "sea-forge-authority" } });
+  expect(recorded[0]!.payload).toMatchObject({ operationId: "op", worldRef: world, decisionEnvelopeId: "env-authority_decision-op", status: "settled", final: true, receiptRef: "01LEDGER", receiptProjection: { issuer: "sea-forge-authority" } });
   await createSettlementOrchestrator(options as never).settleRun(runId);
   expect(seen).toEqual(["evidence", "dedicated"]);
 });

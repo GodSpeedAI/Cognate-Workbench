@@ -1,12 +1,14 @@
 # Current status
 
-**Status revision:** 68
+**Status revision:** 69
 
 **Stage:** CognitiveOS #117: dedicated receipt adapter
 
-**Summary:** Workbench routes dedicated SEA settlement receipts through a host-configured relay and pins the first-send mode durably per operation.
+**Summary:** Dedicated receipt events record the admitted world and decision references for independent provenance validation.
 
 **Verified:**
+
+- Receipt orchestrator fixture failed before the change and passed 2/2 afterward.
 
 - Receipt relay and mode-admission fixtures: 6 passed; Workbench typecheck passed.
 - Synthetic legacy settlement provenance: 1 passed outside the managed sandbox.
