@@ -19,6 +19,7 @@ import { RLM_AGENT_ID, RLM_CAPABILITIES } from "@godspeedai/cognate-runtime-api"
 import type { ContainedStdioPortConfig } from "../src/capabilities/containedLaunch.ts";
 import { containedStdioSpawnPort } from "../src/capabilities/containedStdioPort.ts";
 import { CONTAINED_SPAWN_CAPABILITY, type ProfileAuthority } from "../src/capabilities/containedProfileAuthority.ts";
+import { EGRESS_PROTOCOL_VERSION } from "../src/capabilities/rlmGoverned.ts";
 import { LOCAL_OPERATOR } from "../src/server.ts";
 import { collaborationResponder, configureDefaultRoutes, invoke, waitForAssignment, withExpertApp, type FakeResponder } from "./expert-helpers.ts";
 
@@ -79,7 +80,7 @@ function withAuthority(config: ContainedStdioPortConfig, allowed: readonly strin
     resources.push(operation.kind === "capability" ? operation.request.capability.id : "");
     const digest = String(operation.kind === "capability" ? operation.claims?.execution_profile_digest ?? "" : "");
     asked.push(digest);
-    return allowed.includes(digest) ? { disposition: "boundary" as const, reason: "ok", constraints: [{ type: "execution_profile", value: digest }], decisionRef: "01HZX3Q7M9K2N4P6R8T0VWXYZ1" } : { disposition: "deny" as const, reason: "no profile rule" };
+    return allowed.includes(digest) ? { disposition: "boundary" as const, reason: "ok", constraints: [{ type: "execution_profile", value: digest }], decisionRef: "01HZX3Q7M9K2N4P6R8T0VWXYZ1", ledgerEntry: "01HZX3Q7M9K2N4P6R8T0VWXYZ1" } as never : { disposition: "deny" as const, reason: "no profile rule" };
   } };
   const { authorize: _unused, ...port } = config;
   return { options: { rlmContainedPort: port, rlmProfileAuthority: { authority, worldRef: `world:t@sha256:${"a".repeat(64)}` } }, asked, resources };
@@ -383,6 +384,6 @@ gatedTest({ attestation: false })("J-RLM-egress: governed server invocation reac
       const entries = Object.values((ledger.state as { reservations: Record<string, { kind: string }> }).reservations).filter(e => e.kind === "rlm-egress");
       expect(entries).toHaveLength(1);
       expect(JSON.stringify(entries)).not.toContain("fixture request");
-    }, { rlmProviders: [{ provider, label: "fd fixture", portGovernance: egressGovernance }], ...authority.options });
+    }, { rlmProviders: [{ provider, label: "fd fixture", portGovernance: egressGovernance, egressProtocol: EGRESS_PROTOCOL_VERSION }], ...authority.options });
   } finally { endpoint.stop(true); await new Promise<void>(resolve => listener.close(() => resolve())); await rm(root, { recursive: true, force: true }); }
 }, 120_000);

@@ -111,7 +111,7 @@ import { workspacePathComponent } from "./capabilities/workspacePath.ts";
 import { toolCapabilitiesComponent } from "./capabilities/tools.ts";
 import { planStateComponent } from "./capabilities/planState.ts";
 import { subagentStartComponent } from "./capabilities/subagentStart.ts";
-import { governedRlmComponent } from "./capabilities/rlmGoverned.ts";
+import { governedRlmComponent, type WorkbenchRlmProviderRegistration } from "./capabilities/rlmGoverned.ts";
 import { onboardingDismissComponent } from "./capabilities/onboardingDismiss.ts";
 import { settingsChangeComponent } from "./capabilities/settingsChange.ts";
 import { sessionArchiveComponent } from "./capabilities/sessionArchive.ts";
@@ -212,7 +212,7 @@ export interface ServerOptions {
   /** J-RLM-CHILD-RUN: the recursive child-run providers this host registers. Trusted host configuration,
    *  never a request; the default is empty, which leaves ordinary execution unchanged. Without
    *  `rlmContainedPort` no spawn port is registered, so a provider that needs one, containment or egress is refused. */
-  readonly rlmProviders?: readonly RlmProviderRegistration[];
+  readonly rlmProviders?: readonly WorkbenchRlmProviderRegistration[];
   /** SEA-Forge #114: trusted host configuration for the contained bubblewrap `StdioSpawnPort`. Absent
    *  (the default) keeps Cognate's `unavailableSpawnPort()`: providers that need a port stay refused. */
   readonly rlmContainedPort?: Omit<ContainedStdioPortConfig, "authorize" | "prepareEgress">;

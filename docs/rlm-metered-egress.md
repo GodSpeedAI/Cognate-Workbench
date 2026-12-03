@@ -38,7 +38,9 @@ sets `stream` to false. A successful response is one JSON line of the form
 `{"id":"request-1","result":{...}}`. A malformed, unbounded, exhausted or failed request closes
 the connection; it never switches to another route. Providers are responsible for framing their
 writes and correlating replies. Existing externally supplied RLM providers must implement this
-protocol; the Workbench does not automatically adapt their child executables.
+protocol (`egressProtocol: "host-fd-v1"` in provider registration); unversioned or incompatible
+host-mediated providers are refused before launch, and the Workbench does not automatically adapt
+their child executables.
 
 Before forwarding, the billing ledger atomically checks and records both the invocation's and its
 root Assignment attempt's cumulative request count, bytes and conservative spend. The host derives

@@ -42,8 +42,12 @@ const NOT_A_PARENT = /requires a registered Expert run|Untrusted or inactive Exp
 
 const refuse = (code: RlmRefusalCode, reason: string): RlmRefusedError => new RlmRefusedError(code, reason);
 
+/** Explicit host-mediated egress protocol version required of contained providers. */
+export const EGRESS_PROTOCOL_VERSION = "host-fd-v1";
+export type WorkbenchRlmProviderRegistration = RlmProviderRegistration & { readonly egressProtocol?: string };
+
 /** Why this host cannot run a provider, from its probed facts and operator-declared port governance. */
-export function providerRefusal(entry: RlmProviderRegistration, facts: Awaited<ReturnType<RlmProviderRegistration["provider"]["probe"]>>, containedPort = false): { code: RlmRefusalCode; reason: string } | undefined {
+export function providerRefusal(entry: WorkbenchRlmProviderRegistration, facts: Awaited<ReturnType<RlmProviderRegistration["provider"]["probe"]>>, containedPort = false): { code: RlmRefusalCode; reason: string } | undefined {
   if (entry.availability?.status === "unavailable") return { code: "rlm-provider-unavailable", reason: `provider ${entry.provider.id} is ${entry.availability.reason ?? "unavailable"}` };
   const governance = entry.portGovernance;
   if (containedPort) {
@@ -55,6 +59,12 @@ export function providerRefusal(entry: RlmProviderRegistration, facts: Awaited<R
     const reach = governance.reach.network;
     if (reach !== "none" && !(reach === "host-mediated" && governance.egress?.via === "unix-socket")) {
       return { code: "rlm-egress-uncontrolled", reason: `provider declares ${reach} network reach; the contained port allows only none or one host unix socket` };
+    }
+    if (reach === "host-mediated") {
+      const protocol = entry.egressProtocol ?? (governance.egress as { protocol?: unknown } | undefined)?.protocol;
+      if (protocol !== EGRESS_PROTOCOL_VERSION) {
+        return { code: "rlm-egress-uncontrolled", reason: `provider ${entry.provider.id} uses incompatible or unversioned egress protocol (required: ${EGRESS_PROTOCOL_VERSION})` };
+      }
     }
     return undefined;
   }
@@ -257,9 +267,10 @@ export function governedRlmComponent(options: GovernedRlmOptions): Component {
       rootBinding = { key: `sha256:${createHash("sha256").update(JSON.stringify(["workbench-egress-root-v1", tenant, current.id, current.attempt])).digest("hex")}`, limitUsd: rootLimit, lineage: JSON.stringify(lineage) };
     }
 
+    const sessionId = typeof (parentView.input as { sessionId?: unknown } | undefined)?.sessionId === "string" && (parentView.input as { sessionId: string }).sessionId ? (parentView.input as { sessionId: string }).sessionId : undefined;
     // The exact child input Cognate's rlm.invoke derives from `derived`, so a guard can refuse any other.
     const disarm = options.onAdmit?.({ invocationId, input: { invocationId, providerId: selected, runId, depth: derived.parent.depth + 1, maxDepth: derived.parent.maxDepth, task: derived.task, authority: derived.authority, budget: derived.budget, ...(derived.caseContext ? { caseContext: derived.caseContext } : {}) }, principal: parentView.startedBy,
-      ...(entry.portGovernance?.reach.network === "host-mediated" ? { egress: { operation: `sha256:${createHash("sha256").update(invocationId).digest("hex")}`, root: rootBinding!, limitUsd: asked, prices: budget.prices, route: parent.execution.route, ...(budget.contextTokens !== undefined ? { contextTokens: budget.contextTokens } : {}), ...(budget.maxOutputTokens !== undefined ? { maxOutputTokens: budget.maxOutputTokens } : {}) } } : {}),
+      ...(entry.portGovernance?.reach.network === "host-mediated" ? { egress: { operation: `sha256:${createHash("sha256").update(invocationId).digest("hex")}`, root: rootBinding!, ...(sessionId ? { sessionId } : {}), limitUsd: asked, prices: budget.prices, route: parent.execution.route, ...(budget.contextTokens !== undefined ? { contextTokens: budget.contextTokens } : {}), ...(budget.maxOutputTokens !== undefined ? { maxOutputTokens: budget.maxOutputTokens } : {}) } } : {}),
     });
     let admitted: { invocationId: string; runId: string; status: string };
     try {

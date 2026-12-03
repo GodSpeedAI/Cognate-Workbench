@@ -11,8 +11,8 @@ SEA_FORGE_VERSION=0.5.0
 SEA_FORGE_SHA256=381d565376d20fb43caa214f75e0454d80074ca8784263b53f4824673accfed5   # sea-forge-0.5.0-x86_64-unknown-linux-gnu.tar.gz
 REALITYTRACE_VERSION=0.5.0
 REALITYTRACE_SHA256=305745eeb6ecc944c8a5927fa9852e510a98a68937be40c4c2ba8596a3a97366   # realitytrace-0.5.0-x86_64-unknown-linux-gnu.tar.gz
-DOMAINFORGE_VERSION=0.22.0                                                              # the stack lockstep (test/support/domainforge.ts)
-DOMAINFORGE_SHA256=0a976877346c4032245225c1b0bcac559100ad1f51fe7e06293e7a13e8c42b1d   # domainforge-0.22.0-x86_64-unknown-linux-gnu.tar.gz
+DOMAINFORGE_VERSION=0.23.0                                                              # the stack lockstep (test/support/domainforge.ts)
+DOMAINFORGE_SHA256=d3cfa34b3ca10dafefabcf5175af68fdd05fea33912ee562b6f5dbfc6761c114   # domainforge-0.23.0-x86_64-unknown-linux-gnu.tar.gz
 SWE_SEED_REV=737f0b344591cd13a4f9008e652b02285223e0d9
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

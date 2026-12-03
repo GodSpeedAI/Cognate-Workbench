@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { RLM_CAPABILITIES } from "@godspeedai/cognate-runtime-api";
 import { createRlmRegistry } from "@godspeedai/cognate-runtime-bun";
-import { governedRlmComponent } from "../src/capabilities/rlmGoverned.ts";
+import { EGRESS_PROTOCOL_VERSION, governedRlmComponent } from "../src/capabilities/rlmGoverned.ts";
 import { reserveEgressCall } from "../src/experts/billing.ts";
 
 const prices = { inputUsdPerMillion: 1_000_000, outputUsdPerMillion: 1_000_000 };
@@ -21,7 +21,7 @@ test("different governed assignment runs bind admissions to one durable root cap
   const assignments: Record<string, any> = { root, child };
   const experts = { service, caller: () => ({ tenant: "tenant", actor: { id: "host", kind: "system" } }), invocation: async (ctx: { runId: string }) => ctx.runId === "run-root" ? root : child, state: async () => ({ assignments, teams: {} }) };
   const registry = createRlmRegistry();
-  registry.register({ provider: { id: "p", probe: async () => ({}) } as never, label: "p", portGovernance: { world: "contained-streaming", reach: { network: "host-mediated" }, egress: { via: "unix-socket" } } as never });
+  registry.register({ provider: { id: "p", probe: async () => ({}) } as never, label: "p", portGovernance: { world: "contained-streaming", reach: { network: "host-mediated" }, egress: { via: "unix-socket" } } as never, egressProtocol: EGRESS_PROTOCOL_VERSION } as never);
   const admissions: any[] = [];
   const handlers = new Map<string, any>();
   const base = { id: "rlm", provides: [{ id: RLM_CAPABILITIES.invoke, version: "1" }], activate(fiber: any) { fiber.provide(this.provides[0], async () => ({ invocationId: "child", runId: "child", status: "running" })); } };
@@ -44,4 +44,13 @@ test("different governed assignment runs bind admissions to one durable root cap
     assignments.child = corrupt;
     await expect(invoke({ requestId: "bad", task: { purpose: "test" }, budget: { limit: 1 } }, { runId: "run-child", tenant: "tenant", actor: { id: "agent", kind: "agent" } })).rejects.toThrow();
   }
+});
+
+test("host-mediated egress providers require explicit compatible egressProtocol before launch", async () => {
+  const { EGRESS_PROTOCOL_VERSION, providerRefusal } = await import("../src/capabilities/rlmGoverned.ts");
+  const probe = { capabilities: { maxDepth: 2, contextDecomposition: true, providerInternalSubagents: false, streaming: true, isolation: "process", resultDelivery: "return", cancellation: "process", paymentMetering: "unreported" }, toolPolicy: "contained", executable: { version: "1", sha256: "a".repeat(64) } } as const;
+  const legacy = { provider: { id: "legacy", probe: async () => probe } as never, label: "legacy", portGovernance: { world: "contained-streaming", reach: { filesystem: "workspace-ro", network: "host-mediated", process: "group-kill", lifetime: "parent-death" }, evidence: "process-ledger", egress: { via: "unix-socket", destinations: ["https://example.test/v1"] } } as const };
+  expect(providerRefusal(legacy, probe, true)?.code).toBe("rlm-egress-uncontrolled");
+  expect(providerRefusal({ ...legacy, egressProtocol: "socket-path-v0" } as never, probe, true)?.code).toBe("rlm-egress-uncontrolled");
+  expect(providerRefusal({ ...legacy, egressProtocol: EGRESS_PROTOCOL_VERSION } as never, probe, true)).toBeUndefined();
 });

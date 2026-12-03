@@ -73,11 +73,10 @@ export function checkProfileDecision(decision: unknown, executionProfileDigest: 
     matching += 1;
   }
   if (matching !== 1) throw unauthorized(matching === 0 ? "the decision carries no execution_profile constraint" : "the decision carries more than one execution_profile constraint");
-  // The evidence is an allow SEA-Forge COMMITTED before spawn: its ledger entry (Cognate's `decisionRef`). An envelope id alone is not it.
-  // TODO(cognate ledgerEntry): Cognate folds decisionRef as `ledger_entry ?? decision_id`, so a reply with only a decision_id looks like a
-  // ledger entry. Until the typed decision exposes `ledgerEntry` separately, the ULID shape is the interim proof.
-  if (typeof decision.decisionRef !== "string" || !LEDGER_ENTRY.test(decision.decisionRef)) throw unauthorized("the decision carries no ledger entry");
-  return decision.decisionRef;
+  // The evidence is an allow SEA-Forge COMMITTED before spawn: the distinct `ledgerEntry` emitted by
+  // Cognate's `SeaForgeAuthority` (PR #96 `GovernanceDecision.ledgerEntry`). `decisionRef` can fall back to `decision_id`, so never accept it.
+  if (typeof decision.ledgerEntry !== "string" || !LEDGER_ENTRY.test(decision.ledgerEntry)) throw unauthorized("the decision carries no ledger entry");
+  return decision.ledgerEntry;
 }
 
 /**

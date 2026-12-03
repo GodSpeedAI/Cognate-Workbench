@@ -150,28 +150,29 @@ describe("#116: the hook's own checks (no socket needed)", () => {
   const run = (hook: ReturnType<typeof profileAuthorize>, planDigest: string, claimed: string) => hook(plan(planDigest), "sha256:" + "0".repeat(64), ctx, claimed);
 
   test("returns the committed profile decision for host-owned egress binding", async () => {
-    const hook = stub({ disposition: "boundary", decisionRef: ULID, constraints: [{ type: "execution_profile", value: D }] });
+    const hook = stub({ disposition: "boundary", ledgerEntry: ULID, constraints: [{ type: "execution_profile", value: D }] });
     expect(await run(hook, D, D)).toBe(ULID);
   });
 
   test("a plan that does not embed the digest being authorized refuses without asking SEA-Forge", async () => {
     let asked = 0;
-    const hook = profileAuthorize({ authority: { decide: async () => { asked += 1; return { disposition: "boundary", reason: "", decisionRef: ULID, constraints: [{ type: "execution_profile", value: D }] }; } }, worldRef: WORLD, actor: { id: "s", kind: "system" }, tenant: "t" });
+    const hook = profileAuthorize({ authority: { decide: async () => { asked += 1; return { disposition: "boundary", reason: "", decisionRef: ULID, ledgerEntry: ULID, constraints: [{ type: "execution_profile", value: D }] } as never; } }, worldRef: WORLD, actor: { id: "s", kind: "system" }, tenant: "t" });
     expect((await refused(run(hook, `sha256:${"f".repeat(64)}`, D))).reason).toContain("does not embed");
     expect(asked).toBe(0);
   });
 
   test("malformed digests, a missing world reference and malformed decisions refuse", async () => {
     expect((await refused(run(stub(null), "bad", "bad"))).reason).toContain("malformed");
-    const noWorld = profileAuthorize({ authority: { decide: async () => ({ disposition: "boundary", reason: "", decisionRef: ULID, constraints: [{ type: "execution_profile", value: D }] }) }, worldRef: undefined, actor: { id: "s", kind: "system" }, tenant: "t" });
+    const noWorld = profileAuthorize({ authority: { decide: async () => ({ disposition: "boundary", reason: "", decisionRef: ULID, ledgerEntry: ULID, constraints: [{ type: "execution_profile", value: D }] } as never) }, worldRef: undefined, actor: { id: "s", kind: "system" }, tenant: "t" });
     expect((await refused(run(noWorld, D, D))).reason).toContain("world reference");
     for (const bad of [null, "boundary", 7, {}, { disposition: 5 }, { disposition: "boundary" }, { disposition: "boundary", constraints: "x" }, { disposition: "boundary", constraints: [null] }, { disposition: "boundary", constraints: [{ type: "execution_profile" }] }]) {
       await refused(run(stub(bad), D, D));
     }
     expect(() => checkProfileDecision({ disposition: "boundary", constraints: [{ type: "execution_profile", value: D }] }, D)).toThrow(/no ledger entry/);
     expect(() => checkProfileDecision({ disposition: "boundary", decisionRef: "auth_01", constraints: [{ type: "execution_profile", value: D }] }, D)).toThrow(/no ledger entry/); // a decision id is not a ULID ledger entry (H1)
+    expect(() => checkProfileDecision({ disposition: "boundary", decisionRef: ULID, constraints: [{ type: "execution_profile", value: D }] }, D)).toThrow(/no ledger entry/); // decisionRef fallback is not proof of a committed ledger entry
     expect(() => checkProfileDecision({ disposition: "boundary", decisionRef: "", authority: { decisionEnvelopeId: "env-1" }, constraints: [{ type: "execution_profile", value: D }] }, D)).toThrow(/no ledger entry/);
-    expect(checkProfileDecision({ disposition: "boundary", decisionRef: ULID, constraints: [{ type: "execution_profile", value: D }] }, D)).toBe(ULID);
+    expect(checkProfileDecision({ disposition: "boundary", decisionRef: "auth_01", ledgerEntry: ULID, constraints: [{ type: "execution_profile", value: D }] }, D)).toBe(ULID);
   });
 
   test("a thrown client error refuses", async () => {
@@ -211,7 +212,7 @@ describe("#116 delta-1: the launch is its own policy target, started only after 
     const held = new Promise<void>((resolve) => { release = resolve; });
     const askedAt = new Promise<void>((resolve) => { asked = resolve; });
     const profile = (await scopedPort(config).executionProfile(spec)).digest;   // measured first: building a port runs the launcher once for its version
-    const authority = { decide: async () => { asked(); await held; return { disposition: "boundary" as const, reason: "ok", decisionRef: ULID, constraints: [{ type: "execution_profile", value: profile }] }; } };
+    const authority = { decide: async () => { asked(); await held; return { disposition: "boundary" as const, reason: "ok", decisionRef: ULID, ledgerEntry: ULID, constraints: [{ type: "execution_profile", value: profile }] } as never; } };
     const port = scopedPort({ ...config, authorize: profileAuthorize({ authority, worldRef: WORLD, actor: { id: "s", kind: "system" }, tenant: "t" }) });
     await quiesce();
     const before = await everyLaunch();

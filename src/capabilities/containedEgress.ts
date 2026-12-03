@@ -10,12 +10,14 @@ export interface EgressRequestAccounting {
   readonly requestBytes: number;
   readonly bodyDigest: string;
 }
+class UndispatchedEgressError extends Error {}
+
 interface EgressProcessorOptions {
   readonly model: string;
   readonly maxInputTokens: number;
   readonly maxOutputTokens: number;
   readonly maxRequestBytes: number;
-  readonly reserve: (request: EgressRequestAccounting) => Promise<void | (() => Promise<void>)>;
+  readonly reserve: (request: EgressRequestAccounting) => Promise<void | (() => Promise<void>) | { settle: () => Promise<void>; release?: () => Promise<void> }>;
   readonly forward: (body: { readonly model: string; readonly messages: readonly { readonly role: string; readonly content: string }[]; readonly max_tokens: number; readonly stream: false }) => Promise<unknown>;
 }
 
@@ -42,8 +44,16 @@ export function createEgressProcessor(options: EgressProcessorOptions): (line: s
     // The operator-approved model's maxInputTokens bounds all input, including envelope overhead.
     // A byte-per-token ceiling with an extra envelope allowance rejects oversized requests before booking.
     if (Buffer.byteLength(encoded) + 256 > maxInputTokens) throw new Error("Egress input exceeds the approved token bound");
-    const settle = await reserve({ inputTokens: maxInputTokens, reservedOutputTokens: body.max_tokens, requestBytes: Buffer.byteLength(encoded), bodyDigest: `sha256:${createHash("sha256").update(encoded).digest("hex")}` });
-    const result = await forward(body);
+    const booked = await reserve({ inputTokens: maxInputTokens, reservedOutputTokens: body.max_tokens, requestBytes: Buffer.byteLength(encoded), bodyDigest: `sha256:${createHash("sha256").update(encoded).digest("hex")}` });
+    const settle = typeof booked === "function" ? booked : booked?.settle;
+    const release = typeof booked === "function" ? undefined : booked?.release;
+    let result: unknown;
+    try {
+      result = await forward(body);
+    } catch (error) {
+      if (error instanceof UndispatchedEgressError) await release?.().catch(() => {});
+      throw error;
+    }
     if (settle) await settle();
     return { id: request.id, result };
   };
@@ -71,7 +81,7 @@ import { closeSync, fstatSync } from "node:fs";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import type { ModelEgressPolicy } from "./containedLaunch.ts";
 import type { EgressAdmission } from "./rlmAdmissionGuard.ts";
-import { billingSpend, EXPERTS_BILLING_THREAD, isBillingState, parseBillingPrices, readSpendingCeilings, reserveEgressCall, settleEgressCall } from "../experts/billing.ts";
+import { billingSpend, EXPERTS_BILLING_THREAD, isBillingState, parseBillingPrices, readSpendingCeilings, releaseEgressCall, reserveEgressCall, settleEgressCall } from "../experts/billing.ts";
 
 export interface PreparedEgress {
   attach(fd: number, decisionRef: string, profileDigest: string): Promise<void>;
@@ -111,6 +121,7 @@ export async function prepareHostEgress(input: {
   if (ledger.version !== 0 && !isBillingState(ledger.state)) throw new Error("Egress billing ledger is unavailable");
   const ceilings = await readSpendingCeilings(input.service, input.caller);
   if (ceilings?.globalUsd !== undefined && ledger.version !== 0 && isBillingState(ledger.state) && billingSpend(ledger.state).unknownPriceCount > 0) throw new Error("Egress billing cannot establish global spend");
+  if (ceilings?.sessionUsd !== undefined && input.admission.sessionId && ledger.version !== 0 && isBillingState(ledger.state) && billingSpend(ledger.state).unknownSessionCount.has(input.admission.sessionId)) throw new Error("Egress billing cannot establish session spend");
   if (!input.active()) throw new Error("Egress admission ended");
   let closed = false;
   let socket: Bun.Socket | undefined;
@@ -138,12 +149,19 @@ export async function prepareHostEgress(input: {
         reserve: async request => {
           if (closed || !input.active()) throw new Error("Egress admission ended");
           const id = `rlm-egress:${input.admission.operation}:${randomUUID()}`;
-          await reserveEgressCall(input.service, input.caller, { id, operation: input.admission.operation, lineage: input.admission.root.lineage, root: { key: input.admission.root.key, limitUsd: input.admission.root.limitUsd, maxRequests: policy.maxRequests, maxTotalBytes: policy.maxTotalBytes }, runId: input.runId, limitUsd: input.admission.limitUsd, prices: policy.prices, model: policy.model, destination: policy.destination, profileDigest, decisionRef, maxRequests: policy.maxRequests, maxTotalBytes: policy.maxTotalBytes, ...request }, await readSpendingCeilings(input.service, input.caller));
-          if (closed || !input.active()) throw new Error("Egress admission ended");
-          return async () => { await settleEgressCall(input.service, input.caller, id); };
+          await reserveEgressCall(input.service, input.caller, { id, operation: input.admission.operation, lineage: input.admission.root.lineage, root: { key: input.admission.root.key, limitUsd: input.admission.root.limitUsd, maxRequests: policy.maxRequests, maxTotalBytes: policy.maxTotalBytes }, ...(input.admission.sessionId ? { sessionId: input.admission.sessionId } : {}), runId: input.runId, limitUsd: input.admission.limitUsd, prices: policy.prices, model: policy.model, destination: policy.destination, profileDigest, decisionRef, maxRequests: policy.maxRequests, maxTotalBytes: policy.maxTotalBytes, ...request }, await readSpendingCeilings(input.service, input.caller));
+          const release = async () => { await releaseEgressCall(input.service, input.caller, id, "host-proven no-dispatch: egress admission ended before dispatch"); };
+          if (closed || !input.active()) {
+            await release().catch(() => {});
+            throw new Error("Egress admission ended");
+          }
+          return {
+            settle: async () => { await settleEgressCall(input.service, input.caller, id); },
+            release,
+          };
         },
         forward: async body => {
-          if (closed || !input.active()) throw new Error("Egress admission ended");
+          if (closed || !input.active()) throw new UndispatchedEgressError("Egress admission ended");
           const headers: Record<string, string> = { "content-type": "application/json" };
           if (credential) headers.authorization = `Bearer ${credential}`;
           if (!input.fetch) {
@@ -162,31 +180,45 @@ export async function prepareHostEgress(input: {
           return JSON.parse(Buffer.concat(chunks).toString("utf8"));
         },
       });
+      const UTF8 = new TextDecoder("utf-8", { fatal: true });
+      const maxQueue = Math.min(policy.maxRequests, 16);
+      const fail = (s: Bun.Socket): void => { revoke(); s.end(); };
       let pending = Buffer.alloc(0); let inFlight = 0;
       // Bun 1.4 declares FdSocketOptions but omits its connect overload; the runtime supports it.
       const connectFd = Bun.connect as unknown as (options: Bun.FdSocketOptions) => Promise<Bun.Socket>;
       try { socket = await connectFd({ fd, socket: {
         data(s, data) {
-          // Bound host-side buffering even when a child sends many requests without reading replies.
-          if (pending.length + data.byteLength > policy.maxRequestBytes * 2 + 2) { s.end(); return; }
-          pending = Buffer.concat([pending, Buffer.from(data)]);
-          if (pending.length > policy.maxRequestBytes + 1 && !pending.includes(10)) { s.end(); return; }
-          let index: number;
-          while ((index = pending.indexOf(10)) >= 0) {
-            const line = pending.subarray(0, index); pending = pending.subarray(index + 1);
-            if (line.length > policy.maxRequestBytes || ++inFlight > Math.min(policy.maxRequests, 16)) { s.end(); return; }
-            void processor(line.toString("utf8")).then(result => {
+          if (closed) return;
+          const chunk = Buffer.from(data);
+          let offset = 0;
+          while (offset < chunk.length && !closed) {
+            const nl = chunk.indexOf(10, offset);
+            if (nl < 0) {
+              if (pending.length + (chunk.length - offset) > policy.maxRequestBytes) { fail(s); return; }
+              pending = pending.length === 0 ? chunk.subarray(offset) : Buffer.concat([pending, chunk.subarray(offset)]);
+              return;
+            }
+            const piece = chunk.subarray(offset, nl);
+            offset = nl + 1;
+            if (pending.length + piece.length > policy.maxRequestBytes) { fail(s); return; }
+            const line = pending.length === 0 ? piece : Buffer.concat([pending, piece]);
+            pending = Buffer.alloc(0);
+            if (++inFlight > maxQueue) { fail(s); return; }
+            let text: string;
+            try { text = UTF8.decode(line); } catch { inFlight--; fail(s); return; }
+            void processor(text).then(result => {
               if (closed) return;
-              try { const bytes = Buffer.from(`${JSON.stringify(result)}\n`); if (s.write(bytes) !== bytes.length) s.end(); }
-              catch { s.end(); }
-            }, () => { s.end(); }).finally(() => { inFlight--; });
+              try {
+                const bytes = Buffer.from(`${JSON.stringify(result)}\n`);
+                if (bytes.byteLength > policy.maxResponseBytes || s.write(bytes) !== bytes.length) fail(s);
+              } catch { fail(s); }
+            }, () => { fail(s); }).finally(() => { inFlight--; });
           }
-          if (pending.length > policy.maxRequestBytes) s.end();
         },
-        error(s) { s.end(); },
+        error(s) { fail(s); },
         close() { revoke(); socketClosed(); },
       } }); } catch (error) { closeIfOwned(); throw error; }
-      if (closed || !input.active()) { socket.end(); throw new Error("Egress admission ended"); }
+      if (closed || !input.active()) { revoke(); socket.end(); throw new Error("Egress admission ended"); }
       })();
       return attachment;
     },

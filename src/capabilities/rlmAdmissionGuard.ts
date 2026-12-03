@@ -23,6 +23,7 @@ import type { BillingPrices } from "../experts/billing.ts";
 export interface EgressAdmission {
   readonly operation: string;
   readonly root: { readonly key: string; readonly limitUsd: number; readonly lineage: string };
+  readonly sessionId?: string | null;
   readonly limitUsd: number;
   readonly contextTokens?: number;
   readonly maxOutputTokens?: number;

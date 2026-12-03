@@ -153,3 +153,13 @@ test("billing readiness refuses null or malformed reservations", async () => {
   expect(isBillingState({ schema: 1, reservations: { legacy: ordinary } })).toBe(true);
   expect(isBillingState({ schema: 1, reservations: { legacy: { ...ordinary, status: "settled", usage: { inputTokens: -1, outputTokens: 1, source: "provider" } } } })).toBe(false);
 });
+
+test("egress reservations carry sessionId and enforce sessionUsd with ordinary session spend", async () => {
+  const { reserveModelCall } = await import("../src/experts/billing.ts");
+  const s = service();
+  await reserveModelCall(s, caller, { id: "sess-1", kind: "session-model", runId: "r", assignmentId: null, attempt: null, sessionId: "sess-a", model: "m", inputTokens: 1, reservedOutputTokens: 1, prices }, { sessionUsd: 2.5 });
+  await expect(reserveEgressCall(s, caller, { ...request("egress-in-sess"), sessionId: "sess-a" }, { sessionUsd: 2.5 })).rejects.toThrow(/Session spending ceiling/);
+  const other = await reserveEgressCall(s, caller, { ...request("egress-other-sess", "op-b"), sessionId: "sess-b" }, { sessionUsd: 2.5 });
+  expect(other.sessionId).toBe("sess-b");
+  await expect(reserveModelCall(s, caller, { id: "sess-b-2", kind: "session-model", runId: "r2", assignmentId: null, attempt: null, sessionId: "sess-b", model: "m", inputTokens: 1, reservedOutputTokens: 1, prices }, { sessionUsd: 2.5 })).rejects.toThrow(/Session spending ceiling/);
+});

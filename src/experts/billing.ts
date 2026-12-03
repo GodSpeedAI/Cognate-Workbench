@@ -178,6 +178,7 @@ export interface EgressReservationInput {
   readonly maxTotalBytes: number;
   readonly limitUsd: number;
   readonly runId: string;
+  readonly sessionId?: string | null;
   readonly model: string;
   readonly inputTokens: number;
   readonly reservedOutputTokens: number;
@@ -232,6 +233,8 @@ export async function reserveEgressCall(service: RuntimeService, caller: Caller,
       !parseBillingPrices(input.prices)) throw new BillingError("identity_conflict", "Invalid egress reservation");
   const cost = (input.inputTokens * input.prices.inputUsdPerMillion + input.reservedOutputTokens * input.prices.outputUsdPerMillion) / 1_000_000;
   if (!Number.isFinite(cost)) throw new BillingError("ceiling_exceeded", "Egress cost is unbounded");
+  if (input.sessionId !== undefined && input.sessionId !== null && (typeof input.sessionId !== "string" || !input.sessionId)) throw new BillingError("identity_conflict", "Invalid egress sessionId");
+  const sessionId = input.sessionId ?? null;
   // USD/million tokens × 1000 = nanodollars/token. Round each component up and the cap down.
   const bookedNanos = scaledDecimal(input.prices.inputUsdPerMillion, BigInt(input.inputTokens) * 1000n, true)
     + scaledDecimal(input.prices.outputUsdPerMillion, BigInt(input.reservedOutputTokens) * 1000n, true);
@@ -243,16 +246,18 @@ export async function reserveEgressCall(service: RuntimeService, caller: Caller,
     if (state.reservations[input.id]) throw new BillingError("identity_conflict", "Egress request identity already exists");
     let booked = 0n;
     let globalBooked = 0n;
+    let sessionBooked = 0n;
     let rootBooked = 0n;
     let rootRequests = 0;
     let rootBytes = 0n;
     let requests = 0;
     let bytes = 0n;
     for (const entry of Object.values(state.reservations)) {
-      if (ceilings?.globalUsd !== undefined) {
+      if (ceilings?.globalUsd !== undefined || (ceilings?.sessionUsd !== undefined && sessionId && entry.sessionId === sessionId)) {
         const value = entryBookedNanos(entry);
-        if (value === null) throw new BillingError("ceiling_exceeded", "Global spend is unbounded");
-        globalBooked += value;
+        if (value === null) throw new BillingError("ceiling_exceeded", ceilings?.globalUsd !== undefined ? "Global spend is unbounded" : "Session spend is unbounded");
+        if (ceilings?.globalUsd !== undefined) globalBooked += value;
+        if (ceilings?.sessionUsd !== undefined && sessionId && entry.sessionId === sessionId) sessionBooked += value;
       }
       if (entry.kind !== "rlm-egress") continue;
       if (!entry.egress) throw new BillingError("identity_conflict", "Malformed egress reservation");
@@ -260,19 +265,24 @@ export async function reserveEgressCall(service: RuntimeService, caller: Caller,
       if (!root || !/^sha256:[a-f0-9]{64}$/.test(root.key) || !Number.isFinite(root.limitUsd) || root.limitUsd <= 0 || !Number.isSafeInteger(root.maxRequests) || root.maxRequests < 1 || !Number.isSafeInteger(root.maxTotalBytes) || root.maxTotalBytes < 1) throw new BillingError("identity_conflict", "Existing egress reservation has no valid root binding");
       if (root.key === input.root.key) {
         if (root.limitUsd !== input.root.limitUsd || root.maxRequests !== input.root.maxRequests || root.maxTotalBytes !== input.root.maxTotalBytes || !Number.isSafeInteger(entry.egress.requestBytes) || entry.egress.requestBytes < 0 || !/^\d+$/.test(entry.egress.bookedNanodollars)) throw new BillingError("identity_conflict", "Egress root limits changed or are malformed");
-        rootRequests++;
-        rootBytes += BigInt(entry.egress.requestBytes);
-        rootBooked += BigInt(entry.egress.bookedNanodollars);
+        if (entry.status !== "released") {
+          rootRequests++;
+          rootBytes += BigInt(entry.egress.requestBytes);
+          rootBooked += BigInt(entry.egress.bookedNanodollars);
+        }
       }
       if (entry.egress.operation !== input.operation) continue;
       if (entry.egress.limitUsd !== input.limitUsd) throw new BillingError("identity_conflict", "Egress operation limit changed");
       if (entry.egress.maxRequests !== input.maxRequests || entry.egress.maxTotalBytes !== input.maxTotalBytes || !Number.isSafeInteger(entry.egress.requestBytes) || entry.egress.requestBytes < 0) throw new BillingError("identity_conflict", "Egress request limits changed or are malformed");
       if (entry.egress.destination !== input.destination) throw new BillingError("identity_conflict", "Egress destination changed");
-      requests++;
-      bytes += BigInt(entry.egress.requestBytes);
+      if (entry.sessionId !== sessionId) throw new BillingError("identity_conflict", "Egress operation session changed");
       if (entry.model !== input.model || entry.prices?.inputUsdPerMillion !== input.prices.inputUsdPerMillion || entry.prices?.outputUsdPerMillion !== input.prices.outputUsdPerMillion) throw new BillingError("identity_conflict", "Egress operation model or prices changed");
-      if (!/^\d+$/.test(entry.egress.bookedNanodollars)) throw new BillingError("ceiling_exceeded", "Egress spend is unbounded");
-      booked += BigInt(entry.egress.bookedNanodollars);
+      if (entry.status !== "released") {
+        requests++;
+        bytes += BigInt(entry.egress.requestBytes);
+        if (!/^\d+$/.test(entry.egress.bookedNanodollars)) throw new BillingError("ceiling_exceeded", "Egress spend is unbounded");
+        booked += BigInt(entry.egress.bookedNanodollars);
+      }
     }
     if (rootBooked + bookedNanos > rootLimitNanos || rootRequests >= input.root.maxRequests || rootBytes + BigInt(input.requestBytes) > BigInt(input.root.maxTotalBytes)) throw new BillingError("ceiling_exceeded", "Egress root reservation exhausted");
     if (booked + bookedNanos > limitNanos) throw new BillingError("ceiling_exceeded", "Egress operation reservation exhausted");
@@ -280,8 +290,11 @@ export async function reserveEgressCall(service: RuntimeService, caller: Caller,
     if (ceilings?.globalUsd !== undefined) {
       if (!Number.isFinite(ceilings.globalUsd) || ceilings.globalUsd <= 0 || globalBooked + bookedNanos > scaledDecimal(ceilings.globalUsd, 1_000_000_000n, false)) throw new BillingError("ceiling_exceeded", "Global spending ceiling exceeded");
     }
+    if (ceilings?.sessionUsd !== undefined && sessionId) {
+      if (!Number.isFinite(ceilings.sessionUsd) || ceilings.sessionUsd <= 0 || sessionBooked + bookedNanos > scaledDecimal(ceilings.sessionUsd, 1_000_000_000n, false)) throw new BillingError("ceiling_exceeded", "Session spending ceiling exceeded");
+    }
     const reservation: BillingReservation = {
-      id: input.id, kind: "rlm-egress", runId: input.runId, assignmentId: null, attempt: null, sessionId: null,
+      id: input.id, kind: "rlm-egress", runId: input.runId, assignmentId: null, attempt: null, sessionId,
       model: input.model, inputTokens: input.inputTokens, reservedOutputTokens: input.reservedOutputTokens,
       prices: input.prices, egress: { operation: input.operation, lineage: input.lineage, root: { ...input.root }, profileDigest: input.profileDigest, decisionRef: input.decisionRef, destination: input.destination, bodyDigest: input.bodyDigest, limitUsd: input.limitUsd, bookedNanodollars: bookedNanos.toString(), requestBytes: input.requestBytes, maxRequests: input.maxRequests, maxTotalBytes: input.maxTotalBytes },
       status: "reserved", costUsd: cost, cause: null, createdAt: new Date().toISOString(),
@@ -411,6 +424,17 @@ export async function settleEgressCall(service: RuntimeService, caller: Caller, 
     if (reservation.status === "settled" && reservation.cause === "response received; booked conservatively" && reservation.usage?.source === "unreported" && reservation.usage.inputTokens === reservation.inputTokens && reservation.usage.outputTokens === reservation.reservedOutputTokens && reservation.costUsd === conservativeCost(reservation)) return reservation;
     if (reservation.status !== "reserved") throw new BillingError("reconciliation_required", "Egress reservation cannot be settled");
     return { ...reservation, status: "settled", usage: { inputTokens: reservation.inputTokens, outputTokens: reservation.reservedOutputTokens, source: "unreported" }, costUsd: conservativeCost(reservation), cause: "response received; booked conservatively", updatedAt: new Date().toISOString() };
+  });
+}
+
+/** Host-proven release for an egress reservation cancelled before dispatch began; excludes it from totals. */
+export async function releaseEgressCall(service: RuntimeService, caller: Caller, id: string, cause: string): Promise<BillingReservation> {
+  if (!cause) throw new BillingError("reconciliation_required", "Egress release requires a host cause");
+  return transitionReservation(service, caller, id, reservation => {
+    if (reservation.kind !== "rlm-egress") throw new BillingError("reconciliation_required", "Egress reservation cannot be released");
+    if (reservation.status === "released" && reservation.cause === cause && reservation.costUsd === 0) return reservation;
+    if (reservation.status !== "reserved") throw new BillingError("reconciliation_required", "Egress reservation cannot be released");
+    return { ...reservation, status: "released", costUsd: 0, usage: undefined, cause, updatedAt: new Date().toISOString() };
   });
 }
 
