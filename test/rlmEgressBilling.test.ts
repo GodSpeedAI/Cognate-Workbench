@@ -124,3 +124,32 @@ test("per-invocation cap still applies within a larger root cap", async () => {
   await reserveEgressCall(s, caller, { ...request("one"), root });
   await expect(reserveEgressCall(s, caller, { ...request("two"), root })).rejects.toThrow("operation reservation exhausted");
 });
+
+test("egress settlement retries return the same conservative settlement", async () => {
+  const { settleEgressCall } = await import("../src/experts/billing.ts");
+  const s = service();
+  const reserved = await reserveEgressCall(s, caller, request("settle"));
+  const first = await settleEgressCall(s, caller, reserved.id);
+  const retry = await settleEgressCall(s, caller, reserved.id);
+  expect(retry).toEqual(first);
+});
+
+test("both reservation paths enforce one conservative nanodollar global ceiling", async () => {
+  const { reserveModelCall } = await import("../src/experts/billing.ts");
+  const tinyPrices = { inputUsdPerMillion: 0, outputUsdPerMillion: 0.0001 };
+  const s = service();
+  await reserveEgressCall(s, caller, { ...request("tiny"), inputTokens: 0, reservedOutputTokens: 1, prices: tinyPrices }, { globalUsd: 0.0000000015 });
+  await expect(reserveModelCall(s, caller, { id: "ordinary-tiny", kind: "session-model", runId: "r", assignmentId: null, attempt: null, sessionId: "s", model: "m", inputTokens: 0, reservedOutputTokens: 1, prices: tinyPrices }, { globalUsd: 0.0000000015 })).rejects.toThrow();
+});
+
+test("billing readiness refuses null or malformed reservations", async () => {
+  const { isBillingState } = await import("../src/experts/billing.ts");
+  expect(isBillingState({ schema: 1, reservations: null })).toBe(false);
+  expect(isBillingState({ schema: 1, reservations: { broken: null } })).toBe(false);
+  expect(isBillingState({ schema: 1, reservations: {} })).toBe(true);
+  const { reserveModelCall } = await import("../src/experts/billing.ts");
+  const s = service();
+  const ordinary = await reserveModelCall(s, caller, { id: "legacy", kind: "expert-model", runId: "r", assignmentId: "a", attempt: 1, sessionId: null, model: "m", inputTokens: 1, reservedOutputTokens: 1, prices }, undefined);
+  expect(isBillingState({ schema: 1, reservations: { legacy: ordinary } })).toBe(true);
+  expect(isBillingState({ schema: 1, reservations: { legacy: { ...ordinary, status: "settled", usage: { inputTokens: -1, outputTokens: 1, source: "provider" } } } })).toBe(false);
+});

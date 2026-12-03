@@ -227,7 +227,7 @@ describe("#116 delta-1: the launch is its own policy target, started only after 
 });
 
 const fixturePolicy = { destination: "https://model.example/v1/chat/completions", model: "m", prices: { inputUsdPerMillion: 1, outputUsdPerMillion: 1 }, maxInputTokens: 1024, maxOutputTokens: 8, maxRequests: 4, maxRequestBytes: 1024, maxTotalBytes: 4096, maxResponseBytes: 1024 };
-const fixtureAdmission = { operation: "op", limitUsd: 1, contextTokens: 1032, maxOutputTokens: 8, prices: fixturePolicy.prices, route: { providerId: "p", baseURL: "https://model.example/v1", protocol: "openai-compatible" as const, model: "m" } };
+const fixtureAdmission = { root: { key: `sha256:${"c".repeat(64)}`, limitUsd: 10000, lineage: "root:1" }, operation: "op", limitUsd: 1, contextTokens: 1032, maxOutputTokens: 8, prices: fixturePolicy.prices, route: { providerId: "p", baseURL: "https://model.example/v1", protocol: "openai-compatible" as const, model: "m" } };
 const fixtureProxy = async () => ({ async attach() { throw new Error("unexpected attachment"); }, close() {} });
 
 describe("#114 delta-2: the run identity and reach come from the runtime, and pinned descriptors never leak", () => {

@@ -138,7 +138,7 @@ describe("one scope per spawn owns every resource: randomized dispose and lease-
 test("disposing while egress attachment is pending closes its host endpoint and starts no child", async () => {
   const { closeSync } = await import("node:fs");
   const policy = { destination: "https://example.test/v1/chat/completions", model: "m", prices: { inputUsdPerMillion: 1, outputUsdPerMillion: 1 }, maxInputTokens: 1024, maxOutputTokens: 8, maxRequests: 4, maxRequestBytes: 1024, maxTotalBytes: 4096, maxResponseBytes: 1024 };
-  const binding = { operation: "op", limitUsd: 1, contextTokens: 1032, maxOutputTokens: 8, prices: policy.prices, route: { providerId: "p", baseURL: "https://example.test/v1", protocol: "openai-compatible" as const, model: "m" } };
+  const binding = { root: { key: `sha256:${"c".repeat(64)}`, limitUsd: 10000, lineage: "root:1" }, operation: "op", limitUsd: 1, contextTokens: 1032, maxOutputTokens: 8, prices: policy.prices, route: { providerId: "p", baseURL: "https://example.test/v1", protocol: "openai-compatible" as const, model: "m" } };
   let attached!: () => void; const started = new Promise<void>(resolve => { attached = resolve; });
   let hostFd = -1; let closed = false;
   const port = containedStdioSpawnPort({ ...config, hostSocket: "/unused-slot", modelEgress: policy, authorize: async () => "01ARZ3NDEKTSV4RRFFQ69G5FAV", prepareEgress: async () => ({ async attach(fd) { hostFd = fd; attached(); await new Promise<void>(() => {}); }, close() { if (hostFd >= 0) { closeSync(hostFd); hostFd = -1; } closed = true; } }) });
@@ -157,7 +157,7 @@ test("disposing while egress attachment is pending closes its host endpoint and 
 test("cancelling actual FD attachment closes the host socket and starts no workload", async () => {
   const { prepareHostEgress } = await import("../src/capabilities/containedEgress.ts");
   const policy = { destination: "http://127.0.0.1:12345/v1/chat/completions", model: "m", prices: { inputUsdPerMillion: 1, outputUsdPerMillion: 1 }, maxInputTokens: 1024, maxOutputTokens: 8, maxRequests: 4, maxRequestBytes: 1024, maxTotalBytes: 4096, maxResponseBytes: 1024 };
-  const binding = { operation: "op", limitUsd: 1, contextTokens: 1032, maxOutputTokens: 8, prices: policy.prices, route: { providerId: "p", baseURL: "http://127.0.0.1:12345/v1", protocol: "openai-compatible" as const, model: "m", auth: "none" as const } };
+  const binding = { root: { key: `sha256:${"c".repeat(64)}`, limitUsd: 10000, lineage: "root:1" }, operation: "op", limitUsd: 1, contextTokens: 1032, maxOutputTokens: 8, prices: policy.prices, route: { providerId: "p", baseURL: "http://127.0.0.1:12345/v1", protocol: "openai-compatible" as const, model: "m", auth: "none" as const } };
   const service = { async readSharedState() { return { version: 0 }; }, async readProjection() { return { rows: [] }; } } as never;
   let socketLink = ""; let disposal: Promise<void> | undefined;
   const port = containedStdioSpawnPort({ ...config, hostSocket: "/unused-slot", modelEgress: policy, authorize: async () => "01ARZ3NDEKTSV4RRFFQ69G5FAV", prepareEgress: async (p, a, run) => { const real = await prepareHostEgress({ policy: p, admission: a, runId: run.runId, active: () => run.active, service, caller: { actor: { id: "s", kind: "system" }, tenant: "t" }, credential: async () => undefined }); return { close: () => real.close(), attach(fd, decision, digest) { socketLink = readlinkSync(`/proc/self/fd/${fd}`); return real.attach(fd, decision, digest); } }; } });
@@ -174,7 +174,7 @@ test("cancelling actual FD attachment closes the host socket and starts no workl
 test("dispose waits for pending attachment owner to finish closing its descriptor", async () => {
   const { closeSync } = await import("node:fs");
   const policy = { destination: "https://example.test/v1/chat/completions", model: "m", prices: { inputUsdPerMillion: 1, outputUsdPerMillion: 1 }, maxInputTokens: 1024, maxOutputTokens: 8, maxRequests: 4, maxRequestBytes: 1024, maxTotalBytes: 4096, maxResponseBytes: 1024 };
-  const binding = { operation: "op", limitUsd: 1, contextTokens: 1032, maxOutputTokens: 8, prices: policy.prices, route: { providerId: "p", baseURL: "https://example.test/v1", protocol: "openai-compatible" as const, model: "m" } };
+  const binding = { root: { key: `sha256:${"c".repeat(64)}`, limitUsd: 10000, lineage: "root:1" }, operation: "op", limitUsd: 1, contextTokens: 1032, maxOutputTokens: 8, prices: policy.prices, route: { providerId: "p", baseURL: "https://example.test/v1", protocol: "openai-compatible" as const, model: "m" } };
   let attached!: () => void; const started = new Promise<void>(resolve => { attached = resolve; });
   let finish!: () => void; const adoption = new Promise<void>(resolve => { finish = resolve; });
   let fd = -1; let closed = false;
@@ -194,7 +194,7 @@ test("kill revokes live egress before its first asynchronous teardown step", asy
   const script = '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "bubblewrap 0.13.1"; exit 0; fi\ncase " $* " in *" --args "*) exec sleep 60;; *) exit 0;; esac\n';
   await writeFile(launcher, script); await chmod(launcher, 0o755);
   const policy = { destination: "https://example.test/v1/chat/completions", model: "m", prices: { inputUsdPerMillion: 1, outputUsdPerMillion: 1 }, maxInputTokens: 1024, maxOutputTokens: 8, maxRequests: 4, maxRequestBytes: 1024, maxTotalBytes: 4096, maxResponseBytes: 1024 };
-  const binding = { operation: "op", limitUsd: 1, contextTokens: 1032, maxOutputTokens: 8, prices: policy.prices, route: { providerId: "p", baseURL: "https://example.test/v1", protocol: "openai-compatible" as const, model: "m" } };
+  const binding = { root: { key: `sha256:${"c".repeat(64)}`, limitUsd: 10000, lineage: "root:1" }, operation: "op", limitUsd: 1, contextTokens: 1032, maxOutputTokens: 8, prices: policy.prices, route: { providerId: "p", baseURL: "https://example.test/v1", protocol: "openai-compatible" as const, model: "m" } };
   let closed = false;
   const port = containedStdioSpawnPort({ ...config, launcher: { path: launcher, sha256: sha(script) }, hostSocket: "/unused-slot", modelEgress: policy, authorize: async () => "01ARZ3NDEKTSV4RRFFQ69G5FAV", prepareEgress: async () => ({ async attach(fd) { closeSync(fd); }, close() { closed = true; } }) });
   try {

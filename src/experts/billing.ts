@@ -109,8 +109,22 @@ export function bookedCostUsd(reservation: BillingReservation): number | null {
 export function emptyBillingState(): BillingState { return { schema: 1, reservations: {} }; }
 
 export function isBillingState(value: unknown): value is BillingState {
-  return !!value && typeof value === "object" && (value as Partial<BillingState>).schema === 1
-    && typeof (value as Partial<BillingState>).reservations === "object" && !Array.isArray((value as Partial<BillingState>).reservations);
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const state = value as Record<string, unknown>;
+  if (state.schema !== 1 || !state.reservations || typeof state.reservations !== "object" || Array.isArray(state.reservations)) return false;
+  return Object.entries(state.reservations).every(([id, raw]) => {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+    const entry = raw as Record<string, unknown>;
+    if (entry.id !== id || !["expert-model", "session-model", "rlm-egress"].includes(String(entry.kind)) || !["reserved", "settled", "released", "reconciled-unknown"].includes(String(entry.status)) || typeof entry.model !== "string" || !entry.model || !Number.isSafeInteger(entry.inputTokens) || Number(entry.inputTokens) < 0 || !Number.isSafeInteger(entry.reservedOutputTokens) || Number(entry.reservedOutputTokens) < 0 || typeof entry.createdAt !== "string") return false;
+    if (entry.prices !== null) { try { if (!parseBillingPrices(entry.prices)) return false; } catch { return false; } }
+    if (entry.status === "settled") {
+      if (!entry.usage || typeof entry.usage !== "object" || Array.isArray(entry.usage)) return false;
+      const usage = entry.usage as Record<string, unknown>;
+      if (!Number.isSafeInteger(usage.inputTokens) || Number(usage.inputTokens) < 0 || !Number.isSafeInteger(usage.outputTokens) || Number(usage.outputTokens) < 0 || !["provider", "unreported", "reconciled-conservative"].includes(String(usage.source))) return false;
+    }
+    if (entry.kind === "rlm-egress" && (!entry.egress || typeof entry.egress !== "object" || Array.isArray(entry.egress))) return false;
+    return true;
+  });
 }
 
 export interface BillingSpend {
@@ -185,6 +199,24 @@ function scaledDecimal(value: number, factor: bigint, roundUp: boolean): bigint 
   return (scaled + (roundUp ? denominator - 1n : 0n)) / denominator;
 }
 
+/** Count every priced token conservatively in integer nanodollars, including legacy rows. */
+function tokenCostNanos(inputTokens: number, outputTokens: number, prices: BillingPrices): bigint {
+  if (!Number.isSafeInteger(inputTokens) || inputTokens < 0 || !Number.isSafeInteger(outputTokens) || outputTokens < 0 || !parseBillingPrices(prices)) throw new BillingError("ceiling_exceeded", "Spending cannot be bounded");
+  return scaledDecimal(prices.inputUsdPerMillion, BigInt(inputTokens) * 1000n, true) + scaledDecimal(prices.outputUsdPerMillion, BigInt(outputTokens) * 1000n, true);
+}
+
+function entryBookedNanos(entry: BillingReservation): bigint | null {
+  if (entry.status === "released") return 0n;
+  if (entry.kind === "rlm-egress") {
+    const value = entry.egress?.bookedNanodollars;
+    return typeof value === "string" && /^\d+$/.test(value) ? BigInt(value) : null;
+  }
+  if (!entry.prices) return null;
+  const usage = entry.status === "settled" ? entry.usage : undefined;
+  if (entry.status === "settled" && !usage) return null;
+  return tokenCostNanos(usage?.inputTokens ?? entry.inputTokens, usage?.outputTokens ?? entry.reservedOutputTokens, entry.prices);
+}
+
 /** Book a worst-case request against the operation before dispatch. The version check serializes
  * all concurrent descendants. A duplicate ID is never permission to dispatch again. */
 export async function reserveEgressCall(service: RuntimeService, caller: Caller, input: EgressReservationInput, ceilings?: SpendingCeilings): Promise<BillingReservation> {
@@ -218,10 +250,9 @@ export async function reserveEgressCall(service: RuntimeService, caller: Caller,
     let bytes = 0n;
     for (const entry of Object.values(state.reservations)) {
       if (ceilings?.globalUsd !== undefined) {
-        const value = bookedCostUsd(entry);
-        if (value === null || !Number.isFinite(value) || value < 0) throw new BillingError("ceiling_exceeded", "Global spend is unbounded");
-        globalBooked += entry.kind === "rlm-egress" && entry.egress && /^\d+$/.test(entry.egress.bookedNanodollars)
-          ? BigInt(entry.egress.bookedNanodollars) : scaledDecimal(value, 1_000_000_000n, true);
+        const value = entryBookedNanos(entry);
+        if (value === null) throw new BillingError("ceiling_exceeded", "Global spend is unbounded");
+        globalBooked += value;
       }
       if (entry.kind !== "rlm-egress") continue;
       if (!entry.egress) throw new BillingError("identity_conflict", "Malformed egress reservation");
@@ -268,25 +299,17 @@ export async function reserveEgressCall(service: RuntimeService, caller: Caller,
 
 function enforceCeilings({ reservation, existing }: CeilingCheck, ceilings: SpendingCeilings | undefined): void {
   if (!ceilings || (ceilings.sessionUsd === undefined && ceilings.globalUsd === undefined)) return;
-  const spend = billingSpend(existing);
-  const reservedCost = reservation.prices
-    ? (reservation.inputTokens * reservation.prices.inputUsdPerMillion + reservation.reservedOutputTokens * reservation.prices.outputUsdPerMillion) / 1_000_000
-    : null;
-  if (reservedCost === null) {
-    throw new BillingError("ceiling_exceeded", "Spending ceilings cannot be enforced without explicit input and output prices; configure prices or remove the ceiling");
+  if (!reservation.prices) throw new BillingError("ceiling_exceeded", "Spending ceilings require explicit prices");
+  const requested = tokenCostNanos(reservation.inputTokens, reservation.reservedOutputTokens, reservation.prices);
+  let global = 0n; let session = 0n;
+  for (const entry of Object.values(existing.reservations)) {
+    const booked = entryBookedNanos(entry);
+    if (booked === null) throw new BillingError("ceiling_exceeded", "Spending ceilings cannot be verified with unknown prices");
+    global += booked;
+    if (reservation.sessionId && entry.sessionId === reservation.sessionId) session += booked;
   }
-  if (spend.unknownPriceCount > 0) {
-    throw new BillingError("ceiling_exceeded", `Spending ceilings cannot be verified while ${spend.unknownPriceCount} reservation(s) have unknown prices; reconcile or price them first`);
-  }
-  if (ceilings.globalUsd !== undefined && spend.knownCostUsd + reservedCost > ceilings.globalUsd) {
-    throw new BillingError("ceiling_exceeded", `Global spending ceiling exceeded: booked USD ${spend.knownCostUsd.toFixed(6)} plus reservation USD ${reservedCost.toFixed(6)} exceeds USD ${ceilings.globalUsd}`);
-  }
-  if (ceilings.sessionUsd !== undefined && reservation.sessionId) {
-    const sessionCost = spend.sessionCostUsd.get(reservation.sessionId) ?? 0;
-    if (sessionCost + reservedCost > ceilings.sessionUsd) {
-      throw new BillingError("ceiling_exceeded", `Session spending ceiling exceeded: booked USD ${sessionCost.toFixed(6)} plus reservation USD ${reservedCost.toFixed(6)} exceeds USD ${ceilings.sessionUsd}`);
-    }
-  }
+  if (ceilings.globalUsd !== undefined && global + requested > scaledDecimal(ceilings.globalUsd, 1_000_000_000n, false)) throw new BillingError("ceiling_exceeded", "Global spending ceiling exceeded");
+  if (ceilings.sessionUsd !== undefined && reservation.sessionId && session + requested > scaledDecimal(ceilings.sessionUsd, 1_000_000_000n, false)) throw new BillingError("ceiling_exceeded", "Session spending ceiling exceeded");
 }
 
 /** Reserve a model call before provider dispatch. Reservation ids are deterministic per logical
@@ -305,6 +328,7 @@ export async function reserveModelCall(service: RuntimeService, caller: Caller, 
       const existingFingerprint = JSON.stringify([existingEntry.kind, existingEntry.runId, existingEntry.assignmentId, existingEntry.attempt, existingEntry.sessionId, existingEntry.model, existingEntry.inputTokens, existingEntry.reservedOutputTokens, existingEntry.prices]);
       if (existingFingerprint !== fingerprint) throw new BillingError("identity_conflict", "Billing reservation identity was reused for different work");
       if (existingEntry.status === "released") {
+        enforceCeilings({ reservation: input, existing: state }, ceilings);
         const reactivated: BillingReservation = { ...existingEntry, status: "reserved", costUsd: conservativeCost(existingEntry), cause: "re-reserved after a proven no-dispatch release", updatedAt: new Date().toISOString() };
         state.reservations[input.id] = reactivated;
         try {
@@ -368,6 +392,7 @@ async function transitionReservation(service: RuntimeService, caller: Caller, id
     const existing = state.reservations[id];
     if (!existing) throw new BillingError("identity_conflict", `Billing reservation ${id} does not exist`);
     const updated = apply(structuredClone(existing));
+    if (JSON.stringify(updated) === JSON.stringify(existing)) return existing;
     state.reservations[id] = updated;
     try {
       await service.updateSharedState(caller, { threadId: EXPERTS_BILLING_THREAD, update: { snapshot: json(state) }, expectedVersion: version, idempotencyKey: `billing-transition:${id}:${version}:${updated.status}` });
@@ -382,7 +407,9 @@ async function transitionReservation(service: RuntimeService, caller: Caller, id
 /** A completed egress response is booked at the original worst-case amount, never at child-reported usage. */
 export async function settleEgressCall(service: RuntimeService, caller: Caller, id: string): Promise<BillingReservation> {
   return transitionReservation(service, caller, id, reservation => {
-    if (reservation.kind !== "rlm-egress" || reservation.status !== "reserved") throw new BillingError("reconciliation_required", "Egress reservation cannot be settled");
+    if (reservation.kind !== "rlm-egress") throw new BillingError("reconciliation_required", "Egress reservation cannot be settled");
+    if (reservation.status === "settled" && reservation.cause === "response received; booked conservatively" && reservation.usage?.source === "unreported" && reservation.usage.inputTokens === reservation.inputTokens && reservation.usage.outputTokens === reservation.reservedOutputTokens && reservation.costUsd === conservativeCost(reservation)) return reservation;
+    if (reservation.status !== "reserved") throw new BillingError("reconciliation_required", "Egress reservation cannot be settled");
     return { ...reservation, status: "settled", usage: { inputTokens: reservation.inputTokens, outputTokens: reservation.reservedOutputTokens, source: "unreported" }, costUsd: conservativeCost(reservation), cause: "response received; booked conservatively", updatedAt: new Date().toISOString() };
   });
 }
