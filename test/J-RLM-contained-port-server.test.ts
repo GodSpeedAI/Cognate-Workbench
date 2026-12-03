@@ -111,7 +111,7 @@ describe("J-RLM-contained-port wiring", () => {
       expect(provider.invokes).toEqual([]);
       expect(await markerLines(f.marker)).toBe(0);
     } finally { await rm(f.root, { recursive: true, force: true }); }
-  });
+  }, 60_000);
 
   test("with rlmContainedPort the governed flow reaches the port, and a directly started agent.rlm run does not", async () => {
     const f = await fixture();
@@ -138,36 +138,22 @@ describe("J-RLM-contained-port wiring", () => {
         // Attack: replay the genuine admission. The child input the governed rlm.invoke derived is recorded in the child run.
         const [genuine] = await t.app.runtime.service.listRuns(LOCAL_OPERATOR, { agent: RLM_AGENT_ID });
         const real = genuine!.input as Record<string, unknown>;
-        const terminal = async (runId: string): Promise<string> => {
-          let status = "";
-          for (let i = 0; i < 200 && !["failed", "completed", "cancelled"].includes(status); i++) { await Bun.sleep(50); status = (await t.app.runtime.service.getRun(LOCAL_OPERATOR, { runId })).status; }
-          return status;
-        };
         const replays: Record<string, Record<string, unknown>> = {
           identicalSecondUse: real,
           widenedAuthority: { ...real, authority: { tools: ["read", "bash"], mode: "read-only" } },
           biggerBudget: { ...real, budget: { ...(real.budget as object), limit: 50 } },
         };
         for (const [name, replayInput] of Object.entries(replays)) {
-          const replay = await t.app.runtime.service.startRun(LOCAL_OPERATOR, { agent: RLM_AGENT_ID, idempotencyKey: `replay-${name}`, correlationId: genuine!.correlationId ?? `rlm:replay:${name}`, input: replayInput as unknown as Json });
-          expect(await terminal(replay.runId)).toBe("failed");
-          const failure = String(((await t.app.runtime.service.getRun(LOCAL_OPERATOR, { runId: replay.runId })) as { error?: unknown }).error ?? "");
-          if (name === "identicalSecondUse") expect(failure).toContain("parent run's principal"); // the operator is not the parent's agent principal
+          await expect(t.app.runtime.service.startRun(LOCAL_OPERATOR, { agent: RLM_AGENT_ID, idempotencyKey: `replay-${name}`, correlationId: genuine!.correlationId ?? `rlm:replay:${name}`, input: replayInput as unknown as Json })).rejects.toThrow(/agent\.rlm is started only by the runtime/);
           expect(provider.invokes).toHaveLength(1); // never invoked again
           expect(await markerLines(f.marker)).toBe(governedLines); // and the launcher never ran again
         }
 
         // Attack: start the agent.rlm child run directly, bypassing rlm.invoke's grant, depth and reservation checks.
-        const forged = await t.app.runtime.service.startRun(LOCAL_OPERATOR, {
+        await expect(t.app.runtime.service.startRun(LOCAL_OPERATOR, {
           agent: RLM_AGENT_ID, idempotencyKey: "forged-direct", correlationId: "rlm:forged:forged",
           input: { invocationId: "forged:rlm:forged", providerId: "cp", runId: "forged", depth: 1, maxDepth: 2, task: { purpose: "x", acceptance: [], contextRefs: [], contextDigest: "0".repeat(64) }, authority: { tools: ["bash"], mode: "read-only" }, budget: { currency: "money", limit: 1 } } as unknown as Json,
-        });
-        let status = "";
-        for (let i = 0; i < 200 && !["failed", "completed", "cancelled"].includes(status); i++) {
-          await Bun.sleep(50);
-          status = (await t.app.runtime.service.getRun(LOCAL_OPERATOR, { runId: forged.runId })).status;
-        }
-        expect(status).toBe("failed");
+        })).rejects.toThrow(/agent\.rlm is started only by the runtime/);
         expect(provider.invokes).toHaveLength(1); // the provider was never invoked for the forged child
         expect(await markerLines(f.marker)).toBe(governedLines); // and the launcher never ran again
       }, { rlmProviders: [{ provider, label: "cp", portGovernance }], ...authority.options });

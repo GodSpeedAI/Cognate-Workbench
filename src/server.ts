@@ -682,6 +682,11 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     if (!serviceRef.current) throw new Error("runtime not ready");
     return serviceRef.current;
   };
+  let runtimeRef: Runtime | undefined;
+  const getRuntime = () => {
+    if (!runtimeRef) throw new Error("runtime not ready");
+    return runtimeRef;
+  };
   let experts: ExpertsService;
   let finishExpertsBoot!: (value: ExpertsService) => void;
   const expertsBoot = new Promise<ExpertsService>(resolve => { finishExpertsBoot = resolve; });
@@ -867,7 +872,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     policy: buildPolicy(),
     actions: buildActionPolicy(),
     agents: [agentConfigAgent, capabilityAwareCoding, agentHarnessAgent, agentCognitiveAgent, createAgentExpert(capabilityAwareCoding), (() => {
-      const agent = createRlmAgent({ registry: rlmRegistry, ...(rlmSpawnPort ? { spawnPort: rlmSpawnPort } : {}) });
+      const agent = createRlmAgent({ registry: rlmRegistry, getService, getStore: () => getRuntime().store, ...(rlmSpawnPort ? { spawnPort: rlmSpawnPort } : {}) });
       if (!rlmSpawnPort || !rlmGuard) return agent;
       // M9: the admitted child runs inside a context that carries ITS run id and the reach the OPERATOR declared for its provider
       // (never the provider's own facts). The port reads both from here, not from the arguments a provider passes to spawn.
@@ -911,7 +916,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       governedRlmComponent({
         // Governance off and posture uncontained-local (Cognate defaults). The spawn port exists only when the host sets
         // ServerOptions.rlmContainedPort; the child run that uses it sits behind rlmGuard, which this component feeds.
-        base: createRlmComponent({ registry: rlmRegistry, getService, semanticRef: rlmRefs["rlm.invoke"] }),
+        base: createRlmComponent({ registry: rlmRegistry, getService, getStore: () => getRuntime().store, getStartChild: () => getRuntime().startRlmChild, getAdmitAndStart: () => getRuntime().admitAndStartRlmChild, semanticRef: rlmRefs["rlm.invoke"] }),
         registry: rlmRegistry, containedPort: rlmSpawnPort !== undefined, ...(rlmGuard ? { onAdmit: rlmGuard.admit } : {}), getExperts: () => experts, operator: LOCAL_OPERATOR.actor, operatorTenant: LOCAL_OPERATOR.tenant, system: SYSTEM_CALLER.actor,
       }),
       expertModelGenerateComponent({secrets,getService,authorize:(ctx,route)=>experts.authorizeModel(ctx,route),semanticRef:expertRefs["expert.model.generate"],providerFactory:options.expertProviderFactory}),
@@ -1035,6 +1040,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     ],
     system: SYSTEM_CALLER.actor,
   });
+  runtimeRef = runtime;
   // T4a: read committed exclusions before the server can accept a bundle mount.
   const safeMode = new SafeModeController(runtime.store, LOCAL_OPERATOR.tenant, await readBootExclusion(runtime.store, []), []);
   safeModeController = safeMode;

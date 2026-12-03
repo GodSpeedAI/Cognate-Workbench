@@ -106,11 +106,16 @@ describe("J-COG-settlement-provenance", () => {
               ? { ok: false, error_class: "unreachable", error: "sea-forge unreachable" }
               : request.verb === "authority_settle"
                 ? { ok: true, status: "settled", final: true, replayed: false, ledger_entry: LEDGER, envelope: {
+                    cep_version: "1.0.0",
+                    envelope_version: "1.0",
+                    envelope_id: `env-settlement_packet-${request.operation_id}-1`,
                     envelope_kind: "settlement_packet",
+                    created_by: "sea-forge-authority",
+                    created_at: new Date().toISOString(),
                     scope: { world_ref: WORLD_REF },
                     extensions: {
                       "cep.profile": { profile_id: "godspeed.settlement_packet", profile_version: "1.0.0" },
-                      "godspeed.settlement_packet": { operation_id: request.operation_id, overall_status: "settled" },
+                      "godspeed.settlement_packet": { operation_id: request.operation_id, overall_status: "settled", final: true },
                     },
                   } }
                 : { ok: false, error_class: "unknown_verb", error: request.verb };

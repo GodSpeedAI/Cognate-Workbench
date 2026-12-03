@@ -1,7 +1,7 @@
 // Host-configured, receipt-only adapter. The binary and its service UID are a deployment trust anchor.
 import { spawn } from "node:child_process";
 import { isAbsolute } from "node:path";
-import { randomUUID } from "node:crypto";
+import { buildSettleReceiptRelayRequest } from "@godspeedai/cognate-runtime-bun";
 import type { SeaForgeActor } from "../capabilities/governance.ts";
 
 export interface ReceiptRelaySettings { readonly bin: string; readonly socket: string; readonly serverUid: number }
@@ -45,7 +45,7 @@ export function interpretReceipt(value: unknown, operation: ReceiptOperation): V
 
 /** A single exchange. Every failure is ambiguous and callers must never retry it automatically. */
 export async function requestReceipt(settings: ReceiptRelaySettings, operation: ReceiptOperation, actor: SeaForgeActor, timeoutMs = 120_000): Promise<VerifiedReceipt> {
-  const request = JSON.stringify({ verb: "authority_settle_receipt", operation_id: operation.operationId, request_id: `settle:${operation.operationId}:${randomUUID()}`, actor }) + "\n";
+  const request = JSON.stringify(buildSettleReceiptRelayRequest(operation.operationId, actor)) + "\n";
   const output = await new Promise<string>((resolve, reject) => {
     const child = spawn(settings.bin, ["receipt-relay", "--socket", settings.socket, "--server-uid", String(settings.serverUid)], { stdio: ["pipe", "pipe", "ignore"], env: {} });
     let bytes = 0; const chunks: Buffer[] = []; let failed = false;

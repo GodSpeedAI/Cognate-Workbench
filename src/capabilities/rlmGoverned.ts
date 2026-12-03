@@ -269,7 +269,7 @@ export function governedRlmComponent(options: GovernedRlmOptions): Component {
 
     const sessionId = typeof (parentView.input as { sessionId?: unknown } | undefined)?.sessionId === "string" && (parentView.input as { sessionId: string }).sessionId ? (parentView.input as { sessionId: string }).sessionId : undefined;
     // The exact child input Cognate's rlm.invoke derives from `derived`, so a guard can refuse any other.
-    const disarm = options.onAdmit?.({ invocationId, input: { invocationId, providerId: selected, runId, depth: derived.parent.depth + 1, maxDepth: derived.parent.maxDepth, task: derived.task, authority: derived.authority, budget: derived.budget, ...(derived.caseContext ? { caseContext: derived.caseContext } : {}) }, principal: parentView.startedBy,
+    const disarm = options.onAdmit?.({ invocationId, input: { invocationId, providerId: selected, runId, depth: derived.parent.depth + 1, maxDepth: derived.parent.maxDepth, attempt: derived.attempt ?? 1, task: derived.task, authority: derived.authority, budget: derived.budget, ...(derived.caseContext ? { caseContext: derived.caseContext } : {}) }, principal: parentView.startedBy,
       ...(entry.portGovernance?.reach.network === "host-mediated" ? { egress: { operation: `sha256:${createHash("sha256").update(invocationId).digest("hex")}`, root: rootBinding!, ...(sessionId ? { sessionId } : {}), limitUsd: asked, prices: budget.prices, route: parent.execution.route, ...(budget.contextTokens !== undefined ? { contextTokens: budget.contextTokens } : {}), ...(budget.maxOutputTokens !== undefined ? { maxOutputTokens: budget.maxOutputTokens } : {}) } } : {}),
     });
     let admitted: { invocationId: string; runId: string; status: string };
