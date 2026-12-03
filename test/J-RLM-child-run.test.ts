@@ -284,6 +284,13 @@ describe("J-RLM-CHILD-RUN", () => {
       expect(provider.cancels).toHaveLength(0);
       expect((await childRuns(t))[0]!.status).not.toBe("cancelled");
 
+      // The child must be inside the provider call before the cancel is owed: the runtime settles a cancel of a
+      // not-yet-dispatched child as `not-dispatched`, which calls no provider. Waiting for the dispatch is the
+      // test's own synchronisation, not a relaxed assertion.
+      for (const dispatchDeadline = Date.now() + 20_000; provider.invokes.length === 0; await Bun.sleep(20)) {
+        if (Date.now() > dispatchDeadline) throw new Error("the child was never dispatched to the provider");
+      }
+
       const cancelled = await invoke(t, RLM_CAPABILITIES.cancel, { invocationId, parentRunId, reason: "operator stop" }) as { status: string };
       expect(cancelled.status).toBe("cancelled");
       expect(provider.cancels).toHaveLength(1);
@@ -562,6 +569,11 @@ describe("J-RLM-CHILD-RUN", () => {
         const e = (await runEvents(t, parent.runId!)).find((ev) => ev.eventType === "rlm.child.started" && typeof ev.payload.toolCallId === "string");
         if (e) childRunId = String(e.payload.childRunId);
         else if (Date.now() > deadline) throw new Error("no child started");
+      }
+      // The provider is entered before the parent cancel, so the cancel is owed at the provider rather than
+      // settled as a not-dispatched admission. This is the test's own synchronisation.
+      for (const dispatchDeadline = Date.now() + 20_000; provider.invokes.length === 0; await Bun.sleep(20)) {
+        if (Date.now() > dispatchDeadline) throw new Error("the child was never dispatched to the provider");
       }
       await invoke(t, "team.cancel", { assignmentId: started.assignmentId, requestId: "rlm-parent-cancel" });
       let status = "";
