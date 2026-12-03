@@ -1,17 +1,53 @@
 # Current status
 
-**Status revision:** 73
+**Status revision:** 74
 
-**Stage:** SEA-Forge #115 local gate passed; independent review pending
+**Stage:** RLM root egress budget hardening
 
-**Summary:** Egress aborts when the trusted lease ends or teardown begins, and disposal waits for pending descriptor adoption to close.
+**Summary:** Bind separately admitted descendant operations to a host-derived Assignment root and enforce root and invocation budgets atomically.
 
-**Verified:** `bun run typecheck`; focused local egress, billing, guard, profile and seccomp tests; real bubblewrap 0.13.1 readiness and attachment-failure tests; the same two tests passed against the existing pinned 0.12.0 binary; one migrated containment repetition with the preattached FD; local proxy-bypass, redirect and interrupted-dispatch fixtures. The final normal server journey with direct transport passed with two concurrent contained descendants and one shared cap. `just test-containment` passed 39 tests with zero skips on the pinned 0.12.0 launcher; its log is `.tmp/containment-final.log`. The actual host FD cancellation test passed separately. After the final narrow descriptor-close hardening, pinned-launcher readiness, egress and proxy tests passed 13 tests / 47 assertions, and typecheck passed again.
+**Verified:**
 
-**Limits:** Hosted pinned-launcher CI and live SEA-Forge receipt/settlement proof have not run on this draft. Four generated containment screenshots changed during the browser test and must not be staged. The full 39-test gate preceded that narrow close hardening; affected paths were rerun. The socketpair path requires loadable `libc.so.6` and fails closed on unsupported musl-only hosts. External providers must implement the documented FD protocol. The operator must attest the selected model's hard billable input/output bounds; those bounds are not independently verified against a live provider. Uncertain dispatches remain reserved pending evidence-based reconciliation.
+- Previous head: bun run typecheck passed after final changes
+- Focused local accounting, protocol, proxy, admission, profile and seccomp suites passed; local bubblewrap 0.13.1 readiness and attachment-failure proof passed 2 tests / 12 assertions
+- One migrated containment repetition with preattached FD passed; its full required gate was not run
+- An earlier two-child server journey passed before the direct transport and final bounds; it must be rerun
+- Pinned bubblewrap 0.12.0 readiness and attachment-failure proof passed 2 tests / 12 assertions using the existing local attested binary
+- just test-containment with pinned attested bubblewrap 0.12.0: 39 pass, 0 skips, status 0; saved .tmp/containment-final.log
+- Final composed normal server journey with direct transport: two concurrent contained descendants shared one reservation and exactly one request reached the localhost fake model
+- Actual host FD attachment cancellation closed its socket inode before any workload launch: 1 pass / 4 assertions
+- Previous head: After descriptor-close hardening: pinned 0.12.0 readiness, egress and proxy tests 13 pass / 0 fail / 47 assertions; actual attachment-cancellation test 1 pass / 4 assertions; bun run typecheck passed
+- A distinct-operation concurrent root-spend regression failed before the change and passes after it; governed root and child run admissions bind to the same root.
+- Focused root/billing/guard tests passed 23 tests, 63 assertions; contained egress tests passed 9 tests, 29 assertions in a scoped unrestricted runner.
 
-**Carried limits from revision 67:** Runtime roots and `/usr/bin/prlimit` remain bound by path; the admission guard remains in-memory and bounded to 256 entries; there is no disk quota beyond the tmpfs cap, `subprocess:false` is refused, and RLIMIT_AS fails allocations. The plan HMAC changes across host restarts, and profile digests can vary across hosts with different runtime-root paths. The host recomputes the claimed SEA profile because SEA cannot verify it, and the typed decision still folds `ledger_entry ?? decision_id`. Escalations are refused rather than awaited; effectful child tools remain refused. The server's external authority composition has not been proved against a live SEA process. The run lease depends on AsyncLocalStorage propagation; an actor that can start runs as the parent's agent principal is inside the same trust domain. The prior assignment-handoff E2E had one unreproduced HTTP 404 in seven runs; hosted CI remains its gate.
+**Limits:**
 
-**Next:** Obtain independent adversarial review, resolve its findings, and run any additional required checks before committing or integration.
+- No real SEA-Forge receipt or settlement proof was run
+- External providers must implement the FD protocol
+- Operator-attested billable input/output maxima are required and are not independently verified against a live provider
+- Uncertain dispatches remain reserved pending evidence-based reconciliation
+- Hosted pinned-launcher CI and independent adversarial review have not run
+- The browser E2E modified four generated screenshots; they are not part of the change and must not be staged
+- The full 39-test containment gate preceded the final narrow descriptor-close hardening; its affected paths were rerun with focused tests
+- The preattached socketpair currently requires loadable libc.so.6; musl-only hosts without it fail closed
+- Existing egress rows without a root binding block new egress until explicitly reconciled or migrated; legacy ordinary billing rows remain supported.
+- Scoped typecheck remains blocked by four missing gpt-tokenizer module declarations in the reused dependency installation; full typecheck and full verification were not run on this head.
+- The first committed root reservation freezes provider-policy request and byte caps in the same billing CAS; the monetary cap derives from the root Assignment snapshot.
 
-**Evidence:** `src/capabilities/containedEgress.ts`, `src/capabilities/hostSocketPair.ts`, `src/experts/billing.ts`, `test/J-RLM-egress-bwrap.test.ts`, `test/J-RLM-contained-port-server.test.ts`, `test/containedEgress.test.ts`, `test/egressProxySetting.test.ts`, `docs/rlm-metered-egress.md`.
+**Next:**
+
+- Review the root lineage and root accounting diff, restore a complete dependency installation, and run typecheck plus the full required gate before integration.
+
+
+**Evidence:**
+
+- src/capabilities/containedEgress.ts
+- src/capabilities/hostSocketPair.ts
+- src/experts/billing.ts
+- test/J-RLM-egress-bwrap.test.ts
+- test/J-RLM-contained-port-server.test.ts
+- test/containedEgress.test.ts
+- test/egressProxySetting.test.ts
+- docs/rlm-metered-egress.md
+- test/rlmRootBudget.test.ts
+- test/rlmEgressBilling.test.ts

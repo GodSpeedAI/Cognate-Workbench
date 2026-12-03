@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { ServiceError, type Caller, type RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { reserveEgressCall, runInvocationInspector } from "../src/experts/billing.ts";
 
@@ -18,7 +19,7 @@ function service() {
 }
 const prices = { inputUsdPerMillion: 1_000_000, outputUsdPerMillion: 1_000_000 };
 const request = (id: string, operation = "operation-a", lineage = "root") => ({
-  id: `rlm-egress:${operation}:${id}`, operation, lineage, profileDigest: `sha256:${"a".repeat(64)}`, decisionRef: "01ARZ3NDEKTSV4RRFFQ69G5FAV", destination: "https://model.example/v1/chat/completions", bodyDigest: `sha256:${"b".repeat(64)}`, requestBytes: 10, maxRequests: 10, maxTotalBytes: 100, limitUsd: 3, runId: `run-${lineage}`, model: "approved", inputTokens: 1, reservedOutputTokens: 1, prices,
+  id: `rlm-egress:${operation}:${id}`, operation, lineage, root: { key: `sha256:${createHash("sha256").update(operation).digest("hex")}`, limitUsd: 100, maxRequests: 100, maxTotalBytes: 10000 }, profileDigest: `sha256:${"a".repeat(64)}`, decisionRef: "01ARZ3NDEKTSV4RRFFQ69G5FAV", destination: "https://model.example/v1/chat/completions", bodyDigest: `sha256:${"b".repeat(64)}`, requestBytes: 10, maxRequests: 10, maxTotalBytes: 100, limitUsd: 3, runId: `run-${lineage}`, model: "approved", inputTokens: 1, reservedOutputTokens: 1, prices,
 });
 
 test("concurrent descendant requests share the admitted operation cap atomically", async () => {
@@ -93,4 +94,33 @@ test("ordinary billing remains available when conservative egress spend fits the
   await reserveEgressCall(s, caller, request("uncertain"));
   const ordinary = await reserveModelCall(s, caller, { id: "ordinary", kind: "session-model", runId: "ordinary-run", assignmentId: null, attempt: null, sessionId: "session", model: "other", inputTokens: 1, reservedOutputTokens: 1, prices }, { globalUsd: 5 });
   expect(ordinary.status).toBe("reserved");
+});
+
+test("separately admitted descendant operations share the root spending fence", async () => {
+  const s = service();
+  const root = { key: `sha256:${"c".repeat(64)}`, limitUsd: 3, maxRequests: 10, maxTotalBytes: 100 };
+  const first = { ...request("one", "op-root", "assignment-root:1"), root };
+  const second = { ...request("two", "op-child", "assignment-child:1"), root };
+  const results = await Promise.allSettled([reserveEgressCall(s, caller, first), reserveEgressCall(s, caller, second)]);
+  expect(results.filter(result => result.status === "fulfilled")).toHaveLength(1);
+  expect(results.filter(result => result.status === "rejected")).toHaveLength(1);
+});
+
+test("root request and byte caps are shared across operations and immutable", async () => {
+  const base = { key: `sha256:${"d".repeat(64)}`, limitUsd: 100, maxRequests: 1, maxTotalBytes: 100 };
+  const count = service();
+  await reserveEgressCall(count, caller, { ...request("one", "op-one"), root: base });
+  await expect(reserveEgressCall(count, caller, { ...request("two", "op-two"), root: base })).rejects.toThrow("root reservation exhausted");
+  const bytes = service();
+  const byteRoot = { ...base, maxRequests: 5, maxTotalBytes: 15 };
+  await reserveEgressCall(bytes, caller, { ...request("one", "op-one"), root: byteRoot });
+  await expect(reserveEgressCall(bytes, caller, { ...request("two", "op-two"), root: byteRoot })).rejects.toThrow("root reservation exhausted");
+  await expect(reserveEgressCall(bytes, caller, { ...request("three", "op-three"), root: { ...byteRoot, maxTotalBytes: 100 } })).rejects.toThrow("root limits changed");
+});
+
+test("per-invocation cap still applies within a larger root cap", async () => {
+  const s = service();
+  const root = { key: `sha256:${"e".repeat(64)}`, limitUsd: 100, maxRequests: 10, maxTotalBytes: 1000 };
+  await reserveEgressCall(s, caller, { ...request("one"), root });
+  await expect(reserveEgressCall(s, caller, { ...request("two"), root })).rejects.toThrow("operation reservation exhausted");
 });
