@@ -186,13 +186,14 @@ explicit configuration (T7); no production-hardened multi-user closure is claime
 - Confidence: medium (host cause observed, per-event causation not traced)
 - Closure: none needed in code; run browser gates on a stable-network runner.
 
-### Cognate 0.11.0 re-enters a provider's invoke after RLM reconciliation
+### Cognate 0.11.0 re-enters a provider's invoke after RLM reconciliation — CLOSED (2026-12-03)
 - Date: 2026-11-26
 - Location: node_modules/@godspeedai/cognate-runtime-bun/src/rlm.ts (`createRlmAgent`: `entry.provider.invoke` runs outside a recorded step); test/J-RLM-child-run.test.ts (`test.failing`, "a provider invoke is entered exactly once per invocation").
 - Debt: After an operator reconciles an ambiguous child (`run.invocation.reconcile`), the child body replays and the provider's `invoke` is entered a second time for the same invocation. A real provider could repeat its external work. The Workbench creates no second child run or invocation id, and registers no spawn port, so nothing spawns today.
 - Evidence: `provider.invokes` holds 2 requests with one `invocationId` after one reconciliation (observed in the #112 journey).
 - Confidence: high
 - Closure: Cognate PR #94 fixes it. Consume that release, then delete the `.failing` marker so the test asserts exactly one entry; size S.
+- Resolution (2026-12-03): closed by the 0.11.0 consumption plus the consumer-side fix it needed. Since 0.11.0 the accepted outcome is a recorded run step (`run.step.completed`, `metadata.stepId` `step:rlm.outcome`, `payload.result.rlmOutcome`); `src/experts/bridge.ts` read the pre-step `rlm.outcome` event, found no outcome, and reported the completed child as `unknown`, which sent the parent back through the reconcile body. The bridge now reads the step result (and still reads the legacy event), so the reconciled invocation is answered from the accepted outcome and the provider is entered once. The `.failing` marker is gone: `test/J-RLM-child-run.test.ts` asserts it directly (15 pass / 0 fail).
 
 ### `worldHash` does not cover the real model, policy and environment
 - Date: 2026-11-27

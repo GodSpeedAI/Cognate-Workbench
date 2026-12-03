@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 # Provide the real SEA-Forge / RealityTrace / DomainForge / SWE_SEED binaries the live authority and settlement suites need (J-SEA-FORGE-AUTHORITY,
 # J-SW01-SETTLEMENT, J-SW02-PROOF-CONTRACT) from PINNED, VERIFIED sources, into .tmp/sea-stack. Linux x86_64 only (the CI runner).
-#   - SEA-Forge, RealityTrace, DomainForge: the published GitHub release asset, accepted only if its SHA-256 equals the digest committed below.
+#   - SEA-Forge: built from the pinned full commit SHA (the checkout is refused unless HEAD equals it) with `--locked`. It must be
+#     built, not downloaded: the world-ref digest includes the DomainForge producer version, so a released server built on an older
+#     domainforge-core answers `cep_world_refused: unknown world` to a world a 0.23.0 CLI derived. Building the pinned source keeps the
+#     server on the same lockstep as test/support/domainforge.ts.
+#   - RealityTrace, DomainForge: the published GitHub release asset, accepted only if its SHA-256 equals the digest committed below.
 #   - SWE_SEED publishes no release: built from the pinned full commit SHA (the checkout is refused unless HEAD equals it) with `--locked`.
 # Prints `NAME=/absolute/path` lines (SEA_FORGE_SERVER_BIN, REALITYTRACE_BIN, SWE_SEED_BIN, WB_DOMAINFORGE_BIN) on stdout; progress goes to stderr.
 # No credentials are used: the sources are public and fetched anonymously. To bump a pin, change the version and digest together.
 set -euo pipefail
 
-SEA_FORGE_VERSION=0.5.0
-SEA_FORGE_SHA256=381d565376d20fb43caa214f75e0454d80074ca8784263b53f4824673accfed5   # sea-forge-0.5.0-x86_64-unknown-linux-gnu.tar.gz
+SEA_FORGE_REV=9b376846bb5b11c50c8c01585f2ff08d9ecaa2b9   # SEA-Forge integration/cognitiveos-108 tip (domainforge-core 0.23.0)
 REALITYTRACE_VERSION=0.5.0
 REALITYTRACE_SHA256=305745eeb6ecc944c8a5927fa9852e510a98a68937be40c4c2ba8596a3a97366   # realitytrace-0.5.0-x86_64-unknown-linux-gnu.tar.gz
 DOMAINFORGE_VERSION=0.23.0                                                              # the stack lockstep (test/support/domainforge.ts)
@@ -35,7 +38,19 @@ release_asset() {
   echo "$dir/$base/$bin"
 }
 
-sf="$(release_asset SEA-Forge "v$SEA_FORGE_VERSION" "sea-forge-$SEA_FORGE_VERSION-x86_64-unknown-linux-gnu" "$SEA_FORGE_SHA256" sea-forge-server)"
+# SEA-Forge: the cache key in CI is this revision, so a hit means the binary was built from exactly it.
+sf="$out/sea-forge-$SEA_FORGE_REV/target/release/sea-forge-server"
+if [ ! -x "$sf" ]; then
+  src="$out/sea-forge-src"
+  rm -rf "$src"; mkdir -p "$src"
+  say "building sea-forge-server at $SEA_FORGE_REV"
+  git -C "$src" init --quiet
+  git -C "$src" fetch --quiet --depth 1 https://github.com/GodSpeedAI/SEA-Forge.git "$SEA_FORGE_REV"
+  git -C "$src" checkout --quiet --detach FETCH_HEAD
+  [ "$(git -C "$src" rev-parse HEAD)" = "$SEA_FORGE_REV" ] || { say "SEA-Forge checkout is not $SEA_FORGE_REV"; exit 1; }
+  (cd "$src" && CARGO_TARGET_DIR="$out/sea-forge-$SEA_FORGE_REV/target" cargo build --release --locked -p sea-forge-server >&2)
+  rm -rf "$src"
+fi
 rt="$(release_asset RealityTrace "realitytrace-v$REALITYTRACE_VERSION" "realitytrace-$REALITYTRACE_VERSION-x86_64-unknown-linux-gnu" "$REALITYTRACE_SHA256" realitytrace)"
 df="$(release_asset DomainForge "v$DOMAINFORGE_VERSION" "domainforge-$DOMAINFORGE_VERSION-x86_64-unknown-linux-gnu" "$DOMAINFORGE_SHA256" domainforge)"
 [ "$("$df" --version)" = "domainforge $DOMAINFORGE_VERSION" ] || { say "domainforge --version is not $DOMAINFORGE_VERSION"; exit 1; }

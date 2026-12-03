@@ -227,6 +227,7 @@ jobs:
         with:
           bun-version: 1.4.0
       - uses: extractions/setup-just@dd310ad5a97d8e7b41793f8ef055398d51ad4de6 # v2
+      - uses: dtolnay/rust-toolchain@92e73e19cbfb3981e63ef478a16f95f415e634d3 # 1.99.0
       - name: Install bubblewrap and the build tools for the pinned patched launcher
         run: |
           sudo apt-get update
@@ -248,13 +249,18 @@ jobs:
           att="$(scripts/setup-bubblewrap.sh | tail -1)"
           echo "COGNATE_BWRAP_TEST_ATTESTATION=$att" >> "$GITHUB_ENV"   # an absolute path
           echo "COGNATE_BWRAP_PATH=$(bun -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).executablePath)' "$att")" >> "$GITHUB_ENV"
-      # Only the SWE_SEED build is cached (its key names the pinned commit through the script hash); the release assets are re-downloaded and re-verified every run.
+      # The two source builds (SEA-Forge, SWE_SEED) are cached; each key names the pinned commit through the script hash.
+      - name: Cache the pinned SEA-Forge build
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .tmp/sea-stack/sea-forge-*
+          key: sea-forge-${{ runner.os }}-${{ hashFiles('scripts/setup-sea-stack.sh') }}
       - name: Cache the pinned SWE_SEED build
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .tmp/sea-stack/swe-seed-*
           key: swe-seed-${{ runner.os }}-${{ hashFiles('scripts/setup-sea-stack.sh') }}
-      - name: Fetch the pinned SEA-Forge, RealityTrace and DomainForge, and build the pinned SWE_SEED
+      - name: Build the pinned SEA-Forge and SWE_SEED, and fetch the pinned RealityTrace and DomainForge
         run: scripts/setup-sea-stack.sh >> "$GITHUB_ENV"
       - name: Run the live authority and settlement suites as a required run
         run: just test-authority-settlement

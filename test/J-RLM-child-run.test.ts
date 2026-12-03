@@ -196,7 +196,7 @@ describe("J-RLM-CHILD-RUN", () => {
       expect(request.budget.reservationRef).toBe(`expert-budget:${started.assignmentId}:1`);
       expect(running.execution.tools).toEqual(expect.arrayContaining(request.authority.tools as string[]));
 
-      const startedEvent = (await runEvents(t, parentRunId)).find((e) => e.eventType === "rlm.child.started")!;
+      const startedEvent = (await runEvents(t, parentRunId)).find((e) => e.eventType === "rlm.child.started" && typeof e.payload.toolCallId === "string")!;
       const invocationId = String(startedEvent.payload.invocationId);
       expect(startedEvent.payload.childRunId).toBe(child!.runId);
       expect(startedEvent.payload.contextDigest).toBe(request.task.contextDigest);
@@ -241,7 +241,7 @@ describe("J-RLM-CHILD-RUN", () => {
       ]);
       expect(provider.invokes).toHaveLength(1);
       expect(await childRuns(t)).toHaveLength(1);
-      const started = (await runEvents(t, a.runId!)).filter((e) => e.eventType === "rlm.child.started");
+      const started = (await runEvents(t, a.runId!)).filter((e) => e.eventType === "rlm.child.started" && typeof e.payload.toolCallId === "string");
       expect(started).toHaveLength(2);
       expect(started[0]!.payload.invocationId).toBe(started[1]!.payload.invocationId);
       expect(started[0]!.payload.childRunId).toBe(started[1]!.payload.childRunId);
@@ -266,7 +266,7 @@ describe("J-RLM-CHILD-RUN", () => {
       let invocationId = "";
       const deadline = Date.now() + 20_000;
       while (!invocationId) {
-        const e = (await runEvents(t, parentRunId)).find((ev) => ev.eventType === "rlm.child.started");
+        const e = (await runEvents(t, parentRunId)).find((ev) => ev.eventType === "rlm.child.started" && typeof ev.payload.toolCallId === "string");
         if (e) invocationId = String(e.payload.invocationId);
         else if (Date.now() > deadline) throw new Error("no child started");
         else await Bun.sleep(20);
@@ -414,7 +414,7 @@ describe("J-RLM-CHILD-RUN", () => {
         expect((await t.state()).assignments[parent.id]!.handoff).toBeNull();
         const child = (await service.getRun(LOCAL_OPERATOR, { runId: wait.runId }));
         expect(child.status).toBe("waiting");
-        const started0 = (await runEvents(t, parent.runId!)).find((e) => e.eventType === "rlm.child.started")!;
+        const started0 = (await runEvents(t, parent.runId!)).find((e) => e.eventType === "rlm.child.started" && typeof e.payload.toolCallId === "string")!;
         const inspected = await invoke(t, RLM_CAPABILITIES.inspect, { invocationId: String(started0.payload.invocationId), parentRunId: parent.runId }) as { status: string };
         expect(inspected.status).toBe("unknown");
         expect(new Set(provider.invokes.map((r) => r.invocationId)).size).toBe(expectedInvokes);
@@ -499,7 +499,7 @@ describe("J-RLM-CHILD-RUN", () => {
       const failures = await toolFailures(t, a);
       expect(failures).toHaveLength(1);
       expect(failures[0]).toContain("rlm-budget-unverifiable");
-      const started = (await runEvents(t, a.runId!)).filter((e) => e.eventType === "rlm.child.started");
+      const started = (await runEvents(t, a.runId!)).filter((e) => e.eventType === "rlm.child.started" && typeof e.payload.toolCallId === "string");
       expect(started).toHaveLength(2);
       expect(started[0]!.payload.childRunId).toBe(started[1]!.payload.childRunId);
       expect(await childRuns(t)).toHaveLength(1);
@@ -559,7 +559,7 @@ describe("J-RLM-CHILD-RUN", () => {
       const parent = await waitForAssignment(t, started.assignmentId, (a) => !!a.runId);
       let childRunId = "";
       for (const deadline = Date.now() + 20_000; !childRunId; await Bun.sleep(25)) {
-        const e = (await runEvents(t, parent.runId!)).find((ev) => ev.eventType === "rlm.child.started");
+        const e = (await runEvents(t, parent.runId!)).find((ev) => ev.eventType === "rlm.child.started" && typeof ev.payload.toolCallId === "string");
         if (e) childRunId = String(e.payload.childRunId);
         else if (Date.now() > deadline) throw new Error("no child started");
       }
@@ -576,10 +576,9 @@ describe("J-RLM-CHILD-RUN", () => {
     }, { rlmProviders: [registration(provider)] });
   }, 90_000);
 
-  // Known gap: Cognate 0.11.0 re-executes the agent.rlm body on resume, so a provider's invoke is entered
-  // again for the SAME invocation after operator reconciliation. Cognate PR #94 fixes it; remove `.failing`
-  // once the Workbench consumes that release (tracked in .agents/DEBT.md).
-  test.failing("a provider invoke is entered exactly once per invocation across a reconciliation (Cognate PR #94)", async () => {
+  // Closed with the 0.11.0 consumption: the outcome is read from the recorded `step:rlm.outcome` run step, so a
+  // reconciled invocation is answered from the accepted outcome instead of re-entering the provider.
+  test("a provider invoke is entered exactly once per invocation across a reconciliation (Cognate PR #94)", async () => {
     const provider = testProvider("amb", { unknown: true });
     await withExpertApp(responderFor("pm-model"), async (t) => {
       await configureDefaultRoutes(t);

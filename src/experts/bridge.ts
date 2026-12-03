@@ -139,7 +139,18 @@ export class ExpertCompletionBridge {
         if(child.agent!==RLM_AGENT_ID || child.correlationId!==`rlm:${wait.runId}:${condition.invocationId}`)continue;
         if(!["completed","failed","cancelled"].includes(child.status))continue;
         let outcome:Record<string,unknown>|undefined;
-        for await(const event of service.events(caller,{runId:child.runId}))if(event.eventType==="rlm.outcome")outcome=event.payload as Record<string,unknown>;
+        for await(const event of service.events(caller,{runId:child.runId})){
+          // Since Cognate 0.11.0 the RLM outcome is a run step (`run.step.completed`, metadata.stepId
+          // `step:rlm.outcome`, payload.result.rlmOutcome). The pre-step `rlm.outcome` event is read too, so a
+          // child admitted by an older history still resolves.
+          const meta=(event.metadata ?? {}) as {stepId?:unknown};
+          const fromStep=event.eventType==="run.step.completed" && meta.stepId==="step:rlm.outcome"
+            ? ((event.payload as {result?:{rlmOutcome?:Record<string,unknown>}}).result?.rlmOutcome)
+            : undefined;
+          const fromEvent=event.eventType==="rlm.outcome" ? (event.payload as Record<string,unknown>) : undefined;
+          if(fromStep!==undefined) outcome=fromStep;
+          else if(fromEvent!==undefined) outcome=fromEvent;
+        }
         const reported=child.status==="completed" ? (child.output as {status?:string}|null)?.status : child.status;
         // `completed` needs a recorded `rlm.outcome` (the provider's evidence). A completed run without one, or with an
         // unrecognized status, is ambiguous, never success.

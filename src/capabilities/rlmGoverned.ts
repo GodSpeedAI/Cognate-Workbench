@@ -24,7 +24,7 @@
 import { createHash } from "node:crypto";
 import type { Json, StoredEvent } from "@godspeedai/cognate-events";
 import type { CapabilityContract, CapabilityHandler, Component, FiberContext, HandlerContext, Principal } from "@godspeedai/cognate-kernel-api";
-import { foldState, readInvocationBinding, RLM_CAPABILITIES, RLM_INVOCATIONS_KEY, RLM_STATE_ROOT, type RlmInvokeInput, type RlmProvidersOutput, type RlmRefusalCode } from "@godspeedai/cognate-runtime-api";
+import { RLM_CAPABILITIES, type RlmInvokeInput, type RlmProvidersOutput, type RlmRefusalCode } from "@godspeedai/cognate-runtime-api";
 import { RlmRefusedError, type RlmProviderRegistration, type RlmRegistry } from "@godspeedai/cognate-runtime-bun";
 import { ModelBudgetError, priorModelConsumption } from "../experts/economics.ts";
 import type { ExpertsService } from "../experts/service.ts";
@@ -196,18 +196,37 @@ export function governedRlmComponent(options: GovernedRlmOptions): Component {
     }
     // Every child this run started (its own `rlm.child.started` facts) must have a typed binding with a numeric limit;
     // anything else means the reservation cannot be established, which refuses rather than counting as zero.
-    const folded = foldState(events);
-    const startedIds = [...new Set(events.filter((event) => event.eventType === "rlm.child.started").map((event) => String(asRecord(event.payload).invocationId)))];
-    const recorded = asRecord(asRecord(folded)[RLM_STATE_ROOT])[RLM_INVOCATIONS_KEY];
-    if (startedIds.length > 0 && (!recorded || typeof recorded !== "object" || Array.isArray(recorded))) throw refuse("rlm-budget-unverifiable", "prior child reservations cannot be read from the parent run state");
+    // The runtime also records an `rlm.child.started` control fact whose ids live in event metadata and whose payload
+    // carries no `invocationId`, so only the facts that actually name an invocation are folded here.
+    // Every child this run started is a durable `agent.rlm` run whose input carries the reservation its admission
+    // recorded, so the ceiling is computed from the runs themselves. Only the facts that name an invocation are
+    // folded: since Cognate 0.11.0 the runtime also records a `rlm.child.started` control fact whose ids live in
+    // event metadata and whose payload is `{ at }`.
+    const startedFacts = events
+      .filter((event) => event.eventType === "rlm.child.started")
+      .map((event) => asRecord(event.payload))
+      .filter((payload) => typeof payload.invocationId === "string" && (payload.invocationId as string).length > 0);
+    const seenInvocations = new Set<string>();
+    let existingRunId: string | undefined;
     let reserved = 0;
-    for (const id of startedIds) {
-      const binding = readInvocationBinding(folded, id);
-      if (!binding || typeof binding.budgetLimit !== "number" || !Number.isFinite(binding.budgetLimit)) throw refuse("rlm-budget-unverifiable", `child ${id} has no recorded numeric reservation`);
-      if (id !== invocationId) reserved += binding.budgetLimit;
+    for (const fact of startedFacts) {
+      const id = fact.invocationId as string;
+      if (seenInvocations.has(id)) continue;
+      seenInvocations.add(id);
+      const childRunId = typeof fact.childRunId === "string" && fact.childRunId.length > 0 ? fact.childRunId : undefined;
+      if (childRunId === undefined) throw refuse("rlm-budget-unverifiable", `child ${id} has no recorded child run`);
+      if (id === invocationId) {
+        // A repeat of an invocation that already exists adds no reservation, so the ceiling cannot refuse it.
+        existingRunId = childRunId;
+        continue;
+      }
+      const child = await service.getRun(system, { runId: childRunId });
+      const limit = asRecord(asRecord(child.input).budget).limit;
+      if (typeof limit !== "number" || !Number.isFinite(limit)) throw refuse("rlm-budget-unverifiable", `child ${id} has no recorded numeric reservation`);
+      reserved += limit;
     }
     const remaining = budget.maxCostUsd - spent - reserved;
-    if (asked > remaining) throw refuse("rlm-budget-unverifiable", `the parent's remaining cost reservation (${remaining.toFixed(6)} USD) cannot cover ${asked} USD`);
+    if (existingRunId === undefined && asked > remaining) throw refuse("rlm-budget-unverifiable", `the parent's remaining cost reservation (${remaining.toFixed(6)} USD) cannot cover ${asked} USD`);
 
     // 7. Context: resolved from the frozen Assignment and pinned by digest; a caller digest must match.
     const task = asRecord(input.task);
@@ -234,13 +253,25 @@ export function governedRlmComponent(options: GovernedRlmOptions): Component {
       ...(parent.execution.caseContext ? { caseContext: parent.execution.caseContext } : {}),
     };
     // A repeated identity must be the same request: the recorded child's own input is the reference.
-    const existing = readInvocationBinding(folded, invocationId);
-    if (existing) {
-      const prior = asRecord((await service.getRun(system, { runId: existing.runId })).input);
+    if (existingRunId !== undefined) {
+      const prior = asRecord((await service.getRun(system, { runId: existingRunId })).input);
       const shape = (r: Record<string, unknown>) => canonical({ providerId: r.providerId, task: r.task, authority: r.authority, budget: { currency: asRecord(r.budget).currency, limit: asRecord(r.budget).limit } });
       if (shape(prior) !== shape({ providerId: selected, task: derived.task, authority: derived.authority, budget: derived.budget })) {
         throw refuse("rlm-invocation-ambiguous", `request ${requestId} was already used for different parameters; use a new request id for a different task`);
       }
+      // A duplicate request is the same invocation, not a second one: answer from the child already admitted for it.
+      // Cognate refuses a repeat while that child is unresolved (`rlm-invocation-ambiguous`), so the consumer resolves
+      // the duplicate against its own recorded binding and lets the parent's wait settle on the child's outcome.
+      return {
+        invocationId,
+        runId: existingRunId,
+        providerId: selected,
+        principal: parentView.startedBy,
+        authority: { tools: requestedTools, mode },
+        contextDigest,
+        reservationRef: derived.budget.reservationRef ?? null,
+        evidence: [`rlm-invocation:${invocationId}`, `rlm-child-run:${existingRunId}`, `rlm-context:sha256:${contextDigest}`],
+      } as unknown as Json;
     }
     let rootBinding: { key: string; limitUsd: number; lineage: string } | undefined;
     if (entry.portGovernance?.reach.network === "host-mediated") {
