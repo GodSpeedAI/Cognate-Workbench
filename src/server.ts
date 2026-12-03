@@ -59,6 +59,7 @@ import { ambiguousStepComponent } from "./capabilities/ambiguousStep.ts";
 import { externalAuthorityFromEnv, governanceComponent, type ExternalAuthority } from "./capabilities/governance.ts";
 import { recordWorkbenchEvents, settlementComponent } from "./capabilities/settlement.ts";
 import { createSettlementOrchestrator } from "./settlement/orchestrator.ts";
+import { receiptRelayFromEnv } from "./settlement/receiptRelay.ts";
 import { realityTraceFromEnv, type RealityTraceSettings } from "./settlement/realitytrace.ts";
 import { sweSeedFromEnv, type SweSeedSettings } from "./settlement/sweSeed.ts";
 import { expertGovernedService } from "./experts/governance.ts";
@@ -586,6 +587,9 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   }
   // P03: settlement needs SEA-Forge to settle and host containment to run the proof; no partial setup.
   const realitytrace = options.realitytrace === null ? undefined : options.realitytrace ?? realityTraceFromEnv(process.env);
+  const receiptRelay = receiptRelayFromEnv(process.env);
+  if (receiptRelay && (!externalAuthority || !realitytrace)) throw new Error("dedicated receipt mode requires governed settlement");
+  if (receiptRelay && receiptRelay.socket !== externalAuthority?.socketPath) throw new Error("dedicated receipt socket must match the configured SEA authority socket");
   if (realitytrace && !externalAuthority) throw new Error("governed settlement (COGNATE_REALITYTRACE_*) requires COGNATE_GOVERNANCE=sea-forge");
   const sweSeed: SweSeedSettings = options.sweSeed === null ? { mode: "any" } : options.sweSeed ?? sweSeedFromEnv(process.env);
   if (sweSeed.mode === "swe_seed" && !realitytrace) throw new Error("COGNATE_PROOF_SOURCE=swe_seed requires governed settlement (COGNATE_REALITYTRACE_*)");
@@ -1128,6 +1132,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       getService: () => runtime.service, systemCaller: SYSTEM_CALLER,
       record: (events, correlationId) => recordWorkbenchEvents(runtime.service, SYSTEM_CALLER, events, correlationId),
       proofSource: sweSeed.mode,
+      ...(receiptRelay ? { receiptRelay } : {}),
     });
     settlement = orchestrator;
     runtime.store.onCommitted((events) => orchestrator.onCommitted(events));

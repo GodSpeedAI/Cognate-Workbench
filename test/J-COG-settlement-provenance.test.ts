@@ -130,7 +130,13 @@ describe("J-COG-settlement-provenance", () => {
       ev(position++, "run.completed", {}),
       ev(position++, "workbench.settlement.evidence", { runId, workspaceId: "ws-117", exitCode: 0, targetDigest: `sha256:${"b".repeat(64)}`, evidenceId: "ev-117", row: { evidence: { evidence_id: "ev-117" }, position: { ledger_id: "led-1", append_ordinal: 0 } }, question: {} }),
     ];
+    const modes = new Map<string, { version: number; state: unknown }>();
     const service = {
+      readSharedState: async (_caller: unknown, { threadId }: { threadId: string }) => modes.get(threadId) ?? { version: 0, state: {} },
+      updateSharedState: async (_caller: unknown, request: { threadId: string; update: { snapshot: unknown } }) => {
+        if (modes.has(request.threadId)) throw new Error("conflict");
+        modes.set(request.threadId, { version: 1, state: request.update.snapshot });
+      },
       events: (_caller: unknown, filter: { runId?: string; afterPosition?: number } = {}) => (async function* () {
         for (const e of [...log].sort((a, b) => a.position - b.position)) {
           if (filter.runId !== undefined && e.runId !== filter.runId) continue;

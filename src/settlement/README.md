@@ -63,3 +63,17 @@ together.
 
 - Run (from repo root): `bun test test`
 - Covered by, among others: `test/J-RT-realitytrace.test.ts`, `test/J-SW01-SETTLEMENT.test.ts`, `test/J-SW02-PROOF-CONTRACT.test.ts`, and `test/settlement-config.test.ts` (all verified present under `test/`).
+
+Dedicated receipt mode (`COGNATE_RECEIPT_MODE=dedicated`) requires host-set absolute
+`COGNATE_RECEIPT_RELAY_BIN` and `COGNATE_RECEIPT_SOCKET`, and numeric
+`COGNATE_RECEIPT_SERVER_UID`; its socket must equal the configured SEA authority socket.
+The host must protect the relay binary and service UID configuration. Settlement sends use
+an operation-hashed shared-state thread with schema 1 and `mode` (`legacy` or `dedicated`).
+The first compare-and-set pins the mode before a settlement request. A legacy pin preserves
+legacy replay; a dedicated pin permits only its winning claimant to send once. An interrupted
+or ambiguous dedicated send remains pinned and is never automatically retried, including
+when configuration changes. Historic nonfinal settlement records without mode pins may have
+already sent a request, so dedicated mode leaves them unresolved; older records retain their
+existing interpretation. The marker contains neither packet nor prompt and does not expire.
+The settlement event records the allowlisted projection, but the pinned Cognate observation
+outbox does not carry it; receipt delivery is not established by this change.
