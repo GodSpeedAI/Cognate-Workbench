@@ -43,13 +43,14 @@ const patch = { instructionPatches: [{ section: "style", operation: "append", pa
 describe("J-CAP-review-r2", () => {
   describe("A1 the §1.5 single-writer invariant", () => {
     test("classification: external PostgreSQL is multi-writer unless the operator declares a single-writer deployment", () => {
-      expect(classifyCapabilityStore({})).toBe("pg0");
+      expect(classifyCapabilityStore({})).toBe("sqlite");
+      expect(classifyCapabilityStore({ COGNATE_PG0_OPT_IN: "1" })).toBe("pg0");
       expect(classifyCapabilityStore({ COGNATE_POSTGRES_URL: "postgres://x" })).toBe("external-postgres");
       expect(classifyCapabilityStore({ COGNATE_POSTGRES_URL: "postgres://x", COGNATE_CAPABILITY_SINGLE_WRITER: "yes" })).toBe("external-postgres");
       expect(classifyCapabilityStore({ COGNATE_POSTGRES_URL: "postgres://x", COGNATE_CAPABILITY_SINGLE_WRITER: "1" })).toBe("external-postgres-single-writer");
     });
-    test("enable refuses external-postgres and succeeds for the declared single-writer kind", async () => {
-      const enable = async (storeKind: "external-postgres" | "external-postgres-single-writer") => {
+    test("enable refuses external-postgres and succeeds for sqlite and the declared single-writer kind", async () => {
+      const enable = async (storeKind: "sqlite" | "external-postgres" | "external-postgres-single-writer") => {
         const handlers = new Map<string, Handler>();
         const commits: unknown[] = [];
         const store = { readStream: async () => [], commit: async (request: unknown) => { commits.push(request); return { kind: "committed", events: [] }; } };
@@ -59,6 +60,9 @@ describe("J-CAP-review-r2", () => {
         return { result, commits };
       };
       await expect(enable("external-postgres")).rejects.toThrow(/unsupported multi-writer store/);
+      const sqliteOk = await enable("sqlite");
+      expect(sqliteOk.result).toEqual({ enabled: true });
+      expect(sqliteOk.commits.length).toBe(1);
       const ok = await enable("external-postgres-single-writer");
       expect(ok.result).toEqual({ enabled: true });
       expect(ok.commits.length).toBe(1); // the enablement marker was actually committed

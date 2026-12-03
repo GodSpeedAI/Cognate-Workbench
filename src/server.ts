@@ -12,7 +12,7 @@ import type { Policy } from "@godspeedai/cognate-kernel-api";
 import { ServiceError, type Caller, type RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { createRlmAgent, createRlmComponent, createRlmRegistry, createRuntime, type RlmProviderRegistration } from "@godspeedai/cognate-runtime-bun";
 import { authorizeAssignmentAction } from "./assignments/assignmentBinding.ts";
-import { storeConfigForHome } from "./store.ts";
+import { detectLegacyPg0, storeConfigForHome } from "./store.ts";
 import { EXECUTION_POSTURE_ENV, parseExecutionPosture, postureRegistry, type ExecutionPosture } from "./executionPosture.ts";
 import type { ActionPolicy, Runtime } from "@godspeedai/cognate-runtime-bun";
 import { devTokenAuthenticator } from "@godspeedai/cognate-protocol-connect-bun";
@@ -262,6 +262,8 @@ export interface AppServer {
   readonly profileAuthorizations: () => readonly ProfileAuthorization[];
   /** P03: the settlement orchestrator, when SEA-Forge governance and RealityTrace are configured. */
   readonly settlement?: { settleRun(runId: string): Promise<void>; idle(): Promise<void> };
+  /** T3: non-blocking notice emitted when legacy pg0 data is detected alongside SQLite default boot. */
+  readonly legacyPg0Notice?: string;
   stop(): Promise<void>;
 }
 
@@ -604,6 +606,14 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   if (containmentConfig) containmentConfig = validateContainmentConfig(structuredClone(containmentConfig));
   await mkdir(home, { recursive: true });
   const store = await storeConfigForHome(home, "harness");
+  let legacyPg0Notice: string | undefined;
+  if (typeof store === "object" && "sqlite" in store) {
+    const legacyPg0 = detectLegacyPg0(home);
+    if (legacyPg0.detected && legacyPg0.notice) {
+      legacyPg0Notice = legacyPg0.notice;
+      console.warn(legacyPg0.notice);
+    }
+  }
   const opened = await openSecretStore(home);
   const secrets = opened.store;
   const secretsBackend = {
@@ -1520,6 +1530,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
      *  In the real browser it never leaves the generated entry; production never logs it. */
     operatorSessionToken: operatorSession.token,
     profileAuthorizations: () => [...profileAuthorizations],
+    ...(legacyPg0Notice ? { legacyPg0Notice } : {}),
     ...(settlement ? { settlement: { settleRun: settlement.settleRun, idle: settlement.idle } } : {}),
     async stop() {
       unwatchMcp();

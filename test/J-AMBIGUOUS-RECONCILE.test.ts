@@ -16,7 +16,7 @@ import { openPostgresStore, resolvePg0Url } from "@godspeedai/cognate-store-post
 import type { ModelProvider } from "@godspeedai/cognate-capabilities";
 import type { RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { LOCAL_OPERATOR, startServer, type AppServer } from "../src/server.ts";
-import { schemaFor } from "../src/store.ts";
+import { schemaFor, storeConfigFor } from "../src/store.ts";
 import { readExperts } from "../src/experts/state.ts";
 
 const SYSTEM = { actor: { id: "system", kind: "system" as const }, tenant: LOCAL_OPERATOR.tenant };
@@ -97,13 +97,13 @@ async function interruptedRun(home: string, serversOpened: AppServer[], clientsO
 async function cleanup(home: string, servers: AppServer[], clients: ReturnType<typeof createClient>[]): Promise<void> {
   for (const client of clients) await client.close();
   for (const server of servers) await server.stop().catch(() => {});
-  // The schema lives where the servers put it: the same resolution `storeConfigFor` uses
-  // (env URL, else the shared development pg0 instance) — not a hardcoded port, which used
-  // to silently connect to whatever PostgreSQL happened to be listening there.
-  const cleanupUrl = process.env.COGNATE_POSTGRES_URL ?? (await resolvePg0Url({ name: process.env.COGNATE_PG0_NAME ?? "cognate-dev" }));
-  const cleaner = await openPostgresStore({ url: cleanupUrl, schema: schemaFor(home, "harness"), maxConnections: 2, pollMs: 0 });
-  await cleaner.dropSchema();
-  await cleaner.close();
+  const storeCfg = storeConfigFor(home, "harness");
+  if (typeof storeCfg === "object" && ("postgres" in storeCfg || "postgresPg0" in storeCfg)) {
+    const cleanupUrl = process.env.COGNATE_POSTGRES_URL ?? (await resolvePg0Url({ name: process.env.COGNATE_PG0_NAME ?? "cognate-dev" }));
+    const cleaner = await openPostgresStore({ url: cleanupUrl, schema: schemaFor(home, "harness"), maxConnections: 2, pollMs: 0 });
+    await cleaner.dropSchema();
+    await cleaner.close();
+  }
   await rm(home, { recursive: true, force: true });
 }
 

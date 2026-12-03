@@ -3,8 +3,9 @@
 // workflow: each wire protocol persists and reloads as itself, re-keying preserves the protocol,
 // an unsupported protocol is rejected before anything is recorded, and a failed hot-swap leaves
 // the previous provider mounted and usable.
+import { Database } from "bun:sqlite";
 import postgres from "postgres";
-import { schemaFor, postgresUrl } from "../src/store.ts";
+import { schemaFor, storeConfigFor } from "../src/store.ts";
 import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 import { bootApp, bootAimock, storeUrlForTest, withTempHome } from "./helpers.ts";
@@ -63,22 +64,38 @@ describe("J-CFG-model-provider", () => {
         const current = configRows.find((r) => r.key === "current")?.value as { readonly baseURL?: string } | undefined;
         expect(current?.baseURL).toBe(`http://127.0.0.1:${aimockB.port}/v1`);
 
-        // Scan the durable store for the secret. It must not appear anywhere (PostgreSQL: query the
-        // app's schema directly — payloads, metadata, records, and derived folds).
-        const schema = schemaFor(home);
-        const url = await storeUrlForTest();
-        const scan = postgres(url, { max: 1, onnotice: () => {} });
-        try {
-          const t = (name: string) => scan`${scan(schema)}.${scan(name)}`;
-          const payloadRows = (await scan`SELECT payload::text AS text FROM ${t("payloads")}`).map((r) => r.text as string);
-          const metadataRows = (await scan`SELECT metadata::text AS text FROM ${t("events")} WHERE metadata IS NOT NULL`).map((r) => r.text as string);
-          const recordRows = (await scan`SELECT value::text AS text FROM ${t("records")}`).map((r) => r.text as string);
-          const projectionRows = (await scan`SELECT value::text AS text FROM ${t("projection_state")}`).map((r) => r.text as string);
-          for (const text of [...payloadRows, ...metadataRows, ...recordRows, ...projectionRows]) {
-            expect(text ?? "").not.toContain(secretValue);
+        // Scan the durable store for the secret. It must not appear anywhere (query the
+        // active store — SQLite or PostgreSQL — directly across payloads, metadata, records, and folds).
+        const storeCfg = storeConfigFor(home, "harness");
+        if (typeof storeCfg === "object" && "sqlite" in storeCfg) {
+          const db = new Database(storeCfg.sqlite.path, { readonly: true });
+          try {
+            const payloadRows = (db.query("SELECT payload AS text FROM payloads").all() as { text: string }[]).map((r) => r.text);
+            const metadataRows = (db.query("SELECT metadata AS text FROM events WHERE metadata IS NOT NULL").all() as { text: string }[]).map((r) => r.text);
+            const recordRows = (db.query("SELECT value AS text FROM records").all() as { text: string }[]).map((r) => r.text);
+            const projectionRows = (db.query("SELECT value AS text FROM projection_state").all() as { text: string }[]).map((r) => r.text);
+            for (const text of [...payloadRows, ...metadataRows, ...recordRows, ...projectionRows]) {
+              expect(text ?? "").not.toContain(secretValue);
+            }
+          } finally {
+            db.close();
           }
-        } finally {
-          await scan.end({ timeout: 1 });
+        } else {
+          const schema = schemaFor(home);
+          const url = await storeUrlForTest();
+          const scan = postgres(url, { max: 1, onnotice: () => {} });
+          try {
+            const t = (name: string) => scan`${scan(schema)}.${scan(name)}`;
+            const payloadRows = (await scan`SELECT payload::text AS text FROM ${t("payloads")}`).map((r) => r.text as string);
+            const metadataRows = (await scan`SELECT metadata::text AS text FROM ${t("events")} WHERE metadata IS NOT NULL`).map((r) => r.text as string);
+            const recordRows = (await scan`SELECT value::text AS text FROM ${t("records")}`).map((r) => r.text as string);
+            const projectionRows = (await scan`SELECT value::text AS text FROM ${t("projection_state")}`).map((r) => r.text as string);
+            for (const text of [...payloadRows, ...metadataRows, ...recordRows, ...projectionRows]) {
+              expect(text ?? "").not.toContain(secretValue);
+            }
+          } finally {
+            await scan.end({ timeout: 1 });
+          }
         }
       } finally {
         await app.stop();

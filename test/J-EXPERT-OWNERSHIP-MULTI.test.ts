@@ -17,14 +17,14 @@ import { storeUrlForTest } from "./helpers.ts";
 import { StaleRunOwnerError, type CommitRequest } from "@godspeedai/cognate-events";
 import type { ModelProvider, ModelResponse } from "@godspeedai/cognate-capabilities";
 import { LOCAL_OPERATOR, startServer, type AppServer } from "../src/server.ts";
-import { schemaFor } from "../src/store.ts";
+import { isPg0OptIn, schemaFor } from "../src/store.ts";
 import { readExperts } from "../src/experts/state.ts";
 import { EXPERTS_BILLING_THREAD, type BillingReservation } from "../src/experts/billing.ts";
 
 const SYSTEM = { actor: { id: "system", kind: "system" as const }, tenant: LOCAL_OPERATOR.tenant };
 const route = { providerId: "multi", baseURL: "https://multi.invalid/v1", protocol: "openai-compatible" as const, model: "multi-model" };
 
-test("J-EXPERT-PARALLEL: a crashed Workbench process's effect is reconciled, never blindly repeated, and its stale write is fenced", async () => {
+test.skipIf(!process.env.COGNATE_POSTGRES_URL && !isPg0OptIn(process.env))("J-EXPERT-PARALLEL: a crashed Workbench process's effect is reconciled, never blindly repeated, and its stale write is fenced", async () => {
   const home = await mkdtemp(join(tmpdir(), "cognate-multi-ownership-"));
   const workspace = join(home, "workspace");
   await mkdir(workspace, { recursive: true });

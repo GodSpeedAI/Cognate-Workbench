@@ -1,7 +1,7 @@
 // Distinct data homes must map to distinct schemas, and an install that already has a schema under
 // the legacy (pre-hash) name keeps using it.
 import { describe, expect, test } from "bun:test";
-import { legacySchemaFor, resolveSchemaFor, schemaFor } from "../src/store.ts";
+import { isPg0OptIn, legacySchemaFor, resolveSchemaFor, schemaFor } from "../src/store.ts";
 import { storeUrlForTest } from "./helpers.ts";
 
 describe("schemaFor", () => {
@@ -25,7 +25,7 @@ describe("schemaFor", () => {
 });
 
 describe("resolveSchemaFor", () => {
-  test("uses the new name when no legacy schema exists, and the legacy name when it does", async () => {
+  test.skipIf(!process.env.COGNATE_POSTGRES_URL && !isPg0OptIn(process.env))("uses the new name when no legacy schema exists, and the legacy name when it does", async () => {
     const url = await storeUrlForTest();
     const home = `/tmp/legacy-schema-${process.pid}-${Date.now()}`;
     const legacy = legacySchemaFor(home);
