@@ -8,7 +8,7 @@ import { connectTransport, devToken } from "@godspeedai/cognate-protocol-connect
 import { createRemoteRuntimeService } from "@godspeedai/cognate-protocol-connect";
 import { resolvePg0Url } from "@godspeedai/cognate-store-postgres";
 import { startServer, LOCAL_OPERATOR, type AppServer, type ServerOptions } from "../src/server.ts";
-import { postgresUrl, schemaFor, storeConfigFor } from "../src/store.ts";
+import { isPg0OptIn, postgresUrl, schemaFor, storeConfigFor } from "../src/store.ts";
 import { utils as sshUtils } from "ssh2";
 
 /** Every app name a store is opened under for a temp home (`src/server.ts` uses "harness"; the
@@ -53,7 +53,11 @@ async function dropHomeSchemas(home: string, targets: StoreTargets): Promise<voi
  *  to connect to whatever PostgreSQL happened to be listening on the default port, which
  *  silently passed (or failed) with the wrong database. */
 export async function storeUrlForTest(): Promise<string> {
-  return process.env.COGNATE_POSTGRES_URL ?? (await resolvePg0Url({ name: process.env.COGNATE_PG0_NAME ?? "cognate-dev" }).catch(() => postgresUrl()));
+  if (process.env.COGNATE_POSTGRES_URL) return process.env.COGNATE_POSTGRES_URL;
+  if (isPg0OptIn(process.env)) {
+    return resolvePg0Url({ name: process.env.COGNATE_PG0_NAME ?? "cognate-dev" }).catch(() => postgresUrl());
+  }
+  return postgresUrl();
 }
 
 export async function withTempHome<T>(fn: (home: string) => Promise<T>): Promise<T> {

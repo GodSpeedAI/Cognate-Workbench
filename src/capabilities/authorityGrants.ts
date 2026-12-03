@@ -15,6 +15,7 @@ import { randomUUID } from "node:crypto";
 import { requireOperator } from "../workbench/operatorGuard.ts";
 import { LifecycleRecorder } from "../workbench/lifecycleRecorder.ts";
 import type { AuthorityIndex } from "../workbench/authorityIndex.ts";
+import { isPg0OptIn } from "../store.ts";
 
 export const LOCAL_ROOT_ID = "wb-operator:root";
 export const OPERATOR_ROOT_GRANT_ID = "grant-operator-root";
@@ -37,7 +38,7 @@ export interface AuthorityGrantsOptions {
    *  workbench projection; the component stays decoupled from projection plumbing). */
   readonly isRemediationVerified: () => boolean | Promise<boolean>;
   /** §1.5 predicate input: the supported single-committing-process store kinds. */
-  readonly storeKind: "pg0" | "memory" | "external-postgres" | "external-postgres-single-writer";
+  readonly storeKind: "sqlite" | "pg0" | "memory" | "external-postgres" | "external-postgres-single-writer";
   readonly semanticRefs?: Readonly<Record<string, SemanticRef | undefined>>;
 }
 
@@ -45,7 +46,7 @@ export interface AuthorityGrantsOptions {
  *  single-committing-process (`COGNATE_CAPABILITY_SINGLE_WRITER=1`) — a fact the operator asserts
  *  (one process on a dedicated database), never inferred. */
 export function classifyCapabilityStore(env: Readonly<Record<string, string | undefined>>): AuthorityGrantsOptions["storeKind"] {
-  if (!env.COGNATE_POSTGRES_URL) return "pg0";
+  if (!env.COGNATE_POSTGRES_URL) return isPg0OptIn(env) ? "pg0" : "sqlite";
   return env.COGNATE_CAPABILITY_SINGLE_WRITER === "1" ? "external-postgres-single-writer" : "external-postgres";
 }
 

@@ -13,8 +13,9 @@ import type { SshFixture } from "@godspeedai/cognate-execution-ssh/fixture";
 import { createClient } from "@godspeedai/cognate-client";
 import { connectTransport, devToken } from "@godspeedai/cognate-protocol-connect-bun";
 import { createRemoteRuntimeService } from "@godspeedai/cognate-protocol-connect";
+import { Database } from "bun:sqlite";
 import { LOCAL_OPERATOR, startServer, type AppServer } from "../src/server.ts";
-import { schemaFor } from "../src/store.ts";
+import { schemaFor, storeConfigFor } from "../src/store.ts";
 import postgres from "postgres";
 import { bootAimock, storeUrlForTest, withTempHome, sshHostKeyPem } from "./helpers.ts";
 
@@ -87,20 +88,37 @@ describe("J-RW-ssh-workspaces", () => {
         const secretsFile = await readFile(join(home, "secrets.json"), "utf8");
         expect(secretsFile).toContain(PASSWORD);
         expect((await Bun.file(join(home, "secrets.json")).stat()).mode & 0o777).toBe(0o600);
-        // Scan the authoritative PostgreSQL schema for the secret (payloads, metadata, records, folds).
-        const scan = postgres(await storeUrlForTest(), { max: 1, onnotice: () => {} });
-        try {
-          const t = (name: string) => scan`${scan(schemaFor(home))}.${scan(name)}`;
-          const texts = [
-            ...(await scan`SELECT payload::text AS text FROM ${t("payloads")}`).map((r) => r.text as string),
-            ...(await scan`SELECT metadata::text AS text FROM ${t("events")} WHERE metadata IS NOT NULL`).map((r) => r.text as string),
-            ...(await scan`SELECT value::text AS text FROM ${t("records")}`).map((r) => r.text as string),
-            ...(await scan`SELECT value::text AS text FROM ${t("projection_state")}`).map((r) => r.text as string),
-          ];
-          expect(texts.length).toBeGreaterThan(0);
-          for (const text of texts) expect(text).not.toContain(PASSWORD);
-        } finally {
-          await scan.end({ timeout: 1 });
+        // Scan the authoritative store (SQLite or PostgreSQL) for the secret (payloads, metadata, records, folds).
+        const storeCfg = storeConfigFor(home, "harness");
+        if (typeof storeCfg === "object" && "sqlite" in storeCfg) {
+          const db = new Database(storeCfg.sqlite.path, { readonly: true });
+          try {
+            const texts = [
+              ...(db.query("SELECT payload AS text FROM payloads").all() as { text: string }[]).map((r) => r.text),
+              ...(db.query("SELECT metadata AS text FROM events WHERE metadata IS NOT NULL").all() as { text: string }[]).map((r) => r.text),
+              ...(db.query("SELECT value AS text FROM records").all() as { text: string }[]).map((r) => r.text),
+              ...(db.query("SELECT value AS text FROM projection_state").all() as { text: string }[]).map((r) => r.text),
+            ];
+            expect(texts.length).toBeGreaterThan(0);
+            for (const text of texts) expect(text).not.toContain(PASSWORD);
+          } finally {
+            db.close();
+          }
+        } else {
+          const scan = postgres(await storeUrlForTest(), { max: 1, onnotice: () => {} });
+          try {
+            const t = (name: string) => scan`${scan(schemaFor(home))}.${scan(name)}`;
+            const texts = [
+              ...(await scan`SELECT payload::text AS text FROM ${t("payloads")}`).map((r) => r.text as string),
+              ...(await scan`SELECT metadata::text AS text FROM ${t("events")} WHERE metadata IS NOT NULL`).map((r) => r.text as string),
+              ...(await scan`SELECT value::text AS text FROM ${t("records")}`).map((r) => r.text as string),
+              ...(await scan`SELECT value::text AS text FROM ${t("projection_state")}`).map((r) => r.text as string),
+            ];
+            expect(texts.length).toBeGreaterThan(0);
+            for (const text of texts) expect(text).not.toContain(PASSWORD);
+          } finally {
+            await scan.end({ timeout: 1 });
+          }
         }
 
         // restart: the world is rebuilt from durable safe metadata + the secret store; reconnect is lazy

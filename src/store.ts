@@ -1,11 +1,13 @@
-// Store selection for the reconstruction apps (spec §13): PostgreSQL by default, via an explicit
-// COGNATE_POSTGRES_URL or the pg0-managed local instance (`just db-setup && just db-up`).
+// Store selection for Cognate Workbench: SQLite (`<home>/workbench.sqlite`) by default via
+// `@godspeedai/cognate-store-sqlite`, with PostgreSQL retained strictly as an explicit opt-in via
+// `COGNATE_POSTGRES_URL` (or `COGNATE_PG0_OPT_IN=1` for legacy bundled/dev pg0).
 //
-// The schema is derived deterministically from the app's data path, so a given data directory always
-// maps to the same database (restart persistence) while different directories (e.g. each test's
-// mkdtemp directory) map to isolated schemas with no cross-test contamination.
+// For PostgreSQL, the schema is derived deterministically from the app's data path, so a given
+// data directory always maps to the same database (restart persistence) while different directories
+// (e.g. each test's mkdtemp directory) map to isolated schemas with no cross-test contamination.
 import { createHash } from "node:crypto";
-import { resolve } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import type { RuntimeStoreConfig } from "@godspeedai/cognate-runtime-bun";
 import { resolvePg0Url } from "@godspeedai/cognate-store-postgres";
 
@@ -60,31 +62,114 @@ export function postgresUrl(): string {
   return process.env.COGNATE_POSTGRES_URL ?? "postgres://postgres:postgres@127.0.0.1:5432/postgres";
 }
 
+export const SQLITE_FILENAME = "workbench.sqlite";
+
+export function sqlitePathFor(dataPath: string): string {
+  return join(dataPath, SQLITE_FILENAME);
+}
+
+/** Explicit opt-in for legacy pg0 PostgreSQL persistence (`COGNATE_PG0_OPT_IN=1` or `true`). */
+export function isPg0OptIn(env: Readonly<Record<string, string | undefined>> = process.env): boolean {
+  const value = env.COGNATE_PG0_OPT_IN?.trim().toLowerCase();
+  return value === "1" || value === "true";
+}
+
 let bundledUrl: string | undefined;
 
-/** Packaged installs resolve their bundled pg0 instance at boot (see `prepareBundledDatabase`) and hand its URL here. */
+/** Packaged opt-in installs resolve their bundled pg0 instance at boot (see `prepareBundledDatabase`) and hand its URL here. */
 export function setBundledDatabaseUrl(url: string | undefined): void {
   bundledUrl = url;
 }
 
 /**
- * Store config for a data home that is known to be new (tests use fresh temp homes): always the hashed
- * schema. The server uses `storeConfigForHome`, which also honours a legacy schema.
+ * Store config for a data home:
+ * - `COGNATE_POSTGRES_URL` explicitly set -> `{ postgres: { url, schema } }`
+ * - `COGNATE_PG0_OPT_IN=1` -> `{ postgres }` (bundledUrl) or `{ postgresPg0 }`
+ * - default -> `{ sqlite: { path: join(dataPath, "workbench.sqlite") } }`
  */
-export function storeConfigFor(dataPath: string, app: string): RuntimeStoreConfig {
-  const schema = schemaFor(dataPath, app);
-  const url = process.env.COGNATE_POSTGRES_URL ?? bundledUrl;
-  return url
-    ? { postgres: { url, schema } }
-    : { postgresPg0: { name: process.env.COGNATE_PG0_NAME ?? "cognate-dev", schema } };
+export function storeConfigFor(dataPath: string, app = "harness"): RuntimeStoreConfig {
+  const externalUrl = process.env.COGNATE_POSTGRES_URL;
+  if (externalUrl) {
+    return { postgres: { url: externalUrl, schema: schemaFor(dataPath, app) } };
+  }
+  if (isPg0OptIn(process.env)) {
+    const schema = schemaFor(dataPath, app);
+    if (bundledUrl) return { postgres: { url: bundledUrl, schema } };
+    return { postgresPg0: { name: process.env.COGNATE_PG0_NAME ?? "cognate-dev", schema } };
+  }
+  return { sqlite: { path: sqlitePathFor(dataPath) } };
 }
 
-/** Like `storeConfigFor`, but an existing legacy-named schema keeps being used (see `resolveSchemaFor`). */
-export async function storeConfigForHome(dataPath: string, app: string): Promise<RuntimeStoreConfig> {
-  const url = process.env.COGNATE_POSTGRES_URL ?? bundledUrl;
-  if (url) return { postgres: { url, schema: await resolveSchemaFor(dataPath, app, url) } };
-  const name = process.env.COGNATE_PG0_NAME ?? "cognate-dev";
-  // The runtime starts this instance anyway at boot; starting it here lets the schema be looked up first.
-  const pg0Url = await resolvePg0Url({ name });
-  return { postgresPg0: { name, schema: await resolveSchemaFor(dataPath, app, pg0Url) } };
+/** Like `storeConfigFor`, but PostgreSQL homes honour an existing legacy-named schema (see `resolveSchemaFor`). */
+export async function storeConfigForHome(dataPath: string, app = "harness"): Promise<RuntimeStoreConfig> {
+  const externalUrl = process.env.COGNATE_POSTGRES_URL;
+  if (externalUrl) {
+    return { postgres: { url: externalUrl, schema: await resolveSchemaFor(dataPath, app, externalUrl) } };
+  }
+  if (isPg0OptIn(process.env)) {
+    if (bundledUrl) {
+      return { postgres: { url: bundledUrl, schema: await resolveSchemaFor(dataPath, app, bundledUrl) } };
+    }
+    const name = process.env.COGNATE_PG0_NAME ?? "cognate-dev";
+    const pg0Url = await resolvePg0Url({ name });
+    return { postgresPg0: { name, schema: await resolveSchemaFor(dataPath, app, pg0Url) } };
+  }
+  return { sqlite: { path: sqlitePathFor(dataPath) } };
+}
+
+export interface LegacyPg0Detection {
+  readonly detected: boolean;
+  readonly paths: readonly string[];
+  readonly instanceName?: string;
+  readonly dataDir?: string;
+  readonly notice?: string;
+}
+
+/**
+ * Inspects `home` for legacy bundled/local pg0 directories or metadata without starting or
+ * probing pg0. Never throws: malformed metadata still surfaces as a detected legacy directory.
+ */
+export function detectLegacyPg0(home: string): LegacyPg0Detection {
+  const candidates = [
+    join(home, "database", "bundled.json"),
+    join(home, "database", "data"),
+    join(home, "pg0"),
+  ];
+  const paths: string[] = [];
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) paths.push(candidate);
+  }
+  let instanceName: string | undefined;
+  let dataDir: string | undefined;
+  const bundledRecordPath = join(home, "database", "bundled.json");
+  if (existsSync(bundledRecordPath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(bundledRecordPath, "utf8")) as { name?: unknown; dataDir?: unknown };
+      if (typeof parsed.name === "string" && parsed.name.length > 0) instanceName = parsed.name;
+      if (typeof parsed.dataDir === "string" && parsed.dataDir.length > 0) {
+        dataDir = parsed.dataDir;
+        if (existsSync(dataDir) && !paths.includes(dataDir)) paths.push(dataDir);
+      }
+    } catch {
+      // Corrupt bundled.json still counts as legacy pg0 state; keep detection non-blocking.
+    }
+  }
+  if (paths.length === 0) {
+    return { detected: false, paths: [] };
+  }
+  const locationText = paths.join(", ");
+  const notice =
+    `[cognate-workbench] NOTICE: legacy pg0 data detected at ${locationText}` +
+    `${instanceName ? ` (instance "${instanceName}")` : ""}. ` +
+    `Local Cell storage now defaults to SQLite (${sqlitePathFor(home)}), and pg0 is not launched automatically. ` +
+    `Your legacy pg0 data was left untouched. To continue reading PostgreSQL directly, set COGNATE_POSTGRES_URL ` +
+    `(or COGNATE_PG0_OPT_IN=1 for legacy pg0); for manual pg0 -> sqlite export, start your legacy pg0 instance, ` +
+    `export your Postgres schema/data (e.g. pg_dump or Cognate store export), and import into workbench.sqlite.`;
+  return {
+    detected: true,
+    paths,
+    ...(instanceName ? { instanceName } : {}),
+    ...(dataDir ? { dataDir } : {}),
+    notice,
+  };
 }

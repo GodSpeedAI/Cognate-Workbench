@@ -38,6 +38,7 @@
     "@godspeedai/cognate-runtime-api": "0.11.0",
     "@godspeedai/cognate-runtime-bun": "0.11.0",
     "@godspeedai/cognate-store-postgres": "0.11.0",
+    "@godspeedai/cognate-store-sqlite": "0.11.0",
     "@godspeedai/cognate-ui-astryx": "0.11.0",
     "@modelcontextprotocol/sdk": "1.32.2",
     "@xterm/addon-fit": "^0.11",

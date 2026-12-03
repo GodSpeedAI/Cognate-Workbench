@@ -252,11 +252,14 @@ test("J-MEMORY-MIGRATE: schema-1 history above 5 MiB prepares immutable partitio
     expect(projectionAfterErase.rows.some((row) => row.key === `partition/${messageReference.hash}`)).toBe(false);
   } finally {
     await runtime?.close().catch(() => {});
-    const databaseUrl = process.env.COGNATE_POSTGRES_URL ?? await resolvePg0Url({ name: process.env.COGNATE_PG0_NAME ?? "cognate-dev" }).catch(() => postgresUrl());
-    const opened = await openPostgresStore({ url: databaseUrl, schema }).catch(() => undefined);
-    if (opened) {
-      await opened.close().catch(() => {});
-      await opened.dropSchema().catch(() => {});
+    const storeCfg = storeConfigFor(home, "migration");
+    if (typeof storeCfg === "object" && ("postgres" in storeCfg || "postgresPg0" in storeCfg)) {
+      const databaseUrl = process.env.COGNATE_POSTGRES_URL ?? await resolvePg0Url({ name: process.env.COGNATE_PG0_NAME ?? "cognate-dev" }).catch(() => postgresUrl());
+      const opened = await openPostgresStore({ url: databaseUrl, schema }).catch(() => undefined);
+      if (opened) {
+        await opened.close().catch(() => {});
+        await opened.dropSchema().catch(() => {});
+      }
     }
     await rm(home, { recursive: true, force: true });
   }

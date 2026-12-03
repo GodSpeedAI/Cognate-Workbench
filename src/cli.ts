@@ -1,6 +1,7 @@
 // The `cognate-workbench` command: `start` (the default), `doctor`, `--version`, `--help`.
 // `start` is the only subcommand that opens the database for writing or runs the server. `doctor` reads
 // everything and changes nothing: it never starts the bundled instance and never prints a credential.
+import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -8,7 +9,7 @@ import { join } from "node:path";
 import { PG0_VERSION, POSTGRES_VERSION } from "../scripts/pg0-pins.ts";
 import { defaultHome, packaged, resourcePath } from "./resources.ts";
 import { pg0Info, pg0Sha256, prepareBundledDatabase, readRecord, bundledInstanceName, stopBundledDatabase } from "./pg0Launch.ts";
-import { setBundledDatabaseUrl } from "./store.ts";
+import { detectLegacyPg0, isPg0OptIn, setBundledDatabaseUrl, sqlitePathFor } from "./store.ts";
 import { describeSecretBackend } from "./secrets.ts";
 import { parseDevAuth, startServer } from "./server.ts";
 import { EXECUTION_POSTURE_ENV } from "./executionPosture.ts";
@@ -104,17 +105,18 @@ async function assertPortFree(port: number): Promise<void> {
 interface Running { readonly url: string; readonly shutdown: (signal: string) => Promise<void> }
 
 async function start(): Promise<Running> {
-  // The packaged pg0 binary is used unless the operator names another one.
-  if (packaged) process.env.COGNATE_PG0_BIN ??= pg0Path();
+  const pg0OptIn = isPg0OptIn(process.env);
+  // Packaged pg0 is used only when explicitly opted in and no external PostgreSQL URL is set.
+  if (packaged && pg0OptIn) process.env.COGNATE_PG0_BIN ??= pg0Path();
   const port = Number(process.env.PORT ?? 3180);
   const home = process.env.COGNATE_WORKBENCH_HOME ?? process.env.COGNATE_HARNESS_HOME ?? defaultHome();
   const release = await manifest();
   console.log(`[cognate-workbench] data home: ${home} (packaged: ${packaged}, resources: ${resourcePath()})`);
   await mkdir(home, { recursive: true, mode: 0o700 });
 
-  // An explicit external PostgreSQL URL means pg0 is never started or stopped. Otherwise a packaged install
-  // uses its own bundled instance, recorded under this data home.
-  const bundled = packaged && !process.env.COGNATE_POSTGRES_URL;
+  // Default local Cell persistence is SQLite (`workbench.sqlite`) with no pg0 launch.
+  // `COGNATE_POSTGRES_URL` selects external PostgreSQL; `COGNATE_PG0_OPT_IN=1` opts back into pg0.
+  const bundled = packaged && !process.env.COGNATE_POSTGRES_URL && pg0OptIn;
   const pg0Name = process.env.COGNATE_PG0_NAME ?? bundledInstanceName(home);
   const releaseLock = await acquireHomeLock(home, port);
   let app: Awaited<ReturnType<typeof startServer>>;
@@ -126,8 +128,12 @@ async function start(): Promise<Running> {
       const db = await prepareBundledDatabase({ bin, home, name: pg0Name, expectedVersion: POSTGRES_VERSION });
       setBundledDatabaseUrl(db.url);
       console.log(`[cognate-workbench] database: bundled pg0 "${db.info.name}" (PostgreSQL ${db.info.version}, port ${db.info.port}), data ${db.info.data_dir}`);
+    } else if (process.env.COGNATE_POSTGRES_URL) {
+      console.log("[cognate-workbench] database: external PostgreSQL (COGNATE_POSTGRES_URL)");
+    } else if (pg0OptIn) {
+      console.log("[cognate-workbench] database: development pg0 (COGNATE_PG0_OPT_IN)");
     } else {
-      console.log(`[cognate-workbench] database: ${process.env.COGNATE_POSTGRES_URL ? "external PostgreSQL (COGNATE_POSTGRES_URL)" : "development pg0 (not packaged)"}`);
+      console.log(`[cognate-workbench] database: SQLite (${sqlitePathFor(home)})`);
     }
     app = await startServer({ port, home });
   } catch (error) {
@@ -261,20 +267,9 @@ async function doctor(): Promise<number> {
   add("install", packaged ? `packaged, resources ${resourcePath()}` : `checkout, resources ${resourcePath()}`);
   add("data home", `${home} (${existsSync(home) ? "present" : "not created yet"})`);
 
-  // Executable identity.
-  const bin = pg0Path();
-  if (!packaged && !process.env.COGNATE_PG0_BIN) add("pg0 executable", "development: resolved by the SDK pg0 driver (.tmp/pg0 or PATH) when needed");
-  else if (!existsSync(bin)) add("pg0 executable", `missing at ${bin}`, false);
-  else {
-    const digest = await pg0Sha256(bin);
-    const expected = release?.pg0.sha256;
-    const version = (await run(bin, ["--version"])).trim();
-    add("pg0 executable", `${bin} (${version}, sha256 ${digest.slice(0, 16)}…, pinned ${PG0_VERSION})`, !expected || expected === digest);
-    if (expected && expected !== digest) add("pg0 integrity", "MISMATCH with the release manifest; the bundled database will not start", false);
-  }
-
   // Database mode and health.
   const externalUrl = process.env.COGNATE_POSTGRES_URL;
+  const pg0OptIn = isPg0OptIn(process.env);
   if (externalUrl) {
     add("database mode", `external PostgreSQL (${redact(externalUrl)})`);
     try {
@@ -282,28 +277,62 @@ async function doctor(): Promise<number> {
     } catch (error) {
       add("database health", `unreachable: ${(error as Error).message}`, false);
     }
-  } else if (packaged) {
-    const name = process.env.COGNATE_PG0_NAME ?? bundledInstanceName(home);
-    add("database mode", `bundled pg0 (instance "${name}")`);
-    const record = await readRecord(home);
-    const info = await pg0Info(bin, name).catch((error: Error) => {
-      add("database instance", error.message, false);
-      return undefined;
-    });
-    if (!record) add("database record", "none yet (created by the first start)");
-    else if (!info) add("database instance", record.initialized ? "MISSING: recorded as initialised but pg0 has no such instance; start will refuse" : "not started yet", !record.initialized);
+  } else if (pg0OptIn) {
+    const bin = pg0Path();
+    if (!packaged && !process.env.COGNATE_PG0_BIN) add("pg0 executable", "development: resolved by the SDK pg0 driver (.tmp/pg0 or PATH) when needed");
+    else if (!existsSync(bin)) add("pg0 executable", `missing at ${bin}`, false);
     else {
-      add("database instance", `${info.running ? "running" : "stopped"}, PostgreSQL ${info.version}, port ${info.port}, data ${info.data_dir}`, info.data_dir === record.dataDir && info.version === record.version);
-      if (info.running && info.uri) {
-        try {
-          add("database health", await probeDatabase(info.uri));
-        } catch (error) {
-          add("database health", `unreachable: ${(error as Error).message}`, false);
-        }
-      } else add("database health", "not running (a start will reconnect to it)");
+      const digest = await pg0Sha256(bin);
+      const expected = release?.pg0.sha256;
+      const version = (await run(bin, ["--version"])).trim();
+      add("pg0 executable", `${bin} (${version}, sha256 ${digest.slice(0, 16)}…, pinned ${PG0_VERSION})`, !expected || expected === digest);
+      if (expected && expected !== digest) add("pg0 integrity", "MISMATCH with the release manifest; the bundled database will not start", false);
+    }
+    if (packaged) {
+      const name = process.env.COGNATE_PG0_NAME ?? bundledInstanceName(home);
+      add("database mode", `bundled pg0 opt-in (instance "${name}")`);
+      const record = await readRecord(home);
+      const info = await pg0Info(bin, name).catch((error: Error) => {
+        add("database instance", error.message, false);
+        return undefined;
+      });
+      if (!record) add("database record", "none yet (created by the first start)");
+      else if (!info) add("database instance", record.initialized ? "MISSING: recorded as initialised but pg0 has no such instance; start will refuse" : "not started yet", !record.initialized);
+      else {
+        add("database instance", `${info.running ? "running" : "stopped"}, PostgreSQL ${info.version}, port ${info.port}, data ${info.data_dir}`, info.data_dir === record.dataDir && info.version === record.version);
+        if (info.running && info.uri) {
+          try {
+            add("database health", await probeDatabase(info.uri));
+          } catch (error) {
+            add("database health", `unreachable: ${(error as Error).message}`, false);
+          }
+        } else add("database health", "not running (a start will reconnect to it)");
+      }
+    } else {
+      add("database mode", "development pg0 (COGNATE_PG0_OPT_IN)");
     }
   } else {
-    add("database mode", "development pg0 (not packaged; uses `just db-up` or the SDK pg0 driver)");
+    const sqlitePath = sqlitePathFor(home);
+    add("database mode", `SQLite (${sqlitePath})`);
+    if (!existsSync(sqlitePath)) {
+      add("database health", "not created yet (initialized on first start)");
+    } else {
+      try {
+        const db = new Database(sqlitePath, { readonly: true });
+        try {
+          const row = db.query("SELECT max(version) AS version FROM schema_versions").get() as { version: number | null } | null;
+          add("database health", row?.version != null ? `ok (schema v${row.version})` : "ok (empty schema)");
+        } finally {
+          db.close();
+        }
+      } catch (error) {
+        add("database health", `unreadable: ${(error as Error).message}`, false);
+      }
+    }
+    const legacy = detectLegacyPg0(home);
+    if (legacy.detected) {
+      add("legacy pg0", `detected at ${legacy.paths.join(", ")} (untouched; set COGNATE_POSTGRES_URL or COGNATE_PG0_OPT_IN=1, or manually export pg0 -> sqlite)`);
+    }
   }
 
   // Semantic model.
@@ -359,7 +388,8 @@ Usage:
 Environment (see docs/reference/configuration.md):
   PORT                      loopback port (default 3180)
   COGNATE_WORKBENCH_HOME    per-user data home (default: XDG / Application Support / LocalAppData)
-  COGNATE_POSTGRES_URL      use an external PostgreSQL instead of the bundled one
+  COGNATE_POSTGRES_URL      use an external PostgreSQL instead of the default SQLite store
+  COGNATE_PG0_OPT_IN        set to 1 to opt in to legacy pg0 PostgreSQL instead of SQLite
 `;
 
 export async function main(argv: readonly string[]): Promise<number> {
