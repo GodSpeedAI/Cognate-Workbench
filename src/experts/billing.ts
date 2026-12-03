@@ -312,7 +312,7 @@ export async function reserveEgressCall(service: RuntimeService, caller: Caller,
 
 function enforceCeilings({ reservation, existing }: CeilingCheck, ceilings: SpendingCeilings | undefined): void {
   if (!ceilings || (ceilings.sessionUsd === undefined && ceilings.globalUsd === undefined)) return;
-  if (!reservation.prices) throw new BillingError("ceiling_exceeded", "Spending ceilings require explicit prices");
+  if (!reservation.prices) throw new BillingError("ceiling_exceeded", "Spending ceilings cannot be enforced without explicit input and output prices; configure prices or remove the ceiling");
   const requested = tokenCostNanos(reservation.inputTokens, reservation.reservedOutputTokens, reservation.prices);
   let global = 0n; let session = 0n;
   for (const entry of Object.values(existing.reservations)) {
