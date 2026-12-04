@@ -5,7 +5,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 
-export const DOMAINFORGE_LOCKSTEP = "0.22.0";
+export const DOMAINFORGE_LOCKSTEP = "0.23.0";
 
 const PINNED = join(import.meta.dir, "../../.tmp/domainforge/bin/domainforge");
 

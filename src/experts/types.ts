@@ -2,6 +2,7 @@
 // written through typed commands and reconstructed from state.changed events.
 import type { ModelConfig } from "../components/providerRegistry.ts";
 import type { ModelMessage } from "@godspeedai/cognate-capabilities";
+import type { CaseContext } from "@godspeedai/cognate-runtime-api";
 import type { ExpertModelBudget } from "./economics.ts";
 
 export const EXPERTS_THREAD = "experts:registry";
@@ -54,6 +55,18 @@ export interface Handoff {
   output: string; artifacts: string[]; evidence: string[]; uncertainties: string[];
   failures: string[]; followUp: string[];
   observedFailures?: string[];
+  /** J-RLM-CHILD-RUN: the recursive child runs this Assignment's run waited on, as observed on its run
+   * stream by the completion bridge; absent for work that delegated none. */
+  rlmChildren?: RlmChildOutcome[];
+}
+/** The terminal outcome of one recursive child run, as the parent observed it. */
+export interface RlmChildOutcome {
+  invocationId: string; runId: string; providerId: string;
+  /** `unknown` is never success: an outcome the host cannot establish stays ambiguous in the handoff. */
+  status: "completed" | "failed" | "timedOut" | "cancelled" | "unknown";
+  /** True when an operator recorded the outcome after the provider's own view was unknown. */
+  reconciled?: boolean;
+  resultRef?: string; evidence?: string[];
 }
 export interface ExpertExecution {
   expertId: string; assignmentId: string; conversationId: string; teamId?: string;
@@ -65,6 +78,20 @@ export interface ExpertExecution {
    * validated `team.converse`/`expert.converse` command, inherited by delegated children). The
    * run freezes it into its evidence and attributes activity/usage — it grants no acceptance. */
   taskId?: string | null;
+  /** J-HANDOFF-case-context: the validated CEP context this Assignment's run addresses, frozen at
+   * assignment so it is stable for the run's life and forwarded into `startRun`. Absent keeps the
+   * run case-free, exactly as before. */
+  caseContext?: CaseContext;
+  /** J-HANDOFF-case-context: the caller's attribution claim, recorded verbatim in the run's
+   * evidence. It is never a refusal — the session actor remains the real attribution. */
+  assertedBy?: string;
+  /** J-HANDOFF-case-context: `verified` only when a real world-registry check ran; otherwise the
+   * caller's context is `asserted`. Workbench runs no registry check, so it records `asserted`. */
+  worldCorroboration?: "verified" | "asserted";
+  /** J-RLM-CHILD-RUN: the recursive-execution provider the operator selected, frozen with the rest of the
+   * snapshot (delegated children inherit it from their parent's snapshot, never from a model). Absent in
+   * snapshots written before this field, which behave as no recursive execution. */
+  rlm?: { providerId: string };
 }
 export interface Assignment {
   id: string; expertId: string; conversationId: string; teamId: string | null; parentId: string | null;

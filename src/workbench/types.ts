@@ -204,6 +204,9 @@ export const WORKBENCH_EVENTS = [
   "workbench.proof.declared",
   "workbench.settlement.evidence",
   "workbench.settlement.recorded",
+  // Retain legacy event names so previously recorded escalation history remains readable.
+  "workbench.escalation.intended",
+  "workbench.escalation.recorded",
   // J-CHECKOUT (PandaCode worktree affordance): the governed Task-to-checkout association.
   // The truth is this event log; the `task-checkout-bindings` projection rows are derived.
   "workbench.checkout.bound",
@@ -259,6 +262,7 @@ export const WORKBENCH_EVENTS = [
   "capability.mcp.exited",
   "capability.mcp.tool_invoked",
   "workbench.safemode.boot_attempted",
+  "workbench.safemode.boot_ready",
   "workbench.safemode.cleared",
   "workbench.bundles.pruned",
   "session.activation",

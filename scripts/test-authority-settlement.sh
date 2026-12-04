@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Run the live authority and settlement suites as a REQUIRED run: COGNATE_REQUIRE_SEA_STACK=1 turns any would-be skip into a failure
+# (test/support/bwrapGate.ts), and this script additionally asserts ZERO skips, at least the expected number of passing tests per file,
+# and that each suite's journey test is named in the output as passing. One `bun test` process per file (they share a PostgreSQL store
+# and a real network namespace). Needs the binaries (scripts/setup-sea-stack.sh), COGNATE_BWRAP_TEST_ATTESTATION and COGNATE_POSTGRES_URL.
+set -uo pipefail
+# file : minimum passing tests : the journey that must be reported as passing
+suites=(
+  "test/J-SEA-FORGE-AUTHORITY.test.ts:1:J-SEA-FORGE-AUTHORITY"
+  "test/J-SW01-SETTLEMENT.test.ts:1:J-SW01-SETTLEMENT"
+  "test/J-SW02-PROOF-CONTRACT.test.ts:1:J-SW02-PROOF-CONTRACT"
+)
+export COGNATE_BWRAP_TESTS=1 COGNATE_REQUIRE_BWRAP=1 COGNATE_REQUIRE_SEA_STACK=1
+mkdir -p .tmp/authority-settlement
+status=0; total_pass=0; total_skip=0
+for entry in "${suites[@]}"; do
+  IFS=: read -r f min journey <<<"$entry"
+  log=".tmp/authority-settlement/$(basename "$f").log"
+  bun test --timeout 300000 "$f" 2>&1 | tee "$log"
+  [ "${PIPESTATUS[0]}" -eq 0 ] || { echo "authority-settlement: $f FAILED" >&2; status=1; }
+  skips="$(grep -c '^(skip)' "$log" || true)"
+  passes="$(grep -E '^ *[0-9]+ pass' "$log" | head -1 | grep -oE '[0-9]+' | head -1)"
+  echo "authority-settlement: $f -> pass=${passes:-0} skip=$skips"
+  [ "$skips" -eq 0 ] || { echo "authority-settlement: $f skipped $skips test(s); a required run never skips" >&2; status=1; }
+  [ "${passes:-0}" -ge "$min" ] || { echo "authority-settlement: $f passed ${passes:-0} test(s), expected at least $min" >&2; status=1; }
+  grep -q "^(pass) $journey" "$log" || { echo "authority-settlement: $f did not report the $journey journey as passing" >&2; status=1; }
+  total_pass=$((total_pass + ${passes:-0})); total_skip=$((total_skip + skips))
+done
+echo "authority-settlement: total pass=$total_pass skip=$total_skip status=$status"
+exit "$status"

@@ -9,10 +9,10 @@ import { fileURLToPath } from "node:url";
 import { defaultHome, packaged, resourcePath } from "./resources.ts";
 import { allowCapabilities, rulePolicy } from "@godspeedai/cognate-kernel-api";
 import type { Policy } from "@godspeedai/cognate-kernel-api";
-import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
-import { createRuntime } from "@godspeedai/cognate-runtime-bun";
+import { ServiceError, type Caller, type RuntimeService } from "@godspeedai/cognate-runtime-api";
+import { createRlmAgent, createRlmComponent, createRlmRegistry, createRuntime, type RlmProviderRegistration } from "@godspeedai/cognate-runtime-bun";
 import { authorizeAssignmentAction } from "./assignments/assignmentBinding.ts";
-import { storeConfigForHome } from "./store.ts";
+import { detectLegacyPg0, storeConfigForHome } from "./store.ts";
 import { EXECUTION_POSTURE_ENV, parseExecutionPosture, postureRegistry, type ExecutionPosture } from "./executionPosture.ts";
 import type { ActionPolicy, Runtime } from "@godspeedai/cognate-runtime-bun";
 import { devTokenAuthenticator } from "@godspeedai/cognate-protocol-connect-bun";
@@ -21,13 +21,14 @@ import { createConnectRouter } from "@connectrpc/connect";
 import { createFetchHandler } from "@connectrpc/connect/protocol";
 import { stylesheetPaths } from "@godspeedai/cognate-ui-astryx/styles";
 
-import { bindRuntimeExecution, bindScheduleCapabilities, SCHEDULE_CAPABILITY_ANCHORS, bindCognitiveCapabilities, bindExpertCapabilities, EXPERT_CAPABILITY_ANCHORS, bindAmbiguousCapabilities, AMBIGUOUS_CAPABILITY_ANCHORS, bindGovernanceCapabilities, GOVERNANCE_CAPABILITY_ANCHORS, bindSettlementCapabilities, SETTLEMENT_CAPABILITY_ANCHORS, bindExecutionWorlds, bindWorkbench, bindTranche5, bindTranche7, bindTranche9, bindTranche10, bindSessionPin, bindCaseAssignment, bindTranche11, bindUsage2, bindUsage3, bindT8Identity, bindRedJourneys, bindCheckoutCapabilities, bindHarnessCapabilities, bindSurfaceCapabilities, SURFACES_CAPABILITY_ANCHORS, bindProviderCapabilities, bindConformanceGaps, loadDomain, bindCapabilityRuntime } from "../domain/index.ts";
+import { bindRuntimeExecution, bindScheduleCapabilities, SCHEDULE_CAPABILITY_ANCHORS, bindCognitiveCapabilities, bindExpertCapabilities, EXPERT_CAPABILITY_ANCHORS, bindRlmCapabilities, RLM_CAPABILITY_ANCHORS, bindAmbiguousCapabilities, AMBIGUOUS_CAPABILITY_ANCHORS, bindGovernanceCapabilities, GOVERNANCE_CAPABILITY_ANCHORS, bindSettlementCapabilities, SETTLEMENT_CAPABILITY_ANCHORS, bindExecutionWorlds, bindWorkbench, bindTranche5, bindTranche7, bindTranche9, bindTranche10, bindSessionPin, bindTranche11, bindUsage2, bindUsage3, bindT8Identity, bindRedJourneys, bindCheckoutCapabilities, bindHarnessCapabilities, bindSurfaceCapabilities, SURFACES_CAPABILITY_ANCHORS, bindProviderCapabilities, bindConformanceGaps, loadDomain, bindCapabilityRuntime, bindCaseAssignment } from "../domain/index.ts";
 import { AuthorityIndex } from "./workbench/authorityIndex.ts";
 import { createRuntimeMutex } from "./workbench/runtimeMutex.ts";
 import { LifecycleRecorder } from "./workbench/lifecycleRecorder.ts";
 import { authorityGrantsComponent, classifyCapabilityStore, seedOperatorRootGrant, sweepExpiredGrants } from "./capabilities/authorityGrants.ts";
 import { capabilityBundlesComponent } from "./capabilities/capabilityBundles.ts";
 import { capabilityRuntimeComponent, type CapabilityRuntimeHooks } from "./capabilities/capabilityRuntime.ts";
+import { readBootExclusion, SafeModeController } from "./workbench/safeMode.ts";
 import { createMcpSupervisor, reconcileAfterIndex, type McpSupervisor } from "./capabilities/mcpManage.ts";
 import { acquireLongLeaseSlot, releaseAllLongLeaseSlots, releaseLongLeaseSlot } from "./capabilities/aggregateContainment.ts";
 import type { PostureRecord } from "./capabilities/execSpawn.ts";
@@ -44,6 +45,12 @@ import { expertsProjection } from "./projections/experts.ts";
 import { expertsBillingProjection } from "./projections/expertsBilling.ts";
 import { providerRoutesProjection } from "./projections/providerRoutes.ts";
 import { expertModelGenerateComponent, type ExpertModelGenerateOptions } from "./capabilities/expertModel.ts";
+import { containedStdioSpawnPort } from "./capabilities/containedStdioPort.ts";
+import type { ContainedStdioPortConfig } from "./capabilities/containedLaunch.ts";
+import { currentEgressAdmission, rlmAdmissionGuard } from "./capabilities/rlmAdmissionGuard.ts";
+import { prepareHostEgress } from "./capabilities/containedEgress.ts";
+import { runInContainedLease } from "./capabilities/containedRunContext.ts";
+import { profileAuthorize, type ProfileAuthority, type ProfileAuthorization } from "./capabilities/containedProfileAuthority.ts";
 import { containedWorkspaceComponent, validateContainmentConfig, type ContainmentConfig } from "./capabilities/containedWorkspace.ts";
 import { runtimeExecutionComponent, RUNTIME_EXECUTION_INSPECT } from "./capabilities/runtimeExecution.ts";
 import { createExpertAdmissionResourceKeys, parseExpertAdmissionCapacity } from "./experts/admission.ts";
@@ -52,6 +59,7 @@ import { ambiguousStepComponent } from "./capabilities/ambiguousStep.ts";
 import { externalAuthorityFromEnv, governanceComponent, type ExternalAuthority } from "./capabilities/governance.ts";
 import { recordWorkbenchEvents, settlementComponent } from "./capabilities/settlement.ts";
 import { createSettlementOrchestrator } from "./settlement/orchestrator.ts";
+import { receiptRelayFromEnv } from "./settlement/receiptRelay.ts";
 import { realityTraceFromEnv, type RealityTraceSettings } from "./settlement/realitytrace.ts";
 import { sweSeedFromEnv, type SweSeedSettings } from "./settlement/sweSeed.ts";
 import { expertGovernedService } from "./experts/governance.ts";
@@ -103,6 +111,7 @@ import { workspacePathComponent } from "./capabilities/workspacePath.ts";
 import { toolCapabilitiesComponent } from "./capabilities/tools.ts";
 import { planStateComponent } from "./capabilities/planState.ts";
 import { subagentStartComponent } from "./capabilities/subagentStart.ts";
+import { governedRlmComponent, type WorkbenchRlmProviderRegistration } from "./capabilities/rlmGoverned.ts";
 import { onboardingDismissComponent } from "./capabilities/onboardingDismiss.ts";
 import { settingsChangeComponent } from "./capabilities/settingsChange.ts";
 import { sessionArchiveComponent } from "./capabilities/sessionArchive.ts";
@@ -200,6 +209,16 @@ export interface ServerOptions {
   readonly executionPostureRecords?: readonly PostureRecord[];
   /** Supervisor timings for executable payloads (graceful drain, SIGTERM-to-SIGKILL). Defaults apply in production. */
   readonly mcpSupervisorTimings?: { readonly graceMs?: number; readonly killMs?: number };
+  /** J-RLM-CHILD-RUN: the recursive child-run providers this host registers. Trusted host configuration,
+   *  never a request; the default is empty, which leaves ordinary execution unchanged. Without
+   *  `rlmContainedPort` no spawn port is registered, so a provider that needs one, containment or egress is refused. */
+  readonly rlmProviders?: readonly WorkbenchRlmProviderRegistration[];
+  /** SEA-Forge #114: trusted host configuration for the contained bubblewrap `StdioSpawnPort`. Absent
+   *  (the default) keeps Cognate's `unavailableSpawnPort()`: providers that need a port stay refused. */
+  readonly rlmContainedPort?: Omit<ContainedStdioPortConfig, "authorize" | "prepareEgress">;
+  /** The authority a contained spawn asks (#116). Absent, the external SEA-Forge authority is used. A test double goes here,
+   *  never around it: `profileAuthorize` composes the decision check either way, and there is no way to supply a bare hook. */
+  readonly rlmProfileAuthority?: { readonly authority: ProfileAuthority; readonly worldRef: string };
   /** Deterministic provider seam; normal execution uses the published provider adapters. */
   readonly expertProviderFactory?: ExpertModelGenerateOptions["providerFactory"];
   /** Controlled fixture seam; normal application startup always evaluates durable schedules. */
@@ -239,8 +258,12 @@ export interface AppServer {
   readonly executionPosture: ExecutionPosture;
   /** T8: this boot's operator browser session token (the session-authenticated HTTP test seam). */
   readonly operatorSessionToken: string;
+  /** #116: each contained spawn SEA-Forge authorized (digests and decision id only, never raw packets). */
+  readonly profileAuthorizations: () => readonly ProfileAuthorization[];
   /** P03: the settlement orchestrator, when SEA-Forge governance and RealityTrace are configured. */
   readonly settlement?: { settleRun(runId: string): Promise<void>; idle(): Promise<void> };
+  /** T3: non-blocking notice emitted when legacy pg0 data is detected alongside SQLite default boot. */
+  readonly legacyPg0Notice?: string;
   stop(): Promise<void>;
 }
 
@@ -248,6 +271,11 @@ const GRANTED_CAPABILITIES = [
   RUNTIME_EXECUTION_INSPECT,
   ...Object.keys(SCHEDULE_CAPABILITY_ANCHORS),
   ...Object.keys(EXPERT_CAPABILITY_ANCHORS),
+  // J-RLM-CHILD-RUN: granted to the operator, system and agent principals. `rlm.providers` is operator-only
+  // in the policy (it exposes the registry); invoke/inspect/cancel are not, because the governed handlers
+  // enforce standing themselves and must refuse with a typed `rlm-*` code (a top-level or out-of-scope
+  // caller), which a policy denial would hide.
+  ...Object.keys(RLM_CAPABILITY_ANCHORS),
   ...Object.keys(AMBIGUOUS_CAPABILITY_ANCHORS),
   ...Object.keys(GOVERNANCE_CAPABILITY_ANCHORS),
   ...Object.keys(SETTLEMENT_CAPABILITY_ANCHORS),
@@ -262,7 +290,7 @@ const GRANTED_CAPABILITIES = [
   ...EXECUTION_CAPABILITY_IDS,
   "execution.world.probe", "execution.wsl.list", "execution.world.connect", "execution.world.check", "execution.world.disconnect",
   "workspace.contained.select", "execution.containment.inspect",
-  "case.open", "criterion.freeze", "world.freeze", "world.fork", "world.attach", "world.discard", "verification.run", "case.derive", "world.settle", "risk.assess", "case.observe", "ui.focus.publish", "ui.context", "ui.request", "ui.pending", "experiment.round", "experiment.status", "method.review", "method.accept", "method.active",
+  "case.open", "criterion.freeze", "world.freeze", "world.fork", "world.attach", "world.discard", "verification.run", "case.derive", "affordance.field", "world.settle", "risk.assess", "case.observe", "ui.focus.publish", "ui.context", "ui.request", "ui.pending", "experiment.round", "experiment.status", "method.review", "method.accept", "method.active",
   "tool.read",
   "tool.edit",
   "tool.bash",
@@ -345,6 +373,8 @@ const GRANTED_CAPABILITIES = [
   "capability.bundle.activate",
   "capability.bundle.deactivate",
   "capability.bundle.uninstall",
+  "workbench.safemode.status",
+  "workbench.safemode.clear",
   "tool.capability_invoke",
   "tool.skill_load",
   // T2: the run-start resolver's read-only faces (data and records, never authority).
@@ -378,6 +408,9 @@ function buildPolicy(): Policy {
     "git.checkout.attach", "git.checkout.merge", "git.checkout.remove", "git.checkout.recreate",
     "session.harness.bind",
     "authority.grant.issue", "authority.grant.revoke", "authority.grant.list", "capability.runtime.enable",
+    "workbench.safemode.clear",
+    // The provider registry and its refusal reasons are operator-facing.
+    "rlm.providers",
   ]);
   return rulePolicy(
     "deepseek-harness-app",
@@ -543,8 +576,22 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   if (externalAuthority && executionPosture !== "contained") {
     throw new Error("SEA-Forge governance requires COGNATE_EXECUTION_POSTURE=contained: under uncontained-local an agent could reach the SEA-Forge socket and approve its own escalation");
   }
+  // One authority decides both the parent's admission and the contained launch: an injected profile authority beside configured SEA-Forge
+  // governance would let a launch be decided by a different client or world than the admission it follows (review finding 6).
+  if (externalAuthority && options.rlmProfileAuthority) {
+    throw new Error("rlmProfileAuthority is refused while SEA-Forge governance is configured: one authority must decide both the admission and the launch");
+  }
+  // ONE canonical authority client decides both the parent's admission (`governance.authority`) and the contained launch. An
+  // ExternalAuthority that names a different client for the two is refused (delta-3 #6); with none named the runtime is handed the
+  // very client the launch uses, never a second one it would build on its own.
+  if (externalAuthority?.governance.authority && externalAuthority.governance.authority !== externalAuthority.client) {
+    throw new Error("the SEA-Forge governance.authority differs from the authority client used for contained launches: one client must decide both the admission and the launch");
+  }
   // P03: settlement needs SEA-Forge to settle and host containment to run the proof; no partial setup.
   const realitytrace = options.realitytrace === null ? undefined : options.realitytrace ?? realityTraceFromEnv(process.env);
+  const receiptRelay = receiptRelayFromEnv(process.env);
+  if (receiptRelay && (!externalAuthority || !realitytrace)) throw new Error("dedicated receipt mode requires governed settlement");
+  if (receiptRelay && receiptRelay.socket !== externalAuthority?.socketPath) throw new Error("dedicated receipt socket must match the configured SEA authority socket");
   if (realitytrace && !externalAuthority) throw new Error("governed settlement (COGNATE_REALITYTRACE_*) requires COGNATE_GOVERNANCE=sea-forge");
   const sweSeed: SweSeedSettings = options.sweSeed === null ? { mode: "any" } : options.sweSeed ?? sweSeedFromEnv(process.env);
   if (sweSeed.mode === "swe_seed" && !realitytrace) throw new Error("COGNATE_PROOF_SOURCE=swe_seed requires governed settlement (COGNATE_REALITYTRACE_*)");
@@ -559,6 +606,14 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   if (containmentConfig) containmentConfig = validateContainmentConfig(structuredClone(containmentConfig));
   await mkdir(home, { recursive: true });
   const store = await storeConfigForHome(home, "harness");
+  let legacyPg0Notice: string | undefined;
+  if (typeof store === "object" && "sqlite" in store) {
+    const legacyPg0 = detectLegacyPg0(home);
+    if (legacyPg0.detected && legacyPg0.notice) {
+      legacyPg0Notice = legacyPg0.notice;
+      console.warn(legacyPg0.notice);
+    }
+  }
   const opened = await openSecretStore(home);
   const secrets = opened.store;
   const secretsBackend = {
@@ -589,6 +644,27 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   const gapRefs = bindConformanceGaps(domain);
   const providerRefs = bindProviderCapabilities(domain);
   const expertRefs = bindExpertCapabilities(domain);
+  const rlmRefs = bindRlmCapabilities(domain);
+  // J-RLM-CHILD-RUN: empty unless the host explicitly registers providers (ServerOptions only).
+  const rlmRegistry = createRlmRegistry();
+  for (const registration of options.rlmProviders ?? []) rlmRegistry.register(registration);
+  // #116: a contained spawn is authorized by SEA-Forge for exactly its execution profile before any sandbox starts. The route is
+  // the existing external authority client, or an injected `ProfileAuthority` (tests); either way `profileAuthorize` applies the
+  // same decision check. A caller-supplied bare hook is not accepted (it could skip SEA-Forge), and with no authority at all the
+  // port is refused at startup rather than spawning without a decision.
+  const profileAuthorizations: ProfileAuthorization[] = [];
+  const profileAuthority = options.rlmProfileAuthority ?? (externalAuthority ? { authority: externalAuthority.client, worldRef: externalAuthority.governance.worldRef } : undefined);
+  const rlmContainedConfig: ContainedStdioPortConfig | undefined = options.rlmContainedPort
+    ? profileAuthority
+      ? { ...(({ authorize: _ignored, prepareEgress: _ignoredEgress, ...rest }) => rest)(options.rlmContainedPort as ContainedStdioPortConfig),
+          authorize: profileAuthorize({ authority: profileAuthority.authority, worldRef: profileAuthority.worldRef, actor: SYSTEM_CALLER.actor, tenant: SYSTEM_CALLER.tenant, record: (a) => { profileAuthorizations.push(a); if (profileAuthorizations.length > 256) profileAuthorizations.shift(); } }),
+          prepareEgress: (policy, admission, run) => prepareHostEgress({ policy, admission, runId: run.runId, active: () => run.active, signal: run.signal, service: getService(), caller: SYSTEM_CALLER, credential: providerId => secrets.get(`model-provider:${providerId}`) }),
+        }
+      : (() => { throw new Error("rlmContainedPort needs SEA-Forge governance (COGNATE_GOVERNANCE=sea-forge) or an rlmProfileAuthority: a contained spawn is never launched without an authority decision"); })()
+    : undefined;
+  const rlmSpawnPort = rlmContainedConfig ? containedStdioSpawnPort(rlmContainedConfig) : undefined;
+  // With a spawn port registered, only children admitted by the governed rlm.invoke may reach it (see rlmAdmissionGuard).
+  const rlmGuard = rlmSpawnPort ? rlmAdmissionGuard() : undefined;
   const ambiguousRefs = bindAmbiguousCapabilities(domain);
   const governanceRefs = bindGovernanceCapabilities(domain);
   const settlementRefs = bindSettlementCapabilities(domain);
@@ -615,6 +691,11 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   const getService = () => {
     if (!serviceRef.current) throw new Error("runtime not ready");
     return serviceRef.current;
+  };
+  let runtimeRef: Runtime | undefined;
+  const getRuntime = () => {
+    if (!runtimeRef) throw new Error("runtime not ready");
+    return runtimeRef;
   };
   let experts: ExpertsService;
   let finishExpertsBoot!: (value: ExpertsService) => void;
@@ -717,6 +798,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   let pollApprovals: (() => Promise<number>) | undefined;
   let capabilityRuntimeIndex!: AuthorityIndex;
   let capabilityRuntimeRecorder!: LifecycleRecorder;
+  let safeModeController: SafeModeController | undefined;
   const capabilityStoreKind = classifyCapabilityStore(process.env);
   // R4: ONE mutex for activation, deactivation, uninstall and grant issue/revoke (valid under §1.5).
   const capabilityMutex = createRuntimeMutex();
@@ -783,7 +865,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     store,
     // P02: with an external authority, every capability invoke and consequential action is decided by
     // SEA-Forge; escalations wait for the operator's resolution there.
-    ...(externalAuthority ? { governance: externalAuthority.governance } : {}),
+    ...(externalAuthority ? { governance: { ...externalAuthority.governance, authority: externalAuthority.client } } : {}),
     // Preserve the serial compatibility path. Opt-in capacity uses only native SDK admission;
     // frozen intrinsic-return work may overlap, while every workspace-capable run shares a key.
     // An interrupted external effect is never silently repeated: a recovering owner records
@@ -799,7 +881,19 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     outboxFor: observationOutboxFor,
     policy: buildPolicy(),
     actions: buildActionPolicy(),
-    agents: [agentConfigAgent, capabilityAwareCoding, agentHarnessAgent, agentCognitiveAgent, createAgentExpert(capabilityAwareCoding)],
+    agents: [agentConfigAgent, capabilityAwareCoding, agentHarnessAgent, agentCognitiveAgent, createAgentExpert(capabilityAwareCoding), (() => {
+      const agent = createRlmAgent({ registry: rlmRegistry, getService, getStore: () => getRuntime().store, ...(rlmSpawnPort ? { spawnPort: rlmSpawnPort } : {}) });
+      if (!rlmSpawnPort || !rlmGuard) return agent;
+      // M9: the admitted child runs inside a context that carries ITS run id and the reach the OPERATOR declared for its provider
+      // (never the provider's own facts). The port reads both from here, not from the arguments a provider passes to spawn.
+      const bound = { ...agent, async run(input: Parameters<typeof agent.run>[0], context: Parameters<typeof agent.run>[1]) {
+        const providerId = input && typeof input === "object" && !Array.isArray(input) ? (input as Record<string, unknown>).providerId : undefined;
+        const reach = typeof providerId === "string" ? rlmRegistry.get(providerId)?.portGovernance?.reach.network : undefined;
+        const egress = currentEgressAdmission();
+        return runInContainedLease({ runId: context.runId, reach: reach === "host-mediated" ? "host-socket" : "none", ...(egress ? { egress } : {}) }, () => agent.run(input, context));
+      } };
+      return rlmGuard.wrap(bound);
+    })()],
     components: [
       terminalComponent({
         getService,
@@ -829,6 +923,12 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       runtimeExecutionComponent({ configuredCapacity: runCapacity, semanticRef: runtimeExecutionRef }),
       schedulesComponent({getSchedules:()=>schedules,getEvaluator:()=>scheduleEvaluator,semanticRefs:scheduleRefs}),
       expertsComponent({getExperts:()=>experts,semanticRefs:expertRefs}),
+      governedRlmComponent({
+        // Governance off and posture uncontained-local (Cognate defaults). The spawn port exists only when the host sets
+        // ServerOptions.rlmContainedPort; the child run that uses it sits behind rlmGuard, which this component feeds.
+        base: createRlmComponent({ registry: rlmRegistry, getService, getStore: () => getRuntime().store, getStartChild: () => getRuntime().startRlmChild, getAdmitAndStart: () => getRuntime().admitAndStartRlmChild, semanticRef: rlmRefs["rlm.invoke"] }),
+        registry: rlmRegistry, containedPort: rlmSpawnPort !== undefined, ...(rlmGuard ? { onAdmit: rlmGuard.admit } : {}), getExperts: () => experts, operator: LOCAL_OPERATOR.actor, operatorTenant: LOCAL_OPERATOR.tenant, system: SYSTEM_CALLER.actor,
+      }),
       expertModelGenerateComponent({secrets,getService,authorize:(ctx,route)=>experts.authorizeModel(ctx,route),semanticRef:expertRefs["expert.model.generate"],providerFactory:options.expertProviderFactory}),
       expertEffectComponent({getRuntime:()=>runtime,getExperts:()=>experts,semanticRef:expertRefs["expert.tool.invoke"],resolveSemanticRef:expertRefs["expert.effect.resolve"]}),
       ambiguousStepComponent({ getService, semanticRef: ambiguousRefs["run.invocation.reconcile"] }),
@@ -882,6 +982,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
         semanticRefs: capabilityRuntimeRefs,
       }),
       capabilityBundlesComponent({
+        safeMode: () => { if (!safeModeController) throw new Error("safe mode is not initialized"); return safeModeController; },
         mutex: capabilityMutex,
         getService,
         lifecycleRecorder: () => capabilityRuntimeRecorder,
@@ -910,6 +1011,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
           await capabilityRuntimeRecorder.commitBatch(`decisions:${String((event.payload as Record<string, unknown>).capability ?? "runtime")}`, [event as { type: string; payload: Record<string, unknown> }]);
         },
         activeSet: [],
+        getBootExclusion: () => safeModeController?.read(),
         getMcpHost: () => mcpSupervisor.host,
         ...(options.capabilityRuntimeHooks ? { hooks: options.capabilityRuntimeHooks } : {}),
         semanticRefs: capabilityRuntimeRefs,
@@ -948,7 +1050,24 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     ],
     system: SYSTEM_CALLER.actor,
   });
-  const governedService = expertGovernedService(runtime.service,SYSTEM_CALLER);
+  runtimeRef = runtime;
+  // T4a: read committed exclusions before the server can accept a bundle mount.
+  const safeMode = new SafeModeController(runtime.store, LOCAL_OPERATOR.tenant, await readBootExclusion(runtime.store, []), []);
+  safeModeController = safeMode;
+  const expertService = expertGovernedService(runtime.service, SYSTEM_CALLER);
+  const governedService: RuntimeService = {
+    ...expertService,
+    async invoke(caller, request) {
+      try {
+        return await expertService.invoke(caller, request);
+      } catch (error) {
+        if (request.capability === "workbench.safemode.clear" && error instanceof ServiceError && error.code === "permission_denied") {
+          await safeMode.recordUnauthorizedClear(caller.actor.id, `actor kind ${caller.actor.kind}`);
+        }
+        throw error;
+      }
+    },
+  };
   serviceRef.current = governedService;
   pollApprovals = () => runtime.pollApprovals();
   finishServiceBoot(governedService);
@@ -1029,6 +1148,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       getService: () => runtime.service, systemCaller: SYSTEM_CALLER,
       record: (events, correlationId) => recordWorkbenchEvents(runtime.service, SYSTEM_CALLER, events, correlationId),
       proofSource: sweSeed.mode,
+      ...(receiptRelay ? { receiptRelay } : {}),
     });
     settlement = orchestrator;
     runtime.store.onCommitted((events) => orchestrator.onCommitted(events));
@@ -1409,6 +1529,8 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     /** T8: this boot's browser session token — the test seam for session-authenticated HTTP.
      *  In the real browser it never leaves the generated entry; production never logs it. */
     operatorSessionToken: operatorSession.token,
+    profileAuthorizations: () => [...profileAuthorizations],
+    ...(legacyPg0Notice ? { legacyPg0Notice } : {}),
     ...(settlement ? { settlement: { settleRun: settlement.settleRun, idle: settlement.idle } } : {}),
     async stop() {
       unwatchMcp();
@@ -1416,6 +1538,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       await terminalService.dispose();
       await browserService.dispose();
       await harnessHost.shutdown();
+      await rlmSpawnPort?.dispose();
       eventsController.abort();
       await remote.close();
       await scheduleEvaluator.stop();

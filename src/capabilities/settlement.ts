@@ -153,6 +153,7 @@ export function settlementComponent(options: {
         for (const e of events.filter((x) => x.eventType === SETTLEMENT_RECORDED)) latest.set(String((e.payload as Record<string, unknown>).operationId), e.payload as Record<string, unknown>);
         return {
           active: options.active,
+          // Preserve missing legacy fields rather than assigning a standing the record did not assert.
           operations: [...latest.values()] as Json,
           evidence: events.filter((x) => x.eventType === SETTLEMENT_EVIDENCE).map((x) => x.payload) as Json,
         };

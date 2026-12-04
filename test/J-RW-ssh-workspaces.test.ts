@@ -13,8 +13,9 @@ import type { SshFixture } from "@godspeedai/cognate-execution-ssh/fixture";
 import { createClient } from "@godspeedai/cognate-client";
 import { connectTransport, devToken } from "@godspeedai/cognate-protocol-connect-bun";
 import { createRemoteRuntimeService } from "@godspeedai/cognate-protocol-connect";
+import { Database } from "bun:sqlite";
 import { LOCAL_OPERATOR, startServer, type AppServer } from "../src/server.ts";
-import { schemaFor } from "../src/store.ts";
+import { schemaFor, storeConfigFor } from "../src/store.ts";
 import postgres from "postgres";
 import { bootAimock, storeUrlForTest, withTempHome, sshHostKeyPem } from "./helpers.ts";
 
@@ -87,23 +88,41 @@ describe("J-RW-ssh-workspaces", () => {
         const secretsFile = await readFile(join(home, "secrets.json"), "utf8");
         expect(secretsFile).toContain(PASSWORD);
         expect((await Bun.file(join(home, "secrets.json")).stat()).mode & 0o777).toBe(0o600);
-        // Scan the authoritative PostgreSQL schema for the secret (payloads, metadata, records, folds).
-        const scan = postgres(await storeUrlForTest(), { max: 1, onnotice: () => {} });
-        try {
-          const t = (name: string) => scan`${scan(schemaFor(home))}.${scan(name)}`;
-          const texts = [
-            ...(await scan`SELECT payload::text AS text FROM ${t("payloads")}`).map((r) => r.text as string),
-            ...(await scan`SELECT metadata::text AS text FROM ${t("events")} WHERE metadata IS NOT NULL`).map((r) => r.text as string),
-            ...(await scan`SELECT value::text AS text FROM ${t("records")}`).map((r) => r.text as string),
-            ...(await scan`SELECT value::text AS text FROM ${t("projection_state")}`).map((r) => r.text as string),
-          ];
-          expect(texts.length).toBeGreaterThan(0);
-          for (const text of texts) expect(text).not.toContain(PASSWORD);
-        } finally {
-          await scan.end({ timeout: 1 });
+        // Scan the authoritative store (SQLite or PostgreSQL) for the secret (payloads, metadata, records, folds).
+        const storeCfg = storeConfigFor(home, "harness");
+        if (typeof storeCfg === "object" && "sqlite" in storeCfg) {
+          const db = new Database(storeCfg.sqlite.path, { readonly: true });
+          try {
+            const texts = [
+              ...(db.query("SELECT payload AS text FROM payloads").all() as { text: string }[]).map((r) => r.text),
+              ...(db.query("SELECT metadata AS text FROM events WHERE metadata IS NOT NULL").all() as { text: string }[]).map((r) => r.text),
+              ...(db.query("SELECT value AS text FROM records").all() as { text: string }[]).map((r) => r.text),
+              ...(db.query("SELECT value AS text FROM projection_state").all() as { text: string }[]).map((r) => r.text),
+            ];
+            expect(texts.length).toBeGreaterThan(0);
+            for (const text of texts) expect(text).not.toContain(PASSWORD);
+          } finally {
+            db.close();
+          }
+        } else {
+          const scan = postgres(await storeUrlForTest(), { max: 1, onnotice: () => {} });
+          try {
+            const t = (name: string) => scan`${scan(schemaFor(home))}.${scan(name)}`;
+            const texts = [
+              ...(await scan`SELECT payload::text AS text FROM ${t("payloads")}`).map((r) => r.text as string),
+              ...(await scan`SELECT metadata::text AS text FROM ${t("events")} WHERE metadata IS NOT NULL`).map((r) => r.text as string),
+              ...(await scan`SELECT value::text AS text FROM ${t("records")}`).map((r) => r.text as string),
+              ...(await scan`SELECT value::text AS text FROM ${t("projection_state")}`).map((r) => r.text as string),
+            ];
+            expect(texts.length).toBeGreaterThan(0);
+            for (const text of texts) expect(text).not.toContain(PASSWORD);
+          } finally {
+            await scan.end({ timeout: 1 });
+          }
         }
 
         // restart: the world is rebuilt from durable safe metadata + the secret store; reconnect is lazy
+        await client.close();
         await app.stop();
         for (let i = 0; i < 80 && fixture.stats.open > 0; i++) await Bun.sleep(25);
         expect(fixture.stats.open).toBe(0); // disposal closed the SSH connection
@@ -143,7 +162,7 @@ describe("J-RW-ssh-workspaces", () => {
         expect(await readFile(join(home, "secrets.json"), "utf8")).not.toContain(PASSWORD);
         await expect(client.invoke("process.exec", { worldId: world.worldId, argv: ["true"], cwd: "/" })).rejects.toThrow();
       } finally {
-        await app.stop();
+        try { await client.close(); } finally { await app.stop(); }
         await fixture.close().catch(() => {});
         await aimock.stop();
       }
@@ -166,7 +185,7 @@ describe("J-RW-ssh-workspaces", () => {
         expect(out.stdout.trim()).toBe(local);
         expect(fixture.stats.execs).toBe(before); // nothing leaked to the remote
         await expect(client.invoke("workspace.select", { path: "/definitely/not/here", worldId: "no-such-world" })).rejects.toThrow();
-      } finally { await app.stop(); await fixture.close(); }
+      } finally { try { await client.close(); } finally { await app.stop(); } await fixture.close(); }
     });
   }, 60_000);
 
@@ -198,7 +217,7 @@ describe("J-RW-ssh-workspaces", () => {
         expect(t.timedOut).toBe(true);
         await Bun.sleep(1500);
         expect((await Bun.$`pgrep -x sleep -a`.nothrow().text()).split("\n").filter((l) => l.endsWith(" 4902.4")).length).toBe(0);
-      } finally { await app.stop(); await fixture.close(); await aimock.stop(); }
+      } finally { try { await client.close(); } finally { await app.stop(); } await fixture.close(); await aimock.stop(); }
     });
   }, 90_000);
 
@@ -241,7 +260,7 @@ describe("J-RW-ssh-workspaces", () => {
         expect((await sel(roots.a, a.worldId)).workspaceId).toBe(wsA.workspaceId);
         // the same remote path in two worlds is two different workspaces
         expect((await sel(roots.a, b.worldId)).workspaceId).not.toBe(wsA.workspaceId);
-      } finally { await app.stop(); await hostA.close(); await hostB.close(); await aimock.stop(); }
+      } finally { try { await client.close(); } finally { await app.stop(); } await hostA.close(); await hostB.close(); await aimock.stop(); }
     });
   }, 90_000);
 });

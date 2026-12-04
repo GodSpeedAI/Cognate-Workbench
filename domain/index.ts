@@ -42,6 +42,7 @@ export const COGNITIVE_CAPABILITY_ANCHORS: Readonly<Record<string, string>> = {
   "world.discard": "WorldSnapshot",
   "verification.run": "Verification",
   "case.derive": "Case",
+  "affordance.field": "Case",
   "world.settle": "WorldSnapshot",
   "risk.assess": "RiskAssessment",
   "case.observe": "Case",
@@ -66,7 +67,7 @@ export function cognitiveCapabilityBindings(domain: Domain): readonly Capability
 export function bindCognitiveCapabilities(domain: Domain): Readonly<Record<string, SemanticRef>> {
   const bindings = cognitiveCapabilityBindings(domain);
   const contracts = bindCapabilities(domain.projection, bindings);
-  if (contracts.length !== 20) throw new Error(`domain: expected 20 cognitive contracts, got ${contracts.length}`);
+  if (contracts.length !== 21) throw new Error(`domain: expected 21 cognitive contracts, got ${contracts.length}`);
   const unbound = contracts.find((contract) => !contract.semanticRef);
   if (unbound) throw new Error(`domain: cognitive capability ${unbound.id} has no SemanticRef`);
   return Object.fromEntries(contracts.map((contract) => [contract.id, contract.semanticRef!])) as Readonly<Record<string, SemanticRef>>;
@@ -429,6 +430,7 @@ export const EXPERT_CAPABILITY_ANCHORS: Readonly<Record<string, string>> = {
   "expert.tool.invoke": "ExpertEffectCommitment",
   "expert.effect.resolve": "ExpertEffectCommitment",
   "experts.seed": "ExpertDefinition",
+  "experts.restore": "ExpertDefinition",
 };
 
 export function expertCapabilityBindings(domain: Domain): readonly CapabilityBinding[] {
@@ -457,6 +459,24 @@ export function bindScheduleCapabilities(domain:Domain):Readonly<Record<string,C
   const contracts=bindCapabilities(domain.projection,bindings);
   if(contracts.length!==4)throw new Error("domain: expected four native schedule bindings");
   return Object.fromEntries(contracts.map(contract=>[contract.id,contract.semanticRef]));
+}
+
+/**
+ * J-RLM-CHILD-RUN: the four provider-neutral `rlm.*` capabilities of the published Cognate recursive
+ * child-run contract. They are realized by Cognate's `createRlmComponent`, wrapped by this app's
+ * `governedRlmComponent` (`src/capabilities/rlmGoverned.ts`), and anchored on the `ChildRun` concept.
+ */
+export const RLM_CAPABILITY_ANCHORS: Readonly<Record<string, string>> = {
+  "rlm.providers": "ChildRun",
+  "rlm.invoke": "ChildRun",
+  "rlm.inspect": "ChildRun",
+  "rlm.cancel": "ChildRun",
+};
+export function bindRlmCapabilities(domain: Domain): Readonly<Record<string, CapabilityContract["semanticRef"]>> {
+  const bindings = Object.entries(RLM_CAPABILITY_ANCHORS).map(([id, concept]) => ({ semanticId: domain.semanticId(concept), capability: { id, version: "1.0.0" } }));
+  const contracts = bindCapabilities(domain.projection, bindings);
+  if (contracts.length !== bindings.length) throw new Error(`domain: expected ${bindings.length} rlm bindings`);
+  return Object.fromEntries(contracts.map((contract) => [contract.id, contract.semanticRef]));
 }
 
 /** SEA-Forge as the external authority (P02): status, pending approvals, operator resolution. */
@@ -719,6 +739,8 @@ export const CAPABILITY_RUNTIME_ANCHORS: Readonly<Record<string, string>> = {
   "capability.bundle.activate": "CapabilityBundle",
   "capability.bundle.deactivate": "CapabilityBundle",
   "capability.bundle.uninstall": "CapabilityBundle",
+  "workbench.safemode.status": "CapabilityBundle",
+  "workbench.safemode.clear": "CapabilityBundle",
   "tool.capability_invoke": "CapabilityBundle",
   "tool.skill_load": "CapabilityBundle",
   "capability.harness.resolve": "CapabilityBundle",
