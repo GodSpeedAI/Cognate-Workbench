@@ -291,9 +291,14 @@ describe("J-RLM-CHILD-RUN", () => {
         if (Date.now() > dispatchDeadline) throw new Error("the child was never dispatched to the provider");
       }
 
-      const cancelled = await invoke(t, RLM_CAPABILITIES.cancel, { invocationId, parentRunId, reason: "operator stop" }) as { status: string };
+      const cancelled = await invoke(t, RLM_CAPABILITIES.cancel, { invocationId, parentRunId, reason: "operator stop" }) as { status: string; providerCancel?: string };
       expect(cancelled.status).toBe("cancelled");
-      expect(provider.cancels).toHaveLength(1);
+      // Delivery is at-least-once (ADR-0014): the runtime retries a stop whose settlement write failed, so the count is
+      // not fixed. The outcome is: this child was stopped, and no other child was touched.
+      expect(cancelled.providerCancel).toBe("cancelled");
+      const stoppedChild = (await childRuns(t))[0]!.runId;
+      expect(provider.cancels).toContain(stoppedChild);
+      expect(provider.cancels.every((id) => id === stoppedChild)).toBe(true);
       const settled = await waitForAssignment(t, started.assignmentId, (a) => !!a.handoff && !["queued", "running", "waiting"].includes(a.status));
       expect(settled.handoff?.rlmChildren).toEqual([expect.objectContaining({ invocationId, status: "cancelled" })]);
     }, { rlmProviders: [registration(provider)] });
@@ -581,7 +586,10 @@ describe("J-RLM-CHILD-RUN", () => {
         status = (await t.app.runtime.service.getRun(LOCAL_OPERATOR, { runId: childRunId })).status;
         if (Date.now() > deadline) throw new Error(`child run stayed ${status}`);
       }
-      expect(provider.cancels).toEqual([childRunId]);
+      // At-least-once delivery (ADR-0014): the same stop may be attempted more than once, and a stop for any run other
+      // than this child would still be a defect.
+      expect(provider.cancels).toContain(childRunId);
+      expect(provider.cancels.every((id) => id === childRunId)).toBe(true);
       // The bridge records the cancellation after rlm.cancel returns.
       const state = await waitForState(t, (s) => !!s.audit?.some((entry) => entry.capability === "rlm.cancel" && entry.runId === parent.runId), "recorded rlm.cancel outcome");
       expect(state.assignments[started.assignmentId]!.status).toBe("cancelled");
