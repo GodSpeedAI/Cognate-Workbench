@@ -128,14 +128,15 @@ integrationTest("J-RW-AGGREGATE-CONTAINMENT: the aggregate concurrency ceiling f
     clientA = clientFor(appA);
     const selected = await selectContained(clientA, root);
     await setQuotas(appA, clientA, { maxConcurrent: 2 });
-    const execA = (timeoutMs: number) => clientA!.invoke("process.exec", {
-      worldId: selected.executionWorldId, argv: ["sh", "-c", "sleep 3"], cwd: "/workspace", timeoutMs,
-    });
 
-    // Process A holds both aggregate slots with in-flight contained executions.
-    const slow1 = execA(20_000);
-    const slow2 = execA(20_000);
-    await new Promise((r) => setTimeout(r, 400));
+    // Process A's own store connection reserves both aggregate slots, exactly as its in-flight
+    // contained executions would (J-RW-AGGREGATE-CONTAINMENT's first proof exercises a real
+    // execution's reserve/release; this one isolates the cross-process ledger visibility).
+    const { acquireContainedSlot, releaseContainedSlot } = await import("../src/capabilities/aggregateContainment.ts");
+    const reserved = await Promise.all([
+      acquireContainedSlot(appA.runtime.service, SYSTEM, { worldId: selected.executionWorldId, execTimeoutMs: 30_000 }),
+      acquireContainedSlot(appA.runtime.service, SYSTEM, { worldId: selected.executionWorldId, execTimeoutMs: 30_000 }),
+    ]);
     expect(await liveCount(appA)).toBe(2);
 
     // Process B boots on the SAME store, restores the same contained world, and its new work
@@ -146,8 +147,8 @@ integrationTest("J-RW-AGGREGATE-CONTAINMENT: the aggregate concurrency ceiling f
       worldId: selected.executionWorldId, argv: ["sh", "-c", "printf b"], cwd: "/workspace", timeoutMs: 10_000,
     })).rejects.toThrow("Aggregate contained-execution ceiling exceeded");
 
-    // Release A's slots; B's identical work is admitted.
-    await Promise.all([slow1, slow2]);
+    // Release A's slots; B's identical work is admitted and really runs.
+    for (const slot of reserved) await releaseContainedSlot(appA.runtime.service, SYSTEM, slot.slotId, "completed", 0);
     expect(await liveCount(appA)).toBe(0);
     const admitted = await clientB.invoke("process.exec", {
       worldId: selected.executionWorldId, argv: ["sh", "-c", "printf b"], cwd: "/workspace", timeoutMs: 10_000,
