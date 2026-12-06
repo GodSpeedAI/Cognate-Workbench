@@ -1,19 +1,18 @@
 # Current status
 
-**Status revision:** 83
+**Status revision:** 84
 
-**Stage:** #137: 25 vendored Cognate tarballs replaced by exact npm 0.11.0; pin gate added
+**Stage:** #137: all Cognate pins exactly 0.12.0, no vendored tarballs
 
-**Summary:** 25 override tarballs byte-identical to the npm 0.11.0 release are removed and pinned from the registry. Five (realitytrace, runtime-api, runtime-bun, store-postgres, store-sqlite) differ from the published 0.11.0 (it lacks the RLM APIs src compiles against) and stay vendored, allowlisted in scripts/check-cognate-pins.ts, which CI runs after install.
+**Summary:** Every @godspeedai/cognate-* spec and override is exactly 0.12.0 from npm; the last 5 vendored tarballs and the gate allowlist are removed. The gate also checks nested lockfile keys and rejects tarballs only for Cognate entries (test/check-cognate-pins.test.ts). The 0.12.0 breaking changes (createRlmAgent getService, provider.invoke throw as lost response) needed no source change: src/server.ts already passes getService and tsc is clean.
 
 **Verified:**
 
 - bun run typecheck: exit 0
-- bun test receipt-relay + governance-env: 4 pass 0 fail
-- check-cognate-pins: ok, fails on ^0.11.0
+- bun test on 21 settlement, receipt, governance, RLM and expert-model files: 99 pass, 3 skip, 0 fail
 
 **Limits:**
 
-- Full bun test not completed: partial run showed environment failures (missing realitytrace binary, SSH, PostgreSQL-dependent E2E); no baseline comparison.
+- Full bun test not run (environment-dependent E2E: realitytrace binary, SSH, PostgreSQL); J-RLM-contained-port bwrap lanes not run.
 
-**Next:** Republish the five packages so the Workbench can drop the last tarballs.
+**Next:** Merge after CI.
