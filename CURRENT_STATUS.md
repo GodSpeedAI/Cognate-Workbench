@@ -1,22 +1,18 @@
 # Current status
 
-**Status revision:** 82
+**Status revision:** 84
 
-**Stage:** T17 (#154): the real-bubblewrap containment lane runs green and its cross-process proof is repaired
+**Stage:** #137: all Cognate pins exactly 0.12.0, no vendored tarballs
 
-**Summary:** Building the pinned patched bubblewrap launcher and its attestation and then running the required lane (just test-containment, COGNATE_REQUIRE_BWRAP=1) executed every containment proof with zero skips for the first time and exposed one real failure: the cross-process aggregate-ceiling proof relied on two short-lived in-flight executions outliving process B's boot, so B was admitted and the refusal was never exercised. The proof now reserves both slots through A's own store connection, asserts B is refused from the durable ledger, then releases and asserts B's work really runs. The lane is green: 39 passed, 0 skipped, 0 failed.
+**Summary:** Every @godspeedai/cognate-* spec and override is exactly 0.12.0 from npm; the last 5 vendored tarballs and the gate allowlist are removed. The gate also checks nested lockfile keys and rejects tarballs only for Cognate entries (test/check-cognate-pins.test.ts). The 0.12.0 breaking changes (createRlmAgent getService, provider.invoke throw as lost response) needed no source change: src/server.ts already passes getService and tsc is clean.
 
 **Verified:**
 
-- just setup-bubblewrap: built containers/bubblewrap v0.12.0 (source commit checked) and wrote .tmp/bubblewrap/attestation.json, exit 0
-- just test-containment with the attestation and a reachable PostgreSQL: 39 pass, 0 skip, 0 fail, exit 0 (J-RLM-contained-port, -seccomp, -egress-bwrap, -server, J-RW-contained-workspace, J-RW-AGGREGATE-CONTAINMENT, E2E-contained-workspace, bwrapGate)
-- bun test test/J-RW-AGGREGATE-CONTAINMENT.test.ts: 3 pass, 0 fail
+- bun run typecheck: exit 0
+- bun test on 19 settlement, receipt, governance, RLM and expert-model files: 114 pass, 3 skip, 0 fail
 
 **Limits:**
 
-- The lane needs meson, ninja, libcap and unprivileged user namespaces; on a host without them it fails loudly (a skip is never success), which is the intended behaviour but makes the run host-specific.
-- The change is in the proof; the aggregate containment ledger itself was not modified.
+- Full bun test not run (environment-dependent E2E: realitytrace binary, SSH, PostgreSQL); J-RLM-contained-port bwrap lanes not run.
 
-**Next:** T14 (#150) consumes the lane's verdict in the convergence final gate; T5/T10/T12 remain on Horizon.
-
-**Evidence:** `test/J-RW-AGGREGATE-CONTAINMENT.test.ts`, `scripts/test-containment.sh`, `scripts/setup-bubblewrap.sh`
+**Next:** Merge after CI.
