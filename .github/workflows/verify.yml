@@ -30,6 +30,8 @@ jobs:
           bun-version: 1.4.0
       - uses: extractions/setup-just@dd310ad5a97d8e7b41793f8ef055398d51ad4de6 # v2
       - run: bun install --frozen-lockfile
+      - name: Cognate pins (exact versions, npm registry only)
+        run: bun run scripts/check-cognate-pins.ts
       - run: just typecheck
       - run: just smoke
 

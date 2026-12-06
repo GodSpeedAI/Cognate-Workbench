@@ -1,22 +1,19 @@
 # Current status
 
-**Status revision:** 82
+**Status revision:** 83
 
-**Stage:** T17 (#154): the real-bubblewrap containment lane runs green and its cross-process proof is repaired
+**Stage:** #137: 25 vendored Cognate tarballs replaced by exact npm 0.11.0; pin gate added
 
-**Summary:** Building the pinned patched bubblewrap launcher and its attestation and then running the required lane (just test-containment, COGNATE_REQUIRE_BWRAP=1) executed every containment proof with zero skips for the first time and exposed one real failure: the cross-process aggregate-ceiling proof relied on two short-lived in-flight executions outliving process B's boot, so B was admitted and the refusal was never exercised. The proof now reserves both slots through A's own store connection, asserts B is refused from the durable ledger, then releases and asserts B's work really runs. The lane is green: 39 passed, 0 skipped, 0 failed.
+**Summary:** 25 override tarballs byte-identical to the npm 0.11.0 release are removed and pinned from the registry. Five (realitytrace, runtime-api, runtime-bun, store-postgres, store-sqlite) differ from the published 0.11.0 (it lacks the RLM APIs src compiles against) and stay vendored, allowlisted in scripts/check-cognate-pins.ts, which CI runs after install.
 
 **Verified:**
 
-- just setup-bubblewrap: built containers/bubblewrap v0.12.0 (source commit checked) and wrote .tmp/bubblewrap/attestation.json, exit 0
-- just test-containment with the attestation and a reachable PostgreSQL: 39 pass, 0 skip, 0 fail, exit 0 (J-RLM-contained-port, -seccomp, -egress-bwrap, -server, J-RW-contained-workspace, J-RW-AGGREGATE-CONTAINMENT, E2E-contained-workspace, bwrapGate)
-- bun test test/J-RW-AGGREGATE-CONTAINMENT.test.ts: 3 pass, 0 fail
+- bun run typecheck: exit 0
+- bun test receipt-relay + governance-env: 4 pass 0 fail
+- check-cognate-pins: ok, fails on ^0.11.0
 
 **Limits:**
 
-- The lane needs meson, ninja, libcap and unprivileged user namespaces; on a host without them it fails loudly (a skip is never success), which is the intended behaviour but makes the run host-specific.
-- The change is in the proof; the aggregate containment ledger itself was not modified.
+- Full bun test not completed: partial run showed environment failures (missing realitytrace binary, SSH, PostgreSQL-dependent E2E); no baseline comparison.
 
-**Next:** T14 (#150) consumes the lane's verdict in the convergence final gate; T5/T10/T12 remain on Horizon.
-
-**Evidence:** `test/J-RW-AGGREGATE-CONTAINMENT.test.ts`, `scripts/test-containment.sh`, `scripts/setup-bubblewrap.sh`
+**Next:** Republish the five packages so the Workbench can drop the last tarballs.
