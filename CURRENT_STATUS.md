@@ -9,7 +9,7 @@
 **Verified:**
 
 - bun run typecheck: exit 0
-- bun test on 21 settlement, receipt, governance, RLM and expert-model files: 99 pass, 3 skip, 0 fail
+- bun test on 19 settlement, receipt, governance, RLM and expert-model files: 114 pass, 3 skip, 0 fail
 
 **Limits:**
 
