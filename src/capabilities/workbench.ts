@@ -576,10 +576,18 @@ export function workbenchComponent(options: {
 
       provide("parallelism.plan", async (input: { units: WorkUnit[]; maxConcurrency?: number }) => planParallelism(input.units, input.maxConcurrency ? { maxConcurrency: input.maxConcurrency } : {}) as unknown as Json);
 
-      provide("steer.enqueue", async (input: { sessionId: string; mode: SteerMode; text: string; id?: string }) => {
+      provide("steer.enqueue", async (input: { sessionId: string; mode: SteerMode; text: string; id?: string }, ctx: HandlerContext) => {
         if (input.mode !== "steer-now" && input.mode !== "queue-next") throw new Error("steer.enqueue: mode must be steer-now or queue-next");
         if (!input.text?.trim()) throw new Error("steer.enqueue: text is required");
-        const message = { id: input.id ?? `st-${randomUUID().slice(0, 8)}`, mode: input.mode, text: input.text.trim() };
+        // SLP (default 12): the message carries the principal that enqueued it, read from the run context rather than
+        // the input, so an agent-originated steer cannot be represented as operator instruction. The message object is
+        // rebuilt from known fields, so an `origin` in the payload is discarded rather than trusted.
+        const message = {
+          id: input.id ?? `st-${randomUUID().slice(0, 8)}`,
+          mode: input.mode,
+          text: input.text.trim(),
+          origin: { kind: ctx.actor.kind === "user" ? "operator" as const : "agent" as const, id: ctx.actor.id },
+        };
         enqueue(emptyInbox(), message); // validates
         await record([{ type: "workbench.steer.enqueued", payload: { sessionId: input.sessionId, message } as unknown as Json }]);
         return { messageId: message.id };
