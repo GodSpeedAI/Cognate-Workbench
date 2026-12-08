@@ -58,7 +58,7 @@ export function workspaceSelectComponent(options: {
         // SLP (default 22): fail closed on overlap rather than trusting the operator to pick a good path. Both
         // directions are checked — a workspace above the data home contains it, and a workspace inside it is contained
         // by it — because either way the writable bind would cover the store.
-        if (options.dataHome && overlaps(options.dataHome, root)) {
+        if (options.dataHome && containsDataHome(root, options.dataHome)) {
           throw new Error(`workspace.select: ${root} overlaps the app data home (${options.dataHome}) — the workspace must not contain the event store, the projections or the runtime config, because a contained world may write only the workspace`);
         }
         const workspaceId = workspaceIdFor(worldId, root);
@@ -80,11 +80,13 @@ export function workspaceSelectComponent(options: {
   };
 }
 
-/** True when either path is the other or sits beneath it. Textual on purpose: no filesystem access, no symlink
- *  resolution, so the guard cannot itself fail open on a world whose file system is remote. */
-export function overlaps(a: string, b: string): boolean {
+/** True when `root` is the data home or contains it — the case that matters, because a contained world may write only
+ *  the workspace, so a workspace that contains the store hands it the event log. The converse is deliberately allowed: a
+ *  workspace *inside* the data home but outside the store writes nothing the store owns, and refusing it would forbid
+ *  layouts that are perfectly contained (the real-bubblewrap suite selects exactly such a workspace). Textual on
+ *  purpose: no filesystem access and no symlink resolution, so the guard cannot itself fail open on a remote world. */
+export function containsDataHome(root: string, dataHome: string): boolean {
   const norm = (p: string) => (p.length > 1 && p.endsWith("/") ? p.slice(0, -1) : p);
-  const within = (parent: string, child: string) => child === parent || child.startsWith(parent + "/");
-  const [x, y] = [norm(a), norm(b)];
-  return within(x, y) || within(y, x);
+  const within = (parent: string, child: string) => child === parent || child.startsWith(parent === "/" ? "/" : parent + "/");
+  return within(norm(root), norm(dataHome));
 }

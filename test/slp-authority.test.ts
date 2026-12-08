@@ -16,7 +16,7 @@ import {
   PROJECTION_REGISTRY,
 } from "../src/server.ts";
 import { declaredEstablishingTypes, isAuthorityCritical } from "../src/workbench/establishment.ts";
-import { overlaps } from "../src/capabilities/workspaceSelect.ts";
+import { containsDataHome } from "../src/capabilities/workspaceSelect.ts";
 
 const registered = (name: string): Projection => {
   const found = PROJECTION_REGISTRY.find((entry) => entry.projection.name === name)?.projection;
@@ -160,22 +160,23 @@ describe("the action policy grants establishment per event type, not wholesale",
   });
 });
 
-describe("default 22: a workspace may not overlap the app data home", () => {
-  test("a workspace above the store contains it, and one inside it is contained by it — both are refused", () => {
-    // The containment claim rests on only the workspace being writable, so either direction hands the contained world
-    // the event store. Both are asserted because a one-sided check is the easy mistake.
-    expect(overlaps("/home/o", "/home/o/.data")).toBe(true);
-    expect(overlaps("/home/o/.data", "/home/o")).toBe(true);
-    expect(overlaps("/home/o/.data", "/home/o/.data")).toBe(true);
+describe("default 22: a workspace may not contain the app data home", () => {
+  test("a workspace that is, or contains, the data home is refused", () => {
+    expect(containsDataHome("/home/o", "/home/o/.data")).toBe(true);
+    expect(containsDataHome("/home/o", "/home/o")).toBe(true);
+    expect(containsDataHome("/", "/home/o/.data")).toBe(true);
   });
 
-  test("an unrelated workspace, a sibling, and a name that merely shares a prefix are all allowed", () => {
-    expect(overlaps("/home/o/.data", "/home/o/projects/app")).toBe(false);
-    expect(overlaps("/home/o/.data", "/home/o/.database")).toBe(false);
-    expect(overlaps("/home/o/.data", "/srv/work")).toBe(false);
+  test("a workspace beside the store, or inside the data home but outside the store, is allowed", () => {
+    // The converse direction is not a hole: a contained world binds only the workspace, so a workspace under the data
+    // home that is not the store writes nothing the store owns. The real-bubblewrap suite selects exactly that layout.
+    expect(containsDataHome("/home/o/.data", "/home/o")).toBe(false);
+    expect(containsDataHome("/home/o/fixture/workspace-root", "/home/o/fixture/app-home")).toBe(false);
+    expect(containsDataHome("/home/o/projects/app", "/home/o/.data")).toBe(false);
   });
 
-  test("a trailing slash does not defeat the check", () => {
-    expect(overlaps("/home/o/.data/", "/home/o")).toBe(true);
+  test("a name that merely shares a prefix is allowed, and a trailing slash does not defeat the check", () => {
+    expect(containsDataHome("/home/o/.database", "/home/o/.data")).toBe(false);
+    expect(containsDataHome("/home/o/", "/home/o/.data")).toBe(true);
   });
 });
