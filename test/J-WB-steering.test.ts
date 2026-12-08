@@ -53,6 +53,15 @@ describe("J-WB-steering", () => {
           return row && row.nextStep.length === 0 ? row : undefined;
         });
         expect(after.nextTurn.map((m) => m.text)).toEqual(["then write a changelog"]);
+
+        // SLP (default 12): a steer carries the principal that enqueued it, stamped from the caller — a payload that
+        // claims a different origin is discarded rather than trusted.
+        await inv(client, "steer.enqueue", { sessionId, mode: "queue-next", text: "spoofed", origin: { kind: "agent", id: "mallory" } } as never);
+        const withOrigin = await waitForRow<Inbox>(app, `inbox/${sessionId}`, (i) => i.nextTurn.some((m) => m.text === "spoofed"));
+        const stamped = withOrigin.nextTurn.find((m) => m.text === "spoofed");
+        expect(stamped?.origin?.kind).toBe("operator");
+        expect(stamped?.origin?.id).toBe(inbox.nextStep[0]?.origin?.id as string);
+        expect(stamped?.origin?.id).not.toBe("mallory");
       } finally {
         await app.stop();
         await aimock.stop();

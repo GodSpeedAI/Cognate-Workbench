@@ -172,6 +172,10 @@ export interface InboxMessage {
   readonly id: string;
   readonly mode: SteerMode;
   readonly text: string;
+  /** Who put this in the inbox. Stamped by the runtime from the caller's principal at enqueue time, never taken from
+   *  the call's input — an agent-originated message keeps agent provenance and is never presented as operator
+   *  instruction (SLP default 12). Absent only on messages written before the field existed. */
+  readonly origin?: { readonly kind: "operator" | "agent"; readonly id: string };
 }
 
 // ---- Events (the durable truth) -----------------------------------------------------------------

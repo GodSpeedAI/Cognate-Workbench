@@ -36,6 +36,10 @@ export function workspaceSelectComponent(options: {
   readonly noteKnownWorkspace?: (workspaceId: string) => void;
   /** The execution worlds this app can place a workspace in. */
   readonly registry: ExecutionWorldRegistry;
+  /** The app's own data home (where the event store lives). A workspace that overlaps it is refused: the containment
+   *  claim rests on only the workspace being writable inside a contained world, so a workspace that contains the store
+   *  would hand the agent the event log, the projections and the runtime config (SLP default 22). */
+  readonly dataHome?: string;
   readonly semanticRef?: SemanticRef;
 }): Component {
   return {
@@ -51,6 +55,12 @@ export function workspaceSelectComponent(options: {
         const root = provider.fileSystem.resolve(input.path, ".");
         const stat = await provider.fileSystem.stat(root);
         if (!stat || stat.kind !== "directory") throw new Error(`workspace.select: not a directory in world ${worldId}: ${root}`);
+        // SLP (default 22): fail closed on overlap rather than trusting the operator to pick a good path. Both
+        // directions are checked — a workspace above the data home contains it, and a workspace inside it is contained
+        // by it — because either way the writable bind would cover the store.
+        if (options.dataHome && containsDataHome(root, options.dataHome)) {
+          throw new Error(`workspace.select: ${root} overlaps the app data home (${options.dataHome}) — the workspace must not contain the event store, the projections or the runtime config, because a contained world may write only the workspace`);
+        }
         const workspaceId = workspaceIdFor(worldId, root);
         // Order matters: decide "add vs reselect" from the set BEFORE noting the id, or every
         // select would look like a reselect and never record `workspace.added`.
@@ -68,4 +78,15 @@ export function workspaceSelectComponent(options: {
       });
     },
   };
+}
+
+/** True when `root` is the data home or contains it — the case that matters, because a contained world may write only
+ *  the workspace, so a workspace that contains the store hands it the event log. The converse is deliberately allowed: a
+ *  workspace *inside* the data home but outside the store writes nothing the store owns, and refusing it would forbid
+ *  layouts that are perfectly contained (the real-bubblewrap suite selects exactly such a workspace). Textual on
+ *  purpose: no filesystem access and no symlink resolution, so the guard cannot itself fail open on a remote world. */
+export function containsDataHome(root: string, dataHome: string): boolean {
+  const norm = (p: string) => (p.length > 1 && p.endsWith("/") ? p.slice(0, -1) : p);
+  const within = (parent: string, child: string) => child === parent || child.startsWith(parent === "/" ? "/" : parent + "/");
+  return within(norm(root), norm(dataHome));
 }

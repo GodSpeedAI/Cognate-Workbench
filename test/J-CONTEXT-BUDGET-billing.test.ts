@@ -5,6 +5,8 @@
 // sessions hold their own reservations under the session ceiling.
 import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { withExpertApp, configureDefaultRoutes, invoke, waitForAssignment } from "./expert-helpers.ts";
 import { bootApp, withTempHome } from "./helpers.ts";
@@ -148,7 +150,12 @@ test("J-CONTEXT-BUDGET: ordinary sessions reserve under the session and global c
         providerId: "billing-mock", baseURL: `http://127.0.0.1:${failing.port}/v1`, protocol: "openai-compatible",
         model: "mock-model-1", apiKey: "", prices: { inputUsdPerMillion: 1, outputUsdPerMillion: 2 },
       } as never);
-      const { workspaceId } = await client.invoke("workspace.select", { path: home } as never) as { workspaceId: string };
+      // A workspace beneath the app home, not the home itself: SLP default 22 refuses a workspace that is or contains
+      // the data home, because a contained world may write only the workspace and the store lives under the home. The
+      // subject here is budget accounting, so the fixture just has to be a valid workspace.
+      const workspaceRoot = join(home, "workspace");
+      await mkdir(workspaceRoot, { recursive: true });
+      const { workspaceId } = await client.invoke("workspace.select", { path: workspaceRoot } as never) as { workspaceId: string };
       const poll = async (runId: string) => {
         for (;;) {
           const run = await app.runtime.service.getRun({ actor: { id: "system", kind: "system" }, tenant: LOCAL_OPERATOR.tenant }, { runId });
