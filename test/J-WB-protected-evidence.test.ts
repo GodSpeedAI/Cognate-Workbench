@@ -70,6 +70,10 @@ describe("J-WB-protected-evidence", () => {
         // Elevation never means "allowed": the check now says approval is required.
         const check = (await inv(client, "authority.check", { workspaceId, taskId, tool: "edit", args: { file_path: "src/greet.ts" } })) as { outcome: string; rule: string };
         expect(check).toMatchObject({ outcome: "approval", rule: "protected-evidence" });
+        // SLP (G1): a read is a decided call too. It used to fall through as `not-applicable`, so the read grant the
+        // contract declares was never applied. It is now decided under `read.scope`.
+        const read = (await inv(client, "authority.check", { workspaceId, taskId, tool: "read", args: { file_path: "src/greet.ts" } })) as { outcome: string; rule: string };
+        expect(read).toMatchObject({ outcome: "allow", rule: "read.scope" });
         // A different protected path is still blocked.
         const other = (await inv(client, "authority.check", { workspaceId, taskId: taskB, tool: "bash", args: { command: "rm -rf generated" } })) as { outcome: string };
         expect(other.outcome).toBe("deny");
