@@ -506,7 +506,114 @@ export const ESTABLISHING_PRODUCERS: Readonly<Record<string, readonly string[]>>
   "plan.todos.updated": ["agent.coding"],
   "plan.review.requested": ["agent.coding"],
   "plan.review.decided": ["agent.coding"],
+  // The recording agent records these on its closed command list (`src/agents/agentConfig.ts`).
+  "capability.mcp.exited": ["agent.config"],
+  "capability.mcp.spawn.intended": ["agent.config"],
+  "capability.mcp.spawned": ["agent.config"],
+  "workbench.authority.elevated": ["agent.config"],
+  "workbench.automation.advanced": ["agent.config"],
+  "workbench.automation.created": ["agent.config"],
+  "workbench.browser.annotated": ["agent.config"],
+  "workbench.browser.closed": ["agent.config"],
+  "workbench.browser.control.changed": ["agent.config"],
+  "workbench.browser.navigated": ["agent.config"],
+  "workbench.browser.opened": ["agent.config"],
+  "workbench.browser.screenshot": ["agent.config"],
+  "workbench.capability.bound": ["agent.config"],
+  "workbench.capability.lifecycle.advanced": ["agent.config"],
+  "workbench.capability.registered": ["agent.config"],
+  "workbench.evidence.recorded": ["agent.config"],
+  "workbench.feedback.recorded": ["agent.config"],
+  "workbench.preview.registered": ["agent.config"],
+  "workbench.remote.state": ["agent.config"],
+  "workbench.review.decided": ["agent.config"],
+  "workbench.review.requested": ["agent.config"],
+  "workbench.steer.enqueued": ["agent.config"],
+  "workbench.task.contract.updated": ["agent.config"],
+  "workbench.task.created": ["agent.config"],
+  "workbench.task.moved": ["agent.config"],
+  "workbench.terminal.closed": ["agent.config"],
+  "workbench.terminal.opened": ["agent.config"],
+  "workbench.worker.returned": ["agent.config"],
+  "workbench.workflow.defined": ["agent.config"],
+  "workbench.workflow.instantiated": ["agent.config"],
+  "workbench.workflow.node.changed": ["agent.config"],
+  // Agent runs record their own progress; the design notes that a status change from a run is limited to the
+  // `finished` flag, which the fold enforces rather than this table.
+  "authority.decision.recorded": ["agent.coding", "agent.harness", "agent.config"],
+  "workbench.protection.blocked": ["agent.coding"],
+  "workbench.steer.consumed": ["agent.coding"],
+  "workbench.task.activity": ["agent.coding"],
+  "workbench.task.status.changed": ["agent.config", "agent.coding"],
+  "workbench.usage.recorded": ["agent.config", "agent.coding", "agent.harness"],
+  // Written through the recording run as well as the lifecycle recorder: the capability-runtime and grant families
+  "authority.grant.expired": ["agent.config"],
+  "authority.grant.revoked": ["agent.config"],
+  "capability.activation_failed": ["agent.config"],
+  "capability.binding.retired": ["agent.config"],
+  "capability.bundle.validated": ["agent.config"],
+  "capability.repoint_failed": ["agent.config"],
+  "session.activation": ["agent.config"],
+  "workbench.capability_runtime.remediation_verified": ["agent.config"],
+  "workbench.remote.error": ["agent.config"],
+  // Capability lifecycle, the grant ledger and safe mode. Written through the recording run in this tree (and by the
+  // lifecycle recorder, which stamps `enforcement` itself). The design gives these families to the system recorder;
+  // the recording run is that recorder here, so it gets the row and an agent run still gets nothing.
+  "authority.grant.issued": ["agent.config"],
+  "capability.activated": ["agent.config"],
+  "capability.bundle.registered": ["agent.config"],
+  "capability.deactivated": ["agent.config"],
+  "capability.integrity_failed": ["agent.config"],
+  "capability.repointed": ["agent.config"],
+  "capability.resumed": ["agent.config"],
+  "capability.suspended": ["agent.config"],
+  "capability.uninstalled": ["agent.config"],
+  "capability.validation_failed": ["agent.config"],
+  "workbench.bundles.pruned": ["agent.config"],
+  "workbench.capability_runtime.enabled": ["agent.config"],
+  "workbench.preview.stopped": ["agent.config"],
+  "workbench.safemode.boot_attempted": ["agent.config"],
+  "workbench.safemode.cleared": ["agent.config"],
+  // Recorded by the lifecycle recorder, which stamps `enforcement` on its own writes; no producer row grants an
+  // agent or a recording run these, so emitting one through the append seam is recorded as a claim.
+  // "authority.grant.issued": none,
+  // "capability.activated": none,
+  // "capability.bundle.registered": none,
+  // "capability.deactivated": none,
+  // "capability.integrity_failed": none,
+  // "capability.repointed": none,
+  // "capability.resumed": none,
+  // "capability.suspended": none,
+  // "capability.uninstalled": none,
+  // "capability.validation_failed": none,
+  // "workbench.bundles.pruned": none,
+  // "workbench.capability_runtime.enabled": none,
+  // "workbench.preview.stopped": none,
+  // "workbench.safemode.boot_attempted": none,
+  // "workbench.safemode.cleared": none,
+  // Folded but emitted nowhere in this tree: no row, so they can never establish. Declared in the projection so a
+  // future emitter cannot make them authoritative without adding a row here.
 };
+
+/**
+ * SLP: types the lifecycle recorder writes itself, with `standing: enforcement` stamped at the one `store.commit`
+ * outside the append seam. They have no producer row on purpose: an agent or a recording run emitting one of them
+ * through the seam is still recorded as a `claim`. Declared here so the conformance test can tell "no producer" apart
+ * from "the recorder writes it".
+ */
+export const RECORDER_WRITTEN_EVENT_TYPES: ReadonlySet<string> = new Set([
+  "authority.grant.issued", "capability.activated", "capability.bundle.registered", "capability.deactivated",
+  "capability.integrity_failed", "capability.repointed", "capability.resumed", "capability.suspended",
+  "capability.uninstalled", "capability.validation_failed", "workbench.bundles.pruned",
+  "workbench.capability_runtime.enabled", "workbench.preview.stopped", "workbench.safemode.boot_attempted",
+  "workbench.safemode.cleared",
+]);
+
+/** Folded, but emitted nowhere in this tree. No producer row and no recorder write, so they can never establish. */
+export const UNPRODUCED_EVENT_TYPES: ReadonlySet<string> = new Set([
+  "workbench.kernel.observed.fiber_state", "workbench.kernel.observed.provided",
+  "workbench.kernel.observed.withdrawn",
+]);
 
 /** The event types that any producer may establish, derived so the two cannot drift. */
 export const ESTABLISHING_EVENT_TYPES: ReadonlySet<string> = new Set(Object.keys(ESTABLISHING_PRODUCERS));
@@ -537,7 +644,72 @@ export const PROJECTION_REGISTRY: readonly { readonly projection: Projection; re
   { projection: onboardingProjection, public: true },
   { projection: withEstablishmentAuthority(settingsProjection, ["settings.changed"]), public: true },
   { projection: sessionTraceProjection, public: true },
-  { projection: workbenchProjection, public: true },
+  { projection: withEstablishmentAuthority(workbenchProjection, [
+    "authority.decision.recorded",
+    "authority.grant.expired",
+    "authority.grant.issued",
+    "authority.grant.revoked",
+    "capability.activated",
+    "capability.activation_failed",
+    "capability.binding.retired",
+    "capability.bundle.registered",
+    "capability.bundle.validated",
+    "capability.deactivated",
+    "capability.integrity_failed",
+    "capability.mcp.exited",
+    "capability.mcp.spawn.intended",
+    "capability.mcp.spawned",
+    "capability.repoint_failed",
+    "capability.repointed",
+    "capability.resumed",
+    "capability.suspended",
+    "capability.uninstalled",
+    "capability.validation_failed",
+    "session.activation",
+    "workbench.authority.elevated",
+    "workbench.automation.advanced",
+    "workbench.automation.created",
+    "workbench.browser.annotated",
+    "workbench.browser.closed",
+    "workbench.browser.control.changed",
+    "workbench.browser.navigated",
+    "workbench.browser.opened",
+    "workbench.browser.screenshot",
+    "workbench.bundles.pruned",
+    "workbench.capability.bound",
+    "workbench.capability.lifecycle.advanced",
+    "workbench.capability.registered",
+    "workbench.capability_runtime.enabled",
+    "workbench.capability_runtime.remediation_verified",
+    "workbench.evidence.recorded",
+    "workbench.feedback.recorded",
+    "workbench.kernel.observed.fiber_state",
+    "workbench.kernel.observed.provided",
+    "workbench.kernel.observed.withdrawn",
+    "workbench.preview.registered",
+    "workbench.preview.stopped",
+    "workbench.protection.blocked",
+    "workbench.remote.error",
+    "workbench.remote.state",
+    "workbench.review.decided",
+    "workbench.review.requested",
+    "workbench.safemode.boot_attempted",
+    "workbench.safemode.cleared",
+    "workbench.steer.consumed",
+    "workbench.steer.enqueued",
+    "workbench.task.activity",
+    "workbench.task.contract.updated",
+    "workbench.task.created",
+    "workbench.task.moved",
+    "workbench.task.status.changed",
+    "workbench.terminal.closed",
+    "workbench.terminal.opened",
+    "workbench.usage.recorded",
+    "workbench.worker.returned",
+    "workbench.workflow.defined",
+    "workbench.workflow.instantiated",
+    "workbench.workflow.node.changed",
+  ]), public: true },
   { projection: withEstablishmentAuthority(pluginsProjection, ["plugin.installed", "plugin.uninstalled"]), public: true },
 ];
 
@@ -559,9 +731,6 @@ export const PENDING_AUTHORITY: Readonly<Record<string, string>> = {
     "folds `run.started`, a runtime-owned write outside `append` (it commits directly through `store.commit`), so it " +
     "carries no standing at all. Wrapping it now would refuse every assignment binding. Closing it means either routing " +
     "that write through `append` so it receives a standing, or treating the binding as non-authoritative.",
-  "workbench":
-    "the aggregate projection folds many families at once; its authority-critical surface has to be enumerated before " +
-    "it can be wrapped without withholding state it legitimately folds.",
 };
 
 
