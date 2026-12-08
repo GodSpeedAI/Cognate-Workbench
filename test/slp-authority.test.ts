@@ -10,7 +10,7 @@ import type { Projection } from "@godspeedai/cognate-projections";
 import {
   buildActionPolicy,
   ESTABLISHING_PRODUCERS,
-  RECORDER_WRITTEN_EVENT_TYPES,
+  RUNTIME_STAMPED_EVENT_TYPES,
   UNPRODUCED_EVENT_TYPES,
   buildPolicy,
   ESTABLISHING_EVENT_TYPES,
@@ -121,7 +121,7 @@ describe("conformance: no projection escapes the invariant", () => {
         if (!producers || producers.length === 0) {
           // No row is legitimate only when the type is accounted for another way: the lifecycle recorder stamps it, or
           // nothing in the tree emits it. Anything else would silently withhold the projection's state.
-          if (!RECORDER_WRITTEN_EVENT_TYPES.has(type) && !UNPRODUCED_EVENT_TYPES.has(type)) {
+          if (!RUNTIME_STAMPED_EVENT_TYPES.has(type) && !UNPRODUCED_EVENT_TYPES.has(type)) {
             problems.push(`${entry.projection.name}:${type} has no producer row and no explanation`);
           }
           continue;
