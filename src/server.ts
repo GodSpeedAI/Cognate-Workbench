@@ -393,6 +393,9 @@ export function buildPolicy(): Policy {
   // actors for expert and subagent runs. The branch allows the granted set minus the surfaces
   // that are human decisions by construction — the fine-grained gate is the shared operator
   // guard inside each handler; this is the single policy point for agent-run access.
+  // SLP (default 8): what a run is measured against. Changing either from inside a run would let the run widen its own
+  // scope, so they are refused outright rather than merely withheld from the explicit grant.
+  const GOVERNING_CONTEXT_CAPABILITIES: ReadonlySet<string> = new Set(["session.task.bind", "task.move", "session.harness.bind"]);
   const OPERATOR_ONLY_POLICY_IDS: ReadonlySet<string> = new Set([
     "governance.approval.resolve", "governance.approvals.list",
     "identity.session.issue", "identity.session.revoke", "identity.inspect",
@@ -436,11 +439,13 @@ export function buildPolicy(): Policy {
         }
         // §1.6.v: responsible-agent principals run the granted workbench surface minus human
         // decisions; per-principal grant intersection arrives with the authority index (T1).
-        // SLP (default 8): the set above withholds the explicit grant, and this refuses the call outright. Without it
-        // the permissive default at the end of the chain answered instead, so an agent run could still bind its own
-        // Task or move it — the governing context its execution is evaluated against.
-        if (request.actor.kind === "agent" && OPERATOR_ONLY_POLICY_IDS.has(request.capability.id)) {
-          return { allow: false, policyId: "slp-operator-only", reason: `${request.capability.id} is an operator act: an agent run may not change its own governing context` };
+        // SLP (default 8): the set above withholds the explicit grant, but the permissive default at the end of the chain
+        // answered instead — so an agent run could still bind its own Task or move it, changing the governing context its
+        // execution is evaluated against. The refusal is deliberately narrow: only the capabilities that change that
+        // context. The rest of the operator-only set keeps its existing behaviour, where the shared operator guard inside
+        // each handler is the fine-grained gate.
+        if (request.actor.kind === "agent" && GOVERNING_CONTEXT_CAPABILITIES.has(request.capability.id)) {
+          return { allow: false, policyId: "slp-governing-context", reason: `${request.capability.id} changes the governing context a run is evaluated against: only an operator may do this` };
         }
         if (request.actor.kind === "agent"
           && request.tenant === LOCAL_OPERATOR.tenant

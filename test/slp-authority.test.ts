@@ -125,14 +125,14 @@ describe("default 8: an agent run cannot change the Task it is evaluated against
     } as never);
 
   test("binding and moving are operator acts: a run is refused both, the operator is allowed both", () => {
-    for (const id of ["session.task.bind", "task.move"]) {
+    for (const id of ["session.task.bind", "task.move", "session.harness.bind"]) {
       expect(decide(agent, id)).toMatchObject({ allow: false });
       expect(decide(operator, id)).toMatchObject({ allow: true });
     }
   });
 
   test("the refusal names why, so a refusal is legible rather than a silent default", () => {
-    expect(decide(agent, "task.move")).toMatchObject({ policyId: "slp-operator-only" });
+    expect(decide(agent, "task.move")).toMatchObject({ policyId: "slp-governing-context" });
   });
 });
 
