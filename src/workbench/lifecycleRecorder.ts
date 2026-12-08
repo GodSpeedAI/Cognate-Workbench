@@ -50,6 +50,13 @@ export class LifecycleRecorder {
       runId: null,
       scopeId: capabilityId,
       payload: event.payload as never,
+      // SLP: this is the one write in `src/` that commits outside the runtime's append seam, so it is the one place a
+      // standing can enter the log without the governor deciding it. These are runtime-composed facts about the
+      // capability lifecycle, the grant ledger and safe mode — the design's "system recorder" producer — and they are
+      // stamped with the same class the runtime stamps for its own writes. Nothing here is agent-authored: the caller
+      // is validated server code, and an agent run emitting one of these types through the append seam is still
+      // recorded as a `claim`, because no producer row grants it.
+      metadata: { standing: "enforcement" } as never,
     }));
     const key = idempotencyKey ?? randomUUID();
     const outcome = await this.store.commit({
