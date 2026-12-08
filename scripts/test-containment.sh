@@ -12,6 +12,8 @@ files=(
   test/J-RW-AGGREGATE-CONTAINMENT.test.ts
   test/E2E-contained-workspace.test.ts
   test/bwrapGate.test.ts
+  # SLP: the producer-authority gate must be armed where containment actually runs.
+  test/SLP-containment-conformance.test.ts
 )
 export COGNATE_BWRAP_TESTS=1 COGNATE_REQUIRE_BWRAP=1
 mkdir -p .tmp/containment
