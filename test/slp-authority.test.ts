@@ -9,6 +9,7 @@ import type { Json, StoredEvent } from "@godspeedai/cognate-events";
 import type { Projection } from "@godspeedai/cognate-projections";
 import {
   buildActionPolicy,
+  buildPolicy,
   ESTABLISHING_EVENT_TYPES,
   NON_AUTHORITATIVE_PROJECTIONS,
   PENDING_AUTHORITY,
@@ -112,7 +113,32 @@ describe("conformance: no projection escapes the invariant", () => {
   });
 });
 
+describe("default 8: an agent run cannot change the Task it is evaluated against", () => {
+  const operator = { actor: { id: "operator", kind: "user" as const }, tenant: "local" };
+  const agent = { actor: { id: "wb-agent:coding", kind: "agent" as const }, tenant: "local" };
+  // The capability policy the runtime is actually booted with, not a copy: the operator-only set only withholds the
+  // explicit grant, so the assertion has to be on the chain that ends in a decision.
+  const decide = (caller: typeof operator | typeof agent, id: string) =>
+    buildPolicy().authorize({
+      caller, actor: caller.actor, tenant: caller.tenant, action: "capability.invoke", resource: id,
+      capability: { id, version: "1.0.0" },
+    } as never);
+
+  test("binding and moving are operator acts: a run is refused both, the operator is allowed both", () => {
+    for (const id of ["session.task.bind", "task.move"]) {
+      expect(decide(agent, id)).toMatchObject({ allow: false });
+      expect(decide(operator, id)).toMatchObject({ allow: true });
+    }
+  });
+
+  test("the refusal names why, so a refusal is legible rather than a silent default", () => {
+    expect(decide(agent, "task.move")).toMatchObject({ policyId: "slp-operator-only" });
+  });
+});
+
 describe("the action policy grants establishment per event type, not wholesale", () => {
+
+
   const caller = { actor: { id: "operator", kind: "user" as const }, tenant: "local" };
 
   test("the event type a projection depends on may establish", async () => {

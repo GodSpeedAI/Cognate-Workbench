@@ -388,7 +388,7 @@ const GRANTED_CAPABILITIES = [
   "capability.bundle.resume",
 ];
 
-function buildPolicy(): Policy {
+export function buildPolicy(): Policy {
   // Capability-bundles tranche P (§1.6.v): agent principals (kind "agent") are the responsible
   // actors for expert and subagent runs. The branch allows the granted set minus the surfaces
   // that are human decisions by construction — the fine-grained gate is the shared operator
@@ -402,6 +402,10 @@ function buildPolicy(): Policy {
     "execution.world.connect", "execution.world.disconnect",
     "onboarding.dismiss", "model.configure", "provider.delete", "secret.put",
     "session.setArchived", "session.rename", "session.setPinned",
+    // SLP (default 8): an agent run must not change the Task or the binding its own execution is evaluated against.
+    // Binding is how a session's governing context is chosen, and a move rewrites which Task a run answers to, so a
+    // run that could invoke either could widen its own scope. `session.harness.bind` is guarded for the same reason.
+    "session.task.bind", "task.move",
     "session.caseAssignment.candidates", "session.caseAssignment.handoff",
     "assignment.view", "assignment.interrupt", "assignment.resume", "assignment.spend",
     "plugin.install", "plugin.uninstall", "config.file.apply",
@@ -432,6 +436,12 @@ function buildPolicy(): Policy {
         }
         // §1.6.v: responsible-agent principals run the granted workbench surface minus human
         // decisions; per-principal grant intersection arrives with the authority index (T1).
+        // SLP (default 8): the set above withholds the explicit grant, and this refuses the call outright. Without it
+        // the permissive default at the end of the chain answered instead, so an agent run could still bind its own
+        // Task or move it — the governing context its execution is evaluated against.
+        if (request.actor.kind === "agent" && OPERATOR_ONLY_POLICY_IDS.has(request.capability.id)) {
+          return { allow: false, policyId: "slp-operator-only", reason: `${request.capability.id} is an operator act: an agent run may not change its own governing context` };
+        }
         if (request.actor.kind === "agent"
           && request.tenant === LOCAL_OPERATOR.tenant
           && GRANTED_CAPABILITIES.includes(request.capability.id)
