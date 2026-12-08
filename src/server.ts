@@ -443,6 +443,14 @@ function buildPolicy(): Policy {
   );
 }
 
+/**
+ * SLP: the event types a validated producer may *establish* — that is, let a projection derive authoritative state
+ * from. Emitting is broader (the default), but establishment is a per-type grant, so a new event type cannot become
+ * authoritative by accident: it joins this set only together with the projection that is prepared to depend on it.
+ * Everything absent here is recorded as a `claim`: evidence that something was asserted, not authority.
+ */
+export const ESTABLISHING_EVENT_TYPES: ReadonlySet<string> = new Set(["session.task.bound"]);
+
 export function buildActionPolicy(): ActionPolicy {
   return {
     authorize: (request) => {
@@ -455,6 +463,13 @@ export function buildActionPolicy(): ActionPolicy {
         || (request.caller.actor.kind === "agent" && request.caller.actor.id.startsWith("wb-agent:") && request.caller.tenant === LOCAL_OPERATOR.tenant);
       const assignmentRule = authorizeAssignmentAction(request);
       if (assignmentRule) return assignmentRule;
+      // SLP: emitting records that something was asserted; establishing lets a projection derive authoritative state
+      // from it. The two are decided separately, and only the narrow set above may establish.
+      if (request.action === "event.establish") {
+        return ESTABLISHING_EVENT_TYPES.has(request.resource)
+          ? { allow: true, reason: "a validated producer may establish this event type" }
+          : { allow: false, reason: "recorded as a claim: this event type may not establish authoritative state" };
+      }
       if (request.action === "run.start" && request.resource === EXPERT_AGENT && !expertBridgeCaller) return {allow:false,reason:"Expert runs start only from authorized durable Assignments"};
       if (request.action === "thread.state.update" && (request.resource === EXPERTS_THREAD || request.resource.startsWith("experts:partition:") || request.resource === SCHEDULES_THREAD) && (request.caller.actor.kind !== "system" || request.caller.actor.id !== SYSTEM_CALLER.actor.id)) return {allow:false,reason:"Experts and schedule state mutations require validated capabilities"};
       // T8: the identity/session ledger and the aggregate containment ledger are system-owned
@@ -863,6 +878,10 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   });
   const runtime: Runtime = await createRuntime({
     store,
+    // SLP: producer authority over events. Every agent-origin append is decided by the policy above before it is
+    // committed, and the runtime records each event's standing from that decision. A governed host must not run
+    // unenforced — the admission check below refuses if the runtime did not take the option.
+    eventAuthority: "enforce",
     // P02: with an external authority, every capability invoke and consequential action is decided by
     // SEA-Forge; escalations wait for the operator's resolution there.
     ...(externalAuthority ? { governance: { ...externalAuthority.governance, authority: externalAuthority.client } } : {}),
@@ -1050,6 +1069,12 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     ],
     system: SYSTEM_CALLER.actor,
   });
+  // SLP admission: a governed host must not run unenforced, because every event it records would then be a `legacy`
+  // record with no authority context and the projections that depend on establishment would refuse everything while
+  // the app still looked healthy. Refuse to start instead, naming what is wrong.
+  if (runtime.eventAuthority !== "enforce") {
+    throw new Error(`producer authority over events is required: runtime reports eventAuthority=${runtime.eventAuthority}`);
+  }
   runtimeRef = runtime;
   // T4a: read committed exclusions before the server can accept a bundle mount.
   const safeMode = new SafeModeController(runtime.store, LOCAL_OPERATOR.tenant, await readBootExclusion(runtime.store, []), []);
