@@ -92,6 +92,7 @@ import { sessionCreateComponent } from "./capabilities/sessionCreate.ts";
 import { sessionTaskBindComponent } from "./capabilities/sessionTaskBind.ts";
 import { taskCheckoutComponent } from "./capabilities/taskCheckout.ts";
 import { sessionTaskBindingsProjection } from "./projections/sessionTaskBindings.ts";
+import { withEstablishmentAuthority, type Projection } from "./workbench/establishment.ts";
 import { sessionAssignmentBindingsProjection } from "./projections/sessionAssignmentBindings.ts";
 import { sessionCaseAssignmentComponent } from "./capabilities/sessionCaseAssignment.ts";
 import { assignmentControlsComponent } from "./capabilities/assignmentControls.ts";
@@ -449,7 +450,86 @@ function buildPolicy(): Policy {
  * authoritative by accident: it joins this set only together with the projection that is prepared to depend on it.
  * Everything absent here is recorded as a `claim`: evidence that something was asserted, not authority.
  */
-export const ESTABLISHING_EVENT_TYPES: ReadonlySet<string> = new Set(["session.task.bound"]);
+export const ESTABLISHING_EVENT_TYPES: ReadonlySet<string> = new Set([
+  // Bindings and governing context: what a session, run or world is evaluated against.
+  "session.task.bound",
+  "workbench.checkout.bound",
+  "workbench.checkout.removed",
+  "session.harness.bound",
+  "harness.session.recorded",
+  "execution.world.connected",
+  "execution.world.disconnected",
+  // The workspace and its shape.
+  "workspace.added",
+  "workspace.renamed",
+  "workspace.deleted",
+  "workspace.selected",
+  // What the app is configured to do, and with whom.
+  "model.configured",
+  "provider.deleted",
+  "settings.changed",
+  // Plan and plugin state, which decides what an agent may be asked to do.
+  "plan.mode.changed",
+  "plan.review.requested",
+  "plan.review.decided",
+  "plan.todos.updated",
+  "plugin.installed",
+  "plugin.uninstalled",
+]);
+
+/**
+ * SLP: the projections whose state is authority-critical, declared beside their registration. `withEstablishmentAuthority`
+ * applies the standing rule once per projection, so the check is not copied into each `apply`. A projection added to
+ * `PROJECTION_REGISTRY` without being wrapped (or without an entry in `NON_AUTHORITATIVE_PROJECTIONS`) fails the
+ * conformance test in `test/slp-authority.test.ts` — that is what stops a new projection from silently escaping.
+ */
+export const PROJECTION_REGISTRY: readonly { readonly projection: Projection; readonly public: true }[] = [
+  { projection: expertsProjection, public: true },
+  { projection: expertsBillingProjection, public: true },
+  // Establishment is declared per projection, beside its registration: these are the event types each one derives
+  // authority-critical state from. Everything else it folds passes through untouched.
+  { projection: withEstablishmentAuthority(providerRoutesProjection, ["model.configured", "provider.deleted"]), public: true },
+  { projection: withEstablishmentAuthority(modelConfigProjection, ["model.configured", "provider.deleted"]), public: true },
+  { projection: withEstablishmentAuthority(workspacesProjection, ["workspace.added", "workspace.renamed", "workspace.deleted", "workspace.selected"]), public: true },
+  { projection: cognitiveProjection, public: true },
+  { projection: withEstablishmentAuthority(executionWorldsProjection, ["execution.world.connected", "execution.world.disconnected"]), public: true },
+  { projection: sessionsProjection, public: true },
+  { projection: withEstablishmentAuthority(sessionTaskBindingsProjection, ["session.task.bound"]), public: true },
+  { projection: sessionAssignmentBindingsProjection, public: true },
+  { projection: withEstablishmentAuthority(sessionHarnessBindingsProjection, ["session.harness.bound", "harness.session.recorded"]), public: true },
+  { projection: withEstablishmentAuthority(taskCheckoutBindingsProjection, ["workbench.checkout.bound", "workbench.checkout.removed"]), public: true },
+  { projection: withEstablishmentAuthority(plansProjection, ["plan.mode.changed", "plan.review.requested", "plan.review.decided", "plan.todos.updated"]), public: true },
+  { projection: subagentsProjection, public: true },
+  { projection: onboardingProjection, public: true },
+  { projection: withEstablishmentAuthority(settingsProjection, ["settings.changed"]), public: true },
+  { projection: sessionTraceProjection, public: true },
+  { projection: workbenchProjection, public: true },
+  { projection: withEstablishmentAuthority(pluginsProjection, ["plugin.installed", "plugin.uninstalled"]), public: true },
+];
+
+/**
+ * Projections that fold incidental state and establish no authority: run traces, onboarding progress, session
+ * presence, capability bundles. Listed rather than inferred so the conformance test names every projection that is
+ * deliberately outside the invariant instead of letting one drift out of it.
+ */
+export const NON_AUTHORITATIVE_PROJECTIONS: ReadonlySet<string> = new Set([
+  "cognitive", "experts", "experts-billing", "sessions", "session-trace", "subagents", "onboarding",
+]);
+
+/**
+ * Two authority-critical projections are not yet wrapped, each for a stated reason. This is the remaining work, written
+ * where the conformance test will see it: a projection can be in neither set and no test passes by omission.
+ */
+export const PENDING_AUTHORITY: Readonly<Record<string, string>> = {
+  "session-assignment-bindings":
+    "folds `run.started`, a runtime-owned write outside `append` (it commits directly through `store.commit`), so it " +
+    "carries no standing at all. Wrapping it now would refuse every assignment binding. Closing it means either routing " +
+    "that write through `append` so it receives a standing, or treating the binding as non-authoritative.",
+  "workbench":
+    "the aggregate projection folds many families at once; its authority-critical surface has to be enumerated before " +
+    "it can be wrapped without withholding state it legitimately folds.",
+};
+
 
 export function buildActionPolicy(): ActionPolicy {
   return {
@@ -1046,27 +1126,9 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
         semanticRefs: capabilityRuntimeRefs,
       }),
     ],
-    projections: [
-      { projection: expertsProjection, public: true },
-      { projection: expertsBillingProjection, public: true },
-      { projection: providerRoutesProjection, public: true },
-      { projection: modelConfigProjection, public: true },
-      { projection: workspacesProjection, public: true },
-      { projection: cognitiveProjection, public: true },
-      { projection: executionWorldsProjection, public: true },
-      { projection: sessionsProjection, public: true },
-      { projection: sessionTaskBindingsProjection, public: true },
-      { projection: sessionAssignmentBindingsProjection, public: true },
-      { projection: sessionHarnessBindingsProjection, public: true },
-      { projection: taskCheckoutBindingsProjection, public: true },
-      { projection: plansProjection, public: true },
-      { projection: subagentsProjection, public: true },
-      { projection: onboardingProjection, public: true },
-      { projection: settingsProjection, public: true },
-      { projection: sessionTraceProjection, public: true },
-      { projection: workbenchProjection, public: true },
-      { projection: pluginsProjection, public: true },
-    ],
+    // Registration is the single source of truth: an entry added here without going through
+    // `withEstablishmentAuthority` (or `NON_AUTHORITATIVE_PROJECTIONS`) fails the conformance test.
+    projections: [...PROJECTION_REGISTRY],
     system: SYSTEM_CALLER.actor,
   });
   // SLP admission: a governed host must not run unenforced, because every event it records would then be a `legacy`

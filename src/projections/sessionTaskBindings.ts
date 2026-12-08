@@ -19,22 +19,12 @@ export interface SessionTaskBindingRow {
 
 export const sessionTaskBindingsProjection: Projection = {
   name: "session-task-bindings",
-  // 1.1.0: the fold now refuses events whose standing does not permit establishment, so a stored checkpoint from
-  // 1.0.0 must be rebuilt rather than reinterpreted.
-  version: "1.1.0",
-  apply(event, state, standing) {
+  // 1.2.0: the standing rule moved to the shared seam (`withEstablishmentAuthority`), and a `legacy` event now folds
+  // its row again so an app upgraded onto enforcement keeps the bindings written before it — marked as legacy
+  // provenance, satisfying no predicate. A 1.1.0 checkpoint applied a different rule, so it must be rebuilt.
+  version: "1.2.0",
+  apply(event, state) {
     if (event.eventType !== "session.task.bound") return [];
-    // Authority (SLP): a binding row is authoritative state, so it may be established only by an event the runtime
-    // decided is permitted to establish. `decision` is the recorded outcome of that decision for this event type;
-    // `enforcement` is the runtime's own terminal class. `claim`, `legacy`, and `undefined` — an event with no
-    // authority context at all — establish nothing. Standing is what the runtime recorded, never a payload field.
-    if (standing !== "decision" && standing !== "enforcement") {
-      // Counted, never silently dropped: a refusal is evidence, and a store that predates the field must stay
-      // visible rather than look like "nothing ever happened".
-      const refusedKey = `refused:${event.tenant}:${event.eventType}`;
-      const prior = (state.get(refusedKey) as { readonly count?: number } | undefined)?.count ?? 0;
-      return [{ key: refusedKey, value: { count: prior + 1, standing: standing ?? "none" } }];
-    }
     const payload = event.payload as { readonly sessionId: string; readonly workspaceId: string; readonly taskId: string | null };
     if (typeof payload.sessionId !== "string" || typeof payload.workspaceId !== "string") return [];
     const key = `${event.tenant}/${payload.sessionId}`;
