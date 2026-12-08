@@ -1275,6 +1275,8 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
         knownWorkspaceIds.add(workspaceId);
       },
       registry: executionWorlds,
+      // SLP default 22: the guard needs the path the store actually lives under, which is derived at boot.
+      dataHome: home,
       semanticRef: bindings.workspaceSelect.semanticRef,
     }),
   );
