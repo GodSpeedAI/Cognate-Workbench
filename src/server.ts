@@ -460,37 +460,56 @@ export function buildPolicy(): Policy {
 }
 
 /**
- * SLP: the event types a validated producer may *establish* — that is, let a projection derive authoritative state
- * from. Emitting is broader (the default), but establishment is a per-type grant, so a new event type cannot become
- * authoritative by accident: it joins this set only together with the projection that is prepared to depend on it.
- * Everything absent here is recorded as a `claim`: evidence that something was asserted, not authority.
+ * SLP: which producer may *establish* each event type — the design's mapping table, transcribed. Emitting is broader
+ * (the default), but establishing is granted per (event type, producer), so a new event type cannot become
+ * authoritative by accident and a producer cannot establish a type that is not its business. Everything absent here is
+ * recorded as a `claim`: evidence that something was asserted, not authority.
+ *
+ * The producers are the agent ids the runtime records for a run (`decideEmission` passes `agent` — the one fact a
+ * caller cannot hold for itself), plus the agent that authored the event. Every row was verified against the emitter in
+ * this tree; the table is not reasoned family by family:
+ *
+ *   agent.config   the recording agent, whose command list is closed (`src/agents/agentConfig.ts`)
+ *   agent.coding   the coding agent's own planning events (`src/agents/agentCoding.ts`; journey J-E-plan)
+ *   agent.harness  the harness agent's CLI session id (`src/agents/agentHarness.ts:98`)
+ *
+ * The owner's decision of 2026-12-08 permits `agent.coding` to establish the four plan event types directly rather
+ * than routing them through the recording agent. They are enumerated one by one, never a `plan.*` wildcard, and each
+ * is scoped to the session's planning context: the `plans` projection keys every one of them `${tenant}/${sessionId}`
+ * and writes nothing else, so a plan-mode transition cannot alter a task contract, a to-do update cannot rewrite
+ * governing state, and a review request cannot constitute an approval (see `test/slp-authority.test.ts`).
  */
-export const ESTABLISHING_EVENT_TYPES: ReadonlySet<string> = new Set([
-  // Bindings and governing context: what a session, run or world is evaluated against.
-  "session.task.bound",
-  "workbench.checkout.bound",
-  "workbench.checkout.removed",
-  "session.harness.bound",
-  "harness.session.recorded",
-  "execution.world.connected",
-  "execution.world.disconnected",
-  // The workspace and its shape.
-  "workspace.added",
-  "workspace.renamed",
-  "workspace.deleted",
-  "workspace.selected",
-  // What the app is configured to do, and with whom.
-  "model.configured",
-  "provider.deleted",
-  "settings.changed",
-  // Plan and plugin state, which decides what an agent may be asked to do.
-  "plan.mode.changed",
-  "plan.review.requested",
-  "plan.review.decided",
-  "plan.todos.updated",
-  "plugin.installed",
-  "plugin.uninstalled",
-]);
+export const ESTABLISHING_PRODUCERS: Readonly<Record<string, readonly string[]>> = {
+  // Session bindings and governing context — recorded by validated capabilities through `agent.config`.
+  "session.task.bound": ["agent.config"],
+  "session.harness.bound": ["agent.config"],
+  "workbench.checkout.bound": ["agent.config"],
+  "workbench.checkout.removed": ["agent.config"],
+  // Execution worlds, the workspace and its shape.
+  "execution.world.connected": ["agent.config"],
+  "execution.world.disconnected": ["agent.config"],
+  "workspace.added": ["agent.config"],
+  "workspace.renamed": ["agent.config"],
+  "workspace.deleted": ["agent.config"],
+  "workspace.selected": ["agent.config"],
+  // Configuration and the plugin registry.
+  "model.configured": ["agent.config"],
+  "provider.deleted": ["agent.config"],
+  "settings.changed": ["agent.config"],
+  "plugin.installed": ["agent.config"],
+  "plugin.uninstalled": ["agent.config"],
+  // The harness agent's own CLI session id, which the next turn resumes from.
+  "harness.session.recorded": ["agent.harness"],
+  // Plan mode. Four explicit rows, never a wildcard: the coding agent may record its own planning state, and nothing
+  // else in the Workbench may establish these.
+  "plan.mode.changed": ["agent.coding"],
+  "plan.todos.updated": ["agent.coding"],
+  "plan.review.requested": ["agent.coding"],
+  "plan.review.decided": ["agent.coding"],
+};
+
+/** The event types that any producer may establish, derived so the two cannot drift. */
+export const ESTABLISHING_EVENT_TYPES: ReadonlySet<string> = new Set(Object.keys(ESTABLISHING_PRODUCERS));
 
 /**
  * SLP: the projections whose state is authority-critical, declared beside their registration. `withEstablishmentAuthority`
@@ -561,9 +580,18 @@ export function buildActionPolicy(): ActionPolicy {
       // SLP: emitting records that something was asserted; establishing lets a projection derive authoritative state
       // from it. The two are decided separately, and only the narrow set above may establish.
       if (request.action === "event.establish") {
-        return ESTABLISHING_EVENT_TYPES.has(request.resource)
-          ? { allow: true, reason: "a validated producer may establish this event type" }
-          : { allow: false, reason: "recorded as a claim: this event type may not establish authoritative state" };
+        // The mapping table is per (event type, producer): a type that some producer may establish is not a type that
+        // every producer may establish. `agent` is the run's agent, which the runtime recorded — not a caller claim.
+        const producers = ESTABLISHING_PRODUCERS[request.resource];
+        if (producers && request.agent && producers.includes(request.agent)) {
+          return { allow: true, reason: `${request.agent} may establish ${request.resource}` };
+        }
+        return {
+          allow: false,
+          reason: producers
+            ? `recorded as a claim: ${request.agent ?? "an unidentified producer"} may not establish ${request.resource}`
+            : "recorded as a claim: this event type may not establish authoritative state",
+        };
       }
       if (request.action === "run.start" && request.resource === EXPERT_AGENT && !expertBridgeCaller) return {allow:false,reason:"Expert runs start only from authorized durable Assignments"};
       if (request.action === "thread.state.update" && (request.resource === EXPERTS_THREAD || request.resource.startsWith("experts:partition:") || request.resource === SCHEDULES_THREAD) && (request.caller.actor.kind !== "system" || request.caller.actor.id !== SYSTEM_CALLER.actor.id)) return {allow:false,reason:"Experts and schedule state mutations require validated capabilities"};

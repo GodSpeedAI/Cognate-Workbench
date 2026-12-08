@@ -9,6 +9,7 @@ import type { Json, StoredEvent } from "@godspeedai/cognate-events";
 import type { Projection } from "@godspeedai/cognate-projections";
 import {
   buildActionPolicy,
+  ESTABLISHING_PRODUCERS,
   buildPolicy,
   ESTABLISHING_EVENT_TYPES,
   NON_AUTHORITATIVE_PROJECTIONS,
@@ -108,18 +109,24 @@ describe("conformance: no projection escapes the invariant", () => {
     expect(versions.filter((v) => !v.includes("+slp"))).toEqual([]);
   });
 
-  test("every type a projection declares authoritative is one the policy actually grants, or it would be refused", () => {
+  test("every type a projection declares authoritative has a producer row, and that producer is really granted", () => {
     const policy = buildActionPolicy();
     const caller = { actor: { id: "operator", kind: "user" as const }, tenant: "local" };
-    const ungranted: string[] = [];
+    const problems: string[] = [];
     for (const entry of PROJECTION_REGISTRY) {
       for (const type of declaredEstablishingTypes(entry.projection)) {
-        const granted = ESTABLISHING_EVENT_TYPES.has(type)
-          && policy.authorize({ caller, action: "event.establish", resource: type }).allow;
-        if (!granted) ungranted.push(`${entry.projection.name}:${type}`);
+        const producers = ESTABLISHING_PRODUCERS[type];
+        if (!producers || producers.length === 0) { problems.push(`${entry.projection.name}:${type} has no producer row`); continue; }
+        for (const agent of producers) {
+          const granted = policy.authorize({ caller, action: "event.establish", resource: type, agent } as never).allow;
+          if (!granted) problems.push(`${entry.projection.name}:${type} names ${agent}, which is not granted`);
+        }
+        // A row naming no real producer, or a producer the policy denies, would silently withhold the projection's
+        // state; so would a row whose type is not in the derived set.
+        if (!ESTABLISHING_EVENT_TYPES.has(type)) problems.push(`${entry.projection.name}:${type} is missing from the derived set`);
       }
     }
-    expect(ungranted).toEqual([]);
+    expect(problems).toEqual([]);
   });
 });
 
@@ -146,24 +153,39 @@ describe("default 8: an agent run cannot change the Task it is evaluated against
   });
 });
 
-describe("the action policy grants establishment per event type, not wholesale", () => {
-
-
+describe("the mapping table grants establishment per (event type, producer), not wholesale", () => {
   const caller = { actor: { id: "operator", kind: "user" as const }, tenant: "local" };
+  const establish = (resource: string, agent?: string) =>
+    buildActionPolicy().authorize({ caller, action: "event.establish", resource, ...(agent ? { agent } : {}) } as never);
 
-  test("the event type a projection depends on may establish", async () => {
-    expect(ESTABLISHING_EVENT_TYPES.has("session.task.bound")).toBe(true);
-    const decision = buildActionPolicy().authorize({ caller, action: "event.establish", resource: "session.task.bound" });
-    expect(decision.allow).toBe(true);
+  test("the recording agent establishes the context it records, and the coding agent does not", () => {
+    for (const type of ["session.task.bound", "workspace.added", "model.configured", "settings.changed"]) {
+      expect(establish(type, "agent.config").allow).toBe(true);
+      expect(establish(type, "agent.coding").allow).toBe(false);
+    }
   });
 
-  test("another event type is recorded as a claim, not refused outright, so the app keeps working", async () => {
-    const decision = buildActionPolicy().authorize({ caller, action: "event.establish", resource: "workbench.note" });
-    expect(decision.allow).toBe(false);
-    expect(decision.reason).toContain("claim");
+  test("the coding agent establishes each plan event type, enumerated — and no wildcard does", () => {
+    for (const type of ["plan.mode.changed", "plan.todos.updated", "plan.review.requested", "plan.review.decided"]) {
+      expect(establish(type, "agent.coding").allow).toBe(true);
+      expect(establish(type, "agent.config").allow).toBe(false);
+    }
+    // A plan-family type that is not enumerated gets nothing: the grant is per row, never by prefix.
+    expect(establish("plan.something.new", "agent.coding").allow).toBe(false);
   });
 
-  test("emitting stays allowed, so establishment is the narrow decision rather than a second gate on writing", async () => {
+  test("the harness agent establishes its own session id, and only that", () => {
+    expect(establish("harness.session.recorded", "agent.harness").allow).toBe(true);
+    expect(establish("harness.session.recorded", "agent.coding").allow).toBe(false);
+  });
+
+  test("an unidentified producer, and an unlisted event type, both get nothing", () => {
+    expect(establish("session.task.bound").allow).toBe(false);
+    expect(establish("workbench.note", "agent.config").allow).toBe(false);
+    expect(establish("workbench.note", "agent.config").reason).toContain("claim");
+  });
+
+  test("emitting stays allowed, so establishment is the narrow decision rather than a second gate on writing", () => {
     const decision = buildActionPolicy().authorize({ caller, action: "event.emit", resource: "workbench.note" });
     expect(decision.allow).toBe(true);
   });
@@ -204,5 +226,51 @@ describe("G1: a read is decided by the task contract, not silently allowed", () 
   test("a read that escapes the workspace is decided by the outside grant, so a read grant cannot widen it", () => {
     expect(decideRead(scopes("yes", "no"), "../outside.txt")).toMatchObject({ outcome: "deny", rule: "read.outside" });
     expect(decideRead(scopes("yes", "approval"), "../outside.txt")).toMatchObject({ outcome: "approval", rule: "read.outside" });
+  });
+});
+
+describe("the plan grant is scoped to planning context, and grants nothing else", () => {
+  const plans = registered("plans");
+  const seed = () => ({
+    rows: {
+      "local/task/t1": { id: "t1", status: "READY_FOR_REVIEW", contract: { goal: { outcome: "ship", nonGoals: [] } } },
+      "local/review/t1": { taskId: "t1", decision: "rework" },
+    } as Record<string, unknown>,
+    get(key: string): Json | undefined { return this.rows[key] as Json | undefined; },
+  });
+  const planEvent = (eventType: string, payload: Record<string, unknown>): StoredEvent =>
+    ({ eventId: "p1", eventType, tenant: "local", payload, metadata: {} }) as unknown as StoredEvent;
+
+  test("a plan-mode transition writes planning state and touches no task or approval row", async () => {
+    const state = seed();
+    const writes = await plans.apply(planEvent("plan.mode.changed", { sessionId: "s1", on: true }), state, "decision");
+    expect(writes.map((w) => w.key)).toEqual(["local/s1"]);
+    // The operator-approval path is a different capability and stays refused to a run.
+    const review = buildPolicy().authorize({
+      caller: { actor: { id: "wb-agent:coding", kind: "agent" }, tenant: "local" },
+      actor: { id: "wb-agent:coding", kind: "agent" }, tenant: "local",
+      action: "capability.invoke", resource: "task.review.decide", capability: { id: "task.review.decide", version: "1.0.0" },
+    } as never);
+    expect(review).toMatchObject({ allow: false });
+  });
+
+  test("a to-do update cannot alter the governing task contract", async () => {
+    const state = seed();
+    const writes = await plans.apply(planEvent("plan.todos.updated", { sessionId: "s1", todos: [{ content: "x", status: "pending" }] }), state, "decision");
+    expect(writes.every((w) => !w.key.includes("task/") && !w.key.includes("review/"))).toBe(true);
+    expect(state.rows["local/task/t1"]).toMatchObject({ contract: { goal: { outcome: "ship" } } });
+  });
+
+  test("a review request, and even a decided review, cannot constitute an approval", async () => {
+    const state = seed();
+    for (const event of [
+      planEvent("plan.review.requested", { sessionId: "s1", toolCallId: "c1", heading: "plan", markdown: "-" }),
+      planEvent("plan.review.decided", { sessionId: "s1", toolCallId: "c1", approved: true }),
+    ]) {
+      const writes = await plans.apply(event, state, "decision");
+      expect(writes.every((w) => w.key === "local/s1")).toBe(true);
+    }
+    // The task's own review row is untouched: an approved plan review is not an approved task.
+    expect(state.rows["local/review/t1"]).toMatchObject({ decision: "rework" });
   });
 });
