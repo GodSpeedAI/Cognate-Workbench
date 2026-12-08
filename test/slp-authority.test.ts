@@ -17,6 +17,7 @@ import {
 } from "../src/server.ts";
 import { declaredEstablishingTypes, isAuthorityCritical } from "../src/workbench/establishment.ts";
 import { containsDataHome } from "../src/capabilities/workspaceSelect.ts";
+import { decideRead } from "../src/workbench/authority.ts";
 
 const registered = (name: string): Projection => {
   const found = PROJECTION_REGISTRY.find((entry) => entry.projection.name === name)?.projection;
@@ -186,5 +187,22 @@ describe("default 22: a workspace may not contain the app data home", () => {
   test("a name that merely shares a prefix is allowed, and a trailing slash does not defeat the check", () => {
     expect(containsDataHome("/home/o/.database", "/home/o/.data")).toBe(false);
     expect(containsDataHome("/home/o/", "/home/o/.data")).toBe(true);
+  });
+});
+
+describe("G1: a read is decided by the task contract, not silently allowed", () => {
+  const scopes = (read: "yes" | "no" | "approval", outsideWorkspace: "yes" | "no" | "approval" = "no") => ({
+    filesystem: { read, write: "no" as const, outsideWorkspace }, protectedPaths: [] as readonly string[],
+  }) as never;
+
+  test("the read grant decides the outcome under rule read.scope", () => {
+    expect(decideRead(scopes("yes"), "src/a.ts")).toMatchObject({ outcome: "allow", rule: "read.scope" });
+    expect(decideRead(scopes("approval"), "src/a.ts")).toMatchObject({ outcome: "approval", rule: "read.scope" });
+    expect(decideRead(scopes("no"), "src/a.ts")).toMatchObject({ outcome: "deny", rule: "read.scope" });
+  });
+
+  test("a read that escapes the workspace is decided by the outside grant, so a read grant cannot widen it", () => {
+    expect(decideRead(scopes("yes", "no"), "../outside.txt")).toMatchObject({ outcome: "deny", rule: "read.outside" });
+    expect(decideRead(scopes("yes", "approval"), "../outside.txt")).toMatchObject({ outcome: "approval", rule: "read.outside" });
   });
 });

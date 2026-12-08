@@ -10,7 +10,7 @@ import type { Json } from "@godspeedai/cognate-events";
 import type { CapabilityContract, Component, HandlerContext, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { AGENT_CONFIG } from "../agents/agentConfig.ts";
-import { decideShell, decideWrite, type Decision } from "../workbench/authority.ts";
+import { decideRead, decideShell, decideWrite, type Decision } from "../workbench/authority.ts";
 import { advance as advanceAutomation, deliveryReceipt, newAutomation, nextFire, type AutomationRun, type Schedule } from "../workbench/automation.ts";
 import { contractMissing, defaultAuthority } from "../workbench/contract.ts";
 import { requireOperator } from "../workbench/operatorGuard.ts";
@@ -423,6 +423,14 @@ export function workbenchComponent(options: {
           let path = String(input.args.file_path ?? "");
           if (root && path.startsWith(`${root.replace(/\/+$/, "")}/`)) path = path.slice(root.replace(/\/+$/, "").length + 1);
           return withTask({ ...decideWrite(scopes, path, { elevatedPaths: elevated }) });
+        }
+        if (input.tool === "read") {
+          // SLP (G1): the read grant the contract declares is now applied, so a read is decided and recorded like any
+          // other tool call instead of falling through as not-applicable.
+          const root = (await readOne<{ root: string }>(`record/${input.workspaceId}`, "workspaces"))?.root;
+          let path = String(input.args.file_path ?? "");
+          if (root && path.startsWith(`${root.replace(/\/+$/, "")}/`)) path = path.slice(root.replace(/\/+$/, "").length + 1);
+          return withTask({ ...decideRead(scopes, path) });
         }
         if (input.tool === "bash") {
           return withTask({ ...decideShell(scopes, String(input.args.command ?? ""), { elevatedPaths: elevated }) });

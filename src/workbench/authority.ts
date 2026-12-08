@@ -71,6 +71,33 @@ export function decideWrite(scopes: AuthorityScopes, relPath: string, opts?: { r
   return { outcome, rule: "fs.write", reason: outcome === "allow" ? "Filesystem write permitted" : outcome === "approval" ? "Filesystem write requires approval" : "Filesystem write denied" };
 }
 
+/**
+ * SLP (G1): reading is decided like writing. The Task's `filesystem.read` grant is what the UI shows as the
+ * session's read scope, and until now nothing applied it — a read was silently allowed whatever the contract said.
+ * The rule stays per path, because `outsideWorkspace` is a separate grant: a path that escapes is decided by that one.
+ */
+export function decideRead(scopes: AuthorityScopes, relPath: string): Decision {
+  const { escapes } = normalizeRelative(relPath);
+  if (escapes) {
+    const outcome = fromGrant(scopes.filesystem.outsideWorkspace);
+    return {
+      outcome,
+      rule: "read.outside",
+      reason: outcome === "allow"
+        ? "Read outside the workspace permitted"
+        : outcome === "approval" ? "Read outside the workspace requires approval" : "Read outside the workspace denied",
+    };
+  }
+  const outcome = fromGrant(scopes.filesystem.read);
+  return {
+    outcome,
+    rule: "read.scope",
+    reason: outcome === "allow"
+      ? "Filesystem read permitted by the task contract"
+      : outcome === "approval" ? "Filesystem read requires approval" : "Filesystem read denied by the task contract",
+  };
+}
+
 export function decideShell(scopes: AuthorityScopes, cmd: string, opts?: { readonly elevatedPaths?: readonly string[] }): Decision {
   // 1. Protected evidence first: any path the command may write or delete.
   for (const target of mutationTargets(cmd)) {
