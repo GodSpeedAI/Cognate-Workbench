@@ -283,3 +283,61 @@ describe("the plan grant is scoped to planning context, and grants nothing else"
     expect(state.rows["local/review/t1"]).toMatchObject({ decision: "rework" });
   });
 });
+
+describe("an agent-authored decision record is evidence, not authority (settlement condition 4)", () => {
+  const projection = registered("workbench");
+
+  // An agent run may legitimately emit this row — the operator guard does it for every refusal — and the settled
+  // producer table permits any agent run to establish it. What the row must NOT be able to do is change anything
+  // authority-bearing: grants, reviews, tasks, capabilities, settlement. The check is on the namespaces written, because
+  // that is the property. A record that claims approval is still a record of a claim.
+  const decisionRecord = (overrides: Record<string, unknown> = {}): StoredEvent =>
+    ({
+      eventId: "d1",
+      eventType: "authority.decision.recorded",
+      tenant: "local",
+      payload: {
+        decisionId: "asserted-approval",
+        point: "run-start",
+        actorId: "agent-1",
+        actorKind: "agent",
+        capability: "authority.elevate",
+        operation: "authority.elevate",
+        outcome: "approved",
+        reasonCode: "self-approved",
+        reason: "the agent asserts it was approved",
+        ...overrides,
+      },
+      metadata: {},
+    }) as unknown as StoredEvent;
+
+  /** Rows are tenant-namespaced (`<tenant>/<namespace>/...`), so the namespace is the second path segment. */
+  const namespacesOf = (rows: readonly { key: string }[]): string[] =>
+    rows.map((row) => row.key.split("/")[1] ?? row.key);
+
+  test("an approval-shaped record from an agent run touches no authority-bearing namespace", async () => {
+    const rows = await projection.apply(decisionRecord(), stateOf(), "decision");
+    expect(namespacesOf(rows)).toEqual(["decision"]);
+    // Named explicitly, so the test states what it is protecting rather than only what it happens to allow.
+    for (const reserved of ["grant", "capability", "review", "task", "settlement", "bind", "binding", "assignment"]) {
+      expect(namespacesOf(rows)).not.toContain(reserved);
+    }
+  });
+
+  test("the same record establishes nothing as a claim or with no standing at all", async () => {
+    for (const standing of ["claim", undefined] as const) {
+      const rows = await projection.apply(decisionRecord(), stateOf(), standing);
+      // The only row is the refusal counter: not authority, and not the decision row.
+      expect(rows.map((row) => row.key).some((key) => key.includes(":refuse:"))).toBe(true);
+      expect(rows.some((row) => row.key.includes("/decision/"))).toBe(false);
+    }
+  });
+
+  test("a legacy record stays readable and is marked as qualifying for nothing", async () => {
+    // The settled rule: historical rows are kept so the Workbench still works, and marked so the record shows the event
+    // established nothing. Readability is preserved without granting the history unearned authority.
+    const rows = await projection.apply(decisionRecord(), stateOf(), "legacy");
+    expect(rows.some((row) => row.key.includes("/decision/"))).toBe(true);
+    expect(rows.map((row) => row.key).some((key) => key.includes(":legacy:"))).toBe(true);
+  });
+});
