@@ -27,6 +27,10 @@ import {
   startServer,
 } from "../src/server.ts";
 import { declaredEstablishingTypes, isAuthorityCritical } from "../src/workbench/establishment.ts";
+import { createClient } from "@godspeedai/cognate-client";
+import { connectTransport, devToken } from "@godspeedai/cognate-protocol-connect-bun";
+import { createRemoteRuntimeService } from "@godspeedai/cognate-protocol-connect";
+import { LOCAL_OPERATOR } from "../src/server.ts";
 import { gatedTest } from "./support/bwrapGate.ts";
 
 // No attestation needed: this exercises the boot-time authority wiring, not the launcher, so it runs wherever the
@@ -61,6 +65,14 @@ containmentTest("the producer-authority gate is armed in a contained process", a
       }
     }
     expect(unaccounted).toEqual([]);
+    // 4. The integrity-critical surfaces are outside the agent's reach: a workspace that contains the data home is
+    //    refused, because a contained world may write only the workspace and the store, projections and runtime config
+    //    live in that home. Asserted here rather than only in a unit, so it holds on a world that actually exists.
+    const client = createClient({
+      service: createRemoteRuntimeService(connectTransport(app.url), () => devToken(LOCAL_OPERATOR)),
+      caller: LOCAL_OPERATOR,
+    });
+    await expect(client.invoke("workspace.select", { path: home })).rejects.toThrow(/overlaps the app data home/);
   } finally {
     await app.stop();
   }
