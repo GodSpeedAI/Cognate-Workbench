@@ -47,6 +47,11 @@ function bump(state: { get(key: string): Json | undefined }, key: string, standi
   return { key, value: { count: prior + 1, standing: standing ?? "none" } };
 }
 
+/** The rule version composed into every wrapped projection. A checkpoint written under a different rule must be rebuilt,
+ *  and the runner compares versions by string equality (`runner.ts:140`), so the wrapper changes the version itself
+ *  rather than asking each projection to remember. Bump this whenever the rule or a declaration changes. */
+const RULE_VERSION = "slp1";
+
 /** Projections this module has wrapped, so the conformance test can prove no registration escapes it. */
 const GOVERNED = new WeakSet<Projection>();
 /** The types each wrapped projection declared authoritative, so the test can tie the declaration to the policy. */
@@ -68,7 +73,7 @@ export function withEstablishmentAuthority(
   const authoritative = new Set(establishes);
   const governed: Projection = {
     name: projection.name,
-    version: projection.version,
+    version: `${projection.version}+${RULE_VERSION}`,
     async apply(event: StoredEvent, state: { get(key: string): Json | undefined }, standing?: string) {
       if (!authoritative.has(event.eventType)) return projection.apply(event, state, standing as never);
       const outcome = establishmentOutcome(standing);

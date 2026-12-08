@@ -99,6 +99,14 @@ describe("conformance: no projection escapes the invariant", () => {
     expect(stale).toEqual([]);
   });
 
+  test("every wrapped projection reports a rule version, so a checkpoint built under the old rule rebuilds", async () => {
+    // The runner compares versions by string equality; a wrapper that left the version alone would silently keep stale
+    // rows that a rebuild would not reproduce.
+    const versions = PROJECTION_REGISTRY.map((e) => e.projection).filter((p) => isAuthorityCritical(p)).map((p) => p.version);
+    expect(versions.length).toBeGreaterThan(0);
+    expect(versions.filter((v) => !v.includes("+slp"))).toEqual([]);
+  });
+
   test("every type a projection declares authoritative is one the policy actually grants, or it would be refused", () => {
     const policy = buildActionPolicy();
     const caller = { actor: { id: "operator", kind: "user" as const }, tenant: "local" };
