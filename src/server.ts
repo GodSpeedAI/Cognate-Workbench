@@ -596,17 +596,19 @@ export const ESTABLISHING_PRODUCERS: Readonly<Record<string, readonly string[]>>
 };
 
 /**
- * SLP: types the lifecycle recorder writes itself, with `standing: enforcement` stamped at the one `store.commit`
- * outside the append seam. They have no producer row on purpose: an agent or a recording run emitting one of them
- * through the seam is still recorded as a `claim`. Declared here so the conformance test can tell "no producer" apart
- * from "the recorder writes it".
+ * SLP: types the runtime writes itself, outside the append seam, stamping `standing: enforcement` — the lifecycle
+ * recorder's own commit, and `run.started` composed inside `run.start`. They have no producer row on purpose: an agent
+ * or a recording run emitting one of them through the seam is still recorded as a `claim`. Declared so the conformance
+ * test can tell "no producer" apart from "the runtime wrote it".
  */
-export const RECORDER_WRITTEN_EVENT_TYPES: ReadonlySet<string> = new Set([
+export const RUNTIME_STAMPED_EVENT_TYPES: ReadonlySet<string> = new Set([
   "authority.grant.issued", "capability.activated", "capability.bundle.registered", "capability.deactivated",
   "capability.integrity_failed", "capability.repointed", "capability.resumed", "capability.suspended",
   "capability.uninstalled", "capability.validation_failed", "workbench.bundles.pruned",
   "workbench.capability_runtime.enabled", "workbench.preview.stopped", "workbench.safemode.boot_attempted",
   "workbench.safemode.cleared",
+  // Composed inside `run.start` from the authenticated caller and stamped the same way (Cognate #113).
+  "run.started",
 ]);
 
 /** Folded, but emitted nowhere in this tree. No producer row and no recorder write, so they can never establish. */
@@ -636,7 +638,7 @@ export const PROJECTION_REGISTRY: readonly { readonly projection: Projection; re
   { projection: withEstablishmentAuthority(executionWorldsProjection, ["execution.world.connected", "execution.world.disconnected"]), public: true },
   { projection: sessionsProjection, public: true },
   { projection: withEstablishmentAuthority(sessionTaskBindingsProjection, ["session.task.bound"]), public: true },
-  { projection: sessionAssignmentBindingsProjection, public: true },
+  { projection: withEstablishmentAuthority(sessionAssignmentBindingsProjection, ["run.started"]), public: true },
   { projection: withEstablishmentAuthority(sessionHarnessBindingsProjection, ["session.harness.bound", "harness.session.recorded"]), public: true },
   { projection: withEstablishmentAuthority(taskCheckoutBindingsProjection, ["workbench.checkout.bound", "workbench.checkout.removed"]), public: true },
   { projection: withEstablishmentAuthority(plansProjection, ["plan.mode.changed", "plan.review.requested", "plan.review.decided", "plan.todos.updated"]), public: true },
@@ -726,12 +728,9 @@ export const NON_AUTHORITATIVE_PROJECTIONS: ReadonlySet<string> = new Set([
  * Two authority-critical projections are not yet wrapped, each for a stated reason. This is the remaining work, written
  * where the conformance test will see it: a projection can be in neither set and no test passes by omission.
  */
-export const PENDING_AUTHORITY: Readonly<Record<string, string>> = {
-  "session-assignment-bindings":
-    "folds `run.started`, a runtime-owned write outside `append` (it commits directly through `store.commit`), so it " +
-    "carries no standing at all. Wrapping it now would refuse every assignment binding. Closing it means either routing " +
-    "that write through `append` so it receives a standing, or treating the binding as non-authoritative.",
-};
+/** Empty: every authority-critical projection is wrapped. An entry here would be a projection that establishes
+ *  state without the authority check, and the conformance test would name it. */
+export const PENDING_AUTHORITY: Readonly<Record<string, string>> = {};
 
 
 export function buildActionPolicy(): ActionPolicy {
