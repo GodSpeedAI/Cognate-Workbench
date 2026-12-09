@@ -174,6 +174,11 @@ describe("J-COG-settlement-provenance", () => {
 
       const records = recorded.filter((e) => e.type === SETTLEMENT_RECORDED);
       expect(records).toHaveLength(2);
+      // Condition 6, on the record that grants trust: this evidence predates producing-world stamps, so it qualifies
+      // for nothing even though the settlement itself proceeds. A replay cannot make an old record look contained.
+      for (const record of records) {
+        expect((record.payload as Record<string, unknown>).evidenceQualified).toBe(false);
+      }
       const settledPayload = records.find((e) => (e.payload as Record<string, unknown>).operationId === "op-117")!.payload as Record<string, unknown>;
       const refusedPayload = records.find((e) => (e.payload as Record<string, unknown>).operationId === "op-118")!.payload as Record<string, unknown>;
 

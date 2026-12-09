@@ -128,11 +128,7 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
     const proof: DeclaredProof = { argv: declared.argv as string[], cwd: String(declared.cwd ?? "."), timeoutS: Number(declared.timeoutS ?? 900) };
 
     // The evidence: reuse what RealityTrace already recorded for this run, else have it verify now.
-    // Reuse only evidence whose recorded producing world qualifies. An unstamped record, or one produced outside
-    // containment, is verified again rather than promoted — which is the whole point of stamping: replay and
-    // rebuild must not be able to make old evidence look contained.
-    const recorded = mine(SETTLEMENT_EVIDENCE).at(-1);
-    let evidence = recorded && qualifies(recorded.world as Json | undefined) ? recorded : undefined;
+    let evidence = mine(SETTLEMENT_EVIDENCE).at(-1);
     if (!evidence) {
       const root = await workspaceRoot(service(), options.systemCaller, workspaceId);
       if (root === undefined) {
@@ -157,7 +153,10 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
       }
     }
 
-    const facts = { exitCode: evidence.exitCode as Json, targetDigest: String(evidence.targetDigest), evidenceId: String(evidence.evidenceId) };
+    // Condition 6, stated rather than implied: a replay must never be able to make evidence look contained. The
+    // stamp is read from the record exactly as it was written, and an unstamped or uncontained record
+    // qualifies for nothing — including records written before stamps existed.
+    const facts = { exitCode: evidence.exitCode as Json, targetDigest: String(evidence.targetDigest), evidenceId: String(evidence.evidenceId), evidenceQualified: qualifies(evidence.world as Json | undefined) };
     const results: { type: string; payload: Json }[] = [];
     for (const op of open) {
       // Old nonfinal records have no mode pin and may represent an already-sent
