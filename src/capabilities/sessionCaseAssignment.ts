@@ -93,6 +93,7 @@ export function sessionCaseAssignmentComponent(options: {
           input: turn as unknown as Json,
           idempotencyKey: candidate.assignment.assignment_id,
           correlationId: `session:${input.sessionId}`,
+          scopeId: input.sessionId,
           state: { steer: [] } as unknown as Json,
           caseContext: candidate.caseContext,
           assignment: candidate.assignment,

@@ -59,6 +59,7 @@ export function sessionCreateComponent(options: {
           input: { kind: "session.created", sessionId, workspaceId: input.workspaceId, title: DRAFT_SESSION_TITLE },
           idempotencyKey: `session-create:${sessionId}`,
           correlationId: `session:${sessionId}`,
+          scopeId: sessionId,
         });
         // Wait for the recording run to settle: the invoke's contract is "the draft exists now"
         // (J-SESSION-draft's settlement reads the event history immediately after create). A

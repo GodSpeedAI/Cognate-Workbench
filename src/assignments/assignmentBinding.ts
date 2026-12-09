@@ -32,6 +32,8 @@ export interface StartRunRequest {
   readonly caseContext?: CaseContext;
   readonly assignment?: Assignment;
   readonly linkExpiresAt?: string;
+  /** The run's scope (the session for a session-scoped run), recorded by the runtime at start. */
+  readonly scopeId?: string;
 }
 
 /**

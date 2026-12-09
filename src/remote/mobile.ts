@@ -517,11 +517,13 @@ export class MobileRemote {
           input: { sessionId, workspaceId, message: text } as Json,
           idempotencyKey: commandId,
           correlationId: `session:${sessionId}`,
+          scopeId: sessionId,
         } : {
           agent: "agent.coding",
           input: { sessionId, workspaceId, message: text, mode: settings.permission ?? DEFAULT_PERMISSION_MODE, preset: settings.preset ?? DEFAULT_AGENT_PRESET } as Json,
           idempotencyKey: commandId,
           correlationId: `session:${sessionId}`,
+          scopeId: sessionId,
           state: { steer: [] } as Json,
         });
         outcome = { kind: "run", runId: run.runId };

@@ -127,6 +127,7 @@ export function harnessComponent(options: {
             input: { kind: "session.recorded", events: [{ type: "session.harness.bound", payload: { sessionId: input.sessionId, workspaceId: session.workspaceId, ...payload } }] },
             idempotencyKey: randomUUID(),
             correlationId: `session:${input.sessionId}`,
+            scopeId: input.sessionId,
           });
         };
         if (input.harnessId === null || input.harnessId === undefined) {
