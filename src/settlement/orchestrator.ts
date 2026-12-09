@@ -19,6 +19,7 @@ import type { Json, StoredEvent } from "@godspeedai/cognate-events";
 import type { ContainmentConfig } from "../capabilities/containedWorkspace.ts";
 import type { ExternalAuthority } from "../capabilities/governance.ts";
 import { containedVerifierLauncher } from "./launcher.ts";
+import { containedProvenance, qualifies } from "./producingWorld.ts";
 import { RealityTraceCli, type DeclaredProof, type RealityTraceSettings } from "./realitytrace.ts";
 import { governedSettlement } from "./provenance.ts";
 import { admitReceiptSend } from "./receiptAdmission.ts";
@@ -142,6 +143,8 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
           repoId: verified.repoId, sxrRunId: verified.sxrRunId, observationId: verified.observationId,
           exitCode: verified.exitCode, targetDigest: verified.targetDigest, evidenceId: verified.evidenceId,
           row: verified.row as unknown as Json, question: verified.question as Json,
+          // Condition 6: the world this evidence was produced in, recorded here and never recomputed.
+          world: containedProvenance(options.containment, launcher, new Date().toISOString()) as unknown as Json,
         };
         await options.record([{ type: SETTLEMENT_EVIDENCE, payload: evidence as Json }], `settlement:${runId}`);
       } catch (error) {
@@ -150,7 +153,10 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
       }
     }
 
-    const facts = { exitCode: evidence.exitCode as Json, targetDigest: String(evidence.targetDigest), evidenceId: String(evidence.evidenceId) };
+    // Condition 6, stated rather than implied: a replay must never be able to make evidence look contained. The
+    // stamp is read from the record exactly as it was written, and an unstamped or uncontained record
+    // qualifies for nothing — including records written before stamps existed.
+    const facts = { exitCode: evidence.exitCode as Json, targetDigest: String(evidence.targetDigest), evidenceId: String(evidence.evidenceId), evidenceQualified: qualifies(evidence.world as Json | undefined) };
     const results: { type: string; payload: Json }[] = [];
     for (const op of open) {
       // Old nonfinal records have no mode pin and may represent an already-sent
