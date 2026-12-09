@@ -3,12 +3,15 @@
 
 import { useState } from "react";
 import type { EvidenceKind } from "../../workbench/types.ts";
+import type { ApprovedCriterionView } from "../../workbench/criterion.ts";
 import type { LedgerRow, LedgerGroup } from "../../workbench/ledger.ts";
 import { MenuSelect } from "../shell/MenuSelect.tsx";
 
 interface LedgerPanelProps {
   readonly rows: readonly LedgerRow[];
   readonly groups: readonly LedgerGroup[];
+  /** #211: the operator-approved criterion, its digest and its approver, when one was adopted. */
+  readonly approvedCriterion?: ApprovedCriterionView;
   readonly locked?: boolean;
   readonly onRecord: (e: {
     readonly kind: EvidenceKind;
@@ -33,6 +36,7 @@ const EVIDENCE_KINDS: readonly EvidenceKind[] = [
 export function LedgerPanel({
   rows,
   groups,
+  approvedCriterion,
   locked,
   onRecord,
 }: LedgerPanelProps) {
@@ -60,6 +64,25 @@ export function LedgerPanel({
     <div className="wb-ledger-panel">
       <section className="wb-section">
         <h3>Acceptance and evidence</h3>
+
+        {approvedCriterion && (
+          <div className="wb-approved-criterion" aria-label="Approved criterion">
+            <p>
+              <strong>Approved criterion</strong>{" "}
+              <span className="wb-mono">
+                {approvedCriterion.criterionId}@{approvedCriterion.criterionRevision}
+              </span>{" "}
+              · requirement <span className="wb-mono">{approvedCriterion.requirementSource}</span>
+            </p>
+            <p>
+              digest <span className="wb-mono">{approvedCriterion.digest}</span> ({approvedCriterion.encoding})
+            </p>
+            <p>
+              approver <span className="wb-mono">{approvedCriterion.approver}</span> · approval{" "}
+              <span className="wb-mono">{approvedCriterion.approvalRef}</span>
+            </p>
+          </div>
+        )}
 
         {rows.length === 0 ? (
           <p className="wb-empty">
@@ -99,6 +122,9 @@ export function LedgerPanel({
                         {row.state === "open" && "open"}
                       </span>
                     </span>
+                    {row.assertions && row.assertions.length > 0 && (
+                      <span className="wb-muted"> · {row.assertions.length} assertion{row.assertions.length > 1 ? "s" : ""}</span>
+                    )}
                   </td>
                 </tr>
               ))}

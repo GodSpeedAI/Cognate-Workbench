@@ -29,7 +29,7 @@ const REF = { type: "string", description: "semantic ref such as evidence:28, ca
 export function toolsForFocus(focus: FocusContext | undefined, backend: AttentionBackend): readonly WebMcpTool[] {
   const base: WebMcpTool[] = [
     { name: "ui_context", description: "What the human is focused on right now: the focused semantic ref, its case, what it means, related refs and available actions.", inputSchema: { type: "object", properties: {} }, execute: () => backend.context() },
-    { name: "ui_focus", description: "Move the console focus to a semantic ref.", inputSchema: { type: "object", properties: { ref: REF }, required: ["ref"] }, execute: (i) => { if (!parseRef(String(i.ref))) throw new Error("not a semantic ref"); return backend.request({ op: "focus", ref: String(i.ref) }); } },
+    { name: "ui_focus", description: "Propose moving the console focus to a semantic ref. The operator's focus changes only by their own selection; this records the proposal and leaves focus unchanged.", inputSchema: { type: "object", properties: { ref: REF }, required: ["ref"] }, execute: (i) => { if (!parseRef(String(i.ref))) throw new Error("not a semantic ref"); return backend.request({ op: "focus", ref: String(i.ref) }); } },
   ];
   if (!focus) return base;
   const kind = parseRef(focus.ref)?.kind as RefKind | undefined;

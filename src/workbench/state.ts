@@ -5,6 +5,7 @@ import type { AutomationRun, Schedule } from "./automation.ts";
 import type { UsageRecord } from "./economics.ts";
 import type { GroundedFeedback } from "./grounded.ts";
 import type { Substitution } from "./skillOs.ts";
+import type { ApprovedCriterionView } from "./criterion.ts";
 import type {
   CapabilityContractDef,
   CapabilityState,
@@ -24,6 +25,10 @@ export interface TaskRecord {
   readonly workspaceId: string;
   readonly status: TaskStatus;
   readonly contract: Partial<TaskContract>;
+  /** #211: the operator-approved criterion and its pinned instrument, if one was adopted. Absent on
+   *  tasks that predate that approval or have none; the task's `contract.acceptance` stays the
+   *  editable drafts. */
+  readonly approvedCriterion?: ApprovedCriterionView;
   readonly workerReturn?: WorkerReturn;
   /** §24 "done" components, kept separate on purpose. */
   readonly finished: boolean;
@@ -177,4 +182,4 @@ export const annotationIsStale = (annotation: BrowserAnnotationRow, row: Browser
   (annotation.navigationsAtCapture !== undefined && (row.navigations ?? 0) > annotation.navigationsAtCapture) ||
   (annotation.navigationsAtCapture === undefined && row.url !== undefined && row.url !== annotation.url);
 
-export type { EvidenceEntry, Inbox, WorkflowDefinition };
+export type { EvidenceEntry, Inbox, WorkflowDefinition, ApprovedCriterionView };

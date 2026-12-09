@@ -325,7 +325,7 @@ function TaskDetail({ task, workspaceLabel, sessionId, entries, activeTaskId, ac
           <h3>Contract</h3>
           <span className="wb-hint">Context, goal, skills, authority, executors, budget, invariants, acceptance</span>
         </div>
-        <ContractBar contract={task.contract} workspaceLabel={workspaceLabel} {...(field ? { active: field } : {})} onSelect={setField} />
+        <ContractBar contract={task.contract} workspaceLabel={workspaceLabel} {...(task.approvedCriterion ? { approvedCriterion: task.approvedCriterion } : {})} {...(field ? { active: field } : {})} onSelect={setField} />
         {field && (
           <ContractEditor
             field={field}
@@ -382,6 +382,7 @@ function TaskDetail({ task, workspaceLabel, sessionId, entries, activeTaskId, ac
       <LedgerPanel
         rows={rows}
         groups={groups}
+        {...(task.approvedCriterion ? { approvedCriterion: task.approvedCriterion } : {})}
         locked={terminal}
         onRecord={(e) => void act.call("evidence.record", { taskId: task.id, ...e }, "Evidence recorded.")}
       />

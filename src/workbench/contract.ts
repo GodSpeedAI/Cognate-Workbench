@@ -1,6 +1,8 @@
 // Task contract validation: which fields are satisfied, rendering chips for the UI.
 import type { AuthorityScopes, Budget, ContractField, TaskContract } from "./types.ts";
 import { CONTRACT_FIELDS } from "./types.ts";
+import { shortHash } from "../cognitive/canonical.ts";
+import type { ApprovedCriterionView } from "./criterion.ts";
 
 export function contractMissing(c: Partial<TaskContract>): ContractField[] {
   const missing: ContractField[] = [];
@@ -68,9 +70,11 @@ export interface ContractChip {
   readonly label: string;
   readonly value: string;
   readonly state: "set" | "missing";
+  /** Full untruncated detail for the chip (e.g. the complete digest), shown as the control's title. */
+  readonly title?: string;
 }
 
-export function contractChips(c: Partial<TaskContract>): ContractChip[] {
+export function contractChips(c: Partial<TaskContract>, approved?: ApprovedCriterionView): ContractChip[] {
   const chips: ContractChip[] = [];
 
   // context: workspaceId
@@ -218,6 +222,18 @@ export function contractChips(c: Partial<TaskContract>): ContractChip[] {
     value: criteriaCount > 0 ? `${criteriaCount} criteria` : "—",
     state: criteriaCount > 0 ? "set" : "missing",
   });
+
+  // #211: the operator-approved criterion, its digest and its approver. Shown beside the editable
+  // `acceptance` drafts so the Contract surface names which criterion is actually effective.
+  if (approved) {
+    chips.push({
+      field: "acceptance",
+      label: "Approved criterion",
+      value: `${approved.criterionId}@${approved.criterionRevision} · ${shortHash(approved.digest)} · by ${approved.approver}`,
+      state: "set",
+      title: `${approved.criterionId}@${approved.criterionRevision} · digest ${approved.digest} · approver ${approved.approver} · requirement ${approved.requirementSource}`,
+    });
+  }
 
   return chips;
 }

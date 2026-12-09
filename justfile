@@ -88,3 +88,17 @@ db-status:
 
 db-down:
     ./.tmp/pg0/pg0 stop --name ${COGNATE_PG0_NAME:-cognate-dev}
+
+# Convergent governed execution #205: pin the integration baseline and record the run manifest.
+# Prepare the isolated workspace from the recorded refs (refuses on a ref that does not resolve),
+# freeze a run manifest, then verify a built workspace against it. See integration/README.md.
+integration-prepare dir=".tmp/integration":
+    bun scripts/run-manifest.ts prepare --dir {{dir}}
+
+# kind is isolated-run (may precede publication) or rollout (may not).
+integration-manifest dir=".tmp/integration" kind="isolated-run" out=".tmp/integration/run-manifest.json":
+    bun scripts/run-manifest.ts manifest --dir {{dir}} --kind {{kind}} --out {{out}}
+
+integration-verify manifest dir=".tmp/integration":
+    bun scripts/run-manifest.ts verify --manifest {{manifest}} --dir {{dir}}
+

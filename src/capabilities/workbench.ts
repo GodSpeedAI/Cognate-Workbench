@@ -13,6 +13,7 @@ import { AGENT_CONFIG } from "../agents/agentConfig.ts";
 import { decideRead, decideShell, decideWrite, type Decision } from "../workbench/authority.ts";
 import { advance as advanceAutomation, deliveryReceipt, newAutomation, nextFire, type AutomationRun, type Schedule } from "../workbench/automation.ts";
 import { contractMissing, defaultAuthority } from "../workbench/contract.ts";
+import { adoptCriterion, toApprovedCriterionView, type CriterionDeclaration, type CriterionInstrument } from "../workbench/criterion.ts";
 import { requireOperator } from "../workbench/operatorGuard.ts";
 import { validateGroundedFeedback, type GroundedFeedback } from "../workbench/grounded.ts";
 import { acceptanceReady, reviewReadiness } from "../workbench/ledger.ts";
@@ -42,6 +43,7 @@ export const WORKBENCH_CAPABILITY_IDS = [
   "task.list",
   "task.move",
   "task.contract.update",
+  "task.criterion.approve",
   "task.status.change",
   "task.review.request",
   "task.review.decide",
@@ -321,6 +323,63 @@ export function workbenchComponent(options: {
         return { taskId: task.id, missing: contractMissing(merged) };
       });
 
+      // #211: the operator adopts a Task criterion and pins its scoring instrument. The contract's
+      // `acceptance` entries stay editable drafts; this is the one operator act that makes a
+      // criterion effective and records the approved snapshot (digest computed from the
+      // authenticated record source under the contracts' `jcs-nfc-v1` encoding). An agent may write
+      // the drafts through `task.contract.update`, but only a direct operator reaches this handler.
+      provide(
+        "task.criterion.approve",
+        async (
+          input: {
+            taskId: string;
+            criterionId?: string;
+            criterionRevision?: string;
+            contractRevision?: string;
+            approvalRef?: string;
+            requirementSource?: string;
+            instrument: CriterionInstrument;
+            declaration?: Partial<Omit<CriterionDeclaration, "kind" | "requiredStatus">>;
+          },
+          ctx,
+        ) => {
+          await requireUser(ctx, "task.criterion.approve");
+          const task = await getTask(input.taskId);
+          if (task.status === "RUNNING") throw new Error("task.criterion.approve: the criterion cannot be adopted while the task is RUNNING — stop it first");
+          if (TERMINAL_TASK.has(task.status)) throw new Error(`task.criterion.approve: task is ${task.status}`);
+          const acceptance = task.contract.acceptance ?? [];
+          // Adopt the FIRST effective criterion by default; a named criterion must exist.
+          const criterion = (input.criterionId ? acceptance.find((c) => c.id === input.criterionId) : acceptance.find((c) => c.required) ?? acceptance[0]);
+          if (!criterion) throw new Error(`task.criterion.approve: task ${task.id} has no criterion to adopt`);
+          if (!input.instrument?.identity?.trim()) throw new Error("task.criterion.approve: a pinned instrument with an identity is required");
+          if (!input.requirementSource?.trim()) throw new Error("task.criterion.approve: the requirement source is required");
+          const approved = adoptCriterion(
+            {
+              task: { owner: "cognate-workbench", kind: "task", identity: `task:${task.id}`, revision: input.criterionRevision ?? "rev-1" },
+              contractRevision: input.contractRevision ?? "rev-1",
+              criterion: { owner: "cognate-workbench", kind: "criterion", identity: `crit:${criterion.id}`, revision: input.criterionRevision ?? "rev-1" },
+              declaration: {
+                kind: criterion.kind,
+                expectedProperty: input.declaration?.expectedProperty ?? criterion.description,
+                units: input.declaration?.units ?? "boolean",
+                requiredStatus: criterion.required ? "required" : "optional",
+                measurementInputs: input.declaration?.measurementInputs ?? [],
+                effectiveInvocation: input.declaration?.effectiveInvocation ?? "",
+                containmentScope: input.declaration?.containmentScope ?? "",
+                unobservedLimits: input.declaration?.unobservedLimits ?? [],
+              },
+              instrument: input.instrument,
+              approvalRef: input.approvalRef ?? `approval:${randomUUID().slice(0, 8)}`,
+              requirementSource: input.requirementSource,
+            },
+            { id: ctx.actor.id, kind: ctx.actor.kind, ...(ctx.runId ? { runId: ctx.runId } : {}) },
+          );
+          const view = toApprovedCriterionView(approved);
+          await record([{ type: "workbench.task.criterion.approved", payload: { taskId: task.id, ...view } as unknown as Json }]);
+          return view;
+        },
+      );
+
       provide("task.status.change", async (input: { taskId: string; to: TaskStatus; note?: string }) => {
         const task = await getTask(input.taskId);
         const allowed: Partial<Record<TaskStatus, readonly TaskStatus[]>> = {
@@ -345,11 +404,14 @@ export function workbenchComponent(options: {
       });
 
       // ---- Evidence, worker return, review gate (J-WB-review-gate) -------------------------------
-      provide("evidence.record", async (input: { taskId: string; kind: EvidenceKind; status: EvidenceEntry["status"]; summary: string; criterionId?: string; source?: string }) => {
+      provide("evidence.record", async (input: { taskId: string; kind: EvidenceKind; status: EvidenceEntry["status"]; summary: string; criterionId?: string; source?: string }, ctx) => {
         const task = await getTask(input.taskId);
         if (!input.summary?.trim()) throw new Error("evidence.record: a summary is required");
         if (input.kind === "human") throw new Error("evidence.record: human evidence is recorded by task.review.decide");
         if (input.criterionId && !(task.contract.acceptance ?? []).some((c) => c.id === input.criterionId)) throw new Error(`evidence.record: task ${task.id} has no acceptance criterion ${input.criterionId}`);
+        // #211: evidence written by an acting agent (not a direct operator) is an assertion. It is
+        // recorded and shown, but it never closes a criterion.
+        const assertion = ctx.actor.kind !== "user";
         const entry: EvidenceEntry = {
           id: `ev-${randomUUID().slice(0, 8)}`,
           taskId: task.id,
@@ -358,9 +420,10 @@ export function workbenchComponent(options: {
           summary: input.summary.trim(),
           ...(input.criterionId ? { criterionId: input.criterionId } : {}),
           ...(input.source ? { source: input.source } : {}),
+          ...(assertion ? { assertion: true } : {}),
         };
         await record([{ type: "workbench.evidence.recorded", payload: { entry } as unknown as Json }]);
-        return { evidenceId: entry.id };
+        return { evidenceId: entry.id, ...(assertion ? { assertion: true } : {}) };
       });
 
       provide("worker.return", async (input: { taskId: string; workerReturn: WorkerReturn }) => {

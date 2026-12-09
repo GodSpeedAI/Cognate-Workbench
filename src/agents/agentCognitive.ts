@@ -19,6 +19,7 @@ export const COGNITIVE_EVENT_TYPES: ReadonlySet<string> = new Set([
   "experiment.round.completed",
   "method.recommended",
   "method.accepted",
+  "ui.focus.proposed",
 ]);
 
 export interface AgentCognitiveInput {

@@ -1,0 +1,122 @@
+{
+  "contract": "urn:sea-forge:cge:admission-binding:v1",
+  "cross_language": true,
+  "encoding": "jcs-nfc-v1",
+  "digest_algorithm": "sha256",
+  "record_version": "cge.admission-binding.v1",
+  "vectors": [
+    {
+      "name": "minimal",
+      "input": {
+        "version": "cge.admission-binding.v1",
+        "workspace": {
+          "owner": "sea-forge",
+          "kind": "workspace",
+          "identity": "workspace:demo",
+          "revision": "rev-1"
+        },
+        "task": {
+          "owner": "cognate-workbench",
+          "kind": "task",
+          "identity": "task:config-migrate",
+          "revision": "rev-1"
+        },
+        "criterion": {
+          "owner": "cognate-workbench",
+          "kind": "criterion",
+          "identity": "crit:config-parses",
+          "revision": "rev-1"
+        },
+        "approval_ref": "approval:op-1",
+        "criterion_digest": {
+          "algorithm": "sha256",
+          "encoding": "jcs-nfc-v1",
+          "sha256": "d7da180ad29ced1b935411c4cdb0aeb0f33c43f78cd1a7b5658ba01a68562080",
+          "source": {
+            "owner": "cognate-workbench",
+            "kind": "approved_criterion_snapshot",
+            "identity": "crit:config-parses",
+            "revision": "rev-1"
+          }
+        },
+        "instrument_digest": {
+          "algorithm": "sha256",
+          "encoding": "jcs-nfc-v1",
+          "sha256": "fb657cca0916b8f458ac29fdff02b01bebde2ae2ab81123b035f572beed69b7e",
+          "source": {
+            "owner": "cognate-workbench",
+            "kind": "instrument",
+            "identity": "instrument:json-check",
+            "revision": "rev-1"
+          }
+        },
+        "invocation_id": "inv-1",
+        "attempt_id": "attempt-1",
+        "principal": "principal:operator-alice",
+        "governing_context": "ctx:mode-governed"
+      },
+      "canonical_utf8": "{\"approval_ref\":\"approval:op-1\",\"attempt_id\":\"attempt-1\",\"criterion\":{\"identity\":\"crit:config-parses\",\"kind\":\"criterion\",\"owner\":\"cognate-workbench\",\"revision\":\"rev-1\"},\"criterion_digest\":{\"algorithm\":\"sha256\",\"encoding\":\"jcs-nfc-v1\",\"sha256\":\"d7da180ad29ced1b935411c4cdb0aeb0f33c43f78cd1a7b5658ba01a68562080\",\"source\":{\"identity\":\"crit:config-parses\",\"kind\":\"approved_criterion_snapshot\",\"owner\":\"cognate-workbench\",\"revision\":\"rev-1\"}},\"governing_context\":\"ctx:mode-governed\",\"instrument_digest\":{\"algorithm\":\"sha256\",\"encoding\":\"jcs-nfc-v1\",\"sha256\":\"fb657cca0916b8f458ac29fdff02b01bebde2ae2ab81123b035f572beed69b7e\",\"source\":{\"identity\":\"instrument:json-check\",\"kind\":\"instrument\",\"owner\":\"cognate-workbench\",\"revision\":\"rev-1\"}},\"invocation_id\":\"inv-1\",\"principal\":\"principal:operator-alice\",\"task\":{\"identity\":\"task:config-migrate\",\"kind\":\"task\",\"owner\":\"cognate-workbench\",\"revision\":\"rev-1\"},\"version\":\"cge.admission-binding.v1\",\"workspace\":{\"identity\":\"workspace:demo\",\"kind\":\"workspace\",\"owner\":\"sea-forge\",\"revision\":\"rev-1\"}}",
+      "sha256": "0369a664ba93d1d6fa9230855699a3b8217635930666c522c870b35020a272db"
+    },
+    {
+      "name": "with-optional-links",
+      "input": {
+        "version": "cge.admission-binding.v1",
+        "workspace": {
+          "owner": "sea-forge",
+          "kind": "workspace",
+          "identity": "workspace:demo",
+          "revision": "rev-1"
+        },
+        "task": {
+          "owner": "cognate-workbench",
+          "kind": "task",
+          "identity": "task:config-migrate",
+          "revision": "rev-1"
+        },
+        "criterion": {
+          "owner": "cognate-workbench",
+          "kind": "criterion",
+          "identity": "crit:config-parses",
+          "revision": "rev-1"
+        },
+        "approval_ref": "approval:op-1",
+        "criterion_digest": {
+          "algorithm": "sha256",
+          "encoding": "jcs-nfc-v1",
+          "sha256": "d7da180ad29ced1b935411c4cdb0aeb0f33c43f78cd1a7b5658ba01a68562080",
+          "source": {
+            "owner": "cognate-workbench",
+            "kind": "approved_criterion_snapshot",
+            "identity": "crit:config-parses",
+            "revision": "rev-1"
+          }
+        },
+        "instrument_digest": {
+          "algorithm": "sha256",
+          "encoding": "jcs-nfc-v1",
+          "sha256": "fb657cca0916b8f458ac29fdff02b01bebde2ae2ab81123b035f572beed69b7e",
+          "source": {
+            "owner": "cognate-workbench",
+            "kind": "instrument",
+            "identity": "instrument:json-check",
+            "revision": "rev-1"
+          }
+        },
+        "invocation_id": "inv-1",
+        "attempt_id": "attempt-1",
+        "principal": "principal:operator-alice",
+        "governing_context": "ctx:mode-governed",
+        "verified_assignment": {
+          "owner": "sea-forge",
+          "kind": "case_assignment",
+          "identity": "assignment:case-7",
+          "revision": "rev-1"
+        },
+        "case_or_plan_item": "case:case-7/item:item_01"
+      },
+      "canonical_utf8": "{\"approval_ref\":\"approval:op-1\",\"attempt_id\":\"attempt-1\",\"case_or_plan_item\":\"case:case-7/item:item_01\",\"criterion\":{\"identity\":\"crit:config-parses\",\"kind\":\"criterion\",\"owner\":\"cognate-workbench\",\"revision\":\"rev-1\"},\"criterion_digest\":{\"algorithm\":\"sha256\",\"encoding\":\"jcs-nfc-v1\",\"sha256\":\"d7da180ad29ced1b935411c4cdb0aeb0f33c43f78cd1a7b5658ba01a68562080\",\"source\":{\"identity\":\"crit:config-parses\",\"kind\":\"approved_criterion_snapshot\",\"owner\":\"cognate-workbench\",\"revision\":\"rev-1\"}},\"governing_context\":\"ctx:mode-governed\",\"instrument_digest\":{\"algorithm\":\"sha256\",\"encoding\":\"jcs-nfc-v1\",\"sha256\":\"fb657cca0916b8f458ac29fdff02b01bebde2ae2ab81123b035f572beed69b7e\",\"source\":{\"identity\":\"instrument:json-check\",\"kind\":\"instrument\",\"owner\":\"cognate-workbench\",\"revision\":\"rev-1\"}},\"invocation_id\":\"inv-1\",\"principal\":\"principal:operator-alice\",\"task\":{\"identity\":\"task:config-migrate\",\"kind\":\"task\",\"owner\":\"cognate-workbench\",\"revision\":\"rev-1\"},\"verified_assignment\":{\"identity\":\"assignment:case-7\",\"kind\":\"case_assignment\",\"owner\":\"sea-forge\",\"revision\":\"rev-1\"},\"version\":\"cge.admission-binding.v1\",\"workspace\":{\"identity\":\"workspace:demo\",\"kind\":\"workspace\",\"owner\":\"sea-forge\",\"revision\":\"rev-1\"}}",
+      "sha256": "de42173762756170d619f02300caa6929a5b49957eb1b035c7002650ef962a4f"
+    }
+  ]
+}

@@ -83,6 +83,10 @@ export interface EvidenceEntry {
   readonly summary: string;
   /** Pointer to the observable source (event id, artifact id, test file). */
   readonly source?: string;
+  /** #211: an evidence row written by an acting agent is an assertion, not a closure. It stays
+   *  visible in the ledger but never closes a required criterion. Absent on operator/system rows
+   *  and on legacy rows (which keep their historical, closing attribution). */
+  readonly assertion?: boolean;
 }
 
 /** §9 worker return contract: changed → tested → evidence → remaining. */
@@ -183,6 +187,9 @@ export interface InboxMessage {
 export const WORKBENCH_EVENTS = [
   "workbench.task.created",
   "workbench.task.contract.updated",
+  // #211: the operator adopted a criterion and pinned its instrument. Additive; the older
+  // contract's editable `acceptance` drafts and the legacy criterion event remain readable.
+  "workbench.task.criterion.approved",
   "workbench.task.status.changed",
   "workbench.task.moved",
   "workbench.authority.elevated",
