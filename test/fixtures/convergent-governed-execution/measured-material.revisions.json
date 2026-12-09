@@ -1,0 +1,18 @@
+{
+  "contract": "urn:sea-forge:cge:measured-material-revisions:v1",
+  "cross_language": true,
+  "digest_algorithm": "sha256",
+  "material_identity": "material:config.json",
+  "revisions": [
+    {
+      "revision": "rev-1",
+      "bytes_utf8": "{\"schemaVersion\":1,\"name\":\"sample\"}\n",
+      "sha256": "68fcb1b937f93b023c3eed2dd42a39f2488b9b5040780c01a770084fb4f8e972"
+    },
+    {
+      "revision": "rev-2-edited",
+      "bytes_utf8": "{\"schemaVersion\":2,\"name\":\"sample\"}\n",
+      "sha256": "15a230cb36af531a3599ca34a125cd98ad1107add9a2d9ac109f627add317254"
+    }
+  ]
+}

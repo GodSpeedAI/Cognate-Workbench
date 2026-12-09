@@ -16,6 +16,9 @@ export interface LedgerRow {
   readonly required: boolean;
   readonly state: "closed" | "failed" | "open";
   readonly entryIds: readonly string[];
+  /** #211: entry ids written by an acting agent. They stay visible in the ledger but never close a
+   *  criterion. Optional: rows from before the field existed have none. */
+  readonly assertions?: readonly string[];
 }
 
 /**
@@ -23,6 +26,9 @@ export interface LedgerRow {
  * - closed: >=1 entry with status "pass" and NO entry for it with status "fail" that comes later
  * - failed: any fail with no later pass (a later fail reopens)
  * - open: only pending entries or no entries at all
+ *
+ * #211: an agent-written pass is an assertion. It is listed in `entryIds` and `assertions`, but it
+ * is excluded from the closure computation — a required criterion with only an assertion stays open.
  */
 export function ledgerRows(
   acceptance: readonly AcceptanceCriterion[],
@@ -31,18 +37,21 @@ export function ledgerRows(
   return acceptance.map((criterion) => {
     const criterionEntries = entries.filter((e) => e.criterionId === criterion.id);
     const entryIds = criterionEntries.map((e) => e.id);
+    // A closure can only be established by non-assertion rows; assertions never move the state.
+    const closingEntries = criterionEntries.filter((e) => e.assertion !== true);
+    const assertions = criterionEntries.filter((e) => e.assertion === true).map((e) => e.id);
 
     let state: "closed" | "failed" | "open" = "open";
 
-    if (criterionEntries.length > 0) {
+    if (closingEntries.length > 0) {
       // Find last pass and last fail indices
       let lastPassIdx = -1;
       let lastFailIdx = -1;
 
-      for (let i = 0; i < criterionEntries.length; i++) {
-        if (criterionEntries[i]!.status === "pass") {
+      for (let i = 0; i < closingEntries.length; i++) {
+        if (closingEntries[i]!.status === "pass") {
           lastPassIdx = i;
-        } else if (criterionEntries[i]!.status === "fail") {
+        } else if (closingEntries[i]!.status === "fail") {
           lastFailIdx = i;
         }
       }
@@ -70,6 +79,7 @@ export function ledgerRows(
       required: criterion.required,
       state,
       entryIds,
+      assertions,
     };
   });
 }

@@ -1,5 +1,6 @@
 import React from "react";
 import type { TaskContract, ContractField } from "../../workbench/types";
+import type { ApprovedCriterionView } from "../../workbench/criterion";
 import { contractChips, contractMissing } from "../../workbench/contract";
 
 export interface ContractBarProps {
@@ -7,6 +8,8 @@ export interface ContractBarProps {
   readonly active?: ContractField;
   /** Shown for the Workspace chip instead of the raw id. */
   readonly workspaceLabel?: string;
+  /** #211: the operator-approved criterion, if one was adopted, shown as an extra chip. */
+  readonly approvedCriterion?: ApprovedCriterionView;
   readonly onSelect: (field: ContractField | undefined) => void;
 }
 
@@ -14,9 +17,10 @@ export const ContractBar: React.FC<ContractBarProps> = ({
   contract,
   active,
   workspaceLabel,
+  approvedCriterion,
   onSelect,
 }) => {
-  const chips = contractChips(contract);
+  const chips = contractChips(contract, approvedCriterion);
   const missing = contractMissing(contract);
   const missingFieldNames = missing
     .map((f) => f.toLowerCase())
@@ -33,6 +37,7 @@ export const ContractBar: React.FC<ContractBarProps> = ({
               chip.state === "missing" ? "missing" : ""
             }`}
             aria-pressed={active === chip.field}
+            {...(chip.title ? { title: chip.title } : {})}
             onClick={() => {
               if (active === chip.field) {
                 onSelect(undefined);

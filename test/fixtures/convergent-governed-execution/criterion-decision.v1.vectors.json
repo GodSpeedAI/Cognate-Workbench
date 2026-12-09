@@ -1,0 +1,149 @@
+{
+  "contract": "urn:sea-forge:cge:criterion-decision:v1",
+  "cross_language": true,
+  "encoding": "jcs-nfc-v1",
+  "digest_algorithm": "sha256",
+  "record_version": "cge.criterion-decision.v1",
+  "vectors": [
+    {
+      "name": "accepted-with-showing",
+      "input": {
+        "version": "cge.criterion-decision.v1",
+        "task": {
+          "owner": "cognate-workbench",
+          "kind": "task",
+          "identity": "task:config-migrate",
+          "revision": "rev-1"
+        },
+        "contract": {
+          "owner": "cognate-workbench",
+          "kind": "contract",
+          "identity": "contract:config-migrate",
+          "revision": "rev-2"
+        },
+        "criterion": {
+          "owner": "cognate-workbench",
+          "kind": "criterion",
+          "identity": "crit:config-parses",
+          "revision": "rev-1"
+        },
+        "instrument_digest": {
+          "algorithm": "sha256",
+          "encoding": "jcs-nfc-v1",
+          "sha256": "fb657cca0916b8f458ac29fdff02b01bebde2ae2ab81123b035f572beed69b7e",
+          "source": {
+            "owner": "cognate-workbench",
+            "kind": "instrument",
+            "identity": "instrument:json-check",
+            "revision": "rev-1"
+          }
+        },
+        "attempt_id": "attempt-1",
+        "measured_material": {
+          "identity": "material:config.json",
+          "revision": "rev-1",
+          "digest": {
+            "algorithm": "sha256",
+            "encoding": "jcs-nfc-v1",
+            "sha256": "68fcb1b937f93b023c3eed2dd42a39f2488b9b5040780c01a770084fb4f8e972",
+            "source": {
+              "owner": "realitytrace",
+              "kind": "measured_material",
+              "identity": "material:config.json",
+              "revision": "rev-1"
+            }
+          }
+        },
+        "decision_id": "decision:1",
+        "outcome": "accepted",
+        "operation_receipts": [
+          "receipt:op-1"
+        ],
+        "observation": {
+          "owner": "realitytrace",
+          "kind": "observation",
+          "identity": "obs:1",
+          "revision": "rev-1"
+        },
+        "matching_showing": {
+          "owner": "cognate-runtime",
+          "kind": "containment_showing",
+          "identity": "showing:1",
+          "revision": "rev-1"
+        },
+        "reasons": [
+          "criterion satisfied on qualified evidence"
+        ]
+      },
+      "canonical_utf8": "{\"attempt_id\":\"attempt-1\",\"contract\":{\"identity\":\"contract:config-migrate\",\"kind\":\"contract\",\"owner\":\"cognate-workbench\",\"revision\":\"rev-2\"},\"criterion\":{\"identity\":\"crit:config-parses\",\"kind\":\"criterion\",\"owner\":\"cognate-workbench\",\"revision\":\"rev-1\"},\"decision_id\":\"decision:1\",\"instrument_digest\":{\"algorithm\":\"sha256\",\"encoding\":\"jcs-nfc-v1\",\"sha256\":\"fb657cca0916b8f458ac29fdff02b01bebde2ae2ab81123b035f572beed69b7e\",\"source\":{\"identity\":\"instrument:json-check\",\"kind\":\"instrument\",\"owner\":\"cognate-workbench\",\"revision\":\"rev-1\"}},\"matching_showing\":{\"identity\":\"showing:1\",\"kind\":\"containment_showing\",\"owner\":\"cognate-runtime\",\"revision\":\"rev-1\"},\"measured_material\":{\"digest\":{\"algorithm\":\"sha256\",\"encoding\":\"jcs-nfc-v1\",\"sha256\":\"68fcb1b937f93b023c3eed2dd42a39f2488b9b5040780c01a770084fb4f8e972\",\"source\":{\"identity\":\"material:config.json\",\"kind\":\"measured_material\",\"owner\":\"realitytrace\",\"revision\":\"rev-1\"}},\"identity\":\"material:config.json\",\"revision\":\"rev-1\"},\"observation\":{\"identity\":\"obs:1\",\"kind\":\"observation\",\"owner\":\"realitytrace\",\"revision\":\"rev-1\"},\"operation_receipts\":[\"receipt:op-1\"],\"outcome\":\"accepted\",\"reasons\":[\"criterion satisfied on qualified evidence\"],\"task\":{\"identity\":\"task:config-migrate\",\"kind\":\"task\",\"owner\":\"cognate-workbench\",\"revision\":\"rev-1\"},\"version\":\"cge.criterion-decision.v1\"}",
+      "sha256": "122f9d621dd86f5c0df7d74e8f74d792ac2117388f7f2323bd80c53ad16bf58c"
+    },
+    {
+      "name": "refused-without-showing",
+      "input": {
+        "version": "cge.criterion-decision.v1",
+        "task": {
+          "owner": "cognate-workbench",
+          "kind": "task",
+          "identity": "task:config-migrate",
+          "revision": "rev-1"
+        },
+        "contract": {
+          "owner": "cognate-workbench",
+          "kind": "contract",
+          "identity": "contract:config-migrate",
+          "revision": "rev-2"
+        },
+        "criterion": {
+          "owner": "cognate-workbench",
+          "kind": "criterion",
+          "identity": "crit:config-parses",
+          "revision": "rev-1"
+        },
+        "instrument_digest": {
+          "algorithm": "sha256",
+          "encoding": "jcs-nfc-v1",
+          "sha256": "fb657cca0916b8f458ac29fdff02b01bebde2ae2ab81123b035f572beed69b7e",
+          "source": {
+            "owner": "cognate-workbench",
+            "kind": "instrument",
+            "identity": "instrument:json-check",
+            "revision": "rev-1"
+          }
+        },
+        "attempt_id": "attempt-1",
+        "measured_material": {
+          "identity": "material:config.json",
+          "revision": "rev-1",
+          "digest": {
+            "algorithm": "sha256",
+            "encoding": "jcs-nfc-v1",
+            "sha256": "68fcb1b937f93b023c3eed2dd42a39f2488b9b5040780c01a770084fb4f8e972",
+            "source": {
+              "owner": "realitytrace",
+              "kind": "measured_material",
+              "identity": "material:config.json",
+              "revision": "rev-1"
+            }
+          }
+        },
+        "decision_id": "decision:2",
+        "outcome": "refused",
+        "operation_receipts": [
+          "receipt:op-1"
+        ],
+        "observation": {
+          "owner": "realitytrace",
+          "kind": "observation",
+          "identity": "obs:1",
+          "revision": "rev-1"
+        },
+        "reasons": [
+          "no qualifying observation for the required criterion"
+        ]
+      },
+      "canonical_utf8": "{\"attempt_id\":\"attempt-1\",\"contract\":{\"identity\":\"contract:config-migrate\",\"kind\":\"contract\",\"owner\":\"cognate-workbench\",\"revision\":\"rev-2\"},\"criterion\":{\"identity\":\"crit:config-parses\",\"kind\":\"criterion\",\"owner\":\"cognate-workbench\",\"revision\":\"rev-1\"},\"decision_id\":\"decision:2\",\"instrument_digest\":{\"algorithm\":\"sha256\",\"encoding\":\"jcs-nfc-v1\",\"sha256\":\"fb657cca0916b8f458ac29fdff02b01bebde2ae2ab81123b035f572beed69b7e\",\"source\":{\"identity\":\"instrument:json-check\",\"kind\":\"instrument\",\"owner\":\"cognate-workbench\",\"revision\":\"rev-1\"}},\"measured_material\":{\"digest\":{\"algorithm\":\"sha256\",\"encoding\":\"jcs-nfc-v1\",\"sha256\":\"68fcb1b937f93b023c3eed2dd42a39f2488b9b5040780c01a770084fb4f8e972\",\"source\":{\"identity\":\"material:config.json\",\"kind\":\"measured_material\",\"owner\":\"realitytrace\",\"revision\":\"rev-1\"}},\"identity\":\"material:config.json\",\"revision\":\"rev-1\"},\"observation\":{\"identity\":\"obs:1\",\"kind\":\"observation\",\"owner\":\"realitytrace\",\"revision\":\"rev-1\"},\"operation_receipts\":[\"receipt:op-1\"],\"outcome\":\"refused\",\"reasons\":[\"no qualifying observation for the required criterion\"],\"task\":{\"identity\":\"task:config-migrate\",\"kind\":\"task\",\"owner\":\"cognate-workbench\",\"revision\":\"rev-1\"},\"version\":\"cge.criterion-decision.v1\"}",
+      "sha256": "0363afc62a86de0879b5f9f7fc82db2f22182162dcd433cc788d338c1f0e84a4"
+    }
+  ]
+}

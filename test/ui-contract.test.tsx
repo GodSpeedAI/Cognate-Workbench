@@ -221,4 +221,42 @@ describe("ContractEditor component specifications", () => {
     const missing2 = contractMissing(validContract);
     expect(missing2).not.toContain("goal");
   });
+
+  // #211: the Contract surface shows the operator-approved criterion, its digest and its approver.
+  test("contractChips shows the operator-approved criterion when one was adopted", () => {
+    const contract: Partial<TaskContract> = {
+      context: { workspaceId: "ws", files: [] },
+      goal: { outcome: "Migrate config", nonGoals: [] },
+      skills: [],
+      executors: [],
+      invariants: [],
+      acceptance: [{ id: "ac-1", kind: "test", description: "config parses", required: true }],
+    };
+    const approved = {
+      criterionId: "crit:ac-1",
+      criterionRevision: "rev-1",
+      instrumentId: "instrument:json-check",
+      instrumentRevision: "rev-1",
+      algorithm: "sha256",
+      encoding: "jcs-nfc-v1",
+      digest: "b".repeat(64),
+      approver: "principal:operator-alice",
+      approvalRef: "approval:op-1",
+      requirementSource: "issue:GodSpeedAI/Cognate-Workbench#211",
+      requirementKind: "test" as const,
+      requiredStatus: "required" as const,
+    };
+
+    // The base contract still renders its eight chips.
+    expect(contractChips(contract).length).toBe(8);
+
+    const chips = contractChips(contract, approved);
+    const chip = chips.find((c) => c.label === "Approved criterion");
+    expect(chip).toBeDefined();
+    expect(chip?.state).toBe("set");
+    expect(chip?.value).toContain(approved.approver);
+    // The full digest (not only its display form) is carried for the surface.
+    expect(chip?.title).toContain(approved.digest);
+    expect(chip?.title).toContain(approved.approver);
+  });
 });

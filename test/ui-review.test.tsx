@@ -4,7 +4,23 @@ import { LedgerPanel } from "../src/ui/workbench/LedgerPanel.tsx";
 import { WorkerReturnForm } from "../src/ui/workbench/WorkerReturnForm.tsx";
 import { ReviewCard } from "../src/ui/workbench/ReviewCard.tsx";
 import type { WorkerReturn, Invariant } from "../src/workbench/types.ts";
+import type { ApprovedCriterionView } from "../src/workbench/criterion.ts";
 import type { LedgerRow, LedgerGroup } from "../src/workbench/ledger.ts";
+
+const APPROVED: ApprovedCriterionView = {
+  criterionId: "crit:ac-1",
+  criterionRevision: "rev-1",
+  instrumentId: "instrument:json-check",
+  instrumentRevision: "rev-1",
+  algorithm: "sha256",
+  encoding: "jcs-nfc-v1",
+  digest: "a".repeat(64),
+  approver: "principal:operator-alice",
+  approvalRef: "approval:op-1",
+  requirementSource: "issue:GodSpeedAI/Cognate-Workbench#211",
+  requirementKind: "test",
+  requiredStatus: "required",
+};
 
 describe("LedgerPanel", () => {
   it("shows empty state when no rows", () => {
@@ -144,6 +160,28 @@ describe("LedgerPanel", () => {
     );
     expect(html).toContain("Record evidence");
     expect(html).toContain("Enter a summary");
+  });
+
+  // #211: the review surface shows the operator-approved criterion, its digest and its approver.
+  it("shows the approved criterion, its digest and its approver", () => {
+    const html = renderToStaticMarkup(
+      <div className="wb-root">
+        <LedgerPanel rows={[]} groups={[]} approvedCriterion={APPROVED} onRecord={() => {}} />
+      </div>
+    );
+    expect(html).toContain("Approved criterion");
+    expect(html).toContain(APPROVED.digest);
+    expect(html).toContain(APPROVED.approver);
+    expect(html).toContain(APPROVED.requirementSource);
+  });
+
+  it("omits the approved criterion section when none was adopted", () => {
+    const html = renderToStaticMarkup(
+      <div className="wb-root">
+        <LedgerPanel rows={[]} groups={[]} onRecord={() => {}} />
+      </div>
+    );
+    expect(html).not.toContain("Approved criterion");
   });
 });
 

@@ -1,21 +1,23 @@
 # Current status
 
-**Status revision:** 85
+**Status revision:** 86
 
-**Stage:** Convergent governed execution 05 (#207): operator focus is operator-only
+**Stage:** Convergent governed execution 09 (#211): approve a Task criterion and pin its instrument
 
-**Summary:** An operator's focus now changes only by the operator's own act. The human-only guard is wired into both the focus publish path (`ui.focus.publish`) and the UI request path (`ui.request` op `focus`). A non-operator reaching the publish path is refused, and the refusal names the runtime-authenticated origin (actor kind, id and run), which the transport carries and the input cannot forge. An agent run or page-mediated principal may only propose: the proposal is recorded (`ui.focus.proposed`, plus the in-memory shared attention store exposed on `ui.pending`), raises a salient warn callout, and leaves focus unchanged. Opening a view or approving a capability action leaves focus unchanged.
+**Summary:** The operator now approves how a Task is judged. Intent and proposed criteria stay editable drafts; the new operator-only capability `task.criterion.approve` adopts the first effective criterion (or a named one), pins its scoring instrument (executable identity + independently controlled inputs, with the material under test declared separately) and records the approved declaration (kind, expected property, units, required status, measurement inputs, effective invocation, containment scope, unobserved limits) plus the approver, approval reference, Task + contract revision, criterion identity + digest and requirement source. The snapshot's digest is computed from the authenticated record source under the evidence-chain contract's `jcs-nfc-v1` encoding; the Workbench's new canonical encoder reproduces the frozen SEA-Forge golden vectors byte-for-byte. The view folds onto the Task row (`workbench.task.criterion.approved` → `task.approvedCriterion`) and is shown on the Contract chip and the Review ledger with its digest and approver. A later criterion or instrument revision is unusable for settlement until approved again, while the earlier approval stays readable. Agent-written evidence is recorded as an assertion that never closes a criterion.
 
 **Verified:**
 
-- bun run typecheck: exit 0
-- bun test J-COG-focus-authority (new): 1 pass, 0 fail — direct operator moves focus; agent and page-mediated proposals recorded and unchanged; an operator-identity claim refused naming `agent "agent.coding"`; warn callout delivered; opening a view and settling leave focus unchanged
-- bun test E2E-cognitive-console: 3 pass, 0 fail
-- bun test J-COG-attention, J-COG-AFFORDANCE-field, cognitive-focus, cognitive-bindings, workbench-focus, criterion-authority, ui-focus-warning: all pass
+- `bun run typecheck`: exit 0
+- Focused suites (new + modified + adjacent regression): `test/criterion-approval`, `test/workbench-criterion-approval`, `test/cge-contract-vectors`, `test/ui-contract`, `test/ui-review`, `test/criterion-authority`, `test/workbench-ledger`, `test/workbench-contract`, `test/slp-authority`, `test/SLP-containment-conformance` — 164 pass, 1 skip, 0 fail
+- `bun test test/workbench-*`: 746 pass, 0 fail (22 files)
+- `bun test test/J-WB-* test/E2E-workbench.test.ts test/criterion-authority.test.ts`: 19 pass, 0 fail (11 files)
+- Cross-language gate: the Workbench's `jcs-nfc-v1` encoder reproduces `admission-binding` and `criterion-decision` `canonical_utf8` + sha256 byte-for-byte and the `measured-material` raw digests (`test/cge-contract-vectors.test.ts`)
 
 **Limits:**
 
-- Full bun test not run (environment-dependent E2E: realitytrace binary, SSH, PostgreSQL); the change is additive to the cognitive family and the affected suites were run.
-- A capability handler has no in-run event channel in this runtime, so an in-run focus proposal is recorded by a fire-and-forget cognitive run; it lands after the proposing run completes.
+- Full `bun test` was stopped after the environment-dependent `E2E-case-assignment-handoff` failed on a 28 s timeout (realitytrace/SSH/PostgreSQL-dependent); it is unrelated to this change. The affected and adjacent suites were run instead.
+- An agent's criterion/instrument draft is carried by the editable contract `acceptance` entries and the pure `proposeCriterion` model; there is no separate proposal event or proposal UI yet, so a draft is shown only as an editable contract criterion.
+- The UI surfaces display the approved criterion (chip + review ledger); there is no approve button/form wiring yet, so adoption is reached through the `task.criterion.approve` capability.
 
-**Next:** Conversation salience (#219) and the shared surface contract (#206) build on `ui.pending.proposals` and the `ui.focus.proposed` record.
+**Next:** Bind the approved criterion at allow (#210) and into the governed run (#214) reuse `workbench.task.criterion.approved`; a later UI ticket adds the operator's adopt form on the Contract surface.

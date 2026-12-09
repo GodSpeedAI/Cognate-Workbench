@@ -16,6 +16,7 @@ import type {
   UsageRow,
   WorkflowInstanceRecord,
 } from "./state.ts";
+import { readApprovedCriterionView } from "./criterion.ts";
 import type { EvidenceEntry, EvidenceKind, InboxMessage, NodeStatus, TaskStatus, WorkerReturn, WorkflowDefinition } from "./types.ts";
 
 export interface Write {
@@ -42,6 +43,16 @@ export function reduceWorkbench(eventType: string, payload: unknown, recordedAt:
       const prev = get(`task/${String(p.taskId)}`) as TaskRecord | undefined;
       if (!prev) return [];
       return [{ key: `task/${prev.id}`, value: j({ ...prev, contract: { ...prev.contract, ...(p.contract as object) } }) }];
+    }
+    // #211: the operator adopted a criterion and pinned its instrument. The projection carries the
+    // surfaced view (digest + approver) on the Task row; a recorded row that predates the fields
+    // reads as "no approved criterion" rather than throwing (legacy readability).
+    case "workbench.task.criterion.approved": {
+      const prev = get(`task/${String(p.taskId)}`) as TaskRecord | undefined;
+      if (!prev) return [];
+      const view = readApprovedCriterionView(p);
+      if (!view) return [];
+      return [{ key: `task/${prev.id}`, value: j({ ...prev, approvedCriterion: view }) }];
     }
     case "workbench.task.status.changed": {
       const prev = get(`task/${String(p.taskId)}`) as TaskRecord | undefined;
