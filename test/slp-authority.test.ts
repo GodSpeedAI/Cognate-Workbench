@@ -423,6 +423,13 @@ describe("a harness posture is derived from the verified catalog, not asserted b
     expect(await postureOf({ harnessId: "not-a-real-harness", permissionMode: "ask", posture: "harness-own-sandbox" })).toBeUndefined();
   });
 
+  test("an unverifiable mode confers no posture rather than a safer-looking guess", async () => {
+    // Defaulting an unrecognised mode to "ask" would report bridged approvals for a binding that may be "full": a
+    // security label must not fail open, so an unreadable mode establishes nothing.
+    expect(await postureOf({ harnessId: "claude", permissionMode: "not-a-mode", posture: "harness-own-sandbox" })).toBeUndefined();
+    expect(await postureOf({ harnessId: "claude", posture: "harness-own-sandbox" })).toBeUndefined();
+  });
+
   test("the native agent carries no harness posture", async () => {
     expect(await postureOf({ harnessId: null, posture: "harness-own-sandbox" })).toBeUndefined();
   });

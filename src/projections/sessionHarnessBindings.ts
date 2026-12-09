@@ -31,8 +31,11 @@ function verifiedPosture(harnessId: string | null, permissionMode: unknown): Har
   if (!harnessId) return undefined;
   const entry = findHarness(harnessId);
   if (!entry) return undefined;
-  const mode = isPermissionMode(entry, permissionMode) ? permissionMode : "ask";
-  return postureFor(entry, mode);
+  // A mode this entry does not offer is not verifiable, so it confers no posture. Defaulting it to "ask" would
+  // under-report containment for a binding that was actually "full" — the one direction a security label must never
+  // fail in.
+  if (!isPermissionMode(entry, permissionMode)) return undefined;
+  return postureFor(entry, permissionMode);
 }
 
 export const sessionHarnessBindingsProjection: Projection = {
