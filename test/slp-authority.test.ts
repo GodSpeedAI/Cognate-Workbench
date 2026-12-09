@@ -21,6 +21,7 @@ import {
 import { declaredEstablishingTypes, isAuthorityCritical } from "../src/workbench/establishment.ts";
 import { containsDataHome } from "../src/capabilities/workspaceSelect.ts";
 import { decideRead } from "../src/workbench/authority.ts";
+import { containedProvenance, qualifies, uncontainedProvenance } from "../src/settlement/producingWorld.ts";
 
 const registered = (name: string): Projection => {
   const found = PROJECTION_REGISTRY.find((entry) => entry.projection.name === name)?.projection;
@@ -247,8 +248,9 @@ describe("the plan grant is scoped to planning context, and grants nothing else"
     } as Record<string, unknown>,
     get(key: string): Json | undefined { return this.rows[key] as Json | undefined; },
   });
+  // A real plan event comes from a `session:<id>`-correlated run, which is the fact the fold keys on.
   const planEvent = (eventType: string, payload: Record<string, unknown>): StoredEvent =>
-    ({ eventId: "p1", eventType, tenant: "local", payload, metadata: {} }) as unknown as StoredEvent;
+    ({ eventId: "p1", eventType, tenant: "local", correlationId: "session:s1", payload, metadata: {} }) as unknown as StoredEvent;
 
   test("a plan-mode transition writes planning state and touches no task or approval row", async () => {
     const state = seed();
@@ -339,5 +341,137 @@ describe("an agent-authored decision record is evidence, not authority (settleme
     const rows = await projection.apply(decisionRecord(), stateOf(), "legacy");
     expect(rows.some((row) => row.key.includes("/decision/"))).toBe(true);
     expect(rows.map((row) => row.key).some((key) => key.includes(":legacy:"))).toBe(true);
+  });
+});
+
+describe("a plan event lands in the session the runtime established, not the one the payload names (SLP-CW-1)", () => {
+  const projection = registered("plans");
+
+  const planEvent = (overrides: Partial<StoredEvent> = {}): StoredEvent =>
+    ({
+      eventId: "p1",
+      eventType: "plan.mode.changed",
+      tenant: "local",
+      correlationId: "session:mine",
+      scopeId: "kernel-root",
+      payload: { sessionId: "someone-elses", on: true },
+      metadata: {},
+      ...overrides,
+    }) as unknown as StoredEvent;
+
+  test("an agent naming another session writes to its own", async () => {
+    const rows = await projection.apply(planEvent(), stateOf(), "decision");
+    expect(rows.map((row) => row.key)).toEqual(["local/mine"]);
+    expect(rows.map((row) => row.key)).not.toContain("local/someone-elses");
+    // The row reports the session it actually belongs to, so the UI cannot be told otherwise either.
+    expect(rows[0]!.value).toMatchObject({ sessionId: "mine", on: true });
+  });
+
+  test("a declared run scope is honoured when the correlation is not a session one", async () => {
+    const rows = await projection.apply(
+      planEvent({ correlationId: "subagent:parent:1", scopeId: "session:child" }),
+      stateOf(),
+      "decision",
+    );
+    expect(rows.map((row) => row.key)).toEqual(["local/child"]);
+  });
+
+  test("no established session means nothing is established", async () => {
+    const rows = await projection.apply(
+      planEvent({ correlationId: "unrelated", scopeId: "kernel-root" }),
+      stateOf(),
+      "decision",
+    );
+    expect(rows).toEqual([]);
+  });
+
+  test("a legacy event keeps the payload path so history stays readable", async () => {
+    const rows = await projection.apply(planEvent({ correlationId: "" }), stateOf(), "legacy");
+    const keys = rows.map((row) => row.key);
+    // Readable under the id the old event carried, and marked so the record shows it established nothing.
+    expect(keys).toContain("local/someone-elses");
+    expect(keys.some((key) => key.includes(":legacy:"))).toBe(true);
+  });
+});
+
+describe("a harness posture is derived from the verified catalog, not asserted by the emitter (SLP-CW-2)", () => {
+  const projection = registered("session-harness-bindings");
+
+  const bound = (payload: Record<string, unknown>): StoredEvent =>
+    ({
+      eventId: "h1",
+      eventType: "session.harness.bound",
+      tenant: "local",
+      correlationId: "session:s1",
+      payload: { sessionId: "s1", workspaceId: "w1", ...payload },
+      metadata: {},
+    }) as unknown as StoredEvent;
+
+  const postureOf = async (payload: Record<string, unknown>) => {
+    const rows = await projection.apply(bound(payload), stateOf(), "decision");
+    return (rows[0]?.value as { posture?: string } | undefined)?.posture;
+  };
+
+  test("an asserted posture cannot survive: the catalog decides", async () => {
+    // The emitter claims the safest-looking label while asking for the mode that is not contained.
+    expect(await postureOf({ harnessId: "claude", permissionMode: "ask", posture: "harness-own-sandbox" })).toBe("harness-bridged-approvals");
+    expect(await postureOf({ harnessId: "claude", permissionMode: "full", posture: "harness-own-sandbox" })).toBe("harness-uncontained");
+  });
+
+  test("a harness this build does not know confers no posture at all", async () => {
+    // No verified entry means no verified label — the payload cannot supply one.
+    expect(await postureOf({ harnessId: "not-a-real-harness", permissionMode: "ask", posture: "harness-own-sandbox" })).toBeUndefined();
+  });
+
+  test("the native agent carries no harness posture", async () => {
+    expect(await postureOf({ harnessId: null, posture: "harness-own-sandbox" })).toBeUndefined();
+  });
+});
+
+describe("evidence carries the world that produced it, and replay cannot launder it (condition 6)", () => {
+  const sha = "a".repeat(64);
+  const contained = { world: "contained", launcherDigest: sha, binarySha256: sha, at: "2026-12-09T00:00:00Z" } as unknown as Json;
+
+  test("only evidence stamped as produced under containment qualifies", () => {
+    expect(qualifies(contained)).toBe(true);
+  });
+
+  test("unstamped evidence does not qualify — including evidence written before stamps existed", () => {
+    expect(qualifies(undefined)).toBe(false);
+    expect(qualifies(null)).toBe(false);
+    expect(qualifies({} as Json)).toBe(false);
+  });
+
+  test("evidence produced outside containment never qualifies, however it is later read", () => {
+    // The stamp is on the record, so a session that moves into containment cannot retroactively qualify it: this value
+    // is what the fold sees on replay and on rebuild, and nothing recomputes it from the current world.
+    expect(qualifies(uncontainedProvenance("2026-12-09T00:00:00Z") as unknown as Json)).toBe(false);
+  });
+
+  test("a containment stamp with unreadable digests is refused rather than trusted", () => {
+    expect(qualifies({ ...(contained as object), launcherDigest: "unknown" } as Json)).toBe(false);
+    expect(qualifies({ ...(contained as object), binarySha256: undefined } as unknown as Json)).toBe(false);
+    // A different world label is not containment, whatever else it carries.
+    expect(qualifies({ ...(contained as object), world: "contained-requested" } as Json)).toBe(false);
+  });
+
+  test("the stamp a verification writes is itself qualifying, so production and the check cannot drift", () => {
+    // Built by the real helper with a minimal config, not by hand: the fixture above mirrors it, this pins it.
+    const stamped = containedProvenance({ provenance: { binarySha256: sha } } as never, ["/usr/bin/bwrap", "--unshare-all"], "2026-12-09T00:00:00Z");
+    expect(qualifies(stamped as unknown as Json)).toBe(true);
+    // A different launcher argv is a different boundary, so the digest distinguishes them.
+    const other = containedProvenance({ provenance: { binarySha256: sha } } as never, ["/usr/bin/bwrap", "--unshare-net"], "2026-12-09T00:00:00Z");
+    expect(other.launcherDigest).not.toBe(stamped.launcherDigest);
+  });
+
+  test("one session across two worlds keeps each record's own world", async () => {
+    // The attempt in an uncontained world and the attempt under containment are separate records. Nothing about the
+    // second rewrites the first, which is what "must never retroactively qualify" means in practice.
+    const before = uncontainedProvenance("2026-12-09T00:00:00Z");
+    const after = containedProvenance({ provenance: { binarySha256: sha } } as never, ["/usr/bin/bwrap"], "2026-12-09T01:00:00Z");
+    expect(qualifies(before as unknown as Json)).toBe(false);
+    expect(qualifies(after as unknown as Json)).toBe(true);
+    // Re-reading the older record still yields its own world: the value is data, not a derived view.
+    expect(before.world).toBe("uncontained-local");
   });
 });

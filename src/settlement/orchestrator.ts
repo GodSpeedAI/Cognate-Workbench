@@ -19,6 +19,7 @@ import type { Json, StoredEvent } from "@godspeedai/cognate-events";
 import type { ContainmentConfig } from "../capabilities/containedWorkspace.ts";
 import type { ExternalAuthority } from "../capabilities/governance.ts";
 import { containedVerifierLauncher } from "./launcher.ts";
+import { containedProvenance, qualifies } from "./producingWorld.ts";
 import { RealityTraceCli, type DeclaredProof, type RealityTraceSettings } from "./realitytrace.ts";
 import { governedSettlement } from "./provenance.ts";
 import { admitReceiptSend } from "./receiptAdmission.ts";
@@ -127,7 +128,11 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
     const proof: DeclaredProof = { argv: declared.argv as string[], cwd: String(declared.cwd ?? "."), timeoutS: Number(declared.timeoutS ?? 900) };
 
     // The evidence: reuse what RealityTrace already recorded for this run, else have it verify now.
-    let evidence = mine(SETTLEMENT_EVIDENCE).at(-1);
+    // Reuse only evidence whose recorded producing world qualifies. An unstamped record, or one produced outside
+    // containment, is verified again rather than promoted — which is the whole point of stamping: replay and
+    // rebuild must not be able to make old evidence look contained.
+    const recorded = mine(SETTLEMENT_EVIDENCE).at(-1);
+    let evidence = recorded && qualifies(recorded.world as Json | undefined) ? recorded : undefined;
     if (!evidence) {
       const root = await workspaceRoot(service(), options.systemCaller, workspaceId);
       if (root === undefined) {
@@ -142,6 +147,8 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
           repoId: verified.repoId, sxrRunId: verified.sxrRunId, observationId: verified.observationId,
           exitCode: verified.exitCode, targetDigest: verified.targetDigest, evidenceId: verified.evidenceId,
           row: verified.row as unknown as Json, question: verified.question as Json,
+          // Condition 6: the world this evidence was produced in, recorded here and never recomputed.
+          world: containedProvenance(options.containment, launcher, new Date().toISOString()) as unknown as Json,
         };
         await options.record([{ type: SETTLEMENT_EVIDENCE, payload: evidence as Json }], `settlement:${runId}`);
       } catch (error) {

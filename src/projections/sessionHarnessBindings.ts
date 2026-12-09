@@ -5,6 +5,7 @@
 // `harness.session.recorded` (the CLI's own session id, used to resume the next turn). Rows are
 // derived and rebuildable.
 import type { Projection } from "@godspeedai/cognate-projections";
+import { findHarness, type HarnessPostureLabel, isPermissionMode, postureFor } from "../agents/harness/catalog.ts";
 
 export interface SessionHarnessBindingRow {
   readonly sessionId: string;
@@ -16,9 +17,27 @@ export interface SessionHarnessBindingRow {
   readonly resumeId?: string;
 }
 
+
+/**
+ * The posture a binding actually confers, derived from the verified catalog entry and the mode — never taken from the
+ * emitter. `postureFor` is the one place the label is decided (`catalog.ts:249`), and a payload string is an assertion:
+ * the same reason plan state is keyed on the established session rather than on `payload.sessionId` (SLP-CW-1).
+ *
+ * `undefined` when the harness is not in the catalog: an unknown harness has no verified posture, and inventing one from
+ * the payload is exactly what this refuses. A binding for a harness this build does not know simply carries no posture,
+ * which reads as "not established" rather than as a claim.
+ */
+function verifiedPosture(harnessId: string | null, permissionMode: unknown): HarnessPostureLabel | undefined {
+  if (!harnessId) return undefined;
+  const entry = findHarness(harnessId);
+  if (!entry) return undefined;
+  const mode = isPermissionMode(entry, permissionMode) ? permissionMode : "ask";
+  return postureFor(entry, mode);
+}
+
 export const sessionHarnessBindingsProjection: Projection = {
   name: "session-harness-bindings",
-  version: "1.0.0",
+  version: "1.1.0",
   apply(event, state) {
     if (event.eventType !== "session.harness.bound" && event.eventType !== "harness.session.recorded") return [];
     const p = event.payload as Record<string, unknown>;
@@ -41,7 +60,7 @@ export const sessionHarnessBindingsProjection: Projection = {
         harnessId,
         ...(harnessId && typeof p.permissionMode === "string" ? { permissionMode: p.permissionMode } : {}),
         ...(harnessId && typeof p.model === "string" ? { model: p.model } : {}),
-        ...(typeof p.posture === "string" ? { posture: p.posture } : {}),
+        ...(verifiedPosture(harnessId, p.permissionMode) ? { posture: verifiedPosture(harnessId, p.permissionMode) } : {}),
         ...(keepResume ? { resumeId: keepResume } : {}),
       },
     }];
