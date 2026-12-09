@@ -163,6 +163,7 @@ export function workbenchComponent(options: {
       input: { kind: "session.recorded", events: JSON.parse(JSON.stringify(events)) as Json },
       idempotencyKey: randomUUID(),
       correlationId: `session:${sessionId}`,
+      scopeId: sessionId,
     });
   };
   // §1.6.iii: the shared operator guard (kind !== "user" || runId) replaces the kind-only check —

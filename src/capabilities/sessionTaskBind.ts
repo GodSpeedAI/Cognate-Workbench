@@ -43,6 +43,7 @@ export function sessionTaskBindComponent(options: {
             input: { kind: "session.recorded", events: [{ type: "session.task.bound", payload: { sessionId: input.sessionId, workspaceId: session.workspaceId, taskId: null } }] },
             idempotencyKey: randomUUID(),
             correlationId: `session:${input.sessionId}`,
+            scopeId: input.sessionId,
           });
           return { sessionId: input.sessionId, workspaceId: session.workspaceId, taskId: null };
         }
@@ -61,6 +62,7 @@ export function sessionTaskBindComponent(options: {
           input: { kind: "session.recorded", events: [{ type: "session.task.bound", payload: { sessionId: input.sessionId, workspaceId: session.workspaceId, taskId: task.id } }] },
           idempotencyKey: randomUUID(),
           correlationId: `session:${input.sessionId}`,
+          scopeId: input.sessionId,
         });
         return { sessionId: input.sessionId, workspaceId: session.workspaceId, taskId: task.id };
       });
