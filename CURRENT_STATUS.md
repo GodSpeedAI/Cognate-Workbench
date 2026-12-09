@@ -1,6 +1,6 @@
 # Current status
 
-**Status revision:** 86
+**Status revision:** 87
 
 **Stage:** Convergent governed execution 09 (#211): approve a Task criterion and pin its instrument
 

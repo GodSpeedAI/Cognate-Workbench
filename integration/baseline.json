@@ -1,0 +1,29 @@
+{
+  "schema": "cognate-integration-baseline/1",
+  "recordedAt": "2026-12-07",
+  "spec": "GodSpeedAI/SEA-Forge#201",
+  "reviewedRefs": {
+    "sea-forge": "10c34d8e",
+    "cognate": "7eeac555",
+    "cognate-workbench": "6a0eab15",
+    "realitytrace": "1151d0b3"
+  },
+  "repositories": {
+    "sea-forge": {
+      "url": "https://github.com/GodSpeedAI/SEA-Forge.git",
+      "ref": "10c34d8ea69ea62e5a04897b4286a1d7894c90a3"
+    },
+    "cognate": {
+      "url": "https://github.com/GodSpeedAI/Cognate.git",
+      "ref": "7eeac555faa9b13a88f7f44008c3af26c1858416"
+    },
+    "cognate-workbench": {
+      "url": "https://github.com/GodSpeedAI/Cognate-Workbench.git",
+      "ref": "6a0eab15d3d56fc2ce59dbe4cef901ee50210411"
+    },
+    "realitytrace": {
+      "url": "https://github.com/GodSpeedAI/RealityTrace.git",
+      "ref": "1151d0b3361a0c839f23b4e5da705d633c64ac40"
+    }
+  }
+}
