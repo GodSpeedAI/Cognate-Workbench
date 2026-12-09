@@ -33,9 +33,34 @@ export interface FocusContext {
   readonly selection?: string;
 }
 
-/** Ephemeral by construction: in-memory only, never written to an event, lost on reload. */
+/** The origin a proposal is attributed to, derived from the authenticated caller alone (never the input). */
+export type FocusActor = "operator" | "agent" | "system";
+
+/** The focus actor the runtime authenticated: a `user` outside any run is the direct operator. */
+export function authenticatedFocusActor(auth: { readonly actor: { readonly kind: string }; readonly runId?: string }): FocusActor {
+  if (auth.actor.kind === "user" && !auth.runId) return "operator";
+  return auth.actor.kind === "agent" ? "agent" : "system";
+}
+
+/**
+ * A proposed focus from a principal that is not the direct operator. A proposal is recorded and
+ * leaves the operator's focus where it was; it never becomes the focus without the operator's own act.
+ */
+export interface FocusProposal {
+  readonly ref: SemanticRef;
+  readonly caseId?: string;
+  /** The runtime-authenticated origin (see `authenticatedFocusActor`); a caller cannot set this. */
+  readonly actor: FocusActor;
+  readonly proposedBy: string;
+  readonly at: string;
+  readonly status: "proposed";
+}
+
+/** Ephemeral by construction: the operator's focus is in-memory only, never an event, lost on reload.
+ *  A *proposal* is a separate record (recorded by the capability); it never moves `current`. */
 export function createFocusStore() {
   let current: FocusContext | undefined;
+  let proposals: readonly FocusProposal[] = [];
   const listeners = new Set<(f: FocusContext | undefined) => void>();
   return {
     get: () => current,
@@ -44,6 +69,15 @@ export function createFocusStore() {
       current = next;
       for (const l of listeners) l(current);
     },
+    /** Record a proposal without moving focus. Every attempt is kept in order, so the record shows
+     *  each one; a proposal never becomes the focus without the operator's own act. */
+    propose(proposal: FocusProposal): FocusProposal {
+      if (!parseRef(proposal.ref)) throw new Error(`focus: not a semantic ref: ${proposal.ref}`);
+      proposals = [...proposals, proposal];
+      return proposal;
+    },
+    /** Proposals recorded since boot, oldest first; never the focus. */
+    proposals: (): readonly FocusProposal[] => proposals,
     subscribe(fn: (f: FocusContext | undefined) => void) { listeners.add(fn); return () => void listeners.delete(fn); },
   };
 }

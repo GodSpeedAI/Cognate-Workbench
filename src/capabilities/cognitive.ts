@@ -30,10 +30,12 @@ import { createMediationHost, type MediatorSpec, type Outcome } from "../cogniti
 import { sentinel, type Finding } from "../cognitive/sentinel.ts";
 import { classifyDestructive, riskPreflight, type Impact } from "../cognitive/preflight.ts";
 import type { Surface } from "../cognitive/surface.ts";
+import { validateSurface } from "../cognitive/surface.ts";
 import { judgeRound, searchEligibility, foldSearch, type ExperimentRound } from "../cognitive/experiment.ts";
 import { acceptMethod, recommendFromRounds } from "../cognitive/method.ts";
-import { contextOf, createFocusStore, parseRef, surfaceFor, type FocusContext, type SemanticOp } from "../cognitive/focus.ts";
+import { contextOf, createFocusStore, parseRef, surfaceFor, authenticatedFocusActor, type FocusContext, type FocusActor, type FocusProposal, type SemanticOp } from "../cognitive/focus.ts";
 import { LOCAL_SETTLEMENT } from "../settlement/provenance.ts";
+import { requireOperator } from "../workbench/operatorGuard.ts";
 
 const IGNORED = new Set([".git", "node_modules"]);
 
@@ -308,9 +310,30 @@ export function cognitiveComponent(options: CognitiveOptions): Component {
 
       const focusEnv = async (ctx: HandlerContext) => ({ events: await events(callerOf(ctx)), caseContext: { operations: CASE_OPERATIONS, facts: { availableCapabilities: new Set(["tool.edit", "tool.bash", "tool.read"]), recoveryAvailable: true, observerAvailable: true } } });
 
-      fiber.provide(contract("ui.focus.publish"), withCtx(async (i: { focus: FocusContext | null }) => {
+      // Operator attention (Q10/Q31). Only the operator's own act moves focus; an agent or
+      // page-mediated principal may propose one. The guard is the same identity boundary approvals
+      // use, and its refusal names the runtime-authenticated origin, which survives the transport.
+      const queueSurface = (surface: Surface): void => {
+        pendingRequests = [...pendingRequests.filter((r) => r.id !== surface.id), { id: surface.id, surface }];
+      };
+      const recordProposal = async (ctx: HandlerContext, proposal: FocusProposal): Promise<void> => {
+        // Record the proposal durably, attributed to the cognitive recorder. On the client
+        // (page-mediated) path the recording run is awaited; inside a run it is submitted
+        // fire-and-forget, because the outer run already holds the single admission slot.
+        if (ctx.runId) {
+          void options.getService().startRun(options.systemCaller, { agent: AGENT_COGNITIVE, input: { eventType: "ui.focus.proposed", payload: proposal } as unknown as Json, idempotencyKey: randomUUID() }).catch(() => undefined);
+          return;
+        }
+        await record("ui.focus.proposed", proposal as unknown as Record<string, unknown>);
+      };
+
+      fiber.provide(contract("ui.focus.publish"), withCtx(async (i: { focus: FocusContext | null }, ctx) => {
+        // The operator's own act. Anything else that reaches the publish path is claiming the
+        // operator's identity through the transport; the authenticated origin survives, so refuse
+        // and name the real origin rather than moving focus.
+        await requireOperator(ctx, "ui.focus.publish");
         focusStore.set(i.focus ?? undefined);
-        return { ok: true };
+        return { actor: "operator" as const, focused: (focusStore.get()?.ref ?? null) as unknown as Json };
       }));
 
       fiber.provide(contract("ui.context"), withCtx(async (_i: Record<string, never>, ctx) => {
@@ -319,7 +342,7 @@ export function cognitiveComponent(options: CognitiveOptions): Component {
         return { focused: f !== undefined, neighborhood: (f ? contextOf(f, await focusEnv(ctx)) ?? null : null) as unknown as Json };
       }));
 
-      fiber.provide(contract("ui.request"), withCtx(async (i: { op: "inspect" | "timeline" | "compare" | "focus"; ref?: string; left?: string; right?: string }, ctx) => {
+      fiber.provide(contract("ui.request"), withCtx(async (i: { op: "inspect" | "timeline" | "compare" | "focus"; ref?: string; left?: string; right?: string; origin?: FocusActor }, ctx) => {
         // Representation request only: builds a Surface from recorded facts and queues it for the
         // page. No mutation of case, lineage, criterion or evidence is possible through this path.
         const f = focusStore.get();
@@ -327,12 +350,27 @@ export function cognitiveComponent(options: CognitiveOptions): Component {
         const env = await focusEnv(ctx);
         if (i.op === "focus") {
           if (!i.ref || !parseRef(i.ref)) throw new Error("ui.request: focus needs a semantic ref");
-          focusStore.set({ ref: i.ref as FocusContext["ref"], ...(f?.caseId ? { caseId: f.caseId } : {}) });
-          return { focused: i.ref };
+          // A request that claims the operator's own identity is refused here: only the operator's
+          // own act moves focus, and the refusal names the origin the runtime authenticated.
+          if (i.origin === "operator") await requireOperator(ctx, "ui.request: focus");
+          const proposal = focusStore.propose({ ref: i.ref as FocusProposal["ref"], ...(f?.caseId ? { caseId: f.caseId } : {}), actor: authenticatedFocusActor(ctx), proposedBy: ctx.actor.id, at: new Date().toISOString(), status: "proposed" });
+          await recordProposal(ctx, proposal);
+          // Salient, governed-event warning: recorded and visible, but focus never moves.
+          queueSurface(validateSurface({
+            id: `ui:focus-proposal:${proposal.ref}`,
+            title: "Focus unchanged",
+            intent: "monitor",
+            purpose: `${proposal.actor} proposed focusing ${proposal.ref}; the operator's focus is unchanged.`,
+            lifetime: "session",
+            provenance: { source: "ui.focus.proposal" },
+            ...(proposal.caseId ? { relatedCase: proposal.caseId } : {}),
+            blocks: [{ type: "callout", tone: "warn", title: `Focus unchanged — ${proposal.actor} proposed ${proposal.ref}`, text: "Only your own selection moves focus. The proposal was recorded." }],
+          }));
+          return { status: "proposed", ref: proposal.ref, actor: proposal.actor } as unknown as Json;
         }
         const op: SemanticOp = i.op === "compare" ? { op: "compare", left: need(i.left), right: need(i.right) } : { op: i.op, ref: need(i.ref) };
         const surface = surfaceFor(op, env, f?.caseId);
-        pendingRequests = [...pendingRequests.filter((r) => r.id !== surface.id), { id: surface.id, surface }];
+        queueSurface(surface);
         return { requested: surface.id };
       }));
 
@@ -340,7 +378,7 @@ export function cognitiveComponent(options: CognitiveOptions): Component {
         const taken = pendingRequests;
         pendingRequests = [];
         const f = focusStore.get();
-        return { surfaces: taken.map((r) => r.surface) as unknown as Json, focus: (f ?? null) as unknown as Json };
+        return { surfaces: taken.map((r) => r.surface) as unknown as Json, focus: (f ?? null) as unknown as Json, proposals: focusStore.proposals() as unknown as Json };
       }));
 
       const DEFAULT_METHOD = hashOf("method:v0");
