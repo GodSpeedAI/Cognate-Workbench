@@ -1,21 +1,27 @@
 # Current status
 
-**Status revision:** 85
+**Status revision:** 86
 
-**Stage:** Convergent governed execution 05 (#207): operator focus is operator-only
+**Stage:** Convergent governed execution 03 (#205): pin the integration baseline and record the run manifest
 
-**Summary:** An operator's focus now changes only by the operator's own act. The human-only guard is wired into both the focus publish path (`ui.focus.publish`) and the UI request path (`ui.request` op `focus`). A non-operator reaching the publish path is refused, and the refusal names the runtime-authenticated origin (actor kind, id and run), which the transport carries and the input cannot forge. An agent run or page-mediated principal may only propose: the proposal is recorded (`ui.focus.proposed`, plus the in-memory shared attention store exposed on `ui.pending`), raises a salient warn callout, and leaves focus unchanged. Opening a view or approving a capability action leaves focus unchanged.
+**Summary:** Integration tooling to stand up an isolated workspace from the reviewed refs and freeze a run manifest before a qualification run. `integration/baseline.json` records the reviewed starting refs (SEA-Forge `10c34d8e`, Cognate `7eeac555`, Workbench `6a0eab15`, RealityTrace `1151d0b3`) as full commit SHAs with their short reviewed form. `scripts/run-manifest.ts` has three commands: `prepare` resolves every ref first and refuses, before touching the workspace, if one does not resolve; `manifest --kind isolated-run|rollout` records the commits, lockfile digests, resolved Cognate package identities, the bubblewrap version/SHA-256/provenance, host and toolchain versions and the effective execution profile; `verify` re-reads the workspace and names every loaded artifact that does not match. A rollout is refused when a resolved Cognate package did not come from the npm registry (an isolated run may precede publication; a rollout may not).
 
 **Verified:**
 
-- bun run typecheck: exit 0
-- bun test J-COG-focus-authority (new): 1 pass, 0 fail — direct operator moves focus; agent and page-mediated proposals recorded and unchanged; an operator-identity claim refused naming `agent "agent.coding"`; warn callout delivered; opening a view and settling leave focus unchanged
-- bun test E2E-cognitive-console: 3 pass, 0 fail
-- bun test J-COG-attention, J-COG-AFFORDANCE-field, cognitive-focus, cognitive-bindings, workbench-focus, criterion-authority, ui-focus-warning: all pass
+- `bun run typecheck`: exit 0
+- `bun test test/run-manifest.test.ts` (new): 8 pass, 0 fail — refuse-on-unresolved-ref, verify-mismatch, isolated-run vs rollout, lockfile package identity, committed baseline refs
+- `bun scripts/run-manifest.ts prepare --dir ~/.cache/cge-205/integration`: exit 0, four repos checked out at the recorded SHAs
+- `bun scripts/run-manifest.ts manifest --kind isolated-run`: wrote a manifest with 4 lockfile digests, 37 Cognate package identities (0.12.0 registry), bubblewrap 0.13.1 + SHA-256, host/toolchain
+- `bun scripts/run-manifest.ts verify`: exit 0 on the matching workspace; exit 1 naming `lockfile:sea-forge:Cargo.lock` after a one-byte tamper
 
 **Limits:**
 
-- Full bun test not run (environment-dependent E2E: realitytrace binary, SSH, PostgreSQL); the change is additive to the cognitive family and the affected suites were run.
-- A capability handler has no in-run event channel in this runtime, so an in-run focus proposal is recorded by a fire-and-forget cognitive run; it lands after the proposing run completes.
+- Full `bun test` not run (environment-dependent E2E: realitytrace binary, SSH, PostgreSQL); the change adds tooling and one unit test file only.
+- `verify` gates on the pinned artifacts (commits, lockfile digests, Cognate package identities, bubblewrap version/SHA-256, execution-profile digest); host and toolchain are recorded but not gated, since a rollout may run on a different host.
+- The real `prepare` was run against GitHub with the reviewed refs; the refuse path was exercised with a synthetic unresolved ref.
 
-**Next:** Conversation salience (#219) and the shared surface contract (#206) build on `ui.pending.proposals` and the `ui.focus.proposed` record.
+**Next:** The qualification run consumes the manifest: prepare, apply first-slice changes, then freeze one manifest and verify each built workspace against it before a run.
+
+**Evidence:** `integration/baseline.json`, `integration/README.md`, `scripts/run-manifest.ts`, `test/run-manifest.test.ts`, `justfile`, `scripts/README.md`
+
+**Spec:** GodSpeedAI/SEA-Forge#201 (#205)

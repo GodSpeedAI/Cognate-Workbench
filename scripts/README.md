@@ -4,11 +4,13 @@
 
 Operational and maintenance scripts for the Cognate Workbench, each run directly with
 Bun (`bun scripts/<name>.ts`). There is no shared module here; each file is a
-self-contained entry point except `verify-sea-format.ts`, which also exports two
-functions imported by `test/sea-format.test.ts`. The scripts cover four maintenance
+self-contained entry point except `verify-sea-format.ts` and `run-manifest.ts`, which export
+functions imported by `test/sea-format.test.ts` and `test/run-manifest.test.ts` respectively. The
+scripts cover four maintenance
 tasks: PostgreSQL-backed scale benchmarking of the Experts aggregate, drafting a Linux
 bubblewrap containment config, installing the pinned `pg0` PostgreSQL binary, and
-verifying DomainForge formatter fidelity for the SEA interaction model.
+verifying DomainForge formatter fidelity for the SEA interaction model. `run-manifest.ts`
+pins the isolated integration baseline and freezes the run manifest (SEA-Forge #205).
 
 ## Interface
 
@@ -27,6 +29,14 @@ verifying DomainForge formatter fidelity for the SEA interaction model.
   `distroPatchState`), validates the draft with `validateContainmentConfig` from
   `../src/capabilities/containedWorkspace.ts`, and either prints the draft or writes
   the containment JSON. No exports.
+- `run-manifest.ts` — executable (`main` guarded by `import.meta.main`), also the target
+  of `just integration-prepare/manifest/verify`. Three subcommands: `prepare` resolves
+  the recorded refs first and refuses (before any checkout) if one does not resolve;
+  `manifest` freezes the run manifest; `verify` reports every artifact loaded in the
+  workspace that does not match a manifest. Exports the pure seams a test drives:
+  `prepareWorkspace`, `resolvedCognatePackages`, `buildManifest`, `verifyManifest`,
+  `parseBaseline`, `gitProbe`, `gitCheckout`, plus the record builders. The committed
+  baseline is `integration/baseline.json`; see `integration/README.md`.
 - `setup-pg0.ts` — executable, also the target of `just db-setup`
   (`justfile:db-setup` → `bun scripts/setup-pg0.ts`). Downloads the pinned pg0
   release binary (`PG0_VERSION`, `DIGESTS`) into `.tmp/pg0/pg0`. No exports.
@@ -73,9 +83,16 @@ verifying DomainForge formatter fidelity for the SEA interaction model.
   idempotent on a second pass, and `domainforge fmt --check` must pass
   (`verify-sea-format.ts:verifySeaFormat`). Both the original and the formatted model
   must pass `domainforge validate --format human`.
+- `run-manifest.ts`: `prepareWorkspace` resolves every recorded ref before it checks out
+  anything, so an unresolved ref throws `UnresolvedRefError` and leaves no partial
+  workspace; `buildManifest` refuses a `rollout` whose resolved Cognate package did not come
+  from the npm registry (`RolloutRequiresPublishedPackagesError`); `verifyManifest` compares
+  commits, lockfile digests, package identities, the bubblewrap version/SHA-256 and the
+  execution-profile digest and names each mismatch (`repository:*`, `lockfile:*`,
+  `cognate-package:*`, `bubblewrap:*`, `execution-profile:sha256`).
 - These scripts are maintenance tooling: none of them is exercised by `bun run test`
-  except `verify-sea-format.ts`, whose exported functions are imported by
-  `test/sea-format.test.ts`.
+  except `verify-sea-format.ts` (imported by `test/sea-format.test.ts`) and
+  `run-manifest.ts` (imported by `test/run-manifest.test.ts`).
 
 ## Side Effects
 
@@ -106,6 +123,11 @@ verifying DomainForge formatter fidelity for the SEA interaction model.
 - Shared read across scripts: several of these flows depend on binaries pinned into
   `.tmp/` by justfile setup recipes (`db-setup` for pg0, `setup-domainforge` for
   DomainForge); `.tmp/` is repo-local and never committed.
+- `run-manifest.ts` `prepare` fetches each recorded URL from GitHub anonymously and
+  shallowly into the target workspace directory (default `.tmp/integration`), removes any
+  existing workspace unless `--force`, and uses a scratch `.integration-probe` directory
+  beside it that it deletes afterwards; `manifest` and `verify` read the workspace's git
+  checkouts, its lockfiles and the host `bwrap` binary (or an attestation) read-only.
 
 ## Verification
 
