@@ -135,8 +135,8 @@ const startedBinding = async (rt: Runtime, runId: string) => {
 const INSTRUMENT: CriterionInstrument = {
   identity: "instrument:json-check",
   revision: "rev-1",
-  executable: "bun@1.4.0 test test/config-parse.test.ts",
-  controlledInputs: ["test/config-parse.test.ts"],
+  executable: "bun",
+  controlledInputs: ["test", "test/config-parse.test.ts"],
   materialUnderTest: { identity: "material:config.json", revision: "rev-1" },
 };
 

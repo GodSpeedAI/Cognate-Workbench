@@ -14,7 +14,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFile, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { bubblewrapExecutionWorld, type BubblewrapExecutionWorldOptions, type ExecutionWorldProvider, type ExecutionWorldRegistry } from "@godspeedai/cognate-execution";
+import { bubblewrapExecutionWorld, type BubblewrapExecutionWorldOptions, type ContainmentShowing, type ExecutionWorldProvider, type ExecutionWorldRegistry } from "@godspeedai/cognate-execution";
 import { probeHostKey, sshExecutionWorld } from "@godspeedai/cognate-execution-ssh";
 import { wslExecutionWorld } from "@godspeedai/cognate-execution-wsl";
 import type { Json } from "@godspeedai/cognate-events";
@@ -105,14 +105,16 @@ export class CredentialsMissingError extends Error {
 }
 
 /** Build a live provider from a durable descriptor + the secret store. Never reads anything else. */
-export async function buildProvider(worldId: string, connection: WorldConnection, secrets?: SecretStore, containmentConfig?: ContainmentConfig): Promise<ExecutionWorldProvider> {
+export async function buildProvider(worldId: string, connection: WorldConnection, secrets?: SecretStore, containmentConfig?: ContainmentConfig, onShowing?: (showing: ContainmentShowing) => void): Promise<ExecutionWorldProvider> {
   if (connection.kind === "wsl") return wslExecutionWorld({ worldId, distro: connection.distro, ...(connection.user ? { user: connection.user } : {}) });
   if (connection.kind === "linux-bubblewrap") {
     if (!containmentConfig) throw new Error(`host containment configuration is unavailable for ${worldId}`);
     const canonicalRoot = await realpath(connection.workspaceRoot);
     if (canonicalRoot !== connection.workspaceRoot) throw new Error(`contained workspace root for ${worldId} is no longer canonical`);
     if (containedWorldId(containmentConfig, canonicalRoot) !== worldId) throw new Error(`host containment configuration no longer matches saved world ${worldId}`);
-    return bubblewrapExecutionWorld({ ...containmentConfig, worldId, workspaceRoot: canonicalRoot } satisfies BubblewrapExecutionWorldOptions);
+    // onShowing is a host option threaded from the host sink, never config JSON (the
+    // containment config validator refuses it there).
+    return bubblewrapExecutionWorld({ ...containmentConfig, worldId, workspaceRoot: canonicalRoot, ...(onShowing ? { onShowing } : {}) } satisfies BubblewrapExecutionWorldOptions);
   }
   if (!secrets) throw new Error(`the secret store is unavailable for remote world ${worldId}`);
   const auth = connection.auth;
@@ -147,6 +149,8 @@ export interface ExecutionWorldsOptions {
   readonly wslBin?: string;
   /** Host-owned configuration. It is never copied to durable world records or events. */
   readonly containmentConfig?: ContainmentConfig;
+  /** Host capture for contained providers' showings (#215); never persisted or accepted from input. */
+  readonly onShowing?: (showing: ContainmentShowing) => void;
   readonly semanticRefs?: { readonly connect?: SemanticRef; readonly disconnect?: SemanticRef; readonly probe?: SemanticRef; readonly check?: SemanticRef; readonly wslList?: SemanticRef };
 }
 
@@ -156,14 +160,14 @@ const MAX_WORLD_FAIL = new Map<string, string>();
 export const unavailableReason = (worldId: string): string | undefined => MAX_WORLD_FAIL.get(worldId);
 
 /** Re-register every durable world at boot (lazy: no connection is opened here). */
-export async function restoreExecutionWorlds(options: Pick<ExecutionWorldsOptions, "getService" | "systemCaller" | "registry" | "secrets" | "containmentConfig">): Promise<void> {
+export async function restoreExecutionWorlds(options: Pick<ExecutionWorldsOptions, "getService" | "systemCaller" | "registry" | "secrets" | "containmentConfig" | "onShowing">): Promise<void> {
   const rows = (await options.getService().readProjection(options.systemCaller, { name: "execution-worlds" })).rows;
   for (const row of rows) {
     if (!row.key.startsWith("record/")) continue;
     const record = row.value as unknown as WorldRecord;
     if (options.registry.has(record.worldId)) continue;
     try {
-      options.registry.register(await buildProvider(record.worldId, record.connection as unknown as WorldConnection, options.secrets, options.containmentConfig));
+      options.registry.register(await buildProvider(record.worldId, record.connection as unknown as WorldConnection, options.secrets, options.containmentConfig, options.onShowing));
       MAX_WORLD_FAIL.delete(record.worldId);
     } catch (e) {
       MAX_WORLD_FAIL.set(record.worldId, e instanceof Error ? e.message : String(e));
@@ -270,7 +274,7 @@ export function executionWorldsManageComponent(options: ExecutionWorldsOptions):
         }
         let provider: ExecutionWorldProvider | undefined;
         try {
-          provider = await buildProvider(worldId, parsed.connection, options.secrets);
+          provider = await buildProvider(worldId, parsed.connection, options.secrets, undefined, options.onShowing);
           const homeDir = await home(provider); // proves the world is usable BEFORE it is recorded
           options.registry.register(provider);
           MAX_WORLD_FAIL.delete(worldId);

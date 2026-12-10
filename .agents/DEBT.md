@@ -211,3 +211,12 @@ explicit configuration (T7); no production-hardened multi-user closure is claime
 - Evidence: npm view output above; `node_modules/@godspeedai/cognate-runtime-bun/src/executor.ts:164-172` (standing derived from establish decision, no separate recorded field).
 - Confidence: high
 - Closure: When the admission release publishes, bump every `@godspeedai/cognate-*` pin and override together, align `recordedEstablishmentDenies` with the published metadata shape, and re-run `test/slp-session-bindings-vertical.test.ts`; size S.
+
+### #215 criterion measurement has no SXR evidence anchor producer
+
+- Date: 2026-12-10
+- Location: src/settlement/sxrIngest.ts (`source.record_id` = `criterion-verifier:<attempt_id>`); sxr `observed ingest` evidence index (`EvidenceIndex::from_rows`).
+- Debt: `observed ingest` only accepts a candidate whose `source.record_id` resolves to an existing `evidence.recorded`/`evidence.created` row in the repo ledger. No sxr-cli command mints such an anchor for a host-measured verifier observation (the `evidence create` path needs a `verify run` observation, which would re-execute the instrument). The #215 Workbench path therefore records the acceptance honestly: with no anchor, SXR rejects `INGEST_REJECTED_EVIDENCE`, the observation stays unqualified, and SEA-Forge (RealityTrace configured) refuses the criterion decision (`sea-refused`) with the reason preserved on the settlement record. A real signed ingest was verified qualified only with the anchor seeded through the ledger API (the same seeding sxr's own CLI tests use).
+- Evidence: remote bonus job 20261210-172333-19ab01 (accepted/qualified/verified with seeded anchor, sxr origin/main a23b641 in a temp worktree); sxr-cli has no `evidence.recorded` producer (`grep` over sxr-cli/src).
+- Confidence: high
+- Closure: an upstream sxr/bridge step that anchors a host verifier measurement as evidence (or accepts the verifier record id directly), after which the live-gated #215 journey should assert `sea-decision` accepted; size M.

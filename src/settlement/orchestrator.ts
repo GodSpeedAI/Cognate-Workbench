@@ -12,11 +12,15 @@
 // Every record is governed by payload (#117): `settlementScope:"governed"` plus `receiptRef` (SEA-Forge's
 // ledger entry when it returns one), so a reader distinguishes it from a local Candidate Promotion
 // (`world.settle`, `settlementScope:"local"`) without consulting the event type alone.
+import { createHash } from "node:crypto";
+import { realpath } from "node:fs/promises";
 import { evidencePacketEnvelope } from "@godspeedai/cognate-realitytrace";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { SeaForgeAuthority } from "@godspeedai/cognate-runtime-bun";
 import type { Json, StoredEvent } from "@godspeedai/cognate-events";
+import type { ContainmentShowing, ExecResult, ExecSpec, ExecutionWorldRegistry } from "@godspeedai/cognate-execution";
 import type { ContainmentConfig } from "../capabilities/containedWorkspace.ts";
+import { containedWorldId } from "../capabilities/executionWorlds.ts";
 import type { ExternalAuthority } from "../capabilities/governance.ts";
 import { containedVerifierLauncher } from "./launcher.ts";
 import { containedProvenance, qualifies } from "./producingWorld.ts";
@@ -25,6 +29,19 @@ import { governedSettlement } from "./provenance.ts";
 import { admitReceiptSend } from "./receiptAdmission.ts";
 import { requestReceipt, validReceiptOperation, type ReceiptRelaySettings } from "./receiptRelay.ts";
 import type { ProofSourceMode } from "./sweSeed.ts";
+import {
+  bindingFromStarted,
+  buildCriterionEvidenceChain,
+  createShowingSink,
+  numericAttemptFor,
+  resolveApprovedCriterion,
+  type ShowingSink,
+} from "./criterionChain.ts";
+import { validateInstrumentArgv } from "../workbench/criterion.ts";
+import { buildCriterionObservationCandidate, SxrIngestCli, type SxrIngestOutcome, type SxrIngestSettings } from "./sxrIngest.ts";
+import type { ObservationSigner } from "./sxrSigning.ts";
+
+export { createShowingSink };
 
 /** Agent capabilities whose effects settlement must account for. */
 export const CONSEQUENTIAL_CAPABILITIES: ReadonlySet<string> = new Set(["tool.edit", "tool.bash", "tool.run_code"]);
@@ -45,6 +62,16 @@ export interface SettlementOptions {
   /** `swe_seed` (readiness P05): a run is judged only by a proof declared from a SWE_SEED contract. */
   readonly proofSource?: ProofSourceMode;
   readonly receiptRelay?: ReceiptRelaySettings;
+  /** The contained-world registry the approved verifier launches through (#215). Absent ⇒ criterion runs cannot measure and record a local refusal. */
+  readonly registry?: ExecutionWorldRegistry;
+  /** How verifier measurements are recorded to SXR (#215); absent ⇒ the observation is predicted but never ingested (unqualified). */
+  readonly sxr?: SxrIngestSettings;
+  /** The host Ed25519 signer for observed-ingest candidates (#215); absent ⇒ unsigned ingest. */
+  readonly signer?: ObservationSigner;
+  /** Why a configured host signer was unavailable; recorded on the evidence, never hidden. */
+  readonly signingError?: string;
+  /** Host capture for provider showings (the sink threaded through provider construction). */
+  readonly showingSink?: ShowingSink;
 }
 
 interface Operation {
@@ -69,6 +96,13 @@ export async function workspaceRoot(service: RuntimeService, caller: Caller, wor
   const rows = (await service.readProjection(caller, { name: "workspaces" })).rows;
   const root = obj(rows.find((r) => r.key === `record/${workspaceId}` || r.key.endsWith(`/record/${workspaceId}`))?.value).root;
   return typeof root === "string" ? root : undefined;
+}
+
+/** The execution world recorded for a workspace (the contained world it was selected into), or undefined. */
+export async function workspaceWorldId(service: RuntimeService, caller: Caller, workspaceId: string): Promise<string | undefined> {
+  const rows = (await service.readProjection(caller, { name: "workspaces" })).rows;
+  const worldId = obj(rows.find((r) => r.key === `record/${workspaceId}` || r.key.endsWith(`/record/${workspaceId}`))?.value).executionWorldId;
+  return typeof worldId === "string" && worldId ? worldId : undefined;
 }
 
 export function createSettlementOrchestrator(options: SettlementOptions) {
@@ -107,9 +141,205 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
     const recordAll = async (status: SettlementStatus, final: boolean, extra: Record<string, Json>) =>
       options.record(open.map((op) => ({ type: SETTLEMENT_RECORDED, payload: { ...base, operationId: op.operationId, capability: op.capability, status, final, ...governedSettlement(null), ...extra } as Json })), `settlement:${runId}`);
 
+    // #215 selection: a run whose frozen admission binding resolves to the approved criterion
+    // recorded for its Task before the run started is judged by that pinned instrument —
+    // ignoring any workspace-wide proof — and reconciled with SEA-Forge's criterion decision.
+    // Every other run keeps the legacy workspace-proof path below, unchanged.
+    const allEvents = await collect(service().events(options.systemCaller, {}));
+    const binding = bindingFromStarted(started);
+    const selection = binding ? resolveApprovedCriterion(allEvents, started.position, binding) : undefined;
+    if (selection) {
+      const { view } = selection;
+      const selBinding = selection.binding;
+      base = {
+        ...base, path: "criterion", taskId: selection.taskId,
+        criterionId: view.criterionId, criterionRevision: view.criterionRevision,
+        instrumentId: view.instrumentId, instrumentRevision: view.instrumentRevision,
+        approvalRef: view.approvalRef, invocationId: selBinding.invocation_id, attemptId: selBinding.attempt_id,
+      };
+      const localRefusal = (reason: string): Record<string, Json> => ({ criterionBasis: "local-refusal", reason: reason.slice(0, 600) });
+      let argv: string[];
+      try {
+        argv = validateInstrumentArgv(view);
+      } catch (error) {
+        await recordAll("unsettled", true, localRefusal(`the pinned instrument is unusable: ${error instanceof Error ? error.message : String(error)}`));
+        return;
+      }
+      // The measurement: reuse the recorded one on retry (no re-execution, no re-ingest);
+      // otherwise launch the pinned instrument contained and read-only through the qualified
+      // provider, then record the measurement in SXR before presenting anything to SEA-Forge.
+      let evidence = mine(SETTLEMENT_EVIDENCE).filter((p) => p.path === "criterion").at(-1) as Record<string, Json> | undefined;
+      if (!evidence) {
+        const root = await workspaceRoot(service(), options.systemCaller, workspaceId);
+        if (root === undefined) {
+          await recordAll("unsettled", true, localRefusal("the run's workspace is not recorded"));
+          return;
+        }
+        const worldId = (await workspaceWorldId(service(), options.systemCaller, workspaceId).catch(() => undefined))
+          ?? containedWorldId(options.containment, await realpath(root).catch(() => root));
+        let provider: ReturnType<ExecutionWorldRegistry["get"]> | undefined;
+        if (options.registry) {
+          try { provider = options.registry.get(worldId); } catch { provider = undefined; }
+        }
+        // Fail closed on world kind: only linux-bubblewrap enforces readOnlyWorkspace. An
+        // SSH/WSL provider would silently ignore the flag and run the instrument writable
+        // in the workspace it judges, so any other kind (or no provider) refuses here.
+        if (!provider || provider.kind !== "linux-bubblewrap") {
+          await recordAll("unsettled", false, localRefusal(provider
+            ? `the verifier world ${worldId} is kind "${provider.kind}", not linux-bubblewrap: only the bubblewrap provider enforces the read-only workspace`
+            : `no contained execution world is available for the verifier (world ${worldId})`));
+          return;
+        }
+        const attemptNumeric = numericAttemptFor(selBinding.attempt_id);
+        const spec: ExecSpec = {
+          argv, cwd: root, timeoutMs: options.containment.timeoutMs ?? 30_000,
+          readOnlyWorkspace: true,
+          invocation: { id: selBinding.invocation_id, attempt: attemptNumeric },
+        };
+        let result: ExecResult;
+        try {
+          result = await provider.process.exec(spec);
+        } catch (error) {
+          await recordAll("unsettled", false, localRefusal(`contained verifier execution failed: ${error instanceof Error ? error.message : String(error)}`));
+          return;
+        }
+        const showing: ContainmentShowing | undefined = result.showing ?? options.showingSink?.take(selBinding.invocation_id, attemptNumeric);
+        const candidate = buildCriterionObservationCandidate({
+          worldRef: open[0]!.worldRef,
+          decisionId: open[0]!.decisionEnvelopeId,
+          runId, taskIdentity: selBinding.task.identity, binding: selBinding,
+          instrumentIdentity: view.instrumentId,
+          exitCode: result.exitCode, timedOut: result.timedOut, showing,
+          recordedAt: new Date().toISOString(),
+        }, options.signer);
+        let sxrOutcome: SxrIngestOutcome;
+        if (options.sxr) {
+          try {
+            const cli = new SxrIngestCli(options.sxr);
+            const repoId = await cli.resolveRepo(root);
+            sxrOutcome = await cli.ingest(repoId, candidate.line, candidate.observationId);
+          } catch (error) {
+            sxrOutcome = {
+              status: "failed", observationId: candidate.observationId, qualified: false, limitations: ["ingest_failed"],
+              reason: `SXR ingest failed: ${error instanceof Error ? error.message : String(error)}`.slice(0, 600),
+            };
+          }
+        } else {
+          sxrOutcome = {
+            status: "failed", observationId: candidate.observationId, qualified: false, limitations: ["sxr_ingest_not_configured"],
+            reason: "no SXR ingest is configured (COGNATE_SXR_BIN / RealityTrace settings)",
+          };
+        }
+        evidence = {
+          ...base, kind: "criterion-verifier", argv: argv as unknown as Json, worldId, attemptNumeric,
+          attemptMapping: "sha256(attempt_id)[0..4]BE mod 2^31",
+          exitCode: result.exitCode, timedOut: result.timedOut,
+          outputSha256: createHash("sha256").update(result.stdout ?? "").digest("hex"),
+          showing: (showing ? showing : null) as unknown as Json,
+          showingId: showing?.id ?? null, showingEligible: showing?.evidenceEligible ?? false,
+          observationId: sxrOutcome.observationId,
+          sxr: {
+            status: sxrOutcome.status, repoId: sxrOutcome.repoId ?? null, observationId: sxrOutcome.observationId, qualified: sxrOutcome.qualified,
+            limitations: [...sxrOutcome.limitations], signatureStatus: sxrOutcome.signatureStatus ?? null,
+            reason: sxrOutcome.reason ?? null, position: (sxrOutcome.position ?? null) as Json,
+            signed: candidate.signed, keyId: options.signer?.keyId ?? null,
+            ...(options.signingError ? { signingError: options.signingError } : {}),
+          },
+          references: candidate.references as unknown as Json,
+        } as Record<string, Json>;
+        await options.record([{ type: SETTLEMENT_EVIDENCE, payload: evidence as Json }], `settlement:${runId}`);
+      }
+
+      // Present the chain to SEA-Forge ONCE per attempt (on the first open operation, linking
+      // every open operation receipt); the remaining operations are settled plainly and carry
+      // the same criterion block. A retry that already presented never re-presents — SEA-Forge's
+      // once-per-(operation,attempt) commit and our done-set both hold, and the recorded
+      // measurement is reused above.
+      const sxrRecord = obj(evidence.sxr);
+      const showingSaved = evidence.showing && typeof evidence.showing === "object" && !Array.isArray(evidence.showing)
+        ? evidence.showing as unknown as ContainmentShowing
+        : undefined;
+      const observationId = String(evidence.observationId ?? "");
+      const chain = buildCriterionEvidenceChain({
+        binding: selBinding, view, runId,
+        exitCode: Number(evidence.exitCode ?? -1), timedOut: evidence.timedOut === true,
+        showing: showingSaved, observationId,
+        observationQualified: sxrRecord.qualified === true,
+        operationReceipts: open.map((op) => op.operationId),
+      });
+      const critFields: Record<string, Json> = {
+        attemptId: selBinding.attempt_id, invocationId: selBinding.invocation_id, observationId,
+        showingId: showingSaved?.id ?? null, timedOut: evidence.timedOut === true,
+        exitCode: evidence.exitCode as Json,
+      };
+      const priorCriterion = priorSettlements.find((p) => typeof p.criterionBasis === "string" && p.criterionBasis !== "local-refusal");
+      const results: { type: string; payload: Json }[] = [];
+      if (options.receiptRelay && !priorCriterion) {
+        // The dedicated receipt transport cannot carry criterion evidence; presenting through it
+        // would silently drop the criterion decision, so refuse locally and preserve the reason.
+        for (const op of open) {
+          if (priorSettlements.some((p) => p.operationId === op.operationId)) continue;
+          results.push({ type: SETTLEMENT_RECORDED, payload: { ...base, operationId: op.operationId, capability: op.capability, status: "refused", final: false, ...critFields, ...localRefusal("dedicated receipt mode cannot carry criterion evidence; criterion presentation requires the direct settle transport"), ...governedSettlement(null) } });
+        }
+        if (results.length) await options.record(results, `settlement:${runId}`);
+        return;
+      }
+      let presentedBlock: Record<string, Json> | undefined;
+      let presentedOperationId: string | undefined;
+      if (priorCriterion) {
+        presentedOperationId = typeof priorCriterion.presentedOperationId === "string" ? priorCriterion.presentedOperationId : undefined;
+        presentedBlock = {
+          criterionBasis: priorCriterion.criterionBasis as Json,
+          ...(priorCriterion.criterionDecision ? { criterionDecision: priorCriterion.criterionDecision as Json } : {}),
+          ...(priorCriterion.criterionDecisionRefused ? { criterionDecisionRefused: priorCriterion.criterionDecisionRefused as Json } : {}),
+          ...(priorCriterion.criterionBasis === "sea-none" && typeof priorCriterion.reason === "string" ? { reason: priorCriterion.reason as Json } : {}),
+        };
+      } else {
+        const presentedOp = open[0]!;
+        const admitted = await admitReceiptSend(service(), options.systemCaller, presentedOp.operationId, "legacy");
+        if (!admitted) return;
+        const settled = await seaForge.settle(presentedOp.operationId, presentedOp.worldRef, chain);
+        if (!settled.ok) {
+          results.push({ type: SETTLEMENT_RECORDED, payload: { ...base, operationId: presentedOp.operationId, capability: presentedOp.capability, status: "refused", final: false, ...critFields, criterionBasis: "local-refusal", presentedOperationId: presentedOp.operationId, reason: `${settled.errorClass}: ${settled.error}`.slice(0, 600), ...governedSettlement(null) } });
+          await options.record(results, `settlement:${runId}`);
+          return;
+        }
+        presentedOperationId = presentedOp.operationId;
+        presentedBlock = settled.criterionDecision?.kind === "decision"
+          ? { criterionBasis: "sea-decision", criterionDecision: settled.criterionDecision.decision as unknown as Json }
+          : settled.criterionDecision?.kind === "refused"
+            ? { criterionBasis: "sea-refused", criterionDecisionRefused: settled.criterionDecision.refusal as unknown as Json }
+            : { criterionBasis: "sea-none", reason: "SEA-Forge reported no criterion decision on the settlement receipt" };
+        results.push({ type: SETTLEMENT_RECORDED, payload: { ...base, operationId: presentedOp.operationId, capability: presentedOp.capability, status: settled.status, final: settled.final, ...critFields, ...presentedBlock, presentedOperationId, ...governedSettlement(settled.ledgerEntry), ledgerEntry: settled.ledgerEntry } });
+        // Persist the presented decision NOW, before any later settle/record can fail: a
+        // crash after SEA-Forge committed the decision must not lose the local record that
+        // makes the retry skip re-presentation (mirrors the immediate record on the
+        // failure path above and the dedicated-receipt path's persist-immediately rule).
+        await options.record(results, `settlement:${runId}`);
+        results.length = 0;
+      }
+      for (const op of open) {
+        if (!priorCriterion && op.operationId === presentedOperationId) continue;
+        // Dedicated mode never falls back to a legacy send (the mode pin above already refused
+        // the presentation); mirror the legacy path's silent skip for already-recorded ops.
+        if (options.receiptRelay) continue;
+        const admitted = await admitReceiptSend(service(), options.systemCaller, op.operationId, "legacy");
+        if (!admitted) continue;
+        const settled = await seaForge.settle(op.operationId, op.worldRef);
+        results.push({
+          type: SETTLEMENT_RECORDED,
+          payload: settled.ok
+            ? { ...base, operationId: op.operationId, capability: op.capability, status: settled.status, final: settled.final, ...critFields, ...presentedBlock, presentedOperationId: presentedOperationId ?? null, ...governedSettlement(settled.ledgerEntry), ledgerEntry: settled.ledgerEntry }
+            : { ...base, operationId: op.operationId, capability: op.capability, status: "refused", final: false, ...critFields, ...presentedBlock, presentedOperationId: presentedOperationId ?? null, ...governedSettlement(null), reason: `${settled.errorClass}: ${settled.error}`.slice(0, 600) },
+        });
+      }
+      if (results.length) await options.record(results, `settlement:${runId}`);
+      return;
+    }
+
     // The expectation: the proof declared for this workspace before the run started. Declaring one later
     // cannot reach back.
-    const before = await collect(service().events(options.systemCaller, {}));
+    const before = allEvents;
     const proofEvent = before
       .filter((e) => e.eventType === PROOF_DECLARED && e.position < started.position && obj(e.payload).workspaceId === workspaceId)
       .at(-1);

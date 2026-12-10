@@ -60,6 +60,9 @@ import { externalAuthorityFromEnv, governanceComponent, type ExternalAuthority }
 import { recordWorkbenchEvents, settlementComponent } from "./capabilities/settlement.ts";
 import { createSettlementOrchestrator } from "./settlement/orchestrator.ts";
 import { receiptRelayFromEnv } from "./settlement/receiptRelay.ts";
+import { createShowingSink } from "./settlement/criterionChain.ts";
+import { sxrIngestFromEnv } from "./settlement/sxrIngest.ts";
+import { hostSignerFromEnv } from "./settlement/sxrSigning.ts";
 import { realityTraceFromEnv, type RealityTraceSettings } from "./settlement/realitytrace.ts";
 import { sweSeedFromEnv, type SweSeedSettings } from "./settlement/sweSeed.ts";
 import { expertGovernedService } from "./experts/governance.ts";
@@ -1133,6 +1136,9 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   // The execution posture wraps the registry first, so every `local`-kind provider — the base
   // world and any directory-copy fork registered later — is effect-refused under "contained".
   const executionWorlds = aggregateContainedRegistry(postureRegistry(createExecutionWorldRegistry([localExecutionWorld()]), executionPosture), { getService, systemCaller: SYSTEM_CALLER });
+  // #215: host capture for contained providers' showings, threaded into both bubblewrap
+  // provider constructions below as a host option (never config JSON).
+  const showingSink = createShowingSink();
   // T11: the plugin catalog registry. Constructed here (not inside the component) so the same
   // instance can be handed to any future surface that needs to resolve a catalog entry, and so an
   // additional `PluginSource` can be registered at boot without touching the capability.
@@ -1337,8 +1343,8 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       governanceComponent({ authority: externalAuthority, pollApprovals: () => pollApprovals?.() ?? Promise.resolve(0), semanticRefs: governanceRefs }),
       settlementComponent({ getService, systemCaller: SYSTEM_CALLER, getKnownWorkspaceIds: () => knownWorkspaceIds, active: Boolean(externalAuthority && realitytrace), semanticRefs: settlementRefs, sweSeed }),
       executionWorldsComponent(executionWorlds, { semanticRef: worldBindings.family }),
-      executionWorldsManageComponent({ getService, systemCaller: SYSTEM_CALLER, registry: executionWorlds, secrets, semanticRefs: { ...worldBindings, wslList: gapRefs["execution.wsl.list"] }, containmentConfig }),
-      containedWorkspaceComponent({ executionPosture, getService, systemCaller: SYSTEM_CALLER, registry: executionWorlds, getKnownWorkspaceIds: () => knownWorkspaceIds, config: containmentConfig, protectedHome: home, protectedSecrets: [join(dirname(home), "secrets")], semanticRefs: worldBindings }),
+      executionWorldsManageComponent({ getService, systemCaller: SYSTEM_CALLER, registry: executionWorlds, secrets, semanticRefs: { ...worldBindings, wslList: gapRefs["execution.wsl.list"] }, containmentConfig, onShowing: showingSink.onShowing }),
+      containedWorkspaceComponent({ executionPosture, getService, systemCaller: SYSTEM_CALLER, registry: executionWorlds, getKnownWorkspaceIds: () => knownWorkspaceIds, config: containmentConfig, onShowing: showingSink.onShowing, protectedHome: home, protectedSecrets: [join(dirname(home), "secrets")], semanticRefs: worldBindings }),
       cognitiveComponent({ getService, systemCaller: SYSTEM_CALLER, registry: executionWorlds, extraMediators: options.extraMediators ?? [], semanticRefs: cognitiveRefs }),
       secretPutComponent(secrets, bindings.secretPut.semanticRef),
       identityAdminComponent({ getService, systemCaller: SYSTEM_CALLER, operatorTenant: LOCAL_OPERATOR.tenant, operatorActorId: LOCAL_OPERATOR.actor.id, semanticRefs: t8.identity }),
@@ -1525,17 +1531,26 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   }
 
   // Re-register durable SSH/WSL worlds (lazy: nothing connects until a workspace uses one).
-  await restoreExecutionWorlds({ getService, systemCaller: SYSTEM_CALLER, registry: executionWorlds, secrets, containmentConfig });
+  await restoreExecutionWorlds({ getService, systemCaller: SYSTEM_CALLER, registry: executionWorlds, secrets, containmentConfig, onShowing: showingSink.onShowing });
 
   // P03: settle each governed agent run when it ends, and at boot any that ended while Workbench was down.
   let settlement: ReturnType<typeof createSettlementOrchestrator> | undefined;
   if (externalAuthority && realitytrace) {
     if (!containmentConfig) throw new Error("governed settlement requires host containment (COGNATE_LINUX_CONTAINMENT_CONFIG): the proof runs contained");
+    // #215: the approved-criterion path launches through the same contained registry and
+    // records measurements to SXR; the host signer key (0600 file by env) is loaded once
+    // here — unconfigured means unsigned ingest, never a fabricated qualification.
+    const hostSigner = await hostSignerFromEnv(process.env);
     const orchestrator = createSettlementOrchestrator({
       authority: externalAuthority, realitytrace, containment: containmentConfig,
       getService: () => runtime.service, systemCaller: SYSTEM_CALLER,
       record: (events, correlationId) => recordWorkbenchEvents(runtime.service, SYSTEM_CALLER, events, correlationId),
       proofSource: sweSeed.mode,
+      registry: executionWorlds,
+      sxr: sxrIngestFromEnv(process.env, realitytrace),
+      showingSink,
+      ...(hostSigner.signer ? { signer: hostSigner.signer } : {}),
+      ...(hostSigner.error ? { signingError: hostSigner.error } : {}),
       ...(receiptRelay ? { receiptRelay } : {}),
     });
     settlement = orchestrator;

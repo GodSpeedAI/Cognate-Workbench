@@ -119,12 +119,21 @@ export interface CriterionMeasurement {
   readonly instrumentDigest: string;
 }
 
-/** What a surface shows: the approved criterion, its digest and its approver. */
+/**
+ * What a surface shows: the approved criterion, its digest and its approver — plus the pinned
+ * instrument's executable, controlled inputs and material under test (#215). A verifier launch
+ * reads the instrument from here (the view is what the Task row and the approval event carry);
+ * a pre-#215 row lacks the fields and reads them empty, which the launch validation refuses
+ * rather than inventing an instrument.
+ */
 export interface ApprovedCriterionView {
   readonly criterionId: string;
   readonly criterionRevision: string;
   readonly instrumentId: string;
   readonly instrumentRevision: string;
+  readonly executable: string;
+  readonly controlledInputs: readonly string[];
+  readonly materialUnderTest: InstrumentMaterialRef;
   readonly algorithm: string;
   readonly encoding: string;
   readonly digest: string;
@@ -216,6 +225,9 @@ export function toApprovedCriterionView(approved: ApprovedCriterion): ApprovedCr
     criterionRevision: snapshot.criterion.revision,
     instrumentId: snapshot.instrument.identity,
     instrumentRevision: snapshot.instrument.revision,
+    executable: snapshot.instrument.executable,
+    controlledInputs: [...snapshot.instrument.controlledInputs],
+    materialUnderTest: { ...snapshot.instrument.materialUnderTest },
     algorithm: digest.algorithm,
     encoding: digest.encoding,
     digest: digest.sha256,
@@ -237,11 +249,22 @@ export function readApprovedCriterionView(raw: unknown): ApprovedCriterionView |
   const v = raw as Record<string, unknown>;
   const digest = v.digest;
   if (typeof v.criterionId !== "string" || !v.criterionId || typeof digest !== "string" || digest.length !== 64) return undefined;
+  const material = v.materialUnderTest && typeof v.materialUnderTest === "object" && !Array.isArray(v.materialUnderTest)
+    ? v.materialUnderTest as Record<string, unknown>
+    : {};
   return {
     criterionId: v.criterionId,
     criterionRevision: String(v.criterionRevision ?? ""),
     instrumentId: String(v.instrumentId ?? ""),
     instrumentRevision: String(v.instrumentRevision ?? ""),
+    // Pre-#215 rows carry no instrument launch fields: read them empty (unusable at launch)
+    // rather than dropping the whole approval, so the binding still resolves historically.
+    executable: typeof v.executable === "string" ? v.executable : "",
+    controlledInputs: Array.isArray(v.controlledInputs) ? v.controlledInputs.filter((x): x is string => typeof x === "string") : [],
+    materialUnderTest: {
+      identity: typeof material.identity === "string" ? material.identity : "",
+      revision: typeof material.revision === "string" ? material.revision : "",
+    },
     algorithm: String(v.algorithm ?? CGE_DIGEST_ALGORITHM),
     encoding: String(v.encoding ?? JCS_NFC_ENCODING),
     digest,
@@ -251,4 +274,64 @@ export function readApprovedCriterionView(raw: unknown): ApprovedCriterionView |
     requirementKind: (v.requirementKind ?? "test") as AcceptanceKind,
     requiredStatus: (v.requiredStatus === "optional" ? "optional" : "required") as RequiredStatus,
   };
+}
+
+// ---- Pinned instrument argv semantics (#215) -------------------------------------------------
+//
+// `executable` is argv[0] — ONE program token, never a human invocation string ("bun test" is
+// two tokens and cannot name a program). `controlledInputs` are the argv tail entries, one
+// entry per argument (an entry may contain spaces; it still travels as a single argv element
+// because the contained launch never goes through a shell). The launch is fail-closed on
+// shapes that cannot be a contained program: whitespace/control/NUL in the executable, an
+// absolute host path (the workspace is mounted at /workspace inside the boundary, so a host
+// absolute path names nothing there), `..` escapes, empty tail entries, and a material under
+// test with no identity/revision. A bare name resolves through the contained PATH
+// (`/opt/cognate/bin:/usr/bin:/bin`); a relative path resolves inside the workspace cwd.
+
+const BARE_PROGRAM = /^[A-Za-z0-9][A-Za-z0-9._+-]*$/;
+const PATH_SEGMENT = /^[A-Za-z0-9._+-]+$/;
+const CONTROL_OR_NUL = /[\x00-\x1f\x7f]/;
+
+/** The argv a pinned instrument launches as, validated fail-closed. Throws with an `instrument` reason. */
+export function validateInstrumentArgv(instrument: {
+  readonly executable?: unknown;
+  readonly controlledInputs?: unknown;
+  readonly materialUnderTest?: unknown;
+}): string[] {
+  const fail = (reason: string): never => { throw new Error(`instrument argv: ${reason}`); };
+  if (!instrument || typeof instrument !== "object") fail("the pinned instrument is missing");
+  const { materialUnderTest } = instrument;
+  const executableRaw: unknown = instrument.executable;
+  if (typeof executableRaw !== "string") fail("executable must be a non-empty program token");
+  const executable = executableRaw as string;
+  if (executable.length === 0 || executable.length > 4096) fail("executable must be a non-empty program token");
+  const controlledInputs: unknown = instrument.controlledInputs;
+  if (executable !== executable.trim() || /\s/.test(executable) || CONTROL_OR_NUL.test(executable)) fail("executable is argv[0] and must be a single token without whitespace or control characters");
+  if (executable.startsWith("/")) fail("executable must not be an absolute host path (the contained workspace is mounted at /workspace)");
+  if (executable.includes("\\")) fail("executable must use forward slashes");
+  if (!executable.includes("/")) {
+    if (!BARE_PROGRAM.test(executable)) fail(`executable "${executable}" is not a bare program name`);
+  } else {
+    const rel = executable.startsWith("./") ? executable.slice(2) : executable;
+    const segments = rel.split("/");
+    if (segments.some((s) => s === "" || s === "." || s === "..")) fail("executable path must stay inside the workspace (no empty, '.' or '..' segments)");
+    if (!segments.every((s) => PATH_SEGMENT.test(s))) fail(`executable path "${executable}" has a segment that is not a plain path segment`);
+  }
+  if (!Array.isArray(controlledInputs)) fail("controlledInputs must be an array of at most 64 argv entries");
+  const inputs = controlledInputs as unknown[];
+  if (inputs.length > 64) fail("controlledInputs must be an array of at most 64 argv entries");
+  for (const entry of inputs) {
+    if (typeof entry !== "string") fail("controlledInputs entries must be non-empty argv strings without control characters");
+    const value = entry as string;
+    if (value.length === 0 || value.length > 4096 || !value.trim() || CONTROL_OR_NUL.test(value)) {
+      fail("controlledInputs entries must be non-empty argv strings without control characters");
+    }
+  }
+  const material = materialUnderTest && typeof materialUnderTest === "object" && !Array.isArray(materialUnderTest)
+    ? materialUnderTest as Record<string, unknown>
+    : undefined;
+  if (!material || typeof material.identity !== "string" || !material.identity.trim() || typeof material.revision !== "string" || !material.revision.trim()) {
+    fail("materialUnderTest must pin an identity and revision");
+  }
+  return [executable, ...(controlledInputs as string[])];
 }
