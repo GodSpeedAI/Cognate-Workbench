@@ -504,6 +504,38 @@ export const ESTABLISHING_PRODUCERS: Readonly<Record<string, readonly string[]>>
   "session.pinned": ["agent.config"],
   "session.turn.started": ["agent.coding", "agent.harness"],
   "message.completed": ["agent.coding", "agent.harness"],
+  // Display-only progress families (0.17 fold admission): the runtime's enforced runners withhold
+  // claim-standing events from EVERY projection's apply, including the non-authoritative display
+  // projections (`session-trace`, `subagents`, `cognitive`, `onboarding`, `sessions`) that fold
+  // these exact types. None of these types is declared authoritative by any wrapped projection
+  // (the wrapper remains the authority gate; `test/slp-authority.test.ts` pins that subset), so
+  // granting establishment here lets display rows fold without granting any authority. Emitters
+  // verified in-tree: tool.call.* and subagent.spawned are agentCoding emits (the expert agent
+  // wraps the coding program); tool.approval.requested is coding/harness; onboarding.dismissed is
+  // on agentConfig's closed recording list; the cognitive family is agent.cognitive's closed set
+  // (`src/agents/agentCognitive.ts`), plus sentinel.finding which agent.coding also emits.
+  // run.invocation and run.waiting are recorded by the runtime executor for runs of ANY agent
+  // (the run's agent is the recorded producer), so every boot agent is listed.
+  "onboarding.dismissed": ["agent.config"],
+  "tool.call.started": ["agent.coding", "agent.expert"],
+  "tool.call.completed": ["agent.coding", "agent.expert"],
+  "tool.call.failed": ["agent.coding", "agent.expert"],
+  "tool.approval.requested": ["agent.coding", "agent.harness"],
+  "subagent.spawned": ["agent.coding", "agent.expert"],
+  "run.invocation": ["agent.config", "agent.coding", "agent.harness", "agent.cognitive", "agent.expert", "agent.rlm"],
+  "run.waiting": ["agent.config", "agent.coding", "agent.harness", "agent.cognitive", "agent.expert", "agent.rlm"],
+  "case.opened": ["agent.cognitive"],
+  "criterion.frozen": ["agent.cognitive"],
+  "world.baseline.frozen": ["agent.cognitive"],
+  "world.candidate.frozen": ["agent.cognitive"],
+  "world.candidate.rejected": ["agent.cognitive"],
+  "world.settled": ["agent.cognitive"],
+  "verification.observed": ["agent.cognitive"],
+  "sentinel.finding": ["agent.cognitive", "agent.coding"],
+  "experiment.round.completed": ["agent.cognitive"],
+  "method.recommended": ["agent.cognitive"],
+  "method.accepted": ["agent.cognitive"],
+  "ui.focus.proposed": ["agent.cognitive"],
   "session.harness.bound": ["agent.config"],
   "workbench.checkout.bound": ["agent.config"],
   "workbench.checkout.removed": ["agent.config"],
