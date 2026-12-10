@@ -1,6 +1,6 @@
 // Capability runtime T4a (§7.2, G8): the ONE safe-mode module. Safe mode is derived, never stored as a flag:
 //   - the boot exclusion read folds the durable safe-mode events once, BEFORE any render or mount, into a branded
-//     SafeModeRead that only this module can mint; render (FragmentSlot) and mount (mountBundleHandlers) take it as a
+//     SafeModeRead that only this module can mint; render (the safe-mode banner) and mount (mountBundleHandlers) take it as a
 //     parameter, so neither can run without it;
 //   - safe mode holds while a core violation is unresolved, or while two boots with the same extension set failed
 //     (attempted, never ready); only the operator-only `workbench.safemode.cleared` lifts it;

@@ -35,7 +35,6 @@ import {
 } from "../src/settlement/sxrSigning.ts";
 import { buildCriterionObservationCandidate, predictedObservationId, SxrIngestCli, sxrIngestFromEnv } from "../src/settlement/sxrIngest.ts";
 import { numericAttemptFor } from "../src/settlement/criterionChain.ts";
-import { SettlementCard } from "../src/ui/SettlementCard.tsx";
 import { liveSettlementTest, until, gitWorkspace } from "./liveSettlement.ts";
 import { LOCAL_OPERATOR } from "../src/server.ts";
 import { bootAimock } from "./helpers.ts";
@@ -843,29 +842,31 @@ describe("#215 fixture: approved criterion runs contained, settles from SEA's de
   }, 30_000);
 });
 
-describe("#215 fixture: SettlementCard renders the criterion block from the settlement payload", () => {
-  test("SEA accepted / inconclusive-with-reason both render with attempt and observation links", () => {
-    const accepted = createElement(SettlementCard, {
-      operations: [{
-        runId: "run-215-1", operationId: "op-215-1", capability: "tool.edit", status: "settled", final: true,
-        criterionBasis: "sea-decision", attemptId: "attempt-run-215-1", observationId: "interaction:abc123",
-        criterionDecision: { outcome: "accepted", reasons: ["criterion satisfied on qualified evidence"] },
-      }] as never,
-    });
-    const html = renderToStaticMarkup(accepted);
-    expect(html).toContain("Criterion settled");
+describe("#219 fixture: criterion surfaces render the settlement criterion block in-stream", () => {
+  test("SEA accepted / inconclusive-with-reason both render with attempt and observation links", async () => {
+    const { criterionSurface } = await import("../src/workbench/conversationProjection.ts");
+    const { SharedSurface } = await import("../src/ui/SharedSurface.tsx");
+    const base = {
+      scope: "task" as const, taskId: "task-215", requiredCriteria: [], dispositions: [], acceptedNotSettled: false,
+      assertions: [], historical: [], localSettlements: [], history: [], unjoined: [], facts: [],
+    };
+    const accepted = criterionSurface({ taskId: "task-215", criterion: {
+      criterionId: "crit-215", kind: "test", required: true, rung: "Settled", settled: true, verified: true,
+      basis: { attemptId: "attempt-run-215-1", observationId: "interaction:abc123" }, assertions: [], humanAssertions: [],
+    } });
+    const html = renderToStaticMarkup(createElement(SharedSurface, { surface: accepted }));
+    expect(html).toContain("settled");
     expect(html).toContain("attempt-run-215-1");
     expect(html).toContain("interaction:abc123");
 
-    const unsettled = createElement(SettlementCard, {
-      operations: [{
-        runId: "run-215-1", operationId: "op-215-1", capability: "tool.edit", status: "settled", final: true,
-        criterionBasis: "sea-decision", attemptId: "attempt-run-215-1", observationId: "interaction:def456",
-        criterionDecision: { outcome: "inconclusive", reasons: ["missing_containment_showing"] },
-      }] as never,
-    });
-    const html2 = renderToStaticMarkup(unsettled);
-    expect(html2).toContain("Criterion unsettled");
+    const unsettled = criterionSurface({ taskId: "task-215", criterion: {
+      criterionId: "crit-215", kind: "test", required: true, rung: "Observed", settled: false, verified: false,
+      exit: { kind: "Inconclusive", reason: "missing_containment_showing" },
+      basis: { attemptId: "attempt-run-215-1", observationId: "interaction:def456" }, assertions: [], humanAssertions: [],
+    } });
+    void base;
+    const html2 = renderToStaticMarkup(createElement(SharedSurface, { surface: unsettled }));
+    expect(html2).toContain("inconclusive");
     expect(html2).toContain("missing_containment_showing");
     expect(html2).toContain("interaction:def456");
   });

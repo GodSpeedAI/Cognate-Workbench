@@ -4,7 +4,6 @@ import { worldManifest, worldHash, foldLineage, checkPromotion, diffManifests, W
 import { freezeCriterion, criterionIntact, reviseCriterion, observe } from "../src/cognitive/criterion.ts";
 import { createMediationHost, TrustedSubchainRecursion, TierEscalation, type MediationEvent, type Outcome } from "../src/cognitive/mediation.ts";
 import { sentinel, userToyMod, type Finding } from "../src/cognitive/sentinel.ts";
-import { validateSurface, SurfaceError, surfaceVisible } from "../src/cognitive/surface.ts";
 import { resolveAffordances, capabilityNeighborhood, type PossibleOperation } from "../src/cognitive/affordance.ts";
 import { deriveCase, reality, realityOfCheck, CASE_EVENTS } from "../src/cognitive/case.ts";
 import { searchEligibility, judgeRound, foldSearch, type ExperimentRound } from "../src/cognitive/experiment.ts";
@@ -206,26 +205,6 @@ describe("sentinel", () => {
   });
 });
 
-describe("surface grammar", () => {
-  const good = { id: "s", title: "t", intent: "decide", purpose: "p", lifetime: "until-settled", provenance: { source: "risk-preflight" }, blocks: [
-    { type: "callout", tone: "warn", title: "x" },
-    { type: "preflight", title: "FS", target: "./generated", impact: [{ key: "files", value: "183" }], authority: "human-approval-required", actions: [{ id: "allow", label: "Allow once" }] },
-    { type: "timeline", entries: [{ position: 1, kind: "a", label: "a" }, { position: 2, kind: "b", label: "b" }] },
-  ] };
-  test("accepts the closed grammar", () => expect(validateSurface(good).blocks).toHaveLength(3));
-  test("rejects arbitrary UI, unknown keys and disordered timelines", () => {
-    expect(() => validateSurface({ ...good, blocks: [{ type: "html", html: "<b>" }] })).toThrow(SurfaceError);
-    expect(() => validateSurface({ ...good, blocks: [{ type: "callout", tone: "info", title: "x", jsx: "<A/>" }] })).toThrow(SurfaceError);
-    expect(() => validateSurface({ ...good, blocks: [{ type: "timeline", entries: [{ position: 2, kind: "a", label: "a" }, { position: 1, kind: "b", label: "b" }] }] })).toThrow(/order/);
-    expect(() => validateSurface({ ...good, onClick: "x" })).toThrow(SurfaceError);
-  });
-  test("lifetime: recedes when settled", () => {
-    const s = validateSurface(good);
-    expect(surfaceVisible(s, { conditionLive: true, settled: false })).toBe(true);
-    expect(surfaceVisible(s, { conditionLive: true, settled: true })).toBe(false);
-  });
-});
-
 const ops: PossibleOperation[] = [
   { id: "run-tests", label: "Run affected tests", purpose: "behavioral evidence", advances: "verification", capability: "tool.bash", requires: ["candidate.exists"], produces: ["verification.ran"], priority: 5 },
   { id: "review", label: "Independent review", purpose: "p", advances: "settlement", requires: ["verification.ran"], produces: ["review.done"] },
@@ -338,7 +317,7 @@ describe("bounded search and method review", () => {
 });
 
 import { liveVerify } from "../src/cognitive/liveverify.ts";
-import { classifyDestructive, composePreflight } from "../src/cognitive/preflight.ts";
+import { classifyDestructive, preflightEnvelope } from "../src/cognitive/preflight.ts";
 
 describe("LiveVerify mediator", () => {
   const fakeTimers = () => {
@@ -385,8 +364,11 @@ describe("RiskPreflight classification", () => {
     expect(classifyDestructive("rm -r a b")?.targets).toEqual(["a", "b"]);
     expect(classifyDestructive("rm file.txt")).toBeUndefined();
     expect(classifyDestructive("ls -la")).toBeUndefined();
-    const s = composePreflight({ command: "rm -rf ./generated", target: "./generated", impact: { files: 183, uncommitted: 2, recovery: "rebuild generated output" }, toolCallId: "T91", caseId: "C17" });
-    expect(s.blocks[0]).toMatchObject({ type: "preflight", authority: "human-approval-required" });
-    expect(s.relatedCase).toBe("C17");
+    const s = preflightEnvelope({ command: "rm -rf ./generated", target: "./generated", impact: { files: 183, uncommitted: 2, recovery: "rebuild generated output" }, toolCallId: "T91", caseId: "C17" });
+    expect(s.schemaVersion).toBe("cognate.surface/2");
+    expect(s.surfaceId).toBe("preflight:T91");
+    expect(s.blocks[0]).toMatchObject({ kind: "callout", tone: "warning" });
+    expect(JSON.stringify(s.blocks)).toContain("human approval required");
+    expect(s.operations.map((o) => o.id)).toEqual(["allow", "revise", "decline"]);
   });
 });

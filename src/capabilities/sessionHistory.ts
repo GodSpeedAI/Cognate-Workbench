@@ -39,7 +39,7 @@ export function sessionHistoryComponent(getService: () => RuntimeService, semant
         // reference/observations/aria's "0 tools -> 1 step" rule). Since history discards the live
         // `ToolEntry[]`, re-derive the same count from this run's own recorded `tool.call.started`
         // events instead of leaving it unset (which rendered "0 steps").
-        const messages: (ModelMessage & { readonly stepCount?: number; readonly eventIds?: readonly string[] })[] = [];
+        const messages: (ModelMessage & { readonly stepCount?: number; readonly eventIds?: readonly string[]; readonly anchorPosition?: number })[] = [];
         // Event ids are for the UI's deep links only (`includeEventIds`); the model context never carries them.
         const withIds = input.includeEventIds === true;
         for (const run of runs) {
@@ -48,16 +48,32 @@ export function sessionHistoryComponent(getService: () => RuntimeService, semant
           const completedText = run.status === "completed" ? (run.output as { readonly text?: string })?.text : undefined;
           let toolCallCount = 0;
           const eventIds: string[] = [];
+          // Per-message anchor positions (#219 review): the user message anchors at the turn's
+          // first event and the assistant message at its completion event — never the run-wide
+          // span both messages share via eventIds. Preserved on the message itself so ordering
+          // survives conversation-record retention.
+          let firstPosition: number | undefined;
+          let turnPosition: number | undefined;
+          let completedPosition: number | undefined;
+          let lastPosition: number | undefined;
           if (withIds || typeof completedText === "string") {
             for await (const event of service.events(caller, { runId: run.runId })) {
               if (event.eventType === "tool.call.started") toolCallCount += 1;
-              if (withIds) eventIds.push(event.eventId);
+              if (withIds) {
+                eventIds.push(event.eventId);
+                if (typeof event.position === "number") {
+                  firstPosition ??= event.position;
+                  lastPosition = event.position;
+                  if (event.eventType === "session.turn.started") turnPosition = event.position;
+                  if (event.eventType === "message.completed") completedPosition = event.position;
+                }
+              }
             }
           }
           const ids = withIds ? { eventIds } : {};
           const runInput = run.input as { readonly message?: string };
-          if (typeof runInput?.message === "string") messages.push({ role: "user", content: runInput.message, ...ids });
-          if (typeof completedText === "string") messages.push({ role: "assistant", content: completedText, stepCount: toolCallCount + 1, ...ids });
+          if (typeof runInput?.message === "string") messages.push({ role: "user", content: runInput.message, ...ids, ...(withIds && (turnPosition ?? firstPosition) !== undefined ? { anchorPosition: turnPosition ?? firstPosition } : {}) });
+          if (typeof completedText === "string") messages.push({ role: "assistant", content: completedText, stepCount: toolCallCount + 1, ...ids, ...(withIds && (completedPosition ?? lastPosition) !== undefined ? { anchorPosition: completedPosition ?? lastPosition } : {}) });
           const children = subagentRows
             .filter((r) => r.key.startsWith(`${run.runId}/`))
             .map((r) => r.value as unknown as SubagentRow)

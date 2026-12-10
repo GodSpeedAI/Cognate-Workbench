@@ -178,8 +178,8 @@ describe("E2E cognitive console", () => {
         const text = await card.innerText();
         expect(text).toContain("FILESYSTEM CHANGE");
         expect(text).toContain("rm -rf generated");
-        expect(text).toMatch(/Files\s*3/);
-        expect(text).toMatch(/Uncommitted\s*2/);
+        expect(text).toMatch(/Files:\s*3/);
+        expect(text).toMatch(/Uncommitted:\s*2/);
         expect(text).toContain("human approval required");
         expect(await readdir(repo)).toContain("generated"); // nothing ran before the human decided
         // The card renders from `tool.approval.requested`, a beat before `continuation.opened`; a human

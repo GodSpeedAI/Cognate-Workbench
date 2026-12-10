@@ -29,11 +29,10 @@ import type { PossibleOperation } from "../cognitive/affordance.ts";
 import { createMediationHost, type MediatorSpec, type Outcome } from "../cognitive/mediation.ts";
 import { sentinel, type Finding } from "../cognitive/sentinel.ts";
 import { classifyDestructive, riskPreflight, type Impact } from "../cognitive/preflight.ts";
-import type { Surface } from "../cognitive/surface.ts";
-import { validateSurface } from "../cognitive/surface.ts";
+import type { SurfaceEnvelope } from "@godspeedai/cognate-ui-astryx";
 import { judgeRound, searchEligibility, foldSearch, type ExperimentRound } from "../cognitive/experiment.ts";
 import { acceptMethod, recommendFromRounds } from "../cognitive/method.ts";
-import { contextOf, createFocusStore, parseRef, surfaceFor, authenticatedFocusActor, type FocusContext, type FocusActor, type FocusProposal, type SemanticOp } from "../cognitive/focus.ts";
+import { contextOf, createFocusStore, parseRef, envelopeFor, authenticatedFocusActor, type FocusContext, type FocusActor, type FocusProposal, type SemanticOp } from "../cognitive/focus.ts";
 import { LOCAL_SETTLEMENT } from "../settlement/provenance.ts";
 import { requireOperator } from "../workbench/operatorGuard.ts";
 
@@ -101,7 +100,7 @@ export function cognitiveComponent(options: CognitiveOptions): Component {
   // Ephemeral attention bridge: the page publishes the human's FocusContext; an agent may ask the
   // page to render a Surface. In-memory by design — never an event, lost on restart, never truth.
   const focusStore = createFocusStore();
-  let pendingRequests: { readonly id: string; readonly surface: Surface; readonly focus?: string }[] = [];
+  let pendingRequests: { readonly id: string; readonly surface: SurfaceEnvelope }[] = [];
 
   async function record(eventType: string, payload: Record<string, unknown>): Promise<void> {
     const service = options.getService();
@@ -313,8 +312,8 @@ export function cognitiveComponent(options: CognitiveOptions): Component {
       // Operator attention (Q10/Q31). Only the operator's own act moves focus; an agent or
       // page-mediated principal may propose one. The guard is the same identity boundary approvals
       // use, and its refusal names the runtime-authenticated origin, which survives the transport.
-      const queueSurface = (surface: Surface): void => {
-        pendingRequests = [...pendingRequests.filter((r) => r.id !== surface.id), { id: surface.id, surface }];
+      const queueEnvelope = (surface: SurfaceEnvelope): void => {
+        pendingRequests = [...pendingRequests.filter((r) => r.id !== surface.surfaceId), { id: surface.surfaceId, surface }];
       };
       const recordProposal = async (ctx: HandlerContext, proposal: FocusProposal): Promise<void> => {
         // Record the proposal durably, attributed to the cognitive recorder. On the client
@@ -343,7 +342,7 @@ export function cognitiveComponent(options: CognitiveOptions): Component {
       }));
 
       fiber.provide(contract("ui.request"), withCtx(async (i: { op: "inspect" | "timeline" | "compare" | "focus"; ref?: string; left?: string; right?: string; origin?: FocusActor }, ctx) => {
-        // Representation request only: builds a Surface from recorded facts and queues it for the
+        // Representation request only: builds a shared envelope from recorded facts and queues it for the
         // page. No mutation of case, lineage, criterion or evidence is possible through this path.
         const f = focusStore.get();
         const need = (r: string | undefined): any => (r && parseRef(r) ? r : f?.ref);
@@ -356,22 +355,20 @@ export function cognitiveComponent(options: CognitiveOptions): Component {
           const proposal = focusStore.propose({ ref: i.ref as FocusProposal["ref"], ...(f?.caseId ? { caseId: f.caseId } : {}), actor: authenticatedFocusActor(ctx), proposedBy: ctx.actor.id, at: new Date().toISOString(), status: "proposed" });
           await recordProposal(ctx, proposal);
           // Salient, governed-event warning: recorded and visible, but focus never moves.
-          queueSurface(validateSurface({
-            id: `ui:focus-proposal:${proposal.ref}`,
-            title: "Focus unchanged",
-            intent: "monitor",
-            purpose: `${proposal.actor} proposed focusing ${proposal.ref}; the operator's focus is unchanged.`,
-            lifetime: "session",
-            provenance: { source: "ui.focus.proposal" },
-            ...(proposal.caseId ? { relatedCase: proposal.caseId } : {}),
-            blocks: [{ type: "callout", tone: "warn", title: `Focus unchanged — ${proposal.actor} proposed ${proposal.ref}`, text: "Only your own selection moves focus. The proposal was recorded." }],
-          }));
+          queueEnvelope({
+            schemaVersion: "cognate.surface/2",
+            surfaceId: `ui:focus-proposal:${proposal.ref}`,
+            owner: "workbench",
+            references: [],
+            blocks: [{ kind: "callout", tone: "warning", text: `Focus unchanged \u2014 ${proposal.actor} proposed ${proposal.ref}: Only your own selection moves focus. The proposal was recorded.` }],
+            operations: [],
+          });
           return { status: "proposed", ref: proposal.ref, actor: proposal.actor } as unknown as Json;
         }
         const op: SemanticOp = i.op === "compare" ? { op: "compare", left: need(i.left), right: need(i.right) } : { op: i.op, ref: need(i.ref) };
-        const surface = surfaceFor(op, env, f?.caseId);
-        queueSurface(surface);
-        return { requested: surface.id };
+        const surface = envelopeFor(op, env, f?.caseId);
+        queueEnvelope(surface);
+        return { requested: surface.surfaceId };
       }));
 
       fiber.provide(contract("ui.pending"), withCtx(async () => {
@@ -467,7 +464,7 @@ export function cognitiveComponent(options: CognitiveOptions): Component {
           // Shadow-safe core: a pure classification, no side effects.
           (event): Outcome => ({ ok: true, value: { approvalRequired: classifyDestructive(String((event.input as { command?: string }).command ?? "")) !== undefined } }),
         );
-        const value = outcome.ok ? (outcome.value as { approvalRequired: boolean; surface?: Surface }) : { approvalRequired: true };
+        const value = outcome.ok ? (outcome.value as { approvalRequired: boolean; surface?: SurfaceEnvelope }) : { approvalRequired: true };
         return { approvalRequired: value.approvalRequired, ...(value.surface ? { surface: value.surface as unknown as Json } : {}), findings: findings as unknown as Json, trace: trace as unknown as Json, denied: !outcome.ok };
       }));
     },

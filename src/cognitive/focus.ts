@@ -1,13 +1,13 @@
 // Shared attention. The human's selection becomes a small, ephemeral FocusContext keyed by stable
 // semantic refs (never CSS/DOM paths). `contextOf` derives the focused neighbourhood from
-// authoritative events; `surfaceFor` is the one semantic operation behind human click, WebMCP agent
+// authoritative events; `envelopeFor` is the one semantic operation behind human click, WebMCP agent
 // call and internal action. Nothing here mutates durable state, and `planInvoke` only *describes*
 // the Cognate capability a consequential follow-up must travel through (policy -> mediation ->
 // continuation); focus never confers authority.
 import { diffManifests, foldLineage, type WorldManifest } from "./world.ts";
 import { CASE_EVENTS, deriveCase, type CaseContext, type CaseEvent } from "./case.ts";
 import { shortHash } from "./canonical.ts";
-import { validateSurface, type Block, type Surface } from "./surface.ts";
+import type { SurfaceBlock, SurfaceEnvelope } from "@godspeedai/cognate-ui-astryx";
 
 export const REF_KINDS = ["case", "world", "candidate", "evidence", "affordance", "experiment", "tool-call", "surface", "artifact"] as const;
 export type RefKind = (typeof REF_KINDS)[number];
@@ -168,31 +168,43 @@ export type SemanticOp =
 const manifestOf = (events: readonly CaseEvent[], hash: string): WorldManifest | undefined => foldLineage(events).worlds.get(hash)?.manifest;
 const bare = (ref: SemanticRef) => parseRef(ref)?.id ?? "";
 
-/** Read-only: builds a Surface from recorded facts. It never writes, so inspecting changes no truth. */
-export function surfaceFor(op: SemanticOp, env: FocusEnv, caseId?: string): Surface {
+/** Read-only: builds a shared-contract envelope from recorded facts. It never writes, so
+ *  inspecting changes no truth. (The legacy local grammar was retired in #219; this builder
+ *  emits `cognate.surface/2` envelopes directly.) */
+export function envelopeFor(op: SemanticOp, env: FocusEnv, caseId?: string): SurfaceEnvelope {
   const events = env.events;
-  const provenance = { source: `ui.${op.op}` };
-  const base = { id: `ui:${op.op}:${op.op === "compare" ? `${op.left}|${op.right}` : op.ref}`, lifetime: "session" as const, provenance, ...(caseId ? { relatedCase: caseId } : {}) };
+  const surfaceId = `ui:${op.op}:${op.op === "compare" ? `${op.left}|${op.right}` : op.ref}`;
+  const base = { schemaVersion: "cognate.surface/2", surfaceId, owner: "workbench", references: [] as const, operations: [] as const };
   if (op.op === "compare") {
     const a = manifestOf(events, bare(op.left));
     const b = manifestOf(events, bare(op.right));
     const diff = a && b ? diffManifests(a, b) : [];
-    const side = (label: string, ref: SemanticRef) => ({ label, hash: bare(ref), items: diff.map((d) => ({ key: d.key, value: (ref === op.left ? d.before : d.after) ?? "—" })) });
-    return validateSurface({ ...base, title: "Compare", intent: "compare", purpose: "What differs between these two worlds?", blocks: [{ type: "compare", left: side("A", op.left), right: side("B", op.right) }] });
+    const entries = [
+      { key: "A label", value: `A ${bare(op.left)}` },
+      ...diff.map((d) => ({ key: `A ${d.key}`, value: d.before ?? "\u2014" })),
+      { key: "B label", value: `B ${bare(op.right)}` },
+      ...diff.map((d) => ({ key: `B ${d.key}`, value: d.after ?? "\u2014" })),
+    ];
+    const blocks: SurfaceBlock[] = [{ kind: "keyValues", entries }];
+    return { ...base, blocks };
   }
   if (op.op === "timeline") {
     const consequential = new Set(["case.opened", "world.baseline.frozen", "world.candidate.frozen", "world.candidate.rejected", "world.settled", "tool.approval.requested", "tool.approval.decided", "sentinel.finding", CASE_EVENTS.verification, "criterion.frozen"]);
-    const entries = [...events].filter((e) => consequential.has(e.eventType) && (!caseId || (e.payload as any).caseId === undefined || (e.payload as any).caseId === caseId)).sort((x, y) => x.position - y.position).map((e) => {
-      const p = e.payload as Record<string, any>;
-      const label = e.eventType === CASE_EVENTS.verification ? `${p.checkId} ${p.passed ? "passed" : "FAILED"}` : e.eventType;
-      const hash = p.candidateWorldHash ?? p.candidateHash ?? p.worldHash;
-      return { position: e.position, kind: e.eventType, label, ...(hash ? { hash: shortHash(String(hash)) } : {}) };
+    const lines = [...events].filter((e) => consequential.has(e.eventType) && (!caseId || (e.payload as any).caseId === undefined || (e.payload as any).caseId === caseId)).sort((x, y) => x.position - y.position).map((e) => {
+      const pl = e.payload as Record<string, any>;
+      const label = e.eventType === CASE_EVENTS.verification ? `${pl.checkId} ${pl.passed ? "passed" : "FAILED"}` : e.eventType;
+      const hash = pl.candidateWorldHash ?? pl.candidateHash ?? pl.worldHash;
+      return `#${e.position} ${label}${hash ? ` ${shortHash(String(hash))}` : ""}`;
     });
-    return validateSurface({ ...base, title: "Timeline", intent: "inspect", purpose: "What happened, in what consequential order?", blocks: [{ type: "timeline", entries }] });
+    const blocks: SurfaceBlock[] = [{ kind: "text", text: lines.join("\n") }];
+    return { ...base, blocks };
   }
   const n = contextOf({ ref: op.ref, ...(caseId ? { caseId } : {}) }, env);
-  const blocks: Block[] = [{ type: "entity", label: n?.focused ?? op.ref, fields: [{ key: "meaning", value: n?.meaning ?? "unknown" }, ...Object.entries(n?.recorded ?? {}).map(([k, v]) => ({ key: k, value: String(v) }))] }];
-  return validateSurface({ ...base, title: "Inspect", intent: "inspect", purpose: `What is ${op.ref}?`, blocks });
+  const blocks: SurfaceBlock[] = [
+    { kind: "text", text: `Inspect ${op.ref}` },
+    { kind: "keyValues", entries: [{ key: "meaning", value: n?.meaning ?? "unknown" }, ...Object.entries(n?.recorded ?? {}).map(([k, v]) => ({ key: k, value: String(v) }))] },
+  ];
+  return { ...base, blocks };
 }
 
 // -- authority boundary ---------------------------------------------------------------------------

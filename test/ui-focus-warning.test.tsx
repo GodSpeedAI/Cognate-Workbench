@@ -1,8 +1,10 @@
-// The governed-event warning a focus proposal raises is shown salient (a live-region status) by the
-// one closed surface renderer. Focus never moves; the warning only makes the attempt visible.
+// The governed-event warning a focus proposal raises is shown salient by the shared trusted
+// renderer (#219): legacy material is adapted to the /2 envelope by the host wrapper, and the
+// provenance source arrives as a render-time label. Focus never moves; the warning only makes
+// the attempt visible.
 import { describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import { SurfaceView } from "../src/ui/CognitiveFrame.tsx";
+import { SharedSurface } from "../src/ui/SharedSurface.tsx";
 
 const warning = {
   id: "ui:focus-proposal:evidence:6",
@@ -15,11 +17,11 @@ const warning = {
 };
 
 describe("focus-proposal warning surface", () => {
-  test("renders as a salient live-region status with the warn tone", () => {
-    const html = renderToStaticMarkup(<SurfaceView surface={warning} />);
-    expect(html).toContain('role="status"');
-    expect(html).toContain("cf-tone-warn");
-    expect(html).toContain("Focus unchanged");
+  test("renders salient through the shared renderer + legacy adapter, with provenance as a label", () => {
+    const html = renderToStaticMarkup(<SharedSurface surface={warning} />);
+    expect(html).toContain("agent proposed evidence:6");
     expect(html).toContain("The proposal was recorded.");
+    expect(html).toContain("ui.focus.proposal");
+    expect(html).toContain("Warning");
   });
 });

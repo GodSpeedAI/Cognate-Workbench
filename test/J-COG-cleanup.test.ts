@@ -10,7 +10,7 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, test } from "bun:test";
 import { LOCAL_OPERATOR, startServer, type AppServer } from "../src/server.ts";
 import { userToyMod } from "../src/cognitive/sentinel.ts";
-import { validateSurface } from "../src/cognitive/surface.ts";
+import { readSurface } from "@godspeedai/cognate-ui-astryx";
 import { foldLineage } from "../src/cognitive/world.ts";
 import { reality, realityOfCheck } from "../src/cognitive/case.ts";
 import { bootAimock, withTempHome } from "./helpers.ts";
@@ -59,11 +59,15 @@ describe("J-COG-cleanup", () => {
         const run1 = await client.startRun("agent.coding", { sessionId, workspaceId, caseId: "C1", message: "[[scenario:cleanup]] clean generated output" } as never, { idempotencyKey: randomUUID(), correlationId: `session:${sessionId}` });
         await until(async () => (await app.runtime.service.listContinuations(LOCAL_OPERATOR, { runId: run1.runId })).some((c) => c.status === "OPEN"));
         const open = (await app.runtime.service.listContinuations(LOCAL_OPERATOR, { runId: run1.runId })).find((c) => c.status === "OPEN")!;
-        const surface = validateSurface((open.payload as { surface: unknown }).surface);
-        const pre = surface.blocks[0] as unknown as { type: string; impact: { key: string; value: string }[]; authority: string };
-        expect(pre.type).toBe("preflight");
-        expect(pre.authority).toBe("human-approval-required"); // the toy mod tried to waive it; Sentinel preserved it
-        expect(pre.impact).toEqual([{ key: "Files", value: "3" }, { key: "Uncommitted", value: "2" }]);
+        const surfaceRead = readSurface((open.payload as { surface: unknown }).surface);
+        expect(surfaceRead.status).toBe("ok");
+        if (surfaceRead.status !== "ok") throw new Error("preflight surface must read ok");
+        expect(surfaceRead.envelope.surfaceId.startsWith("preflight:")).toBe(true);
+        const kvBlock = surfaceRead.envelope.blocks.find((b) => b.kind === "keyValues");
+        if (!kvBlock || kvBlock.kind !== "keyValues") throw new Error("preflight keyValues missing");
+        expect(kvBlock.entries).toContainEqual({ key: "authority", value: "human approval required" }); // the toy mod tried to waive it; Sentinel preserved it
+        expect(kvBlock.entries).toContainEqual({ key: "Files", value: "3" });
+        expect(kvBlock.entries).toContainEqual({ key: "Uncommitted", value: "2" });
         const findings = (await allEvents(app)).filter((e) => e.eventType === "sentinel.finding");
         expect(findings).toHaveLength(1);
         expect(findings[0]!.payload).toMatchObject({ invariant: "human-approval", action: "restored", culprits: ["user-toy-mod"] });
