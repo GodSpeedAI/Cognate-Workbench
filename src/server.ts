@@ -92,6 +92,7 @@ import { sessionCreateComponent } from "./capabilities/sessionCreate.ts";
 import { sessionTaskBindComponent } from "./capabilities/sessionTaskBind.ts";
 import { taskCheckoutComponent } from "./capabilities/taskCheckout.ts";
 import { sessionTaskBindingsProjection } from "./projections/sessionTaskBindings.ts";
+import { createCriterionBindingResolver } from "./workbench/criterionBinding.ts";
 import { withEstablishmentAuthority, type Projection } from "./workbench/establishment.ts";
 import { sessionAssignmentBindingsProjection } from "./projections/sessionAssignmentBindings.ts";
 import { sessionCaseAssignmentComponent } from "./capabilities/sessionCaseAssignment.ts";
@@ -1252,6 +1253,18 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     // committed, and the runtime records each event's standing from that decision. A governed host must not run
     // unenforced — the admission check below refuses if the runtime did not take the option.
     eventAuthority: "enforce",
+    // #214: at run start the runtime asks this resolver for the approved criterion binding, from
+    // established projection rows only (session-task binding + the task's approved criterion) —
+    // never from the request. The read rides the runtime's own service under the start's
+    // authenticated caller; it starts nothing, so it cannot deadlock the start it serves. The
+    // lazy accessor covers the boot window before `serviceRef` is published.
+    criterionBindingResolver: createCriterionBindingResolver({
+      readProjection: async (caller, name) => {
+        const service = runtimeRef?.service ?? serviceRef.current;
+        if (!service) throw new Error("runtime not ready");
+        return (await service.readProjection(caller, { name })).rows;
+      },
+    }),
     // P02: with an external authority, every capability invoke and consequential action is decided by
     // SEA-Forge; escalations wait for the operator's resolution there.
     ...(externalAuthority ? { governance: { ...externalAuthority.governance, authority: externalAuthority.client } } : {}),

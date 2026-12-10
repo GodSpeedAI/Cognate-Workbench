@@ -19,7 +19,7 @@ import type { AssignmentView, Caller } from "@godspeedai/cognate-runtime-api";
 import { LOCAL_OPERATOR, startServer, type AppServer } from "../src/server.ts";
 import { approvedGateG3, approvedSlowGate, modelCallInFlight, GATE_G3_ASSIGNMENT_ID, SLOW_GATE_ASSIGNMENT_ID, standInHandoffSource } from "./handoff-fixture.ts";
 import { bootAimock, withTempHome } from "./helpers.ts";
-import { inv, seed, seedWorkspaceOnly, waitUntil } from "./wb-helpers.ts";
+import { ACCEPTANCE, createTask, inv, seed, seedWorkspaceOnly, waitUntil, wbRows } from "./wb-helpers.ts";
 
 type Handed = { readonly runId: string; readonly sessionId: string; readonly assignmentId: string };
 
@@ -65,7 +65,27 @@ describe("J-CASE-ASSIGNMENT-handoff", () => {
       try {
         const { workspaceId } = await seed(client, home, aimock.port);
         const newSession = async () => (await inv(client, "session.create", { workspaceId, requestId: randomUUID() })) as unknown as { sessionId: string };
+        // #214: a managed (caseContext) start now requires an approved criterion binding in
+        // admitted state, so each handed-off session is bound to a Task whose criterion the
+        // operator approved first. The hand-off invariants below are unchanged.
+        const governedTaskId = await createTask(app, client, workspaceId, "Governed hand-off task", { acceptance: ACCEPTANCE });
+        await inv(client, "task.criterion.approve", {
+          taskId: governedTaskId, requirementSource: "issue:test#214",
+          instrument: { identity: "instrument:json-check", revision: "rev-1", executable: "bun test", controlledInputs: [], materialUnderTest: { identity: "material:config", revision: "rev-1" } },
+        });
+        await waitUntil("criterion approved on the task row", async () => {
+          const row = (await wbRows(app)).get(`task/${governedTaskId}`) as { approvedCriterion?: { criterionId?: string } } | undefined;
+          return row?.approvedCriterion?.criterionId ? row : undefined;
+        });
+        const bindGoverned = async (sessionId: string) => {
+          await inv(client, "session.task.bind", { sessionId, taskId: governedTaskId });
+          await waitUntil("session bound to the governed task", async () => {
+            const rows = (await app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "session-task-bindings" })).rows;
+            return rows.some((r) => (r.value as { sessionId?: string; taskId?: string }).sessionId === sessionId && (r.value as { taskId?: string }).taskId === governedTaskId) || undefined;
+          });
+        };
         const { sessionId } = await newSession();
+        await bindGoverned(sessionId);
 
         // H4: the read hands the UI the approved Brief and Budget; a request that carries its own is refused.
         expect(await inv(client, "session.caseAssignment.candidates", {})).toEqual({
@@ -118,6 +138,7 @@ describe("J-CASE-ASSIGNMENT-handoff", () => {
         // retried click with the same token is not a second event), interrupt keeps the id, and
         // resume continues the same run.
         const second = await newSession();
+        await bindGoverned(second.sessionId);
         const slowHanded = (await inv(client, "session.caseAssignment.handoff", { sessionId: second.sessionId, candidateId: slow.id })) as unknown as Handed;
         const spend = { runId: slowHanded.runId, currency: "money", amount: 4, token: "spend-once" };
         const spent = await amidStreaming(() => inv(client, "assignment.spend", spend));

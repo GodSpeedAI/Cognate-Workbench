@@ -17,7 +17,7 @@ import { LOCAL_OPERATOR, startServer, type AppServer } from "../src/server.ts";
 import type { HandoffCandidate } from "../src/assignments/handoffSource.ts";
 import { approvedGateG3, approvedSlowGate, modelCallInFlight, GATE_G3_ASSIGNMENT_ID, GATE_G3_INSTRUCTION, SLOW_GATE_ASSIGNMENT_ID, SLOW_GATE_INSTRUCTION, standInHandoffSource } from "./handoff-fixture.ts";
 import { bootAimock, withTempHome } from "./helpers.ts";
-import { inv, seed, waitUntil } from "./wb-helpers.ts";
+import { ACCEPTANCE, createTask, inv, seed, waitForRow, waitUntil } from "./wb-helpers.ts";
 
 const SHOTS = join(import.meta.dir, "..", "screenshots", "workbench");
 const shot = (page: Page, name: string) => page.screenshot({ path: join(SHOTS, `${name}.png`) });
@@ -51,7 +51,27 @@ describe("E2E case assignment hand-off", () => {
       try {
         await inv(client, "onboarding.dismiss", { step: "notice" });
         await inv(client, "onboarding.dismiss", { step: "apikey" });
-        await seed(client, home, aimock.port);
+        const { workspaceId } = await seed(client, home, aimock.port);
+        // #214: a managed (caseContext) hand-off start requires an approved criterion binding in
+        // admitted state. Approve one Task up front; each journey session below is bound to it
+        // (by snapshot-diff, since the UI creates the sessions) before its hand-off.
+        const governedTaskId = await createTask(app, client, workspaceId, "Governed hand-off task", { acceptance: ACCEPTANCE });
+        await inv(client, "task.criterion.approve", {
+          taskId: governedTaskId, requirementSource: "issue:test#214",
+          instrument: { identity: "instrument:json-check", revision: "rev-1", executable: "bun test", controlledInputs: [], materialUnderTest: { identity: "material:config", revision: "rev-1" } },
+        });
+        await waitForRow(app, `task/${governedTaskId}`, (t) => !!(t as { approvedCriterion?: unknown }).approvedCriterion);
+        const knownSessionIds = async (): Promise<Set<string>> =>
+          new Set((await app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "sessions" })).rows.map((r) => r.key));
+        const bindNewSession = async (before: ReadonlySet<string>): Promise<void> => {
+          const sessionId = await waitUntil("the new session to exist", async () =>
+            [...(await knownSessionIds())].find((id) => !before.has(id)));
+          await inv(client, "session.task.bind", { sessionId, taskId: governedTaskId });
+          await waitUntil("the new session bound to the governed task", async () => {
+            const rows = (await app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "session-task-bindings" })).rows;
+            return rows.some((r) => (r.value as { sessionId?: string }).sessionId === sessionId) || undefined;
+          });
+        };
         const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
         page.on("pageerror", (error) => errors.push(error.message));
         page.on("console", (message) => {
@@ -101,8 +121,10 @@ describe("E2E case assignment hand-off", () => {
         };
 
         // ---- An unbound conversation is offered exactly what the host's source approved ----
+        const knownBeforeFirst = await knownSessionIds();
         await page.getByRole("button", { name: "New session", exact: true }).click();
         await chip.waitFor();
+        await bindNewSession(knownBeforeFirst);
         expect(await chip.getAttribute("aria-label")).toBe("Assignment: None");
         await chip.click();
         await menu().waitFor();
@@ -143,8 +165,10 @@ describe("E2E case assignment hand-off", () => {
         expect(settledView.spend.find((s) => s.currency === "money")?.spent).toBe(0);
 
         // ---- A live assignment is driven from the same control: spend, interrupt, resume ----
+        const knownBeforeSecond = await knownSessionIds();
         await page.getByRole("button", { name: "New session", exact: true }).click();
         await waitLabel("Assignment: None");
+        await bindNewSession(knownBeforeSecond);
         await chip.click();
         await menu().waitFor();
         await menu().getByRole("menuitem", { name: `Hand off ${SLOW_GATE_INSTRUCTION}` }).click();
@@ -185,8 +209,10 @@ describe("E2E case assignment hand-off", () => {
         // ---- A hand-off that resolves after the operator changed session leaves the active session alone ----
         // The request is held in the browser while the operator opens another new session; the run it opened
         // is bound to the originating session, and must not be followed into this one.
+        const knownBeforeThird = await knownSessionIds();
         await page.getByRole("button", { name: "New session", exact: true }).click();
         await waitLabel("Assignment: None");
+        await bindNewSession(knownBeforeThird);
         await chip.click();
         await menu().waitFor();
         let release: () => void = () => undefined;
