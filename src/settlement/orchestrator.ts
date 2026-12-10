@@ -345,6 +345,12 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
         attemptId: selBinding.attempt_id, invocationId: selBinding.invocation_id, observationId,
         showingId: showingSaved?.id ?? null, timedOut: evidence.timedOut === true,
         exitCode: evidence.exitCode as Json,
+        // #217 Q5: the measured-material identity/revision the chain presented (already
+        // computed for `buildCriterionEvidenceChain`), persisted on the record so the
+        // outcome fold can bind settlement (and, by task+position, disposition) to the
+        // exact material revision judged (#43) without replaying the chain.
+        materialUnderTest: { identity: view.materialUnderTest.identity, revision: view.materialUnderTest.revision },
+        measuredMaterial: { identity: view.materialUnderTest.identity, revision: view.materialUnderTest.revision },
       };
       const priorCriterion = priorSettlements.find((p) => typeof p.criterionBasis === "string" && p.criterionBasis !== "local-refusal");
       const results: { type: string; payload: Json }[] = [];

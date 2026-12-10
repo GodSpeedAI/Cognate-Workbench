@@ -5,7 +5,7 @@
 Bun/TSX React components for the Workbench cockpit: tasks (contract, done ladder, evidence
 ledger, worker return, review gate, authority, economics), workflow graph and node inspector,
 capability lifecycle list, and automations. `Workbench.tsx` is the assembler — data comes from
-the public `workbench` projection (read via `./data.ts` hooks), every decision goes through a
+the public `workbench` projection and the `task-outcomes` ladder fold (read via `./data.ts` hooks), every decision goes through a
 named capability (validated server side), and each surface is a pure component. Developer UX
 rules for every component here are in `./UX.md` (preserve this document; it extends
 `DESIGN.md` and `PRODUCT.md` at the repo root). Styling lives in the sibling `.css` files
@@ -21,7 +21,7 @@ outside this directory in `src/workbench/*.ts` (`authority`, `contract`, `econom
   `./Workbench.tsx:useBindableTasks` — the chat composer's bindable-task hook. Internal (not
   exported): `TasksTab`, `TaskDetail`, `NewTaskForm`, `WorkflowsTab`, `CapabilitiesTab`,
   `AutomationsTab`, `MoveTaskControl`, `useEvidenceByTask`, `useSessionsBoundToTask`.
-- `./data.ts` — data access layer: `./data.ts:useWbRows`, `./data.ts:useWbRow`,
+- `./data.ts` — data access layer: `./data.ts:useWbRows`, `./data.ts:useWbRow`, `./data.ts:useOutcomeRows`, `./data.ts:useOutcomeRow`,
   `./data.ts:useWorkbenchActions`, `./data.ts:errorText`, `./data.ts:WbRow`,
   `./data.ts:Notice`.
 - `./ComposerBar.tsx:ComposerBar` — task binding, focus referent and runtime strip above the
@@ -32,7 +32,7 @@ outside this directory in `src/workbench/*.ts` (`authority`, `contract`, `econom
   per-field editor; key types `./ContractBar.tsx:ContractBarProps`,
   `./ContractEditor.tsx:ContractEditorProps`.
 - `./TaskList.tsx:TaskList` (`./TaskList.tsx:TaskListProps`),
-  `./DoneLadder.tsx:DoneLadder` (`./DoneLadder.tsx:DoneLadderProps`),
+  `./DoneLadder.tsx:DoneLadder` (`./DoneLadder.tsx:DoneLadderProps` — #217 props are the fold's `rung`/`exit`/`basis` plus the accepted-not-settled override label, never a client-computed level),
   `./RuntimeStrip.tsx:RuntimeStrip` (`./RuntimeStrip.tsx:RuntimeStripProps`),
   `./LedgerPanel.tsx:LedgerPanel`, `./ReviewCard.tsx:ReviewCard`,
   `./WorkerReturnForm.tsx:WorkerReturnForm`, `./AuthorityPlane.tsx:AuthorityPlane`

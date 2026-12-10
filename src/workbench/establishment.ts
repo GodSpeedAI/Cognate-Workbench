@@ -120,6 +120,16 @@ export function withEstablishmentAuthority(
   const governed: Projection = {
     name: projection.name,
     version: `${projection.version}+${RULE_VERSION}${options.policyDigest ? `+pol-${options.policyDigest}` : ""}`,
+    // #217: an enforcing runner routes claim-standing events to `record` alone (evidence rows
+    // only, never establishment). Forward to the inner projection when it implements `record`;
+    // a projection without one keeps no `record` surface, exactly as before.
+    ...(projection.record
+      ? {
+          async record(event: StoredEvent, state: { get(key: string): Json | undefined }, standing?: string) {
+            return projection.record!(event, state, standing as never);
+          },
+        }
+      : {}),
     async apply(event: StoredEvent, state: { get(key: string): Json | undefined }, standing?: string) {
       if (!authoritative.has(event.eventType)) return projection.apply(event, state, standing as never);
       if (options.strictAuthority && !strictEstablishmentPermits(event, standing)) {

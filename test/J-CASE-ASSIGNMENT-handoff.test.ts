@@ -78,6 +78,12 @@ describe("J-CASE-ASSIGNMENT-handoff", () => {
           return row?.approvedCriterion?.criterionId ? row : undefined;
         });
         const bindGoverned = async (sessionId: string) => {
+          // session.create returns before the sessions projection folds the new row; the bind
+          // capability reads that projection and refuses unknown sessions. Wait for the row.
+          await waitUntil("session row folded", async () => {
+            const rows = (await app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "sessions" })).rows;
+            return rows.some((r) => r.key === sessionId) || undefined;
+          });
           await inv(client, "session.task.bind", { sessionId, taskId: governedTaskId });
           await waitUntil("session bound to the governed task", async () => {
             const rows = (await app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "session-task-bindings" })).rows;

@@ -95,6 +95,7 @@ import { sessionCreateComponent } from "./capabilities/sessionCreate.ts";
 import { sessionTaskBindComponent } from "./capabilities/sessionTaskBind.ts";
 import { taskCheckoutComponent } from "./capabilities/taskCheckout.ts";
 import { sessionTaskBindingsProjection } from "./projections/sessionTaskBindings.ts";
+import { outcomeProjection } from "./projections/outcome.ts";
 import { createCriterionBindingResolver } from "./workbench/criterionBinding.ts";
 import { withEstablishmentAuthority, type Projection } from "./workbench/establishment.ts";
 import { sessionAssignmentBindingsProjection } from "./projections/sessionAssignmentBindings.ts";
@@ -523,8 +524,11 @@ export const ESTABLISHING_PRODUCERS: Readonly<Record<string, readonly string[]>>
   "onboarding.dismissed": ["agent.config"],
   "tool.call.started": ["agent.coding", "agent.expert"],
   "tool.call.completed": ["agent.coding", "agent.expert"],
-  "tool.call.failed": ["agent.coding", "agent.expert"],
-  "tool.approval.requested": ["agent.coding", "agent.harness"],
+  // agent.harness emits tool.call.failed (agentHarness tool.failed); agent.expert runs the
+  // coding engine under its own id, so approval events from an Expert gate carry that producer.
+  "tool.call.failed": ["agent.coding", "agent.expert", "agent.harness"],
+  "tool.approval.requested": ["agent.coding", "agent.harness", "agent.expert"],
+  "tool.approval.decided": ["agent.coding", "agent.harness", "agent.expert"],
   "subagent.spawned": ["agent.coding", "agent.expert"],
   "run.invocation": ["agent.config", "agent.coding", "agent.harness", "agent.cognitive", "agent.expert", "agent.rlm"],
   "run.waiting": ["agent.config", "agent.coding", "agent.harness", "agent.cognitive", "agent.expert", "agent.rlm"],
@@ -583,8 +587,15 @@ export const ESTABLISHING_PRODUCERS: Readonly<Record<string, readonly string[]>>
   "workbench.evidence.recorded": ["agent.config"],
   "workbench.feedback.recorded": ["agent.config"],
   "workbench.preview.registered": ["agent.config"],
+  // #217: governed settlement records are written by the host orchestrator through the
+  // recording run (`recordWorkbenchEvents` -> `agent.config`), and the declared proof by
+  // the settlement capability through the same recording run. Without these rows they
+  // stamped `claim` and no authoritative fold could consume them.
+  "workbench.proof.declared": ["agent.config"],
   "workbench.remote.state": ["agent.config"],
   "workbench.review.decided": ["agent.config"],
+  "workbench.settlement.evidence": ["agent.config"],
+  "workbench.settlement.recorded": ["agent.config"],
   "workbench.review.requested": ["agent.config"],
   "workbench.steer.enqueued": ["agent.config"],
   "workbench.task.contract.updated": ["agent.config"],
@@ -666,8 +677,15 @@ export const RUNTIME_STAMPED_EVENT_TYPES: ReadonlySet<string> = new Set([
   "capability.uninstalled", "capability.validation_failed", "workbench.bundles.pruned",
   "workbench.capability_runtime.enabled", "workbench.preview.stopped", "workbench.safemode.boot_attempted",
   "workbench.safemode.cleared",
-  // Composed inside `run.start` from the authenticated caller and stamped the same way (Cognate #113).
+  // Composed inside `run.start` from the authenticated caller and stamped the same way (Cognate #113);
+  // `run.started` itself carries `standing: enforcement` in its metadata (runtime-bun service).
   "run.started",
+  // #217 verified under Cognate 0.19: `run.completed`/`run.failed` are appended by the executor
+  // with origin "runtime" (standing enforcement), and `run.cancelled` is composed by the service
+  // with `standing: enforcement`. No producer row: an agent emitting one through the seam is a claim.
+  "run.completed",
+  "run.failed",
+  "run.cancelled",
 ]);
 
 /** Folded, but emitted nowhere in this tree. No producer row and no recorder write, so they can never establish. */
@@ -720,6 +738,32 @@ export const PROJECTION_REGISTRY: readonly { readonly projection: Projection; re
   // SLP vertical: strict both-checks (standing + recorded establishment decision; legacy refused) and the
   // policy digest in the version, so a producer-table change rebuilds this projection.
   { projection: withEstablishmentAuthority(sessionTaskBindingsProjection, ["session.task.bound"], { strictAuthority: true, policyDigest: establishingPolicyDigest() }), public: true },
+  // #217 outcome ladder: registered NON-strict (fold-and-mark) with the policy digest, mirroring
+  // the session-task-bindings registration. Legacy rows fold as historical labelled rows only
+  // (the fold demotes them; the wrapper bumps the legacy provenance counter), claim/undefined
+  // are refused by the wrapper in `apply`, and claim assertions surface through `record()`.
+  { projection: withEstablishmentAuthority(outcomeProjection, [
+    "authority.decision.recorded",
+    "run.cancelled",
+    "run.completed",
+    "run.failed",
+    "run.invocation",
+    "run.started",
+    "session.task.bound",
+    "tool.approval.decided",
+    "tool.approval.requested",
+    "tool.call.failed",
+    "workbench.evidence.recorded",
+    "workbench.proof.declared",
+    "workbench.review.decided",
+    "workbench.review.requested",
+    "workbench.settlement.evidence",
+    "workbench.settlement.recorded",
+    "workbench.task.contract.updated",
+    "workbench.task.created",
+    "workbench.task.criterion.approved",
+    "world.settled",
+  ], { policyDigest: establishingPolicyDigest() }), public: true },
   { projection: withEstablishmentAuthority(sessionAssignmentBindingsProjection, ["run.started"]), public: true },
   { projection: withEstablishmentAuthority(sessionHarnessBindingsProjection, ["session.harness.bound", "harness.session.recorded"]), public: true },
   { projection: withEstablishmentAuthority(taskCheckoutBindingsProjection, ["workbench.checkout.bound", "workbench.checkout.removed"]), public: true },

@@ -5,11 +5,14 @@ import { useState } from "react";
 import type { EvidenceKind } from "../../workbench/types.ts";
 import type { ApprovedCriterionView } from "../../workbench/criterion.ts";
 import type { LedgerRow, LedgerGroup } from "../../workbench/ledger.ts";
+import type { CriterionOutcome } from "../../workbench/outcomeProjection.ts";
 import { MenuSelect } from "../shell/MenuSelect.tsx";
 
 interface LedgerPanelProps {
   readonly rows: readonly LedgerRow[];
   readonly groups: readonly LedgerGroup[];
+  /** #217: per-criterion ladder state from the one fold, when the outcome row is available. */
+  readonly outcomeCriteria?: readonly CriterionOutcome[];
   /** #211: the operator-approved criterion, its digest and its approver, when one was adopted. */
   readonly approvedCriterion?: ApprovedCriterionView;
   readonly locked?: boolean;
@@ -36,10 +39,13 @@ const EVIDENCE_KINDS: readonly EvidenceKind[] = [
 export function LedgerPanel({
   rows,
   groups,
+  outcomeCriteria,
   approvedCriterion,
   locked,
   onRecord,
 }: LedgerPanelProps) {
+  const outcomeFor = (criterionId: string): CriterionOutcome | undefined =>
+    outcomeCriteria?.find((c) => c.criterionId === criterionId || c.criterionId === criterionId.replace(/^crit:/, ""));
   const [formKind, setFormKind] = useState<EvidenceKind>("test");
   const [formStatus, setFormStatus] = useState<"pass" | "fail" | "pending">(
     "pending"
@@ -122,9 +128,28 @@ export function LedgerPanel({
                         {row.state === "open" && "open"}
                       </span>
                     </span>
-                    {row.assertions && row.assertions.length > 0 && (
-                      <span className="wb-muted"> · {row.assertions.length} assertion{row.assertions.length > 1 ? "s" : ""}</span>
-                    )}
+                    {(() => {
+                      const outcome = outcomeFor(row.criterionId);
+                      if (!outcome) {
+                        return row.assertions && row.assertions.length > 0 ? (
+                          <span className="wb-muted"> · {row.assertions.length} assertion{row.assertions.length > 1 ? "s" : ""}</span>
+                        ) : null;
+                      }
+                      const assertionCount = outcome.assertions.length + outcome.humanAssertions.length;
+                      return (
+                        <>
+                          <span className="wb-outcome-criterion">
+                            {" · "}
+                            {outcome.rung ?? "no rung"}
+                            {outcome.settled ? " · settled" : outcome.verified ? " · verified, not settled" : ""}
+                            {outcome.exit ? ` · ${outcome.exit.kind}` : ""}
+                          </span>
+                          {assertionCount > 0 && (
+                            <span className="wb-muted"> · {assertionCount} assertion{assertionCount > 1 ? "s" : ""}</span>
+                          )}
+                        </>
+                      );
+                    })()}
                   </td>
                 </tr>
               ))}

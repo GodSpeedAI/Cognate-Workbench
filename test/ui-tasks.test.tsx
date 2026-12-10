@@ -8,67 +8,66 @@ import { TaskList } from "../src/ui/workbench/TaskList";
 import { RuntimeStrip } from "../src/ui/workbench/RuntimeStrip";
 
 describe("DoneLadder", () => {
-  test("level: not-started reaches no stages", () => {
+  test("no rung reached renders every stage open", () => {
     const html = renderToStaticMarkup(
-      <DoneLadder level="not-started" />
+      <DoneLadder />
     );
     expect(html).toContain("How done is this task");
-    expect(html).toContain("○ Finished");
-    expect(html).toContain("○ Produced");
+    expect(html).toContain("○ Proposed");
+    expect(html).toContain("○ Disposed");
     expect(html).not.toContain('aria-current="step"');
   });
 
-  test("level: finished reaches and shows current on Finished", () => {
+  test("rung Attempted reaches through Attempted and shows current there", () => {
     const html = renderToStaticMarkup(
-      <DoneLadder level="finished" />
+      <DoneLadder rung="Attempted" />
     );
-    expect(html).toContain("✓ Finished");
-    expect(html).toContain("○ Produced");
-    expect(html).toContain("○ Tested");
+    expect(html).toContain("✓ Proposed");
+    expect(html).toContain("✓ Attempted");
+    expect(html).toContain("○ Observed");
     expect(html).toContain('aria-current="step"');
   });
 
-  test("level: produced reaches Finished and Produced, shows current on Produced", () => {
+  test("rung Settled reaches Settled but not Disposed", () => {
     const html = renderToStaticMarkup(
-      <DoneLadder level="produced" />
+      <DoneLadder rung="Settled" />
     );
-    expect(html).toContain("✓ Finished");
-    expect(html).toContain("✓ Produced");
-    expect(html).toContain("○ Tested");
-    expect(html).toContain('aria-current="step"');
+    expect(html).toContain("✓ Verified");
+    expect(html).toContain("✓ Settled");
+    expect(html).toContain("○ Disposed");
   });
 
-  test("level: ready-for-review reaches through Ready for review", () => {
+  test("rung Disposed reaches all stages", () => {
     const html = renderToStaticMarkup(
-      <DoneLadder level="ready-for-review" />
+      <DoneLadder rung="Disposed" />
     );
-    expect(html).toContain("✓ Finished");
-    expect(html).toContain("✓ Produced");
-    expect(html).toContain("✓ Tested");
-    expect(html).toContain("✓ Ready for review");
-    expect(html).toContain("○ Accepted");
-    expect(html).toContain("○ Operationalized");
+    expect(html).toContain("✓ Proposed");
+    expect(html).toContain("✓ Disposed");
   });
 
-  test("level: operationalized reaches all stages", () => {
+  test("an exit and basis render beside the rung", () => {
     const html = renderToStaticMarkup(
-      <DoneLadder level="operationalized" />
+      <DoneLadder rung="Verified" exit={{ kind: "Contradicted", reason: "qualified contradiction" }} basis="attempt att-1 · observation obs-1" />
     );
-    expect(html).toContain("✓ Finished");
-    expect(html).toContain("✓ Produced");
-    expect(html).toContain("✓ Tested");
-    expect(html).toContain("✓ Ready for review");
-    expect(html).toContain("✓ Accepted");
-    expect(html).toContain("✓ Operationalized");
+    expect(html).toContain("Contradicted: qualified contradiction");
+    expect(html).toContain("attempt att-1");
+  });
+
+  test("accepted-not-settled override label renders", () => {
+    const html = renderToStaticMarkup(
+      <DoneLadder rung="Disposed" acceptedNotSettled />
+    );
+    expect(html).toContain("accepted, not settled");
   });
 
   test("includes explanation text", () => {
     const html = renderToStaticMarkup(
-      <DoneLadder level="produced" />
+      <DoneLadder rung="Attempted" />
     );
     expect(html).toContain(
-      "Finished means the agent stopped. It does not mean the work was tested, reviewed or accepted."
+      "The rung is the highest stage established by an attributed record."
     );
+    expect(html).toContain("agent-written pass is an assertion");
   });
 });
 
@@ -96,21 +95,18 @@ describe("TaskList", () => {
         title: "Task 1",
         status: "ACCEPTED" as const,
         missing: 0,
-        doneLevel: "accepted" as const,
       },
       {
         id: "t2",
         title: "Task 2",
         status: "BACKLOG" as const,
         missing: 0,
-        doneLevel: "not-started" as const,
       },
       {
         id: "t3",
         title: "Task 3",
         status: "RUNNING" as const,
         missing: 0,
-        doneLevel: "produced" as const,
       },
     ];
 
@@ -140,7 +136,6 @@ describe("TaskList", () => {
         title: "Task with missing fields",
         status: "BRIEFING" as const,
         missing: 3,
-        doneLevel: "not-started" as const,
       },
     ];
 
@@ -162,7 +157,6 @@ describe("TaskList", () => {
         title: "Task",
         status: "BRIEFING" as const,
         missing: 1,
-        doneLevel: "not-started" as const,
       },
     ];
 
@@ -184,7 +178,6 @@ describe("TaskList", () => {
         title: "Task",
         status: "READY" as const,
         missing: 0,
-        doneLevel: "not-started" as const,
       },
     ];
 
@@ -206,14 +199,12 @@ describe("TaskList", () => {
         title: "Task 1",
         status: "READY" as const,
         missing: 0,
-        doneLevel: "not-started" as const,
       },
       {
         id: "t2",
         title: "Task 2",
         status: "READY" as const,
         missing: 0,
-        doneLevel: "not-started" as const,
       },
     ];
 
@@ -238,28 +229,24 @@ describe("TaskList", () => {
         title: "Task Running",
         status: "RUNNING" as const,
         missing: 0,
-        doneLevel: "produced" as const,
       },
       {
         id: "t2",
         title: "Task Blocked",
         status: "BLOCKED" as const,
         missing: 0,
-        doneLevel: "not-started" as const,
       },
       {
         id: "t3",
         title: "Task Accepted",
         status: "ACCEPTED" as const,
         missing: 0,
-        doneLevel: "accepted" as const,
       },
       {
         id: "t4",
         title: "Task Rework",
         status: "REWORK" as const,
         missing: 0,
-        doneLevel: "not-started" as const,
       },
     ];
 
@@ -288,7 +275,6 @@ describe("TaskList", () => {
         title: "Task",
         status: "BACKLOG" as const,
         missing: 0,
-        doneLevel: "not-started" as const,
       },
     ];
 
@@ -310,14 +296,12 @@ describe("TaskList", () => {
         title: "Task 1",
         status: "BACKLOG" as const,
         missing: 0,
-        doneLevel: "not-started" as const,
       },
       {
         id: "t2",
         title: "Task 2",
         status: "BACKLOG" as const,
         missing: 0,
-        doneLevel: "not-started" as const,
       },
     ];
 
@@ -339,7 +323,6 @@ describe("TaskList", () => {
         title: "Task",
         status: "READY" as const,
         missing: 0,
-        doneLevel: "not-started" as const,
       },
     ];
 
