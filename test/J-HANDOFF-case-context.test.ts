@@ -28,6 +28,16 @@ const approvedTaskId = async (app: ExpertTestApp): Promise<string> => {
     title: "Handoff task", workspaceId: app.workspaceId,
     contract: { acceptance: [{ id: "ac-1", kind: "test", description: "case explored", required: true }] },
   })) as { taskId: string };
+  // task.create's recording run commits before the invoke returns, but the workbench
+  // projection fold is async — on the Postgres-backed CI shard the approve below raced
+  // it ("unknown task"). Wait for the row, as the SLP vertical does.
+  const rowDeadline = Date.now() + 8_000;
+  for (;;) {
+    const rows = (await app.app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "workbench" })).rows;
+    if (rows.some((r) => r.key === `task/${taskId}`)) break;
+    if (Date.now() > rowDeadline) throw new Error("timed out waiting for the task row fold");
+    await Bun.sleep(15);
+  }
   await invoke(app, "task.criterion.approve", {
     taskId, requirementSource: "issue:test#119",
     instrument: { identity: "instrument:json-check", revision: "rev-1", executable: "bun", controlledInputs: ["test"], materialUnderTest: { identity: "material:case", revision: "rev-1" } },
