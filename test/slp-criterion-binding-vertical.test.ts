@@ -404,7 +404,40 @@ describe("#214: expert-assignment resolution at the resolver seam", () => {
     expect(await resolver({ ...base, correlationId: "expert:a-2:1" })).toBeUndefined();
     expect(await resolver({ ...base, correlationId: "expert:missing:1" })).toBeUndefined();
     expect(await resolver({ ...base, correlationId: "unrelated:corr" })).toBeUndefined();
-  });
+  }, 30_000);
+
+  test("a managed start polls briefly for a just-committed assignment fold; a standalone start never polls", async () => {
+    const approval = approveView("t-expert");
+    let expertsReads = 0;
+    const readers = {
+      readProjection: async (_caller: Caller, name: string) => {
+        if (name === "experts") {
+          expertsReads++;
+          // Simulate projection lag: the assignment row lands only after a few reads.
+          return expertsReads <= 4 ? [] : [{ key: "current", value: { assignments: { "a-9": { id: "a-9", taskId: "t-expert", workspaceId: "w1" } } } }];
+        }
+        if (name === "workbench") return [{ key: "task/t-expert", value: { workspaceId: "w1", approvedCriterion: approval.view } }];
+        return [];
+      },
+    };
+    const resolver = createCriterionBindingResolver(readers);
+    const managed = await resolver({ caller: operator, agent: "wb-agent:builder", runId: "run-lag", correlationId: "expert:a-9:1", caseContext: CASE });
+    expect(managed?.governing_context).toBe("expert:a-9");
+    expect(expertsReads).toBeGreaterThan(1);
+
+    // Standalone (no caseContext): one read, immediate undefined — interactive turns never wait.
+    expertsReads = 0;
+    const emptyReaders = {
+      readProjection: async (_caller: Caller, name: string) => {
+        if (name === "experts") expertsReads++;
+        return [];
+      },
+    };
+    const started = Date.now();
+    expect(await createCriterionBindingResolver(emptyReaders)({ caller: operator, agent: "agent.coding", runId: "run-plain", correlationId: "expert:a-9:1" })).toBeUndefined();
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(expertsReads).toBe(1);
+  }, 30_000);
 });
 
 describe("#214: the booted server supplies the resolver (and consumes the row-8 guard)", () => {

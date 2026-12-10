@@ -131,7 +131,7 @@ export function createCriterionBindingResolver(readers: CriterionBindingReaders)
     const taskRow = taskRows.find((r) => r.key === `task/${state.taskId}`)?.value as EstablishedState["taskRow"] | undefined;
     return taskRow ? bindingFromEstablishedState({ ...state, taskRow }, request.caseContext) : undefined;
   };
-  return async (request: CriterionBindingRequest) => {
+  const attempt = async (request: CriterionBindingRequest): Promise<ApprovedCriterionBinding | undefined> => {
     const sessionId = sessionIdFromCorrelation(request.correlationId);
     if (sessionId) {
       const bindingRows = await readers.readProjection(request.caller, "session-task-bindings");
@@ -169,5 +169,25 @@ export function createCriterionBindingResolver(readers: CriterionBindingReaders)
       taskId,
       governingContext: `expert:${assignmentId}`,
     });
+  };
+  return async (request) => {
+    const resolved = await attempt(request);
+    if (resolved || !request.caseContext) return resolved;
+    // Only correlations this resolver can ever bind poll; anything else is a plain undefined.
+    if (!sessionIdFromCorrelation(request.correlationId) && !expertAssignmentIdFromCorrelation(request.correlationId)) return undefined;
+    // Managed start: the runtime will refuse this start outright if we return undefined, but the
+    // rows we read are projection folds — a bind/approve/assignment committed moments ago (the
+    // operator's capability call, the experts bridge's assignment write) may not have folded yet
+    // (observed on the Postgres-backed CI shard: the fold lagged the expert bridge's start).
+    // Poll briefly for the fold to land before answering "no approved binding"; a genuinely
+    // unapproved managed start pays this one bounded wait and then refuses as designed.
+    // Standalone starts never poll: their answer is one read, so interactive turns stay fast.
+    const deadline = Date.now() + 3_000;
+    for (;;) {
+      const again = await attempt(request);
+      if (again) return again;
+      if (Date.now() >= deadline) return undefined;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
   };
 }
