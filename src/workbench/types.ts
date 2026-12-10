@@ -201,6 +201,9 @@ export const WORKBENCH_EVENTS = [
   "workbench.capability.bound",
   "workbench.capability.lifecycle.advanced",
   "workbench.evidence.recorded",
+  // #220: the governed, recorded result of an operator "why?" provenance lookup over pinned
+  // evidence — allowlisted identifiers/summaries only, never raw command output or model context.
+  "workbench.evidence.lookup.recorded",
   "workbench.worker.returned",
   "workbench.review.requested",
   "workbench.review.decided",

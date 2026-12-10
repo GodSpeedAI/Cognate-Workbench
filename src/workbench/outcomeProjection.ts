@@ -18,6 +18,11 @@ import type { Json } from "@godspeedai/cognate-events";
 import { readApprovedCriterionView, type ApprovedCriterionView } from "./criterion.ts";
 import { recordedEstablishmentDenies } from "./establishment.ts";
 
+/** The `task-outcomes` projection registration version (`src/projections/outcome.ts` reads it
+ *  from here): pinned SemanticRefs minted over outcome material carry it as their
+ *  `projectionVersion` (#220 R-220-1) — one source, never invented per-builder. */
+export const TASK_OUTCOMES_PROJECTION_VERSION = "1.0.0" as const;
+
 export type OutcomeRung = "Proposed" | "Authorised" | "Attempted" | "Observed" | "Verified" | "Settled" | "Disposed";
 export type OutcomeExitKind = "Refused" | "Failed" | "Contradicted" | "Inconclusive";
 export interface OutcomeExit {
@@ -91,6 +96,14 @@ export interface OutcomeFact {
   readonly material?: { readonly identity: string; readonly revision: string };
   readonly qualified?: boolean;
   readonly sxrStatus?: string;
+  /** #220 R-220-2: record-time candidate fingerprint (sha256 of the observation candidate line),
+   *  persisted by the orchestrator on the evidence payload; absent on legacy records (never
+   *  recomputed from ids at read time). */
+  readonly observationDigest?: string;
+  readonly repoId?: string;
+  readonly showingId?: string;
+  readonly receiptRef?: string;
+  readonly ledgerEntry?: string;
   readonly showingEligible?: boolean;
   readonly timedOut?: boolean;
   readonly exitCode?: number;
@@ -117,6 +130,13 @@ export interface CriterionBasis {
   readonly observationId?: string;
   readonly operationIds?: readonly string[];
   readonly material?: { readonly identity: string; readonly revision: string };
+  /** #220: approved criterion revision/digest for this criterion (pinned-ref minting, R-220-1). */
+  readonly criterionRevision?: string;
+  readonly criterionDigest?: string;
+  /** #220 R-220-2: record-time observation digest + SXR repo, merged from the agreeing
+   *  evidence fact (the settlement fact alone does not carry them). */
+  readonly observationDigest?: string;
+  readonly repoId?: string;
 }
 
 export interface CriterionOutcome {
@@ -591,6 +611,12 @@ function deriveTask(facts: readonly OutcomeFact[]): DerivedTask {
     else if (proposed) rung = "Proposed";
 
     const basisFact = decisionFact ?? (obsEstablishes ? latestObs : undefined);
+    // #220: pinned-ref material merges across the agreeing facts — the settlement fact carries
+    // attempt/invocation/observation/material, the evidence fact carries the observation digest
+    // and repo, and the approval carries the criterion revision/digest. Each field is taken
+    // only from a fact that actually recorded it (legacy absence stays absent).
+    const approvalForCrit = currentByCriterion.get(crit);
+    const obsForBasis = (basisFact?.observationId ? critObs.find((o) => o.observationId === basisFact.observationId) : undefined) ?? latestObs;
     const superseded = unjoined.some((u) => u.criterionId === crit && u.reason.startsWith("superseded"));
     // #218: human closure is last-wins over human pass/fail for this criterion and never settles it.
     const latestHuman = [...facts].reverse().find((f) => f.criterionId === crit && (f.evidenceClass === "human-pass" || f.evidenceClass === "human-fail"));
@@ -609,7 +635,11 @@ function deriveTask(facts: readonly OutcomeFact[]): DerivedTask {
         ...(basisFact?.invocationId ? { invocationId: basisFact.invocationId } : {}),
         ...(basisFact?.observationId ? { observationId: basisFact.observationId } : {}),
         ...(basisFact?.operationId || basisFact?.operationIds ? { operationIds: [...new Set([...(basisFact.operationId ? [basisFact.operationId] : []), ...(basisFact.operationIds ?? [])])] } : {}),
-        ...(basisFact?.material ? { material: basisFact.material } : {}),
+        ...((basisFact?.material ?? obsForBasis?.material) ? { material: (basisFact?.material ?? obsForBasis?.material)! } : {}),
+        ...((approvalForCrit?.criterionRevision ?? basisFact?.criterionRevision ?? obsForBasis?.criterionRevision) ? { criterionRevision: (approvalForCrit?.criterionRevision ?? basisFact?.criterionRevision ?? obsForBasis?.criterionRevision)! } : {}),
+        ...((approvalForCrit?.digest ?? basisFact?.criterionDigest) ? { criterionDigest: (approvalForCrit?.digest ?? basisFact?.criterionDigest)! } : {}),
+        ...((basisFact?.observationDigest ?? obsForBasis?.observationDigest) ? { observationDigest: (basisFact?.observationDigest ?? obsForBasis?.observationDigest)! } : {}),
+        ...((basisFact?.repoId ?? obsForBasis?.repoId) ? { repoId: (basisFact?.repoId ?? obsForBasis?.repoId)! } : {}),
       },
       assertions: assertions.filter((a) => a.criterionId === crit && !a.human).map((a) => a.entryId),
       humanAssertions: assertions.filter((a) => a.criterionId === crit && a.human).map((a) => a.entryId),
@@ -1231,6 +1261,9 @@ export function reduceOutcome(
           observationId: str(p.observationId) ?? str(sxr.observationId),
           sxrStatus: str(sxr.status),
           qualified: sxr.qualified === true,
+          observationDigest: str(p.observationDigest) ?? str(p.candidateFingerprint) ?? str(sxr.observationDigest) ?? str(sxr.candidateFingerprint),
+          repoId: str(sxr.repoId) ?? str(p.repoId),
+          showingId: str(p.showingId) ?? str(obj(p.showing).id),
           showingEligible: p.showingEligible === true || obj(p.showing).evidenceEligible === true,
           exitCode: typeof p.exitCode === "number" ? p.exitCode : undefined,
           timedOut: p.timedOut === true,
@@ -1250,6 +1283,8 @@ export function reduceOutcome(
             taskId: idx?.taskId,
             invocationId: idx?.invocationId ?? runId,
             observationId: str(p.observationId),
+            observationDigest: str(p.observationDigest) ?? str(p.candidateFingerprint),
+            repoId: str(p.repoId),
             exitCode: typeof p.exitCode === "number" ? p.exitCode : undefined,
             qualified: undefined,
             runId,
@@ -1284,6 +1319,10 @@ export function reduceOutcome(
         reasons: reasons.length > 0 ? reasons : undefined,
         reason: str(p.reason) ?? str(refused.reason) ?? str(refused.message),
         material: materialOf(p.materialUnderTest, p.measuredMaterial, decision.measured_material, obj(decision.measured_material)),
+        showingId: str(p.showingId),
+        receiptRef: str(p.receiptRef),
+        ledgerEntry: str(p.ledgerEntry),
+        observationDigest: str(p.observationDigest) ?? str(p.candidateFingerprint),
         timedOut: p.timedOut === true,
         exitCode: typeof p.exitCode === "number" ? p.exitCode : undefined,
         runId: str(p.runId) ?? ctx.runId,

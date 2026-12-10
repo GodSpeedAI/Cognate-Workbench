@@ -5,6 +5,7 @@
 // host-supplied reader keyed by the ids carried in keyValues (R5) — the list itself stays
 // ids-only. Pinned `SemanticRef` resolution is deferred (see conversationProjection.ts header).
 import { useRef, useState } from "react";
+import type { SemanticRef } from "@godspeedai/cognate-kernel-api";
 import { SurfaceView as SharedSurfaceView, type SurfaceProjection } from "@godspeedai/cognate-ui-astryx";
 import { isLegacySurface, isWellFormedLegacySurface, legacySurfaceProjection, legacySurfaceToEnvelope } from "../workbench/conversationProjection.ts";
 
@@ -30,12 +31,16 @@ export function SharedSurface({
   projection,
   loadDetail,
   inspectLabel = "Inspect evidence",
+  onWhy,
 }: {
   readonly surface: unknown;
   readonly projection?: SurfaceProjection;
   /** Host reader: loads detail for the ids in this surface's keyValues, exactly once per mount. */
   readonly loadDetail?: (ids: Readonly<Record<string, string>>) => Promise<string>;
   readonly inspectLabel?: string;
+  /** #220: govern a "why?" lookup for this surface. Rendered only when the envelope declares a
+   *  `why` operation (never hardcoded) — the host attaches the pinned ref and invokes at once. */
+  readonly onWhy?: (ids: Readonly<Record<string, string>>, refs: readonly SemanticRef[]) => void;
 }) {
   const legacy = isLegacySurface(surface);
   // Malformed legacy material is NOT adapted: it flows to the shared reader unchanged so it
@@ -87,6 +92,15 @@ export function SharedSurface({
           {failed && <p role="alert">Evidence detail could not be loaded.</p>}
           {expanded && detail !== undefined && <pre className="shared-surface-detail">{detail}</pre>}
         </>
+      ) : null}
+      {onWhy && ((envelope as { readonly operations?: readonly { readonly id: string }[] } | null)?.operations ?? []).some((o) => o.id === "why") ? (
+        <button
+          type="button"
+          className="shared-surface-why"
+          onClick={() => onWhy(surfaceDetailIds(envelope), ((envelope as { readonly references?: readonly SemanticRef[] } | null)?.references ?? []))}
+        >
+          Why?
+        </button>
       ) : null}
     </div>
   );

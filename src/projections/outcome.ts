@@ -8,13 +8,13 @@
 // the wrapper, and claim-standing assertions surface through `record()` — evidence
 // rows only, never authoritative state.
 import type { Projection } from "@godspeedai/cognate-projections";
-import { OUTCOME_AUTHORITATIVE_EVENT_TYPES, recordOutcome, reduceOutcome } from "../workbench/outcomeProjection.ts";
+import { OUTCOME_AUTHORITATIVE_EVENT_TYPES, TASK_OUTCOMES_PROJECTION_VERSION, recordOutcome, reduceOutcome } from "../workbench/outcomeProjection.ts";
 
 const handles = new Set<string>(OUTCOME_AUTHORITATIVE_EVENT_TYPES);
 
 export const outcomeProjection: Projection = {
   name: "task-outcomes",
-  version: "1.0.0",
+  version: TASK_OUTCOMES_PROJECTION_VERSION,
   apply(event, state, standing) {
     if (!handles.has(event.eventType)) return [];
     const prefix = `${event.tenant}/`;

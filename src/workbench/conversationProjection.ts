@@ -13,14 +13,20 @@
 //   seven-kind local grammar lossily (R1) so in-flight material still renders through the
 //   versioned reader. Legacy provenance becomes a render-time `SurfaceProjection` label only —
 //   it is never written into envelope content.
-// - Pinned references are deferred (R5): criterion surfaces ship `references: []` and carry
-//   basis ids as keyValues/reference-block text, because settlement records do not yet carry the
-//   `source{uri,digest}` + `projectionVersion` a pinned `SemanticRef` requires for
-//   attempt/observation material. On-demand detail therefore resolves by id through existing
-//   reads (the host wrapper), not through a `ReferenceReader`.
+// - Pinned references (#220 R-220-1/R-220-2): criterion surfaces now mint honest pinned
+//   `SemanticRef`s (criterion from the approved view's digest+revision, material from the
+//   jcs-nfc digest of its {identity,revision} record, observation from the record-time
+//   candidate fingerprint the orchestrator persists). Any doubt omits that ref — an invalid
+//   invented ref would malform the whole envelope under strict `readSurface` validation.
+//   Attempt/invocation carry no SemanticRef v1 (identifiers in keyValues only). On-demand
+//   detail still resolves by id through existing reads (the host wrapper).
 import type { Json } from "@godspeedai/cognate-events";
+import type { SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { SurfaceBlock, SurfaceEnvelope, SurfaceOperation, SurfaceProjection, SurfaceTone } from "@godspeedai/cognate-ui-astryx";
+import { jcsNfcSha256 } from "../cognitive/canonical.ts";
+import type { ApprovedCriterionView } from "./criterion.ts";
 import {
+  TASK_OUTCOMES_PROJECTION_VERSION,
   normCriterionId,
   normTaskId,
   settlementExit,
@@ -58,6 +64,7 @@ export const CONVERSATION_EVENT_TYPES = [
   "authority.decision.recorded",
   "workbench.protection.blocked",
   "workbench.evidence.recorded",
+  "workbench.evidence.lookup.recorded",
   "workbench.worker.returned",
   "workbench.settlement.evidence",
   "workbench.settlement.recorded",
@@ -168,6 +175,14 @@ export function classifyRecord(input: ClassifiedRecordInput): ClassifiedRecord {
       cls = "operation";
       salience = ["refused"];
       break;
+    case "workbench.evidence.lookup.recorded": {
+      // #220 R-220-6: a governed read-only provenance lookup — an operation (invocation), never
+      // communication/narration. A later model interpretation would arrive as its own
+      // communication-class record beside it (AC7 boundary; this record carries none).
+      cls = "operation";
+      if (str(obj(p.result).status) === "refused") salience = ["refused"];
+      break;
+    }
     case "workbench.evidence.recorded": {
       const entry = obj(p.entry);
       const status = str(entry.status);
@@ -255,13 +270,130 @@ const toneForCriterion = (criterion: CriterionOutcome): SurfaceTone => {
   return "info";
 };
 
+// ------------------------------------------------------------------ pinned references (#220)
+//
+// The ruled ref scheme (R-220-1): namespace `cognate-workbench`; projectionVersion is the
+// task-outcomes registration version. Mint conservatively — any missing/ungrounded input
+// omits that ref (Q41: `/2` readers validate strictly, so one invented ref malforms the
+// whole envelope). Attempt/invocation: no SemanticRef v1 (identifiers in keyValues only).
+
+export const PINNED_REF_NAMESPACE = "cognate-workbench" as const;
+/** The governed why-lookup result record (#220 R-220-6). */
+export const EVIDENCE_LOOKUP_EVENT_TYPE = "workbench.evidence.lookup.recorded" as const;
+
+const HEX64 = /^[0-9a-f]{64}$/i;
+
+export function criterionPinnedRef(input: {
+  readonly taskId: string;
+  readonly criterionId: string;
+  readonly criterionRevision: string;
+  readonly digest: string;
+  readonly projectionVersion?: string;
+}): SemanticRef | undefined {
+  const taskId = normTaskId(input.taskId);
+  const criterionId = normCriterionId(input.criterionId);
+  if (!taskId || !criterionId || !input.criterionRevision || !HEX64.test(input.digest)) return undefined;
+  return {
+    namespace: PINNED_REF_NAMESPACE,
+    id: `criterion:${taskId}:${criterionId}`,
+    source: { uri: `workbench://task/${taskId}/criterion-approved`, digest: input.digest },
+    projectionVersion: input.projectionVersion ?? TASK_OUTCOMES_PROJECTION_VERSION,
+    materialKind: "criterion",
+    materialId: criterionId,
+    selector: { mode: "pinned", revision: input.criterionRevision },
+  };
+}
+
+/** Material digest scheme (declared here, R-220-1): jcs-nfc sha256 of the {identity,revision}
+ *  record — the same digest the evidence chain presents as `measured_material`. */
+export function materialDigestOf(material: { readonly identity: string; readonly revision: string }): string {
+  return jcsNfcSha256({ identity: material.identity, revision: material.revision });
+}
+
+export function materialPinnedRef(
+  material: { readonly identity: string; readonly revision: string } | undefined,
+  projectionVersion: string = TASK_OUTCOMES_PROJECTION_VERSION,
+): SemanticRef | undefined {
+  if (!material?.identity || !material?.revision) return undefined;
+  return {
+    namespace: PINNED_REF_NAMESPACE,
+    id: `material:${material.identity}`,
+    source: { uri: `workbench://material/${material.identity}`, digest: materialDigestOf(material) },
+    projectionVersion,
+    materialKind: "material",
+    materialId: material.identity,
+    selector: { mode: "pinned", revision: material.revision },
+  };
+}
+
+export function observationPinnedRef(input: {
+  readonly observationId: string;
+  readonly repoId: string;
+  readonly digest: string;
+  readonly projectionVersion?: string;
+}): SemanticRef | undefined {
+  if (!input.observationId || !input.repoId || !HEX64.test(input.digest)) return undefined;
+  return {
+    namespace: PINNED_REF_NAMESPACE,
+    id: `observation:${input.observationId}`,
+    source: { uri: `sxr://${input.repoId}/observation/${input.observationId}`, digest: input.digest },
+    projectionVersion: input.projectionVersion ?? TASK_OUTCOMES_PROJECTION_VERSION,
+    materialKind: "observation",
+    materialId: input.observationId,
+    selector: { mode: "pinned", digest: input.digest },
+  };
+}
+
+/** All honest pinned refs for one criterion outcome, in criterion/material/observation order.
+ *  The approved view wins for the criterion ref (only when it is this criterion); the folded
+ *  basis carries the same revision/digest when no view is supplied. */
+export function pinnedRefsForCriterion(input: {
+  readonly taskId: string;
+  readonly criterion: CriterionOutcome;
+  readonly approvedCriterion?: ApprovedCriterionView;
+  readonly projectionVersion?: string;
+}): readonly SemanticRef[] {
+  const { criterion } = input;
+  const critId = normCriterionId(criterion.criterionId) ?? criterion.criterionId;
+  const approved = input.approvedCriterion && (normCriterionId(input.approvedCriterion.criterionId) ?? input.approvedCriterion.criterionId) === critId
+    ? input.approvedCriterion
+    : undefined;
+  const refs: SemanticRef[] = [];
+  const cRef = criterionPinnedRef({
+    taskId: input.taskId,
+    criterionId: critId,
+    criterionRevision: approved?.criterionRevision ?? criterion.basis.criterionRevision ?? "",
+    digest: approved?.digest ?? criterion.basis.criterionDigest ?? "",
+    ...(input.projectionVersion ? { projectionVersion: input.projectionVersion } : {}),
+  });
+  if (cRef) refs.push(cRef);
+  const mRef = materialPinnedRef(criterion.basis.material, input.projectionVersion ?? TASK_OUTCOMES_PROJECTION_VERSION);
+  if (mRef) refs.push(mRef);
+  if (criterion.basis.observationId) {
+    const oRef = observationPinnedRef({
+      observationId: criterion.basis.observationId,
+      repoId: criterion.basis.repoId ?? "",
+      digest: criterion.basis.observationDigest ?? "",
+      ...(input.projectionVersion ? { projectionVersion: input.projectionVersion } : {}),
+    });
+    if (oRef) refs.push(oRef);
+  }
+  return refs;
+}
+
 /**
  * The /2 envelope for one criterion outcome (AC1). `surfaceId` is stable per (task, criterion)
  * (R8): content changes update in place at the deciding fact's position; `surfaceRevision` is the
- * display fingerprint only. References ship empty in v1 (R5 deferral documented at module top);
- * basis ids travel as keyValues + reference-block labels.
+ * display fingerprint only. Pinned references are minted honestly (#220, see builders above);
+ * basis ids also travel as keyValues + reference-block labels.
  */
-export function criterionSurface(input: { readonly taskId: string; readonly criterion: CriterionOutcome; readonly owner?: string }): SurfaceEnvelope {
+export function criterionSurface(input: {
+  readonly taskId: string;
+  readonly criterion: CriterionOutcome;
+  readonly owner?: string;
+  readonly approvedCriterion?: ApprovedCriterionView;
+  readonly projectionVersion?: string;
+}): SurfaceEnvelope {
   const { criterion } = input;
   const taskId = normTaskId(input.taskId) ?? input.taskId;
   const critId = normCriterionId(criterion.criterionId) ?? criterion.criterionId;
@@ -307,7 +439,12 @@ export function criterionSurface(input: { readonly taskId: string; readonly crit
     schemaVersion: CONVERSATION_SCHEMA_VERSION,
     surfaceId: `workbench:criterion:${taskId}:${critId}`,
     owner: input.owner ?? "workbench",
-    references: [],
+    references: pinnedRefsForCriterion({
+      taskId,
+      criterion,
+      ...(input.approvedCriterion ? { approvedCriterion: input.approvedCriterion } : {}),
+      ...(input.projectionVersion ? { projectionVersion: input.projectionVersion } : {}),
+    }),
     blocks,
     operations: [
       { id: "inspect-evidence", label: "Inspect evidence", referentKind: "evidence" },
@@ -543,6 +680,16 @@ export interface ConversationRecord {
   readonly reason?: string;
   readonly exitCode?: number;
   readonly targetDigest?: string;
+  /** #220: why-lookup attribution + allowlisted result subset (inspector reopen by lookupId). */
+  readonly lookupId?: string;
+  readonly actorId?: string;
+  readonly showingId?: string;
+  readonly evidenceEligible?: boolean;
+  readonly sxrStatus?: string;
+  readonly qualified?: boolean;
+  readonly receiptRef?: string;
+  readonly ledgerEntry?: string;
+  readonly revision?: string;
   readonly approved?: boolean;
   readonly exitKind?: string;
   readonly exitReason?: string;
@@ -570,7 +717,7 @@ export interface ConversationFoldContext {
 type Get = (key: string) => unknown;
 export interface ConversationWrite { readonly key: string; readonly value: Json }
 
-const ANCHOR_EVENT_TYPES = new Set(["workbench.settlement.recorded", "workbench.review.decided", "workbench.task.criterion.approved", "tool.approval.requested", "tool.approval.decided", "authority.decision.recorded"]);
+const ANCHOR_EVENT_TYPES = new Set(["workbench.settlement.recorded", "workbench.review.decided", "workbench.task.criterion.approved", "tool.approval.requested", "tool.approval.decided", "authority.decision.recorded", EVIDENCE_LOOKUP_EVENT_TYPE]);
 const isAnchor = (r: ConversationRecord): boolean => r.cls === "verification" || r.cls === "decision" || r.salience.length > 0 || ANCHOR_EVENT_TYPES.has(r.eventType);
 
 /**
@@ -625,6 +772,10 @@ function summaryOf(eventType: string, p: Record<string, unknown>, md: Record<str
     case "tool.approval.decided": return boundedSummary(`approval ${p.approved === true ? "approved" : "refused"} ${str(p.toolCallId) ?? ""}`.trim());
     case "workbench.protection.blocked": return boundedSummary(str(p.reason) ?? str(p.tool) ?? "blocked");
     case "workbench.evidence.recorded": { const e = obj(p.entry); return boundedSummary(str(e.summary) ?? str(e.id) ?? ""); }
+    case "workbench.evidence.lookup.recorded": {
+      const r = obj(p.result);
+      return boundedSummary(`why ${str(p.criterionId) ?? str(r.criterionId) ?? ""} ${str(r.status) ?? str(r.outcome) ?? ""} by ${str(p.actorId) ?? ""}`.replace(/\s+/g, " ").trim());
+    }
     case "workbench.worker.returned": return boundedSummary(str(p.summary) ?? "worker returned");
     case "workbench.settlement.evidence": { const sxr = obj(p.sxr); return boundedSummary(`observation ${str(p.observationId) ?? ""} ${str(sxr.status) ?? ""} qualified=${sxr.qualified === true}`.trim()); }
     case "workbench.settlement.recorded": {
@@ -721,6 +872,16 @@ export function reduceConversation(
     ...(str(p.reason) ? { reason: str(p.reason) } : {}),
     ...(typeof p.exitCode === "number" ? { exitCode: p.exitCode } : {}),
     ...(str(p.targetDigest) ? { targetDigest: str(p.targetDigest) } : {}),
+    // #220 lookup attribution + allowlisted result subset (payload.result only — never raw bytes)
+    ...(str(p.lookupId) ? { lookupId: str(p.lookupId) } : {}),
+    ...(str(p.actorId) ? { actorId: str(p.actorId) } : {}),
+    ...(str(p.showingId) ?? str(obj(p.result).showingId) ? { showingId: (str(p.showingId) ?? str(obj(p.result).showingId))! } : {}),
+    ...((p.evidenceEligible ?? obj(p.result).evidenceEligible) === true ? { evidenceEligible: true } : {}),
+    ...(str(obj(p.result).sxrStatus) ?? str(p.sxrStatus) ? { sxrStatus: (str(obj(p.result).sxrStatus) ?? str(p.sxrStatus))! } : {}),
+    ...((p.qualified ?? obj(p.result).qualified) === true ? { qualified: true } : {}),
+    ...(str(obj(p.result).receiptRef) ?? str(p.receiptRef) ? { receiptRef: (str(obj(p.result).receiptRef) ?? str(p.receiptRef))! } : {}),
+    ...(str(obj(p.result).ledgerEntry) ?? str(p.ledgerEntry) ? { ledgerEntry: (str(obj(p.result).ledgerEntry) ?? str(p.ledgerEntry))! } : {}),
+    ...(str(obj(p.result).revision) ?? str(obj(obj(p.ref).selector).revision) ? { revision: (str(obj(p.result).revision) ?? str(obj(obj(p.ref).selector).revision))! } : {}),
     ...(eventType === "tool.approval.decided" && typeof p.approved === "boolean" ? { approved: p.approved } : {}),
     ...(classified.exit ? { exitKind: classified.exit.kind, ...(classified.exit.reason ? { exitReason: classified.exit.reason } : {}) } : {}),
     summary: summaryOf(eventType, p, obj(metadata)),
@@ -839,7 +1000,7 @@ export function conversationSurfaceItems(
       items.push({
         kind: "criterion-surface",
         record,
-        envelope: criterionSurface({ taskId: boundTaskId, criterion }),
+        envelope: criterionSurface({ taskId: boundTaskId, criterion, ...(options.taskRow?.approvedCriterion ? { approvedCriterion: options.taskRow.approvedCriterion } : {}) }),
         projection: criterionSurfaceProjection(options.taskRow, criterion),
         position: record.position,
       });
@@ -864,7 +1025,7 @@ export function conversationSurfaceItems(
       if (covered.has(critId)) continue;
       items.push({
         kind: "criterion-surface",
-        envelope: criterionSurface({ taskId: boundTaskId, criterion }),
+        envelope: criterionSurface({ taskId: boundTaskId, criterion, ...(options.taskRow.approvedCriterion ? { approvedCriterion: options.taskRow.approvedCriterion } : {}) }),
         projection: criterionSurfaceProjection(options.taskRow, criterion),
       });
     }

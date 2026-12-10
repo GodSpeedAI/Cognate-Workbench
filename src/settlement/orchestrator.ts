@@ -180,6 +180,10 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
       let evidence = mine(SETTLEMENT_EVIDENCE).filter((p) => p.path === "criterion").at(-1) as Record<string, Json> | undefined;
       const sxrBlock = (outcome: SxrIngestOutcome, anchor: SxrAnchorOutcome | undefined, candidate: CriterionObservationCandidate): Record<string, Json> => ({
         status: outcome.status, repoId: outcome.repoId ?? null, observationId: outcome.observationId, qualified: outcome.qualified,
+        // #220 R-220-2: the record-time candidate fingerprint, named as the observation digest
+        // the pinned observation ref resolves by. Computed here from the candidate line this
+        // block was built for — identical to `candidateFingerprint` on the evidence payload.
+        observationDigest: createHash("sha256").update(candidate.line).digest("hex"),
         limitations: [...outcome.limitations], signatureStatus: outcome.signatureStatus ?? null,
         reason: outcome.reason ?? null, position: (outcome.position ?? null) as Json,
         signed: candidate.signed, keyId: options.signer?.keyId ?? null,
@@ -247,7 +251,7 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
           outputSha256: (prior.outputSha256 ?? null) as Json,
           showing: (savedShowing ? savedShowing : null) as unknown as Json,
           showingId: savedShowing?.id ?? null, showingEligible: savedShowing?.evidenceEligible ?? false,
-          candidateFingerprint: persistedFingerprint, recordedAt: prior.recordedAt as Json,
+          candidateFingerprint: persistedFingerprint, observationDigest: persistedFingerprint, recordedAt: prior.recordedAt as Json,
           references: rebuilt.references as unknown as Json,
         } as Record<string, Json>;
         evidence = { ...measured, observationId: sxrOutcome.observationId, sxr: sxrBlock(sxrOutcome, anchorOutcome, rebuilt) } as Record<string, Json>;
@@ -305,7 +309,7 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
           outputSha256: createHash("sha256").update(result.stdout ?? "").digest("hex"),
           showing: (showing ? showing : null) as unknown as Json,
           showingId: showing?.id ?? null, showingEligible: showing?.evidenceEligible ?? false,
-          candidateFingerprint, recordedAt: candidateRecordedAt,
+          candidateFingerprint, observationDigest: candidateFingerprint, recordedAt: candidateRecordedAt,
           references: candidate.references as unknown as Json,
         } as Record<string, Json>;
         // Persist the pending measurement BEFORE anchor/ingest (see crash-replay note above):
@@ -313,7 +317,7 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
         await options.record([{ type: SETTLEMENT_EVIDENCE, payload: {
           ...measured, observationId: candidate.observationId,
           sxr: {
-            status: "pending", repoId: null, observationId: candidate.observationId, qualified: false,
+            status: "pending", repoId: null, observationId: candidate.observationId, qualified: false, observationDigest: candidateFingerprint,
             limitations: ["measurement_recording_pending"], signatureStatus: null, reason: null, position: null,
             signed: candidate.signed, keyId: options.signer?.keyId ?? null,
             ...(options.signingError ? { signingError: options.signingError } : {}),
