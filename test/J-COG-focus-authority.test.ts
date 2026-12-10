@@ -113,12 +113,12 @@ describe("J-COG-focus-authority", () => {
       expect(await focused()).toBe("evidence:5");
 
       // The proposals are recorded and observable; the focus they leave behind is still the operator's.
-      const pending = (await invoke(runtime, OPERATOR, "ui.pending", {})) as { focus?: { ref?: string }; proposals?: readonly { ref: string; actor: string }[]; surfaces?: readonly { blocks: readonly { type: string; tone?: string }[] }[] };
+      const pending = (await invoke(runtime, OPERATOR, "ui.pending", {})) as { focus?: { ref?: string }; proposals?: readonly { ref: string; actor: string }[]; surfaces?: readonly { schemaVersion: string; blocks: readonly { kind: string; tone?: string }[] }[] };
       expect(pending.focus?.ref).toBe("evidence:5");
       expect(pending.proposals?.map((p) => p.ref)).toEqual(expect.arrayContaining(["evidence:6", "evidence:7"]));
 
       // AC4 — a governed-event warning is shown salient (a warn callout the frame renders as a live region) and leaves focus unchanged.
-      const warning = pending.surfaces?.find((s) => s.blocks.some((b) => b.type === "callout" && b.tone === "warn"));
+      const warning = pending.surfaces?.find((s) => s.schemaVersion === "cognate.surface/2" && s.blocks.some((b) => b.kind === "callout" && b.tone === "warning"));
       expect(warning).toBeDefined();
       expect(await focused()).toBe("evidence:5");
 

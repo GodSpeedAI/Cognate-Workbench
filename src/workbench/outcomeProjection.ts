@@ -319,7 +319,7 @@ function materialOf(...candidates: unknown[]): { readonly identity: string; read
   return undefined;
 }
 
-function standingClassOf(standing: string | undefined, metadata: unknown, recordOnly: boolean): StandingClass {
+export function standingClassOf(standing: string | undefined, metadata: unknown, recordOnly: boolean): StandingClass {
   if (recordOnly) return "assertion";
   // A recorded establishment refusal demotes whatever the standing alone would permit.
   if (recordedEstablishmentDenies({ metadata: obj(metadata) } as never)) return "assertion";
@@ -408,7 +408,7 @@ const exitOf = (kind: OutcomeExitKind, reasons: readonly string[] | undefined, r
   return r ? { kind, reason: r } : { kind };
 };
 
-function settlementExit(f: OutcomeFact): OutcomeExit | undefined {
+export function settlementExit(f: OutcomeFact): OutcomeExit | undefined {
   const basis = f.criterionBasis;
   const decision = f.outcome;
   if (basis === "sea-decision") {

@@ -1,7 +1,9 @@
-// RiskPreflight: derive impact for a consequential shell operation and compose its semantic
-// Surface. Nothing here is specific to one command's UI: any destructive command is described by
-// (target, impact facts, recovery, authority) and rendered by the generic `preflight` block.
-import { validateSurface, type Surface } from "./surface.ts";
+// RiskPreflight: derive impact for a consequential shell operation and compose its shared
+// surface envelope (#219). Nothing here is specific to one command's UI: any destructive
+// command is described by (target, impact facts, recovery, authority) and rendered as a
+// warning callout + keyValues facts with its actions declared as operations (the host keeps
+// the actual Allow/Reject decision buttons; the shared renderer never invokes operations).
+import type { SurfaceEnvelope } from "@godspeedai/cognate-ui-astryx";
 import type { MediatorSpec, Outcome } from "./mediation.ts";
 
 export interface Destructive { readonly program: string; readonly targets: readonly string[] }
@@ -19,34 +21,35 @@ export function classifyDestructive(command: string): Destructive | undefined {
 
 export interface Impact { readonly files: number; readonly uncommitted: number; readonly recovery: string }
 
-export function composePreflight(input: { readonly caseId?: string; readonly command: string; readonly target: string; readonly impact: Impact; readonly toolCallId: string }): Surface {
-  return validateSurface({
-    id: `preflight:${input.toolCallId}`,
-    title: "Filesystem change",
-    intent: "decide",
-    purpose: "A consequential operation is waiting for your decision.",
-    lifetime: "until-settled",
-    provenance: { source: "risk-preflight" },
-    ...(input.caseId ? { relatedCase: input.caseId } : {}),
+export function preflightEnvelope(input: { readonly caseId?: string; readonly command: string; readonly target: string; readonly impact: Impact; readonly toolCallId: string }): SurfaceEnvelope {
+  return {
+    schemaVersion: "cognate.surface/2",
+    surfaceId: `preflight:${input.toolCallId}`,
+    owner: "workbench",
+    references: [],
     blocks: [
+      { kind: "callout", tone: "warning", text: "FILESYSTEM CHANGE" },
       {
-        type: "preflight",
-        title: "FILESYSTEM CHANGE",
-        target: input.target,
-        command: input.command,
-        impact: [
+        kind: "keyValues",
+        entries: [
+          { key: "target", value: input.target },
+          { key: "command", value: input.command },
           { key: "Files", value: String(input.impact.files) },
           { key: "Uncommitted", value: String(input.impact.uncommitted) },
+          { key: "recovery", value: input.impact.recovery },
+          { key: "authority", value: "human-approval-required" },
         ],
-        recovery: input.impact.recovery,
-        authority: "human-approval-required",
-        actions: [{ id: "allow", label: "Allow once" }, { id: "revise", label: "Revise" }, { id: "decline", label: "Decline" }],
       },
     ],
-  });
+    operations: [
+      { id: "allow", label: "Allow once", referentKind: "preflight-action" },
+      { id: "revise", label: "Revise", referentKind: "preflight-action" },
+      { id: "decline", label: "Decline", referentKind: "preflight-action" },
+    ],
+  };
 }
 
-/** The product-tier mediator: derives impact, decides authority need, attaches the Surface. */
+/** The product-tier mediator: derives impact, decides authority need, attaches the envelope. */
 export function riskPreflight(derive: (command: string, targets: readonly string[]) => Promise<Impact>): MediatorSpec {
   return {
     id: "risk-preflight",
@@ -60,7 +63,7 @@ export function riskPreflight(derive: (command: string, targets: readonly string
       // requirement, this mediator sees nothing to present — Sentinel's trusted subchain catches that.
       if (!out.ok || !destructive || (out.value as { approvalRequired?: boolean }).approvalRequired !== true) return out;
       const impact = await derive(input.command!, destructive.targets);
-      const surface = composePreflight({ command: input.command!, target: destructive.targets.join(" "), impact, toolCallId: input.toolCallId ?? "call", ...(input.caseId ? { caseId: input.caseId } : {}) });
+      const surface = preflightEnvelope({ command: input.command!, target: destructive.targets.join(" "), impact, toolCallId: input.toolCallId ?? "call", ...(input.caseId ? { caseId: input.caseId } : {}) });
       return { ok: true, value: { ...(out.value as object), surface, impact } };
     },
   };

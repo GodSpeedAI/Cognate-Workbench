@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { useCognate, useContinuations, useProjection } from "@godspeedai/cognate-react";
 import type { ModelConfig } from "../../components/providerRegistry.ts";
-import { SurfaceView } from "../CognitiveFrame.tsx";
+import { SharedSurface } from "../SharedSurface.tsx";
 import { type Assignment, type Conversation, type Expert, type ExpertMemory, type ExpertState, type ExpertTool, type Team } from "../../experts/types.ts";
 import { ExpertEditor } from "./ExpertEditor.tsx";
 import { TeamEditor, type TeamDraft } from "./TeamEditor.tsx";
@@ -543,7 +543,7 @@ function AssignmentApproval({ assignment, busy }: { readonly assignment: Assignm
     <p className="approval-waiting">Waiting for approval</p>
     <p>The Expert requested {permission} permission to use {tool}: {justification}</p>
     <p>Only the human operator can decide. The Orchestrator cannot approve this operation.</p>
-    {payload.surface !== undefined && <SurfaceView surface={payload.surface} />}
+    {payload.surface !== undefined && <SharedSurface surface={payload.surface} />}
     {error && <p role="alert">Approval could not be recorded: {error}</p>}
     <div className="approval-actions"><button type="button" className="approval-btn approval-reject" disabled={busy || resolving} onClick={() => decide(false)}>Reject</button><button type="button" className="approval-btn approval-allow" disabled={busy || resolving} onClick={() => decide(true)}>{resolving ? "Recording…" : "Allow once"}</button></div>
   </div>;

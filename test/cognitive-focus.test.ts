@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { createFocusStore, contextOf, surfaceFor, planInvoke, parseRef, actionsFor, type FocusEnv } from "../src/cognitive/focus.ts";
+import { createFocusStore, contextOf, envelopeFor, planInvoke, parseRef, actionsFor, type FocusEnv } from "../src/cognitive/focus.ts";
 import { worldHash, worldManifest, WORLD_EVENTS } from "../src/cognitive/world.ts";
 import { freezeCriterion } from "../src/cognitive/criterion.ts";
 import { CASE_EVENTS } from "../src/cognitive/case.ts";
@@ -62,17 +62,20 @@ describe("shared attention (FocusContext / WebMCP semantics)", () => {
     expect(n.actions.map((a) => a.id)).toEqual(["explain_block", "show_requirements"]);
   });
 
-  test("agent-requested compare/timeline/inspect render Surfaces from recorded facts and mutate nothing", () => {
+  test("agent-requested compare/timeline/inspect render shared envelopes from recorded facts and mutate nothing", () => {
     const before = JSON.stringify(events);
-    const cmp = surfaceFor({ op: "compare", left: `world:${s0}`, right: `candidate:${c1}` }, env, "C17");
-    expect(cmp.blocks[0]).toMatchObject({ type: "compare" });
-    expect((cmp.blocks[0] as any).left.items).toEqual([{ key: "file:a.ts", value: "h1" }]);
-    const tl = surfaceFor({ op: "timeline", ref: "case:C17" }, env, "C17");
-    const entries = (tl.blocks[0] as any).entries as { position: number; label: string }[];
-    expect(entries.map((e) => e.position)).toEqual([...entries.map((e) => e.position)].sort((a, b) => a - b));
-    expect(entries.map((e) => e.label)).toContain("unit FAILED");
-    expect(entries.some((e) => e.label.includes("assistant"))).toBe(false);
-    expect(surfaceFor({ op: "inspect", ref: "evidence:5" }, env, "C17").blocks[0]).toMatchObject({ type: "entity" });
+    const cmp = envelopeFor({ op: "compare", left: `world:${s0}`, right: `candidate:${c1}` }, env, "C17");
+    expect(cmp.schemaVersion).toBe("cognate.surface/2");
+    expect(cmp.blocks[0]).toMatchObject({ kind: "keyValues" });
+    expect(JSON.stringify(cmp)).toContain("file:a.ts");
+    expect(JSON.stringify(cmp)).toContain("h1");
+    const tl = envelopeFor({ op: "timeline", ref: "case:C17" }, env, "C17");
+    const text = (tl.blocks[0] as any).text as string;
+    const positions = text.split("\n").map((l) => Number(/^#?(\d+)/.exec(l)?.[1] ?? NaN)).filter(Number.isFinite);
+    expect(positions).toEqual([...positions].sort((a, b) => a - b));
+    expect(text).toContain("unit FAILED");
+    expect(text.includes("assistant")).toBe(false);
+    expect(envelopeFor({ op: "inspect", ref: "evidence:5" }, env, "C17").blocks[1]).toMatchObject({ kind: "keyValues" });
     expect(JSON.stringify(events)).toBe(before);
   });
 

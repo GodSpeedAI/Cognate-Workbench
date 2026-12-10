@@ -1,8 +1,8 @@
-// Capability inspector: registered metadata, recorded activations and, when supplied by the host,
-// trusted fragment and safe-mode state. Missing authority or presentation data is not inferred.
+// Capability inspector: registered metadata, recorded activations and safe-mode state.
+// (The capability panel slot was retired in #219: future capability representations are
+// shared-contract surface envelopes rendered in Conversation/Detail, never a private slot.)
 import React from "react";
-import { FragmentSlot, type RegisteredFragment } from "../FragmentSlot.tsx";
-import type { SafeModeController, SafeModeRead } from "../../workbench/safeMode.ts";
+import type { SafeModeRead } from "../../workbench/safeMode.ts";
 import type { AuthorityDecisionRecord } from "../../workbench/types.ts";
 
 export interface BundleActivation {
@@ -31,9 +31,7 @@ export interface CapabilityDetailProps {
   readonly grants?: readonly string[];
   readonly actions?: readonly AttributableAction[];
   readonly activations?: readonly BundleActivation[];
-  readonly fragments?: readonly RegisteredFragment[];
   readonly read?: SafeModeRead;
-  readonly safeMode?: SafeModeController;
   readonly isOperator?: boolean;
   readonly onClear?: () => void;
 }
@@ -45,7 +43,7 @@ export const SafeModeBanner: React.FC<{ reason: string; canClear?: boolean; onCl
   </div>
 );
 
-export const CapabilityDetail: React.FC<CapabilityDetailProps> = ({ capabilityId, name, version, origin, creatingActor, grants, actions, activations, fragments, read, safeMode, isOperator, onClear }) => (
+export const CapabilityDetail: React.FC<CapabilityDetailProps> = ({ capabilityId, name, version, origin, creatingActor, grants, actions, activations, read, isOperator, onClear }) => (
   <div className="wb-capability-detail wb-root">
     {read?.safe && (
       <SafeModeBanner reason={read.reason} {...(isOperator !== undefined ? { canClear: isOperator } : {})} {...(onClear ? { onClear } : {})} />
@@ -73,6 +71,5 @@ export const CapabilityDetail: React.FC<CapabilityDetailProps> = ({ capabilityId
         {a.ceiling && <><dt>Recorded activation ceiling</dt><dd>{a.ceiling.length ? a.ceiling.join(", ") : "None"}</dd></>}
       </dl>
     </li>)}</ul>}</section>}
-    {read && safeMode && fragments?.filter((f) => f.payload.capabilityId === capabilityId).map((f) => <FragmentSlot key={f.key} fragment={f} read={read} faults={safeMode.faults} />)}
   </div>
 );

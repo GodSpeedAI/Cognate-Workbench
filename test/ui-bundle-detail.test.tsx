@@ -79,21 +79,16 @@ test("Workbench capabilities tab reads the live bundle and activation rows", asy
   } finally { await act(async () => { cleanup(); }); await releaseDom(); }
 });
 
-test("trusted fragment and safe-mode inputs still render through the shared inspector", async () => {
+test("safe-mode inputs still render through the shared inspector (panel slot retired in #219)", async () => {
   const { createMemoryStore } = await import("@godspeedai/cognate-store-memory");
   const { SafeModeController } = await import("../src/workbench/safeMode.ts");
-  const { SlotRegistry } = await import("../src/ui/FragmentSlot.tsx");
   const { CapabilityDetail } = await import("../src/ui/workbench/CapabilityDetail.tsx");
   const safe = await SafeModeController.boot(createMemoryStore(), "local", []);
-  const registry = new SlotRegistry(safe);
-  const outcome = await registry.register({ slotId: "capability.panel", schemaVersion: 1, payload: { title: "Live panel", summary: "A fragment", capabilityId: "demo", viewRef: { kind: "list", rows: [] } } });
-  expect(outcome.ok).toBe(true);
-  const props = { capabilityId: "demo", version: "v1", origin: "local", creatingActor: "operator", fragments: registry.list(), read: safe.read(), safeMode: safe, isOperator: true };
-  expect(renderToStaticMarkup(<CapabilityDetail {...props} />)).toContain("Live panel");
+  const props = { capabilityId: "demo", version: "v1", origin: "local", creatingActor: "operator", isOperator: true };
+  expect(renderToStaticMarkup(<CapabilityDetail {...props} read={safe.read()} />)).toContain("demo");
   safe.escalateCoreViolation();
   const blocked = renderToStaticMarkup(<CapabilityDetail {...props} read={safe.read()} />);
   expect(blocked).toContain("Safe mode: extensions are suspended");
-  expect(blocked).not.toContain("Live panel");
 });
 
 test("safe-mode banner offers the authenticated clear action even without bundles", async () => {

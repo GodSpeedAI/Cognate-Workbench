@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ClipboardEvent, ReactNode } from "react";
 import type { Json } from "@godspeedai/cognate-events";
 import { useCognate, useContinuations, useProjection } from "@godspeedai/cognate-react";
@@ -10,10 +10,14 @@ import { captureSnapshot, resolveAttention, withReferent, type FocusRef } from "
 import { renderMarkdown } from "./markdown.ts";
 import { AmbiguousStepCard } from "./AmbiguousStepCard.tsx";
 import { GovernanceApprovalCard, governanceApprovalOf } from "./GovernanceApprovalCard.tsx";
-import { SettlementCard, useSessionSettlement, type SettlementOperation } from "./SettlementCard.tsx";
 import { GovernancePane } from "./GovernancePane.tsx";
 import { interruptedCapability, isModelGeneration } from "../capabilities/ambiguousStep.ts";
-import { CognitiveFrame, SurfaceView } from "./CognitiveFrame.tsx";
+import { CognitiveFrame } from "./CognitiveFrame.tsx";
+import { SharedSurface } from "./SharedSurface.tsx";
+import { ConversationTimeline, conversationGovernedItems } from "./ConversationTimeline.tsx";
+import { useOutcomeRow } from "./workbench/data.ts";
+import type { ConversationItem, ConversationRow } from "../workbench/conversationProjection.ts";
+import type { TaskOutcomeRow } from "../workbench/outcomeProjection.ts";
 import { SshWorkspaceForm, WorldBanner, WslWorkspaceForm, useExecutionWorlds } from "./RemoteWorkspaceForm.tsx";
 import { DirectoryField } from "./DirectoryField.tsx";
 import { FirstRunFlow } from "./onboarding/FirstRun.tsx";
@@ -1891,7 +1895,7 @@ export function ApprovalBar({ entry, onDecide }: { readonly entry: ToolEntry; re
     [deciding, onDecide],
   );
   // Long plain-text justifications get a one-line summary plus a disclosure; a structured `surface`
-  // is exempt because `SurfaceView` renders diff content that must never be clipped or collapsed.
+  // is exempt because the shared surface renderer paints structured content that must never be clipped or collapsed.
   const structured = entry.approval?.surface !== undefined;
   const summary = summarizeApproval(approvalSentence(entry));
   const showDisclosure = approvalNeedsDisclosure(summary, structured);
@@ -1920,7 +1924,7 @@ export function ApprovalBar({ entry, onDecide }: { readonly entry: ToolEntry; re
       </div>
       <div role="group" aria-label="Approval details" className="approval-details">
         {entry.approval?.surface ? (
-          <SurfaceView surface={entry.approval.surface} />
+          <SharedSurface surface={entry.approval.surface} />
         ) : showDisclosure ? (
           <>
             {expanded ? (
@@ -4540,6 +4544,51 @@ function AppShell() {
   //  - `pendingTaskId`: a task picked from the session-less hero surface, consumed (and made
   //    durable) by the session-creating first send — same shape as `pendingAccessMode`.
   const sessionTaskBinding = useSessionTaskBinding(activeSessionId);
+  // #219: the governed chronology comes from the server `conversation` projection (bounded,
+  // position-ordered) — never a client-side full scan. Criterion surfaces render only for the
+  // durably bound Task when the conversation row agrees (R6); otherwise operation-scope only.
+  const conversationRows = useProjection("conversation");
+  const conversationRow = useMemo(
+    () => (activeSessionId ? ((conversationRows ?? []).find((r) => r.key === `conversation/session/${activeSessionId}`)?.value as unknown as ConversationRow | undefined) : undefined),
+    [conversationRows, activeSessionId],
+  );
+  const durableTaskId = sessionTaskBinding?.taskId ?? undefined;
+  const outcomeTaskRow = useOutcomeRow<TaskOutcomeRow>(durableTaskId ? `outcome/task/${durableTaskId}` : "");
+  const boundTaskId = durableTaskId && (!conversationRow?.taskId || conversationRow.taskId === durableTaskId) ? durableTaskId : undefined;
+  const governedItems = useMemo(
+    () => (conversationRow ? conversationGovernedItems(conversationRow.records, { ...(outcomeTaskRow ? { taskRow: outcomeTaskRow } : {}), ...(boundTaskId ? { boundTaskId } : {}) }) : []),
+    [conversationRow, outcomeTaskRow, boundTaskId],
+  );
+  /** Interleave governed items between transcript bubbles by server position (R2): each
+   *  message anchors at the earliest conversation position among its durable event ids. */
+  const governedSegments = useMemo(() => {
+    const posByEvent = new Map<string, number>();
+    for (const r of conversationRow?.records ?? []) if (r.position !== undefined) posByEvent.set(r.eventId, r.position);
+    const before: ConversationItem[][] = transcript.map(() => []);
+    const after: ConversationItem[] = [];
+    let cursor = 0;
+    const posOf = (item: ConversationItem): number => item.position ?? item.record?.position ?? Number.POSITIVE_INFINITY;
+    transcript.forEach((_message, index) => {
+      const anchorPos = Math.min(...((_message.eventIds ?? []).map((id) => posByEvent.get(id)).filter((v): v is number => v !== undefined)), Number.POSITIVE_INFINITY);
+      while (cursor < governedItems.length && posOf(governedItems[cursor]!) < anchorPos) { before[index]!.push(governedItems[cursor]!); cursor += 1; }
+    });
+    while (cursor < governedItems.length) { after.push(governedItems[cursor]!); cursor += 1; }
+    return { before, after };
+  }, [conversationRow, governedItems, transcript]);
+
+  /** On-demand evidence detail by id (R5): existing projection reads keyed by the surface's
+   *  keyValues ids — the outcome row's facts first, then the conversation record itself. */
+  const loadSurfaceDetail = useCallback(
+    async (ids: Readonly<Record<string, string>>): Promise<string> => {
+      const wanted = [ids["attempt"], ids["invocation"], ids["observation"], ids["operation"], ids["criterion"]].filter(Boolean) as string[];
+      const fact = outcomeTaskRow?.facts.find((f) => wanted.some((w) => w === f.attemptId || w === f.invocationId || w === f.observationId || w === f.operationId || w === f.criterionId));
+      if (fact) return JSON.stringify(fact, null, 2);
+      const record = conversationRow?.records.find((r) => wanted.some((w) => w === r.attemptId || w === r.invocationId || w === r.observationId || w === r.operationId || w === r.criterionId || w === r.eventId));
+      if (record) return `${record.eventType} · ${record.summary}`;
+      return `No recorded detail for ${wanted.join(", ") || "this surface"}.`;
+    },
+    [conversationRow, outcomeTaskRow],
+  );
   const [optimisticBind, setOptimisticBind] = useState<{ readonly sessionId: string; readonly taskId: string | null } | undefined>(undefined);
   const [pendingTaskId, setPendingTaskId] = useState<string | undefined>(undefined);
   const [taskBindError, setTaskBindError] = useState<string | undefined>(undefined);
@@ -4681,12 +4730,6 @@ function AppShell() {
     },
     [governanceApproval, client],
   );
-  // P03: what SEA-Forge settled for this session's governed runs.
-  const loadSettlement = useCallback(
-    async (sessionId: string) => (await client.invoke("settlement.status", { sessionId } as never)) as unknown as { readonly active: boolean; readonly operations: readonly SettlementOperation[] },
-    [client],
-  );
-  const settlementOperations = useSessionSettlement(loadSettlement, activeSessionId);
   // Generic fallback: an open continuation of a type this view does not render is still visible.
   const otherContinuation = openContinuations.find((c) => !["tool-approval", "plan-review", "ambiguous-invocation", "governance-approval"].includes(c.type));
 
@@ -6111,17 +6154,20 @@ function AppShell() {
             >
               {transcript.length === 0 && streaming.status === "idle" && <p className="empty-state">Start the conversation below.</p>}
               {transcript.map((message, index) => (
-                <MessageBubble
-                  key={index}
-                  message={message}
-                  turnNumber={turnOrdinals.get(index) ?? 1}
-                  onOpenReview={openReviewPanel}
-                  workDetails={workDetails}
-                  {...(message.failed && index === transcript.length - 1 && streaming.status !== "streaming"
-                    ? { onRetry: () => { const prior = transcript.slice(0, index).reverse().find((m) => m.role === "user"); if (prior) void send(prior.content); } }
-                    : {})}
-                />
+                <Fragment key={index}>
+                  {(governedSegments.before[index]?.length ?? 0) > 0 && <ConversationTimeline items={governedSegments.before[index]} loadDetail={loadSurfaceDetail} />}
+                  <MessageBubble
+                    message={message}
+                    turnNumber={turnOrdinals.get(index) ?? 1}
+                    onOpenReview={openReviewPanel}
+                    workDetails={workDetails}
+                    {...(message.failed && index === transcript.length - 1 && streaming.status !== "streaming"
+                      ? { onRetry: () => { const prior = transcript.slice(0, index).reverse().find((m) => m.role === "user"); if (prior) void send(prior.content); } }
+                      : {})}
+                  />
+                </Fragment>
               ))}
+              {governedSegments.after.length > 0 && <ConversationTimeline items={governedSegments.after} loadDetail={loadSurfaceDetail} />}
               {streaming.status === "streaming" && (
                 <>
                   <MessageBubble
@@ -6155,7 +6201,6 @@ function AppShell() {
             {otherContinuation && (
               <p role="status" className="continuation-waiting">Waiting on {otherContinuation.type} ({otherContinuation.status.toLowerCase()})</p>
             )}
-            <SettlementCard operations={settlementOperations} />
             {(pendingApproval || governanceApproval || ambiguousContinuation || planReviewContinuation) && contextBar && <div className="context-bar-standalone">{contextBar}</div>}
             {pendingApproval ? (
               <ApprovalBar entry={pendingApproval} onDecide={(approved) => decideApproval(pendingApproval.toolCallId, approved)} />

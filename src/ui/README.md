@@ -6,7 +6,7 @@ Bun/TSX React shell of the Cognate Console: the root application component (`App
 shared shell-level surfaces — sidebar and session tree, composer and queue/steer machinery,
 approval / plan-review / governance / settlement / interrupted-step cards, settings dialogs
 (models, shortcuts, config file, governance pane), workspace forms (local, Linux child
-containment, SSH, WSL), the cognitive-frame right panel with its closed-grammar Surface renderer,
+containment, SSH, WSL), the cognitive-frame right panel rendering shared-contract surfaces through the host wrapper,
 the WebMCP attention projection, markdown rendering, icons, and browser download helpers.
 
 All state is server-owned: data is read from Cognate public projections via
@@ -70,8 +70,13 @@ Child panels with their own contracts: [Experts & Teams panels](./experts/README
   agent step (`ambiguous-invocation`); a `modelCall` step offers only "retry".
 - `./CognitiveFrame.tsx:CognitiveFrame` — the cognitive-navigation right panel (Destination,
   Present, Deviation, Next move, Settlement, conditional Authority/Search/Method/Reality).
-- `./CognitiveFrame.tsx:SurfaceView` — renders a server Surface only after
-  `validateSurface` accepts it; invalid input renders a rejection message instead.
+- `./SharedSurface.tsx:SharedSurface` — host wrapper around the shared trusted renderer: legacy
+  material is adapted to the /2 envelope, governed badges arrive via `SurfaceProjection` only,
+  operations stay host buttons, and evidence detail loads on demand by ids in keyValues.
+- `./ConversationTimeline.tsx:ConversationTimeline` — governed chronology from the `conversation`
+  projection: classified records in server position order, criterion/operation surfaces
+  in-stream at deciding facts, routine operation groups folding reversibly with salience
+  (refused/failed/inconclusive/pending-approval/unsettled-required/override) forced open.
 - `./DirectoryField.tsx:DirectoryField` — shared accessible directory type-ahead; key types
   `./DirectoryField.tsx:DirectoryFieldProps`, `./DirectoryField.tsx:DirectorySuggestOption`.
 - `./GovernanceApprovalCard.tsx:GovernanceApprovalCard` — SEA-Forge escalation card; plus
@@ -83,10 +88,7 @@ Child panels with their own contracts: [Experts & Teams panels](./experts/README
   `./RemoteWorkspaceForm.tsx:WorldBanner`, `./RemoteWorkspaceForm.tsx:useExecutionWorlds`,
   `./RemoteWorkspaceForm.tsx:friendlyConnectionError`; key type
   `./RemoteWorkspaceForm.tsx:WorldRow`.
-- `./SettlementCard.tsx:SettlementCard` — what SEA-Forge settled for this session's runs; key
-  types `./SettlementCard.tsx:SettlementOperation` (status
-  `"settled" | "rejected" | "unsettled" | "refused" | "not-attempted"`) and the poll hook
-  `./SettlementCard.tsx:useSessionSettlement`.
+- Settlement surfaces render in-stream via `./ConversationTimeline.tsx:ConversationTimeline` (the former bottom-of-chat settlement list and its full-scan poll are retired; the settlement-status capability remains for its API consumers).
 - `./download.ts:downloadTextFile` — writes bytes to the browser's downloads folder via a Blob
   URL + temporary anchor (revoked on the next task). `./download.ts:copyToClipboard` —
   clipboard write that reports success instead of throwing.
@@ -162,8 +164,8 @@ Child panels with their own contracts: [Experts & Teams panels](./experts/README
   `governance.approval.resolve`. `./AmbiguousStepCard.tsx:AmbiguousStepCard` states the step was
   NOT repeated; resolution goes through `run.invocation.reconcile` and a model-call step offers
   only the retry outcome.
-- Surfaces fail closed: `./CognitiveFrame.tsx:SurfaceView` rejects any surface that fails
-  `validateSurface` with a visible message instead of rendering it.
+- Surfaces fail closed: the shared versioned reader renders unsupported versions and malformed
+  payloads as visible unavailable material (with the historic payload), never blank or executed.
 - WebMCP tools cannot mutate truth: `./webmcp.ts:toolsForFocus` routes mutating actions to
   `AttentionBackend.proposeMutation`, which only surfaces a human confirmation
   (`./CognitiveFrame.tsx:CognitiveFrame`'s backend returns
@@ -220,8 +222,8 @@ Child panels with their own contracts: [Experts & Teams panels](./experts/README
   in `./App.tsx:App` and its hooks; `execution-worlds` in
   `./RemoteWorkspaceForm.tsx:useExecutionWorlds`; `cognitive` in
   `./CognitiveFrame.tsx:CognitiveFrame`.
-- Polling timers: `./SettlementCard.tsx:useSessionSettlement` re-polls its `load` callback every
-  `pollMs` (default 3000) while the session is active; `./RemoteWorkspaceForm.tsx:WorldBanner`
+- Projection subscriptions (`conversation`, `task-outcomes`) carry the governed chronology; no settlement poll remains in the chat path.
+  `./RemoteWorkspaceForm.tsx:WorldBanner`
   checks `execution.world.check` every 30 s and on `window` focus;
   `./CognitiveFrame.tsx:CognitiveFrame` runs 1500 ms (`case.derive`) and 600 ms (`ui.pending`)
   intervals; `./App.tsx:useElapsedSeconds` ticks 1 s while streaming.
@@ -245,13 +247,13 @@ Child panels with their own contracts: [Experts & Teams panels](./experts/README
   `SessionRowButton`.
 - `test/ui-governance-approval.test.tsx` — verified to exercise `GovernanceApprovalCard`,
   `governanceApprovalOf` and `SessionRowButton`.
-- `test/ui-settlement.test.tsx` — verified to exercise `SettlementCard`.
+- `test/ui-settlement.test.tsx` — verified to exercise settlement surfaces in Conversation.
 - `test/ui-contained-workspace.test.tsx` — verified to exercise `LocalWorkspaceForm` and
   `selectWorkspaceForExecution`.
 - `test/ui-observability.test.tsx` — verified to exercise `SubagentTree` (and the `ToolEntry`
   shape).
 - `test/approval-bar-render.test.tsx` and `test/approval-summary.test.ts` — verified to exercise
-  `ApprovalBar` and `SurfaceView`.
+  `ApprovalBar` and `SharedSurface`.
 - `test/composer-attachments.test.tsx` and `test/composer-queue.test.tsx` — verified to exercise
   `Composer` (paste/attachments and queue/steer rows).
 - `test/tool-group-render.test.tsx` — verified to exercise `ToolGroup`.

@@ -1,10 +1,7 @@
-// Journey J-CAP-safemode (T4a): presentation slots and safe mode, tested as properties with generated input (fast-check).
+// Journey J-CAP-safemode (T4a): safe mode, tested as properties with generated input (fast-check).
+// (#219 retired the capability panel slot; the slot cases are gone, the safe-mode/mount cases remain.)
 // Every oracle reads GROUND TRUTH where the guarantee is consumed: the rendered DOM (happy-dom), the durable event log
 // (a hash of the memory store's whole log), and the mount table. FC_RUNS sets runs per property (default 200, CI; 2000+ locally).
-//   A1  a fragment that faults in render / effect / event handling, at any depth, never unmounts the shell: the core fallback
-//       renders and exactly one fault event is recorded
-//   A2  only schema-valid descriptors register; every other one is refused and recorded; a governance id is a core violation
-//       and safe mode
 //   A3  in safe mode no non-core fragment renders and no bundle handler mounts
 //   A4  two failed boots with the same extension set stay suspended until the operator-only clear; a non-operator clear is
 //       refused and recorded
@@ -24,11 +21,9 @@ let act: typeof import("@testing-library/react/pure").act;
 let cleanup: typeof import("@testing-library/react/pure").cleanup;
 let fireEvent: typeof import("@testing-library/react/pure").fireEvent;
 let render: typeof import("@testing-library/react/pure").render;
-let slot: typeof import("../src/ui/FragmentSlot.tsx");
 beforeAll(async () => {
   registerDom();
   ({ act, cleanup, fireEvent, render } = await import("@testing-library/react/pure"));
-  slot = await import("../src/ui/FragmentSlot.tsx");
 });
 afterAll(async () => { await releaseDom(); });
 afterEach(async () => { await act(async () => { cleanup(); await Promise.resolve(); }); });
@@ -80,72 +75,8 @@ const governance = fc.tuple(fc.constantFrom("governance", "core", "authority", "
 async function newCtx(extensions: string[] = ["ext.a"]) {
   const store = createMemoryStore() as DurableStore;
   const safe = await SafeModeController.boot(store, TENANT, extensions);
-  return { store, safe, registry: new slot.SlotRegistry(safe) };
+  return { store, safe };
 }
-
-// ======================= A1 =======================
-describe("A1 a faulting fragment never unmounts the shell", () => {
-  test("render / effect / event faults at any depth: fallback renders, shell stays, exactly one fault event", async () => {
-    await fc.assert(fc.asyncProperty(
-      fc.constantFrom("render", "effect", "event", "none"), fc.integer({ min: 0, max: 6 }), fc.array(valid, { minLength: 1, maxLength: 3 }), fc.nat(2),
-      async (point, depth, descs, pick) => {
-        await quiet(async () => {
-          const { store, safe, registry } = await newCtx();
-          const frags = [];
-          for (const [i, d] of descs.entries()) { const r = await registry.register({ ...d, payload: { ...d.payload, capabilityId: `cap.${i}` } }); if (r.ok) frags.push(r.fragment); }
-          expect(frags.length).toBe(descs.length);
-          const target = frags[pick % frags.length]!;
-          const Leaf: React.FC = () => {
-            const guard = slot.useFragmentGuard();
-            React.useEffect(() => { if (point === "effect") throw new Error("effect-fault"); }, []);
-            if (point === "render") throw new Error("render-fault");
-            return <button data-faulty-marker data-trigger onClick={guard(() => { if (point === "event") throw new Error("event-fault"); })}>go</button>;
-          };
-          const Nest: React.FC<{ n: number }> = ({ n }) => (n === 0 ? <Leaf /> : <div><Nest n={n - 1} /></div>);
-          const View: React.FC<{ fragment: typeof target }> = ({ fragment }) => (fragment.key === target.key ? <Nest n={depth} /> : <slot.DefaultView fragment={fragment} />);
-          const { container } = render(<div data-shell><span data-sentinel />{frags.map((f) => <slot.FragmentSlot key={f.key} fragment={f} read={safe.read()} faults={safe.faults} renderView={View} />)}</div>);
-          const shell = container.querySelector("[data-shell]");
-          await settle();
-          if (point === "event") { await act(async () => { fireEvent.click(container.querySelector("[data-trigger]")!); }); }
-          await settle(15);
-          expect(container.querySelector("[data-shell]")).toBe(shell);
-          expect(container.querySelector("[data-sentinel]")).not.toBeNull();
-          expect(container.querySelectorAll("section.wb-slot-panel").length).toBe(point === "none" ? frags.length - 1 : frags.length - 1);
-          expect(container.querySelector("[data-faulty-marker]") !== null).toBe(point === "none");
-          expect(container.querySelectorAll("[data-slot-fallback=fault]").length).toBe(point === "none" ? 0 : 1);
-          expect((await faultsFor(store, target.key)).length).toBe(point === "none" ? 0 : 1);
-        });
-      }), { numRuns: RUNS });
-  });
-});
-
-// ======================= A2 =======================
-describe("A2 only schema-valid descriptors register", () => {
-  test("everything else is refused and recorded; a governance id is a core violation and safe mode; content is text", async () => {
-    await fc.assert(fc.asyncProperty(
-      fc.array(fc.oneof(valid.map((d) => ({ d, kind: "ok" as const })), bad.map((d) => ({ d, kind: "refused" as const })), governance.map((d) => ({ d, kind: "gov" as const }))), { minLength: 1, maxLength: 8 }),
-      async (items) => {
-        const { store, safe, registry } = await newCtx();
-        const outcomes: Awaited<ReturnType<typeof registry.register>>[] = [];
-        for (const it of items) outcomes.push(await registry.register(it.d));
-        items.forEach((it, i) => expect(it.kind === "ok" ? "ok" : it.kind === "gov" ? "core-violation" : "refused").toBe(outcomes[i]!.ok ? "ok" : (outcomes[i] as { outcome: string }).outcome));
-        const okCount = items.filter((i) => i.kind === "ok").length;
-        expect(registry.list().length).toBeLessThanOrEqual(okCount);
-        const faults = (await logOf(store)).filter((e) => e.type === "capability.presentation.faulted");
-        const distinct = (kind: string) => new Set(items.filter((i) => i.kind === kind).map((i) => JSON.stringify(i.d) ?? "undefined")).size;
-        expect(faults.filter((f) => (f.payload as { faultClass: string }).faultClass === "refused").length).toBe(distinct("refused"));
-        expect(faults.filter((f) => (f.payload as { faultClass: string }).faultClass === "core-violation").length).toBe(distinct("gov"));
-        const anyGov = items.some((i) => i.kind === "gov");
-        expect(safe.read().safe).toBe(anyGov);
-        expect((await readBootExclusion(store, ["ext.a"])).safe).toBe(anyGov);
-        // registered content renders as text, never as markup
-        if (!anyGov) {
-          const { container } = render(<div>{registry.list().map((f) => <slot.FragmentSlot key={f.key} fragment={f} read={safe.read()} faults={safe.faults} />)}</div>);
-          expect(container.querySelectorAll("img, script, b").length).toBe(0);
-        }
-      }), { numRuns: RUNS });
-  });
-});
 
 // ======================= A3 / A4: random boot sequences against a reference model =======================
 type Op = { op: "boot"; set: "A" | "B"; ready: boolean } | { op: "violate" } | { op: "clear"; role: "operator" | "user" };
@@ -162,7 +93,8 @@ async function runSequence(seq: Op[], store: DurableStore) {
   for (const s of seq) {
     if (s.op === "violate") {
       const c = lastSafe ?? new SafeModeController(store, TENANT, await readBootExclusion(store, ["ext.A"]), ["ext.A"]);
-      await new slot.SlotRegistry(c).register({ slotId: "governance.banner", schemaVersion: 1, payload: { title: "t", summary: "", capabilityId: "c", viewRef: { kind: "list", rows: [] } } });
+      await c.faults.record({ fragmentKey: "refused@core-violation", capabilityId: "unknown", faultClass: "core-violation", detail: "governance surface override" });
+      c.escalateCoreViolation();
       violation = true;
     } else if (s.op === "clear") {
       const c = lastSafe ?? new SafeModeController(store, TENANT, await readBootExclusion(store, ["ext.A"]), ["ext.A"]);
@@ -177,11 +109,7 @@ async function runSequence(seq: Op[], store: DurableStore) {
       run.push(h);
       const table: MountTable = new Map(); let handlerCalls = 0;
       const mounted = mountBundleHandlers(c.read(), table, [1, 2].map((i) => ({ id: `h${i}`, mount: () => { handlerCalls++; } })));
-      const reg = new slot.SlotRegistry(c);
-      const frags = [];
-      for (let i = 0; i < 2; i++) { const r = await reg.register({ slotId: "capability.panel", schemaVersion: 1, payload: { title: `p${i}`, summary: "", capabilityId: `cap.${i}`, viewRef: { kind: "list", rows: [] } } }); if (r.ok) frags.push(r.fragment); }
-      const { container } = render(<div>{frags.map((f) => <slot.FragmentSlot key={f.key} fragment={f} read={c.read()} faults={c.faults} />)}</div>);
-      seen.push({ safe: c.read().safe, expectSafe, panels: container.querySelectorAll("section.wb-slot-panel").length, mounted: table.size, handlerCalls: handlerCalls + mounted.length * 0 });
+      seen.push({ safe: c.read().safe, expectSafe, panels: 0, mounted: table.size, handlerCalls: handlerCalls + mounted.length * 0 });
       if (s.ready && !c.read().safe) { await c.bootReady(); run = []; }
       await act(async () => { cleanup(); });
     }
@@ -196,7 +124,7 @@ describe("A3 safe mode renders and mounts nothing non-core", () => {
       const { seen } = await runSequence(seq, store);
       for (const o of seen) {
         expect(o.safe).toBe(o.expectSafe);
-        expect(o.panels).toBe(o.safe ? 0 : 2);
+        expect(o.panels).toBe(0); // panel slot retired in #219: no slot panels render
         expect(o.mounted).toBe(o.safe ? 0 : 2);
         expect(o.handlerCalls).toBe(o.safe ? 0 : 2);
       }
@@ -247,13 +175,9 @@ describe("A5 safe mode writes only fault and safemode events", () => {
         const before = await logOf(store);
         const c = await SafeModeController.boot(store, TENANT, ["ext.A"]);
         expect(c.read().safe).toBe(true);
-        const reg = new slot.SlotRegistry(c);
-        const frags = [];
-        for (const a of attempts) { const r = await reg.register(a); if (r.ok) frags.push(r.fragment); }
-        const { container } = render(<div>{frags.map((f) => <slot.FragmentSlot key={f.key} fragment={f} read={c.read()} faults={c.faults} />)}</div>);
+        void attempts;
         mountBundleHandlers(c.read(), new Map(), [{ id: "h", mount: () => {} }]);
         await c.bootReady(); await c.clear({ role });
-        container.remove();
         const after = await logOf(store);
         const nonSafe = (rows: typeof after) => rows.filter((e) => !(SAFE_MODE_EVENT_TYPES as readonly string[]).includes(e.type));
         expect(hashOf(nonSafe(after))).toBe(hashOf(nonSafe(before)));

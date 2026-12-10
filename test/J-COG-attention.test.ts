@@ -57,9 +57,9 @@ describe("J-COG-attention", () => {
         // focus failure A -> the human sends only "why did this fail?"
         await client.invoke("ui.focus.publish", { focus: { ref: `evidence:${posA}`, caseId: "C1", candidateWorldHash: cand.worldHash } });
         expect(await ask("why did this fail?")).toBe("It failed because the unit check recorded: expected 2 got 3.");
-        const requested = (await client.invoke("ui.pending", {})) as { surfaces: { blocks: { type: string }[]; provenance: { source: string } }[]; focus: { ref: string } };
-        expect(requested.surfaces[0]!.blocks[0]!.type).toBe("timeline"); // the page is asked to render it
-        expect(requested.surfaces[0]!.provenance.source).toBe("ui.timeline");
+        const requested = (await client.invoke("ui.pending", {})) as { surfaces: { schemaVersion: string; surfaceId: string; blocks: { kind: string }[] }[]; focus: { ref: string } };
+        expect(requested.surfaces[0]!.schemaVersion).toBe("cognate.surface/2"); // the page is asked to render the shared envelope
+        expect(requested.surfaces[0]!.surfaceId).toContain("ui:timeline");
         expect(requested.focus.ref).toBe(`evidence:${posA}`);
 
         // focus switch A -> B changes the agent-visible answer deterministically

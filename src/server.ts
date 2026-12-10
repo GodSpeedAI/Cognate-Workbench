@@ -96,6 +96,7 @@ import { sessionTaskBindComponent } from "./capabilities/sessionTaskBind.ts";
 import { taskCheckoutComponent } from "./capabilities/taskCheckout.ts";
 import { sessionTaskBindingsProjection } from "./projections/sessionTaskBindings.ts";
 import { outcomeProjection } from "./projections/outcome.ts";
+import { conversationProjection } from "./projections/conversation.ts";
 import { createCriterionBindingResolver } from "./workbench/criterionBinding.ts";
 import { withEstablishmentAuthority, type Projection } from "./workbench/establishment.ts";
 import { sessionAssignmentBindingsProjection } from "./projections/sessionAssignmentBindings.ts";
@@ -743,6 +744,31 @@ export const PROJECTION_REGISTRY: readonly { readonly projection: Projection; re
   // (the fold demotes them; the wrapper bumps the legacy provenance counter), claim/undefined
   // are refused by the wrapper in `apply`, and claim assertions surface through `record()`.
   { projection: withEstablishmentAuthority(outcomeProjection, [
+    "authority.decision.recorded",
+    "run.cancelled",
+    "run.completed",
+    "run.failed",
+    "run.invocation",
+    "run.started",
+    "session.task.bound",
+    "tool.approval.decided",
+    "tool.approval.requested",
+    "tool.call.failed",
+    "workbench.evidence.recorded",
+    "workbench.proof.declared",
+    "workbench.review.decided",
+    "workbench.review.requested",
+    "workbench.settlement.evidence",
+    "workbench.settlement.recorded",
+    "workbench.task.contract.updated",
+    "workbench.task.created",
+    "workbench.task.criterion.approved",
+    "world.settled",
+  ], { policyDigest: establishingPolicyDigest() }), public: true },
+  // #219 conversation chronology: wrapped like task-outcomes (verdict-bearing types establish
+  // only at decision/enforcement standing; display types pass through; claim arrives via
+  // record() as assertion rows). The establishing types are exactly the outcome fold's set.
+  { projection: withEstablishmentAuthority(conversationProjection, [
     "authority.decision.recorded",
     "run.cancelled",
     "run.completed",

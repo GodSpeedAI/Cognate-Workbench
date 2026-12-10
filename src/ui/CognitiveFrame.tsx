@@ -7,62 +7,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useCognate, useProjection } from "@godspeedai/cognate-react";
 import { shortHash } from "../cognitive/canonical.ts";
 import { type FocusContext } from "../cognitive/focus.ts";
-import { validateSurface, type Block, type Surface } from "../cognitive/surface.ts";
+import type { SurfaceEnvelope } from "@godspeedai/cognate-ui-astryx";
+import { SharedSurface } from "./SharedSurface.tsx";
 import { publishToWebMcp, toolsForFocus, type AttentionBackend } from "./webmcp.ts";
-
-// -- Surface renderer: closed grammar only; anything invalid is rejected, never rendered. ------------
-export function SurfaceView({ surface, onAction }: { readonly surface: unknown; readonly onAction?: (actionId: string) => void }) {
-  let valid: Surface;
-  try {
-    valid = validateSurface(surface);
-  } catch (e) {
-    return <p className="cf-rejected" role="alert">Representation rejected: {e instanceof Error ? e.message : "invalid surface"}</p>;
-  }
-  return (
-    <div className="cf-surface" data-surface-id={valid.id}>
-      {valid.blocks.map((b, i) => <BlockView key={i} block={b} onAction={onAction} />)}
-    </div>
-  );
-}
-
-function BlockView({ block, onAction }: { readonly block: Block; readonly onAction?: (id: string) => void }) {
-  switch (block.type) {
-    case "callout":
-      return <div className={`cf-callout cf-tone-${block.tone}`} role="status"><strong>{TONE[block.tone]}</strong> {block.title}{block.text ? <p>{block.text}</p> : null}</div>;
-    case "entity":
-      return <dl className="cf-entity" aria-label={block.label}>{block.fields.map((f) => <div key={f.key}><dt>{f.key}</dt><dd>{f.value}</dd></div>)}</dl>;
-    case "table":
-      return <table className="cf-table"><thead><tr>{block.columns.map((c) => <th key={c}>{c}</th>)}</tr></thead><tbody>{block.rows.map((r, i) => <tr key={i}>{r.map((c, j) => <td key={j}>{c}</td>)}</tr>)}</tbody></table>;
-    case "compare":
-      return (
-        <div className="cf-compare" role="group" aria-label="Compare">
-          {[block.left, block.right].map((s, i) => (
-            <div key={i}><h4>{s.label}{s.hash ? <code> {shortHash(s.hash)}</code> : null}</h4><dl>{s.items.map((it) => <div key={it.key}><dt>{it.key}</dt><dd>{it.value}</dd></div>)}</dl></div>
-          ))}
-          {block.left.items.length === 0 && <p className="cf-quiet">No consequential difference recorded.</p>}
-        </div>
-      );
-    case "timeline":
-      return <ol className="cf-timeline" aria-label="Timeline">{block.entries.map((e) => <li key={`${e.position}-${e.kind}`}><span className="cf-pos">#{e.position}</span> <span>{e.label}</span>{e.hash ? <code> {e.hash}</code> : null}</li>)}</ol>;
-    case "preflight":
-      return (
-        <div className="cf-preflight" role="group" aria-label="Preflight">
-          <h4>{block.title}</h4>
-          <dl>
-            <div><dt>Target</dt><dd>{block.target}</dd></div>
-            {block.command ? <div><dt>Command</dt><dd><code>{block.command}</code></dd></div> : null}
-            {block.impact.map((f) => <div key={f.key}><dt>{f.key}</dt><dd>{f.value}</dd></div>)}
-            {block.recovery ? <div><dt>Recovery</dt><dd>{block.recovery}</dd></div> : null}
-            <div><dt>Authority</dt><dd>{block.authority === "human-approval-required" ? "human approval required" : "none required"}</dd></div>
-          </dl>
-          {onAction ? <div className="cf-actions">{block.actions.map((a) => <button key={a.id} type="button" onClick={() => onAction(a.id)}>{a.label}</button>)}</div> : null}
-        </div>
-      );
-    case "ask":
-      return <div className="cf-ask" role="group" aria-label="Question"><p>{block.question}</p><div className="cf-actions">{block.options.map((o) => <button key={o.id} type="button" onClick={() => onAction?.(o.id)}>{o.label}</button>)}</div></div>;
-  }
-}
-const TONE = { info: "NOTE", warn: "WARNING", fail: "FAILED", ok: "OK" } as const;
 
 // -- derived Case as the server returns it -------------------------------------------------------
 interface Derived {
@@ -98,7 +45,7 @@ export function CognitiveFrame({ awaitingDecision }: { readonly awaitingDecision
   const latest = (rows?.find((r) => r.key === "latest")?.value as { position?: number } | undefined)?.position;
   const [derived, setDerived] = useState<Derived | undefined>();
   const [focus, setFocus] = useState<FocusContext | undefined>();
-  const [view, setView] = useState<Surface | undefined>();
+  const [view, setView] = useState<SurfaceEnvelope | undefined>();
   const [confirm, setConfirm] = useState<{ actionId: string; focus: FocusContext } | undefined>();
   const [error, setError] = useState<string | undefined>();
   const focusRef = useRef<FocusContext | undefined>(undefined);
@@ -122,7 +69,7 @@ export function CognitiveFrame({ awaitingDecision }: { readonly awaitingDecision
   }, [caseId, refresh]);
 
   const takePending = useCallback(async () => {
-    const out = (await client.invoke("ui.pending", {})) as unknown as { surfaces: Surface[]; focus: FocusContext | null };
+    const out = (await client.invoke("ui.pending", {})) as unknown as { surfaces: SurfaceEnvelope[]; focus: FocusContext | null };
     if (out.surfaces.length > 0) setView(out.surfaces[out.surfaces.length - 1]);
     if (out.focus && out.focus.ref !== focusRef.current?.ref) setFocus(out.focus);
   }, [client]);
@@ -276,12 +223,28 @@ export function CognitiveFrame({ awaitingDecision }: { readonly awaitingDecision
             {c.candidateWorldHash && settledHash ? <button type="button" className="cf-btn" onClick={() => void request({ op: "compare", left: `world:${settledHash}`, right: `candidate:${c.candidateWorldHash}` })}>Compare to settled</button> : null}
           </div>
           {confirm && (
-            <SurfaceView surface={{ id: "ui:confirm", title: "Confirm", intent: "decide", purpose: "An agent proposed a consequential action.", lifetime: "session", provenance: { source: "ui.invoke" }, blocks: [{ type: "ask", question: `An agent asked to ${confirm.actionId.replace(/_/g, " ")} on ${confirm.focus.ref}. Only you can authorise this.`, options: [{ id: "confirm", label: "Confirm" }, { id: "cancel", label: "Cancel" }] }] }} onAction={(id) => { if (id === "confirm") void confirmAction(); else setConfirm(undefined); }} />
+            <div>
+              <SharedSurface surface={{
+                schemaVersion: "cognate.surface/2",
+                surfaceId: "ui:confirm",
+                owner: "workbench",
+                references: [],
+                blocks: [{ kind: "callout", tone: "info", text: `An agent asked to ${confirm.actionId.replace(/_/g, " ")} on ${confirm.focus.ref}. Only you can authorise this.` }],
+                operations: [
+                  { id: "confirm", label: "Confirm", referentKind: "ask-option" },
+                  { id: "cancel", label: "Cancel", referentKind: "ask-option" },
+                ],
+              }} />
+              <div className="cf-actions">
+                <button type="button" onClick={() => void confirmAction()}>Confirm</button>
+                <button type="button" onClick={() => setConfirm(undefined)}>Cancel</button>
+              </div>
+            </div>
           )}
           {view && (
-            <div className="cf-view" role="region" aria-label={view.title}>
-              <div className="cf-view-head"><h3>{view.title}</h3><button type="button" aria-label="Close view" onClick={() => setView(undefined)}>Close</button></div>
-              <SurfaceView surface={view} />
+            <div className="cf-view" role="region" aria-label={view.surfaceId}>
+              <div className="cf-view-head"><h3>{view.surfaceId}</h3><button type="button" aria-label="Close view" onClick={() => setView(undefined)}>Close</button></div>
+              <SharedSurface surface={view} />
             </div>
           )}
         </section>
