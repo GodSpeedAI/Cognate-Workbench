@@ -499,6 +499,8 @@ export const SETTLEMENT_CAPABILITY_ANCHORS: Readonly<Record<string, string>> = {
   "workspace.proof.declare_contract": "Verification",
   "workspace.proof.current": "Verification",
   "settlement.status": "Verification",
+  // #220 R-220-4: the governed why-lookup lives with the settlement capabilities (Verification anchor).
+  "evidence.why": "Verification",
 };
 export function bindSettlementCapabilities(domain: Domain): Readonly<Record<string, CapabilityContract["semanticRef"]>> {
   const bindings = Object.entries(SETTLEMENT_CAPABILITY_ANCHORS).map(([id, concept]) => ({ semanticId: domain.semanticId(concept), capability: { id, version: "1.0.0" } }));

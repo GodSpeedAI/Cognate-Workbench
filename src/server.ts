@@ -416,7 +416,7 @@ export function buildPolicy(): Policy {
     "governance.approval.resolve", "governance.approvals.list",
     "identity.session.issue", "identity.session.revoke", "identity.inspect",
     "task.review.decide", "task.criterion.human-close", "authority.elevate",
-    "workspace.proof.declare", "workspace.proof.declare_contract", "settlement.status",
+    "workspace.proof.declare", "workspace.proof.declare_contract", "settlement.status", "evidence.why",
     "world.settle", "method.accept",
     "execution.world.connect", "execution.world.disconnect",
     "onboarding.dismiss", "model.configure", "provider.delete", "secret.put",
@@ -586,6 +586,8 @@ export const ESTABLISHING_PRODUCERS: Readonly<Record<string, readonly string[]>>
   "workbench.capability.lifecycle.advanced": ["agent.config"],
   "workbench.capability.registered": ["agent.config"],
   "workbench.evidence.recorded": ["agent.config"],
+  // #220: why-lookup results are recorded by the evidence.why handler through the recording run.
+  "workbench.evidence.lookup.recorded": ["agent.config"],
   "workbench.feedback.recorded": ["agent.config"],
   "workbench.preview.registered": ["agent.config"],
   // #217: governed settlement records are written by the host orchestrator through the
@@ -767,7 +769,8 @@ export const PROJECTION_REGISTRY: readonly { readonly projection: Projection; re
   ], { policyDigest: establishingPolicyDigest() }), public: true },
   // #219 conversation chronology: wrapped like task-outcomes (verdict-bearing types establish
   // only at decision/enforcement standing; display types pass through; claim arrives via
-  // record() as assertion rows). The establishing types are exactly the outcome fold's set.
+  // record() as assertion rows). The establishing types are the outcome fold's set plus, from
+  // #220, why-lookup results (conversation-only; deliberately not in the outcome fold).
   { projection: withEstablishmentAuthority(conversationProjection, [
     "authority.decision.recorded",
     "run.cancelled",
@@ -780,6 +783,8 @@ export const PROJECTION_REGISTRY: readonly { readonly projection: Projection; re
     "tool.approval.requested",
     "tool.call.failed",
     "workbench.evidence.recorded",
+    // #220: lookup results establish in conversation only (deliberately NOT the outcome fold).
+    "workbench.evidence.lookup.recorded",
     "workbench.proof.declared",
     "workbench.review.decided",
     "workbench.review.requested",

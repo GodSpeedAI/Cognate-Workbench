@@ -912,6 +912,44 @@ input:focus-visible {
   font-size: 12px;
 }
 
+/* #220 pinned evidence chip: distinct from the pasted-image strip — informational, removable,
+   and it never blocks the send path. Status text carries pending/recorded/failed/denied. */
+.composer-pinned-evidence {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  margin-top: 6px;
+  border: 1px solid var(--cg-border, rgba(255, 255, 255, 0.14));
+  border-radius: var(--cg-radius-sm);
+  background: var(--cg-surface-raised, rgba(255, 255, 255, 0.04));
+  font-size: 12px;
+}
+
+.composer-pinned-evidence-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-pinned-evidence-failed,
+.composer-pinned-evidence-denied {
+  color: var(--cg-danger, #c0392b);
+}
+
+.composer-why-alert {
+  margin: 6px 0 0;
+  color: var(--cg-danger, #c0392b);
+  font-size: 12px;
+}
+
+.shared-surface-why,
+.conversation-why-detail {
+  margin-left: 6px;
+}
+
 /* Compact approvals (plan T03): a long justification is summarised to one line with a disclosure, so
    the decision buttons never get pushed out of view. A structured `surface` is never wrapped in
    this — see `approvalNeedsDisclosure`. */

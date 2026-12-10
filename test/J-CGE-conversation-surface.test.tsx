@@ -64,7 +64,9 @@ describe("AC1 criterion surfaces from the shared contract", () => {
     const env = criterionSurface({ taskId: "task-1", criterion: criterion() });
     expect(env.schemaVersion).toBe("cognate.surface/2");
     expect(env.surfaceId).toBe("workbench:criterion:task-1:crit-1");
-    expect(env.references).toEqual([]);
+    // #220: references populate where honest — this fixture carries material identity+revision
+    // (digest recomputed jcs-nfc) but no approved-criterion digest or observation fingerprint.
+    expect(env.references.map((r) => r.materialKind)).toEqual(["material"]);
     expect(readSurface(env).status).toBe("ok");
     const html = renderToStaticMarkup(<SharedSurface surface={env} />);
     expect(html).toContain("att-1");

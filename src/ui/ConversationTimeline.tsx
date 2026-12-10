@@ -7,6 +7,7 @@
 // failed / inconclusive / pending-approval / unsettled-required / override) forces its group
 // open regardless of the stored collapsed choice.
 import { useState } from "react";
+import type { SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { TaskOutcomeRow } from "../workbench/outcomeProjection.ts";
 import {
   conversationSurfaceItems,
@@ -75,6 +76,10 @@ export interface ConversationTimelineProps {
   readonly boundTaskId?: string;
   /** On-demand evidence detail by surface ids (R5/R6); omit to render ids without a loader. */
   readonly loadDetail?: (ids: Readonly<Record<string, string>>) => Promise<string>;
+  /** #220: ask "why?" about a criterion surface (ids from its keyValues + its pinned refs). */
+  readonly onAskWhy?: (ids: Readonly<Record<string, string>>, refs: readonly SemanticRef[]) => void;
+  /** #220: open the inspector detail for a recorded why lookup. */
+  readonly onOpenWhyDetail?: (record: ConversationRecord) => void;
   /** Render communication-class records too (default false: App renders them as bubbles). */
   readonly includeCommunication?: boolean;
 }
@@ -85,12 +90,14 @@ function OperationGroup({
   open,
   onToggle,
   resolvedApprovals,
+  onOpenWhyDetail,
 }: {
   readonly groupId: string;
   readonly records: readonly ConversationRecord[];
   readonly open: boolean;
   readonly onToggle: (groupId: string) => void;
   readonly resolvedApprovals: ReadonlySet<string>;
+  readonly onOpenWhyDetail?: (record: ConversationRecord) => void;
 }) {
   const salientOf = (r: ConversationRecord): readonly string[] => effectiveSalience(r, resolvedApprovals);
   const salient = records.some((r) => salientOf(r).length > 0);
@@ -111,6 +118,11 @@ function OperationGroup({
             <li key={r.eventId} className={salientOf(r).length > 0 ? "conversation-step-salient" : undefined} data-cls={r.cls} data-salience={salientOf(r).join(" ")}>
               {r.summary || r.eventType}
               {salientOf(r).length > 0 && <strong> · {salientOf(r).join(", ")}</strong>}
+              {onOpenWhyDetail && r.eventType === "workbench.evidence.lookup.recorded" ? (
+                <button type="button" className="conversation-why-detail" onClick={() => onOpenWhyDetail(r)} aria-label={`Open why detail ${r.lookupId ?? r.eventId}`}>
+                  Why detail
+                </button>
+              ) : null}
             </li>
           ))}
         </ul>
@@ -130,7 +142,7 @@ function RecordLine({ record, resolvedApprovals }: { readonly record: Conversati
   );
 }
 
-export function ConversationTimeline({ records, items: presetItems, taskRow, boundTaskId, loadDetail, includeCommunication = false }: ConversationTimelineProps) {
+export function ConversationTimeline({ records, items: presetItems, taskRow, boundTaskId, loadDetail, onAskWhy, onOpenWhyDetail, includeCommunication = false }: ConversationTimelineProps) {
   const [openByGroup, setOpenByGroup] = useState<Readonly<Record<string, boolean>>>({});
   const items = presetItems ?? conversationSurfaceItems(records ?? [], { ...(taskRow ? { taskRow } : {}), ...(boundTaskId ? { boundTaskId } : {}) });
   const visible = items.filter((item) => item.kind !== "record" || includeCommunication || item.record.cls !== "communication");
@@ -155,12 +167,12 @@ export function ConversationTimeline({ records, items: presetItems, taskRow, bou
         group.push(next.record);
         j += 1;
       }
-      nodes.push(<OperationGroup key={`group:${groupId}:${item.record.eventId}`} groupId={groupId} records={group} open={openByGroup[groupId] ?? false} onToggle={toggle} resolvedApprovals={resolvedApprovals} />);
+      nodes.push(<OperationGroup key={`group:${groupId}:${item.record.eventId}`} groupId={groupId} records={group} open={openByGroup[groupId] ?? false} onToggle={toggle} resolvedApprovals={resolvedApprovals} {...(onOpenWhyDetail ? { onOpenWhyDetail } : {})} />);
       i = j;
     } else if (item.kind === "criterion-surface" || item.kind === "operation-surface") {
       nodes.push(
         <div key={`surface:${item.envelope.surfaceId}:${item.record?.eventId ?? "appended"}`} className="conversation-surface-entry">
-          <SharedSurface surface={item.envelope} projection={item.projection} {...(loadDetail ? { loadDetail } : {})} />
+          <SharedSurface surface={item.envelope} projection={item.projection} {...(loadDetail ? { loadDetail } : {})} {...(onAskWhy ? { onWhy: onAskWhy } : {})} />
         </div>,
       );
       i += 1;
