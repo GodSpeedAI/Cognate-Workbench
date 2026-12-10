@@ -1,0 +1,647 @@
+// J-CGE-verifier-settlement (#215): run the APPROVED verifier contained and reconcile SEA-Forge's
+// criterion decision with the per-operation receipts.
+//
+// Dual mode, labelled separately:
+//   - FIXTURE (always runs): a fake SEA-Forge socket (settlement_packet + a criterion decision
+//     computed from the presented chain the way SEA-Forge's evaluator reads it), a stub SXR CLI
+//     (env-style binary capturing the observed-ingest candidate envelope), and a fake contained
+//     registry provider returning a showing. Fixture-grade: proves the Workbench seams
+//     (selection, contained launch shape, signed candidate, presentation, idempotent retry,
+//     card rendering), NOT real SEA/SXR agreement — the live test below is the real-stack claim.
+//   - LIVE (gated): `liveSettlementTest` style (SEA_FORGE_SERVER_BIN / REALITYTRACE_BIN + the
+//     bwrap gate). NOT_RUN (skipped) when the binaries/attestation are absent; fails instead of
+//     skipping under COGNATE_REQUIRE_SEA_STACK=1. Its cell configures RealityTrace corroboration
+//     on SEA-Forge (startLiveCell), so the criterion decision there may be REFUSED (basis
+//     sea-refused) until SXR holds an evidence anchor for the ingest record — the assertions
+//     check preservation of attempt/observation links and reasons either way, never acceptance
+//     the stack did not give.
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, test } from "bun:test";
+import { createSettlementOrchestrator, SETTLEMENT_RECORDED, SETTLEMENT_EVIDENCE } from "../src/settlement/orchestrator.ts";
+import { adoptCriterion, readApprovedCriterionView, toApprovedCriterionView, validateInstrumentArgv, type CriterionInstrument } from "../src/workbench/criterion.ts";
+import {
+  canonicalSxrJson,
+  ed25519PublicKeyBase64,
+  signEd25519Seed,
+  signerFromSeed,
+  stripEmitter,
+  type ObservationSigner,
+} from "../src/settlement/sxrSigning.ts";
+import { buildCriterionObservationCandidate, predictedObservationId, sxrIngestFromEnv } from "../src/settlement/sxrIngest.ts";
+import { numericAttemptFor } from "../src/settlement/criterionChain.ts";
+import { SettlementCard } from "../src/ui/SettlementCard.tsx";
+import { liveSettlementTest, until, gitWorkspace } from "./liveSettlement.ts";
+import { LOCAL_OPERATOR } from "../src/server.ts";
+import { bootAimock } from "./helpers.ts";
+import { createClient } from "@godspeedai/cognate-client";
+import { connectTransport, devToken } from "@godspeedai/cognate-protocol-connect-bun";
+import { createRemoteRuntimeService } from "@godspeedai/cognate-protocol-connect";
+import { randomUUID } from "node:crypto";
+
+const WORLD = `world:workbench@sha256:${"a".repeat(64)}`;
+const INSTRUMENT: CriterionInstrument = {
+  identity: "instrument:json-check",
+  revision: "rev-1",
+  executable: "bun",
+  controlledInputs: ["test", "test/config-parse.test.ts"],
+  materialUnderTest: { identity: "material:config.json", revision: "rev-1" },
+};
+
+// Independent instrument digest: sha256 over the canonical bytes of the pinned instrument
+// record {identity, revision} (the #214 binding convention), computed from a literal here.
+const INSTRUMENT_DIGEST_HEX = createHash("sha256").update('{"identity":"instrument:json-check","revision":"rev-1"}').digest("hex");
+
+function approveView(taskId: string) {
+  const approved = adoptCriterion(
+    {
+      task: { owner: "cognate-workbench", kind: "task", identity: `task:${taskId}`, revision: "rev-1" },
+      contractRevision: "rev-2",
+      criterion: { owner: "cognate-workbench", kind: "criterion", identity: "crit:ac-1", revision: "rev-1" },
+      declaration: {
+        kind: "test", expectedProperty: "config parses", units: "boolean", requiredStatus: "required",
+        measurementInputs: ["config.json"], effectiveInvocation: "bun test", containmentScope: "linux-bubblewrap", unobservedLimits: [],
+      },
+      instrument: INSTRUMENT,
+      approvalRef: "approval:test-215",
+      requirementSource: "issue:test#215",
+    },
+    { id: "operator", kind: "user" },
+  );
+  return { approved, view: toApprovedCriterionView(approved) };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Signer golden vectors: literals are the sxr WP-33 golden vectors (sxr-observed/tests/wp33.rs
+// at origin/main), computed independently in Rust (RFC 8032 deterministic Ed25519 over the
+// canonical bytes). The TS signer must match them byte-for-byte.
+// ---------------------------------------------------------------------------------------------
+const GOLDEN_SEED = Uint8Array.from({ length: 32 }, (_, i) => i + 1);
+const GOLDEN_EVENT = {
+  world_ref: "world:sop@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  semantic_ref: "sop::Step",
+  declaration_key: "concept:6ba7b810-9dad-51d1-80b4-00c04fd430c8",
+  actor: { principal: "p1", role: "clerk" },
+  operation: "approve",
+  resource: "invoice-1",
+  context: { case_id: "case1", plan_item_id: "step1", episode_ref: "episode:case1:step1:1@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" },
+  correlation: { case_id: "case1" },
+  authority: { decision_id: "not_required" },
+  outcome: { status: "succeeded" },
+  source: { system: "sea-forge", record_id: "r1", sequence: 1, recorded_at: "2026-11-14T10:00:00Z" },
+  executor_provenance: "program",
+  kind: "evaluated",
+  expectation_refs: ["question:q1"],
+};
+const GOLDEN_REFS = {
+  attempt: "attempt:op-2", criterion: "crit:config-parses", expectation: "question:q1",
+  instrument: "instrument:json-check", invocation: "inv:op-2", run: "run:42", showing: "showing:op-2",
+};
+const GOLDEN_EVENT_CANONICAL = "{\"actor\":{\"principal\":\"p1\",\"role\":\"clerk\"},\"authority\":{\"decision_id\":\"not_required\"},\"context\":{\"case_id\":\"case1\",\"episode_ref\":\"episode:case1:step1:1@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"plan_item_id\":\"step1\"},\"correlation\":{\"case_id\":\"case1\"},\"declaration_key\":\"concept:6ba7b810-9dad-51d1-80b4-00c04fd430c8\",\"executor_provenance\":\"program\",\"expectation_refs\":[\"question:q1\"],\"kind\":\"evaluated\",\"operation\":\"approve\",\"outcome\":{\"status\":\"succeeded\"},\"resource\":\"invoice-1\",\"semantic_ref\":\"sop::Step\",\"source\":{\"record_id\":\"r1\",\"recorded_at\":\"2026-11-14T10:00:00Z\",\"sequence\":1,\"system\":\"sea-forge\"},\"world_ref\":\"world:sop@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}";
+const GOLDEN_EVENT_SIG_B64 = "+Q3VkJWpKXlakkXCPd+BguHKtPgniyzdQy9Iy4c/B1Eb9FZ1mGkP/2KblN029GjnSEu2dGy0CqASlHTVkKlQBQ==";
+const GOLDEN_BINDING_CANONICAL = "{\"event\":{\"actor\":{\"principal\":\"p1\",\"role\":\"clerk\"},\"authority\":{\"decision_id\":\"not_required\"},\"context\":{\"case_id\":\"case1\",\"episode_ref\":\"episode:case1:step1:1@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"plan_item_id\":\"step1\"},\"correlation\":{\"case_id\":\"case1\"},\"declaration_key\":\"concept:6ba7b810-9dad-51d1-80b4-00c04fd430c8\",\"executor_provenance\":\"program\",\"expectation_refs\":[\"question:q1\"],\"kind\":\"evaluated\",\"operation\":\"approve\",\"outcome\":{\"status\":\"succeeded\"},\"resource\":\"invoice-1\",\"semantic_ref\":\"sop::Step\",\"source\":{\"record_id\":\"r1\",\"recorded_at\":\"2026-11-14T10:00:00Z\",\"sequence\":1,\"system\":\"sea-forge\"},\"world_ref\":\"world:sop@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"references\":{\"attempt\":\"attempt:op-2\",\"criterion\":\"crit:config-parses\",\"expectation\":\"question:q1\",\"instrument\":\"instrument:json-check\",\"invocation\":\"inv:op-2\",\"run\":\"run:42\",\"showing\":\"showing:op-2\"},\"scope\":\"sxr.observation_references_binding.v1\"}";
+const GOLDEN_BINDING_SIG_B64 = "Yy5OQpucWnQviCBr6s3HOcYD6umyz3hSppVpZCRgxO5X4J1byISfZcGxVLcvW9JAwQWxuTjOsSeWgaRq56zLDw==";
+const GOLDEN_PUBLIC_KEY_B64 = "ebVWLo/mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ=";
+
+describe("#215 signer matches the sxr WP-33 golden vectors byte-exactly", () => {
+  test("canonical event bytes, event signature, binding payload/signature and public key", () => {
+    expect(canonicalSxrJson(stripEmitter({ ...GOLDEN_EVENT, emitter: { signature: { key_id: "x", alg: "ed25519", sig: "y" } } }))).toBe(GOLDEN_EVENT_CANONICAL);
+    expect(Buffer.from(signEd25519Seed(GOLDEN_SEED, GOLDEN_EVENT_CANONICAL)).toString("base64")).toBe(GOLDEN_EVENT_SIG_B64);
+    const payload = { event: GOLDEN_EVENT, references: GOLDEN_REFS, scope: "sxr.observation_references_binding.v1" };
+    expect(canonicalSxrJson(payload)).toBe(GOLDEN_BINDING_CANONICAL);
+    expect(Buffer.from(signEd25519Seed(GOLDEN_SEED, GOLDEN_BINDING_CANONICAL)).toString("base64")).toBe(GOLDEN_BINDING_SIG_B64);
+    expect(ed25519PublicKeyBase64(GOLDEN_SEED)).toBe(GOLDEN_PUBLIC_KEY_B64);
+  });
+
+  test("predicted observation id is the sxr-cli minting (interaction: + sha256(occurrence)[0..24])", () => {
+    const occurrence = "cognate-workbench:criterion-verifier:attempt-run-1";
+    const expected = `interaction:${createHash("sha256").update(occurrence).digest("hex").slice(0, 24)}`;
+    expect(predictedObservationId("cognate-workbench", "criterion-verifier:attempt-run-1")).toBe(expected);
+  });
+
+  test("attempt numeric mapping is deterministic, bounded and attempt-scoped", () => {
+    const a = numericAttemptFor("attempt-run-1");
+    expect(a).toBe(numericAttemptFor("attempt-run-1"));
+    expect(Number.isInteger(a)).toBe(true);
+    expect(a).toBeGreaterThanOrEqual(0);
+    expect(a).toBeLessThan(2_147_483_648);
+    expect(a).not.toBe(numericAttemptFor("attempt-run-2"));
+  });
+
+  test("sxr ingest settings come from the environment, falling back to RealityTrace homes", () => {
+    const fallback = { bin: "/rt/bin", dataHome: "/rt/data", stateHome: "/rt/state" };
+    expect(sxrIngestFromEnv({}, fallback)).toEqual(fallback);
+    expect(sxrIngestFromEnv({ COGNATE_SXR_BIN: "/sxr/bin", COGNATE_SXR_DATA_HOME: "/s/data" }, fallback)).toEqual({
+      bin: "/sxr/bin", dataHome: "/s/data", stateHome: "/rt/state",
+    });
+  });
+});
+
+describe("#215 instrument argv semantics (executable is argv[0], controlledInputs are the tail)", () => {
+  test("a conforming instrument becomes [executable, ...controlledInputs]", () => {
+    expect(validateInstrumentArgv(INSTRUMENT)).toEqual(["bun", "test", "test/config-parse.test.ts"]);
+    expect(validateInstrumentArgv({ ...INSTRUMENT, executable: "./scripts/verify.sh", controlledInputs: [] })).toEqual(["./scripts/verify.sh"]);
+  });
+
+  test("unusable shapes fail closed", () => {
+    for (const bad of [
+      { ...INSTRUMENT, executable: "bun test" },
+      { ...INSTRUMENT, executable: "" },
+      { ...INSTRUMENT, executable: " bun" },
+      { ...INSTRUMENT, executable: "/usr/bin/bun" },
+      { ...INSTRUMENT, executable: "../escape" },
+      { ...INSTRUMENT, executable: "bun\0x" },
+      { ...INSTRUMENT, controlledInputs: [""] },
+      { ...INSTRUMENT, controlledInputs: "test" },
+      { ...INSTRUMENT, materialUnderTest: { identity: "", revision: "rev-1" } },
+      { ...INSTRUMENT, materialUnderTest: undefined },
+    ] as unknown[]) {
+      expect(() => validateInstrumentArgv(bad as CriterionInstrument)).toThrow(/instrument/);
+    }
+  });
+
+  test("the approval view carries executable/controlledInputs/materialUnderTest, and legacy rows read empty (unusable, not forged)", () => {
+    const { view } = approveView("t-215");
+    expect(view.executable).toBe("bun");
+    expect(view.controlledInputs).toEqual(["test", "test/config-parse.test.ts"]);
+    expect(view.materialUnderTest).toEqual({ identity: "material:config.json", revision: "rev-1" });
+    const round = readApprovedCriterionView({ ...view });
+    expect(round?.executable).toBe("bun");
+    expect(round?.materialUnderTest).toEqual({ identity: "material:config.json", revision: "rev-1" });
+    const legacy = readApprovedCriterionView({ criterionId: "crit:old", digest: "a".repeat(64) });
+    expect(legacy?.executable).toBe("");
+    expect(legacy?.controlledInputs).toEqual([]);
+    expect(() => validateInstrumentArgv(legacy!)).toThrow(/instrument/);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Fixture rig: fake SEA socket + stub SXR CLI + fake contained provider.
+// ---------------------------------------------------------------------------------------------
+interface RigOpts {
+  readonly exitCode?: number;
+  readonly timedOut?: boolean;
+  readonly showing?: "eligible" | "ineligible" | "absent";
+  readonly sxrQualified?: boolean;
+  readonly signed?: boolean;
+  readonly withBinding?: boolean;
+  readonly seedLegacyEvidence?: boolean;
+}
+
+async function setupRig(opts: RigOpts = {}) {
+  const dir = await mkdtemp(join(tmpdir(), "cge215-"));
+  const wsRoot = join(dir, "ws");
+  const { mkdir } = await import("node:fs/promises");
+  await mkdir(wsRoot, { recursive: true });
+  await writeFile(join(wsRoot, "config.json"), "{}\n");
+  const runId = "run-215-1";
+  const workspaceId = "ws-215";
+  const taskId = "t-215";
+  const { view } = approveView(taskId);
+  const binding = {
+    version: "cge.admission-binding.v1",
+    workspace: { owner: "cognate-workbench", kind: "workspace", identity: `workspace:${workspaceId}`, revision: "rev-1" },
+    task: { owner: "cognate-workbench", kind: "task", identity: `task:${taskId}`, revision: "rev-1" },
+    criterion: { owner: "cognate-workbench", kind: "criterion", identity: "crit:ac-1", revision: "rev-1" },
+    approval_ref: view.approvalRef,
+    criterion_digest: {
+      algorithm: "sha256", encoding: "jcs-nfc-v1", sha256: view.digest,
+      source: { owner: "cognate-workbench", kind: "approved_criterion_snapshot", identity: "crit:ac-1", revision: "rev-1" },
+    },
+    instrument_digest: {
+      algorithm: "sha256", encoding: "jcs-nfc-v1", sha256: INSTRUMENT_DIGEST_HEX,
+      source: { owner: "cognate-workbench", kind: "instrument", identity: "instrument:json-check", revision: "rev-1" },
+    },
+    invocation_id: runId,
+    attempt_id: `attempt-${runId}`,
+    principal: "principal:coding-agent",
+    governing_context: "session:s-215",
+  };
+
+  // --- stub SXR CLI (the env-binary seam: captures the ingest candidate, answers repo list) ---
+  const capturePath = join(dir, "candidate.ndjson");
+  const ingestLog = join(dir, "ingest.log");
+  const qualified = opts.sxrQualified ?? true;
+  const stubBin = join(dir, "sxr-stub");
+  const stubSrc = [
+    "#!/usr/bin/env bun",
+    "import { appendFileSync, writeFileSync } from \"node:fs\";",
+    "const args = process.argv.slice(2);",
+    'const mode = args.includes("ingest") ? "ingest" : args.includes("list") ? "list" : args.includes("enroll") ? "enroll" : "";',
+    "if (mode === \"list\") { console.log(JSON.stringify({ repos: [{ repo_id: \"repo-test\", filesystem_path: " + JSON.stringify(wsRoot) + " }] })); process.exit(0); }",
+    'if (mode === "enroll") { console.log(JSON.stringify({ repo_id: "repo-test" })); process.exit(0); }',
+    'if (mode === "ingest") {',
+    '  const text = await Bun.stdin.text();',
+    "  appendFileSync(" + JSON.stringify(ingestLog) + ', "call\\n");',
+    "  writeFileSync(" + JSON.stringify(capturePath) + ", text);",
+    "  console.log(JSON.stringify({ ingest: { results: [{ line: 1, status: \"accepted\", qualified: " + (qualified ? "true" : "false") + ", limitations: " + (qualified ? "[]" : JSON.stringify(["unverified_references", "unverified_source_identity"])) + ', signature_status: "' + (opts.signed === false ? "unsigned" : "verified") + '", occurrence_id: "occ" }] } }));',
+    "  process.exit(0);",
+    "}",
+    "console.log(JSON.stringify({}));",
+    "",
+  ].join("\n");
+  await writeFile(stubBin, stubSrc);
+  await chmod(stubBin, 0o755);
+
+  // --- fake SEA-Forge socket ---
+  const socketPath = join(dir, "sea.sock");
+  const seaSeen: Record<string, unknown>[] = [];
+  const decisions: Record<string, unknown>[] = [];
+  const buffers = new Map<unknown, string>();
+  const packet = (operationId: string) => ({
+    ok: true, status: "settled", final: true, replayed: false, ledger_entry: `ledger-${operationId}`,
+    envelope: {
+      cep_version: "1.0.0", envelope_version: "1.0",
+      envelope_id: `env-settlement_packet-${operationId}-1`, envelope_kind: "settlement_packet",
+      created_by: "sea-forge-authority", created_at: new Date().toISOString(),
+      scope: { world_ref: WORLD },
+      extensions: {
+        "cep.profile": { profile_id: "godspeed.settlement_packet", profile_version: "1.0.0" },
+        "godspeed.settlement_packet": { operation_id: operationId, overall_status: "settled", final: true },
+      },
+    },
+  });
+  const server = Bun.listen({
+    unix: socketPath,
+    socket: {
+      open(s) { buffers.set(s, ""); },
+      data(s, chunk) {
+        const buf = (buffers.get(s) ?? "") + chunk.toString("utf8");
+        const nl = buf.indexOf("\n");
+        if (nl < 0) { buffers.set(s, buf); return; }
+        const req = JSON.parse(buf.slice(0, nl)) as Record<string, unknown> & { verb?: string; operation_id?: string };
+        seaSeen.push(req);
+        if (req.verb === "authority_evidence") {
+          s.write(JSON.stringify({ ok: true, operation_id: req.operation_id ?? "op", envelope_id: "env-ev", items: 1, ledger_entry: "ledger-evidence" }) + "\n");
+          return;
+        }
+        if (req.verb !== "authority_settle") { s.write(JSON.stringify({ ok: false, error_class: "unknown_verb", error: String(req.verb) }) + "\n"); return; }
+        const res: Record<string, unknown> = packet(String(req.operation_id));
+        const chain = req.criterion_evidence as Record<string, any> | undefined;
+        if (chain) {
+          let outcome = "accepted"; let reasons = ["criterion satisfied on qualified evidence"];
+          if (chain.check === "failed") { outcome = "failed"; reasons = ["execution_failure"]; }
+          else if (chain.observation?.qualification !== "qualified") { outcome = "inconclusive"; reasons = ["unqualified_evidence"]; }
+          else if (!chain.containment_showing) { outcome = "inconclusive"; reasons = ["missing_containment_showing"]; }
+          else if (!chain.verifier) { outcome = "inconclusive"; reasons = ["missing_verifier"]; }
+          else if (chain.agrees === false) { outcome = "contradicted"; reasons = ["qualified contradiction"]; }
+          else if (chain.agrees !== true) { outcome = "inconclusive"; reasons = ["check_incomplete"]; }
+          const decision = {
+            decision_id: `criterion-decision:${chain.criterion_digest?.source?.identity ?? "crit:ac-1"}:${chain.attempt_id}`,
+            outcome, reasons, attempt_id: chain.attempt_id,
+            operation_receipts: chain.operation_receipts, observation: chain.observation,
+          };
+          decisions.push(decision);
+          res.criterion_decision = decision;
+        }
+        s.write(JSON.stringify(res) + "\n");
+      },
+      close(s) { buffers.delete(s); },
+    },
+  });
+
+  // --- fake contained provider ---
+  const execCalls: Record<string, unknown>[] = [];
+  const provider = {
+    worldId: "contained-test", kind: "linux-bubblewrap", metadata: {},
+    fileSystem: {},
+    process: {
+      async exec(spec: any) {
+        execCalls.push(spec);
+        const mode = opts.showing ?? "eligible";
+        const showing = mode === "absent" ? undefined : {
+          id: `showing-${spec.invocation?.id ?? "x"}`,
+          producer: { kind: "trusted-launch-boundary", id: "test-boundary" },
+          world: { id: "contained-test", kind: "linux-bubblewrap" },
+          provider: { name: "linux-bubblewrap", binarySha256: "b".repeat(64) },
+          profile: { id: "profile-test" },
+          execution: { id: "exec-1", invocation: spec.invocation?.id, attempt: spec.invocation?.attempt },
+          status: opts.timedOut ? "timed_out" : "completed",
+          lifecycle: "pid_namespace", facts: [], scope: "workspace",
+          evidenceEligible: mode === "eligible",
+        };
+        return {
+          stdout: "", stderr: "",
+          exitCode: opts.exitCode ?? 0,
+          timedOut: opts.timedOut ?? false,
+          ...(showing ? { showing } : {}),
+        };
+      },
+    },
+    async dispose() {},
+  };
+  const registry = {
+    get: (_id: string) => provider, has: () => true, list: () => [],
+    register: () => {}, unregister: async () => {}, dispose: async () => {},
+  };
+
+  // --- event log + service fake ---
+  let position = 0;
+  type Ev = { position: number; eventType: string; payload: unknown; metadata?: unknown; runId?: string };
+  const log: Ev[] = [];
+  const ev = (eventType: string, payload: unknown, metadata?: unknown, evRunId?: string): Ev => ({ position: position++, eventType, payload, metadata, ...(evRunId ? { runId: evRunId } : {}) });
+  log.push(ev("workbench.task.criterion.approved", { taskId, ...view }));
+  // Decoy workspace proof declared before the run: if selection took the legacy path it would be
+  // judged by this (and the RT binary is /nonexistent, so legacy would fail loudly).
+  log.push(ev("workbench.proof.declared", { workspaceId, argv: ["false"], cwd: "." }));
+  log.push(ev("run.started", { input: { workspaceId, sessionId: "s-215" } }, {
+    agent: "agent.coding",
+    ...(opts.withBinding === false ? {} : { admissionBinding: binding }),
+  }, runId));
+  for (const [operationId, capability] of [["op-215-1", "tool.edit"], ["op-215-2", "tool.bash"]] as const) {
+    log.push(ev("run.invocation", {}, { ok: true, capability, decision: { authority: { operationId, decisionEnvelopeId: `env-authority_decision-${operationId}`, worldRef: WORLD } } }, runId));
+  }
+  if (opts.seedLegacyEvidence) {
+    log.push(ev("workbench.settlement.evidence", { runId, workspaceId, exitCode: 0, targetDigest: "digest", evidenceId: "e-legacy", row: { evidence: { evidence_id: "e-legacy" }, position: { ledger_id: "l", append_ordinal: 0 } }, question: {} }));
+  }
+  log.push(ev("run.completed", {}, undefined, runId));
+
+  const states = new Map<string, { version: number; state: unknown }>();
+  const service = {
+    events: (_c: unknown, filter: { runId?: string; afterPosition?: number } = {}) => (async function* () {
+      for (const e of [...log].sort((a, b) => a.position - b.position)) {
+        if (filter.runId !== undefined && e.runId !== filter.runId) continue;
+        if (filter.afterPosition !== undefined && e.position <= filter.afterPosition) continue;
+        yield e;
+      }
+    })(),
+    readProjection: async (_c: unknown, q: { name: string }) => q.name === "workspaces"
+      ? { rows: [{ key: `record/${workspaceId}`, value: { root: wsRoot, executionWorldId: "contained-test" } }] }
+      : { rows: [] },
+    readSharedState: async (_c: unknown, { threadId }: { threadId: string }) => states.get(threadId) ?? { version: 0, state: {} },
+    updateSharedState: async (_c: unknown, request: { threadId: string; update: { snapshot: unknown } }) => {
+      if (states.has(request.threadId)) throw new Error("conflict");
+      states.set(request.threadId, { version: 1, state: request.update.snapshot });
+    },
+  };
+  const recorded: { type: string; payload: any }[] = [];
+  const signer: ObservationSigner | undefined = opts.signed === false ? undefined : signerFromSeed(GOLDEN_SEED, "wl:wp33-test/1");
+  const orchestrator = createSettlementOrchestrator({
+    authority: { socketPath, service: { actor_id: "cognate-service", role: "service" } },
+    realitytrace: { bin: "/nonexistent/realitytrace", dataHome: dir, stateHome: dir },
+    containment: {},
+    getService: () => service as never,
+    systemCaller: {},
+    record: async (batch: { type: string; payload: unknown }[]) => {
+      for (const e of batch) { recorded.push(e as never); log.push(ev(e.type, e.payload)); }
+    },
+    registry: registry as never,
+    sxr: { bin: stubBin, dataHome: dir, stateHome: dir },
+    signer,
+  } as never);
+
+  return {
+    dir, runId, workspaceId, taskId, view, binding, orchestrator, recorded, execCalls, seaSeen, decisions,
+    candidate: async () => JSON.parse((await readFile(capturePath, "utf8")).trim().split("\n").at(-1)!) as any,
+    ingestCount: async () => (await readFile(ingestLog, "utf8").catch(() => "")).trim().split("\n").filter(Boolean).length,
+    close: async () => { server.stop(true); await rm(dir, { recursive: true, force: true }); },
+  };
+}
+
+describe("#215 fixture: approved criterion runs contained, settles from SEA's decision, retry-safe", () => {
+  test("selection ignores the workspace proof; contained launch + signed candidate + one presentation linking both receipts", async () => {
+    const rig = await setupRig();
+    try {
+      await rig.orchestrator.settleRun(rig.runId);
+
+      // Legacy RT packet path never used.
+      expect(rig.seaSeen.filter((r) => r.verb === "authority_evidence")).toEqual([]);
+      // Contained verifier launch: read-only workspace, pinned argv, bound invocation.
+      expect(rig.execCalls).toHaveLength(1);
+      const spec = rig.execCalls[0]! as any;
+      expect(spec.argv).toEqual(["bun", "test", "test/config-parse.test.ts"]);
+      expect(spec.readOnlyWorkspace).toBe(true);
+      expect(spec.invocation).toEqual({ id: rig.runId, attempt: numericAttemptFor(`attempt-${rig.runId}`) });
+
+      // SXR candidate: required six references (+ showing), signed event + binding.
+      const cand = await rig.candidate();
+      const refs = cand.extensions["sxr.observation_references"];
+      expect(refs).toMatchObject({
+        expectation: "approval:test-215",
+        criterion: "crit:ac-1",
+        run: rig.runId,
+        instrument: "instrument:json-check",
+        invocation: rig.runId,
+        attempt: `attempt-${rig.runId}`,
+        showing: `showing-${rig.runId}`,
+      });
+      const event = cand.extensions["godspeed.interaction_event"];
+      expect(event.emitter.signature).toMatchObject({ key_id: "wl:wp33-test/1", alg: "ed25519" });
+      expect(cand.extensions["sxr.observation_references_binding"]).toMatchObject({ key_id: "wl:wp33-test/1", alg: "ed25519" });
+      // The observation id SEA is pointed at is the sxr-minted id for this occurrence.
+      const occurrence = `${event.source.system}:${event.source.record_id}`;
+      const expectedOid = `interaction:${createHash("sha256").update(occurrence).digest("hex").slice(0, 24)}`;
+
+      // Criterion presented exactly once, linking ALL operation receipts, attempt/observation bound.
+      const presentations = rig.seaSeen.filter((r) => r.verb === "authority_settle" && r.criterion_evidence);
+      expect(presentations).toHaveLength(1);
+      const chain = presentations[0]!.criterion_evidence as any;
+      expect(chain.operation_receipts).toEqual(["op-215-1", "op-215-2"]);
+      expect(chain.attempt_id).toBe(`attempt-${rig.runId}`);
+      expect(chain.invocation_id).toBe(rig.runId);
+      expect(chain.observation).toMatchObject({ owner: "realitytrace", identity: expectedOid, qualification: "qualified" });
+      expect(chain.containment_showing).toMatchObject({ identity: `showing-${rig.runId}`, qualification: "qualified" });
+      expect(chain.check).toBe("completed");
+      expect(chain.agrees).toBe(true);
+      expect(rig.decisions).toHaveLength(1);
+
+      // Both operation records carry SEA's decision (basis sea-decision), settled + final.
+      const records = rig.recorded.filter((r) => r.type === SETTLEMENT_RECORDED);
+      expect(records).toHaveLength(2);
+      for (const r of records) {
+        expect(r.payload).toMatchObject({
+          status: "settled", final: true, settlementScope: "governed",
+          criterionBasis: "sea-decision", presentedOperationId: "op-215-1",
+          attemptId: `attempt-${rig.runId}`, observationId: expectedOid,
+        });
+        expect(r.payload.criterionDecision).toMatchObject({
+          outcome: "accepted", attempt_id: `attempt-${rig.runId}`,
+          operation_receipts: ["op-215-1", "op-215-2"],
+          observation: { identity: expectedOid },
+        });
+      }
+      const evidence = rig.recorded.find((r) => r.type === SETTLEMENT_EVIDENCE)!;
+      expect(evidence.payload).toMatchObject({
+        path: "criterion", attemptNumeric: spec.invocation.attempt,
+        sxr: { observationId: expectedOid, qualified: true },
+      });
+
+      // Retry / duplicate delivery: no re-execution, no second ingest, no second decision, no new records.
+      const recordedCount = rig.recorded.length;
+      await rig.orchestrator.settleRun(rig.runId);
+      expect(rig.execCalls).toHaveLength(1);
+      expect(await rig.ingestCount()).toBe(1);
+      expect(rig.decisions).toHaveLength(1);
+      expect(rig.seaSeen.filter((r) => r.verb === "authority_settle" && r.criterion_evidence)).toHaveLength(1);
+      expect(rig.recorded.length).toBe(recordedCount);
+    } finally { await rig.close(); }
+  }, 30_000);
+
+  test("missing showing: chain presented WITHOUT a showing, SEA inconclusive preserved with attempt+observation links", async () => {
+    const rig = await setupRig({ showing: "absent" });
+    try {
+      await rig.orchestrator.settleRun(rig.runId);
+      const cand = await rig.candidate();
+      expect(cand.extensions["sxr.observation_references"].showing).toBeUndefined();
+      const chain = rig.seaSeen.find((r) => r.criterion_evidence)?.criterion_evidence as any;
+      expect(chain.containment_showing).toBeFalsy();
+      const records = rig.recorded.filter((r) => r.type === SETTLEMENT_RECORDED);
+      expect(records.length).toBeGreaterThan(0);
+      for (const r of records) {
+        expect(r.payload.criterionBasis).toBe("sea-decision");
+        expect(r.payload.criterionDecision).toMatchObject({ outcome: "inconclusive", reasons: ["missing_containment_showing"] });
+        expect(r.payload.attemptId).toBe(`attempt-${rig.runId}`);
+        expect(typeof r.payload.observationId).toBe("string");
+      }
+    } finally { await rig.close(); }
+  }, 30_000);
+
+  test("timed-out verifier: check maps to failed (not inconclusive), reason preserved", async () => {
+    const rig = await setupRig({ timedOut: true, exitCode: 124 });
+    try {
+      await rig.orchestrator.settleRun(rig.runId);
+      const chain = rig.seaSeen.find((r) => r.criterion_evidence)?.criterion_evidence as any;
+      expect(chain.check).toBe("failed");
+      const cand = await rig.candidate();
+      expect(cand.extensions["godspeed.interaction_event"].outcome.status).toBe("failed");
+      const record = rig.recorded.find((r) => r.type === SETTLEMENT_RECORDED)!;
+      expect(record.payload).toMatchObject({ timedOut: true, criterionDecision: { outcome: "failed", reasons: ["execution_failure"] } });
+      const evidence = rig.recorded.find((r) => r.type === SETTLEMENT_EVIDENCE)!;
+      expect(evidence.payload.timedOut).toBe(true);
+    } finally { await rig.close(); }
+  }, 30_000);
+
+  test("unqualified (unsigned) reading is recorded and presented as unqualified; SEA does not accept it", async () => {
+    const rig = await setupRig({ signed: false, sxrQualified: false });
+    try {
+      await rig.orchestrator.settleRun(rig.runId);
+      const cand = await rig.candidate();
+      expect(cand.extensions["godspeed.interaction_event"].emitter).toBeUndefined();
+      expect(cand.extensions["sxr.observation_references_binding"]).toBeUndefined();
+      const chain = rig.seaSeen.find((r) => r.criterion_evidence)?.criterion_evidence as any;
+      expect(chain.observation.qualification).toBe("unqualified");
+      expect(chain.producer.qualified).toBe(false);
+      const record = rig.recorded.find((r) => r.type === SETTLEMENT_RECORDED)!;
+      expect(record.payload.criterionDecision).toMatchObject({ outcome: "inconclusive", reasons: ["unqualified_evidence"] });
+      const evidence = rig.recorded.find((r) => r.type === SETTLEMENT_EVIDENCE)!;
+      expect(evidence.payload.sxr).toMatchObject({ qualified: false, signed: false });
+      expect(evidence.payload.sxr.limitations).toContain("unverified_references");
+    } finally { await rig.close(); }
+  }, 30_000);
+
+  test("legacy path is byte-identical in shape: no binding, workspace proof + RT evidence packet, no criterion fields", async () => {
+    const rig = await setupRig({ withBinding: false, seedLegacyEvidence: true });
+    try {
+      await rig.orchestrator.settleRun(rig.runId);
+      expect(rig.execCalls).toEqual([]);
+      expect(rig.seaSeen.map((r) => r.verb)).toEqual(["authority_evidence", "authority_settle", "authority_evidence", "authority_settle"]);
+      const records = rig.recorded.filter((r) => r.type === SETTLEMENT_RECORDED);
+      expect(records).toHaveLength(2);
+      for (const r of records) {
+        expect(r.payload.criterionDecision).toBeUndefined();
+        expect(r.payload.criterionBasis).toBeUndefined();
+        expect(r.payload.path).toBeUndefined();
+      }
+    } finally { await rig.close(); }
+  }, 30_000);
+});
+
+describe("#215 fixture: SettlementCard renders the criterion block from the settlement payload", () => {
+  test("SEA accepted / inconclusive-with-reason both render with attempt and observation links", () => {
+    const accepted = createElement(SettlementCard, {
+      operations: [{
+        runId: "run-215-1", operationId: "op-215-1", capability: "tool.edit", status: "settled", final: true,
+        criterionBasis: "sea-decision", attemptId: "attempt-run-215-1", observationId: "interaction:abc123",
+        criterionDecision: { outcome: "accepted", reasons: ["criterion satisfied on qualified evidence"] },
+      }] as never,
+    });
+    const html = renderToStaticMarkup(accepted);
+    expect(html).toContain("Criterion settled");
+    expect(html).toContain("attempt-run-215-1");
+    expect(html).toContain("interaction:abc123");
+
+    const unsettled = createElement(SettlementCard, {
+      operations: [{
+        runId: "run-215-1", operationId: "op-215-1", capability: "tool.edit", status: "settled", final: true,
+        criterionBasis: "sea-decision", attemptId: "attempt-run-215-1", observationId: "interaction:def456",
+        criterionDecision: { outcome: "inconclusive", reasons: ["missing_containment_showing"] },
+      }] as never,
+    });
+    const html2 = renderToStaticMarkup(unsettled);
+    expect(html2).toContain("Criterion unsettled");
+    expect(html2).toContain("missing_containment_showing");
+    expect(html2).toContain("interaction:def456");
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// LIVE (gated): real SEA-Forge + RealityTrace + bubblewrap. NOT_RUN here unless the stack env
+// (SEA_FORGE_SERVER_BIN, REALITYTRACE_BIN, COGNATE_BWRAP_TESTS + attestation) is provisioned.
+// The cell's SEA-Forge requires RealityTrace corroboration; a criterion decision may be refused
+// as sea-refused until SXR anchors the ingest record (see header) — preservation is asserted,
+// acceptance is reported via the recorded basis rather than assumed.
+// ---------------------------------------------------------------------------------------------
+liveSettlementTest("J-CGE-verifier-settlement (live): approved verifier runs contained and the criterion outcome is preserved with attempt+observation links", async () => {
+  let cell: Awaited<ReturnType<typeof import("./liveSettlement.ts").startLiveCell>> | undefined;
+  let app: Awaited<ReturnType<typeof import("../src/server.ts").startServer>> | undefined;
+  let client: ReturnType<typeof createClient> | undefined;
+  const aimock = await bootAimock();
+  try {
+    const { startLiveCell } = await import("./liveSettlement.ts");
+    cell = await startLiveCell("wb-cge215");
+    const home = join(cell.root, "home");
+    const { startServer, LOCAL_OPERATOR: OP } = await import("../src/server.ts");
+    app = await startServer({
+      devAuth: true, port: 0, home,
+      containmentConfig: cell.containmentConfig,
+      externalAuthority: cell.externalAuthority,
+      realitytrace: cell.realitytrace,
+    });
+    client = createClient({ service: createRemoteRuntimeService(connectTransport(app.url), () => devToken(OP)), caller: OP });
+    await client.invoke("model.configure", { providerId: "mock", baseURL: `http://127.0.0.1:${aimock.port}/v1`, protocol: "openai-compatible", model: "mock-model-1", apiKey: "" });
+    const dir = join(cell.root, "ws-live");
+    await gitWorkspace(dir, { "src/greet.ts": "export const greet = () => \"Hello\";\n", "marker.txt": "Hello\n" });
+    const { workspaceId } = await client.invoke("workspace.contained.select", { path: dir }) as { workspaceId: string };
+    // A workspace proof exists too: selection must ignore it for this bound run.
+    await client.invoke("workspace.proof.declare", { workspaceId, argv: ["/usr/bin/false"], cwd: "." });
+    const sessionId = randomUUID();
+    const { taskId } = await client.invoke("task.create", {
+      title: "Live criterion task", workspaceId,
+      contract: { acceptance: [{ id: "ac-1", kind: "test", description: "marker says Hello", required: true }] },
+    }) as { taskId: string };
+    await client.invoke("session.task.bind", { sessionId, taskId });
+    await client.invoke("task.criterion.approve", {
+      taskId, requirementSource: "issue:test#215-live",
+      instrument: { identity: "instrument:marker-check", revision: "rev-1", executable: "grep", controlledInputs: ["-q", "Hello", "marker.txt"], materialUnderTest: { identity: "material:marker.txt", revision: "rev-1" } },
+    });
+    const { runId } = await client.startRun("agent.coding", { sessionId, workspaceId, message: "[[scenario:edit]] change the greeting" } as never, { idempotencyKey: randomUUID(), correlationId: `session:${sessionId}` });
+    await until(() => app!.runtime.service.getRun(OP, { runId }).then((r) => r.status), (s) => s === "waiting", "the edit waits for approval");
+    const wait = (await app!.runtime.service.listContinuations(OP, { runId, status: "OPEN" }))[0]!;
+    await client.invoke("governance.approval.resolve", { approvalId: (wait.condition as { approvalId: string }).approvalId, resolution: "approved" });
+    await until(() => app!.runtime.service.getRun(OP, { runId }).then((r) => r.status), (s) => s === "completed", "the run completes");
+
+    const statusOf = async () => client!.invoke("settlement.status", { runId }) as Promise<{ operations: Record<string, any>[]; evidence: Record<string, any>[] }>;
+    const settled = await until(statusOf, (s) => s.operations.length > 0 && s.operations.every((o) => o.final === true), "criterion settlement recorded", 180_000);
+    const op = settled.operations[0]!;
+    // Preservation, honestly: a criterion basis + attempt/observation links survive, whatever
+    // outcome the real stack reached. Acceptance is NOT assumed (see header note).
+    expect(typeof op.criterionBasis).toBe("string");
+    expect(op.attemptId).toBe(`attempt-${runId}`);
+    expect(typeof op.observationId).toBe("string");
+    expect(settled.evidence.some((e) => e.path === "criterion")).toBe(true);
+    // Idempotent retry: settling again re-executes nothing and adds no evidence record.
+    const evidenceCount = settled.evidence.length;
+    await app.settlement!.settleRun(runId);
+    const again = await statusOf();
+    expect(again.evidence.length).toBe(evidenceCount);
+  } finally {
+    await client?.close().catch(() => {});
+    await app?.stop().catch(() => {});
+    await aimock.stop();
+    await cell?.stop();
+  }
+}, 600_000);

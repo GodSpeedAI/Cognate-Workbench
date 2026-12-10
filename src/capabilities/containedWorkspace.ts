@@ -4,7 +4,7 @@ import type { ExecutionPosture } from "../executionPosture.ts";
 import { randomUUID } from "node:crypto";
 import { realpath, stat } from "node:fs/promises";
 import { basename, resolve, sep } from "node:path";
-import { bubblewrapExecutionWorld, type BubblewrapExecutionWorldOptions, type ExecutionWorldProvider, type ExecutionWorldRegistry } from "@godspeedai/cognate-execution";
+import { bubblewrapExecutionWorld, type BubblewrapExecutionWorldOptions, type ContainmentShowing, type ExecutionWorldProvider, type ExecutionWorldRegistry } from "@godspeedai/cognate-execution";
 import type { Json } from "@godspeedai/cognate-events";
 import type { Component, HandlerContext, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RunView, RuntimeService } from "@godspeedai/cognate-runtime-api";
@@ -59,6 +59,8 @@ export interface ContainedWorkspaceOptions {
   readonly registry: ExecutionWorldRegistry;
   readonly getKnownWorkspaceIds: () => ReadonlySet<string>;
   readonly config?: ContainmentConfig;
+  /** Host capture for this provider's showings (#215), threaded as a host option — never config JSON. */
+  readonly onShowing?: (showing: ContainmentShowing) => void;
   /** The server's execution posture, reported by inspection (default "contained"). */
   readonly executionPosture?: ExecutionPosture;
   /** Host application data/config directory; used to prevent exposing secrets through the workspace bind. */
@@ -308,7 +310,7 @@ export function containedWorkspaceComponent(options: ContainedWorkspaceOptions):
         durableWorldAlreadyRecorded = worldRows.some(row => row.key === `record/${worldId}` || row.key.endsWith(`/record/${worldId}`));
         if (!options.registry.has(worldId)) {
           const connection = { kind: "linux-bubblewrap" as const, workspaceRoot: root };
-          provider = await bubblewrapExecutionWorld({ ...config, worldId, workspaceRoot: root } satisfies BubblewrapExecutionWorldOptions);
+          provider = await bubblewrapExecutionWorld({ ...config, worldId, workspaceRoot: root, ...(options.onShowing ? { onShowing: options.onShowing } : {}) } satisfies BubblewrapExecutionWorldOptions);
           options.registry.register(provider);
           registeredHere = true;
         }
