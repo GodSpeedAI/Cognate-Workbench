@@ -105,6 +105,7 @@ export interface OutcomeFact {
   readonly approval?: ApprovedCriterionView;
   readonly disposition?: "accept" | "rework";
   readonly dispositionUnbound?: boolean;
+  readonly override?: ReviewOverride;
   readonly approved?: boolean;
   readonly pendingApproval?: boolean;
   readonly terminal?: "completed" | "failed" | "cancelled";
@@ -126,10 +127,41 @@ export interface CriterionOutcome {
   readonly exit?: OutcomeExit;
   readonly settled: boolean;
   readonly verified: boolean;
+  /** #218: latest human pass/fail for this criterion (last-wins), distinct from `settled`
+   *  which stays SEA-only. A direct human close sets it; a later human fail clears it. */
+  readonly humanClosed?: boolean;
   readonly superseded?: boolean;
   readonly basis: CriterionBasis;
   readonly assertions: readonly string[];
   readonly humanAssertions: readonly string[];
+}
+
+/** One criterion an override acceptance left unsettled, frozen on the disposition (#218). */
+export interface ReviewOverrideUnsettledCriterion {
+  readonly criterionId: string;
+  readonly kind?: string;
+  readonly required?: boolean;
+  readonly rung?: OutcomeRung;
+  readonly exit?: OutcomeExit;
+}
+
+/** The explicit Q25 override recorded on an acceptance disposition (#218). */
+export interface ReviewOverride {
+  readonly reason: string;
+  readonly unsettledCriteria: readonly ReviewOverrideUnsettledCriterion[];
+}
+
+/** One recorded review disposition, retained in order (#218 AC6). */
+export interface TaskDispositionRecord {
+  readonly decisionId?: string;
+  readonly decision: "accept" | "rework";
+  readonly note?: string;
+  readonly unbound: boolean;
+  readonly material?: { readonly identity: string; readonly revision: string };
+  readonly criterionRevision?: string;
+  readonly override?: ReviewOverride;
+  readonly eventId: string;
+  readonly recordedAt?: string;
 }
 
 export interface OutcomeAssertion {
@@ -189,7 +221,9 @@ export interface TaskOutcomeRow {
   readonly criteria: readonly CriterionOutcome[];
   readonly requiredCriteria: readonly { readonly criterionId: string; readonly kind: string; readonly required: boolean; readonly description?: string }[];
   readonly approvedCriterion?: ApprovedCriterionView;
-  readonly disposition?: { readonly decision: "accept" | "rework"; readonly note?: string; readonly unbound: boolean; readonly material?: { readonly identity: string; readonly revision: string } };
+  readonly disposition?: { readonly decision: "accept" | "rework"; readonly note?: string; readonly unbound: boolean; readonly material?: { readonly identity: string; readonly revision: string }; readonly decisionId?: string; readonly criterionRevision?: string; readonly override?: ReviewOverride };
+  /** #218: every recorded disposition in order (rework cycles and revision B included). */
+  readonly dispositions: readonly TaskDispositionRecord[];
   readonly acceptedNotSettled: boolean;
   readonly overrideLabel?: typeof ACCEPTED_NOT_SETTLED_LABEL;
   readonly assertions: readonly OutcomeAssertion[];
@@ -332,6 +366,12 @@ function factId(eventType: string, p: Record<string, unknown>, ctx: OutcomeFoldC
       return `world-settled:${str(p.worldHash) ?? str(p.caseId) ?? ctx.eventId}`;
     case "tool.approval.decided":
       return `event:${ctx.eventId}`;
+    case "workbench.review.decided": {
+      // #218 AC7: a retried decision (new eventId, same client-minted decisionId) is the same
+      // disposition; the natural id dedupes it in the fold. Legacy facts keep the event id.
+      const decisionId = str(p.decisionId);
+      return decisionId ? `review-decided:${decisionId}` : `event:${ctx.eventId}`;
+    }
     default:
       return `event:${ctx.eventId}`;
   }
@@ -394,6 +434,7 @@ interface DerivedTask {
   requiredCriteria: TaskOutcomeRow["requiredCriteria"];
   approvedCriterion?: ApprovedCriterionView;
   disposition?: TaskOutcomeRow["disposition"];
+  dispositions: readonly TaskDispositionRecord[];
   acceptedNotSettled: boolean;
   assertions: OutcomeAssertion[];
   historical: OutcomeHistoricalFact[];
@@ -551,6 +592,8 @@ function deriveTask(facts: readonly OutcomeFact[]): DerivedTask {
 
     const basisFact = decisionFact ?? (obsEstablishes ? latestObs : undefined);
     const superseded = unjoined.some((u) => u.criterionId === crit && u.reason.startsWith("superseded"));
+    // #218: human closure is last-wins over human pass/fail for this criterion and never settles it.
+    const latestHuman = [...facts].reverse().find((f) => f.criterionId === crit && (f.evidenceClass === "human-pass" || f.evidenceClass === "human-fail"));
     return {
       criterionId: crit,
       ...(req?.kind ? { kind: req.kind } : {}),
@@ -559,6 +602,7 @@ function deriveTask(facts: readonly OutcomeFact[]): DerivedTask {
       ...(exit ? { exit } : {}),
       settled,
       verified,
+      humanClosed: latestHuman?.evidenceClass === "human-pass",
       ...(superseded ? { superseded: true } : {}),
       basis: {
         ...(basisFact?.attemptId ? { attemptId: basisFact.attemptId } : {}),
@@ -572,13 +616,28 @@ function deriveTask(facts: readonly OutcomeFact[]): DerivedTask {
     };
   });
 
-  const dispositionFact = [...auth].reverse().find((f) => f.eventType === "workbench.review.decided" && f.disposition);
+  const dispositionFacts = auth.filter((f) => f.eventType === "workbench.review.decided" && f.disposition);
+  const dispositions: TaskDispositionRecord[] = dispositionFacts.map((f) => ({
+    ...(f.decisionId ? { decisionId: f.decisionId } : {}),
+    decision: f.disposition!,
+    ...(f.reason ? { note: f.reason } : {}),
+    unbound: f.dispositionUnbound ?? true,
+    ...(f.material ? { material: f.material } : {}),
+    ...(f.criterionRevision ? { criterionRevision: f.criterionRevision } : {}),
+    ...(f.override ? { override: f.override } : {}),
+    eventId: f.eventId,
+    ...(f.recordedAt ? { recordedAt: f.recordedAt } : {}),
+  }));
+  const dispositionFact = dispositionFacts[dispositionFacts.length - 1];
   const disposition = dispositionFact
     ? {
         decision: dispositionFact.disposition!,
         ...(dispositionFact.reason ? { note: dispositionFact.reason } : {}),
         unbound: dispositionFact.dispositionUnbound ?? true,
         ...(dispositionFact.material ? { material: dispositionFact.material } : {}),
+        ...(dispositionFact.decisionId ? { decisionId: dispositionFact.decisionId } : {}),
+        ...(dispositionFact.criterionRevision ? { criterionRevision: dispositionFact.criterionRevision } : {}),
+        ...(dispositionFact.override ? { override: dispositionFact.override } : {}),
       }
     : undefined;
 
@@ -597,7 +656,11 @@ function deriveTask(facts: readonly OutcomeFact[]): DerivedTask {
   else if (proposed) evidenceRung = "Proposed";
 
   const rung = disposition ? "Disposed" : evidenceRung;
-  const acceptedNotSettled = disposition?.decision === "accept" && consideration.length > 0 && consideration.some((c) => !c.settled);
+  // #218 AC4: an override recorded on the disposition freezes "accepted, not settled" for THAT
+  // disposition forever — later settlement raises evidenceRung beside the label, never instead
+  // of it. Legacy accept facts without an override field keep the #217 derived behaviour.
+  const derivedUnsettled = consideration.length > 0 && consideration.some((c) => !c.settled);
+  const acceptedNotSettled = disposition?.decision === "accept" && (disposition.override !== undefined || derivedUnsettled);
 
   // Task exit precedence: Contradicted coexists with Verified; otherwise the latest
   // exit-bearing fact wins (including observation-driven exits, whose producing fact
@@ -633,6 +696,7 @@ function deriveTask(facts: readonly OutcomeFact[]): DerivedTask {
     requiredCriteria,
     ...(approvedCriterion ? { approvedCriterion } : {}),
     ...(disposition ? { disposition } : {}),
+    dispositions,
     acceptedNotSettled,
     assertions,
     historical,
@@ -748,7 +812,8 @@ export function outcomeBasisText(row: TaskOutcomeRow): string | undefined {
  * the verdict anchors reclassification needs (every approval and run start, the latest
  * proposed/disposition/authority facts, the latest final and non-final settlement per
  * criterion/operation, the latest observation per observation id, the latest run
- * terminal per run, the latest human pass per criterion). Derivation from the retained
+ * terminal per run, the latest human pass/fail per criterion, every review disposition).
+ * Derivation from the retained
  * set matches derivation from the full set for these latest-wins semantics; older
  * non-verdict facts (bulk assertions, superseded observations) drop out of the stored
  * row while history entries keep explaining the transitions they caused.
@@ -763,7 +828,8 @@ function retainedFacts(facts: readonly OutcomeFact[]): OutcomeFact[] {
     return -1;
   };
   facts.forEach((f, i) => {
-    if (f.eventType === "workbench.task.criterion.approved" || f.eventType === "run.started") keep.add(i);
+    // #218: every disposition stays (they are few and dispositions[] is history, AC6).
+    if (f.eventType === "workbench.task.criterion.approved" || f.eventType === "run.started" || f.eventType === "workbench.review.decided") keep.add(i);
   });
   for (const idx of [
     lastIndexWhere((f) => f.requiredCriteria !== undefined),
@@ -780,7 +846,8 @@ function retainedFacts(facts: readonly OutcomeFact[]): OutcomeFact[] {
   latestPerKey((f) => (f.eventType === "workbench.settlement.recorded" ? `${f.criterionId ?? f.operationId ?? ""}:${f.final === true}` : undefined));
   latestPerKey((f) => (f.eventType === "workbench.settlement.evidence" ? f.observationId : undefined));
   latestPerKey((f) => (f.eventType.startsWith("run.") && f.eventType !== "run.started" ? f.runId : undefined));
-  latestPerKey((f) => (f.evidenceClass === "human-pass" ? f.criterionId : undefined));
+  // #218: humanClosed is last-wins, so retain the latest human pass/fail per criterion.
+  latestPerKey((f) => (f.evidenceClass === "human-pass" || f.evidenceClass === "human-fail" ? f.criterionId : undefined));
   for (let i = Math.max(0, facts.length - FACT_RETENTION_RECENT); i < facts.length; i++) keep.add(i);
   return facts.filter((_, i) => keep.has(i));
 }
@@ -1112,11 +1179,38 @@ export function reduceOutcome(
       const decision = p.decision === "accept" || p.decision === "rework" ? p.decision : undefined;
       if (!taskId || !decision) break;
       const material = materialOf(p.materialUnderTest, p.measuredMaterial, p.material, obj(p.materialUnderTest));
+      // #218: the override block freezes acceptedNotSettled for this disposition; the unsettled
+      // set is recorded data (server-derived at decide time), parsed defensively here.
+      const ovr = obj(p.override);
+      const overrideReason = str(ovr.reason);
+      const override: ReviewOverride | undefined = overrideReason
+        ? {
+            reason: overrideReason,
+            unsettledCriteria: (Array.isArray(ovr.unsettledCriteria) ? ovr.unsettledCriteria : []).flatMap((raw) => {
+              const u = obj(raw);
+              const criterionId = str(u.criterionId);
+              if (!criterionId) return [];
+              const exitKind = str(obj(u.exit).kind);
+              return [{
+                criterionId,
+                ...(str(u.kind) ? { kind: str(u.kind) } : {}),
+                ...(typeof u.required === "boolean" ? { required: u.required } : {}),
+                ...(typeof u.rung === "string" && (RUNGS as readonly string[]).includes(u.rung) ? { rung: u.rung as OutcomeRung } : {}),
+                ...(exitKind && (["Refused", "Failed", "Contradicted", "Inconclusive"] as const).includes(exitKind as OutcomeExitKind)
+                  ? { exit: { kind: exitKind as OutcomeExitKind, ...(str(obj(u.exit).reason) ? { reason: str(obj(u.exit).reason) } : {}) } }
+                  : {}),
+              }];
+            }),
+          }
+        : undefined;
       addTaskFact(makeFact({
         taskId,
         disposition: decision,
         dispositionUnbound: material === undefined,
         material,
+        decisionId: str(p.decisionId),
+        criterionRevision: str(p.criterionRevision),
+        override,
         reason: str(p.note),
       }));
       break;
@@ -1252,6 +1346,7 @@ export function reduceOutcome(
       requiredCriteria: derived.requiredCriteria,
       ...(derived.approvedCriterion ? { approvedCriterion: derived.approvedCriterion } : {}),
       ...(derived.disposition ? { disposition: derived.disposition } : {}),
+      dispositions: derived.dispositions,
       acceptedNotSettled: derived.acceptedNotSettled,
       ...(derived.acceptedNotSettled ? { overrideLabel: ACCEPTED_NOT_SETTLED_LABEL } : {}),
       assertions: derived.assertions,

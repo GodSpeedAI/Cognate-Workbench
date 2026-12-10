@@ -1048,3 +1048,72 @@ describe("#217 CodeRabbit fixes: surfaces (DoneLadder evidence rung + unavailabl
     expect(empty).toContain("○ Proposed");
   });
 });
+
+describe("#218 review gate fold: frozen override, dispositions history, humanClosed", () => {
+  const humanEntry = (id: string, status: "pass" | "fail"): FoldEvent => ({
+    eventType: "workbench.evidence.recorded",
+    standing: "decision",
+    payload: { entry: { id, taskId: "T1", kind: "human", status, summary: "reviewer judgment", criterionId: "ac-3", source: "user:op-1" } },
+  });
+
+  test("override-flagged accept: late settlement raises evidenceRung but the label never clears (inverts the legacy case for override dispositions only)", async () => {
+    const s = new FoldState();
+    await fold(s, [
+      taskCreated(), approval(), runStarted(), evidence(),
+      {
+        eventType: "workbench.review.decided", standing: "decision",
+        payload: {
+          taskId: "T1", decision: "accept", decisionId: "d-ovr-1", criterionRevision: "rev-1",
+          materialUnderTest: { identity: "material:config.json", revision: "rev-1" },
+          override: { reason: "settled late; accepted by hand", unsettledCriteria: [{ criterionId: "ac-1", kind: "test", required: true, rung: "Observed" }] },
+        },
+      },
+    ]);
+    let row = s.task()!;
+    expect(row.acceptedNotSettled).toBe(true);
+    expect(row.disposition).toMatchObject({ decision: "accept", decisionId: "d-ovr-1", unbound: false });
+    expect(row.disposition?.override?.reason).toBe("settled late; accepted by hand");
+    await fold(s, [settlement()]);
+    row = s.task()!;
+    expect(criterionOf(row).settled).toBe(true);
+    expect(row.evidenceRung).toBe("Settled");
+    expect(row.rung).toBe("Disposed");
+    // Frozen: the disposition stays an override beside the raised evidence stage.
+    expect(row.acceptedNotSettled).toBe(true);
+    expect(row.overrideLabel).toBe("accepted, not settled");
+    expect(row.disposition?.override?.unsettledCriteria.map((u) => u.criterionId)).toEqual(["ac-1"]);
+  });
+
+  test("dispositions[] keeps every decision in order; a replayed decisionId folds once", async () => {
+    const s = new FoldState();
+    const rework: FoldEvent = { eventType: "workbench.review.decided", standing: "decision", payload: { taskId: "T1", decision: "rework", decisionId: "d-rw", note: "fix it" } };
+    const accept: FoldEvent = {
+      eventType: "workbench.review.decided", standing: "decision",
+      payload: { taskId: "T1", decision: "accept", decisionId: "d-acc", materialUnderTest: { identity: "material:config.json", revision: "rev-1" } },
+    };
+    await fold(s, [taskCreated(), rework, accept]);
+    let row = s.task()!;
+    expect(row.dispositions.map((d) => d.decision)).toEqual(["rework", "accept"]);
+    expect(row.dispositions[0]).toMatchObject({ decisionId: "d-rw", decision: "rework", note: "fix it" });
+    // A new event carrying the same decisionId is the same disposition (natural fact id dedupe).
+    await fold(s, [{ ...accept, eventId: "ev-replayed-accept" }]);
+    row = s.task()!;
+    expect(row.dispositions).toHaveLength(2);
+    expect(row.facts.filter((f) => f.id === "review-decided:d-acc")).toHaveLength(1);
+    expect(row.disposition).toMatchObject({ decision: "accept", decisionId: "d-acc", unbound: false });
+  });
+
+  test("humanClosed is last-wins over human pass/fail and never settles the criterion", async () => {
+    const s = new FoldState();
+    await fold(s, [taskCreated(), humanEntry("ev-h-pass", "pass")]);
+    let ac3 = criterionOf(s.task()!, "ac-3");
+    expect(ac3.humanClosed).toBe(true);
+    expect(ac3.settled).toBe(false);
+    expect(ac3.rung).toBe("Observed");
+    await fold(s, [humanEntry("ev-h-fail", "fail")]);
+    ac3 = criterionOf(s.task()!, "ac-3");
+    expect(ac3.humanClosed).toBe(false);
+    await fold(s, [humanEntry("ev-h-pass-2", "pass")]);
+    expect(criterionOf(s.task()!, "ac-3").humanClosed).toBe(true);
+  });
+});

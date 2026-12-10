@@ -16,7 +16,8 @@ import { contractMissing, defaultAuthority } from "../workbench/contract.ts";
 import { adoptCriterion, toApprovedCriterionView, validateInstrumentArgv, type CriterionDeclaration, type CriterionInstrument } from "../workbench/criterion.ts";
 import { requireOperator } from "../workbench/operatorGuard.ts";
 import { validateGroundedFeedback, type GroundedFeedback } from "../workbench/grounded.ts";
-import { acceptanceReady, reviewReadiness } from "../workbench/ledger.ts";
+import { reviewReadiness, settledAcceptanceReady } from "../workbench/ledger.ts";
+import { normCriterionId, type TaskOutcomeRow } from "../workbench/outcomeProjection.ts";
 import { planParallelism, type WorkUnit } from "../workbench/parallelism.ts";
 import type { BindingRecord, CapabilityRecord, ElevationRecord, ScopedTaskRecord, TaskRecord, WorkflowInstanceRecord } from "../workbench/state.ts";
 import { enqueue, emptyInbox, type Inbox } from "../workbench/steering.ts";
@@ -44,6 +45,7 @@ export const WORKBENCH_CAPABILITY_IDS = [
   "task.move",
   "task.contract.update",
   "task.criterion.approve",
+  "task.criterion.human-close",
   "task.status.change",
   "task.review.request",
   "task.review.decide",
@@ -173,6 +175,33 @@ export function workbenchComponent(options: {
   // In-run refusals record `authority.decision.recorded` (the P evidence matrix).
   const requireUser = (ctx: HandlerContext, what: string): Promise<void> =>
     requireOperator(ctx, what, (event) => record([event as unknown as RecordedEvent]));
+  // #218 (R6): one in-process lock serialises review decides — with `recordAndWait` below, a
+  // concurrent duplicate (same decisionId) observes the first decision's folded disposition
+  // and returns it instead of recording a second one.
+  let decideChain: Promise<void> = Promise.resolve();
+  const withDecideLock = async <T>(fn: () => Promise<T>): Promise<T> => {
+    const run = decideChain.then(fn);
+    decideChain = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  };
+  const readOutcomeRow = async (taskId: string): Promise<TaskOutcomeRow | undefined> =>
+    readOne<TaskOutcomeRow>(`outcome/task/${taskId}`, "task-outcomes");
+  // #218 (R5): the acceptance gate derives readiness from the task-outcomes fold, which lags
+  // the event log. Poll briefly (≤3s, the resolver precedent) for the task's row; still absent
+  // ⇒ the accept path (plain AND override) refuses with a retryable message rather than trusting
+  // client-supplied unsettled sets. Accepted risk, documented: a STALE-but-present row is taken
+  // at face value (a just-superseded approval may still read settled until the fold catches up).
+  const pollOutcomeRow = async (taskId: string): Promise<TaskOutcomeRow | undefined> => {
+    for (let i = 0; i < 200; i++) {
+      const row = await readOutcomeRow(taskId);
+      if (row) return row;
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    }
+    return undefined;
+  };
   const getTask = async (taskId: string): Promise<ScopedTaskRecord> => {
     const task = await readOne<ScopedTaskRecord>(`task/${taskId}`);
     if (!task) throw new Error(`unknown task ${taskId}`);
@@ -357,7 +386,10 @@ export function workbenchComponent(options: {
           await requireUser(ctx, "task.criterion.approve");
           const task = await getTask(input.taskId);
           if (task.status === "RUNNING") throw new Error("task.criterion.approve: the criterion cannot be adopted while the task is RUNNING — stop it first");
-          if (TERMINAL_TASK.has(task.status)) throw new Error(`task.criterion.approve: task is ${task.status}`);
+          // #218 (R3): approving a new revision on an ACCEPTED task is allowed — it opens a new
+          // review cycle for the new material (reducer: ACCEPTED→READY_FOR_REVIEW, history kept).
+          // OPERATIONALIZED stays terminal.
+          if (task.status === "OPERATIONALIZED") throw new Error(`task.criterion.approve: task is ${task.status}`);
           const acceptance = task.contract.acceptance ?? [];
           // Adopt the FIRST effective criterion by default; a named criterion must exist.
           const criterion = (input.criterionId ? acceptance.find((c) => c.id === input.criterionId) : acceptance.find((c) => c.required) ?? acceptance[0]);
@@ -423,7 +455,7 @@ export function workbenchComponent(options: {
       provide("evidence.record", async (input: { taskId: string; kind: EvidenceKind; status: EvidenceEntry["status"]; summary: string; criterionId?: string; source?: string }, ctx) => {
         const task = await getTask(input.taskId);
         if (!input.summary?.trim()) throw new Error("evidence.record: a summary is required");
-        if (input.kind === "human") throw new Error("evidence.record: human evidence is recorded by task.review.decide");
+        if (input.kind === "human") throw new Error("evidence.record: human evidence is recorded by task.criterion.human-close");
         if (input.criterionId && !(task.contract.acceptance ?? []).some((c) => c.id === input.criterionId)) throw new Error(`evidence.record: task ${task.id} has no acceptance criterion ${input.criterionId}`);
         // #211: evidence written by an acting agent (not a direct operator) is an assertion. It is
         // recorded and shown, but it never closes a criterion.
@@ -440,6 +472,31 @@ export function workbenchComponent(options: {
         };
         await record([{ type: "workbench.evidence.recorded", payload: { entry } as unknown as Json }]);
         return { evidenceId: entry.id, ...(assertion ? { assertion: true } : {}) };
+      });
+
+      // #218 (R1/H1): a human closes a criterion designated for human judgment DIRECTLY — a
+      // criterion-scoped operator act, distinct from task acceptance (no status change; the
+      // acceptance itself never auto-closes human criteria). A test (or any non-human) criterion
+      // can never be closed this way; only SEA settlement settles those.
+      provide("task.criterion.human-close", async (input: { taskId: string; criterionId: string; note?: string }, ctx) => {
+        await requireUser(ctx, "task.criterion.human-close");
+        const task = await getTask(input.taskId);
+        const criterion = (task.contract.acceptance ?? []).find((c) => c.id === input.criterionId);
+        if (!criterion) throw new Error(`task.criterion.human-close: task ${task.id} has no acceptance criterion ${input.criterionId}`);
+        if (criterion.kind !== "human") {
+          throw new Error(`task.criterion.human-close: criterion ${criterion.id} is a ${criterion.kind} criterion — only a human-judgment (human) criterion can be closed directly by a human`);
+        }
+        const entry: EvidenceEntry = {
+          id: `ev-${randomUUID().slice(0, 8)}`,
+          taskId: task.id,
+          kind: "human",
+          status: "pass",
+          summary: input.note?.trim() || "closed by reviewer",
+          criterionId: criterion.id,
+          source: `user:${ctx.actor.id}`,
+        };
+        await recordAndWait([{ type: "workbench.evidence.recorded", payload: { entry } as unknown as Json }]);
+        return { taskId: task.id, criterionId: criterion.id, humanClosed: true };
       });
 
       provide("worker.return", async (input: { taskId: string; workerReturn: WorkerReturn }) => {
@@ -461,28 +518,85 @@ export function workbenchComponent(options: {
         return { taskId: task.id, status: "READY_FOR_REVIEW" };
       });
 
-      provide("task.review.decide", async (input: { taskId: string; decision: "accept" | "rework"; note?: string }, ctx) => {
-        await requireUser(ctx, "task.review.decide");
-        const task = await getTask(input.taskId);
-        if (task.status !== "READY_FOR_REVIEW") throw new Error(`task.review.decide: task is ${task.status}, not READY_FOR_REVIEW`);
-        if (input.decision !== "accept" && input.decision !== "rework") throw new Error("task.review.decide: decision must be accept or rework");
-        const entries = await evidenceOf(task.id);
-        const events: RecordedEvent[] = [];
-        if (input.decision === "accept") {
-          const ready = acceptanceReady({ acceptance: task.contract.acceptance ?? [], entries, humanApproved: true });
-          if (!ready.ready) throw new Error(`task.review.decide: cannot accept — ${ready.blockers.join("; ")}`);
-          const humanCriterion = (task.contract.acceptance ?? []).find((c) => c.kind === "human");
-          events.push({
-            type: "workbench.evidence.recorded",
-            payload: { entry: { id: `ev-${randomUUID().slice(0, 8)}`, taskId: task.id, kind: "human", status: "pass", summary: input.note?.trim() || "accepted by reviewer", ...(humanCriterion ? { criterionId: humanCriterion.id } : {}), source: `user:${ctx.actor.id}` } } as unknown as Json,
+      // #218: review is a human disposition over SETTLED evidence. Plain acceptance requires
+      // fold-settled readiness (`settledAcceptanceReady` over the task-outcomes row: every
+      // required non-human criterion settled for the currently approved revision, every required
+      // human criterion directly human-closed). While anything is unsettled, the only acceptance
+      // path is an explicit override with a reason; the unsettled set and the material binding
+      // are derived SERVER-SIDE here, never trusted from the client. Acceptance records NO
+      // synthetic evidence (the pre-#218 accept-synthetic human pass is removed entirely — it
+      // could masquerade as criterion closure); rework keeps its fail entry as before.
+      provide(
+        "task.review.decide",
+        async (
+          input: { taskId: string; decision: "accept" | "rework"; note?: string; decisionId?: string; override?: { reason?: string } },
+          ctx,
+        ) => {
+          await requireUser(ctx, "task.review.decide");
+          return withDecideLock(async () => {
+            const task = await getTask(input.taskId);
+            if (input.decision !== "accept" && input.decision !== "rework") throw new Error("task.review.decide: decision must be accept or rework");
+            const accept = input.decision === "accept";
+            // R6: the caller mints one decisionId per intent (stable across retries of that
+            // intent); a duplicate returns the existing disposition and records nothing.
+            const decisionId = input.decisionId?.trim() || randomUUID();
+            const row = accept ? await pollOutcomeRow(task.id) : await readOutcomeRow(task.id);
+            const existing =
+              row?.dispositions?.find((d) => d.decisionId === decisionId) ?? task.reviewDispositions?.find((d) => d.decisionId === decisionId);
+            if (existing) {
+              return { taskId: task.id, status: existing.decision === "accept" ? "ACCEPTED" : "REWORK", decisionId, duplicate: true };
+            }
+            if (task.status !== "READY_FOR_REVIEW") throw new Error(`task.review.decide: task is ${task.status}, not READY_FOR_REVIEW`);
+            if (accept && !row) {
+              throw new Error(`task.review.decide: the outcome row for task ${task.id} is not available yet — retry shortly; settled evidence cannot be verified without it`);
+            }
+            if (!accept) {
+              const entry: EvidenceEntry = {
+                id: `ev-${randomUUID().slice(0, 8)}`,
+                taskId: task.id,
+                kind: "human",
+                status: "fail",
+                summary: input.note?.trim() || "rework requested",
+                source: `user:${ctx.actor.id}`,
+              };
+              await recordAndWait([
+                { type: "workbench.evidence.recorded", payload: { entry } as unknown as Json },
+                { type: "workbench.review.decided", payload: { taskId: task.id, decisionId, decision: "rework", ...(input.note ? { note: input.note } : {}) } as unknown as Json },
+              ]);
+              return { taskId: task.id, status: "REWORK", decisionId };
+            }
+            const readiness = settledAcceptanceReady(row!);
+            const overrideReason = input.override?.reason?.trim() ?? "";
+            if (!readiness.ready && !overrideReason) {
+              throw new Error(
+                `task.review.decide: cannot accept — ${readiness.blockers.join("; ")}; accept by explicit override with a reason, or settle and close the unsettled criteria first`,
+              );
+            }
+            const override = readiness.ready ? undefined : { reason: overrideReason, unsettledCriteria: readiness.unsettledCriteria };
+            const approved = task.approvedCriterion ?? row!.approvedCriterion;
+            const approvedNormId = approved ? normCriterionId(approved.criterionId) ?? approved.criterionId : undefined;
+            const measuredMaterial = approvedNormId
+              ? row!.criteria.find((c) => (normCriterionId(c.criterionId) ?? c.criterionId) === approvedNormId)?.basis.material
+              : undefined;
+            await recordAndWait([
+              {
+                type: "workbench.review.decided",
+                payload: {
+                  taskId: task.id,
+                  decisionId,
+                  decision: "accept",
+                  ...(input.note ? { note: input.note } : {}),
+                  ...(approved ? { materialUnderTest: approved.materialUnderTest } : {}),
+                  ...(measuredMaterial ? { measuredMaterial } : {}),
+                  ...(approved ? { criterionRevision: approved.criterionRevision } : {}),
+                  ...(override ? { override } : {}),
+                } as unknown as Json,
+              },
+            ]);
+            return { taskId: task.id, status: "ACCEPTED", decisionId, ...(override ? { override: true } : {}) };
           });
-        } else {
-          events.push({ type: "workbench.evidence.recorded", payload: { entry: { id: `ev-${randomUUID().slice(0, 8)}`, taskId: task.id, kind: "human", status: "fail", summary: input.note?.trim() || "rework requested", source: `user:${ctx.actor.id}` } } as unknown as Json });
-        }
-        events.push({ type: "workbench.review.decided", payload: { taskId: task.id, decision: input.decision, ...(input.note ? { note: input.note } : {}) } as unknown as Json });
-        await record(events);
-        return { taskId: task.id, status: input.decision === "accept" ? "ACCEPTED" : "REWORK" };
-      });
+        },
+      );
 
       // ---- Authority plane + protected evidence (J-WB-protected-evidence) ------------------------
       provide("authority.check", async (input: { workspaceId: string; taskId?: string; tool: string; args: Record<string, unknown> }): Promise<Decision & { taskId?: string }> => {
@@ -633,6 +747,8 @@ export function workbenchComponent(options: {
         if (!input.acceptance || input.acceptance.length === 0) throw new Error("automation.create: an outcome gate (acceptance) is required — dispatch is not completion");
         if (input.sourceTaskId) {
           const src = await getTask(input.sourceTaskId);
+          // #218 (R4): only a PLAIN acceptance sets humanApproved (reducer) — an override-accepted
+          // task is never seeded as an automation source, exactly like an unaccepted one.
           if (!src.humanApproved) throw new Error("automation.create: only an accepted workflow can be operationalized");
         }
         const id = `auto-${randomUUID().slice(0, 8)}`;

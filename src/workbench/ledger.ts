@@ -5,6 +5,7 @@ import type {
   EvidenceKind,
   WorkerReturn,
 } from "./types.ts";
+import { normCriterionId, type ReviewOverrideUnsettledCriterion, type TaskOutcomeRow } from "./outcomeProjection.ts";
 
 // ---- Ledger Row & Row Lists -----------------------------------------------------------------------
 
@@ -288,6 +289,60 @@ export function acceptanceReady(input: {
     ready: blockers.length === 0,
     blockers,
   };
+}
+
+export interface SettledAcceptanceReadiness extends Readiness {
+  /** Server-derived unsettled set for the #218 override record (never client-supplied). */
+  readonly unsettledCriteria: readonly ReviewOverrideUnsettledCriterion[];
+}
+
+/**
+ * #218 plain-acceptance readiness, derived from the outcome fold row (NOT local ledger verdicts):
+ * every required non-`human` criterion of the CURRENT contract must be fold-settled
+ * (`settled === true`, which joins only against the currently approved revision and agreeing
+ * measured material), and every required `human` criterion must be human-closed by a direct
+ * human close act (`humanClosed === true`; acceptance itself never auto-closes). When the row
+ * carries an approved criterion matching a required one, the settled basis material must also
+ * agree with the approved pin — belt-and-braces over the fold's join, which is skipped when a
+ * settlement fact carries no material. `reviewReadiness` above still gates SUBMISSION
+ * (`task.review.request`); this gates ACCEPTANCE (`task.review.decide`), so unsettled tasks can
+ * always reach a decision and take the explicit override path.
+ */
+export function settledAcceptanceReady(row: TaskOutcomeRow): SettledAcceptanceReadiness {
+  const blockers: string[] = [];
+  const unsettledCriteria: ReviewOverrideUnsettledCriterion[] = [];
+  const byId = new Map(row.criteria.map((c) => [normCriterionId(c.criterionId) ?? c.criterionId, c]));
+  const approvedId = row.approvedCriterion ? normCriterionId(row.approvedCriterion.criterionId) ?? row.approvedCriterion.criterionId : undefined;
+  for (const req of row.requiredCriteria) {
+    if (!req.required) continue;
+    const id = normCriterionId(req.criterionId) ?? req.criterionId;
+    const c = byId.get(id);
+    const entry: ReviewOverrideUnsettledCriterion = {
+      criterionId: id,
+      kind: req.kind,
+      required: true,
+      ...(c?.rung ? { rung: c.rung } : {}),
+      ...(c?.exit ? { exit: c.exit } : {}),
+    };
+    if (req.kind === "human") {
+      if (c?.humanClosed !== true) {
+        blockers.push(`criterion ${id} (human) not closed by a human`);
+        unsettledCriteria.push(entry);
+      }
+      continue;
+    }
+    let blocked = c?.settled !== true;
+    if (!blocked && approvedId === id && row.approvedCriterion) {
+      const pinned = row.approvedCriterion.materialUnderTest;
+      const measured = c!.basis.material;
+      if (!measured || measured.identity !== pinned.identity || measured.revision !== pinned.revision) blocked = true;
+    }
+    if (blocked) {
+      blockers.push(`criterion ${id} (${req.kind}) not settled`);
+      unsettledCriteria.push(entry);
+    }
+  }
+  return { ready: blockers.length === 0, blockers, unsettledCriteria };
 }
 
 // ---- Artifact Verification -----------------------------------------------------------------------

@@ -126,8 +126,124 @@ export async function createTask(app: AppServer, client: Client, workspaceId: st
 
 export const newId = () => randomUUID();
 
-/** Drive a task through the whole review gate with real evidence until a person accepts it. */
-export async function acceptTask(app: AppServer, client: Client, workspaceId: string, title = "Accepted task"): Promise<string> {
+export interface ApprovedForTest {
+  readonly approvalRef: string;
+  readonly criterionRevision: string;
+  readonly materialUnderTest: { readonly identity: string; readonly revision: string };
+}
+
+/** #218: adopt a criterion through the real approve capability with a pinned material revision. */
+export async function approveForTest(
+  client: Client,
+  taskId: string,
+  criterionId: string,
+  over: { readonly materialRevision?: string; readonly criterionRevision?: string; readonly approvalRef?: string } = {},
+): Promise<ApprovedForTest> {
+  const view = (await inv(client, "task.criterion.approve", {
+    taskId,
+    criterionId,
+    ...(over.criterionRevision ? { criterionRevision: over.criterionRevision } : {}),
+    ...(over.approvalRef ? { approvalRef: over.approvalRef } : {}),
+    requirementSource: "issue:218-test",
+    instrument: {
+      identity: "instrument:json-check",
+      revision: "rev-1",
+      executable: "bun",
+      controlledInputs: ["test"],
+      materialUnderTest: { identity: "material:report.html", revision: over.materialRevision ?? "rev-1" },
+    },
+  })) as unknown as ApprovedForTest;
+  return view;
+}
+
+/**
+ * #218: record a governed settlement (evidence + decision) for one approved criterion through the
+ * recording agent, the same event shapes the orchestrator writes, then wait until the outcome
+ * fold shows it joined (settled, or the Contradicted exit).
+ */
+export async function injectSettlement(
+  app: AppServer,
+  taskId: string,
+  opts: {
+    readonly criterionId: string;
+    readonly criterionRevision: string;
+    readonly approvalRef: string;
+    readonly material: { readonly identity: string; readonly revision: string };
+    readonly outcome?: "accepted" | "contradicted";
+    readonly tag: string;
+  },
+): Promise<void> {
+  const { AGENT_CONFIG } = await import("../src/agents/agentConfig.ts");
+  const attemptId = `att-${opts.tag}`;
+  const observationId = `obs-${opts.tag}`;
+  const operationId = `op-${opts.tag}`;
+  const runId = `run-${opts.tag}`;
+  const outcome = opts.outcome ?? "accepted";
+  const base = {
+    path: "criterion",
+    taskId,
+    criterionId: `crit:${opts.criterionId}`,
+    criterionRevision: opts.criterionRevision,
+    attemptId,
+    invocationId: runId,
+  };
+  await app.runtime.service.startRun(SYSTEM, {
+    agent: AGENT_CONFIG,
+    input: {
+      kind: "workbench.recorded",
+      events: [
+        {
+          type: "workbench.settlement.evidence",
+          payload: {
+            ...base,
+            runId,
+            observationId,
+            exitCode: 0,
+            timedOut: false,
+            showingEligible: true,
+            sxr: { status: "accepted", qualified: true, observationId },
+          },
+        },
+        {
+          type: "workbench.settlement.recorded",
+          payload: {
+            ...base,
+            runId,
+            approvalRef: opts.approvalRef,
+            operationId,
+            capability: "tool.edit",
+            status: "settled",
+            final: true,
+            settlementScope: "governed",
+            observationId,
+            materialUnderTest: opts.material,
+            criterionBasis: "sea-decision",
+            criterionDecision: {
+              outcome,
+              reasons: [outcome === "accepted" ? "criterion satisfied on qualified evidence" : "qualified contradiction"],
+              attempt_id: attemptId,
+              operation_receipts: [operationId],
+              observation: { identity: observationId },
+            },
+          },
+        },
+      ],
+    } as never,
+    idempotencyKey: randomUUID(),
+  });
+  await waitUntil("injected settlement joined", async () => {
+    const rows = ((await app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "task-outcomes" })).rows) as { key: string; value: unknown }[];
+    const row = rows.find((r) => r.key === `outcome/task/${taskId}`)?.value as
+      | { criteria?: { criterionId: string; settled?: boolean; exit?: { kind: string } }[] }
+      | undefined;
+    const crit = row?.criteria?.find((c) => c.criterionId === opts.criterionId);
+    if (outcome === "contradicted") return crit?.exit?.kind === "Contradicted" ? true : undefined;
+    return crit?.settled === true ? true : undefined;
+  });
+}
+
+/** Drive a task to READY_FOR_REVIEW with local (ledger) evidence only — never SEA-settled. */
+async function readyForReviewLocal(app: AppServer, client: Client, workspaceId: string, title: string): Promise<string> {
   const taskId = await createTask(app, client, workspaceId, title, fullContract(workspaceId));
   await inv(client, "task.contract.update", { taskId, contract: fullContract(workspaceId) });
   await waitForRow<TaskRecord>(app, `task/${taskId}`, (t) => (t.contract.acceptance?.length ?? 0) === 3);
@@ -140,8 +256,54 @@ export async function acceptTask(app: AppServer, client: Client, workspaceId: st
   await waitForRow<TaskRecord>(app, `task/${taskId}`, (t) => !!t.workerReturn);
   await inv(client, "task.review.request", { taskId });
   await waitForRow<TaskRecord>(app, `task/${taskId}`, (t) => t.status === "READY_FOR_REVIEW");
-  await inv(client, "task.review.decide", { taskId, decision: "accept", note: "ok" });
+  return taskId;
+}
+
+/**
+ * #218: drive a task through the whole review gate until a person accepts it. Local passes never
+ * settle a criterion, so this is the honest override path: the human criterion is closed directly
+ * and the acceptance records an explicit override. `humanApproved` stays false; the task must not
+ * operationalize or seed automation.
+ */
+export async function acceptTask(app: AppServer, client: Client, workspaceId: string, title = "Accepted task"): Promise<string> {
+  const taskId = await readyForReviewLocal(app, client, workspaceId, title);
+  await inv(client, "task.criterion.human-close", { taskId, criterionId: "ac-3", note: "reviewer accepts" });
+  await inv(client, "task.review.decide", {
+    taskId,
+    decision: "accept",
+    note: "ok",
+    override: { reason: "accepted by reviewer although the required criteria are not settled by SEA-Forge" },
+  });
   await waitForRow<TaskRecord>(app, `task/${taskId}`, (t) => t.status === "ACCEPTED");
+  return taskId;
+}
+
+/**
+ * #218: drive a task to a PLAIN acceptance — both required non-human criteria are settled through
+ * recorded governed settlements, the human criterion is closed directly, and acceptance needs no
+ * override. The resulting task may operationalize and seed automation.
+ */
+export async function acceptTaskPlain(app: AppServer, client: Client, workspaceId: string, title = "Plainly accepted task"): Promise<string> {
+  const taskId = await createTask(app, client, workspaceId, title, fullContract(workspaceId));
+  await inv(client, "task.contract.update", { taskId, contract: fullContract(workspaceId) });
+  await waitForRow<TaskRecord>(app, `task/${taskId}`, (t) => (t.contract.acceptance?.length ?? 0) === 3);
+  const v1 = await approveForTest(client, taskId, "ac-1", { approvalRef: "approval:ac-1" });
+  const v2 = await approveForTest(client, taskId, "ac-2", { approvalRef: "approval:ac-2" });
+  await injectSettlement(app, taskId, { criterionId: "ac-1", criterionRevision: v1.criterionRevision, approvalRef: v1.approvalRef, material: v1.materialUnderTest, tag: "plain-ac1" });
+  await injectSettlement(app, taskId, { criterionId: "ac-2", criterionRevision: v2.criterionRevision, approvalRef: v2.approvalRef, material: v2.materialUnderTest, tag: "plain-ac2" });
+  const ev = async (kind: "test" | "independent-check", criterionId: string, summary: string) =>
+    ((await inv(client, "evidence.record", { taskId, kind, status: "pass", summary, criterionId })) as { evidenceId: string }).evidenceId;
+  const a = await ev("test", "ac-1", "unit tests pass");
+  await ev("independent-check", "ac-2", "independent calculation agrees");
+  await waitUntil("evidence", async () => (await rowsWithPrefix(app, `evidence/${taskId}/`)).length === 2);
+  await inv(client, "worker.return", { taskId, workerReturn: { changed: ["report.html"], tested: ["bun test"], evidence: [a], remaining: [], risks: [], readyForReview: true } });
+  await waitForRow<TaskRecord>(app, `task/${taskId}`, (t) => !!t.workerReturn);
+  await inv(client, "task.review.request", { taskId });
+  await waitForRow<TaskRecord>(app, `task/${taskId}`, (t) => t.status === "READY_FOR_REVIEW");
+  await inv(client, "task.criterion.human-close", { taskId, criterionId: "ac-3", note: "reviewer accepts" });
+  await inv(client, "task.review.decide", { taskId, decision: "accept", note: "ok" });
+  const accepted = await waitForRow<TaskRecord>(app, `task/${taskId}`, (t) => t.status === "ACCEPTED");
+  if (!accepted.humanApproved) throw new Error("acceptTaskPlain: a plain acceptance must set humanApproved");
   return taskId;
 }
 

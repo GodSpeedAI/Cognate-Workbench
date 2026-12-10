@@ -2,7 +2,7 @@
 // completion. A run is COMPLETE only after output exists and every acceptance item is closed.
 import { describe, expect, test } from "bun:test";
 import type { AutomationRecord, TaskRecord } from "../src/workbench/state.ts";
-import { acceptTask, bootApp, createTask, seedWorkspaceOnly, waitForRow, withTempHome, type AppServer, inv } from "./wb-helpers.ts";
+import { acceptTask, acceptTaskPlain, bootApp, createTask, seedWorkspaceOnly, waitForRow, withTempHome, type AppServer, inv } from "./wb-helpers.ts";
 
 const ACCEPTANCE = ["calculations-tests-pass", "report-generated", "net-revenue-present", "evidence-ledger-closed"];
 const state = (app: AppServer, id: string, want: string) => waitForRow<AutomationRecord>(app, `automation/${id}`, (a) => a.run.state === want);
@@ -19,8 +19,11 @@ describe("J-WB-automation", () => {
         // Only accepted work can be operationalized, and an outcome gate is mandatory.
         const draft = await createTask(app, client, workspaceId, "not accepted");
         await expect(inv(client, "automation.create", { ...base, sourceTaskId: draft })).rejects.toThrow(/only an accepted workflow/);
-        const accepted = await acceptTask(app, client, workspaceId, "Sales report");
+        const accepted = await acceptTaskPlain(app, client, workspaceId, "Sales report");
         await expect(inv(client, "automation.create", { ...base, sourceTaskId: accepted, acceptance: [] })).rejects.toThrow(/outcome gate/);
+        // #218: an override-accepted task is never seeded as an automation source either.
+        const overrideAccepted = await acceptTask(app, client, workspaceId, "Override sales report");
+        await expect(inv(client, "automation.create", { ...base, sourceTaskId: overrideAccepted })).rejects.toThrow(/only an accepted workflow/);
 
         const { automationId, nextFire } = (await inv(client, "automation.create", { ...base, sourceTaskId: accepted })) as { automationId: string; nextFire: string };
         // Monday 08:00 EST is 13:00Z on 2026-03-02; strictly after that, the next Monday is after DST began (EDT, 12:00Z).
@@ -63,7 +66,7 @@ describe("J-WB-automation", () => {
       const { app, client } = await bootApp(home);
       try {
         const { workspaceId } = await seedWorkspaceOnly(client, home);
-        const accepted = await acceptTask(app, client, workspaceId);
+        const accepted = await acceptTaskPlain(app, client, workspaceId);
         const schedule = { kind: "daily", hour: 6, minute: 30, timezone: "UTC" } as const;
         const { automationId } = (await inv(client, "automation.create", { name: "nightly", schedule, substrate: "local-service", acceptance: ["ok"], sourceTaskId: accepted, now: "2026-03-02T00:00:00.000Z" })) as { automationId: string };
         await state(app, automationId, "SCHEDULED");

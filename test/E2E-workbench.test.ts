@@ -173,8 +173,11 @@ describe("E2E workbench cockpit", () => {
         await gate.waitFor();
         await shot(page, "e2e-07-review-gate");
         await gate.getByLabel(/Reviewer note/i).fill("Greeting verified.");
-        await gate.getByRole("button", { name: "Accept" }).click();
-        await waitForRow<TaskRecord>(app, `task/${taskId}`, (t) => t.status === "ACCEPTED" && t.humanApproved);
+        // #218: local evidence passes no longer plain-accept — acceptance requires settled
+        // required criteria (SEA), so this cockpit path takes the explicit override.
+        await gate.getByPlaceholder(/Why accept although these criteria are not settled\?/).fill("Greeting verified manually in the cockpit; SEA settlement not provisioned here.");
+        await gate.getByRole("button", { name: "Accept as override" }).click();
+        await waitForRow<TaskRecord>(app, `task/${taskId}`, (t) => t.status === "ACCEPTED" && !t.humanApproved && !!t.reviewOverride);
         await page.getByText("Accepted by a reviewer.").waitFor();
         await shot(page, "e2e-08-accepted");
 
