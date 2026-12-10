@@ -1,23 +1,22 @@
 # Current status
 
-**Status revision:** 87
+**Status revision:** 88
 
-**Stage:** Convergent governed execution 09 (#211): approve a Task criterion and pin its instrument
+**Stage:** SLP row 8: binding-and-moving guard (slp/binding-moving-guard)
 
-**Summary:** The operator now approves how a Task is judged. Intent and proposed criteria stay editable drafts; the new operator-only capability `task.criterion.approve` adopts the first effective criterion (or a named one), pins its scoring instrument (executable identity + independently controlled inputs, with the material under test declared separately) and records the approved declaration (kind, expected property, units, required status, measurement inputs, effective invocation, containment scope, unobserved limits) plus the approver, approval reference, Task + contract revision, criterion identity + digest and requirement source. The snapshot's digest is computed from the authenticated record source under the evidence-chain contract's `jcs-nfc-v1` encoding; the Workbench's new canonical encoder reproduces the frozen SEA-Forge golden vectors byte-for-byte. The view folds onto the Task row (`workbench.task.criterion.approved` → `task.approvedCriterion`) and is shown on the Contract chip and the Review ledger with its digest and approver. A later criterion or instrument revision is unusable for settlement until approved again, while the earlier approval stays readable. Agent-written evidence is recorded as an assertion that never closes a criterion.
+**Summary:** SLP design row 8 (default 8): session.task.bind and task.move now carry the D26-shaped operator guard inside their handlers — refused (and recorded as authority.decision.recorded through the agent.config seam) from inside any run, including the user-kind masquerade; the direct operator still binds, rebinds, detaches and moves. The audit of every equivalent authority-changing path extended the same guard to task.create (session-scoped create also binds), task.contract.update (authority scopes), settings.change* (spending/containment/permission ceilings), workspace.select (world choice), execution.world.connect/disconnect, model.configure, and git.checkout.* (was an unrecorded local check; now the shared recorded guard). session.harness.bind was already guarded but recorded its refusal through a ctx.emit cast the 0.16.0 kernel never injects — now recorded through the agent.config seam. Policy layer: the governing-context set in server.ts gained the same capabilities as an outright agent-kind refusal. Excluded with reasons: session.create (identity only, no binding/authority), task.criterion.approve (already guarded), harness.turn.advance (run-internal by construction), skill.bind (no governing-context effect).
 
 **Verified:**
 
-- `bun run typecheck`: exit 0
-- Focused suites (new + modified + adjacent regression): `test/criterion-approval`, `test/workbench-criterion-approval`, `test/cge-contract-vectors`, `test/ui-contract`, `test/ui-review`, `test/criterion-authority`, `test/workbench-ledger`, `test/workbench-contract`, `test/slp-authority`, `test/SLP-containment-conformance` — 164 pass, 1 skip, 0 fail
-- `bun test test/workbench-*`: 746 pass, 0 fail (22 files)
-- `bun test test/J-WB-* test/E2E-workbench.test.ts test/criterion-authority.test.ts`: 19 pass, 0 fail (11 files)
-- Cross-language gate: the Workbench's `jcs-nfc-v1` encoder reproduces `admission-binding` and `criterion-decision` `canonical_utf8` + sha256 byte-for-byte and the `measured-material` raw digests (`test/cge-contract-vectors.test.ts`)
+- `bun run typecheck: exit 0`
+- `test/slp-binding-moving-guard.test.ts (new, TDD): 22 pass locally — agent-originated bind incl. taskId:null detach refused+recorded, agent-originated move refused+recorded, rebind-widening refused, user-kind-in-run refused, operator bind/rebind/detach/move succeed, every audited equivalent path refused+recorded from inside a run, policy outright refusal, boot-level agent refusal + operator flows`
+- Adjacent local: slp-authority + J-WB-task-contract + J-TASK-session-scope.red + J-SET-settings + J-CFG-model-provider: 53 pass; J-CHECKOUT-lifecycle + J-HARNESS-session + SLP-containment-conformance: 15 pass, 1 skip
+- Remote worker (rb.sh): 89 pass, 2 fail — both failures are `aimock (llmock) did not report a port in time` (worker env), reproduced in isolation on the worker; the same two tests pass locally
 
 **Limits:**
 
-- Full `bun test` was stopped after the environment-dependent `E2E-case-assignment-handoff` failed on a 28 s timeout (realitytrace/SSH/PostgreSQL-dependent); it is unrelated to this change. The affected and adjacent suites were run instead.
-- An agent's criterion/instrument draft is carried by the editable contract `acceptance` entries and the pure `proposeCriterion` model; there is no separate proposal event or proposal UI yet, so a draft is shown only as an editable contract criterion.
-- The UI surfaces display the approved criterion (chip + review ledger); there is no approve button/form wiring yet, so adoption is reached through the `task.criterion.approve` capability.
+- Full `just verify` / `bun test` not run to completion: environment-dependent suites (aimock-based journeys) are NOT_RUN on the worker and the local full suite is long; adjacent suites covering every touched handler were run locally and remotely instead.
+- Refusal recording from inside a run now goes through a fire-and-forget agent.config recording run (the 0.16.0 kernel injects no ctx.emit into handler contexts); a recording failure never masks the unconditional refusal.
+- Cognate deps remain pinned 0.16.0; no pin bump needed (HandlerContext in 0.16.0 has no emit member — noted in code).
 
-**Next:** Bind the approved criterion at allow (#210) and into the governed run (#214) reuse `workbench.task.criterion.approved`; a later UI ticket adds the operator's adopt form on the Contract surface.
+**Next:** Merge review: the row-8 guard plus the audited equivalents; then the SLP authority-conservation gate (design req 4) decides what an unbound delegated run is given.

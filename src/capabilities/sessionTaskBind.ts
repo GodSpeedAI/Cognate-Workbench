@@ -13,6 +13,7 @@ import { randomUUID } from "node:crypto";
 import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { AGENT_CONFIG } from "../agents/agentConfig.ts";
+import { requireOperator } from "../workbench/operatorGuard.ts";
 import type { ScopedTaskRecord } from "../workbench/state.ts";
 
 export interface SessionTaskBindInput {
@@ -30,10 +31,22 @@ export function sessionTaskBindComponent(options: {
     id: "session:task-bind",
     provides: [{ id: "session.task.bind", version: "1.0.0", semanticRef: options.semanticRef }],
     activate(fiber) {
-      fiber.provide({ id: "session.task.bind", version: "1.0.0", semanticRef: options.semanticRef }, async (rawInput) => {
+      fiber.provide({ id: "session.task.bind", version: "1.0.0", semanticRef: options.semanticRef }, async (rawInput, ctx) => {
+        const service = options.getService();
+        // SLP (design default 8, D26 shape): binding selects the Task Contract a session's runs are
+        // evaluated against, and detaching (`taskId: null`) would leave an executing agent on the
+        // operator ceiling — so this is a direct-operator act, refused (and recorded) from inside
+        // any run. The refusal records through the same `agent.config` seam as the binding itself;
+        // the kernel injects no `emit` into handler contexts (0.16.0), so ctx.emit would be inert.
+        await requireOperator(ctx, "session.task.bind", async (event) => {
+          await service.startRun(options.systemCaller, {
+            agent: AGENT_CONFIG,
+            input: { kind: "workbench.recorded", events: [event] } as never,
+            idempotencyKey: randomUUID(),
+          });
+        });
         const input = rawInput as SessionTaskBindInput;
         if (typeof input.sessionId !== "string" || !input.sessionId.trim()) throw new Error("session.task.bind: a sessionId is required");
-        const service = options.getService();
         const sessionRows = (await service.readProjection(options.systemCaller, { name: "sessions" })).rows;
         const session = sessionRows.find((r) => r.key === input.sessionId)?.value as { readonly workspaceId: string } | undefined;
         if (!session) throw new Error(`session.task.bind: unknown session ${input.sessionId}`);

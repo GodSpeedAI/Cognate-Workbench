@@ -19,6 +19,7 @@ import type { Json } from "@godspeedai/cognate-events";
 import type { Component, HandlerContext, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { AGENT_CONFIG } from "../agents/agentConfig.ts";
+import { requireOperator } from "../workbench/operatorGuard.ts";
 import {
   checkoutBranchName, createWorktree, isRepository, listBranches, mergeWorktree, MergeConflictError,
   recreateWorktree, removeWorktree, worktreeDestination, worktreeExists, worktreeStatus,
@@ -44,9 +45,17 @@ export interface CheckoutAttachInput {
   readonly existing?: boolean;
 }
 
-const operatorOnly = (ctx: HandlerContext, capability: string): void => {
-  if (ctx.actor.kind !== "user" || ctx.runId) throw new Error(`${capability}: only a direct human operator may ${capability}`);
+// SLP (default 8): the shared operator guard (same predicate as the local check this replaces),
+// recording the refusal through the `agent.config` seam like every other governing-context guard.
+const recordRefusal = (options: TaskCheckoutOptions) => async (event: { readonly type: string; readonly payload: unknown }): Promise<void> => {
+  await options.getService().startRun(options.systemCaller, {
+    agent: AGENT_CONFIG,
+    input: { kind: "workbench.recorded", events: [event] } as Json,
+    idempotencyKey: randomUUID(),
+  });
 };
+const operatorOnly = async (ctx: HandlerContext, capability: string, options: TaskCheckoutOptions): Promise<void> =>
+  requireOperator(ctx, capability, recordRefusal(options));
 
 export function taskCheckoutComponent(options: TaskCheckoutOptions): Component {
   const service = options.getService;
@@ -124,7 +133,7 @@ export function taskCheckoutComponent(options: TaskCheckoutOptions): Component {
       });
 
       fiber.provide({ id: "git.checkout.attach", version: "1.0.0", semanticRef: ref("git.checkout.attach") }, async (rawInput, ctx) => {
-        await operatorOnly(ctx, "git.checkout.attach");
+        await operatorOnly(ctx, "git.checkout.attach", options);
         const input = rawInput as CheckoutAttachInput;
         if (typeof input.taskId !== "string" || !input.taskId.trim()) throw new Error("git.checkout.attach: a taskId is required");
         if (typeof input.branch !== "string" || !input.branch.trim()) throw new Error("git.checkout.attach: a branch name is required");
@@ -174,7 +183,7 @@ export function taskCheckoutComponent(options: TaskCheckoutOptions): Component {
       });
 
       fiber.provide({ id: "git.checkout.merge", version: "1.0.0", semanticRef: ref("git.checkout.merge") }, async (rawInput, ctx) => {
-        await operatorOnly(ctx, "git.checkout.merge");
+        await operatorOnly(ctx, "git.checkout.merge", options);
         const input = rawInput as { readonly taskId?: unknown; readonly target?: unknown };
         if (typeof input.taskId !== "string" || !input.taskId.trim()) throw new Error("git.checkout.merge: a taskId is required");
         const task = await taskRow(input.taskId);
@@ -197,7 +206,7 @@ export function taskCheckoutComponent(options: TaskCheckoutOptions): Component {
       });
 
       fiber.provide({ id: "git.checkout.remove", version: "1.0.0", semanticRef: ref("git.checkout.remove") }, async (rawInput, ctx) => {
-        await operatorOnly(ctx, "git.checkout.remove");
+        await operatorOnly(ctx, "git.checkout.remove", options);
         const input = rawInput as { readonly taskId?: unknown; readonly deleteBranch?: unknown };
         if (typeof input.taskId !== "string" || !input.taskId.trim()) throw new Error("git.checkout.remove: a taskId is required");
         const task = await taskRow(input.taskId);
@@ -221,7 +230,7 @@ export function taskCheckoutComponent(options: TaskCheckoutOptions): Component {
       });
 
       fiber.provide({ id: "git.checkout.recreate", version: "1.0.0", semanticRef: ref("git.checkout.recreate") }, async (rawInput, ctx) => {
-        await operatorOnly(ctx, "git.checkout.recreate");
+        await operatorOnly(ctx, "git.checkout.recreate", options);
         const input = rawInput as { readonly taskId?: unknown };
         if (typeof input.taskId !== "string" || !input.taskId.trim()) throw new Error("git.checkout.recreate: a taskId is required");
         const binding = await bindingRow(input.taskId);

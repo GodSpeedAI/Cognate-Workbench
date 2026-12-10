@@ -14,6 +14,9 @@ import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import type { ModelAuthKind, ModelConfig, ModelWireProtocol, ProviderRegistry } from "../components/providerRegistry.ts";
 import type { SecretStore } from "../secrets.ts";
 import { recordProviderFact } from "./providerSwitch.ts";
+import { requireOperator } from "../workbench/operatorGuard.ts";
+import { AGENT_CONFIG } from "../agents/agentConfig.ts";
+import { randomUUID } from "node:crypto";
 import { parseBillingPrices } from "../experts/billing.ts";
 
 export interface ModelConfigureInput {
@@ -43,7 +46,17 @@ export function modelConfigureComponent(options: {
     id: "model:configure",
     provides: [{ id: "model.configure", version: "1.0.0", semanticRef: options.semanticRef }],
     activate(fiber) {
-      fiber.provide({ id: "model.configure", version: "1.0.0", semanticRef: options.semanticRef }, async (rawInput) => {
+      fiber.provide({ id: "model.configure", version: "1.0.0", semanticRef: options.semanticRef }, async (rawInput, ctx) => {
+        // SLP (default 8): reconfiguring the model provider (secrets included) is a direct-operator
+        // act — the policy already withholds it from agent principals; this closes the user-kind-
+        // inside-a-run hole at the handler and records the refusal.
+        await requireOperator(ctx, "model.configure", async (event) => {
+          await options.getService().startRun(options.systemCaller, {
+            agent: AGENT_CONFIG,
+            input: { kind: "workbench.recorded", events: [event] } as never,
+            idempotencyKey: randomUUID(),
+          });
+        });
         const input = rawInput as ModelConfigureInput;
         if (!input.providerId || !input.baseURL || !input.model) throw new Error("model.configure: providerId, baseURL, and model are required");
         if (!["openai-compatible","openai-completions","openai-responses","anthropic-messages"].includes(input.protocol)) throw new Error("model.configure: unsupported wire protocol");

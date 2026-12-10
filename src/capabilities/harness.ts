@@ -115,7 +115,15 @@ export function harnessComponent(options: {
       fiber.provide(contract("session.harness.bind"), async (raw, ctx) => {
         // Capability-bundles tranche P (§1.6.iv): binding an external agent CLI to a session decides
         // which harness executes — a human act, refused (and recorded) from inside any run.
-        await requireOperator(ctx, "session.harness.bind", (event) => (ctx.runId ? (ctx as { emit?: (t: string, p: unknown) => Promise<void> }).emit?.(event.type, event.payload) : Promise.resolve()));
+        // SLP: the refusal records through the `agent.config` seam — the kernel injects no `emit`
+        // into handler contexts (Cognate 0.16.0), so an emit-cast recorder would silently drop it.
+        await requireOperator(ctx, "session.harness.bind", async (event) => {
+          await options.getService().startRun(options.systemCaller, {
+            agent: AGENT_CONFIG,
+            input: { kind: "workbench.recorded", events: [event] } as never,
+            idempotencyKey: randomUUID(),
+          });
+        });
         const input = raw as HarnessBindInput;
         if (typeof input.sessionId !== "string" || !input.sessionId.trim()) throw new Error("session.harness.bind: a sessionId is required");
         const session = await sessionRow(input.sessionId);
