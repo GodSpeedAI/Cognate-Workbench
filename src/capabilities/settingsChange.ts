@@ -11,6 +11,7 @@ import type { Json } from "@godspeedai/cognate-events";
 import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { AGENT_CONFIG } from "../agents/agentConfig.ts";
+import { requireOperator } from "../workbench/operatorGuard.ts";
 import { isWorkDetailsMode } from "../workDetails.ts";
 import {
   isAgentPreset,
@@ -110,8 +111,19 @@ export function settingsChangeComponent(options: {
     id: "settings:change",
     provides: [...SETTING_FIELDS.map((_, i) => contract(i)), shortcutsContract],
     activate(fiber) {
+      // SLP (default 8): settings are the operator's governing choices — spending ceilings (budget),
+      // containment quotas (world policy), permission mode (ceiling) among them. Every settings
+      // write is a direct-operator act, refused (and recorded) from inside any run.
+      const recordRefusal = async (event: { readonly type: string; readonly payload: unknown }): Promise<void> => {
+        await options.getService().startRun(options.systemCaller, {
+          agent: AGENT_CONFIG,
+          input: { kind: "workbench.recorded", events: [event] } as never,
+          idempotencyKey: randomUUID(),
+        });
+      };
       SETTING_FIELDS.forEach((field, i) => {
-        fiber.provide(contract(i), async (rawInput) => {
+        fiber.provide(contract(i), async (rawInput, ctx) => {
+          await requireOperator(ctx, field.capability, recordRefusal);
           const input = rawInput as Partial<Record<keyof SettingsPatch, unknown>>;
           const value = input[field.field];
           if (!field.validate(value)) {
@@ -127,7 +139,8 @@ export function settingsChangeComponent(options: {
       // applied* overrides, not against an empty starting map: a patch that only rebinds one action
       // must still be refused when the chord it wants is already held by another action's standing
       // override or default, and unbinding one action must free its chord for the next patch.
-      fiber.provide(shortcutsContract, async (rawInput) => {
+      fiber.provide(shortcutsContract, async (rawInput, ctx) => {
+        await requireOperator(ctx, "settings.changeShortcuts", recordRefusal);
         const input = rawInput as { readonly shortcuts?: unknown };
         const value = input.shortcuts;
         if (!isShortcutOverrides(value)) {

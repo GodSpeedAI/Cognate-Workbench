@@ -195,7 +195,10 @@ export function workbenchComponent(options: {
         fiber.provide(contractOf(id), async (raw, ctx) => handler(raw as I, ctx));
 
       // ---- Task Contract (J-WB-task-contract) ---------------------------------------------------
-      provide("task.create", async (input: { title: string; workspaceId: string; contract?: Partial<TaskContract>; scope?: "workspace" | "session"; sessionId?: string }) => {
+      provide("task.create", async (input: { title: string; workspaceId: string; contract?: Partial<TaskContract>; scope?: "workspace" | "session"; sessionId?: string }, ctx: HandlerContext) => {
+        // SLP (default 8): creating a Task establishes governing context — its contract authority,
+        // and, at session scope, the session's Task binding itself. A direct-operator act (D26).
+        await requireUser(ctx, "task.create");
         const title = (input.title ?? "").trim();
         if (!title) throw new Error("task.create: a title is required");
         if (!(await workspaceKnown(input.workspaceId))) throw new Error(`task.create: unknown workspace ${input.workspaceId} — a task must bind to an explicit workspace`);
@@ -261,7 +264,11 @@ export function workbenchComponent(options: {
         return { tasks };
       });
 
-      provide("task.move", async (input: { taskId: string; to: { workspaceId?: string; sessionId?: string } }) => {
+      provide("task.move", async (input: { taskId: string; to: { workspaceId?: string; sessionId?: string } }, ctx: HandlerContext) => {
+        // SLP (default 8, D26 shape): moving rewrites which Task a run answers to and detaches every
+        // other bound session to explicit no-task — an agent run must not move its own governing
+        // context. Refused (and recorded) from inside any run.
+        await requireUser(ctx, "task.move");
         const task = await getTask(input.taskId);
         if (task.status === "RUNNING") throw new Error("task.move: the task is RUNNING — stop it before moving it; in-flight work is never silently reassigned");
         const destination = input.to ?? {};
@@ -306,7 +313,10 @@ export function workbenchComponent(options: {
         return { taskId: task.id, workspaceId: toWorkspaceId, scope: toScope, invalidatedBindings: bindings.length, moved: true };
       });
 
-      provide("task.contract.update", async (input: { taskId: string; contract: Partial<TaskContract> }) => {
+      provide("task.contract.update", async (input: { taskId: string; contract: Partial<TaskContract> }, ctx: HandlerContext) => {
+        // SLP (default 8): the contract carries the authority scopes a run is evaluated against, so
+        // rewriting it from inside a run would widen the run's own ceiling. A direct-operator act.
+        await requireUser(ctx, "task.contract.update");
         const task = await getTask(input.taskId);
         if (task.status === "RUNNING") throw new Error("task.contract.update: the contract cannot change while the task is RUNNING — stop it first");
         if (TERMINAL_TASK.has(task.status)) throw new Error(`task.contract.update: task is ${task.status}`);
@@ -324,10 +334,11 @@ export function workbenchComponent(options: {
       });
 
       // #211: the operator adopts a Task criterion and pins its scoring instrument. The contract's
-      // `acceptance` entries stay editable drafts; this is the one operator act that makes a
+      // `acceptance` entries stay editable drafts in the contract; this is the one operator act that makes a
       // criterion effective and records the approved snapshot (digest computed from the
-      // authenticated record source under the contracts' `jcs-nfc-v1` encoding). An agent may write
-      // the drafts through `task.contract.update`, but only a direct operator reaches this handler.
+      // authenticated record source under the contracts' `jcs-nfc-v1` encoding). Both this handler
+      // and `task.contract.update` are direct-operator acts (SLP default 8): a run must not rewrite
+      // the contract it is itself evaluated against.
       provide(
         "task.criterion.approve",
         async (

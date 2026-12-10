@@ -114,7 +114,7 @@ import { planStateComponent } from "./capabilities/planState.ts";
 import { subagentStartComponent } from "./capabilities/subagentStart.ts";
 import { governedRlmComponent, type WorkbenchRlmProviderRegistration } from "./capabilities/rlmGoverned.ts";
 import { onboardingDismissComponent } from "./capabilities/onboardingDismiss.ts";
-import { settingsChangeComponent } from "./capabilities/settingsChange.ts";
+import { SETTING_FIELDS, settingsChangeComponent } from "./capabilities/settingsChange.ts";
 import { sessionArchiveComponent } from "./capabilities/sessionArchive.ts";
 import { sessionPinComponent } from "./capabilities/sessionPin.ts";
 import { previewComponent } from "./capabilities/preview.ts";
@@ -395,7 +395,17 @@ export function buildPolicy(): Policy {
   // guard inside each handler; this is the single policy point for agent-run access.
   // SLP (default 8): what a run is measured against. Changing either from inside a run would let the run widen its own
   // scope, so they are refused outright rather than merely withheld from the explicit grant.
-  const GOVERNING_CONTEXT_CAPABILITIES: ReadonlySet<string> = new Set(["session.task.bind", "task.move", "session.harness.bind"]);
+  const GOVERNING_CONTEXT_CAPABILITIES: ReadonlySet<string> = new Set([
+    "session.task.bind", "task.move", "session.harness.bind",
+    // SLP row 8 audit: every other entry point that establishes governing context carries the same
+    // refusal — Task creation (contract + session binding), contract rewrites (authority scopes),
+    // settings writes (spending/containment/permission ceilings among them), workspace selection
+    // (world choice) and world connect/disconnect. The handler guard records each refusal; this
+    // policy refusal is the agent-kind backstop in front of it.
+    "task.create", "task.contract.update", "workspace.select",
+    "execution.world.connect", "execution.world.disconnect",
+    ...SETTING_FIELDS.map((f) => f.capability), "settings.changeShortcuts",
+  ]);
   const OPERATOR_ONLY_POLICY_IDS: ReadonlySet<string> = new Set([
     "governance.approval.resolve", "governance.approvals.list",
     "identity.session.issue", "identity.session.revoke", "identity.inspect",
@@ -407,8 +417,10 @@ export function buildPolicy(): Policy {
     "session.setArchived", "session.rename", "session.setPinned",
     // SLP (default 8): an agent run must not change the Task or the binding its own execution is evaluated against.
     // Binding is how a session's governing context is chosen, and a move rewrites which Task a run answers to, so a
-    // run that could invoke either could widen its own scope. `session.harness.bind` is guarded for the same reason.
-    "session.task.bind", "task.move",
+    // run that could invoke either could widen its own scope. `session.harness.bind` is guarded for the same reason,
+    // as are the other governing-context entry points in GOVERNING_CONTEXT_CAPABILITIES above (row 8 audit).
+    "session.task.bind", "task.move", "task.create", "task.contract.update", "workspace.select",
+    ...SETTING_FIELDS.map((f) => f.capability), "settings.changeShortcuts",
     "session.caseAssignment.candidates", "session.caseAssignment.handoff",
     "assignment.view", "assignment.interrupt", "assignment.resume", "assignment.spend",
     "plugin.install", "plugin.uninstall", "config.file.apply",

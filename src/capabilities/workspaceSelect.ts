@@ -10,6 +10,7 @@ import type { ExecutionWorldRegistry } from "@godspeedai/cognate-execution";
 import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { AGENT_CONFIG } from "../agents/agentConfig.ts";
+import { requireOperator } from "../workbench/operatorGuard.ts";
 
 export interface WorkspaceSelectInput {
   readonly path: string;
@@ -46,7 +47,18 @@ export function workspaceSelectComponent(options: {
     id: "workspace:select",
     provides: [{ id: "workspace.select", version: "1.0.0", semanticRef: options.semanticRef }],
     activate(fiber) {
-      fiber.provide({ id: "workspace.select", version: "1.0.0", semanticRef: options.semanticRef }, async (rawInput) => {
+      fiber.provide({ id: "workspace.select", version: "1.0.0", semanticRef: options.semanticRef }, async (rawInput, ctx) => {
+        // SLP (default 8): selecting a workspace registers it in the caller-chosen world — a
+        // governing-context act (the contained-workspace select is guarded the same way). Refused
+        // (and recorded) from inside any run.
+        const service = options.getService();
+        await requireOperator(ctx, "workspace.select", async (event) => {
+          await service.startRun(options.systemCaller, {
+            agent: AGENT_CONFIG,
+            input: { kind: "workbench.recorded", events: [event] } as never,
+            idempotencyKey: randomUUID(),
+          });
+        });
         const input = rawInput as WorkspaceSelectInput;
         if (!input.path) throw new Error("workspace.select: path is required");
         const worldId = input.worldId ?? "local";
@@ -66,7 +78,6 @@ export function workspaceSelectComponent(options: {
         // select would look like a reselect and never record `workspace.added`.
         const isNew = !options.getKnownWorkspaceIds().has(workspaceId);
         options.noteKnownWorkspace?.(workspaceId);
-        const service = options.getService();
         await service.startRun(options.systemCaller, {
           agent: AGENT_CONFIG,
           input: isNew

@@ -22,6 +22,7 @@ import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { AGENT_CONFIG } from "../agents/agentConfig.ts";
 import type { WorldRecord } from "../projections/executionWorlds.ts";
+import { requireOperator } from "../workbench/operatorGuard.ts";
 import type { SecretStore } from "../secrets.ts";
 import type { ContainmentConfig } from "./containedWorkspace.ts";
 
@@ -244,7 +245,20 @@ export function executionWorldsManageComponent(options: ExecutionWorldsOptions):
           : { available: false, distros: [], reason: "not-responding", detail: lastDetail };
       });
 
-      fiber.provide(connect, async (raw) => {
+      // SLP (default 8): connecting/disconnecting a world changes the world a run's execution is
+      // situated in — governing context. Direct-operator acts, refused (and recorded) from inside
+      // any run; the recording is fire-and-forget so a refused in-run call cannot stall on the
+      // recording run's admission. Probe/check stay readable: they establish no world record.
+      const recordRefusal = async (event: { readonly type: string; readonly payload: unknown }): Promise<void> => {
+        await options.getService().startRun(options.systemCaller, {
+          agent: AGENT_CONFIG,
+          input: { kind: "workbench.recorded", events: [event] } as unknown as Json,
+          idempotencyKey: randomUUID(),
+        });
+      };
+
+      fiber.provide(connect, async (raw, ctx) => {
+        await requireOperator(ctx, "execution.world.connect", recordRefusal);
         const parsed = parseConnect(raw as ConnectInput);
         const worldId = parsed.connection.kind === "wsl"
           ? `wsl-${createHash("sha256").update(`${parsed.connection.distro}\0${parsed.connection.user ?? ""}`).digest("hex").slice(0, 8)}`
@@ -279,7 +293,8 @@ export function executionWorldsManageComponent(options: ExecutionWorldsOptions):
         }
       });
 
-      fiber.provide(disconnect, async (raw) => {
+      fiber.provide(disconnect, async (raw, ctx) => {
+        await requireOperator(ctx, "execution.world.disconnect", recordRefusal);
         const { worldId } = raw as { worldId: string };
         need(typeof worldId === "string" && worldId !== "local", "cannot disconnect the local world");
         const service = options.getService();
