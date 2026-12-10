@@ -71,12 +71,15 @@ describe("E2E mission", () => {
         });
         expect(settled.status).toBe("completed");
         let serving = "";
-        for (let attempt = 0; attempt < 40 && !serving; attempt++) {
+        const servingDeadline = Date.now() + 30_000;
+        while (Date.now() < servingDeadline) {
           try {
             serving = await fetch(MISSION_URL, { signal: AbortSignal.timeout(1000) }).then((r) => r.text());
+            if (serving.includes("Mission Draft")) break;
           } catch {
-            await Bun.sleep(300);
+            serving = "";
           }
+          await Bun.sleep(300);
         }
         expect(serving).toContain("Mission Draft");
         const stillServing = async (label: string): Promise<void> => {
