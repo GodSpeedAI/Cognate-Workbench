@@ -494,6 +494,16 @@ export function buildPolicy(): Policy {
 export const ESTABLISHING_PRODUCERS: Readonly<Record<string, readonly string[]>> = {
   // Session bindings and governing context — recorded by validated capabilities through `agent.config`.
   "session.task.bound": ["agent.config"],
+  // Session lifecycle progress — minted by the recording/turn agents themselves (draft creation,
+  // turn start, message completion, operator archive/rename/pin through the recording run). Declared
+  // establishing so their folds (the `sessions` projection) establish under enforcement; without a row
+  // they stamp `claim` and the enforced runner routes them to `record` only, so no session row folds.
+  "session.created": ["agent.config"],
+  "session.archived": ["agent.config"],
+  "session.renamed": ["agent.config"],
+  "session.pinned": ["agent.config"],
+  "session.turn.started": ["agent.coding", "agent.harness"],
+  "message.completed": ["agent.coding", "agent.harness"],
   "session.harness.bound": ["agent.config"],
   "workbench.checkout.bound": ["agent.config"],
   "workbench.checkout.removed": ["agent.config"],
