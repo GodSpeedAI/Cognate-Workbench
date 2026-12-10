@@ -30,7 +30,7 @@ const approvedTaskId = async (app: ExpertTestApp): Promise<string> => {
   })) as { taskId: string };
   await invoke(app, "task.criterion.approve", {
     taskId, requirementSource: "issue:test#119",
-    instrument: { identity: "instrument:json-check", revision: "rev-1", executable: "bun test", controlledInputs: [], materialUnderTest: { identity: "material:case", revision: "rev-1" } },
+    instrument: { identity: "instrument:json-check", revision: "rev-1", executable: "bun", controlledInputs: ["test"], materialUnderTest: { identity: "material:case", revision: "rev-1" } },
   });
   const deadline = Date.now() + 8_000;
   for (;;) {

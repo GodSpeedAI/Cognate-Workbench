@@ -71,7 +71,7 @@ describe("J-CASE-ASSIGNMENT-handoff", () => {
         const governedTaskId = await createTask(app, client, workspaceId, "Governed hand-off task", { acceptance: ACCEPTANCE });
         await inv(client, "task.criterion.approve", {
           taskId: governedTaskId, requirementSource: "issue:test#214",
-          instrument: { identity: "instrument:json-check", revision: "rev-1", executable: "bun test", controlledInputs: [], materialUnderTest: { identity: "material:config", revision: "rev-1" } },
+          instrument: { identity: "instrument:json-check", revision: "rev-1", executable: "bun", controlledInputs: ["test"], materialUnderTest: { identity: "material:config", revision: "rev-1" } },
         });
         await waitUntil("criterion approved on the task row", async () => {
           const row = (await wbRows(app)).get(`task/${governedTaskId}`) as { approvedCriterion?: { criterionId?: string } } | undefined;

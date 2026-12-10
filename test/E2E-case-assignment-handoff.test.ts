@@ -58,7 +58,7 @@ describe("E2E case assignment hand-off", () => {
         const governedTaskId = await createTask(app, client, workspaceId, "Governed hand-off task", { acceptance: ACCEPTANCE });
         await inv(client, "task.criterion.approve", {
           taskId: governedTaskId, requirementSource: "issue:test#214",
-          instrument: { identity: "instrument:json-check", revision: "rev-1", executable: "bun test", controlledInputs: [], materialUnderTest: { identity: "material:config", revision: "rev-1" } },
+          instrument: { identity: "instrument:json-check", revision: "rev-1", executable: "bun", controlledInputs: ["test"], materialUnderTest: { identity: "material:config", revision: "rev-1" } },
         });
         await waitForRow(app, `task/${governedTaskId}`, (t) => !!(t as { approvedCriterion?: unknown }).approvedCriterion);
         const knownSessionIds = async (): Promise<Set<string>> =>

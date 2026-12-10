@@ -13,7 +13,7 @@ import { AGENT_CONFIG } from "../agents/agentConfig.ts";
 import { decideRead, decideShell, decideWrite, type Decision } from "../workbench/authority.ts";
 import { advance as advanceAutomation, deliveryReceipt, newAutomation, nextFire, type AutomationRun, type Schedule } from "../workbench/automation.ts";
 import { contractMissing, defaultAuthority } from "../workbench/contract.ts";
-import { adoptCriterion, toApprovedCriterionView, type CriterionDeclaration, type CriterionInstrument } from "../workbench/criterion.ts";
+import { adoptCriterion, toApprovedCriterionView, validateInstrumentArgv, type CriterionDeclaration, type CriterionInstrument } from "../workbench/criterion.ts";
 import { requireOperator } from "../workbench/operatorGuard.ts";
 import { validateGroundedFeedback, type GroundedFeedback } from "../workbench/grounded.ts";
 import { acceptanceReady, reviewReadiness } from "../workbench/ledger.ts";
@@ -364,6 +364,11 @@ export function workbenchComponent(options: {
           if (!criterion) throw new Error(`task.criterion.approve: task ${task.id} has no criterion to adopt`);
           if (!input.instrument?.identity?.trim()) throw new Error("task.criterion.approve: a pinned instrument with an identity is required");
           if (!input.requirementSource?.trim()) throw new Error("task.criterion.approve: the requirement source is required");
+          // #215: the pinned instrument must be launchable as argv — executable is argv[0], the
+          // controlled inputs are its tail. An unusable shape is refused at approval, never
+          // discovered at settlement.
+          try { validateInstrumentArgv(input.instrument); }
+          catch (error) { throw new Error(`task.criterion.approve: ${(error as Error).message}`); }
           const approved = adoptCriterion(
             {
               task: { owner: "cognate-workbench", kind: "task", identity: `task:${task.id}`, revision: input.criterionRevision ?? "rev-1" },
