@@ -1,37 +1,24 @@
 /**
- * DoneLadder: displays six-stage done taxonomy.
- * Shows task completion from initial start through operationalization.
+ * DoneLadder (#217): the outcome ladder for one Task, read from the `task-outcomes`
+ * fold — the highest rung established by an attributed record, the exit standing
+ * beside it (if any), the basis refs behind it, and the human-disposition override
+ * label. Props are the fold's row fields, never a client-computed level.
  */
 
-import type { DoneLevel } from "../../workbench/types";
+import type { OutcomeExit, OutcomeRung } from "../../workbench/outcomeProjection.ts";
 
 export interface DoneLadderProps {
-  readonly level: DoneLevel;
+  readonly rung?: OutcomeRung;
+  readonly exit?: OutcomeExit;
+  readonly basis?: string;
+  /** True when a human accepted while a required criterion is below Settled. */
+  readonly acceptedNotSettled?: boolean;
 }
 
-const STAGES = [
-  "Finished",
-  "Produced",
-  "Tested",
-  "Ready for review",
-  "Accepted",
-  "Operationalized",
-] as const;
+const STAGES: readonly OutcomeRung[] = ["Proposed", "Authorised", "Attempted", "Observed", "Verified", "Settled", "Disposed"];
 
-const STAGE_KEYS = [
-  "finished",
-  "produced",
-  "tested",
-  "ready-for-review",
-  "accepted",
-  "operationalized",
-] as const;
-
-export function DoneLadder({ level }: DoneLadderProps) {
-  const reachedIndex =
-    level === "not-started"
-      ? -1
-      : STAGE_KEYS.indexOf(level as (typeof STAGE_KEYS)[number]);
+export function DoneLadder({ rung, exit, basis, acceptedNotSettled }: DoneLadderProps) {
+  const reachedIndex = rung === undefined ? -1 : STAGES.indexOf(rung);
 
   return (
     <div className="wb-doneLadder">
@@ -53,9 +40,18 @@ export function DoneLadder({ level }: DoneLadderProps) {
           );
         })}
       </ol>
+      {exit && (
+        <p className="wb-doneLadder-exit">
+          {exit.kind}
+          {exit.reason ? `: ${exit.reason}` : ""}
+        </p>
+      )}
+      {basis && <p className="wb-muted wb-doneLadder-basis">{basis}</p>}
+      {acceptedNotSettled && <p className="wb-doneLadder-override">accepted, not settled</p>}
       <p className="wb-muted wb-doneLadder-explanation">
-        Finished means the agent stopped. It does not mean the work was tested,
-        reviewed or accepted.
+        The rung is the highest stage established by an attributed record. An
+        agent-written pass is an assertion and never advances it; a human disposition
+        is recorded independently of settlement.
       </p>
     </div>
   );

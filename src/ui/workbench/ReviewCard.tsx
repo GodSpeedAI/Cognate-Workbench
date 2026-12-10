@@ -3,6 +3,7 @@
 
 import { useState } from "react";
 import type { TaskStatus, Invariant } from "../../workbench/types.ts";
+import type { CriterionOutcome } from "../../workbench/outcomeProjection.ts";
 
 interface ReviewCardProps {
   readonly status: TaskStatus;
@@ -10,6 +11,10 @@ interface ReviewCardProps {
   readonly invariants: readonly Invariant[];
   readonly changed: readonly string[];
   readonly evidence: { readonly closed: number; readonly total: number; readonly failed: number };
+  /** #217: per-criterion ladder state from the one fold; when present it replaces the counts above. */
+  readonly criteria?: readonly CriterionOutcome[];
+  /** #217: disposition is accept while a required criterion is below Settled. */
+  readonly acceptedNotSettled?: boolean;
   readonly economics: string;
   readonly remaining: readonly string[];
   readonly blockers: readonly string[];
@@ -25,6 +30,8 @@ export function ReviewCard({
   invariants,
   changed,
   evidence,
+  criteria,
+  acceptedNotSettled,
   economics,
   remaining,
   blockers,
@@ -39,6 +46,7 @@ export function ReviewCard({
     return (
       <section className="wb-section">
         <p>Accepted by a reviewer.</p>
+        {acceptedNotSettled && <p className="wb-review-override">accepted, not settled</p>}
       </section>
     );
   }
@@ -88,16 +96,31 @@ export function ReviewCard({
 
           <div className="wb-review-section">
             <h4>Evidence</h4>
-            <p>
-              <strong>{evidence.closed}</strong> of{" "}
-              <strong>{evidence.total}</strong> criteria closed
-              {evidence.failed > 0 && (
-                <>
-                  {", "}
-                  <strong>{evidence.failed}</strong> failed
-                </>
-              )}
-            </p>
+            {criteria ? (
+              <>
+                <ul className="wb-list">
+                  {criteria.map((c) => (
+                    <li key={c.criterionId}>
+                      <span className="wb-mono">{c.criterionId}</span>: {c.rung ?? "no rung"}
+                      {c.exit ? ` (${c.exit.kind})` : ""}
+                      {c.settled ? " · settled" : " · not settled"}
+                    </li>
+                  ))}
+                </ul>
+                {acceptedNotSettled && <p className="wb-review-override">accepted, not settled</p>}
+              </>
+            ) : (
+              <p>
+                <strong>{evidence.closed}</strong> of{" "}
+                <strong>{evidence.total}</strong> criteria closed
+                {evidence.failed > 0 && (
+                  <>
+                    {", "}
+                    <strong>{evidence.failed}</strong> failed
+                  </>
+                )}
+              </p>
+            )}
           </div>
 
           <div className="wb-review-section">

@@ -170,6 +170,8 @@ describe("SLP vertical: every session.task.bound writer goes through append, non
       "capabilities/workbench.ts",
       "projections/sessionTaskBindings.ts",
       "server.ts",
+      // #217: the outcome fold reads the binding as a run->Task join index; it never writes one.
+      "workbench/outcomeProjection.ts",
     ]);
     // The one direct-commit writer in src/ never names the type: legitimate bindings are minted only by
     // agent.config runs (ctx.emit → append), so they always carry a standing and an establishment decision.

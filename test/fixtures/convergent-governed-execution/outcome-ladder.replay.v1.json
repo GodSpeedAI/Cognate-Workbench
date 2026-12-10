@@ -1,0 +1,245 @@
+{
+  "contract": "urn:cognate-workbench:outcome-ladder-replay:v1",
+  "description": "Replay fixture for SEA-Forge#217: old verdicts (historical agent pass + pre-convergence local settlement), a duplicate delivery of the local settlement, then the governed criterion path with a duplicate final settlement, ending in a human disposition. Duplicate entries carry distinct eventIds but the same natural ids, as a redelivery would.",
+  "taskId": "hist-1",
+  "events": [
+    {
+      "eventId": "hist-e01",
+      "eventType": "workbench.task.created",
+      "standing": "decision",
+      "payload": {
+        "task": {
+          "id": "hist-1",
+          "title": "Historical task",
+          "workspaceId": "w-hist",
+          "status": "READY",
+          "contract": {
+            "acceptance": [
+              { "id": "ac-1", "kind": "test", "description": "tests pass", "required": true },
+              { "id": "ac-3", "kind": "human", "description": "reviewer accepts", "required": true }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "eventId": "hist-e02",
+      "eventType": "workbench.evidence.recorded",
+      "standing": "legacy",
+      "payload": {
+        "entry": {
+          "id": "ev-hist-pass",
+          "taskId": "hist-1",
+          "kind": "test",
+          "status": "pass",
+          "summary": "pre-convergence pass with no assertion field",
+          "criterionId": "ac-1"
+        }
+      }
+    },
+    {
+      "eventId": "hist-e03",
+      "eventType": "world.settled",
+      "standing": "decision",
+      "payload": {
+        "caseId": "case-9",
+        "worldHash": "world-hash-9",
+        "settlementScope": "local",
+        "receiptRef": null
+      }
+    },
+    {
+      "eventId": "hist-e04",
+      "eventType": "workbench.settlement.recorded",
+      "standing": "decision",
+      "payload": {
+        "runId": "run-hist-old",
+        "workspaceId": "w-hist",
+        "taskId": "hist-1",
+        "criterionId": "crit:ac-1",
+        "criterionRevision": "rev-1",
+        "approvalRef": "approval:hist-1",
+        "operationId": "op-hist-old",
+        "capability": "tool.edit",
+        "status": "settled",
+        "final": true,
+        "attemptId": "att-hist-old",
+        "invocationId": "run-hist-old",
+        "observationId": "obs-hist-old",
+        "criterionBasis": "sea-decision",
+        "criterionDecision": {
+          "outcome": "accepted",
+          "reasons": ["criterion satisfied on qualified evidence"],
+          "attempt_id": "att-hist-old",
+          "operation_receipts": ["op-hist-old"],
+          "observation": { "identity": "obs-hist-old" }
+        }
+      }
+    },
+    {
+      "eventId": "hist-e04-dup",
+      "eventType": "workbench.settlement.recorded",
+      "standing": "decision",
+      "payload": {
+        "runId": "run-hist-old",
+        "workspaceId": "w-hist",
+        "taskId": "hist-1",
+        "criterionId": "crit:ac-1",
+        "criterionRevision": "rev-1",
+        "approvalRef": "approval:hist-1",
+        "operationId": "op-hist-old",
+        "capability": "tool.edit",
+        "status": "settled",
+        "final": true,
+        "attemptId": "att-hist-old",
+        "invocationId": "run-hist-old",
+        "observationId": "obs-hist-old",
+        "criterionBasis": "sea-decision",
+        "criterionDecision": {
+          "outcome": "accepted",
+          "reasons": ["criterion satisfied on qualified evidence"],
+          "attempt_id": "att-hist-old",
+          "operation_receipts": ["op-hist-old"],
+          "observation": { "identity": "obs-hist-old" }
+        }
+      }
+    },
+    {
+      "eventId": "hist-e05",
+      "eventType": "workbench.task.criterion.approved",
+      "standing": "decision",
+      "payload": {
+        "taskId": "hist-1",
+        "criterionId": "crit:ac-1",
+        "criterionRevision": "rev-1",
+        "instrumentId": "instrument:json-check",
+        "instrumentRevision": "rev-1",
+        "executable": "bun",
+        "controlledInputs": ["test"],
+        "materialUnderTest": { "identity": "material:config.json", "revision": "rev-1" },
+        "algorithm": "sha256",
+        "encoding": "jcs-nfc-v1",
+        "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "approver": "principal:operator",
+        "approvalRef": "approval:hist-1",
+        "requirementSource": "issue:hist-1",
+        "requirementKind": "test",
+        "requiredStatus": "required"
+      }
+    },
+    {
+      "eventId": "hist-e06",
+      "eventType": "run.started",
+      "standing": "enforcement",
+      "runId": "run-hist",
+      "correlationId": "session:s-hist",
+      "payload": { "input": { "workspaceId": "w-hist", "sessionId": "s-hist", "taskId": "hist-1" } },
+      "metadata": {
+        "admissionBinding": {
+          "version": "cge.admission-binding.v1",
+          "task": { "owner": "cognate-workbench", "kind": "task", "identity": "task:hist-1", "revision": "rev-1" },
+          "criterion": { "owner": "cognate-workbench", "kind": "criterion", "identity": "crit:ac-1", "revision": "rev-1" },
+          "criterion_digest": { "algorithm": "sha256", "encoding": "jcs-nfc-v1", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "source": { "owner": "cognate-workbench", "kind": "approved_criterion_snapshot", "identity": "crit:ac-1", "revision": "rev-1" } },
+          "instrument_digest": { "algorithm": "sha256", "encoding": "jcs-nfc-v1", "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "source": { "owner": "cognate-workbench", "kind": "instrument", "identity": "instrument:json-check", "revision": "rev-1" } },
+          "approval_ref": "approval:hist-1",
+          "invocation_id": "run-hist",
+          "attempt_id": "att-hist",
+          "governing_context": "session:s-hist"
+        }
+      }
+    },
+    {
+      "eventId": "hist-e07",
+      "eventType": "workbench.settlement.evidence",
+      "standing": "decision",
+      "runId": "run-hist",
+      "payload": {
+        "runId": "run-hist",
+        "workspaceId": "w-hist",
+        "path": "criterion",
+        "taskId": "hist-1",
+        "criterionId": "crit:ac-1",
+        "criterionRevision": "rev-1",
+        "attemptId": "att-hist",
+        "invocationId": "run-hist",
+        "observationId": "obs-hist",
+        "exitCode": 0,
+        "timedOut": false,
+        "showingEligible": true,
+        "sxr": { "status": "accepted", "qualified": true, "observationId": "obs-hist" }
+      }
+    },
+    {
+      "eventId": "hist-e08",
+      "eventType": "workbench.settlement.recorded",
+      "standing": "decision",
+      "runId": "run-hist",
+      "payload": {
+        "runId": "run-hist",
+        "workspaceId": "w-hist",
+        "path": "criterion",
+        "taskId": "hist-1",
+        "criterionId": "crit:ac-1",
+        "criterionRevision": "rev-1",
+        "approvalRef": "approval:hist-1",
+        "operationId": "op-hist-1",
+        "capability": "tool.edit",
+        "status": "settled",
+        "final": true,
+        "settlementScope": "governed",
+        "receiptRef": "ledger-op-hist-1",
+        "attemptId": "att-hist",
+        "invocationId": "run-hist",
+        "observationId": "obs-hist",
+        "materialUnderTest": { "identity": "material:config.json", "revision": "rev-1" },
+        "criterionBasis": "sea-decision",
+        "criterionDecision": {
+          "outcome": "accepted",
+          "reasons": ["criterion satisfied on qualified evidence"],
+          "attempt_id": "att-hist",
+          "operation_receipts": ["op-hist-1"],
+          "observation": { "identity": "obs-hist" }
+        }
+      }
+    },
+    {
+      "eventId": "hist-e08-dup",
+      "eventType": "workbench.settlement.recorded",
+      "standing": "decision",
+      "runId": "run-hist",
+      "payload": {
+        "runId": "run-hist",
+        "workspaceId": "w-hist",
+        "path": "criterion",
+        "taskId": "hist-1",
+        "criterionId": "crit:ac-1",
+        "criterionRevision": "rev-1",
+        "approvalRef": "approval:hist-1",
+        "operationId": "op-hist-1",
+        "capability": "tool.edit",
+        "status": "settled",
+        "final": true,
+        "settlementScope": "governed",
+        "receiptRef": "ledger-op-hist-1",
+        "attemptId": "att-hist",
+        "invocationId": "run-hist",
+        "observationId": "obs-hist",
+        "materialUnderTest": { "identity": "material:config.json", "revision": "rev-1" },
+        "criterionBasis": "sea-decision",
+        "criterionDecision": {
+          "outcome": "accepted",
+          "reasons": ["criterion satisfied on qualified evidence"],
+          "attempt_id": "att-hist",
+          "operation_receipts": ["op-hist-1"],
+          "observation": { "identity": "obs-hist" }
+        }
+      }
+    },
+    {
+      "eventId": "hist-e09",
+      "eventType": "workbench.review.decided",
+      "standing": "decision",
+      "payload": { "taskId": "hist-1", "decision": "accept", "note": "looks right" }
+    }
+  ]
+}

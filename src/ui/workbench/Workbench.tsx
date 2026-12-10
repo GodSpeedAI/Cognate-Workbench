@@ -9,7 +9,8 @@ import { useProjection } from "@godspeedai/cognate-react";
 import { describeAuthority } from "../../workbench/authority.ts";
 import { contractMissing, defaultAuthority } from "../../workbench/contract.ts";
 import { budgetState, provenanceLine, rollupUsage } from "../../workbench/economics.ts";
-import { doneLevel, groupLedger, ledgerRows, openRequired, reviewReadiness } from "../../workbench/ledger.ts";
+import { groupLedger, ledgerRows, openRequired, reviewReadiness } from "../../workbench/ledger.ts";
+import { outcomeBasisText, type TaskOutcomeRow } from "../../workbench/outcomeProjection.ts";
 import { detectConflicts } from "../../workbench/skillOs.ts";
 import type { AutomationRecord, BindingRecord, BlockedRecord, CapabilityRecord as CapRow, ElevationRecord, TaskRecord, UsageRow, WorkflowInstanceRecord } from "../../workbench/state.ts";
 import type { CapabilityState, ContractField, EvidenceEntry, EvidenceKind, NodeStatus, WorkerReturn, WorkflowDefinition } from "../../workbench/types.ts";
@@ -28,7 +29,7 @@ import { TaskList } from "./TaskList.tsx";
 import { WorkerReturnForm } from "./WorkerReturnForm.tsx";
 import { WorkflowGraph } from "./WorkflowGraph.tsx";
 import type { FocusRef } from "../../workbench/focus.ts";
-import { useWbRow, useWbRows, useWorkbenchActions, type Notice } from "./data.ts";
+import { useOutcomeRow, useWbRow, useWbRows, useWorkbenchActions, type Notice } from "./data.ts";
 import { MenuSelect } from "../shell/MenuSelect.tsx";
 
 type Tab = "tasks" | "workflows" | "capabilities" | "automations";
@@ -137,21 +138,6 @@ function useEvidenceByTask(): ReadonlyMap<string, readonly EvidenceEntry[]> {
   }, [rows]);
 }
 
-function taskDoneLevel(task: TaskRecord, entries: readonly EvidenceEntry[]) {
-  const acceptance = task.contract.acceptance ?? [];
-  const rows = ledgerRows(acceptance, entries);
-  const testedClosed = rows.length > 0 && rows.filter((r) => r.required && r.kind !== "human").every((r) => r.state === "closed");
-  const readiness = reviewReadiness({ acceptance, entries, ...(task.workerReturn ? { workerReturn: task.workerReturn } : {}) });
-  return doneLevel({
-    finished: task.finished,
-    produced: task.produced,
-    readiness,
-    testedClosed,
-    accepted: task.status === "ACCEPTED" || task.status === "OPERATIONALIZED",
-    operationalized: task.status === "OPERATIONALIZED",
-  });
-}
-
 function TasksTab({ workspaceId, workspaceLabel, sessionId, activeTaskId, act, onWorkOnTask, onTaskCreatedInSession, onFocus }: { workspaceId: string; workspaceLabel: string; sessionId: string | undefined; activeTaskId: string | undefined; act: Act; onWorkOnTask: (id: string) => void; onTaskCreatedInSession: ((taskId: string) => void) | undefined; onFocus: (ref: FocusRef | undefined) => void }) {
   const allTasks = useWbRows<TaskRecord & { readonly scope?: string; readonly sessionId?: string }>("task/");
   const evidence = useEvidenceByTask();
@@ -163,7 +149,7 @@ function TasksTab({ workspaceId, workspaceLabel, sessionId, activeTaskId, act, o
     <div className="wb-tasks">
       <aside className="wb-tasks-list" aria-label="Tasks">
         <TaskList
-          tasks={tasks.map((t) => ({ id: t.id, title: t.title, status: t.status, missing: contractMissing(t.contract).length, doneLevel: taskDoneLevel(t, evidence.get(t.id) ?? []) }))}
+          tasks={tasks.map((t) => ({ id: t.id, title: t.title, status: t.status, missing: contractMissing(t.contract).length }))}
           {...(selectedId ? { selectedId } : {})}
           onSelect={(id) => {
             setCreating(false);
@@ -270,7 +256,8 @@ function TaskDetail({ task, workspaceLabel, sessionId, entries, activeTaskId, ac
   const rows = useMemo(() => ledgerRows(acceptance, entries), [acceptance, entries]);
   const groups = useMemo(() => groupLedger(entries), [entries]);
   const readiness = reviewReadiness({ acceptance, entries, ...(task.workerReturn ? { workerReturn: task.workerReturn } : {}) });
-  const level = taskDoneLevel(task, entries);
+  // #217: the ladder is read from the one outcome fold, never computed client-side.
+  const outcome = useOutcomeRow<TaskOutcomeRow>(`outcome/task/${task.id}`);
   const locked = task.status === "RUNNING";
   const terminal = task.status === "ACCEPTED" || task.status === "OPERATIONALIZED";
   const econ = useMemo(() => rollupUsage(task.id, usage?.records ?? []), [task.id, usage]);
@@ -294,6 +281,8 @@ function TaskDetail({ task, workspaceLabel, sessionId, entries, activeTaskId, ac
         invariants={task.contract.invariants ?? []}
         changed={task.workerReturn?.changed ?? []}
         evidence={evidenceSummary}
+        {...(outcome?.criteria ? { criteria: outcome.criteria } : {})}
+        {...(outcome?.acceptedNotSettled ? { acceptedNotSettled: true } : {})}
         economics={economics}
         remaining={task.workerReturn?.remaining ?? []}
         blockers={readiness.blockers}
@@ -376,12 +365,18 @@ function TaskDetail({ task, workspaceLabel, sessionId, entries, activeTaskId, ac
         <div className="wb-section-head">
           <h3>How done is it</h3>
         </div>
-        <DoneLadder level={level} />
+        <DoneLadder
+          {...(outcome?.rung ? { rung: outcome.rung } : {})}
+          {...(outcome?.exit ? { exit: outcome.exit } : {})}
+          {...(outcome && outcomeBasisText(outcome) ? { basis: outcomeBasisText(outcome) } : {})}
+          {...(outcome?.acceptedNotSettled ? { acceptedNotSettled: true } : {})}
+        />
       </section>
 
       <LedgerPanel
         rows={rows}
         groups={groups}
+        {...(outcome?.criteria ? { outcomeCriteria: outcome.criteria } : {})}
         {...(task.approvedCriterion ? { approvedCriterion: task.approvedCriterion } : {})}
         locked={terminal}
         onRecord={(e) => void act.call("evidence.record", { taskId: task.id, ...e }, "Evidence recorded.")}

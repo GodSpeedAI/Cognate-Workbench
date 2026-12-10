@@ -1,0 +1,1257 @@
+// The outcome ladder fold (SEA-Forge#217, design §Outcome and Conversation projections).
+//
+// One pure fold turns attributed records into per-Task, per-attempt and per-operation
+// rows: the highest established rung (Proposed -> Authorised -> Attempted -> Observed ->
+// Verified -> Settled -> Disposed) with any applicable exit (Refused, Failed,
+// Contradicted, Inconclusive) retained alongside it. Workflow status stays on the
+// `workbench` projection; human disposition is attached independently after the
+// evidence progress is computed.
+//
+// Standing discipline (coordinator ruling Q1): this fold is registered non-strict
+// (fold-and-mark at the wrapper, which also bumps the legacy provenance counter) and
+// demotes internally — `decision`/`enforcement` facts may advance the authoritative
+// rung; `legacy` facts are historical labelled rows only; claim/undefined facts never
+// reach `apply` under the wrapper (they are refused there, or arrive via `record()`
+// under an enforcing runner as assertion rows only). A recorded establishment refusal
+// in metadata demotes a fact whatever its standing says.
+import type { Json } from "@godspeedai/cognate-events";
+import { readApprovedCriterionView, type ApprovedCriterionView } from "./criterion.ts";
+import { recordedEstablishmentDenies } from "./establishment.ts";
+
+export type OutcomeRung = "Proposed" | "Authorised" | "Attempted" | "Observed" | "Verified" | "Settled" | "Disposed";
+export type OutcomeExitKind = "Refused" | "Failed" | "Contradicted" | "Inconclusive";
+export interface OutcomeExit {
+  readonly kind: OutcomeExitKind;
+  readonly reason?: string;
+}
+
+/** The event types the outcome fold consumes authoritatively (producer rows in `src/server.ts`). */
+export const OUTCOME_AUTHORITATIVE_EVENT_TYPES = [
+  "authority.decision.recorded",
+  "run.completed",
+  "run.failed",
+  "run.cancelled",
+  "run.invocation",
+  "run.started",
+  "session.task.bound",
+  "tool.approval.decided",
+  "tool.approval.requested",
+  "tool.call.failed",
+  "workbench.evidence.recorded",
+  "workbench.proof.declared",
+  "workbench.review.decided",
+  "workbench.review.requested",
+  "workbench.settlement.evidence",
+  "workbench.settlement.recorded",
+  "workbench.task.contract.updated",
+  "workbench.task.created",
+  "workbench.task.criterion.approved",
+  "world.settled",
+] as const;
+
+/** Q3/Q22 label for a settlement that predates convergence (local scope, or legacy standing). */
+export const LOCAL_SETTLEMENT_LABEL = "settled locally (before convergence)" as const;
+export const ACCEPTED_NOT_SETTLED_LABEL = "accepted, not settled" as const;
+
+const RUNGS: readonly OutcomeRung[] = ["Proposed", "Authorised", "Attempted", "Observed", "Verified", "Settled", "Disposed"];
+const rungIdx = (r: OutcomeRung | undefined): number => (r === undefined ? -1 : RUNGS.indexOf(r));
+
+type StandingClass = "authoritative" | "legacy" | "assertion";
+
+export interface OutcomeFact {
+  readonly id: string;
+  readonly eventId: string;
+  readonly eventType: string;
+  readonly cls: StandingClass;
+  readonly recordedAt?: string;
+  readonly position?: number;
+  readonly runId?: string;
+  readonly taskId?: string;
+  readonly criterionId?: string;
+  readonly criterionRevision?: string;
+  readonly criterionDigest?: string;
+  readonly approvalRef?: string;
+  readonly attemptId?: string;
+  readonly invocationId?: string;
+  readonly observationId?: string;
+  readonly operationId?: string;
+  readonly operationIds?: readonly string[];
+  readonly decisionId?: string;
+  readonly toolCallId?: string;
+  readonly sessionId?: string;
+  readonly caseId?: string;
+  readonly worldHash?: string;
+  readonly outcome?: string;
+  readonly status?: string;
+  readonly final?: boolean;
+  readonly settlementScope?: string;
+  readonly criterionBasis?: string;
+  readonly reasons?: readonly string[];
+  readonly reason?: string;
+  readonly material?: { readonly identity: string; readonly revision: string };
+  readonly qualified?: boolean;
+  readonly sxrStatus?: string;
+  readonly showingEligible?: boolean;
+  readonly timedOut?: boolean;
+  readonly exitCode?: number;
+  readonly capability?: string;
+  readonly entryId?: string;
+  readonly entryStatus?: string;
+  readonly entryKind?: string;
+  readonly source?: string;
+  readonly summary?: string;
+  readonly evidenceClass?: "assertion" | "human-pass" | "human-fail";
+  readonly requiredCriteria?: readonly { readonly criterionId: string; readonly kind: string; readonly required: boolean; readonly description?: string }[];
+  readonly approval?: ApprovedCriterionView;
+  readonly disposition?: "accept" | "rework";
+  readonly dispositionUnbound?: boolean;
+  readonly approved?: boolean;
+  readonly pendingApproval?: boolean;
+  readonly terminal?: "completed" | "failed" | "cancelled";
+}
+
+export interface CriterionBasis {
+  readonly attemptId?: string;
+  readonly invocationId?: string;
+  readonly observationId?: string;
+  readonly operationIds?: readonly string[];
+  readonly material?: { readonly identity: string; readonly revision: string };
+}
+
+export interface CriterionOutcome {
+  readonly criterionId: string;
+  readonly kind?: string;
+  readonly required: boolean;
+  readonly rung?: OutcomeRung;
+  readonly exit?: OutcomeExit;
+  readonly settled: boolean;
+  readonly verified: boolean;
+  readonly superseded?: boolean;
+  readonly basis: CriterionBasis;
+  readonly assertions: readonly string[];
+  readonly humanAssertions: readonly string[];
+}
+
+export interface OutcomeAssertion {
+  readonly entryId: string;
+  readonly criterionId?: string;
+  readonly kind?: string;
+  readonly status?: string;
+  readonly summary?: string;
+  readonly source?: string;
+  /** Q2: an operator (`user:*`) decision-standing pass is a human assertion, labelled as such. */
+  readonly human: boolean;
+  readonly eventId: string;
+}
+
+export interface OutcomeHistoricalFact {
+  readonly label: string;
+  readonly eventType: string;
+  readonly eventId: string;
+}
+
+export interface OutcomeLocalSettlement {
+  readonly label: typeof LOCAL_SETTLEMENT_LABEL;
+  readonly eventId: string;
+  readonly operationId?: string;
+  readonly caseId?: string;
+  readonly worldHash?: string;
+}
+
+export interface OutcomeHistoryEntry {
+  readonly eventId: string;
+  readonly eventType: string;
+  readonly reason: string;
+  readonly at?: string;
+  readonly fromRung?: OutcomeRung;
+  readonly toRung?: OutcomeRung;
+  readonly fromExit?: OutcomeExitKind;
+  readonly toExit?: OutcomeExitKind;
+}
+
+export interface OutcomeUnjoinedFact {
+  readonly factId: string;
+  readonly eventId: string;
+  readonly eventType: string;
+  readonly reason: string;
+  readonly criterionId?: string;
+  readonly operationId?: string;
+}
+
+export interface TaskOutcomeRow {
+  readonly scope: "task";
+  readonly taskId: string;
+  readonly rung?: OutcomeRung;
+  readonly exit?: OutcomeExit;
+  readonly criteria: readonly CriterionOutcome[];
+  readonly requiredCriteria: readonly { readonly criterionId: string; readonly kind: string; readonly required: boolean; readonly description?: string }[];
+  readonly approvedCriterion?: ApprovedCriterionView;
+  readonly disposition?: { readonly decision: "accept" | "rework"; readonly note?: string; readonly unbound: boolean; readonly material?: { readonly identity: string; readonly revision: string } };
+  readonly acceptedNotSettled: boolean;
+  readonly overrideLabel?: typeof ACCEPTED_NOT_SETTLED_LABEL;
+  readonly assertions: readonly OutcomeAssertion[];
+  readonly historical: readonly OutcomeHistoricalFact[];
+  readonly localSettlements: readonly OutcomeLocalSettlement[];
+  readonly history: readonly OutcomeHistoryEntry[];
+  readonly unjoined: readonly OutcomeUnjoinedFact[];
+  readonly facts: readonly OutcomeFact[];
+}
+
+export interface AttemptOutcomeRow {
+  readonly scope: "attempt";
+  readonly attemptId: string;
+  readonly taskId?: string;
+  readonly criterionId?: string;
+  readonly invocationId?: string;
+  readonly runId?: string;
+  readonly rung?: OutcomeRung;
+  readonly exit?: OutcomeExit;
+  readonly historical: readonly OutcomeHistoricalFact[];
+  readonly history: readonly OutcomeHistoryEntry[];
+  readonly facts: readonly OutcomeFact[];
+}
+
+export interface OperationOutcomeRow {
+  readonly scope: "operation";
+  readonly operationId: string;
+  readonly taskId?: string;
+  readonly criterionId?: string;
+  readonly attemptId?: string;
+  readonly runId?: string;
+  readonly rung?: OutcomeRung;
+  readonly exit?: OutcomeExit;
+  readonly localLabel?: typeof LOCAL_SETTLEMENT_LABEL;
+  readonly pendingApproval?: boolean;
+  readonly settled?: boolean;
+  readonly historical: readonly OutcomeHistoricalFact[];
+  readonly history: readonly OutcomeHistoryEntry[];
+  readonly facts: readonly OutcomeFact[];
+}
+
+export interface OutcomeRunIndexRow {
+  readonly scope: "run";
+  readonly runId: string;
+  readonly taskId?: string;
+  readonly attemptId?: string;
+  readonly criterionId?: string;
+  readonly invocationId?: string;
+}
+
+export interface OutcomeSessionIndexRow {
+  readonly scope: "session";
+  readonly sessionId: string;
+  readonly taskId: string;
+}
+
+export interface Write {
+  readonly key: string;
+  readonly value: Json | null;
+}
+type Get = (key: string) => unknown;
+
+export interface OutcomeFoldContext {
+  readonly eventId: string;
+  readonly recordedAt?: string;
+  readonly position?: number;
+  readonly runId?: string;
+  readonly correlationId?: string;
+}
+
+const j = (v: unknown): Json => v as Json;
+const obj = (v: unknown): Record<string, unknown> =>
+  v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+const str = (v: unknown): string | undefined => (typeof v === "string" && v.length > 0 ? v : undefined);
+
+/** `task:<id>` / bare `<id>` both read as the bare task id; `crit:<id>` likewise. */
+export const normTaskId = (v: unknown): string | undefined => {
+  const s = str(v);
+  return s ? (s.startsWith("task:") ? s.slice("task:".length) : s) || undefined : undefined;
+};
+export const normCriterionId = (v: unknown): string | undefined => {
+  const s = str(v);
+  return s ? (s.startsWith("crit:") ? s.slice("crit:".length) : s) || undefined : undefined;
+};
+
+function materialOf(...candidates: unknown[]): { readonly identity: string; readonly revision: string } | undefined {
+  for (const c of candidates) {
+    const m = obj(c);
+    const identity = str(m.identity);
+    const revision = str(m.revision);
+    if (identity && revision) return { identity, revision };
+  }
+  return undefined;
+}
+
+function standingClassOf(standing: string | undefined, metadata: unknown, recordOnly: boolean): StandingClass {
+  if (recordOnly) return "assertion";
+  // A recorded establishment refusal demotes whatever the standing alone would permit.
+  if (recordedEstablishmentDenies({ metadata: obj(metadata) } as never)) return "assertion";
+  if (standing === "decision" || standing === "enforcement") return "authoritative";
+  if (standing === "legacy") return "legacy";
+  return "assertion";
+}
+
+/** Natural (dedupe) id for one fact: duplicate delivery of the same record folds once. */
+function factId(eventType: string, p: Record<string, unknown>, ctx: OutcomeFoldContext): string {
+  switch (eventType) {
+    case "workbench.evidence.recorded": {
+      const entry = obj(p.entry);
+      return entry.id ? `evidence:${String(entry.id)}` : `event:${ctx.eventId}`;
+    }
+    case "workbench.settlement.recorded":
+      return `settlement-recorded:${str(p.operationId) ?? ctx.eventId}:${str(p.attemptId) ?? ""}:${str(p.observationId) ?? ""}:${str(p.status) ?? ""}:${p.final === true}`;
+    case "workbench.settlement.evidence": {
+      const sxr = obj(p.sxr);
+      return `settlement-evidence:${str(p.observationId) ?? ctx.eventId}:${str(sxr.status) ?? ""}`;
+    }
+    case "authority.decision.recorded":
+      return `authority:${str(p.decisionId) ?? ctx.eventId}`;
+    case "run.started":
+      return `run-started:${ctx.runId ?? ctx.eventId}`;
+    case "run.invocation":
+      return `event:${ctx.eventId}`;
+    case "run.completed":
+    case "run.failed":
+    case "run.cancelled":
+      return `run-terminal:${ctx.runId ?? ctx.eventId}:${eventType}`;
+    case "workbench.task.created":
+      return `task-created:${normTaskId(obj(p.task).id) ?? normTaskId(p.taskId) ?? ctx.eventId}`;
+    case "workbench.task.criterion.approved": {
+      const view = readApprovedCriterionView(p);
+      return view ? `approved:${view.criterionId}:${view.criterionRevision}:${view.digest}:${view.approvalRef}` : `event:${ctx.eventId}`;
+    }
+    case "world.settled":
+      return `world-settled:${str(p.worldHash) ?? str(p.caseId) ?? ctx.eventId}`;
+    case "tool.approval.decided":
+      return `event:${ctx.eventId}`;
+    default:
+      return `event:${ctx.eventId}`;
+  }
+}
+
+// Mutable accumulators while folding one event; rows are rewritten whole (bounded,
+// derived-and-rebuildable), matching the reducer's style.
+interface TaskAcc {
+  taskId: string;
+  facts: OutcomeFact[];
+  history: OutcomeHistoryEntry[];
+  prevRung?: OutcomeRung;
+  prevExit?: OutcomeExitKind;
+  prevSettled: Map<string, boolean>;
+  prevApprovedRevision?: string;
+}
+interface AttemptAcc {
+  attemptId: string;
+  facts: OutcomeFact[];
+  history: OutcomeHistoryEntry[];
+  prevRung?: OutcomeRung;
+  prevExit?: OutcomeExitKind;
+}
+interface OperationAcc {
+  operationId: string;
+  facts: OutcomeFact[];
+  history: OutcomeHistoryEntry[];
+  prevRung?: OutcomeRung;
+  prevExit?: OutcomeExitKind;
+}
+
+const exitOf = (kind: OutcomeExitKind, reasons: readonly string[] | undefined, reason: string | undefined): OutcomeExit => {
+  const r = (reasons && reasons.length > 0 ? reasons.join("; ") : reason) || undefined;
+  return r ? { kind, reason: r } : { kind };
+};
+
+function settlementExit(f: OutcomeFact): OutcomeExit | undefined {
+  const basis = f.criterionBasis;
+  const decision = f.outcome;
+  if (basis === "sea-decision") {
+    if (decision === "contradicted") return exitOf("Contradicted", f.reasons, f.reason);
+    if (decision === "failed") return exitOf("Failed", f.reasons, f.reason);
+    if (decision === "inconclusive") return exitOf("Inconclusive", f.reasons, f.reason);
+    if (decision === "accepted") return f.status === "settled" ? undefined : exitOf("Inconclusive", f.reasons, f.reason ?? `settlement status ${f.status ?? "unknown"} is not settled`);
+    return exitOf("Inconclusive", f.reasons, f.reason);
+  }
+  if (basis === "sea-none" || basis === "sea-refused" || basis === "local-refusal") {
+    return exitOf("Inconclusive", f.reasons, f.reason);
+  }
+  if (f.status === "refused" || f.status === "rejected") return exitOf("Inconclusive", f.reasons, f.reason ?? `settlement ${f.status}`);
+  if (f.status === "unsettled" || f.status === "not-attempted") return exitOf("Inconclusive", f.reasons, f.reason);
+  return undefined;
+}
+
+interface DerivedTask {
+  rung?: OutcomeRung;
+  exit?: OutcomeExit;
+  criteria: CriterionOutcome[];
+  requiredCriteria: TaskOutcomeRow["requiredCriteria"];
+  approvedCriterion?: ApprovedCriterionView;
+  disposition?: TaskOutcomeRow["disposition"];
+  acceptedNotSettled: boolean;
+  assertions: OutcomeAssertion[];
+  historical: OutcomeHistoricalFact[];
+  localSettlements: OutcomeLocalSettlement[];
+  unjoined: OutcomeUnjoinedFact[];
+}
+
+function deriveTask(facts: readonly OutcomeFact[]): DerivedTask {
+  const auth = facts.filter((f) => f.cls === "authoritative");
+
+  let requiredCriteria: TaskOutcomeRow["requiredCriteria"] = [];
+  for (const f of auth) if (f.requiredCriteria) requiredCriteria = f.requiredCriteria;
+
+  const approvals = auth.filter((f) => f.eventType === "workbench.task.criterion.approved" && f.approval);
+  const currentByCriterion = new Map<string, ApprovedCriterionView>();
+  for (const f of approvals) currentByCriterion.set(normCriterionId(f.approval!.criterionId) ?? f.approval!.criterionId, f.approval!);
+  const approvedCriterion = approvals.length > 0 ? approvals[approvals.length - 1]!.approval : undefined;
+
+  const assertions: OutcomeAssertion[] = [];
+  for (const f of facts) {
+    if (f.eventType !== "workbench.evidence.recorded" || !f.entryId || !f.evidenceClass) continue;
+    assertions.push({
+      entryId: f.entryId,
+      ...(f.criterionId ? { criterionId: f.criterionId } : {}),
+      ...(f.entryKind ? { kind: f.entryKind } : {}),
+      ...(f.entryStatus ? { status: f.entryStatus } : {}),
+      ...(f.summary ? { summary: f.summary } : {}),
+      ...(f.source ? { source: f.source } : {}),
+      human: f.evidenceClass !== "assertion",
+      eventId: f.eventId,
+    });
+  }
+
+  const historical: OutcomeHistoricalFact[] = [];
+  for (const f of facts) {
+    if (f.cls === "legacy") historical.push({ label: `historical (${f.eventType}) — legacy standing, labelled only, never advances the authoritative rung`, eventType: f.eventType, eventId: f.eventId });
+    else if (f.cls === "assertion" && (f.eventType === "workbench.settlement.recorded" || f.eventType === "workbench.settlement.evidence"))
+      historical.push({ label: `assertion (${f.eventType}) — claim standing, recorded as evidence only, never establishes`, eventType: f.eventType, eventId: f.eventId });
+  }
+
+  const localSettlements: OutcomeLocalSettlement[] = [];
+  for (const f of facts) {
+    if (f.eventType === "workbench.settlement.recorded" && f.status === "settled" && f.cls !== "assertion" && (f.cls === "legacy" || f.settlementScope !== "governed")) {
+      localSettlements.push({ label: LOCAL_SETTLEMENT_LABEL, eventId: f.eventId, ...(f.operationId ? { operationId: f.operationId } : {}) });
+    }
+  }
+
+  const attempts = auth.filter((f) => f.eventType === "run.started");
+  const authorityAllowed = auth.some((f) => f.eventType === "authority.decision.recorded" && (f.outcome === "allowed" || f.outcome === "approved"));
+  const proposed = auth.some((f) => f.eventType === "workbench.task.created" || f.eventType === "workbench.task.contract.updated");
+
+  const observations = auth.filter((f) => f.eventType === "workbench.settlement.evidence" && f.criterionId);
+  const settlements = auth.filter((f) => f.eventType === "workbench.settlement.recorded" && f.criterionId && f.settlementScope === "governed");
+
+  // Join discipline: a settlement counts for a criterion only when its bindings agree
+  // with the currently approved revision and with the evidence it purports to judge.
+  const unjoined: OutcomeUnjoinedFact[] = [];
+  const joined = new Map<string, OutcomeFact[]>();
+  for (const f of settlements) {
+    const crit = f.criterionId!;
+    const problem = ((): string | undefined => {
+      const approval = currentByCriterion.get(crit);
+      if (approval) {
+        if (f.criterionRevision && f.criterionRevision !== approval.criterionRevision) {
+          const old = approvals.filter((a) => normCriterionId(a.approval!.criterionId) === crit).some((a) => a.approval!.criterionRevision === f.criterionRevision);
+          return old
+            ? `superseded criterion revision ${f.criterionRevision} (currently approved: ${approval.criterionRevision}) — join-mismatch`
+            : `criterionRevision ${f.criterionRevision} does not agree with the approved revision ${approval.criterionRevision} — join-mismatch`;
+        }
+        if (f.approvalRef && approval.approvalRef && f.approvalRef !== approval.approvalRef) return `approvalRef ${f.approvalRef} does not agree with the approved ${approval.approvalRef} — join-mismatch`;
+        if (f.criterionDigest && approval.digest && f.criterionDigest !== approval.digest) return `criterion digest does not agree with the approved digest — join-mismatch`;
+        const am = approval.materialUnderTest;
+        if (f.material && am.identity && (f.material.identity !== am.identity || f.material.revision !== am.revision))
+          return `measured material ${f.material.identity}@${f.material.revision} does not agree with the approved material ${am.identity}@${am.revision} — join-mismatch`;
+      }
+      if (f.observationId) {
+        const matching = observations.find((o) => o.observationId === f.observationId);
+        if (matching) {
+          if (f.attemptId && matching.attemptId && f.attemptId !== matching.attemptId) return `attempt ${f.attemptId} does not agree with the evidence attempt ${matching.attemptId} — join-mismatch`;
+          if (f.invocationId && matching.invocationId && f.invocationId !== matching.invocationId) return `invocation ${f.invocationId} does not agree with the evidence invocation ${matching.invocationId} — join-mismatch`;
+        } else if (observations.length > 0) {
+          const critObs = observations.filter((o) => o.criterionId === crit);
+          if (critObs.some((o) => o.attemptId === f.attemptId)) return `observation ${f.observationId} has no agreeing evidence record — join-mismatch`;
+          const knownAttempts = attempts.filter((a) => !a.criterionId || a.criterionId === crit).map((a) => a.attemptId).filter(Boolean);
+          if (f.attemptId && knownAttempts.length > 0 && !knownAttempts.includes(f.attemptId) && critObs.some((o) => o.attemptId && o.attemptId !== f.attemptId))
+            return `attempt ${f.attemptId} is not the attempt the evidence was measured under — join-mismatch`;
+        }
+      }
+      return undefined;
+    })();
+    if (problem) {
+      unjoined.push({ factId: f.id, eventId: f.eventId, eventType: f.eventType, reason: problem, criterionId: crit, ...(f.operationId ? { operationId: f.operationId } : {}) });
+    } else {
+      joined.set(crit, [...(joined.get(crit) ?? []), f]);
+    }
+  }
+
+  const humanPassCrits = new Set(facts.filter((f) => f.evidenceClass === "human-pass" && f.criterionId).map((f) => f.criterionId!));
+  const critIds: string[] = [];
+  const addCrit = (id: string | undefined): void => { if (id && !critIds.includes(id)) critIds.push(id); };
+  for (const r of requiredCriteria) addCrit(r.criterionId);
+  for (const f of facts) if (f.criterionId) addCrit(f.criterionId);
+
+  const criteria: CriterionOutcome[] = critIds.map((crit) => {
+    const req = requiredCriteria.find((r) => r.criterionId === crit);
+    const critJoined = joined.get(crit) ?? [];
+    const finals = critJoined.filter((f) => f.final === true);
+    const decisionFact = (finals.length > 0 ? finals[finals.length - 1] : critJoined[critJoined.length - 1]) as OutcomeFact | undefined;
+    const critObs = observations.filter((o) => o.criterionId === crit);
+    const latestObs = critObs.length > 0 ? critObs[critObs.length - 1] : undefined;
+    const obsEstablishes = latestObs !== undefined && latestObs.sxrStatus !== "pending";
+    const attemptForCrit = attempts.some((a) => !a.criterionId || a.criterionId === crit);
+
+    let verified = false;
+    let settled = false;
+    let exit: OutcomeExit | undefined;
+    if (decisionFact) {
+      exit = settlementExit(decisionFact);
+      if (decisionFact.criterionBasis === "sea-decision") {
+        if (decisionFact.outcome === "accepted") { verified = true; settled = decisionFact.status === "settled"; }
+        else if (decisionFact.outcome === "contradicted") { verified = true; }
+      }
+    }
+    if (!exit && !decisionFact && latestObs) {
+      if (latestObs.sxrStatus === "pending") exit = exitOf("Inconclusive", undefined, "measurement recording pending");
+      else if (latestObs.qualified === false) exit = exitOf("Inconclusive", undefined, "unqualified observation");
+    }
+    if (!exit && !decisionFact) {
+      const unjoinedForCrit = unjoined.find((u) => u.criterionId === crit);
+      if (unjoinedForCrit) exit = exitOf("Inconclusive", undefined, unjoinedForCrit.reason);
+    }
+
+    let rung: OutcomeRung | undefined;
+    if (settled) rung = "Settled";
+    else if (verified) rung = "Verified";
+    else if (obsEstablishes || humanPassCrits.has(crit)) rung = "Observed";
+    else if (attemptForCrit) rung = "Attempted";
+    else if (authorityAllowed) rung = "Authorised";
+    else if (proposed) rung = "Proposed";
+
+    const basisFact = decisionFact ?? (obsEstablishes ? latestObs : undefined);
+    const superseded = unjoined.some((u) => u.criterionId === crit && u.reason.startsWith("superseded"));
+    return {
+      criterionId: crit,
+      ...(req?.kind ? { kind: req.kind } : {}),
+      required: req?.required ?? false,
+      ...(rung ? { rung } : {}),
+      ...(exit ? { exit } : {}),
+      settled,
+      verified,
+      ...(superseded ? { superseded: true } : {}),
+      basis: {
+        ...(basisFact?.attemptId ? { attemptId: basisFact.attemptId } : {}),
+        ...(basisFact?.invocationId ? { invocationId: basisFact.invocationId } : {}),
+        ...(basisFact?.observationId ? { observationId: basisFact.observationId } : {}),
+        ...(basisFact?.operationId || basisFact?.operationIds ? { operationIds: [...new Set([...(basisFact.operationId ? [basisFact.operationId] : []), ...(basisFact.operationIds ?? [])])] } : {}),
+        ...(basisFact?.material ? { material: basisFact.material } : {}),
+      },
+      assertions: assertions.filter((a) => a.criterionId === crit && !a.human).map((a) => a.entryId),
+      humanAssertions: assertions.filter((a) => a.criterionId === crit && a.human).map((a) => a.entryId),
+    };
+  });
+
+  const dispositionFact = [...auth].reverse().find((f) => f.eventType === "workbench.review.decided" && f.disposition);
+  const disposition = dispositionFact
+    ? {
+        decision: dispositionFact.disposition!,
+        ...(dispositionFact.reason ? { note: dispositionFact.reason } : {}),
+        unbound: dispositionFact.dispositionUnbound ?? true,
+        ...(dispositionFact.material ? { material: dispositionFact.material } : {}),
+      }
+    : undefined;
+
+  let consideration = criteria.filter((c) => c.required && c.kind !== "human");
+  if (consideration.length === 0 && requiredCriteria.length === 0) consideration = criteria;
+  else if (consideration.length === 0) consideration = criteria.filter((c) => c.required);
+
+  let evidenceRung: OutcomeRung | undefined;
+  if (consideration.length > 0) {
+    let min = Number.POSITIVE_INFINITY;
+    for (const c of consideration) min = Math.min(min, rungIdx(c.rung));
+    evidenceRung = min === Number.POSITIVE_INFINITY || min < 0 ? undefined : RUNGS[min];
+    if (evidenceRung === undefined && proposed && consideration.every((c) => c.rung === undefined)) evidenceRung = "Proposed";
+  } else if (attempts.length > 0) evidenceRung = "Attempted";
+  else if (authorityAllowed) evidenceRung = "Authorised";
+  else if (proposed) evidenceRung = "Proposed";
+
+  const rung = disposition ? "Disposed" : evidenceRung;
+  const acceptedNotSettled = disposition?.decision === "accept" && consideration.length > 0 && consideration.some((c) => !c.settled);
+
+  // Task exit precedence: Contradicted coexists with Verified; otherwise the latest
+  // exit-bearing criterion fact wins; a late run failure after the last settlement wins over none.
+  let exit: OutcomeExit | undefined;
+  const contradicted = consideration.find((c) => c.exit?.kind === "Contradicted");
+  if (contradicted) exit = contradicted.exit;
+  else {
+    let bestSeq = -1;
+    for (const c of consideration) {
+      if (!c.exit) continue;
+      const f = [...(joined.get(c.criterionId) ?? [])].reverse()[0];
+      const seqOf = f ? facts.indexOf(f) : -1;
+      if (seqOf > bestSeq) { bestSeq = seqOf; exit = c.exit; }
+    }
+    const runFailure = [...auth].reverse().find((f) => f.eventType === "run.failed" || f.eventType === "run.cancelled");
+    if (runFailure && facts.indexOf(runFailure) > bestSeq) {
+      exit = exitOf("Failed", undefined, runFailure.reason ?? `${runFailure.eventType.replace("run.", "")} run`);
+    }
+  }
+
+  return {
+    ...(rung ? { rung } : {}),
+    ...(exit ? { exit } : {}),
+    criteria,
+    requiredCriteria,
+    ...(approvedCriterion ? { approvedCriterion } : {}),
+    ...(disposition ? { disposition } : {}),
+    acceptedNotSettled,
+    assertions,
+    historical,
+    localSettlements,
+    unjoined,
+  };
+}
+
+function deriveAttempt(facts: readonly OutcomeFact[]): { rung?: OutcomeRung; exit?: OutcomeExit; historical: OutcomeHistoricalFact[] } {
+  const auth = facts.filter((f) => f.cls === "authoritative");
+  const historical: OutcomeHistoricalFact[] = facts
+    .filter((f) => f.cls === "legacy")
+    .map((f) => ({ label: `historical (${f.eventType}) — legacy standing, labelled only`, eventType: f.eventType, eventId: f.eventId }));
+  const started = auth.some((f) => f.eventType === "run.started");
+  const obs = auth.find((f) => f.eventType === "workbench.settlement.evidence" && f.sxrStatus !== "pending");
+  const critSettlements = auth.filter((f) => f.eventType === "workbench.settlement.recorded" && f.criterionId && f.settlementScope === "governed");
+  const finals = critSettlements.filter((f) => f.final === true);
+  const decisionFact = finals[finals.length - 1] ?? critSettlements[critSettlements.length - 1];
+  let rung: OutcomeRung | undefined;
+  let exit: OutcomeExit | undefined;
+  if (decisionFact) {
+    exit = settlementExit(decisionFact);
+    if (decisionFact.criterionBasis === "sea-decision" && decisionFact.outcome === "accepted" && decisionFact.status === "settled") rung = "Settled";
+    else if (decisionFact.criterionBasis === "sea-decision" && decisionFact.outcome === "contradicted") rung = "Verified";
+    else if (obs) rung = "Observed";
+    else if (started) rung = "Attempted";
+  } else if (obs) rung = "Observed";
+  else if (started) rung = "Attempted";
+  if (!exit) {
+    const runFailure = [...auth].reverse().find((f) => f.eventType === "run.failed" || f.eventType === "run.cancelled" || f.eventType === "tool.call.failed");
+    if (runFailure) exit = exitOf("Failed", undefined, runFailure.reason ?? runFailure.eventType);
+  }
+  return { ...(rung ? { rung } : {}), ...(exit ? { exit } : {}), historical };
+}
+
+function deriveOperation(facts: readonly OutcomeFact[]): { rung?: OutcomeRung; exit?: OutcomeExit; localLabel?: typeof LOCAL_SETTLEMENT_LABEL; pendingApproval?: boolean; settled?: boolean } {
+  const auth = facts.filter((f) => f.cls === "authoritative");
+  let rung: OutcomeRung | undefined;
+  let exit: OutcomeExit | undefined;
+  let pendingApproval: boolean | undefined;
+  let settled: boolean | undefined;
+  let local = false;
+  const bump = (r: OutcomeRung): void => { if (rungIdx(r) > rungIdx(rung)) rung = r; };
+  for (const f of facts) {
+    if (f.eventType === "world.settled") local = true;
+    if (f.eventType === "workbench.settlement.recorded" && f.status === "settled" && (f.cls === "legacy" || f.settlementScope !== "governed")) local = true;
+  }
+  for (const f of auth) {
+    switch (f.eventType) {
+      case "authority.decision.recorded":
+        if (f.outcome === "allowed" || f.outcome === "approved") bump("Authorised");
+        else if (f.outcome === "refused") exit = exitOf("Refused", f.reasons, f.reason);
+        break;
+      case "run.invocation":
+        bump("Authorised");
+        break;
+      case "tool.approval.requested":
+        pendingApproval = true;
+        break;
+      case "tool.approval.decided":
+        pendingApproval = false;
+        if (f.approved) bump("Authorised");
+        else exit = exitOf("Refused", f.reasons, f.reason ?? "approval refused");
+        break;
+      case "tool.call.failed":
+        exit = exitOf("Failed", f.reasons, f.reason ?? "tool call failed");
+        break;
+      case "workbench.settlement.recorded": {
+        if (f.settlementScope !== "governed") break;
+        const e = settlementExit(f);
+        if (e) exit = e;
+        if (f.criterionBasis === "sea-decision" && f.outcome === "accepted" && f.status === "settled") { bump("Settled"); settled = true; }
+        else if (f.criterionBasis === "sea-decision" && f.outcome === "contradicted") { bump("Verified"); settled = false; }
+        else if (f.status === "settled") { bump("Settled"); settled = true; }
+        else if (f.status === "rejected" || f.status === "refused") settled = false;
+        break;
+      }
+      default:
+        break;
+    }
+  }
+  return {
+    ...(rung ? { rung } : {}),
+    ...(exit ? { exit } : {}),
+    ...(local ? { localLabel: LOCAL_SETTLEMENT_LABEL } : {}),
+    ...(pendingApproval !== undefined ? { pendingApproval } : {}),
+    ...(settled !== undefined ? { settled } : {}),
+  };
+}
+
+/** One-line basis text for the ladder surface (attempt · observation · material), or undefined. */
+export function outcomeBasisText(row: TaskOutcomeRow): string | undefined {
+  const crit = [...row.criteria].find((c) => c.basis.attemptId || c.basis.observationId || c.basis.material) ?? row.criteria[0];
+  const parts: string[] = [];
+  if (crit?.basis.attemptId) parts.push(`attempt ${crit.basis.attemptId}`);
+  if (crit?.basis.observationId) parts.push(`observation ${crit.basis.observationId}`);
+  if (crit?.basis.material) parts.push(`material ${crit.basis.material.identity}@${crit.basis.material.revision}`);
+  if (row.approvedCriterion) parts.push(`approved ${normCriterionId(row.approvedCriterion.criterionId) ?? row.approvedCriterion.criterionId}@${row.approvedCriterion.criterionRevision}`);
+  return parts.length > 0 ? parts.join(" · ") : undefined;
+}
+
+function historyReason(eventType: string, fact: OutcomeFact, prevSettledFlip: string | undefined): string {
+  if (eventType === "workbench.task.criterion.approved") {
+    return `criterion approved (${fact.approval?.criterionRevision ?? "rev-?"}) supersedes the previous approved revision; earlier closure no longer counts for the currently approved revision`;
+  }
+  if (prevSettledFlip) return `late settlement record reopens criterion ${prevSettledFlip}: settled -> not settled (${fact.outcome ?? fact.status ?? "recorded"})`;
+  if (eventType === "workbench.settlement.recorded") return `settlement recorded (${fact.outcome ?? fact.criterionBasis ?? fact.status ?? "recorded"})`;
+  return `${eventType} recorded`;
+}
+
+interface FoldOptions {
+  readonly recordOnly?: boolean;
+}
+
+export function reduceOutcome(
+  eventType: string,
+  payload: unknown,
+  metadata: unknown,
+  standing: string | undefined,
+  ctx: OutcomeFoldContext,
+  get: Get,
+  options: FoldOptions = {},
+): Write[] {
+  const p = obj(payload);
+  const md = obj(metadata);
+  const cls = standingClassOf(standing, metadata, options.recordOnly === true);
+  // `run.invocation` facts arrive through metadata (the runtime executor's decision envelope).
+  const writes = new Map<string, { key: string; value: Json | null }>();
+  const setWrite = (key: string, value: Json | null): void => { writes.set(key, { key, value }); };
+
+  const makeFact = (fields: Record<string, unknown>): OutcomeFact => {
+    const fact: Record<string, unknown> = { id: factId(eventType, p, ctx), eventId: ctx.eventId, eventType, cls };
+    if (ctx.recordedAt) fact.recordedAt = ctx.recordedAt;
+    if (ctx.position !== undefined) fact.position = ctx.position;
+    const runId = (fields.runId as string | undefined) ?? ctx.runId;
+    if (runId) fact.runId = runId;
+    for (const [k, v] of Object.entries(fields)) if (v !== undefined && k !== "runId" && k !== "id") fact[k] = v;
+    return fact as unknown as OutcomeFact;
+  };
+
+  const taskAccs = new Map<string, TaskAcc>();
+  const attemptAccs = new Map<string, AttemptAcc>();
+  const operationAccs = new Map<string, OperationAcc>();
+  const dirtyTasks = new Set<string>();
+  const dirtyAttempts = new Set<string>();
+  const dirtyOperations = new Set<string>();
+
+  const taskAcc = (taskId: string): TaskAcc => {
+    const existing = taskAccs.get(taskId);
+    if (existing) return existing;
+    const prev = get(`outcome/task/${taskId}`) as TaskOutcomeRow | undefined;
+    const acc: TaskAcc = {
+      taskId,
+      facts: [...(prev?.facts ?? [])],
+      history: [...(prev?.history ?? [])],
+      ...(prev?.rung ? { prevRung: prev.rung } : {}),
+      ...(prev?.exit ? { prevExit: prev.exit.kind } : {}),
+      prevSettled: new Map((prev?.criteria ?? []).map((c) => [c.criterionId, c.settled])),
+      ...(prev?.approvedCriterion ? { prevApprovedRevision: prev.approvedCriterion.criterionRevision } : {}),
+    };
+    taskAccs.set(taskId, acc);
+    return acc;
+  };
+  const attemptAcc = (attemptId: string): AttemptAcc => {
+    const existing = attemptAccs.get(attemptId);
+    if (existing) return existing;
+    const prev = get(`outcome/attempt/${attemptId}`) as AttemptOutcomeRow | undefined;
+    const acc: AttemptAcc = {
+      attemptId,
+      facts: [...(prev?.facts ?? [])],
+      history: [...(prev?.history ?? [])],
+      ...(prev?.rung ? { prevRung: prev.rung } : {}),
+      ...(prev?.exit ? { prevExit: prev.exit.kind } : {}),
+    };
+    attemptAccs.set(attemptId, acc);
+    return acc;
+  };
+  const operationAcc = (operationId: string): OperationAcc => {
+    const existing = operationAccs.get(operationId);
+    if (existing) return existing;
+    const prev = get(`outcome/operation/${operationId}`) as OperationOutcomeRow | undefined;
+    const acc: OperationAcc = {
+      operationId,
+      facts: [...(prev?.facts ?? [])],
+      history: [...(prev?.history ?? [])],
+      ...(prev?.rung ? { prevRung: prev.rung } : {}),
+      ...(prev?.exit ? { prevExit: prev.exit.kind } : {}),
+    };
+    operationAccs.set(operationId, acc);
+    return acc;
+  };
+
+  const addTaskFact = (fact: OutcomeFact): void => {
+    if (!fact.taskId) return;
+    const acc = taskAcc(fact.taskId);
+    if (acc.facts.some((f) => f.id === fact.id)) return;
+    acc.facts.push(fact);
+    dirtyTasks.add(fact.taskId);
+  };
+  const addAttemptFact = (fact: OutcomeFact): void => {
+    if (!fact.attemptId) return;
+    const acc = attemptAcc(fact.attemptId);
+    if (acc.facts.some((f) => f.id === fact.id)) return;
+    acc.facts.push(fact);
+    dirtyAttempts.add(fact.attemptId);
+  };
+  const addOperationFact = (fact: OutcomeFact): void => {
+    if (!fact.operationId) return;
+    const acc = operationAcc(fact.operationId);
+    if (acc.facts.some((f) => f.id === fact.id)) return;
+    acc.facts.push(fact);
+    dirtyOperations.add(fact.operationId);
+  };
+
+  const runIndex = (runId: string | undefined): OutcomeRunIndexRow | undefined =>
+    runId ? (get(`outcome/run/${runId}`) as OutcomeRunIndexRow | undefined) : undefined;
+  const sessionIndex = (sessionId: string | undefined): OutcomeSessionIndexRow | undefined =>
+    sessionId ? (get(`outcome/session/${sessionId}`) as OutcomeSessionIndexRow | undefined) : undefined;
+
+  switch (eventType) {
+    case "session.task.bound": {
+      const sessionId = str(p.sessionId);
+      const taskId = normTaskId(p.taskId);
+      if (!sessionId) break;
+      if (taskId) setWrite(`outcome/session/${sessionId}`, j({ scope: "session", sessionId, taskId } satisfies OutcomeSessionIndexRow));
+      else setWrite(`outcome/session/${sessionId}`, null);
+      break;
+    }
+    case "workbench.task.created": {
+      const task = obj(p.task);
+      const taskId = normTaskId(task.id) ?? normTaskId(p.taskId);
+      if (!taskId) break;
+      const acceptanceList = Array.isArray(obj(task.contract).acceptance) ? (obj(task.contract).acceptance as Record<string, unknown>[]) : [];
+      addTaskFact(makeFact({
+        taskId,
+        requiredCriteria: acceptanceList.map((c) => ({
+          criterionId: normCriterionId(c.id) ?? String(c.id ?? ""),
+          kind: String(c.kind ?? "test"),
+          required: c.required === true,
+          ...(str(c.description) ? { description: str(c.description) } : {}),
+        })),
+      }));
+      break;
+    }
+    case "workbench.task.contract.updated": {
+      const taskId = normTaskId(p.taskId);
+      if (!taskId) break;
+      const acceptanceList = Array.isArray(obj(p.contract).acceptance) ? (obj(p.contract).acceptance as Record<string, unknown>[]) : undefined;
+      addTaskFact(makeFact({
+        taskId,
+        ...(acceptanceList ? {
+          requiredCriteria: acceptanceList.map((c) => ({
+            criterionId: normCriterionId(c.id) ?? String(c.id ?? ""),
+            kind: String(c.kind ?? "test"),
+            required: c.required === true,
+            ...(str(c.description) ? { description: str(c.description) } : {}),
+          })),
+        } : {}),
+      }));
+      break;
+    }
+    case "workbench.task.criterion.approved": {
+      const taskId = normTaskId(p.taskId);
+      const view = readApprovedCriterionView(p);
+      if (!taskId || !view) break;
+      addTaskFact(makeFact({
+        taskId,
+        criterionId: normCriterionId(view.criterionId),
+        criterionRevision: view.criterionRevision,
+        criterionDigest: view.digest,
+        approvalRef: view.approvalRef,
+        approval: view,
+      }));
+      break;
+    }
+    case "authority.decision.recorded": {
+      const decisionId = str(p.decisionId) ?? ctx.eventId;
+      const taskId = normTaskId(p.taskId);
+      const operationId = str(p.operationId) ?? decisionId;
+      const fact = makeFact({
+        taskId,
+        operationId,
+        decisionId,
+        outcome: str(p.outcome),
+        reason: str(p.reason),
+        capability: str(p.capability),
+        runId: str(p.runId) ?? ctx.runId,
+      });
+      addOperationFact(fact);
+      if (taskId) addTaskFact(fact);
+      const idx = runIndex(fact.runId);
+      if (idx?.attemptId) addAttemptFact({ ...fact, attemptId: idx.attemptId, taskId: fact.taskId ?? idx.taskId });
+      break;
+    }
+    case "tool.approval.requested":
+    case "tool.approval.decided": {
+      const toolCallId = str(p.toolCallId);
+      if (!toolCallId) break;
+      addOperationFact(makeFact({
+        operationId: toolCallId,
+        toolCallId,
+        sessionId: str(p.sessionId),
+        pendingApproval: eventType === "tool.approval.requested",
+        ...(eventType === "tool.approval.decided" ? { approved: p.approved === true, reason: p.approved === true ? undefined : "approval refused" } : {}),
+      }));
+      break;
+    }
+    case "run.started": {
+      const binding = obj(md.admissionBinding);
+      const input = obj(obj(p.input));
+      const runId = ctx.runId ?? str(p.runId);
+      const sessionId = str(input.sessionId) ?? (ctx.correlationId?.startsWith("session:") ? ctx.correlationId.slice("session:".length) : undefined);
+      const taskId = normTaskId(obj(binding.task).identity) ?? normTaskId(input.taskId) ?? sessionIndex(sessionId)?.taskId;
+      const attemptId = str(binding.attempt_id) ?? str(obj(binding).attemptId) ?? runId;
+      const criterionId = normCriterionId(obj(binding.criterion).identity);
+      const invocationId = str(binding.invocation_id) ?? runId;
+      if (runId && (taskId || attemptId)) {
+        setWrite(`outcome/run/${runId}`, j({
+          scope: "run", runId,
+          ...(taskId ? { taskId } : {}),
+          ...(attemptId ? { attemptId } : {}),
+          ...(criterionId ? { criterionId } : {}),
+          ...(invocationId ? { invocationId } : {}),
+        } satisfies OutcomeRunIndexRow));
+      }
+      if (attemptId) {
+        addAttemptFact(makeFact({ attemptId, taskId, criterionId, invocationId, runId }));
+      }
+      if (taskId) {
+        addTaskFact(makeFact({ taskId, attemptId, criterionId, invocationId, runId }));
+      }
+      break;
+    }
+    case "run.invocation": {
+      const authority = obj(obj(md.decision).authority);
+      const operationId = str(authority.operationId);
+      if (!operationId) break;
+      const idx = runIndex(ctx.runId);
+      const fact = makeFact({
+        operationId,
+        taskId: idx?.taskId,
+        criterionId: idx?.criterionId,
+        attemptId: idx?.attemptId,
+        invocationId: idx?.invocationId,
+        capability: str(md.capability),
+        outcome: md.ok === false ? "refused" : "allowed",
+        reason: md.ok === false ? str(md.error) : undefined,
+      });
+      addOperationFact(fact);
+      if (idx?.attemptId) addAttemptFact({ ...fact, attemptId: idx.attemptId });
+      break;
+    }
+    case "run.completed":
+    case "run.failed":
+    case "run.cancelled": {
+      const idx = runIndex(ctx.runId);
+      if (!idx?.attemptId && !idx?.taskId) break;
+      const terminal = eventType === "run.completed" ? "completed" : eventType === "run.failed" ? "failed" : "cancelled";
+      const reason = str(obj(p).error) ?? str(obj(p).reason) ?? (terminal !== "completed" ? `${terminal} run` : undefined);
+      const fact = makeFact({ taskId: idx.taskId, attemptId: idx.attemptId, criterionId: idx.criterionId, invocationId: idx.invocationId, terminal, reason });
+      if (idx.attemptId) addAttemptFact(fact);
+      if (idx.taskId) addTaskFact(fact);
+      break;
+    }
+    case "tool.call.failed": {
+      const operationId = str(p.toolCallId) ?? ctx.eventId;
+      const idx = runIndex(ctx.runId);
+      addOperationFact(makeFact({ operationId, taskId: idx?.taskId, attemptId: idx?.attemptId, toolCallId: str(p.toolCallId), reason: str(p.error) ?? "tool call failed" }));
+      break;
+    }
+    case "workbench.evidence.recorded": {
+      const entry = obj(p.entry);
+      const taskId = normTaskId(entry.taskId);
+      if (!taskId || !str(entry.id)) break;
+      const status = str(entry.status);
+      const humanSourced = str(entry.source)?.startsWith("user:") === true;
+      // Q2: assertion iff assertion===true, standing non-authoritative, or a pass-shaped
+      // entry without a user:* source. A user:* decision-standing pass is a human
+      // assertion (supports Observed at most); every other pass entry is an agent
+      // assertion that never advances the ladder.
+      const evidenceClass = ((): OutcomeFact["evidenceClass"] => {
+        if (status === "pass") {
+          return cls === "authoritative" && entry.assertion !== true && humanSourced ? "human-pass" : "assertion";
+        }
+        if (entry.assertion === true || cls !== "authoritative" || !humanSourced) return "assertion";
+        return "human-fail";
+      })();
+      addTaskFact(makeFact({
+        taskId,
+        criterionId: normCriterionId(entry.criterionId),
+        entryId: str(entry.id),
+        entryStatus: status,
+        entryKind: str(entry.kind),
+        source: str(entry.source),
+        summary: str(entry.summary),
+        evidenceClass,
+      }));
+      break;
+    }
+    case "workbench.worker.returned": {
+      const taskId = normTaskId(p.taskId);
+      if (!taskId) break;
+      addTaskFact(makeFact({ taskId }));
+      break;
+    }
+    case "workbench.review.requested": {
+      const taskId = normTaskId(p.taskId);
+      if (!taskId) break;
+      addTaskFact(makeFact({ taskId }));
+      break;
+    }
+    case "workbench.review.decided": {
+      const taskId = normTaskId(p.taskId);
+      const decision = p.decision === "accept" || p.decision === "rework" ? p.decision : undefined;
+      if (!taskId || !decision) break;
+      const material = materialOf(p.materialUnderTest, p.measuredMaterial, p.material, obj(p.materialUnderTest));
+      addTaskFact(makeFact({
+        taskId,
+        disposition: decision,
+        dispositionUnbound: material === undefined,
+        material,
+        reason: str(p.note),
+      }));
+      break;
+    }
+    case "workbench.settlement.evidence": {
+      const runId = str(p.runId) ?? ctx.runId;
+      const sxr = obj(p.sxr);
+      if (str(p.path) === "criterion") {
+        const taskId = normTaskId(p.taskId);
+        const criterionId = normCriterionId(p.criterionId);
+        const attemptId = str(p.attemptId) ?? runIndex(runId)?.attemptId;
+        const fact = makeFact({
+          taskId,
+          criterionId,
+          criterionRevision: str(p.criterionRevision),
+          attemptId,
+          invocationId: str(p.invocationId) ?? runIndex(runId)?.invocationId ?? runId,
+          observationId: str(p.observationId) ?? str(sxr.observationId),
+          sxrStatus: str(sxr.status),
+          qualified: sxr.qualified === true,
+          showingEligible: p.showingEligible === true || obj(p.showing).evidenceEligible === true,
+          exitCode: typeof p.exitCode === "number" ? p.exitCode : undefined,
+          timedOut: p.timedOut === true,
+          material: materialOf(p.materialUnderTest, p.measuredMaterial),
+          runId,
+        });
+        if (taskId) addTaskFact(fact);
+        if (attemptId) addAttemptFact({ ...fact, taskId: taskId ?? runIndex(runId)?.taskId });
+      } else {
+        // Legacy workspace-proof evidence (Q4): attempt-scope only, via the agreeing run
+        // binding; it can never close a criterion or settle a Task.
+        const idx = runIndex(runId);
+        const attemptId = idx?.attemptId ?? runId;
+        if (attemptId) {
+          addAttemptFact(makeFact({
+            attemptId,
+            taskId: idx?.taskId,
+            invocationId: idx?.invocationId ?? runId,
+            observationId: str(p.observationId),
+            exitCode: typeof p.exitCode === "number" ? p.exitCode : undefined,
+            qualified: undefined,
+            runId,
+          }));
+        }
+      }
+      break;
+    }
+    case "workbench.settlement.recorded": {
+      const decision = obj(p.criterionDecision);
+      const refused = obj(p.criterionDecisionRefused);
+      const operationId = str(p.operationId);
+      const taskId = normTaskId(p.taskId);
+      const criterionId = normCriterionId(p.criterionId);
+      const reasons = [...(Array.isArray(decision.reasons) ? decision.reasons.filter((r): r is string => typeof r === "string") : []), ...(Array.isArray(refused.reasons) ? refused.reasons.filter((r): r is string => typeof r === "string") : [])];
+      const fact = makeFact({
+        taskId,
+        criterionId,
+        criterionRevision: str(p.criterionRevision),
+        criterionDigest: str(p.criterionDigest) ?? str(p.digest) ?? str(obj(p.criterion_digest).sha256),
+        approvalRef: str(p.approvalRef) ?? str(p.approval_ref),
+        attemptId: str(p.attemptId) ?? str(decision.attempt_id) ?? runIndex(str(p.runId) ?? ctx.runId)?.attemptId,
+        invocationId: str(p.invocationId) ?? runIndex(str(p.runId) ?? ctx.runId)?.invocationId,
+        observationId: str(p.observationId) ?? str(obj(decision.observation).identity),
+        operationId,
+        operationIds: Array.isArray(decision.operation_receipts) ? decision.operation_receipts.filter((r): r is string => typeof r === "string") : undefined,
+        outcome: str(decision.outcome),
+        status: str(p.status),
+        final: p.final === true,
+        settlementScope: str(p.settlementScope),
+        criterionBasis: str(p.criterionBasis),
+        reasons: reasons.length > 0 ? reasons : undefined,
+        reason: str(p.reason) ?? str(refused.reason) ?? str(refused.message),
+        material: materialOf(p.materialUnderTest, p.measuredMaterial, decision.measured_material, obj(decision.measured_material)),
+        timedOut: p.timedOut === true,
+        exitCode: typeof p.exitCode === "number" ? p.exitCode : undefined,
+        runId: str(p.runId) ?? ctx.runId,
+      });
+      if (operationId) addOperationFact(fact);
+      if (taskId && criterionId) {
+        addTaskFact(fact);
+        if (fact.attemptId) addAttemptFact(fact);
+      } else if (fact.attemptId) {
+        // Legacy workspace-proof settlement (Q4): operation scope only (plus its attempt
+        // context via the agreeing run binding); never a criterion closure.
+        addAttemptFact(fact);
+      }
+      break;
+    }
+    case "world.settled": {
+      const operationId = str(p.worldHash) ?? str(p.caseId);
+      if (!operationId) break;
+      addOperationFact(makeFact({
+        operationId,
+        caseId: str(p.caseId),
+        worldHash: str(p.worldHash),
+        settlementScope: str(p.settlementScope) ?? "local",
+        status: "settled",
+      }));
+      break;
+    }
+    default:
+      break;
+  }
+
+  for (const taskId of dirtyTasks) {
+    const acc = taskAccs.get(taskId)!;
+    const derived = deriveTask(acc.facts);
+    const settledFlip = derived.criteria.find((c) => acc.prevSettled.get(c.criterionId) === true && !c.settled)?.criterionId;
+    const approvalChanged = derived.approvedCriterion?.criterionRevision !== undefined && acc.prevApprovedRevision !== undefined && derived.approvedCriterion.criterionRevision !== acc.prevApprovedRevision;
+    const rungChanged = derived.rung !== acc.prevRung;
+    const exitChanged = derived.exit?.kind !== acc.prevExit;
+    const trigger = acc.facts[acc.facts.length - 1];
+    if ((rungChanged || exitChanged || settledFlip || approvalChanged) && trigger) {
+      const entry: OutcomeHistoryEntry = {
+        eventId: trigger.eventId,
+        eventType: trigger.eventType,
+        reason: historyReason(trigger.eventType, trigger, settledFlip),
+        ...(trigger.recordedAt ? { at: trigger.recordedAt } : {}),
+        ...(acc.prevRung ? { fromRung: acc.prevRung } : {}),
+        ...(derived.rung ? { toRung: derived.rung } : {}),
+        ...(acc.prevExit ? { fromExit: acc.prevExit } : {}),
+        ...(derived.exit ? { toExit: derived.exit.kind } : {}),
+      };
+      acc.history = [...acc.history, entry].slice(-100);
+    }
+    const row: TaskOutcomeRow = {
+      scope: "task",
+      taskId,
+      ...(derived.rung ? { rung: derived.rung } : {}),
+      ...(derived.exit ? { exit: derived.exit } : {}),
+      criteria: derived.criteria,
+      requiredCriteria: derived.requiredCriteria,
+      ...(derived.approvedCriterion ? { approvedCriterion: derived.approvedCriterion } : {}),
+      ...(derived.disposition ? { disposition: derived.disposition } : {}),
+      acceptedNotSettled: derived.acceptedNotSettled,
+      ...(derived.acceptedNotSettled ? { overrideLabel: ACCEPTED_NOT_SETTLED_LABEL } : {}),
+      assertions: derived.assertions,
+      historical: derived.historical,
+      localSettlements: derived.localSettlements,
+      history: acc.history,
+      unjoined: derived.unjoined,
+      facts: acc.facts,
+    };
+    setWrite(`outcome/task/${taskId}`, j(row));
+  }
+
+  for (const attemptId of dirtyAttempts) {
+    const acc = attemptAccs.get(attemptId)!;
+    const derived = deriveAttempt(acc.facts);
+    const trigger = acc.facts[acc.facts.length - 1];
+    if ((derived.rung !== acc.prevRung || derived.exit?.kind !== acc.prevExit) && trigger) {
+      acc.history = [...acc.history, {
+        eventId: trigger.eventId,
+        eventType: trigger.eventType,
+        reason: historyReason(trigger.eventType, trigger, undefined),
+        ...(trigger.recordedAt ? { at: trigger.recordedAt } : {}),
+        ...(acc.prevRung ? { fromRung: acc.prevRung } : {}),
+        ...(derived.rung ? { toRung: derived.rung } : {}),
+        ...(acc.prevExit ? { fromExit: acc.prevExit } : {}),
+        ...(derived.exit ? { toExit: derived.exit.kind } : {}),
+      }].slice(-100);
+    }
+    const facts = acc.facts;
+    const firstWith = (key: "taskId" | "criterionId" | "invocationId" | "runId"): string | undefined =>
+      facts.find((f) => f[key])?.[key] as string | undefined;
+    const row: AttemptOutcomeRow = {
+      scope: "attempt",
+      attemptId,
+      ...(firstWith("taskId") ? { taskId: firstWith("taskId") } : {}),
+      ...(firstWith("criterionId") ? { criterionId: firstWith("criterionId") } : {}),
+      ...(firstWith("invocationId") ? { invocationId: firstWith("invocationId") } : {}),
+      ...(firstWith("runId") ? { runId: firstWith("runId") } : {}),
+      ...(derived.rung ? { rung: derived.rung } : {}),
+      ...(derived.exit ? { exit: derived.exit } : {}),
+      historical: derived.historical,
+      history: acc.history,
+      facts: acc.facts,
+    };
+    setWrite(`outcome/attempt/${attemptId}`, j(row));
+  }
+
+  for (const operationId of dirtyOperations) {
+    const acc = operationAccs.get(operationId)!;
+    const derived = deriveOperation(acc.facts);
+    const trigger = acc.facts[acc.facts.length - 1];
+    if ((derived.rung !== acc.prevRung || derived.exit?.kind !== acc.prevExit) && trigger) {
+      acc.history = [...acc.history, {
+        eventId: trigger.eventId,
+        eventType: trigger.eventType,
+        reason: historyReason(trigger.eventType, trigger, undefined),
+        ...(trigger.recordedAt ? { at: trigger.recordedAt } : {}),
+        ...(acc.prevRung ? { fromRung: acc.prevRung } : {}),
+        ...(derived.rung ? { toRung: derived.rung } : {}),
+        ...(acc.prevExit ? { fromExit: acc.prevExit } : {}),
+        ...(derived.exit ? { toExit: derived.exit.kind } : {}),
+      }].slice(-100);
+    }
+    const facts = acc.facts;
+    const firstWith = (key: "taskId" | "criterionId" | "attemptId" | "runId"): string | undefined =>
+      facts.find((f) => f[key])?.[key] as string | undefined;
+    const row: OperationOutcomeRow = {
+      scope: "operation",
+      operationId,
+      ...(firstWith("taskId") ? { taskId: firstWith("taskId") } : {}),
+      ...(firstWith("criterionId") ? { criterionId: firstWith("criterionId") } : {}),
+      ...(firstWith("attemptId") ? { attemptId: firstWith("attemptId") } : {}),
+      ...(firstWith("runId") ? { runId: firstWith("runId") } : {}),
+      ...(derived.rung ? { rung: derived.rung } : {}),
+      ...(derived.exit ? { exit: derived.exit } : {}),
+      ...(derived.localLabel ? { localLabel: derived.localLabel } : {}),
+      ...(derived.pendingApproval !== undefined ? { pendingApproval: derived.pendingApproval } : {}),
+      ...(derived.settled !== undefined ? { settled: derived.settled } : {}),
+      historical: facts.filter((f) => f.cls === "legacy").map((f) => ({ label: `historical (${f.eventType}) — legacy standing, labelled only`, eventType: f.eventType, eventId: f.eventId })),
+      history: acc.history,
+      facts: acc.facts,
+    };
+    setWrite(`outcome/operation/${operationId}`, j(row));
+  }
+
+  return [...writes.values()];
+}
+
+/** The enforcing runner's claim path: same fold, every fact demoted to an assertion (recordOnly). */
+export function recordOutcome(
+  eventType: string,
+  payload: unknown,
+  metadata: unknown,
+  standing: string | undefined,
+  ctx: OutcomeFoldContext,
+  get: Get,
+): Write[] {
+  return reduceOutcome(eventType, payload, metadata, standing, ctx, get, { recordOnly: true });
+}

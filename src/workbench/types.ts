@@ -67,8 +67,9 @@ export const CONTRACT_FIELDS: readonly ContractField[] = ["context", "goal", "sk
 // ---- Task lifecycle and done taxonomy (§8, §24, §26) --------------------------------------------
 /** §26 universal board states. */
 export type TaskStatus = "BACKLOG" | "BRIEFING" | "READY" | "RUNNING" | "BLOCKED" | "READY_FOR_REVIEW" | "REWORK" | "ACCEPTED" | "OPERATIONALIZED";
-/** §24 "Done is not a single event": the UI must not collapse these. */
-export type DoneLevel = "not-started" | "finished" | "produced" | "tested" | "ready-for-review" | "accepted" | "operationalized";
+/** §24 "Done is not a single event": the UI must not collapse these facts. The ladder
+ *  taxonomy itself lives in the outcome fold (`outcomeProjection.ts`: Proposed ->
+ *  Authorised -> Attempted -> Observed -> Verified -> Settled -> Disposed, with exits). */
 
 // ---- Evidence ledger (§13) ----------------------------------------------------------------------
 export type EvidenceKind = AcceptanceKind | "domain" | "implementation" | "quality" | "runtime";

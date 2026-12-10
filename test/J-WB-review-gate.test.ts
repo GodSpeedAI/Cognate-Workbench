@@ -1,12 +1,19 @@
 // Journey J-WB-review-gate (V-008, V-009): produced, tested, ready for review and accepted are
 // different facts. A worker claiming "done" is not acceptance; only a person accepts.
 import { describe, expect, test } from "bun:test";
-import { doneLevel, ledgerRows, openRequired, reviewReadiness } from "../src/workbench/ledger.ts";
+import { ledgerRows, openRequired, reviewReadiness } from "../src/workbench/ledger.ts";
+import type { TaskOutcomeRow } from "../src/workbench/outcomeProjection.ts";
 import type { TaskRecord } from "../src/workbench/state.ts";
 import type { EvidenceEntry, WorkerReturn } from "../src/workbench/types.ts";
-import { SYSTEM, bootApp, createTask, fullContract, rowsWithPrefix, seedWorkspaceOnly, waitForRow, waitUntil, withTempHome, type AppServer, inv } from "./wb-helpers.ts";
+import { LOCAL_OPERATOR, SYSTEM, bootApp, createTask, fullContract, rowsWithPrefix, seedWorkspaceOnly, waitForRow, waitUntil, withTempHome, type AppServer, inv } from "./wb-helpers.ts";
 
 const evidenceOf = (app: AppServer, taskId: string) => rowsWithPrefix<EvidenceEntry>(app, `evidence/${taskId}/`);
+
+/** #217: the outcome-ladder row for a task, read from the `task-outcomes` fold. */
+const outcomeOf = async (app: AppServer, taskId: string): Promise<TaskOutcomeRow | undefined> => {
+  const rows = (await app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "task-outcomes" })).rows;
+  return rows.find((r) => r.key === `outcome/task/${taskId}`)?.value as unknown as TaskOutcomeRow | undefined;
+};
 
 describe("J-WB-review-gate", () => {
   test("V-008 and V-009: readiness needs the whole return contract and independent evidence; acceptance is human-only", async () => {
@@ -34,7 +41,19 @@ describe("J-WB-review-gate", () => {
         const task = await waitForRow<TaskRecord>(app, `task/${taskId}`);
         const rows = ledgerRows(task.contract.acceptance ?? [], await evidenceOf(app, taskId));
         expect(openRequired(rows).filter((r) => r.kind !== "human").map((r) => r.criterionId)).toEqual(["ac-2"]);
-        expect(doneLevel({ finished: task.finished, produced: task.produced, readiness: reviewReadiness({ acceptance: task.contract.acceptance ?? [], entries: await evidenceOf(app, taskId), ...(task.workerReturn ? { workerReturn: task.workerReturn } : {}) }), testedClosed: false, accepted: false, operationalized: false })).toBe("produced");
+        // #217 ladder row (rewritten from the old done-taxonomy assertion): the worker
+        // finished and produced files, but the only pass is a non-user-sourced assertion,
+        // so the authoritative rung is still Proposed and nothing is settled. The retained
+        // workflow booleans say finished+produced; the ladder does not upgrade them.
+        expect(task.finished).toBe(true);
+        expect(task.produced).toBe(true);
+        expect(reviewReadiness({ acceptance: task.contract.acceptance ?? [], entries: await evidenceOf(app, taskId), ...(task.workerReturn ? { workerReturn: task.workerReturn } : {}) }).ready).toBe(false);
+        const midOutcome = await waitUntil("outcome row Proposed", async () => {
+          const row = await outcomeOf(app, taskId);
+          return row?.rung === "Proposed" && row.assertions.length > 0 ? row : undefined;
+        });
+        expect(midOutcome.criteria.find((c) => c.criterionId === "ac-1")?.settled).toBe(false);
+        expect(midOutcome.criteria.find((c) => c.criterionId === "ac-1")?.verified).toBe(false);
 
         // The independent check closes the gap.
         await inv(client, "evidence.record", { taskId, kind: "independent-check", status: "pass", summary: "totals match the independent calculation", criterionId: "ac-2" });
@@ -61,7 +80,18 @@ describe("J-WB-review-gate", () => {
         // The human criterion is now closed by observable evidence, not by assertion.
         const finalRows = ledgerRows(accepted.contract.acceptance ?? [], await evidenceOf(app, taskId));
         expect(finalRows.find((r) => r.criterionId === "ac-3")?.state).toBe("closed");
-        expect(doneLevel({ finished: true, produced: true, readiness: { ready: true, blockers: [] }, testedClosed: true, accepted: true, operationalized: false })).toBe("accepted");
+        // #217 ladder row (rewritten from the old done-taxonomy assertion): the human
+        // disposition is recorded (Disposed), but no required non-human criterion was
+        // ever settled by SEA-Forge — the acceptance stands, honestly labelled
+        // "accepted, not settled", never upgraded by the fold.
+        const finalOutcome = await waitUntil("outcome row Disposed", async () => {
+          const row = await outcomeOf(app, taskId);
+          return row?.rung === "Disposed" ? row : undefined;
+        });
+        expect(finalOutcome.disposition).toMatchObject({ decision: "accept", unbound: true });
+        expect(finalOutcome.acceptedNotSettled).toBe(true);
+        expect(finalOutcome.overrideLabel).toBe("accepted, not settled");
+        expect(finalOutcome.criteria.find((c) => c.criterionId === "ac-1")?.settled).toBe(false);
         // A decided task cannot be decided again.
         await expect(inv(client, "task.review.decide", { taskId, decision: "accept" })).rejects.toThrow(/not READY_FOR_REVIEW/);
       } finally {

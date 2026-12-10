@@ -23,6 +23,20 @@ export function useWbRow<T>(key: string): T | undefined {
   return useMemo(() => rows?.find((r) => r.key === key)?.value as unknown as T | undefined, [rows, key]);
 }
 
+/** Rows of the `task-outcomes` projection (#217) whose key starts with `prefix`. */
+export function useOutcomeRows<T>(prefix: string): readonly WbRow<T>[] {
+  const rows = useProjection("task-outcomes");
+  return useMemo(
+    () => (rows ?? []).filter((r) => r.key.startsWith(prefix)).map((r) => ({ id: r.key.slice(prefix.length), value: r.value as unknown as T })),
+    [rows, prefix],
+  );
+}
+
+export function useOutcomeRow<T>(key: string): T | undefined {
+  const rows = useProjection("task-outcomes");
+  return useMemo(() => rows?.find((r) => r.key === key)?.value as unknown as T | undefined, [rows, key]);
+}
+
 /** A capability refusal arrives as `invocation of x failed: {"kind":"failed","message":"x: reason",...}`.
  *  Show the reason the capability wrote, which is written for people. */
 export function errorText(error: unknown): string {

@@ -10,7 +10,6 @@ import {
   groupLedger,
   reviewReadiness,
   acceptanceReady,
-  doneLevel,
   artifactVerification,
   evidenceClosureForTask,
 } from "../src/workbench/ledger.ts";
@@ -556,114 +555,6 @@ describe("acceptanceReady", () => {
     const readiness = acceptanceReady({ acceptance: acc, entries, humanApproved: false });
 
     expect(readiness.ready).toBe(true);
-  });
-});
-
-// ---- doneLevel Tests ----
-
-describe("doneLevel", () => {
-  it("returns not-started when finished is false", () => {
-    const level = doneLevel({
-      finished: false,
-      produced: true,
-      readiness: { ready: true, blockers: [] },
-      testedClosed: true,
-      accepted: true,
-      operationalized: true,
-    });
-
-    expect(level).toBe("not-started");
-  });
-
-  it("returns finished when finished is true but produced is false", () => {
-    const level = doneLevel({
-      finished: true,
-      produced: false,
-      readiness: { ready: true, blockers: [] },
-      testedClosed: true,
-      accepted: true,
-      operationalized: true,
-    });
-
-    expect(level).toBe("finished");
-  });
-
-  it("returns produced when finished and produced are true but testedClosed is false", () => {
-    const level = doneLevel({
-      finished: true,
-      produced: true,
-      readiness: { ready: true, blockers: [] },
-      testedClosed: false,
-      accepted: true,
-      operationalized: true,
-    });
-
-    expect(level).toBe("produced");
-  });
-
-  it("returns tested when finished, produced, testedClosed are true but readiness is not satisfied", () => {
-    const level = doneLevel({
-      finished: true,
-      produced: true,
-      readiness: { ready: false, blockers: ["blocker"] },
-      testedClosed: true,
-      accepted: true,
-      operationalized: true,
-    });
-
-    expect(level).toBe("tested");
-  });
-
-  it("returns tested when readiness is undefined", () => {
-    const level = doneLevel({
-      finished: true,
-      produced: true,
-      readiness: undefined,
-      testedClosed: true,
-      accepted: true,
-      operationalized: true,
-    });
-
-    expect(level).toBe("tested");
-  });
-
-  it("returns ready-for-review when readiness is satisfied but accepted is false", () => {
-    const level = doneLevel({
-      finished: true,
-      produced: true,
-      readiness: { ready: true, blockers: [] },
-      testedClosed: true,
-      accepted: false,
-      operationalized: true,
-    });
-
-    expect(level).toBe("ready-for-review");
-  });
-
-  it("returns accepted when all preconditions met but operationalized is false", () => {
-    const level = doneLevel({
-      finished: true,
-      produced: true,
-      readiness: { ready: true, blockers: [] },
-      testedClosed: true,
-      accepted: true,
-      operationalized: false,
-    });
-
-    expect(level).toBe("accepted");
-  });
-
-  it("returns operationalized when all conditions are true", () => {
-    const level = doneLevel({
-      finished: true,
-      produced: true,
-      readiness: { ready: true, blockers: [] },
-      testedClosed: true,
-      accepted: true,
-      operationalized: true,
-    });
-
-    expect(level).toBe("operationalized");
   });
 });
 

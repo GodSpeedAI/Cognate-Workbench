@@ -4,7 +4,6 @@ import type {
   EvidenceEntry,
   EvidenceKind,
   WorkerReturn,
-  DoneLevel,
 } from "./types.ts";
 
 // ---- Ledger Row & Row Lists -----------------------------------------------------------------------
@@ -289,82 +288,6 @@ export function acceptanceReady(input: {
     ready: blockers.length === 0,
     blockers,
   };
-}
-
-// ---- Done Taxonomy (§24) -----------------------------------------------------------------------
-
-/**
- * Highest satisfied level in order: not-started < finished < produced < tested < ready-for-review < accepted < operationalized
- * Each level requires the previous.
- * Contiguity matters: if accepted=true but ready-for-review readiness is not satisfied, cap at "tested".
- */
-export function doneLevel(input: {
-  readonly finished: boolean;
-  readonly produced: boolean;
-  readonly readiness: Readiness | undefined;
-  readonly testedClosed: boolean;
-  readonly accepted: boolean;
-  readonly operationalized: boolean;
-}): DoneLevel {
-  const { finished, produced, readiness, testedClosed, accepted, operationalized } = input;
-
-  // Build levels in order
-  const levels: DoneLevel[] = [
-    "not-started",
-    "finished",
-    "produced",
-    "tested",
-    "ready-for-review",
-    "accepted",
-    "operationalized",
-  ];
-
-  // Check contiguous satisfaction
-  let maxLevel: DoneLevel = "not-started";
-
-  // finished
-  if (finished) {
-    maxLevel = "finished";
-  } else {
-    return maxLevel;
-  }
-
-  // produced
-  if (produced) {
-    maxLevel = "produced";
-  } else {
-    return maxLevel;
-  }
-
-  // tested (requires testedClosed)
-  if (testedClosed) {
-    maxLevel = "tested";
-  } else {
-    return maxLevel;
-  }
-
-  // ready-for-review (requires readiness to be satisfied)
-  if (readiness && readiness.ready) {
-    maxLevel = "ready-for-review";
-  } else {
-    return maxLevel;
-  }
-
-  // accepted (requires accepted===true)
-  if (accepted) {
-    maxLevel = "accepted";
-  } else {
-    return maxLevel;
-  }
-
-  // operationalized
-  if (operationalized) {
-    maxLevel = "operationalized";
-  } else {
-    return maxLevel;
-  }
-
-  return maxLevel;
 }
 
 // ---- Artifact Verification -----------------------------------------------------------------------

@@ -3,7 +3,7 @@
  * Allows selecting a task and creating new tasks.
  */
 
-import type { DoneLevel, TaskStatus } from "../../workbench/types";
+import type { TaskStatus } from "../../workbench/types";
 
 export interface TaskListProps {
   readonly tasks: readonly {
@@ -11,7 +11,6 @@ export interface TaskListProps {
     readonly title: string;
     readonly status: TaskStatus;
     readonly missing: number;
-    readonly doneLevel: DoneLevel;
   }[];
   readonly selectedId?: string;
   readonly onSelect: (id: string) => void;
