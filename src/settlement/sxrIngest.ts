@@ -345,20 +345,31 @@ export class SxrIngestCli {
     }
     if (code !== 0) {
       const detail = err.trim().slice(0, 400) || out.trim().slice(0, 400);
+      // An old sxr binary has no `evidence anchor` subcommand at all (clap exit 2): name the
+      // stale binary explicitly instead of a generic anchor failure.
+      const unavailable = code === 2 && /unrecognized subcommand/i.test(detail) && detail.includes("anchor");
       return code === 3
         ? {
             status: "conflict", evidenceId, evidenceType: EVIDENCE_ANCHOR_TYPE, exitCode: code,
             limitations: ["anchor_conflict"],
             reason: `sxr evidence anchor conflict (3): ${detail}`.slice(0, 600),
           }
-        : {
-            status: "failed", evidenceId, evidenceType: EVIDENCE_ANCHOR_TYPE, exitCode: code,
-            limitations: ["anchor_failed"],
-            reason: `sxr evidence anchor failed (${code}): ${detail}`.slice(0, 600),
-          };
+        : unavailable
+          ? {
+              status: "failed", evidenceId, evidenceType: EVIDENCE_ANCHOR_TYPE, exitCode: code,
+              limitations: ["anchor_unavailable"],
+              reason: `sxr evidence anchor unavailable (${code}): the configured sxr binary does not provide \`evidence anchor\` — ${detail}`.slice(0, 600),
+            }
+          : {
+              status: "failed", evidenceId, evidenceType: EVIDENCE_ANCHOR_TYPE, exitCode: code,
+              limitations: ["anchor_failed"],
+              reason: `sxr evidence anchor failed (${code}): ${detail}`.slice(0, 600),
+            };
     }
+    // Normalize through obj(): a `null`/array/primitive reply parses fine but is not an
+    // anchor result — it must land in the mismatch outcome below, never throw.
     let parsed: Record<string, unknown>;
-    try { parsed = JSON.parse(out) as Record<string, unknown>; }
+    try { parsed = obj(JSON.parse(out) as unknown); }
     catch {
       return {
         status: "failed", evidenceId, evidenceType: EVIDENCE_ANCHOR_TYPE, exitCode: code,

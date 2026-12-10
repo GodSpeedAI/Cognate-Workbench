@@ -38,7 +38,7 @@ import {
   type ShowingSink,
 } from "./criterionChain.ts";
 import { validateInstrumentArgv } from "../workbench/criterion.ts";
-import { buildCriterionObservationCandidate, SxrIngestCli, type SxrAnchorOutcome, type SxrIngestOutcome, type SxrIngestSettings } from "./sxrIngest.ts";
+import { buildCriterionObservationCandidate, SxrIngestCli, type CriterionObservationCandidate, type SxrAnchorOutcome, type SxrIngestOutcome, type SxrIngestSettings } from "./sxrIngest.ts";
 import type { ObservationSigner } from "./sxrSigning.ts";
 
 export { createShowingSink };
@@ -168,7 +168,91 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
       // The measurement: reuse the recorded one on retry (no re-execution, no re-ingest);
       // otherwise launch the pinned instrument contained and read-only through the qualified
       // provider, then record the measurement in SXR before presenting anything to SEA-Forge.
+      //
+      // Crash-replay safety: the exec outcome and the candidate fingerprint are persisted
+      // (sxr status "pending") BEFORE anchor/ingest, so a stop after SXR accepts but before
+      // the final record lands can never diverge — the retry rebuilds the candidate from the
+      // persisted facts (recordedAt included), verifies the fingerprint, and only then
+      // replays anchor+ingest, which SXR resolves to the existing row. A fingerprint
+      // mismatch fails closed instead of presenting a divergent measurement as the stored
+      // observation (SXR replay does not compare payloads). The only remaining re-exec
+      // window is exec itself, before any SXR side effect exists, where re-execution is safe.
       let evidence = mine(SETTLEMENT_EVIDENCE).filter((p) => p.path === "criterion").at(-1) as Record<string, Json> | undefined;
+      const sxrBlock = (outcome: SxrIngestOutcome, anchor: SxrAnchorOutcome | undefined, candidate: CriterionObservationCandidate): Record<string, Json> => ({
+        status: outcome.status, repoId: outcome.repoId ?? null, observationId: outcome.observationId, qualified: outcome.qualified,
+        limitations: [...outcome.limitations], signatureStatus: outcome.signatureStatus ?? null,
+        reason: outcome.reason ?? null, position: (outcome.position ?? null) as Json,
+        signed: candidate.signed, keyId: options.signer?.keyId ?? null,
+        ...(anchor ? {
+          anchor: {
+            status: anchor.status, evidenceId: anchor.evidenceId, evidenceType: anchor.evidenceType,
+            alreadyCommitted: anchor.alreadyCommitted ?? null, anchorSha256: anchor.anchorSha256 ?? null,
+            ledgerPosition: (anchor.ledgerPosition ?? null) as Json,
+            exitCode: anchor.exitCode ?? null, limitations: [...anchor.limitations],
+            reason: anchor.reason ?? null,
+          },
+        } : {}),
+        ...(options.signingError ? { signingError: options.signingError } : {}),
+      } as Record<string, Json>);
+      const runSxr = async (root: string, candidate: CriterionObservationCandidate): Promise<{ outcome: SxrIngestOutcome; anchor?: SxrAnchorOutcome }> => {
+        if (!options.sxr) {
+          return { outcome: { status: "failed", observationId: candidate.observationId, qualified: false, limitations: ["sxr_ingest_not_configured"], reason: "no SXR ingest is configured (COGNATE_SXR_BIN / RealityTrace settings)" } };
+        }
+        try {
+          const cli = new SxrIngestCli(options.sxr);
+          const repoId = await cli.resolveRepo(root);
+          // Anchor the candidate's source.record_id before ingest (#215/#64): a conflicted
+          // or failed anchor records the measurement unqualified and ingest never runs.
+          const recordedOutcome = await cli.recordMeasurement(repoId, candidate);
+          return { outcome: recordedOutcome, anchor: recordedOutcome.anchor };
+        } catch (error) {
+          return { outcome: { status: "failed", observationId: candidate.observationId, qualified: false, limitations: ["ingest_failed"], reason: `SXR ingest failed: ${error instanceof Error ? error.message : String(error)}`.slice(0, 600) } };
+        }
+      };
+      const priorSxrStatus = evidence ? obj(evidence.sxr).status : undefined;
+      if (evidence && priorSxrStatus === undefined) {
+        await recordAll("unsettled", true, localRefusal("the recorded criterion measurement is incomplete (no SXR outcome) and cannot be safely replayed"));
+        return;
+      }
+      if (evidence && priorSxrStatus === "pending") {
+        const prior = evidence;
+        const savedShowing = prior.showing && typeof prior.showing === "object" && !Array.isArray(prior.showing)
+          ? prior.showing as unknown as ContainmentShowing
+          : undefined;
+        const rebuilt = buildCriterionObservationCandidate({
+          worldRef: open[0]!.worldRef,
+          decisionId: open[0]!.decisionEnvelopeId,
+          runId, taskIdentity: selBinding.task.identity, binding: selBinding,
+          instrumentIdentity: view.instrumentId,
+          exitCode: Number(prior.exitCode ?? -1), timedOut: prior.timedOut === true, showing: savedShowing,
+          recordedAt: typeof prior.recordedAt === "string" ? prior.recordedAt : "",
+        }, options.signer);
+        const rebuiltFingerprint = createHash("sha256").update(rebuilt.line).digest("hex");
+        const persistedFingerprint = typeof prior.candidateFingerprint === "string" ? prior.candidateFingerprint : "";
+        if (!persistedFingerprint || rebuiltFingerprint !== persistedFingerprint) {
+          await recordAll("unsettled", true, localRefusal(`the rebuilt criterion measurement diverges from the persisted fingerprint (persisted ${persistedFingerprint || "<none>"}, rebuilt ${rebuiltFingerprint}); refusing to present a divergent measurement as the stored observation`));
+          return;
+        }
+        const root = await workspaceRoot(service(), options.systemCaller, workspaceId);
+        if (root === undefined) {
+          await recordAll("unsettled", true, localRefusal("the run's workspace is not recorded"));
+          return;
+        }
+        const { outcome: sxrOutcome, anchor: anchorOutcome } = await runSxr(root, rebuilt);
+        const measured = {
+          ...base, kind: "criterion-verifier", argv: (prior.argv ?? argv) as Json,
+          worldId: (prior.worldId ?? null) as Json, attemptNumeric: numericAttemptFor(selBinding.attempt_id),
+          attemptMapping: "sha256(attempt_id)[0..4]BE mod 2^31",
+          exitCode: Number(prior.exitCode ?? -1), timedOut: prior.timedOut === true,
+          outputSha256: (prior.outputSha256 ?? null) as Json,
+          showing: (savedShowing ? savedShowing : null) as unknown as Json,
+          showingId: savedShowing?.id ?? null, showingEligible: savedShowing?.evidenceEligible ?? false,
+          candidateFingerprint: persistedFingerprint, recordedAt: prior.recordedAt as Json,
+          references: rebuilt.references as unknown as Json,
+        } as Record<string, Json>;
+        evidence = { ...measured, observationId: sxrOutcome.observationId, sxr: sxrBlock(sxrOutcome, anchorOutcome, rebuilt) } as Record<string, Json>;
+        await options.record([{ type: SETTLEMENT_EVIDENCE, payload: evidence as Json }], `settlement:${runId}`);
+      }
       if (!evidence) {
         const root = await workspaceRoot(service(), options.systemCaller, workspaceId);
         if (root === undefined) {
@@ -204,63 +288,39 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
           return;
         }
         const showing: ContainmentShowing | undefined = result.showing ?? options.showingSink?.take(selBinding.invocation_id, attemptNumeric);
+        const candidateRecordedAt = new Date().toISOString();
         const candidate = buildCriterionObservationCandidate({
           worldRef: open[0]!.worldRef,
           decisionId: open[0]!.decisionEnvelopeId,
           runId, taskIdentity: selBinding.task.identity, binding: selBinding,
           instrumentIdentity: view.instrumentId,
           exitCode: result.exitCode, timedOut: result.timedOut, showing,
-          recordedAt: new Date().toISOString(),
+          recordedAt: candidateRecordedAt,
         }, options.signer);
-        let sxrOutcome: SxrIngestOutcome;
-        let anchorOutcome: SxrAnchorOutcome | undefined;
-        if (options.sxr) {
-          try {
-            const cli = new SxrIngestCli(options.sxr);
-            const repoId = await cli.resolveRepo(root);
-            // Anchor the candidate's source.record_id before ingest (#215/#64): a conflicted
-            // or failed anchor records the measurement unqualified and ingest never runs.
-            const recordedOutcome = await cli.recordMeasurement(repoId, candidate);
-            anchorOutcome = recordedOutcome.anchor;
-            sxrOutcome = recordedOutcome;
-          } catch (error) {
-            sxrOutcome = {
-              status: "failed", observationId: candidate.observationId, qualified: false, limitations: ["ingest_failed"],
-              reason: `SXR ingest failed: ${error instanceof Error ? error.message : String(error)}`.slice(0, 600),
-            };
-          }
-        } else {
-          sxrOutcome = {
-            status: "failed", observationId: candidate.observationId, qualified: false, limitations: ["sxr_ingest_not_configured"],
-            reason: "no SXR ingest is configured (COGNATE_SXR_BIN / RealityTrace settings)",
-          };
-        }
-        evidence = {
+        const candidateFingerprint = createHash("sha256").update(candidate.line).digest("hex");
+        const measured = {
           ...base, kind: "criterion-verifier", argv: argv as unknown as Json, worldId, attemptNumeric,
           attemptMapping: "sha256(attempt_id)[0..4]BE mod 2^31",
           exitCode: result.exitCode, timedOut: result.timedOut,
           outputSha256: createHash("sha256").update(result.stdout ?? "").digest("hex"),
           showing: (showing ? showing : null) as unknown as Json,
           showingId: showing?.id ?? null, showingEligible: showing?.evidenceEligible ?? false,
-          observationId: sxrOutcome.observationId,
-          sxr: {
-            status: sxrOutcome.status, repoId: sxrOutcome.repoId ?? null, observationId: sxrOutcome.observationId, qualified: sxrOutcome.qualified,
-            limitations: [...sxrOutcome.limitations], signatureStatus: sxrOutcome.signatureStatus ?? null,
-            reason: sxrOutcome.reason ?? null, position: (sxrOutcome.position ?? null) as Json,
-            signed: candidate.signed, keyId: options.signer?.keyId ?? null,
-            ...(anchorOutcome ? {
-              anchor: {
-                status: anchorOutcome.status, evidenceId: anchorOutcome.evidenceId, evidenceType: anchorOutcome.evidenceType,
-                alreadyCommitted: anchorOutcome.alreadyCommitted ?? null, anchorSha256: anchorOutcome.anchorSha256 ?? null,
-                ledgerPosition: (anchorOutcome.ledgerPosition ?? null) as Json,
-                exitCode: anchorOutcome.exitCode ?? null, limitations: [...anchorOutcome.limitations],
-                reason: anchorOutcome.reason ?? null,
-              },
-            } : {}),
-            ...(options.signingError ? { signingError: options.signingError } : {}),
-          },
+          candidateFingerprint, recordedAt: candidateRecordedAt,
           references: candidate.references as unknown as Json,
         } as Record<string, Json>;
+        // Persist the pending measurement BEFORE anchor/ingest (see crash-replay note above):
+        // if this record throws, nothing has reached SXR yet and a retry re-executes safely.
+        await options.record([{ type: SETTLEMENT_EVIDENCE, payload: {
+          ...measured, observationId: candidate.observationId,
+          sxr: {
+            status: "pending", repoId: null, observationId: candidate.observationId, qualified: false,
+            limitations: ["measurement_recording_pending"], signatureStatus: null, reason: null, position: null,
+            signed: candidate.signed, keyId: options.signer?.keyId ?? null,
+            ...(options.signingError ? { signingError: options.signingError } : {}),
+          },
+        } as Json }], `settlement:${runId}`);
+        const { outcome: sxrOutcome, anchor: anchorOutcome } = await runSxr(root, candidate);
+        evidence = { ...measured, observationId: sxrOutcome.observationId, sxr: sxrBlock(sxrOutcome, anchorOutcome, candidate) } as Record<string, Json>;
         await options.record([{ type: SETTLEMENT_EVIDENCE, payload: evidence as Json }], `settlement:${runId}`);
       }
 

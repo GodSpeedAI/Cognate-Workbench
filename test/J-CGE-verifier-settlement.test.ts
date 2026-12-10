@@ -256,8 +256,12 @@ interface RigOpts {
   /** Hang every stub SXR CLI command (thread: command deadline). */
   readonly hangSxr?: boolean;
   readonly sxrTimeoutMs?: number;
-  /** Stub `evidence anchor` behaviour: ok (mint/replay), conflict (exit 3), fail (exit 2). */
-  readonly anchorMode?: "ok" | "conflict" | "fail";
+  /** Stub `evidence anchor` behaviour: ok (mint/replay), conflict (exit 3), fail (exit 2), null (exit 0 + `null`), unavailable (old binary: unrecognized subcommand, exit 2). */
+  readonly anchorMode?: "ok" | "conflict" | "fail" | "null" | "unavailable";
+  /** Simulate a crash after ingest accepts: the FINAL evidence record throws once (the pending pre-ingest record is already persisted). */
+  readonly crashAfterIngest?: boolean;
+  /** Seed a persisted pending measurement whose fingerprint does not match its facts (divergent evidence). */
+  readonly seedDivergentPendingEvidence?: boolean;
 }
 
 async function setupRig(opts: RigOpts = {}) {
@@ -311,6 +315,8 @@ async function setupRig(opts: RigOpts = {}) {
     "  writeFileSync(" + JSON.stringify(anchorPath) + ", JSON.stringify(args));",
     ...(anchorMode === "conflict" ? ['  console.error("sxr: precondition failed: evidence_id already anchored with a different payload or type; refusing to re-anchor");', "  process.exit(3);"] : []),
     ...(anchorMode === "fail" ? ['  console.error("sxr: invalid --evidence-type: usage error");', "  process.exit(2);"] : []),
+    ...(anchorMode === "null" ? ['  console.log("null");', "  process.exit(0);"] : []),
+    ...(anchorMode === "unavailable" ? ['  console.error("error: unrecognized subcommand \'anchor\'\\n\\nUsage: realitytrace evidence [OPTIONS] <COMMAND>");', "  process.exit(2);"] : []),
     '  const idAt = args.indexOf("--evidence-id"); const typeAt = args.indexOf("--evidence-type");',
     '  console.log(JSON.stringify({ evidence_id: args[idAt + 1], evidence_type: args[typeAt + 1] ?? "test_result", record_kind: "evidence.recorded", anchor_sha256: "stub-anchor-sha", already_committed: false, durability: "committed", ledger_position: { ledger_id: "stub", append_ordinal: 0 } }));',
     "  process.exit(0);",
@@ -318,7 +324,7 @@ async function setupRig(opts: RigOpts = {}) {
     'if (mode === "ingest") {',
     '  const text = await Bun.stdin.text();',
     "  appendFileSync(" + JSON.stringify(ingestLog) + ', "call\\n");',
-    "  writeFileSync(" + JSON.stringify(capturePath) + ", text);",
+    "  appendFileSync(" + JSON.stringify(capturePath) + ", text);",
     "  console.log(JSON.stringify({ ingest: { results: [{ line: 1, status: \"accepted\", qualified: " + (qualified ? "true" : "false") + ", limitations: " + (qualified ? "[]" : JSON.stringify(["unverified_references", "unverified_source_identity"])) + ', signature_status: "' + (opts.signed === false ? "unsigned" : "verified") + '", occurrence_id: "occ" }] } }));',
     "  process.exit(0);",
     "}",
@@ -440,6 +446,19 @@ async function setupRig(opts: RigOpts = {}) {
     log.push(ev("workbench.settlement.evidence", { runId, workspaceId, exitCode: 0, targetDigest: "digest", evidenceId: "e-legacy", row: { evidence: { evidence_id: "e-legacy" }, position: { ledger_id: "l", append_ordinal: 0 } }, question: {} }));
   }
   log.push(ev("run.completed", {}, undefined, runId));
+  if (opts.seedDivergentPendingEvidence) {
+    // A persisted pending measurement (pre-ingest record) whose fingerprint cannot match a
+    // candidate rebuilt from its own facts: recovery must fail closed, never re-exec/present.
+    log.push(ev("workbench.settlement.evidence", {
+      runId, workspaceId, path: "criterion", kind: "criterion-verifier",
+      exitCode: 0, timedOut: false, recordedAt: "2026-12-10T00:00:00Z",
+      candidateFingerprint: "0".repeat(64),
+      showing: { id: `showing-${runId}`, evidenceEligible: true },
+      showingId: `showing-${runId}`, showingEligible: true,
+      observationId: "interaction:divergent",
+      sxr: { status: "pending", qualified: false, limitations: ["measurement_recording_pending"] },
+    }));
+  }
 
   const states = new Map<string, { version: number; state: unknown }>();
   const service = {
@@ -460,6 +479,7 @@ async function setupRig(opts: RigOpts = {}) {
     },
   };
   const recorded: { type: string; payload: any }[] = [];
+  let crashThrown = false;
   const signer: ObservationSigner | undefined = opts.signed === false ? undefined : signerFromSeed(GOLDEN_SEED, "wl:wp33-test/1");
   const orchestrator = createSettlementOrchestrator({
     authority: { socketPath, service: { actor_id: "cognate-service", role: "service" } },
@@ -468,6 +488,10 @@ async function setupRig(opts: RigOpts = {}) {
     getService: () => service as never,
     systemCaller: {},
     record: async (batch: { type: string; payload: unknown }[]) => {
+      if (opts.crashAfterIngest) {
+        const finalEvidence = batch.find((e) => e.type === SETTLEMENT_EVIDENCE && (e.payload as { sxr?: { status?: unknown } }).sxr?.status !== "pending");
+        if (finalEvidence && !crashThrown) { crashThrown = true; throw new Error("crash after ingest (test)"); }
+      }
       if (opts.recordThrowsFor && batch.some((e) => (e.payload as { operationId?: string }).operationId === opts.recordThrowsFor)) throw new Error("record failed (test)");
       for (const e of batch) { recorded.push(e as never); log.push(ev(e.type, e.payload)); }
     },
@@ -479,6 +503,8 @@ async function setupRig(opts: RigOpts = {}) {
   return {
     dir, runId, workspaceId, taskId, view, binding, orchestrator, recorded, execCalls, seaSeen, decisions,
     candidate: async () => JSON.parse((await readFile(capturePath, "utf8")).trim().split("\n").at(-1)!) as any,
+    candidateLines: async () => (await readFile(capturePath, "utf8").catch(() => "")).trim().split("\n").filter(Boolean),
+    lastEvidence: () => recorded.filter((r) => r.type === SETTLEMENT_EVIDENCE).at(-1)!,
     ingestCount: async () => (await readFile(ingestLog, "utf8").catch(() => "")).trim().split("\n").filter(Boolean).length,
     sxrCalls: async () => (await readFile(callLog, "utf8").catch(() => "")).trim().split("\n").filter(Boolean),
     anchorArgs: async () => JSON.parse(await readFile(anchorPath, "utf8")) as string[],
@@ -563,7 +589,7 @@ describe("#215 fixture: approved criterion runs contained, settles from SEA's de
           observation: { identity: expectedOid },
         });
       }
-      const evidence = rig.recorded.find((r) => r.type === SETTLEMENT_EVIDENCE)!;
+      const evidence = rig.lastEvidence();
       expect(evidence.payload).toMatchObject({
         path: "criterion", attemptNumeric: spec.invocation.attempt,
         sxr: { observationId: expectedOid, qualified: true },
@@ -614,7 +640,7 @@ describe("#215 fixture: approved criterion runs contained, settles from SEA's de
       expect(cand.extensions["godspeed.interaction_event"].outcome.status).toBe("failed");
       const record = rig.recorded.find((r) => r.type === SETTLEMENT_RECORDED)!;
       expect(record.payload).toMatchObject({ timedOut: true, criterionDecision: { outcome: "failed", reasons: ["execution_failure"] } });
-      const evidence = rig.recorded.find((r) => r.type === SETTLEMENT_EVIDENCE)!;
+      const evidence = rig.lastEvidence();
       expect(evidence.payload.timedOut).toBe(true);
     } finally { await rig.close(); }
   }, 30_000);
@@ -631,7 +657,7 @@ describe("#215 fixture: approved criterion runs contained, settles from SEA's de
       expect(chain.producer.qualified).toBe(false);
       const record = rig.recorded.find((r) => r.type === SETTLEMENT_RECORDED)!;
       expect(record.payload.criterionDecision).toMatchObject({ outcome: "inconclusive", reasons: ["unqualified_evidence"] });
-      const evidence = rig.recorded.find((r) => r.type === SETTLEMENT_EVIDENCE)!;
+      const evidence = rig.lastEvidence();
       expect(evidence.payload.sxr).toMatchObject({ qualified: false, signed: false });
       expect(evidence.payload.sxr.limitations).toContain("unverified_references");
       // Unsigned mode still anchors (anchor ≠ qualification): anchor preceded ingest.
@@ -646,7 +672,7 @@ describe("#215 fixture: approved criterion runs contained, settles from SEA's de
       await rig.orchestrator.settleRun(rig.runId);
       expect(await rig.ingestCount()).toBe(0);
       expect((await rig.sxrCalls()).filter((c) => c === "anchor" || c === "ingest")).toEqual(["anchor"]);
-      const evidence = rig.recorded.find((r) => r.type === SETTLEMENT_EVIDENCE)!;
+      const evidence = rig.lastEvidence();
       expect(evidence.payload.sxr).toMatchObject({ status: "failed", qualified: false });
       expect(evidence.payload.sxr.limitations).toContain("anchor_conflict");
       expect(String(evidence.payload.sxr.reason)).toContain("already anchored");
@@ -666,13 +692,89 @@ describe("#215 fixture: approved criterion runs contained, settles from SEA's de
       await rig.orchestrator.settleRun(rig.runId);
       expect(await rig.ingestCount()).toBe(0);
       expect((await rig.sxrCalls()).filter((c) => c === "anchor" || c === "ingest")).toEqual(["anchor"]);
-      const evidence = rig.recorded.find((r) => r.type === SETTLEMENT_EVIDENCE)!;
+      const evidence = rig.lastEvidence();
       expect(evidence.payload.sxr).toMatchObject({ status: "failed", qualified: false });
       expect(evidence.payload.sxr.limitations).toContain("anchor_failed");
       expect(String(evidence.payload.sxr.reason)).toContain("evidence anchor failed (2)");
       expect(evidence.payload.sxr.anchor).toMatchObject({ status: "failed", exitCode: 2 });
       const record = rig.recorded.find((r) => r.type === SETTLEMENT_RECORDED)!;
       expect(record.payload.criterionDecision).toMatchObject({ outcome: "inconclusive", reasons: ["unqualified_evidence"] });
+    } finally { await rig.close(); }
+  }, 30_000);
+
+  test("anchor answered `null` (exit 0): recorded anchor_failed with the anchor block, ingest never runs", async () => {
+    const rig = await setupRig({ anchorMode: "null" });
+    try {
+      await rig.orchestrator.settleRun(rig.runId);
+      expect(await rig.ingestCount()).toBe(0);
+      const evidence = rig.lastEvidence();
+      expect(evidence.payload.sxr).toMatchObject({ status: "failed", qualified: false });
+      expect(evidence.payload.sxr.limitations).toContain("anchor_failed");
+      expect(evidence.payload.sxr.anchor).toMatchObject({ status: "failed", evidenceId: `criterion-verifier:attempt-${rig.runId}` });
+      const record = rig.recorded.find((r) => r.type === SETTLEMENT_RECORDED)!;
+      expect(record.payload.criterionDecision).toMatchObject({ outcome: "inconclusive", reasons: ["unqualified_evidence"] });
+    } finally { await rig.close(); }
+  }, 30_000);
+
+  test("anchor unavailable (stale sxr without `evidence anchor`): recorded as anchor_unavailable, ingest never runs", async () => {
+    const rig = await setupRig({ anchorMode: "unavailable" });
+    try {
+      await rig.orchestrator.settleRun(rig.runId);
+      expect(await rig.ingestCount()).toBe(0);
+      const evidence = rig.lastEvidence();
+      expect(evidence.payload.sxr.limitations).toContain("anchor_unavailable");
+      expect(String(evidence.payload.sxr.reason)).toContain("unavailable");
+      expect(String(evidence.payload.sxr.reason)).toContain("unrecognized subcommand 'anchor'");
+      expect(evidence.payload.sxr.anchor).toMatchObject({ status: "failed" });
+      expect(evidence.payload.sxr.anchor.limitations).toContain("anchor_unavailable");
+    } finally { await rig.close(); }
+  }, 30_000);
+
+  test("crash after ingest accepts: retry does NOT re-execute, rebuilt candidate is byte-identical, one consistent final record", async () => {
+    const rig = await setupRig({ crashAfterIngest: true });
+    try {
+      // First attempt: exec + anchor + ingest accept, then the final evidence record throws
+      // (process-stop simulation) before any settlement record exists.
+      await rig.orchestrator.settleRun(rig.runId);
+      expect(rig.execCalls).toHaveLength(1);
+      expect(await rig.ingestCount()).toBe(1);
+      expect(rig.recorded.filter((r) => r.type === SETTLEMENT_RECORDED)).toEqual([]);
+      // Retry: the persisted pending measurement is reused — no re-execution.
+      await rig.orchestrator.settleRun(rig.runId);
+      expect(rig.execCalls).toHaveLength(1);
+      // Ingest replayed (real SXR returns the existing row) with a byte-identical candidate.
+      const lines = await rig.candidateLines();
+      expect(lines).toHaveLength(2);
+      expect(lines[1]).toBe(lines[0]);
+      const evidenceRecords = rig.recorded.filter((r) => r.type === SETTLEMENT_EVIDENCE);
+      expect(evidenceRecords).toHaveLength(2);
+      expect(evidenceRecords[0]!.payload.sxr.status).toBe("pending");
+      const finalEvidence = evidenceRecords.at(-1)!;
+      expect(finalEvidence.payload.sxr).toMatchObject({ status: "accepted", qualified: true });
+      expect(finalEvidence.payload.candidateFingerprint).toMatch(/^[0-9a-f]{64}$/);
+      expect(finalEvidence.payload.recordedAt).toBe(evidenceRecords[0]!.payload.recordedAt);
+      // Presented exactly once, settled from SEA's decision on the stored observation.
+      expect(rig.decisions).toHaveLength(1);
+      const records = rig.recorded.filter((r) => r.type === SETTLEMENT_RECORDED);
+      expect(records).toHaveLength(2);
+      for (const r of records) expect(r.payload).toMatchObject({ status: "settled", criterionBasis: "sea-decision" });
+    } finally { await rig.close(); }
+  }, 60_000);
+
+  test("divergent persisted measurement (fingerprint mismatch): fail-closed local refusal, no exec, no ingest, no presentation", async () => {
+    const rig = await setupRig({ seedDivergentPendingEvidence: true });
+    try {
+      await rig.orchestrator.settleRun(rig.runId);
+      expect(rig.execCalls).toEqual([]);
+      expect(await rig.ingestCount()).toBe(0);
+      expect((await rig.sxrCalls()).filter((c) => c === "anchor" || c === "ingest")).toEqual([]);
+      expect(rig.seaSeen.filter((r) => r.criterion_evidence)).toEqual([]);
+      const records = rig.recorded.filter((r) => r.type === SETTLEMENT_RECORDED);
+      expect(records.length).toBeGreaterThan(0);
+      for (const r of records) {
+        expect(r.payload).toMatchObject({ criterionBasis: "local-refusal" });
+        expect(String(r.payload.reason)).toContain("fingerprint");
+      }
     } finally { await rig.close(); }
   }, 30_000);
 
@@ -717,7 +819,7 @@ describe("#215 fixture: approved criterion runs contained, settles from SEA's de
       await rig.orchestrator.settleRun(rig.runId);
       expect(Date.now() - started).toBeLessThan(15_000);
       expect(rig.execCalls).toHaveLength(1);
-      const evidence = rig.recorded.find((r) => r.type === SETTLEMENT_EVIDENCE)!;
+      const evidence = rig.lastEvidence();
       expect(evidence.payload.sxr.qualified).toBe(false);
       const record = rig.recorded.find((r) => r.type === SETTLEMENT_RECORDED)!;
       expect(record.payload.criterionDecision).toMatchObject({ outcome: "inconclusive", reasons: ["unqualified_evidence"] });
