@@ -9,7 +9,7 @@ import { useProjection } from "@godspeedai/cognate-react";
 import { describeAuthority } from "../../workbench/authority.ts";
 import { contractMissing, defaultAuthority } from "../../workbench/contract.ts";
 import { budgetState, provenanceLine, rollupUsage } from "../../workbench/economics.ts";
-import { groupLedger, ledgerRows, openRequired, reviewReadiness } from "../../workbench/ledger.ts";
+import { groupLedger, ledgerRows, openRequired, reviewReadiness, settledAcceptanceReady } from "../../workbench/ledger.ts";
 import { outcomeBasisText, type TaskOutcomeRow } from "../../workbench/outcomeProjection.ts";
 import { detectConflicts } from "../../workbench/skillOs.ts";
 import type { AutomationRecord, BindingRecord, BlockedRecord, CapabilityRecord as CapRow, ElevationRecord, TaskRecord, UsageRow, WorkflowInstanceRecord } from "../../workbench/state.ts";
@@ -266,6 +266,27 @@ function TaskDetail({ task, workspaceLabel, sessionId, entries, activeTaskId, ac
   const blocked = blockedRows.map((r) => r.value).filter((b) => b.workspaceId === task.workspaceId && (!b.taskId || b.taskId === task.id));
   const closedCount = rows.filter((r) => r.state === "closed").length;
   const evidenceSummary = { closed: closedCount, total: rows.length, failed: rows.filter((r) => r.state === "failed").length };
+  // #218 (R6): one decisionId per review intent, stable across retries of that intent and
+  // reset when the task leaves READY_FOR_REVIEW — a retried decide replays the same decision
+  // instead of recording a second disposition.
+  const intentIds = useRef(new Map<string, string>());
+  const decisionIdFor = (intent: string): string => {
+    const key = `${task.id}:${intent}`;
+    let id = intentIds.current.get(key);
+    if (!id) {
+      id = crypto.randomUUID();
+      intentIds.current.set(key, id);
+    }
+    return id;
+  };
+  useEffect(() => {
+    if (task.status !== "READY_FOR_REVIEW") {
+      for (const key of [...intentIds.current.keys()]) {
+        if (key.startsWith(`${task.id}:`)) intentIds.current.delete(key);
+      }
+    }
+  }, [task.status, task.id]);
+  const settleReady = useMemo(() => (outcome ? settledAcceptanceReady(outcome) : undefined), [outcome]);
   const prefill: WorkerReturn = task.workerReturn ?? {
     changed: task.activity?.changed ?? [],
     tested: (task.activity?.commands ?? []).filter((c) => TEST_COMMAND.test(c)),
@@ -283,13 +304,17 @@ function TaskDetail({ task, workspaceLabel, sessionId, entries, activeTaskId, ac
         evidence={evidenceSummary}
         {...(outcome?.criteria ? { criteria: outcome.criteria } : {})}
         {...(outcome?.acceptedNotSettled ? { acceptedNotSettled: true } : {})}
+        {...(settleReady ? { acceptanceReady: settleReady.ready, unsettledCriteria: settleReady.unsettledCriteria } : {})}
+        {...(outcome?.disposition?.override ? { override: outcome.disposition.override } : {})}
+        {...(outcome?.dispositions ? { dispositions: outcome.dispositions } : {})}
         economics={economics}
         remaining={task.workerReturn?.remaining ?? []}
         blockers={readiness.blockers}
-        canDecide
+        canDecide={task.status === "READY_FOR_REVIEW"}
         onRequestReview={() => void act.call("task.review.request", { taskId: task.id }, "Submitted for review.")}
-        onAccept={(note) => void act.call("task.review.decide", { taskId: task.id, decision: "accept", note }, "Accepted.")}
-        onRework={(note) => void act.call("task.review.decide", { taskId: task.id, decision: "rework", note }, "Sent back for rework.")}
+        onAccept={(note) => void act.call("task.review.decide", { taskId: task.id, decision: "accept", note, decisionId: decisionIdFor("accept") }, "Accepted.")}
+        onAcceptOverride={(note, reason) => void act.call("task.review.decide", { taskId: task.id, decision: "accept", note, decisionId: decisionIdFor("override"), override: { reason } }, "Accepted as override — recorded as accepted, not settled.")}
+        onRework={(note) => void act.call("task.review.decide", { taskId: task.id, decision: "rework", note, decisionId: decisionIdFor("rework") }, "Sent back for rework.")}
       />
   );
   // When the decision is the next action it leads; otherwise it sits after the evidence it depends on.
@@ -371,6 +396,7 @@ function TaskDetail({ task, workspaceLabel, sessionId, entries, activeTaskId, ac
           {...(outcome?.exit ? { exit: outcome.exit } : {})}
           {...(outcome && outcomeBasisText(outcome) ? { basis: outcomeBasisText(outcome) } : {})}
           {...(outcome?.acceptedNotSettled ? { acceptedNotSettled: true } : {})}
+          {...(outcome?.disposition?.override ? { override: outcome.disposition.override } : {})}
           {...(!outcome ? { unavailable: true } : {})}
         />
       </section>
@@ -382,6 +408,7 @@ function TaskDetail({ task, workspaceLabel, sessionId, entries, activeTaskId, ac
         {...(task.approvedCriterion ? { approvedCriterion: task.approvedCriterion } : {})}
         locked={terminal}
         onRecord={(e) => void act.call("evidence.record", { taskId: task.id, ...e }, "Evidence recorded.")}
+        onHumanClose={(criterionId) => void act.call("task.criterion.human-close", { taskId: task.id, criterionId, note: "closed by reviewer" }, "Human criterion closed.")}
       />
 
       {!terminal && (
@@ -567,7 +594,8 @@ function CapabilitiesTab({ act }: { act: Act }) {
 function AutomationsTab({ workspaceId, act }: { workspaceId: string; act: Act }) {
   const autos = useWbRows<AutomationRecord>("automation/");
   const tasks = useWbRows<TaskRecord>("task/");
-  const accepted = tasks.map((t) => t.value).filter((t) => t.workspaceId === workspaceId && t.status === "ACCEPTED");
+  // #218 (R4): only a plain acceptance (humanApproved) may seed an automation.
+  const accepted = tasks.map((t) => t.value).filter((t) => t.workspaceId === workspaceId && t.status === "ACCEPTED" && t.humanApproved);
   const onCreate = useCallback(
     (input: { name: string; schedule: AutomationRecord["schedule"]; substrate: AutomationRecord["run"]["substrate"]; acceptance: string[]; sourceTaskId?: string }) => {
       void act.call("automation.create", input, "Automation created.");

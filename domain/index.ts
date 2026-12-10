@@ -257,6 +257,7 @@ export const WORKBENCH_ANCHORS: Readonly<Record<string, string>> = {
   "task.contract.update": "TaskContract",
   "task.review.request": "ReviewGate",
   "task.review.decide": "ReviewGate",
+  "task.criterion.human-close": "ReviewGate",
   "worker.return": "ReviewGate",
   "evidence.record": "EvidenceLedger",
   "authority.check": "ProtectedEvidence",

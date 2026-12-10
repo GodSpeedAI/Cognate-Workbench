@@ -414,7 +414,7 @@ export function buildPolicy(): Policy {
   const OPERATOR_ONLY_POLICY_IDS: ReadonlySet<string> = new Set([
     "governance.approval.resolve", "governance.approvals.list",
     "identity.session.issue", "identity.session.revoke", "identity.inspect",
-    "task.review.decide", "authority.elevate",
+    "task.review.decide", "task.criterion.human-close", "authority.elevate",
     "workspace.proof.declare", "workspace.proof.declare_contract", "settlement.status",
     "world.settle", "method.accept",
     "execution.world.connect", "execution.world.disconnect",

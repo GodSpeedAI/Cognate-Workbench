@@ -17,6 +17,7 @@ import type {
   WorkflowInstanceRecord,
 } from "./state.ts";
 import { readApprovedCriterionView } from "./criterion.ts";
+import type { ReviewOverride, TaskDispositionRecord } from "./outcomeProjection.ts";
 import type { EvidenceEntry, EvidenceKind, InboxMessage, NodeStatus, TaskStatus, WorkerReturn, WorkflowDefinition } from "./types.ts";
 
 export interface Write {
@@ -52,6 +53,12 @@ export function reduceWorkbench(eventType: string, payload: unknown, recordedAt:
       if (!prev) return [];
       const view = readApprovedCriterionView(p);
       if (!view) return [];
+      // #218 (R3): approving a new revision on an ACCEPTED task opens a new review cycle —
+      // status returns to READY_FOR_REVIEW and the plain-accept stamp clears, while prior
+      // dispositions, override and accepted material stay as history beside the new approval.
+      if (prev.status === "ACCEPTED") {
+        return [{ key: `task/${prev.id}`, value: j({ ...prev, approvedCriterion: view, status: "READY_FOR_REVIEW", humanApproved: false, reviewRequestedAt: recordedAt }) }];
+      }
       return [{ key: `task/${prev.id}`, value: j({ ...prev, approvedCriterion: view }) }];
     }
     case "workbench.task.status.changed": {
@@ -165,7 +172,53 @@ export function reduceWorkbench(eventType: string, payload: unknown, recordedAt:
       const prev = get(`task/${String(p.taskId)}`) as TaskRecord | undefined;
       if (!prev) return [];
       const accepted = p.decision === "accept";
-      const next: TaskRecord = { ...prev, status: accepted ? "ACCEPTED" : "REWORK", humanApproved: accepted, ...(typeof p.note === "string" ? { reviewNote: p.note } : {}) };
+      // #218: the override freezes on this disposition. Only a PLAIN acceptance sets
+      // humanApproved — an override acceptance must never operationalize or seed automation.
+      // Legacy facts without an override field keep the pre-#218 behaviour (accept stamps).
+      const ovr = (p.override ?? {}) as Record<string, unknown>;
+      const overrideReason = typeof ovr.reason === "string" && ovr.reason.trim() ? ovr.reason : undefined;
+      const override: ReviewOverride | undefined =
+        accepted && overrideReason
+          ? {
+              reason: overrideReason,
+              unsettledCriteria: (Array.isArray(ovr.unsettledCriteria) ? ovr.unsettledCriteria : []).flatMap((raw) => {
+                const u = (raw ?? {}) as Record<string, unknown>;
+                if (typeof u.criterionId !== "string" || !u.criterionId) return [];
+                return [{ ...u, criterionId: u.criterionId } as unknown as ReviewOverride["unsettledCriteria"][number]];
+              }),
+            }
+          : undefined;
+      const materialRaw = ((p.materialUnderTest ?? p.measuredMaterial ?? p.material) ?? {}) as Record<string, unknown>;
+      const material =
+        typeof materialRaw.identity === "string" && materialRaw.identity && typeof materialRaw.revision === "string" && materialRaw.revision
+          ? { identity: materialRaw.identity, revision: materialRaw.revision }
+          : undefined;
+      const decisionId = typeof p.decisionId === "string" && p.decisionId ? p.decisionId : undefined;
+      const disposition: TaskDispositionRecord = {
+        ...(decisionId ? { decisionId } : {}),
+        decision: accepted ? "accept" : "rework",
+        ...(typeof p.note === "string" ? { note: p.note } : {}),
+        unbound: material === undefined,
+        ...(material ? { material } : {}),
+        ...(typeof p.criterionRevision === "string" ? { criterionRevision: p.criterionRevision } : {}),
+        ...(override ? { override } : {}),
+        eventId,
+        recordedAt,
+      };
+      const prevDispositions = prev.reviewDispositions ?? [];
+      const reviewDispositions =
+        decisionId && prevDispositions.some((d) => d.decisionId === decisionId) ? prevDispositions : [...prevDispositions, disposition].slice(-100);
+      const { reviewOverride: _goneOverride, acceptedMaterial: _goneMaterial, reviewDecisionId: _goneDecisionId, ...base } = prev;
+      const next: TaskRecord = {
+        ...base,
+        status: accepted ? "ACCEPTED" : "REWORK",
+        humanApproved: accepted && !override,
+        reviewDispositions,
+        ...(override ? { reviewOverride: override } : {}),
+        ...(material ? { acceptedMaterial: material } : {}),
+        ...(decisionId ? { reviewDecisionId: decisionId } : {}),
+        ...(typeof p.note === "string" ? { reviewNote: p.note } : {}),
+      };
       return [{ key: `task/${prev.id}`, value: j(next) }];
     }
     case "workbench.automation.created":

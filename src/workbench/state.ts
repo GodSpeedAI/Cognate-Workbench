@@ -6,6 +6,7 @@ import type { UsageRecord } from "./economics.ts";
 import type { GroundedFeedback } from "./grounded.ts";
 import type { Substitution } from "./skillOs.ts";
 import type { ApprovedCriterionView } from "./criterion.ts";
+import type { ReviewOverride, TaskDispositionRecord } from "./outcomeProjection.ts";
 import type {
   CapabilityContractDef,
   CapabilityState,
@@ -37,6 +38,15 @@ export interface TaskRecord {
   readonly operationalized: boolean;
   readonly reviewNote?: string;
   readonly reviewRequestedAt?: string;
+  /** #218: the frozen override of the latest acceptance disposition, when it was one. An
+   *  override acceptance never sets `humanApproved` (no operationalize/automation seeding). */
+  readonly reviewOverride?: ReviewOverride;
+  /** #218: the measured material the latest acceptance bound to, when the payload carried it. */
+  readonly acceptedMaterial?: { readonly identity: string; readonly revision: string };
+  /** #218: the client-minted id of the latest review decision (idempotent retries reuse it). */
+  readonly reviewDecisionId?: string;
+  /** #218: every review disposition in order, preserved across rework and revision-B cycles. */
+  readonly reviewDispositions?: readonly TaskDispositionRecord[];
   /** What the agent actually did for this task (from tool events), used to prefill the return contract. */
   readonly activity?: { readonly changed: readonly string[]; readonly commands: readonly string[] };
   readonly createdAt: string;

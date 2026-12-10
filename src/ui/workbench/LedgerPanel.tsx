@@ -22,6 +22,8 @@ interface LedgerPanelProps {
     readonly summary: string;
     readonly criterionId?: string;
   }) => void;
+  /** #218: direct human close for human-judgment criteria (task.criterion.human-close). */
+  readonly onHumanClose?: (criterionId: string) => void;
 }
 
 const EVIDENCE_KINDS: readonly EvidenceKind[] = [
@@ -43,6 +45,7 @@ export function LedgerPanel({
   approvedCriterion,
   locked,
   onRecord,
+  onHumanClose,
 }: LedgerPanelProps) {
   const outcomeFor = (criterionId: string): CriterionOutcome | undefined =>
     outcomeCriteria?.find((c) => c.criterionId === criterionId || c.criterionId === criterionId.replace(/^crit:/, ""));
@@ -142,6 +145,7 @@ export function LedgerPanel({
                             {" · "}
                             {outcome.rung ?? "no rung"}
                             {outcome.settled ? " · settled" : outcome.verified ? " · verified, not settled" : ""}
+                            {outcome.humanClosed ? " · human-closed" : ""}
                             {outcome.exit ? ` · ${outcome.exit.kind}` : ""}
                           </span>
                           {assertionCount > 0 && (
@@ -150,6 +154,14 @@ export function LedgerPanel({
                         </>
                       );
                     })()}
+                    {row.kind === "human" && onHumanClose && !locked && (
+                      <span>
+                        {" "}
+                        <button type="button" className="wb-btn ghost" onClick={() => onHumanClose(row.criterionId)}>
+                          Close by human judgment
+                        </button>
+                      </span>
+                    )}
                   </td>
                 </tr>
               ))}

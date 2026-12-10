@@ -3,6 +3,8 @@ import { describe, it, expect } from "bun:test";
 import { LedgerPanel } from "../src/ui/workbench/LedgerPanel.tsx";
 import { WorkerReturnForm } from "../src/ui/workbench/WorkerReturnForm.tsx";
 import { ReviewCard } from "../src/ui/workbench/ReviewCard.tsx";
+import { DoneLadder } from "../src/ui/workbench/DoneLadder.tsx";
+import type { CriterionOutcome } from "../src/workbench/outcomeProjection.ts";
 import type { WorkerReturn, Invariant } from "../src/workbench/types.ts";
 import type { ApprovedCriterionView } from "../src/workbench/criterion.ts";
 import type { LedgerRow, LedgerGroup } from "../src/workbench/ledger.ts";
@@ -564,5 +566,108 @@ describe("ReviewCard", () => {
     );
     const primaryCount = (html.match(/class="wb-btn primary"/g) || []).length;
     expect(primaryCount).toBe(1);
+  });
+});
+
+describe("#218 review gate surfaces", () => {
+  const unsettled = [{ criterionId: "ac-1", kind: "test", required: true, rung: "Observed" as const }];
+  const override = { reason: "SEA-Forge unavailable this week", unsettledCriteria: unsettled };
+  const dispositions = [
+    { decision: "rework" as const, decisionId: "d-rw", note: "show the net revenue line", unbound: true, eventId: "ev-rw" },
+    { decision: "accept" as const, decisionId: "d-acc", override, unbound: false, eventId: "ev-acc" },
+  ];
+
+  it("ReviewCard disables plain Accept with the unsettled list and requires an override reason", () => {
+    const html = renderToStaticMarkup(
+      <div className="wb-root">
+        <ReviewCard
+          status="READY_FOR_REVIEW"
+          intent="Add feature X"
+          invariants={[]}
+          changed={["src/main.ts"]}
+          evidence={{ closed: 2, total: 3, failed: 0 }}
+          economics="n/a"
+          remaining={[]}
+          blockers={[]}
+          canDecide={true}
+          acceptanceReady={false}
+          unsettledCriteria={unsettled}
+          onRequestReview={() => {}}
+          onAccept={() => {}}
+          onAcceptOverride={() => {}}
+          onRework={() => {}}
+        />
+      </div>
+    );
+    expect(html).toMatch(/<button[^>]*disabled[^>]*>\s*Accept\s*<\/button>/);
+    expect(html).toContain("ac-1");
+    expect(html).toContain("not settled");
+    expect(html).toContain("Accept as override");
+    expect(html).toMatch(/<button[^>]*disabled[^>]*>\s*Accept as override\s*<\/button>/);
+  });
+
+  it("ReviewCard accepted view renders the frozen override reason, unsettled list and prior dispositions", () => {
+    const html = renderToStaticMarkup(
+      <div className="wb-root">
+        <ReviewCard
+          status="ACCEPTED"
+          intent="Done feature"
+          invariants={[]}
+          changed={[]}
+          evidence={{ closed: 0, total: 0, failed: 0 }}
+          economics="n/a"
+          remaining={[]}
+          blockers={[]}
+          canDecide={true}
+          acceptedNotSettled
+          override={override}
+          dispositions={dispositions}
+          onRequestReview={() => {}}
+          onAccept={() => {}}
+          onRework={() => {}}
+        />
+      </div>
+    );
+    expect(html).toContain("accepted, not settled");
+    expect(html).toContain("SEA-Forge unavailable this week");
+    expect(html).toContain("ac-1");
+    expect(html).toContain("rework");
+    expect(html).toContain("show the net revenue line");
+    expect(html).not.toContain("Request rework");
+  });
+
+  it("DoneLadder renders the override reason and unsettled criteria beside the label", () => {
+    const html = renderToStaticMarkup(
+      <div className="wb-root">
+        <DoneLadder rung="Disposed" evidenceRung="Observed" acceptedNotSettled override={override} />
+      </div>
+    );
+    expect(html).toContain("accepted, not settled");
+    expect(html).toContain("SEA-Forge unavailable this week");
+    expect(html).toContain("ac-1");
+    expect(html).toContain("○ Settled");
+  });
+
+  it("LedgerPanel offers the direct human close for human criteria only, and shows human-closed state", () => {
+    const rows: LedgerRow[] = [
+      { criterionId: "ac-1", kind: "test", description: "tests pass", required: true, state: "open", entryIds: [] },
+      { criterionId: "ac-3", kind: "human", description: "reviewer accepts", required: true, state: "open", entryIds: ["e9"] },
+    ];
+    const outcomeCriteria: CriterionOutcome[] = [
+      { criterionId: "ac-3", kind: "human", required: true, rung: "Observed", settled: false, verified: false, humanClosed: true, basis: {}, assertions: [], humanAssertions: ["e9"] },
+    ];
+    const html = renderToStaticMarkup(
+      <div className="wb-root">
+        <LedgerPanel rows={rows} groups={[]} outcomeCriteria={outcomeCriteria} onRecord={() => {}} onHumanClose={() => {}} />
+      </div>
+    );
+    expect(html).toContain("Close by human judgment");
+    expect(html).toContain("human-closed");
+    const without = renderToStaticMarkup(
+      <div className="wb-root">
+        <LedgerPanel rows={rows} groups={[]} onRecord={() => {}} />
+      </div>
+    );
+    expect(without).not.toContain("Close by human judgment");
   });
 });

@@ -11,7 +11,7 @@
  * like a loaded row with no progress.
  */
 
-import type { OutcomeExit, OutcomeRung } from "../../workbench/outcomeProjection.ts";
+import type { OutcomeExit, OutcomeRung, ReviewOverride } from "../../workbench/outcomeProjection.ts";
 
 export interface DoneLadderProps {
   readonly rung?: OutcomeRung;
@@ -22,6 +22,9 @@ export interface DoneLadderProps {
   readonly basis?: string;
   /** True when a human accepted while a required criterion is below Settled. */
   readonly acceptedNotSettled?: boolean;
+  /** #218: the frozen override on the standing disposition — reason and unsettled set render
+   *  beside the label, beside whatever the evidence rung later becomes. */
+  readonly override?: ReviewOverride;
   /** True when no outcome row has loaded: render unavailable, not an empty ladder. */
   readonly unavailable?: boolean;
 }
@@ -29,7 +32,7 @@ export interface DoneLadderProps {
 const STAGES: readonly OutcomeRung[] = ["Proposed", "Authorised", "Attempted", "Observed", "Verified", "Settled", "Disposed"];
 const DISPOSED_INDEX = STAGES.indexOf("Disposed");
 
-export function DoneLadder({ rung, evidenceRung, exit, basis, acceptedNotSettled, unavailable }: DoneLadderProps) {
+export function DoneLadder({ rung, evidenceRung, exit, basis, acceptedNotSettled, override, unavailable }: DoneLadderProps) {
   if (unavailable) {
     return (
       <div className="wb-doneLadder">
@@ -68,6 +71,22 @@ export function DoneLadder({ rung, evidenceRung, exit, basis, acceptedNotSettled
       )}
       {basis && <p className="wb-muted wb-doneLadder-basis">{basis}</p>}
       {acceptedNotSettled && <p className="wb-doneLadder-override">accepted, not settled</p>}
+      {override && (
+        <div className="wb-doneLadder-override-detail">
+          <p>
+            Override: {override.reason}
+          </p>
+          {override.unsettledCriteria.length > 0 && (
+            <ul className="wb-list">
+              {override.unsettledCriteria.map((c) => (
+                <li key={c.criterionId}>
+                  <span className="wb-mono">{c.criterionId}</span> ({c.kind ?? "criterion"}) — not settled
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
       <p className="wb-muted wb-doneLadder-explanation">
         The rung is the highest stage established by an attributed record. An
         agent-written pass is an assertion and never advances it; a human disposition

@@ -66,35 +66,52 @@ describe("J-WB-review-gate", () => {
         expect((await waitForRow<TaskRecord>(app, `task/${taskId}`)).status).toBe("READY_FOR_REVIEW");
 
         // A reviewer asks for rework: the task goes back, with the decision recorded as failed human evidence.
-        await inv(client, "task.review.decide", { taskId, decision: "rework", note: "show the net revenue line" });
+        await inv(client, "task.review.decide", { taskId, decision: "rework", decisionId: "wb-rework", note: "show the net revenue line" });
         const reworked = await waitForRow<TaskRecord>(app, `task/${taskId}`, (t) => t.status === "REWORK");
         expect(reworked.humanApproved).toBe(false);
         expect((await evidenceOf(app, taskId)).some((e) => e.kind === "human" && e.status === "fail" && e.summary.includes("net revenue"))).toBe(true);
 
-        // Rework, resubmit, then the reviewer accepts.
+        // Rework, resubmit. #218: local passes satisfy submission only — plain acceptance is
+        // refused because no required non-human criterion is settled by SEA-Forge.
         await inv(client, "task.review.request", { taskId });
         await waitForRow<TaskRecord>(app, `task/${taskId}`, (t) => t.status === "READY_FOR_REVIEW");
-        await inv(client, "task.review.decide", { taskId, decision: "accept", note: "looks right" });
+        await expect(inv(client, "task.review.decide", { taskId, decision: "accept", decisionId: "wb-plain", note: "looks right" })).rejects.toThrow(/not settled/);
+        expect((await waitForRow<TaskRecord>(app, `task/${taskId}`)).status).toBe("READY_FOR_REVIEW");
+
+        // The reviewer closes the human-judgment criterion directly, then accepts by explicit
+        // override: the unsettled set is derived server-side and frozen on the disposition.
+        await inv(client, "task.criterion.human-close", { taskId, criterionId: "ac-3", note: "reviewer accepts" });
+        await inv(client, "task.review.decide", {
+          taskId,
+          decision: "accept",
+          decisionId: "wb-ovr",
+          note: "looks right",
+          override: { reason: "totals inspected by hand; no SEA settlement recorded" },
+        });
         const accepted = await waitForRow<TaskRecord>(app, `task/${taskId}`, (t) => t.status === "ACCEPTED");
-        expect(accepted.humanApproved).toBe(true);
-        // The human criterion is now closed by observable evidence, not by assertion.
+        // An override never sets humanApproved: the task must not operationalize or seed automation.
+        expect(accepted.humanApproved).toBe(false);
+        expect(accepted.reviewOverride?.unsettledCriteria.map((u) => u.criterionId)).toEqual(["ac-1", "ac-2"]);
+        // The human criterion is closed by the direct close act's observable evidence.
         const finalRows = ledgerRows(accepted.contract.acceptance ?? [], await evidenceOf(app, taskId));
         expect(finalRows.find((r) => r.criterionId === "ac-3")?.state).toBe("closed");
-        // #217 ladder row (rewritten from the old done-taxonomy assertion): the human
-        // disposition is recorded (Disposed), but no required non-human criterion was
-        // ever settled by SEA-Forge — the acceptance stands, honestly labelled
-        // "accepted, not settled", never upgraded by the fold.
+        // #218 ladder row: the disposition is recorded (Disposed) with its frozen override —
+        // no required non-human criterion was ever settled, and the label never upgrades.
         const finalOutcome = await waitUntil("outcome row Disposed", async () => {
           const row = await outcomeOf(app, taskId);
           // The earlier rework also folds to Disposed; wait for the accept disposition itself.
           return row?.rung === "Disposed" && row.disposition?.decision === "accept" ? row : undefined;
         });
-        expect(finalOutcome.disposition).toMatchObject({ decision: "accept", unbound: true });
+        expect(finalOutcome.disposition).toMatchObject({ decision: "accept", decisionId: "wb-ovr", unbound: true });
+        expect(finalOutcome.disposition?.override?.unsettledCriteria.map((u) => u.criterionId)).toEqual(["ac-1", "ac-2"]);
         expect(finalOutcome.acceptedNotSettled).toBe(true);
         expect(finalOutcome.overrideLabel).toBe("accepted, not settled");
         expect(finalOutcome.criteria.find((c) => c.criterionId === "ac-1")?.settled).toBe(false);
-        // A decided task cannot be decided again.
-        await expect(inv(client, "task.review.decide", { taskId, decision: "accept" })).rejects.toThrow(/not READY_FOR_REVIEW/);
+        expect(finalOutcome.dispositions.map((d) => d.decision)).toEqual(["rework", "accept"]);
+        // Retrying the same decisionId returns the existing disposition; a new decision is refused.
+        const dup = (await inv(client, "task.review.decide", { taskId, decision: "accept", decisionId: "wb-ovr" })) as { status: string };
+        expect(dup.status).toBe("ACCEPTED");
+        await expect(inv(client, "task.review.decide", { taskId, decision: "accept", decisionId: "wb-second" })).rejects.toThrow(/not READY_FOR_REVIEW/);
       } finally {
         await app.stop();
       }

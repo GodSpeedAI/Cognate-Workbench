@@ -3,7 +3,7 @@
 
 import { useState } from "react";
 import type { TaskStatus, Invariant } from "../../workbench/types.ts";
-import type { CriterionOutcome } from "../../workbench/outcomeProjection.ts";
+import type { CriterionOutcome, ReviewOverride, ReviewOverrideUnsettledCriterion, TaskDispositionRecord } from "../../workbench/outcomeProjection.ts";
 
 interface ReviewCardProps {
   readonly status: TaskStatus;
@@ -15,13 +15,55 @@ interface ReviewCardProps {
   readonly criteria?: readonly CriterionOutcome[];
   /** #217: disposition is accept while a required criterion is below Settled. */
   readonly acceptedNotSettled?: boolean;
+  /** #218: fold-derived plain-acceptance readiness; false disables plain Accept (override only). */
+  readonly acceptanceReady?: boolean;
+  /** #218: the server-derived unsettled criteria shown when plain acceptance is refused. */
+  readonly unsettledCriteria?: readonly ReviewOverrideUnsettledCriterion[];
+  /** #218: the frozen override recorded on the standing acceptance disposition. */
+  readonly override?: ReviewOverride;
+  /** #218 (AC6): prior dispositions, newest last, kept visible across cycles. */
+  readonly dispositions?: readonly TaskDispositionRecord[];
   readonly economics: string;
   readonly remaining: readonly string[];
   readonly blockers: readonly string[];
   readonly canDecide: boolean;
   readonly onRequestReview: () => void;
   readonly onAccept: (note: string) => void;
+  readonly onAcceptOverride?: (note: string, reason: string) => void;
   readonly onRework: (note: string) => void;
+}
+
+function UnsettledList({ criteria }: { criteria: readonly ReviewOverrideUnsettledCriterion[] }) {
+  return (
+    <ul className="wb-list">
+      {criteria.map((c) => (
+        <li key={c.criterionId}>
+          <span className="wb-mono">{c.criterionId}</span> ({c.kind ?? "criterion"}) — not settled
+          {c.rung ? ` · ${c.rung}` : ""}
+          {c.exit ? ` · ${c.exit.kind}` : ""}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function DispositionHistory({ dispositions }: { dispositions: readonly TaskDispositionRecord[] }) {
+  if (dispositions.length === 0) return null;
+  return (
+    <div className="wb-review-section">
+      <h4>Review history</h4>
+      <ul className="wb-list">
+        {dispositions.map((d, idx) => (
+          <li key={d.decisionId ?? `${d.decision}-${idx}`}>
+            <span className="wb-mono">{d.decision}</span>
+            {d.note ? `: ${d.note}` : ""}
+            {d.override ? " — accepted, not settled (override)" : ""}
+            {d.override ? `: ${d.override.reason}` : ""}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
 }
 
 export function ReviewCard({
@@ -32,21 +74,41 @@ export function ReviewCard({
   evidence,
   criteria,
   acceptedNotSettled,
+  acceptanceReady,
+  unsettledCriteria,
+  override,
+  dispositions,
   economics,
   remaining,
   blockers,
   canDecide,
   onRequestReview,
   onAccept,
+  onAcceptOverride,
   onRework,
 }: ReviewCardProps) {
   const [reviewNote, setReviewNote] = useState("");
+  const [overrideReason, setOverrideReason] = useState("");
 
   if (status === "ACCEPTED" || status === "OPERATIONALIZED") {
     return (
       <section className="wb-section">
         <p>Accepted by a reviewer.</p>
         {acceptedNotSettled && <p className="wb-review-override">accepted, not settled</p>}
+        {override && (
+          <>
+            <p>
+              Override reason: {override.reason}
+            </p>
+            {override.unsettledCriteria.length > 0 && (
+              <>
+                <p>Accepted although not settled:</p>
+                <UnsettledList criteria={override.unsettledCriteria} />
+              </>
+            )}
+          </>
+        )}
+        {dispositions && <DispositionHistory dispositions={dispositions} />}
       </section>
     );
   }
@@ -142,6 +204,23 @@ export function ReviewCard({
           </div>
         </div>
 
+        {dispositions && <DispositionHistory dispositions={dispositions} />}
+
+        {acceptanceReady === false && (
+          <div className="wb-review-blockers" role="status">
+            <p>Plain acceptance is refused — these required criteria are not settled:</p>
+            {unsettledCriteria && unsettledCriteria.length > 0 ? (
+              <UnsettledList criteria={unsettledCriteria} />
+            ) : (
+              <p className="wb-muted">The settled-evidence row has not loaded yet.</p>
+            )}
+            <p className="wb-muted">
+              Accepting now requires the explicit override below. It records the reason and
+              these criteria, and stays honest: accepted, not settled.
+            </p>
+          </div>
+        )}
+
         <div className="wb-review-controls">
           <div className="wb-field">
             <label htmlFor="reviewer-note">Reviewer note</label>
@@ -153,14 +232,35 @@ export function ReviewCard({
             />
           </div>
 
+          {acceptanceReady === false && onAcceptOverride && (
+            <div className="wb-field">
+              <label htmlFor="reviewer-override-reason">Override reason (required)</label>
+              <textarea
+                id="reviewer-override-reason"
+                value={overrideReason}
+                onChange={(e) => setOverrideReason(e.currentTarget.value)}
+                placeholder="Why accept although these criteria are not settled?"
+              />
+            </div>
+          )}
+
           <div className="wb-btn-row">
             <button
               className="wb-btn primary"
               onClick={() => onAccept(reviewNote)}
-              disabled={!canDecide}
+              disabled={!canDecide || acceptanceReady === false}
             >
               Accept
             </button>
+            {acceptanceReady === false && onAcceptOverride && (
+              <button
+                className="wb-btn"
+                onClick={() => onAcceptOverride(reviewNote, overrideReason)}
+                disabled={!canDecide || !overrideReason.trim()}
+              >
+                Accept as override
+              </button>
+            )}
             <button
               className="wb-btn"
               onClick={() => onRework(reviewNote)}
