@@ -181,8 +181,13 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
         if (options.registry) {
           try { provider = options.registry.get(worldId); } catch { provider = undefined; }
         }
-        if (!provider) {
-          await recordAll("unsettled", false, localRefusal(`no contained execution world is available for the verifier (world ${worldId})`));
+        // Fail closed on world kind: only linux-bubblewrap enforces readOnlyWorkspace. An
+        // SSH/WSL provider would silently ignore the flag and run the instrument writable
+        // in the workspace it judges, so any other kind (or no provider) refuses here.
+        if (!provider || provider.kind !== "linux-bubblewrap") {
+          await recordAll("unsettled", false, localRefusal(provider
+            ? `the verifier world ${worldId} is kind "${provider.kind}", not linux-bubblewrap: only the bubblewrap provider enforces the read-only workspace`
+            : `no contained execution world is available for the verifier (world ${worldId})`));
           return;
         }
         const attemptNumeric = numericAttemptFor(selBinding.attempt_id);
@@ -306,6 +311,12 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
             ? { criterionBasis: "sea-refused", criterionDecisionRefused: settled.criterionDecision.refusal as unknown as Json }
             : { criterionBasis: "sea-none", reason: "SEA-Forge reported no criterion decision on the settlement receipt" };
         results.push({ type: SETTLEMENT_RECORDED, payload: { ...base, operationId: presentedOp.operationId, capability: presentedOp.capability, status: settled.status, final: settled.final, ...critFields, ...presentedBlock, presentedOperationId, ...governedSettlement(settled.ledgerEntry), ledgerEntry: settled.ledgerEntry } });
+        // Persist the presented decision NOW, before any later settle/record can fail: a
+        // crash after SEA-Forge committed the decision must not lose the local record that
+        // makes the retry skip re-presentation (mirrors the immediate record on the
+        // failure path above and the dedicated-receipt path's persist-immediately rule).
+        await options.record(results, `settlement:${runId}`);
+        results.length = 0;
       }
       for (const op of open) {
         if (!priorCriterion && op.operationId === presentedOperationId) continue;

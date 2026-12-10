@@ -33,6 +33,8 @@ export interface SxrIngestSettings {
   readonly dataHome: string;
   readonly stateHome: string;
   readonly trustedEmitters?: string;
+  /** Per-command deadline: a child that has not exited by then is killed and the call rejects. Default 30_000. */
+  readonly timeoutMs?: number;
 }
 
 /** SXR settings from the environment, falling back per-field to the RealityTrace settings. */
@@ -189,17 +191,35 @@ export class SxrIngestCli {
   }
 
   private async run(args: readonly string[], stdin?: string): Promise<{ code: number; out: string; err: string }> {
+    // Every command is deadline-bounded: settlement awaits these inside its serial queue, so
+    // a hung CLI would block every later settlement. On deadline the child is killed, output
+    // collection is abandoned via the race, and the call rejects; in-deadline results are
+    // returned byte-identically.
+    const timeoutMs = this.settings.timeoutMs && this.settings.timeoutMs > 0 ? this.settings.timeoutMs : 30_000;
     const proc = Bun.spawn([this.settings.bin, ...args, "--json"], {
       env: this.env(),
       stdin: stdin === undefined ? "ignore" : "pipe",
       stdout: "pipe", stderr: "pipe",
     });
     if (stdin !== undefined && proc.stdin) {
-      proc.stdin.write(stdin);
-      proc.stdin.end();
+      try { proc.stdin.write(stdin); proc.stdin.end(); } catch { /* a dead child rejects via the deadline below */ }
     }
-    const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
-    return { code, out, err };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        try { proc.kill("SIGKILL"); } catch { /* already gone */ }
+        reject(new Error(`sxr ${args.slice(0, 2).join(" ")} timed out after ${timeoutMs}ms`));
+      }, timeoutMs);
+    });
+    try {
+      const [out, err, code] = await Promise.race([
+        Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]),
+        deadline,
+      ]);
+      return { code, out, err };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   private async runJson(args: readonly string[]): Promise<Record<string, unknown>> {
@@ -225,7 +245,17 @@ export class SxrIngestCli {
   async ingest(repoId: string, line: string, predictedObservationId: string): Promise<SxrIngestOutcome> {
     const args = ["observed", "ingest", "--repo", repoId, "--file", "-",
       ...(this.settings.trustedEmitters ? ["--trusted-emitters", this.settings.trustedEmitters] : [])];
-    const { code, out, err } = await this.run(args, `${line}\n`);
+    let code: number, out: string, err: string;
+    try {
+      ({ code, out, err } = await this.run(args, `${line}\n`));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return {
+        status: "failed", repoId, observationId: predictedObservationId, qualified: false,
+        limitations: [message.includes("timed out") ? "ingest_timeout" : "ingest_failed"],
+        reason: `sxr observed ingest failed: ${message}`.slice(0, 600),
+      };
+    }
     let parsed: Record<string, unknown>;
     try { parsed = JSON.parse(out) as Record<string, unknown>; }
     catch {

@@ -32,7 +32,7 @@ import {
   stripEmitter,
   type ObservationSigner,
 } from "../src/settlement/sxrSigning.ts";
-import { buildCriterionObservationCandidate, predictedObservationId, sxrIngestFromEnv } from "../src/settlement/sxrIngest.ts";
+import { buildCriterionObservationCandidate, predictedObservationId, SxrIngestCli, sxrIngestFromEnv } from "../src/settlement/sxrIngest.ts";
 import { numericAttemptFor } from "../src/settlement/criterionChain.ts";
 import { SettlementCard } from "../src/ui/SettlementCard.tsx";
 import { liveSettlementTest, until, gitWorkspace } from "./liveSettlement.ts";
@@ -179,6 +179,26 @@ describe("#215 instrument argv semantics (executable is argv[0], controlledInput
   });
 });
 
+describe("#215 SxrIngestCli command deadline (a hanging CLI cannot hold the settlement queue)", () => {
+  test("repo list and ingest reject within the deadline against a hanging stub", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "cge215-hang-"));
+    try {
+      const hangBin = join(dir, "hang-stub");
+      await writeFile(hangBin, "#!/usr/bin/env bun\nawait Bun.sleep(60000);\n");
+      await chmod(hangBin, 0o755);
+      const cli = new SxrIngestCli({ bin: hangBin, dataHome: dir, stateHome: dir, timeoutMs: 250 });
+      const t0 = Date.now();
+      await expect(cli.resolveRepo(dir)).rejects.toThrow(/timed out/);
+      expect(Date.now() - t0).toBeLessThan(10_000);
+      const t1 = Date.now();
+      const outcome = await cli.ingest("repo-test", "{}", "interaction:predicted");
+      expect(Date.now() - t1).toBeLessThan(10_000);
+      expect(outcome.status).toBe("failed");
+      expect(outcome.qualified).toBe(false);
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  }, 30_000);
+});
+
 // ---------------------------------------------------------------------------------------------
 // Fixture rig: fake SEA socket + stub SXR CLI + fake contained provider.
 // ---------------------------------------------------------------------------------------------
@@ -190,6 +210,13 @@ interface RigOpts {
   readonly signed?: boolean;
   readonly withBinding?: boolean;
   readonly seedLegacyEvidence?: boolean;
+  /** World kind the fake provider registers as (thread: only linux-bubblewrap may measure). */
+  readonly providerKind?: string;
+  /** Operation whose settlement-record batch fails to persist (thread: immediate persist). */
+  readonly recordThrowsFor?: string;
+  /** Hang every stub SXR CLI command (thread: command deadline). */
+  readonly hangSxr?: boolean;
+  readonly sxrTimeoutMs?: number;
 }
 
 async function setupRig(opts: RigOpts = {}) {
@@ -232,6 +259,7 @@ async function setupRig(opts: RigOpts = {}) {
     "import { appendFileSync, writeFileSync } from \"node:fs\";",
     "const args = process.argv.slice(2);",
     'const mode = args.includes("ingest") ? "ingest" : args.includes("list") ? "list" : args.includes("enroll") ? "enroll" : "";',
+    ...(opts.hangSxr ? ['if (mode === "list") { await Bun.sleep(60000); }'] : []),
     "if (mode === \"list\") { console.log(JSON.stringify({ repos: [{ repo_id: \"repo-test\", filesystem_path: " + JSON.stringify(wsRoot) + " }] })); process.exit(0); }",
     'if (mode === "enroll") { console.log(JSON.stringify({ repo_id: "repo-test" })); process.exit(0); }',
     'if (mode === "ingest") {',
@@ -307,7 +335,7 @@ async function setupRig(opts: RigOpts = {}) {
   // --- fake contained provider ---
   const execCalls: Record<string, unknown>[] = [];
   const provider = {
-    worldId: "contained-test", kind: "linux-bubblewrap", metadata: {},
+    worldId: "contained-test", kind: opts.providerKind ?? "linux-bubblewrap", metadata: {},
     fileSystem: {},
     process: {
       async exec(spec: any) {
@@ -387,10 +415,11 @@ async function setupRig(opts: RigOpts = {}) {
     getService: () => service as never,
     systemCaller: {},
     record: async (batch: { type: string; payload: unknown }[]) => {
+      if (opts.recordThrowsFor && batch.some((e) => (e.payload as { operationId?: string }).operationId === opts.recordThrowsFor)) throw new Error("record failed (test)");
       for (const e of batch) { recorded.push(e as never); log.push(ev(e.type, e.payload)); }
     },
     registry: registry as never,
-    sxr: { bin: stubBin, dataHome: dir, stateHome: dir },
+    sxr: { bin: stubBin, dataHome: dir, stateHome: dir, ...(opts.sxrTimeoutMs ? { timeoutMs: opts.sxrTimeoutMs } : {}) },
     signer,
   } as never);
 
@@ -534,6 +563,54 @@ describe("#215 fixture: approved criterion runs contained, settles from SEA's de
     } finally { await rig.close(); }
   }, 30_000);
 
+  test("a non-bubblewrap (ssh/wsl) world is refused before exec: only linux-bubblewrap enforces read-only", async () => {
+    const rig = await setupRig({ providerKind: "ssh" });
+    try {
+      await rig.orchestrator.settleRun(rig.runId);
+      expect(rig.execCalls).toEqual([]);
+      expect(await rig.ingestCount()).toBe(0);
+      const records = rig.recorded.filter((r) => r.type === SETTLEMENT_RECORDED);
+      expect(records.length).toBeGreaterThan(0);
+      for (const r of records) {
+        expect(r.payload).toMatchObject({ status: "unsettled", final: false, criterionBasis: "local-refusal" });
+        expect(String(r.payload.reason)).toContain("linux-bubblewrap");
+        expect(String(r.payload.reason)).toContain("ssh");
+      }
+      expect(rig.seaSeen.filter((r) => r.verb === "authority_settle")).toEqual([]);
+    } finally { await rig.close(); }
+  }, 30_000);
+
+  test("the presented criterion decision is persisted immediately, before later operations can fail recording", async () => {
+    const rig = await setupRig({ recordThrowsFor: "op-215-2" });
+    try {
+      // settleRun's queue swallows the failure (logs it); the later record failure must not
+      // lose the first decision, which was persisted immediately after the first settle.
+      await rig.orchestrator.settleRun(rig.runId);
+      expect(rig.seaSeen.filter((r) => r.verb === "authority_settle")).toHaveLength(2);
+      const records = rig.recorded.filter((r) => r.type === SETTLEMENT_RECORDED);
+      expect(records).toHaveLength(1);
+      expect(records[0]!.payload).toMatchObject({
+        operationId: "op-215-1", criterionBasis: "sea-decision",
+        criterionDecision: { outcome: "accepted", attempt_id: `attempt-${rig.runId}` },
+      });
+      expect(rig.decisions).toHaveLength(1);
+    } finally { await rig.close(); }
+  }, 30_000);
+
+  test("a hanging SXR CLI is bounded by the command deadline: settleRun still completes and presents unqualified", async () => {
+    const rig = await setupRig({ hangSxr: true, sxrTimeoutMs: 300 });
+    try {
+      const started = Date.now();
+      await rig.orchestrator.settleRun(rig.runId);
+      expect(Date.now() - started).toBeLessThan(15_000);
+      expect(rig.execCalls).toHaveLength(1);
+      const evidence = rig.recorded.find((r) => r.type === SETTLEMENT_EVIDENCE)!;
+      expect(evidence.payload.sxr.qualified).toBe(false);
+      const record = rig.recorded.find((r) => r.type === SETTLEMENT_RECORDED)!;
+      expect(record.payload.criterionDecision).toMatchObject({ outcome: "inconclusive", reasons: ["unqualified_evidence"] });
+    } finally { await rig.close(); }
+  }, 30_000);
+
   test("legacy path is byte-identical in shape: no binding, workspace proof + RT evidence packet, no criterion fields", async () => {
     const rig = await setupRig({ withBinding: false, seedLegacyEvidence: true });
     try {
@@ -609,16 +686,34 @@ liveSettlementTest("J-CGE-verifier-settlement (live): approved verifier runs con
     const { workspaceId } = await client.invoke("workspace.contained.select", { path: dir }) as { workspaceId: string };
     // A workspace proof exists too: selection must ignore it for this bound run.
     await client.invoke("workspace.proof.declare", { workspaceId, argv: ["/usr/bin/false"], cwd: "." });
-    const sessionId = randomUUID();
+    // Create the session for real (a bare UUID has no session row and bind throws
+    // "unknown session") and wait for each projection fold before the next step reads it.
+    const { sessionId } = await client.invoke("session.create", { workspaceId, requestId: randomUUID() }) as { sessionId: string };
+    await until(
+      () => app!.runtime.service.readProjection(OP, { name: "sessions" }).then((r) => r.rows.some((row) => row.key === sessionId)),
+      Boolean, "session row folded", 30_000,
+    );
     const { taskId } = await client.invoke("task.create", {
       title: "Live criterion task", workspaceId,
       contract: { acceptance: [{ id: "ac-1", kind: "test", description: "marker says Hello", required: true }] },
     }) as { taskId: string };
+    await until(
+      () => app!.runtime.service.readProjection(OP, { name: "workbench" }).then((r) => r.rows.some((row) => row.key === `task/${taskId}`)),
+      Boolean, "task row folded", 30_000,
+    );
     await client.invoke("session.task.bind", { sessionId, taskId });
+    await until(
+      () => app!.runtime.service.readProjection(OP, { name: "session-task-bindings" }).then((r) => r.rows.some((row) => (row.value as { sessionId?: string; taskId?: string }).sessionId === sessionId && (row.value as { taskId?: string }).taskId === taskId)),
+      Boolean, "session binding folded", 30_000,
+    );
     await client.invoke("task.criterion.approve", {
       taskId, requirementSource: "issue:test#215-live",
       instrument: { identity: "instrument:marker-check", revision: "rev-1", executable: "grep", controlledInputs: ["-q", "Hello", "marker.txt"], materialUnderTest: { identity: "material:marker.txt", revision: "rev-1" } },
     });
+    await until(
+      () => app!.runtime.service.readProjection(OP, { name: "workbench" }).then((r) => r.rows.some((row) => row.key === `task/${taskId}` && (row.value as { approvedCriterion?: { criterionId?: string } }).approvedCriterion?.criterionId === "crit:ac-1")),
+      Boolean, "approved criterion folded", 30_000,
+    );
     const { runId } = await client.startRun("agent.coding", { sessionId, workspaceId, message: "[[scenario:edit]] change the greeting" } as never, { idempotencyKey: randomUUID(), correlationId: `session:${sessionId}` });
     await until(() => app!.runtime.service.getRun(OP, { runId }).then((r) => r.status), (s) => s === "waiting", "the edit waits for approval");
     const wait = (await app!.runtime.service.listContinuations(OP, { runId, status: "OPEN" }))[0]!;
