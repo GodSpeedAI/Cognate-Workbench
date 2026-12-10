@@ -312,7 +312,11 @@ describe("boot: policy refusal for agents, operator flows unchanged", () => {
         await waitUntil("detached", async () => (await bindingFor()) === null);
         const moved = await inv(client, "task.move", { taskId: t1, to: { sessionId } }) as { moved: boolean };
         expect(moved.moved).toBe(true);
-        expect((await wbRows(app)).get(`task/${t1}`)).toMatchObject({ scope: "session", sessionId });
+        // The move is recorded asynchronously; poll until the row shows the session scope.
+        await waitUntil("task moved into session", async () => {
+          const row = (await wbRows(app)).get(`task/${t1}`) as { scope?: string; sessionId?: string } | undefined;
+          return row?.scope === "session" && row?.sessionId === sessionId;
+        });
       } finally {
         await app.runtime.idle().catch(() => {});
         await app.stop();
