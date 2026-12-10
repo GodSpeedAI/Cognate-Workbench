@@ -100,8 +100,7 @@ export interface CriterionObservationCandidate {
 
 /**
  * Build the signed (or unsigned) observed-ingest candidate for one verifier measurement.
- * `expectation` is the approval reference: the pinned expectation this measurement answers to
- * is the operator's approval of this exact criterion revision.
+ * `expectation` is the approved criterion named as a question expectation (see below).
  */
 export function buildCriterionObservationCandidate(
   input: CriterionObservationInput,
@@ -114,8 +113,12 @@ export function buildCriterionObservationCandidate(
   const episodeRef = `episode:${caseId}:${planItemId}:1@sha256:${binding.criterion_digest.sha256}`;
   const recordId = `criterion-verifier:${binding.attempt_id}`;
   const system = "cognate-workbench";
+  // The pinned expectation is the approved criterion itself, named as an SXR question
+  // expectation (the CEP schema requires expectation_refs to be question:/threshold: ids);
+  // the approval reference that admits it rides the binding and our evidence record.
+  const expectation = `question:${idPart(binding.criterion.identity)}`;
   const references: Record<string, string> = {
-    expectation: binding.approval_ref,
+    expectation,
     criterion: binding.criterion.identity,
     run: input.runId,
     instrument: input.instrumentIdentity,
@@ -137,7 +140,7 @@ export function buildCriterionObservationCandidate(
     source: { system, record_id: recordId, sequence: 1, recorded_at: input.recordedAt },
     executor_provenance: "program",
     kind: "evaluated",
-    expectation_refs: [binding.approval_ref],
+    expectation_refs: [expectation],
   };
   const { event, binding: referencesBinding } = signObservationCandidate(eventWithoutEmitter, references, signer);
   const envelope: Record<string, unknown> = {

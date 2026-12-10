@@ -421,7 +421,7 @@ describe("#215 fixture: approved criterion runs contained, settles from SEA's de
       const cand = await rig.candidate();
       const refs = cand.extensions["sxr.observation_references"];
       expect(refs).toMatchObject({
-        expectation: "approval:test-215",
+        expectation: "question:crit-ac-1",
         criterion: "crit:ac-1",
         run: rig.runId,
         instrument: "instrument:json-check",
@@ -430,6 +430,7 @@ describe("#215 fixture: approved criterion runs contained, settles from SEA's de
         showing: `showing-${rig.runId}`,
       });
       const event = cand.extensions["godspeed.interaction_event"];
+      expect(event.expectation_refs).toEqual(["question:crit-ac-1"]);
       expect(event.emitter.signature).toMatchObject({ key_id: "wl:wp33-test/1", alg: "ed25519" });
       expect(cand.extensions["sxr.observation_references_binding"]).toMatchObject({ key_id: "wl:wp33-test/1", alg: "ed25519" });
       // The observation id SEA is pointed at is the sxr-minted id for this occurrence.
