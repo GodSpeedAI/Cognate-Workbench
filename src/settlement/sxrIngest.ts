@@ -11,11 +11,13 @@
 //
 // The candidate's `source.record_id` is the attempt-scoped verifier record
 // (`criterion-verifier:<attempt_id>`). SXR's ingest only accepts a record_id that resolves to
-// an evidence row in the repo ledger; where none exists yet the CLI rejects the candidate
-// (`INGEST_REJECTED_EVIDENCE`) and that rejection — with its reason — is what we record: the
-// observation stays unqualified and SEA-Forge (with RealityTrace configured) refuses the
-// criterion decision rather than accepting an unanchored reading. Nothing here fabricates the
-// anchor.
+// an evidence row in the repo ledger, so `recordMeasurement` first mints that row with
+// `sxr evidence anchor` (RealityTrace #29) for exactly this record id — the same identity, no
+// second one — and only then ingests. The anchor is idempotent (same id + same payload is a
+// replay reporting the existing row); a conflict (exit 3) or any anchor failure stops the
+// flow fail-closed: no ingest runs, and the measurement records as an unqualified failure
+// with the anchor's reason preserved, exactly like an ingest failure. Anchoring is not
+// qualification: unsigned mode still anchors, and only SXR's ingest note qualifies.
 import { createHash } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import type { ContainmentShowing } from "@godspeedai/cognate-execution";
@@ -176,6 +178,36 @@ export interface SxrIngestOutcome {
   readonly position?: unknown;
 }
 
+/** Evidence type recorded on the anchor row (the sxr anchor test convention for this seam). */
+export const EVIDENCE_ANCHOR_TYPE = "host_measurement" as const;
+/** Honest purpose on every anchor payload: this row exists because the host measured. */
+export const EVIDENCE_ANCHOR_PURPOSE = "host-measured verifier anchor" as const;
+
+/**
+ * The deterministic anchor payload for one evidence id: identity + purpose only. No
+ * timestamps or outcomes, so a replay after a crash between anchor and ingest replays the
+ * identical fingerprint (idempotent) instead of conflicting with itself.
+ */
+export function evidenceAnchorPayload(evidenceId: string): { readonly purpose: string; readonly evidence_id: string } {
+  return { purpose: EVIDENCE_ANCHOR_PURPOSE, evidence_id: evidenceId };
+}
+
+export interface SxrAnchorOutcome {
+  /** `anchored` = row minted or replayed; `conflict` = exit 3 (id anchored otherwise); `failed` = anything else. */
+  readonly status: "anchored" | "conflict" | "failed";
+  readonly evidenceId: string;
+  readonly evidenceType: string;
+  readonly alreadyCommitted?: boolean;
+  readonly anchorSha256?: string;
+  readonly ledgerPosition?: unknown;
+  readonly limitations: readonly string[];
+  readonly reason?: string;
+  readonly exitCode?: number;
+}
+
+/** The outcome of `recordMeasurement`: the ingest outcome plus the anchor that preceded it. */
+export type SxrRecordOutcome = SxrIngestOutcome & { readonly anchor: SxrAnchorOutcome };
+
 const obj = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : {});
 
 export class SxrIngestCli {
@@ -289,5 +321,94 @@ export class SxrIngestCli {
       limitations: ["ingest_no_result"],
       reason: `sxr observed ingest returned no result row (exit ${code}): ${err.trim().slice(0, 300) || out.trim().slice(0, 300)}`,
     };
+  }
+
+  /**
+   * Mint (or replay) the evidence anchor row for `evidenceId` via `sxr evidence anchor`,
+   * deadline-bounded through the same `run` path as ingest. Never throws: every failure is
+   * an outcome the caller records — exit 3 is a `conflict` (the id is anchored with a
+   * different payload/type), anything else a `failed` with the CLI's stderr preserved.
+   */
+  async anchorEvidence(repoId: string, evidenceId: string): Promise<SxrAnchorOutcome> {
+    const args = ["evidence", "anchor", "--repo", repoId, "--evidence-id", evidenceId,
+      "--evidence-type", EVIDENCE_ANCHOR_TYPE, "--payload", JSON.stringify(evidenceAnchorPayload(evidenceId))];
+    let code: number, out: string, err: string;
+    try {
+      ({ code, out, err } = await this.run(args));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return {
+        status: "failed", evidenceId, evidenceType: EVIDENCE_ANCHOR_TYPE,
+        limitations: [message.includes("timed out") ? "anchor_timeout" : "anchor_failed"],
+        reason: `sxr evidence anchor failed: ${message}`.slice(0, 600),
+      };
+    }
+    if (code !== 0) {
+      const detail = err.trim().slice(0, 400) || out.trim().slice(0, 400);
+      // An old sxr binary has no `evidence anchor` subcommand at all (clap exit 2): name the
+      // stale binary explicitly instead of a generic anchor failure.
+      const unavailable = code === 2 && /unrecognized subcommand/i.test(detail) && detail.includes("anchor");
+      return code === 3
+        ? {
+            status: "conflict", evidenceId, evidenceType: EVIDENCE_ANCHOR_TYPE, exitCode: code,
+            limitations: ["anchor_conflict"],
+            reason: `sxr evidence anchor conflict (3): ${detail}`.slice(0, 600),
+          }
+        : unavailable
+          ? {
+              status: "failed", evidenceId, evidenceType: EVIDENCE_ANCHOR_TYPE, exitCode: code,
+              limitations: ["anchor_unavailable"],
+              reason: `sxr evidence anchor unavailable (${code}): the configured sxr binary does not provide \`evidence anchor\` — ${detail}`.slice(0, 600),
+            }
+          : {
+              status: "failed", evidenceId, evidenceType: EVIDENCE_ANCHOR_TYPE, exitCode: code,
+              limitations: ["anchor_failed"],
+              reason: `sxr evidence anchor failed (${code}): ${detail}`.slice(0, 600),
+            };
+    }
+    // Normalize through obj(): a `null`/array/primitive reply parses fine but is not an
+    // anchor result — it must land in the mismatch outcome below, never throw.
+    let parsed: Record<string, unknown>;
+    try { parsed = obj(JSON.parse(out) as unknown); }
+    catch {
+      return {
+        status: "failed", evidenceId, evidenceType: EVIDENCE_ANCHOR_TYPE, exitCode: code,
+        limitations: ["anchor_unparseable_response"],
+        reason: `sxr evidence anchor answered invalid JSON: ${out.trim().slice(0, 300)}`,
+      };
+    }
+    if (parsed.evidence_id !== evidenceId) {
+      return {
+        status: "failed", evidenceId, evidenceType: EVIDENCE_ANCHOR_TYPE, exitCode: code,
+        limitations: ["anchor_failed"],
+        reason: `sxr evidence anchor answered for a different evidence_id: ${typeof parsed.evidence_id === "string" ? parsed.evidence_id : "<none>"}`,
+      };
+    }
+    return {
+      status: "anchored", evidenceId, evidenceType: EVIDENCE_ANCHOR_TYPE, exitCode: code,
+      alreadyCommitted: parsed.already_committed === true,
+      ...(typeof parsed.anchor_sha256 === "string" ? { anchorSha256: parsed.anchor_sha256 } : {}),
+      ...(parsed.ledger_position !== undefined ? { ledgerPosition: parsed.ledger_position } : {}),
+      limitations: [],
+    };
+  }
+
+  /**
+   * Record one measurement: anchor its `source.record_id` first, then ingest the candidate.
+   * Fail-closed: a conflicted or failed anchor means ingest never runs and the outcome is
+   * the ingest-failure class (unqualified, reason preserved) carrying the anchor outcome.
+   */
+  async recordMeasurement(repoId: string, candidate: CriterionObservationCandidate): Promise<SxrRecordOutcome> {
+    const anchor = await this.anchorEvidence(repoId, candidate.recordId);
+    if (anchor.status !== "anchored") {
+      return {
+        status: "failed", repoId, observationId: candidate.observationId, qualified: false,
+        limitations: [...anchor.limitations],
+        reason: anchor.reason,
+        anchor,
+      };
+    }
+    const outcome = await this.ingest(repoId, candidate.line, candidate.observationId);
+    return { ...outcome, anchor };
   }
 }

@@ -12,8 +12,8 @@
 set -euo pipefail
 
 SEA_FORGE_REV=9b376846bb5b11c50c8c01585f2ff08d9ecaa2b9   # SEA-Forge integration/cognitiveos-108 tip (domainforge-core 0.23.0)
-REALITYTRACE_VERSION=0.5.0
-REALITYTRACE_SHA256=305745eeb6ecc944c8a5927fa9852e510a98a68937be40c4c2ba8596a3a97366   # realitytrace-0.5.0-x86_64-unknown-linux-gnu.tar.gz
+REALITYTRACE_VERSION=0.6.0
+REALITYTRACE_SHA256=e26866064ac8e218c9f786839d9e9e0ed33b4561973293333d2cbbe51da05387   # realitytrace-0.6.0-x86_64-unknown-linux-gnu.tar.gz
 DOMAINFORGE_VERSION=0.23.0                                                              # the stack lockstep (test/support/domainforge.ts)
 DOMAINFORGE_SHA256=d3cfa34b3ca10dafefabcf5175af68fdd05fea33912ee562b6f5dbfc6761c114   # domainforge-0.23.0-x86_64-unknown-linux-gnu.tar.gz
 SWE_SEED_REV=737f0b344591cd13a4f9008e652b02285223e0d9
