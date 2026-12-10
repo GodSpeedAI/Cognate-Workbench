@@ -15,6 +15,58 @@ import {
 } from "../workbench/conversationProjection.ts";
 import { SharedSurface } from "./SharedSurface.tsx";
 
+/** A pending-approval request whose decision has been recorded (same run + tool call) is no
+ *  longer pending: salience-until-resolved (R3) ends at the decision, while a denial keeps its
+ *  own refused salience on the decided record. */
+export function effectiveSalience(record: ConversationRecord, resolvedApprovals: ReadonlySet<string>): readonly string[] {
+  if (record.salience.includes("pending-approval") && record.toolCallId && resolvedApprovals.has(`${record.runId ?? ""}::${record.toolCallId}`)) {
+    return record.salience.filter((s) => s !== "pending-approval");
+  }
+  return record.salience;
+}
+
+export function resolvedApprovalKeys(records: readonly ConversationRecord[]): ReadonlySet<string> {
+  const keys = new Set<string>();
+  for (const r of records) {
+    if (r.eventType === "tool.approval.decided" && typeof r.approved === "boolean" && r.toolCallId) keys.add(`${r.runId ?? ""}::${r.toolCallId}`);
+  }
+  return keys;
+}
+
+/** The anchor position for one transcript message: its own preserved position first; the
+ *  legacy fallback derives per-role positions from shared run-wide event ids (user message at
+ *  the run's earliest position, assistant reply at its latest) — never one shared anchor. */
+export function messageAnchorPosition(
+  message: { readonly role: string; readonly position?: number; readonly eventIds?: readonly string[] },
+  posByEvent: ReadonlyMap<string, number>,
+): number | undefined {
+  if (message.position !== undefined) return message.position;
+  const positions = (message.eventIds ?? []).map((id) => posByEvent.get(id)).filter((v): v is number => v !== undefined);
+  if (positions.length === 0) return undefined;
+  return message.role === "assistant" ? Math.max(...positions) : Math.min(...positions);
+}
+
+/** Bucket governed items into per-message insertion segments by anchor position. An
+ *  unanchored (live or retention-dropped) message drains nothing before it: its effective
+ *  anchor is the previous message's anchor, so later items stay after it in order. */
+export function segmentConversationItems(
+  anchors: readonly (number | undefined)[],
+  items: readonly ConversationItem[],
+): { readonly before: readonly (readonly ConversationItem[])[]; readonly after: readonly ConversationItem[] } {
+  const before: ConversationItem[][] = anchors.map(() => []);
+  const after: ConversationItem[] = [];
+  const posOf = (item: ConversationItem): number => item.position ?? item.record?.position ?? Number.POSITIVE_INFINITY;
+  let cursor = 0;
+  let lastAnchor = -Infinity;
+  anchors.forEach((anchor, index) => {
+    const effective = anchor ?? lastAnchor;
+    if (anchor !== undefined) lastAnchor = anchor;
+    while (cursor < items.length && posOf(items[cursor]!) < effective) { before[index]!.push(items[cursor]!); cursor += 1; }
+  });
+  while (cursor < items.length) { after.push(items[cursor]!); cursor += 1; }
+  return { before, after };
+}
+
 export interface ConversationTimelineProps {
   readonly records?: readonly ConversationRecord[];
   /** Pre-built items (App interleaves governed segments between transcript bubbles). */
@@ -32,18 +84,21 @@ function OperationGroup({
   records,
   open,
   onToggle,
+  resolvedApprovals,
 }: {
   readonly groupId: string;
   readonly records: readonly ConversationRecord[];
   readonly open: boolean;
   readonly onToggle: (groupId: string) => void;
+  readonly resolvedApprovals: ReadonlySet<string>;
 }) {
-  const salient = records.some((r) => r.salience.length > 0);
+  const salientOf = (r: ConversationRecord): readonly string[] => effectiveSalience(r, resolvedApprovals);
+  const salient = records.some((r) => salientOf(r).length > 0);
   const effectiveOpen = salient || open;
   const summary = records.map((r) => r.summary).filter(Boolean);
   const label = summary[0] ?? "operations";
   const extra = summary.length > 1 ? ` (+${summary.length - 1} more)` : "";
-  const failed = records.filter((r) => r.salience.includes("failed") || r.salience.includes("refused")).length;
+  const failed = records.filter((r) => salientOf(r).includes("failed") || salientOf(r).includes("refused")).length;
   return (
     <div className={`conversation-group${salient ? " conversation-group-salient" : ""}`} data-conversation-group={groupId}>
       <button type="button" className="conversation-group-header" aria-expanded={effectiveOpen} onClick={() => onToggle(groupId)}>
@@ -53,9 +108,9 @@ function OperationGroup({
       {effectiveOpen && (
         <ul className="conversation-group-steps" aria-label="Operation steps">
           {records.map((r) => (
-            <li key={r.eventId} className={r.salience.length > 0 ? "conversation-step-salient" : undefined} data-cls={r.cls} data-salience={r.salience.join(" ")}>
+            <li key={r.eventId} className={salientOf(r).length > 0 ? "conversation-step-salient" : undefined} data-cls={r.cls} data-salience={salientOf(r).join(" ")}>
               {r.summary || r.eventType}
-              {r.salience.length > 0 && <strong> · {r.salience.join(", ")}</strong>}
+              {salientOf(r).length > 0 && <strong> · {salientOf(r).join(", ")}</strong>}
             </li>
           ))}
         </ul>
@@ -64,11 +119,12 @@ function OperationGroup({
   );
 }
 
-function RecordLine({ record }: { readonly record: ConversationRecord }) {
+function RecordLine({ record, resolvedApprovals }: { readonly record: ConversationRecord; readonly resolvedApprovals: ReadonlySet<string> }) {
+  const salience = effectiveSalience(record, resolvedApprovals);
   return (
-    <div className="conversation-record" role="status" data-cls={record.cls} data-event-id={record.eventId} data-salience={record.salience.join(" ")}>
+    <div className="conversation-record" role="status" data-cls={record.cls} data-event-id={record.eventId} data-salience={salience.join(" ")}>
       <span className="conversation-record-summary">{record.summary || record.eventType}</span>
-      {record.salience.length > 0 && <strong> · {record.salience.join(", ")}</strong>}
+      {salience.length > 0 && <strong> · {salience.join(", ")}</strong>}
       {record.historical === true && <span className="conversation-record-historical"> · historical</span>}
     </div>
   );
@@ -78,6 +134,10 @@ export function ConversationTimeline({ records, items: presetItems, taskRow, bou
   const [openByGroup, setOpenByGroup] = useState<Readonly<Record<string, boolean>>>({});
   const items = presetItems ?? conversationSurfaceItems(records ?? [], { ...(taskRow ? { taskRow } : {}), ...(boundTaskId ? { boundTaskId } : {}) });
   const visible = items.filter((item) => item.kind !== "record" || includeCommunication || item.record.cls !== "communication");
+  const resolvedApprovals = resolvedApprovalKeys([
+    ...(records ?? []),
+    ...items.flatMap((item) => (item.record ? [item.record] : [])),
+  ]);
   if (visible.length === 0) return null;
   const toggle = (groupId: string) => setOpenByGroup((prev) => ({ ...prev, [groupId]: !(prev[groupId] ?? false) }));
 
@@ -95,7 +155,7 @@ export function ConversationTimeline({ records, items: presetItems, taskRow, bou
         group.push(next.record);
         j += 1;
       }
-      nodes.push(<OperationGroup key={`group:${groupId}:${item.record.eventId}`} groupId={groupId} records={group} open={openByGroup[groupId] ?? false} onToggle={toggle} />);
+      nodes.push(<OperationGroup key={`group:${groupId}:${item.record.eventId}`} groupId={groupId} records={group} open={openByGroup[groupId] ?? false} onToggle={toggle} resolvedApprovals={resolvedApprovals} />);
       i = j;
     } else if (item.kind === "criterion-surface" || item.kind === "operation-surface") {
       nodes.push(
@@ -105,7 +165,7 @@ export function ConversationTimeline({ records, items: presetItems, taskRow, bou
       );
       i += 1;
     } else if (item.kind === "record") {
-      nodes.push(<RecordLine key={item.record.eventId} record={item.record} />);
+      nodes.push(<RecordLine key={item.record.eventId} record={item.record} resolvedApprovals={resolvedApprovals} />);
       i += 1;
     } else {
       i += 1;

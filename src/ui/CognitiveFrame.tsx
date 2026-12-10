@@ -222,6 +222,9 @@ export function CognitiveFrame({ awaitingDecision }: { readonly awaitingDecision
             <button type="button" className="cf-btn" onClick={() => void request({ op: "timeline", ref: `case:${caseId}` })}>Show timeline</button>
             {c.candidateWorldHash && settledHash ? <button type="button" className="cf-btn" onClick={() => void request({ op: "compare", left: `world:${settledHash}`, right: `candidate:${c.candidateWorldHash}` })}>Compare to settled</button> : null}
           </div>
+          {/* Persistent live region (#219 review): mounted before any warning arrives and kept
+              across envelope replacements, so asynchronous focus-proposal warnings are announced. */}
+          <div role="status" aria-live="polite" aria-label="View updates">
           {confirm && (
             <div>
               <SharedSurface surface={{
@@ -247,6 +250,7 @@ export function CognitiveFrame({ awaitingDecision }: { readonly awaitingDecision
               <SharedSurface surface={view} />
             </div>
           )}
+          </div>
         </section>
 
         <section aria-labelledby="cf-reality">

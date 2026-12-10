@@ -24,14 +24,15 @@ describe("Conversation settlement surfaces", () => {
 
   test("names each outcome, exit code and verified digest from the surface keyValues", () => {
     const html = renderToStaticMarkup(<ConversationTimeline records={[
-      rec({ eventId: "e1", operationId: "op-1", status: "settled", capability: "tool.edit", reason: "proof exited 0" }),
-      rec({ eventId: "e2", operationId: "op-2", status: "rejected", capability: "tool.edit", reason: "proof exited 1" }),
+      rec({ eventId: "e1", operationId: "op-1", status: "settled", capability: "tool.edit", exitCode: 0, targetDigest: "sha256:abc123" }),
+      rec({ eventId: "e2", operationId: "op-2", status: "rejected", capability: "tool.edit", exitCode: 1, targetDigest: "sha256:def456" }),
     ]} />);
     expect(html).toContain("workbench:operation:op-1");
     expect(html).toContain("settled");
     expect(html).toContain("rejected");
-    expect(html).toContain("proof exited 0");
-    expect(html).toContain("proof exited 1");
+    expect(html).toContain("proof exited");
+    expect(html).toContain("sha256:abc123");
+    expect(html).toContain("sha256:def456");
   });
 
   test("says why an operation was not settled", () => {

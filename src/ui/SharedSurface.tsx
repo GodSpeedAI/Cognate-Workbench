@@ -6,7 +6,7 @@
 // ids-only. Pinned `SemanticRef` resolution is deferred (see conversationProjection.ts header).
 import { useRef, useState } from "react";
 import { SurfaceView as SharedSurfaceView, type SurfaceProjection } from "@godspeedai/cognate-ui-astryx";
-import { isLegacySurface, legacySurfaceProjection, legacySurfaceToEnvelope } from "../workbench/conversationProjection.ts";
+import { isLegacySurface, isWellFormedLegacySurface, legacySurfaceProjection, legacySurfaceToEnvelope } from "../workbench/conversationProjection.ts";
 
 const isTimelineText = (text: string): boolean => {
   const lines = text.split("\n").filter((l) => l.trim() !== "");
@@ -38,7 +38,9 @@ export function SharedSurface({
   readonly inspectLabel?: string;
 }) {
   const legacy = isLegacySurface(surface);
-  const adapted: unknown = legacy ? legacySurfaceToEnvelope(surface) : surface;
+  // Malformed legacy material is NOT adapted: it flows to the shared reader unchanged so it
+  // renders as visible unavailable material carrying its original payload, never a throw.
+  const adapted: unknown = legacy ? (isWellFormedLegacySurface(surface) ? legacySurfaceToEnvelope(surface) : surface) : surface;
   const proj: SurfaceProjection | undefined = projection ?? (legacy ? legacySurfaceProjection(surface) : undefined);
   // Timeline-shaped text (`#<position> <label>` lines, the focus timeline and the legacy
   // adapter's timeline flattening) renders as a host ordered list: the shared renderer's text
@@ -56,15 +58,18 @@ export function SharedSurface({
         ? String((surface as { id: string }).id)
         : undefined;
   const [detail, setDetail] = useState<string | undefined>();
+  const [expanded, setExpanded] = useState(false);
   const [failed, setFailed] = useState(false);
   const loaded = useRef(false);
   const inspect = () => {
-    if (detail !== undefined) { setDetail(undefined); return; }
-    if (!loadDetail || loaded.current) return;
+    if (!loadDetail) return;
+    if (expanded) { setExpanded(false); return; }
+    if (detail !== undefined) { setExpanded(true); return; } // loaded text toggles without reloading
+    if (loaded.current) return; // a load is already in flight
     loaded.current = true;
     void loadDetail(surfaceDetailIds(envelope))
-      .then((text) => setDetail(text))
-      .catch(() => setFailed(true));
+      .then((text) => { setDetail(text); setExpanded(true); setFailed(false); })
+      .catch(() => { loaded.current = false; setFailed(true); }); // guard reset: next click retries
   };
   return (
     <div className="shared-surface" data-surface-id={surfaceId} data-testid="shared-surface">
@@ -76,11 +81,11 @@ export function SharedSurface({
       ))}
       {loadDetail ? (
         <>
-          <button type="button" className="shared-surface-inspect" onClick={inspect} aria-expanded={detail !== undefined}>
+          <button type="button" className="shared-surface-inspect" onClick={inspect} aria-expanded={expanded}>
             {inspectLabel}
           </button>
           {failed && <p role="alert">Evidence detail could not be loaded.</p>}
-          {detail !== undefined && <pre className="shared-surface-detail">{detail}</pre>}
+          {expanded && detail !== undefined && <pre className="shared-surface-detail">{detail}</pre>}
         </>
       ) : null}
     </div>

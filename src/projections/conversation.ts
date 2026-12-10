@@ -24,7 +24,10 @@ export const conversationProjection: Projection = {
       ...(event.runId ? { runId: event.runId } : {}),
       ...(event.correlationId ? { correlationId: event.correlationId } : {}),
     };
-    return reduceConversation(event.eventType, event.payload, event.metadata, standing, ctx, (key) => state.get(`${prefix}${key}`));
+    return reduceConversation(event.eventType, event.payload, event.metadata, standing, ctx, (key) => state.get(`${prefix}${key}`)).map((w) => ({
+      key: `${prefix}${w.key}`,
+      value: w.value,
+    }));
   },
   record(event, state, standing) {
     if (!handles.has(event.eventType)) return [];
@@ -36,6 +39,9 @@ export const conversationProjection: Projection = {
       ...(event.runId ? { runId: event.runId } : {}),
       ...(event.correlationId ? { correlationId: event.correlationId } : {}),
     };
-    return recordConversation(event.eventType, event.payload, event.metadata, standing, ctx, (key) => state.get(`${prefix}${key}`));
+    return recordConversation(event.eventType, event.payload, event.metadata, standing, ctx, (key) => state.get(`${prefix}${key}`)).map((w) => ({
+      key: `${prefix}${w.key}`,
+      value: w.value,
+    }));
   },
 };

@@ -15,7 +15,9 @@ import {
   criterionSurfaceProjection,
   legacySurfaceProjection,
   legacySurfaceToEnvelope,
+  mergeConversationRecords,
   operationSurface,
+  pickBasisDetail,
   recordConversation,
   reduceConversation,
   type ConversationClass,
@@ -24,7 +26,8 @@ import {
 } from "../src/workbench/conversationProjection.ts";
 import { conversationProjection } from "../src/projections/conversation.ts";
 import { SharedSurface } from "../src/ui/SharedSurface.tsx";
-import { ConversationTimeline } from "../src/ui/ConversationTimeline.tsx";
+import { ConversationTimeline, messageAnchorPosition, segmentConversationItems } from "../src/ui/ConversationTimeline.tsx";
+import type { ConversationItem } from "../src/workbench/conversationProjection.ts";
 
 const dec = { standing: "decision" } as const;
 
@@ -386,3 +389,200 @@ describe("AC5 deletions: private writer and capability panel slot are gone from 
     expect(app).not.toContain("settlement.status");
   });
 });
+
+// ---------------------------------------------------------------- CodeRabbit PR68 review fixes
+describe("PR68 review: projection tenant-key prefixing", () => {
+  test("apply and record prefix returned write keys (outcome.ts contract)", async () => {
+    const state = new Map<string, unknown>();
+    const fakeState = { get: (k: string) => state.get(k) as never, set: () => undefined };
+    const ev = { eventId: "e1", eventType: "session.turn.started", tenant: "local", recordedAt: "2026-12-10T00:00:00Z", position: 7, correlationId: "session:s1", payload: { sessionId: "s1", message: "hi" }, metadata: {} } as never;
+    const writes = await conversationProjection.apply!(ev, fakeState as never, "decision" as never);
+    expect(writes.map((w) => w.key)).toEqual(["local/conversation/session/s1"]);
+    for (const w of writes) state.set(w.key, w.value);
+    const ev2 = { eventId: "e2", eventType: "message.completed", tenant: "local", recordedAt: "2026-12-10T00:00:01Z", position: 8, correlationId: "session:s1", payload: { sessionId: "s1", text: "yo" }, metadata: {} } as never;
+    const writes2 = await conversationProjection.apply!(ev2, fakeState as never, "decision" as never);
+    expect(writes2.map((w) => w.key)).toEqual(["local/conversation/session/s1"]);
+    for (const w of writes2) state.set(w.key, w.value);
+    const row = state.get("local/conversation/session/s1") as { records: ConversationRecord[] };
+    expect(row.records.map((r) => r.eventId)).toEqual(["e1", "e2"]); // second fold read the first write
+    const ev3 = { eventId: "e3", eventType: "session.turn.started", tenant: "local", recordedAt: "2026-12-10T00:00:02Z", position: 11, correlationId: "session:s1", payload: { sessionId: "s1", message: "claim" }, metadata: {} } as never;
+    const recWrites = await conversationProjection.record!(ev3, fakeState as never, "claim" as never);
+    expect(recWrites.map((w) => w.key)).toEqual(["local/conversation/session/s1"]);
+  });
+});
+
+describe("PR68 review: message anchors and segmentation", () => {
+  const rec = (eventId: string, position: number): ConversationRecord => ({ id: eventId, eventId, eventType: "tool.call.started", cls: "operation", salience: [], standingClass: "authoritative", position, sessionId: "s1", summary: `at ${position}` } as ConversationRecord);
+  const item = (position: number): ConversationItem => ({ kind: "record", record: rec(`i${position}`, position), position });
+
+  test("a message's own preserved position wins over shared run-wide event ids", () => {
+    const posByEvent = new Map([["run-event", 10], ["tool-event", 20], ["done-event", 30]]);
+    expect(messageAnchorPosition({ role: "user", position: 10, eventIds: ["run-event", "tool-event", "done-event"] }, posByEvent)).toBe(10);
+    expect(messageAnchorPosition({ role: "assistant", position: 30, eventIds: ["run-event", "tool-event", "done-event"] }, posByEvent)).toBe(30);
+  });
+
+  test("legacy fallback derives per-role anchors from shared ids (user earliest, assistant latest)", () => {
+    const posByEvent = new Map([["a", 10], ["b", 20], ["c", 30]]);
+    expect(messageAnchorPosition({ role: "user", eventIds: ["a", "b", "c"] }, posByEvent)).toBe(10);
+    expect(messageAnchorPosition({ role: "assistant", eventIds: ["a", "b", "c"] }, posByEvent)).toBe(30);
+  });
+
+  test("an unanchored live message drains nothing before it", () => {
+    const seg = segmentConversationItems([10, undefined, 30], [item(5), item(15), item(25), item(35)]);
+    expect(seg.before[0]!.map((i) => i.position)).toEqual([5]);
+    expect(seg.before[1]).toEqual([]);
+    expect(seg.before[2]!.map((i) => i.position)).toEqual([15, 25]);
+    expect(seg.after.map((i) => i.position)).toEqual([35]);
+  });
+});
+
+describe("PR68 review: evidence detail matches the displayed basis first", () => {
+  test("specific basis ids win over a criterion-only match, in fact order", () => {
+    const facts = [
+      { eventType: "workbench.task.criterion.approved", criterionId: "crit-1", attemptId: "att-old" },
+      { eventType: "workbench.settlement.recorded", criterionId: "crit-1", attemptId: "att-1", observationId: "obs-1" },
+    ];
+    expect(pickBasisDetail(facts, { attempt: "att-1", observation: "obs-1", criterion: "crit-1" })).toBe(facts[1]);
+    expect(pickBasisDetail(facts, { criterion: "crit-1" })).toBe(facts[0]); // criterion-only fallback only when no specific basis
+  });
+});
+
+describe("PR68 review: task-only chronology merges into the bound conversation", () => {
+  test("merge keeps bound-task records, dedupes by event id, drops other tasks", () => {
+    const s1 = { eventId: "e1", taskId: "task-1", summary: "session" } as ConversationRecord;
+    const dup = { eventId: "e1", taskId: "task-1", summary: "dup" } as ConversationRecord;
+    const t1 = { eventId: "e2", taskId: "task-1", summary: "override" } as ConversationRecord;
+    const other = { eventId: "e3", taskId: "task-2", summary: "other" } as ConversationRecord;
+    const merged = mergeConversationRecords([s1], [dup, t1, other], "task-1");
+    expect(merged.map((r) => r.eventId)).toEqual(["e1", "e2"]);
+    expect(merged[0]!.summary).toBe("session");
+  });
+});
+
+describe("PR68 review: historical/assertion settlements and criterion exits", () => {
+  const settled = (over: Partial<ConversationRecord> = {}): ConversationRecord => ({
+    id: "v1", eventId: "v1", eventType: "workbench.settlement.recorded", cls: "verification", salience: [], standingClass: "authoritative", position: 9,
+    sessionId: "s1", taskId: "task-1", criterionId: "crit-1", operationId: "op-1", status: "settled", outcome: "accepted", summary: "settled", ...over,
+  } as ConversationRecord);
+
+  test("a legacy settlement never becomes the criterion surface, even when later than the deciding fact", () => {
+    const items = conversationSurfaceItems(
+      [settled(), settled({ id: "v2", eventId: "v2", position: 20, cls: "decision", standingClass: "legacy", historical: true })],
+      { taskRow: taskRow([criterion()]), boundTaskId: "task-1" },
+    );
+    const surfaces = items.filter((i) => i.kind === "criterion-surface");
+    expect(surfaces).toHaveLength(1);
+    expect(surfaces[0]!.position).toBe(9);
+    const legacyItem = items.find((i) => i.kind === "operation-surface" && i.record.eventId === "v2");
+    expect(legacyItem?.kind).toBe("operation-surface");
+    if (legacyItem?.kind === "operation-surface") expect(legacyItem.projection.surface?.badge).toBe("historical");
+  });
+
+  test("unbound contradicted settlement keeps its exit on the operation surface (no success verdict)", () => {
+    const rec = settled({ cls: "verification", outcome: "contradicted", salience: ["failed"], reason: "evidence contradicts" });
+    const items = conversationSurfaceItems([rec], {});
+    expect(items[0]!.kind).toBe("operation-surface");
+    if (items[0]!.kind !== "operation-surface") return;
+    expect(items[0]!.projection.surface?.badge).toBe("contradicted");
+    expect(JSON.stringify(items[0]!.envelope)).toContain("contradicted");
+    expect(JSON.stringify(items[0]!.envelope)).toContain("evidence contradicts");
+    const read = readSurface(items[0]!.envelope);
+    expect(read.status).toBe("ok");
+    if (read.status === "ok") expect(read.envelope.blocks[0]).toMatchObject({ kind: "callout", tone: "danger" });
+  });
+
+  test("assertion settlement stays an assertion (info tone, assertion badge), never a governed success", () => {
+    const rec = settled({ standingClass: "assertion", historical: true, cls: "observation" });
+    const items = conversationSurfaceItems([rec], {});
+    expect(items[0]!.kind).toBe("operation-surface");
+    if (items[0]!.kind !== "operation-surface") return;
+    expect(items[0]!.projection.surface?.badge).toBe("assertion");
+    const read = readSurface(items[0]!.envelope);
+    expect(read.status).toBe("ok");
+    if (read.status === "ok") expect(read.envelope.blocks[0]).toMatchObject({ kind: "callout", tone: "info" });
+  });
+
+  test("accepted settlement without exit keeps the success operation surface", () => {
+    const env = operationSurface({ operationId: "op-7", status: "settled" });
+    const read = readSurface(env);
+    expect(read.status).toBe("ok");
+    if (read.status === "ok") expect(read.envelope.blocks[0]).toMatchObject({ kind: "callout", tone: "success" });
+  });
+});
+
+describe("PR68 review: proof diagnostics, retention, resolved approvals, legacy validation", () => {
+  test("exitCode and targetDigest survive the fold into the operation surface", () => {
+    const store = new Map<string, unknown>();
+    const get = (k: string) => store.get(k);
+    const writes = reduceConversation("workbench.settlement.recorded", { sessionId: "s1", operationId: "op-9", status: "settled", exitCode: 0, targetDigest: "sha256:abc123", criterionBasis: "sea-none" }, {}, "decision", { eventId: "v9", position: 3, correlationId: "session:s1" }, get);
+    for (const w of writes) store.set(w.key, w.value);
+    const row = store.get("conversation/session/s1") as { records: ConversationRecord[] };
+    expect(row.records[0]).toMatchObject({ exitCode: 0, targetDigest: "sha256:abc123" });
+    const items = conversationSurfaceItems(row.records, {});
+    expect(JSON.stringify(items[0]!.kind === "operation-surface" ? items[0]!.envelope : null)).toContain("sha256:abc123");
+    expect(JSON.stringify(items[0]!.kind === "operation-surface" ? items[0]!.envelope : null)).toContain("0");
+  });
+
+  test("retention keeps recent routine records even when anchors alone exceed the cap", () => {
+    const records: ConversationRecord[] = [];
+    for (let i = 0; i < 310; i++) records.push({ id: `f${i}`, eventId: `f${i}`, eventType: "tool.call.failed", cls: "operation", salience: ["failed"], standingClass: "authoritative", position: i, sessionId: "s1", summary: "boom" } as ConversationRecord);
+    records.push({ id: "recent", eventId: "recent", eventType: "tool.call.started", cls: "operation", salience: [], standingClass: "authoritative", position: 9999, sessionId: "s1", summary: "fresh read" } as ConversationRecord);
+    const { retainConversationRecords } = require("../src/workbench/conversationProjection.ts") as typeof import("../src/workbench/conversationProjection.ts");
+    const kept = retainConversationRecords(records);
+    expect(kept.some((r) => r.eventId === "recent")).toBe(true);
+  });
+
+  test("a resolved approval clears pending salience (group may fold); a denied approval stays salient", () => {
+    const mk = (eventId: string, eventType: string, extra: Record<string, unknown>): ConversationRecord => ({ id: eventId, eventId, eventType, cls: "operation", salience: eventType === "tool.approval.requested" ? ["pending-approval"] : eventType.endsWith("decided") ? [] : [], standingClass: "authoritative", position: Number(eventId.slice(1)), sessionId: "s1", runId: "r1", toolCallId: "tc1", summary: eventType, ...extra } as ConversationRecord);
+    const approved = renderToStaticMarkup(<ConversationTimeline records={[mk("e1", "tool.approval.requested", {}), mk("e2", "tool.approval.decided", { approved: true, salience: [] })]} />);
+    expect(approved).toContain('aria-expanded="false"');
+    expect(approved).not.toContain("pending-approval");
+    const deniedRec = mk("e2", "tool.approval.decided", { approved: false, salience: ["refused"] });
+    const denied = renderToStaticMarkup(<ConversationTimeline records={[mk("e1", "tool.approval.requested", {}), deniedRec]} />);
+    expect(denied).toContain('aria-expanded="true"');
+    expect(denied).toContain("refused");
+  });
+
+  test("malformed legacy material renders unavailable instead of throwing (entity without fields)", () => {
+    const malformed = { id: "bad-1", title: "Bad", intent: "inspect", purpose: "p", lifetime: "session", provenance: { source: "t" }, blocks: [{ type: "entity" }] };
+    let html = "";
+    expect(() => { html = renderToStaticMarkup(<SharedSurface surface={malformed} />); }).not.toThrow();
+    expect(html).toContain("Material unavailable");
+  });
+});
+
+describe("PR68 review: SharedSurface detail toggle/retry + CognitiveFrame live region", () => {
+  test("detail toggles without reloading; a failed load can be retried", async () => {
+    const { registerDom, releaseDom } = await import("./dom-env.ts");
+    registerDom();
+    try {
+      const { act, cleanup, fireEvent, render } = await import("@testing-library/react/pure");
+      let calls = 0;
+      const loadDetail = async () => { calls += 1; if (calls === 1) throw new Error("boom"); return "detail-body"; };
+      const env = criterionSurface({ taskId: "task-1", criterion: criterion() });
+      const ui = render(<SharedSurface surface={env} loadDetail={loadDetail} />);
+      const btn = () => ui.getByRole("button", { name: "Inspect evidence" });
+      await act(async () => { fireEvent.click(btn()); });
+      await act(async () => { await Promise.resolve(); });
+      expect(calls).toBe(1);
+      expect(ui.queryByText("detail-body")).toBeNull();
+      await act(async () => { fireEvent.click(btn()); }); // retry after failure
+      await act(async () => { await Promise.resolve(); });
+      expect(calls).toBe(2);
+      expect(ui.queryByText("detail-body")).not.toBeNull();
+      await act(async () => { fireEvent.click(btn()); }); // hide
+      expect(ui.queryByText("detail-body")).toBeNull();
+      await act(async () => { fireEvent.click(btn()); }); // reopen without reloading
+      expect(ui.queryByText("detail-body")).not.toBeNull();
+      expect(calls).toBe(2);
+      cleanup();
+    } finally { await releaseDom(); }
+  });
+
+  test("CognitiveFrame keeps a persistent live region around the views area", () => {
+    const frame = readFileSync(join(import.meta.dir, "..", "src/ui/CognitiveFrame.tsx"), "utf8");
+    expect(frame).toContain('role="status"');
+    expect(frame).toContain("aria-live");
+  });
+});
+

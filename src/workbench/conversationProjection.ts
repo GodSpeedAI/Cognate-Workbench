@@ -330,7 +330,9 @@ export function criterionSurfaceProjection(row: TaskOutcomeRow | undefined, crit
   return { surface: { label: row ? `task ${row.taskId} criterion` : "workbench criterion", badge } };
 }
 
-/** The /2 envelope for an operation-scoped settlement (unbound sessions, legacy proof rows). */
+/** The /2 envelope for an operation-scoped settlement (unbound sessions, legacy proof rows).
+ *  A criterion exit outranks the operation status (a settled operation can still carry a
+ *  contradicted criterion); assertion/historical standings never render as governed success. */
 export function operationSurface(input: {
   readonly operationId: string;
   readonly status?: string;
@@ -339,10 +341,20 @@ export function operationSurface(input: {
   readonly attemptId?: string;
   readonly observationId?: string;
   readonly reason?: string;
+  readonly exitKind?: string;
+  readonly exitReason?: string;
+  readonly standingClass?: ConversationStandingClass;
+  readonly historical?: boolean;
+  readonly exitCode?: number;
+  readonly targetDigest?: string;
   readonly owner?: string;
 }): SurfaceEnvelope {
-  const tone: SurfaceTone = input.status === "settled" ? "success" : input.status === "rejected" || input.status === "refused" ? "danger" : input.status === "unsettled" || input.status === "not-attempted" ? "warning" : "info";
-  const line = `Operation ${input.operationId} ${input.status ?? "recorded"}${input.reason ? ` — ${input.reason}` : ""}`;
+  const exitTone: SurfaceTone | undefined = input.exitKind === "Contradicted" || input.exitKind === "Failed" || input.exitKind === "Refused" ? "danger" : input.exitKind === "Inconclusive" ? "warning" : undefined;
+  const statusTone: SurfaceTone = input.status === "settled" ? "success" : input.status === "rejected" || input.status === "refused" ? "danger" : input.status === "unsettled" || input.status === "not-attempted" ? "warning" : "info";
+  const tone: SurfaceTone = exitTone ?? (input.standingClass === "assertion" || input.historical === true ? "info" : statusTone);
+  const exitText = input.exitKind ? `${input.exitKind.toLowerCase()}${input.exitReason ? `: ${input.exitReason}` : ""}` : undefined;
+  const standingText = input.standingClass === "assertion" ? "asserted, not governed" : input.historical === true ? "historical" : undefined;
+  const line = `Operation ${input.operationId} ${input.status ?? "recorded"}${exitText ? ` — ${exitText}` : ""}${standingText ? ` (${standingText})` : ""}${input.reason && !exitText ? ` — ${input.reason}` : ""}`;
   return {
     schemaVersion: CONVERSATION_SCHEMA_VERSION,
     surfaceId: `workbench:operation:${input.operationId}`,
@@ -359,6 +371,10 @@ export function operationSurface(input: {
           { key: "final", value: input.final === undefined ? undefined : String(input.final) },
           { key: "attempt", value: input.attemptId },
           { key: "observation", value: input.observationId },
+          { key: "exit", value: exitText },
+          { key: "standing", value: standingText },
+          { key: "proof exited", value: input.exitCode === undefined ? undefined : String(input.exitCode) },
+          { key: "target digest", value: input.targetDigest },
           { key: "reason", value: input.reason },
         ]),
       },
@@ -389,6 +405,34 @@ const LEGACY_TONE: Readonly<Record<string, SurfaceTone>> = { info: "info", warn:
  * shared renderer) operations — the host keeps its own decision buttons. Title/purpose become a
  * leading text block. Provenance never enters the envelope (see `legacySurfaceProjection`).
  */
+const isLegacyKV = (v: unknown): boolean => { const o = obj(v); return typeof o.key === "string" && typeof o.value === "string"; };
+const isLegacyKVArray = (v: unknown): v is readonly LegacyKV[] => Array.isArray(v) && v.every(isLegacyKV);
+const isLegacyOption = (v: unknown): boolean => { const o = obj(v); return typeof o.id === "string" && typeof o.label === "string"; };
+
+function isWellFormedLegacyBlock(block: unknown): boolean {
+  const b = obj(block);
+  switch (b.type) {
+    case "callout": return typeof b.tone === "string" && typeof b.title === "string" && (b.text === undefined || typeof b.text === "string");
+    case "entity": return typeof b.label === "string" && isLegacyKVArray(b.fields);
+    case "table": return Array.isArray(b.columns) && b.columns.every((c) => typeof c === "string") && Array.isArray(b.rows) && b.rows.every((r) => Array.isArray(r) && r.every((c) => typeof c === "string"));
+    case "compare": {
+      const side = (s: unknown): boolean => { const o = obj(s); return typeof o.label === "string" && isLegacyKVArray(o.items) && (o.hash === undefined || typeof o.hash === "string"); };
+      return side(b.left) && side(b.right);
+    }
+    case "timeline": return Array.isArray(b.entries) && b.entries.every((e) => { const o = obj(e); return typeof o.position === "number" && typeof o.kind === "string" && typeof o.label === "string"; });
+    case "preflight": return typeof b.title === "string" && typeof b.target === "string" && typeof b.authority === "string" && isLegacyKVArray(b.impact) && Array.isArray(b.actions) && b.actions.every(isLegacyOption);
+    case "ask": return typeof b.question === "string" && Array.isArray(b.options) && b.options.every(isLegacyOption);
+    default: return false;
+  }
+}
+
+/** Structural gate for legacy material: the adapter converts only well-formed blocks; anything
+ *  else routes to the shared reader's unavailable view with its original payload (never throws). */
+export function isWellFormedLegacySurface(value: unknown): boolean {
+  const root = obj(value);
+  return Array.isArray(root.blocks) && root.blocks.every(isWellFormedLegacyBlock);
+}
+
 export function legacySurfaceToEnvelope(legacy: unknown, options: { readonly owner?: string } = {}): SurfaceEnvelope {
   const root = obj(legacy);
   const blocks: SurfaceBlock[] = [];
@@ -397,7 +441,9 @@ export function legacySurfaceToEnvelope(legacy: unknown, options: { readonly own
   const purpose = str(root.purpose);
   if (title || purpose) blocks.push({ kind: "text", text: truncate([title, purpose].filter(Boolean).join(" — ")) });
   const legacyBlocks = Array.isArray(root.blocks) ? (root.blocks as LegacyBlock[]) : [];
-  for (const block of legacyBlocks) {
+  for (const rawBlock of legacyBlocks) {
+    const block = rawBlock as LegacyBlock;
+    if (!block || typeof block !== "object" || !isWellFormedLegacyBlock(block)) continue; // malformed blocks never throw; the host routes them to unavailable material
     switch (block?.type) {
       case "callout": {
         const text = [block.title, block.text].filter(Boolean).join(": ");
@@ -495,6 +541,11 @@ export interface ConversationRecord {
   readonly criterionBasis?: string;
   readonly final?: boolean;
   readonly reason?: string;
+  readonly exitCode?: number;
+  readonly targetDigest?: string;
+  readonly approved?: boolean;
+  readonly exitKind?: string;
+  readonly exitReason?: string;
   readonly summary: string;
   readonly bodyDropped?: boolean;
 }
@@ -538,13 +589,19 @@ export function retainConversationRecords(records: readonly ConversationRecord[]
   const keep = new Set<number>();
   out.forEach((r, i) => { if (isAnchor(r) || i >= recentFrom) keep.add(i); });
   let kept = out.filter((_, i) => keep.has(i));
-  // Anchors may legitimately exceed the cap (mirrors retainedFacts); only non-anchors shed.
+  // Anchors may legitimately exceed the cap (mirrors retainedFacts): only older non-anchor,
+  // non-recent records shed — the recent window is never removed to satisfy the soft cap.
   if (kept.length > CONVERSATION_RETENTION_SOFT_CAP) {
     let excess = kept.length - CONVERSATION_RETENTION_SOFT_CAP;
-    kept = kept.filter((r) => {
-      if (excess > 0 && !isAnchor(r)) { excess -= 1; return false; }
-      return true;
-    });
+    const keptIdx = out.map((_, i) => i).filter((i) => keep.has(i));
+    const shed = new Set<number>();
+    for (let k = 0; k < keptIdx.length && excess > 0; k++) {
+      const i = keptIdx[k]!;
+      if (i >= recentFrom || isAnchor(out[i]!)) continue;
+      shed.add(i);
+      excess -= 1;
+    }
+    kept = out.filter((_, i) => keep.has(i) && !shed.has(i));
   }
   return kept;
 }
@@ -662,6 +719,10 @@ export function reduceConversation(
     ...(str(p.criterionBasis) ? { criterionBasis: str(p.criterionBasis) } : {}),
     ...(p.final === true ? { final: true } : {}),
     ...(str(p.reason) ? { reason: str(p.reason) } : {}),
+    ...(typeof p.exitCode === "number" ? { exitCode: p.exitCode } : {}),
+    ...(str(p.targetDigest) ? { targetDigest: str(p.targetDigest) } : {}),
+    ...(eventType === "tool.approval.decided" && typeof p.approved === "boolean" ? { approved: p.approved } : {}),
+    ...(classified.exit ? { exitKind: classified.exit.kind, ...(classified.exit.reason ? { exitReason: classified.exit.reason } : {}) } : {}),
     summary: summaryOf(eventType, p, obj(metadata)),
   };
   const inserted = [...prev.records, record].sort((a, b) => {
@@ -696,6 +757,52 @@ export function recordConversation(
 
 // ------------------------------------------------------------------ items for render
 
+/** Merge task-row chronology into the bound session's records (read-time, R6): task-only
+ *  events (review overrides, criterion approvals, human evidence) carry no session, so they
+ *  fold under the task row; when the session is durably bound to that Task they belong in the
+ *  conversation. Session records win on event-id duplicates; other Tasks never leak in. */
+export function mergeConversationRecords(
+  sessionRecords: readonly ConversationRecord[],
+  taskRecords: readonly ConversationRecord[],
+  boundTaskId: string | undefined,
+): readonly ConversationRecord[] {
+  const bound = normTaskId(boundTaskId);
+  if (!bound) return sessionRecords;
+  const seen = new Set(sessionRecords.map((r) => r.eventId));
+  const extra = taskRecords.filter((r) => normTaskId(r.taskId) === bound && !seen.has(r.eventId));
+  if (extra.length === 0) return sessionRecords;
+  return [...sessionRecords, ...extra].sort((a, b) => (a.position ?? Number.POSITIVE_INFINITY) - (b.position ?? Number.POSITIVE_INFINITY));
+}
+
+export interface BasisIds {
+  readonly attempt?: string;
+  readonly invocation?: string;
+  readonly observation?: string;
+  readonly operation?: string;
+  readonly criterion?: string;
+  readonly eventId?: string;
+}
+
+/** Pick the fact/record matching the *displayed* basis: specific ids (observation, invocation,
+ *  attempt) outrank operation, which outranks a criterion-only match — a criterion approval
+ *  must not shadow the settlement fact the surface actually shows. */
+export function pickBasisDetail<T extends { readonly attemptId?: string; readonly invocationId?: string; readonly observationId?: string; readonly operationId?: string; readonly criterionId?: string; readonly eventId?: string }>(items: readonly T[], ids: BasisIds): T | undefined {
+  const staged: readonly (readonly [string | undefined, keyof T])[] = [
+    [ids.observation, "observationId"],
+    [ids.invocation, "invocationId"],
+    [ids.attempt, "attemptId"],
+    [ids.operation, "operationId"],
+    [ids.criterion, "criterionId"],
+    [ids.eventId, "eventId"],
+  ];
+  for (const [want, key] of staged) {
+    if (!want) continue;
+    const hit = items.find((it) => it[key] === want);
+    if (hit) return hit;
+  }
+  return undefined;
+}
+
 export type ConversationItem =
   | { readonly kind: "record"; readonly record: ConversationRecord; readonly position?: number }
   | { readonly kind: "criterion-surface"; readonly record?: ConversationRecord; readonly envelope: SurfaceEnvelope; readonly projection: SurfaceProjection; readonly position?: number }
@@ -719,7 +826,7 @@ export function conversationSurfaceItems(
   const sorted = [...records].sort((a, b) => (a.position ?? Number.POSITIVE_INFINITY) - (b.position ?? Number.POSITIVE_INFINITY));
   const deciding = new Map<string, ConversationRecord>();
   for (const r of sorted) {
-    if (r.eventType === "workbench.settlement.recorded" && r.criterionId && boundTaskId && normTaskId(r.taskId) === boundTaskId) deciding.set(r.criterionId, r);
+    if (r.eventType === "workbench.settlement.recorded" && r.criterionId && boundTaskId && normTaskId(r.taskId) === boundTaskId && r.standingClass === "authoritative" && r.historical !== true) deciding.set(r.criterionId, r);
   }
   const covered = new Set<string>();
   const items: ConversationItem[] = [];
@@ -736,13 +843,15 @@ export function conversationSurfaceItems(
         projection: criterionSurfaceProjection(options.taskRow, criterion),
         position: record.position,
       });
-    } else if (record.eventType === "workbench.settlement.recorded" && !(criterionId && deciding.has(criterionId))) {
+    } else if (record.eventType === "workbench.settlement.recorded" && (record.historical === true || record.standingClass !== "authoritative" || !(criterionId && deciding.has(criterionId)))) {
       const operationId = record.operationId ?? record.eventId;
+      const exitKind = record.exitKind ?? (record.outcome === "contradicted" ? "Contradicted" : record.outcome === "failed" ? "Failed" : record.outcome === "inconclusive" ? "Inconclusive" : undefined);
+      const badge = record.standingClass === "assertion" ? "assertion" : record.historical === true ? "historical" : exitKind ? exitKind.toLowerCase() : record.status;
       items.push({
         kind: "operation-surface",
         record,
-        envelope: operationSurface({ operationId, status: record.status, capability: record.capability, final: record.final, attemptId: record.attemptId, observationId: record.observationId, reason: record.reason }),
-        projection: { surface: { label: "settlement", ...(record.status ? { badge: record.status } : {}) } },
+        envelope: operationSurface({ operationId, status: record.status, capability: record.capability, final: record.final, attemptId: record.attemptId, observationId: record.observationId, reason: record.reason, exitKind, exitReason: record.exitReason ?? record.reason, standingClass: record.standingClass, historical: record.historical, exitCode: record.exitCode, targetDigest: record.targetDigest }),
+        projection: { surface: { label: "settlement", ...(badge ? { badge } : {}) } },
         position: record.position,
       });
     } else {

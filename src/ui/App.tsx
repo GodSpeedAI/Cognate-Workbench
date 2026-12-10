@@ -14,9 +14,9 @@ import { GovernancePane } from "./GovernancePane.tsx";
 import { interruptedCapability, isModelGeneration } from "../capabilities/ambiguousStep.ts";
 import { CognitiveFrame } from "./CognitiveFrame.tsx";
 import { SharedSurface } from "./SharedSurface.tsx";
-import { ConversationTimeline, conversationGovernedItems } from "./ConversationTimeline.tsx";
+import { ConversationTimeline, conversationGovernedItems, messageAnchorPosition, segmentConversationItems } from "./ConversationTimeline.tsx";
 import { useOutcomeRow } from "./workbench/data.ts";
-import type { ConversationItem, ConversationRow } from "../workbench/conversationProjection.ts";
+import { mergeConversationRecords, pickBasisDetail, type ConversationItem, type ConversationRow } from "../workbench/conversationProjection.ts";
 import type { TaskOutcomeRow } from "../workbench/outcomeProjection.ts";
 import { SshWorkspaceForm, WorldBanner, WslWorkspaceForm, useExecutionWorlds } from "./RemoteWorkspaceForm.tsx";
 import { DirectoryField } from "./DirectoryField.tsx";
@@ -190,6 +190,9 @@ interface ChatMessage {
   readonly at?: string;
   /** Durable event ids of the run this message belongs to (from history), so a `#sessions/<id>/<eventId>` link can find it. */
   readonly eventIds?: readonly string[];
+  /** This message's own durable position (from `session.history`'s per-message anchor): the
+   *  chronology anchor for governed interleaving, independent of retained conversation records. */
+  readonly position?: number;
   readonly tookMs?: number;
   readonly failed?: boolean;
   readonly cancelled?: boolean;
@@ -4555,39 +4558,44 @@ function AppShell() {
   const durableTaskId = sessionTaskBinding?.taskId ?? undefined;
   const outcomeTaskRow = useOutcomeRow<TaskOutcomeRow>(durableTaskId ? `outcome/task/${durableTaskId}` : "");
   const boundTaskId = durableTaskId && (!conversationRow?.taskId || conversationRow.taskId === durableTaskId) ? durableTaskId : undefined;
+  /** Task-row chronology for the bound Task (#219 review): task-only events (review
+   *  overrides, criterion approvals, human evidence) fold under `conversation/task/<id>`
+   *  because they carry no session; merge them in (binding-checked, event-id deduped) so the
+   *  bound conversation shows them. */
+  const conversationTaskRow = useMemo(
+    () => (boundTaskId ? ((conversationRows ?? []).find((r) => r.key === `conversation/task/${boundTaskId}`)?.value as unknown as ConversationRow | undefined) : undefined),
+    [conversationRows, boundTaskId],
+  );
+  const mergedConversationRecords = useMemo(
+    () => mergeConversationRecords(conversationRow?.records ?? [], conversationTaskRow?.records ?? [], boundTaskId),
+    [conversationRow, conversationTaskRow, boundTaskId],
+  );
   const governedItems = useMemo(
-    () => (conversationRow ? conversationGovernedItems(conversationRow.records, { ...(outcomeTaskRow ? { taskRow: outcomeTaskRow } : {}), ...(boundTaskId ? { boundTaskId } : {}) }) : []),
-    [conversationRow, outcomeTaskRow, boundTaskId],
+    () => (mergedConversationRecords.length > 0 ? conversationGovernedItems(mergedConversationRecords, { ...(outcomeTaskRow ? { taskRow: outcomeTaskRow } : {}), ...(boundTaskId ? { boundTaskId } : {}) }) : []),
+    [mergedConversationRecords, outcomeTaskRow, boundTaskId],
   );
   /** Interleave governed items between transcript bubbles by server position (R2): each
-   *  message anchors at the earliest conversation position among its durable event ids. */
+   *  message anchors at its own preserved position (history) or a per-role derivation from
+   *  its event ids; unanchored live messages drain nothing before them. */
   const governedSegments = useMemo(() => {
     const posByEvent = new Map<string, number>();
-    for (const r of conversationRow?.records ?? []) if (r.position !== undefined) posByEvent.set(r.eventId, r.position);
-    const before: ConversationItem[][] = transcript.map(() => []);
-    const after: ConversationItem[] = [];
-    let cursor = 0;
-    const posOf = (item: ConversationItem): number => item.position ?? item.record?.position ?? Number.POSITIVE_INFINITY;
-    transcript.forEach((_message, index) => {
-      const anchorPos = Math.min(...((_message.eventIds ?? []).map((id) => posByEvent.get(id)).filter((v): v is number => v !== undefined)), Number.POSITIVE_INFINITY);
-      while (cursor < governedItems.length && posOf(governedItems[cursor]!) < anchorPos) { before[index]!.push(governedItems[cursor]!); cursor += 1; }
-    });
-    while (cursor < governedItems.length) { after.push(governedItems[cursor]!); cursor += 1; }
-    return { before, after };
-  }, [conversationRow, governedItems, transcript]);
+    for (const r of mergedConversationRecords) if (r.position !== undefined) posByEvent.set(r.eventId, r.position);
+    return segmentConversationItems(transcript.map((m) => messageAnchorPosition(m, posByEvent)), governedItems);
+  }, [mergedConversationRecords, governedItems, transcript]);
 
   /** On-demand evidence detail by id (R5): existing projection reads keyed by the surface's
    *  keyValues ids — the outcome row's facts first, then the conversation record itself. */
   const loadSurfaceDetail = useCallback(
     async (ids: Readonly<Record<string, string>>): Promise<string> => {
       const wanted = [ids["attempt"], ids["invocation"], ids["observation"], ids["operation"], ids["criterion"]].filter(Boolean) as string[];
-      const fact = outcomeTaskRow?.facts.find((f) => wanted.some((w) => w === f.attemptId || w === f.invocationId || w === f.observationId || w === f.operationId || w === f.criterionId));
+      const basis = { attempt: ids["attempt"], invocation: ids["invocation"], observation: ids["observation"], operation: ids["operation"], criterion: ids["criterion"] };
+      const fact = outcomeTaskRow ? pickBasisDetail(outcomeTaskRow.facts, basis) : undefined;
       if (fact) return JSON.stringify(fact, null, 2);
-      const record = conversationRow?.records.find((r) => wanted.some((w) => w === r.attemptId || w === r.invocationId || w === r.observationId || w === r.operationId || w === r.criterionId || w === r.eventId));
+      const record = pickBasisDetail(mergedConversationRecords, basis);
       if (record) return `${record.eventType} · ${record.summary}`;
       return `No recorded detail for ${wanted.join(", ") || "this surface"}.`;
     },
-    [conversationRow, outcomeTaskRow],
+    [mergedConversationRecords, outcomeTaskRow],
   );
   const [optimisticBind, setOptimisticBind] = useState<{ readonly sessionId: string; readonly taskId: string | null } | undefined>(undefined);
   const [pendingTaskId, setPendingTaskId] = useState<string | undefined>(undefined);
@@ -4806,6 +4814,7 @@ function AppShell() {
         content: string;
         stepCount?: number;
         eventIds?: string[];
+        anchorPosition?: number;
       }[];
       if (openingSessionRef.current !== sessionId) return;
       setTranscript(
@@ -4819,6 +4828,7 @@ function AppShell() {
           // .length + 1`), not the unset/`0` default that regressed `15-completed-session`.
           stepCount: m.role === "assistant" ? (m.stepCount ?? 1) : undefined,
           ...(m.eventIds ? { eventIds: m.eventIds } : {}),
+          ...(m.anchorPosition !== undefined ? { position: m.anchorPosition } : {}),
         })),
       );
     },
