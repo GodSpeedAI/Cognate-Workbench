@@ -453,13 +453,27 @@ export function createMcpSupervisor(options: McpSupervisorOptions): McpSuperviso
           await Promise.all(draining.map((e) => e.handle?.exited));
           // Resume re-spawns from the durable declaration: the servers the suspension stopped, with
           // the world re-resolved and secrets re-resolved (fail-closed; each failure is recorded).
-          const latest = new Map<string, { serverId: string; worldId: string; intendedAt: string; stopReason: string | null }>();
-          for (const r of await options.readRows()) {
-            if (!r.key.startsWith("spawn/")) continue;
-            const v = r.value as { capabilityId?: string; sessionId?: string; serverId?: string; worldId?: string; intendedAt?: string; stopReason?: string | null; status?: string };
-            if (v.capabilityId !== capabilityId || (v.sessionId ?? undefined) !== sessionId || !v.serverId || !v.worldId) continue;
-            const prior = latest.get(v.serverId);
-            if (!prior || String(v.intendedAt ?? "") > prior.intendedAt) latest.set(v.serverId, { serverId: v.serverId, worldId: v.worldId, intendedAt: String(v.intendedAt ?? ""), stopReason: v.status === "exited" ? v.stopReason ?? null : "still-live" });
+          const latestFromRows = (rows: readonly { key: string; value: unknown }[]): Map<string, { serverId: string; worldId: string; intendedAt: string; stopReason: string | null }> => {
+            const latest = new Map<string, { serverId: string; worldId: string; intendedAt: string; stopReason: string | null }>();
+            for (const r of rows) {
+              if (!r.key.startsWith("spawn/")) continue;
+              const v = r.value as { capabilityId?: string; sessionId?: string; serverId?: string; worldId?: string; intendedAt?: string; stopReason?: string | null; status?: string };
+              if (v.capabilityId !== capabilityId || (v.sessionId ?? undefined) !== sessionId || !v.serverId || !v.worldId) continue;
+              const prior = latest.get(v.serverId);
+              if (!prior || String(v.intendedAt ?? "") > prior.intendedAt) latest.set(v.serverId, { serverId: v.serverId, worldId: v.worldId, intendedAt: String(v.intendedAt ?? ""), stopReason: v.status === "exited" ? v.stopReason ?? null : "still-live" });
+            }
+            return latest;
+          };
+          let latest = latestFromRows(await options.readRows());
+          // `handle.exited` resolving does not mean the terminal ledger record has landed: the
+          // exited row is committed on the exit path behind separate awaits, so reading the
+          // spawn ledger immediately can still see the pre-exit row ("still-live") and skip the
+          // respawn this resume owes. Wait (bounded) for the terminal record itself.
+          const expected = new Set(draining.map((e) => e.serverId));
+          const deadline = Date.now() + graceMs + (options.killMs ?? 1000) + 5000;
+          while (expected.size > 0 && Date.now() < deadline && [...expected].some((id) => latest.get(id)?.stopReason === "still-live" || !latest.has(id))) {
+            await new Promise((r) => setTimeout(r, 25));
+            latest = latestFromRows(await options.readRows());
           }
           for (const s of latest.values()) {
             if (!s.stopReason?.startsWith("suspended:")) continue;
