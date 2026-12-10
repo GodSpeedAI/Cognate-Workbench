@@ -21,6 +21,27 @@ const responder = async (route: { model: string }) => ({
   toolCalls: [], finishReason: "stop" as const, model: route.model,
 });
 
+/** #214: a managed expert start (caseContext carried) requires an approved criterion binding,
+ *  resolved from the assignment's named Task — so case-context journeys name an approved Task. */
+const approvedTaskId = async (app: ExpertTestApp): Promise<string> => {
+  const { taskId } = (await invoke(app, "task.create", {
+    title: "Handoff task", workspaceId: app.workspaceId,
+    contract: { acceptance: [{ id: "ac-1", kind: "test", description: "case explored", required: true }] },
+  })) as { taskId: string };
+  await invoke(app, "task.criterion.approve", {
+    taskId, requirementSource: "issue:test#119",
+    instrument: { identity: "instrument:json-check", revision: "rev-1", executable: "bun test", controlledInputs: [], materialUnderTest: { identity: "material:case", revision: "rev-1" } },
+  });
+  const deadline = Date.now() + 8_000;
+  for (;;) {
+    const rows = (await app.app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "workbench" })).rows;
+    const row = rows.find((r) => r.key === `task/${taskId}`)?.value as { approvedCriterion?: { criterionId?: string } } | undefined;
+    if (row?.approvedCriterion?.criterionId) return taskId;
+    if (Date.now() > deadline) throw new Error("timed out waiting for the approved criterion fold");
+    await Bun.sleep(15);
+  }
+};
+
 const contextOf = async (app: ExpertTestApp, runId: string): Promise<unknown> => {
   const events: StoredEvent[] = [];
   for await (const event of app.app.runtime.service.events(LOCAL_OPERATOR, { runId })) events.push(event);
@@ -34,6 +55,7 @@ describe("J-HANDOFF-case-context", () => {
       await configureDefaultRoutes(app);
       const result = (await invoke(app, "expert.converse", {
         expertId: "builder", workspaceId: app.workspaceId, message: "Explore the case.", requestId: "handoff-accepted",
+        taskId: await approvedTaskId(app),
         caseContext: exploratory, assertedBy: "horizon:operator:win-1",
       })) as { assignmentId: string };
       const assignment = await waitForAssignment(app, result.assignmentId, (a) => !!a.runId);
@@ -43,6 +65,13 @@ describe("J-HANDOFF-case-context", () => {
       expect(assignment.execution.worldCorroboration).toBe("asserted");
       // Carried onto the run itself (Cognate adds the run principal).
       expect(await contextOf(app, assignment.runId!)).toMatchObject({ ...exploratory, principal: `wb-agent:builder` });
+      // #214: the managed expert run also carries the approved criterion binding, resolved from
+      // the assignment's named Task.
+      const startedEvents: StoredEvent[] = [];
+      for await (const event of app.app.runtime.service.events(LOCAL_OPERATOR, { runId: assignment.runId! })) startedEvents.push(event);
+      const binding = (startedEvents.find((e) => e.eventType === "run.started")?.metadata as { admissionBinding?: { criterion?: { identity?: string }; governing_context?: string } } | undefined)?.admissionBinding;
+      expect(binding?.criterion?.identity).toBe("crit:ac-1");
+      expect(binding?.governing_context).toBe(`expert:${result.assignmentId}`);
     });
   });
 
@@ -71,6 +100,7 @@ describe("J-HANDOFF-case-context", () => {
       await configureDefaultRoutes(app);
       const result = (await invoke(app, "expert.converse", {
         expertId: "builder", workspaceId: app.workspaceId, message: "Odd attribution.", requestId: "handoff-asserted-by",
+        taskId: await approvedTaskId(app),
         caseContext: exploratory, assertedBy: "  whoever claims this  ",
       })) as { assignmentId: string };
       const assignment = await waitForAssignment(app, result.assignmentId, (a) => !!a.runId);
