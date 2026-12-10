@@ -367,9 +367,11 @@ function TaskDetail({ task, workspaceLabel, sessionId, entries, activeTaskId, ac
         </div>
         <DoneLadder
           {...(outcome?.rung ? { rung: outcome.rung } : {})}
+          {...(outcome?.evidenceRung ? { evidenceRung: outcome.evidenceRung } : {})}
           {...(outcome?.exit ? { exit: outcome.exit } : {})}
           {...(outcome && outcomeBasisText(outcome) ? { basis: outcomeBasisText(outcome) } : {})}
           {...(outcome?.acceptedNotSettled ? { acceptedNotSettled: true } : {})}
+          {...(!outcome ? { unavailable: true } : {})}
         />
       </section>
 

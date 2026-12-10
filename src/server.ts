@@ -524,9 +524,11 @@ export const ESTABLISHING_PRODUCERS: Readonly<Record<string, readonly string[]>>
   "onboarding.dismissed": ["agent.config"],
   "tool.call.started": ["agent.coding", "agent.expert"],
   "tool.call.completed": ["agent.coding", "agent.expert"],
-  "tool.call.failed": ["agent.coding", "agent.expert"],
-  "tool.approval.requested": ["agent.coding", "agent.harness"],
-  "tool.approval.decided": ["agent.coding", "agent.harness"],
+  // agent.harness emits tool.call.failed (agentHarness tool.failed); agent.expert runs the
+  // coding engine under its own id, so approval events from an Expert gate carry that producer.
+  "tool.call.failed": ["agent.coding", "agent.expert", "agent.harness"],
+  "tool.approval.requested": ["agent.coding", "agent.harness", "agent.expert"],
+  "tool.approval.decided": ["agent.coding", "agent.harness", "agent.expert"],
   "subagent.spawned": ["agent.coding", "agent.expert"],
   "run.invocation": ["agent.config", "agent.coding", "agent.harness", "agent.cognitive", "agent.expert", "agent.rlm"],
   "run.waiting": ["agent.config", "agent.coding", "agent.harness", "agent.cognitive", "agent.expert", "agent.rlm"],

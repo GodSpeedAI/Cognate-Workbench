@@ -86,7 +86,8 @@ describe("J-WB-review-gate", () => {
         // "accepted, not settled", never upgraded by the fold.
         const finalOutcome = await waitUntil("outcome row Disposed", async () => {
           const row = await outcomeOf(app, taskId);
-          return row?.rung === "Disposed" ? row : undefined;
+          // The earlier rework also folds to Disposed; wait for the accept disposition itself.
+          return row?.rung === "Disposed" && row.disposition?.decision === "accept" ? row : undefined;
         });
         expect(finalOutcome.disposition).toMatchObject({ decision: "accept", unbound: true });
         expect(finalOutcome.acceptedNotSettled).toBe(true);

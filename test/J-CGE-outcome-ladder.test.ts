@@ -819,3 +819,232 @@ describe("#217 surfaces read from the one fold", () => {
     expect(naming).toEqual([]);
   });
 });
+
+describe("#217 CodeRabbit fixes: producer policy (threads server.ts:529/753)", () => {
+  test("agent.expert is admitted for approval requested+decided; agent.harness for tool.call.failed", async () => {
+    const { buildActionPolicy } = await import("../src/server.ts");
+    const policy = buildActionPolicy();
+    const caller = { actor: { id: "operator", kind: "user" as const }, tenant: "local" };
+    const grant = (resource: string, agent: string) =>
+      policy.authorize({ caller, action: "event.establish", resource, agent } as never).allow;
+    expect(grant("tool.approval.requested", "agent.expert")).toBe(true);
+    expect(grant("tool.approval.decided", "agent.expert")).toBe(true);
+    expect(grant("tool.call.failed", "agent.harness")).toBe(true);
+    // Neighbours stay refused: admission is per (type, producer), never wholesale.
+    expect(grant("tool.call.failed", "agent.config")).toBe(false);
+    expect(grant("tool.approval.decided", "agent.config")).toBe(false);
+  });
+});
+
+describe("#217 CodeRabbit fixes: exit precedence (589/592)", () => {
+  test("a pending measurement surfaces its Inconclusive exit on the Task row, cleared when the completed observation lands", async () => {
+    const s = new FoldState();
+    await fold(s, [
+      taskCreated(), approval(), runStarted(),
+      evidence({ sxr: { status: "pending", qualified: false, observationId: "obs-1" }, showingEligible: false }),
+    ]);
+    expect(criterionOf(s.task()!).exit).toMatchObject({ kind: "Inconclusive" });
+    expect(s.task()!.exit).toMatchObject({ kind: "Inconclusive" });
+    expect(JSON.stringify(s.task()!.exit)).toContain("measurement recording pending");
+    await fold(s, [evidence()]);
+    expect(s.task()!.exit).toBeUndefined();
+    expect(s.task()!.rung).toBe("Observed");
+  });
+
+  test("run A failing does not resurrect as a Task exit after run B settles; attempt A keeps its Failed exit", async () => {
+    const s = new FoldState();
+    await fold(s, [
+      taskCreated(), approval(),
+      runStarted({ runId: "run-A", attemptId: "att-A" }),
+      { eventType: "run.failed", standing: "enforcement", runId: "run-A", payload: { error: "boom A" } },
+      runStarted({ runId: "run-B", attemptId: "att-B" }),
+      evidence({ runId: "run-B", attemptId: "att-B", invocationId: "run-B", observationId: "obs-B" }),
+      settlement({ runId: "run-B", operationId: "op-B", attemptId: "att-B", invocationId: "run-B", observationId: "obs-B" }, { attempt_id: "att-B", observation: { identity: "obs-B" } }),
+    ]);
+    const row = s.task()!;
+    expect(row.rung).toBe("Settled");
+    expect(row.exit).toBeUndefined();
+    expect(s.attempt("att-A")!.exit).toMatchObject({ kind: "Failed" });
+  });
+
+  test("a run failure after settlement still surfaces as the Task Failed exit", async () => {
+    const s = new FoldState();
+    await fold(s, [
+      taskCreated(), approval(), runStarted(), evidence(), settlement(),
+      { eventType: "run.failed", standing: "enforcement", runId: "run-1", payload: { error: "late boom" } },
+    ]);
+    expect(s.task()!.exit).toMatchObject({ kind: "Failed" });
+  });
+});
+
+describe("#217 CodeRabbit fixes: settlement dedupe + operation exits (302/669/674)", () => {
+  test("distinct settlement retries with different reasons are both retained; redelivery of the same record still dedupes", async () => {
+    const s = new FoldState();
+    const refused = (reason: string): FoldEvent => settlement({ status: "refused", final: false, criterionBasis: "local-refusal", criterionDecision: undefined, reason });
+    await fold(s, [taskCreated(), approval(), runStarted(), evidence(), refused("transport error one")]);
+    await fold(s, [refused("transport error two")]);
+    const op = s.operation("op-1")!;
+    expect(op.facts.filter((f) => f.eventType === "workbench.settlement.recorded")).toHaveLength(2);
+    expect(JSON.stringify(op.exit)).toContain("transport error two");
+    await fold(s, [refused("transport error two")]);
+    expect(s.operation("op-1")!.facts.filter((f) => f.eventType === "workbench.settlement.recorded")).toHaveLength(2);
+  });
+
+  test("a successful settlement retry clears the operation's prior Inconclusive exit", async () => {
+    const s = new FoldState();
+    await fold(s, [
+      taskCreated(), approval(), runStarted(), evidence(),
+      settlement({ status: "refused", final: false, criterionBasis: "local-refusal", criterionDecision: undefined, reason: "transport down" }),
+    ]);
+    expect(s.operation("op-1")!.exit).toMatchObject({ kind: "Inconclusive" });
+    await fold(s, [settlement()]);
+    const op = s.operation("op-1")!;
+    expect(op.exit).toBeUndefined();
+    expect(op).toMatchObject({ settled: true, rung: "Settled" });
+    expect(op.history.length).toBeGreaterThan(0);
+  });
+
+  test("a denied tool that never ran keeps Refused after its tool.call.failed; an approved-then-failed tool reports Failed", async () => {
+    const s = new FoldState();
+    const approvalEv = (call: string, approved: boolean): FoldEvent[] => [
+      { eventType: "tool.approval.requested", standing: "decision", runId: "run-1", payload: { sessionId: "s1", toolCallId: call, tool: "tool.bash" } },
+      { eventType: "tool.approval.decided", standing: "decision", runId: "run-1", payload: { sessionId: "s1", toolCallId: call, approved } },
+    ];
+    await fold(s, [
+      ...approvalEv("call-denied", false),
+      { eventType: "tool.call.failed", standing: "decision", runId: "run-1", payload: { sessionId: "s1", toolCallId: "call-denied", tool: "tool.bash", error: "denied" } },
+      ...approvalEv("call-ran", true),
+      { eventType: "tool.call.failed", standing: "decision", runId: "run-1", payload: { sessionId: "s1", toolCallId: "call-ran", tool: "tool.bash", error: "exit 3" } },
+    ]);
+    expect(s.operation("run-1:call-denied")!.exit).toMatchObject({ kind: "Refused" });
+    expect(s.operation("run-1:call-ran")!.exit).toMatchObject({ kind: "Failed" });
+  });
+});
+
+describe("#217 CodeRabbit fixes: assertion-only local label (649)", () => {
+  test("a claim-standing world.settled via record() gets no local-settlement label; a legacy one still does", async () => {
+    const s = new FoldState();
+    const ev = (eventId: string) => ({
+      eventId, eventType: "world.settled", tenant: "local",
+      payload: { caseId: "case-c", worldHash: "hash-claim", settlementScope: "local", receiptRef: null },
+      metadata: {}, runId: null, correlationId: "session:s1", position: 1, recordedAt: "2026-12-10T00:00:00Z",
+    }) as unknown as StoredEvent;
+    const writes = await registered.record!(ev("w-claim-1"), s.state, "claim");
+    s.applyWrites(writes);
+    expect(s.operation("hash-claim")?.localLabel).toBeUndefined();
+
+    const s2 = new FoldState();
+    await fold(s2, [{ eventType: "world.settled", standing: "legacy", payload: { caseId: "case-c", worldHash: "hash-claim", settlementScope: "local", receiptRef: null } }]);
+    expect(s2.operation("hash-claim")?.localLabel).toBe("settled locally (before convergence)");
+  });
+});
+
+describe("#217 CodeRabbit fixes: join indexes require authority (829/916)", () => {
+  test("legacy/claim session binds never write or delete the session index; authoritative attach+detach still work", async () => {
+    const s = new FoldState();
+    await fold(s, [taskCreated(), { eventType: "session.task.bound", standing: "legacy", payload: { sessionId: "s1", workspaceId: "w1", taskId: "T1" } }]);
+    expect(s.rows.get("local/outcome/session/s1")).toBeUndefined();
+
+    await fold(s, [{ eventType: "session.task.bound", standing: "decision", payload: { sessionId: "s1", workspaceId: "w1", taskId: "T1" } }]);
+    expect(s.rows.get("local/outcome/session/s1")).toMatchObject({ taskId: "T1" });
+
+    // A claim detach via record() must not delete the authoritative binding.
+    const ev = {
+      eventId: "bind-claim-detach", eventType: "session.task.bound", tenant: "local",
+      payload: { sessionId: "s1", workspaceId: "w1", taskId: null }, metadata: {},
+      runId: null, correlationId: "session:s1", position: 9, recordedAt: "2026-12-10T00:00:00Z",
+    } as unknown as StoredEvent;
+    s.applyWrites(await registered.record!(ev, s.state, "claim"));
+    expect(s.rows.get("local/outcome/session/s1")).toMatchObject({ taskId: "T1" });
+
+    await fold(s, [{ eventType: "session.task.bound", standing: "decision", payload: { sessionId: "s1", workspaceId: "w1", taskId: null } }]);
+    expect(s.rows.get("local/outcome/session/s1")).toBeUndefined();
+  });
+
+  test("a legacy run.started never writes the run index", async () => {
+    const s = new FoldState();
+    await fold(s, [taskCreated(), { ...runStarted({ runId: "run-leg", attemptId: "att-leg" }), standing: "legacy" }]);
+    expect(s.rows.get("local/outcome/run/run-leg")).toBeUndefined();
+    expect(s.task()!.rung).toBe("Proposed");
+  });
+
+  test("an agent.config recording run (even session-correlated, even binding-carrying) is not a Task attempt", async () => {
+    const s = new FoldState();
+    await fold(s, [
+      taskCreated(),
+      { eventType: "session.task.bound", standing: "decision", payload: { sessionId: "s1", workspaceId: "w1", taskId: "T1" } },
+      approval(),
+    ]);
+    const recording = runStarted({ runId: "run-rec", attemptId: "att-rec" });
+    await fold(s, [{ ...recording, metadata: { ...(recording.metadata ?? {}), agent: "agent.config" }, payload: { input: { sessionId: "s1" } } }]);
+    const row = s.task()!;
+    expect(row.rung).toBe("Proposed");
+    expect((row.facts ?? []).filter((f) => f.eventType === "run.started")).toHaveLength(0);
+    expect(s.attempt("att-rec")).toBeUndefined();
+    expect(s.rows.get("local/outcome/run/run-rec")).toBeUndefined();
+  });
+});
+
+describe("#217 CodeRabbit fixes: run-scoped tool operations (903)", () => {
+  test("the same toolCallId in two runs keeps two pending states; a decision in one run clears only its own", async () => {
+    const s = new FoldState();
+    const req = (runId: string): FoldEvent => ({ eventType: "tool.approval.requested", standing: "decision", runId, payload: { sessionId: "s1", toolCallId: "fc1", tool: "tool.bash" } });
+    await fold(s, [req("run-A"), req("run-B")]);
+    expect(s.operation("run-A:fc1")).toMatchObject({ pendingApproval: true });
+    expect(s.operation("run-B:fc1")).toMatchObject({ pendingApproval: true });
+    await fold(s, [{ eventType: "tool.approval.decided", standing: "decision", runId: "run-B", payload: { sessionId: "s1", toolCallId: "fc1", approved: true } }]);
+    expect(s.operation("run-B:fc1")).toMatchObject({ pendingApproval: false });
+    expect(s.operation("run-A:fc1")).toMatchObject({ pendingApproval: true });
+  });
+});
+
+describe("#217 CodeRabbit fixes: bounded fact retention (1166)", () => {
+  test("a Task row's stored facts stay bounded while verdict anchors (approval, settlement) survive", async () => {
+    const s = new FoldState();
+    await fold(s, [taskCreated(), approval(), runStarted(), evidence(), settlement()]);
+    expect(criterionOf(s.task()!).settled).toBe(true);
+    const bulk: FoldEvent[] = Array.from({ length: 250 }, (_, i) => ({
+      eventType: "workbench.evidence.recorded",
+      standing: "decision",
+      eventId: `bulk-${i}`,
+      payload: { entry: { id: `ev-bulk-${i}`, taskId: "T1", kind: "test", status: "pass", summary: `bulk ${i}`, criterionId: "ac-1", assertion: true } },
+    }));
+    await fold(s, bulk);
+    const row = s.task()!;
+    expect((row.facts ?? []).length).toBeLessThan(200);
+    expect(criterionOf(row).settled).toBe(true);
+    expect(row.approvedCriterion).toMatchObject({ criterionRevision: "rev-1" });
+    expect((row.facts ?? []).some((f) => f.eventType === "workbench.settlement.recorded")).toBe(true);
+  });
+});
+
+describe("#217 CodeRabbit fixes: surfaces (DoneLadder evidence rung + unavailable, 21/369)", () => {
+  test("the fold exposes evidenceRung separately from the Disposed rung", async () => {
+    const s = new FoldState();
+    await fold(s, [
+      taskCreated(), approval(), runStarted(), evidence(), settlement(),
+      { eventType: "workbench.review.decided", standing: "decision", payload: { taskId: "T1", decision: "accept" } },
+      settlement({ operationId: "op-2" }, { outcome: "failed", reasons: ["execution_failure"] }),
+    ]);
+    const row = s.task()!;
+    expect(row.rung).toBe("Disposed");
+    expect(row.evidenceRung).toBe("Observed");
+  });
+
+  test("DoneLadder marks Settled only from the evidence rung, Disposed from the disposition", () => {
+    const html = renderToStaticMarkup(createElement(DoneLadder, { rung: "Disposed", evidenceRung: "Observed", exit: { kind: "Failed", reason: "execution_failure" }, acceptedNotSettled: true }));
+    expect(html).toContain("✓ Observed");
+    expect(html).toContain("○ Verified");
+    expect(html).toContain("○ Settled");
+    expect(html).toContain("✓ Disposed");
+    expect(html).toContain("accepted, not settled");
+  });
+
+  test("DoneLadder unavailable state is distinct from a loaded row with no rung", () => {
+    const unavailable = renderToStaticMarkup(createElement(DoneLadder, { unavailable: true }));
+    expect(unavailable).toContain("Outcome unavailable");
+    expect(unavailable).not.toContain("○ Proposed");
+    const empty = renderToStaticMarkup(createElement(DoneLadder, {}));
+    expect(empty).toContain("○ Proposed");
+  });
+});

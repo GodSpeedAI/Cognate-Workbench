@@ -3,22 +3,42 @@
  * fold — the highest rung established by an attributed record, the exit standing
  * beside it (if any), the basis refs behind it, and the human-disposition override
  * label. Props are the fold's row fields, never a client-computed level.
+ *
+ * Evidence stages are marked from `evidenceRung` (the fold's evidence progress),
+ * while the Disposed stage is marked from the disposition `rung` alone: an unsettled
+ * acceptance must never render Verified/Settled as reached. When no outcome row has
+ * loaded yet, `unavailable` renders an explicit unavailable state instead of looking
+ * like a loaded row with no progress.
  */
 
 import type { OutcomeExit, OutcomeRung } from "../../workbench/outcomeProjection.ts";
 
 export interface DoneLadderProps {
   readonly rung?: OutcomeRung;
+  /** Evidence progress before the disposition overlay; defaults to `rung` for callers
+   *  that pass a single undifferentiated rung. */
+  readonly evidenceRung?: OutcomeRung;
   readonly exit?: OutcomeExit;
   readonly basis?: string;
   /** True when a human accepted while a required criterion is below Settled. */
   readonly acceptedNotSettled?: boolean;
+  /** True when no outcome row has loaded: render unavailable, not an empty ladder. */
+  readonly unavailable?: boolean;
 }
 
 const STAGES: readonly OutcomeRung[] = ["Proposed", "Authorised", "Attempted", "Observed", "Verified", "Settled", "Disposed"];
+const DISPOSED_INDEX = STAGES.indexOf("Disposed");
 
-export function DoneLadder({ rung, exit, basis, acceptedNotSettled }: DoneLadderProps) {
-  const reachedIndex = rung === undefined ? -1 : STAGES.indexOf(rung);
+export function DoneLadder({ rung, evidenceRung, exit, basis, acceptedNotSettled, unavailable }: DoneLadderProps) {
+  if (unavailable) {
+    return (
+      <div className="wb-doneLadder">
+        <p className="wb-muted wb-doneLadder-unavailable">Outcome unavailable — the ladder has not loaded yet.</p>
+      </div>
+    );
+  }
+  const evidenceIndex = evidenceRung !== undefined ? STAGES.indexOf(evidenceRung) : rung === undefined ? -1 : STAGES.indexOf(rung);
+  const disposedReached = rung === "Disposed";
 
   return (
     <div className="wb-doneLadder">
@@ -27,8 +47,8 @@ export function DoneLadder({ rung, exit, basis, acceptedNotSettled }: DoneLadder
         className="wb-doneLadder-stages"
       >
         {STAGES.map((stage, index) => {
-          const isReached = index <= reachedIndex;
-          const isHighest = index === reachedIndex;
+          const isReached = index === DISPOSED_INDEX ? disposedReached : index <= evidenceIndex;
+          const isHighest = disposedReached ? index === DISPOSED_INDEX : index === evidenceIndex;
 
           return (
             <li key={stage} className="wb-doneLadder-stage">
