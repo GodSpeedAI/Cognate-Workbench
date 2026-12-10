@@ -33,6 +33,43 @@ export function establishmentOutcome(standing: string | undefined): Establishmen
   return "refuse";
 }
 
+/**
+ * SLP vertical, check (b): the runtime's recorded `event.establish` decision, consumed — never invented here.
+ *
+ * In Cognate 0.16 the append seam encodes that decision in `standing` itself (`decision` = establishment
+ * allowed, `claim` = refused, `enforcement` = runtime-origin, `legacy` = no decision was made). A runtime that
+ * records the decision explicitly in event metadata (the runtime-admission release in flight) must also be
+ * honoured: an explicit recorded refusal blocks establishment even when standing alone would pass check (a).
+ * Absence of any such field falls back to the 0.16 encoding above — this rule creates no second authorization
+ * system and grants nothing the runtime did not record.
+ */
+const RECORDED_ESTABLISH_KEYS = ["establish", "eventEstablish", "establishment", "establishDecision"] as const;
+
+export function recordedEstablishmentDenies(event: StoredEvent): boolean {
+  const metadata = (event.metadata ?? {}) as { readonly [key: string]: unknown };
+  if (metadata["establishAllowed"] === false) return true;
+  for (const key of RECORDED_ESTABLISH_KEYS) {
+    const value = metadata[key];
+    if (value === false || value === "refused" || value === "refuse" || value === "deny" || value === "claim") return true;
+    if (value !== null && typeof value === "object") {
+      const record = value as { readonly allow?: unknown; readonly allowed?: unknown; readonly decision?: unknown };
+      if (record.allow === false || record.allowed === false) return true;
+      if (record.decision === "refused" || record.decision === "refuse" || record.decision === "deny" || record.decision === "claim") return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Both checks for the strict (authority-critical vertical) registrations: (a) standing is `decision` or
+ * `enforcement` — `claim`, `legacy` and `undefined` fail closed; and (b) no recorded establishment refusal
+ * contradicts it. Non-strict registrations keep the fold-and-mark `legacy` rule below.
+ */
+export function strictEstablishmentPermits(event: StoredEvent, standing: string | undefined): boolean {
+  if (establishmentOutcome(standing) !== "establish") return false;
+  return !recordedEstablishmentDenies(event);
+}
+
 /** The counter row for a community of non-establishing (or legacy) events, so a refusal is evidence, not a gap. */
 export const provenanceKey = (outcome: EstablishmentOutcome, tenant: string, eventType: string): string =>
   `provenance:${outcome}:${tenant}:${eventType}`;
@@ -66,16 +103,28 @@ export const declaredEstablishingTypes = (projection: Projection): readonly stri
  * permits it. Types the projection consumes but does not declare authoritative pass through untouched, so a
  * projection that folds incidental state is not forced to withhold it.
  */
+export interface EstablishmentOptions {
+  /** Refuse `legacy` too (both-checks): only recorded `decision`/`enforcement` with no recorded establishment
+   *  refusal may establish. Used by the `session-task-bindings` vertical; other projections keep legacy folds. */
+  readonly strictAuthority?: boolean;
+  /** Digest of the establishing-producer policy table, composed into the version so a table change rebuilds. */
+  readonly policyDigest?: string;
+}
+
 export function withEstablishmentAuthority(
   projection: Projection,
   establishes: readonly string[],
+  options: EstablishmentOptions = {},
 ): Projection {
   const authoritative = new Set(establishes);
   const governed: Projection = {
     name: projection.name,
-    version: `${projection.version}+${RULE_VERSION}`,
+    version: `${projection.version}+${RULE_VERSION}${options.policyDigest ? `+pol-${options.policyDigest}` : ""}`,
     async apply(event: StoredEvent, state: { get(key: string): Json | undefined }, standing?: string) {
       if (!authoritative.has(event.eventType)) return projection.apply(event, state, standing as never);
+      if (options.strictAuthority && !strictEstablishmentPermits(event, standing)) {
+        return [bump(state, provenanceKey("refuse", event.tenant, event.eventType), standing)];
+      }
       const outcome = establishmentOutcome(standing);
       if (outcome === "refuse") return [bump(state, provenanceKey("refuse", event.tenant, event.eventType), standing)];
       const applied = await projection.apply(event, state, standing as never);

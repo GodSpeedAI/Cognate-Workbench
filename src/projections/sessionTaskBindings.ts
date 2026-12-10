@@ -22,7 +22,12 @@ export const sessionTaskBindingsProjection: Projection = {
   // 1.2.0: the standing rule moved to the shared seam (`withEstablishmentAuthority`), and a `legacy` event now folds
   // its row again so an app upgraded onto enforcement keeps the bindings written before it — marked as legacy
   // provenance, satisfying no predicate. A 1.1.0 checkpoint applied a different rule, so it must be rebuilt.
-  version: "1.2.0",
+  // 1.3.0 (SLP vertical, both-checks): this projection is registered strict — an event establishes a binding row
+  // only when its standing is `decision`/`enforcement` AND no recorded `event.establish` refusal contradicts it.
+  // `legacy` is refused (counted), not folded: a governed host refuses to start unenforced, so no new legacy
+  // bindings arise there, and history written before enforcement carries no establishment decision to trust.
+  // A 1.2.0 checkpoint folded legacy rows, so it must be rebuilt under the strict rule.
+  version: "1.3.0",
   apply(event, state) {
     if (event.eventType !== "session.task.bound") return [];
     const payload = event.payload as { readonly sessionId: string; readonly workspaceId: string; readonly taskId: string | null };

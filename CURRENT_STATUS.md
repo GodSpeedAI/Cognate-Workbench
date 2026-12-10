@@ -1,22 +1,24 @@
 # Current status
 
-**Status revision:** 88
+**Status revision:** 89
 
-**Stage:** SLP row 8: binding-and-moving guard (slp/binding-moving-guard)
+**Stage:** SLP vertical: session-task-bindings both-checks (standing + recorded establishment)
 
-**Summary:** SLP design row 8 (default 8): session.task.bind and task.move now carry the D26-shaped operator guard inside their handlers — refused (and recorded as authority.decision.recorded through the agent.config seam) from inside any run, including the user-kind masquerade; the direct operator still binds, rebinds, detaches and moves. The audit of every equivalent authority-changing path extended the same guard to task.create (session-scoped create also binds), task.contract.update (authority scopes), settings.change* (spending/containment/permission ceilings), workspace.select (world choice), execution.world.connect/disconnect, model.configure, and git.checkout.* (was an unrecorded local check; now the shared recorded guard). session.harness.bind was already guarded but recorded its refusal through a ctx.emit cast the 0.16.0 kernel never injects — now recorded through the agent.config seam. Policy layer: the governing-context set in server.ts gained the same capabilities as an outright agent-kind refusal. Excluded with reasons: session.create (identity only, no binding/authority), task.criterion.approve (already guarded), harness.turn.advance (run-internal by construction), skill.bind (no governing-context effect).
+**Summary:** session-task-bindings now establishes a row only when (a) standing is decision/enforcement — claim, legacy and undefined are refused and counted — and (b) no recorded event.establish refusal contradicts it. The strict rule is scoped to this projection via withEstablishmentAuthority options; other projections keep the fold-and-mark legacy rule. Projection version bumps 1.2.0 -> 1.3.0 and carries +pol-<digest> of ESTABLISHING_PRODUCERS, so a producer-table change rebuilds it. The boot admission check is extracted as assertEventAuthorityEnforced (refuse unless runtime.eventAuthority === enforce) and proven directly. Behavioural proof over the real append seam: agent.coding emitting session.task.bound persists as a claim and establishes nothing; agent.config still binds; a direct store commit with no standing establishes nothing; live fold, catch-up, retry, replay and rebuild agree; the raw ungoverned projection surface folds unchanged.
 
 **Verified:**
 
 - `bun run typecheck: exit 0`
-- `test/slp-binding-moving-guard.test.ts (new, TDD): 22 pass locally — agent-originated bind incl. taskId:null detach refused+recorded, agent-originated move refused+recorded, rebind-widening refused, user-kind-in-run refused, operator bind/rebind/detach/move succeed, every audited equivalent path refused+recorded from inside a run, policy outright refusal, boot-level agent refusal + operator flows`
-- Adjacent local: slp-authority + J-WB-task-contract + J-TASK-session-scope.red + J-SET-settings + J-CFG-model-provider: 53 pass; J-CHECKOUT-lifecycle + J-HARNESS-session + SLP-containment-conformance: 15 pass, 1 skip
-- Remote worker (rb.sh): 89 pass, 2 fail — both failures are `aimock (llmock) did not report a port in time` (worker env), reproduced in isolation on the worker; the same two tests pass locally
+- `bun test test/slp-authority.test.ts test/slp-session-bindings-vertical.test.ts: 50 pass, 0 fail`
+- `bun test test/J-TASK-session-scope.red.test.ts: 5 pass, 0 fail (full-app legitimate binding still folds)`
+- `bun test test/criterion-authority.test.ts test/workbench-contract.test.ts: 19 pass; test/J-WB-task-contract.test.ts test/J-AUTH-REBIND.test.ts test/cognitive-bindings.test.ts: 5 pass`
+- `npm view @godspeedai/cognate-runtime-bun version: 0.16.0 (PR #123 admission release not yet published; pin bump deferred, see DEBT.md)`
 
 **Limits:**
 
-- Full `just verify` / `bun test` not run to completion: environment-dependent suites (aimock-based journeys) are NOT_RUN on the worker and the local full suite is long; adjacent suites covering every touched handler were run locally and remotely instead.
-- Refusal recording from inside a run now goes through a fire-and-forget agent.config recording run (the 0.16.0 kernel injects no ctx.emit into handler contexts); a recording failure never masks the unconditional refusal.
-- Cognate deps remain pinned 0.16.0; no pin bump needed (HandlerContext in 0.16.0 has no emit member — noted in code).
+- Full bun test not run locally; remote verification via rb.sh submitted after commit.
+- Cognate pins stay at 0.16.0 until the runtime-admission release publishes; in 0.16 the establish decision is encoded in standing, and an explicit recorded refusal in metadata is honoured when present.
+- Policy digest is composed into session-task-bindings only (this vertical); extending +pol- to every wrapped projection is deferred.
+- PostgreSQL/E2E-env suites NOT_RUN here; J-TASK full-app suite ran on the default local store.
 
-**Next:** Merge review: the row-8 guard plus the audited equivalents; then the SLP authority-conservation gate (design req 4) decides what an unbound delegated run is given.
+**Next:** Bump Cognate pins when PR #123 publishes and align recordedEstablishmentDenies with its metadata shape; consider strictAuthority + policy digest for the remaining wrapped projections.

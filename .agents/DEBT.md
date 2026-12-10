@@ -202,3 +202,12 @@ explicit configuration (T7); no production-hardened multi-user closure is claime
 - Evidence: `manifestOf` in src/capabilities/cognitive.ts; the limit is stated in docs/reference/terminology-implementation.md (Execution Manifest).
 - Confidence: high
 - Closure: hash the real values: the model digest the server records at boot, a canonical digest of the effective policy, and an environment digest (world kind plus the facts the verification depends on, such as runtime and tool versions). Needs a test that changing each input changes `worldHash`, and a note on how existing stored hashes are treated; size M.
+
+### SLP vertical: Cognate pin bump and explicit establishment record still pending upstream
+
+- Date: 2026-12-09
+- Location: package.json (`@godspeedai/cognate-*` pinned 0.16.0); `src/workbench/establishment.ts` (`recordedEstablishmentDenies`).
+- Debt: The Cognate runtime-admission release (PR #123) is not yet on npm (verified 2026-12-09: `npm view @godspeedai/cognate-runtime-bun version` = 0.16.0), so the Workbench pin stays at 0.16.0. In 0.16 the append seam encodes the `event.establish` decision in `standing` itself; the vertical consumes that encoding and also honours an explicit recorded establishment refusal in event metadata if present, but the upstream record shape is not yet published to pin against.
+- Evidence: npm view output above; `node_modules/@godspeedai/cognate-runtime-bun/src/executor.ts:164-172` (standing derived from establish decision, no separate recorded field).
+- Confidence: high
+- Closure: When the admission release publishes, bump every `@godspeedai/cognate-*` pin and override together, align `recordedEstablishmentDenies` with the published metadata shape, and re-run `test/slp-session-bindings-vertical.test.ts`; size S.

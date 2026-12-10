@@ -1,7 +1,7 @@
 // Single Bun process: runtime + Connect RuntimeService + bundled React UI + CSS.
 // See docs/explanation/why-single-bun-process.md for why this is a hand-composed
 // `createRuntime` rather than `createHarness`.
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -634,6 +634,27 @@ export const UNPRODUCED_EVENT_TYPES: ReadonlySet<string> = new Set([
 export const ESTABLISHING_EVENT_TYPES: ReadonlySet<string> = new Set(Object.keys(ESTABLISHING_PRODUCERS));
 
 /**
+ * SLP: digest of the establishing-producer table, composed into the `session-task-bindings` projection version
+ * so a change to who may establish rebuilds that projection instead of letting old rows stand under new rules
+ * (design constraint 4: a projection's version includes the policy digest). Canonical: types and producers
+ * sorted, so table ordering in source cannot churn the digest.
+ */
+export function establishingPolicyDigest(table: Readonly<Record<string, readonly string[]>> = ESTABLISHING_PRODUCERS): string {
+  const canonical = Object.keys(table).sort().map((type) => `${type}=${[...table[type]!].sort().join(",")}`).join("\n");
+  return createHash("sha256").update(canonical).digest("hex").slice(0, 16);
+}
+
+/**
+ * SLP admission: refuse to start unless the runtime reports `eventAuthority === "enforce"`. Exported so the
+ * refusal is proven directly, not only inferred from a successful boot elsewhere.
+ */
+export function assertEventAuthorityEnforced(runtime: { readonly eventAuthority: string }): void {
+  if (runtime.eventAuthority !== "enforce") {
+    throw new Error(`producer authority over events is required: runtime reports eventAuthority=${runtime.eventAuthority}`);
+  }
+}
+
+/**
  * SLP: the projections whose state is authority-critical, declared beside their registration. `withEstablishmentAuthority`
  * applies the standing rule once per projection, so the check is not copied into each `apply`. A projection added to
  * `PROJECTION_REGISTRY` without being wrapped (or without an entry in `NON_AUTHORITATIVE_PROJECTIONS`) fails the
@@ -650,7 +671,9 @@ export const PROJECTION_REGISTRY: readonly { readonly projection: Projection; re
   { projection: cognitiveProjection, public: true },
   { projection: withEstablishmentAuthority(executionWorldsProjection, ["execution.world.connected", "execution.world.disconnected"]), public: true },
   { projection: sessionsProjection, public: true },
-  { projection: withEstablishmentAuthority(sessionTaskBindingsProjection, ["session.task.bound"]), public: true },
+  // SLP vertical: strict both-checks (standing + recorded establishment decision; legacy refused) and the
+  // policy digest in the version, so a producer-table change rebuilds this projection.
+  { projection: withEstablishmentAuthority(sessionTaskBindingsProjection, ["session.task.bound"], { strictAuthority: true, policyDigest: establishingPolicyDigest() }), public: true },
   { projection: withEstablishmentAuthority(sessionAssignmentBindingsProjection, ["run.started"]), public: true },
   { projection: withEstablishmentAuthority(sessionHarnessBindingsProjection, ["session.harness.bound", "harness.session.recorded"]), public: true },
   { projection: withEstablishmentAuthority(taskCheckoutBindingsProjection, ["workbench.checkout.bound", "workbench.checkout.removed"]), public: true },
@@ -1359,9 +1382,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   // SLP admission: a governed host must not run unenforced, because every event it records would then be a `legacy`
   // record with no authority context and the projections that depend on establishment would refuse everything while
   // the app still looked healthy. Refuse to start instead, naming what is wrong.
-  if (runtime.eventAuthority !== "enforce") {
-    throw new Error(`producer authority over events is required: runtime reports eventAuthority=${runtime.eventAuthority}`);
-  }
+  assertEventAuthorityEnforced(runtime);
   runtimeRef = runtime;
   // T4a: read committed exclusions before the server can accept a bundle mount.
   const safeMode = new SafeModeController(runtime.store, LOCAL_OPERATOR.tenant, await readBootExclusion(runtime.store, []), []);
