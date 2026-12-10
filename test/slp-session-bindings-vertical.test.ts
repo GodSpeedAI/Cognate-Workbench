@@ -154,7 +154,7 @@ describe("SLP vertical: every session.task.bound writer goes through append, non
     walk(dir);
     const naming = files
       .filter((f) => readFileSync(f, "utf8").includes("session.task.bound"))
-      .map((f) => f.slice(dir.length + 1))
+      .map((f) => f.slice(dir.length + 1).split(/[\\/]/).join("/"))
       .sort();
     expect(naming).toEqual([
       "agents/agentConfig.ts",
