@@ -315,10 +315,18 @@ export function materialPinnedRef(
   projectionVersion: string = TASK_OUTCOMES_PROJECTION_VERSION,
 ): SemanticRef | undefined {
   if (!material?.identity || !material?.revision) return undefined;
+  // Render-time minting must never throw (PR69): any doubt — including an environment without
+  // the digest primitives — omits the ref rather than crashing the view (R-220-1 conservatism).
+  let digest: string;
+  try {
+    digest = materialDigestOf(material);
+  } catch {
+    return undefined;
+  }
   return {
     namespace: PINNED_REF_NAMESPACE,
     id: `material:${material.identity}`,
-    source: { uri: `workbench://material/${material.identity}`, digest: materialDigestOf(material) },
+    source: { uri: `workbench://material/${material.identity}`, digest },
     projectionVersion,
     materialKind: "material",
     materialId: material.identity,
@@ -690,6 +698,10 @@ export interface ConversationRecord {
   readonly receiptRef?: string;
   readonly ledgerEntry?: string;
   readonly revision?: string;
+  /** PR69: recorded why-lookup explanation fields, preserved from the allowlisted result so the
+   *  inspector renders the lookup snapshot itself (not an unrelated reason-less fact). */
+  readonly reasons?: readonly string[];
+  readonly unsettledReason?: string;
   readonly approved?: boolean;
   readonly exitKind?: string;
   readonly exitReason?: string;
@@ -869,7 +881,9 @@ export function reduceConversation(
     ...(str(decision.outcome) ?? str(p.outcome) ? { outcome: str(decision.outcome) ?? str(p.outcome) } : {}),
     ...(str(p.criterionBasis) ? { criterionBasis: str(p.criterionBasis) } : {}),
     ...(p.final === true ? { final: true } : {}),
-    ...(str(p.reason) ? { reason: str(p.reason) } : {}),
+    ...(str(p.reason) ?? str(obj(p.result).reason) ?? str(obj(p.result).unsettledReason) ? { reason: (str(p.reason) ?? str(obj(p.result).reason) ?? str(obj(p.result).unsettledReason))! } : {}),
+    ...(Array.isArray(obj(p.result).reasons) && (obj(p.result).reasons as unknown[]).length > 0 ? { reasons: (obj(p.result).reasons as unknown[]).filter((r): r is string => typeof r === "string") } : {}),
+    ...(str(obj(p.result).unsettledReason) ? { unsettledReason: str(obj(p.result).unsettledReason) } : {}),
     ...(typeof p.exitCode === "number" ? { exitCode: p.exitCode } : {}),
     ...(str(p.targetDigest) ? { targetDigest: str(p.targetDigest) } : {}),
     // #220 lookup attribution + allowlisted result subset (payload.result only — never raw bytes)

@@ -9,6 +9,8 @@
 // arrive as a communication-class record, never inside this governed result).
 import { describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
 import { readSurface } from "@godspeedai/cognate-ui-astryx";
 import { jcsNfcSha256 } from "../src/cognitive/canonical.ts";
@@ -25,7 +27,8 @@ import {
 } from "../src/workbench/conversationProjection.ts";
 import { SharedSurface } from "../src/ui/SharedSurface.tsx";
 import { ConversationTimeline } from "../src/ui/ConversationTimeline.tsx";
-import { Composer, WhyDetailPanel } from "../src/ui/App.tsx";
+import { Composer, WhyDetailPanel, whyCompletionApplies } from "../src/ui/App.tsx";
+import { materialDigestOf } from "../src/workbench/conversationProjection.ts";
 import { WORKBENCH_EVENTS } from "../src/workbench/types.ts";
 import { buildPolicy } from "../src/server.ts";
 import {
@@ -132,6 +135,21 @@ describe("#220 pinned reference minting (R-220-1/R-220-2)", () => {
     expect(materialPinnedRef(undefined)).toBeUndefined();
   });
 
+  test("PR69: material digest is browser-safe (no Node Buffer global) and byte-identical", () => {
+    const golden = "5ff21b4b20e8e0a3e872bcc5d3d5bd6b7dc854db720903d960413fb0a5b932ff";
+    expect(materialDigestOf({ identity: "material:config.json", revision: "rev-9" })).toBe(golden);
+    const g = globalThis as unknown as { Buffer?: unknown };
+    const saved = g.Buffer;
+    try {
+      g.Buffer = undefined;
+      const ref = materialPinnedRef({ identity: "material:config.json", revision: "rev-9" });
+      expect(ref?.source.digest).toBe(golden);
+      expect(jcsNfcSha256({ identity: "material:config.json", revision: "rev-9" })).toBe(golden);
+    } finally {
+      g.Buffer = saved;
+    }
+  });
+
   test("settled surface carries populated references and passes readSurface; unsettled too", () => {
     const env = criterionSurface({ taskId: "task-1", criterion: criterion(), approvedCriterion: approvedView });
     expect(env.references.map((r) => r.id)).toEqual([
@@ -200,6 +218,41 @@ describe("#220 outcome fold carries observationDigest + basis (R-220-2)", () => 
     expect(env.references).toHaveLength(3);
     expect(readSurface(env).status).toBe("ok");
   });
+
+  test("PR69: latest agreeing observation wins over the earlier pending fact for the same observation", () => {
+    const store = new Map<string, unknown>();
+    const get = (k: string) => store.get(k);
+    const put = (t: string, p: unknown, id: string, pos: number) => {
+      for (const w of reduceOutcome(t, p, {}, "decision", { eventId: id, position: pos }, get)) store.set(w.key, w.value);
+    };
+    put("workbench.task.criterion.approved", { taskId: "T1", ...approvedView }, "ap1", 1);
+    // pending first (orchestrator records pending before completed, same observation id, no repo/digest)
+    put("workbench.settlement.evidence", {
+      path: "criterion", taskId: "T1", criterionId: "crit:ac-1", criterionRevision: "rev-1",
+      attemptId: ATT, invocationId: INV, observationId: OBS, runId: "run-why-1",
+      sxr: { status: "pending", qualified: false, observationId: OBS },
+    }, "ev-pending", 2);
+    put("workbench.settlement.evidence", {
+      path: "criterion", taskId: "T1", criterionId: "crit:ac-1", criterionRevision: "rev-1",
+      attemptId: ATT, invocationId: INV, observationId: OBS, runId: "run-why-1",
+      candidateFingerprint: DIGEST_C, showingEligible: true,
+      sxr: { status: "accepted", qualified: true, observationId: OBS, repoId: "repo-why-1" },
+      materialUnderTest: { identity: "material:config.json", revision: "rev-9" },
+    }, "ev-done", 3);
+    put("workbench.settlement.recorded", {
+      taskId: "T1", criterionId: "crit:ac-1", criterionRevision: "rev-1", approvalRef: "approval:why-1",
+      attemptId: ATT, invocationId: INV, observationId: OBS, operationId: OP, capability: "tool.edit",
+      status: "settled", final: true, settlementScope: "governed", criterionBasis: "sea-decision",
+      materialUnderTest: { identity: "material:config.json", revision: "rev-9" },
+      criterionDecision: { outcome: "accepted", reasons: ["ok"], attempt_id: ATT, observation: { identity: OBS } },
+    }, "rec1", 4);
+    const row = store.get("outcome/task/T1") as TaskOutcomeRow;
+    const crit = row.criteria.find((c) => c.criterionId === "ac-1")!;
+    expect(crit.basis.observationDigest).toBe(DIGEST_C);
+    expect(crit.basis.repoId).toBe("repo-why-1");
+    const env = criterionSurface({ taskId: "T1", criterion: crit, approvedCriterion: row.approvedCriterion });
+    expect(env.references.map((r) => r.materialKind)).toContain("observation");
+  });
 });
 
 // ------------------------------------------------------------------ conversation fold
@@ -234,6 +287,21 @@ describe("#220 conversation classification + retention for lookup records (R-220
     }
     const flooded = store.get(`conversation/session/${SESSION}`) as { records: ConversationRecord[] };
     expect(flooded.records.some((r) => r.eventId === "lk1")).toBe(true);
+  });
+
+  test("PR69: recorded lookup snapshot preserves result reason/reasons/unsettledReason", () => {
+    const payload = {
+      ...lookupPayload,
+      result: { criterionId: "ac-1", status: "unsettled", settled: false, revision: "rev-1", reason: "missing_containment_showing: no eligible showing", reasons: ["missing_containment_showing"], unsettledReason: "missing_containment_showing: no eligible showing" },
+    };
+    const store = new Map<string, unknown>();
+    const get = (k: string) => store.get(k);
+    for (const w of reduceConversation("workbench.evidence.lookup.recorded", payload, {}, "decision", { eventId: "lk2", position: 60, correlationId: `session:${SESSION}` }, get)) store.set(w.key, w.value);
+    const row = store.get(`conversation/session/${SESSION}`) as { records: ConversationRecord[] };
+    const rec = row.records.find((r) => r.eventId === "lk2")!;
+    expect(rec.reason).toContain("missing_containment_showing");
+    expect(rec.reasons).toEqual(["missing_containment_showing"]);
+    expect(rec.unsettledReason).toContain("missing_containment_showing");
   });
 
   test("determination: no narration in the lookup record; interpretation boundary (AC7)", () => {
@@ -323,6 +391,38 @@ describe("#220 UI: Why button gate, composer chip, inspector branch", () => {
     expect(html).toContain("showing-why-1");
     expect(html).toContain("ledger-why-1");
     expect(html).toContain("rev-1");
+  });
+
+  test("PR69: WhyDetailPanel renders the recorded lookup snapshot, not a reason-less evidence fact", () => {
+    const record = {
+      lookupId: "lookup-unsettled-1", actorId: "operator", sessionId: SESSION, taskId: "task-1", criterionId: "ac-1",
+      attemptId: ATT, invocationId: INV, observationId: OBS, status: "unsettled",
+      unsettledReason: "missing_containment_showing: no eligible showing",
+      reasons: ["missing_containment_showing"],
+      summary: "why ac-1 unsettled by operator",
+    } as never;
+    // an evidence fact sharing the observation id (what pickBasisDetail returns first) carries no reason
+    const fact = { observationId: OBS, attemptId: ATT, sxrStatus: "accepted" } as never;
+    const html = renderToStaticMarkup(<WhyDetailPanel detail={{ lookupId: "lookup-unsettled-1" }} record={record} fact={fact} />);
+    expect(html).toContain("missing_containment_showing");
+    expect(html).toContain("no eligible showing");
+  });
+
+  test("PR69: why completion applies only to its own lookup in its originating session", () => {
+    expect(whyCompletionApplies("lk-1", "lk-1", "s-A", "s-A")).toBe(true);
+    expect(whyCompletionApplies("lk-2", "lk-1", "s-A", "s-A")).toBe(false); // older request cannot overwrite newer
+    expect(whyCompletionApplies("lk-1", "lk-1", "s-A", "s-B")).toBe(false); // session switched away
+    expect(whyCompletionApplies(undefined, "lk-1", "s-A", "s-A")).toBe(false);
+    expect(whyCompletionApplies("lk-1", "lk-1", undefined, "s-B")).toBe(true);
+  });
+
+  test("PR69: openSession and openSubagent clear Why state (source seams)", () => {
+    const src = readFileSync(join(import.meta.dir, "..", "src/ui/App.tsx"), "utf8");
+    const openSession = src.slice(src.indexOf("const openSession"), src.indexOf("const openSession") + 2600);
+    expect(openSession).toContain("setPinnedEvidence(undefined)");
+    expect(openSession).toContain("setWhyDetail(undefined)");
+    const openSubagent = src.slice(src.indexOf("const openSubagent"), src.indexOf("const openSubagent") + 600);
+    expect(openSubagent).toContain("setWhyDetail(undefined)");
   });
 });
 
@@ -495,6 +595,16 @@ describe("#220 live governed evidence.why (booted app)", () => {
         expect(String(bad.reason)).toMatch(/does not agree|no recorded/i);
         expect(await lookupEvents(app)).toHaveLength(3);
 
+        // PR69: a criterion ref carrying a stale source.digest (criterion refs carry the digest in
+        // source, not selector) is rejected and records nothing — never silently re-pinned
+        const staleDigest = (await inv(client, "evidence.why", {
+          ...whyInput, lookupId: "lookup-stale-digest",
+          ref: { namespace: "cognate-workbench", id: `criterion:${taskId}:ac-1`, source: { uri: `workbench://task/${taskId}/criterion-approved`, digest: "b".repeat(64) }, projectionVersion: "1.0.0", materialKind: "criterion", materialId: "ac-1", selector: { mode: "pinned", revision: "rev-1" } },
+        })) as Record<string, unknown>;
+        expect(staleDigest.matched).toBe(false);
+        expect(String(staleDigest.reason)).toMatch(/digest/);
+        expect(await lookupEvents(app)).toHaveLength(3);
+
         // denied: system invoke reaches the handler guard -> structured denied + durable decision w/ session+task
         const denied = (await app.runtime.service.invoke(SYSTEM, {
           capability: "evidence.why",
@@ -552,6 +662,124 @@ describe("#220 live governed evidence.why (booted app)", () => {
         expect(refs.some((r) => r.materialKind === "observation")).toBe(false);
         expect(JSON.stringify(result)).toMatch(/digest unavailable/i);
         expect(await lookupEvents(app)).toHaveLength(1);
+        // PR69: the recorded snapshot carries the unsettled explanation into the conversation row
+        await waitUntil("unsettled lookup conversation row", async () => {
+          const rows = (await app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "conversation" })).rows;
+          const row = rows.find((r) => r.key === `conversation/session/${SESSION}`)?.value as { records?: ConversationRecord[] } | undefined;
+          const rec = row?.records?.find((r) => r.lookupId === "lookup-unsettled-1");
+          return rec && String(rec.unsettledReason ?? rec.reason).includes("missing_containment_showing") ? true : undefined;
+        });
+      } finally {
+        await app.stop();
+      }
+    });
+  }, 120000);
+
+  test("PR69: selected attempt state wins — no substitution of another attempt's settlement (either direction)", async () => {
+    await withTempHome(async (home) => {
+      const { app, client } = await bootApp(home);
+      try {
+        const { workspaceId } = await seedWorkspaceOnly(client, home);
+        const taskId = await createTask(app, client, workspaceId, "why attempts", ONE_CRITERION(workspaceId));
+        const approved = (await inv(client, "task.criterion.approve", {
+          taskId, criterionId: "ac-1", requirementSource: "issue:220",
+          instrument: { identity: "instrument:json-check", revision: "rev-1", executable: "bun", controlledInputs: ["test"], materialUnderTest: { identity: "material:report.html", revision: "rev-1" } },
+        })) as unknown as { approvalRef: string; digest: string };
+        // Attempt A settles.
+        await inject(app, taskId, approved.approvalRef, approved.digest, { settled: true, tag: "sel-a" });
+        // Attempt C records evidence only (no settlement yet) — its lookup must not borrow A's settlement.
+        const { AGENT_CONFIG } = await import("../src/agents/agentConfig.ts");
+        await app.runtime.service.startRun(SYSTEM, {
+          agent: AGENT_CONFIG,
+          input: { kind: "workbench.recorded", events: [{
+            type: "workbench.settlement.evidence",
+            payload: {
+              path: "criterion", taskId, criterionId: "crit:ac-1", criterionRevision: "rev-1",
+              attemptId: "att-sel-c", invocationId: "inv-sel-c", observationId: "obs-sel-c", runId: "run-sel-c", sessionId: SESSION,
+              exitCode: 0, timedOut: false, showingId: "showing-sel-c", showingEligible: true,
+              sxr: { status: "pending", qualified: false, observationId: "obs-sel-c", repoId: "repo-sel-c" },
+              materialUnderTest: { identity: "material:report.html", revision: "rev-1" },
+            },
+          }] },
+          idempotencyKey: randomUUID(),
+        } as never);
+        const outC = (await inv(client, "evidence.why", {
+          lookupId: "lookup-sel-c", taskId, criterionId: "ac-1",
+          attemptId: "att-sel-c", invocationId: "inv-sel-c", observationId: "obs-sel-c", sessionId: SESSION,
+        })) as Record<string, unknown>;
+        const resultC = (outC.result ?? {}) as Record<string, unknown>;
+        expect(resultC.settled).toBe(false);
+        expect(resultC.status).not.toBe("settled");
+        expect(resultC.outcome).not.toBe("accepted");
+        expect(resultC.receiptRef).toBeUndefined();
+
+        // Attempt B then records an unsettled (sea-none) settlement — the current criterion state.
+        await inject(app, taskId, approved.approvalRef, approved.digest, { settled: false, tag: "sel-b" });
+        // Lookup for A still reports A's settled measurement, untouched by B's current state.
+        const outA = (await inv(client, "evidence.why", {
+          lookupId: "lookup-sel-a", taskId, criterionId: "ac-1",
+          attemptId: "att-sel-a", invocationId: "inv-sel-a", observationId: "obs-sel-a", operationId: "op-sel-a", sessionId: SESSION,
+        })) as Record<string, unknown>;
+        const resultA = outA.result as Record<string, unknown>;
+        expect(resultA.settled).toBe(true);
+        expect(resultA.outcome).toBe("accepted");
+        expect(resultA.receiptRef).toBe("ledger-why-1");
+        expect(resultA.unsettledReason).toBeUndefined();
+        expect(JSON.stringify(resultA)).not.toContain("missing_containment_showing");
+        // Lookup for B reports B's unsettled reason, with no A receipt.
+        const outB = (await inv(client, "evidence.why", {
+          lookupId: "lookup-sel-b", taskId, criterionId: "ac-1",
+          attemptId: "att-sel-b", invocationId: "inv-sel-b", observationId: "obs-sel-b", operationId: "op-sel-b", sessionId: SESSION,
+        })) as Record<string, unknown>;
+        const resultB = outB.result as Record<string, unknown>;
+        expect(resultB.settled).toBe(false);
+        expect(String(resultB.reason ?? resultB.unsettledReason)).toMatch(/missing_containment_showing/);
+        expect(resultB.receiptRef).toBeUndefined();
+      } finally {
+        await app.stop();
+      }
+    });
+  }, 120000);
+
+  test("PR69: legacy-standing settlement never produces settled=true (operation-only lookup, no outcome row)", async () => {
+    await withTempHome(async (home) => {
+      const { app, client } = await bootApp(home);
+      try {
+        await seedWorkspaceOnly(client, home);
+        const ev = (eventType: string, payload: Record<string, unknown>) => ({
+          eventType, schemaVersion: 1, occurredAt: "2026-12-10T00:00:00Z", tenant: "local",
+          correlationId: `session:${SESSION}`, causationId: null, runId: "run-legacy-1", scopeId: SESSION,
+          payload, metadata: { standing: "legacy" },
+        });
+        await app.runtime.store.commit({
+          appends: [{
+            streamId: "seed-why-legacy", expectedVersion: 0,
+            events: [
+              ev("workbench.settlement.evidence", {
+                path: "criterion", taskId: "task-legacy-1", criterionId: "crit:ac-1", criterionRevision: "rev-1",
+                attemptId: "att-legacy-1", invocationId: "inv-legacy-1", observationId: "obs-legacy-1", runId: "run-legacy-1", sessionId: SESSION,
+                exitCode: 0, sxr: { status: "accepted", qualified: true, observationId: "obs-legacy-1", repoId: "repo-legacy-1" },
+                materialUnderTest: { identity: "material:report.html", revision: "rev-1" },
+              }),
+              ev("workbench.settlement.recorded", {
+                taskId: "task-legacy-1", criterionId: "crit:ac-1", criterionRevision: "rev-1",
+                attemptId: "att-legacy-1", invocationId: "inv-legacy-1", observationId: "obs-legacy-1", operationId: "op-legacy-1",
+                capability: "tool.edit", runId: "run-legacy-1", sessionId: SESSION,
+                status: "settled", final: true, settlementScope: "governed", criterionBasis: "sea-decision",
+                receiptRef: "ledger-legacy-1", ledgerEntry: "ledger-legacy-1",
+                materialUnderTest: { identity: "material:report.html", revision: "rev-1" },
+                criterionDecision: { outcome: "accepted", reasons: ["historical accepted"], attempt_id: "att-legacy-1", operation_receipts: ["op-legacy-1"], observation: { identity: "obs-legacy-1" } },
+              }),
+            ],
+          }],
+          idempotency: { scope: "seed-why-legacy", key: randomUUID(), fingerprint: randomUUID() },
+        } as never);
+        const out = (await inv(client, "evidence.why", {
+          lookupId: "lookup-legacy-1", operationId: "op-legacy-1", sessionId: SESSION,
+        })) as Record<string, unknown>;
+        const result = (out.result ?? {}) as Record<string, unknown>;
+        expect(result.settled).not.toBe(true);
+        expect(result.historical).toBe(true);
       } finally {
         await app.stop();
       }

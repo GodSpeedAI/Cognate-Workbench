@@ -616,7 +616,13 @@ function deriveTask(facts: readonly OutcomeFact[]): DerivedTask {
     // and repo, and the approval carries the criterion revision/digest. Each field is taken
     // only from a fact that actually recorded it (legacy absence stays absent).
     const approvalForCrit = currentByCriterion.get(crit);
-    const obsForBasis = (basisFact?.observationId ? critObs.find((o) => o.observationId === basisFact.observationId) : undefined) ?? latestObs;
+    // PR69: the orchestrator records pending evidence before completed evidence for one
+    // observation, so the LATEST agreeing fact carries repoId/digest (the first may be the
+    // repo-less pending one). An explicit observation id with no agreeing fact omits the
+    // supplemental provenance instead of borrowing another observation's.
+    const obsForBasis = basisFact?.observationId
+      ? [...critObs].reverse().find((o) => o.observationId === basisFact.observationId)
+      : latestObs;
     const superseded = unjoined.some((u) => u.criterionId === crit && u.reason.startsWith("superseded"));
     // #218: human closure is last-wins over human pass/fail for this criterion and never settles it.
     const latestHuman = [...facts].reverse().find((f) => f.criterionId === crit && (f.evidenceClass === "human-pass" || f.evidenceClass === "human-fail"));

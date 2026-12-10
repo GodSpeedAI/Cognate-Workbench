@@ -71,7 +71,16 @@ export interface RecordRef {
   readonly revision: string;
 }
 
-const utf8Compare = (a: string, b: string): number => Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
+// UTF-8 byte order via TextEncoder (browser + Bun + Node): the previous Buffer.compare form
+// threw in the browser bundle (no Buffer global) when reached from render-time minting (#220 PR69).
+const utf8Encoder = new TextEncoder();
+const utf8Compare = (a: string, b: string): number => {
+  const x = utf8Encoder.encode(a);
+  const y = utf8Encoder.encode(b);
+  const n = Math.min(x.length, y.length);
+  for (let i = 0; i < n; i++) if (x[i] !== y[i]) return x[i]! - y[i]!;
+  return x.length - y.length;
+};
 
 /** Canonical bytes for `jcs-nfc-v1`. Throws on values that cannot be represented in the grammar. */
 export function canonicalizeJcsNfc(value: unknown): string {

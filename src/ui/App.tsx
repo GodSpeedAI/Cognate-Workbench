@@ -2561,6 +2561,8 @@ export interface PinnedEvidenceChip {
   readonly label: string;
   readonly status: "pending" | "recorded" | "failed" | "denied";
   readonly revision?: string;
+  /** PR69: originating session — the chip is scoped to it and cleared on session change. */
+  readonly sessionId?: string;
 }
 
 /** #220: inspector detail for a why lookup, keyed by lookupId with basis-id fallback under fold lag. */
@@ -2572,6 +2574,18 @@ export interface WhyDetailRequest {
   readonly invocationId?: string;
   readonly observationId?: string;
   readonly operationId?: string;
+  /** PR69: originating session (see PinnedEvidenceChip). */
+  readonly sessionId?: string;
+}
+
+/** PR69: a why completion may update UI state only for its own lookup, still in its session. */
+export function whyCompletionApplies(
+  currentLookupId: string | undefined,
+  completionLookupId: string,
+  originSession: string | undefined,
+  activeSession: string | undefined,
+): boolean {
+  return currentLookupId === completionLookupId && (originSession === undefined || originSession === activeSession);
 }
 
 /** Details-tab branch for a why lookup (#220 R-220-10): allowlisted linked fields only, resolved
@@ -2613,8 +2627,11 @@ export function WhyDetailPanel({
           {row("SXR status", record?.sxrStatus ?? fact?.sxrStatus)}
           {row("Qualified", record?.qualified === undefined && fact?.qualified === undefined ? undefined : String(record?.qualified ?? fact?.qualified))}
           {row("Receipt", record?.receiptRef ?? fact?.receiptRef ?? record?.ledgerEntry ?? fact?.ledgerEntry)}
-          {row("Reason", fact?.reason ?? record?.reason)}
-          {row("Reasons", fact?.reasons?.join("; "))}
+          {/* PR69: the recorded lookup snapshot is the explanation of record — a matching
+              evidence fact (which pickBasisDetail may return first) carries no reason. */}
+          {row("Reason", record?.reason ?? fact?.reason)}
+          {row("Reasons", record?.reasons?.join("; ") ?? fact?.reasons?.join("; "))}
+          {row("Unsettled reason", record?.unsettledReason)}
           {row("Material", fact?.material ? `${fact.material.identity}@${fact.material.revision}` : undefined)}
         </dl>
         {!record && !fact && <p className="settings-description">Why lookup {detail.lookupId} — result not yet folded; basis ids above are the pinned fallback.</p>}
@@ -4636,6 +4653,10 @@ function AppShell() {
   const [whyAlert, setWhyAlert] = useState<string | undefined>(undefined);
   const [whyDetail, setWhyDetail] = useState<WhyDetailRequest | undefined>(undefined);
   const [activeSessionId, setActiveSessionId] = useState<string | undefined>(undefined);
+  // PR69: the current why lookup + active session, mirrored for async completion guards.
+  const pinnedLookupRef = useRef<string | undefined>(undefined);
+  const whyActiveSessionRef = useRef<string | undefined>(undefined);
+  whyActiveSessionRef.current = activeSessionId;
   const [transcript, setTranscript] = useState<readonly ChatMessage[]>([]);
   const [activeRunId, setActiveRunId] = useState<string | undefined>(undefined);
   // J-TASK-scope/link: which task this conversation serves is a *durable per-session binding*
@@ -4708,8 +4729,11 @@ function AppShell() {
       const criterionRef = refs.find((r) => r.materialKind === "criterion") ?? refs[0];
       const revision = criterionRef?.selector?.mode === "pinned" && "revision" in criterionRef.selector ? criterionRef.selector.revision : undefined;
       const label = `${criterionId ?? "evidence"}${revision ? `@${revision}` : ""}`;
+      const originSession = activeSessionId;
+      pinnedLookupRef.current = lookupId;
       const detail: WhyDetailRequest = {
         lookupId,
+        ...(originSession ? { sessionId: originSession } : {}),
         ...(taskId ? { taskId } : {}),
         ...(criterionId ? { criterionId } : {}),
         ...(ids["attempt"] ? { attemptId: ids["attempt"] } : {}),
@@ -4717,9 +4741,11 @@ function AppShell() {
         ...(ids["observation"] ? { observationId: ids["observation"] } : {}),
       };
       setWhyDetail(detail);
-      setPinnedEvidence({ lookupId, label, status: "pending", ...(revision ? { revision } : {}) });
+      setPinnedEvidence({ lookupId, label, status: "pending", ...(revision ? { revision } : {}), ...(originSession ? { sessionId: originSession } : {}) });
       setWhyAlert(undefined);
       const fail = (status: "failed" | "denied", alert: string): void => {
+        // PR69: an older request finishing late must not overwrite a newer lookup's state/alert.
+        if (!whyCompletionApplies(pinnedLookupRef.current, lookupId, originSession, whyActiveSessionRef.current)) return;
         setPinnedEvidence((prev) => (prev?.lookupId === lookupId ? { ...prev, status } : prev));
         setWhyAlert(alert);
       };
@@ -4754,6 +4780,7 @@ function AppShell() {
     (record: ConversationRecord) => {
       setWhyDetail({
         lookupId: record.lookupId ?? record.eventId,
+        ...(record.sessionId ? { sessionId: record.sessionId } : {}),
         ...(record.taskId ? { taskId: record.taskId } : {}),
         ...(record.criterionId ? { criterionId: record.criterionId } : {}),
         ...(record.attemptId ? { attemptId: record.attemptId } : {}),
@@ -4960,6 +4987,11 @@ function AppShell() {
     async (sessionId: string) => {
       openingSessionRef.current = sessionId;
       setActiveSessionId(sessionId);
+      // PR69: Why lookup state is scoped to its originating session — never leak across sessions.
+      pinnedLookupRef.current = undefined;
+      setPinnedEvidence(undefined);
+      setWhyAlert(undefined);
+      setWhyDetail(undefined);
       setOpenReview(undefined);
       setTraceDetail(undefined);
       setSessionTab("chat");
@@ -5096,6 +5128,10 @@ function AppShell() {
         setActiveSessionId(result.sessionId);
         setActiveRunId(undefined);
         setTranscript([]);
+        pinnedLookupRef.current = undefined;
+        setPinnedEvidence(undefined);
+        setWhyAlert(undefined);
+        setWhyDetail(undefined);
         setOpenReview(undefined);
         setTraceDetail(undefined);
         setSessionTab("chat");
@@ -5676,11 +5712,13 @@ function AppShell() {
   // pattern), then open the inspector detail keyed by that lookupId (basis-id fallback under lag).
   useEffect(() => {
     if (!pinnedEvidence || pinnedEvidence.status !== "pending") return;
+    if (!whyCompletionApplies(pinnedEvidence.lookupId, pinnedEvidence.lookupId, pinnedEvidence.sessionId, activeSessionId)) return;
     const rec = mergedConversationRecords.find((r) => r.lookupId === pinnedEvidence.lookupId);
     if (!rec) return;
     setPinnedEvidence((prev) => (prev?.lookupId === pinnedEvidence.lookupId ? { ...prev, status: "recorded" } : prev));
     setWhyDetail((prev) => (prev?.lookupId === pinnedEvidence.lookupId ? prev : {
       lookupId: pinnedEvidence.lookupId,
+      ...((pinnedEvidence.sessionId ?? rec.sessionId) ? { sessionId: (pinnedEvidence.sessionId ?? rec.sessionId)! } : {}),
       ...(rec.taskId ? { taskId: rec.taskId } : {}),
       ...(rec.criterionId ? { criterionId: rec.criterionId } : {}),
       ...(rec.attemptId ? { attemptId: rec.attemptId } : {}),
@@ -5689,15 +5727,18 @@ function AppShell() {
       ...(rec.operationId ? { operationId: rec.operationId } : {}),
     }));
     openInspector("details");
-  }, [mergedConversationRecords, pinnedEvidence, openInspector]);
-  const whyDetailRecord = whyDetail ? mergedConversationRecords.find((r) => r.lookupId === whyDetail.lookupId) : undefined;
-  const whyDetailFact = whyDetail && outcomeTaskRow
+  }, [mergedConversationRecords, pinnedEvidence, openInspector, activeSessionId]);
+  // PR69: lookup state renders only in its originating session (cleared on openSession too).
+  const scopedPinnedEvidence = pinnedEvidence && (pinnedEvidence.sessionId === undefined || pinnedEvidence.sessionId === activeSessionId) ? pinnedEvidence : undefined;
+  const scopedWhyDetail = whyDetail && (whyDetail.sessionId === undefined || whyDetail.sessionId === activeSessionId) ? whyDetail : undefined;
+  const whyDetailRecord = scopedWhyDetail ? mergedConversationRecords.find((r) => r.lookupId === scopedWhyDetail.lookupId) : undefined;
+  const whyDetailFact = scopedWhyDetail && outcomeTaskRow
     ? pickBasisDetail(outcomeTaskRow.facts, {
-        attempt: whyDetail.attemptId ?? whyDetailRecord?.attemptId,
-        invocation: whyDetail.invocationId ?? whyDetailRecord?.invocationId,
-        observation: whyDetail.observationId ?? whyDetailRecord?.observationId,
-        operation: whyDetail.operationId ?? whyDetailRecord?.operationId,
-        criterion: whyDetail.criterionId ?? whyDetailRecord?.criterionId,
+        attempt: scopedWhyDetail.attemptId ?? whyDetailRecord?.attemptId,
+        invocation: scopedWhyDetail.invocationId ?? whyDetailRecord?.invocationId,
+        observation: scopedWhyDetail.observationId ?? whyDetailRecord?.observationId,
+        operation: scopedWhyDetail.operationId ?? whyDetailRecord?.operationId,
+        criterion: scopedWhyDetail.criterionId ?? whyDetailRecord?.criterionId,
       })
     : undefined;
   const selectTrace = useCallback(
@@ -5712,6 +5753,7 @@ function AppShell() {
   const openSubagent = useCallback(
     (toolCallId: string) => {
       setTraceDetail(undefined);
+      setWhyDetail(undefined);
       setOpenChildToolCallId(toolCallId);
       openInspector("details");
     },
@@ -6455,8 +6497,8 @@ function AppShell() {
                 onSteerQueued={steerQueued}
                 focusToken={composerFocusToken}
                 {...(contextBar ? { contextBar } : {})}
-                {...(pinnedEvidence ? { pinnedEvidence } : {})}
-                onRemovePinnedEvidence={() => { setPinnedEvidence(undefined); setWhyAlert(undefined); }}
+                {...(scopedPinnedEvidence ? { pinnedEvidence: scopedPinnedEvidence } : {})}
+                onRemovePinnedEvidence={() => { pinnedLookupRef.current = undefined; setPinnedEvidence(undefined); setWhyAlert(undefined); }}
                 {...(whyAlert ? { whyAlert } : {})}
               />
             )}
@@ -6544,8 +6586,8 @@ function AppShell() {
         )}
       </InspectorTab>
       <InspectorTab id="details" label="Details" icon={<ListViewIcon />} order={30}>
-        {whyDetail ? (
-          <WhyDetailPanel detail={whyDetail} record={whyDetailRecord} fact={whyDetailFact} onClose={() => setWhyDetail(undefined)} />
+        {scopedWhyDetail ? (
+          <WhyDetailPanel detail={scopedWhyDetail} record={whyDetailRecord} fact={whyDetailFact} onClose={() => setWhyDetail(undefined)} />
         ) : traceDetail ? (
           <TraceDetailsPanel trace={trace} detail={traceDetail} onClose={() => setTraceDetail(undefined)} />
         ) : openChildRow ? (

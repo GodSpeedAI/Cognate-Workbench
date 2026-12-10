@@ -23,7 +23,7 @@ import type { Json, StoredEvent } from "@godspeedai/cognate-events";
 import { AGENT_CONFIG } from "../agents/agentConfig.ts";
 import { PROOF_DECLARED, SETTLEMENT_EVIDENCE, SETTLEMENT_RECORDED, workspaceRoot } from "../settlement/orchestrator.ts";
 import { ENV_PROOF_SOURCE, exportSweSeedProof, normaliseSha256, type SweSeedSettings } from "../settlement/sweSeed.ts";
-import { normCriterionId, normTaskId, type TaskOutcomeRow } from "../workbench/outcomeProjection.ts";
+import { normCriterionId, normTaskId, standingClassOf, type TaskOutcomeRow } from "../workbench/outcomeProjection.ts";
 import { EVIDENCE_LOOKUP_EVENT_TYPE, criterionPinnedRef, materialPinnedRef, observationPinnedRef } from "../workbench/conversationProjection.ts";
 
 export const PROOF_DECLARE = "workspace.proof.declare";
@@ -263,12 +263,16 @@ export function settlementComponent(options: {
             ? ((await service.readProjection(systemCaller, { name: "task-outcomes" })).rows.find((r) => r.key === `outcome/task/${taskId}`)?.value as unknown as TaskOutcomeRow | undefined)
             : undefined;
           const facts = row?.facts ?? [];
-          const evidencePayloads = events.filter((e) => e.eventType === SETTLEMENT_EVIDENCE).map(payloadOf);
-          const recordedPayloads = events.filter((e) => e.eventType === SETTLEMENT_RECORDED).map(payloadOf);
+          // PR69: retain each event's standing (the fold's own classification) alongside its
+          // payload — a legacy/assertion record must never be laundered into authoritative
+          // settlement evidence by this lookup (the outcome fold demotes the same records).
+          const standingOf = (e: StoredEvent) => standingClassOf(whyStr(whyObj(e.metadata).standing), e.metadata, false);
+          const evidenceItems = events.filter((e) => e.eventType === SETTLEMENT_EVIDENCE).map((e) => ({ p: payloadOf(e), cls: standingOf(e) }));
+          const recordedItems = events.filter((e) => e.eventType === SETTLEMENT_RECORDED).map((e) => ({ p: payloadOf(e), cls: standingOf(e) }));
           const agreesTask = (p: Record<string, unknown>): boolean => taskId === undefined || normTaskId(p.taskId) === taskId;
           const agreesCrit = (p: Record<string, unknown>): boolean => criterionId === undefined || normCriterionId(p.criterionId) === criterionId || normCriterionId(whyObj(p.criterionDecision).criterionId) === criterionId;
-          const evFor = evidencePayloads.filter((p) => agreesTask(p) && agreesCrit(p));
-          const recFor = recordedPayloads.filter((p) => agreesTask(p) && agreesCrit(p));
+          const evFor = evidenceItems.filter((it) => agreesTask(it.p) && agreesCrit(it.p));
+          const recFor = recordedItems.filter((it) => agreesTask(it.p) && agreesCrit(it.p));
           const factFor = facts.filter((f) => criterionId === undefined || normCriterionId(f.criterionId) === criterionId);
 
           const mismatch = (reason: string): Json => ({ matched: false, lookupId, reason, ...(sessionId ? { sessionId } : {}), ...(taskId ? { taskId } : {}) } as unknown as Json);
@@ -280,13 +284,13 @@ export function settlementComponent(options: {
           ];
           for (const [label, want] of provided) {
             if (!want) continue;
-            const found = [...evFor, ...recFor].some((p) => whyMatchesAll(p, { [label === "attempt" ? "attemptId" : label === "invocation" ? "invocationId" : label === "observation" ? "observationId" : "operationId"]: want } as WhyIds))
+            const found = [...evFor, ...recFor].some((it) => whyMatchesAll(it.p, { [label === "attempt" ? "attemptId" : label === "invocation" ? "invocationId" : label === "observation" ? "observationId" : "operationId"]: want } as WhyIds))
               || factFor.some((f) => whyMatchesAll(f as unknown as Record<string, unknown>, { [label === "attempt" ? "attemptId" : label === "invocation" ? "invocationId" : label === "observation" ? "observationId" : "operationId"]: want } as WhyIds));
             if (!found) return mismatch(`${EVIDENCE_WHY}: ${label} ${want} does not agree with any recorded evidence (no recorded match)`);
           }
           const specific = [ids.attemptId, ids.invocationId, ids.observationId].some(Boolean);
           if (specific) {
-            const joint = [...evFor, ...recFor].some((p) => whyMatchesAll(p, ids)) || factFor.some((f) => whyMatchesAll(f as unknown as Record<string, unknown>, ids));
+            const joint = [...evFor, ...recFor].some((it) => whyMatchesAll(it.p, ids)) || factFor.some((f) => whyMatchesAll(f as unknown as Record<string, unknown>, ids));
             if (!joint) return mismatch(`${EVIDENCE_WHY}: the provided attempt/invocation/observation ids do not agree with any single recorded measurement`);
           }
           if (criterionId && row && !row.criteria.some((c) => (normCriterionId(c.criterionId) ?? c.criterionId) === criterionId) && factFor.length === 0 && evFor.length === 0 && recFor.length === 0) {
@@ -305,20 +309,45 @@ export function settlementComponent(options: {
           if (approved && whyStr(refSelector.revision) && whyStr(refSelector.revision) !== approved.criterionRevision) {
             return mismatch(`${EVIDENCE_WHY}: the pinned ref revision ${whyStr(refSelector.revision)} does not agree with the approved revision ${approved.criterionRevision}`);
           }
-          if (approved && whyStr(refSelector.digest) && whyStr(refSelector.digest) !== approved.digest) {
-            return mismatch(`${EVIDENCE_WHY}: the pinned ref digest does not agree with the approved criterion digest`);
-          }
+
+          // PR69: when specific basis ids are supplied, select ONLY records agreeing with them —
+          // never substitute the latest record of another attempt (its settlement, receipt and
+          // outcome must not be borrowed). The latest-record fallback applies only to a
+          // basis-less (current-criterion) lookup.
+          // Evidence payloads never carry operationId (the operation link lives on the recorded
+          // record), so evidence selection matches on attempt/invocation/observation only.
+          const evIds: WhyIds = { ...(ids.attemptId ? { attemptId: ids.attemptId } : {}), ...(ids.invocationId ? { invocationId: ids.invocationId } : {}), ...(ids.observationId ? { observationId: ids.observationId } : {}) };
+          const evItem = [...evFor].reverse().find((it) => whyMatchesAll(it.p, evIds)) ?? (specific ? undefined : evFor.at(-1));
+          const recItem = [...recFor].reverse().find((it) => whyMatchesAll(it.p, ids)) ?? (specific ? undefined : recFor.at(-1));
+          const ev = evItem?.p;
+          const rec = recItem?.p;
+          const factEv = [...factFor].reverse().find((f) => f.eventType === SETTLEMENT_EVIDENCE && whyMatchesAll(f as unknown as Record<string, unknown>, evIds)) ?? (specific ? undefined : [...factFor].reverse().find((f) => f.eventType === SETTLEMENT_EVIDENCE));
+          const factRec = [...factFor].reverse().find((f) => f.eventType === SETTLEMENT_RECORDED && whyMatchesAll(f as unknown as Record<string, unknown>, ids)) ?? (specific ? undefined : [...factFor].reverse().find((f) => f.eventType === SETTLEMENT_RECORDED));
 
           const derivedCriterionId = criterionId
-            ?? normCriterionId(factFor.find((f) => f.criterionId)?.criterionId)
-            ?? normCriterionId(evFor.at(-1)?.criterionId)
-            ?? normCriterionId(recFor.at(-1)?.criterionId)
+            ?? normCriterionId([...factFor].reverse().find((f) => whyMatchesAll(f as unknown as Record<string, unknown>, ids))?.criterionId)
+            ?? normCriterionId(ev?.criterionId)
+            ?? normCriterionId(rec?.criterionId)
+            ?? (!specific ? (normCriterionId(factFor.find((f) => f.criterionId)?.criterionId) ?? normCriterionId(evFor.at(-1)?.p.criterionId) ?? normCriterionId(recFor.at(-1)?.p.criterionId)) : undefined)
             ?? (approved ? normCriterionId(approved.criterionId) : undefined);
           const criterionOutcome = derivedCriterionId ? row?.criteria.find((c) => (normCriterionId(c.criterionId) ?? c.criterionId) === derivedCriterionId) : undefined;
-          const ev = [...evFor].reverse().find((p) => whyMatchesAll(p, ids)) ?? evFor.at(-1);
-          const rec = [...recFor].reverse().find((p) => whyMatchesAll(p, ids)) ?? recFor.at(-1);
-          const factEv = [...factFor].reverse().find((f) => f.eventType === SETTLEMENT_EVIDENCE && whyMatchesAll(f as unknown as Record<string, unknown>, ids)) ?? [...factFor].reverse().find((f) => f.eventType === SETTLEMENT_EVIDENCE);
-          const factRec = [...factFor].reverse().find((f) => f.eventType === SETTLEMENT_RECORDED && whyMatchesAll(f as unknown as Record<string, unknown>, ids)) ?? [...factFor].reverse().find((f) => f.eventType === SETTLEMENT_RECORDED);
+          // PR69: settlement state comes from the SELECTED measurement. The current criterion
+          // outcome (latest attempt's basis) applies only when this lookup targets that basis —
+          // no specific ids, or its basis ids agree with the selected records.
+          const selectedAttemptId = whyFirst(ids.attemptId, rec?.attemptId, ev?.attemptId, factRec?.attemptId, factEv?.attemptId);
+          const selectedInvocationId = whyFirst(ids.invocationId, rec?.invocationId, ev?.invocationId, factRec?.invocationId, factEv?.invocationId);
+          const selectedObservationId = whyFirst(ids.observationId, rec?.observationId, ev?.observationId, factRec?.observationId, factEv?.observationId);
+          const basis = criterionOutcome?.basis;
+          const targetsCurrentBasis = criterionOutcome !== undefined && (!specific && !ids.operationId
+            ? true
+            : (!basis?.attemptId || !selectedAttemptId || basis.attemptId === selectedAttemptId)
+              && (!basis?.invocationId || !selectedInvocationId || basis.invocationId === selectedInvocationId)
+              && (!basis?.observationId || !selectedObservationId || basis.observationId === selectedObservationId));
+          const historicalStanding = recItem && recItem.cls !== "authoritative" ? recItem.cls
+            : evItem && evItem.cls !== "authoritative" ? evItem.cls
+            : factRec && factRec.cls !== "authoritative" ? factRec.cls
+            : factEv && factEv.cls !== "authoritative" ? factEv.cls
+            : undefined;
           if (!ev && !rec && !criterionOutcome && !approved) {
             return mismatch(`${EVIDENCE_WHY}: no recorded evidence does not agree — nothing recorded for the requested ids (no recorded match)`);
           }
@@ -330,18 +359,29 @@ export function settlementComponent(options: {
             ...(Array.isArray(refused.reasons) ? refused.reasons.filter((r): r is string => typeof r === "string") : []),
           ];
           const materialRaw = whyObj(rec?.materialUnderTest).identity ? whyObj(rec?.materialUnderTest) : whyObj(ev?.materialUnderTest).identity ? whyObj(ev?.materialUnderTest) : whyObj(rec?.measuredMaterial);
+          const criterionRevision = whyFirst(approved?.criterionRevision, rec?.criterionRevision, ev?.criterionRevision, factRec?.criterionRevision, targetsCurrentBasis ? criterionOutcome?.basis.criterionRevision : undefined);
+          const criterionDigest = whyFirst(approved?.digest, rec?.criterionDigest, factRec?.criterionDigest, targetsCurrentBasis ? criterionOutcome?.basis.criterionDigest : undefined);
+          // PR69: criterion refs carry their digest in source.digest (not selector.digest) —
+          // validate THAT against the resolved criterion digest; a reapproval can reuse rev-1
+          // with a new digest, and silently re-pinning would mislink the provenance.
+          const pinnedDigest = whyFirst(whyObj(clientRef.source).digest, refSelector.digest);
+          if (pinnedDigest && criterionDigest && pinnedDigest !== criterionDigest) {
+            return mismatch(`${EVIDENCE_WHY}: the pinned ref digest does not agree with the recorded criterion digest`);
+          }
+          if (whyStr(refSelector.revision) && criterionRevision && whyStr(refSelector.revision) !== criterionRevision) {
+            return mismatch(`${EVIDENCE_WHY}: the pinned ref revision ${whyStr(refSelector.revision)} does not agree with the recorded criterion revision ${criterionRevision}`);
+          }
           const material = whyStr(materialRaw.identity) && whyStr(materialRaw.revision)
             ? { identity: whyStr(materialRaw.identity)!, revision: whyStr(materialRaw.revision)! }
-            : (criterionOutcome?.basis.material ?? (approved?.materialUnderTest.identity ? approved.materialUnderTest : undefined));
-          const observationId = whyFirst(ids.observationId, rec?.observationId, ev?.observationId, factRec?.observationId, factEv?.observationId, criterionOutcome?.basis.observationId);
+            : ((targetsCurrentBasis ? criterionOutcome?.basis.material : undefined) ?? (approved?.materialUnderTest.identity && criterionRevision === approved.criterionRevision ? approved.materialUnderTest : undefined));
+          const observationId = whyFirst(ids.observationId, rec?.observationId, ev?.observationId, factRec?.observationId, factEv?.observationId, targetsCurrentBasis ? criterionOutcome?.basis.observationId : undefined);
           const observationDigest = whyFirst(ev?.observationDigest, ev?.candidateFingerprint, whyObj(ev?.sxr).observationDigest, factEv?.observationDigest, factRec?.observationDigest);
           const repoId = whyFirst(whyObj(ev?.sxr).repoId, ev?.repoId, factEv?.repoId);
           const showing = whyObj(ev?.showing);
           const evidenceEligibleRaw = ev?.showingEligible ?? showing.evidenceEligible ?? factEv?.showingEligible;
-          const reasonText = whyFirst(rec?.reason, refused.reason, refused.message, factRec?.reason, criterionOutcome?.exit?.reason);
-          const settled = criterionOutcome?.settled ?? (whyStr(rec?.status) === "settled" && whyStr(decision.outcome) === "accepted" && whyStr(rec?.criterionBasis) === "sea-decision");
-          const criterionRevision = whyFirst(approved?.criterionRevision, rec?.criterionRevision, ev?.criterionRevision, factRec?.criterionRevision, criterionOutcome?.basis.criterionRevision);
-          const criterionDigest = whyFirst(approved?.digest, rec?.criterionDigest, factRec?.criterionDigest, criterionOutcome?.basis.criterionDigest);
+          const reasonText = whyFirst(rec?.reason, refused.reason, refused.message, factRec?.reason, targetsCurrentBasis ? criterionOutcome?.exit?.reason : undefined);
+          const recSettled = recItem?.cls === "authoritative" && whyStr(rec?.status) === "settled" && whyStr(decision.outcome) === "accepted" && whyStr(rec?.criterionBasis) === "sea-decision";
+          const settled = targetsCurrentBasis ? criterionOutcome?.settled === true : recSettled;
 
           // Allowlist (R-220-6): OutcomeFact-shaped identifiers/summaries + showing/receipt
           // fields only. Deliberately excluded: argv, candidate line/references bytes,
@@ -353,11 +393,11 @@ export function settlementComponent(options: {
           put("criterionRevision", criterionRevision);
           put("criterionDigest", criterionDigest);
           put("approvalRef", whyFirst(approved?.approvalRef, rec?.approvalRef, factRec?.approvalRef));
-          put("attemptId", whyFirst(ids.attemptId, rec?.attemptId, ev?.attemptId, factRec?.attemptId, factEv?.attemptId, criterionOutcome?.basis.attemptId));
-          put("invocationId", whyFirst(ids.invocationId, rec?.invocationId, ev?.invocationId, factRec?.invocationId, factEv?.invocationId, criterionOutcome?.basis.invocationId));
+          put("attemptId", whyFirst(ids.attemptId, rec?.attemptId, ev?.attemptId, factRec?.attemptId, factEv?.attemptId, targetsCurrentBasis ? criterionOutcome?.basis.attemptId : undefined));
+          put("invocationId", whyFirst(ids.invocationId, rec?.invocationId, ev?.invocationId, factRec?.invocationId, factEv?.invocationId, targetsCurrentBasis ? criterionOutcome?.basis.invocationId : undefined));
           put("observationId", observationId);
           put("operationId", whyFirst(ids.operationId, rec?.operationId, factRec?.operationId));
-          const operationIds = (Array.isArray(decision.operation_receipts) ? decision.operation_receipts.filter((r): r is string => typeof r === "string") : undefined) ?? criterionOutcome?.basis.operationIds ?? factRec?.operationIds;
+          const operationIds = (Array.isArray(decision.operation_receipts) ? decision.operation_receipts.filter((r): r is string => typeof r === "string") : undefined) ?? (targetsCurrentBasis ? criterionOutcome?.basis.operationIds : undefined) ?? factRec?.operationIds;
           if (operationIds && operationIds.length > 0) result.operationIds = [...operationIds] as Json;
           put("status", whyFirst(rec?.status, factRec?.status, settled ? "settled" : undefined));
           put("outcome", whyFirst(decision.outcome, factRec?.outcome));
@@ -383,11 +423,12 @@ export function settlementComponent(options: {
           const exitCode = typeof ev?.exitCode === "number" ? ev.exitCode : typeof rec?.exitCode === "number" ? rec.exitCode : factEv?.exitCode ?? factRec?.exitCode;
           if (typeof exitCode === "number") result.exitCode = exitCode;
           result.settled = settled === true;
-          if (criterionOutcome?.verified !== undefined) result.verified = criterionOutcome.verified;
-          if (criterionOutcome?.rung) result.rung = criterionOutcome.rung;
-          if (criterionOutcome?.exit) result.exit = { kind: criterionOutcome.exit.kind, ...(criterionOutcome.exit.reason ? { reason: criterionOutcome.exit.reason } : {}) } as Json;
+          if (historicalStanding) { result.historical = true; result.standingClass = historicalStanding; }
+          if (targetsCurrentBasis && criterionOutcome?.verified !== undefined) result.verified = criterionOutcome.verified;
+          if (targetsCurrentBasis && criterionOutcome?.rung) result.rung = criterionOutcome.rung;
+          if (targetsCurrentBasis && criterionOutcome?.exit) result.exit = { kind: criterionOutcome.exit.kind, ...(criterionOutcome.exit.reason ? { reason: criterionOutcome.exit.reason } : {}) } as Json;
           if (!settled) {
-            const unsettledReason = criterionOutcome?.exit?.reason ?? reasonText ?? "no recorded settlement for this criterion revision";
+            const unsettledReason = reasonText ?? (targetsCurrentBasis ? criterionOutcome?.exit?.reason : undefined) ?? (specific ? "no recorded settlement for this measurement" : "no recorded settlement for this criterion revision");
             result.unsettledReason = unsettledReason;
           }
           if (observationId && !observationDigest) result.notes = ["observation digest unavailable"] as Json;
