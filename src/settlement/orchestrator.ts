@@ -38,7 +38,7 @@ import {
   type ShowingSink,
 } from "./criterionChain.ts";
 import { validateInstrumentArgv } from "../workbench/criterion.ts";
-import { buildCriterionObservationCandidate, SxrIngestCli, type SxrIngestOutcome, type SxrIngestSettings } from "./sxrIngest.ts";
+import { buildCriterionObservationCandidate, SxrIngestCli, type SxrAnchorOutcome, type SxrIngestOutcome, type SxrIngestSettings } from "./sxrIngest.ts";
 import type { ObservationSigner } from "./sxrSigning.ts";
 
 export { createShowingSink };
@@ -213,11 +213,16 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
           recordedAt: new Date().toISOString(),
         }, options.signer);
         let sxrOutcome: SxrIngestOutcome;
+        let anchorOutcome: SxrAnchorOutcome | undefined;
         if (options.sxr) {
           try {
             const cli = new SxrIngestCli(options.sxr);
             const repoId = await cli.resolveRepo(root);
-            sxrOutcome = await cli.ingest(repoId, candidate.line, candidate.observationId);
+            // Anchor the candidate's source.record_id before ingest (#215/#64): a conflicted
+            // or failed anchor records the measurement unqualified and ingest never runs.
+            const recordedOutcome = await cli.recordMeasurement(repoId, candidate);
+            anchorOutcome = recordedOutcome.anchor;
+            sxrOutcome = recordedOutcome;
           } catch (error) {
             sxrOutcome = {
               status: "failed", observationId: candidate.observationId, qualified: false, limitations: ["ingest_failed"],
@@ -243,6 +248,15 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
             limitations: [...sxrOutcome.limitations], signatureStatus: sxrOutcome.signatureStatus ?? null,
             reason: sxrOutcome.reason ?? null, position: (sxrOutcome.position ?? null) as Json,
             signed: candidate.signed, keyId: options.signer?.keyId ?? null,
+            ...(anchorOutcome ? {
+              anchor: {
+                status: anchorOutcome.status, evidenceId: anchorOutcome.evidenceId, evidenceType: anchorOutcome.evidenceType,
+                alreadyCommitted: anchorOutcome.alreadyCommitted ?? null, anchorSha256: anchorOutcome.anchorSha256 ?? null,
+                ledgerPosition: (anchorOutcome.ledgerPosition ?? null) as Json,
+                exitCode: anchorOutcome.exitCode ?? null, limitations: [...anchorOutcome.limitations],
+                reason: anchorOutcome.reason ?? null,
+              },
+            } : {}),
             ...(options.signingError ? { signingError: options.signingError } : {}),
           },
           references: candidate.references as unknown as Json,
