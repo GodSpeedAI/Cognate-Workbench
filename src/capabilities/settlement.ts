@@ -223,7 +223,7 @@ export function settlementComponent(options: {
             for await (const e of service.events(systemCaller, {})) out.push(e);
             return out;
           };
-          const events = await scan();
+          let events = await scan();
           const payloadOf = (e: StoredEvent): Record<string, unknown> => whyObj(e.payload);
 
           // Denied path (R-220-8/R-220-9): structured return, never throw-only, plus the durable
@@ -262,7 +262,25 @@ export function settlementComponent(options: {
           const row = taskId
             ? ((await service.readProjection(systemCaller, { name: "task-outcomes" })).rows.find((r) => r.key === `outcome/task/${taskId}`)?.value as unknown as TaskOutcomeRow | undefined)
             : undefined;
-          const facts = row?.facts ?? [];
+          // Fold lag (decide-gate precedent): the outcome row folds asynchronously behind the
+          // recording commit, so a why click landing moments after settlement can read a stale
+          // or absent row and mismatch spuriously. When specific basis ids were requested and
+          // no fact matches yet, poll the row briefly (and re-scan events, whose recording runs
+          // lag the same way); a genuinely absent measurement then mismatches as before.
+          let resolvedRow = row;
+          if (taskId && (ids.attemptId || ids.invocationId || ids.observationId)) {
+            const factMatches = (f: unknown): boolean => {
+              const p = f as Record<string, unknown>;
+              return Boolean((ids.attemptId && p.attemptId === ids.attemptId) || (ids.invocationId && p.invocationId === ids.invocationId) || (ids.observationId && p.observationId === ids.observationId));
+            };
+            const deadline = Date.now() + 3_000;
+            while ((!resolvedRow || !(resolvedRow.facts ?? []).some(factMatches)) && Date.now() < deadline) {
+              await new Promise((resolve) => setTimeout(resolve, 15));
+              resolvedRow = ((await service.readProjection(systemCaller, { name: "task-outcomes" })).rows.find((r) => r.key === `outcome/task/${taskId}`)?.value as unknown as TaskOutcomeRow | undefined) ?? resolvedRow;
+              if (!resolvedRow || !(resolvedRow.facts ?? []).some(factMatches)) events = await scan();
+            }
+          }
+          const facts = resolvedRow?.facts ?? [];
           // PR69: retain each event's standing (the fold's own classification) alongside its
           // payload — a legacy/assertion record must never be laundered into authoritative
           // settlement evidence by this lookup (the outcome fold demotes the same records).
@@ -293,11 +311,11 @@ export function settlementComponent(options: {
             const joint = [...evFor, ...recFor].some((it) => whyMatchesAll(it.p, ids)) || factFor.some((f) => whyMatchesAll(f as unknown as Record<string, unknown>, ids));
             if (!joint) return mismatch(`${EVIDENCE_WHY}: the provided attempt/invocation/observation ids do not agree with any single recorded measurement`);
           }
-          if (criterionId && row && !row.criteria.some((c) => (normCriterionId(c.criterionId) ?? c.criterionId) === criterionId) && factFor.length === 0 && evFor.length === 0 && recFor.length === 0) {
+          if (criterionId && resolvedRow && !resolvedRow.criteria.some((c) => (normCriterionId(c.criterionId) ?? c.criterionId) === criterionId) && factFor.length === 0 && evFor.length === 0 && recFor.length === 0) {
             return mismatch(`${EVIDENCE_WHY}: criterion ${criterionId} does not agree with any recorded evidence (no recorded match)`);
           }
 
-          const approvedAll = row?.approvedCriterion;
+          const approvedAll = resolvedRow?.approvedCriterion;
           const approved = approvedAll && (criterionId === undefined || (normCriterionId(approvedAll.criterionId) ?? approvedAll.criterionId) === criterionId) ? approvedAll : undefined;
           // client pinned ref (if any) is cross-checked, never trusted
           const clientRef = whyObj(v.ref);
@@ -330,7 +348,7 @@ export function settlementComponent(options: {
             ?? normCriterionId(rec?.criterionId)
             ?? (!specific ? (normCriterionId(factFor.find((f) => f.criterionId)?.criterionId) ?? normCriterionId(evFor.at(-1)?.p.criterionId) ?? normCriterionId(recFor.at(-1)?.p.criterionId)) : undefined)
             ?? (approved ? normCriterionId(approved.criterionId) : undefined);
-          const criterionOutcome = derivedCriterionId ? row?.criteria.find((c) => (normCriterionId(c.criterionId) ?? c.criterionId) === derivedCriterionId) : undefined;
+          const criterionOutcome = derivedCriterionId ? resolvedRow?.criteria.find((c) => (normCriterionId(c.criterionId) ?? c.criterionId) === derivedCriterionId) : undefined;
           // PR69: settlement state comes from the SELECTED measurement. The current criterion
           // outcome (latest attempt's basis) applies only when this lookup targets that basis —
           // no specific ids, or its basis ids agree with the selected records.

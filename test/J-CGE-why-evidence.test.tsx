@@ -703,6 +703,13 @@ describe("#220 live governed evidence.why (booted app)", () => {
           }] },
           idempotencyKey: randomUUID(),
         } as never);
+        // The capability resolves from the async-folded outcome row; wait for attempt C's
+        // evidence fact to fold (PG-backed shards lag the recording commit).
+        await waitUntil("attempt C evidence folded", async () => {
+          const rows = (await app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "task-outcomes" })).rows;
+          const row = rows.find((r) => r.key === `outcome/task/${taskId}`)?.value as { facts?: readonly { observationId?: string }[] } | undefined;
+          return row?.facts?.some((f) => f.observationId === "obs-sel-c") || undefined;
+        });
         const outC = (await inv(client, "evidence.why", {
           lookupId: "lookup-sel-c", taskId, criterionId: "ac-1",
           attemptId: "att-sel-c", invocationId: "inv-sel-c", observationId: "obs-sel-c", sessionId: SESSION,
