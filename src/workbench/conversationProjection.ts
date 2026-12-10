@@ -431,7 +431,7 @@ export function legacySurfaceToEnvelope(legacy: unknown, options: { readonly own
             { key: "command", value: block.command },
             ...block.impact.map((f) => ({ key: `impact ${f.key}`, value: f.value })),
             { key: "recovery", value: block.recovery },
-            { key: "authority", value: block.authority },
+            { key: "authority", value: block.authority === "human-approval-required" ? "human approval required" : block.authority },
           ]),
         });
         for (const a of block.actions) operations.push({ id: a.id, label: a.label, referentKind: "preflight-action" });

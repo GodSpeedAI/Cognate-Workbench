@@ -65,7 +65,7 @@ describe("J-COG-cleanup", () => {
         expect(surfaceRead.envelope.surfaceId.startsWith("preflight:")).toBe(true);
         const kvBlock = surfaceRead.envelope.blocks.find((b) => b.kind === "keyValues");
         if (!kvBlock || kvBlock.kind !== "keyValues") throw new Error("preflight keyValues missing");
-        expect(kvBlock.entries).toContainEqual({ key: "authority", value: "human-approval-required" }); // the toy mod tried to waive it; Sentinel preserved it
+        expect(kvBlock.entries).toContainEqual({ key: "authority", value: "human approval required" }); // the toy mod tried to waive it; Sentinel preserved it
         expect(kvBlock.entries).toContainEqual({ key: "Files", value: "3" });
         expect(kvBlock.entries).toContainEqual({ key: "Uncommitted", value: "2" });
         const findings = (await allEvents(app)).filter((e) => e.eventType === "sentinel.finding");

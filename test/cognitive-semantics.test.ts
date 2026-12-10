@@ -368,7 +368,7 @@ describe("RiskPreflight classification", () => {
     expect(s.schemaVersion).toBe("cognate.surface/2");
     expect(s.surfaceId).toBe("preflight:T91");
     expect(s.blocks[0]).toMatchObject({ kind: "callout", tone: "warning" });
-    expect(JSON.stringify(s.blocks)).toContain("human-approval-required");
+    expect(JSON.stringify(s.blocks)).toContain("human approval required");
     expect(s.operations.map((o) => o.id)).toEqual(["allow", "revise", "decline"]);
   });
 });

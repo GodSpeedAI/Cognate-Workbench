@@ -170,6 +170,8 @@ describe("SLP vertical: every session.task.bound writer goes through append, non
       "capabilities/workbench.ts",
       "projections/sessionTaskBindings.ts",
       "server.ts",
+      // #219: the conversation fold reads the binding to attach a Task to the session row; it never writes one.
+      "workbench/conversationProjection.ts",
       // #217: the outcome fold reads the binding as a run->Task join index; it never writes one.
       "workbench/outcomeProjection.ts",
     ]);

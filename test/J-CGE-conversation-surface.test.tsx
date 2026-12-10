@@ -301,6 +301,17 @@ describe("AC4 versioned reader: /2 ok, /1 and /0 migrated, /99 unavailable, malf
     const direct = renderToStaticMarkup(<SharedSurface surface={{ ...legacy, __direct: true } as never} />);
     expect(direct).toContain("Focus unchanged — agent proposed");
   });
+  test("timeline text renders as host list items with #position markers in order (E2E cognitive console)", () => {
+    const legacy = {
+      id: "ui:timeline:case:C1", title: "Timeline", intent: "inspect", purpose: "p", lifetime: "session", provenance: { source: "ui.timeline" },
+      blocks: [{ type: "timeline", entries: [{ position: 5, kind: "verification.observed", label: "unit FAILED" }, { position: 9, kind: "verification.observed", label: "integration FAILED" }] }],
+    };
+    const html = renderToStaticMarkup(<SharedSurface surface={legacy} />);
+    expect(html).toContain("<li");
+    expect(html).toContain("#5 unit FAILED");
+    expect(html).toContain("#9 integration FAILED");
+    expect(html.indexOf("#5 unit FAILED")).toBeLessThan(html.indexOf("#9 integration FAILED"));
+  });
   test("legacy entity/table/compare/timeline/preflight/ask flatten to the four contract kinds", () => {
     const legacy = {
       id: "legacy-1", title: "T", intent: "inspect", purpose: "p", lifetime: "session", provenance: { source: "test" },
@@ -318,7 +329,7 @@ describe("AC4 versioned reader: /2 ok, /1 and /0 migrated, /99 unavailable, malf
     const kinds = env.blocks.map((b) => b.kind);
     expect(kinds.every((k) => ["text", "callout", "keyValues", "reference"].includes(k))).toBe(true);
     expect(env.operations.map((o) => o.id)).toContain("allow");
-    expect(JSON.stringify(env)).toContain("third");
+    expect(JSON.stringify(env)).toContain("#3 third"); // timeline lines preserve `#<position> <label>` verbatim
     expect(JSON.stringify(env)).toContain("Proceed?");
   });
 });

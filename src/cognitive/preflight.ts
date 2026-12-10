@@ -37,7 +37,7 @@ export function preflightEnvelope(input: { readonly caseId?: string; readonly co
           { key: "Files", value: String(input.impact.files) },
           { key: "Uncommitted", value: String(input.impact.uncommitted) },
           { key: "recovery", value: input.impact.recovery },
-          { key: "authority", value: "human-approval-required" },
+          { key: "authority", value: "human approval required" },
         ],
       },
     ],
