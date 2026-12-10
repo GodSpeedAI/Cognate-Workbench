@@ -8,7 +8,9 @@ import { describe, expect, test } from "bun:test";
 import type { Json, StoredEvent } from "@godspeedai/cognate-events";
 import type { Projection } from "@godspeedai/cognate-projections";
 import {
+  assertEventAuthorityEnforced,
   buildActionPolicy,
+  establishingPolicyDigest,
   ESTABLISHING_PRODUCERS,
   RUNTIME_STAMPED_EVENT_TYPES,
   UNPRODUCED_EVENT_TYPES,
@@ -66,13 +68,34 @@ describe("session-task-bindings establishes only what the runtime permitted", ()
     }
   });
 
-  test("a legacy event keeps its row so the app keeps working, and is marked as qualifying for nothing", async () => {
+  // SLP vertical (both-checks): for session-task-bindings, `legacy` (recorded while eventAuthority was off, or
+  // before standing existed) is refused like a claim — it carries no recorded establishment decision, so it must
+  // not establish a binding row in the governed host. Other projections keep the fold-and-mark legacy rule.
+  test("a legacy event establishes no binding row, and is counted as a refusal", async () => {
     const writes = await projection.apply(bindingEvent(), stateOf(), "legacy" as never);
-    expect(writes.find((w) => w.key === "local/s1")?.value).toEqual({
-      sessionId: "s1", workspaceId: "w1", taskId: "t1",
-    });
-    const mark = writes.find((w) => w.key === "provenance:legacy:local:session.task.bound");
-    expect((mark?.value as { count: number }).count).toBe(1);
+    expect(writes.some((w) => w.key === "local/s1")).toBe(false);
+    const refusal = writes.find((w) => w.key === "provenance:refuse:local:session.task.bound");
+    expect((refusal?.value as { count: number; standing: string }).count).toBe(1);
+    expect((refusal?.value as { count: number; standing: string }).standing).toBe("legacy");
+  });
+
+  test("standing alone is not sufficient: a recorded establishment refusal blocks the row even at decision standing", async () => {
+    const writes = await projection.apply(
+      bindingEvent({ metadata: { establish: { allow: false } } } as never),
+      stateOf(),
+      "decision",
+    );
+    expect(writes.some((w) => w.key === "local/s1")).toBe(false);
+    expect(writes.some((w) => w.key === "provenance:refuse:local:session.task.bound")).toBe(true);
+  });
+
+  test("a recorded establishment allowance cannot resurrect a claim", async () => {
+    const writes = await projection.apply(
+      bindingEvent({ metadata: { establish: { allow: true } } } as never),
+      stateOf(),
+      "claim",
+    );
+    expect(writes.some((w) => w.key === "local/s1")).toBe(false);
   });
 
   test("refusals accumulate, so a store full of claims stays visible as a count", async () => {
@@ -89,6 +112,16 @@ describe("session-task-bindings establishes only what the runtime permitted", ()
 });
 
 
+describe("admission: a governed host refuses to start unless the runtime enforces event authority", () => {
+  test("eventAuthority off is refused, naming what the runtime reported", () => {
+    expect(() => assertEventAuthorityEnforced({ eventAuthority: "off" })).toThrow(/eventAuthority=off/);
+  });
+
+  test("eventAuthority enforce is admitted", () => {
+    expect(() => assertEventAuthorityEnforced({ eventAuthority: "enforce" })).not.toThrow();
+  });
+});
+
 describe("conformance: no projection escapes the invariant", () => {
   test("every registered projection is classified — wrapped, deliberately non-authoritative, or pending with a reason", () => {
     const unclassified = PROJECTION_REGISTRY
@@ -102,6 +135,16 @@ describe("conformance: no projection escapes the invariant", () => {
     const names = new Set(PROJECTION_REGISTRY.map((e) => e.projection.name));
     const stale = Object.keys(PENDING_AUTHORITY).filter((name) => !names.has(name));
     expect(stale).toEqual([]);
+  });
+
+  test("session-task-bindings carries the policy digest in its version, so a producer-table change rebuilds it", () => {
+    const digest = establishingPolicyDigest();
+    expect(digest).toMatch(/^[0-9a-f]{16}$/);
+    expect(establishingPolicyDigest()).toBe(digest);
+    const changed = establishingPolicyDigest({ ...ESTABLISHING_PRODUCERS, "session.task.bound": ["agent.coding"] });
+    expect(changed).not.toBe(digest);
+    expect(registered("session-task-bindings").version).toContain(`+pol-${digest}`);
+    expect(registered("session-task-bindings").version.startsWith("1.3.0+slp")).toBe(true);
   });
 
   test("every wrapped projection reports a rule version, so a checkpoint built under the old rule rebuilds", async () => {
