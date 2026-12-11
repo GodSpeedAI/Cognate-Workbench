@@ -24,7 +24,7 @@ interface Derived {
   };
   readonly reality: readonly { position: number; eventType: string; summary: string }[];
   readonly evidence: readonly { position: number; checkId: string; passed: boolean }[];
-  readonly search: { readonly rounds: readonly { roundId: string; candidateWorldHash: string; result: string; decision: string; score?: number }[]; readonly best: string | null; readonly criterionHash: string | null };
+  readonly search: { readonly rounds: readonly { roundId: string; candidateWorldHash: string | null; result: string; decision: string; qualification: string; status: string; attempts: number; score?: number }[]; readonly best: string | null; readonly criterionHash: string | null; readonly comparison?: { readonly kind: string; readonly outcome?: string; readonly settlementId?: string; readonly counts?: { readonly lineage: number; readonly exclusionsByReason: Readonly<Record<string, number>>; readonly unresolved: readonly string[] }; readonly uncertainty: null; readonly reason?: string } | null };
   readonly method: { readonly activeMethodHash: string; readonly recommendations: readonly { id: string; observedResidual: string; supporting: readonly string[]; contradicting: readonly string[]; scope: string; candidateChange: string; expectedEffect: string }[] };
   readonly settledHead: string | null;
 }
@@ -199,7 +199,14 @@ export function CognitiveFrame({ awaitingDecision }: { readonly awaitingDecision
             <h2 id="cf-search" className="cf-h">Search</h2>
             <p>Best world {derived.search.best ? <code>{shortHash(derived.search.best)}</code> : "none"} · rounds {derived.search.rounds.length}</p>
             {derived.search.criterionHash ? <p className="cf-quiet">Criterion <code>{shortHash(derived.search.criterionHash)}</code> · locked · Method <code>{shortHash(derived.method.activeMethodHash)}</code></p> : null}
-            <ol className="cf-timeline" aria-label="Experiment rounds">{derived.search.rounds.map((r) => <li key={r.roundId}>{r.roundId} · {r.result} · {r.decision}{r.score !== undefined ? ` · ${r.score}` : ""}</li>)}</ol>
+            <ol className="cf-timeline" aria-label="Experiment rounds">{derived.search.rounds.map((r) => <li key={r.roundId}>{r.roundId} · qualification {r.qualification} · {r.status} · attempts {r.attempts} · local label {r.result}/{r.decision}{r.score !== undefined ? ` · ${r.score}` : ""}</li>)}</ol>
+            {derived.search.comparison ? (
+              <p role="status" aria-label="Comparison settlement">
+                Comparison: {derived.search.comparison.kind === "settlement" ? `${derived.search.comparison.outcome ?? "settled"} (${derived.search.comparison.settlementId ?? "no id"})` : `refused — ${derived.search.comparison.reason ?? "no reason recorded"}`}
+                {derived.search.comparison.counts ? ` · lineage ${derived.search.comparison.counts.lineage} · exclusions ${Object.entries(derived.search.comparison.counts.exclusionsByReason).map(([reason, n]) => `${reason}×${n}`).join(", ") || "none"} · unresolved {derived.search.comparison.counts.unresolved.length}` : ""}
+                {" · uncertainty not reported on the settlement receipt"}
+              </p>
+            ) : null}
           </section>
         )}
 

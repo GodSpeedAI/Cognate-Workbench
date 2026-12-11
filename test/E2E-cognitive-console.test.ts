@@ -201,7 +201,17 @@ describe("E2E cognitive console", () => {
   test("method recommendation is visibly a candidate; the active method stays unchanged until accepted", async () => {
     await withTempHome(async (home) => {
       const aimock = await bootAimock();
-      const app = await startServer({ executionPosture: "uncontained-local", devAuth: true, port: 0, home });
+      // #229: rounds are declaration-scheduled contained attempts; script the executor seam.
+      let attemptSeq = 0;
+      const scores = [4, 2, 6];
+      const app = await startServer({
+        executionPosture: "uncontained-local", devAuth: true, port: 0, home,
+        experimentAttemptExecutor: async () => {
+          attemptSeq += 1;
+          return { status: "decided", qualification: "accepted", score: scores[attemptSeq - 1], ...(attemptSeq <= 2 ? { residual: "disconnected from application path" } : {}), attemptId: `attempt-console-${attemptSeq}`, operationId: `op-console-${attemptSeq}`, worldRef: "world-console", decisionId: `criterion-decision:crit:score:attempt-console-${attemptSeq}` };
+        },
+        experimentSeaForge: { settle: async () => ({ ok: true, peerVerified: false, status: "settled", final: true, replayed: false, envelope: {}, ledgerEntry: "ledger-console", comparisonSettlement: { kind: "settlement", settlement: { version: "cge.comparison-settlement.v1", settlement_id: "comparison-settlement:comparison:e2e-console", comparison: { owner: "cognate-workbench", kind: "comparison", identity: "comparison:e2e-console", revision: "rev-1" }, rule: "regression_majority", outcome: "supported", eligible: true, decision: "supported", independent_unit: "task:e2e-console", lineage: [], exclusions: [], unresolved: [] } } }) as never },
+      });
       const client = clientFor(app);
       const browser = await chromium.launch();
       try {
@@ -213,10 +223,19 @@ describe("E2E cognitive console", () => {
         await client.invoke("case.open", { caseId: "S1", desiredOutcome: "reduce rebuild failures" });
         const { criterionHash } = (await client.invoke("criterion.freeze", { caseId: "S1", spec: { version: 1, requiredChecks: ["score"], observed: ["rebuild"], unobserved: [], guardrails: [], protectedInvariants: [] } })) as { criterionHash: string };
         const baseline = (await client.invoke("world.freeze", { caseId: "S1", kind: "baseline", worldId: "local", root: repo, criterionHash })) as { worldHash: string };
-        const round = (roundId: string, apply: string, residual?: string) => client.invoke("experiment.round", { caseId: "S1", roundId, hypothesis: roundId, sourceRoot: repo, baselineHash: baseline.worldHash, applyArgv: ["bash", "-c", apply], scoreArgv: ["cat", "score.txt"], invariantArgv: ["bash", "guard.sh"], maxRounds: 5, ...(residual ? { residual } : {}) });
-        await round("r1", "echo 4 > score.txt", "disconnected from application path");
-        await round("r2", "echo 2 > score.txt", "disconnected from application path");
-        await round("r3", "echo 6 > score.txt");
+        await client.invoke("experiment.round", {
+          caseId: "S1", taskId: "e2e-console", sessionId: "sess-console", workspaceId: "ws-console", baselineHash: baseline.worldHash,
+          declaration: {
+            version: "cge.experiment-declaration.v1",
+            comparison: { owner: "cognate-workbench", kind: "comparison", identity: "comparison:e2e-console", revision: "rev-1" },
+            task: { owner: "cognate-workbench", kind: "task", identity: "task:e2e-console", revision: "rev-1" },
+            contract: { owner: "cognate-workbench", kind: "contract", identity: "contract:e2e-console", revision: "rev-1" },
+            baseline: "score baseline", intervention: "candidate change", scoring_command: "cat score.txt",
+            repeats: 3, budget: 3, allocation: "sequential", eligibility: "approved criterion present",
+            rule: { rule: "regression_majority", min_passes: 1, repeats: 3 },
+            observable_property: "score improves", comparison_conditions: ["frozen baseline"], independent_unit: "task:e2e-console",
+          } as never,
+        });
         await client.invoke("method.review", { caseId: "S1", scope: "cross-cutting feature changes" });
         const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
         await page.goto(app.url);

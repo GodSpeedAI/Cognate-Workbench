@@ -33,3 +33,10 @@ export const LOCAL_SETTLEMENT: SettlementProvenance = { settlementScope: "local"
 export function governedSettlement(receiptRef: string | null): SettlementProvenance {
   return { settlementScope: "governed", receiptRef };
 }
+
+/**
+ * The demotion label (#229 AC6): a local verdict/assertion carried for replay, never authority.
+ * `world.settle` in a legacy workspace and `judgeRound` labels wear it; in a converged workspace
+ * `world.settle` refuses outright (#222 R1) and no local label may present as settlement.
+ */
+export const LOCAL_LABEL_ONLY = { verdictAuthority: "local-label-only" } as const;

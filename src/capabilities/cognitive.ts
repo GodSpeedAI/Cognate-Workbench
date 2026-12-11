@@ -30,10 +30,17 @@ import { createMediationHost, type MediatorSpec, type Outcome } from "../cogniti
 import { sentinel, type Finding } from "../cognitive/sentinel.ts";
 import { classifyDestructive, riskPreflight, type Impact } from "../cognitive/preflight.ts";
 import type { SurfaceEnvelope } from "@godspeedai/cognate-ui-astryx";
-import { judgeRound, searchEligibility, foldSearch, type ExperimentRound } from "../cognitive/experiment.ts";
+import {
+  LOCAL_LABEL_AUTHORITY, attemptsUsedOf, buildComparisonInputs, comparisonExclusions, comparisonLineage,
+  comparisonProjection, declarationClaimedDigest, judgeRound, roundIdFor, roundQualificationOf, searchEligibility,
+  validateExperimentDeclaration, foldSearch,
+  type ExperimentAttempt, type ExperimentAttemptExecutor, type ExperimentAttemptOutcome, type ExperimentAttemptRequest,
+  type ExperimentDeclaration, type ExperimentRound, type ExperimentSeaForge, type RoundStatus,
+} from "../cognitive/experiment.ts";
+import { CRITERION_OWNER, SNAPSHOT_SOURCE_KIND, readApprovedCriterionView } from "../workbench/criterion.ts";
 import { acceptMethod, recommendFromRounds } from "../cognitive/method.ts";
 import { contextOf, createFocusStore, parseRef, envelopeFor, authenticatedFocusActor, type FocusContext, type FocusActor, type FocusProposal, type SemanticOp } from "../cognitive/focus.ts";
-import { LOCAL_SETTLEMENT } from "../settlement/provenance.ts";
+import { LOCAL_LABEL_ONLY, LOCAL_SETTLEMENT, governedSettlement } from "../settlement/provenance.ts";
 import { writerStateAsOf } from "../settlement/writer.ts";
 import { requireOperator } from "../workbench/operatorGuard.ts";
 
@@ -69,6 +76,12 @@ export interface CognitiveOptions {
   readonly semanticRefs?: Readonly<Record<string, SemanticRef>>;
   /** Legacy single-anchor option retained for external and test callers. */
   readonly semanticRef?: SemanticRef;
+  /** #229 contained-attempt seam: executes one round attempt. Absent ⇒ the governed-run executor below. */
+  readonly experimentAttempt?: ExperimentAttemptExecutor;
+  /** #229 comparison presentation seam (the SEA-Forge authority client in production). */
+  readonly experimentSeaForge?: ExperimentSeaForge;
+  /** Deadline for one governed attempt (run + settlement), ms. Default 600_000. */
+  readonly experimentAttemptTimeoutMs?: number;
 }
 
 type Lease = CapabilityLease;
@@ -286,7 +299,7 @@ export function cognitiveComponent(options: CognitiveOptions): Component {
           case: projection as unknown as Json,
           reality: reality(evs) as unknown as Json,
           evidence: evs.filter((e) => e.eventType === CASE_EVENTS.verification && e.payload.caseId === i.caseId && e.payload.candidateHash === projection.candidateWorldHash).map((e) => ({ position: e.position, checkId: String(e.payload.checkId), passed: e.payload.passed === true })) as unknown as Json,
-          search: { rounds: search.rounds.map((r) => ({ roundId: r.roundId, candidateWorldHash: r.candidateWorldHash, result: r.result, decision: r.decision, ...(r.score === undefined ? {} : { score: r.score }) })), best: (search.bestRound?.candidateWorldHash ?? null) as Json, criterionHash: (projection.criterionHash ?? null) as Json } as unknown as Json,
+          search: { rounds: search.rounds.map((r) => ({ roundId: r.roundId, candidateWorldHash: r.candidateWorldHash ?? null, result: r.result, decision: r.decision, qualification: roundQualificationOf(r), status: r.status ?? "completed", attempts: r.attempts?.length ?? 0, ...(r.score === undefined ? {} : { score: r.score }) })), best: (search.bestRound?.candidateWorldHash ?? null) as Json, criterionHash: (projection.criterionHash ?? null) as Json, comparison: (comparisonProjection(comparisonOf(evs, i.caseId)) ?? null) as Json } as unknown as Json,
           method: { activeMethodHash: activeMethod(evs), recommendations: recs.filter((r) => !accepted.has(r.id)) } as unknown as Json,
           settledHead: (lineage.settledHead ?? null) as Json,
         };
@@ -329,7 +342,10 @@ export function cognitiveComponent(options: CognitiveOptions): Component {
           settlementReachable: projection.candidateWorldHash === i.candidateHash && projection.settlementReachable,
         });
         if (!decision.ok) throw new Error(`world.settle refused: ${decision.reason}`);
-        await record(WORLD_EVENTS.settled, { worldHash: i.candidateHash, parentWorldHash: lineage.worlds.get(i.candidateHash)?.parentWorldHash ?? null, caseId: i.caseId, evidenceRefs: projection.evidencePositions.map(String), authority: { actorId: ctx.actor.id, kind: ctx.actor.kind }, ...LOCAL_SETTLEMENT });
+        // #229 AC6 demotion: in a legacy workspace this verdict is a labelled local assertion
+        // only (`verdictAuthority:"local-label-only"` + `settlementScope:"local"`), never an
+        // authoritative settlement; converged workspaces refused above (#222 R1).
+        await record(WORLD_EVENTS.settled, { worldHash: i.candidateHash, parentWorldHash: lineage.worlds.get(i.candidateHash)?.parentWorldHash ?? null, caseId: i.caseId, evidenceRefs: projection.evidencePositions.map(String), authority: { actorId: ctx.actor.id, kind: ctx.actor.kind }, ...LOCAL_SETTLEMENT, ...LOCAL_LABEL_ONLY });
         return { settled: i.candidateHash };
       }));
 
@@ -406,54 +422,230 @@ export function cognitiveComponent(options: CognitiveOptions): Component {
 
       const DEFAULT_METHOD = hashOf("method:v0");
       const activeMethod = (evs: CaseEvent[]): string => ([...evs].reverse().find((e) => e.eventType === "method.accepted")?.payload.methodHash as string | undefined) ?? DEFAULT_METHOD;
-      const roundsOf = (evs: CaseEvent[], caseId: string): ExperimentRound[] => evs.filter((e) => e.eventType === "experiment.round.completed" && e.payload.caseId === caseId).map((e) => e.payload as unknown as ExperimentRound);
+      const roundsOf = (evs: CaseEvent[], caseId: string): ExperimentRound[] => evs.filter((e) => (e.eventType === "experiment.round.completed" || e.eventType === "experiment.round.recorded") && e.payload.caseId === caseId).map((e) => e.payload as unknown as ExperimentRound);
+      const comparisonOf = (evs: CaseEvent[], caseId: string): Record<string, unknown> | undefined => [...evs].reverse().find((e) => e.eventType === "experiment.comparison.recorded" && e.payload.caseId === caseId)?.payload as Record<string, unknown> | undefined;
+      const declarationOf = (evs: CaseEvent[], caseId: string): { declaration: ExperimentDeclaration; digest: string } | undefined => {
+        const found = [...evs].reverse().find((e) => e.eventType === "experiment.declared" && e.payload.caseId === caseId)?.payload;
+        const declaration = found?.declaration as ExperimentDeclaration | undefined;
+        const digest = typeof found?.declarationDigest === "string" ? found.declarationDigest : undefined;
+        return declaration && digest ? { declaration, digest } : undefined;
+      };
 
       fiber.provide(contract("method.active"), withCtx(async (_i: Record<string, never>, ctx) => ({ methodHash: activeMethod(await events(callerOf(ctx))) })));
 
-      fiber.provide(contract("experiment.status"), withCtx(async (i: { caseId: string; maxRounds: number }, ctx) => {
+      fiber.provide(contract("experiment.status"), withCtx(async (i: { caseId: string; maxRounds?: number }, ctx) => {
         const evs = await events(callerOf(ctx));
         const c = deriveCase(i.caseId, evs, { operations: CASE_OPERATIONS, facts: { availableCapabilities: new Set(), recoveryAvailable: true, observerAvailable: true } });
         const rounds = roundsOf(evs, i.caseId);
-        const eligibility = searchEligibility(c, { candidateExecutionAvailable: options.registry.has("local"), observerDiscriminates: (c.observation?.total ?? 0) > 0 || !!c.criterionHash, failuresDisposable: true, roundsAffordable: Math.max(0, i.maxRounds - rounds.length), boundedScope: i.maxRounds > 0 });
+        const declared = declarationOf(evs, i.caseId);
+        const attemptsUsed = attemptsUsedOf(rounds);
+        // Budget affordability comes from the frozen declaration when one exists (#229);
+        // `maxRounds` remains the legacy caller's bound only without a declaration.
+        const affordable = declared ? Math.max(0, declared.declaration.budget - attemptsUsed) : Math.max(0, (i.maxRounds ?? 0) - rounds.length);
+        const eligibility = searchEligibility(c, { candidateExecutionAvailable: options.registry.has("local"), observerDiscriminates: (c.observation?.total ?? 0) > 0 || !!c.criterionHash, failuresDisposable: true, roundsAffordable: affordable, boundedScope: declared ? declared.declaration.budget > 0 : (i.maxRounds ?? 0) > 0 });
         const st = foldSearch(rounds);
-        return { eligibility: eligibility as unknown as Json, rounds: rounds.length, best: (st.bestRound?.candidateWorldHash ?? null) as Json, criterionHash: (c.criterionHash ?? null) as Json, methodHash: activeMethod(evs) };
+        return {
+          eligibility: eligibility as unknown as Json,
+          rounds: rounds.length,
+          best: (st.bestRound?.candidateWorldHash ?? null) as Json,
+          criterionHash: (c.criterionHash ?? null) as Json,
+          methodHash: activeMethod(evs),
+          declaration: (declared ? { comparison: declared.declaration.comparison.identity, revision: declared.declaration.comparison.revision, repeats: declared.declaration.repeats, budget: declared.declaration.budget, digest: declared.digest } : null) as unknown as Json,
+          attemptsUsed,
+          nextIndex: rounds.length,
+          roundList: rounds.map((r) => ({ roundId: r.roundId, index: r.roundIndex ?? null, status: r.status ?? "completed", qualification: roundQualificationOf(r), attempts: r.attempts?.length ?? 0, decisionId: r.attempts?.at(-1)?.decisionId ?? null, exclusionReason: r.exclusionReason ?? null, localLabel: r.localLabel ?? null })) as unknown as Json,
+          comparison: (comparisonProjection(comparisonOf(evs, i.caseId)) ?? null) as unknown as Json,
+        };
       }));
 
-      fiber.provide(contract("experiment.round"), withCtx(async (i: { caseId: string; roundId: string; hypothesis: string; sourceRoot: string; baselineHash: string; applyArgv: string[]; scoreArgv: string[]; invariantArgv?: string[]; maxRounds: number; residual?: string }, ctx) => {
-        const evs = await events(callerOf(ctx));
-        const crit = [...evs].reverse().find((e) => e.eventType === CASE_EVENTS.criterion && e.payload.caseId === i.caseId)?.payload.criterion as FrozenCriterion | undefined;
-        const lineage = foldLineage(evs);
-        const prior = roundsOf(evs, i.caseId);
-        if (!crit) throw new Error("experiment.round: no frozen criterion — bounded search is not available");
-        if (lineage.settledHead !== i.baselineHash) throw new Error("experiment.round: parent is not the current settled world");
-        if (prior.length >= i.maxRounds) throw new Error("experiment.round: round budget exhausted");
-        const sandboxId = `sbx-${i.roundId}`;
-        const started = evs.length ? evs[evs.length - 1]!.position : 0;
-        const dir = await mkdtemp(join(forkBase, `${sandboxId}-`));
-        await cp(i.sourceRoot, dir, { recursive: true });
-        options.registry.register(localExecutionWorld({ worldId: sandboxId, metadata: { isolation: "directory-copy", provider: "local-fork", cubeSandbox: "absent", root: dir } }));
-        let result: ReturnType<typeof judgeRound>;
-        let score: number | undefined;
-        let candidateHash = "";
-        try {
-          const run = (argv: string[]) => call<ExecInput, ExecResult>(dep.exec!, { worldId: sandboxId, argv, cwd: dir, timeoutMs: 60_000 }, ctx);
-          const applied = await run(i.applyArgv);
-          candidateHash = worldHash(await manifestOf(sandboxId, dir, { criterionHash: crit.criterionHash }, ctx));
-          const scored = applied.exitCode === 0 ? await run(i.scoreArgv) : undefined;
-          const inv = i.invariantArgv ? await run(i.invariantArgv) : { exitCode: 0 };
-          score = scored && scored.exitCode === 0 ? Number.parseFloat(scored.stdout.trim()) : undefined;
-          const valid = applied.exitCode === 0 && inv.exitCode === 0 && score !== undefined && Number.isFinite(score);
-          const best = foldSearch(prior).bestRound?.score;
-          result = judgeRound(valid, valid ? score : undefined, best);
-        } finally {
-          await options.registry.unregister(sandboxId);
-          await rm(dir, { recursive: true, force: true });
+      // #229 contained attempt (production executor): one governed `agent.coding` run under the
+      // Task's approved criterion, settled by the orchestrator's criterion path (#221/#222) —
+      // bubblewrap-contained, never uncontained local exec. Ordinary failure returns a value;
+      // a throw propagates as a crash-equivalent so restart replay stays deterministic.
+      const governedAttempt = async (req: ExperimentAttemptRequest, ctx: HandlerContext): Promise<ExperimentAttemptOutcome> => {
+        const caller = callerOf(ctx);
+        const service = options.getService();
+        const timeoutMs = options.experimentAttemptTimeoutMs ?? 600_000;
+        const deadline = Date.now() + timeoutMs;
+        const { runId } = await service.startRun(caller, { agent: "agent.coding", input: { sessionId: req.sessionId, workspaceId: req.workspaceId, message: req.prompt } as unknown as Json, idempotencyKey: req.idempotencyKey, correlationId: `session:${req.sessionId}` });
+        const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+        for (;;) {
+          const run = await service.getRun(caller, { runId });
+          if (run.status === "failed" || run.status === "cancelled") return { status: "incomplete", runId, attemptId: `attempt-${runId}`, reason: `contained attempt run ${run.status}`.slice(0, 600) };
+          if (run.status === "completed") break;
+          if (Date.now() > deadline) return { status: "incomplete", runId, attemptId: `attempt-${runId}`, reason: "contained attempt timed out waiting for the run to finish" };
+          if (run.status === "waiting") {
+            // Bound runs normally present pre-resolved through the admission bridge; a parked
+            // continuation for THIS run is resolved as the operator-caller's act, bounded.
+            const open = (await service.listContinuations(caller, { runId, status: "OPEN" }).catch(() => [])).slice(0, 4);
+            for (const wait of open) {
+              const approvalId = (wait.condition as { approvalId?: string } | undefined)?.approvalId;
+              if (approvalId) await service.invoke(caller, { capability: "governance.approval.resolve", input: { approvalId, resolution: "approved" }, idempotencyKey: randomUUID() } as never).catch(() => undefined);
+            }
+          }
+          await sleep(250);
         }
-        await record(WORLD_EVENTS.candidate, { candidateHash, parentWorldHash: i.baselineHash, caseId: i.caseId, sandboxId });
-        if (result.decision !== "retain") await record(WORLD_EVENTS.rejected, { candidateHash, caseId: i.caseId });
-        const round: ExperimentRound = { roundId: i.roundId, caseId: i.caseId, parentWorldHash: i.baselineHash, candidateWorldHash: candidateHash, criterionHash: crit.criterionHash, methodHash: activeMethod(evs), sandboxId, hypothesis: i.hypothesis, operation: i.applyArgv.join(" "), result: result.result, decision: result.decision, ...(score !== undefined && Number.isFinite(score) ? { score } : {}), ...(i.residual ? { residual: i.residual } : {}), startedPosition: started, completedPosition: started + 1 };
-        await record("experiment.round.completed", round as unknown as Record<string, unknown>);
-        return { result: result.result, decision: result.decision, candidateHash };
+        // The orchestrator settles asynchronously after the run ends; await its final record.
+        const SETTLED = "workbench.settlement.recorded";
+        let recorded: Record<string, unknown> | undefined;
+        while (Date.now() <= deadline) {
+          const evs = await events(caller);
+          recorded = [...evs].reverse().map((e) => e.payload).find((p) => p.runId === runId && p.final === true) as Record<string, unknown> | undefined;
+          if (recorded) break;
+          await sleep(250);
+        }
+        if (!recorded) return { status: "incomplete", runId, attemptId: `attempt-${runId}`, reason: "contained attempt produced no final settlement record" };
+        const operationId = typeof recorded.operationId === "string" ? recorded.operationId : undefined;
+        // worldRef comes from the run's own invocation authority metadata (the recorded
+        // settlement payload omits it); read the raw run events, not the payload fold.
+        let worldRef: string | undefined;
+        for await (const e of service.events(caller, { runId })) {
+          const meta = (e.metadata ?? {}) as Record<string, unknown>;
+          const auth = ((meta.decision ?? {}) as Record<string, unknown>).authority as Record<string, unknown> | undefined;
+          if (typeof auth?.worldRef === "string" && (operationId === undefined || auth.operationId === operationId)) worldRef = auth.worldRef;
+        }
+        const attemptId = typeof recorded.attemptId === "string" ? recorded.attemptId : `attempt-${runId}`;
+        const decision = (recorded.criterionDecision ?? {}) as Record<string, unknown>;
+        const decisionId = typeof decision.decision_id === "string" ? decision.decision_id : undefined;
+        const outcome = typeof decision.outcome === "string" ? decision.outcome : undefined;
+        if (recorded.criterionBasis === "sea-decision" && decisionId && outcome && outcome !== "refused") {
+          return { status: "decided", qualification: outcome as ExperimentAttemptOutcome["qualification"], attemptId, runId, operationId, worldRef, decisionId };
+        }
+        if (recorded.criterionBasis === "sea-refused") {
+          const refusal = (recorded.criterionDecisionRefused ?? {}) as Record<string, unknown>;
+          return { status: "refused", attemptId, runId, operationId, worldRef, reason: String(refusal.error ?? recorded.reason ?? "SEA-Forge refused the criterion decision").slice(0, 600) };
+        }
+        if (recorded.criterionBasis === "sea-none") {
+          return { status: "decided", qualification: "inconclusive", attemptId, runId, operationId, worldRef, reason: String(recorded.reason ?? "SEA-Forge reported no criterion decision").slice(0, 600) };
+        }
+        if (recorded.criterionBasis === "local-refusal") {
+          return { status: "refused", attemptId, runId, operationId, worldRef, reason: String(recorded.reason ?? "criterion settlement locally refused").slice(0, 600) };
+        }
+        return { status: "decided", qualification: "inconclusive", attemptId, runId, operationId, worldRef, reason: "settlement recorded without a criterion decision" };
+      };
+
+      fiber.provide(contract("experiment.round"), withCtx(async (i: { caseId: string; taskId: string; sessionId: string; workspaceId: string; declaration: ExperimentDeclaration; prompt?: string; hypothesis?: string; residual?: string; baselineHash?: string; baselineScore?: number }, ctx) => {
+        const d = i.declaration;
+        validateExperimentDeclaration(d);
+        const claimed = declarationClaimedDigest(d);
+        let evs = await events(callerOf(ctx));
+        // Freeze-once: a presented declaration differing from the recorded one at this revision
+        // is a substitution and refuses; identical re-presentation is idempotent (restart-safe).
+        const frozen = declarationOf(evs, i.caseId);
+        if (frozen && frozen.digest !== claimed.sha256) {
+          throw new Error(`experiment.round refused: declaration for comparison ${d.comparison.identity} differs from the frozen declaration (digest ${frozen.digest}); a substitution requires a new approved revision`);
+        }
+        if (!frozen) await record("experiment.declared", { caseId: i.caseId, taskId: i.taskId, declaration: d as unknown as Json, declarationDigest: claimed.sha256 });
+        evs = await events(callerOf(ctx));
+        const crit = [...evs].reverse().find((e) => e.eventType === CASE_EVENTS.criterion && e.payload.caseId === i.caseId)?.payload.criterion as FrozenCriterion | undefined;
+        const approved = [...evs].reverse().map((e) => e.payload).find((p) => p.taskId === i.taskId && typeof p.criterionId === "string");
+        const approvedView = approved ? readApprovedCriterionView(approved) : undefined;
+        const criterionDigest = approvedView
+          ? { algorithm: approvedView.algorithm, encoding: approvedView.encoding, sha256: approvedView.digest, source: { owner: CRITERION_OWNER, kind: SNAPSHOT_SOURCE_KIND, identity: approvedView.criterionId, revision: approvedView.criterionRevision } }
+          : crit ? { algorithm: "sha256", encoding: "jcs-nfc-v1", sha256: crit.criterionHash, source: { owner: CRITERION_OWNER, kind: "criterion", identity: i.caseId, revision: "rev-1" } }
+          : undefined;
+        if (!criterionDigest) throw new Error("experiment.round: no approved criterion for this task and no frozen case criterion — rounds cannot be evaluated");
+        const lineage = foldLineage(evs);
+        const execute = options.experimentAttempt ?? ((req: ExperimentAttemptRequest) => governedAttempt(req, ctx));
+        let rounds = roundsOf(evs, i.caseId).filter((r) => r.declarationDigest === claimed.sha256);
+        let attemptsUsed = attemptsUsedOf(rounds);
+        let position = evs.length ? evs[evs.length - 1]!.position : 0;
+        const recordedThisRun: string[] = [];
+        let stoppedReason: string | undefined;
+        // Declaration-driven advance (R2): attempt-driven sequential loop over the frozen
+        // repeats/budget; WB time-based schedules are deliberately not reused. The next round
+        // is derived from the event fold each iteration — no stored cursor exists to diverge.
+        for (;;) {
+          if (rounds.length >= d.repeats) { stoppedReason = "repeats-complete"; break; }
+          if (attemptsUsed >= d.budget) { stoppedReason = "budget-exhausted"; break; }
+          const index = rounds.length;
+          const roundId = roundIdFor(d.comparison.identity, index);
+          const attempts: ExperimentAttempt[] = [];
+          let status: RoundStatus = "incomplete";
+          let qualification: ExperimentAttempt["qualification"] | "refused" | "incomplete" | "budget-exhausted" = "incomplete";
+          let score: number | undefined;
+          let candidateWorldHash: string | undefined;
+          let residual: string | undefined;
+          for (;;) {
+            if (attemptsUsed >= d.budget) { status = "budget-exhausted"; qualification = "budget-exhausted"; break; }
+            const outcome = await execute({ caseId: i.caseId, taskId: i.taskId, sessionId: i.sessionId, workspaceId: i.workspaceId, roundId, attemptIndex: attempts.length, prompt: i.prompt ?? d.intervention, idempotencyKey: `experiment:${d.comparison.identity}:${index}:${attempts.length}` });
+            attemptsUsed += 1;
+            if (outcome.score !== undefined && Number.isFinite(outcome.score)) score = outcome.score;
+            if (outcome.candidateWorldHash) candidateWorldHash = outcome.candidateWorldHash;
+            if (outcome.residual) residual = outcome.residual;
+            attempts.push({
+              attemptId: outcome.attemptId ?? `${roundId}:attempt-${attempts.length}`,
+              ...(outcome.runId ? { runId: outcome.runId } : {}),
+              ...(outcome.operationId ? { operationId: outcome.operationId } : {}),
+              ...(outcome.worldRef ? { worldRef: outcome.worldRef } : {}),
+              ...(outcome.decisionId ? { decisionId: outcome.decisionId } : {}),
+              ...(outcome.qualification ? { qualification: outcome.qualification } : {}),
+              ...(outcome.reason ? { reason: outcome.reason.slice(0, 600) } : {}),
+              ...(outcome.score !== undefined && Number.isFinite(outcome.score) ? { score: outcome.score } : {}),
+              ...(outcome.baselinePassed !== undefined ? { baselinePassed: outcome.baselinePassed } : {}),
+            });
+            if (outcome.status === "decided") { status = "completed"; qualification = outcome.qualification ?? "inconclusive"; break; }
+            if (attemptsUsed >= d.budget) { status = "budget-exhausted"; qualification = "budget-exhausted"; }
+            else { status = outcome.status === "refused" ? "refused" : "incomplete"; qualification = outcome.status; }
+            // A refused/incomplete attempt retries INSIDE the round (same roundId, attempts
+            // preserved) while budget remains; the round index advances only on its record.
+            if (status === "budget-exhausted") break;
+          }
+          const best = foldSearch(rounds).bestRound?.score;
+          const label = judgeRound(status === "completed" && score !== undefined, score, best);
+          const round: ExperimentRound = {
+            roundId, caseId: i.caseId, roundIndex: index, declarationDigest: claimed.sha256,
+            parentWorldHash: i.baselineHash ?? lineage.settledHead ?? "",
+            ...(candidateWorldHash ? { candidateWorldHash } : {}),
+            criterionHash: criterionDigest.sha256, methodHash: activeMethod(evs),
+            hypothesis: i.hypothesis ?? d.intervention, operation: d.scoring_command,
+            result: label.result, decision: label.decision,
+            localLabel: { result: label.result, decision: label.decision, authority: LOCAL_LABEL_AUTHORITY },
+            attempts, qualification: qualification as ExperimentRound["qualification"], status,
+            ...(status !== "completed" ? { exclusionReason: status === "budget-exhausted" ? "budget_exhausted" : status } : {}),
+            ...(score !== undefined ? { score } : {}), ...(residual ?? i.residual ? { residual: residual ?? i.residual } : {}),
+            startedPosition: position, completedPosition: position + 1,
+          };
+          position += 1;
+          await record(status === "completed" ? "experiment.round.completed" : "experiment.round.recorded", round as unknown as Record<string, unknown>);
+          rounds = [...rounds, round];
+          recordedThisRun.push(roundId);
+        }
+        // Comparison settlement (R1): presented once on a settled round's operation; the inline
+        // SEA response is the record (fold-visible). No SEA readback verb is consulted.
+        let comparison = comparisonProjection(comparisonOf(evs, i.caseId));
+        if (!comparison && (rounds.length >= d.repeats || attemptsUsed >= d.budget)) {
+          const chain = {
+            declaration: d, declaration_digest: claimed, criterion_digest: criterionDigest,
+            inputs: buildComparisonInputs(d, rounds, { ...(i.baselineScore !== undefined ? { baselineScore: i.baselineScore } : {}) }),
+            budget_exhausted: attemptsUsed >= d.budget && rounds.length < d.repeats,
+            exclusions: comparisonExclusions(d, rounds), lineage: comparisonLineage(rounds), eligible: true,
+          };
+          const presented = [...rounds].reverse().flatMap((r) => [...(r.attempts ?? [])].reverse()).find((a) => a.operationId && a.worldRef);
+          const refuseComparison = async (reason: string): Promise<void> => {
+            await record("experiment.comparison.recorded", { caseId: i.caseId, kind: "refused", reason: reason.slice(0, 600), declarationDigest: claimed.sha256, ...governedSettlement(null) });
+          };
+          if (!presented) await refuseComparison("no settled round operation to present the comparison on");
+          else if (!options.experimentSeaForge) await refuseComparison("no SEA-Forge authority is configured; the comparison was not presented");
+          else {
+            const res = await options.experimentSeaForge.settle(presented.operationId!, presented.worldRef!, undefined, chain);
+            if (!res.ok) await refuseComparison(`${res.errorClass}: ${res.error}`);
+            else if (res.comparisonSettlement?.kind === "settlement") {
+              await record("experiment.comparison.recorded", { caseId: i.caseId, kind: "settlement", settlement: res.comparisonSettlement.settlement as unknown as Json, operationId: presented.operationId, declarationDigest: claimed.sha256, ...governedSettlement(res.ledgerEntry) });
+            } else if (res.comparisonSettlement?.kind === "refused") {
+              await refuseComparison(`${res.comparisonSettlement.refusal.error_class}: ${res.comparisonSettlement.refusal.error}`);
+            } else await refuseComparison("SEA-Forge reported no comparison settlement on the receipt");
+          }
+          comparison = comparisonProjection(comparisonOf(await events(callerOf(ctx)), i.caseId));
+        }
+        return {
+          rounds: recordedThisRun as unknown as Json,
+          attemptsUsed,
+          nextIndex: rounds.length,
+          stoppedReason: (stoppedReason ?? null) as Json,
+          comparisonStatus: (comparison?.kind ?? null) as Json,
+          comparisonOutcome: (comparison?.outcome ?? null) as Json,
+        };
       }));
 
       fiber.provide(contract("method.review"), withCtx(async (i: { caseId: string; scope: string }, ctx) => {
