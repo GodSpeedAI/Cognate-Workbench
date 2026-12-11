@@ -20,6 +20,7 @@ import { CapabilityList, type CapabilityRecord as CapListRow } from "./Capabilit
 import { BundleDetails, type BundleRecord, type BundleActivation } from "./BundleDetails.tsx";
 import { SafeModeBanner } from "./CapabilityDetail.tsx";
 import { ContractBar } from "./ContractBar.tsx";
+import { CriterionApprovalForm } from "./CriterionApprovalForm.tsx";
 import { ContractEditor } from "./ContractEditor.tsx";
 import { DoneLadder } from "./DoneLadder.tsx";
 import { LedgerPanel } from "./LedgerPanel.tsx";
@@ -384,6 +385,15 @@ function TaskDetail({ task, workspaceLabel, sessionId, entries, activeTaskId, ac
           {!locked && !terminal && <MoveTaskControl task={task} sessionId={sessionId} act={act} />}
           {locked && <span className="wb-muted">Moving is blocked while the task runs — stop it first.</span>}
         </div>
+        {!terminal && (
+          <CriterionApprovalForm
+            taskId={task.id}
+            criteria={acceptance}
+            {...(task.approvedCriterion ? { approvedCriterion: task.approvedCriterion } : {})}
+            locked={locked}
+            act={act}
+          />
+        )}
       </section>
 
       <section className="wb-section" aria-label="Progress">
