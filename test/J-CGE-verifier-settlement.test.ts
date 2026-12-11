@@ -37,6 +37,7 @@ import {
 import { buildCriterionObservationCandidate, predictedObservationId, SxrIngestCli, sxrIngestFromEnv } from "../src/settlement/sxrIngest.ts";
 import { numericAttemptFor } from "../src/settlement/criterionChain.ts";
 import { liveSettlementTest, until, gitWorkspace } from "./liveSettlement.ts";
+import { writeJourneyManifest } from "./support/cge221Manifest.ts";
 import { LOCAL_OPERATOR } from "../src/server.ts";
 import { bootAimock } from "./helpers.ts";
 import { createClient } from "@godspeedai/cognate-client";
@@ -1028,6 +1029,17 @@ liveSettlementTest("J-CGE-verifier-settlement (live): approved verifier runs con
     expect(finalEvidence.showingEligible).toBe(true);
     expect(typeof finalEvidence.showingId).toBe("string");
     expect(op.showingId).toBe(finalEvidence.showingId);
+    // AC5: runtime manifest for this qualified marker journey (service leg).
+    writeJourneyManifest({
+      journey: "qualified", leg: "service", fixtureId: "marker",
+      materialIdentity: "material:marker.txt", materialRevision: "rev-1",
+      runId, attemptId: op.attemptId, invocationId: runId,
+      operationIds: op.criterionDecision.operation_receipts,
+      observationId: op.observationId, showingId: op.showingId,
+      decisionId: op.criterionDecision.decision_id, receiptRef: op.receiptRef ?? null,
+      outcome: "accepted", reasons: op.criterionDecision.reasons ?? [],
+      repoId: finalEvidence.sxr.repoId, showingEligible: true,
+    });
     // Idempotent retry: settling again re-executes nothing and adds no evidence record.
     const evidenceCount = settled.evidence.length;
     await app.settlement!.settleRun(runId);

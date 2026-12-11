@@ -31,6 +31,7 @@ import { createRemoteRuntimeService } from "@godspeedai/cognate-protocol-connect
 import { gitWorkspace, liveSettlementTest, startLiveCell, until, type LiveCell } from "./liveSettlement.ts";
 import { bootAimock } from "./helpers.ts";
 import { criterionSurface } from "../src/workbench/conversationProjection.ts";
+import { writeJourneyManifest } from "./support/cge221Manifest.ts";
 import type { TaskOutcomeRow } from "../src/workbench/outcomeProjection.ts";
 
 const REV1_BYTES = '{"schemaVersion":1,"name":"sample"}\n';
@@ -198,6 +199,18 @@ liveSettlementTest("#221 AC2 (live): fast-exit instrument yields explicit missin
     expect(result.showingId).toBe(op.showingId);
     expect(result.evidenceEligible).toBe(false);
     expect(result.observationId).toBe(op.observationId);
+    // AC5: runtime manifest for the missing-showing journey (inconclusive is its valid outcome).
+    const { manifest } = writeJourneyManifest({
+      journey: "missing-showing", leg: "service", fixtureId: "marker",
+      materialIdentity: "material:marker.txt", materialRevision: "rev-1",
+      runId, attemptId: op.attemptId, invocationId: runId,
+      operationIds: op.criterionDecision.operation_receipts,
+      observationId: op.observationId, showingId: op.showingId,
+      decisionId: op.criterionDecision.decision_id, receiptRef: op.receiptRef ?? null,
+      outcome: "inconclusive", reasons: op.criterionDecision.reasons ?? [],
+      repoId: finalEvidence.sxr.repoId, showingEligible: false,
+    });
+    expect(manifest.journey.outcome).toBe("inconclusive");
   } finally {
     await client?.close().catch(() => {});
     await app?.stop().catch(() => {});
@@ -247,6 +260,16 @@ liveSettlementTest("#221 AC3 (live): qualified settlement scopes to its revision
     expect((whyBefore.result as Record<string, any>).settled).toBe(true);
     expect((whyBefore.result as Record<string, any>).outcome).toBe("accepted");
     expect((whyBefore.result as Record<string, any>).material).toEqual({ identity: "material:config.json", revision: "rev-2-edited" });
+    writeJourneyManifest({
+      journey: "qualified", leg: "service", fixtureId: "config-migrate",
+      materialIdentity: "material:config.json", materialRevision: "rev-2-edited",
+      runId, attemptId: op.attemptId, invocationId: runId,
+      operationIds: op.criterionDecision.operation_receipts,
+      observationId: op.observationId, showingId: op.showingId,
+      decisionId, receiptRef: op.receiptRef ?? null,
+      outcome: "accepted", reasons: op.criterionDecision.reasons ?? [],
+      repoId: (settled.evidence.filter((e) => e.path === "criterion").at(-1)!.sxr.repoId as string), showingEligible: true,
+    });
 
     // (b) Replay before any change: settleRun again + why retry preserve one logical decision.
     const evidenceCount = settled.evidence.length;

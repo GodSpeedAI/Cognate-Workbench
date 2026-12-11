@@ -31,6 +31,7 @@ import { createRemoteRuntimeService } from "@godspeedai/cognate-protocol-connect
 import { gitWorkspace, liveSettlementTest, startLiveCell, until } from "./liveSettlement.ts";
 import { bootAimock } from "./helpers.ts";
 import { criterionSurface } from "../src/workbench/conversationProjection.ts";
+import { writeJourneyManifest } from "./support/cge221Manifest.ts";
 import type { TaskOutcomeRow } from "../src/workbench/outcomeProjection.ts";
 
 const REV1_BYTES = '{"schemaVersion":1,"name":"sample"}\n';
@@ -236,6 +237,19 @@ liveSettlementTest("#221 S1 (live): qualified config-migration journey settles o
     expect(whyResult.showingId).toBe(op.showingId);
     expect(typeof whyResult.receiptRef).toBe("string");
     expect((why.refs as { id: string }[]).map((r) => r.id)).toContain(`observation:${op.observationId}`);
+    // AC5: one runtime manifest for this journey run (validated on write + read-back).
+    const { path: manifestPath, manifest } = writeJourneyManifest({
+      journey: "qualified", leg: "service", fixtureId: "config-migrate",
+      materialIdentity: "material:config.json", materialRevision: "rev-2-edited",
+      runId, attemptId: op.attemptId, invocationId: runId,
+      operationIds: op.criterionDecision.operation_receipts,
+      observationId: op.observationId, showingId: op.showingId,
+      decisionId: op.criterionDecision.decision_id, receiptRef: op.receiptRef ?? null,
+      outcome: "accepted", reasons: op.criterionDecision.reasons ?? [],
+      repoId: finalEvidence.sxr.repoId, showingEligible: true,
+    });
+    expect(manifest.journey.identities.decisionId).toBe(op.criterionDecision.decision_id);
+    expect(manifestPath).toContain(".tmp/cge221-manifests/");
 
     // Replay preserves the pinned ref + exactly one logical decision (no re-exec/re-ingest).
     const evidenceCount = settled.evidence.length;

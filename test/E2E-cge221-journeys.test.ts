@@ -22,6 +22,7 @@ import { createRemoteRuntimeService } from "@godspeedai/cognate-protocol-connect
 import { gitWorkspace, liveSettlementTest, startLiveCell, until, type LiveCell } from "./liveSettlement.ts";
 import { bootAimock } from "./helpers.ts";
 import { LOCAL_OPERATOR, type AppServer } from "../src/server.ts";
+import { writeJourneyManifest } from "./support/cge221Manifest.ts";
 
 const SHOTS = join(import.meta.dir, "..", "screenshots", "workbench");
 const shot = (page: Page, name: string) => page.screenshot({ path: join(SHOTS, `${name}.png`), fullPage: true }).catch(() => {});
@@ -256,6 +257,27 @@ async function driveJourney(spec: JourneySpec): Promise<void> {
     );
     expect(panelTextAfterReload).toContain(op.observationId);
     await shot(page, `${spec.shotPrefix}-after-reload`);
+    // AC5: browser-leg runtime manifest (identities from the settled records; screenshots recorded).
+    const finalEvidenceRow = settled.evidence.filter((e) => e.path === "criterion").at(-1)!;
+    const { manifest } = writeJourneyManifest({
+      journey: spec.settled ? "qualified" : "missing-showing", leg: "browser",
+      fixtureId: spec.settled ? "config-migrate" : "marker",
+      materialIdentity: spec.instrument.materialIdentity, materialRevision: spec.instrument.materialRevision,
+      runId, attemptId: op.attemptId, invocationId: runId,
+      operationIds: op.criterionDecision.operation_receipts,
+      observationId: op.observationId, showingId: op.showingId,
+      decisionId: op.criterionDecision.decision_id, receiptRef: op.receiptRef ?? null,
+      outcome: spec.settled ? "accepted" : "inconclusive", reasons: op.criterionDecision.reasons ?? [],
+      repoId: finalEvidenceRow.sxr.repoId, showingEligible: spec.settled,
+      screenshots: [
+        `screenshots/workbench/${spec.shotPrefix}-approved.png`,
+        `screenshots/workbench/${spec.shotPrefix}-conversation.png`,
+        `screenshots/workbench/${spec.shotPrefix}-inspector.png`,
+        `screenshots/workbench/${spec.shotPrefix}-why.png`,
+        `screenshots/workbench/${spec.shotPrefix}-after-reload.png`,
+      ],
+    });
+    expect(manifest.journey.identities.decisionId).toBe(op.criterionDecision.decision_id);
     expect(pageErrors).toEqual([]);
   } finally {
     await browser?.close().catch(() => {});
