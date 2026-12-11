@@ -33,6 +33,11 @@ export function MenuSelect<T extends string>({
   const wrapRef = useRef<HTMLDivElement>(null);
   const btnRef = useRef<HTMLButtonElement>(null);
   const current = options.find((o) => o.value === value);
+  // Disabling closes an open menu: the trigger disables, but already-open items would
+  // otherwise stay interactive and could still pick inside a disabled form.
+  useEffect(() => {
+    if (disabled) setOpen(false);
+  }, [disabled]);
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => {
@@ -115,7 +120,7 @@ export function MenuSelect<T extends string>({
               onClick={() => {
                 setOpen(false);
                 btnRef.current?.focus();
-                if (o.value !== value) onPick(o.value);
+                if (!disabled && o.value !== value) onPick(o.value);
               }}
             >
               <span className="menu-select-check">{o.value === value && <CheckIcon />}</span>
