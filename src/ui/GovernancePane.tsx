@@ -39,6 +39,21 @@ interface ProofCurrent {
   readonly declared: DeclaredProof | null;
 }
 
+interface SettlementWriterCurrent {
+  readonly workspaceId: string;
+  readonly settlementWriter: "legacy" | "converged" | "paused";
+  readonly writerEpoch: number;
+  readonly executionWorldId: string | null;
+  readonly worldKind: string | null;
+}
+
+interface CutoverPreflightResult {
+  readonly eligible: boolean;
+  readonly blockers: readonly { readonly kind: string; readonly reason: string }[];
+  readonly hardBlockers: readonly { readonly kind: string; readonly reason: string }[];
+  readonly remains: readonly { readonly kind: string; readonly disposition: string }[];
+}
+
 /** The capability's own message, unprefixed-stripped and unchanged: the operator sees what was refused. */
 function verbatimError(error: unknown): string {
   const raw = error instanceof Error ? error.message : String(error);
@@ -367,6 +382,145 @@ function GovernanceProof({
   );
 }
 
+/** #222: the selected workspace's settlement writer (mode + epoch), its cutover preflight, and
+ *  the operator-only Cut over / Pause actions. Cutover events are governance events: they never
+ *  render as Conversation rows. Refusals surface verbatim (the capability's own message). */
+function GovernanceSettlementWriter({ workspaceId }: { readonly workspaceId: string | undefined }) {
+  const client = useCognate();
+  const [current, setCurrent] = useState<SettlementWriterCurrent | undefined>(undefined);
+  const [preflight, setPreflight] = useState<CutoverPreflightResult | undefined>(undefined);
+  const [error, setError] = useState<string | undefined>(undefined);
+  const [busy, setBusy] = useState(false);
+  const [invalidate, setInvalidate] = useState(false);
+  const [revision, setRevision] = useState(0);
+
+  useEffect(() => {
+    setCurrent(undefined);
+    setPreflight(undefined);
+    setError(undefined);
+    setInvalidate(false);
+  }, [workspaceId]);
+
+  useEffect(() => {
+    if (workspaceId === undefined) return;
+    let live = true;
+    client
+      .invoke("workspace.settlement.current", { workspaceId } as never)
+      .then((result) => {
+        if (live) setCurrent(result as unknown as SettlementWriterCurrent);
+      })
+      .catch((e: unknown) => {
+        if (live) setError(verbatimError(e));
+      });
+    return () => {
+      live = false;
+    };
+  }, [client, workspaceId, revision]);
+
+  const checkPreflight = async () => {
+    if (workspaceId === undefined) return;
+    setBusy(true);
+    setError(undefined);
+    try {
+      setPreflight((await client.invoke("workspace.settlement.preflight", { workspaceId } as never)) as unknown as CutoverPreflightResult);
+    } catch (e) {
+      setError(verbatimError(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const act = async (capability: string) => {
+    if (workspaceId === undefined) return;
+    setBusy(true);
+    setError(undefined);
+    try {
+      await client.invoke(capability, (capability === "workspace.settlement.cutover" ? { workspaceId, invalidate } : { workspaceId }) as never);
+      // #73 T17: invalidation consent is one-shot — clear it so a later Pause→Resume cannot
+      // silently re-send a stale invalidate:true against fresh blockers.
+      setInvalidate(false);
+      setRevision((r) => r + 1);
+      setPreflight(undefined);
+    } catch (e) {
+      setError(verbatimError(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (workspaceId === undefined) {
+    return (
+      <section aria-labelledby="governance-writer-heading" className="provider-card governance-card">
+        <h4 id="governance-writer-heading">Settlement writer</h4>
+        <p className="settings-description">Select a workspace to see its settlement writer and cutover state.</p>
+      </section>
+    );
+  }
+
+  const mode = current?.settlementWriter;
+  return (
+    <section aria-labelledby="governance-writer-heading" className="provider-card governance-card">
+      <h4 id="governance-writer-heading">Settlement writer</h4>
+      {error !== undefined ? (
+        <p role="alert" className="form-error">
+          {error}
+        </p>
+      ) : current === undefined ? (
+        <p className="settings-subtitle">Checking the settlement writer…</p>
+      ) : (
+        <>
+          <dl className="governance-proof-facts">
+            <dt>Writer</dt>
+            <dd>
+              <code>{mode}</code> (epoch {current.writerEpoch})
+            </dd>
+            <dt>Execution world</dt>
+            <dd>
+              <code>{current.worldKind ?? "unknown"}</code>
+            </dd>
+          </dl>
+          {mode === "legacy" && <p className="settings-description">This workspace still settles on local workspace proofs. Cutting it over moves new runs to the converged SEA-Forge criterion path at epoch 1; history and labels are untouched.</p>}
+          {mode === "converged" && <p className="settings-description">Converged: new runs settle only through SEA-Forge criterion decisions. Pausing stops new settlement presentations; recorded outcomes stay inspectable.</p>}
+          {mode === "paused" && <p className="settings-description">Paused: the writer issues no new settlement decision for this workspace. Resuming cuts over again at the next epoch.</p>}
+        </>
+      )}
+      {preflight !== undefined && (
+        <div>
+          <p className="settings-subtitle" role="status">
+            Preflight: {preflight.eligible ? "eligible — no blockers" : `${preflight.blockers.length} blocker(s)`}
+          </p>
+          {preflight.blockers.map((b, i) => (
+            <p key={`${b.kind}-${i}`} className="settings-description" role="alert">
+              <code>{b.kind}</code>: {b.reason}
+            </p>
+          ))}
+          {preflight.remains.length > 0 && <p className="settings-subtitle">Remains with fresh admission at dispatch: {preflight.remains.map((r) => r.kind).join(", ")}.</p>}
+          {preflight.blockers.length > 0 && preflight.hardBlockers.length === 0 && (
+            <label className="settings-description">
+              <input type="checkbox" checked={invalidate} onChange={(e) => setInvalidate(e.currentTarget.checked)} /> Invalidate pending authority by epoch bump on cutover
+            </label>
+          )}
+        </div>
+      )}
+      <div className="modal-actions">
+        <button type="button" disabled={busy} onClick={() => void checkPreflight()}>
+          Check preflight
+        </button>
+        {(mode === "legacy" || mode === "paused") && (
+          <button type="button" disabled={busy || current === undefined} onClick={() => void act("workspace.settlement.cutover")}>
+            {mode === "paused" ? "Resume (cut over)" : "Cut over"}
+          </button>
+        )}
+        {mode === "converged" && (
+          <button type="button" disabled={busy || current === undefined} onClick={() => void act("workspace.settlement.pause")}>
+            Pause writer
+          </button>
+        )}
+      </div>
+    </section>
+  );
+}
+
 /** Settings → Governance & evidence. Owns the selected workspace's proof so the settlement and proof blocks
  *  agree, and refreshes it after a declaration. */
 export function GovernancePane({ workspaceId }: { readonly workspaceId: string | undefined }) {
@@ -402,6 +556,7 @@ export function GovernancePane({ workspaceId }: { readonly workspaceId: string |
       <GovernanceAuthority />
       <GovernanceSettlement current={current} currentError={error} />
       <GovernanceProof workspaceId={workspaceId} current={current} error={error} onDeclared={onDeclared} />
+      <GovernanceSettlementWriter workspaceId={workspaceId} />
       <ConnectHorizon />
     </>
   );

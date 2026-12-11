@@ -34,6 +34,7 @@ import { judgeRound, searchEligibility, foldSearch, type ExperimentRound } from 
 import { acceptMethod, recommendFromRounds } from "../cognitive/method.ts";
 import { contextOf, createFocusStore, parseRef, envelopeFor, authenticatedFocusActor, type FocusContext, type FocusActor, type FocusProposal, type SemanticOp } from "../cognitive/focus.ts";
 import { LOCAL_SETTLEMENT } from "../settlement/provenance.ts";
+import { writerStateAsOf } from "../settlement/writer.ts";
 import { requireOperator } from "../workbench/operatorGuard.ts";
 
 const IGNORED = new Set([".git", "node_modules"]);
@@ -157,9 +158,11 @@ export function cognitiveComponent(options: CognitiveOptions): Component {
         return fn(raw as I, ctx);
       };
 
-      fiber.provide(contract("case.open"), withCtx(async (i: { caseId: string; desiredOutcome: string; unknowns?: string[]; checks?: { id: string; argv: string[] }[] }) => {
+      fiber.provide(contract("case.open"), withCtx(async (i: { caseId: string; desiredOutcome: string; unknowns?: string[]; checks?: { id: string; argv: string[] }[]; workspaceId?: string }) => {
         // `checks` map criterion check ids to the commands that observe them (declared up front, before any executor acts).
-        await record("case.opened", { caseId: i.caseId, desiredOutcome: i.desiredOutcome, unknowns: i.unknowns ?? [], ...(i.checks ? { checks: i.checks as unknown as Json } : {}) });
+        // #222: an optional workspace binding lets `world.settle` resolve the case's settlement
+        // writer; cases opened without one keep the pre-cutover behaviour (unattributable).
+        await record("case.opened", { caseId: i.caseId, desiredOutcome: i.desiredOutcome, unknowns: i.unknowns ?? [], ...(i.checks ? { checks: i.checks as unknown as Json } : {}), ...(i.workspaceId ? { workspaceId: i.workspaceId } : {}) });
         return { caseId: i.caseId };
       }));
 
@@ -289,11 +292,34 @@ export function cognitiveComponent(options: CognitiveOptions): Component {
         };
       }));
 
-      fiber.provide(contract("world.settle"), withCtx(async (i: { caseId: string; candidateHash: string }, ctx) => {
+      fiber.provide(contract("world.settle"), withCtx(async (i: { caseId: string; candidateHash: string; workspaceId?: string }, ctx) => {
         // Settlement is a human act. A call from inside an agent run is never human authority,
         // however the run was started.
         if (ctx.runId) throw new Error("world.settle: settlement is a human act and cannot be invoked from a run");
         const evs = await events(callerOf(ctx));
+        // #222 R1: local verdict authority is retired in cut-over workspaces. The workspace is
+        // the call's `workspaceId` when supplied, else the one bound at `case.open`; a case
+        // bound to a converged (or paused, epoch>=1) workspace can no longer locally settle.
+        // Legacy workspaces — and cases with no resolvable workspace — are unchanged.
+        const caseWorkspace = typeof evs.find((e) => e.eventType === CASE_EVENTS.opened && e.payload.caseId === i.caseId)?.payload.workspaceId === "string"
+          ? (evs.find((e) => e.eventType === CASE_EVENTS.opened && e.payload.caseId === i.caseId)?.payload.workspaceId as string)
+          : undefined;
+        // #73 T2: the case's recorded binding wins. A supplied id must be a non-empty string
+        // and must not conflict with the binding — otherwise a converged case could be settled
+        // locally by naming some other (legacy) workspace, or skip the guard with "".
+        if (i.workspaceId !== undefined && (typeof i.workspaceId !== "string" || !i.workspaceId)) {
+          throw new Error("world.settle refused: workspaceId must be a non-empty string when supplied");
+        }
+        if (caseWorkspace && i.workspaceId && i.workspaceId !== caseWorkspace) {
+          throw new Error(`world.settle refused: supplied workspaceId ${i.workspaceId} conflicts with the case's recorded workspace ${caseWorkspace}`);
+        }
+        const workspaceId = caseWorkspace ?? i.workspaceId;
+        if (workspaceId) {
+          const writer = writerStateAsOf(evs, workspaceId);
+          if (writer.mode !== "legacy") {
+            throw new Error(`world.settle refused: workspace ${workspaceId} is cut over to the converged settlement writer (epoch ${writer.epoch}, ${writer.mode}); local verdict authority is retired there (#222 R1)`);
+          }
+        }
         const projection = deriveCase(i.caseId, evs, { operations: CASE_OPERATIONS, facts: { availableCapabilities: new Set(), recoveryAvailable: true, observerAvailable: true } });
         const lineage = foldLineage(evs);
         const decision = checkPromotion(lineage, {

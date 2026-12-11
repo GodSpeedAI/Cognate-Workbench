@@ -136,6 +136,8 @@ import { pluginsProjection } from "./projections/plugins.ts";
 import { PluginRegistry } from "./components/pluginRegistry.ts";
 import { observationCapabilityComponent, observationOutboxFor, wireObservations, defaultSxrBin, type ObservationWiring } from "./observations.ts";
 import { workspaceManageComponent } from "./capabilities/workspaceManage.ts";
+import { workspaceSettlementComponent } from "./capabilities/workspaceSettlement.ts";
+import { CUTOVER_EVENT, PAUSED_EVENT, createWorkspaceFence, writerEventEstablishes, writerStateFromRow } from "./settlement/writer.ts";
 import { workbenchComponent, WORKBENCH_CAPABILITY_IDS } from "./capabilities/workbench.ts";
 import { workbenchProjection } from "./projections/workbench.ts";
 import { ProviderRegistry } from "./components/providerRegistry.ts";
@@ -331,6 +333,10 @@ export interface ServerOptions {
   readonly runOwnership?: "single-process" | "multi-process";
   /** Test hook: extra lower-trust mediators placed under Sentinel in `risk.assess`. */
   readonly extraMediators?: readonly MediatorSpec[];
+  /** #222/#73 fixture seam: assert the converged replacement writer is active for cutover
+   *  preflight in hosts that boot without a settlement orchestrator (fake-seam tests only;
+   *  production leaves it unset and readiness follows orchestrator construction). */
+  readonly writerActiveForTest?: boolean;
   /** Test seam (capability runtime T2): fault/observation points inside the dispatcher. Never set in production. */
   readonly capabilityRuntimeHooks?: CapabilityRuntimeHooks;
   /** Operator-authored execution-posture records (design 6.2): per world, the weaker enforcement
@@ -431,6 +437,8 @@ const GRANTED_CAPABILITIES = [
   "workspace.path",
   "workspace.rename",
   "workspace.delete",
+  // #222 settlement-writer operator surface (handlers enforce the operator guard too).
+  "workspace.settlement.current", "workspace.settlement.preflight", "workspace.settlement.cutover", "workspace.settlement.pause",
   "session.history",
   ...EXECUTION_CAPABILITY_IDS,
   "execution.world.probe", "execution.wsl.list", "execution.world.connect", "execution.world.check", "execution.world.disconnect",
@@ -552,6 +560,8 @@ export function buildPolicy(): Policy {
     // (world choice) and world connect/disconnect. The handler guard records each refusal; this
     // policy refusal is the agent-kind backstop in front of it.
     "task.create", "task.contract.update", "workspace.select",
+    // #222: the settlement-writer boundary is governing context for every later run.
+    "workspace.settlement.cutover", "workspace.settlement.pause",
     "execution.world.connect", "execution.world.disconnect",
     ...SETTING_FIELDS.map((f) => f.capability), "settings.changeShortcuts",
   ]);
@@ -574,6 +584,7 @@ export function buildPolicy(): Policy {
     "assignment.view", "assignment.interrupt", "assignment.resume", "assignment.spend",
     "plugin.install", "plugin.uninstall", "config.file.apply",
     "workspace.rename", "workspace.delete",
+    "workspace.settlement.current", "workspace.settlement.preflight", "workspace.settlement.cutover", "workspace.settlement.pause",
     "git.checkout.attach", "git.checkout.merge", "git.checkout.remove", "git.checkout.recreate",
     "session.harness.bind",
     "authority.grant.issue", "authority.grant.revoke", "authority.grant.list", "capability.runtime.enable",
@@ -701,6 +712,10 @@ export const ESTABLISHING_PRODUCERS: Readonly<Record<string, readonly string[]>>
   "workspace.renamed": ["agent.config"],
   "workspace.deleted": ["agent.config"],
   "workspace.selected": ["agent.config"],
+  // #222: the settlement-writer boundary events, recorded only by the operator-only
+  // workspace.settlement.* capabilities through agent.config.
+  "workspace.settlement.cutover": ["agent.config"],
+  "workspace.settlement.paused": ["agent.config"],
   // Configuration and the plugin registry.
   "model.configured": ["agent.config"],
   "provider.deleted": ["agent.config"],
@@ -880,7 +895,7 @@ export const PROJECTION_REGISTRY: readonly { readonly projection: Projection; re
   // authority-critical state from. Everything else it folds passes through untouched.
   { projection: withEstablishmentAuthority(providerRoutesProjection, ["model.configured", "provider.deleted"]), public: true },
   { projection: withEstablishmentAuthority(modelConfigProjection, ["model.configured", "provider.deleted"]), public: true },
-  { projection: withEstablishmentAuthority(workspacesProjection, ["workspace.added", "workspace.renamed", "workspace.deleted", "workspace.selected"]), public: true },
+  { projection: withEstablishmentAuthority(workspacesProjection, ["workspace.added", "workspace.renamed", "workspace.deleted", "workspace.selected", "workspace.settlement.cutover", "workspace.settlement.paused"]), public: true },
   { projection: cognitiveProjection, public: true },
   { projection: withEstablishmentAuthority(executionWorldsProjection, ["execution.world.connected", "execution.world.disconnected"]), public: true },
   { projection: sessionsProjection, public: true },
@@ -1351,6 +1366,14 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   let schedules: SchedulesService;
   let scheduleEvaluator: ScheduleEvaluator;
   const knownWorkspaceIds = new Set<string>();
+  // #222: current settlement-writer mode/epoch per workspace, seeded from the workspaces
+  // projection at boot and tracked on every committed boundary event (plus the cutover
+  // capability's synchronous callback), so the admission bridge's epoch/mode sources answer
+  // from memory instead of scanning the log per decision.
+  const workspaceWriterEpochs = new Map<string, number>();
+  const workspaceFence = createWorkspaceFence();
+  const workspaceWriterModes = new Map<string, string>();
+  let settlementOrchestrator: ReturnType<typeof createSettlementOrchestrator> | undefined;
   // Execution worlds: where a workspace's files live and its commands run. Local today; other
   // providers (ssh, wsl, sandbox forks) register here without touching the tools or the agent.
   // T8: the registry is wrapped so every CONTAINED provider's executions pass the aggregate
@@ -1601,6 +1624,25 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       onboardingDismissComponent({ getService, systemCaller: SYSTEM_CALLER, semanticRef: gapRefs["onboarding.dismiss"] }),
       settingsChangeComponent({ getService, systemCaller: SYSTEM_CALLER, semanticRefs: [...usage2.settingsChange, t8.containment], shortcutsSemanticRef: t11["settings.changeShortcuts"] }),
       workspaceManageComponent({ getService, systemCaller: SYSTEM_CALLER, semanticRefs: usage3 }),
+      workspaceSettlementComponent({
+        getService, systemCaller: SYSTEM_CALLER,
+        dedicatedReceiptMode: Boolean(receiptRelay),
+        getBridgeSnapshot: () => externalAuthority?.client instanceof CriterionAdmissionAuthority ? externalAuthority.client.cutoverSnapshot() : { cachedBindings: [], minted: [] },
+        getSettlementSnapshot: () => settlementOrchestrator?.snapshot() ?? { busy: false },
+        getSchedules: () => schedules,
+        fence: workspaceFence,
+        getWriterActive: () => settlementOrchestrator !== undefined || options.writerActiveForTest === true,
+        onEpochRecorded: (workspaceId, epoch, mode) => {
+          // #73 T11: never let a delayed callback overwrite a newer committed boundary.
+          // Strictly-older callbacks skip entirely (the newer boundary's invalidation already
+          // evicted everything below it); an equal-epoch callback (commit listener already
+          // applied this boundary) still invalidates below-epoch bridge entries.
+          if (epoch < (workspaceWriterEpochs.get(workspaceId) ?? 0)) return;
+          workspaceWriterEpochs.set(workspaceId, epoch);
+          workspaceWriterModes.set(workspaceId, mode);
+          if (externalAuthority?.client instanceof CriterionAdmissionAuthority) externalAuthority.client.invalidateWorkspace(workspaceId, epoch);
+        },
+      }),
       workbenchComponent({ getService, systemCaller: SYSTEM_CALLER, semanticRefs: workbenchRefs, getKnownWorkspaceIds: () => knownWorkspaceIds }),
       sessionArchiveComponent({ getService, systemCaller: SYSTEM_CALLER, semanticRef: t11["session.setArchived"], onArchived: (sessionId, archived) => (archived ? previewService.stopForOwner({ sessionId }) : Promise.resolve([])) }),
       sessionRenameComponent({ getService, systemCaller: SYSTEM_CALLER, semanticRef: t11["session.rename"] }),
@@ -1780,11 +1822,37 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
         ...(assignmentId ? { assignmentId } : {}),
       })) ?? undefined;
     });
+    // #222 R7/R10: epoch-tag the bridge cache. Sources answer from the boot-seeded /
+    // commit-tracked writer maps, falling back to the projected row (absent = legacy epoch 0).
+    externalAuthority.client.setEpochSource(async (workspaceId) => {
+      const tracked = workspaceWriterEpochs.get(workspaceId);
+      if (tracked !== undefined) return tracked;
+      const rows = (await runtime.service.readProjection(SYSTEM_CALLER, { name: "workspaces" })).rows;
+      const row = rows.find((r) => r.key === `record/${workspaceId}` || r.key.endsWith(`/record/${workspaceId}`))?.value;
+      return writerStateFromRow(row).epoch;
+    });
+    externalAuthority.client.setWriterModeSource(async (workspaceId) => {
+      const tracked = workspaceWriterModes.get(workspaceId);
+      if (tracked !== undefined) return tracked;
+      const rows = (await runtime.service.readProjection(SYSTEM_CALLER, { name: "workspaces" })).rows;
+      const row = rows.find((r) => r.key === `record/${workspaceId}` || r.key.endsWith(`/record/${workspaceId}`))?.value;
+      return writerStateFromRow(row).mode;
+    });
+    // #73 T9: fence source for the admission bridge (bound starts by workspace, plain coding
+    // starts while any fence is held).
+    externalAuthority.client.setFenceSource((workspaceId) => workspaceId ? workspaceFence.isHeld(workspaceId) : workspaceFence.anyHeld());
   }
 
   // Seed `knownWorkspaceIds` from the persisted projection (survives restart).
   for (const row of ((await runtime.service.readProjection(LOCAL_OPERATOR, { name: "workspaces" }))).rows) {
     if (row.key.startsWith("record/")) knownWorkspaceIds.add(row.key.slice("record/".length));
+    // #222: seed the writer mode/epoch maps from the same rows (absent fields = legacy/0).
+    const recordId = row.key.startsWith("record/") ? row.key.slice("record/".length) : undefined;
+    if (recordId) {
+      const writer = writerStateFromRow(row.value);
+      workspaceWriterEpochs.set(recordId, writer.epoch);
+      workspaceWriterModes.set(recordId, writer.mode);
+    }
   }
 
   // Re-register durable SSH/WSL worlds (lazy: nothing connects until a workspace uses one).
@@ -1811,7 +1879,25 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       ...(receiptRelay ? { receiptRelay } : {}),
     });
     settlement = orchestrator;
+    settlementOrchestrator = orchestrator;
     runtime.store.onCommitted((events) => orchestrator.onCommitted(events));
+    // #222: track writer mode/epoch on every committed boundary event so bridge epoch/mode
+    // sources stay current without a log scan (the cutover capability also updates directly).
+    runtime.store.onCommitted((events) => {
+      for (const e of events) {
+        if (e.eventType !== CUTOVER_EVENT && e.eventType !== PAUSED_EVENT) continue;
+        // #73 T12: only establishing boundary events move the live maps — the same standing
+        // decision the workspaces projection applies (claim never establishes).
+        if (!writerEventEstablishes(e)) continue;
+        const p = e.payload as { workspaceId?: unknown; epoch?: unknown };
+        if (typeof p.workspaceId !== "string" || typeof p.epoch !== "number") continue;
+        const current = workspaceWriterEpochs.get(p.workspaceId) ?? 0;
+        if (p.epoch > current) {
+          workspaceWriterEpochs.set(p.workspaceId, p.epoch);
+          workspaceWriterModes.set(p.workspaceId, e.eventType === CUTOVER_EVENT ? "converged" : "paused");
+        }
+      }
+    });
     // Boot sweep retained (not fire-and-forget): hosts/tests await settlement.sweepComplete to
     // know the boot pass has listed and settled every ended run.
     void orchestrator.sweep();
