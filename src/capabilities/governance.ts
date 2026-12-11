@@ -7,6 +7,7 @@
 // requester and approver stay distinct and SEA-Forge's self-approval refusal holds.
 import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import { governanceFromEnv, SeaForgeAuthority, type GovernanceOptions } from "@godspeedai/cognate-runtime-bun";
+import { CriterionAdmissionAuthority } from "./criterionAdmission.ts";
 
 export const GOVERNANCE_STATUS = "governance.status";
 export const GOVERNANCE_APPROVALS_LIST = "governance.approvals.list";
@@ -48,7 +49,17 @@ export function externalAuthorityFromEnv(env: Readonly<Record<string, string | u
   const socketPath = env.COGNATE_SEA_FORGE_SOCKET!.trim();
   const envActor = env.COGNATE_SEA_FORGE_ACTOR?.trim();
   // ONE client decides both the parent's admission (`governance.authority`) and the contained launch (`client`): startServer refuses two.
-  const client = new SeaForgeAuthority({ socketPath, requestIdPrefix: "workbench", ...(envActor ? { actor: { actor_id: envActor, role: "service" } } : {}) });
+  // #221 Option A: the client is the criterion-admission authority — for a bound run.start it
+  // mints (after the operator's Workbench approval, via the binding the resolver produced) and
+  // presents a SEA-backed `apr-` approval; every other decision delegates to the runtime client
+  // unchanged. Env-provided enforcers (timeout_secs) are preserved untouched.
+  const client = new CriterionAdmissionAuthority({
+    socketPath,
+    requestIdPrefix: "workbench",
+    operator: { actor_id: operatorId, role: "operator" },
+    serviceActorId: serviceId,
+    ...(envActor ? { actor: { actor_id: envActor, role: "service" } } : {}),
+  });
   return {
     // Poll SEA-Forge for decided escalations so an approved run resumes on its own.
     governance: { ...governance, authority: client, approvalPollMs: governance.approvalPollMs ?? 2_000 } as ExternalAuthority["governance"],

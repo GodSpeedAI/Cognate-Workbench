@@ -19,7 +19,9 @@ const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as
 // WP-23 (SEA-Forge#120): every @godspeedai/cognate-* package named in the manifest or the
 // overrides was verified on npm at 0.20.0 (2026-12-11) before this pin moved; no package was
 // held at an older pin. Raising the line again must re-verify each name the same way.
-const EXPECTED_PIN = "0.20.0";
+// #221 (2026-12-11): line raised 0.20.0 -> 0.21.0; all 35 unique names verified individually
+// on npm at 0.21.0 (the SDK unblocker: SeaForgeAuthority.requestDecision + typed envelopes).
+const EXPECTED_PIN = "0.21.0";
 
 const cognateDeps = Object.entries(manifest.dependencies).filter(([name]) =>
   name.startsWith("@godspeedai/cognate-"),

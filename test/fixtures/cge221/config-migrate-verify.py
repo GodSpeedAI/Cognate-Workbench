@@ -1,0 +1,1 @@
+import json,hashlib,sys; b=open("config.json","rb").read(); d=json.loads(b); ok=type(d.get("schemaVersion")) is int and d.get("schemaVersion")==2 and d.get("name")=="sample"; print(hashlib.sha256(b).hexdigest()); sys.exit(0 if ok else 1)

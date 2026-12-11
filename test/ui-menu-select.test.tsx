@@ -60,6 +60,36 @@ function openMenu(container: HTMLElement) {
 }
 
 describe("MenuSelect accessibility gate", () => {
+  test("becoming disabled closes an open menu and items no longer pick", async () => {
+    const picked: string[] = [];
+    function DisablingHarness() {
+      const [value, setValue] = useState<"fs" | "sh" | "net">("sh");
+      const [disabled, setDisabled] = useState(false);
+      return (
+        <div>
+          <MenuSelect
+            value={value}
+            options={OPTIONS}
+            ariaLabel="Auth profile"
+            disabled={disabled}
+            onPick={(v) => { setValue(v); picked.push(v); }}
+          />
+          <button type="button" data-testid="disable" onClick={() => setDisabled(true)}>disable</button>
+        </div>
+      );
+    }
+    const { container, getByTestId } = render(<DisablingHarness />);
+    const trigger = openMenu(container);
+    await act(async () => fireEvent.click(trigger));
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    await act(async () => fireEvent.click(getByTestId("disable")));
+    // Menu closed on disable and the trigger itself disabled.
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(trigger.disabled).toBe(true);
+    expect(container.querySelector('[role="menu"]')).toBeNull();
+    expect(picked).toEqual([]);
+  });
+
   test("the trigger's accessible name carries the current value, select-like", () => {
     const { container } = render(<Harness />);
     const trigger = openMenu(container);

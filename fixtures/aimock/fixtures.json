@@ -441,6 +441,46 @@
    }
   },
   {
+   "_comment": "#221 Lane A: config-migrate follow-up (edit result).",
+   "match": {
+    "toolCallId": "call_cfgmig_edit_1"
+   },
+   "response": {
+    "content": "Migrated config.json: schemaVersion 1 -> 2."
+   }
+  },
+  {
+   "_comment": "#221 Lane A: config-migrate follow-up (read result -> edit).",
+   "match": {
+    "toolCallId": "call_cfgmig_read_1"
+   },
+   "response": {
+    "toolCalls": [
+     {
+      "id": "call_cfgmig_edit_1",
+      "name": "edit",
+      "arguments": "{\"file_path\":\"config.json\",\"old_string\":\"\\\"schemaVersion\\\":1\",\"new_string\":\"\\\"schemaVersion\\\":2\",\"replace_all\":false}"
+     }
+    ]
+   }
+  },
+  {
+   "_comment": "#221 Lane A: config-migrate leg 1: read -> edit -> final (live journey fixture).",
+   "match": {
+    "userMessage": "[[scenario:config-migrate]]",
+    "hasToolResult": false
+   },
+   "response": {
+    "toolCalls": [
+     {
+      "id": "call_cfgmig_read_1",
+      "name": "read",
+      "arguments": "{\"file_path\":\"config.json\"}"
+     }
+    ]
+   }
+  },
+  {
    "match": {
     "userMessage": "[[scenario:edit]]",
     "hasToolResult": false

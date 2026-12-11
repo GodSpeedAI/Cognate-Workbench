@@ -11,7 +11,7 @@
 # No credentials are used: the sources are public and fetched anonymously. To bump a pin, change the version and digest together.
 set -euo pipefail
 
-SEA_FORGE_REV=9b376846bb5b11c50c8c01585f2ff08d9ecaa2b9   # SEA-Forge integration/cognitiveos-108 tip (domainforge-core 0.23.0)
+SEA_FORGE_REV=7e9f9e6a19d5cc650f52172a8a92713c324fd5ee   # SEA-Forge main (#221 R8: criterion settlement + WP-23 + record-only admission; domainforge-core 0.23.0)
 REALITYTRACE_VERSION=0.6.0
 REALITYTRACE_SHA256=e26866064ac8e218c9f786839d9e9e0ed33b4561973293333d2cbbe51da05387   # realitytrace-0.6.0-x86_64-unknown-linux-gnu.tar.gz
 DOMAINFORGE_VERSION=0.23.0                                                              # the stack lockstep (test/support/domainforge.ts)
