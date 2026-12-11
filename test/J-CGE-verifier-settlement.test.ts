@@ -11,11 +11,11 @@
 //   - LIVE (gated): `liveSettlementTest` style (SEA_FORGE_SERVER_BIN / REALITYTRACE_BIN + the
 //     bwrap gate). NOT_RUN (skipped) when the binaries/attestation are absent; fails instead of
 //     skipping under COGNATE_REQUIRE_SEA_STACK=1. Its cell configures RealityTrace corroboration
-//     on SEA-Forge (startLiveCell). The Workbench now mints the evidence anchor
-//     (`sxr evidence anchor`, RealityTrace #29) before ingest, so an accepted ingest is
-//     possible live; qualification still needs a configured host signer + trusted emitters,
-//     which the cell does not provision — the assertions check preservation of
-//     attempt/observation links and reasons either way, never acceptance the stack did not give.
+//     on SEA-Forge (startLiveCell) and, since #221 S0, provisions a per-cell WP-33 host signer +
+//     trusted emitters (startLiveCell `provisionSigner`), so the observation qualifies live and
+//     the live assertions require SEA-Forge's accepted criterion decision. This is the #221 S0
+//     probe (SEA main pin in scripts/setup-sea-stack.sh, RealityTrace 0.6.0): it currently fails
+//     at criterion-bound run.start admission — see the BLOCKER note above the live test.
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -875,19 +875,34 @@ describe("#219 fixture: criterion surfaces render the settlement criterion block
 // ---------------------------------------------------------------------------------------------
 // LIVE (gated): real SEA-Forge + RealityTrace + bubblewrap. NOT_RUN here unless the stack env
 // (SEA_FORGE_SERVER_BIN, REALITYTRACE_BIN, COGNATE_BWRAP_TESTS + attestation) is provisioned.
-// The cell's SEA-Forge requires RealityTrace corroboration; the evidence anchor is minted
-// before ingest (see header), but without a signer/trusted-emitters configured in the cell the
-// observation may still be unqualified and the decision refused as sea-refused — preservation
-// is asserted, acceptance is reported via the recorded basis rather than assumed.
+// The cell's SEA-Forge requires RealityTrace corroboration and provisions a WP-33 signer +
+// trusted emitters (#221 S0 probe): the observation must qualify and SEA-Forge must ACCEPT the
+// criterion decision — never a silent preservation-only pass.
+//
+// BLOCKER found by the #221 S0 probe (2026-12-11, SEA main pin 7e9f9e6a19d5cc650f52172a8a92713c324fd5ee
+// in scripts/setup-sea-stack.sh): a criterion-bound `run.start` is denied at admission BEFORE any
+// verifier runs — SEA ledger `authority_decision` reason
+// `admission_binding_unapproved: approval:<rand8> is not a known approval` (reason_codes
+// ["admission_binding_unapproved"]). SEA's bind_criterion requires binding.approval_ref to be a known
+// approved escalation (`apr-<operation_id>`, scope-matched to the run.start request), while
+// task.criterion.approve mints a Workbench-local `approval:<rand8>` ref that SEA has never seen.
+// Under the old pin (no bind_criterion) the start was allowed and criterion evidence was ignored
+// (sea-none), which is why the preservation assertions used to pass. The WP-33 half is proven
+// separately (signed candidate + provisioned trust file against real RealityTrace 0.6.0 ingests
+// qualified/verified); this live journey stays red until the approval-ref contract is bridged
+// (WB mints a SEA-backed approval, or SEA accepts the recorded WB approval) — do not weaken either
+// side to make it pass. This test is the probe: it goes green unchanged when that lands.
 // ---------------------------------------------------------------------------------------------
-liveSettlementTest("J-CGE-verifier-settlement (live): approved verifier runs contained and the criterion outcome is preserved with attempt+observation links", async () => {
+liveSettlementTest("J-CGE-verifier-settlement (live): approved verifier runs contained and SEA-Forge accepts the criterion decision bound to attempt+observation", async () => {
   let cell: Awaited<ReturnType<typeof import("./liveSettlement.ts").startLiveCell>> | undefined;
   let app: Awaited<ReturnType<typeof import("../src/server.ts").startServer>> | undefined;
   let client: ReturnType<typeof createClient> | undefined;
   const aimock = await bootAimock();
   try {
     const { startLiveCell } = await import("./liveSettlement.ts");
-    cell = await startLiveCell("wb-cge215");
+    cell = await startLiveCell("wb-cge215", { provisionSigner: true });
+    expect(cell.signer?.keyId).toBeTruthy();
+    expect(process.env.COGNATE_SXR_TRUSTED_EMITTERS).toBe(cell.signer!.trustedEmittersPath);
     const home = join(cell.root, "home");
     const { startServer, LOCAL_OPERATOR: OP } = await import("../src/server.ts");
     app = await startServer({
@@ -940,12 +955,27 @@ liveSettlementTest("J-CGE-verifier-settlement (live): approved verifier runs con
     const statusOf = async () => client!.invoke("settlement.status", { runId }) as Promise<{ operations: Record<string, any>[]; evidence: Record<string, any>[] }>;
     const settled = await until(statusOf, (s) => s.operations.length > 0 && s.operations.every((o) => o.final === true), "criterion settlement recorded", 180_000);
     const op = settled.operations[0]!;
-    // Preservation, honestly: a criterion basis + attempt/observation links survive, whatever
-    // outcome the real stack reached. Acceptance is NOT assumed (see header note).
-    expect(typeof op.criterionBasis).toBe("string");
+    // #221 S0 probe: with the signer provisioned the observation qualifies live and real
+    // SEA-Forge ACCEPTS the criterion decision, bound to this attempt's operation receipts.
+    // (A sea-refused/local-refusal here fails this test with the recorded refusal visible.)
+    expect(op.criterionBasis).toBe("sea-decision");
+    expect(op.criterionDecision?.outcome).toBe("accepted");
+    expect(typeof op.criterionDecision?.decision_id).toBe("string");
+    expect(op.criterionDecision.decision_id.length).toBeGreaterThan(0);
+    expect(op.criterionDecision.attempt_id).toBe(`attempt-${runId}`);
+    expect(op.criterionDecision.operation_receipts).toContain(op.operationId);
     expect(op.attemptId).toBe(`attempt-${runId}`);
+    expect(op.invocationId).toBe(runId);
     expect(typeof op.observationId).toBe("string");
-    expect(settled.evidence.some((e) => e.path === "criterion")).toBe(true);
+    const critEvidence = settled.evidence.filter((e) => e.path === "criterion");
+    expect(critEvidence.some((e) => e.path === "criterion")).toBe(true);
+    const finalEvidence = critEvidence.at(-1)!;
+    expect(finalEvidence.sxr?.qualified).toBe(true);
+    expect(finalEvidence.sxr?.status).toBe("accepted");
+    expect(finalEvidence.sxr?.signatureStatus).toBe("verified");
+    expect(finalEvidence.showingEligible).toBe(true);
+    expect(typeof finalEvidence.showingId).toBe("string");
+    expect(op.showingId).toBe(finalEvidence.showingId);
     // Idempotent retry: settling again re-executes nothing and adds no evidence record.
     const evidenceCount = settled.evidence.length;
     await app.settlement!.settleRun(runId);
