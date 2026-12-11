@@ -54,7 +54,15 @@ async function bootCellApp(cell: LiveCell, aimockPort: number, home: string): Pr
     realitytrace: cell.realitytrace,
   });
   const client = createClient({ service: createRemoteRuntimeService(connectTransport(app.url), () => devToken(OP)), caller: OP });
-  await client.invoke("model.configure", { providerId: "mock", baseURL: `http://127.0.0.1:${aimockPort}/v1`, protocol: "openai-compatible", model: "mock-model-1", apiKey: "" });
+  try {
+    await client.invoke("model.configure", { providerId: "mock", baseURL: `http://127.0.0.1:${aimockPort}/v1`, protocol: "openai-compatible", model: "mock-model-1", apiKey: "" });
+  } catch (error) {
+    // Ownership has not transferred yet: release both here so the caller's finally (which only
+    // closes handles it received) cannot leak the started server.
+    await client.close().catch(() => {});
+    await app.stop().catch(() => {});
+    throw error;
+  }
   return { app, client };
 }
 
@@ -208,6 +216,8 @@ liveSettlementTest("#221 AC2 (live): fast-exit instrument yields explicit missin
       observationId: op.observationId, showingId: op.showingId,
       decisionId: op.criterionDecision.decision_id, receiptRef: op.receiptRef ?? null,
       outcome: "inconclusive", reasons: op.criterionDecision.reasons ?? [],
+      criterionBasis: op.criterionBasis,
+      evidence: { attemptId: finalEvidence.attemptId, invocationId: finalEvidence.invocationId, observationId: finalEvidence.observationId, qualified: finalEvidence.sxr.qualified, signatureStatus: finalEvidence.sxr.signatureStatus, anchorStatus: finalEvidence.sxr.anchor?.status ?? null },
       repoId: finalEvidence.sxr.repoId, showingEligible: false,
     });
     expect(manifest.journey.outcome).toBe("inconclusive");
@@ -268,6 +278,8 @@ liveSettlementTest("#221 AC3 (live): qualified settlement scopes to its revision
       observationId: op.observationId, showingId: op.showingId,
       decisionId, receiptRef: op.receiptRef ?? null,
       outcome: "accepted", reasons: op.criterionDecision.reasons ?? [],
+      criterionBasis: op.criterionBasis,
+      evidence: (() => { const row = settled.evidence.filter((e) => e.path === "criterion").at(-1)!; return { attemptId: row.attemptId, invocationId: row.invocationId, observationId: row.observationId, qualified: row.sxr.qualified, signatureStatus: row.sxr.signatureStatus, anchorStatus: row.sxr.anchor?.status ?? null }; })(),
       repoId: (settled.evidence.filter((e) => e.path === "criterion").at(-1)!.sxr.repoId as string), showingEligible: true,
     });
 
@@ -321,6 +333,9 @@ liveSettlementTest("#221 AC3 (live): qualified settlement scopes to its revision
     await client.close().catch(() => {});
     await app.stop().catch(() => {});
     ({ app, client } = await bootCellApp(cell, aimock.port, home));
+    // The boot sweep must have finished listing/settling ended runs before the idempotency
+    // snapshot below — persisted final operations alone would pass before the sweep ran.
+    await app.settlement!.sweepComplete;
     const afterRestartStatus = await settledStatus(client, runId);
     expect(afterRestartStatus.evidence.length).toBe(evidenceCount);
     expect(new Set(afterRestartStatus.operations.map((o) => o.criterionDecision?.decision_id).filter(Boolean))).toEqual(new Set([decisionId]));

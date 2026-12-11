@@ -79,7 +79,14 @@ export interface Cge221Manifest {
   readonly schema: typeof CGE221_MANIFEST_SCHEMA;
   readonly createdAt: string;
   readonly spec: "GodSpeedAI/SEA-Forge#221";
-  readonly sea: { readonly rev: string; readonly serverBinarySha256: string };
+  readonly sea: {
+    /** Pinned-build manifests name the build revision; local-override manifests name
+     *  `override:<serverBinarySha256>` — provenance tied to the measured digest, never the
+     *  expected pinned rev asserted for an arbitrary executable. */
+    readonly rev: string;
+    readonly provenance: "pinned-build" | "local-override";
+    readonly serverBinarySha256: string;
+  };
   readonly realitytrace: { readonly version: string; readonly sha256: string };
   readonly bubblewrap: BubblewrapRecord;
   readonly host: HostRecord;
@@ -111,8 +118,14 @@ export function validateCge221Manifest(manifest: unknown): { readonly ok: true }
   if (m.spec !== "GodSpeedAI/SEA-Forge#221") refuse(`spec ${JSON.stringify(m.spec)} is not GodSpeedAI/SEA-Forge#221`);
 
   const sea = m.sea ?? {};
-  if (sea.rev !== CGE221_SEA_REV) refuse(`sea.rev ${JSON.stringify(sea.rev)} is not the pinned SEA rev ${CGE221_SEA_REV} (stand-in refusal: unpinned SEA binary)`);
   if (!HEX64.test(String(sea.serverBinarySha256 ?? ""))) refuse("sea.serverBinarySha256 is not a sha256 hex digest (stand-in refusal: unmeasured SEA binary)");
+  if (sea.provenance === "pinned-build") {
+    if (sea.rev !== CGE221_SEA_REV) refuse(`sea.rev ${JSON.stringify(sea.rev)} is not the pinned SEA rev ${CGE221_SEA_REV} (stand-in refusal: unpinned SEA binary labeled as the pinned build)`);
+  } else if (sea.provenance === "local-override") {
+    if (sea.rev !== `override:${sea.serverBinarySha256}`) refuse(`sea.rev ${JSON.stringify(sea.rev)} is not tied to the measured server binary digest (stand-in refusal: local override labeled with an unmeasured revision)`);
+  } else {
+    refuse(`sea.provenance ${JSON.stringify(sea.provenance)} is neither pinned-build nor local-override (stand-in refusal: unknown SEA build provenance)`);
+  }
 
   const rt = m.realitytrace ?? {};
   if (rt.version !== CGE221_REALITYTRACE_VERSION) refuse(`realitytrace.version ${JSON.stringify(rt.version)} is not ${JSON.stringify(CGE221_REALITYTRACE_VERSION)}`);
@@ -181,7 +194,10 @@ export function validateCge221Manifest(manifest: unknown): { readonly ok: true }
   }
 
   const fixture = j.fixture ?? {};
-  const expectedShas = CGE221_FIXTURE_SHA256[fixture.id as Cge221FixtureId];
+  const fixtureId = fixture.id;
+  const expectedShas = typeof fixtureId === "string" && Object.prototype.hasOwnProperty.call(CGE221_FIXTURE_SHA256, fixtureId)
+    ? CGE221_FIXTURE_SHA256[fixtureId as Cge221FixtureId]
+    : undefined;
   if (!expectedShas) {
     refuse(`journey.fixture.id ${JSON.stringify(fixture.id)} is not a known #221 fixture`);
   } else {
@@ -237,15 +253,18 @@ export function writeCge221Manifest(manifest: Cge221Manifest, outDir: string): s
 }
 
 export interface Cge221BinaryFacts {
-  readonly seaRev: string;
-  readonly seaServerBinarySha256: string;
+  readonly sea: { readonly rev: string; readonly provenance: "pinned-build" | "local-override"; readonly serverBinarySha256: string };
   readonly realitytrace: { readonly version: string; readonly sha256: string };
   readonly bubblewrap: BubblewrapRecord;
 }
 
 /** Measure the actual binaries a live run used: SEA server + RealityTrace file digests and
  *  versions, bubblewrap via the shared attestation-preferring record (rehashed here so the
- *  recorded sha is the measured one, matching the attestation's own provenance sha). */
+ *  recorded sha is the measured one, matching the attestation's own provenance sha).
+ *  SEA provenance is derived from the executable path, never asserted: only the setup
+ *  script's pinned-build layout (`sea-forge-<rev>/target/release/sea-forge-server`) earns
+ *  the `pinned-build` label with that rev (validation refuses it unless rev == pinned);
+ *  any other executable is recorded honestly as `local-override` tied to its measured digest. */
 export function measureCge221Binaries(env: Record<string, string | undefined> = process.env): Cge221BinaryFacts {
   const seaBin = env.SEA_FORGE_SERVER_BIN;
   if (!seaBin || !existsSync(seaBin)) throw new Error(`SEA_FORGE_SERVER_BIN ${seaBin ?? "<unset>"} does not exist; refusing to record an unmeasured SEA binary`);
@@ -254,9 +273,12 @@ export function measureCge221Binaries(env: Record<string, string | undefined> = 
   const rtVersionResult = defaultRun([rtBin, "--version"]);
   const record = bubblewrapRecord({ run: defaultRun, env });
   const measuredBwrapSha = sha256File(record.path);
+  const seaSha = sha256File(seaBin);
+  const pinnedBuild = /sea-forge-([0-9a-f]{40})\/target\/release\/sea-forge-server$/.exec(seaBin);
   return {
-    seaRev: CGE221_SEA_REV,
-    seaServerBinarySha256: sha256File(seaBin),
+    sea: pinnedBuild
+      ? { rev: pinnedBuild[1]!, provenance: "pinned-build" as const, serverBinarySha256: seaSha }
+      : { rev: `override:${seaSha}`, provenance: "local-override" as const, serverBinarySha256: seaSha },
     realitytrace: { version: rtVersionResult.stdout.trim(), sha256: sha256File(rtBin) },
     bubblewrap: { ...record, sha256: measuredBwrapSha },
   };

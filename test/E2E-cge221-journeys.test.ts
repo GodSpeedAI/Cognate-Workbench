@@ -12,7 +12,7 @@
 // liveSettlementTest; a missing/unlaunchable chromium fails the test body with the exact error
 // (never a silent skip). Screenshots land in screenshots/workbench/ per house convention.
 import { mkdir, readFile } from "node:fs/promises";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { expect } from "bun:test";
 import { chromium, type Page } from "playwright-core";
@@ -24,8 +24,10 @@ import { bootAimock } from "./helpers.ts";
 import { LOCAL_OPERATOR, type AppServer } from "../src/server.ts";
 import { writeJourneyManifest } from "./support/cge221Manifest.ts";
 
-const SHOTS = join(import.meta.dir, "..", "screenshots", "workbench");
-const shot = (page: Page, name: string) => page.screenshot({ path: join(SHOTS, `${name}.png`), fullPage: true }).catch(() => {});
+// Captures go to a fresh run-specific directory under .tmp (never the tracked
+// screenshots/workbench tree), and a failed capture fails the journey: manifest-listed
+// screenshot paths are only ever paths returned by successful captures in this run.
+const SHOT_ROOT = join(import.meta.dir, "..", ".tmp", "cge221-screenshots");
 const sha256 = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
 
 const REV1_BYTES = '{"schemaVersion":1,"name":"sample"}\n';
@@ -56,8 +58,15 @@ async function driveJourney(spec: JourneySpec): Promise<void> {
   let client: ReturnType<typeof createClient> | undefined;
   let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
   const pageErrors: string[] = [];
+  const shotDir = join(SHOT_ROOT, `${spec.shotPrefix}-${randomUUID().slice(0, 8)}`);
+  const screenshots: string[] = [];
+  const shot = async (page: Page, name: string): Promise<void> => {
+    const path = join(shotDir, `${name}.png`);
+    await page.screenshot({ path, fullPage: true }); // propagates: a failed capture fails the journey
+    screenshots.push(path.slice(join(import.meta.dir, "..").length + 1));
+  };
   try {
-    await mkdir(SHOTS, { recursive: true });
+    await mkdir(shotDir, { recursive: true });
     cell = await startLiveCell(spec.settled ? "wb-cge221-ui-ok" : "wb-cge221-ui-ac2", { provisionSigner: true });
     const home = join(cell.root, "home");
     const { startServer } = await import("../src/server.ts");
@@ -187,14 +196,12 @@ async function driveJourney(spec: JourneySpec): Promise<void> {
     if (spec.settled) {
       expect(op.criterionDecision?.outcome).toBe("accepted");
       expect(sha256(await readFile(join(dir, "config.json"), "utf8"))).toBe(REV2_SHA);
-      await page.getByText(/Criterion ac-1 settled/).waitFor({ timeout: 30_000 });
-      await expectCriterionSurface(page, "settled", "accepted");
+      await expectCriterionSurface(page, spec);
     } else {
       expect(op.criterionDecision?.outcome).toBe("inconclusive");
       expect(op.criterionDecision?.reasons).toContain("missing_containment_showing");
       expect(await readFile(join(dir, "marker.txt"), "utf8")).toBe("Hello\n");
-      await page.getByText(/missing_containment_showing/).first().waitFor({ timeout: 30_000 });
-      await expectCriterionSurface(page, "unsettled", "missing_containment_showing");
+      await expectCriterionSurface(page, spec);
     }
     await shot(page, `${spec.shotPrefix}-conversation`);
 
@@ -239,11 +246,7 @@ async function driveJourney(spec: JourneySpec): Promise<void> {
 
     // --- UI: page reload persistence (same settled/unsettled surfacing + Why still resolves) ---
     await page.reload();
-    if (spec.settled) {
-      await page.getByText(/Criterion ac-1 settled/).waitFor({ timeout: 30_000 });
-    } else {
-      await page.getByText(/missing_containment_showing/).first().waitFor({ timeout: 30_000 });
-    }
+    await expectCriterionSurface(page, spec);
     await page.getByRole("button", { name: "Why?" }).first().click();
     const panelAfterReload = page.locator('[aria-label="Why evidence detail"]');
     await panelAfterReload.waitFor({ state: "visible", timeout: 30_000 }).catch(async () => {
@@ -268,14 +271,10 @@ async function driveJourney(spec: JourneySpec): Promise<void> {
       observationId: op.observationId, showingId: op.showingId,
       decisionId: op.criterionDecision.decision_id, receiptRef: op.receiptRef ?? null,
       outcome: spec.settled ? "accepted" : "inconclusive", reasons: op.criterionDecision.reasons ?? [],
+      criterionBasis: op.criterionBasis,
+      evidence: { attemptId: finalEvidenceRow.attemptId, invocationId: finalEvidenceRow.invocationId, observationId: finalEvidenceRow.observationId, qualified: finalEvidenceRow.sxr.qualified, signatureStatus: finalEvidenceRow.sxr.signatureStatus, anchorStatus: finalEvidenceRow.sxr.anchor?.status ?? null },
       repoId: finalEvidenceRow.sxr.repoId, showingEligible: spec.settled,
-      screenshots: [
-        `screenshots/workbench/${spec.shotPrefix}-approved.png`,
-        `screenshots/workbench/${spec.shotPrefix}-conversation.png`,
-        `screenshots/workbench/${spec.shotPrefix}-inspector.png`,
-        `screenshots/workbench/${spec.shotPrefix}-why.png`,
-        `screenshots/workbench/${spec.shotPrefix}-after-reload.png`,
-      ],
+      screenshots,
     });
     expect(manifest.journey.identities.decisionId).toBe(op.criterionDecision.decision_id);
     expect(pageErrors).toEqual([]);
@@ -288,11 +287,31 @@ async function driveJourney(spec: JourneySpec): Promise<void> {
   }
 }
 
-async function expectCriterionSurface(page: Page, _state: string, needle: string): Promise<void> {
-  // The settled/unsettled criterion callout is asserted by the caller via page text; this
-  // helper pins the shared surface element's presence (callout + Why operation).
-  await page.getByRole("button", { name: "Why?" }).first().waitFor({ timeout: 30_000 });
-  expect(needle.length).toBeGreaterThan(0);
+/**
+ * Assert the criterion state on its OWN Conversation surface element (the /2 envelope root
+ * `workbench:criterion:<task>:ac-1`), never by searching the whole page: a settled label
+ * elsewhere must not mask an unsettled callout (or vice versa), and the reason must appear
+ * inside the same surface that carries the state.
+ */
+async function expectCriterionSurface(page: Page, spec: JourneySpec): Promise<void> {
+  const surface = page.locator('[data-surface-id^="workbench:criterion:"]').filter({ hasText: "Criterion ac-1" }).first();
+  await surface.waitFor({ timeout: 30_000 });
+  const text = await until(
+    () => surface.innerText().catch(() => ""),
+    (t) => spec.settled ? t.includes("Criterion ac-1 settled") : t.includes("missing_containment_showing"),
+    spec.settled ? "settled criterion callout" : "unsettled criterion callout naming the missing showing",
+    30_000,
+  );
+  if (spec.settled) {
+    expect(text).toContain("Criterion ac-1 settled");
+    expect(text).not.toContain("Criterion ac-1 unsettled");
+    expect(text).not.toContain("missing_containment_showing");
+  } else {
+    expect(text).toContain("missing_containment_showing");
+    expect(text).not.toContain("Criterion ac-1 settled");
+    expect(text).toMatch(/settled:\s*false/);
+  }
+  await surface.getByRole("button", { name: "Why?" }).waitFor({ timeout: 30_000 });
 }
 
 liveSettlementTest("#221 Lane C (live, browser): qualified config-migration settles in UI with inspectable why?", async () => {

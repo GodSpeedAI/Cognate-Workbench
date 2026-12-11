@@ -18,7 +18,7 @@ const HOST = { hostname: "test-host", platform: "linux", arch: "x64", kernel: "6
 
 function baseManifest(): Cge221Manifest {
   return buildCge221Manifest({
-    sea: { rev: CGE221_SEA_REV, serverBinarySha256: "1".repeat(64) },
+    sea: { rev: CGE221_SEA_REV, provenance: "pinned-build", serverBinarySha256: "1".repeat(64) },
     realitytrace: { version: "realitytrace 0.6.0", sha256: "2".repeat(64) },
     bubblewrap: {
       path: "/opt/bwrap", version: "bubblewrap 0.12.0",
@@ -94,6 +94,13 @@ describe("#221 manifest builder + AC7 statement (happy paths)", () => {
     expect(validateCge221Manifest(m).ok).toBe(true);
     expect(m.journey.outcome).toBe("inconclusive");
     expect(m.journey.screenshots).toHaveLength(1);
+  });
+
+  test("local-override provenance tied to the measured digest validates (never labeled pinned)", () => {
+    const m = clone(baseManifest());
+    m.sea.provenance = "local-override";
+    m.sea.rev = `override:${"1".repeat(64)}`;
+    expect(validateCge221Manifest(m).ok).toBe(true);
   });
 
   test("pinned SEA rev constant matches scripts/setup-sea-stack.sh", () => {
@@ -182,6 +189,21 @@ describe("#221 AC6 structural stand-in refusals (each named)", () => {
       name: "wrong fixture end sha refused (old receipt bytes stand-in)",
       mutate: (m) => { m.journey.fixture.endSha256 = "0".repeat(64); },
       needle: "endSha256 does not equal",
+    },
+    {
+      name: "non-catalog fixture id refused (inherited constructor property)",
+      mutate: (m) => { m.journey.fixture.id = "constructor"; delete m.journey.fixture.startSha256; delete m.journey.fixture.endSha256; },
+      needle: "is not a known #221 fixture",
+    },
+    {
+      name: "local-override rev not tied to measured digest refused",
+      mutate: (m) => { m.sea.provenance = "local-override"; m.sea.rev = `override:${"9".repeat(64)}`; },
+      needle: "not tied to the measured server binary digest",
+    },
+    {
+      name: "unknown SEA provenance refused",
+      mutate: (m) => { m.sea.provenance = "asserted"; },
+      needle: "unknown SEA build provenance",
     },
     {
       name: "unpinned SEA rev refused",

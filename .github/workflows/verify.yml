@@ -298,8 +298,8 @@ jobs:
           name: cge221-run-evidence
           path: |
             .tmp/cge221-manifests
-            screenshots/workbench/cge221-*.png
-          if-no-files-found: ignore
+            .tmp/cge221-screenshots
+          if-no-files-found: error
 
   tauri-linux:
     # Per-commit desktop-shell gate: Rust gates + a debug compile of the Tauri shell.

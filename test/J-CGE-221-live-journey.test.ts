@@ -197,6 +197,11 @@ liveSettlementTest("#221 S1 (live): qualified config-migration journey settles o
     expect(typeof finalEvidence.sxr?.repoId).toBe("string");
     expect(finalEvidence.sxr?.anchor?.status).toBe("anchored");
     expect(finalEvidence.exitCode).toBe(0);
+    // The recorded evidence row is this settled observation's measurement, and its recorded
+    // verifier output is the instrument's stdout for the migrated file: the printed rev-2
+    // sha256 plus print's newline, hashed by the orchestrator at record time.
+    expect(finalEvidence.observationId).toBe(op.observationId);
+    expect(finalEvidence.outputSha256).toBe(sha256(`${REV2_SHA}\n`));
     expect(finalEvidence.showingEligible).toBe(true);
     expect(typeof finalEvidence.showingId).toBe("string");
     expect(op.showingId).toBe(finalEvidence.showingId);
@@ -246,6 +251,8 @@ liveSettlementTest("#221 S1 (live): qualified config-migration journey settles o
       observationId: op.observationId, showingId: op.showingId,
       decisionId: op.criterionDecision.decision_id, receiptRef: op.receiptRef ?? null,
       outcome: "accepted", reasons: op.criterionDecision.reasons ?? [],
+      criterionBasis: op.criterionBasis,
+      evidence: { attemptId: finalEvidence.attemptId, invocationId: finalEvidence.invocationId, observationId: finalEvidence.observationId, qualified: finalEvidence.sxr.qualified, signatureStatus: finalEvidence.sxr.signatureStatus, anchorStatus: finalEvidence.sxr.anchor?.status ?? null },
       repoId: finalEvidence.sxr.repoId, showingEligible: true,
     });
     expect(manifest.journey.identities.decisionId).toBe(op.criterionDecision.decision_id);

@@ -1038,6 +1038,8 @@ liveSettlementTest("J-CGE-verifier-settlement (live): approved verifier runs con
       observationId: op.observationId, showingId: op.showingId,
       decisionId: op.criterionDecision.decision_id, receiptRef: op.receiptRef ?? null,
       outcome: "accepted", reasons: op.criterionDecision.reasons ?? [],
+      criterionBasis: op.criterionBasis,
+      evidence: { attemptId: finalEvidence.attemptId, invocationId: finalEvidence.invocationId, observationId: finalEvidence.observationId, qualified: finalEvidence.sxr.qualified, signatureStatus: finalEvidence.sxr.signatureStatus, anchorStatus: finalEvidence.sxr.anchor?.status ?? null },
       repoId: finalEvidence.sxr.repoId, showingEligible: true,
     });
     // Idempotent retry: settling again re-executes nothing and adds no evidence record.
