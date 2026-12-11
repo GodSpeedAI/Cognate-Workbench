@@ -11,13 +11,19 @@
 // Delegate-first establishment (#226 Route A, L2) is the second truth: a delegated start has no
 // prior handed-off run, so `session.caseAssignment.admit` first verifies the assignment against
 // SEA and only then records a `session.assignment.bound` event (through the `agent.config`
-// recording seam, like `session.task.bound`). That event admits the row BEFORE any run exists —
-// its row carries no `runId` until the assigned run's own `run.started` folds over it and
-// supplies one. The resolver and turn adaptation read only `sessionId`/`assignmentId`, so an
-// admitted-but-not-started row already satisfies them; nothing else is recorded for the binding.
+// recording seam, the same establishment shape the session task binding uses). That event admits
+// the row BEFORE any run exists — its row carries no `runId` until the assigned run's own
+// `run.started` folds over it and supplies one. A delegate-first start carries no `session:`
+// correlation (the Connect handler passes none on that path), so the fold resolves its session
+// from the start's metadata — the admission binding's governing context, `session:<id>` — falling
+// back to the adapted turn's session addressing, and upgrades the admitted row only when the
+// metadata assignment and that session both match the row. The resolver and turn adaptation read
+// only `sessionId`/`assignmentId`, so an admitted-but-not-started row already satisfies them;
+// nothing else is recorded for the binding.
 //
-// The fold reads only what erasure cannot take: the correlation id, the run id and the event's
-// metadata. The event's payload holds the Brief and the message, which a retention policy may erase.
+// The fold's primary sources are what erasure cannot take: the correlation id, the run id and the
+// event's metadata. The payload holds the Brief and the message, which a retention policy may
+// erase, so the payload session is only a fallback that can upgrade an already-admitted row.
 import type { Projection } from "@godspeedai/cognate-projections";
 
 const SESSION_CORRELATION = "session:";
@@ -33,7 +39,10 @@ export const sessionAssignmentBindingsProjection: Projection = {
   name: "session-assignment-bindings",
   // 1.1.0 (#226): folds `session.assignment.bound` (delegate-first admission) in addition to the
   // handed-off run's `run.started`. A 1.0.0 checkpoint cannot reproduce admitted rows, so it rebuilds.
-  version: "1.1.0",
+  // 1.2.0: a delegate-first `run.started` (no `session:` correlation) upgrades the admitted row
+  // with its runId, resolved from the start's metadata/session addressing. A 1.1.0 checkpoint's
+  // admitted rows lack those runIds, so it rebuilds.
+  version: "1.2.0",
   apply(event, state) {
     if (event.eventType === "session.assignment.bound") {
       const payload = event.payload as { readonly sessionId?: unknown; readonly assignmentId?: unknown } | null;
@@ -45,17 +54,52 @@ export const sessionAssignmentBindingsProjection: Projection = {
       if (existing?.assignmentId === payload.assignmentId) return [];
       return [{ key, value: { sessionId: payload.sessionId, assignmentId: payload.assignmentId } }];
     }
-    if (event.eventType !== "run.started" || !event.correlationId.startsWith(SESSION_CORRELATION)) return [];
-    const metadata = event.metadata as { readonly assignment?: { readonly assignment_id?: unknown } } | null | undefined;
+    if (event.eventType !== "run.started") return [];
+    const metadata = event.metadata as {
+      readonly assignment?: { readonly assignment_id?: unknown };
+      readonly admissionBinding?: { readonly governing_context?: unknown };
+      readonly sessionId?: unknown;
+    } | null | undefined;
     const assignmentId = metadata?.assignment?.assignment_id;
-    const sessionId = event.correlationId.slice(SESSION_CORRELATION.length);
     // Only a run opened bound to an assignment binds its conversation: an ordinary turn, however
     // it is started, carries no assignment.
-    if (typeof assignmentId !== "string" || !assignmentId || !sessionId || typeof event.runId !== "string") return [];
+    if (typeof assignmentId !== "string" || !assignmentId || typeof event.runId !== "string" || !event.runId) return [];
+    const runId = event.runId;
+    if (event.correlationId.startsWith(SESSION_CORRELATION)) {
+      // Handed-off path (unchanged): the correlation names the session and the start itself is
+      // the binding, so it creates the row when none exists.
+      const sessionId = event.correlationId.slice(SESSION_CORRELATION.length);
+      if (!sessionId) return [];
+      const key = `${event.tenant}/${sessionId}`;
+      // Idempotent fold: a replayed start must not rewrite the row it already produced.
+      const existing = state.get(key) as SessionAssignmentBindingRow | undefined;
+      if (existing?.assignmentId === assignmentId && existing.runId === runId) return [];
+      return [{ key, value: { sessionId, assignmentId, runId } }];
+    }
+    // Delegate-first path: the start's correlation names no session, so resolve the session from
+    // the start itself — the admission binding's governing context in metadata first (frozen for
+    // the run's life, so it survives payload erasure), then the adapted turn's session addressing
+    // / scope as fallbacks. This path only upgrades an already-admitted row whose assignment and
+    // session both match: it never creates a binding the admission event did not establish.
+    let sessionId: string | undefined;
+    const governing = metadata?.admissionBinding?.governing_context;
+    if (typeof governing === "string" && governing) {
+      sessionId = governing.startsWith(SESSION_CORRELATION)
+        ? governing.slice(SESSION_CORRELATION.length) || undefined
+        : governing.includes(":") ? undefined : governing;
+    } else {
+      const payload = event.payload as { readonly sessionId?: unknown; readonly input?: { readonly sessionId?: unknown } } | null | undefined;
+      const fromPayload = payload?.input?.sessionId ?? payload?.sessionId;
+      sessionId = typeof fromPayload === "string" && fromPayload ? fromPayload
+        : typeof metadata?.sessionId === "string" && metadata.sessionId ? metadata.sessionId
+        : typeof event.scopeId === "string" && event.scopeId ? event.scopeId
+        : undefined;
+    }
+    if (!sessionId) return [];
     const key = `${event.tenant}/${sessionId}`;
-    // Idempotent fold: a replayed start must not rewrite the row it already produced.
     const existing = state.get(key) as SessionAssignmentBindingRow | undefined;
-    if (existing?.assignmentId === assignmentId && existing.runId === event.runId) return [];
-    return [{ key, value: { sessionId, assignmentId, runId: event.runId } }];
+    if (existing?.assignmentId !== assignmentId) return [];
+    if (existing.runId === runId) return [];
+    return [{ key, value: { sessionId, assignmentId, runId } }];
   },
 };

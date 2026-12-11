@@ -168,9 +168,6 @@ describe("SLP vertical: every session.task.bound writer goes through append, non
       "agents/agentConfig.ts",
       "capabilities/sessionTaskBind.ts",
       "capabilities/workbench.ts",
-      // #226: the assignment fold names session.task.bound only as the recording-seam analogy for its
-      // session.assignment.bound admission event; it folds admission rows and never writes a task binding.
-      "projections/sessionAssignmentBindings.ts",
       "projections/sessionTaskBindings.ts",
       "server.ts",
       // #219: the conversation fold reads the binding to attach a Task to the session row; it never writes one.

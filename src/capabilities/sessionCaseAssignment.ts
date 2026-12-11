@@ -34,6 +34,7 @@ import { handoffCandidateView, type HandoffCandidate, type HandoffSource } from 
 import { AGENT_CODING, type AgentCodingInput } from "../agents/agentCoding.ts";
 import { AGENT_CONFIG } from "../agents/agentConfig.ts";
 import { operatorOnly } from "../workbench/operatorGuard.ts";
+import { createRuntimeMutex } from "../workbench/runtimeMutex.ts";
 
 export interface CaseAssignmentHandoffInput {
   readonly sessionId: string;
@@ -87,6 +88,12 @@ export function sessionCaseAssignmentComponent(options: {
   const candidatesContract = { id: "session.caseAssignment.candidates", version: "1.0.0", semanticRef: options.candidatesRef };
   const handoffContract = { id: "session.caseAssignment.handoff", version: "1.0.0", semanticRef: options.handoffRef };
   const admitContract = { id: "session.caseAssignment.admit", version: "1.0.0", semanticRef: options.admitRef };
+  // Serializes the admit tail (conflict reads, recording, fold wait) across concurrent admits:
+  // without it two admits can both read an empty binding projection before either row folds and
+  // bind one assignment to two sessions (or one session to two assignments). The verify phase
+  // above stays outside the lock — it is read-only — so the next admit inside the lock reads the
+  // folded row and conflicts or returns the idempotent re-admission.
+  const admitMutex = createRuntimeMutex();
   return {
     id: "session:case-assignment",
     provides: [candidatesContract, handoffContract, admitContract],
@@ -240,55 +247,59 @@ export function sessionCaseAssignmentComponent(options: {
           }
         }
 
-        const bindingRows = (await service.readProjection(options.systemCaller, { name: "session-assignment-bindings" })).rows
-          .map((r) => r.value as { readonly sessionId?: string; readonly assignmentId?: string; readonly runId?: string });
-        const admitted = bindingRows.filter((r) => typeof r?.sessionId === "string" && typeof r?.assignmentId === "string");
-        if (admitted.some((r) => r.assignmentId === ref.assignmentId && r.sessionId !== sessionId)) {
-          throw new Error(`${cap}: conflict: assignment ${ref.assignmentId} is already admitted to a different session`);
-        }
-        if (admitted.some((r) => r.sessionId === sessionId && r.assignmentId !== ref.assignmentId)) {
-          throw new Error(`${cap}: conflict: session ${sessionId} is already bound to a different assignment`);
-        }
-        const result = (alreadyAdmitted: boolean, runId: string | null) => ({
-          sessionId,
-          workspaceId,
-          ...(taskId ? { taskId } : {}),
-          assignmentId: ref.assignmentId,
-          caseId: ref.caseId,
-          delegateId,
-          expiresAt: verified!.expiresAt,
-          alreadyAdmitted,
-          runId,
-        });
-        const existing = admitted.find((r) => r.sessionId === sessionId && r.assignmentId === ref.assignmentId);
-        if (existing) return result(true, existing.runId ?? null);
-
-        // Establish through the recording seam (`session.recorded`), deterministically keyed so
-        // a retried admit replays the same recording run instead of recording twice. Then wait
-        // for the fold: the next StartAssignedRun's turn adaptation reads this row without
-        // polling, so admission must not return before the row it promises is visible.
-        await service.startRun(options.systemCaller, {
-          agent: AGENT_CONFIG,
-          input: {
-            kind: "session.recorded",
-            events: [{ type: "session.assignment.bound", payload: { sessionId, assignmentId: ref.assignmentId, workspaceId, ...(taskId ? { taskId } : {}) } }],
-          } as unknown as Json,
-          idempotencyKey: `session-assignment-admit:${ref.assignmentId}:${sessionId}`,
-          correlationId: `session:${sessionId}`,
-          scopeId: sessionId,
-        });
-        const deadline = Date.now() + 5_000;
-        for (;;) {
-          const rows = (await service.readProjection(options.systemCaller, { name: "session-assignment-bindings" })).rows;
-          const folded = rows.some((r) => {
-            const v = r.value as { readonly sessionId?: string; readonly assignmentId?: string };
-            return v?.sessionId === sessionId && v?.assignmentId === ref.assignmentId;
+        return admitMutex.run(async () => {
+          const bindingRows = (await service.readProjection(options.systemCaller, { name: "session-assignment-bindings" })).rows
+            .map((r) => r.value as { readonly sessionId?: string; readonly assignmentId?: string; readonly runId?: string });
+          const admitted = bindingRows.filter((r) => typeof r?.sessionId === "string" && typeof r?.assignmentId === "string");
+          if (admitted.some((r) => r.assignmentId === ref.assignmentId && r.sessionId !== sessionId)) {
+            throw new Error(`${cap}: conflict: assignment ${ref.assignmentId} is already admitted to a different session`);
+          }
+          if (admitted.some((r) => r.sessionId === sessionId && r.assignmentId !== ref.assignmentId)) {
+            throw new Error(`${cap}: conflict: session ${sessionId} is already bound to a different assignment`);
+          }
+          const result = (alreadyAdmitted: boolean, runId: string | null) => ({
+            sessionId,
+            workspaceId,
+            ...(taskId ? { taskId } : {}),
+            assignmentId: ref.assignmentId,
+            caseId: ref.caseId,
+            delegateId,
+            expiresAt: verified!.expiresAt,
+            alreadyAdmitted,
+            runId,
           });
-          if (folded) break;
-          if (Date.now() >= deadline) throw new Error(`${cap}: establishment recorded but the binding row has not folded yet; retry the admit (it is idempotent)`);
-          await new Promise((resolve) => setTimeout(resolve, 15));
-        }
-        return result(false, null);
+          const existing = admitted.find((r) => r.sessionId === sessionId && r.assignmentId === ref.assignmentId);
+          if (existing) return result(true, existing.runId ?? null);
+
+          // Establish through the recording seam (`session.recorded`), deterministically keyed so
+          // a retried admit replays the same recording run instead of recording twice. Then wait
+          // for the fold: the next StartAssignedRun's turn adaptation reads this row without
+          // polling, so admission must not return before the row it promises is visible. The wait
+          // runs inside the mutex, so a concurrent admit cannot check conflicts against a
+          // projection that has not folded this row yet.
+          await service.startRun(options.systemCaller, {
+            agent: AGENT_CONFIG,
+            input: {
+              kind: "session.recorded",
+              events: [{ type: "session.assignment.bound", payload: { sessionId, assignmentId: ref.assignmentId, workspaceId, ...(taskId ? { taskId } : {}) } }],
+            } as unknown as Json,
+            idempotencyKey: `session-assignment-admit:${ref.assignmentId}:${sessionId}`,
+            correlationId: `session:${sessionId}`,
+            scopeId: sessionId,
+          });
+          const deadline = Date.now() + 5_000;
+          for (;;) {
+            const rows = (await service.readProjection(options.systemCaller, { name: "session-assignment-bindings" })).rows;
+            const folded = rows.some((r) => {
+              const v = r.value as { readonly sessionId?: string; readonly assignmentId?: string };
+              return v?.sessionId === sessionId && v?.assignmentId === ref.assignmentId;
+            });
+            if (folded) break;
+            if (Date.now() >= deadline) throw new Error(`${cap}: establishment recorded but the binding row has not folded yet; retry the admit (it is idempotent)`);
+            await new Promise((resolve) => setTimeout(resolve, 15));
+          }
+          return result(false, null);
+        });
       });
     },
   };

@@ -24,10 +24,12 @@
 //     the approved Brief, and run.started retains the assignment and the runtime-synthesized
 //     `verified_assignment`. Before admission the same start fails closed (the #70 gap).
 import { afterEach, describe, expect, test } from "bun:test";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createClient } from "@godspeedai/cognate-client";
 import type { Caller } from "@godspeedai/cognate-runtime-api";
-import type { Json } from "@godspeedai/cognate-events";
+import type { Json, NewEvent } from "@godspeedai/cognate-events";
+import { ProjectionRunner } from "@godspeedai/cognate-projections";
+import { createMemoryStore } from "@godspeedai/cognate-store-memory";
 import { createRuntime, type Runtime } from "@godspeedai/cognate-runtime-bun";
 import { connectTransport, seaAssignmentAdmission } from "@godspeedai/cognate-protocol-connect-bun";
 import { createRemoteRuntimeService } from "@godspeedai/cognate-protocol-connect";
@@ -83,6 +85,25 @@ const fakeAdmission = () => seaAssignmentAdmission({
   agentOf: () => "agent.coding",
   send: fakeSeaSend,
 });
+
+/** Barrier admission provider: `verify` holds each caller at a gate until both concurrent admits
+ *  have arrived, so the race window (both verified, neither yet folded) is entered deterministically
+ *  rather than by scheduling luck (the containedProfileAuthority barrier pattern). */
+const barrierAdmission = (parties = 2) => {
+  const base = fakeAdmission();
+  let arrivals = 0;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  return {
+    verify: async (...args: Parameters<typeof base.verify>) => {
+      arrivals++;
+      if (arrivals >= parties) release();
+      await held;
+      return base.verify(...args);
+    },
+    lookup: (...args: Parameters<typeof base.lookup>) => base.lookup(...args),
+  } as unknown as ReturnType<typeof fakeAdmission>;
+};
 
 let runtimes: Runtime[] = [];
 let apps: AppServer[] = [];
@@ -277,12 +298,139 @@ describe("#226 WB L2: delegate-first admit at the handler seam", () => {
     expect(await unconfigured.snapshot()).toEqual(beforeUnconfigured);
   }, 60_000);
 
+  test("D8: concurrent admits of one assignment to two sessions bind exactly once; the loser conflicts", async () => {
+    const h = await bootHarness(barrierAdmission());
+    await h.seedSession("s-226-8a");
+    await h.seedSession("s-226-8b");
+    // Both admits are in flight past verification before either establishes (barrier in verify).
+    const settled = await Promise.allSettled([
+      h.admit(admitInput("s-226-8a"), DELEGATE_CTX as never),
+      h.admit(admitInput("s-226-8b"), DELEGATE_CTX as never),
+    ]);
+    const fulfilled = settled.filter((s) => s.status === "fulfilled");
+    const rejected = settled.filter((s) => s.status === "rejected");
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect(String((rejected[0] as PromiseRejectedResult).reason)).toMatch(/conflict/);
+    expect(await h.boundEvents()).toBe(1);
+    const rows = (await h.snapshot()).assignmentBindings;
+    expect(rows).toHaveLength(1);
+    // The winner's re-admit stays idempotent: still one row, still one establishing event.
+    const winner = (fulfilled[0] as PromiseFulfilledResult<Record<string, unknown>>).value;
+    expect(rows).toMatchObject([{ sessionId: winner.sessionId as string, assignmentId: REF.assignmentId }]);
+    const again = await h.admit(admitInput(winner.sessionId as string), DELEGATE_CTX as never) as Record<string, unknown>;
+    expect(again).toMatchObject({ alreadyAdmitted: true });
+    expect(await h.boundEvents()).toBe(1);
+    expect((await h.snapshot()).assignmentBindings).toHaveLength(1);
+  }, 60_000);
+
+  test("D9: concurrent admits of two assignments to one session bind exactly once; the loser conflicts", async () => {
+    const slow = approvedSlowGate();
+    servedAssignments.set(slow.assignment.assignment_id, slow);
+    const slowRef = { caseId: "case-0001", assignmentId: slow.assignment.assignment_id, episodeRef: slow.assignment.episode_ref, linkId: LINK_ID };
+    const h = await bootHarness(barrierAdmission());
+    await h.seedSession("s-226-9");
+    const settled = await Promise.allSettled([
+      h.admit(admitInput("s-226-9"), DELEGATE_CTX as never),
+      h.admit({ assignmentRef: slowRef, sessionId: "s-226-9" }, DELEGATE_CTX as never),
+    ]);
+    const fulfilled = settled.filter((s) => s.status === "fulfilled");
+    const rejected = settled.filter((s) => s.status === "rejected");
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect(String((rejected[0] as PromiseRejectedResult).reason)).toMatch(/conflict/);
+    expect(await h.boundEvents()).toBe(1);
+    expect((await h.snapshot()).assignmentBindings).toHaveLength(1);
+  }, 60_000);
+
   test("policy: admit is granted to the operator and to agent principals, never to a non-operator user", async () => {
     const policy = buildPolicy();
     const decide = async (actor: Caller["actor"]) => (await policy.authorize({ caller: { actor, tenant: "local" }, actor, tenant: "local", action: "capability.invoke", resource: "session.caseAssignment.admit", capability: { id: "session.caseAssignment.admit", version: "1.0.0" } } as never)).allow;
     expect(await decide({ id: "operator", kind: "user" })).toBe(true);
     expect(await decide({ id: "delegate-1", kind: "agent" })).toBe(true);
     expect(await decide({ id: "alice", kind: "user" })).toBe(false);
+  }, 60_000);
+});
+
+describe("#226 delegate-first run.started fold: upgrades the admitted row, handoff unchanged", () => {
+  const at = "2026-12-11T00:00:00.000Z";
+  const ev = (partial: Partial<NewEvent>): NewEvent => ({
+    eventType: "session.assignment.bound", schemaVersion: 1, occurredAt: at, tenant: "local",
+    correlationId: "session:s-fold", causationId: null, runId: null, scopeId: "s-fold",
+    payload: {}, metadata: {}, ...partial,
+  });
+  const admitted = (sessionId: string, assignmentId: string) => ev({
+    eventType: "session.assignment.bound",
+    correlationId: `session:${sessionId}`, scopeId: sessionId,
+    payload: { sessionId, assignmentId, workspaceId: "w1" } as unknown as Json,
+  });
+  // A delegate-first start carries no `session:` correlation (the Connect handler passes none and
+  // the runtime generates one — or the assignment id via the start helper). Its assignment is in
+  // metadata, and the governed start freezes `session:<id>` as the admission binding's governing
+  // context in metadata; the adapted turn input also names the session.
+  const delegateStarted = (sessionId: string, assignmentId: string, runId: string, extra: { governing?: string; inputSession?: string } = {}) => ev({
+    eventType: "run.started",
+    correlationId: assignmentId, runId, scopeId: "runtime",
+    payload: { input: { sessionId: extra.inputSession ?? sessionId, workspaceId: "w1", message: "brief" } } as unknown as Json,
+    metadata: {
+      assignment: { assignment_id: assignmentId },
+      ...(extra.governing === undefined ? {} : { admissionBinding: { governing_context: extra.governing } }),
+    } as unknown as { readonly [key: string]: Json },
+  });
+  const handOffStarted = (sessionId: string, assignmentId: string, runId: string) => ev({
+    eventType: "run.started",
+    correlationId: `session:${sessionId}`, runId, scopeId: sessionId,
+    payload: { input: { sessionId, workspaceId: "w1", message: "brief" } } as unknown as Json,
+    metadata: { assignment: { assignment_id: assignmentId } } as unknown as { readonly [key: string]: Json },
+  });
+
+  const seededStore = async (events: readonly NewEvent[]) => {
+    const store = createMemoryStore();
+    await store.commit({
+      appends: [{ streamId: "seed", expectedVersion: 0, events: [...events] }],
+      idempotency: { scope: "seed", key: randomUUID(), fingerprint: createHash("sha256").update(JSON.stringify(events)).digest("hex") },
+    });
+    return store;
+  };
+  const rowsOf = async (store: ReturnType<typeof createMemoryStore>) =>
+    (await store.listProjection("session-assignment-bindings")).sort((a, b) => a.key.localeCompare(b.key));
+
+  test("admitted rows gain runId from a delegate-first run.started (governing-context and input paths); mismatches and replay/rebuild agree; handoff rows unchanged", async () => {
+    const events: readonly NewEvent[] = [
+      admitted("s-fold", "assign-a"),
+      // Governing-context path: metadata assignment + session both match the admitted row.
+      delegateStarted("s-fold", "assign-a", "run-fold-1", { governing: "session:s-fold" }),
+      // Mismatch on governing session: must not upgrade s-fold nor create an s-other row.
+      delegateStarted("s-fold", "assign-a", "run-other", { governing: "session:s-other", inputSession: "s-other" }),
+      // Mismatch on assignment: must not upgrade s-fold.
+      delegateStarted("s-fold", "assign-z", "run-wrong-assignment", { governing: "session:s-fold" }),
+      admitted("s-fold2", "assign-b"),
+      // Input-session path: no governing context frozen, the adapted turn names the session.
+      delegateStarted("s-fold2", "assign-b", "run-fold-2"),
+      // Handoff-shaped start with no prior admitted row: creates its row exactly as before.
+      handOffStarted("s-hand", "assign-c", "run-hand-1"),
+    ];
+    const expected = [
+      { key: "local/s-fold", value: { sessionId: "s-fold", assignmentId: "assign-a", runId: "run-fold-1" } },
+      { key: "local/s-fold2", value: { sessionId: "s-fold2", assignmentId: "assign-b", runId: "run-fold-2" } },
+      { key: "local/s-hand", value: { sessionId: "s-hand", assignmentId: "assign-c", runId: "run-hand-1" } },
+    ];
+
+    const store = await seededStore(events);
+    const runner = new ProjectionRunner(store, sessionAssignmentBindingsProjection);
+    expect((await runner.catchUp()).status).toBe("ok");
+    expect(await rowsOf(store)).toEqual(expected);
+    // Retry (no-op from checkpoint) and rebuild reach the same rows.
+    expect((await runner.retry()).status).toBe("ok");
+    expect(await rowsOf(store)).toEqual(expected);
+    expect((await runner.rebuild()).status).toBe("ok");
+    expect(await rowsOf(store)).toEqual(expected);
+
+    // Replay: a fresh store rebuilt from position 0 over the same events agrees.
+    const fresh = await seededStore(events);
+    const replay = new ProjectionRunner(fresh, sessionAssignmentBindingsProjection);
+    expect((await replay.rebuild()).status).toBe("ok");
+    expect(await rowsOf(fresh)).toEqual(expected);
   }, 60_000);
 });
 
@@ -343,6 +491,14 @@ describe("#226 WB L2: delegate-first end-to-end over the real server", () => {
         }, 60_000);
         expect(run.status).toBe("completed");
         expect(run.input).toMatchObject({ sessionId, workspaceId, message: GATE_G3_INSTRUCTION, taskId });
+        // The delegate-first run's start must have upgraded the admitted row with its runId
+        // (AssignmentChip reads binding.runId for the view and interrupt/resume/spend controls).
+        const boundRow = await waitUntil("the admitted binding row carries the delegate-first runId", async () => {
+          const rows = (await app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "session-assignment-bindings" })).rows;
+          const row = rows.find((r) => (r.value as unknown as SessionAssignmentBindingRow).sessionId === sessionId)?.value as unknown as SessionAssignmentBindingRow | undefined;
+          return row?.runId === runId ? row : undefined;
+        }, 30_000);
+        expect(boundRow.runId).toBe(runId);
 
         const events = [];
         for await (const event of app.runtime.service.events(LOCAL_OPERATOR, { runId })) events.push(event);
