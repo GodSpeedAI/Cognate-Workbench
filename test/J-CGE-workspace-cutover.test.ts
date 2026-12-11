@@ -954,11 +954,20 @@ async function seedBubblewrapWorkspace(app: AppServer, home: string, name: strin
   await mkdir(dir, { recursive: true });
   const worldId = `contained-${name}`;
   const workspaceId = workspaceIdFor(worldId, dir);
-  await app.runtime.service.startRun(SYSTEM, {
+  const { runId } = await app.runtime.service.startRun(SYSTEM, {
     agent: "agent.config",
     input: { kind: "workspace.contained.added", requestId: randomUUID(), workspaceId, root: dir, title: name, executionWorldId: worldId, worldLabel: name, worldMetadata: {}, connection: { kind: "linux-bubblewrap" } } as never,
     idempotencyKey: randomUUID(),
   });
+  // #73 CI fix: the recording run's input carries this workspaceId, so cutover preflight's
+  // listRuns inventory matches it — `workspace.added` folding does NOT mean the run is
+  // terminal yet (it still emits workspace.selected). Under Postgres shard load the run
+  // still read `running` and the (correct) running_run blocker refused cutover. Wait for
+  // the run itself to complete before returning the seeded workspace.
+  await waitUntil(`workspace ${name} seed run completed`, async () => {
+    const run = await app.runtime.service.getRun(LOCAL_OPERATOR, { runId });
+    return run.status === "completed" ? true : undefined;
+  }, 20_000);
   await waitUntil(`workspace ${name} folded`, async () => {
     const rows = (await app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "workspaces" })).rows;
     return rows.some((r) => r.key === `record/${workspaceId}`) ? true : undefined;
