@@ -110,6 +110,7 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
   const seaForge = new SeaForgeAuthority({ socketPath: options.authority.socketPath, actor: options.authority.service, ...(options.authority.timeoutMs ? { timeoutMs: options.authority.timeoutMs } : {}) });
   const service = () => options.getService();
   let chain: Promise<unknown> = Promise.resolve();
+  let bootSweep: Promise<void> | undefined;
 
   async function settleRun(runId: string): Promise<void> {
     const runEvents = await collect(service().events(options.systemCaller, { runId }));
@@ -579,10 +580,20 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
     onCommitted(events: readonly StoredEvent[]): void {
       for (const e of events) if (TERMINAL.has(e.eventType) && e.streamId.startsWith("run-")) void enqueue(e.streamId.slice("run-".length));
     },
-    /** At boot: every ended agent run is checked; ones already settled return at once. */
-    async sweep(): Promise<void> {
-      const runs = await service().listRuns(options.systemCaller, { agent: SETTLED_AGENT });
-      for (const run of runs) if (run.status === "completed" || run.status === "failed" || run.status === "cancelled") await enqueue(run.runId);
+    /** At boot: every ended agent run is checked; ones already settled return at once. Memoized:
+     *  the boot pass runs once, however often sweep()/sweepComplete are read. */
+    sweep(): Promise<void> {
+      bootSweep ??= (async () => {
+        const runs = await service().listRuns(options.systemCaller, { agent: SETTLED_AGENT });
+        for (const run of runs) if (run.status === "completed" || run.status === "failed" || run.status === "cancelled") await enqueue(run.runId);
+      })();
+      return bootSweep;
+    },
+    /** Completion of the boot sweep pass (started at construction): awaiting it proves the sweep
+     *  has listed and settled every ended run, which `idle()` alone cannot show (the sweep may
+     *  still be awaiting listRuns before anything is queued). */
+    get sweepComplete(): Promise<void> {
+      return this.sweep();
     },
     idle: () => chain.then(() => undefined),
   };

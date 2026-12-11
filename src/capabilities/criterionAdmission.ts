@@ -50,10 +50,13 @@
 // the start closed as `unknown` naming the answer — never a silent fallback to the local ref.
 import {
   buildAuthorityRequest,
+  canonicalApprovedBinding,
+  canonicalJson,
   SeaForgeAuthority,
   validateAdmissionBinding,
   type AdmissionBinding,
   type ApprovalReference,
+  type ApprovedCriterionBinding,
   type AuthorityRequestEnvelope,
   type CarriedWork,
   type GovernanceDecision,
@@ -88,6 +91,16 @@ export class CriterionAdmissionAuthority extends SeaForgeAuthority {
   readonly #minted = new Set<string>();
   /** Frozen bindings by governing context, cached when this process presents a bound run.start. */
   readonly #bindingByContext = new Map<string, AdmissionBinding>();
+  /** Current-binding check for cached entries (set at server composition): resolves the approved
+   *  criterion binding parts currently admitted for a correlation, or undefined when the session
+   *  is no longer bound to that Task (detached). A cached entry is presented only while this
+   *  still agrees with it; otherwise it is evicted and the invocation decides plainly — an
+   *  operator-resolved approval is never presented from a stale cache entry. */
+  #bindingSource: ((correlationId: string) => Promise<ApprovedCriterionBinding | undefined>) | undefined;
+
+  setBindingSource(source: (correlationId: string) => Promise<ApprovedCriterionBinding | undefined>): void {
+    this.#bindingSource = source;
+  }
 
   constructor(options: CriterionAdmissionAuthorityOptions) {
     super(options);
@@ -122,13 +135,31 @@ export class CriterionAdmissionAuthority extends SeaForgeAuthority {
       && operation.admissionBinding === undefined
       && CRITERION_CONSEQUENTIAL_CAPABILITIES.has(operation.request.capability.id)
     ) {
-      const cached = this.#bindingForCorrelation(operation.request.correlationId);
-      if (cached) {
-        try {
-          return await this.#decideBoundCapability(operation, worldRef, cached);
-        } catch (error) {
-          return unknownDecision(`criterion admission approval unavailable: ${error instanceof Error ? error.message : String(error)}`);
+      const hit = this.#bindingForCorrelation(operation.request.correlationId);
+      if (hit) {
+        // Detached-session guard: a cached binding is presented only while the session is still
+        // bound to that Task/criterion. With a binding source wired (production composition),
+        // a missing or changed current binding evicts the cache entry and the invocation
+        // decides plainly — never an operator-resolved approval from a stale entry.
+        let current: ApprovedCriterionBinding | undefined | null = null;
+        if (this.#bindingSource) {
+          try {
+            current = await this.#bindingSource(operation.request.correlationId);
+          } catch {
+            current = undefined;
+          }
         }
+        const stillBound = !this.#bindingSource
+          || (current !== undefined && current !== null
+            && canonicalJson(canonicalApprovedBinding(current)) === canonicalJson(canonicalApprovedBinding(hit.binding)));
+        if (stillBound) {
+          try {
+            return await this.#decideBoundCapability(operation, worldRef, hit.binding);
+          } catch (error) {
+            return unknownDecision(`criterion admission approval unavailable: ${error instanceof Error ? error.message : String(error)}`);
+          }
+        }
+        this.#bindingByContext.delete(hit.key);
       }
     }
     return super.decide(operation, worldRef, approval, carry, delegation);
@@ -136,11 +167,11 @@ export class CriterionAdmissionAuthority extends SeaForgeAuthority {
 
   /** The cached frozen binding for an invocation correlation: exact governing-context match, or
    *  an expert correlation (`expert:<assignment>:<attempt>`) under its governing context. */
-  #bindingForCorrelation(correlationId: string): AdmissionBinding | undefined {
+  #bindingForCorrelation(correlationId: string): { readonly key: string; readonly binding: AdmissionBinding } | undefined {
     const exact = this.#bindingByContext.get(correlationId);
-    if (exact) return exact;
+    if (exact) return { key: correlationId, binding: exact };
     for (const [context, binding] of this.#bindingByContext) {
-      if (correlationId.startsWith(`${context}:`)) return binding;
+      if (correlationId.startsWith(`${context}:`)) return { key: context, binding };
     }
     return undefined;
   }

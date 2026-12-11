@@ -57,6 +57,7 @@ import { createExpertAdmissionResourceKeys, parseExpertAdmissionCapacity } from 
 import { expertEffectComponent } from "./capabilities/expertEffect.ts";
 import { ambiguousStepComponent } from "./capabilities/ambiguousStep.ts";
 import { externalAuthorityFromEnv, governanceComponent, type ExternalAuthority } from "./capabilities/governance.ts";
+import { CriterionAdmissionAuthority } from "./capabilities/criterionAdmission.ts";
 import { recordWorkbenchEvents, settlementComponent } from "./capabilities/settlement.ts";
 import { createSettlementOrchestrator } from "./settlement/orchestrator.ts";
 import { receiptRelayFromEnv } from "./settlement/receiptRelay.ts";
@@ -405,7 +406,7 @@ export interface AppServer {
   /** #116: each contained spawn SEA-Forge authorized (digests and decision id only, never raw packets). */
   readonly profileAuthorizations: () => readonly ProfileAuthorization[];
   /** P03: the settlement orchestrator, when SEA-Forge governance and RealityTrace are configured. */
-  readonly settlement?: { settleRun(runId: string): Promise<void>; idle(): Promise<void> };
+  readonly settlement?: { settleRun(runId: string): Promise<void>; idle(): Promise<void>; sweepComplete: Promise<void> };
   /** T3: non-blocking notice emitted when legacy pg0 data is detected alongside SQLite default boot. */
   readonly legacyPg0Notice?: string;
   stop(): Promise<void>;
@@ -1764,6 +1765,23 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     console.warn(`[cognate-workbench] containment: boot reconciliation failed (${error instanceof Error ? error.message : String(error)}); lapsed slots stay booked until a later admission reaps them`);
   }
 
+  // #221 bridge detach guard: the criterion-admission authority re-checks the currently admitted
+  // binding before presenting a cached one for a consequential invocation (a detached session
+  // must never receive an operator-resolved approval minted from an earlier start's cache).
+  if (externalAuthority?.client instanceof CriterionAdmissionAuthority) {
+    const currentBindingResolver = createCriterionBindingResolver(projectionReaders);
+    externalAuthority.client.setBindingSource(async (correlationId) => {
+      const assignmentId = correlationId.startsWith("expert:") ? correlationId.slice("expert:".length).replace(/:\d+$/, "") : undefined;
+      return (await currentBindingResolver({
+        caller: SYSTEM_CALLER,
+        agent: "agent.coding",
+        runId: "criterion-admission-current",
+        correlationId,
+        ...(assignmentId ? { assignmentId } : {}),
+      })) ?? undefined;
+    });
+  }
+
   // Seed `knownWorkspaceIds` from the persisted projection (survives restart).
   for (const row of ((await runtime.service.readProjection(LOCAL_OPERATOR, { name: "workspaces" }))).rows) {
     if (row.key.startsWith("record/")) knownWorkspaceIds.add(row.key.slice("record/".length));
@@ -1794,6 +1812,8 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     });
     settlement = orchestrator;
     runtime.store.onCommitted((events) => orchestrator.onCommitted(events));
+    // Boot sweep retained (not fire-and-forget): hosts/tests await settlement.sweepComplete to
+    // know the boot pass has listed and settled every ended run.
     void orchestrator.sweep();
   }
 
@@ -2177,7 +2197,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     operatorSessionToken: operatorSession.token,
     profileAuthorizations: () => [...profileAuthorizations],
     ...(legacyPg0Notice ? { legacyPg0Notice } : {}),
-    ...(settlement ? { settlement: { settleRun: settlement.settleRun, idle: settlement.idle } } : {}),
+    ...(settlement ? { settlement: { settleRun: settlement.settleRun, idle: settlement.idle, sweepComplete: settlement.sweepComplete } } : {}),
     async stop() {
       unwatchMcp();
       await mcpSupervisor.shutdown();

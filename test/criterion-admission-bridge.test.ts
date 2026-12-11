@@ -326,6 +326,25 @@ describe("#221 bridge: bound run.start mints and presents a SEA-backed approval"
     } finally { await rig.close(); }
   }, 30_000);
 
+  test("detached session: cached binding is not presented once the current binding is gone", async () => {
+    const rig = await bootFake();
+    try {
+      const startDecision = await rig.authority.decide(startOp(binding()), WORLD);
+      expect(startDecision.disposition).toBe("allow");
+      // Session detached from the Task: no current binding resolves any more.
+      rig.authority.setBindingSource(async () => undefined);
+      const op = toolEditOp();
+      const decision = await rig.authority.decide(op, WORLD);
+      // Passthrough: the fake consequential policy escalates plainly; the bridge mints nothing
+      // and attaches no binding, so no operator resolution happens without a live WB approval.
+      expect(decision.disposition).toBe("escalate");
+      expect((op as { admissionBinding?: unknown }).admissionBinding).toBeUndefined();
+      const mints = rig.fake.seen.filter((s) => s.ext?.operation_type === "library_activate");
+      expect(mints).toHaveLength(1);
+      expect(mints[0]!.ext).toMatchObject({ operation_name: "run.start" });
+    } finally { await rig.close(); }
+  }, 30_000);
+
   test("retry before presentation reuses the standing minted approval (no duplicate mint)", async () => {
     const rig = await bootFake({ denyFirstPresentScope: true });
     try {
