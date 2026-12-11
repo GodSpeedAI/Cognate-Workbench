@@ -358,6 +358,37 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
       };
       const priorCriterion = priorSettlements.find((p) => typeof p.criterionBasis === "string" && p.criterionBasis !== "local-refusal");
       const results: { type: string; payload: Json }[] = [];
+      // Corroborated packet (#221): SEA-Forge settles an operation only from a corroborated
+      // evidence packet, so the minimal settlement under the criterion presentation needs the
+      // same packet the legacy path submits — RealityTrace runs the pinned instrument (contained,
+      // read-only, via the verifier launcher) and derives an evidence row, which is packaged per
+      // operation and submitted before any settle. The criterion decision itself is still judged
+      // from the SXR observation chain above; the packet never substitutes for it. One RT verify
+      // per settleRun invocation (the instrument is deterministic and read-only); packet
+      // submission is per operation, and SEA-Forge dedupes by the packet's deterministic
+      // envelope id on retry.
+      let criterionVerified: Awaited<ReturnType<RealityTraceCli["verify"]>> | undefined;
+      const corroborateCriterionOp = async (op: Operation): Promise<void> => {
+        if (!criterionVerified) {
+          const root = await workspaceRoot(service(), options.systemCaller, workspaceId);
+          if (root === undefined) throw new Error("the run's workspace is not recorded");
+          const launcher = await containedVerifierLauncher(options.containment, root);
+          criterionVerified = await rt.verify({
+            root,
+            snapshot: `workbench:${runId}`,
+            proof: { argv, cwd: ".", timeoutS: Math.max(1, Math.ceil((options.containment.timeoutMs ?? 30_000) / 1000)) },
+            launcher,
+          });
+        }
+        const packet = evidencePacketEnvelope({
+          worldRef: op.worldRef,
+          authority: { operationId: op.operationId, decisionEnvelopeId: op.decisionEnvelopeId },
+          question: criterionVerified.question,
+          rows: [criterionVerified.row],
+        });
+        const receipt = await seaForge.submitEvidence(packet);
+        if (!receipt.ok) throw new Error(`${receipt.errorClass}: ${receipt.error}`);
+      };
       if (options.receiptRelay && !priorCriterion) {
         // The dedicated receipt transport cannot carry criterion evidence; presenting through it
         // would silently drop the criterion decision, so refuse locally and preserve the reason.
@@ -382,6 +413,13 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
         const presentedOp = open[0]!;
         const admitted = await admitReceiptSend(service(), options.systemCaller, presentedOp.operationId, "legacy");
         if (!admitted) return;
+        try {
+          await corroborateCriterionOp(presentedOp);
+        } catch (error) {
+          results.push({ type: SETTLEMENT_RECORDED, payload: { ...base, operationId: presentedOp.operationId, capability: presentedOp.capability, status: "refused", final: false, ...critFields, criterionBasis: "local-refusal", presentedOperationId: presentedOp.operationId, reason: String(localRefusal(`criterion evidence packet could not be corroborated: ${error instanceof Error ? error.message : String(error)}`).reason ?? ""), ...governedSettlement(null) } });
+          await options.record(results, `settlement:${runId}`);
+          return;
+        }
         const settled = await seaForge.settle(presentedOp.operationId, presentedOp.worldRef, chain);
         if (!settled.ok) {
           results.push({ type: SETTLEMENT_RECORDED, payload: { ...base, operationId: presentedOp.operationId, capability: presentedOp.capability, status: "refused", final: false, ...critFields, criterionBasis: "local-refusal", presentedOperationId: presentedOp.operationId, reason: `${settled.errorClass}: ${settled.error}`.slice(0, 600), ...governedSettlement(null) } });
@@ -409,6 +447,15 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
         if (options.receiptRelay) continue;
         const admitted = await admitReceiptSend(service(), options.systemCaller, op.operationId, "legacy");
         if (!admitted) continue;
+        try {
+          await corroborateCriterionOp(op);
+        } catch (error) {
+          results.push({
+            type: SETTLEMENT_RECORDED,
+            payload: { ...base, operationId: op.operationId, capability: op.capability, status: "refused", final: false, ...critFields, ...presentedBlock, presentedOperationId: presentedOperationId ?? null, ...governedSettlement(null), reason: String(localRefusal(`criterion evidence packet could not be corroborated: ${error instanceof Error ? error.message : String(error)}`).reason ?? "") },
+          });
+          continue;
+        }
         const settled = await seaForge.settle(op.operationId, op.worldRef);
         results.push({
           type: SETTLEMENT_RECORDED,

@@ -95,6 +95,16 @@ just dev
 A partial or inconsistent configuration is an error at startup, never a silent fallback to `off`.
 `governance.status` reports the mode, world and actors.
 
+Approved-criterion bound runs (settlement below) additionally present a SEA-Forge-backed
+approval per governed operation: after the operator approves a criterion in Workbench, the
+Workbench authority client mints a scoped escalation for the bound `run.start` (and each
+consequential invocation of that run), resolves it `on_behalf_of` the operator, and presents
+that standing with the admission binding — SEA-Forge's own scope check still decides. The mint
+escalates through SEA-Forge's owner-class triage, so no extra policy rule is required; a
+deployment whose decision-class policy auto-classifies the mint type refuses bound starts
+closed instead. Without SEA-Forge governance, bound starts keep the local approval record and
+no SEA presentation occurs.
+
 ## What you see
 
 When an agent asks for a consequential action, the chat shows **Action awaiting approval**, naming the

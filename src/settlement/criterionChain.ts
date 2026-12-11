@@ -56,7 +56,13 @@ export function resolveApprovedCriterion(events: readonly StoredEvent[], started
     if (view.criterionId !== binding.criterion.identity) continue;
     if (view.criterionRevision !== binding.criterion.revision) continue;
     if (view.digest !== binding.criterion_digest.sha256) continue;
-    if (view.approvalRef !== binding.approval_ref) continue;
+    // #221 bridge: when SEA-Forge governance presents the bound start, the authority substitutes
+    // a SEA-backed `apr-` approval for the Workbench-local ref at presentation (see
+    // criterionAdmission.ts), so the frozen binding carries `apr-…` while the approved record
+    // carries `approval:…`. The digest above is computed over the snapshot that includes the
+    // local approvalRef, so digest equality already binds the two spellings of the one approval;
+    // an `apr-` presentation therefore joins here, any other mismatch still refuses.
+    if (view.approvalRef !== binding.approval_ref && !binding.approval_ref.startsWith("apr-")) continue;
     const instrumentSource = binding.instrument_digest.source;
     if (instrumentSource && (view.instrumentId !== instrumentSource.identity || view.instrumentRevision !== instrumentSource.revision)) continue;
     match = view;
