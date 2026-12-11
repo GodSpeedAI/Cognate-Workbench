@@ -2,6 +2,13 @@
 // Brief and Budget and delegates the case assignment under a link; the host offering it supplies
 // the approved inputs. A capability resolves them from here on the server — a request only names a
 // candidate and never carries the assignment: caller-supplied authority fails closed.
+//
+// Ruled deferral (#120): no production source implements this interface today, and none is wired
+// in `src/server.ts`. SEA-Forge serves point reads only (`assignment_binding_get` by case +
+// assignment) — there is no candidate-listing verb to list approved assignments from, and
+// inventing a list contract is explicitly refused. Until a keeper-backed listing source exists,
+// an absent/`null` source keeps the honest fail-closed behaviour: candidates report unavailable
+// and a hand-off is refused, never fabricated.
 import type { Assignment, CaseContext } from "@godspeedai/cognate-runtime-api";
 
 /** One approved case assignment awaiting delegation, with what a bound run needs. */

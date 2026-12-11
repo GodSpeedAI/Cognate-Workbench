@@ -15,14 +15,22 @@
 // Expert runs (`expert:<assignmentId>:<attempt>`) resolve the same way from the admitted expert
 // assignment's named Task instead of a session binding.
 //
+// Assigned starts (WP-23, #120) carry no session/expert correlation: the runtime generates one,
+// so correlation-keyed resolution cannot answer them and every assigned managed start would be
+// refused. When the request carries an `assignmentId`, the resolver keys on that instead — the
+// `session-assignment-bindings` row naming the assignment (hence its session and that session's
+// bound Task), or an `experts` row for that assignment (by its own id, or by the frozen case
+// context it carries). It still returns the approved parts only, WITHOUT `verified_assignment`:
+// the Cognate runtime synthesizes that ref from its own SEA `assignment_binding_get` verification
+// at start and merges it in, refusing admission when a host-supplied ref disagrees — so this
+// resolver must never claim one from admitted state or payload (R1/R2).
+//
 // The resolver has no side effects — it reads projections and starts nothing (starting a run from
 // inside a start would deadlock the admission slot on itself). It never sets `principal` (the
 // authority stamps it from its authenticated identity) or the invocation/attempt ids (the runtime
 // stamps them at start); it returns the approved parts only.
 //
 // Deferred behind this seam, deliberately not implemented here:
-//   - wp23 verified-assignment input: no `verified_assignment` is returned yet. When the host can
-//     resolve verified Case Assignment admission from admitted state, it joins the binding here.
 //   - per-capability-operation bindings inside a run: settlement's lane, not run-start's.
 import {
   validateAdmissionBinding,
@@ -39,6 +47,7 @@ import {
   readApprovedCriterionView,
 } from "./criterion.ts";
 import type { SessionTaskBindingRow } from "../projections/sessionTaskBindings.ts";
+import type { SessionAssignmentBindingRow } from "../projections/sessionAssignmentBindings.ts";
 
 export interface CriterionBindingReaders {
   readonly readProjection: (caller: Caller, name: string) => Promise<readonly { readonly key: string; readonly value: unknown }[]>;
@@ -108,8 +117,9 @@ export function bindingFromEstablishedState(
     },
     governing_context: state.governingContext,
     ...(caseContext?.caseId && caseContext?.planItemId ? { case_or_plan_item: `${caseContext.caseId}/${caseContext.planItemId}` } : {}),
-    // Deferred (wp23): no verified_assignment until the host resolves verified Case Assignment
-    // admission from admitted state.
+    // No `verified_assignment` here, by design (#120 R1/R2): the runtime synthesizes it from its
+    // own SEA verification of an assigned start and merges it into these parts; a host claim
+    // would only risk the runtime's disagreement refusal.
   };
   // Fail closed on our own construction: never hand the runtime a binding it would refuse as
   // invalid — an unusable approval reads as "no approved binding", not as a malformed one.
@@ -131,50 +141,104 @@ export function createCriterionBindingResolver(readers: CriterionBindingReaders)
     const taskRow = taskRows.find((r) => r.key === `task/${state.taskId}`)?.value as EstablishedState["taskRow"] | undefined;
     return taskRow ? bindingFromEstablishedState({ ...state, taskRow }, request.caseContext) : undefined;
   };
+  const sessionStateFor = async (request: CriterionBindingRequest, sessionId: string): Promise<Omit<EstablishedState, "taskRow"> | undefined> => {
+    const bindingRows = await readers.readProjection(request.caller, "session-task-bindings");
+    const bindingRow = bindingRows
+      .map((r) => r.value as SessionTaskBindingRow)
+      .find((r) => r?.sessionId === sessionId);
+    if (!bindingRow?.taskId) return undefined;
+    return {
+      workspaceId: bindingRow.workspaceId,
+      taskId: bindingRow.taskId,
+      governingContext: `session:${sessionId}`,
+    };
+  };
+  interface ExpertAssignmentRow {
+    readonly id?: string;
+    readonly taskId?: string | null;
+    readonly workspaceId?: string;
+    readonly execution?: {
+      readonly taskId?: string;
+      readonly caseContext?: { readonly assignmentId?: string };
+    };
+  }
+  const expertAssignmentFor = async (request: CriterionBindingRequest, assignmentId: string): Promise<{ readonly assignment: ExpertAssignmentRow; readonly governingId: string } | undefined> => {
+    let rows: readonly { readonly key: string; readonly value: unknown }[];
+    try {
+      rows = await readers.readProjection(request.caller, "experts");
+    } catch {
+      return undefined; // no experts projection in this host: no expert admission to bind from
+    }
+    const assignmentsOf = (value: unknown): Record<string, ExpertAssignmentRow> | undefined =>
+      (value as { assignments?: Record<string, ExpertAssignmentRow> } | null | undefined)?.assignments;
+    // By its own id first (the expert-correlation path's key).
+    for (const row of rows) {
+      const direct = assignmentsOf(row.value)?.[assignmentId];
+      if (direct) return { assignment: direct, governingId: assignmentId };
+    }
+    // Then by the Case Assignment its frozen case context names (the assignmentId the runtime
+    // passes for a managed assigned start). Several rows naming one assignment must agree on
+    // the Task, or the binding is ambiguous and resolves to nothing.
+    const matches: ExpertAssignmentRow[] = [];
+    for (const row of rows) {
+      for (const candidate of Object.values(assignmentsOf(row.value) ?? {})) {
+        if (candidate?.execution?.caseContext?.assignmentId === assignmentId) matches.push(candidate);
+      }
+    }
+    if (matches.length === 0) return undefined;
+    const taskIds = new Set(matches.map((m) => m.taskId ?? m.execution?.taskId));
+    if (taskIds.size !== 1) return undefined;
+    const [assignment] = matches;
+    return { assignment: assignment!, governingId: assignment!.id ?? assignmentId };
+  };
+  const expertBindingFor = async (request: CriterionBindingRequest, assignmentId: string): Promise<ApprovedCriterionBinding | undefined> => {
+    const found = await expertAssignmentFor(request, assignmentId);
+    const taskId = found?.assignment.taskId ?? found?.assignment.execution?.taskId;
+    if (!found || !taskId) return undefined;
+    return taskBindingFor(request, {
+      workspaceId: found.assignment.workspaceId ?? "",
+      taskId,
+      governingContext: `expert:${found.governingId}`,
+    });
+  };
   const attempt = async (request: CriterionBindingRequest): Promise<ApprovedCriterionBinding | undefined> => {
     const sessionId = sessionIdFromCorrelation(request.correlationId);
     if (sessionId) {
-      const bindingRows = await readers.readProjection(request.caller, "session-task-bindings");
-      const bindingRow = bindingRows
-        .map((r) => r.value as SessionTaskBindingRow)
-        .find((r) => r?.sessionId === sessionId);
-      if (!bindingRow?.taskId) return undefined;
-      return taskBindingFor(request, {
-        workspaceId: bindingRow.workspaceId,
-        taskId: bindingRow.taskId,
-        governingContext: `session:${sessionId}`,
-      });
+      const state = await sessionStateFor(request, sessionId);
+      return state ? taskBindingFor(request, state) : undefined;
     }
     // Expert runs (`expert:<assignmentId>:<attempt>`) are managed starts under an admitted expert
     // assignment, not a session: the assignment's named Task is the admitted state to resolve
     // from. Without this path the supplied resolver would refuse every Horizon case delegation
     // (managed start, no binding) even when its Task's criterion is approved. Still admitted
     // state only — the assignment row the experts projection folded, never the request payload.
-    const assignmentId = expertAssignmentIdFromCorrelation(request.correlationId);
-    if (!assignmentId) return undefined;
-    let assignment: { readonly taskId?: string | null; readonly workspaceId?: string; readonly execution?: { readonly taskId?: string } } | undefined;
+    const expertAssignmentId = expertAssignmentIdFromCorrelation(request.correlationId);
+    if (expertAssignmentId) return expertBindingFor(request, expertAssignmentId);
+    // Assigned starts (#120): no session/expert correlation to key on, but the runtime passes the
+    // validated assignment id. Resolve from the session-assignment-bindings row naming it (its
+    // session's bound Task), falling back to the experts rows for that assignment. Approved
+    // parts only — never `verified_assignment` (see the header: the runtime synthesizes it).
+    if (!request.assignmentId) return undefined;
     try {
-      const rows = await readers.readProjection(request.caller, "experts");
-      for (const row of rows) {
-        const assignments = (row.value as { assignments?: Record<string, typeof assignment> })?.assignments;
-        if (assignments?.[assignmentId]) { assignment = assignments[assignmentId]; break; }
+      const assignmentRows = await readers.readProjection(request.caller, "session-assignment-bindings");
+      const assignmentRow = assignmentRows
+        .map((r) => r.value as SessionAssignmentBindingRow)
+        .find((r) => r?.assignmentId === request.assignmentId);
+      if (assignmentRow?.sessionId) {
+        const state = await sessionStateFor(request, assignmentRow.sessionId);
+        const bound = state ? await taskBindingFor(request, state) : undefined;
+        if (bound) return bound;
       }
     } catch {
-      return undefined; // no experts projection in this host: no expert admission to bind from
+      // No session-assignment-bindings projection in this host: fall through to experts rows.
     }
-    const taskId = assignment?.taskId ?? assignment?.execution?.taskId;
-    if (!taskId) return undefined;
-    return taskBindingFor(request, {
-      workspaceId: assignment?.workspaceId ?? "",
-      taskId,
-      governingContext: `expert:${assignmentId}`,
-    });
+    return expertBindingFor(request, request.assignmentId);
   };
   return async (request) => {
     const resolved = await attempt(request);
     if (resolved || !request.caseContext) return resolved;
-    // Only correlations this resolver can ever bind poll; anything else is a plain undefined.
-    if (!sessionIdFromCorrelation(request.correlationId) && !expertAssignmentIdFromCorrelation(request.correlationId)) return undefined;
+    // Only correlations/assignments this resolver can ever bind poll; anything else is a plain undefined.
+    if (!sessionIdFromCorrelation(request.correlationId) && !expertAssignmentIdFromCorrelation(request.correlationId) && !request.assignmentId) return undefined;
     // Managed start: the runtime will refuse this start outright if we return undefined, but the
     // rows we read are projection folds — a bind/approve/assignment committed moments ago (the
     // operator's capability call, the experts bridge's assignment write) may not have folded yet
