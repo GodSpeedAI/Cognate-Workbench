@@ -15,7 +15,7 @@ import { authorizeAssignmentAction } from "./assignments/assignmentBinding.ts";
 import { detectLegacyPg0, storeConfigForHome } from "./store.ts";
 import { EXECUTION_POSTURE_ENV, parseExecutionPosture, postureRegistry, type ExecutionPosture } from "./executionPosture.ts";
 import type { ActionPolicy, Runtime } from "@godspeedai/cognate-runtime-bun";
-import { devTokenAuthenticator, seaAssignmentAdmissionFromEnv } from "@godspeedai/cognate-protocol-connect-bun";
+import { devTokenAuthenticator, seaAssignmentAdmission, ENV_SEA_ASSIGNMENT_ACTOR, ENV_SEA_ASSIGNMENT_SEMANTIC_REF, ENV_SEA_ASSIGNMENT_SOCKET, type SeaAdmissionOptions } from "@godspeedai/cognate-protocol-connect-bun";
 import { registerRuntimeService } from "@godspeedai/cognate-protocol-connect";
 import { createConnectRouter } from "@connectrpc/connect";
 import { createFetchHandler } from "@connectrpc/connect/protocol";
@@ -67,7 +67,7 @@ import { realityTraceFromEnv, type RealityTraceSettings } from "./settlement/rea
 import { sweSeedFromEnv, type SweSeedSettings } from "./settlement/sweSeed.ts";
 import { expertGovernedService } from "./experts/governance.ts";
 import { agentConfigAgent, AGENT_CONFIG } from "./agents/agentConfig.ts";
-import { createAgentCodingAgent } from "./agents/agentCoding.ts";
+import { AGENT_CODING, createAgentCodingAgent } from "./agents/agentCoding.ts";
 import { agentHarnessAgent } from "./agents/agentHarness.ts";
 import { harnessComponent } from "./capabilities/harness.ts";
 import { terminalComponent } from "./capabilities/terminal.ts";
@@ -97,7 +97,7 @@ import { taskCheckoutComponent } from "./capabilities/taskCheckout.ts";
 import { sessionTaskBindingsProjection } from "./projections/sessionTaskBindings.ts";
 import { outcomeProjection } from "./projections/outcome.ts";
 import { conversationProjection } from "./projections/conversation.ts";
-import { createCriterionBindingResolver } from "./workbench/criterionBinding.ts";
+import { createCriterionBindingResolver, type CriterionBindingReaders } from "./workbench/criterionBinding.ts";
 import { withEstablishmentAuthority, type Projection } from "./workbench/establishment.ts";
 import { sessionAssignmentBindingsProjection } from "./projections/sessionAssignmentBindings.ts";
 import { sessionCaseAssignmentComponent } from "./capabilities/sessionCaseAssignment.ts";
@@ -198,20 +198,125 @@ export function parseDevAuth(raw: string | undefined): boolean {
   throw new Error("COGNATE_DEV_AUTH must be '1' (explicit test/dev arming) or unset");
 }
 
-/** WP-23 (#120): resolve the host's SEA assignment admission. An explicit instance is used as-is;
- *  an explicit `null` disables admission even when the environment names a SEA socket (profile
+/** The admitted coding turn for one assignment, resolved from established projection rows only:
+ *  the `session-assignment-bindings` row naming the assignment (hence its session), then that
+ *  session's workspace from the `sessions` row (the same source `session.caseAssignment.handoff`
+ *  reads) or its `session-task-bindings` row. Ambiguous or absent state resolves to `undefined`:
+ *  no session is ever invented and no client input is ever consulted. */
+async function admittedCodingTurn(
+  readers: CriterionBindingReaders,
+  caller: Caller,
+  assignmentId: string,
+): Promise<{ readonly sessionId: string; readonly workspaceId: string; readonly taskId?: string } | undefined> {
+  const rowsOf = async (name: string): Promise<readonly { readonly key: string; readonly value: unknown }[]> => {
+    try { return await readers.readProjection(caller, name); } catch { return []; }
+  };
+  const text = (value: unknown): value is string => typeof value === "string" && value.length > 0;
+  const assignmentRows = await rowsOf("session-assignment-bindings");
+  const sessionIds = new Set<string>();
+  for (const row of assignmentRows) {
+    const value = row.value as { readonly sessionId?: unknown; readonly assignmentId?: unknown } | null;
+    if (value?.assignmentId === assignmentId && text(value.sessionId)) sessionIds.add(value.sessionId);
+  }
+  if (sessionIds.size !== 1) return undefined;
+  const [sessionId] = [...sessionIds];
+  const sessionRows = await rowsOf("sessions");
+  const sessionRow = sessionRows.find((r) => r.key.slice(r.key.indexOf("/") + 1) === sessionId)?.value as { readonly workspaceId?: unknown } | undefined;
+  const taskRows = await rowsOf("session-task-bindings");
+  const taskRow = taskRows.map((r) => r.value as { readonly sessionId?: unknown; readonly workspaceId?: unknown; readonly taskId?: unknown } | null)
+    .find((v) => v?.sessionId === sessionId);
+  const workspaceId = text(sessionRow?.workspaceId) ? sessionRow.workspaceId : text(taskRow?.workspaceId) ? taskRow.workspaceId : undefined;
+  if (!workspaceId) return undefined;
+  return { sessionId: sessionId!, workspaceId, ...(text(taskRow?.taskId) ? { taskId: taskRow.taskId } : {}) };
+}
+
+/** WP-23 production seam (#120, PR #70): adapt a SEA provider's `{brief}` input into the turn the
+ *  Workbench coding agent actually runs. The Cognate provider resolves the approved Brief but
+ *  returns it as `{brief}`; `agent.coding` requires `{sessionId, workspaceId, message}` and trims
+ *  the message — forwarding the brief bare would fail every assigned turn. This wrapper builds
+ *  the turn from the validated assignment's Brief instruction and the admitted session/workspace
+ *  state above (the `sessionCaseAssignment` pattern), never from client input: the assigned-start
+ *  wire request carries none. An input that already is a complete turn passes through untouched;
+ *  a non-coding agent's input is the provider's own contract and also passes through. A coding
+ *  resolution with no usable instruction or no admitted turn state resolves to `undefined`, so
+ *  the Connect handler denies fail-closed instead of starting a turn that cannot run. */
+export function withWorkbenchTurnInput(inner: AssignmentAdmission, readers: CriterionBindingReaders): AssignmentAdmission {
+  return {
+    verify: (caller, ref) => inner.verify(caller, ref),
+    async lookup(caller, ref) {
+      const resolved = await inner.lookup(caller, ref);
+      if (!resolved || resolved.agent !== AGENT_CODING) return resolved;
+      const input = resolved.input as { readonly sessionId?: unknown; readonly workspaceId?: unknown; readonly message?: unknown } | null;
+      if (typeof input?.sessionId === "string" && input.sessionId.length > 0
+        && typeof input?.workspaceId === "string" && input.workspaceId.length > 0
+        && typeof input?.message === "string" && input.message.trim().length > 0) return resolved;
+      const instruction = resolved.assignment.brief.instruction;
+      if (!instruction?.trim()) return undefined;
+      const turn = await admittedCodingTurn(readers, caller, ref.assignmentId);
+      if (!turn) return undefined;
+      return { ...resolved, input: { sessionId: turn.sessionId, workspaceId: turn.workspaceId, message: instruction, ...(turn.taskId ? { taskId: turn.taskId } : {}) } as unknown as typeof resolved.input };
+    },
+  };
+}
+
+/** Scope externally authenticated agent principals to SEA assigned starts. Durable agent-kind
+ *  sessions (identity.ts) exist so the agent-only SEA admission provider can authenticate a
+ *  delegate; without this scope such a token could also open ordinary runs. An agent caller that
+ *  is not an internal `wb-agent:*` principal may start a run only when the request is an assigned
+ *  start (`assignmentLinkId`/`assignmentRef` present — the Connect handler sets the link id from
+ *  its verified lookup). Internal `wb-agent:*` principals are constructed in-process (Experts,
+ *  subagents) and cannot be provisioned as durable identities (actor ids forbid `:`), so the
+ *  exemption is not reachable with a bearer token outside the explicit dev-auth posture. Operator
+ *  (user) and system callers are untouched. */
+export function withAssignedStartScope<T extends Pick<RuntimeService, "startRun">>(service: T): T {
+  return {
+    ...service,
+    async startRun(caller: Parameters<T["startRun"]>[0], request: Parameters<T["startRun"]>[1]) {
+      if (caller.actor.kind === "agent" && !caller.actor.id.startsWith("wb-agent:")
+        && request.assignmentLinkId === undefined && request.assignmentRef === undefined) {
+        throw new ServiceError("permission_denied", "agent principals may start only SEA-assigned runs");
+      }
+      return service.startRun(caller, request);
+    },
+  } as T;
+}
+
+/** WP-23 (#120): resolve the host's SEA assignment admission. An explicit instance is used as-is
+ *  (wrapped for Workbench turn adaptation only when admitted-state readers are supplied); an
+ *  explicit `null` disables admission even when the environment names a SEA socket (profile
  *  parity with `externalAuthority: null`); absent, admission is built from the environment and
- *  exists only when both the SEA socket and a semantic ref are set (`seaAssignmentAdmissionFromEnv`),
- *  so an unconfigured host behaves exactly as before — ordinary starts unchanged, assigned starts
- *  failing closed at the runtime. The Workbench is single-tenant (`local`), so the provider's
- *  case-to-tenant mapping is that tenant; SEA entitlement and delegate checks still decide. */
+ *  exists only when both the SEA socket and a semantic ref are set, so an unconfigured host
+ *  behaves exactly as before — ordinary starts unchanged, assigned starts failing closed at the
+ *  runtime. The provider is constructed directly (not via `seaAssignmentAdmissionFromEnv`, which
+ *  cannot receive `agentOf`) so every admitted SEA delegate maps to the registered Workbench
+ *  coding agent: the factory's default would dispatch the raw delegate principal id, which no
+ *  registered agent names and the runtime refuses as `not_found`. The Workbench is
+ *  single-tenant (`local`), so the provider's case-to-tenant mapping is that tenant; SEA
+ *  entitlement and delegate checks still decide. Env parsing mirrors the Cognate env factory
+ *  exactly (same names, same defaults, same fail-closed absence). */
 export function resolveSeaAssignmentAdmission(
-  options: { readonly seaAssignmentAdmission?: AssignmentAdmission | null },
+  options: { readonly seaAssignmentAdmission?: AssignmentAdmission | null; readonly seaAssignmentSend?: SeaAdmissionOptions["send"] },
   env: Readonly<Record<string, string | undefined>>,
+  readers?: CriterionBindingReaders,
 ): AssignmentAdmission | undefined {
   if (options.seaAssignmentAdmission === null) return undefined;
-  if (options.seaAssignmentAdmission) return options.seaAssignmentAdmission;
-  return seaAssignmentAdmissionFromEnv(env, { tenantOf: () => LOCAL_OPERATOR.tenant });
+  if (options.seaAssignmentAdmission) {
+    return readers ? withWorkbenchTurnInput(options.seaAssignmentAdmission, readers) : options.seaAssignmentAdmission;
+  }
+  const endpoint = env[ENV_SEA_ASSIGNMENT_SOCKET]?.trim();
+  if (!endpoint) return undefined;
+  const semanticRef = env[ENV_SEA_ASSIGNMENT_SEMANTIC_REF]?.trim();
+  if (!semanticRef) return undefined;
+  const actorId = env[ENV_SEA_ASSIGNMENT_ACTOR]?.trim() || "cognate-service";
+  const provider = seaAssignmentAdmission({
+    endpoint,
+    principal: { actorId, role: "service" },
+    semanticRef,
+    tenantOf: () => LOCAL_OPERATOR.tenant,
+    agentOf: () => AGENT_CODING,
+    ...(options.seaAssignmentSend ? { send: options.seaAssignmentSend } : {}),
+  });
+  return readers ? withWorkbenchTurnInput(provider, readers) : provider;
 }
 
 export interface ServerOptions {
@@ -285,6 +390,10 @@ export interface ServerOptions {
    *  ordinary starts unchanged and assigned starts refused fail-closed. `null` forces it off
    *  even when the env is set. Trusted host configuration only. */
   readonly seaAssignmentAdmission?: AssignmentAdmission | null;
+  /** Test seam for the env-built SEA provider's SFWP transport (fake `assignment_binding_get`
+   *  answers). Trusted host configuration only, like `expertProviderFactory`; production startup
+   *  leaves it unset and the provider speaks NDJSON over the configured unix socket. */
+  readonly seaAssignmentSend?: SeaAdmissionOptions["send"];
 }
 
 export interface AppServer {
@@ -1358,7 +1467,16 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   });
   // WP-23 (#120): SEA assignment admission, env-opt-in (see resolveSeaAssignmentAdmission). One
   // provider instance serves both the runtime port below and the Connect handler at registration.
-  const seaAssignmentAdmission = resolveSeaAssignmentAdmission(options, process.env);
+  // The projection readers ride the lazy service accessor so the turn adaptation and the
+  // criterion resolver read the same admitted state under the start's authenticated caller.
+  const projectionReaders: CriterionBindingReaders = {
+    readProjection: async (caller, name) => {
+      const service = runtimeRef?.service ?? serviceRef.current;
+      if (!service) throw new Error("runtime not ready");
+      return (await service.readProjection(caller, { name })).rows;
+    },
+  };
+  const seaAssignmentAdmission = resolveSeaAssignmentAdmission(options, process.env, projectionReaders);
   const runtime: Runtime = await createRuntime({
     store,
     // SLP: producer authority over events. Every agent-origin append is decided by the policy above before it is
@@ -1370,13 +1488,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     // never from the request. The read rides the runtime's own service under the start's
     // authenticated caller; it starts nothing, so it cannot deadlock the start it serves. The
     // lazy accessor covers the boot window before `serviceRef` is published.
-    criterionBindingResolver: createCriterionBindingResolver({
-      readProjection: async (caller, name) => {
-        const service = runtimeRef?.service ?? serviceRef.current;
-        if (!service) throw new Error("runtime not ready");
-        return (await service.readProjection(caller, { name })).rows;
-      },
-    }),
+    criterionBindingResolver: createCriterionBindingResolver(projectionReaders),
     // WP-23 (#120): assigned starts (`assignmentLinkId`) are re-verified against SEA through this
     // port before any binding freezes, and the runtime synthesizes `verified_assignment` from
     // that read. Absent (unconfigured host): assigned starts are refused fail-closed; ordinary
@@ -1560,7 +1672,9 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   const safeMode = new SafeModeController(runtime.store, LOCAL_OPERATOR.tenant, await readBootExclusion(runtime.store, []), []);
   safeModeController = safeMode;
   const expertService = expertGovernedService(runtime.service, SYSTEM_CALLER);
-  const governedService: RuntimeService = {
+  // WP-23 (#120, PR #70): externally authenticated agent principals (durable agent-kind delegate
+  // sessions) may start only SEA-assigned runs; see withAssignedStartScope.
+  const governedService: RuntimeService = withAssignedStartScope({
     ...expertService,
     async invoke(caller, request) {
       try {
@@ -1572,7 +1686,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
         throw error;
       }
     },
-  };
+  });
   serviceRef.current = governedService;
   pollApprovals = () => runtime.pollApprovals();
   finishServiceBoot(governedService);

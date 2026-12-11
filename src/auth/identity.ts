@@ -22,12 +22,24 @@ export const OPERATOR_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 
 export type SessionStatus = "active" | "revoked" | "expired";
 
+/** The principal kind a durable identity authenticates as. Absent on pre-existing rows means
+ *  `"user"` (the operator posture this ledger shipped with); `"agent"` identities exist for the
+ *  SEA assigned-start path only — see `createSessionAuthenticator`. */
+export type DurableIdentityKind = "user" | "agent";
+
 export interface DurableIdentity {
   readonly id: string;
   readonly tenant: string;
   readonly actorId: string;
+  readonly kind?: DurableIdentityKind;
   readonly label: string | null;
   readonly createdAt: string;
+}
+
+/** The effective kind of a durable identity: rows written before agent identities existed carry
+ *  no kind and remain user identities, unchanged. */
+export function durableIdentityKind(identity: DurableIdentity): DurableIdentityKind {
+  return identity.kind === "agent" ? "agent" : "user";
 }
 
 export interface DurableSession {
@@ -114,17 +126,26 @@ async function writeIdentityState(service: RuntimeService, caller: Caller, state
  *  cached resolution immediately — the revocation teeth hold exactly where they are tested. */
 let identityWriteEpoch = 0;
 
-/** Provision (or return the existing) durable identity for one tenant+actor. Idempotent. */
-export async function ensureIdentity(service: RuntimeService, caller: Caller, input: { tenant: string; actorId: string; label?: string }): Promise<DurableIdentity> {
+/** Provision (or return the existing) durable identity for one tenant+actor. Idempotent. The
+ *  requested kind must match the existing identity's effective kind: an identity id derives from
+ *  tenant+actor alone, so re-provisioning the same actor under the other kind is a conflict, never
+ *  a silent kind change. Actor ids cannot contain `:` (the ACTOR rule), so the internal
+ *  `wb-agent:*` principal namespace is unprovisionable here — an agent-kind durable session can
+ *  never masquerade as an internal responsible-agent principal. */
+export async function ensureIdentity(service: RuntimeService, caller: Caller, input: { tenant: string; actorId: string; label?: string; kind?: DurableIdentityKind }): Promise<DurableIdentity> {
   if (!TENANT.test(input.tenant)) throw new IdentityError("invalid_input", "tenant must be a lowercase slug of 1-64 safe characters");
   if (!ACTOR.test(input.actorId)) throw new IdentityError("invalid_input", "actorId must be 1-64 safe characters");
+  const kind = input.kind ?? "user";
   for (let attempt = 0; attempt < 30; attempt++) {
     const { state, version } = await readIdentityState(service, caller);
     for (const identity of Object.values(state.identities)) {
-      if (identity.tenant === input.tenant && identity.actorId === input.actorId) return identity;
+      if (identity.tenant === input.tenant && identity.actorId === input.actorId) {
+        if (durableIdentityKind(identity) !== kind) throw new IdentityError("conflict", `identity for ${input.tenant}/${input.actorId} already exists with a different kind`);
+        return identity;
+      }
     }
     const id = `identity-${createHash("sha256").update(`${input.tenant}\0${input.actorId}`).digest("hex").slice(0, 16)}`;
-    const identity: DurableIdentity = { id, tenant: input.tenant, actorId: input.actorId, label: input.label ?? null, createdAt: new Date().toISOString() };
+    const identity: DurableIdentity = { id, tenant: input.tenant, actorId: input.actorId, kind, label: input.label ?? null, createdAt: new Date().toISOString() };
     state.identities[id] = identity;
     if (await writeIdentityState(service, caller, state, version, `identity-ensure:${id}:${version}`)) return identity;
   }
@@ -190,7 +211,11 @@ export async function authenticateSessionToken(service: RuntimeService, systemCa
   if (session.status === "expired" || Date.parse(session.expiresAt) <= Date.now()) return undefined;
   const identity = state.identities[session.identityId];
   if (!identity) return undefined;
-  return { caller: { tenant: identity.tenant, actor: { id: identity.actorId, kind: "user" } }, session };
+  // The kind comes from the durable identity record only. Operator (user) sessions resolve exactly
+  // as before; an agent-kind identity — provisioned and issued by the operator alone, revocable
+  // like any session — resolves as that agent principal, which is what the SEA assignment
+  // admission provider requires of an assigned-start caller.
+  return { caller: { tenant: identity.tenant, actor: { id: identity.actorId, kind: durableIdentityKind(identity) } }, session };
 }
 
 /**
@@ -258,10 +283,10 @@ export const BOOT_SESSION_CAUSE = "browser entry session for this boot";
 
 /** Public, sanitized inspection. Never exposes token hashes or any credential material. */
 export function identityOverview(state: IdentityState): {
-  readonly identities: readonly { readonly id: string; readonly tenant: string; readonly actorId: string; readonly label: string | null; readonly createdAt: string }[];
+  readonly identities: readonly { readonly id: string; readonly tenant: string; readonly actorId: string; readonly kind: DurableIdentityKind; readonly label: string | null; readonly createdAt: string }[];
   readonly sessions: readonly { readonly sid: string; readonly identityId: string; readonly tenant: string; readonly actorId: string; readonly status: SessionStatus; readonly createdAt: string; readonly expiresAt: string; readonly revokedAt?: string; readonly cause?: string }[];
 } {
-  const identities = Object.values(state.identities).map(({ id, tenant, actorId, label, createdAt }) => ({ id, tenant, actorId, label, createdAt })).sort((a, b) => a.id.localeCompare(b.id));
+  const identities = Object.values(state.identities).map((identity) => ({ id: identity.id, tenant: identity.tenant, actorId: identity.actorId, kind: durableIdentityKind(identity), label: identity.label, createdAt: identity.createdAt })).sort((a, b) => a.id.localeCompare(b.id));
   const sessions = Object.values(state.sessions).map(session => {
     const identity = state.identities[session.identityId];
     return {
