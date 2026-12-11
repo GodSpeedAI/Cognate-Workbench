@@ -8,6 +8,7 @@
 import { useState } from "react";
 import type { ApprovedCriterionView } from "../../workbench/criterion.ts";
 import type { AcceptanceCriterion } from "../../workbench/types.ts";
+import { MenuSelect } from "../shell/MenuSelect.tsx";
 
 export interface CriterionApprovalFormProps {
   readonly taskId: string;
@@ -81,11 +82,16 @@ export function CriterionApprovalForm({ taskId, criteria, approvedCriterion, loc
       )}
       <div className="wb-field">
         <label htmlFor="wb-approve-criterion">Criterion</label>
-        <select id="wb-approve-criterion" value={criterionId} onChange={(e) => setCriterionId(e.currentTarget.value)} disabled={locked}>
-          {criteria.map((c) => (
-            <option key={c.id} value={c.id}>{c.id} — {c.description}</option>
-          ))}
-        </select>
+        <MenuSelect
+          id="wb-approve-criterion"
+          ariaLabel="Criterion"
+          value={criterionId}
+          options={criteria.map((c) => ({ value: c.id, label: `${c.id} — ${c.description}` }))}
+          onPick={setCriterionId}
+          disabled={locked}
+          variant="field"
+          placement="down"
+        />
       </div>
       <div className="wb-field">
         <label htmlFor="wb-approve-instrument-identity">Instrument identity</label>
