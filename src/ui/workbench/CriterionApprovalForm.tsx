@@ -25,8 +25,9 @@ export function CriterionApprovalForm({ taskId, criteria, approvedCriterion, loc
   const firstRequired = criteria.find((c) => c.required) ?? criteria[0];
   const [criterionIdPick, setCriterionId] = useState("");
   // The form mounts before any criterion exists (null render), so the pick starts empty and the
-  // first required criterion becomes the effective selection once criteria arrive.
-  const criterionId = criterionIdPick || firstRequired?.id || "";
+  // first required criterion becomes the effective selection once criteria arrive. A stored pick
+  // is honored only while that criterion still exists (acceptance edits can remove it).
+  const criterionId = (criterionIdPick && criteria.some((c) => c.id === criterionIdPick) ? criterionIdPick : firstRequired?.id) || "";
   const [identity, setIdentity] = useState("");
   const [revision, setRevision] = useState("rev-1");
   const [executable, setExecutable] = useState("");
@@ -44,8 +45,9 @@ export function CriterionApprovalForm({ taskId, criteria, approvedCriterion, loc
     && executable.trim() !== ""
     && materialIdentity.trim() !== ""
     && materialRevision.trim() !== ""
-    && requirementSource.trim() !== ""
-    && controlledInputs.length > 0;
+    && requirementSource.trim() !== "";
+  // No controlled-inputs requirement: the server accepts an empty argv tail (e.g. `./verify`
+  // with no arguments) and validates each supplied entry.
 
   if (criteria.length === 0) return null;
 

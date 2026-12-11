@@ -385,7 +385,7 @@ function TaskDetail({ task, workspaceLabel, sessionId, entries, activeTaskId, ac
           {!locked && !terminal && <MoveTaskControl task={task} sessionId={sessionId} act={act} />}
           {locked && <span className="wb-muted">Moving is blocked while the task runs — stop it first.</span>}
         </div>
-        {!terminal && (
+        {task.status !== "OPERATIONALIZED" && (
           <CriterionApprovalForm
             taskId={task.id}
             criteria={acceptance}
