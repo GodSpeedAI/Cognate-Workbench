@@ -13,7 +13,13 @@ const root = join(import.meta.dir, "..");
 const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as {
   dependencies: Record<string, string>;
   devDependencies?: Record<string, string>;
+  overrides?: Record<string, string>;
 };
+
+// WP-23 (SEA-Forge#120): every @godspeedai/cognate-* package named in the manifest or the
+// overrides was verified on npm at 0.20.0 (2026-12-11) before this pin moved; no package was
+// held at an older pin. Raising the line again must re-verify each name the same way.
+const EXPECTED_PIN = "0.20.0";
 
 const cognateDeps = Object.entries(manifest.dependencies).filter(([name]) =>
   name.startsWith("@godspeedai/cognate-"),
@@ -33,6 +39,17 @@ describe("Cognate version gate", () => {
     expect(versions.size).toBe(1);
     const [version] = [...versions];
     expect(version).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(version).toBe(EXPECTED_PIN);
+  });
+
+  test("every Cognate override is pinned to the same exact version", () => {
+    const overrides = Object.entries(manifest.overrides ?? {}).filter(([name]) =>
+      name.startsWith("@godspeedai/cognate-"),
+    );
+    expect(overrides.length).toBeGreaterThan(0);
+    for (const [name, version] of overrides) {
+      expect({ name, version }).toEqual({ name, version: EXPECTED_PIN });
+    }
   });
 
   test("the installed tree matches the manifest pin", () => {
