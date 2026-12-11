@@ -1,6 +1,7 @@
-// #221 Option A bridge unit/fake-seam tests: CriterionAdmissionAuthority against a fake
-// SEA-Forge CEP socket implementing the escalation/standing/scope semantics the real server
-// enforces (mint escalates owner-class typing, resolve by operator, present checks standing +
+// #221 Option A bridge unit/fake-seam tests: CriterionAdmissionAuthority (now on the SDK
+// client's requestDecision/decide transport, Cognate 0.21.0) against a fake SEA-Forge CEP
+// socket implementing the escalation/standing/scope semantics the real server enforces
+// (mint escalates owner-class typing, resolve by operator, present checks standing +
 // scope + lineage, unknown/unapproved/scope-mismatch deny with the typed reason codes).
 // The fake is labelled synthetic: it proves the Workbench seams (mint only after a bound
 // start, operator resolution, presentation shape, fail-closed refusals, passthrough), NOT
@@ -239,6 +240,7 @@ describe("#221 bridge: bound run.start mints and presents a SEA-backed approval"
       expect(verbs).toEqual(["authority_request", "authority_approval", "authority_request"]);
       const mintExt = rig.fake.seen[0]!.ext!;
       expect(mintExt.operation_type).toBe("library_activate");
+      expect(mintExt.scope).toBe("global");
       expect(mintExt.operation_name).toBe("run.start");
       expect(rig.fake.seen[1]!.onBehalfOf).toMatchObject({ actor_id: "operator", role: "operator" });
       const presentExt = rig.fake.seen[2]!.ext!;

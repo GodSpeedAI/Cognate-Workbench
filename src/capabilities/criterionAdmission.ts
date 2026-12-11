@@ -7,25 +7,30 @@
 // Workbench approval exists (the binding reaching `decide` was resolved from that approved
 // record; no binding, no mint):
 //
-//   1. Mint: a `run.start`-shaped `authority_request` sent as the service actor over the same
-//      socket presentation every other decision uses. SEA-Forge's policy rules cannot tell the
-//      mint from the real start (every field they match is a scope-compared field, and the
-//      execution-profile boundary is schema-valid only for capabilities), so the mint asks for
-//      the owner-class escalation SEA-Forge reserves for improvement operations: it declares
-//      `operation_type: library_activate` with `scope: global` — neither field is scope-compared
-//      by `bind_criterion`, and SEA-Forge's triage escalates owner-class improvement operations
-//      (deterministically so where no verified decision-class policy classifies the type
-//      automatic). Every scope-compared field on the mint envelope is truthful and identical to
-//      the real start's: world, kind, operation name, resource, subject (the starter, read from
-//      the live operation at start time because approve time cannot know it), no profile claim,
-//      same requester.
-//   2. Resolve: the escalation is approved `on_behalf_of` the operator actor (requester and
-//      approver stay distinct, as in `governance.approval.resolve`). This records, in SEA-Forge,
-//      the human approval the operator already gave in Workbench for this criterion revision.
-//   3. Present: the bound start is sent with the binding's `approval_ref` substituted (in place,
-//      so the governor's echo check sees the same binding SEA-Forge records), the outer
-//      `approval_id`, and the escalated request in its lineage — the shape SEA-Forge's own
-//      criterion-binding tests admit on. Ordinary starts allow outright exactly as before.
+//   1. Mint: a `run.start`-shaped authority request sent through the SDK client's generic
+//      envelope send (`SeaForgeAuthority.requestDecision`, Cognate 0.21.0). SEA-Forge's policy
+//      rules cannot tell the mint from the real start (every field they match is a
+//      scope-compared field, and the execution-profile boundary is schema-valid only for
+//      capabilities), so the mint asks for the owner-class escalation SEA-Forge reserves for
+//      improvement operations: it stamps `operation_type: library_activate` with `scope: global`
+//      on the typed request extension — neither field is scope-compared by `bind_criterion`,
+//      and SEA-Forge's triage escalates owner-class improvement operations (deterministically
+//      so where no verified decision-class policy classifies the type automatic). Every
+//      scope-compared field on the mint envelope is truthful and identical to the real start's:
+//      world, kind, operation name, resource, subject (the starter, read from the live
+//      operation at start time because approve time cannot know it), no profile claim,
+//      same requester. All transport goes through the SDK client — this file holds no socket
+//      code of its own (boundary-sfwp guard).
+//   2. Resolve: the escalation is approved `on_behalf_of` the operator actor via the SDK client's
+//      `resolveApproval` (requester and approver stay distinct, as in
+//      `governance.approval.resolve`). This records, in SEA-Forge, the human approval the
+//      operator already gave in Workbench for this criterion revision.
+//   3. Present: the bound start is decided through the SDK client's `decide` with the minted
+//      approval relied on — the binding's `approval_ref` substituted in place first (so the
+//      governor's echo check sees the same binding SEA-Forge records and echoes), the outer
+//      approval and the escalated request in its lineage added by the SDK builder — the shape
+//      SEA-Forge's own criterion-binding tests admit on. Ordinary starts allow outright exactly
+//      as before.
 //   4. Per-operation bindings: SEA-Forge reads the admitted binding from the settled operation's
 //      own allow, and settlement presents the chain on consequential capability operations — so
 //      the same bridge presents a binding on each consequential invocation of a bound run too:
@@ -45,11 +50,11 @@
 // the start closed as `unknown` naming the answer — never a silent fallback to the local ref.
 import {
   buildAuthorityRequest,
-  interpretDecision,
   SeaForgeAuthority,
   validateAdmissionBinding,
   type AdmissionBinding,
   type ApprovalReference,
+  type AuthorityRequestEnvelope,
   type CarriedWork,
   type GovernanceDecision,
   type GovernedOperation,
@@ -61,6 +66,10 @@ import {
 /** The improvement operation type whose owner-class triage escalates the mint (see header). */
 export const CRITERION_ADMISSION_MINT_OPERATION_TYPE = "library_activate" as const;
 
+/** Capability operations whose settlement carries the criterion chain (mirrors the orchestrator's
+ *  consequential set; only these invocations present a per-operation binding). */
+export const CRITERION_CONSEQUENTIAL_CAPABILITIES: ReadonlySet<string> = new Set(["tool.edit", "tool.bash", "tool.run_code"]);
+
 export interface CriterionAdmissionAuthorityOptions extends SeaForgeAuthorityOptions {
   /** The human approver, presented `on_behalf_of` when the minted escalation is resolved. */
   readonly operator: SeaForgeActor;
@@ -68,89 +77,13 @@ export interface CriterionAdmissionAuthorityOptions extends SeaForgeAuthorityOpt
   readonly serviceActorId: string;
 }
 
-type Obj = Record<string, unknown>;
-const isObj = (value: unknown): value is Obj => typeof value === "object" && value !== null && !Array.isArray(value);
 const unknownDecision = (reason: string): GovernanceDecision => ({ disposition: "unknown", reason });
 
-/**
- * One NDJSON request/response exchange with SEA-Forge over its unix socket, mirroring the
- * runtime client's transport semantics (deadline, response-size bound, and retry only for
- * `server_busy` answers that carry `no_side_effect: true`, inside the same budget). The runtime
- * client's `exchange` is not re-exported from its package root, and its `decide` builds the
- * envelope this bridge must shape (mint typing, outer approval), so the bridge presents its two
- * envelopes through this equivalent transport instead.
- */
-async function exchangeOnce(socketPath: string, request: unknown, timeoutMs: number, maxBytes: number): Promise<unknown> {
-  return new Promise((resolve, reject) => {
-    let buffered = "";
-    let settled = false;
-    const finish = (error: Error | null, value?: unknown) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      try { socket?.end(); } catch { /* already gone */ }
-      if (error) reject(error);
-      else resolve(value);
-    };
-    const timer = setTimeout(() => finish(new Error(`no response within ${timeoutMs} ms`)), timeoutMs);
-    let socket: Awaited<ReturnType<typeof Bun.connect>> | undefined;
-    Bun.connect({
-      unix: socketPath,
-      socket: {
-        open(s) { s.write(`${JSON.stringify(request)}\n`); },
-        data(_s, chunk) {
-          buffered += chunk.toString("utf8");
-          if (buffered.length > maxBytes) return finish(new Error("response exceeds size limit"));
-          const newline = buffered.indexOf("\n");
-          if (newline < 0) return;
-          try { finish(null, JSON.parse(buffered.slice(0, newline))); }
-          catch { finish(new Error("response is not valid JSON")); }
-        },
-        close() { finish(new Error("connection closed before a response")); },
-        error(_s, error) { finish(error); },
-      },
-    }).then(
-      (s) => { socket = s; if (settled) s.end(); },
-      (error: unknown) => finish(error instanceof Error ? error : new Error(String(error))),
-    );
-  });
-}
-
-function exchange(socketPath: string, request: unknown, timeoutMs: number, maxBytes: number): Promise<unknown> {
-  const deadline = Date.now() + timeoutMs;
-  const attempt = async (n: number): Promise<unknown> => {
-    const remaining = deadline - Date.now();
-    const response = await exchangeOnce(socketPath, request, Math.max(1, remaining), maxBytes);
-    const busy = isObj(response) && response.ok !== true && response.error_class === "server_busy" && response.no_side_effect === true;
-    if (!busy) return response;
-    const backoff = Math.min(400, 20 * 2 ** n) * (0.5 + Math.random() / 2);
-    if (deadline - Date.now() <= backoff) return response;
-    await Bun.sleep(backoff);
-    return attempt(n + 1);
-  };
-  return attempt(0);
-}
-
-/** Type a built mint envelope for the owner-class escalation (see header): the improvement
- *  operation type plus the global scope that type requires. No scope-compared field changes. */
-function typeMintForEscalation(envelope: Obj): void {
-  const extensions = isObj(envelope.extensions) ? envelope.extensions : undefined;
-  const ext = extensions && isObj(extensions["godspeed.authority_request"]) ? extensions["godspeed.authority_request"] : undefined;
-  if (!ext) throw new Error("authority request envelope carries no godspeed.authority_request extension");
-  ext.operation_type = CRITERION_ADMISSION_MINT_OPERATION_TYPE;
-  ext.scope = "global";
-}
-
-/** Capability operations whose settlement carries the criterion chain (mirrors the orchestrator's
- *  consequential set; only these invocations present a per-operation binding). */
-export const CRITERION_CONSEQUENTIAL_CAPABILITIES: ReadonlySet<string> = new Set(["tool.edit", "tool.bash", "tool.run_code"]);
+const GRANTING = new Set(["allow", "boundary", "constrained_allow", "degraded"]);
 
 export class CriterionAdmissionAuthority extends SeaForgeAuthority {
   readonly #operator: SeaForgeActor;
   readonly #serviceActorId: string;
-  readonly #socketPath: string;
-  readonly #timeoutMs: number;
-  readonly #maxBytes: number;
   /** Approvals this process minted and has not yet presented on a granting decision (retry reuse). */
   readonly #minted = new Set<string>();
   /** Frozen bindings by governing context, cached when this process presents a bound run.start. */
@@ -160,9 +93,6 @@ export class CriterionAdmissionAuthority extends SeaForgeAuthority {
     super(options);
     this.#operator = options.operator;
     this.#serviceActorId = options.serviceActorId;
-    this.#socketPath = options.socketPath;
-    this.#timeoutMs = options.timeoutMs ?? 5_000;
-    this.#maxBytes = options.maxResponseBytes ?? 256 * 1024;
   }
 
   override async decide(
@@ -215,37 +145,6 @@ export class CriterionAdmissionAuthority extends SeaForgeAuthority {
     return undefined;
   }
 
-  async #decideBoundCapability(
-    operation: Extract<GovernedOperation, { kind: "capability" }>,
-    worldRef: string,
-    cached: AdmissionBinding,
-  ): Promise<GovernanceDecision> {
-    const subject = `actor:${operation.request.tenant}/${operation.request.actor.id}`;
-    const scope = { resourceType: "cognate_capability", operationName: "invoke", resourceId: operation.request.capability.id, subject };
-    const approvalId = (await this.#standingApproval(worldRef, scope))
-      ?? await this.#mint(worldRef, operation);
-    const presented: AdmissionBinding = { ...cached, approval_ref: approvalId, principal: this.#serviceActorId };
-    // Attach in place so the governor's echo check compares against what was presented.
-    (operation as { admissionBinding?: AdmissionBinding }).admissionBinding = presented;
-    const sent = buildAuthorityRequest(operation, worldRef, new Date(), { approvalId });
-    let response: unknown;
-    try {
-      response = await exchange(this.#socketPath, {
-        verb: "authority_request",
-        envelope: sent.envelope,
-        request_id: sent.operationId,
-        actor: { actor_id: this.#serviceActorId, role: "service" },
-      }, this.#timeoutMs, this.#maxBytes);
-    } catch (error) {
-      return unknownDecision(`sea-forge unreachable: ${error instanceof Error ? error.message : String(error)}`);
-    }
-    const decision = interpretDecision(response, sent, worldRef, { approvalId });
-    if (decision.disposition === "allow" || decision.disposition === "boundary" || decision.disposition === "constrained_allow" || decision.disposition === "degraded") {
-      this.#minted.delete(approvalId);
-    }
-    return decision.decisionVerified === undefined ? { ...decision, decisionVerified: false } : decision;
-  }
-
   async #decideBoundStart(
     operation: Extract<GovernedOperation, { kind: "action" }>,
     worldRef: string,
@@ -270,23 +169,26 @@ export class CriterionAdmissionAuthority extends SeaForgeAuthority {
       ...operation,
       admissionBinding: { ...supplied, principal: this.#serviceActorId },
     };
-    const sent = buildAuthorityRequest(bound, worldRef, new Date(), { approvalId });
-    let response: unknown;
-    try {
-      response = await exchange(this.#socketPath, {
-        verb: "authority_request",
-        envelope: sent.envelope,
-        request_id: sent.operationId,
-        actor: { actor_id: this.#serviceActorId, role: "service" },
-      }, this.#timeoutMs, this.#maxBytes);
-    } catch (error) {
-      return unknownDecision(`sea-forge unreachable: ${error instanceof Error ? error.message : String(error)}`);
-    }
-    const decision = interpretDecision(response, sent, worldRef, { approvalId });
-    if (decision.disposition === "allow" || decision.disposition === "boundary" || decision.disposition === "constrained_allow" || decision.disposition === "degraded") {
-      this.#minted.delete(approvalId);
-    }
-    return decision.decisionVerified === undefined ? { ...decision, decisionVerified: false } : decision;
+    const decision = await super.decide(bound, worldRef, { approvalId });
+    if (GRANTING.has(decision.disposition)) this.#minted.delete(approvalId);
+    return decision;
+  }
+
+  async #decideBoundCapability(
+    operation: Extract<GovernedOperation, { kind: "capability" }>,
+    worldRef: string,
+    cached: AdmissionBinding,
+  ): Promise<GovernanceDecision> {
+    const subject = `actor:${operation.request.tenant}/${operation.request.actor.id}`;
+    const scope = { resourceType: "cognate_capability", operationName: "invoke", resourceId: operation.request.capability.id, subject };
+    const approvalId = (await this.#standingApproval(worldRef, scope))
+      ?? await this.#mint(worldRef, operation);
+    const presented: AdmissionBinding = { ...cached, approval_ref: approvalId, principal: this.#serviceActorId };
+    // Attach in place so the governor's echo check compares against what was presented.
+    (operation as { admissionBinding?: AdmissionBinding }).admissionBinding = presented;
+    const decision = await super.decide(operation, worldRef, { approvalId });
+    if (GRANTING.has(decision.disposition)) this.#minted.delete(approvalId);
+    return decision;
   }
 
   /** A still-approved approval this process minted for exactly this scope, if one stands. */
@@ -314,22 +216,24 @@ export class CriterionAdmissionAuthority extends SeaForgeAuthority {
     const mintOperation: GovernedOperation = operation.kind === "action"
       ? { kind: "action", action: "run.start", caller: operation.caller, resource: operation.resource }
       : { kind: "capability", request: operation.request, ...(operation.claims ? { claims: operation.claims } : {}) };
-    const sent = buildAuthorityRequest(mintOperation, worldRef, new Date());
-    typeMintForEscalation(sent.envelope);
-    let response: unknown;
-    try {
-      response = await exchange(this.#socketPath, {
-        verb: "authority_request",
-        envelope: sent.envelope,
-        request_id: sent.operationId,
-        actor: { actor_id: this.#serviceActorId, role: "service" },
-      }, this.#timeoutMs, this.#maxBytes);
-    } catch (error) {
-      throw new Error(`sea-forge unreachable: ${error instanceof Error ? error.message : String(error)}`);
-    }
-    const decision = interpretDecision(response, sent, worldRef);
+    const built = buildAuthorityRequest(mintOperation, worldRef, new Date());
+    // Type the mint for the owner-class escalation (see header): the improvement operation type
+    // plus the global scope that type requires. No scope-compared field changes. The typed
+    // extension fields travel verbatim through the SDK client's generic envelope send.
+    const envelope: AuthorityRequestEnvelope = {
+      ...built.envelope,
+      extensions: {
+        ...built.envelope.extensions,
+        "godspeed.authority_request": {
+          ...built.envelope.extensions["godspeed.authority_request"],
+          operation_type: CRITERION_ADMISSION_MINT_OPERATION_TYPE,
+          scope: "global",
+        },
+      },
+    };
+    const decision = await this.requestDecision(envelope);
     const approvalId = decision.escalation?.approvalId;
-    if (decision.disposition !== "escalate" || !approvalId || approvalId !== `apr-${sent.operationId}`) {
+    if (decision.disposition !== "escalate" || !approvalId || approvalId !== `apr-${built.operationId}`) {
       throw new Error(
         `SEA-Forge answered ${decision.disposition} for the criterion-admission mint instead of escalating`
         + ` (owner-class triage must escalate the mint type; a decision-class policy classifying it automatic refuses bound starts closed): ${decision.reason}`,
