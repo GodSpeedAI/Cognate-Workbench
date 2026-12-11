@@ -282,7 +282,9 @@ liveSettlementTest("#221 AC3 (live): qualified settlement scopes to its revision
     const why2 = await whyLookup(retryLookupId);
     expect(why1.duplicate).toBeUndefined();
     expect(why2.duplicate).toBe(true);
-    expect(JSON.stringify(why2.result)).toBe(JSON.stringify(why1.result));
+    // Deep equality, not stringify: the duplicate lookup re-reads the stored record, whose
+    // key order is storage order (CI) rather than the live result's insertion order (local).
+    expect(why2.result).toEqual(why1.result);
 
     // (a) Host byte change alone: declared-revision binding (R2) still names rev-2-edited.
     await writeFile(join(dir, "config.json"), REV3_BYTES);
