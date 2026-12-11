@@ -9,13 +9,13 @@ import { fileURLToPath } from "node:url";
 import { defaultHome, packaged, resourcePath } from "./resources.ts";
 import { allowCapabilities, rulePolicy } from "@godspeedai/cognate-kernel-api";
 import type { Policy } from "@godspeedai/cognate-kernel-api";
-import { ServiceError, type Caller, type RuntimeService } from "@godspeedai/cognate-runtime-api";
+import { ServiceError, type AssignmentAdmission, type Caller, type RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { createRlmAgent, createRlmComponent, createRlmRegistry, createRuntime, type RlmProviderRegistration } from "@godspeedai/cognate-runtime-bun";
 import { authorizeAssignmentAction } from "./assignments/assignmentBinding.ts";
 import { detectLegacyPg0, storeConfigForHome } from "./store.ts";
 import { EXECUTION_POSTURE_ENV, parseExecutionPosture, postureRegistry, type ExecutionPosture } from "./executionPosture.ts";
 import type { ActionPolicy, Runtime } from "@godspeedai/cognate-runtime-bun";
-import { devTokenAuthenticator } from "@godspeedai/cognate-protocol-connect-bun";
+import { devTokenAuthenticator, seaAssignmentAdmissionFromEnv } from "@godspeedai/cognate-protocol-connect-bun";
 import { registerRuntimeService } from "@godspeedai/cognate-protocol-connect";
 import { createConnectRouter } from "@connectrpc/connect";
 import { createFetchHandler } from "@connectrpc/connect/protocol";
@@ -198,6 +198,22 @@ export function parseDevAuth(raw: string | undefined): boolean {
   throw new Error("COGNATE_DEV_AUTH must be '1' (explicit test/dev arming) or unset");
 }
 
+/** WP-23 (#120): resolve the host's SEA assignment admission. An explicit instance is used as-is;
+ *  an explicit `null` disables admission even when the environment names a SEA socket (profile
+ *  parity with `externalAuthority: null`); absent, admission is built from the environment and
+ *  exists only when both the SEA socket and a semantic ref are set (`seaAssignmentAdmissionFromEnv`),
+ *  so an unconfigured host behaves exactly as before — ordinary starts unchanged, assigned starts
+ *  failing closed at the runtime. The Workbench is single-tenant (`local`), so the provider's
+ *  case-to-tenant mapping is that tenant; SEA entitlement and delegate checks still decide. */
+export function resolveSeaAssignmentAdmission(
+  options: { readonly seaAssignmentAdmission?: AssignmentAdmission | null },
+  env: Readonly<Record<string, string | undefined>>,
+): AssignmentAdmission | undefined {
+  if (options.seaAssignmentAdmission === null) return undefined;
+  if (options.seaAssignmentAdmission) return options.seaAssignmentAdmission;
+  return seaAssignmentAdmissionFromEnv(env, { tenantOf: () => LOCAL_OPERATOR.tenant });
+}
+
 export interface ServerOptions {
   readonly port: number;
   readonly home: string;
@@ -255,8 +271,20 @@ export interface ServerOptions {
   /** WP-23: where the host offers approved case assignments for Hand off (Horizon's case keeper
    *  is the production source). `null` or absent means the host offers none: the Assignment
    *  control is unavailable and a hand-off is refused. Trusted host configuration only — a
-   *  request can never supply the assignment. */
+   *  request can never supply the assignment.
+   *
+   *  Ruled deferral (#120): no production `HandoffSource` is wired. SEA serves point reads only
+   *  (`assignment_binding_get` by case + assignment) and no candidate-listing verb, so there is
+   *  no honest keeper-backed source to list from; inventing a list contract is refused. Until a
+   *  keeper listing source exists, absent/`null` keeps the fail-closed unavailable behaviour. */
   readonly handoffSource?: HandoffSource | null;
+  /** WP-23 (#120): trusted SEA assignment admission for assigned starts, wired into both the
+   *  runtime (re-verification + `verified_assignment` synthesis) and the Connect handler
+   *  (lookup + verify). `undefined` (the default) builds it from the environment only when
+   *  COGNATE_SEA_FORGE_SOCKET and COGNATE_SEMANTIC_REF are both set; absent env ⇒ no admission,
+   *  ordinary starts unchanged and assigned starts refused fail-closed. `null` forces it off
+   *  even when the env is set. Trusted host configuration only. */
+  readonly seaAssignmentAdmission?: AssignmentAdmission | null;
 }
 
 export interface AppServer {
@@ -1328,6 +1356,9 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     ...(options.mcpSupervisorTimings ?? {}),
     semanticRefs: capabilityRuntimeRefs,
   });
+  // WP-23 (#120): SEA assignment admission, env-opt-in (see resolveSeaAssignmentAdmission). One
+  // provider instance serves both the runtime port below and the Connect handler at registration.
+  const seaAssignmentAdmission = resolveSeaAssignmentAdmission(options, process.env);
   const runtime: Runtime = await createRuntime({
     store,
     // SLP: producer authority over events. Every agent-origin append is decided by the policy above before it is
@@ -1346,6 +1377,11 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
         return (await service.readProjection(caller, { name })).rows;
       },
     }),
+    // WP-23 (#120): assigned starts (`assignmentLinkId`) are re-verified against SEA through this
+    // port before any binding freezes, and the runtime synthesizes `verified_assignment` from
+    // that read. Absent (unconfigured host): assigned starts are refused fail-closed; ordinary
+    // starts never consult it.
+    ...(seaAssignmentAdmission ? { seaAssignmentAdmission } : {}),
     // P02: with an external authority, every capability invoke and consequential action is decided by
     // SEA-Forge; escalations wait for the operator's resolution there.
     ...(externalAuthority ? { governance: { ...externalAuthority.governance, authority: externalAuthority.client } } : {}),
@@ -1800,7 +1836,9 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   if (devAuthArmed) {
     console.warn("[cognate-workbench] dev auth ARMED: client-claimed bearer identities are trusted; never use this posture in production");
   }
-  registerRuntimeService(connectRouter, governedService, { authenticate, maxJsonDepth: 32 });
+  // WP-23 (#120): the Connect assigned-start handler resolves + verifies through the same SEA
+  // admission provider the runtime re-verifies with; absent, remote assigned starts are denied.
+  registerRuntimeService(connectRouter, governedService, { authenticate, maxJsonDepth: 32, ...(seaAssignmentAdmission ? { assignmentAdmission: seaAssignmentAdmission } : {}) });
   // J-TERMINAL-session: the terminal stream endpoint. First-message auth (the browser cannot set
   // headers on a websocket and the token never travels in a URL), then the service binds the
   // socket to one session whose owner must match the token's identity.
