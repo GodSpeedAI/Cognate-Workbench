@@ -440,6 +440,97 @@ describe("#214: expert-assignment resolution at the resolver seam", () => {
   }, 30_000);
 });
 
+describe("#120 WP-23: assignmentId-keyed resolution at the resolver seam", () => {
+  const CASE_ASSIGNMENT_ID = "assign:case-0001:item-03:1:1";
+
+  test("an assignmentId-keyed managed start resolves via the session-assignment-bindings row, with no verified_assignment claimed", async () => {
+    const approval = approveView("t-expert");
+    const readers = {
+      readProjection: async (_caller: Caller, name: string) => {
+        if (name === "session-assignment-bindings") return [{ key: "local/s-1", value: { sessionId: "s-1", assignmentId: CASE_ASSIGNMENT_ID, runId: "run-prev" } }];
+        if (name === "session-task-bindings") return [{ key: "local/s-1", value: { sessionId: "s-1", workspaceId: "w1", taskId: "t-expert" } }];
+        if (name === "workbench") return [{ key: "task/t-expert", value: { workspaceId: "w1", approvedCriterion: approval.view } }];
+        return [];
+      },
+    };
+    const resolver = createCriterionBindingResolver(readers);
+    const binding = await resolver({ caller: operator, agent: "wb-agent:builder", runId: "run-assigned", correlationId: "9b0c1a2e", assignmentId: CASE_ASSIGNMENT_ID, caseContext: CASE });
+    expect(binding).toMatchObject({
+      task: { identity: "task:t-expert" },
+      criterion: { identity: "crit:ac-1" },
+      governing_context: "session:s-1",
+      case_or_plan_item: "case-1/item-1",
+    });
+    // The Cognate runtime synthesizes verified_assignment from its own SEA read and merges it;
+    // the host resolver must never claim it from admitted state or payload.
+    expect(binding && "verified_assignment" in binding).toBe(false);
+    expect(validateAdmissionBinding({ ...binding, invocation_id: "run-assigned", attempt_id: "attempt-run-assigned" })).toBeNull();
+  }, 30_000);
+
+  test("an assignmentId-keyed managed start resolves via an experts row naming that assignment, with no verified_assignment claimed", async () => {
+    const approval = approveView("t-expert");
+    const readers = {
+      readProjection: async (_caller: Caller, name: string) => {
+        if (name === "experts") return [{ key: "current", value: { assignments: { "a-77": { id: "a-77", taskId: "t-expert", workspaceId: "w1" } } } }];
+        if (name === "workbench") return [{ key: "task/t-expert", value: { workspaceId: "w1", approvedCriterion: approval.view } }];
+        return [];
+      },
+    };
+    const resolver = createCriterionBindingResolver(readers);
+    const binding = await resolver({ caller: operator, agent: "wb-agent:builder", runId: "run-assigned", correlationId: "9b0c1a2e", assignmentId: "a-77", caseContext: CASE });
+    expect(binding).toMatchObject({
+      task: { identity: "task:t-expert" },
+      governing_context: "expert:a-77",
+    });
+    expect(binding && "verified_assignment" in binding).toBe(false);
+
+    // An experts row whose frozen case context names the Case Assignment resolves the same way,
+    // governing under the expert assignment that carries that context.
+    const viaContext = await resolver({ caller: operator, agent: "wb-agent:builder", runId: "run-assigned", correlationId: "9b0c1a2e", assignmentId: CASE_ASSIGNMENT_ID, caseContext: CASE });
+    expect(viaContext).toBeUndefined();
+    const ctxReaders = {
+      readProjection: async (_caller: Caller, name: string) => {
+        if (name === "experts") return [{ key: "current", value: { assignments: { "a-88": { id: "a-88", taskId: null, workspaceId: "w1", execution: { taskId: "t-expert", caseContext: { assignmentId: CASE_ASSIGNMENT_ID } } } } } }];
+        if (name === "workbench") return [{ key: "task/t-expert", value: { workspaceId: "w1", approvedCriterion: approval.view } }];
+        return [];
+      },
+    };
+    const byContext = await createCriterionBindingResolver(ctxReaders)({ caller: operator, agent: "wb-agent:builder", runId: "run-assigned", correlationId: "9b0c1a2e", assignmentId: CASE_ASSIGNMENT_ID, caseContext: CASE });
+    expect(byContext).toMatchObject({ task: { identity: "task:t-expert" }, governing_context: "expert:a-88" });
+    expect(byContext && "verified_assignment" in byContext).toBe(false);
+  }, 30_000);
+
+  test("an assignmentId-keyed managed start polls briefly for a just-committed fold; a standalone assignmentId start never polls", async () => {
+    const approval = approveView("t-expert");
+    let expertsReads = 0;
+    const readers = {
+      readProjection: async (_caller: Caller, name: string) => {
+        if (name === "experts") {
+          expertsReads++;
+          return expertsReads <= 4 ? [] : [{ key: "current", value: { assignments: { "a-99": { id: "a-99", taskId: "t-expert", workspaceId: "w1" } } } }];
+        }
+        if (name === "workbench") return [{ key: "task/t-expert", value: { workspaceId: "w1", approvedCriterion: approval.view } }];
+        return [];
+      },
+    };
+    const binding = await createCriterionBindingResolver(readers)({ caller: operator, agent: "wb-agent:builder", runId: "run-lag", correlationId: "9b0c1a2e", assignmentId: "a-99", caseContext: CASE });
+    expect(binding?.governing_context).toBe("expert:a-99");
+    expect(expertsReads).toBeGreaterThan(1);
+
+    expertsReads = 0;
+    const emptyReaders = {
+      readProjection: async (_caller: Caller, name: string) => {
+        if (name === "experts") expertsReads++;
+        return [];
+      },
+    };
+    const started = Date.now();
+    expect(await createCriterionBindingResolver(emptyReaders)({ caller: operator, agent: "wb-agent:builder", runId: "run-plain", correlationId: "9b0c1a2e", assignmentId: "a-99" })).toBeUndefined();
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(expertsReads).toBe(1);
+  }, 30_000);
+});
+
 describe("#214: the booted server supplies the resolver (and consumes the row-8 guard)", () => {
   test("a bound, approved session's managed run carries the frozen binding; agent rebind/criterion-change attempts are refused and change nothing; a standalone start is unbound", async () => {
     await withTempHome(async (home) => {
