@@ -936,7 +936,14 @@ describe("#222 boot journeys: cutover capability, preflight, pause/resume, resta
           ((await inv(client, "evidence.record", { taskId, kind, status: "pass", summary, criterionId })) as { evidenceId: string }).evidenceId;
         const a = await ev("test", "ac-1", "unit tests pass");
         await ev("independent-check", "ac-2", "independent calculation agrees");
+        // #73 CI fix: review.request reads the FOLDED task row (workerReturn + evidence), and
+        // worker.return's recording run folds asynchronously — under shard load (Postgres) the
+        // fold lagged the immediate next invoke ("worker return contract missing"). Mirror
+        // wb-helpers readyForReviewLocal: wait for both folds before requesting review.
+        const { rowsWithPrefix } = await import("./wb-helpers.ts");
+        await waitUntil("evidence rows folded", async () => ((await rowsWithPrefix(app, `evidence/${taskId}/`)).length === 2 ? true : undefined));
         await inv(client, "worker.return", { taskId, workerReturn: { changed: ["f.txt"], tested: ["bun test"], evidence: [a], remaining: [], risks: [], readyForReview: true } });
+        await waitForRow(app, `task/${taskId}`, (t: { workerReturn?: unknown }) => !!t.workerReturn);
         await inv(client, "task.review.request", { taskId });
         await waitForRow(app, `task/${taskId}`, (t: { status: string }) => t.status === "READY_FOR_REVIEW");
         // Plain accept: local passes never settle a criterion — still refused after cutover (no promotion).
