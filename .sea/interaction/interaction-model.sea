@@ -975,7 +975,7 @@ Instance j_remote_diagnostics of "CanonicalJourney" {
 // context are resolved by the host from its hand-off source, never supplied by the request.
 Instance j_case_assignment_handoff of "CanonicalJourney" {
     actor: "User",
-    capabilities: "session.caseAssignment.candidates, session.caseAssignment.handoff, assignment.view, assignment.interrupt, assignment.resume, assignment.spend",
+    capabilities: "session.caseAssignment.candidates, session.caseAssignment.handoff, session.caseAssignment.admit, assignment.view, assignment.interrupt, assignment.resume, assignment.spend",
     evidence_class: "proposed",
     initiating_condition: "A case assignment with an approved Brief and Budget awaits delegation and no session is working it",
     journey_id: "J-CASE-ASSIGNMENT-handoff",
@@ -983,7 +983,7 @@ Instance j_case_assignment_handoff of "CanonicalJourney" {
     purpose: "Let the operator hand an approved case assignment to a session so that exactly one run executes its Brief, bound to that assignment, its budget and its link",
     settlement: "One run per assignment id is bound to the session and to the approved Brief, Budget and link, the session's assignment binding is recorded and folded, the operator alone can interrupt, resume and report spend against it, and the run's own agent can never drive its assignment",
     steps: "operator opens the Assignment control and chooses an approved assignment -> the capability resolves the approved inputs from the host's hand-off source -> the session's run is opened bound to the assignment -> the session binding is recorded and folded -> the operator sees the assignment, its budget and its spend and can interrupt, resume or report spend -> an interrupted step's outcome being unknown, the operator reconciles it before the same run continues",
-    variants: "handing off the same assignment again resolves to the same run; no hand-off source is configured so the control is unavailable and the capability is refused; an unknown assignment or session is refused; a request that carries its own assignment is refused; an agent or another identity can neither hand off nor drive an assignment; spend above a numeric ceiling stops the run and is recorded, not dropped; interrupt then resume keeps the assignment id; a step interrupted mid-flight is never repeated blindly: the run waits until the operator reconciles it (a model call is retried, an effect is confirmed)"
+    variants: "handing off the same assignment again resolves to the same run; no hand-off source is configured so the control is unavailable and the capability is refused; an unknown assignment or session is refused; a request that carries its own assignment is refused; an agent or another identity can neither hand off nor drive an assignment; spend above a numeric ceiling stops the run and is recorded, not dropped; interrupt then resume keeps the assignment id; a step interrupted mid-flight is never repeated blindly: the run waits until the operator reconciles it (a model call is retried, an effect is confirmed); a delegate-first admission verifies the assignment against SEA and records the session binding before any run starts, writing nothing when verification fails, and a conflicting re-admission is refused"
 }
 
 Instance j_prefs_shortcuts of "CanonicalJourney" {
