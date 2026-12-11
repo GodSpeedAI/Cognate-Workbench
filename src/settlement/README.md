@@ -78,3 +78,16 @@ already sent a request, so dedicated mode leaves them unresolved; older records 
 existing interpretation. The marker contains neither packet nor prompt and does not expire.
 The settlement event records the allowlisted projection, but the pinned Cognate observation
 outbox does not carry it; receipt delivery is not established by this change.
+
+Per-workspace settlement writer (#222): `workspace.settlement.cutover` / `.paused` events
+([writer.ts:writerStateAsOf], folded additively by the v1.3.0 `workspaces` projection —
+absent fields mean the legacy writer at epoch 0) name the one active settlement writer and
+its monotonic epoch. The orchestrator resolves the writer as of `run.started` (R5): converged
+with no resolvable criterion is a final local refusal, never the legacy proof fallback;
+paused is re-checked per operation and issues/records nothing while paused (R2, rollback =
+paused, resume = cutover at epoch+1, R6). New post-cutover records carry `settlementWriter` +
+`writerEpoch`; pre-cutover records are byte-unchanged. Exactly-one-writer is backed by the
+durable CAS claim `sea-settlement-writer:<sha256(workspaceId:epoch)>`
+([writer.ts:admitSettlementWriter]); the holder identifies the server writer by governance
+endpoint (stable across its restarts). Single-server-per-home remains the documented
+assumption beyond the CAS (R9); multi-process live proof is not claimed.

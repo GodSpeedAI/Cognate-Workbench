@@ -151,3 +151,13 @@ Pure domain layer of the Cognate Workbench app (Unified Harness Experience Model
 - Direct unit coverage of this directory: `bun test test/workbench-authority.test.ts test/workbench-authority-bypass.test.ts test/workbench-automation.test.ts test/workbench-contract.test.ts test/workbench-economics.test.ts test/workbench-focus.test.ts test/workbench-glob.test.ts test/workbench-grounded.test.ts test/workbench-ledger.test.ts test/workbench-parallelism.test.ts test/workbench-shellsafety.test.ts test/workbench-skillos.test.ts test/workbench-steering.test.ts test/workbench-workflow.test.ts test/git-ops.test.ts`
 - Journey suites exercising this layer: `bun test test/J-WB-task-contract.test.ts test/J-WB-review-gate.test.ts test/J-WB-steering.test.ts test/J-WB-economics.test.ts test/J-WB-workflow.test.ts test/J-WB-parallelism.test.ts test/J-WB-grounded-feedback.test.ts test/J-CHECKOUT-lifecycle.test.ts test/J-SEA-FORGE-AUTHORITY.test.ts`
 - Type checking: `just typecheck`
+- #222 workspace cutover (`cutoverPreflight.ts:computeCutoverPreflight`): the pure, read-only
+  pending-authority enumeration behind `workspace.settlement.preflight` — blockers (waiting/
+  running runs, open continuations, cached bridge bindings + minted approvals, non-final
+  settlements, pending SXR measurements, in-flight presentations, running tasks/nodes, issued
+  schedule occurrences) refuse a cutover unless invalidated by the epoch bump itself; hard
+  blockers (non-bubblewrap world, dedicated receipt mode) refuse regardless; queue entries
+  (backlog tasks, active schedules, steer, unstarted workflows) remain with fresh admission.
+  This WB-local preflight + epoch invalidation + boot-rebuild ordering is the drain gate (R7);
+  there is no Cognate runtime mode-change drain API at 0.21.0, and the cross-process limit is
+  documented in `src/settlement/writer.ts`.

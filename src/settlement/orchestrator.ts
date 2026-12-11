@@ -12,6 +12,14 @@
 // Every record is governed by payload (#117): `settlementScope:"governed"` plus `receiptRef` (SEA-Forge's
 // ledger entry when it returns one), so a reader distinguishes it from a local Candidate Promotion
 // (`world.settle`, `settlementScope:"local"`) without consulting the event type alone.
+//
+// #222 writer gate: the per-workspace settlement writer (legacy/converged/paused at a monotonic
+// epoch, `writer.ts`) is resolved AS OF `run.started` — a cutover mid-run never re-judges it.
+// Converged + no resolvable criterion is a final local refusal, never the legacy fallback.
+// Paused is a current-state admission pause re-checked per operation: while paused nothing is
+// presented or issued and nothing new is recorded (prior records stay readable; a resume at
+// epoch+1 lets the boot sweep re-offer the run converged). One durable CAS claim per
+// workspace+epoch makes this process the epoch's only writer; a loser records nothing (R9).
 import { createHash } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import { evidencePacketEnvelope } from "@godspeedai/cognate-realitytrace";
@@ -26,6 +34,7 @@ import { containedVerifierLauncher } from "./launcher.ts";
 import { containedProvenance, qualifies } from "./producingWorld.ts";
 import { RealityTraceCli, type DeclaredProof, type RealityTraceSettings } from "./realitytrace.ts";
 import { governedSettlement } from "./provenance.ts";
+import { admitSettlementWriter, writerStateAsOf, type SettlementWriterMode } from "./writer.ts";
 import { admitReceiptSend } from "./receiptAdmission.ts";
 import { requestReceipt, validReceiptOperation, type ReceiptRelaySettings } from "./receiptRelay.ts";
 import type { ProofSourceMode } from "./sweSeed.ts";
@@ -72,6 +81,10 @@ export interface SettlementOptions {
   readonly signingError?: string;
   /** Host capture for provider showings (the sink threaded through provider construction). */
   readonly showingSink?: ShowingSink;
+  /** #222 writer-claim holder identity (R9). Defaults to a digest of the governance endpoint
+   *  (`authority.socketPath` + service actor), so a restarted server re-admits as the same
+   *  writer for its epochs while a distinct writer endpoint loses the CAS. */
+  readonly writerHolderId?: string;
 }
 
 interface Operation {
@@ -111,6 +124,13 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
   const service = () => options.getService();
   let chain: Promise<unknown> = Promise.resolve();
   let bootSweep: Promise<void> | undefined;
+  // #222: this server's durable writer-claim holder identity (R9) + in-flight snapshot for
+  // cutover preflight. Derived from the governance endpoint by default (stable across this
+  // server's restarts, distinct for a distinct writer endpoint); see `writer.ts`.
+  const holderId = options.writerHolderId ?? `writer:${createHash("sha256").update(`${options.authority.socketPath}|${options.authority.service.actor_id}`).digest("hex").slice(0, 24)}`;
+  let activeRunId: string | undefined;
+  let activeWorkspaceId: string | undefined;
+  let activeCount = 0;
 
   async function settleRun(runId: string): Promise<void> {
     const runEvents = await collect(service().events(options.systemCaller, { runId }));
@@ -149,6 +169,27 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
     const allEvents = await collect(service().events(options.systemCaller, {}));
     const binding = bindingFromStarted(started);
     const selection = binding ? resolveApprovedCriterion(allEvents, started.position, binding) : undefined;
+    // #222 writer resolution (R5/R2): selection mode/epoch as of `run.started`; a run started
+    // while paused proceeds only once resumed (current mode converged) and then settles as
+    // converged at the resume epoch, while a still-paused writer records and issues nothing.
+    activeWorkspaceId = workspaceId || activeWorkspaceId;
+    const asOfWriter = writerStateAsOf(allEvents, workspaceId, started.position);
+    const currentWriter = writerStateAsOf(allEvents, workspaceId);
+    let writerMode: SettlementWriterMode;
+    let writerEpoch = asOfWriter.epoch;
+    if (asOfWriter.mode === "paused") {
+      if (currentWriter.mode === "paused") return;
+      writerMode = "converged";
+      writerEpoch = currentWriter.epoch;
+    } else {
+      writerMode = asOfWriter.mode;
+    }
+    if (writerMode !== "legacy" || writerEpoch > 0) {
+      base = { ...base, settlementWriter: writerMode, writerEpoch };
+    }
+    const claimWriter = () => admitSettlementWriter(service(), options.systemCaller, workspaceId, writerEpoch, holderId);
+    const pausedNow = async (): Promise<boolean> =>
+      writerStateAsOf(await collect(service().events(options.systemCaller, {})), workspaceId).mode === "paused";
     if (selection) {
       const { view } = selection;
       const selBinding = selection.binding;
@@ -159,6 +200,9 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
         approvalRef: view.approvalRef, invocationId: selBinding.invocation_id, attemptId: selBinding.attempt_id,
       };
       const localRefusal = (reason: string): Record<string, Json> => ({ criterionBasis: "local-refusal", reason: reason.slice(0, 600) });
+      // #222 exactly-one-writer (R9): claim this workspace+epoch before measuring or presenting;
+      // a CAS loser records nothing at all.
+      if (!(await claimWriter())) return;
       let argv: string[];
       try {
         argv = validateInstrumentArgv(view);
@@ -414,6 +458,9 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
         const presentedOp = open[0]!;
         const admitted = await admitReceiptSend(service(), options.systemCaller, presentedOp.operationId, "legacy");
         if (!admitted) return;
+        // #222 paused per-op re-check (R2): a pause landing during measurement stops issuance
+        // here — nothing is submitted or settled while paused.
+        if (await pausedNow()) return;
         try {
           await corroborateCriterionOp(presentedOp);
         } catch (error) {
@@ -446,6 +493,12 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
         // Dedicated mode never falls back to a legacy send (the mode pin above already refused
         // the presentation); mirror the legacy path's silent skip for already-recorded ops.
         if (options.receiptRelay) continue;
+        // #222 paused per-op re-check (R2): a pause landing mid-settlement stops issuance for
+        // the remaining operations; already-recorded results (the presented decision) stand.
+        if (await pausedNow()) {
+          if (results.length) await options.record(results, `settlement:${runId}`);
+          return;
+        }
         const admitted = await admitReceiptSend(service(), options.systemCaller, op.operationId, "legacy");
         if (!admitted) continue;
         try {
@@ -468,6 +521,21 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
       if (results.length) await options.record(results, `settlement:${runId}`);
       return;
     }
+
+    // #222 converged writer, no criterion selection (AC3): a final local refusal — the legacy
+    // workspace-proof fallback is NEVER taken in a converged workspace, so no legacy verdict can
+    // be promoted by the switch. (A pre-cutover-started run keeps `writerMode:"legacy"` above
+    // and reaches the legacy path below exactly as before.)
+    if (writerMode === "converged") {
+      if (!(await claimWriter())) return;
+      await recordAll("unsettled", true, {
+        criterionBasis: "local-refusal",
+        reason: `workspace ${workspaceId} is cut over to the converged settlement writer (epoch ${writerEpoch}) but this run has no resolvable approved criterion; the legacy workspace-proof fallback is refused`,
+      });
+      return;
+    }
+    // #222 exactly-one-writer for the legacy epoch too (R9): claim before verifying/presenting.
+    if (!(await claimWriter())) return;
 
     // The expectation: the proof declared for this workspace before the run started. Declaring one later
     // cannot reach back.
@@ -521,6 +589,11 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
     const facts = { exitCode: evidence.exitCode as Json, targetDigest: String(evidence.targetDigest), evidenceId: String(evidence.evidenceId), evidenceQualified: qualifies(evidence.world as Json | undefined) };
     const results: { type: string; payload: Json }[] = [];
     for (const op of open) {
+      // #222 paused per-op re-check (R2): while paused this writer issues nothing further.
+      if (await pausedNow()) {
+        if (results.length) await options.record(results, `settlement:${runId}`);
+        return;
+      }
       // Old nonfinal records have no mode pin and may represent an already-sent
       // request. Never promote them into the dedicated first-call path.
       if (options.receiptRelay && priorSettlements.some((p) => p.operationId === op.operationId)) continue;
@@ -567,8 +640,17 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
 
   /** Settle runs one at a time, in order. */
   const enqueue = (runId: string): Promise<void> => {
-    const next = chain.then(() => settleRun(runId)).catch((error) => {
-      console.warn(`[cognate-workbench] settlement of ${runId} failed: ${error instanceof Error ? error.message : String(error)}`);
+    const next = chain.then(async () => {
+      activeRunId = runId;
+      activeCount++;
+      try {
+        await settleRun(runId);
+      } catch (error) {
+        console.warn(`[cognate-workbench] settlement of ${runId} failed: ${error instanceof Error ? error.message : String(error)}`);
+      } finally {
+        activeCount--;
+        if (activeCount === 0) { activeRunId = undefined; activeWorkspaceId = undefined; }
+      }
     });
     chain = next;
     return next as Promise<void>;
@@ -576,6 +658,9 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
 
   return {
     settleRun: enqueue,
+    /** In-flight settlement snapshot for cutover preflight (#222): busy + the run/workspace
+     *  currently presenting, so preflight can refuse a switch mid-presentation. */
+    snapshot: () => ({ busy: activeCount > 0, currentRunId: activeRunId, workspaceId: activeWorkspaceId }),
     /** A committed batch may end runs: settle each one. */
     onCommitted(events: readonly StoredEvent[]): void {
       for (const e of events) if (TERMINAL.has(e.eventType) && e.streamId.startsWith("run-")) void enqueue(e.streamId.slice("run-".length));

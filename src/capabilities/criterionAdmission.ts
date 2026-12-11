@@ -48,6 +48,15 @@
 //      to another run's operation. Single-binding sessions present exactly as before, and a
 //      cached entry is presented only while the session is still bound to that Task/criterion
 //      (binding-source check; detached sessions evict and decide plainly).
+//   5. Epoch tagging (#222 R7/R10): cached bindings and minted approvals are tagged with the
+//      workspace writer epoch current at presentation (epoch source wired at server
+//      composition; absent source = untagged legacy behaviour). A cutover/pause epoch bump
+//      makes every prior-epoch entry stale: capability presentation evicts and decides
+//      plainly, standing-approval reuse refuses the stale mint (a fresh approval is minted
+//      for a genuinely new start), and a paused writer refuses bound starts closed (R2
+//      admission pause). SEA-Forge-side standing approvals from a prior epoch remain approved
+//      in SEA until consumed/expired — WB eviction stops WB presenting them and SEA's own
+//      scope checks still run on anything presented (R10; no SEA change).
 //
 // No SEA-Forge check is weakened: the approval is a real escalation, resolved by the operator
 // actor, scope-matched by SEA-Forge itself. Fake/offline governance never reaches this class
@@ -93,25 +102,100 @@ const GRANTING = new Set(["allow", "boundary", "constrained_allow", "degraded"])
 export class CriterionAdmissionAuthority extends SeaForgeAuthority {
   readonly #operator: SeaForgeActor;
   readonly #serviceActorId: string;
-  /** Approvals this process minted and has not yet presented on a granting decision (retry reuse). */
-  readonly #minted = new Set<string>();
+  /** Approvals this process minted and has not yet presented on a granting decision (retry reuse),
+   *  tagged with the workspace epoch + workspace at mint time (#222 step 5 in the header). */
+  readonly #minted = new Map<string, { readonly epoch?: number; readonly workspaceId?: string }>();
   /** Frozen bindings by governing context then invocation (run), cached when this process
-   *  presents a bound run.start. Per-run retention matters when two bound runs overlap in one
-   *  session: capability invocations carry the session correlation, not a run id, so with more
-   *  than one candidate binding the owning run cannot be told apart — presentation then fails
-   *  closed to a plain decide (settlement later refuses the criterion) instead of presenting
-   *  the latest start's binding on another run's operation. Single-binding sessions (the norm)
-   *  present exactly as before. */
-  readonly #bindingByContext = new Map<string, Map<string, AdmissionBinding>>();
+   *  presents a bound run.start, each tagged with the workspace epoch at presentation. Per-run
+   *  retention matters when two bound runs overlap in one session: capability invocations carry
+   *  the session correlation, not a run id, so with more than one candidate binding the owning
+   *  run cannot be told apart — presentation then fails closed to a plain decide (settlement
+   *  later refuses the criterion) instead of presenting the latest start's binding on another
+   *  run's operation. Single-binding sessions (the norm) present exactly as before. */
+  readonly #bindingByContext = new Map<string, Map<string, { readonly binding: AdmissionBinding; readonly epoch?: number }>>();
   /** Current-binding check for cached entries (set at server composition): resolves the approved
    *  criterion binding parts currently admitted for a correlation, or undefined when the session
    *  is no longer bound to that Task (detached). A cached entry is presented only while this
    *  still agrees with it; otherwise it is evicted and the invocation decides plainly — an
    *  operator-resolved approval is never presented from a stale cache entry. */
   #bindingSource: ((correlationId: string) => Promise<ApprovedCriterionBinding | undefined>) | undefined;
+  /** Current workspace writer epoch by workspace id (#222; set at server composition). */
+  #epochSource: ((workspaceId: string) => Promise<number> | number) | undefined;
+  /** Current workspace settlement-writer mode by workspace id (#222; `paused` refuses bound starts). */
+  #writerModeSource: ((workspaceId: string) => Promise<string> | string) | undefined;
 
   setBindingSource(source: (correlationId: string) => Promise<ApprovedCriterionBinding | undefined>): void {
     this.#bindingSource = source;
+  }
+
+  setEpochSource(source: (workspaceId: string) => Promise<number> | number): void {
+    this.#epochSource = source;
+  }
+
+  setWriterModeSource(source: (workspaceId: string) => Promise<string> | string): void {
+    this.#writerModeSource = source;
+  }
+
+  /** The workspace id a binding names (`workspace:<id>`), or undefined when it names none. */
+  static workspaceIdOf(binding: AdmissionBinding): string | undefined {
+    const identity = binding.workspace?.identity;
+    return typeof identity === "string" && identity.startsWith("workspace:") ? identity.slice("workspace:".length) || undefined : undefined;
+  }
+
+  /** Current epoch for a binding's workspace; `-1` (never equal to a cached epoch) when the
+   *  source cannot answer — fail closed to eviction, never to presentation. */
+  async #epochFor(binding: AdmissionBinding): Promise<number | undefined> {
+    if (!this.#epochSource) return undefined;
+    const workspaceId = CriterionAdmissionAuthority.workspaceIdOf(binding);
+    if (!workspaceId) return -1;
+    try {
+      return await this.#epochSource(workspaceId);
+    } catch {
+      return -1;
+    }
+  }
+
+  /** Current writer mode for a binding's workspace; a source failure reads as paused (fail closed). */
+  async #modeFor(binding: AdmissionBinding): Promise<string | undefined> {
+    if (!this.#writerModeSource) return undefined;
+    const workspaceId = CriterionAdmissionAuthority.workspaceIdOf(binding);
+    if (!workspaceId) return "paused";
+    try {
+      return await this.#writerModeSource(workspaceId);
+    } catch {
+      return "paused";
+    }
+  }
+
+  /** Explicitly evict every cached binding / unpresented minted approval for a workspace at
+   *  epochs before `epoch` (the cutover capability calls this synchronously after recording
+   *  the boundary; the epoch-tag check at presentation is the backstop). */
+  invalidateWorkspace(workspaceId: string, epoch?: number): void {
+    const stale = (entryEpoch: number | undefined) => entryEpoch === undefined || epoch === undefined || entryEpoch < epoch;
+    for (const [context, runs] of this.#bindingByContext) {
+      for (const [invocation, entry] of runs) {
+        if (CriterionAdmissionAuthority.workspaceIdOf(entry.binding) === workspaceId && stale(entry.epoch)) runs.delete(invocation);
+      }
+      if (runs.size === 0) this.#bindingByContext.delete(context);
+    }
+    for (const [approvalId, entry] of this.#minted) {
+      if (entry.workspaceId === workspaceId && stale(entry.epoch)) this.#minted.delete(approvalId);
+    }
+  }
+
+  /** Preflight snapshot (#222): cached bindings + unpresented minted approvals, epoch-tagged. */
+  cutoverSnapshot(): {
+    readonly cachedBindings: readonly { readonly workspaceId?: string; readonly governingContext: string; readonly invocationId: string; readonly epoch: number }[];
+    readonly minted: readonly { readonly workspaceId?: string; readonly approvalId: string; readonly epoch: number }[];
+  } {
+    const cachedBindings: { workspaceId?: string; governingContext: string; invocationId: string; epoch: number }[] = [];
+    for (const [context, runs] of this.#bindingByContext) {
+      for (const [invocation, entry] of runs) {
+        cachedBindings.push({ ...(CriterionAdmissionAuthority.workspaceIdOf(entry.binding) ? { workspaceId: CriterionAdmissionAuthority.workspaceIdOf(entry.binding) } : {}), governingContext: context, invocationId: invocation, epoch: entry.epoch ?? 0 });
+      }
+    }
+    const minted = [...this.#minted.entries()].map(([approvalId, entry]) => ({ ...(entry.workspaceId ? { workspaceId: entry.workspaceId } : {}), approvalId, epoch: entry.epoch ?? 0 }));
+    return { cachedBindings, minted };
   }
 
   constructor(options: CriterionAdmissionAuthorityOptions) {
@@ -164,14 +248,24 @@ export class CriterionAdmissionAuthority extends SeaForgeAuthority {
         const stillBound = !this.#bindingSource
           || (current !== undefined && current !== null
             && canonicalJson(canonicalApprovedBinding(current)) === canonicalJson(canonicalApprovedBinding(hit.binding)));
-        if (stillBound) {
+        // #222 epoch/pause gate: a cached binding presents only while its presentation epoch
+        // is still the workspace's current writer epoch and the writer is not paused. A stale
+        // or paused entry evicts and the invocation decides plainly — the pre-cutover apr-
+        // approval can neither start nor ride a later operation (AC2).
+        let epochCurrent = true;
+        let paused = false;
+        if (this.#epochSource) epochCurrent = (await this.#epochFor(hit.binding)) === hit.epoch;
+        if (this.#writerModeSource) paused = (await this.#modeFor(hit.binding)) === "paused";
+        if (stillBound && epochCurrent && !paused) {
           try {
-            return await this.#decideBoundCapability(operation, worldRef, hit.binding);
+            return await this.#decideBoundCapability(operation, worldRef, hit.binding, hit.epoch);
           } catch (error) {
             return unknownDecision(`criterion admission approval unavailable: ${error instanceof Error ? error.message : String(error)}`);
           }
         }
-        this.#bindingByContext.delete(hit.key);
+        const runsForContext = this.#bindingByContext.get(hit.key);
+        runsForContext?.delete(hit.binding.invocation_id);
+        if (runsForContext && runsForContext.size === 0) this.#bindingByContext.delete(hit.key);
       }
     }
     return super.decide(operation, worldRef, approval, carry, delegation);
@@ -182,15 +276,15 @@ export class CriterionAdmissionAuthority extends SeaForgeAuthority {
    *  Returns undefined when no binding is cached — or when several runs' bindings match the
    *  correlation and the owning run cannot be distinguished from the operation (fail-closed:
    *  the caller decides plainly rather than presenting another run's binding). */
-  #bindingForCorrelation(correlationId: string): { readonly key: string; readonly binding: AdmissionBinding } | undefined {
+  #bindingForCorrelation(correlationId: string): { readonly key: string; readonly binding: AdmissionBinding; readonly epoch?: number } | undefined {
     const contexts: string[] = [];
     if (this.#bindingByContext.has(correlationId)) contexts.push(correlationId);
     for (const context of this.#bindingByContext.keys()) {
       if (context !== correlationId && correlationId.startsWith(`${context}:`)) contexts.push(context);
     }
-    const candidates: { readonly key: string; readonly binding: AdmissionBinding }[] = [];
+    const candidates: { readonly key: string; readonly binding: AdmissionBinding; readonly epoch?: number }[] = [];
     for (const key of contexts) {
-      for (const binding of this.#bindingByContext.get(key)!.values()) candidates.push({ key, binding });
+      for (const entry of this.#bindingByContext.get(key)!.values()) candidates.push({ key, binding: entry.binding, epoch: entry.epoch });
     }
     const distinct = new Map(candidates.map((c) => [c.binding.invocation_id, c]));
     return distinct.size === 1 ? [...distinct.values()][0] : undefined;
@@ -206,14 +300,22 @@ export class CriterionAdmissionAuthority extends SeaForgeAuthority {
     if (supplied.principal !== undefined && supplied.principal !== this.#serviceActorId) {
       return unknownDecision(`admission_binding_principal_mismatch: binding principal ${supplied.principal} is not the authenticated caller ${this.#serviceActorId}`);
     }
+    // #222 admission pause (R2): a paused writer refuses a bound start closed — no mint, no
+    // cache entry, no presentation. Review dispositions are untouched (they are not admission).
+    if (this.#writerModeSource && (await this.#modeFor(supplied)) === "paused") {
+      const epoch = await this.#epochFor(supplied);
+      return unknownDecision(`criterion admission refused: settlement writer paused for workspace ${CriterionAdmissionAuthority.workspaceIdOf(supplied) ?? "?"}${epoch !== undefined ? ` at epoch ${epoch}` : ""} — bound starts are refused while paused (#222 R2)`);
+    }
+    const epoch = await this.#epochFor(supplied);
     const subject = `actor:${operation.caller.tenant}/${operation.caller.actor.id}`;
     // Cache the frozen binding (pre-substitution form) for per-operation presentation (step 4),
-    // retained per run so overlapping same-session starts never overwrite each other.
-    const runsForContext = this.#bindingByContext.get(supplied.governing_context) ?? new Map<string, AdmissionBinding>();
-    runsForContext.set(supplied.invocation_id, { ...supplied });
+    // retained per run so overlapping same-session starts never overwrite each other, tagged
+    // with the workspace writer epoch at presentation (step 5).
+    const runsForContext = this.#bindingByContext.get(supplied.governing_context) ?? new Map<string, { readonly binding: AdmissionBinding; readonly epoch?: number }>();
+    runsForContext.set(supplied.invocation_id, { binding: { ...supplied }, epoch });
     this.#bindingByContext.set(supplied.governing_context, runsForContext);
-    const approvalId = (await this.#standingApproval(worldRef, { resourceType: "cognate_action", operationName: "run.start", resourceId: operation.resource, subject }))
-      ?? await this.#mint(worldRef, operation);
+    const approvalId = (await this.#standingApproval(worldRef, { resourceType: "cognate_action", operationName: "run.start", resourceId: operation.resource, subject }, epoch))
+      ?? await this.#mint(worldRef, operation, epoch, CriterionAdmissionAuthority.workspaceIdOf(supplied));
     // Substitute the SEA-backed approval in place: the governor (and the service behind it)
     // compare the echoed criterion binding against this very object, so the presented binding
     // and the recorded binding are one. The Workbench-local ref stays on the approved revision
@@ -232,11 +334,13 @@ export class CriterionAdmissionAuthority extends SeaForgeAuthority {
     operation: Extract<GovernedOperation, { kind: "capability" }>,
     worldRef: string,
     cached: AdmissionBinding,
+    cachedEpoch?: number,
   ): Promise<GovernanceDecision> {
     const subject = `actor:${operation.request.tenant}/${operation.request.actor.id}`;
     const scope = { resourceType: "cognate_capability", operationName: "invoke", resourceId: operation.request.capability.id, subject };
-    const approvalId = (await this.#standingApproval(worldRef, scope))
-      ?? await this.#mint(worldRef, operation);
+    const epoch = this.#epochSource ? await this.#epochFor(cached) : cachedEpoch;
+    const approvalId = (await this.#standingApproval(worldRef, scope, epoch))
+      ?? await this.#mint(worldRef, operation, epoch, CriterionAdmissionAuthority.workspaceIdOf(cached));
     const presented: AdmissionBinding = { ...cached, approval_ref: approvalId, principal: this.#serviceActorId };
     // Attach in place so the governor's echo check compares against what was presented.
     (operation as { admissionBinding?: AdmissionBinding }).admissionBinding = presented;
@@ -245,28 +349,34 @@ export class CriterionAdmissionAuthority extends SeaForgeAuthority {
     return decision;
   }
 
-  /** A still-approved approval this process minted for exactly this scope, if one stands. */
+  /** A still-approved approval this process minted for exactly this scope, if one stands.
+   *  With an epoch source wired, only a mint from the CURRENT writer epoch is reusable (#222
+   *  R10): a prior-epoch standing approval is never presented again by this bridge. */
   async #standingApproval(
     worldRef: string,
     scope: { readonly resourceType: string; readonly operationName: string; readonly resourceId: string; readonly subject: string },
+    epoch?: number,
   ): Promise<string | undefined> {
     if (this.#minted.size === 0) return undefined;
     const listed = await this.listApprovals();
     if (!listed.ok) return undefined;
-    const hit = listed.approvals.find((a) =>
-      this.#minted.has(a.approval_id)
-      && a.state === "approved"
-      && a.world_ref === worldRef
-      && a.operation_kind === scope.resourceType
-      && a.operation_name === scope.operationName
-      && a.resource_id === scope.resourceId
-      && a.subject_actor_ref === scope.subject
-      && a.requester === this.#serviceActorId);
+    const hit = listed.approvals.find((a) => {
+      const minted = this.#minted.get(a.approval_id);
+      if (!minted) return false;
+      if (this.#epochSource && minted.epoch !== epoch) return false;
+      return a.state === "approved"
+        && a.world_ref === worldRef
+        && a.operation_kind === scope.resourceType
+        && a.operation_name === scope.operationName
+        && a.resource_id === scope.resourceId
+        && a.subject_actor_ref === scope.subject
+        && a.requester === this.#serviceActorId;
+    });
     return hit?.approval_id;
   }
 
   /** Mint (escalate) and resolve (operator, on behalf) one admission approval for this operation. */
-  async #mint(worldRef: string, operation: GovernedOperation): Promise<string> {
+  async #mint(worldRef: string, operation: GovernedOperation, epoch?: number, workspaceId?: string): Promise<string> {
     const mintOperation: GovernedOperation = operation.kind === "action"
       ? { kind: "action", action: "run.start", caller: operation.caller, resource: operation.resource }
       : { kind: "capability", request: operation.request, ...(operation.claims ? { claims: operation.claims } : {}) };
@@ -297,7 +407,9 @@ export class CriterionAdmissionAuthority extends SeaForgeAuthority {
     if (!resolved.ok) {
       throw new Error(`SEA-Forge refused the criterion-admission resolution: ${resolved.error}`);
     }
-    this.#minted.add(approvalId);
+    const binding = operation.kind === "action" ? operation.admissionBinding : (operation as { admissionBinding?: AdmissionBinding }).admissionBinding;
+    const taggedWorkspace = workspaceId ?? (binding ? CriterionAdmissionAuthority.workspaceIdOf(binding) : undefined);
+    this.#minted.set(approvalId, { epoch, ...(taggedWorkspace ? { workspaceId: taggedWorkspace } : {}) });
     return approvalId;
   }
 }

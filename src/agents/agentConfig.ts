@@ -60,6 +60,10 @@ export type AgentConfigInput =
   /** Usage pass U3: the sidebar's Delete workspace action — removes the record (and a current
    *  pointer to it); the workspace's sessions' events stay in history. */
   | { readonly kind: "workspace.deleted"; readonly workspaceId: string; readonly archiveSessionIds?: readonly string[] }
+  /** #222: the operator-only settlement-writer boundary. `epoch` is monotonic (never decreases);
+   *  cutover moves the workspace to the converged writer, paused is the rollback state (R6). */
+  | { readonly kind: "workspace.settlement.cutover"; readonly workspaceId: string; readonly epoch: number }
+  | { readonly kind: "workspace.settlement.paused"; readonly workspaceId: string; readonly epoch: number }
   /** T11 (J-CFG-provider-delete): removes a provider configuration. The handler removes the stored
    *  secret *before* this run records the deletion, so a secret is never orphaned by a crash. */
   | { readonly kind: "provider.deleted"; readonly providerId: string }
@@ -140,6 +144,16 @@ export const agentConfigAgent: AgentDefinition = {
         // J-WS-delete: archive the workspace's sessions first so no moment shows them orphaned.
         for (const sessionId of archiveSessionIds ?? []) await ctx.emit("session.archived", { sessionId, archived: true });
         await ctx.emit("workspace.deleted", payload);
+        return { ok: true };
+      }
+      case "workspace.settlement.cutover":
+      case "workspace.settlement.paused": {
+        // Second validation gate (the capability already validated): a malformed boundary
+        // never becomes durable. The epoch is the writer boundary identity (AC7).
+        const { kind, workspaceId, epoch } = command;
+        if (typeof workspaceId !== "string" || !workspaceId) throw new Error(`agent.config: ${kind} needs a workspaceId`);
+        if (typeof epoch !== "number" || !Number.isInteger(epoch) || epoch < 1) throw new Error(`agent.config: ${kind} needs a positive integer epoch`);
+        await ctx.emit(kind, { workspaceId, epoch });
         return { ok: true };
       }
       case "execution.world.connected":
