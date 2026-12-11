@@ -4,10 +4,11 @@
 // Dual mode, labelled separately:
 //   - FIXTURE (always runs): a fake SEA-Forge socket (settlement_packet + a criterion decision
 //     computed from the presented chain the way SEA-Forge's evaluator reads it), a stub SXR CLI
-//     (env-style binary capturing the observed-ingest candidate envelope), and a fake contained
-//     registry provider returning a showing. Fixture-grade: proves the Workbench seams
-//     (selection, contained launch shape, signed candidate, presentation, idempotent retry,
-//     card rendering), NOT real SEA/SXR agreement — the live test below is the real-stack claim.
+//     (env-style binary capturing the observed-ingest candidate envelope), a stub RealityTrace CLI
+//     (the corroborated packet's verify lifecycle, #221), and a fake contained registry provider
+//     returning a showing. Fixture-grade: proves the Workbench seams (selection, contained launch
+//     shape, signed candidate, packet corroboration, presentation, idempotent retry, card
+//     rendering), NOT real SEA/SXR agreement — the live test below is the real-stack claim.
 //   - LIVE (gated): `liveSettlementTest` style (SEA_FORGE_SERVER_BIN / REALITYTRACE_BIN + the
 //     bwrap gate). NOT_RUN (skipped) when the binaries/attestation are absent; fails instead of
 //     skipping under COGNATE_REQUIRE_SEA_STACK=1. Its cell configures RealityTrace corroboration
@@ -480,10 +481,49 @@ async function setupRig(opts: RigOpts = {}) {
   const recorded: { type: string; payload: any }[] = [];
   let crashThrown = false;
   const signer: ObservationSigner | undefined = opts.signed === false ? undefined : signerFromSeed(GOLDEN_SEED, "wl:wp33-test/1");
+  // --- stub RealityTrace CLI for the corroborated packet (#221): the criterion presentation now
+  // submits an RT-derived evidence packet per operation before settling (SEA-Forge settles only
+  // from corroborated packets), so the rig's RT is a stub answering the verify lifecycle with one
+  // recorded evidence row. Direction follows the rig's verifier exit code, as RT would derive it.
+  const rtStubBin = join(dir, "rt-stub");
+  const rtExitCode = opts.exitCode ?? 0;
+  const rtItem = {
+    evidence_id: "ev-criterion", evidence_type: "test_result", question_ref: "workbench-task-proof",
+    target_entity_ref: "concept:workbench-task", direction: rtExitCode === 0 ? "supports" : "contradicts", reliability: "high",
+  };
+  const rtRows = [
+    { ledger_id: "ledger-rt", append_ordinal: 1, record_kind: "question.declared", payload: { questions: [{ question_id: "workbench-task-proof", question_form: "is_true", question_type: "verification", target_entities: [], expected_answer_shape: "boolean" }] } },
+    { ledger_id: "ledger-rt", append_ordinal: 2, record_kind: "threshold.declared", payload: { thresholds: [{ threshold_id: "workbench-task-proof-threshold" }] } },
+    { ledger_id: "ledger-rt", append_ordinal: 7, record_kind: "evidence.created", payload: { evidence: [rtItem] } },
+  ];
+  const rtStubSrc = [
+    "#!/usr/bin/env bun",
+    "const args = process.argv.slice(2).filter((a) => a !== \"--json\");",
+    "const joined = args.join(\" \");",
+    "const out = (v: unknown) => { console.log(JSON.stringify(v)); process.exit(0); };",
+    "if (joined.startsWith(\"repo list\")) out({ repos: [{ repo_id: \"repo-test\", filesystem_path: " + JSON.stringify(wsRoot) + " }] });",
+    "if (joined.startsWith(\"repo enroll\")) out({ repo_id: \"repo-test\" });",
+    "if (joined.startsWith(\"ledger export\")) out(" + JSON.stringify(rtRows) + ");",
+    "if (joined.startsWith(\"question declare\") || joined.startsWith(\"threshold declare\")) out({});",
+    "if (joined.startsWith(\"run begin\")) out({ run_id: \"rt-run-1\" });",
+    "if (joined.startsWith(\"plan create\")) out({});",
+    "if (joined.startsWith(\"verify run\")) out({ observations: [{ observation_id: \"obs-rt-1\", exit_code: " + rtExitCode + ", target_digest: \"digest\", verifier_id: \"command\" }] });",
+    "if (joined.startsWith(\"evidence create\")) out({ evidence_id: \"ev-criterion\", ledger_position: { ledger_id: \"ledger-rt\", append_ordinal: 7 } });",
+    "out({});",
+    "",
+  ].join("\n");
+  await writeFile(rtStubBin, rtStubSrc);
+  await chmod(rtStubBin, 0o755);
+  // The RT corroboration builds the contained-verifier launcher from containment config; the
+  // stub RT never executes it, so a fake executable with its real sha satisfies the launcher's
+  // pre-flight (digest match + public runtime roots) without any bubblewrap on the host.
+  const fakeBwrap = join(dir, "fake-bwrap");
+  await writeFile(fakeBwrap, "not-a-real-bubblewrap (fixture launcher pre-flight only)\n");
+  const fakeBwrapSha = createHash("sha256").update(await readFile(fakeBwrap)).digest("hex");
   const orchestrator = createSettlementOrchestrator({
     authority: { socketPath, service: { actor_id: "cognate-service", role: "service" } },
-    realitytrace: { bin: "/nonexistent/realitytrace", dataHome: dir, stateHome: dir },
-    containment: {},
+    realitytrace: { bin: rtStubBin, dataHome: dir, stateHome: dir },
+    containment: { executablePath: fakeBwrap, provenance: { binarySha256: fakeBwrapSha }, runtimeRoots: ["/usr/bin", "/usr/lib", "/lib", "/lib64"] },
     getService: () => service as never,
     systemCaller: {},
     record: async (batch: { type: string; payload: unknown }[]) => {
@@ -517,8 +557,10 @@ describe("#215 fixture: approved criterion runs contained, settles from SEA's de
     try {
       await rig.orchestrator.settleRun(rig.runId);
 
-      // Legacy RT packet path never used.
-      expect(rig.seaSeen.filter((r) => r.verb === "authority_evidence")).toEqual([]);
+      // Corroborated packet per operation before its settle (#221): SEA-Forge settles only from
+      // corroborated evidence packets, so the criterion presentation submits the RT-derived
+      // packet for the presented op (then settles it with the chain), and again for the second op.
+      expect(rig.seaSeen.map((r) => r.verb)).toEqual(["authority_evidence", "authority_settle", "authority_evidence", "authority_settle"]);
       // Contained verifier launch: read-only workspace, pinned argv, bound invocation.
       expect(rig.execCalls).toHaveLength(1);
       const spec = rig.execCalls[0]! as any;
@@ -879,19 +921,19 @@ describe("#219 fixture: criterion surfaces render the settlement criterion block
 // trusted emitters (#221 S0 probe): the observation must qualify and SEA-Forge must ACCEPT the
 // criterion decision — never a silent preservation-only pass.
 //
-// BLOCKER found by the #221 S0 probe (2026-12-11, SEA main pin 7e9f9e6a19d5cc650f52172a8a92713c324fd5ee
-// in scripts/setup-sea-stack.sh): a criterion-bound `run.start` is denied at admission BEFORE any
-// verifier runs — SEA ledger `authority_decision` reason
-// `admission_binding_unapproved: approval:<rand8> is not a known approval` (reason_codes
-// ["admission_binding_unapproved"]). SEA's bind_criterion requires binding.approval_ref to be a known
-// approved escalation (`apr-<operation_id>`, scope-matched to the run.start request), while
-// task.criterion.approve mints a Workbench-local `approval:<rand8>` ref that SEA has never seen.
-// Under the old pin (no bind_criterion) the start was allowed and criterion evidence was ignored
-// (sea-none), which is why the preservation assertions used to pass. The WP-33 half is proven
-// separately (signed candidate + provisioned trust file against real RealityTrace 0.6.0 ingests
-// qualified/verified); this live journey stays red until the approval-ref contract is bridged
-// (WB mints a SEA-backed approval, or SEA accepts the recorded WB approval) — do not weaken either
-// side to make it pass. This test is the probe: it goes green unchanged when that lands.
+// HISTORY (#221 S0 probe, SEA main pin 7e9f9e6a19d5cc650f52172a8a92713c324fd5ee in
+// scripts/setup-sea-stack.sh): this leg first failed at admission with
+// `admission_binding_unapproved: approval:<rand8> is not a known approval` (WB-local refs are
+// not SEA escalations), then at settle with `no corroborated evidence` (the criterion branch
+// submitted no packet), then `the operation carries no admitted criterion` (the binding rode
+// only run.start, not the settled consequential op). All three are bridged in product code
+// (src/capabilities/criterionAdmission.ts Option A; orchestrator packet corroboration) with no
+// check weakened. Instrument note: this leg originally pinned `grep -q Hello marker.txt`;
+// grep exits in ~1ms, before the provider's kernel showing observation can locate the sandbox
+// process (all facts `unsupported` -> SEA inconclusive `missing_containment_showing`, correct
+// behaviour, reproduced 3/3 locally). The instrument below is therefore python3 (interpreter
+// startup gives the observation its window, as any real test runner does); every assertion is
+// unchanged and SEA still refuses acceptance without an eligible showing.
 // ---------------------------------------------------------------------------------------------
 liveSettlementTest("J-CGE-verifier-settlement (live): approved verifier runs contained and SEA-Forge accepts the criterion decision bound to attempt+observation", async () => {
   let cell: Awaited<ReturnType<typeof import("./liveSettlement.ts").startLiveCell>> | undefined;
@@ -940,17 +982,27 @@ liveSettlementTest("J-CGE-verifier-settlement (live): approved verifier runs con
     );
     await client.invoke("task.criterion.approve", {
       taskId, requirementSource: "issue:test#215-live",
-      instrument: { identity: "instrument:marker-check", revision: "rev-1", executable: "grep", controlledInputs: ["-q", "Hello", "marker.txt"], materialUnderTest: { identity: "material:marker.txt", revision: "rev-1" } },
+      instrument: { identity: "instrument:marker-check", revision: "rev-1", executable: "python3", controlledInputs: ["-c", 'import sys; sys.exit(0 if open("marker.txt","rb").read()==b"Hello\\n" else 1)'], materialUnderTest: { identity: "material:marker.txt", revision: "rev-1" } },
     });
     await until(
       () => app!.runtime.service.readProjection(OP, { name: "workbench" }).then((r) => r.rows.some((row) => row.key === `task/${taskId}` && (row.value as { approvedCriterion?: { criterionId?: string } }).approvedCriterion?.criterionId === "crit:ac-1")),
       Boolean, "approved criterion folded", 30_000,
     );
     const { runId } = await client.startRun("agent.coding", { sessionId, workspaceId, message: "[[scenario:edit]] change the greeting" } as never, { idempotencyKey: randomUUID(), correlationId: `session:${sessionId}` });
-    await until(() => app!.runtime.service.getRun(OP, { runId }).then((r) => r.status), (s) => s === "waiting", "the edit waits for approval");
-    const wait = (await app!.runtime.service.listContinuations(OP, { runId, status: "OPEN" }))[0]!;
-    await client.invoke("governance.approval.resolve", { approvalId: (wait.condition as { approvalId: string }).approvalId, resolution: "approved" });
-    await until(() => app!.runtime.service.getRun(OP, { runId }).then((r) => r.status), (s) => s === "completed", "the run completes");
+    // #221 bridge: in a bound run the consequential edit's SEA approval is minted and presented
+    // at govern time (the operator act already exists), so the run may complete without ever
+    // parking; if it does park (bridge unavailable), resolve the continuation as before.
+    const runDeadline = Date.now() + 300_000;
+    for (;;) {
+      const status = await app!.runtime.service.getRun(OP, { runId }).then((r) => r.status);
+      if (status === "completed") break;
+      if (status === "waiting") {
+        const wait = (await app!.runtime.service.listContinuations(OP, { runId, status: "OPEN" }))[0];
+        if (wait) await client.invoke("governance.approval.resolve", { approvalId: (wait.condition as { approvalId: string }).approvalId, resolution: "approved" });
+      }
+      if (Date.now() > runDeadline) throw new Error(`run did not complete (status ${status})`);
+      await Bun.sleep(200);
+    }
 
     const statusOf = async () => client!.invoke("settlement.status", { runId }) as Promise<{ operations: Record<string, any>[]; evidence: Record<string, any>[] }>;
     const settled = await until(statusOf, (s) => s.operations.length > 0 && s.operations.every((o) => o.final === true), "criterion settlement recorded", 180_000);
