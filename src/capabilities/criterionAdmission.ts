@@ -41,7 +41,13 @@
 //      The cache is process-local presentation state; a run resumed after restart re-admits at
 //      its start govern only when it re-starts, so a resumed run's later invocations bridge
 //      again only if their start was presented by this process — otherwise they decide plainly
-//      and settlement refuses the criterion closed, never falsely.
+//      and settlement refuses the criterion closed, never falsely. Bindings are retained per
+//      run; when two bound runs overlap in one session their invocations share the session
+//      correlation and the owning run cannot be distinguished from the operation, so
+//      presentation fails closed to a plain decide rather than attributing one run's binding
+//      to another run's operation. Single-binding sessions present exactly as before, and a
+//      cached entry is presented only while the session is still bound to that Task/criterion
+//      (binding-source check; detached sessions evict and decide plainly).
 //
 // No SEA-Forge check is weakened: the approval is a real escalation, resolved by the operator
 // actor, scope-matched by SEA-Forge itself. Fake/offline governance never reaches this class
@@ -89,8 +95,14 @@ export class CriterionAdmissionAuthority extends SeaForgeAuthority {
   readonly #serviceActorId: string;
   /** Approvals this process minted and has not yet presented on a granting decision (retry reuse). */
   readonly #minted = new Set<string>();
-  /** Frozen bindings by governing context, cached when this process presents a bound run.start. */
-  readonly #bindingByContext = new Map<string, AdmissionBinding>();
+  /** Frozen bindings by governing context then invocation (run), cached when this process
+   *  presents a bound run.start. Per-run retention matters when two bound runs overlap in one
+   *  session: capability invocations carry the session correlation, not a run id, so with more
+   *  than one candidate binding the owning run cannot be told apart — presentation then fails
+   *  closed to a plain decide (settlement later refuses the criterion) instead of presenting
+   *  the latest start's binding on another run's operation. Single-binding sessions (the norm)
+   *  present exactly as before. */
+  readonly #bindingByContext = new Map<string, Map<string, AdmissionBinding>>();
   /** Current-binding check for cached entries (set at server composition): resolves the approved
    *  criterion binding parts currently admitted for a correlation, or undefined when the session
    *  is no longer bound to that Task (detached). A cached entry is presented only while this
@@ -166,14 +178,22 @@ export class CriterionAdmissionAuthority extends SeaForgeAuthority {
   }
 
   /** The cached frozen binding for an invocation correlation: exact governing-context match, or
-   *  an expert correlation (`expert:<assignment>:<attempt>`) under its governing context. */
+   *  an expert correlation (`expert:<assignment>:<attempt>`) under its governing context.
+   *  Returns undefined when no binding is cached — or when several runs' bindings match the
+   *  correlation and the owning run cannot be distinguished from the operation (fail-closed:
+   *  the caller decides plainly rather than presenting another run's binding). */
   #bindingForCorrelation(correlationId: string): { readonly key: string; readonly binding: AdmissionBinding } | undefined {
-    const exact = this.#bindingByContext.get(correlationId);
-    if (exact) return { key: correlationId, binding: exact };
-    for (const [context, binding] of this.#bindingByContext) {
-      if (correlationId.startsWith(`${context}:`)) return { key: context, binding };
+    const contexts: string[] = [];
+    if (this.#bindingByContext.has(correlationId)) contexts.push(correlationId);
+    for (const context of this.#bindingByContext.keys()) {
+      if (context !== correlationId && correlationId.startsWith(`${context}:`)) contexts.push(context);
     }
-    return undefined;
+    const candidates: { readonly key: string; readonly binding: AdmissionBinding }[] = [];
+    for (const key of contexts) {
+      for (const binding of this.#bindingByContext.get(key)!.values()) candidates.push({ key, binding });
+    }
+    const distinct = new Map(candidates.map((c) => [c.binding.invocation_id, c]));
+    return distinct.size === 1 ? [...distinct.values()][0] : undefined;
   }
 
   async #decideBoundStart(
@@ -187,8 +207,11 @@ export class CriterionAdmissionAuthority extends SeaForgeAuthority {
       return unknownDecision(`admission_binding_principal_mismatch: binding principal ${supplied.principal} is not the authenticated caller ${this.#serviceActorId}`);
     }
     const subject = `actor:${operation.caller.tenant}/${operation.caller.actor.id}`;
-    // Cache the frozen binding (pre-substitution form) for per-operation presentation (step 4).
-    this.#bindingByContext.set(supplied.governing_context, { ...supplied });
+    // Cache the frozen binding (pre-substitution form) for per-operation presentation (step 4),
+    // retained per run so overlapping same-session starts never overwrite each other.
+    const runsForContext = this.#bindingByContext.get(supplied.governing_context) ?? new Map<string, AdmissionBinding>();
+    runsForContext.set(supplied.invocation_id, { ...supplied });
+    this.#bindingByContext.set(supplied.governing_context, runsForContext);
     const approvalId = (await this.#standingApproval(worldRef, { resourceType: "cognate_action", operationName: "run.start", resourceId: operation.resource, subject }))
       ?? await this.#mint(worldRef, operation);
     // Substitute the SEA-backed approval in place: the governor (and the service behind it)

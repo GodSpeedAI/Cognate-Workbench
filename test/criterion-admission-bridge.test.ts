@@ -326,6 +326,27 @@ describe("#221 bridge: bound run.start mints and presents a SEA-backed approval"
     } finally { await rig.close(); }
   }, 30_000);
 
+  test("overlapping same-session starts: capability presentation fails closed (no cross-run attribution)", async () => {
+    const rig = await bootFake();
+    try {
+      const first = await rig.authority.decide(startOp(binding()), WORLD);
+      expect(first.disposition).toBe("allow");
+      const secondBinding = { ...binding("approval:local2"), invocation_id: "run-2", attempt_id: "attempt-run-2" } as AdmissionBinding;
+      const second = await rig.authority.decide(startOp(secondBinding), WORLD);
+      expect(second.disposition).toBe("allow");
+      // Both runs' bindings are cached under the same session correlation; a consequential
+      // invocation carries no run id, so the bridge cannot tell the owning run apart and must
+      // decide plainly (fake consequential policy escalates) instead of presenting either
+      // run's binding — and in particular never run B's binding on run A's operation.
+      const op = toolEditOp();
+      const decision = await rig.authority.decide(op, WORLD);
+      expect(decision.disposition).toBe("escalate");
+      expect((op as { admissionBinding?: unknown }).admissionBinding).toBeUndefined();
+      const capabilityMints = rig.fake.seen.filter((s) => s.ext?.operation_type === "library_activate" && s.ext?.operation_name === "invoke");
+      expect(capabilityMints).toHaveLength(0);
+    } finally { await rig.close(); }
+  }, 30_000);
+
   test("detached session: cached binding is not presented once the current binding is gone", async () => {
     const rig = await bootFake();
     try {
