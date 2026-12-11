@@ -53,6 +53,15 @@ export interface CutoverPreflightInput {
   readonly settlements?: readonly { readonly operationId: string; readonly workspaceId?: string; readonly final?: boolean }[];
   readonly pendingSxr?: readonly { readonly workspaceId?: string; readonly runId?: string }[];
   readonly settlementInFlight?: { readonly busy?: boolean; readonly currentRunId?: string; readonly workspaceId?: string };
+  /** Required inventory reads that failed (#73 T7): each becomes an `inventory_unavailable`
+   *  hard blocker — a failed read must never masquerade as an empty inventory. */
+  readonly inventoryFailures?: readonly string[];
+  /** Whether the converged replacement writer is actually running on this host (#73 T8).
+   *  `false` hard-blocks; `undefined` (unconfigured constructions) is not checked. */
+  readonly writerActive?: boolean;
+  /** Terminal runs whose consequential operations have no final settlement yet — queued
+   *  settlement work, including operations with no settlement record at all (#73 T18). */
+  readonly queuedSettlements?: readonly { readonly runId: string; readonly operationId: string; readonly workspaceId?: string }[];
 }
 
 export interface CutoverPreflight {
@@ -69,7 +78,10 @@ export interface CutoverPreflight {
   readonly remains: readonly PreflightRemainder[];
 }
 
-const HARD_KINDS = new Set(["non_bubblewrap_world", "dedicated_receipt_mode"]);
+// Hard kinds refuse even with `invalidate:true`: inventory/identity failures cannot be
+// enumerated away (T7/T8), and recorded-or-queued settlement work would be re-offered by the
+// boot sweep under its started-position writer no matter what a cache eviction claims (T10/T18).
+const HARD_KINDS = new Set(["non_bubblewrap_world", "dedicated_receipt_mode", "inventory_unavailable", "settlement_writer_inactive", "nonfinal_settlement", "queued_settlement"]);
 const TERMINAL_TASK = new Set(["ACCEPTED", "OPERATIONALIZED"]);
 const ISSUED_OCCURRENCE = new Set(["reserved", "queued", "issued", "waiting"]);
 
@@ -85,6 +97,12 @@ export function computeCutoverPreflight(input: CutoverPreflightInput): CutoverPr
   }
   if (input.dedicatedReceiptMode) {
     block("dedicated_receipt_mode", "dedicated receipt mode is on (COGNATE_RECEIPT_MODE=dedicated): criterion presentation requires the direct settle transport; no per-workspace override this slice (R4)", ws);
+  }
+  for (const failure of input.inventoryFailures ?? []) {
+    block("inventory_unavailable", `required cutover inventory source failed: ${failure}`, ws);
+  }
+  if (input.writerActive === false) {
+    block("settlement_writer_inactive", "no converged settlement writer is active on this host (configure COGNATE_GOVERNANCE=sea-forge with RealityTrace + host containment): cutover would retire the local settlement route without a replacement (#73 T8)", ws);
   }
 
   const workspaceRunIds = new Set<string>();
@@ -139,6 +157,11 @@ export function computeCutoverPreflight(input: CutoverPreflightInput): CutoverPr
   for (const settlement of input.settlements ?? []) {
     if (settlement.workspaceId === ws && settlement.final !== true) {
       block("nonfinal_settlement", `settlement for operation ${settlement.operationId} is recorded non-final and could be presented under the prior writer`, settlement.operationId);
+    }
+  }
+  for (const queued of input.queuedSettlements ?? []) {
+    if (queued.workspaceId === ws) {
+      block("queued_settlement", `operation ${queued.operationId} of terminal run ${queued.runId} has no final settlement and will be offered under its started-position writer`, queued.operationId);
     }
   }
   for (const pending of input.pendingSxr ?? []) {

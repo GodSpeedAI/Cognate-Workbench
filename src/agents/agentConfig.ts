@@ -148,6 +148,14 @@ export const agentConfigAgent: AgentDefinition = {
       }
       case "workspace.settlement.cutover":
       case "workspace.settlement.paused": {
+        // #73 T1: the boundary contract (drained-or-invalidated preflight, epoch = current+1,
+        // mode transition rules) is enforced by the operator-only capability BEFORE it starts
+        // this recording run as the system principal. A direct agent.config start by any other
+        // principal (operator client, agent) must not record a boundary behind those checks —
+        // the recorded starter identity below is runtime-sealed, not agent-suppliable.
+        if (ctx.actor.kind !== "system") {
+          throw new Error(`agent.config: ${command.kind} may only be recorded by a system recording run started by the validated workspace.settlement capability, not by ${ctx.actor.kind} "${ctx.actor.id}"`);
+        }
         // Second validation gate (the capability already validated): a malformed boundary
         // never becomes durable. The epoch is the writer boundary identity (AC7).
         const { kind, workspaceId, epoch } = command;

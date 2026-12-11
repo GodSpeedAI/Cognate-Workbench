@@ -20,7 +20,7 @@
 // presented or issued and nothing new is recorded (prior records stay readable; a resume at
 // epoch+1 lets the boot sweep re-offer the run converged). One durable CAS claim per
 // workspace+epoch makes this process the epoch's only writer; a loser records nothing (R9).
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import { evidencePacketEnvelope } from "@godspeedai/cognate-realitytrace";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
@@ -34,7 +34,7 @@ import { containedVerifierLauncher } from "./launcher.ts";
 import { containedProvenance, qualifies } from "./producingWorld.ts";
 import { RealityTraceCli, type DeclaredProof, type RealityTraceSettings } from "./realitytrace.ts";
 import { governedSettlement } from "./provenance.ts";
-import { admitSettlementWriter, writerStateAsOf, type SettlementWriterMode } from "./writer.ts";
+import { admitSettlementWriter, CUTOVER_EVENT, writerStateAsOf, type SettlementWriterMode } from "./writer.ts";
 import { admitReceiptSend } from "./receiptAdmission.ts";
 import { requestReceipt, validReceiptOperation, type ReceiptRelaySettings } from "./receiptRelay.ts";
 import type { ProofSourceMode } from "./sweSeed.ts";
@@ -81,9 +81,9 @@ export interface SettlementOptions {
   readonly signingError?: string;
   /** Host capture for provider showings (the sink threaded through provider construction). */
   readonly showingSink?: ShowingSink;
-  /** #222 writer-claim holder identity (R9). Defaults to a digest of the governance endpoint
-   *  (`authority.socketPath` + service actor), so a restarted server re-admits as the same
-   *  writer for its epochs while a distinct writer endpoint loses the CAS. */
+  /** #222 writer-claim holder identity (R9, #73 T13/T15). Defaults to one exclusive
+   *  per-process identity (module-level, independent of the SEA socket path): two processes
+   *  never share it, a restarted process takes over only via the stale-heartbeat lease. */
   readonly writerHolderId?: string;
 }
 
@@ -118,16 +118,21 @@ export async function workspaceWorldId(service: RuntimeService, caller: Caller, 
   return typeof worldId === "string" && worldId ? worldId : undefined;
 }
 
+/** One exclusive writer-holder identity per process (#73 T13/T15): every orchestrator in this
+ *  process shares it (serial chain = one writer), a second process derives its own and loses
+ *  the lease CAS while this heartbeat is fresh. Independent of the SEA socket path, so moving
+ *  the socket never strands a claim behind a dead identity. */
+const PROCESS_WRITER_HOLDER = `process:${randomUUID()}`;
+
 export function createSettlementOrchestrator(options: SettlementOptions) {
   const rt = new RealityTraceCli(options.realitytrace);
   const seaForge = new SeaForgeAuthority({ socketPath: options.authority.socketPath, actor: options.authority.service, ...(options.authority.timeoutMs ? { timeoutMs: options.authority.timeoutMs } : {}) });
   const service = () => options.getService();
   let chain: Promise<unknown> = Promise.resolve();
   let bootSweep: Promise<void> | undefined;
-  // #222: this server's durable writer-claim holder identity (R9) + in-flight snapshot for
-  // cutover preflight. Derived from the governance endpoint by default (stable across this
-  // server's restarts, distinct for a distinct writer endpoint); see `writer.ts`.
-  const holderId = options.writerHolderId ?? `writer:${createHash("sha256").update(`${options.authority.socketPath}|${options.authority.service.actor_id}`).digest("hex").slice(0, 24)}`;
+  // #222/#73: this process's exclusive writer-claim holder identity (see PROCESS_WRITER_HOLDER)
+  // + in-flight snapshot for cutover preflight.
+  const holderId = options.writerHolderId ?? PROCESS_WRITER_HOLDER;
   let activeRunId: string | undefined;
   let activeWorkspaceId: string | undefined;
   let activeCount = 0;
@@ -661,9 +666,30 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
     /** In-flight settlement snapshot for cutover preflight (#222): busy + the run/workspace
      *  currently presenting, so preflight can refuse a switch mid-presentation. */
     snapshot: () => ({ busy: activeCount > 0, currentRunId: activeRunId, workspaceId: activeWorkspaceId }),
-    /** A committed batch may end runs: settle each one. */
+    /** A committed batch may end runs: settle each one. A committed cutover boundary (#73 T14)
+     *  requeues the workspace's ended runs through the same serialized queue, so work paused
+     *  mid-settlement retries on resume without waiting for a restart; final-record checks in
+     *  settleRun keep completed operations skipped (no double effect). */
     onCommitted(events: readonly StoredEvent[]): void {
-      for (const e of events) if (TERMINAL.has(e.eventType) && e.streamId.startsWith("run-")) void enqueue(e.streamId.slice("run-".length));
+      for (const e of events) {
+        if (TERMINAL.has(e.eventType) && e.streamId.startsWith("run-")) void enqueue(e.streamId.slice("run-".length));
+        if (e.eventType === CUTOVER_EVENT) {
+          const workspaceId = obj(e.payload).workspaceId;
+          if (typeof workspaceId !== "string" || !workspaceId || typeof service().listRuns !== "function") continue;
+          void (async () => {
+            try {
+              const runs = await service().listRuns(options.systemCaller, { agent: SETTLED_AGENT });
+              for (const run of runs) {
+                if (run.status !== "completed" && run.status !== "failed" && run.status !== "cancelled") continue;
+                if (obj(run.input).workspaceId !== workspaceId) continue;
+                void enqueue(run.runId);
+              }
+            } catch {
+              // Requeue is best-effort on the commit path; the boot sweep remains the backstop.
+            }
+          })();
+        }
+      }
     },
     /** At boot: every ended agent run is checked; ones already settled return at once. Memoized:
      *  the boot pass runs once, however often sweep()/sweepComplete are read. */

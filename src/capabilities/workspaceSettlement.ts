@@ -25,9 +25,10 @@ import {
   PAUSED_EVENT,
   writerStateAsOf,
   type SettlementWriterMode,
+  type WorkspaceFence,
 } from "../settlement/writer.ts";
 import { computeCutoverPreflight, type CutoverPreflight } from "../workbench/cutoverPreflight.ts";
-import { SETTLEMENT_EVIDENCE, SETTLEMENT_RECORDED } from "../settlement/orchestrator.ts";
+import { CONSEQUENTIAL_CAPABILITIES, SETTLEMENT_EVIDENCE, SETTLEMENT_RECORDED } from "../settlement/orchestrator.ts";
 
 export const SETTLEMENT_CURRENT = "workspace.settlement.current" as const;
 export const SETTLEMENT_PREFLIGHT = "workspace.settlement.preflight" as const;
@@ -52,6 +53,12 @@ export interface SettlementCutoverOptions {
   readonly getSchedules?: () => { read(caller: Caller): Promise<{ state: { schedules: Record<string, { id: string; workspaceId?: string; lifecycle?: string }>; occurrences: Record<string, { id: string; status?: string; intent?: { workspaceId?: string } }> } }> } | undefined;
   /** Notified synchronously after a boundary event commits, so epoch-gated caches evict now. */
   readonly onEpochRecorded?: (workspaceId: string, epoch: number, mode: SettlementWriterMode) => void;
+  /** Admission fence shared with dispatch (#73 T9): cutover/pause hold it from the final
+   *  drain inventory until the boundary commits. */
+  readonly fence?: WorkspaceFence;
+  /** Whether the converged replacement writer is active on this host (#73 T8); evaluated per
+   *  call because the orchestrator is constructed after this component registers. */
+  readonly getWriterActive?: () => boolean;
   readonly semanticRefs?: Readonly<Record<string, SemanticRef | undefined>>;
 }
 
@@ -96,7 +103,18 @@ export function workspaceSettlementComponent(options: SettlementCutoverOptions):
     const executionWorldId = str(row.executionWorldId);
     const writer = writerStateAsOf(events, workspaceId);
 
-    const sessionRows = (await service().readProjection(options.systemCaller, { name: "sessions" }).catch(() => ({ rows: [] as { key: string; value: Json }[] }))).rows;
+    // #73 T7: a failed required inventory read is a hard `inventory_unavailable` blocker,
+    // never an empty list. Successful empty reads still permit cutover.
+    const inventoryFailures: string[] = [];
+    const readRows = async (name: string): Promise<{ key: string; value: Json }[]> => {
+      try {
+        return [...(await service().readProjection(options.systemCaller, { name })).rows];
+      } catch (error) {
+        inventoryFailures.push(`${name} projection: ${error instanceof Error ? error.message : String(error)}`);
+        return [];
+      }
+    };
+    const sessionRows = await readRows("sessions");
     const sessions = sessionRows.map((r) => obj(r.value)).filter((s) => str(s.workspaceId) === workspaceId || str(s.id));
     const sessionWorkspace = new Map<string, string>();
     for (const s of sessionRows.map((r) => obj(r.value))) {
@@ -104,16 +122,28 @@ export function workspaceSettlementComponent(options: SettlementCutoverOptions):
       if (id && ws) sessionWorkspace.set(id, ws);
     }
 
-    const runs = (await service().listRuns(options.systemCaller, {}).catch(() => [])).map((run) => {
+    let runViews: Awaited<ReturnType<RuntimeService["listRuns"]>> = [];
+    try {
+      runViews = await service().listRuns(options.systemCaller, {});
+    } catch (error) {
+      inventoryFailures.push(`listRuns: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    const runs = runViews.map((run) => {
       const input = obj(run.input);
       const correlationSession = run.correlationId?.startsWith("session:") ? run.correlationId.slice("session:".length) : undefined;
       const ws = str(input.workspaceId) ?? (correlationSession ? sessionWorkspace.get(correlationSession) : undefined) ?? (str(input.sessionId) ? sessionWorkspace.get(str(input.sessionId)!) : undefined);
       return { runId: run.runId, status: run.status, ...(ws ? { workspaceId: ws } : {}) };
     });
 
-    const continuations = (await service().listContinuations(options.systemCaller, { status: "OPEN" }).catch(() => [])).map((c) => ({ id: c.id, runId: c.runId, status: c.status }));
+    let continuationViews: Awaited<ReturnType<RuntimeService["listContinuations"]>> = [];
+    try {
+      continuationViews = await service().listContinuations(options.systemCaller, { status: "OPEN" });
+    } catch (error) {
+      inventoryFailures.push(`listContinuations: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    const continuations = continuationViews.map((c) => ({ id: c.id, runId: c.runId, status: c.status }));
 
-    const wbRows = (await service().readProjection(options.systemCaller, { name: "workbench" }).catch(() => ({ rows: [] as { key: string; value: Json }[] }))).rows;
+    const wbRows = await readRows("workbench");
     const tasks: { id: string; workspaceId?: string; status?: string }[] = [];
     const workflows: { id: string; workspaceId?: string; nodeStatuses?: Record<string, string> }[] = [];
     const steer: { id?: string; sessionId?: string; workspaceId?: string }[] = [];
@@ -133,8 +163,27 @@ export function workspaceSettlementComponent(options: SettlementCutoverOptions):
 
     const settlementsByOp = new Map<string, { operationId: string; workspaceId?: string; final?: boolean }>();
     const evidenceByRun = new Map<string, { workspaceId?: string; runId?: string; pending: boolean }>();
+    // #73 T18: queued settlement work — terminal coding runs whose consequential operations
+    // have no final settlement record yet (including none at all). Derived from the log the
+    // same way the orchestrator selects runs, so preflight sees work before its first record.
+    const runWorkspace = new Map<string, string>();
+    const terminalRuns = new Set<string>();
+    const opsByRun = new Map<string, string[]>();
+    const TERMINAL_EVENTS = new Set(["run.completed", "run.failed", "run.cancelled"]);
     for (const e of events) {
       const p = obj(e.payload);
+      const meta = obj(e.metadata);
+      if (e.eventType === "run.started" && e.runId && meta.agent === "agent.coding") {
+        const ws = str(obj(p.input).workspaceId);
+        if (ws) runWorkspace.set(e.runId, ws);
+      } else if (e.eventType === "run.invocation" && e.runId) {
+        const authority = obj(obj(meta.decision).authority);
+        if (meta.ok === true && CONSEQUENTIAL_CAPABILITIES.has(String(meta.capability)) && typeof authority.operationId === "string") {
+          opsByRun.set(e.runId, [...(opsByRun.get(e.runId) ?? []), authority.operationId]);
+        }
+      } else if (TERMINAL_EVENTS.has(e.eventType) && e.runId) {
+        terminalRuns.add(e.runId);
+      }
       if (e.eventType === SETTLEMENT_RECORDED) {
         const op = str(p.operationId); const ws = str(p.workspaceId);
         if (op) settlementsByOp.set(`${ws ?? ""}:${op}`, { operationId: op, ...(ws ? { workspaceId: ws } : {}), final: p.final === true });
@@ -142,6 +191,14 @@ export function workspaceSettlementComponent(options: SettlementCutoverOptions):
         const runId = str(p.runId); const ws = str(p.workspaceId);
         const pending = obj(p.sxr).status === "pending";
         if (runId) evidenceByRun.set(runId, { ...(ws ? { workspaceId: ws } : {}), runId, pending });
+      }
+    }
+    const finalOperationIds = new Set([...settlementsByOp.values()].filter((s) => s.final === true).map((s) => s.operationId));
+    const queuedSettlements: { runId: string; operationId: string; workspaceId?: string }[] = [];
+    for (const runId of terminalRuns) {
+      const ws = runWorkspace.get(runId);
+      for (const operationId of opsByRun.get(runId) ?? []) {
+        if (!finalOperationIds.has(operationId)) queuedSettlements.push({ runId, operationId, ...(ws ? { workspaceId: ws } : {}) });
       }
     }
 
@@ -154,7 +211,8 @@ export function workspaceSettlementComponent(options: SettlementCutoverOptions):
         schedules = Object.values(state.schedules).map((s) => ({ id: s.id, ...(s.workspaceId ? { workspaceId: s.workspaceId } : {}), ...(s.lifecycle ? { lifecycle: s.lifecycle } : {}) }));
         scheduleOccurrences = Object.values(state.occurrences).map((o) => ({ id: o.id, ...(o.intent?.workspaceId ? { workspaceId: o.intent.workspaceId } : {}), ...(o.status ? { status: o.status } : {}) }));
       }
-    } catch {
+    } catch (error) {
+      inventoryFailures.push(`schedules: ${error instanceof Error ? error.message : String(error)}`);
       schedules = []; scheduleOccurrences = [];
     }
 
@@ -177,6 +235,9 @@ export function workspaceSettlementComponent(options: SettlementCutoverOptions):
       settlements: [...settlementsByOp.values()],
       pendingSxr: [...evidenceByRun.values()].filter((e) => e.pending).map((e) => ({ ...(e.workspaceId ? { workspaceId: e.workspaceId } : {}), ...(e.runId ? { runId: e.runId } : {}) })),
       settlementInFlight: options.getSettlementSnapshot?.() ?? { busy: false },
+      inventoryFailures,
+      writerActive: options.getWriterActive?.(),
+      queuedSettlements,
     });
   }
 
@@ -244,6 +305,11 @@ export function workspaceSettlementComponent(options: SettlementCutoverOptions):
         const invalidate = v.invalidate === true;
         if (v.invalidate !== undefined && typeof v.invalidate !== "boolean") throw new Error(`${SETTLEMENT_CUTOVER}: invalidate must be a boolean`);
         const expectedEpoch = parseExpectedEpoch(raw, SETTLEMENT_CUTOVER);
+        // #73 T9: hold the workspace admission fence from the drain inventory until the
+        // boundary commits, so no bound/coding start enters under the old mode mid-cutover
+        // (the bridge refuses starts while the fence is held; brief and fail-closed).
+        const releaseFence = options.fence ? await options.fence.acquire(workspaceId) : undefined;
+        try {
         const events = await collectEvents();
         const current = writerStateAsOf(events, workspaceId);
         if (expectedEpoch !== undefined && expectedEpoch !== current.epoch) {
@@ -269,12 +335,17 @@ export function workspaceSettlementComponent(options: SettlementCutoverOptions):
           writerEpoch: epoch,
           invalidatedBlockers: invalidate ? preflight.blockers.map((b) => b.kind) : [],
         } as unknown as Json;
+        } finally {
+          releaseFence?.();
+        }
       });
 
       fiber.provide(pauseContract, async (raw, ctx: HandlerContext) => {
         await requireOperator(ctx, SETTLEMENT_PAUSE);
         const workspaceId = parseWorkspaceId(raw, SETTLEMENT_PAUSE);
         const expectedEpoch = parseExpectedEpoch(raw, SETTLEMENT_PAUSE);
+        const releaseFence = options.fence ? await options.fence.acquire(workspaceId) : undefined;
+        try {
         const events = await collectEvents();
         const current = writerStateAsOf(events, workspaceId);
         if (expectedEpoch !== undefined && expectedEpoch !== current.epoch) {
@@ -290,6 +361,9 @@ export function workspaceSettlementComponent(options: SettlementCutoverOptions):
         await recordBoundary(PAUSED_EVENT, workspaceId, epoch);
         options.onEpochRecorded?.(workspaceId, epoch, "paused");
         return { ok: true, workspaceId, settlementWriter: "paused", writerEpoch: epoch } as unknown as Json;
+        } finally {
+          releaseFence?.();
+        }
       });
     },
   };

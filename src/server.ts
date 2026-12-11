@@ -137,7 +137,7 @@ import { PluginRegistry } from "./components/pluginRegistry.ts";
 import { observationCapabilityComponent, observationOutboxFor, wireObservations, defaultSxrBin, type ObservationWiring } from "./observations.ts";
 import { workspaceManageComponent } from "./capabilities/workspaceManage.ts";
 import { workspaceSettlementComponent } from "./capabilities/workspaceSettlement.ts";
-import { CUTOVER_EVENT, PAUSED_EVENT, writerStateFromRow } from "./settlement/writer.ts";
+import { CUTOVER_EVENT, PAUSED_EVENT, createWorkspaceFence, writerEventEstablishes, writerStateFromRow } from "./settlement/writer.ts";
 import { workbenchComponent, WORKBENCH_CAPABILITY_IDS } from "./capabilities/workbench.ts";
 import { workbenchProjection } from "./projections/workbench.ts";
 import { ProviderRegistry } from "./components/providerRegistry.ts";
@@ -333,6 +333,10 @@ export interface ServerOptions {
   readonly runOwnership?: "single-process" | "multi-process";
   /** Test hook: extra lower-trust mediators placed under Sentinel in `risk.assess`. */
   readonly extraMediators?: readonly MediatorSpec[];
+  /** #222/#73 fixture seam: assert the converged replacement writer is active for cutover
+   *  preflight in hosts that boot without a settlement orchestrator (fake-seam tests only;
+   *  production leaves it unset and readiness follows orchestrator construction). */
+  readonly writerActiveForTest?: boolean;
   /** Test seam (capability runtime T2): fault/observation points inside the dispatcher. Never set in production. */
   readonly capabilityRuntimeHooks?: CapabilityRuntimeHooks;
   /** Operator-authored execution-posture records (design 6.2): per world, the weaker enforcement
@@ -1367,6 +1371,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   // capability's synchronous callback), so the admission bridge's epoch/mode sources answer
   // from memory instead of scanning the log per decision.
   const workspaceWriterEpochs = new Map<string, number>();
+  const workspaceFence = createWorkspaceFence();
   const workspaceWriterModes = new Map<string, string>();
   let settlementOrchestrator: ReturnType<typeof createSettlementOrchestrator> | undefined;
   // Execution worlds: where a workspace's files live and its commands run. Local today; other
@@ -1625,7 +1630,14 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
         getBridgeSnapshot: () => externalAuthority?.client instanceof CriterionAdmissionAuthority ? externalAuthority.client.cutoverSnapshot() : { cachedBindings: [], minted: [] },
         getSettlementSnapshot: () => settlementOrchestrator?.snapshot() ?? { busy: false },
         getSchedules: () => schedules,
+        fence: workspaceFence,
+        getWriterActive: () => settlementOrchestrator !== undefined || options.writerActiveForTest === true,
         onEpochRecorded: (workspaceId, epoch, mode) => {
+          // #73 T11: never let a delayed callback overwrite a newer committed boundary.
+          // Strictly-older callbacks skip entirely (the newer boundary's invalidation already
+          // evicted everything below it); an equal-epoch callback (commit listener already
+          // applied this boundary) still invalidates below-epoch bridge entries.
+          if (epoch < (workspaceWriterEpochs.get(workspaceId) ?? 0)) return;
           workspaceWriterEpochs.set(workspaceId, epoch);
           workspaceWriterModes.set(workspaceId, mode);
           if (externalAuthority?.client instanceof CriterionAdmissionAuthority) externalAuthority.client.invalidateWorkspace(workspaceId, epoch);
@@ -1826,6 +1838,9 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       const row = rows.find((r) => r.key === `record/${workspaceId}` || r.key.endsWith(`/record/${workspaceId}`))?.value;
       return writerStateFromRow(row).mode;
     });
+    // #73 T9: fence source for the admission bridge (bound starts by workspace, plain coding
+    // starts while any fence is held).
+    externalAuthority.client.setFenceSource((workspaceId) => workspaceId ? workspaceFence.isHeld(workspaceId) : workspaceFence.anyHeld());
   }
 
   // Seed `knownWorkspaceIds` from the persisted projection (survives restart).
@@ -1871,6 +1886,9 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     runtime.store.onCommitted((events) => {
       for (const e of events) {
         if (e.eventType !== CUTOVER_EVENT && e.eventType !== PAUSED_EVENT) continue;
+        // #73 T12: only establishing boundary events move the live maps — the same standing
+        // decision the workspaces projection applies (claim never establishes).
+        if (!writerEventEstablishes(e)) continue;
         const p = e.payload as { workspaceId?: unknown; epoch?: unknown };
         if (typeof p.workspaceId !== "string" || typeof p.epoch !== "number") continue;
         const current = workspaceWriterEpochs.get(p.workspaceId) ?? 0;

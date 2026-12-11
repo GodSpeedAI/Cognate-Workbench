@@ -304,7 +304,16 @@ export function cognitiveComponent(options: CognitiveOptions): Component {
         const caseWorkspace = typeof evs.find((e) => e.eventType === CASE_EVENTS.opened && e.payload.caseId === i.caseId)?.payload.workspaceId === "string"
           ? (evs.find((e) => e.eventType === CASE_EVENTS.opened && e.payload.caseId === i.caseId)?.payload.workspaceId as string)
           : undefined;
-        const workspaceId = i.workspaceId ?? caseWorkspace;
+        // #73 T2: the case's recorded binding wins. A supplied id must be a non-empty string
+        // and must not conflict with the binding — otherwise a converged case could be settled
+        // locally by naming some other (legacy) workspace, or skip the guard with "".
+        if (i.workspaceId !== undefined && (typeof i.workspaceId !== "string" || !i.workspaceId)) {
+          throw new Error("world.settle refused: workspaceId must be a non-empty string when supplied");
+        }
+        if (caseWorkspace && i.workspaceId && i.workspaceId !== caseWorkspace) {
+          throw new Error(`world.settle refused: supplied workspaceId ${i.workspaceId} conflicts with the case's recorded workspace ${caseWorkspace}`);
+        }
+        const workspaceId = caseWorkspace ?? i.workspaceId;
         if (workspaceId) {
           const writer = writerStateAsOf(evs, workspaceId);
           if (writer.mode !== "legacy") {

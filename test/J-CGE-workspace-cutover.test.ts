@@ -23,6 +23,8 @@ import { workspacesProjection } from "../src/projections/workspaces.ts";
 import { PROJECTION_REGISTRY } from "../src/server.ts";
 import {
   admitSettlementWriter,
+  createWorkspaceFence,
+  writerEventEstablishes,
   writerStateAsOf,
   writerStateFromRow,
   CUTOVER_EVENT,
@@ -165,6 +167,85 @@ describe("#222 CAS settlement-writer claim (R9)", () => {
     const { service } = fakeService(false);
     expect(await admitSettlementWriter(service, {} as never, "ws-1", 1, "holder-a")).toBe(true);
   });
+
+  // #73 coherent claim lifecycle (T13/T15/T16): exclusive per-process holder + heartbeat lease.
+  // Fresh competitor loses; stale holder is taken over (restart recovery, socket-independent);
+  // transient storage failures retry; ambiguous writes verify ownership by re-read.
+  test("lease: fresh competitor denied, stale holder taken over, same holder refreshes", async () => {
+    const { service } = fakeService();
+    let t = 0;
+    const opts = { ttlMs: 1000, now: () => t, sleep: async () => {} };
+    expect(await admitSettlementWriter(service, {} as never, "ws-1", 1, "holder-a", opts)).toBe(true);
+    t = 500;
+    expect(await admitSettlementWriter(service, {} as never, "ws-1", 1, "holder-b", opts)).toBe(false);
+    expect(await admitSettlementWriter(service, {} as never, "ws-1", 1, "holder-a", opts)).toBe(true); // refresh at t=500
+    t = 1200; // 700ms after refresh: still fresh
+    expect(await admitSettlementWriter(service, {} as never, "ws-1", 1, "holder-b", opts)).toBe(false);
+    t = 1601; // >1000ms after last holder-a heartbeat: stale, takeover
+    expect(await admitSettlementWriter(service, {} as never, "ws-1", 1, "holder-b", opts)).toBe(true);
+    expect(await admitSettlementWriter(service, {} as never, "ws-1", 1, "holder-a", opts)).toBe(false);
+  }, 30_000);
+
+  test("transient storage failure retries instead of reading as a lost claim (T16)", async () => {
+    const states = new Map<string, { version: number; state: unknown }>();
+    let readFailures = 1;
+    const service = {
+      readSharedState: async (_c: unknown, { threadId }: { threadId: string }) => {
+        if (readFailures > 0) { readFailures--; throw new Error("transient storage unavailable"); }
+        return states.get(threadId) ?? { version: 0, state: {} };
+      },
+      updateSharedState: async (_c: unknown, r: { threadId: string; expectedVersion?: number; update: { snapshot: unknown } }) => {
+        const cur = states.get(r.threadId);
+        if ((cur?.version ?? 0) !== (r.expectedVersion ?? 0)) throw new Error("failed_precondition");
+        states.set(r.threadId, { version: (cur?.version ?? 0) + 1, state: r.update.snapshot });
+        return { state: r.update.snapshot, version: (cur?.version ?? 0) + 1 };
+      },
+    };
+    expect(await admitSettlementWriter(service as never, {} as never, "ws-1", 1, "holder-a", { sleep: async () => {} })).toBe(true);
+  }, 30_000);
+
+  test("ambiguous write verifies ownership by re-read (T16)", async () => {
+    const states = new Map<string, { version: number; state: unknown }>();
+    let threw = false;
+    const service = {
+      readSharedState: async (_c: unknown, { threadId }: { threadId: string }) => states.get(threadId) ?? { version: 0, state: {} },
+      updateSharedState: async (_c: unknown, r: { threadId: string; update: { snapshot: unknown } }) => {
+        states.set(r.threadId, { version: 1, state: r.update.snapshot });
+        if (!threw) { threw = true; throw new Error("response lost after commit"); }
+        return { state: r.update.snapshot, version: 1 };
+      },
+    };
+    expect(await admitSettlementWriter(service as never, {} as never, "ws-1", 1, "holder-a", { sleep: async () => {} })).toBe(true);
+  }, 30_000);
+
+  test("writerEventEstablishes: claim/undefined standing on real-shaped metadata never establishes (T12)", () => {
+    const ev = (metadata: unknown) => ({ eventType: CUTOVER_EVENT, position: 1, payload: { workspaceId: "ws-1", epoch: 1 }, metadata }) as never;
+    expect(writerEventEstablishes(ev({ standing: "decision" }))).toBe(true);
+    expect(writerEventEstablishes(ev({ standing: "enforcement" }))).toBe(true);
+    expect(writerEventEstablishes(ev({ standing: "legacy" }))).toBe(true);
+    expect(writerEventEstablishes(ev({ standing: "claim" }))).toBe(false);
+    expect(writerEventEstablishes(ev({}))).toBe(false);
+    expect(writerEventEstablishes(ev(undefined))).toBe(true); // metadata-free fake seam
+    const claimed = [{ eventType: CUTOVER_EVENT, position: 1, payload: { workspaceId: "ws-1", epoch: 1 }, metadata: { standing: "claim" } }] as never;
+    expect(writerStateAsOf(claimed, "ws-1")).toEqual({ mode: "legacy", epoch: 0 });
+  });
+
+  test("workspace fence serialises per workspace and reports held state (T9)", async () => {
+    const fence = createWorkspaceFence();
+    const release1 = await fence.acquire("ws-1");
+    expect(fence.isHeld("ws-1")).toBe(true);
+    expect(fence.isHeld("ws-2")).toBe(false);
+    expect(fence.anyHeld()).toBe(true);
+    let secondAcquired = false;
+    const pending = fence.acquire("ws-1").then((release) => { secondAcquired = true; return release; });
+    await Bun.sleep(20);
+    expect(secondAcquired).toBe(false);
+    release1();
+    const release2 = await pending;
+    expect(secondAcquired).toBe(true);
+    release2();
+    expect(fence.anyHeld()).toBe(false);
+  });
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -227,6 +308,24 @@ describe("#222 cutover preflight enumeration", () => {
     // Foreign-workspace and terminal entries never block.
     expect(out.blockers.filter((b) => JSON.stringify(b).includes("ws-2") || JSON.stringify(b).includes("run-done"))).toEqual([]);
     expect(kinds).not.toContain("non_bubblewrap_world");
+    // #73 T10: a recorded non-final settlement is pending issuance authority — NOT invalidatable.
+    expect(out.hardBlockers.map((b) => b.kind)).toContain("nonfinal_settlement");
+  });
+
+  test("#73 T7/T8/T18: inventory failure, inactive writer, and queued settlement work are hard blockers", () => {
+    const inventory = computeCutoverPreflight({ ...base, inventoryFailures: ["listRuns: storage unavailable"] });
+    expect(inventory.hardBlockers).toContainEqual(expect.objectContaining({ kind: "inventory_unavailable", reason: expect.stringContaining("listRuns") }));
+    expect(inventory.eligible).toBe(false);
+    const inactive = computeCutoverPreflight({ ...base, writerActive: false });
+    expect(inactive.hardBlockers.map((b) => b.kind)).toContain("settlement_writer_inactive");
+    expect(inactive.hardBlockers[0]!.reason).toContain("COGNATE_GOVERNANCE");
+    const queued = computeCutoverPreflight({
+      ...base,
+      queuedSettlements: [{ runId: "run-queued", operationId: "op-queued", workspaceId: "ws-1" }, { runId: "run-other", operationId: "op-other", workspaceId: "ws-2" }],
+    });
+    expect(queued.blockers).toEqual([expect.objectContaining({ kind: "queued_settlement", id: "op-queued" })]);
+    expect(queued.hardBlockers.map((b) => b.kind)).toContain("queued_settlement");
+    expect(queued.eligible).toBe(false);
   });
 });
 
@@ -256,7 +355,7 @@ const bridgeToolOp = (): GovernedOperation => ({
   request: { operation: "invoke", actor: { id: "wb-agent", kind: "agent" } as never, tenant: "local", scopeId: "run-1", capability: { id: "tool.edit", version: "1.0.0" }, providerId: "test", correlationId: "session:s-1" },
 });
 
-async function bootBridgeFake(opts: { denyFirstPresent?: boolean } = {}) {
+async function bootBridgeFake(opts: { denyFirstPresent?: boolean; onBridgeMint?: () => void } = {}) {
   const dir = await mkdtemp(join(tmpdir(), "cge222-bridge-"));
   const socketPath = join(dir, "sea.sock");
   const standings = new Map<string, Record<string, unknown>>();
@@ -305,7 +404,7 @@ async function bootBridgeFake(opts: { denyFirstPresent?: boolean } = {}) {
           return;
         }
         const isMint = p.operation_type === "library_activate";
-        if (isMint) bridgeMints++;
+        if (isMint) { bridgeMints++; opts.onBridgeMint?.(); }
         const consequential = p.operation_kind === "capability" && p.resource_id === "tool.edit";
         if (isMint || consequential) {
           const approvalId = `apr-${p.operation_id}`;
@@ -372,6 +471,88 @@ describe("#222 bridge epoch invalidation (R7/R10)", () => {
       expect(second.disposition).toBe("allow");
       expect(rig.mints()).toBe(mintsAfterFirst + 1); // fresh mint, stale standing approval not reused
       expect(second.criterionBinding?.approval_ref).toMatch(/^apr-op-/);
+    } finally { await rig.close(); }
+  }, 30_000);
+
+  test("#73 T3: a failing epoch source refuses the bound start — no cache, no mint, never a usable failure epoch", async () => {
+    const rig = await bootBridgeFake();
+    try {
+      rig.authority.setEpochSource(async () => { throw new Error("projection read failed"); });
+      rig.authority.setWriterModeSource(async () => "legacy");
+      const decision = await rig.authority.decide(bridgeStartOp(bridgeBinding()), BRIDGE_WORLD);
+      expect(decision.disposition).toBe("unknown");
+      expect(rig.mints()).toBe(0);
+      expect(rig.authority.cutoverSnapshot().cachedBindings).toEqual([]);
+    } finally { await rig.close(); }
+  }, 30_000);
+
+  test("#73 T4: pause landing during the mint wait rechecks before presentation — start refused, no binding mutated", async () => {
+    let mode = "legacy";
+    const rig = await bootBridgeFake({ onBridgeMint: () => { mode = "paused"; } });
+    try {
+      rig.authority.setEpochSource(async () => 0);
+      rig.authority.setWriterModeSource(async () => mode);
+      const op = bridgeStartOp(bridgeBinding());
+      const decision = await rig.authority.decide(op, BRIDGE_WORLD);
+      expect(decision.disposition).toBe("unknown");
+      expect(decision.reason).toContain("paused");
+      expect((op as { admissionBinding: AdmissionBinding }).admissionBinding.approval_ref).toBe("approval:local1");
+    } finally { await rig.close(); }
+  }, 30_000);
+
+  test("#73 T5: epoch moving during a capability mint rechecks — binding never presented from the old epoch", async () => {
+    let epoch = 0;
+    let mintCount = 0;
+    const rig = await bootBridgeFake({
+      onBridgeMint: () => { mintCount++; if (mintCount === 2) epoch = 1; },
+    });
+    try {
+      rig.authority.setEpochSource(async () => epoch);
+      rig.authority.setWriterModeSource(async () => "legacy");
+      const start = await rig.authority.decide(bridgeStartOp(bridgeBinding()), BRIDGE_WORLD);
+      expect(start.disposition).toBe("allow");
+      const op = bridgeToolOp();
+      const decision = await rig.authority.decide(op, BRIDGE_WORLD);
+      // The capability mint flipped the epoch mid-flight: presentation must be refused and the
+      // operation decided plainly (fake consequential policy escalates), binding never attached.
+      expect(decision.disposition).toBe("escalate");
+      expect((op as { admissionBinding?: unknown }).admissionBinding).toBeUndefined();
+      expect(mintCount).toBe(2);
+    } finally { await rig.close(); }
+  }, 30_000);
+
+  test("#73 T6: standing approvals match by (workspace, epoch) — workspace A's mint is never reused for B", async () => {
+    const rig = await bootBridgeFake({ denyFirstPresent: true });
+    try {
+      rig.authority.setEpochSource(async () => 1);
+      rig.authority.setWriterModeSource(async () => "legacy");
+      const first = await rig.authority.decide(bridgeStartOp(bridgeBinding()), BRIDGE_WORLD);
+      expect(first.disposition).toBe("deny"); // mint retained, unpresented
+      expect(rig.mints()).toBe(1);
+      const bindingB = { ...bridgeBinding("approval:localB"), workspace: { owner: "cognate-workbench", kind: "workspace", identity: "workspace:ws-2", revision: "rev-1" }, invocation_id: "run-2", attempt_id: "attempt-run-2" } as AdmissionBinding;
+      const second = await rig.authority.decide(bridgeStartOp(bindingB), BRIDGE_WORLD);
+      expect(second.disposition).toBe("allow");
+      expect(rig.mints()).toBe(2); // fresh mint for B; A's epoch-1 standing approval not reused
+    } finally { await rig.close(); }
+  }, 30_000);
+
+  test("#73 T9 bridge fence: bound and plain coding starts refuse closed while a cutover fence is held", async () => {
+    const rig = await bootBridgeFake();
+    try {
+      rig.authority.setEpochSource(async () => 0);
+      rig.authority.setWriterModeSource(async () => "legacy");
+      rig.authority.setFenceSource(() => true);
+      const bound = await rig.authority.decide(bridgeStartOp(bridgeBinding()), BRIDGE_WORLD);
+      expect(bound.disposition).toBe("unknown");
+      expect(bound.reason).toContain("fence");
+      const plainOp: GovernedOperation = {
+        kind: "action", action: "run.start",
+        caller: { actor: { id: "operator", kind: "user" }, tenant: "local" } as never,
+        resource: "agent.coding",
+      };
+      const plain = await rig.authority.decide(plainOp, BRIDGE_WORLD);
+      expect(plain.disposition).toBe("unknown");
+      expect(rig.mints()).toBe(0);
     } finally { await rig.close(); }
   }, 30_000);
 
@@ -552,6 +733,11 @@ async function setupOrchRig(opts: { mode?: ModeScript; withBinding?: boolean; se
         yield e;
       }
     })(),
+    listRuns: async (_c: unknown, q: { agent?: string } = {}) => [...log].filter((e) => e.eventType === "run.started" && (q.agent === undefined || (e.metadata as { agent?: string })?.agent === q.agent)).map((e) => ({
+      runId: e.runId, agent: (e.metadata as { agent?: string })?.agent,
+      status: log.some((x) => x.runId === e.runId && (x.eventType === "run.completed" || x.eventType === "run.failed" || x.eventType === "run.cancelled")) ? "completed" : "running",
+      input: (e.payload as { input?: unknown }).input,
+    })),
     readProjection: async (_c: unknown, q: { name: string }) => q.name === "workspaces"
       ? { rows: [{ key: `record/${workspaceId}`, value: { root: wsRoot, executionWorldId: "contained-test" } }] }
       : { rows: [] },
@@ -585,6 +771,7 @@ async function setupOrchRig(opts: { mode?: ModeScript; withBinding?: boolean; se
   const orchestrator = makeOrchestrator();
   return {
     dir, runId, workspaceId, orchestrator, makeOrchestrator, recorded, execCalls, seaSeen, service, log,
+    pushEvent: (eventType: string, payload: unknown) => log.push(ev(eventType, payload)),
     settlements: () => recorded.filter((r) => r.type === SETTLEMENT_RECORDED),
     close: async () => { server.stop(true); await rm(dir, { recursive: true, force: true }); },
   };
@@ -793,7 +980,7 @@ async function allEventList(app: AppServer) {
 describe("#222 boot journeys: cutover capability, preflight, pause/resume, restart durability", () => {
   test("happy path: preflight clean -> cutover epoch1 -> pause epoch2 -> resume epoch3; duplicates refuse; restart preserves", async () => {
     await withTempHome(async (home) => {
-      const { app, client } = await bootApp(home);
+      const { app, client } = await bootApp(home, { writerActiveForTest: true });
       const { startServer } = await import("../src/server.ts");
       const { createClient } = await import("@godspeedai/cognate-client");
       const { connectTransport, devToken } = await import("@godspeedai/cognate-protocol-connect-bun");
@@ -848,7 +1035,7 @@ describe("#222 boot journeys: cutover capability, preflight, pause/resume, resta
 
   test("preflight blockers refuse with zero effects; invalidate overrides soft blockers only; local worlds hard-refuse (R3)", async () => {
     await withTempHome(async (home) => {
-      const { app, client } = await bootApp(home);
+      const { app, client } = await bootApp(home, { writerActiveForTest: true });
       try {
         const ws = await seedBubblewrapWorkspace(app, home, "blocked");
         // Seed a non-final settlement for the workspace through the recording seam.
@@ -858,15 +1045,26 @@ describe("#222 boot journeys: cutover capability, preflight, pause/resume, resta
           idempotencyKey: randomUUID(),
         });
         await waitUntil("non-final settlement visible", async () => (await allEventList(app)).some((e) => e.eventType === SETTLEMENT_RECORDED && (e.payload as { operationId?: string }).operationId === "op-open") ? true : undefined);
-        const pre = (await inv(client, "workspace.settlement.preflight", { workspaceId: ws.workspaceId })) as { eligible: boolean; blockers: { kind: string }[] };
+        const pre = (await inv(client, "workspace.settlement.preflight", { workspaceId: ws.workspaceId })) as { eligible: boolean; blockers: { kind: string }[]; hardBlockers: { kind: string }[] };
         expect(pre.eligible).toBe(false);
         expect(pre.blockers.map((b) => b.kind)).toContain("nonfinal_settlement");
+        // #73 T10: pending settlement authority is NOT invalidated by a cache eviction — the
+        // sweep would re-offer it under its started-position writer. Hard blocker.
+        expect(pre.hardBlockers.map((b) => b.kind)).toContain("nonfinal_settlement");
 
         await expect(inv(client, "workspace.settlement.cutover", { workspaceId: ws.workspaceId })).rejects.toThrow(/nonfinal_settlement/);
+        await expect(inv(client, "workspace.settlement.cutover", { workspaceId: ws.workspaceId, invalidate: true })).rejects.toThrow(/nonfinal_settlement/);
         let cutovers = (await allEventList(app)).filter((e) => e.eventType === CUTOVER_EVENT && (e.payload as { workspaceId?: string }).workspaceId === ws.workspaceId);
         expect(cutovers).toHaveLength(0); // zero effects on refusal
 
-        const cut = (await inv(client, "workspace.settlement.cutover", { workspaceId: ws.workspaceId, invalidate: true })) as Record<string, unknown>;
+        // Finalise the operation durably: the blocker clears and cutover proceeds unforced.
+        await app.runtime.service.startRun(SYSTEM, {
+          agent: "agent.config",
+          input: { kind: "workbench.recorded", events: [{ type: "workbench.settlement.recorded", payload: { runId: "r-open", workspaceId: ws.workspaceId, operationId: "op-open", capability: "tool.edit", status: "settled", final: true, settlementScope: "governed" } }] } as never,
+          idempotencyKey: randomUUID(),
+        });
+        await waitUntil("final settlement visible", async () => (await allEventList(app)).some((e) => e.eventType === SETTLEMENT_RECORDED && (e.payload as { operationId?: string; final?: boolean }).operationId === "op-open" && (e.payload as { final?: boolean }).final === true) ? true : undefined);
+        const cut = (await inv(client, "workspace.settlement.cutover", { workspaceId: ws.workspaceId })) as Record<string, unknown>;
         expect(cut).toMatchObject({ settlementWriter: "converged", writerEpoch: 1 });
 
         // R3: a plain local workspace is hard-ineligible even with invalidate.
@@ -887,7 +1085,7 @@ describe("#222 boot journeys: cutover capability, preflight, pause/resume, resta
 
   test("R1: world.settle is refused in a converged workspace and unchanged in a legacy one", async () => {
     await withTempHome(async (home) => {
-      const { app, client } = await bootApp(home);
+      const { app, client } = await bootApp(home, { writerActiveForTest: true });
       try {
         const conv = await seedBubblewrapWorkspace(app, home, "convws");
         const leg = await seedBubblewrapWorkspace(app, home, "legws");
@@ -908,6 +1106,10 @@ describe("#222 boot journeys: cutover capability, preflight, pause/resume, resta
 
         const convHash = await settleableCase("C-conv", conv.workspaceId);
         await expect(inv(client, "world.settle", { caseId: "C-conv", candidateHash: convHash, workspaceId: conv.workspaceId })).rejects.toThrow(/converged settlement writer/);
+        // #73 T2: the recorded case binding wins — naming a legacy workspace cannot bypass R1,
+        // and an empty supplied id is refused outright instead of skipping the guard.
+        await expect(inv(client, "world.settle", { caseId: "C-conv", candidateHash: convHash, workspaceId: leg.workspaceId })).rejects.toThrow(/conflicts with the case/);
+        await expect(inv(client, "world.settle", { caseId: "C-conv", candidateHash: convHash, workspaceId: "" })).rejects.toThrow(/non-empty/);
         let settled = (await allEventList(app)).filter((e) => e.eventType === "world.settled" && (e.payload as { caseId?: string }).caseId === "C-conv");
         expect(settled).toHaveLength(0);
 
@@ -924,7 +1126,7 @@ describe("#222 boot journeys: cutover capability, preflight, pause/resume, resta
 
   test("R2 dispositions survive cutover: plain accept still refuses without a settled row; override accept still works", async () => {
     await withTempHome(async (home) => {
-      const { app, client } = await bootApp(home);
+      const { app, client } = await bootApp(home, { writerActiveForTest: true });
       try {
         const { createTask, fullContract, waitForRow } = await import("./wb-helpers.ts");
         const ws = await seedBubblewrapWorkspace(app, home, "dispws");
@@ -957,4 +1159,63 @@ describe("#222 boot journeys: cutover capability, preflight, pause/resume, resta
       }
     });
   }, 120_000);
+});
+
+// ---------------------------------------------------------------------------------------------
+// H. #73 CodeRabbit follow-ups: T1 direct recording gate, T8 writer readiness, T14 resume requeue.
+// ---------------------------------------------------------------------------------------------
+describe("#73 follow-up behaviours", () => {
+  test("T1: a direct operator agent.config start cannot record a settlement boundary", async () => {
+    await withTempHome(async (home) => {
+      const { app, client } = await bootApp(home, { writerActiveForTest: true });
+      try {
+        const ws = await seedBubblewrapWorkspace(app, home, "direct");
+        const { runId } = await client.startRun("agent.config", { kind: "workspace.settlement.cutover", workspaceId: ws.workspaceId, epoch: 1 } as never, { idempotencyKey: randomUUID() });
+        const run = await waitUntil("direct boundary run fails", async () => {
+          const r = await app.runtime.service.getRun(LOCAL_OPERATOR, { runId });
+          return r.status === "failed" || r.status === "cancelled" ? r : undefined;
+        }, 20_000);
+        expect(run.status).toBe("failed");
+        const events = await allEventList(app);
+        expect(events.filter((e) => e.eventType === CUTOVER_EVENT)).toHaveLength(0);
+        const current = (await inv(client, "workspace.settlement.current", { workspaceId: ws.workspaceId })) as Record<string, unknown>;
+        expect(current).toMatchObject({ settlementWriter: "legacy", writerEpoch: 0 });
+      } finally {
+        await app.stop();
+      }
+    });
+  }, 60_000);
+
+  test("T8: without an active replacement writer, preflight hard-blocks and cutover refuses (status still reads)", async () => {
+    await withTempHome(async (home) => {
+      const { app, client } = await bootApp(home); // no writerActiveForTest, no orchestrator
+      try {
+        const ws = await seedBubblewrapWorkspace(app, home, "nowriter");
+        const pre = (await inv(client, "workspace.settlement.preflight", { workspaceId: ws.workspaceId })) as { hardBlockers: { kind: string }[] };
+        expect(pre.hardBlockers.map((b) => b.kind)).toContain("settlement_writer_inactive");
+        await expect(inv(client, "workspace.settlement.cutover", { workspaceId: ws.workspaceId, invalidate: true })).rejects.toThrow(/settlement_writer_inactive/);
+        const current = (await inv(client, "workspace.settlement.current", { workspaceId: ws.workspaceId })) as Record<string, unknown>;
+        expect(current).toMatchObject({ settlementWriter: "legacy", writerEpoch: 0 });
+        expect((await allEventList(app)).filter((e) => e.eventType === CUTOVER_EVENT)).toHaveLength(0);
+      } finally {
+        await app.stop();
+      }
+    });
+  }, 60_000);
+
+  test("T14: a cutover (resume) commit requeues paused settlement work through the serialized queue", async () => {
+    const rig = await setupOrchRig({ mode: "paused-before" });
+    try {
+      await rig.orchestrator.settleRun(rig.runId);
+      expect(rig.settlements()).toEqual([]);
+      expect(rig.seaSeen).toEqual([]);
+      // Resume commits: boundary event lands, orchestrator.onCommitted requeues the run.
+      rig.pushEvent(CUTOVER_EVENT, { workspaceId: rig.workspaceId, epoch: 3 });
+      rig.orchestrator.onCommitted([{ eventType: CUTOVER_EVENT, payload: { workspaceId: rig.workspaceId, epoch: 3 }, streamId: "x", position: 999 } as never]);
+      await waitUntil("resumed settlement recorded", async () => (rig.settlements().length === 2 ? true : undefined), 20_000);
+      for (const r of rig.settlements()) {
+        expect(r.payload).toMatchObject({ settlementWriter: "converged", writerEpoch: 3, criterionBasis: "sea-decision", status: "settled" });
+      }
+    } finally { await rig.close(); }
+  }, 60_000);
 });

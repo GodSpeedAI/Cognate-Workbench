@@ -398,6 +398,7 @@ function GovernanceSettlementWriter({ workspaceId }: { readonly workspaceId: str
     setCurrent(undefined);
     setPreflight(undefined);
     setError(undefined);
+    setInvalidate(false);
   }, [workspaceId]);
 
   useEffect(() => {
@@ -435,6 +436,9 @@ function GovernanceSettlementWriter({ workspaceId }: { readonly workspaceId: str
     setError(undefined);
     try {
       await client.invoke(capability, (capability === "workspace.settlement.cutover" ? { workspaceId, invalidate } : { workspaceId }) as never);
+      // #73 T17: invalidation consent is one-shot — clear it so a later Pause→Resume cannot
+      // silently re-send a stale invalidate:true against fresh blockers.
+      setInvalidate(false);
       setRevision((r) => r + 1);
       setPreflight(undefined);
     } catch (e) {
