@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Run the live authority and settlement suites as a REQUIRED run: COGNATE_REQUIRE_SEA_STACK=1 turns any would-be skip into a failure
+# Run the live authority and settlement suites (incl. the #221 criterion journeys: probe, S1, B2
+# AC2/AC3 and the Lane C browser legs, which write .tmp/cge221-manifests/* run-evidence manifests)
+# as a REQUIRED run: COGNATE_REQUIRE_SEA_STACK=1 turns any would-be skip into a failure
 # (test/support/bwrapGate.ts), and this script additionally asserts ZERO skips, at least the expected number of passing tests per file,
 # and that each suite's journey test is named in the output as passing. One `bun test` process per file (they share a PostgreSQL store
 # and a real network namespace). Needs the binaries (scripts/setup-sea-stack.sh), COGNATE_BWRAP_TEST_ATTESTATION and COGNATE_POSTGRES_URL.
@@ -9,6 +11,10 @@ suites=(
   "test/J-SEA-FORGE-AUTHORITY.test.ts:1:J-SEA-FORGE-AUTHORITY"
   "test/J-SW01-SETTLEMENT.test.ts:1:J-SW01-SETTLEMENT"
   "test/J-SW02-PROOF-CONTRACT.test.ts:1:J-SW02-PROOF-CONTRACT"
+  "test/J-CGE-verifier-settlement.test.ts:25:J-CGE-verifier-settlement (live)"
+  "test/J-CGE-221-live-journey.test.ts:4:#221 S1 (live)"
+  "test/J-CGE-221-missing-showing-scope.test.ts:2:#221 AC2 (live)"
+  "test/E2E-cge221-journeys.test.ts:2:#221 Lane C (live, browser)"
 )
 export COGNATE_BWRAP_TESTS=1 COGNATE_REQUIRE_BWRAP=1 COGNATE_REQUIRE_SEA_STACK=1
 mkdir -p .tmp/authority-settlement
