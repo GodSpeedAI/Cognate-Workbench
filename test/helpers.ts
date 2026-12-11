@@ -222,7 +222,14 @@ export interface MockModel {
  * process per test keeps `sequenceIndex` counters (the `retry` scenario) at zero.
  */
 export async function bootAimock(): Promise<MockModel> {
-  const proc = Bun.spawn([resolveLlmockBin(), "-f", AIMOCK_FIXTURES, "-p", "0", "--validate-on-load", "--log-level", "info"], {
+  // The llmock bin's shebang is `#!/usr/bin/env node`; on a bun-only worker (the remote-build
+  // Oracle host has no node) that spawn dies instantly with empty stdout. Fall back to running
+  // aimock's cli with this bun binary — identical when node exists, as on a dev host.
+  const llmockBin = resolveLlmockBin();
+  const aimockCommand = Bun.which("node")
+    ? [llmockBin, "-f", AIMOCK_FIXTURES, "-p", "0", "--validate-on-load", "--log-level", "info"]
+    : [process.execPath, fileURLToPath(new URL("../node_modules/@copilotkit/aimock/dist/cli.js", import.meta.url)), "-f", AIMOCK_FIXTURES, "-p", "0", "--validate-on-load", "--log-level", "info"];
+  const proc = Bun.spawn(aimockCommand, {
     stdout: "pipe",
     stderr: "pipe",
   });

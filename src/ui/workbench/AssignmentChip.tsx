@@ -48,7 +48,8 @@ interface View {
 interface BindingRow {
   readonly sessionId: string;
   readonly assignmentId: string;
-  readonly runId: string;
+  /** Absent on a delegate-first admitted row (#226): admitted, but no run has started yet. */
+  readonly runId?: string;
 }
 
 export interface AssignmentChipProps {
@@ -200,7 +201,9 @@ export function AssignmentChip({ sessionId, mode, preset, state, onHandedOff }: 
         aria-expanded={open}
         aria-label={`Assignment: ${label}`}
         title={binding
-          ? "The case assignment handed to this conversation. Interrupt, resume and report spend here — its own agent never can."
+          ? binding.runId
+            ? "The case assignment handed to this conversation. Interrupt, resume and report spend here — its own agent never can."
+            : "A verified case assignment admitted to this conversation (#226 delegate-first); its run has not started yet."
           : "No case assignment is handed to this conversation. Hand off an approved one to run its Brief under its budget."}
         onClick={() => setOpen((v) => !v)}
       >
@@ -224,7 +227,7 @@ export function AssignmentChip({ sessionId, mode, preset, state, onHandedOff }: 
                 type="button"
                 role="menuitem"
                 disabled={busy || !live || view?.status === "interrupted"}
-                onClick={() => void control("assignment.interrupt", { runId: binding.runId, reason: INTERRUPT_REASON, token: crypto.randomUUID() })}
+                onClick={() => void control("assignment.interrupt", { runId: binding.runId ?? "", reason: INTERRUPT_REASON, token: crypto.randomUUID() })}
               >
                 <span className="ctx-menu-check" />
                 <span>Interrupt</span>
@@ -233,7 +236,7 @@ export function AssignmentChip({ sessionId, mode, preset, state, onHandedOff }: 
                 type="button"
                 role="menuitem"
                 disabled={busy || view?.status !== "interrupted"}
-                onClick={() => void control("assignment.resume", { runId: binding.runId, token: crypto.randomUUID() })}
+                onClick={() => void control("assignment.resume", { runId: binding.runId ?? "", token: crypto.randomUUID() })}
               >
                 <span className="ctx-menu-check" />
                 <span>Resume</span>
@@ -244,7 +247,7 @@ export function AssignmentChip({ sessionId, mode, preset, state, onHandedOff }: 
                   type="button"
                   role="menuitem"
                   disabled={busy || !live}
-                  onClick={() => void control("assignment.spend", { runId: binding.runId, currency: entry.currency, amount: 1, token: crypto.randomUUID() })}
+                  onClick={() => void control("assignment.spend", { runId: binding.runId ?? "", currency: entry.currency, amount: 1, token: crypto.randomUUID() })}
                 >
                   <span className="ctx-menu-check" />
                   <span>Report 1 {entry.unit} of {entry.currency} spent</span>

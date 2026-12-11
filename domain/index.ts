@@ -350,6 +350,7 @@ export function bindSessionPin(domain: Domain) {
 export const CASE_ASSIGNMENT_ANCHORS: readonly (readonly [string, string])[] = [
   ["session.caseAssignment.candidates", "CaseAssignment"],
   ["session.caseAssignment.handoff", "CaseAssignment"],
+  ["session.caseAssignment.admit", "CaseAssignment"],
   ["assignment.view", "CaseAssignment"],
   ["assignment.interrupt", "CaseAssignment"],
   ["assignment.resume", "CaseAssignment"],

@@ -466,6 +466,11 @@ const GRANTED_CAPABILITIES = [
   "session.task.bind",
   "session.caseAssignment.candidates",
   "session.caseAssignment.handoff",
+  // #226 delegate-first admit: granted to agent principals as well as the operator (it is NOT in
+  // OPERATOR_ONLY_POLICY_IDS) because the delegate itself admits its own assignment; the handler
+  // is the fine-grained gate (direct client act only, delegate == caller provider-enforced, the
+  // operator naming the delegate it admits for).
+  "session.caseAssignment.admit",
   "assignment.view",
   "assignment.interrupt",
   "assignment.resume",
@@ -637,6 +642,9 @@ export function buildPolicy(): Policy {
 export const ESTABLISHING_PRODUCERS: Readonly<Record<string, readonly string[]>> = {
   // Session bindings and governing context — recorded by validated capabilities through `agent.config`.
   "session.task.bound": ["agent.config"],
+  // #226 delegate-first admission: recorded only by `session.caseAssignment.admit` after SEA
+  // verification succeeds, through the same recording seam as the task binding above.
+  "session.assignment.bound": ["agent.config"],
   // Session lifecycle progress — minted by the recording/turn agents themselves (draft creation,
   // turn start, message completion, operator archive/rename/pin through the recording run). Declared
   // establishing so their folds (the `sessions` projection) establish under enforcement; without a row
@@ -932,7 +940,8 @@ export const PROJECTION_REGISTRY: readonly { readonly projection: Projection; re
     "workbench.task.criterion.approved",
     "world.settled",
   ], { policyDigest: establishingPolicyDigest() }), public: true },
-  { projection: withEstablishmentAuthority(sessionAssignmentBindingsProjection, ["run.started"]), public: true },
+  // #226: the handed-off run's `run.started` plus the delegate-first admission event establish this fold.
+  { projection: withEstablishmentAuthority(sessionAssignmentBindingsProjection, ["run.started", "session.assignment.bound"], { policyDigest: establishingPolicyDigest() }), public: true },
   { projection: withEstablishmentAuthority(sessionHarnessBindingsProjection, ["session.harness.bound", "harness.session.recorded"]), public: true },
   { projection: withEstablishmentAuthority(taskCheckoutBindingsProjection, ["workbench.checkout.bound", "workbench.checkout.removed"]), public: true },
   { projection: withEstablishmentAuthority(plansProjection, ["plan.mode.changed", "plan.review.requested", "plan.review.decided", "plan.todos.updated"]), public: true },
@@ -1477,6 +1486,11 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     },
   };
   const seaAssignmentAdmission = resolveSeaAssignmentAdmission(options, process.env, projectionReaders);
+  // #226 delegate-first admission needs the RAW provider: verification precedes any admitted
+  // state, so the turn-adapted wrapper above (whose lookup requires that state) would refuse
+  // its own genesis. Stateless per read, so resolving it separately is safe; an explicit
+  // instance resolves to itself here and to its wrapped form above.
+  const seaAssignmentAdmissionRaw = resolveSeaAssignmentAdmission(options, process.env);
   const runtime: Runtime = await createRuntime({
     store,
     // SLP: producer authority over events. Every agent-origin append is decided by the policy above before it is
@@ -1590,7 +1604,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       sessionArchiveComponent({ getService, systemCaller: SYSTEM_CALLER, semanticRef: t11["session.setArchived"], onArchived: (sessionId, archived) => (archived ? previewService.stopForOwner({ sessionId }) : Promise.resolve([])) }),
       sessionRenameComponent({ getService, systemCaller: SYSTEM_CALLER, semanticRef: t11["session.rename"] }),
       sessionPinComponent({ getService, systemCaller: SYSTEM_CALLER, semanticRef: pinRefs["session.setPinned"] }),
-      sessionCaseAssignmentComponent({ getService, systemCaller: SYSTEM_CALLER, handoffSource: options.handoffSource, candidatesRef: caseAssignmentRefs["session.caseAssignment.candidates"], handoffRef: caseAssignmentRefs["session.caseAssignment.handoff"] }),
+      sessionCaseAssignmentComponent({ getService, systemCaller: SYSTEM_CALLER, handoffSource: options.handoffSource, seaAssignmentAdmission: seaAssignmentAdmissionRaw, candidatesRef: caseAssignmentRefs["session.caseAssignment.candidates"], handoffRef: caseAssignmentRefs["session.caseAssignment.handoff"], admitRef: caseAssignmentRefs["session.caseAssignment.admit"] }),
       assignmentControlsComponent({ getAssignments: () => runtime.assignments, refs: caseAssignmentRefs }),
       configPathComponent({ home, getService, systemCaller: SYSTEM_CALLER, semanticRef: t11["config.path"] }),
       secretsBackendDescribeComponent({ describe: () => secretsBackend, semanticRef: t11["secrets.backend.describe"] }),
