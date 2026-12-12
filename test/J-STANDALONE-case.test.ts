@@ -19,7 +19,11 @@ test("ordinary case work remains available without Gauntlet escalation", async (
       }) as { criterionHash: string };
       expect(result.criterionHash).toMatch(/^[0-9a-f]{64}$/);
       await client.invoke("affordance.field", { caseId: "STANDALONE-1" });
-      await expect(client.invoke("case.escalate", {})).rejects.toThrow(/no eligible provider for case\.escalate/i);
+      // SEA-Forge#145: case.escalate is now a governed WB capability (operator-only, ceiling +
+      // gauntlet-native frozen reference required). Ordinary work above is unaffected; an
+      // unadorned escalate still refuses before any reservation, spawn or escalations dir.
+      await expect(client.invoke("case.escalate", {})).rejects.toThrow(/caseId/);
+      await expect(client.invoke("case.escalate", { caseId: "STANDALONE-1", requestId: "req-standalone" })).rejects.toThrow(/workspacePath/);
       expect(existsSync(join(home, "escalations"))).toBe(false);
     } finally {
       try {
