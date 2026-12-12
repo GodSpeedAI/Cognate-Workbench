@@ -80,14 +80,13 @@ export async function stageShareTree(repo: string, share: string, bunTarget: str
   const web = join(share, "dist", "web");
   await mkdir(web, { recursive: true });
   await writeFile(join(web, "app.js"), await bundle(entryPath));
-  await writeFile(join(web, "phone.js"), await bundle(join(repo, "src/ui/mobile/entry.tsx")));
 
   // 2. Stylesheets: Astryx comes from its SDK package, the rest from the checkout.
   const [astryx, theme] = stylesheetPaths();
   await copyInto(astryx!, join(web, "astryx.css"));
   await copyInto(theme!, join(web, "theme.css"));
   const cssFiles = [
-    "src/ui/app.css", "src/ui/mobile/mobile.css", "src/ui/experts/experts.css", "src/ui/inspector/inspector.css",
+    "src/ui/app.css", "src/ui/experts/experts.css", "src/ui/inspector/inspector.css",
     ...["base", "contract", "tasks", "review", "skills", "workflow", "automation", "cockpit"].map((n) => `src/ui/workbench/${n}.css`),
   ];
   for (const f of cssFiles) await copyInto(join(repo, f), join(share, f));

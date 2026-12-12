@@ -250,15 +250,6 @@ export const MoreIcon = (props: IconProps) =>
     props,
   );
 
-export const PhoneIcon = (props: IconProps) =>
-  base(
-    <>
-      <rect x="4.5" y="1.5" width="7" height="13" rx="1.5" />
-      <path d="M7 12.5h2" />
-    </>,
-    props,
-  );
-
 export const XIcon = (props: IconProps) => base(<path d="M4 4l8 8M12 4l-8 8" />, props);
 
 /** Globe: the shared browser surface (J-BROWSER-session). */

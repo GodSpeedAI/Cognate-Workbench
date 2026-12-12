@@ -12,8 +12,7 @@ import type { Policy } from "@godspeedai/cognate-kernel-api";
 import { ServiceError, type AssignmentAdmission, type Caller, type RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { createRlmAgent, createRlmComponent, createRlmRegistry, createRuntime, type RlmProviderRegistration } from "@godspeedai/cognate-runtime-bun";
 import { authorizeAssignmentAction } from "./assignments/assignmentBinding.ts";
-import { detectLegacyPg0, sqlitePathFor, storeConfigForHome } from "./store.ts";
-import { openCheckpointStore } from "./remote/checkpoints.ts";
+import { detectLegacyPg0, storeConfigForHome } from "./store.ts";
 import { EXECUTION_POSTURE_ENV, parseExecutionPosture, postureRegistry, type ExecutionPosture } from "./executionPosture.ts";
 import type { ActionPolicy, Runtime } from "@godspeedai/cognate-runtime-bun";
 import { devTokenAuthenticator, seaAssignmentAdmission, ENV_SEA_ASSIGNMENT_ACTOR, ENV_SEA_ASSIGNMENT_SEMANTIC_REF, ENV_SEA_ASSIGNMENT_SOCKET, type SeaAdmissionOptions } from "@godspeedai/cognate-protocol-connect-bun";
@@ -90,8 +89,6 @@ import { secretPutComponent } from "./capabilities/secretPut.ts";
 import { identityAdminComponent } from "./capabilities/identityAdmin.ts";
 import { connectHorizonComponent } from "./capabilities/connectHorizon.ts";
 import { aggregateContainedRegistry, CONTAINMENT_THREAD, reconcileContainmentAtBoot } from "./capabilities/aggregateContainment.ts";
-import { MobileRemote, remoteSettingsFromEnv, hardened as remoteHardened } from "./remote/mobile.ts";
-import { buildPhoneAssets } from "./remote/assets.ts";
 import { ageExpiredSessions, createSessionAuthenticator, ensureIdentity, issueSession, OPERATOR_SESSION_TTL_MS, supersedeBootSessions, BOOT_SESSION_CAUSE, IDENTITY_THREAD } from "./auth/identity.ts";
 import { sessionHistoryComponent } from "./capabilities/sessionHistory.ts";
 import { sessionCreateComponent } from "./capabilities/sessionCreate.ts";
@@ -797,7 +794,6 @@ export const ESTABLISHING_PRODUCERS: Readonly<Record<string, readonly string[]>>
   // the settlement capability through the same recording run. Without these rows they
   // stamped `claim` and no authoritative fold could consume them.
   "workbench.proof.declared": ["agent.config"],
-  "workbench.remote.state": ["agent.config"],
   "workbench.review.decided": ["agent.config"],
   "workbench.settlement.evidence": ["agent.config"],
   "workbench.settlement.recorded": ["agent.config"],
@@ -830,7 +826,6 @@ export const ESTABLISHING_PRODUCERS: Readonly<Record<string, readonly string[]>>
   "capability.repoint_failed": ["agent.config"],
   "session.activation": ["agent.config"],
   "workbench.capability_runtime.remediation_verified": ["agent.config"],
-  "workbench.remote.error": ["agent.config"],
   // Capability lifecycle, the grant ledger and safe mode. Written through the recording run in this tree (and by the
   // lifecycle recorder, which stamps `enforcement` itself). The design gives these families to the system recorder;
   // the recording run is that recorder here, so it gets the row and an agent run still gets nothing.
@@ -1051,8 +1046,6 @@ export const PROJECTION_REGISTRY: readonly { readonly projection: Projection; re
     "workbench.preview.registered",
     "workbench.preview.stopped",
     "workbench.protection.blocked",
-    "workbench.remote.error",
-    "workbench.remote.state",
     "workbench.review.decided",
     "workbench.review.requested",
     "workbench.safemode.boot_attempted",
@@ -1166,7 +1159,6 @@ import { CognateProvider } from "@godspeedai/cognate-react";
 import { connectTransport } from "@godspeedai/cognate-protocol-connect-bun";
 import { createRemoteRuntimeService } from "@godspeedai/cognate-protocol-connect";
 import { App } from "../src/ui/App.tsx";
-import { setRemoteFetch } from "../src/ui/remoteFetch.ts";
 import { setBootToken } from "../src/ui/bootToken.ts";
 import { setPublicBasePath } from "../src/ui/publicBasePath.ts";
 import { coalesceProjectionReads } from "../src/ui/coalesceReads.ts";
@@ -1184,8 +1176,6 @@ const client = createClient({ service, caller });
 client.terminalError.subscribe((error) => {
   if (error) console.error("[cognate-workbench] event stream ended terminally:", error.code, error.message);
 });
-// Mobile remote control: the desktop's own loopback calls to /remote/* carry this boot session bearer.
-setRemoteFetch((path, init) => fetch(path, { ...init, headers: { ...(init?.headers as Record<string, string> | undefined), authorization: "Bearer " + authToken } }));
 // Surfaces that cannot set headers on their transport (websockets) present the same bearer as
 // their first message; the server resolves it against the durable session ledger like any request.
 setBootToken(authToken);
@@ -2192,39 +2182,10 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     if (existsSync(file)) cssParts.push(await Bun.file(file).text());
   }
   const appCss = cssParts.join("\n");
-  // Mobile remote control: off until the desktop enables it (`/remote/start`). Its phone bundle is built
-  // from its own entry on first use, so the desktop bundle never reaches a phone.
-  // A failed build is not cached: the rejection clears the cache, so the next request retries.
-  let phoneAssets: ReturnType<typeof buildPhoneAssets> | undefined;
-  const remote = new MobileRemote({
-    service: governedService,
-    system: SYSTEM_CALLER,
-    operatorIdentityId: operatorIdentity.id,
-    record: (events) => recordWorkbenchEvents(runtime.service, SYSTEM_CALLER, events),
-    // #153 AC(h): phone stream checkpoints + request outcomes persist in workbench.sqlite
-    // (WB-owned tables, 24h bounded TTL) regardless of the Cognate event-store backend.
-    checkpoints: openCheckpointStore(sqlitePathFor(home)),
-    assets: () => {
-      if (!phoneAssets) {
-        const building = buildPhoneAssets(appCss);
-        phoneAssets = building;
-        building.catch(() => { if (phoneAssets === building) phoneAssets = undefined; });
-      }
-      return phoneAssets;
-    },
-  }, remoteSettingsFromEnv(process.env));
-  // Desktop control: the boot session bearer only (never the phone's cookie, never loopback trust alone).
-  const remoteControl = async (request: Request, path: string): Promise<Response> => {
-    const caller = await authenticate(request.headers);
-    if (!caller) return Response.json({ error: "unauthenticated" }, { status: 401, headers: remoteHardened() });
-    const post = request.method === "POST";
-    const status = path === "/remote/status" && !post ? await remote.status()
-      : path === "/remote/start" && post ? await remote.start()
-      : path === "/remote/refresh" && post ? await remote.refresh()
-      : path === "/remote/stop" && post ? await remote.stop()
-      : undefined;
-    return status ? Response.json(status, { headers: remoteHardened() }) : new Response("not found", { status: 404, headers: remoteHardened() });
-  };
+  // #141 S6: the MobileRemote phone listener and its `/remote/*` desktop control routes are
+  // retired. Phone access arrives only as ordinary Workbench browser sessions through
+  // Horizon's authenticated `/workbench` proxy (operator-role); there is no WB-side phone
+  // endpoint, pairing surface, or second listener on any port.
 
   if(options.enableScheduleEvaluation!==false)await scheduleEvaluator.start(LOCAL_OPERATOR.tenant);
   // T8 deployment hardening: every response carries the browser hardening headers (the Connect
@@ -2306,7 +2267,6 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       }
       // The bundle is rebuilt at every boot, so the browser must never hold one across restarts —
       // no-store keeps a stale UI (with stale handlers) from surviving a harness restart.
-      if (url.pathname.startsWith("/remote/")) return remoteControl(request, url.pathname);
       if (url.pathname === "/app.js") return new Response(bundleJs, { headers: hardened({ "content-type": "text/javascript", "cache-control": "no-store" }) });
       if (url.pathname === "/astryx.css" && cssPaths[0]) return new Response(Bun.file(cssPaths[0]), { headers: hardened() });
       if (url.pathname === "/theme.css" && cssPaths[1]) return new Response(Bun.file(cssPaths[1]), { headers: hardened() });
@@ -2358,7 +2318,6 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       await harnessHost.shutdown();
       await rlmSpawnPort?.dispose();
       eventsController.abort();
-      await remote.close();
       await scheduleEvaluator.stop();
       await expertBridge.stop();
       observations?.stop();
