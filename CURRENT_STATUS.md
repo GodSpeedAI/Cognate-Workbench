@@ -1,6 +1,6 @@
 # Current status
 
-**Status revision:** 119
+**Status revision:** 120
 
 **Stage:** SEA-Forge#145: PR#78 CodeRabbit review fixes — atomic claim, shared admission fence, durable dispatch/checkpoint (lane cwb-145, branch ticket/145-wb-gauntlet)
 
@@ -34,7 +34,3 @@
 - src/experts/service.ts + types.ts (recordGauntletSpend expert-ledger destination)
 - src/server.ts (boot sweep after service publish + Experts seed)
 - test/J-CASE-ESCALATE-gauntlet.test.ts (28 tests)
-
-**Spec:** SEA-Forge#145 (parent #135/#158), lane notes cge-145-gauntlet.md §§0-9 + coordinator rulings R1-R8; PR#78 review threads 1-20
-
-**Plan:** .agents/plans/20261015_remaining-debt-tranches.plan.yaml (unchanged; ticket-scoped lane)

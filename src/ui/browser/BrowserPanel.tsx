@@ -7,6 +7,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useCognate, useProjection } from "@godspeedai/cognate-react";
 import { bootToken } from "../bootToken.ts";
+import { wsStreamUrl } from "../publicBasePath.ts";
 import { ExternalLinkIcon, XIcon } from "../icons.tsx";
 import type { BrowserRow } from "../../workbench/state.ts";
 import { mapViewportPoint } from "./viewportMath.ts";
@@ -102,7 +103,7 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
     const canvas = canvasRef.current;
     const token = bootToken();
     if (!canvas || !token) return;
-    const ws = new WebSocket(`${location.origin.replace(/^http/, "ws")}/browser/stream?session=${activeId}`);
+    const ws = new WebSocket(wsStreamUrl(`/browser/stream?session=${activeId}`));
     ws.binaryType = "arraybuffer";
     const context = canvas.getContext("2d");
     ws.addEventListener("open", () => {

@@ -11,7 +11,7 @@ import { defaultHome, packaged, resourcePath } from "./resources.ts";
 import { pg0Info, pg0Sha256, prepareBundledDatabase, readRecord, bundledInstanceName, stopBundledDatabase } from "./pg0Launch.ts";
 import { detectLegacyPg0, isPg0OptIn, setBundledDatabaseUrl, sqlitePathFor } from "./store.ts";
 import { describeSecretBackend } from "./secrets.ts";
-import { parseDevAuth, startServer } from "./server.ts";
+import { parseDevAuth, parsePublicBasePath, PUBLIC_BASE_PATH_ENV, startServer } from "./server.ts";
 import { EXECUTION_POSTURE_ENV } from "./executionPosture.ts";
 import { findAppBrowser, launchAppWindow, openDefaultBrowser } from "./desktopWindow.ts";
 import packageJson from "../package.json";
@@ -158,6 +158,7 @@ async function start(): Promise<Running> {
   process.once("SIGTERM", () => void shutdown("SIGTERM"));
   process.once("SIGINT", () => void shutdown("SIGINT"));
   console.log(`[cognate-workbench] listening on ${app.url} (home: ${home})`);
+  if (app.publicBasePath) console.log(`[cognate-workbench] public base path: ${app.publicBasePath} (browser URLs carry the prefix; this server still serves root paths on loopback behind the Horizon proxy)`);
   console.log(`[cognate-workbench] auth: durable session posture (browser entry holds this boot's revocable session); dev auth is ${parseDevAuth(process.env.COGNATE_DEV_AUTH) ? "ARMED (test/dev only)" : "off"}`);
   if (app.executionPosture === "contained") {
     console.log(`[cognate-workbench] execution: contained — agent commands and writes run only in Linux-contained or explicitly connected remote workspaces; local workspaces are read-only to agents (${EXECUTION_POSTURE_ENV}=uncontained-local to opt out)`);
@@ -346,6 +347,8 @@ async function doctor(): Promise<number> {
 
   // Posture and integrations.
   add("authentication", `durable operator session; dev auth ${parseDevAuth(process.env.COGNATE_DEV_AUTH) ? "ARMED (test/dev only)" : "off"}`);
+  const basePath = (() => { try { return parsePublicBasePath(process.env[PUBLIC_BASE_PATH_ENV]); } catch { return undefined; } })();
+  add("public base path", basePath === undefined ? `invalid ${PUBLIC_BASE_PATH_ENV} (server start refuses)` : basePath || "(root — direct loopback access)", basePath !== undefined);
   const posture = process.env[EXECUTION_POSTURE_ENV] ?? "contained";
   add("execution posture", posture === "uncontained-local" ? "UNCONTAINED LOCAL (opt-in)" : "contained (default)", posture !== "uncontained-local");
   const bwrap = Bun.which("bwrap");
@@ -390,6 +393,8 @@ Environment (see docs/reference/configuration.md):
   COGNATE_WORKBENCH_HOME    per-user data home (default: XDG / Application Support / LocalAppData)
   COGNATE_POSTGRES_URL      use an external PostgreSQL instead of the default SQLite store
   COGNATE_PG0_OPT_IN        set to 1 to opt in to legacy pg0 PostgreSQL instead of SQLite
+  COGNATE_PUBLIC_BASE_PATH  public mount prefix for browser URLs when behind Horizon's
+                            /workbench proxy (e.g. /workbench); unset = root (direct loopback)
 `;
 
 export async function main(argv: readonly string[]): Promise<number> {

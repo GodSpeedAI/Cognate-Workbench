@@ -3558,18 +3558,6 @@ input::placeholder, textarea::placeholder {
   cursor: pointer;
 }
 
-/* Mobile remote control (desktop dialog and sidebar indicator). */
-.remote-indicator { display: flex; align-items: center; gap: 6px; margin: 4px 8px 6px; font-size: 12px; color: var(--cg-text-muted); }
-.remote-dialog { max-width: 440px; }
-.remote-qr { width: 220px; max-width: 100%; margin: 12px auto; background: #fff; padding: 8px; border-radius: var(--cg-radius-md); }
-.remote-qr svg { display: block; width: 100%; height: auto; }
-.remote-link { display: flex; gap: 8px; align-items: center; }
-.remote-link input { flex: 1; min-width: 0; font: 13px/1.3 var(--cg-font-mono); padding: 8px; border: 1px solid var(--cg-border); border-radius: var(--cg-radius-sm); background: var(--cg-surface-sunken); color: var(--cg-text); }
-.remote-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
-.remote-actions button { min-height: 36px; padding: 0 12px; border-radius: var(--cg-radius-md); border: 1px solid var(--cg-border-strong); background: var(--cg-surface-raised); color: var(--cg-text); cursor: pointer; }
-.remote-actions .primary-action { background: var(--cg-accent-interactive); color: var(--cg-accent-interactive-contrast); border-color: transparent; font-weight: 600; }
-.remote-actions .danger-action { color: var(--cg-danger); }
-.remote-muted { color: var(--cg-text-muted); font-size: 13px; }
 
 /* =====================================================================================
  * T1a shell: dialog header, Settings page, command palette, toasts, kbd hints, controls
@@ -5256,17 +5244,6 @@ body.is-col-resizing .resize-handle:active::after {
 .first-run-dialog, .first-run-wide { scroll-padding-top: 0; }
 @media (max-width: 640px) { .first-run-dialog .fr-head { top: -16px; margin: -16px -16px 0; padding: 16px 16px 10px; } }
 
-/* Remote access diagnostics */
-.remote-diag { border-top: 1px solid var(--cg-border); margin-top: 6px; padding-top: 10px; display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; }
-.remote-diag h3 { margin: 0; font-size: 13px; }
-.remote-diag dl { display: grid; grid-template-columns: max-content 1fr; gap: 3px 12px; margin: 0; }
-.remote-diag dt { color: var(--cg-text-muted); }
-.remote-diag dd { margin: 0; overflow-wrap: anywhere; }
-.remote-diag-events-title { margin: 4px 0 0; color: var(--cg-text-muted); }
-.remote-diag-events { list-style: none; margin: 0; padding: 0; max-height: 96px; overflow-y: auto; font-family: var(--cg-font-mono, monospace); font-size: 11.5px; }
-.remote-diag-events time { color: var(--cg-text-faint); }
-.remote-diag button { align-self: flex-start; min-height: 30px; padding: 0 12px; border-radius: var(--cg-radius-md); border: 1px solid var(--cg-border-strong); background: var(--cg-surface-raised); color: var(--cg-text); font: inherit; cursor: pointer; }
-.remote-diag button:hover { background: var(--cg-surface-hover, var(--cg-surface-raised)); border-color: var(--cg-accent, var(--cg-border-strong)); }
 
 /* Files: with a file open, a wide inspector shows the tree beside it (split); a narrow one shows the file alone. */
 .ft { container-type: inline-size; container-name: ft; }
@@ -5277,8 +5254,6 @@ body.is-col-resizing .resize-handle:active::after {
   .ft-body.ft-split { display: block; }
   .ft-body.ft-split > .ft-tree-pane { display: none; }
 }
-.remote-diag button { padding: 5px 12px; border: 1px solid var(--cg-border-strong); border-radius: var(--cg-radius-md); background: var(--cg-surface); color: var(--cg-text); font: inherit; font-size: 12.5px; cursor: pointer; }
-.remote-diag button:hover { background: var(--cg-hover); }
 
 /* ---- Terminal dock (J-TERMINAL-session) ---------------------------------------------------------- */
 

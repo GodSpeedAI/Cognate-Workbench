@@ -9,6 +9,7 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { useCognate, useProjection } from "@godspeedai/cognate-react";
 import { bootToken } from "../bootToken.ts";
+import { wsStreamUrl } from "../publicBasePath.ts";
 import { PlusIcon, XIcon } from "../icons.tsx";
 import type { TerminalRow } from "../../workbench/state.ts";
 
@@ -111,7 +112,7 @@ export function TerminalPanel({ workspaceId, workspaceLabel, worldId, worldLabel
       /* the host may be measured only after the next layout pass */
     }
     const token = bootToken();
-    const ws = new WebSocket(`${location.origin.replace(/^http/, "ws")}/terminal/stream?session=${activeId}`);
+    const ws = new WebSocket(wsStreamUrl(`/terminal/stream?session=${activeId}`));
     ws.binaryType = "arraybuffer";
     ws.addEventListener("open", () => {
       if (token) ws.send(JSON.stringify({ type: "auth", token }));
