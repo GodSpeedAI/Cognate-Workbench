@@ -120,12 +120,14 @@ async function ledgerHasEntry(cellRoot: string, ulid: string): Promise<boolean> 
   const path = join(cellRoot, "ledgers", "cognate-authority", "entries.jsonl");
   if (!existsSync(path)) return false;
   for (const line of (await readFile(path, "utf8")).split("\n")) {
-    if (!line.includes(ulid)) continue;
+    if (!line.trim()) continue;
+    let row: Record<string, unknown>;
     try {
-      const row = JSON.parse(line) as Record<string, unknown>;
-      if (row["entry_ulid"] === ulid || row["entry_id"] === ulid || row["id"] === ulid) return true;
-    } catch { /* fall through to the text check below */ }
-    return true; // the ULID only appears inside a committed row's text
+      row = JSON.parse(line) as Record<string, unknown>;
+    } catch {
+      continue; // malformed lines never count as the committed entry
+    }
+    if (row["entry_ulid"] === ulid) return true;
   }
   return false;
 }
