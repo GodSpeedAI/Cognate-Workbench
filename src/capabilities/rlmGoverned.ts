@@ -26,6 +26,7 @@ import type { Json, StoredEvent } from "@godspeedai/cognate-events";
 import type { CapabilityContract, CapabilityHandler, Component, FiberContext, HandlerContext, Principal } from "@godspeedai/cognate-kernel-api";
 import { RLM_CAPABILITIES, type RlmInvokeInput, type RlmProvidersOutput, type RlmRefusalCode } from "@godspeedai/cognate-runtime-api";
 import { RlmRefusedError, type RlmProviderRegistration, type RlmRegistry } from "@godspeedai/cognate-runtime-bun";
+import { gauntletBookedForAssignment, readBillingState } from "../experts/billing.ts";
 import { ModelBudgetError, priorModelConsumption } from "../experts/economics.ts";
 import type { ExpertsService } from "../experts/service.ts";
 import type { Assignment } from "../experts/types.ts";
@@ -224,6 +225,26 @@ export function governedRlmComponent(options: GovernedRlmOptions): Component {
       const limit = asRecord(asRecord(child.input).budget).limit;
       if (typeof limit !== "number" || !Number.isFinite(limit)) throw refuse("rlm-budget-unverifiable", `child ${id} has no recorded numeric reservation`);
       reserved += limit;
+    }
+    // SEA-Forge#145 (shared counter): live `case-gauntlet` reservations against this parent
+    // Assignment/run draw on the same ceiling. Their booked USD (conservative while reserved,
+    // actual once settled from the gauntlet checkpoint, full clamp when reconciled-unknown)
+    // folds into the remaining computation; an unpriced gauntlet reservation makes the
+    // remaining unverifiable and refuses rather than counting as zero.
+    // A repeat of an already-admitted child adds no reservation (see above), so the gauntlet
+    // fold is skipped for it exactly as the child reservations are.
+    if (existingRunId === undefined) {
+      let gauntletUsd = 0;
+      try {
+        const { state: billing } = await readBillingState(service, system);
+        const gauntlet = gauntletBookedForAssignment(billing, parent.id, runId);
+        if (gauntlet.unknown) throw refuse("rlm-budget-unverifiable", "a gauntlet reservation against this parent is unpriced; the remaining cost reservation cannot be verified");
+        gauntletUsd = gauntlet.knownUsd;
+      } catch (error) {
+        if (error instanceof RlmRefusedError) throw error;
+        throw refuse("rlm-budget-unverifiable", `the billing ledger cannot be verified for gauntlet reservations (${error instanceof Error ? error.message : String(error)})`);
+      }
+      reserved += gauntletUsd;
     }
     const remaining = budget.maxCostUsd - spent - reserved;
     if (existingRunId === undefined && asked > remaining) throw refuse("rlm-budget-unverifiable", `the parent's remaining cost reservation (${remaining.toFixed(6)} USD) cannot cover ${asked} USD`);

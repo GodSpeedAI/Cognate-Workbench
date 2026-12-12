@@ -112,6 +112,7 @@ import { EXECUTION_CAPABILITY_IDS, createExecutionWorldRegistry, executionWorlds
 import { executionWorldsManageComponent, restoreExecutionWorlds } from "./capabilities/executionWorlds.ts";
 import { executionWorldsProjection } from "./projections/executionWorlds.ts";
 import { cognitiveComponent } from "./capabilities/cognitive.ts";
+import { caseEscalateComponent, containedGauntletRunner, type GauntletRunner } from "./capabilities/caseEscalate.ts";
 import { agentCognitiveAgent } from "./agents/agentCognitive.ts";
 import type { MediatorSpec } from "./cognitive/mediation.ts";
 import { workspaceSelectComponent } from "./capabilities/workspaceSelect.ts";
@@ -343,6 +344,16 @@ export interface ServerOptions {
   readonly experimentSeaForge?: import("./cognitive/experiment.ts").ExperimentSeaForge;
   /** #229/PR74 fixture seam: governed-attempt deadline override (live timeout legs only). */
   readonly experimentAttemptTimeoutMs?: number;
+  /** SEA-Forge#145 fixture seam: the gauntlet runner `case.escalate` spawns through (fake-seam
+   * tests only; production uses the contained-port runner when `gauntletBinaryPath` is pinned in
+   * the contained port config, else escalate refuses spawn-port-unavailable). Trusted host config. */
+  readonly gauntletRunner?: GauntletRunner;
+  /** SEA-Forge#145: host-pinned gauntlet binary for the contained-port runner. Never request-supplied. */
+  readonly gauntletBinaryPath?: string;
+  /** #145 fixture seam: checkpoint poll interval for gauntlet reconciliation tracking. */
+  readonly gauntletPollMs?: number;
+  /** #145 fixture seam: gauntlet tracking timeout before booking reconciled-unknown. */
+  readonly gauntletTrackTimeoutMs?: number;
   /** #222/#73 fixture seam: assert the converged replacement writer is active for cutover
    *  preflight in hosts that boot without a settlement orchestrator (fake-seam tests only;
    *  production leaves it unset and readiness follows orchestrator construction). */
@@ -453,7 +464,7 @@ const GRANTED_CAPABILITIES = [
   ...EXECUTION_CAPABILITY_IDS,
   "execution.world.probe", "execution.wsl.list", "execution.world.connect", "execution.world.check", "execution.world.disconnect",
   "workspace.contained.select", "execution.containment.inspect",
-  "case.open", "criterion.freeze", "world.freeze", "world.fork", "world.attach", "world.discard", "verification.run", "case.derive", "affordance.field", "world.settle", "risk.assess", "case.observe", "ui.focus.publish", "ui.context", "ui.request", "ui.pending", "experiment.round", "experiment.status", "method.review", "method.accept", "method.active",
+  "case.open", "case.escalate", "criterion.freeze", "world.freeze", "world.fork", "world.attach", "world.discard", "verification.run", "case.derive", "affordance.field", "world.settle", "risk.assess", "case.observe", "ui.focus.publish", "ui.context", "ui.request", "ui.pending", "experiment.round", "experiment.status", "method.review", "method.accept", "method.active",
   "tool.read",
   "tool.edit",
   "tool.bash",
@@ -601,6 +612,8 @@ export function buildPolicy(): Policy {
     "workbench.safemode.clear",
     // The provider registry and its refusal reasons are operator-facing.
     "rlm.providers",
+    // SEA-Forge#145 (R4): an agent must never escalate its own case into a fresh gauntlet budget.
+    "case.escalate",
   ]);
   return rulePolicy(
     "deepseek-harness-app",
@@ -701,6 +714,9 @@ export const ESTABLISHING_PRODUCERS: Readonly<Record<string, readonly string[]>>
   "run.invocation": ["agent.config", "agent.coding", "agent.harness", "agent.cognitive", "agent.expert", "agent.rlm"],
   "run.waiting": ["agent.config", "agent.coding", "agent.harness", "agent.cognitive", "agent.expert", "agent.rlm"],
   "case.opened": ["agent.cognitive"],
+  // SEA-Forge#145: gauntlet escalation accept/outcome facts (evidence only, never a verdict).
+  "case.escalation.accepted": ["agent.cognitive"],
+  "case.escalation.recorded": ["agent.cognitive"],
   "criterion.frozen": ["agent.cognitive"],
   "world.baseline.frozen": ["agent.cognitive"],
   "world.candidate.frozen": ["agent.cognitive"],
@@ -1308,6 +1324,11 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       : (() => { throw new Error("rlmContainedPort needs SEA-Forge governance (COGNATE_GOVERNANCE=sea-forge) or an rlmProfileAuthority: a contained spawn is never launched without an authority decision"); })()
     : undefined;
   const rlmSpawnPort = rlmContainedConfig ? containedStdioSpawnPort(rlmContainedConfig) : undefined;
+  // SEA-Forge#145: the gauntlet runner for `case.escalate`. An injected runner (fixture seam) wins;
+  // otherwise the contained port backs it only when the host pinned a gauntlet binary; with neither,
+  // escalate refuses spawn-port-unavailable before reserving (never a bare exec).
+  const gauntletRunner: GauntletRunner | undefined = options.gauntletRunner
+    ?? (rlmSpawnPort && options.gauntletBinaryPath ? containedGauntletRunner({ port: rlmSpawnPort, binaryPath: options.gauntletBinaryPath }) : undefined);
   // With a spawn port registered, only children admitted by the governed rlm.invoke may reach it (see rlmAdmissionGuard).
   const rlmGuard = rlmSpawnPort ? rlmAdmissionGuard() : undefined;
   const ambiguousRefs = bindAmbiguousCapabilities(domain);
@@ -1626,6 +1647,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       executionWorldsManageComponent({ getService, systemCaller: SYSTEM_CALLER, registry: executionWorlds, secrets, semanticRefs: { ...worldBindings, wslList: gapRefs["execution.wsl.list"] }, containmentConfig, onShowing: showingSink.onShowing }),
       containedWorkspaceComponent({ executionPosture, getService, systemCaller: SYSTEM_CALLER, registry: executionWorlds, getKnownWorkspaceIds: () => knownWorkspaceIds, config: containmentConfig, onShowing: showingSink.onShowing, protectedHome: home, protectedSecrets: [join(dirname(home), "secrets")], semanticRefs: worldBindings }),
       cognitiveComponent({ getService, systemCaller: SYSTEM_CALLER, registry: executionWorlds, extraMediators: options.extraMediators ?? [], semanticRefs: cognitiveRefs, ...(options.experimentAttemptExecutor ? { experimentAttempt: options.experimentAttemptExecutor } : {}), experimentSeaForge: options.experimentSeaForge ?? externalAuthority?.client, ...(options.experimentAttemptTimeoutMs !== undefined ? { experimentAttemptTimeoutMs: options.experimentAttemptTimeoutMs } : {}) }),
+      caseEscalateComponent({ getService, systemCaller: SYSTEM_CALLER, operatorCaller: LOCAL_OPERATOR, getAssignments: () => runtime.assignments, getExperts: () => experts, runner: gauntletRunner, ...(options.gauntletPollMs !== undefined ? { pollMs: options.gauntletPollMs } : {}), ...(options.gauntletTrackTimeoutMs !== undefined ? { trackTimeoutMs: options.gauntletTrackTimeoutMs } : {}) }),
       secretPutComponent(secrets, bindings.secretPut.semanticRef),
       identityAdminComponent({ getService, systemCaller: SYSTEM_CALLER, operatorTenant: LOCAL_OPERATOR.tenant, operatorActorId: LOCAL_OPERATOR.actor.id, semanticRefs: t8.identity }),
       connectHorizonComponent({ getService, systemCaller: SYSTEM_CALLER, operatorTenant: LOCAL_OPERATOR.tenant, operatorActorId: LOCAL_OPERATOR.actor.id, secretsDir: join(dirname(home), "secrets"), semanticRef: t8.identity.connectHorizon }),

@@ -16,7 +16,7 @@ export const EXPERTS_BILLING_THREAD = "experts:billing:v1";
 
 export interface BillingPrices { inputUsdPerMillion: number; outputUsdPerMillion: number }
 export type BillingStatus = "reserved" | "settled" | "released" | "reconciled-unknown";
-export type BillingKind = "expert-model" | "session-model" | "rlm-egress";
+export type BillingKind = "expert-model" | "session-model" | "rlm-egress" | "case-gauntlet";
 
 export interface BillingUsage { inputTokens: number; outputTokens: number; source: "provider" | "unreported" | "reconciled-conservative" }
 
@@ -115,7 +115,7 @@ export function isBillingState(value: unknown): value is BillingState {
   return Object.entries(state.reservations).every(([id, raw]) => {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
     const entry = raw as Record<string, unknown>;
-    if (entry.id !== id || !["expert-model", "session-model", "rlm-egress"].includes(String(entry.kind)) || !["reserved", "settled", "released", "reconciled-unknown"].includes(String(entry.status)) || typeof entry.model !== "string" || !entry.model || !Number.isSafeInteger(entry.inputTokens) || Number(entry.inputTokens) < 0 || !Number.isSafeInteger(entry.reservedOutputTokens) || Number(entry.reservedOutputTokens) < 0 || typeof entry.createdAt !== "string") return false;
+    if (entry.id !== id || !["expert-model", "session-model", "rlm-egress", "case-gauntlet"].includes(String(entry.kind)) || !["reserved", "settled", "released", "reconciled-unknown"].includes(String(entry.status)) || typeof entry.model !== "string" || !entry.model || !Number.isSafeInteger(entry.inputTokens) || Number(entry.inputTokens) < 0 || !Number.isSafeInteger(entry.reservedOutputTokens) || Number(entry.reservedOutputTokens) < 0 || typeof entry.createdAt !== "string") return false;
     if (entry.prices !== null) { try { if (!parseBillingPrices(entry.prices)) return false; } catch { return false; } }
     if (entry.status === "settled") {
       if (!entry.usage || typeof entry.usage !== "object" || Array.isArray(entry.usage)) return false;
@@ -155,7 +155,53 @@ export function billingSpend(state: BillingState): BillingSpend {
   return { knownCostUsd, unknownPriceCount, sessionCostUsd, unknownSessionCount };
 }
 
-async function readBillingState(service: RuntimeService, caller: Caller): Promise<{ state: BillingState; version: number }> {
+/** Tokens a reservation currently books: settled usage when known, the reserved pair while
+ * reserved or reconciled-unknown, nothing when released. (SEA-Forge#145 shared counter.) */
+export function reservationBookedTokens(reservation: BillingReservation): number {
+  if (reservation.status === "released") return 0;
+  if (reservation.usage) return reservation.usage.inputTokens + reservation.usage.outputTokens;
+  return reservation.inputTokens + reservation.reservedOutputTokens;
+}
+
+/** Booked tokens of `case-gauntlet` reservations for one case (ids are
+ * `case-escalate:<caseId>:<requestId>`), excluding one reservation id (the caller's own
+ * idempotent retry). The per-case explicit-ceiling path has no parent assignment to key on,
+ * so the case id in the reservation identity is the counter key. */
+export function caseGauntletTokensForCase(state: BillingState, caseId: string, excludeId?: string): number {
+  let tokens = 0;
+  for (const reservation of Object.values(state.reservations)) {
+    if (reservation.kind !== "case-gauntlet" || reservation.id === excludeId) continue;
+    if (!reservation.id.startsWith(`case-escalate:${caseId}:`)) continue;
+    tokens += reservationBookedTokens(reservation);
+  }
+  return tokens;
+}
+
+/** Booked USD + tokens of `case-gauntlet` reservations bound to one parent Assignment/run,
+ * excluding one reservation id. Unknown-priced entries report `unknown` instead of zeroing:
+ * a caller computing a remaining USD ceiling must fail closed on them. */
+export function gauntletBookedForAssignment(
+  state: BillingState,
+  assignmentId: string | null,
+  runId: string | null,
+  excludeId?: string,
+): { readonly knownUsd: number; readonly unknown: boolean; readonly tokens: number } {
+  let knownUsd = 0;
+  let unknown = false;
+  let tokens = 0;
+  for (const reservation of Object.values(state.reservations)) {
+    if (reservation.kind !== "case-gauntlet" || reservation.id === excludeId) continue;
+    const bound = (assignmentId !== null && reservation.assignmentId === assignmentId) || (runId !== null && reservation.runId === runId);
+    if (!bound) continue;
+    tokens += reservationBookedTokens(reservation);
+    const cost = bookedCostUsd(reservation);
+    if (cost === null) unknown = true;
+    else knownUsd += cost;
+  }
+  return { knownUsd, unknown, tokens };
+}
+
+export async function readBillingState(service: RuntimeService, caller: Caller): Promise<{ state: BillingState; version: number }> {
   const result = await service.readSharedState(caller, { threadId: EXPERTS_BILLING_THREAD });
   if (result.version === 0) return { state: emptyBillingState(), version: 0 };
   if (!isBillingState(result.state)) throw new Error("Unsupported Expert billing ledger schema; an explicit versioned migration is required");
@@ -542,6 +588,10 @@ export function runInvocationInspector(service: RuntimeService, caller: Caller):
   return async reservation => {
     // Egress dispatch has its own evidence; an ordinary model invocation cannot settle it.
     if (reservation.kind === "rlm-egress") return { outcome: "in-flight", cause: "egress outcome requires independent reconciliation" };
+    // SEA-Forge#145: a gauntlet reservation reconciles only from the gauntlet checkpoint, which
+    // the case.escalate sweep owns; boot reconciliation must not book it unknown underneath a
+    // still-running gauntlet process, nor settle it from an unrelated run invocation.
+    if (reservation.kind === "case-gauntlet") return { outcome: "in-flight", cause: "case-gauntlet outcome reconciles from the gauntlet checkpoint via the case.escalate sweep" };
     const capability = reservation.kind === "expert-model" ? "expert.model.generate" : "model.generate";
     if (!reservation.runId) return { outcome: "reconciled-unknown", cause: "reservation records no owning run" };
     let run: { status?: string } | undefined;
