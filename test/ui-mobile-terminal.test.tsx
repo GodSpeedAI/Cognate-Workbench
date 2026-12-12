@@ -84,7 +84,10 @@ describe("phone SSE terminal handling (#153)", () => {
 
     expect(source.closed).toBe(true);
     expect(source.closeCalls).toBeGreaterThanOrEqual(1);
-    await waitFor(() => expect(document.querySelector(".m-notice")?.textContent ?? "").toContain("Live updates stopped (invalid_cursor)"));
+    // Terminal status lives in its own banner, separate from command notices: a later
+    // "Turn sent." notice must never overwrite the reload instruction.
+    await waitFor(() => expect(document.querySelector(".m-banner[role='alert']")?.textContent ?? "").toContain("Live updates stopped (invalid_cursor)"));
+    expect(document.querySelector(".m-notice")?.textContent ?? "").not.toContain("Live updates stopped");
     // The terminal stopped the stream: no replacement EventSource was opened by the phone layer.
     expect(FakeEventSource.instances.length).toBe(1);
   });

@@ -323,4 +323,57 @@ describe("#153 mobile SSE resume (#153 AC(c)(i))", () => {
     expect(await reply2.json()).toMatchObject({ received: true, runId: "run-1" });
     expect(events.startRuns).toBe(1);
   });
+
+  test("a valid Last-Event-ID wins over an expired persisted checkpoint (#153 review)", async () => {
+    const dir = newHome();
+    const events = new FakeEvents();
+    const service = fakeService(events);
+    const identity = await ensureIdentity(service as never, SYSTEM, { tenant: "local", actorId: "operator-153" });
+    const t0 = 1_700_000_000_000;
+    const store = newStore(dir);
+    const first = await authedRemote(service, identity.id, { checkpoints: store, now: () => t0 });
+    events.commit(2);
+    const pump = new SsePump(await first.remote.handle(sseRequest(first.port, first.cookie, "0")));
+    expect(changedIds(await pump.waitFor("id: 2"))).toEqual([1, 2]);
+    await first.remote.stop();
+
+    // Past the TTL the stored checkpoint is expired, but the client presents a valid
+    // header cursor: the header wins and the stream resumes instead of terminating.
+    const later = t0 + CHECKPOINT_TTL_MS + 1;
+    const second = await authedRemote(service, identity.id, { checkpoints: store, now: () => later });
+    const resumed = new SsePump(await second.remote.handle(sseRequest(second.port, second.cookie, "1")));
+    expect(changedIds(await resumed.waitFor("id: 2"))).toEqual([2]);
+    expect(resumed.content()).not.toContain("invalid_cursor");
+  });
+
+  test("a persisted outcome replays after re-pairing under a new device id (#153 review)", async () => {
+    const dir = newHome();
+    const events = new FakeEvents();
+    const service = fakeService(events);
+    const identity = await ensureIdentity(service as never, SYSTEM, { tenant: "local", actorId: "operator-153" });
+    const command = (port: number, cookie: string) =>
+      new Request(`http://localhost:${port}/m/api/sessions/session-1/turns`, {
+        method: "POST",
+        headers: { host: `localhost:${port}`, cookie, origin: `http://localhost:${port}`, "content-type": "application/json" },
+        body: JSON.stringify({ commandId: "cmd-153-0001", text: "hello" }),
+      });
+
+    const first = await authedRemote(service, identity.id, { checkpoints: newStore(dir) });
+    const reply1 = await first.remote.handle(command(first.port, first.cookie));
+    expect(reply1.status).toBe(200);
+    expect(events.startRuns).toBe(1);
+    await first.remote.stop();
+
+    // Restart re-pairs the phone: same operator session, NEW device id (device-2).
+    const second = await authedRemote(service, identity.id, { checkpoints: newStore(dir) });
+    await mutateRemoteState(service as never, SYSTEM, (draft) => {
+      const record = draft.devices["device-1"]!;
+      delete draft.devices["device-1"];
+      draft.devices["device-2"] = { ...record, id: "device-2" };
+    });
+    const reply2 = await second.remote.handle(command(second.port, second.cookie));
+    expect(reply2.status).toBe(200);
+    expect(await reply2.json()).toMatchObject({ received: true, runId: "run-1" });
+    expect(events.startRuns).toBe(1);
+  });
 });

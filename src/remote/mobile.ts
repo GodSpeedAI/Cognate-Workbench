@@ -475,11 +475,11 @@ export class MobileRemote {
         // Heartbeat well under Bun's default 10s idle timeout; idleTimeout is also set on the listener.
         ping = setInterval(() => send(": ping\n\n"), SSE_HEARTBEAT_MS);
         void (async () => {
+          const store = this.host.checkpoints;
+          const key = checkpointKeyFor(caller);
           try {
             // Every committed event is a change signal: the phone refetches what it shows, so no
             // change reaches the screen only through a reload. Payloads are never forwarded.
-            const store = this.host.checkpoints;
-            const key = checkpointKeyFor(caller);
             const now = this.clock();
             const raw = request.headers.get("last-event-id");
             let terminal: string | undefined;
@@ -492,10 +492,12 @@ export class MobileRemote {
               }
             }
             const stored = store?.readCheckpoint(key, now);
-            if (!terminal && stored?.kind === "expired") {
+            // A valid Last-Event-ID header wins over stored checkpoint state: expired/corrupt
+            // stored state only terminates the no-header path (its deletion is kept there).
+            if (!terminal && raw === null && stored?.kind === "expired") {
               store?.deleteCheckpoint(key);
               terminal = `persisted checkpoint cursor ${stored.cursor} expired beyond the 24h retention`;
-            } else if (!terminal && stored?.kind === "corrupt") {
+            } else if (!terminal && raw === null && stored?.kind === "corrupt") {
               store?.deleteCheckpoint(key);
               terminal = stored.detail;
             } else if (!terminal && raw === null && stored?.kind === "ok") {
@@ -508,14 +510,22 @@ export class MobileRemote {
               sendTerminal(terminal);
               return;
             }
+            // Latch checkpoint-write diagnostics: diag records a tenant-local event, so an
+            // unlatched failure would generate its own follow event and loop forever while
+            // the event store stays healthy. One diagnostic per failure streak.
+            let checkpointFailureLatched = false;
             const emit = (position: number) => {
               this.hot.note(position);
               send(`id: ${position}\nevent: changed\ndata: {}\n\n`);
               if (store) {
                 try {
                   store.writeCheckpoint(key, position, this.clock());
+                  checkpointFailureLatched = false;
                 } catch {
-                  this.diag("workbench.remote.error", { message: "checkpoint persistence failed; resume falls back to Last-Event-ID" });
+                  if (!checkpointFailureLatched) {
+                    checkpointFailureLatched = true;
+                    this.diag("workbench.remote.error", { message: "checkpoint persistence failed; resume falls back to Last-Event-ID" });
+                  }
                 }
               }
             };
@@ -542,7 +552,12 @@ export class MobileRemote {
             // EventSource on it, so it does not reconnect-loop). Anything else — abort, a DERP
             // cut, the store closing — just ends this stream; the browser reconnects with its
             // Last-Event-ID and resumes above.
-            if (isInvalidCursorError(error)) sendTerminal(error instanceof Error ? error.message : "invalid_cursor");
+            if (isInvalidCursorError(error)) {
+              // Clear the rejected persisted cursor so an explicit page reload starts fresh
+              // instead of failing on the same cursor again.
+              try { store?.deleteCheckpoint(key); } catch { /* terminal still surfaces */ }
+              sendTerminal(error instanceof Error ? error.message : "invalid_cursor");
+            }
           } finally {
             if (ping) clearInterval(ping);
             this.streams.delete(abort);
@@ -567,7 +582,10 @@ export class MobileRemote {
     const body = await this.body(request);
     const commandId = typeof body?.commandId === "string" && /^[A-Za-z0-9_-]{8,80}$/.test(body.commandId) ? body.commandId : undefined;
     if (!commandId) return json({ error: "invalid" }, 400);
-    const key = `${device.id}:${commandId}`;
+    // Outcome identity is per-operator (checkpointKeyFor), not per-device: a daemon restart
+    // revokes device credentials and re-pairing mints a new device id, but the same operator
+    // resending this commandId must still replay the persisted outcome (#153 AC(h)).
+    const key = `${checkpointKeyFor(caller)}:${commandId}`;
     // #153 AC(h): a persisted request outcome (24h TTL) replays after a daemon restart, so a
     // retried command never dispatches twice. The in-memory cache remains the no-store fallback.
     const persisted = this.host.checkpoints?.readOutcome(key, this.clock());

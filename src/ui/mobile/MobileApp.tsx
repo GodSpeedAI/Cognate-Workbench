@@ -110,6 +110,9 @@ export function MobileApp() {
   const [view, setView] = useState<View>({ name: "home" });
   const [notice, setNotice] = useState("");
   const [offline, setOffline] = useState(false);
+  // Terminal stream status is separate from command notices: sending a turn or a
+  // successful refresh must never overwrite the invalid_cursor reload instruction.
+  const [streamTerminal, setStreamTerminal] = useState("");
   const pendingSecret = useRef<string | undefined>(undefined);
 
   const refresh = useCallback(async () => {
@@ -188,9 +191,12 @@ export function MobileApp() {
     source.addEventListener("invalid_cursor", (event) => {
       source.close();
       setOffline(false);
-      setNotice(`Live updates stopped (invalid_cursor): ${String((event as MessageEvent).data ?? "")} Reload the page to reconnect.`);
+      setStreamTerminal(String((event as MessageEvent).data ?? ""));
     });
-    source.onopen = changed;
+    source.onopen = () => {
+      setStreamTerminal("");
+      changed();
+    };
     source.onerror = () => {
       setOffline(true);
       call("/m/api/device").catch((error) => { if (error instanceof SignedOut) onSignedOut(); });
@@ -250,6 +256,7 @@ export function MobileApp() {
         <span className="m-top-title">{view.name === "home" ? "Sessions" : view.name === "decisions" ? "Decisions" : view.name === "settings" ? "This phone" : snapshot?.sessions.find((s) => s.sessionId === view.sessionId)?.title ?? "Session"}</span>
       </header>
       {offline && <p className="m-banner" role="status">Reconnecting… showing the last update.</p>}
+      {streamTerminal && <p className="m-banner" role="alert">Live updates stopped (invalid_cursor): {streamTerminal} Reload the page to reconnect.</p>}
       <p className="m-notice" role="status" aria-live="polite">{notice}</p>
       {view.name === "home" && <Home snapshot={snapshot} onOpen={(sessionId) => setView({ name: "session", sessionId })} onDecisions={() => setView({ name: "decisions" })} />}
       {view.name === "session" && <SessionView sessionId={view.sessionId} snapshot={snapshot} refresh={refresh} setNotice={setNotice} onSignedOut={onSignedOut} />}
