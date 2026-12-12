@@ -28,7 +28,11 @@ const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as
 // individually on npm at 0.23.0 (W3C traceparent public API: header extraction in the Connect
 // serving layer, optional startRun/invoke traceparent, frozen traceId on run.started, and
 // correlation.trace_id on the realitytrace interaction event).
-const EXPECTED_PIN = "0.23.0";
+// SEA-Forge#153 (2026-12-12): line raised 0.23.0 -> 0.24.0; all 35 unique names verified
+// individually on npm at 0.24.0 (resumable idempotent Connect stream envelopes: monotonic
+// sequence cursor + echoed request token, and the named terminal `invalid_cursor` error
+// that closes an unsatisfiable stream instead of blocking).
+const EXPECTED_PIN = "0.24.0";
 
 const cognateDeps = Object.entries(manifest.dependencies).filter(([name]) =>
   name.startsWith("@godspeedai/cognate-"),
