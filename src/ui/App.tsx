@@ -154,7 +154,6 @@ import type { PluginCatalogResult } from "../capabilities/pluginInstall.ts";
 import { catalogEntry, optionalPluginEnabled, type PluginStatus, type PluginView } from "../plugins.ts";
 import { diffHunk, renderFileAfterChange, renderUnifiedPatch, reviewTabKey, type EditSummary, type ReviewTab } from "../reviewPatch.ts";
 import type { ShortcutOverrides } from "../shortcuts.ts";
-import { RemoteButton, RemoteDialog, RemoteIndicator } from "./RemotePanel.tsx";
 import { resolveSessionLink } from "./sessionLink.ts";
 import { registerShellBridge } from "./shell/desktopBridge.ts";
 import { composeTitle, highestTitleState, type TitleState } from "./titleStatus.ts";
@@ -4589,7 +4588,6 @@ function AppShell() {
   // column for the plugin manager (the reference's panel replaces the session surface, per the
   // 25b checkpoint's aria tree).
   const [pluginsPanelOpen, setPluginsPanelOpen] = useState(false);
-  const [remoteOpen, setRemoteOpen] = useState(false);
   const [expertsPanelOpen, setExpertsPanelOpen] = useState(false);
   // T11: `#plugins/<id>` is the panel's only route. The hash is the source of truth, so Back,
   // Forward and a reload all restore the same view; opening pushes one history entry and closing
@@ -5894,7 +5892,6 @@ function AppShell() {
           </p>
         )}
 
-        {remoteOpen && <RemoteDialog onClose={() => setRemoteOpen(false)} />}
         {!collapsed && (
           <nav className="global-panels" aria-label="Global panels">
             <button
@@ -5923,8 +5920,6 @@ function AppShell() {
               <PluginIcon />
               Plugins
             </button>
-            <RemoteIndicator />
-            <RemoteButton onOpen={() => setRemoteOpen(true)} />
             <button
               type="button"
               className={currentView === "workbench" ? "global-panel-btn active" : "global-panel-btn"}
