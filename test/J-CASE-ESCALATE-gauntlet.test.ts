@@ -339,6 +339,8 @@ test("parent-bound ceiling derives from the Expert Assignment budget and clamps 
       })).toBe(true);
       const spendEntry = ((await testApp.state()).assignments[assignment.id]!.gauntletSpend ?? []).find((e) => e.reservationId === accepted.reservationId)!;
       expect(spendEntry).toMatchObject({ tokens: 100, costUsd: null });
+      // The recorded event rides the async recording run after settle+spend: poll its fold.
+      expect(await waitUntil(async () => (await allEvents(testApp.app)).some((e) => e.eventType === "case.escalation.recorded" && e.payload.reservationId === accepted.reservationId), 60_000)).toBe(true);
       const recordedEvents = (await allEvents(testApp.app)).filter((e) => e.eventType === "case.escalation.recorded" && e.payload.reservationId === accepted.reservationId);
       expect(recordedEvents).toHaveLength(1);
       expect(String(recordedEvents[0]!.payload.assignmentSpend)).toMatch(/recorded/);
