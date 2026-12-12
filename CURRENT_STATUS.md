@@ -1,21 +1,22 @@
 # Current status
 
-**Status revision:** 114
+**Status revision:** 115
 
-**Stage:** SEA-Forge#229 PR #74: scoped correction to the :348 settled-head fix (legacy world.settle writer promotes; judge labels never do)
+**Stage:** SEA-Forge#116: host-side live execution-profile proof against a real SEA-Forge cell (resumed after Task 0 pause)
 
-**Summary:** CI shard 2/4 (run 48906798960) failed test/J-COG-cleanup.test.ts:129 after restart: foldLineage settledHead != c2. Root cause confirmed: rev113's blanket skip (any verdictAuthority:local-label-only record) also neutralised explicit human world.settle acts, because world.settle is the only stamper of that marker — but in a legacy (non-converged) workspace that act IS the legacy writer (#222 cutover keeps it authoritative until cutover; converged workspaces refuse outright, R1). Scoped rule: payload provenance distinguishes the two — world.settle now stamps settlementAct:"human-world-settle" (HUMAN_SETTLE_ACT, src/settlement/provenance.ts) beside the local label, and foldLineage skips promotion only for act-less local-label assertions (judge-derived labels, which travel on experiment round records and never emit world.settled). Historical unlabelled records still promote (replay preserved); converged refusal unchanged; #229 demotion of judgeRound untouched. E2E-cognitive-console re-migrated to scoped semantics (explicit legacy settle promotes + label/act asserted on the event); J-COG-cleanup passes unmodified. Executor/governance paths unchanged, so no live-leg re-run (fold + payload stamp only).
+**Summary:** Resumed from the Task 0 sequencing pause (WIP commit f854876) with no tree change needed (WB main unchanged at 54627dd; rebase no-op). New test/J-CGE-116-live-profile.test.ts proves the #116 host-side binding against a REAL throwaway sea-forge-server binary cell (pinned rev 7e9f9e6a via scripts/setup-sea-stack.sh, DF 0.23.0 CLI worldRef, attested bubblewrap 0.12.0): boundary allow carrying exactly the profile digest spawns and its ledger_entry ULID is present as a committed row in the cell ledger; broad allow without the execution_profile constraint refuses pre-spawn; changed ceiling after policy written is denied by real SEA; post-allow ceiling drift trips the pre-spawn drift check; a replayed allow for a different operation is refused on scope-match via a real-socket replay proxy; SEA unreachable prevents spawn fail-closed. Every refusal asserts zero sandbox spawns (fake-launcher marker rig). Required-run gate semantics verified: no opt-in = 6 skip; COGNATE_REQUIRE_* without opt-in = 6 fail. justfile setup-domainforge pin aligned 0.22.0 -> 0.23.0 (R4); scripts/test-authority-settlement.sh gains the suite (skips cannot pass in that lane). Test-only slice: no production rlmContainedPort registration, no server posture change, no SEA/Cognate code change.
 
 **Verified:**
 
-- Local: typecheck clean; J-COG-cleanup + J-WB-experiment-task (fake legs incl. scoped T1 unit: act-less label no promote, act-stamped promotes, historical promotes) + cognitive-semantics = 42 pass / 2 skip (live gated); E2E-cognitive-console + J-CGE-workspace-cutover + J-COG-settlement-provenance + J-COG-search = 48 pass.
-- Remote rb.sh bundle incl. J-COG-cleanup on pushed tree + check-current fresh (job id in session report).
+- Local live (required mode, full stack env from lane .tmp/sea-stack): test/J-CGE-116-live-profile.test.ts 6 pass / 0 fail / 57 expects, re-run by coordinator on resumed tree f854876.
+- Local stand-in regression: containedProfileAuthority 38 pass; J-RLM-contained-port-server 9 pass/1 skip; containedLaunch+rlmAdmissionGuard+containedEgress 69 pass; typecheck clean.
+- Remote rb.sh final job 20261212-141738-6e3629 exit 0, --check-current fresh=true at f854876: bunx tsc clean + boundary-sfwp/native-select guards + J-CGE-116 (6 gated skips on ARM worker). Contained-port suites excluded remotely: worker mkdtemp dirs are group-writable so the launcher writability check refuses every fixture (jobs 20261212-140642-4d0090 / 20261212-141138-f92cbc, same pre-existing env class on untouched files; green locally, PR CI is proof).
 
 **Limits:**
 
-- NOT_RUN: SW02 offline, pg0, multi-process live. Live J-WB legs not re-run (no executor-path change); last live pass stands at 26aa0f1 ancestry.
-- Rev113's T1 wording ('labelled verdicts never promote') is superseded by this scoped rule for explicit human legacy acts only; judge/assertion labels still never promote.
+- NOT_RUN: SW02 offline, pg0. Live legs require the locally built SEA stack + attested bubblewrap (worker has neither; gated skips there are honest, required-mode locally is the proof).
+- Proof is test-only: production contained admission stays closed (no rlmContainedPort registration) per ticket AC4/R6.
 
 **Next:**
 
-- Coordinator: confirm shard 2/4 green on push; merge when CI clear.
+- Coordinator: push + PR; merge when CI clear (authority-settlement lane runs the live suite as required).

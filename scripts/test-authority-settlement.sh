@@ -12,6 +12,7 @@ suites=(
   "test/J-SW01-SETTLEMENT.test.ts:1:J-SW01-SETTLEMENT"
   "test/J-SW02-PROOF-CONTRACT.test.ts:1:J-SW02-PROOF-CONTRACT"
   "test/J-CGE-verifier-settlement.test.ts:25:J-CGE-verifier-settlement (live)"
+  "test/J-CGE-116-live-profile.test.ts:6:J-CGE-116-live-profile"
   "test/J-CGE-221-live-journey.test.ts:4:#221 S1 (live)"
   "test/J-CGE-221-missing-showing-scope.test.ts:2:#221 AC2 (live)"
   "test/E2E-cge221-journeys.test.ts:2:#221 Lane C (live, browser)"
