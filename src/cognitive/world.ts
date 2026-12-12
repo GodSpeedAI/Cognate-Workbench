@@ -84,6 +84,12 @@ export function foldLineage(events: readonly LineageEvent[]): Lineage {
     } else if (e.eventType === WORLD_EVENTS.rejected) {
       rejected.add(p.candidateHash);
     } else if (e.eventType === WORLD_EVENTS.settled) {
+      // #229 PR74: a record carrying the local-label demotion (`verdictAuthority:
+      // "local-label-only"`, written by world.settle since #229) is an assertion for replay,
+      // never a promotion — it must not move settledHead or mark the world settled. Historical
+      // records written before the marker existed carry no such field and replay exactly as
+      // before (promotion preserved).
+      if (p.verdictAuthority === "local-label-only") continue;
       const prior = worlds.get(p.worldHash);
       if (prior?.status === "candidate") {
         worlds.set(p.worldHash, { ...prior, status: "settled", settledFromCandidate: true, evidenceRefs: p.evidenceRefs, settledBy: p.authority?.actorId });

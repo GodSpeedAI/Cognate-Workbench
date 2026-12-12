@@ -37,7 +37,7 @@ import {
   type ExperimentAttempt, type ExperimentAttemptExecutor, type ExperimentAttemptOutcome, type ExperimentAttemptRequest,
   type ExperimentDeclaration, type ExperimentRound, type ExperimentSeaForge, type RoundStatus,
 } from "../cognitive/experiment.ts";
-import { CRITERION_OWNER, SNAPSHOT_SOURCE_KIND, readApprovedCriterionView } from "../workbench/criterion.ts";
+import { CRITERION_OWNER, SNAPSHOT_SOURCE_KIND, latestApprovedCriterionPayload, readApprovedCriterionView } from "../workbench/criterion.ts";
 import { acceptMethod, recommendFromRounds } from "../cognitive/method.ts";
 import { contextOf, createFocusStore, parseRef, envelopeFor, authenticatedFocusActor, type FocusContext, type FocusActor, type FocusProposal, type SemanticOp } from "../cognitive/focus.ts";
 import { LOCAL_LABEL_ONLY, LOCAL_SETTLEMENT, governedSettlement } from "../settlement/provenance.ts";
@@ -114,6 +114,27 @@ export function cognitiveComponent(options: CognitiveOptions): Component {
   // Ephemeral attention bridge: the page publishes the human's FocusContext; an agent may ask the
   // page to render a Surface. In-memory by design — never an event, lost on restart, never truth.
   const focusStore = createFocusStore();
+  // PR74: per-case scheduler serialization. experiment.round reads the fold, executes attempts
+  // (awaits), then records — without a lock two overlapping direct calls could both read zero
+  // rounds, derive index 0, and record duplicate round 0 under fresh idempotency keys. The lock
+  // is held from the handler's first read through its last record; the next call then re-reads
+  // the fold inside the lock and advances at the true next index. (Single-process host, the
+  // documented posture; cross-process stores keep their existing fencing duties.)
+  const experimentLocks = new Map<string, Promise<void>>();
+  const withExperimentLock = async <T>(caseId: string, fn: () => Promise<T>): Promise<T> => {
+    const prev = experimentLocks.get(caseId) ?? Promise.resolve();
+    let release!: () => void;
+    const mine = new Promise<void>((r) => { release = r; });
+    const tail = prev.then(() => mine);
+    experimentLocks.set(caseId, tail);
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (experimentLocks.get(caseId) === tail) experimentLocks.delete(caseId);
+    }
+  };
   let pendingRequests: { readonly id: string; readonly surface: SurfaceEnvelope }[] = [];
 
   async function record(eventType: string, payload: Record<string, unknown>): Promise<void> {
@@ -467,22 +488,48 @@ export function cognitiveComponent(options: CognitiveOptions): Component {
         const service = options.getService();
         const timeoutMs = options.experimentAttemptTimeoutMs ?? 600_000;
         const deadline = Date.now() + timeoutMs;
-        const { runId } = await service.startRun(caller, { agent: "agent.coding", input: { sessionId: req.sessionId, workspaceId: req.workspaceId, message: req.prompt } as unknown as Json, idempotencyKey: req.idempotencyKey, correlationId: `session:${req.sessionId}` });
         const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+        // PR74 (session binding): the runtime resolves the admitted criterion from the SESSION
+        // binding named by the correlation id, never from req.taskId — so validate that binding
+        // as one consistent fact (session → declared Task + workspace) BEFORE starting anything.
+        // A mismatch is a setup refusal (throw), not an attempt outcome: no run starts under
+        // another Task's criterion.
+        const bindingRows = (await service.readProjection(caller, { name: "session-task-bindings" })).rows.map((r) => r.value as { sessionId?: string; taskId?: string | null; workspaceId?: string });
+        const binding = bindingRows.find((r) => r.sessionId === req.sessionId);
+        if (!binding || binding.taskId !== req.taskId) {
+          throw new Error(`experiment attempt refused: session ${req.sessionId} is not bound to task ${req.taskId}; refusing to execute under another task's criterion`);
+        }
+        if (binding.workspaceId && binding.workspaceId !== req.workspaceId) {
+          throw new Error(`experiment attempt refused: session ${req.sessionId} is bound in workspace ${binding.workspaceId}, not ${req.workspaceId} (workspace mismatch)`);
+        }
+        // PR74 (deadline): a timed-out run is cancelled and drained BEFORE the attempt may be
+        // recorded incomplete and retried under a new key — an abandoned run must never keep
+        // executing (or hold serial admission) behind its replacement. If it cannot be drained
+        // within the grace window, abort the invocation (throw): restart replays the same
+        // deterministic idempotency key and re-attaches to the same run.
+        const cancelAndDrain = async (id: string): Promise<boolean> => {
+          await service.cancelRun(caller, { runId: id, reason: "experiment attempt deadline", idempotencyKey: `experiment-cancel:${id}` }).catch(() => undefined);
+          const drainDeadline = Date.now() + 60_000;
+          while (Date.now() <= drainDeadline) {
+            const r = await service.getRun(caller, { runId: id }).catch(() => undefined);
+            if (r && (r.status === "completed" || r.status === "failed" || r.status === "cancelled")) return true;
+            await sleep(250);
+          }
+          return false;
+        };
+        const { runId } = await service.startRun(caller, { agent: "agent.coding", input: { sessionId: req.sessionId, workspaceId: req.workspaceId, message: req.prompt } as unknown as Json, idempotencyKey: req.idempotencyKey, correlationId: `session:${req.sessionId}` });
         for (;;) {
           const run = await service.getRun(caller, { runId });
           if (run.status === "failed" || run.status === "cancelled") return { status: "incomplete", runId, attemptId: `attempt-${runId}`, reason: `contained attempt run ${run.status}`.slice(0, 600) };
           if (run.status === "completed") break;
-          if (Date.now() > deadline) return { status: "incomplete", runId, attemptId: `attempt-${runId}`, reason: "contained attempt timed out waiting for the run to finish" };
-          if (run.status === "waiting") {
-            // Bound runs normally present pre-resolved through the admission bridge; a parked
-            // continuation for THIS run is resolved as the operator-caller's act, bounded.
-            const open = (await service.listContinuations(caller, { runId, status: "OPEN" }).catch(() => [])).slice(0, 4);
-            for (const wait of open) {
-              const approvalId = (wait.condition as { approvalId?: string } | undefined)?.approvalId;
-              if (approvalId) await service.invoke(caller, { capability: "governance.approval.resolve", input: { approvalId, resolution: "approved" }, idempotencyKey: randomUUID() } as never).catch(() => undefined);
-            }
+          if (Date.now() > deadline) {
+            if (await cancelAndDrain(runId)) return { status: "incomplete", runId, attemptId: `attempt-${runId}`, reason: "contained attempt timed out; run cancelled and drained" };
+            throw new Error(`experiment attempt timed out and run ${runId} could not be drained; aborting so restart replays the same attempt instead of overlapping it`);
           }
+          // PR74: parked governance continuations are NEVER auto-approved here. Escalated
+          // capability invocations park for the operator's approval UI; the approved-criterion
+          // admission bridge (#221) handles its own authorized approvals at presentation, before
+          // the run starts. A parked run simply waits until deadline (then cancel+drain above).
           await sleep(250);
         }
         // The orchestrator settles asynchronously after the run ends; await its final record.
@@ -524,9 +571,14 @@ export function cognitiveComponent(options: CognitiveOptions): Component {
         return { status: "decided", qualification: "inconclusive", attemptId, runId, operationId, worldRef, reason: "settlement recorded without a criterion decision" };
       };
 
-      fiber.provide(contract("experiment.round"), withCtx(async (i: { caseId: string; taskId: string; sessionId: string; workspaceId: string; declaration: ExperimentDeclaration; prompt?: string; hypothesis?: string; residual?: string; baselineHash?: string; baselineScore?: number }, ctx) => {
+      fiber.provide(contract("experiment.round"), withCtx(async (i: { caseId: string; taskId: string; sessionId: string; workspaceId: string; declaration: ExperimentDeclaration; prompt?: string; hypothesis?: string; residual?: string; baselineHash?: string; baselineScore?: number }, ctx) => withExperimentLock(i.caseId, async () => {
         const d = i.declaration;
         validateExperimentDeclaration(d);
+        // PR74: the declaration must name the invoked Task — otherwise the scheduler could
+        // record rounds (and a criterion hash) for one Task under another's decisions.
+        if (d.task.identity !== `task:${i.taskId}`) {
+          throw new Error(`experiment.round refused: declaration task ${d.task.identity} does not name task ${i.taskId} (task mismatch)`);
+        }
         const claimed = declarationClaimedDigest(d);
         let evs = await events(callerOf(ctx));
         // Freeze-once: a presented declaration differing from the recorded one at this revision
@@ -538,7 +590,9 @@ export function cognitiveComponent(options: CognitiveOptions): Component {
         if (!frozen) await record("experiment.declared", { caseId: i.caseId, taskId: i.taskId, declaration: d as unknown as Json, declarationDigest: claimed.sha256 });
         evs = await events(callerOf(ctx));
         const crit = [...evs].reverse().find((e) => e.eventType === CASE_EVENTS.criterion && e.payload.caseId === i.caseId)?.payload.criterion as FrozenCriterion | undefined;
-        const approved = [...evs].reverse().map((e) => e.payload).find((p) => p.taskId === i.taskId && typeof p.criterionId === "string");
+        // PR74: select by approval EVENT TYPE — a later settlement payload (taskId+criterionId,
+        // no digest) must not hide the approval this task was judged under.
+        const approved = latestApprovedCriterionPayload(evs, i.taskId);
         const approvedView = approved ? readApprovedCriterionView(approved) : undefined;
         const criterionDigest = approvedView
           ? { algorithm: approvedView.algorithm, encoding: approvedView.encoding, sha256: approvedView.digest, source: { owner: CRITERION_OWNER, kind: SNAPSHOT_SOURCE_KIND, identity: approvedView.criterionId, revision: approvedView.criterionRevision } }
@@ -646,7 +700,7 @@ export function cognitiveComponent(options: CognitiveOptions): Component {
           comparisonStatus: (comparison?.kind ?? null) as Json,
           comparisonOutcome: (comparison?.outcome ?? null) as Json,
         };
-      }));
+      })));
 
       fiber.provide(contract("method.review"), withCtx(async (i: { caseId: string; scope: string }, ctx) => {
         // The outer observer's whole authority: read rounds, write a *candidate* recommendation.

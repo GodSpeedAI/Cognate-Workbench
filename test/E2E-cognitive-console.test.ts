@@ -141,7 +141,15 @@ describe("E2E cognitive console", () => {
         expect(await settle.isEnabled()).toBe(true);
         expect((await events(app)).some((e) => e.eventType === "world.settled")).toBe(false);
         await settle.click();
-        await frame.getByText(/^Settled$/).waitFor({ timeout: 10_000 });
+        // #229 PR74: the human's local verdict is recorded as a demoted label only — it never
+        // promotes the settled head, so the frame stays "reachable, not settled" until SEA
+        // settlement (governed path) decides. The label event is the visible record of the act.
+        for (let i = 0; i < 200; i++) {
+          if ((await events(app)).some((e) => e.eventType === "world.settled" && e.payload.verdictAuthority === "local-label-only")) break;
+          await Bun.sleep(50);
+        }
+        expect((await events(app)).some((e) => e.eventType === "world.settled" && e.payload.verdictAuthority === "local-label-only")).toBe(true);
+        expect(await frame.getByText(/Reachable — not yet settled/).count()).toBe(1);
         expect(errors).toEqual([]);
       } finally {
         await browser.close();

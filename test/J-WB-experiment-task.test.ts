@@ -18,6 +18,8 @@ import {
   type ExperimentAttemptExecutor, type ExperimentAttemptOutcome, type ExperimentDeclaration, type ExperimentRound, type ExperimentSeaForge,
 } from "../src/cognitive/experiment.ts";
 import { withTempHome, bootAimock } from "./helpers.ts";
+import { WORLD_EVENTS, foldLineage, worldHash, worldManifest } from "../src/cognitive/world.ts";
+import { latestApprovedCriterionPayload } from "../src/workbench/criterion.ts";
 import { gitWorkspace, liveSettlementTest, startLiveCell, until } from "./liveSettlement.ts";
 import { createClient } from "@godspeedai/cognate-client";
 import { connectTransport, devToken } from "@godspeedai/cognate-protocol-connect-bun";
@@ -252,22 +254,99 @@ describe("J-WB-experiment-task (fake seams)", () => {
   }, 120_000);
 });
 
+describe("PR #74 thread fixes", () => {
+  test("T1 (cognitive.ts:348): labelled local verdict does not promote settledHead; historical unlabelled replay still does", () => {
+    const base = { files: { "a.txt": "h1" }, semanticModelHash: "m", policyHash: "p", environmentHash: "e" };
+    const s0 = worldHash(worldManifest(base));
+    const c1 = worldHash(worldManifest({ ...base, files: { "a.txt": "h2" } }));
+    const evs = [
+      { position: 1, eventType: WORLD_EVENTS.baseline, payload: { worldHash: s0, caseId: "k", manifest: worldManifest(base) } },
+      { position: 2, eventType: WORLD_EVENTS.candidate, payload: { candidateHash: c1, parentWorldHash: s0, caseId: "k" } },
+    ];
+    const labelled = foldLineage([...evs, { position: 3, eventType: WORLD_EVENTS.settled, payload: { worldHash: c1, caseId: "k", verdictAuthority: "local-label-only", settlementScope: "local", receiptRef: null } }]);
+    expect(labelled.settledHead).toBe(s0);
+    expect(labelled.worlds.get(c1)?.status).toBe("candidate");
+    const historical = foldLineage([...evs, { position: 3, eventType: WORLD_EVENTS.settled, payload: { worldHash: c1, caseId: "k", authority: { actorId: "u" } } }]);
+    expect(historical.settledHead).toBe(c1);
+    expect(historical.worlds.get(c1)?.status).toBe("settled");
+  });
+
+  test("T5 (cognitive.ts:541): approval selection filters by event type; settlement payloads cannot hide it", () => {
+    const evs = [
+      { position: 1, eventType: "workbench.task.criterion.approved", payload: { taskId: "t1", criterionId: "crit:ac-1", digest: "a".repeat(64) } },
+      { position: 2, eventType: "workbench.settlement.recorded", payload: { taskId: "t1", criterionId: "crit:ac-1", runId: "r1" } },
+    ];
+    expect(latestApprovedCriterionPayload(evs, "t1")).toMatchObject({ digest: "a".repeat(64) });
+    expect(latestApprovedCriterionPayload(evs, "other")).toBeUndefined();
+  });
+
+  test("T6 (cognitive.ts:550): concurrent experiment.round calls cannot record duplicate round 0", async () => {
+    await withTempHome(async (home) => {
+      let n = 0;
+      const { sea, calls } = fakeSea();
+      const slow: ExperimentAttemptExecutor = async () => { await Bun.sleep(40); return accepted(++n); };
+      const { app, client, run } = await bootFake(home, slow, sea);
+      try {
+        const d = declaration({ repeats: 2, budget: 10, rule: { rule: "regression_majority", min_passes: 1, repeats: 2 } });
+        await Promise.all([run(d), run(d)]);
+        const evs = await eventsOf(app);
+        const rounds = evs.filter((e) => e.eventType.startsWith("experiment.round")).map((e) => e.payload as ExperimentRound);
+        expect(rounds.map((r) => r.roundId)).toEqual([roundIdFor(IDENTITY, 0), roundIdFor(IDENTITY, 1)]);
+        expect(calls).toHaveLength(1);
+      } finally { try { await client.close(); } finally { await app.stop(); } }
+    });
+  }, 120_000);
+
+  test("T2 (cognitive.ts:470): declaration.task mismatched to taskId refuses before any attempt", async () => {
+    await withTempHome(async (home) => {
+      let executed = 0;
+      const { sea } = fakeSea();
+      const { app, client, run } = await bootFake(home, async () => { executed += 1; return accepted(executed); }, sea);
+      try {
+        await expect(run(declaration({ task: { owner: "cognate-workbench", kind: "task", identity: "task:other-task", revision: "rev-1" } }))).rejects.toThrow(/does not name task|mismatch/);
+        expect(executed).toBe(0);
+        const evs = await eventsOf(app);
+        expect(evs.some((e) => e.eventType.startsWith("experiment.round"))).toBe(false);
+      } finally { try { await client.close(); } finally { await app.stop(); } }
+    });
+  }, 120_000);
+});
+
 const REV1_BYTES = '{"schemaVersion":1,"name":"sample"}\n';
 const SCRIPT_PATH = join(import.meta.dir, "fixtures/cge221/config-migrate-verify.py");
 const COMPARISON_ID = "comparison:cge229-live";
 
-liveSettlementTest("#229 (live): contained attempt settles, SEA comparison settlement recorded", async () => {
+interface LiveCtx {
+  readonly aimock: Awaited<ReturnType<typeof bootAimock>>;
+  readonly cell: Awaited<ReturnType<typeof startLiveCell>>;
+  readonly app: Awaited<ReturnType<typeof import("../src/server.ts").startServer>>;
+  readonly client: ReturnType<typeof createClient>;
+  readonly OP: typeof LOCAL_OPERATOR;
+  readonly script: string;
+  readonly workspaceId: string;
+  readonly sessionId: string;
+  readonly taskId: string;
+  stop(): Promise<void>;
+}
+
+async function bootLive(opts: { readonly attemptTimeoutMs?: number } = {}): Promise<LiveCtx> {
   const aimock = await bootAimock();
   let cell: Awaited<ReturnType<typeof startLiveCell>> | undefined;
   let app: Awaited<ReturnType<typeof import("../src/server.ts").startServer>> | undefined;
   let client: ReturnType<typeof createClient> | undefined;
+  const stop = async () => {
+    try { await client?.close(); } catch { /* ignore */ }
+    try { await app?.stop(); } catch { /* ignore */ }
+    try { await aimock.stop(); } catch { /* ignore */ }
+    try { await cell?.stop(); } catch { /* ignore */ }
+  };
   try {
     cell = await startLiveCell("wb-cge229", { provisionSigner: true });
     expect(cell.signer?.keyId).toBeTruthy();
     const script = (await readFile(SCRIPT_PATH, "utf8")).trim();
     const home = join(cell.root, "home");
     const { startServer, LOCAL_OPERATOR: OP } = await import("../src/server.ts");
-    app = await startServer({ devAuth: true, port: 0, home, containmentConfig: cell.containmentConfig, externalAuthority: cell.externalAuthority, realitytrace: cell.realitytrace });
+    app = await startServer({ devAuth: true, port: 0, home, containmentConfig: cell.containmentConfig, externalAuthority: cell.externalAuthority, realitytrace: cell.realitytrace, ...(opts.attemptTimeoutMs !== undefined ? { experimentAttemptTimeoutMs: opts.attemptTimeoutMs } : {}) });
     client = createClient({ service: createRemoteRuntimeService(connectTransport(app.url), () => devToken(OP)), caller: OP });
     await client.invoke("model.configure", { providerId: "mock", baseURL: `http://127.0.0.1:${aimock.port}/v1`, protocol: "openai-compatible", model: "mock-model-1", apiKey: "" });
     const dir = join(cell.root, "ws-cfg229");
@@ -281,22 +360,41 @@ liveSettlementTest("#229 (live): contained attempt settles, SEA comparison settl
     await until(() => app!.runtime.service.readProjection(OP, { name: "session-task-bindings" }).then((r) => r.rows.some((row) => (row.value as { sessionId?: string; taskId?: string }).sessionId === sessionId && (row.value as { taskId?: string }).taskId === taskId)), Boolean, "session binding folded", 30_000);
     await client.invoke("task.criterion.approve", { taskId, requirementSource: "issue:test#229-live", instrument: { identity: "instrument:config-migrate-check", revision: "rev-1", executable: "python3", controlledInputs: ["-c", script], materialUnderTest: { identity: "material:config.json", revision: "rev-2-edited" } } });
     await until(() => app!.runtime.service.readProjection(OP, { name: "workbench" }).then((r) => r.rows.some((row) => row.key === `task/${taskId}` && (row.value as { approvedCriterion?: { criterionId?: string } }).approvedCriterion?.criterionId === "crit:ac-1")), Boolean, "approved criterion folded", 30_000);
+    return { aimock, cell, app, client, OP, script, workspaceId, sessionId, taskId, stop };
+  } catch (error) {
+    await stop();
+    throw error;
+  }
+}
 
-    const d: ExperimentDeclaration = {
-      version: "cge.experiment-declaration.v1",
-      comparison: { owner: "cognate-workbench", kind: "comparison", identity: COMPARISON_ID, revision: "rev-1" },
-      task: { owner: "cognate-workbench", kind: "task", identity: `task:${taskId}`, revision: "rev-1" },
-      contract: { owner: "cognate-workbench", kind: "contract", identity: `contract:${taskId}`, revision: "rev-1" },
-      baseline: "rev-1 config.json",
-      intervention: "[[scenario:config-migrate]] migrate config.json schemaVersion 1 to 2",
-      scoring_command: `python3 -c ${script}`,
-      repeats: 1, budget: 1, allocation: "sequential",
-      eligibility: "approved criterion present",
-      rule: { rule: "regression_majority", min_passes: 1, repeats: 1 },
-      observable_property: "config.json schemaVersion integer 2",
-      comparison_conditions: ["rev-1 material baseline"],
-      independent_unit: `task:${taskId}`,
-    };
+const liveDeclaration = (taskId: string, script: string): ExperimentDeclaration => ({
+  version: "cge.experiment-declaration.v1",
+  comparison: { owner: "cognate-workbench", kind: "comparison", identity: COMPARISON_ID, revision: "rev-1" },
+  task: { owner: "cognate-workbench", kind: "task", identity: `task:${taskId}`, revision: "rev-1" },
+  contract: { owner: "cognate-workbench", kind: "contract", identity: `contract:${taskId}`, revision: "rev-1" },
+  baseline: "rev-1 config.json",
+  intervention: "[[scenario:config-migrate]] migrate config.json schemaVersion 1 to 2",
+  scoring_command: `python3 -c ${script}`,
+  repeats: 1, budget: 1, allocation: "sequential",
+  eligibility: "approved criterion present",
+  rule: { rule: "regression_majority", min_passes: 1, repeats: 1 },
+  observable_property: "config.json schemaVersion integer 2",
+  comparison_conditions: ["rev-1 material baseline"],
+  independent_unit: `task:${taskId}`,
+});
+
+liveSettlementTest("#229 (live): contained attempt settles, SEA comparison settlement recorded", async () => {
+  const ctx = await bootLive();
+  const { app, client, OP, script, workspaceId, sessionId, taskId } = ctx;
+  try {
+    // T2 (cognitive.ts:470): an unbound session refuses before any attempt executes — the
+    // runtime would otherwise resolve some other Task's criterion from the session.
+    const { sessionId: strayId } = await client.invoke("session.create", { workspaceId, requestId: crypto.randomUUID() }) as { sessionId: string };
+    await until(() => app.runtime.service.readProjection(OP, { name: "sessions" }).then((r) => r.rows.some((row) => row.key === strayId)), Boolean, "stray session folded", 30_000);
+    await expect(client.invoke("experiment.round", { caseId: "S229LIVE", taskId, sessionId: strayId, workspaceId, declaration: liveDeclaration(taskId, script) as never })).rejects.toThrow(/not bound to task/);
+    expect((await eventsOf(app)).some((e) => e.eventType.startsWith("experiment.round"))).toBe(false);
+
+    const d = liveDeclaration(taskId, script);
     const out = await client.invoke("experiment.round", { caseId: "S229LIVE", taskId, sessionId, workspaceId, declaration: d as never }) as any;
     expect(out.rounds).toEqual([roundIdFor(COMPARISON_ID, 0)]);
     expect(out.comparisonStatus).toBe("settlement");
@@ -318,9 +416,31 @@ liveSettlementTest("#229 (live): contained attempt settles, SEA comparison settl
     expect(status.comparison.counts.lineage).toBe(1);
     expect(status.roundList[0].qualification).toBe("accepted");
   } finally {
-    try { await client?.close(); } catch { /* ignore */ }
-    try { await app?.stop(); } catch { /* ignore */ }
-    try { await aimock.stop(); } catch { /* ignore */ }
-    try { await cell?.stop(); } catch { /* ignore */ }
+    await ctx.stop();
+  }
+}, 900_000);
+
+liveSettlementTest("#229 (live, PR74): attempt deadline cancels and drains the run before recording incomplete", async () => {
+  // 1ms: the deadline is already past by the first poll after startRun (binding validation +
+  // start alone exceed it), so the cancel-and-drain branch is exercised deterministically
+  // rather than racing however fast the scripted run happens to finish.
+  const ctx = await bootLive({ attemptTimeoutMs: 1 });
+  const { app, client, OP, script, workspaceId, sessionId, taskId } = ctx;
+  try {
+    const out = await client.invoke("experiment.round", { caseId: "S229LIVE", taskId, sessionId, workspaceId, declaration: liveDeclaration(taskId, script) as never }) as any;
+    expect(out.rounds).toEqual([roundIdFor(COMPARISON_ID, 0)]);
+    const evs = await eventsOf(app);
+    const round = evs.find((e) => e.eventType.startsWith("experiment.round"))!.payload as ExperimentRound;
+    expect(round.status).toBe("budget-exhausted");
+    expect(round.attempts).toHaveLength(1);
+    expect(round.attempts![0]!.reason).toMatch(/timed out/);
+    const runId = round.attempts![0]!.runId!;
+    expect(typeof runId).toBe("string");
+    // The abandoned run was cancelled and drained BEFORE the round was recorded: it is
+    // terminal now, not still executing under a superseded attempt key.
+    const run = await app.runtime.service.getRun(OP, { runId });
+    expect(["cancelled", "failed"]).toContain(run.status);
+  } finally {
+    await ctx.stop();
   }
 }, 900_000);
