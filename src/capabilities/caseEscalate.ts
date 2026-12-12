@@ -1,17 +1,20 @@
-// `case.escalate` (SEA-Forge#145, rulings R1-R8): the operator escalates a case to a governed
-// gauntlet run under a per-case token ceiling. The WB billing CAS ledger is the reservation (no
-// second escrow, no new counter): a `case-gauntlet` reservation states the clamped ceiling before
-// anything spawns, concurrent `rlm.invoke` children fold the same ledger into their remaining
-// computation, and the gauntlet checkpoint readback settles the reservation at actual tokens —
-// or the full clamp books as reconciled-unknown when the run crashes or its checkpoint cannot
-// be read (fail closed, never released). Accepting is asynchronous: the unary call validates,
-// reserves, spawns through the gauntlet runner seam and returns at once; a background tracker
-// (and a restart sweep) reconciles from the checkpoint. The clamp lands in a generated per-run
-// gauntlet config override. The gauntlet outcome is recorded as evidence only and never decides
-// anything in this host.
+// `case.escalate` (SEA-Forge#145, rulings R1-R8, PR#78 review fixes): the operator escalates a
+// case to a governed gauntlet run under a per-case token ceiling. The WB billing CAS ledger is
+// the reservation (no second escrow, no new counter): an atomic `case-gauntlet` claim states the
+// clamped ceiling — recomputed from the ledger snapshot of every CAS attempt — before anything
+// spawns, and grants exactly one caller the spawn right for a request id. Concurrent
+// `rlm.invoke` children fold the same ledger and share one admission fence with this path, so
+// neither side commits against a stale read of the other. Accepting is asynchronous: validate,
+// claim, record the durable dispatch intent, spawn through the gauntlet runner seam and return
+// at once; a background tracker (and the boot/restart sweep) reconciles from the persisted
+// checkpoint — settling at actual tokens and checkpoint USD, or booking the full clamp as
+// reconciled-unknown when the run crashes or its checkpoint cannot be read (fail closed, never
+// released after launch). Billing settlement, assignment spend writeback and outcome publication
+// are tracked separately: whichever step a crash interrupts, the sweep retries exactly that step
+// with stable identities. The gauntlet outcome is evidence only and never decides anything here.
 import { createHash } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { dirname, join, relative, sep } from "node:path";
 import type { Json } from "@godspeedai/cognate-events";
 import type { Component, HandlerContext, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { AssignmentService, Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
@@ -20,27 +23,31 @@ import { assignmentControls } from "../assignments/assignmentBinding.ts";
 import { CASE_EVENTS } from "../cognitive/case.ts";
 import { criterionIntact, type FrozenCriterion } from "../cognitive/criterion.ts";
 import {
-  caseGauntletTokensForCase, gauntletBookedForAssignment, markReconciledUnknown, readBillingState,
-  readSpendingCeilings, releaseModelCall, reserveModelCall, settleModelCall,
-  type BillingPrices,
+  bookedCostUsd, caseGauntletReservationId, markReconciledUnknown, parseCaseGauntletReservationId,
+  readBillingState, readSpendingCeilings, releaseModelCall, reserveGauntletCall, settleGauntletCall,
+  type BillingPrices, type BillingReservation,
 } from "../experts/billing.ts";
 import { ModelBudgetError, priorModelConsumption, type ExpertModelBudget } from "../experts/economics.ts";
 import type { ExpertsService } from "../experts/service.ts";
 import { operatorOnly } from "../workbench/operatorGuard.ts";
+import { parentAdmissionKey, withAdmissionFence } from "./admissionFence.ts";
 import { runInContainedLease } from "./containedRunContext.ts";
 import type { ContainedStdioSpawnPort, ExitRecord } from "./containedStdioPort.ts";
 
 export const CASE_ESCALATE_CAPABILITY = "case.escalate";
 export const CASE_ESCALATION_ACCEPTED = "case.escalation.accepted";
+export const CASE_ESCALATION_LAUNCHED = "case.escalation.launched";
 export const CASE_ESCALATION_RECORDED = "case.escalation.recorded";
 
 const DEFAULT_POLL_MS = 5_000;
 const DEFAULT_TRACK_TIMEOUT_MS = 2 * 60 * 60 * 1000;
+const WRITEBACK_ATTEMPTS = 3;
 
 const asRecord = (raw: unknown): Record<string, unknown> =>
   raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
 const text = (value: unknown): value is string => typeof value === "string" && value.length > 0;
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 /** The seam a gauntlet run crosses. Production default is the contained-port runner below;
  * tests inject a fake that writes checkpoint JSON exactly where a real run's readback lands. */
@@ -49,6 +56,8 @@ export interface GauntletSpawnRequest {
   readonly caseId: string;
   readonly workspacePath: string;
   readonly configPath: string;
+  /** Durable checkpoint locator, persisted in the accepted record before spawn (thread 10). */
+  readonly checkpointPath: string;
   readonly intent: string;
   readonly clampTokens: number;
   readonly leaseRunId: string;
@@ -58,6 +67,7 @@ export interface GauntletReadRequest {
   readonly caseId: string;
   readonly workspacePath: string;
   readonly configPath: string;
+  readonly checkpointPath: string;
   readonly spawnId?: string;
   readonly gauntletRunId?: string;
 }
@@ -196,8 +206,19 @@ export function renderClampedGauntletConfig(source: string, clamp: { readonly ma
   return out.join("\n");
 }
 
+/** Per-reservation working directory under the case workspace. Keyed by a hash of the
+ * (possibly punctuation-bearing) reservation id so case/request ids can never escape or
+ * collide on disk (thread 11). */
+export function gauntletReservationDir(workspacePath: string, reservationId: string): string {
+  return join(workspacePath, ".gauntlet-wb", createHash("sha256").update(reservationId).digest("hex"));
+}
+
 export function generatedGauntletConfigPath(workspacePath: string, reservationId: string): string {
-  return join(workspacePath, ".gauntlet-wb", reservationId, "GAUNTLET.md");
+  return join(gauntletReservationDir(workspacePath, reservationId), "GAUNTLET.md");
+}
+
+export function gauntletCheckpointPath(workspacePath: string, reservationId: string): string {
+  return join(gauntletReservationDir(workspacePath, reservationId), "checkpoint.json");
 }
 
 function findBudgetSpent(value: unknown, depth = 0): { tokens?: unknown; costUsd?: unknown } | undefined {
@@ -216,48 +237,114 @@ function findBudgetSpent(value: unknown, depth = 0): { tokens?: unknown; costUsd
   return undefined;
 }
 
+function findRunId(value: unknown, depth = 0): string | undefined {
+  if (depth > 6 || !value || typeof value !== "object") return undefined;
+  if (Array.isArray(value)) {
+    for (const item of value) { const found = findRunId(item, depth + 1); if (found) return found; }
+    return undefined;
+  }
+  const record = value as Record<string, unknown>;
+  for (const key of ["run_id", "runId"]) {
+    if (typeof record[key] === "string" && record[key]) return record[key];
+  }
+  for (const item of Object.values(record)) { const found = findRunId(item, depth + 1); if (found) return found; }
+  return undefined;
+}
+
+function spendFromLines(lines: readonly string[]): { tokens: number; costUsd: number | null } | undefined {
+  for (const line of lines) {
+    try {
+      const parsed = JSON.parse(line) as unknown;
+      const found = findBudgetSpent(parsed);
+      if (!found) continue;
+      const tokens = found.tokens;
+      if (typeof tokens !== "number" || !Number.isSafeInteger(tokens) || tokens < 0) continue;
+      const cost = found.costUsd;
+      return { tokens, costUsd: typeof cost === "number" && Number.isFinite(cost) && cost >= 0 ? cost : null };
+    } catch { /* not a JSON line; keep scanning */ }
+  }
+  return undefined;
+}
+
 /** Production runner: spawn `gauntlet run` through the host contained port. The billing
  * reservation is the admission for this spawn (the caller holds it before spawn is reached);
  * the port's own authority decision still gates the launch. Fail-closed by construction: an
  * unpinned binary, no authority decision, or a sandbox that refuses the plan all refuse before
  * any gauntlet process starts, and the caller releases the reservation as provably no-dispatch.
- * Spend readback parses the run's printed JSON report for `budget_spent`. */
+ * The child receives the generated config by its sandbox-relative path (thread 1) under the
+ * `workspace:ro` restriction the planner accepts (thread 2). Captured output and the exit
+ * record are mirrored to durable files beside the checkpoint locator (thread 3), so spend
+ * readback survives a host restart without the in-memory process map (thread 10). */
 export function containedGauntletRunner(options: { readonly port: ContainedStdioSpawnPort; readonly binaryPath: string }): GauntletRunner {
-  const live = new Map<string, { readonly lines: string[]; exit?: ExitRecord }>();
+  const live = new Map<string, { lines: string[]; gauntletRunId?: string; exit?: ExitRecord }>();
+  const durableFor = (checkpointPath: string) => {
+    const dir = dirname(checkpointPath);
+    return { dir, outputPath: join(dir, "runner-output.jsonl"), exitPath: join(dir, "runner-exit.json") };
+  };
   return {
     async spawn(request) {
+      const { dir, outputPath, exitPath } = durableFor(request.checkpointPath);
+      await mkdir(dir, { recursive: true });
+      const sandboxConfig = relative(request.workspacePath, request.configPath).split(sep).join("/");
       const spec = {
-        argv: [options.binaryPath, "run", "--config", request.configPath, request.intent],
+        argv: [options.binaryPath, "run", "--config", sandboxConfig, request.intent],
         cwd: request.workspacePath,
         env: {},
-        restrictions: { filesystem: [request.workspacePath], subprocess: true },
+        restrictions: { filesystem: ["workspace:ro"], subprocess: true },
       };
       const { id } = await runInContainedLease({ runId: request.leaseRunId, reach: "none" }, () =>
         options.port.spawn(spec, { intentId: `case-escalate:${request.reservationId}`, runId: request.leaseRunId }));
-      const entry: { lines: string[]; exit?: ExitRecord } = { lines: [] };
+      const entry: { lines: string[]; gauntletRunId?: string; exit?: ExitRecord } = { lines: [] };
       live.set(id, entry);
-      void options.port.exited(id).then((exit) => { entry.exit = exit; }, () => { entry.exit = undefined; });
-      void options.port.readLines(id, (line) => entry.lines.push(line)).catch(() => undefined);
-      return { spawnId: id };
+      let chain: Promise<void> = Promise.resolve();
+      const appendLine = (line: string): void => {
+        entry.lines.push(line);
+        if (!entry.gauntletRunId) {
+          try { entry.gauntletRunId = findRunId(JSON.parse(line) as unknown); } catch { /* not JSON */ }
+        }
+        chain = chain.then(() => appendFile(outputPath, `${line}\n`)).catch(() => undefined);
+      };
+      void options.port.exited(id).then(async (exit) => {
+        entry.exit = exit;
+        await chain;
+        await writeFile(exitPath, JSON.stringify({ reason: exit.reason, exitCode: exit.exitCode, signalCode: exit.signalCode, stderr: exit.stderr.slice(0, 2000) })).catch(() => undefined);
+      }, () => undefined);
+      void options.port.readLines(id, appendLine).catch(() => undefined);
+      return { spawnId: id, ...(entry.gauntletRunId ? { gauntletRunId: entry.gauntletRunId } : {}) };
     },
     async readSpend(request) {
       const entry = request.spawnId ? live.get(request.spawnId) : undefined;
-      if (!entry) return { state: "unreadable", reason: "contained gauntlet spawn is unknown to this process; its checkpoint cannot be read" };
-      if (!entry.exit) return { state: "running", gauntletRunId: request.gauntletRunId };
-      if (entry.exit.reason !== "exited" || entry.exit.exitCode !== 0) {
-        return { state: "terminal", outcome: "failed", gauntletRunId: request.gauntletRunId, reason: `gauntlet exited ${entry.exit.reason} (code ${String(entry.exit.exitCode)}): ${entry.exit.stderr.slice(0, 300)}` };
+      if (entry) {
+        if (!entry.exit) return { state: "running", gauntletRunId: entry.gauntletRunId ?? request.gauntletRunId };
+        if (entry.exit.reason !== "exited" || entry.exit.exitCode !== 0) {
+          return { state: "terminal", outcome: "failed", gauntletRunId: entry.gauntletRunId ?? request.gauntletRunId, reason: `gauntlet exited ${entry.exit.reason} (code ${String(entry.exit.exitCode)}): ${entry.exit.stderr.slice(0, 300)}` };
+        }
+        const spent = spendFromLines(entry.lines);
+        if (!spent) return { state: "unreadable", reason: "gauntlet exited without a parseable budget_spent report" };
+        return { state: "terminal", outcome: "ok", tokens: spent.tokens, costUsd: spent.costUsd, gauntletRunId: entry.gauntletRunId ?? request.gauntletRunId };
       }
-      for (const line of entry.lines) {
-        try {
-          const found = findBudgetSpent(JSON.parse(line) as unknown);
-          if (!found) continue;
-          const tokens = found.tokens;
-          if (typeof tokens !== "number" || !Number.isSafeInteger(tokens) || tokens < 0) continue;
-          const cost = found.costUsd;
-          return { state: "terminal", outcome: "ok", tokens, costUsd: typeof cost === "number" && Number.isFinite(cost) ? cost : null, gauntletRunId: request.gauntletRunId };
-        } catch { /* not a JSON line; keep scanning */ }
+      // Restart recovery (threads 3/10): the durable mirror beside the checkpoint locator is
+      // the readback source when this process never spawned the run.
+      const { outputPath, exitPath } = durableFor(request.checkpointPath);
+      let exitRecord: { reason?: unknown; exitCode?: unknown; stderr?: unknown };
+      try {
+        exitRecord = JSON.parse(await readFile(exitPath, "utf8")) as typeof exitRecord;
+      } catch {
+        return { state: "unreadable", reason: "no durable gauntlet runner record beside the checkpoint locator; spend cannot be established after restart" };
       }
-      return { state: "unreadable", reason: "gauntlet exited without a parseable budget_spent report" };
+      if (exitRecord.reason !== "exited" || exitRecord.exitCode !== 0) {
+        return { state: "terminal", outcome: "failed", gauntletRunId: request.gauntletRunId, reason: `gauntlet exited ${String(exitRecord.reason)} (code ${String(exitRecord.exitCode)}): ${String(exitRecord.stderr ?? "").slice(0, 300)}` };
+      }
+      let lines: string[] = [];
+      try {
+        lines = (await readFile(outputPath, "utf8")).split("\n").filter((line) => line.length > 0);
+      } catch {
+        return { state: "unreadable", reason: "gauntlet runner output mirror is missing beside the checkpoint locator" };
+      }
+      const spent = spendFromLines(lines);
+      if (!spent) return { state: "unreadable", reason: "gauntlet exited without a parseable budget_spent report" };
+      const gauntletRunId = lines.map((line) => { try { return findRunId(JSON.parse(line) as unknown); } catch { return undefined; } }).find((value) => value !== undefined);
+      return { state: "terminal", outcome: "ok", tokens: spent.tokens, costUsd: spent.costUsd, gauntletRunId: gauntletRunId ?? request.gauntletRunId };
     },
   };
 }
@@ -274,18 +361,23 @@ export interface CaseEscalateOptions {
   readonly runner?: GauntletRunner;
   readonly pollMs?: number;
   readonly trackTimeoutMs?: number;
-  /** Restart sweep on activate. Defaults true; host tests that capture handlers pass false. */
+  /** Restart sweep on activate. Defaults true; host tests that capture handlers pass false. The
+   * server also calls the exposed `sweep()` after the service is published (thread 20). */
   readonly sweepOnActivate?: boolean;
   readonly semanticRef?: SemanticRef;
 }
 
-interface ParentFacts {
+interface ResolvedParent {
   readonly assignmentId: string;
   readonly runId: string | null;
   readonly attempt: number | null;
   readonly budget?: ExpertModelBudget;
+}
+
+interface ParentBudgetFacts {
   readonly priorTokens: number;
   readonly priorCostUsd: number | null;
+  readonly childReservedUsd: number;
 }
 
 interface EscalationMeta {
@@ -293,6 +385,8 @@ interface EscalationMeta {
   readonly caseId: string;
   readonly workspacePath: string;
   readonly configPath: string;
+  readonly checkpointPath: string;
+  readonly tenant: string;
   readonly spawnId?: string;
   readonly gauntletRunId?: string;
   readonly assignmentId: string | null;
@@ -304,10 +398,11 @@ interface EscalationMeta {
 
 interface ScannedEvent { readonly eventType: string; readonly payload: Record<string, unknown> }
 
-export function caseEscalateComponent(options: CaseEscalateOptions): Component {
+export function caseEscalateComponent(options: CaseEscalateOptions): Component & { sweep: () => Promise<void> } {
   const pollMs = options.pollMs ?? DEFAULT_POLL_MS;
   const trackTimeoutMs = options.trackTimeoutMs ?? DEFAULT_TRACK_TIMEOUT_MS;
   const tracking = new Set<string>();
+  const retrySleep = async (attempt: number): Promise<void> => sleep(Math.min(pollMs, 250) * (attempt + 1));
 
   async function waitDone(service: RuntimeService, runId: string): Promise<void> {
     for (let i = 0; i < 400; i += 1) {
@@ -329,6 +424,22 @@ export function caseEscalateComponent(options: CaseEscalateOptions): Component {
     await waitDone(service, runId);
   }
 
+  /** Outcome publication with bounded retry on the same stable idempotency identity (thread 9):
+   * a redelivery resolves to the same recording run, so retrying cannot duplicate the event. */
+  async function recordWithRetries(eventType: string, payload: Record<string, unknown>): Promise<void> {
+    let lastError: unknown;
+    for (let attempt = 0; attempt < WRITEBACK_ATTEMPTS; attempt += 1) {
+      try {
+        await record(eventType, payload);
+        return;
+      } catch (error) {
+        lastError = error;
+        if (attempt < WRITEBACK_ATTEMPTS - 1) await retrySleep(attempt);
+      }
+    }
+    throw lastError;
+  }
+
   async function scanEvents(service: RuntimeService): Promise<ScannedEvent[]> {
     const out: ScannedEvent[] = [];
     for await (const event of service.events(options.systemCaller, {})) {
@@ -337,7 +448,7 @@ export function caseEscalateComponent(options: CaseEscalateOptions): Component {
     return out;
   }
 
-  async function deriveParent(input: { readonly assignmentId?: string; readonly runId?: string }, tenant: string): Promise<ParentFacts | undefined> {
+  async function resolveParent(input: { readonly assignmentId?: string; readonly runId?: string }, tenant: string): Promise<ResolvedParent | undefined> {
     if (!input.assignmentId && !input.runId) return undefined;
     const experts = options.getExperts?.();
     if (!experts) throw new Error("case.escalate refused: a parent assignment was named but this host cannot resolve Expert Assignment budgets; the ceiling is unverifiable");
@@ -348,20 +459,36 @@ export function caseEscalateComponent(options: CaseEscalateOptions): Component {
         ? state.assignments[input.assignmentId]
         : Object.values(state.assignments).find((candidate) => candidate.runId === input.runId);
     } catch (error) {
-      throw new Error(`case.escalate refused: the parent Expert Assignment budget cannot be verified (${error instanceof Error ? error.message : String(error)})`);
+      throw new Error(`case.escalate refused: the parent Expert Assignment budget cannot be verified (${errorText(error)})`);
     }
     if (!assignment) {
       throw new Error(`case.escalate refused: parent assignment ${input.assignmentId ?? input.runId} is not a registered Expert Assignment; its budget cannot be verified`);
     }
+    // Thread 4: a supplied runId must belong to the named Assignment when the Assignment is
+    // already bound to a run; assignment-only and run-only lookups stay available.
+    if (assignment.runId && input.runId && assignment.runId !== input.runId) {
+      throw new Error(`case.escalate refused: runId ${input.runId} does not belong to assignment ${assignment.id} (bound to run ${assignment.runId})`);
+    }
     const runId = assignment.runId ?? input.runId ?? null;
     const budget = assignment.execution.budget;
+    return { assignmentId: assignment.id, runId, attempt: assignment.attempt, ...(budget ? { budget } : {}) };
+  }
+
+  /** Prior model consumption plus admitted RLM child reservations for the parent run — the same
+   * per-attempt child accounting `rlmGoverned` folds on its side (thread 12), read inside the
+   * shared admission fence so no child can be admitted between this read and the CAS commit. */
+  async function parentBudgetFacts(parent: ResolvedParent, tenant: string): Promise<ParentBudgetFacts> {
+    const experts = options.getExperts?.();
     let priorTokens = 0;
-    let priorCostUsd: number | null = budget?.prices ? 0 : null;
-    if (budget && runId) {
-      const events = [];
-      for await (const event of experts.service.events(experts.caller(tenant), { runId })) events.push(event);
+    let priorCostUsd: number | null = parent.budget?.prices ? 0 : null;
+    let childReservedUsd = 0;
+    if (!experts || !parent.runId) return { priorTokens, priorCostUsd, childReservedUsd };
+    const runId = parent.runId;
+    const events = [];
+    for await (const event of experts.service.events(experts.caller(tenant), { runId })) events.push(event);
+    if (parent.budget) {
       try {
-        const prior = priorModelConsumption(events, budget);
+        const prior = priorModelConsumption(events, parent.budget);
         priorTokens = prior.tokens;
         priorCostUsd = prior.costUsd;
       } catch (error) {
@@ -369,28 +496,72 @@ export function caseEscalateComponent(options: CaseEscalateOptions): Component {
         throw error;
       }
     }
-    return { assignmentId: assignment.id, runId, attempt: assignment.attempt, ...(budget ? { budget } : {}), priorTokens, priorCostUsd };
+    const service = experts.service;
+    const system = experts.caller(tenant);
+    const seenInvocations = new Set<string>();
+    for (const event of events) {
+      if (event.eventType !== "rlm.child.started") continue;
+      const payload = asRecord(event.payload);
+      const invocationId = payload.invocationId;
+      if (typeof invocationId !== "string" || invocationId.length === 0) continue;
+      if (seenInvocations.has(invocationId)) continue;
+      seenInvocations.add(invocationId);
+      const childRunId = payload.childRunId;
+      if (typeof childRunId !== "string" || childRunId.length === 0) {
+        throw new Error(`case.escalate refused: rlm child ${invocationId} has no recorded child run; the remaining ceiling is unverifiable`);
+      }
+      const child = await service.getRun(system, { runId: childRunId });
+      const limit = asRecord(asRecord(child.input).budget).limit;
+      if (typeof limit !== "number" || !Number.isFinite(limit) || limit < 0) {
+        throw new Error(`case.escalate refused: rlm child ${invocationId} has no recorded numeric reservation; the remaining ceiling is unverifiable`);
+      }
+      childReservedUsd += limit;
+    }
+    return { priorTokens, priorCostUsd, childReservedUsd };
   }
 
-  async function recordAssignmentSpend(meta: EscalationMeta, amount: number | "unknown"): Promise<string> {
-    if (!meta.runId || !options.getAssignments) return "skipped";
-    try {
-      await assignmentControls(options.getAssignments(), options.operatorCaller)
-        .spend(meta.runId, "money", amount, `case-gauntlet:${meta.reservationId}`);
-      return "recorded";
-    } catch (error) {
-      return `failed: ${error instanceof Error ? error.message : String(error)}`;
+  /** Assignment spend writeback (threads 5/6), retried on stable identities independent of the
+   * billing settlement. Native runtime Assignments take `assignment.spend` (idempotent by key);
+   * bridge-started Expert runs have no native Assignment, so their supported destination is the
+   * Expert Assignment's own gauntlet spend ledger (idempotent by reservation id). */
+  async function writeAssignmentSpend(meta: EscalationMeta, amountUsd: number | null, tokens: number): Promise<string> {
+    const hasNative = Boolean(meta.runId && options.getAssignments);
+    const hasExpert = Boolean(meta.assignmentId && options.getExperts);
+    if (!hasNative && !hasExpert) return "skipped";
+    let lastError = "no spend destination available";
+    for (let attempt = 0; attempt < WRITEBACK_ATTEMPTS; attempt += 1) {
+      if (hasNative) {
+        try {
+          await assignmentControls(options.getAssignments!(), options.operatorCaller)
+            .spend(meta.runId!, "money", amountUsd ?? "unknown", `case-gauntlet:${meta.reservationId}`);
+          return "recorded";
+        } catch (error) {
+          lastError = errorText(error);
+        }
+      }
+      if (hasExpert) {
+        try {
+          await options.getExperts!().recordGauntletSpend(meta.tenant, meta.assignmentId!, {
+            reservationId: meta.reservationId, tokens, costUsd: amountUsd, at: new Date().toISOString(),
+          });
+          return "recorded-expert-ledger";
+        } catch (error) {
+          lastError = errorText(error);
+        }
+      }
+      if (attempt < WRITEBACK_ATTEMPTS - 1) await retrySleep(attempt);
     }
+    return `failed: ${lastError}`;
   }
 
   async function finishSettled(meta: EscalationMeta, spend: Extract<GauntletSpend, { state: "terminal" }>): Promise<void> {
     const service = options.getService();
     const tokens = spend.tokens!;
-    await settleModelCall(service, options.systemCaller, meta.reservationId, { inputTokens: 0, outputTokens: tokens, source: "provider" },
-      `gauntlet checkpoint budget_spent readback (${tokens} tokens)`);
     const costUsd = spend.costUsd ?? null;
-    const assignmentSpend = await recordAssignmentSpend(meta, costUsd ?? "unknown");
-    await record(CASE_ESCALATION_RECORDED, {
+    await settleGauntletCall(service, options.systemCaller, meta.reservationId, { inputTokens: 0, outputTokens: tokens, source: "provider" }, costUsd,
+      `gauntlet checkpoint budget_spent readback (${tokens} tokens)`);
+    const assignmentSpend = await writeAssignmentSpend(meta, costUsd, tokens);
+    await recordWithRetries(CASE_ESCALATION_RECORDED, {
       caseId: meta.caseId, reservationId: meta.reservationId, outcome: "settled",
       tokensSpent: tokens, costUsd, clampTokens: meta.clampTokens,
       gauntletRunId: spend.gauntletRunId ?? meta.gauntletRunId ?? null,
@@ -401,9 +572,13 @@ export function caseEscalateComponent(options: CaseEscalateOptions): Component {
 
   async function finishUnknown(meta: EscalationMeta, cause: string): Promise<void> {
     const service = options.getService();
-    await markReconciledUnknown(service, options.systemCaller, meta.reservationId, cause);
-    const assignmentSpend = await recordAssignmentSpend(meta, "unknown");
-    await record(CASE_ESCALATION_RECORDED, {
+    const { state } = await readBillingState(service, options.systemCaller).catch(() => ({ state: undefined }) as { state: undefined });
+    const row = state?.reservations[meta.reservationId];
+    if (!row || row.status === "reserved") {
+      await markReconciledUnknown(service, options.systemCaller, meta.reservationId, cause);
+    }
+    const assignmentSpend = await writeAssignmentSpend(meta, null, meta.clampTokens);
+    await recordWithRetries(CASE_ESCALATION_RECORDED, {
       caseId: meta.caseId, reservationId: meta.reservationId, outcome: "reconciled-unknown",
       tokensSpent: meta.clampTokens, costUsd: null, clampTokens: meta.clampTokens,
       gauntletRunId: meta.gauntletRunId ?? null, cause,
@@ -412,9 +587,14 @@ export function caseEscalateComponent(options: CaseEscalateOptions): Component {
     });
   }
 
-  /** Reconcile one spawned escalation from checkpoint readbacks until terminal. Any unreadable
-   * or failed terminal state books the full clamp unknown; a still-running gauntlet is polled
-   * (bounded by the track timeout, after which it books unknown rather than waiting forever). */
+  type ReadOutcome =
+    | { readonly kind: "spend"; readonly spend: GauntletSpend }
+    | { readonly kind: "timeout" };
+
+  /** Reconcile one spawned escalation from checkpoint readbacks until terminal. The tracking
+   * deadline bounds every individual read (thread 8): a read that never settles loses the race,
+   * books unknown, and its late result is discarded. Terminal writeback failures propagate to
+   * the sweep, which retries exactly the missing publication step (thread 9). */
   async function track(meta: EscalationMeta): Promise<void> {
     if (tracking.has(meta.reservationId)) return;
     tracking.add(meta.reservationId);
@@ -423,17 +603,29 @@ export function caseEscalateComponent(options: CaseEscalateOptions): Component {
       if (!runner) return;
       let current: EscalationMeta = meta;
       const deadline = Date.now() + trackTimeoutMs;
-      for (;;) {
-        let spend: GauntletSpend;
+      const readWithDeadline = async (): Promise<ReadOutcome> => {
+        const remainingMs = deadline - Date.now();
+        if (remainingMs <= 0) return { kind: "timeout" };
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const timeout = new Promise<ReadOutcome>((resolve) => { timer = setTimeout(() => resolve({ kind: "timeout" }), remainingMs); });
+        const read: Promise<ReadOutcome> = runner.readSpend({
+          reservationId: current.reservationId, caseId: current.caseId,
+          workspacePath: current.workspacePath, configPath: current.configPath, checkpointPath: current.checkpointPath,
+          spawnId: current.spawnId, gauntletRunId: current.gauntletRunId,
+        }).then((spend): ReadOutcome => ({ kind: "spend", spend }), (error): ReadOutcome => ({ kind: "spend", spend: { state: "unreadable", reason: errorText(error) } }));
         try {
-          spend = await runner.readSpend({
-            reservationId: current.reservationId, caseId: current.caseId,
-            workspacePath: current.workspacePath, configPath: current.configPath,
-            spawnId: current.spawnId, gauntletRunId: current.gauntletRunId,
-          });
-        } catch (error) {
-          spend = { state: "unreadable", reason: error instanceof Error ? error.message : String(error) };
+          return await Promise.race([read, timeout]);
+        } finally {
+          if (timer) clearTimeout(timer);
         }
+      };
+      for (;;) {
+        const outcome = await readWithDeadline();
+        if (outcome.kind === "timeout") {
+          await finishUnknown(current, `gauntlet tracking timed out after ${trackTimeoutMs}ms with no terminal checkpoint; booked at the full clamp`);
+          return;
+        }
+        const spend = outcome.spend;
         if (spend.state === "running") {
           if (spend.gauntletRunId && spend.gauntletRunId !== current.gauntletRunId) current = { ...current, gauntletRunId: spend.gauntletRunId };
           if (Date.now() >= deadline) {
@@ -454,45 +646,76 @@ export function caseEscalateComponent(options: CaseEscalateOptions): Component {
         return;
       }
     } catch {
-      // The reservation stays reserved and fail-closed in the ledger; the restart sweep (or a
-      // later boot) re-enters here. Tracking must never throw into the accepting invoke.
+      // Billing may already be terminal while outcome publication or spend writeback failed;
+      // the sweep retries exactly those steps from the terminal row (threads 6/9). A still-
+      // reserved row stays fail-closed in the ledger until a later sweep re-enters tracking.
     } finally {
       tracking.delete(meta.reservationId);
     }
   }
 
-  /** Restart sweep: every still-reserved gauntlet reservation re-enters reconciliation from its
-   * accepted record (the sweep index) — running gauntlets resume tracking, terminal checkpoints
-   * settle, anything unreadable books unknown. Boot-time billing reconciliation deliberately
-   * leaves this kind in flight (see runInvocationInspector). */
+  function metaFromRow(row: BillingReservation, accepted: Record<string, unknown> | undefined, launched: Record<string, unknown> | undefined): EscalationMeta {
+    const workspacePath = accepted && text(accepted.workspacePath) ? accepted.workspacePath : "";
+    return {
+      reservationId: row.id,
+      caseId: accepted && text(accepted.caseId) ? accepted.caseId : (parseCaseGauntletReservationId(row.id)?.caseId ?? "unknown"),
+      workspacePath,
+      configPath: accepted && text(accepted.configPath) ? accepted.configPath : "",
+      checkpointPath: accepted && text(accepted.checkpointPath) ? accepted.checkpointPath : (workspacePath ? gauntletCheckpointPath(workspacePath, row.id) : ""),
+      tenant: options.systemCaller.tenant,
+      spawnId: launched && text(launched.spawnId) ? launched.spawnId : undefined,
+      gauntletRunId: launched && text(launched.gauntletRunId) ? launched.gauntletRunId : undefined,
+      assignmentId: row.assignmentId,
+      runId: row.runId,
+      clampTokens: row.reservedOutputTokens,
+      criterionHash: accepted && text(accepted.criterionHash) ? accepted.criterionHash : "",
+      referenceLockDigest: accepted && text(accepted.referenceLockDigest) ? accepted.referenceLockDigest : "",
+    };
+  }
+
+  /** Restart/boot sweep (threads 3/6/9/10/20): reserved rows resume tracking from their durable
+   * accepted+launched records and checkpoint locators; terminal rows with a missing outcome
+   * publication or a failed spend writeback get exactly that step retried — never a re-spawn,
+   * never a second spend (both writeback identities are idempotent). */
   async function sweep(): Promise<void> {
     if (!options.runner) return;
     let service: RuntimeService;
     try { service = options.getService(); } catch { return; }
     const { state } = await readBillingState(service, options.systemCaller);
-    const reserved = Object.values(state.reservations).filter((r) => r.kind === "case-gauntlet" && r.status === "reserved");
-    if (reserved.length === 0) return;
+    const rows = Object.values(state.reservations).filter((r) => r.kind === "case-gauntlet" && r.status !== "released");
+    if (rows.length === 0) return;
     const events = await scanEvents(service);
-    for (const reservation of reserved) {
-      if (tracking.has(reservation.id)) continue;
-      const accepted = [...events].reverse().find((e) => e.eventType === CASE_ESCALATION_ACCEPTED && e.payload.reservationId === reservation.id)?.payload;
-      const caseId = accepted && text(accepted.caseId) ? accepted.caseId : (reservation.id.split(":")[1] ?? "unknown");
-      const meta: EscalationMeta = {
-        reservationId: reservation.id,
-        caseId,
-        workspacePath: accepted && text(accepted.workspacePath) ? accepted.workspacePath : "",
-        configPath: accepted && text(accepted.configPath) ? accepted.configPath : "",
-        assignmentId: reservation.assignmentId,
-        runId: reservation.runId,
-        clampTokens: reservation.reservedOutputTokens,
-        criterionHash: accepted && text(accepted.criterionHash) ? accepted.criterionHash : "",
-        referenceLockDigest: accepted && text(accepted.referenceLockDigest) ? accepted.referenceLockDigest : "",
-      };
-      if (!accepted) {
-        await finishUnknown(meta, "no accepted escalation record after restart; the gauntlet checkpoint cannot be located, booked at the full clamp").catch(() => undefined);
+    const latestPayload = (eventType: string, reservationId: string): Record<string, unknown> | undefined =>
+      [...events].reverse().find((e) => e.eventType === eventType && e.payload.reservationId === reservationId)?.payload;
+    for (const row of rows) {
+      if (tracking.has(row.id)) continue;
+      const accepted = latestPayload(CASE_ESCALATION_ACCEPTED, row.id);
+      const launched = latestPayload(CASE_ESCALATION_LAUNCHED, row.id);
+      const meta = metaFromRow(row, accepted, launched);
+      if (row.status === "reserved") {
+        if (!accepted) {
+          await finishUnknown(meta, "no accepted escalation record after restart; the gauntlet checkpoint cannot be located, booked at the full clamp").catch(() => undefined);
+          continue;
+        }
+        void track(meta);
         continue;
       }
-      void track(meta);
+      const recorded = latestPayload(CASE_ESCALATION_RECORDED, row.id);
+      const spendFailed = typeof recorded?.assignmentSpend === "string" && recorded.assignmentSpend.startsWith("failed");
+      if (recorded && !spendFailed) continue;
+      const outcome = row.status === "settled" ? "settled" : "reconciled-unknown";
+      const tokensSpent = row.usage ? row.usage.inputTokens + row.usage.outputTokens : row.reservedOutputTokens;
+      const costUsd = outcome === "settled" ? (row.actualCostUsd !== undefined ? row.actualCostUsd : bookedCostUsd(row)) : null;
+      const assignmentSpend = await writeAssignmentSpend(meta, costUsd, tokensSpent).catch((error: unknown) => `failed: ${errorText(error)}`);
+      if (recorded && spendFailed && assignmentSpend.startsWith("failed")) continue;
+      await recordWithRetries(CASE_ESCALATION_RECORDED, {
+        caseId: meta.caseId, reservationId: row.id, outcome,
+        tokensSpent, costUsd, clampTokens: row.reservedOutputTokens,
+        gauntletRunId: meta.gauntletRunId ?? null,
+        ...(row.cause ? { cause: row.cause } : {}),
+        criterionHash: meta.criterionHash, referenceLockDigest: meta.referenceLockDigest,
+        assignmentId: meta.assignmentId, runId: meta.runId, assignmentSpend,
+      }).catch(() => undefined);
     }
   }
 
@@ -531,7 +754,7 @@ export function caseEscalateComponent(options: CaseEscalateOptions): Component {
       try {
         await options.runner.preflight({ caseId, workspacePath });
       } catch (error) {
-        throw new Error(`case.escalate refused: gauntlet dry-run preflight failed: ${error instanceof Error ? error.message : String(error)}`);
+        throw new Error(`case.escalate refused: gauntlet dry-run preflight failed: ${errorText(error)}`);
       }
     }
     let gauntletConfigSource: string;
@@ -540,133 +763,158 @@ export function caseEscalateComponent(options: CaseEscalateOptions): Component {
     } catch {
       throw new Error(`case.escalate refused: no GAUNTLET.md config in case workspace ${workspacePath} to clamp`);
     }
-
-    const parent = await deriveParent({ assignmentId: boundAssignmentId, runId: boundRunId }, tenant);
-    const intendedAssignmentId = parent?.assignmentId ?? boundAssignmentId ?? null;
-    const intendedRunId = parent?.runId ?? boundRunId ?? null;
-    const baseReservationId = `case-escalate:${caseId}:${requestId}`;
-
-    const { state: ledger } = await readBillingState(service, options.systemCaller);
-    const existing = ledger.reservations[baseReservationId];
-    if (existing && existing.kind === "case-gauntlet" && existing.status !== "released") {
-      if (existing.assignmentId !== intendedAssignmentId || existing.runId !== intendedRunId) {
-        throw new Error("case.escalate refused: this requestId was already used for a different parent binding; use a new requestId");
-      }
-      const acceptedEvent = [...events].reverse().find((e) => e.eventType === CASE_ESCALATION_ACCEPTED && e.payload.reservationId === existing.id)?.payload;
-      const terminalEvent = [...events].reverse().find((e) => e.eventType === CASE_ESCALATION_RECORDED && e.payload.reservationId === existing.id)?.payload;
-      const numberField = (value: unknown, fallback: number): number => typeof value === "number" && Number.isSafeInteger(value) ? value : fallback;
-      return {
-        status: existing.status === "reserved" ? "accepted" : existing.status,
-        reservationId: existing.id,
-        caseId,
-        requestedTokens: numberField(acceptedEvent?.requestedTokens, existing.reservedOutputTokens),
-        ceilingTokens: numberField(acceptedEvent?.ceilingTokens, existing.reservedOutputTokens),
-        remainingTokens: numberField(acceptedEvent?.remainingTokens, existing.reservedOutputTokens),
-        clampTokens: existing.reservedOutputTokens,
-        ...(text(terminalEvent?.gauntletRunId) ? { gauntletRunId: terminalEvent.gauntletRunId } : {}),
-        evidence: [`case-escalation:${existing.id}`],
-      } as unknown as Json;
-    }
-
-    // R6: ceiling from the parent budget when bound, else the explicit ceilingTokens.
-    let tokenCeiling: number;
-    if (parent?.budget?.totalTokens !== undefined) {
-      tokenCeiling = ceilingInput !== undefined ? Math.min(parent.budget.totalTokens, ceilingInput) : parent.budget.totalTokens;
-    } else if (ceilingInput !== undefined) {
-      tokenCeiling = ceilingInput;
-    } else if (boundAssignmentId || boundRunId) {
-      throw new Error("case.escalate refused: the parent Expert Assignment carries no token ceiling and no explicit ceilingTokens was supplied; the ceiling is unverifiable");
-    } else {
-      throw new Error("case.escalate: ceilingTokens is required when no parent Expert Assignment budget bounds the case");
-    }
-    const prices: BillingPrices | null = parent?.budget?.prices ?? null;
-    const booked = parent && intendedAssignmentId
-      ? gauntletBookedForAssignment(ledger, intendedAssignmentId, intendedRunId, baseReservationId)
-      : null;
-    if (booked?.unknown) {
-      throw new Error("case.escalate refused: an earlier gauntlet reservation against this parent is unpriced, so the remaining ceiling cannot be verified");
-    }
-    const bookedTokens = booked ? booked.tokens : caseGauntletTokensForCase(ledger, caseId, baseReservationId);
-    let remaining = tokenCeiling - (parent?.priorTokens ?? 0) - bookedTokens;
-    const budget = parent?.budget;
-    if (budget?.maxCostUsd !== undefined && prices && prices.outputUsdPerMillion > 0) {
-      const remainingUsd = budget.maxCostUsd - (parent?.priorCostUsd ?? 0) - (booked?.knownUsd ?? 0);
-      const byUsd = Math.floor((remainingUsd * 1_000_000) / prices.outputUsdPerMillion);
-      remaining = Math.min(remaining, byUsd);
-    }
-    const requestedTokens = requestedInput ?? tokenCeiling;
-    const clampTokens = Math.min(requestedTokens, remaining);
-    if (!Number.isSafeInteger(clampTokens) || clampTokens <= 0) {
-      throw new Error(`case.escalate refused: no remaining token ceiling for case ${caseId} (remaining ${remaining} tokens is unverifiable or exhausted)`);
-    }
-
     if (!options.runner) {
       throw new Error("case.escalate refused: spawn-port-unavailable: no governed gauntlet runner is registered on this host");
     }
     const runner = options.runner;
 
-    const ceilings = await readSpendingCeilings(service, { actor: ctx.actor, tenant });
-    const reservation = await reserveModelCall(service, options.systemCaller, {
-      id: baseReservationId, kind: "case-gauntlet",
-      runId: intendedRunId, assignmentId: intendedAssignmentId, attempt: parent?.attempt ?? null,
-      sessionId: null, model: "gauntlet",
-      inputTokens: 0, reservedOutputTokens: clampTokens, prices,
-    }, ceilings);
-    const reservationId = reservation.id;
-    const configPath = generatedGauntletConfigPath(workspacePath, reservationId);
+    const parent = await resolveParent({ assignmentId: boundAssignmentId, runId: boundRunId }, tenant);
+    const intendedAssignmentId = parent?.assignmentId ?? boundAssignmentId ?? null;
+    const intendedRunId = parent?.runId ?? boundRunId ?? null;
+    const reservationId = caseGauntletReservationId(caseId, requestId);
+    const fenceKeys = [
+      ...(intendedAssignmentId ? [parentAdmissionKey(intendedAssignmentId)] : []),
+      `case:${caseId}`,
+      `reservation:${reservationId}`,
+    ];
 
-    const releaseAndRefuse = async (cause: string): Promise<never> => {
-      await releaseModelCall(service, options.systemCaller, reservationId, cause).catch(() => undefined);
-      await record(CASE_ESCALATION_RECORDED, {
-        caseId, reservationId, outcome: "spawn-refused", tokensSpent: 0, costUsd: null,
+    // The fence serializes this claim against concurrent escalations for the case and against
+    // RLM child admissions for the parent (thread 17); the billing CAS recomputes the clamp
+    // from its own snapshot on every attempt regardless (thread 14).
+    return await withAdmissionFence(fenceKeys, async () => {
+      const facts = parent ? await parentBudgetFacts(parent, tenant) : { priorTokens: 0, priorCostUsd: null, childReservedUsd: 0 };
+      const budget = parent?.budget;
+      // R6: ceiling from the parent budget when bound, else the explicit ceilingTokens.
+      let tokenCeiling: number;
+      if (budget?.totalTokens !== undefined) {
+        tokenCeiling = ceilingInput !== undefined ? Math.min(budget.totalTokens, ceilingInput) : budget.totalTokens;
+      } else if (ceilingInput !== undefined) {
+        tokenCeiling = ceilingInput;
+      } else if (boundAssignmentId || boundRunId) {
+        throw new Error("case.escalate refused: the parent Expert Assignment carries no token ceiling and no explicit ceilingTokens was supplied; the ceiling is unverifiable");
+      } else {
+        throw new Error("case.escalate: ceilingTokens is required when no parent Expert Assignment budget bounds the case");
+      }
+      const prices: BillingPrices | null = budget?.prices ?? null;
+      const ceilings = await readSpendingCeilings(service, { actor: ctx.actor, tenant });
+      let claim;
+      try {
+        claim = await reserveGauntletCall(service, options.systemCaller, {
+          id: reservationId, caseId,
+          runId: intendedRunId, assignmentId: intendedAssignmentId, attempt: parent?.attempt ?? null,
+          requestedTokens: requestedInput ?? tokenCeiling,
+          tokenCeilingTokens: tokenCeiling,
+          priorTokens: facts.priorTokens, priorCostUsd: facts.priorCostUsd,
+          childReservedUsd: facts.childReservedUsd,
+          ...(budget?.maxCostUsd !== undefined ? { maxCostUsd: budget.maxCostUsd } : {}),
+          prices, ceilings,
+        });
+      } catch (error) {
+        throw new Error(errorText(error));
+      }
+      const clampTokens = claim.clampTokens;
+      const configPath = generatedGauntletConfigPath(workspacePath, reservationId);
+      const checkpointPath = gauntletCheckpointPath(workspacePath, reservationId);
+
+      if (!claim.claimed) {
+        // Repeat of the same request tuple: reuse the original dispatch. Acceptance is reported
+        // only from durable dispatch state (threads 13/16) — a reserved row whose accepted
+        // record never landed (its claimer died or its recorder failed without releasing) is a
+        // retryable refusal, never a false acceptance and never a second spawn.
+        const freshEvents = await scanEvents(service);
+        const acceptedEvent = [...freshEvents].reverse().find((e) => e.eventType === CASE_ESCALATION_ACCEPTED && e.payload.reservationId === reservationId)?.payload;
+        const terminalEvent = [...freshEvents].reverse().find((e) => e.eventType === CASE_ESCALATION_RECORDED && e.payload.reservationId === reservationId)?.payload;
+        if (!acceptedEvent && claim.reservation.status === "reserved") {
+          throw new Error(`case.escalate: reservation ${reservationId} is claimed by another caller without a dispatch record; retry shortly (no launch has been reported)`);
+        }
+        const numberField = (value: unknown, fallback: number): number => typeof value === "number" && Number.isSafeInteger(value) ? value : fallback;
+        return {
+          status: claim.reservation.status === "reserved" ? "accepted" : claim.reservation.status,
+          reservationId,
+          caseId,
+          requestedTokens: numberField(acceptedEvent?.requestedTokens, clampTokens),
+          ceilingTokens: numberField(acceptedEvent?.ceilingTokens, clampTokens),
+          remainingTokens: numberField(acceptedEvent?.remainingTokens, clampTokens),
+          clampTokens,
+          ...(text(terminalEvent?.gauntletRunId) ? { gauntletRunId: terminalEvent.gauntletRunId } : {}),
+          evidence: [`case-escalation:${reservationId}`],
+        } as unknown as Json;
+      }
+
+      const releaseAndRefuse = async (cause: string): Promise<never> => {
+        await releaseModelCall(service, options.systemCaller, reservationId, cause).catch(() => undefined);
+        await record(CASE_ESCALATION_RECORDED, {
+          caseId, reservationId, outcome: "spawn-refused", tokensSpent: 0, costUsd: null,
+          clampTokens, criterionHash: criterion.criterionHash, referenceLockDigest: reference.answerKeyDigest,
+          assignmentId: intendedAssignmentId, runId: intendedRunId, cause,
+        }).catch(() => undefined);
+        throw new Error(`case.escalate refused: ${cause}`);
+      };
+
+      try {
+        const rendered = renderClampedGauntletConfig(gauntletConfigSource, {
+          maxTokens: clampTokens,
+          // Thread 15: the generated USD limit is the verified REMAINING USD at claim time,
+          // not the parent's full ceiling.
+          ...(claim.remainingUsd !== undefined ? { maxCostUsd: claim.remainingUsd } : {}),
+        });
+        await mkdir(gauntletReservationDir(workspacePath, reservationId), { recursive: true });
+        await writeFile(configPath, rendered);
+      } catch (error) {
+        return releaseAndRefuse(`generated gauntlet config could not be written: ${errorText(error)}`);
+      }
+
+      try {
+        await record(CASE_ESCALATION_ACCEPTED, {
+          caseId, reservationId, requestedTokens: requestedInput ?? tokenCeiling, ceilingTokens: tokenCeiling, remainingTokens: claim.remainingTokens,
+          clampTokens, criterionHash: criterion.criterionHash, referenceLockDigest: reference.answerKeyDigest,
+          lockDigest: reference.lockDigest, unitCount: reference.unitCount,
+          workspacePath, configPath, checkpointPath, assignmentId: intendedAssignmentId, runId: intendedRunId, intent,
+          prices,
+        });
+      } catch (error) {
+        // Thread 16: the pre-spawn recorder failed before any launch — proven no-dispatch, so
+        // the reservation releases and the request stays retryable; nothing reports acceptance.
+        return releaseAndRefuse(`dispatch record failed before launch: ${errorText(error)}`);
+      }
+
+      let spawned: { readonly spawnId?: string; readonly gauntletRunId?: string };
+      try {
+        spawned = await runner.spawn({
+          reservationId, caseId, workspacePath, configPath, checkpointPath, intent, clampTokens,
+          leaseRunId: reservationId,
+        });
+      } catch (error) {
+        return releaseAndRefuse(`gauntlet spawn refused before launch: ${errorText(error)}`);
+      }
+
+      let dispatchRecorded = true;
+      try {
+        await record(CASE_ESCALATION_LAUNCHED, {
+          caseId, reservationId, spawnId: spawned.spawnId ?? null, gauntletRunId: spawned.gauntletRunId ?? null,
+          checkpointPath, configPath, workspacePath, clampTokens,
+        });
+      } catch {
+        // The launch already happened and its checkpoint locator is durable in the accepted
+        // record, so reconciliation still works; only the launched annotation is missing.
+        dispatchRecorded = false;
+      }
+
+      const meta: EscalationMeta = {
+        reservationId, caseId, workspacePath, configPath, checkpointPath, tenant,
+        spawnId: spawned.spawnId, gauntletRunId: spawned.gauntletRunId,
+        assignmentId: intendedAssignmentId, runId: intendedRunId,
         clampTokens, criterionHash: criterion.criterionHash, referenceLockDigest: reference.answerKeyDigest,
-        assignmentId: intendedAssignmentId, runId: intendedRunId, cause,
-      }).catch(() => undefined);
-      throw new Error(`case.escalate refused: ${cause}`);
-    };
-
-    try {
-      const rendered = renderClampedGauntletConfig(gauntletConfigSource, {
-        maxTokens: clampTokens,
-        ...(budget?.maxCostUsd !== undefined && prices ? { maxCostUsd: budget.maxCostUsd } : {}),
-      });
-      await mkdir(join(workspacePath, ".gauntlet-wb", reservationId), { recursive: true });
-      await writeFile(configPath, rendered);
-    } catch (error) {
-      return releaseAndRefuse(`generated gauntlet config could not be written: ${error instanceof Error ? error.message : String(error)}`);
-    }
-
-    await record(CASE_ESCALATION_ACCEPTED, {
-      caseId, reservationId, requestedTokens, ceilingTokens: tokenCeiling, remainingTokens: remaining,
-      clampTokens, criterionHash: criterion.criterionHash, referenceLockDigest: reference.answerKeyDigest,
-      lockDigest: reference.lockDigest, unitCount: reference.unitCount,
-      workspacePath, configPath, assignmentId: intendedAssignmentId, runId: intendedRunId, intent,
-      prices,
+      };
+      void track(meta);
+      return {
+        status: "accepted", reservationId, caseId,
+        requestedTokens: requestedInput ?? tokenCeiling, ceilingTokens: tokenCeiling, remainingTokens: claim.remainingTokens, clampTokens,
+        ...(spawned.gauntletRunId ? { gauntletRunId: spawned.gauntletRunId } : {}),
+        ...(dispatchRecorded ? {} : { dispatchRecorded: false }),
+        evidence: [`case-escalation:${reservationId}`],
+      } as unknown as Json;
     });
-
-    let spawned: { readonly spawnId?: string; readonly gauntletRunId?: string };
-    try {
-      spawned = await runner.spawn({
-        reservationId, caseId, workspacePath, configPath, intent, clampTokens,
-        leaseRunId: reservationId,
-      });
-    } catch (error) {
-      return releaseAndRefuse(`gauntlet spawn refused before launch: ${error instanceof Error ? error.message : String(error)}`);
-    }
-
-    const meta: EscalationMeta = {
-      reservationId, caseId, workspacePath, configPath,
-      spawnId: spawned.spawnId, gauntletRunId: spawned.gauntletRunId,
-      assignmentId: intendedAssignmentId, runId: intendedRunId,
-      clampTokens, criterionHash: criterion.criterionHash, referenceLockDigest: reference.answerKeyDigest,
-    };
-    void track(meta);
-    return {
-      status: "accepted", reservationId, caseId,
-      requestedTokens, ceilingTokens: tokenCeiling, remainingTokens: remaining, clampTokens,
-      ...(spawned.gauntletRunId ? { gauntletRunId: spawned.gauntletRunId } : {}),
-      evidence: [`case-escalation:${reservationId}`],
-    } as unknown as Json;
   };
 
   return {
@@ -676,5 +924,6 @@ export function caseEscalateComponent(options: CaseEscalateOptions): Component {
       fiber.provide({ id: CASE_ESCALATE_CAPABILITY, version: "1.0.0", semanticRef: options.semanticRef }, handler);
       if (options.sweepOnActivate !== false) void sweep().catch(() => undefined);
     },
+    sweep,
   };
 }

@@ -35,6 +35,10 @@ export interface BillingReservation {
   readonly egress?: { readonly operation: string; readonly lineage: string; readonly root?: { readonly key: string; readonly limitUsd: number; readonly maxRequests: number; readonly maxTotalBytes: number }; readonly profileDigest: string; readonly decisionRef: string; readonly destination: string; readonly bodyDigest: string; readonly limitUsd: number; readonly bookedNanodollars: string; readonly requestBytes: number; readonly maxRequests: number; readonly maxTotalBytes: number };
   status: BillingStatus;
   usage?: BillingUsage;
+  /** SEA-Forge#145: checkpoint-reported actual USD for a settled `case-gauntlet` row.
+   * Present (null = checkpoint reported no valid USD, i.e. unknown) only on gauntlet settles;
+   * absent on every other row kind and on pre-#145 gauntlet rows. */
+  actualCostUsd?: number | null;
   costUsd: number | null;
   cause: string | null;
   readonly createdAt: string;
@@ -102,7 +106,12 @@ function usageCost(reservation: BillingReservation): number | null {
 export function bookedCostUsd(reservation: BillingReservation): number | null {
   if (reservation.status === "released") return 0;
   if (reservation.kind === "rlm-egress") return conservativeCost(reservation);
-  if (reservation.status === "settled") return usageCost(reservation);
+  if (reservation.status === "settled") {
+    // A settled gauntlet row books the checkpoint's actual USD (thread 7): repricing its tokens
+    // at the parent's output price would silently understate a checkpoint that spent more.
+    if (reservation.kind === "case-gauntlet" && reservation.actualCostUsd !== undefined) return reservation.actualCostUsd;
+    return usageCost(reservation);
+  }
   return conservativeCost(reservation);
 }
 
@@ -123,6 +132,7 @@ export function isBillingState(value: unknown): value is BillingState {
       if (!Number.isSafeInteger(usage.inputTokens) || Number(usage.inputTokens) < 0 || !Number.isSafeInteger(usage.outputTokens) || Number(usage.outputTokens) < 0 || !["provider", "unreported", "reconciled-conservative"].includes(String(usage.source))) return false;
     }
     if (entry.kind === "rlm-egress" && (!entry.egress || typeof entry.egress !== "object" || Array.isArray(entry.egress))) return false;
+    if (entry.actualCostUsd !== undefined && entry.actualCostUsd !== null && !(typeof entry.actualCostUsd === "number" && Number.isFinite(entry.actualCostUsd) && entry.actualCostUsd >= 0)) return false;
     return true;
   });
 }
@@ -163,27 +173,55 @@ export function reservationBookedTokens(reservation: BillingReservation): number
   return reservation.inputTokens + reservation.reservedOutputTokens;
 }
 
-/** Booked tokens of `case-gauntlet` reservations for one case (ids are
- * `case-escalate:<caseId>:<requestId>`), excluding one reservation id (the caller's own
+/** Gauntlet reservation identity (thread 11): a length-prefixed tuple encoding so distinct
+ * (caseId, requestId) pairs can never collide — `A`+`B:C` and `A:B`+`C` differ. The pre-merge
+ * `case-escalate:<caseId>:<requestId>` spelling is ambiguous by construction and deliberately
+ * does not parse: no such row can exist outside unmerged builds. */
+const GAUNTLET_ID_PREFIX = "case-escalate:v2:";
+
+export function caseGauntletReservationId(caseId: string, requestId: string): string {
+  return `${GAUNTLET_ID_PREFIX}${caseId.length}:${caseId}:${requestId}`;
+}
+
+export function parseCaseGauntletReservationId(id: string): { readonly caseId: string; readonly requestId: string } | undefined {
+  if (!id.startsWith(GAUNTLET_ID_PREFIX)) return undefined;
+  const rest = id.slice(GAUNTLET_ID_PREFIX.length);
+  const colon = rest.indexOf(":");
+  if (colon < 0) return undefined;
+  const lengthText = rest.slice(0, colon);
+  if (!/^\d+$/.test(lengthText)) return undefined;
+  const start = colon + 1;
+  const caseId = rest.slice(start, start + Number(lengthText));
+  if (caseId.length !== Number(lengthText) || rest[start + Number(lengthText)] !== ":") return undefined;
+  const requestId = rest.slice(start + Number(lengthText) + 1);
+  if (!requestId) return undefined;
+  return { caseId, requestId };
+}
+
+/** Booked tokens of `case-gauntlet` reservations for exactly one case (thread 18: the parsed
+ * case id must equal, never prefix-match), excluding one reservation id (the caller's own
  * idempotent retry). The per-case explicit-ceiling path has no parent assignment to key on,
  * so the case id in the reservation identity is the counter key. */
 export function caseGauntletTokensForCase(state: BillingState, caseId: string, excludeId?: string): number {
   let tokens = 0;
   for (const reservation of Object.values(state.reservations)) {
     if (reservation.kind !== "case-gauntlet" || reservation.id === excludeId) continue;
-    if (!reservation.id.startsWith(`case-escalate:${caseId}:`)) continue;
+    if (parseCaseGauntletReservationId(reservation.id)?.caseId !== caseId) continue;
     tokens += reservationBookedTokens(reservation);
   }
   return tokens;
 }
 
-/** Booked USD + tokens of `case-gauntlet` reservations bound to one parent Assignment/run,
- * excluding one reservation id. Unknown-priced entries report `unknown` instead of zeroing:
- * a caller computing a remaining USD ceiling must fail closed on them. */
+/** Booked USD + tokens of `case-gauntlet` reservations bound to one parent Assignment attempt
+ * (thread 19: an Assignment-ID match must also match the current attempt when both sides name
+ * one; a run-ID match binds regardless), excluding one reservation id. Unknown-priced entries
+ * report `unknown` instead of zeroing: a caller computing a remaining USD ceiling must fail
+ * closed on them. Older-attempt bookings still count in global spending totals, just not here. */
 export function gauntletBookedForAssignment(
   state: BillingState,
   assignmentId: string | null,
   runId: string | null,
+  attempt?: number | null,
   excludeId?: string,
 ): { readonly knownUsd: number; readonly unknown: boolean; readonly tokens: number } {
   let knownUsd = 0;
@@ -191,7 +229,9 @@ export function gauntletBookedForAssignment(
   let tokens = 0;
   for (const reservation of Object.values(state.reservations)) {
     if (reservation.kind !== "case-gauntlet" || reservation.id === excludeId) continue;
-    const bound = (assignmentId !== null && reservation.assignmentId === assignmentId) || (runId !== null && reservation.runId === runId);
+    const assignmentBound = assignmentId !== null && reservation.assignmentId === assignmentId
+      && (attempt === undefined || attempt === null || reservation.attempt === null || reservation.attempt === attempt);
+    const bound = assignmentBound || (runId !== null && reservation.runId === runId);
     if (!bound) continue;
     tokens += reservationBookedTokens(reservation);
     const cost = bookedCostUsd(reservation);
@@ -257,6 +297,9 @@ function entryBookedNanos(entry: BillingReservation): bigint | null {
   if (entry.kind === "rlm-egress") {
     const value = entry.egress?.bookedNanodollars;
     return typeof value === "string" && /^\d+$/.test(value) ? BigInt(value) : null;
+  }
+  if (entry.kind === "case-gauntlet" && entry.status === "settled" && entry.actualCostUsd !== undefined) {
+    return entry.actualCostUsd === null ? null : scaledDecimal(entry.actualCostUsd, 1_000_000_000n, true);
   }
   if (!entry.prices) return null;
   const usage = entry.status === "settled" ? entry.usage : undefined;
@@ -445,6 +488,119 @@ export async function reserveModelCall(service: RuntimeService, caller: Caller, 
   throw new Error("Expert billing ledger is busy; retry this reservation");
 }
 
+export interface GauntletClaimInput {
+  readonly id: string;
+  readonly caseId: string;
+  readonly runId: string | null;
+  readonly assignmentId: string | null;
+  readonly attempt: number | null;
+  readonly requestedTokens: number;
+  readonly tokenCeilingTokens: number;
+  readonly priorTokens: number;
+  readonly priorCostUsd: number | null;
+  /** USD already promised to admitted RLM children of the same parent attempt (thread 12). */
+  readonly childReservedUsd: number;
+  readonly maxCostUsd?: number;
+  readonly prices: BillingPrices | null;
+  readonly ceilings?: SpendingCeilings;
+}
+
+export interface GauntletClaimResult {
+  readonly reservation: BillingReservation;
+  /** True only when this call created or re-activated the row: the single spawn right (thread 13). */
+  readonly claimed: boolean;
+  readonly clampTokens: number;
+  readonly remainingTokens: number;
+  readonly remainingUsd?: number;
+}
+
+/** Atomically claim a gauntlet reservation (threads 13/14). Unlike `reserveModelCall`, a repeat
+ * NEVER enters crash recovery: an existing row with a matching binding returns `claimed:false`
+ * (the original caller owns the spawn), a binding mismatch is an identity conflict, and a
+ * released row (proven no-dispatch) re-activates. The clamp is recomputed from the ledger
+ * snapshot of every CAS attempt — prior gauntlet bookings, the token ceiling and the USD
+ * ceiling (less prior model cost and admitted child reservations) — so two distinct requests
+ * cannot both book against the same remaining balance: the loser re-reads, recomputes, and
+ * refuses when nothing remains. */
+export async function reserveGauntletCall(service: RuntimeService, caller: Caller, input: GauntletClaimInput): Promise<GauntletClaimResult> {
+  if (parseCaseGauntletReservationId(input.id)?.caseId !== input.caseId
+    || !Number.isSafeInteger(input.requestedTokens) || input.requestedTokens < 1
+    || !Number.isSafeInteger(input.tokenCeilingTokens) || input.tokenCeilingTokens < 1
+    || !Number.isSafeInteger(input.priorTokens) || input.priorTokens < 0
+    || !Number.isFinite(input.childReservedUsd) || input.childReservedUsd < 0
+    || (input.maxCostUsd !== undefined && (!Number.isFinite(input.maxCostUsd) || input.maxCostUsd <= 0))
+    || (input.prices !== null && !parseBillingPrices(input.prices))) {
+    throw new BillingError("identity_conflict", "Invalid gauntlet reservation claim");
+  }
+  const fingerprint = JSON.stringify(["case-gauntlet", input.runId, input.assignmentId, input.attempt, input.prices]);
+  const computeClamp = (state: BillingState): { clamp: number; remaining: number; remainingUsd?: number } => {
+    const booked = input.assignmentId !== null
+      ? gauntletBookedForAssignment(state, input.assignmentId, input.runId, input.attempt, input.id)
+      : null;
+    if (booked?.unknown) throw new BillingError("ceiling_exceeded", "an earlier gauntlet reservation against this parent is unpriced; the remaining ceiling cannot be verified");
+    const bookedTokens = booked ? booked.tokens : caseGauntletTokensForCase(state, input.caseId, input.id);
+    let remaining = input.tokenCeilingTokens - input.priorTokens - bookedTokens;
+    let remainingUsd: number | undefined;
+    if (input.maxCostUsd !== undefined && input.prices && input.prices.outputUsdPerMillion > 0) {
+      remainingUsd = input.maxCostUsd - (input.priorCostUsd ?? 0) - input.childReservedUsd - (booked?.knownUsd ?? 0);
+      remaining = Math.min(remaining, Math.floor((remainingUsd * 1_000_000) / input.prices.outputUsdPerMillion));
+    }
+    const clamp = Math.min(input.requestedTokens, remaining);
+    if (!Number.isSafeInteger(clamp) || clamp <= 0) {
+      throw new BillingError("ceiling_exceeded", `no remaining token ceiling for case ${input.caseId} (remaining ${remaining} tokens is unverifiable or exhausted)`);
+    }
+    return { clamp, remaining, ...(remainingUsd !== undefined ? { remainingUsd } : {}) };
+  };
+  const ceilingReservation = (clamp: number): BillingReservationInput => ({
+    id: input.id, kind: "case-gauntlet", runId: input.runId, assignmentId: input.assignmentId, attempt: input.attempt,
+    sessionId: null, model: "gauntlet", inputTokens: 0, reservedOutputTokens: clamp, prices: input.prices,
+  });
+  for (let attempt = 0; attempt < 30; attempt += 1) {
+    const { state, version } = await readBillingState(service, caller);
+    const existing = state.reservations[input.id];
+    if (existing) {
+      const existingFingerprint = JSON.stringify([existing.kind, existing.runId, existing.assignmentId, existing.attempt, existing.prices]);
+      if (existing.kind !== "case-gauntlet" || existingFingerprint !== fingerprint) {
+        throw new BillingError("identity_conflict", "Gauntlet reservation identity was reused for a different parent binding");
+      }
+      if (existing.status !== "released") {
+        return { reservation: existing, claimed: false, clampTokens: existing.reservedOutputTokens, remainingTokens: existing.reservedOutputTokens };
+      }
+      const { clamp, remaining, remainingUsd } = computeClamp(state);
+      enforceCeilings({ reservation: ceilingReservation(clamp), existing: state }, input.ceilings);
+      const reactivated: BillingReservation = {
+        ...existing, status: "reserved", reservedOutputTokens: clamp, usage: undefined, actualCostUsd: undefined,
+        costUsd: null, cause: "re-reserved after a proven no-dispatch release", updatedAt: new Date().toISOString(),
+      };
+      reactivated.costUsd = conservativeCost(reactivated);
+      state.reservations[input.id] = reactivated;
+      try {
+        await service.updateSharedState(caller, { threadId: EXPERTS_BILLING_THREAD, update: { snapshot: json(state) }, expectedVersion: version, idempotencyKey: `billing-gauntlet:${input.id}:${version}:reactivate` });
+        return { reservation: reactivated, claimed: true, clampTokens: clamp, remainingTokens: remaining, ...(remainingUsd !== undefined ? { remainingUsd } : {}) };
+      } catch (error) {
+        if (!(error instanceof ServiceError) || !["failed_precondition", "unavailable"].includes(error.code)) throw error;
+        continue;
+      }
+    }
+    const { clamp, remaining, remainingUsd } = computeClamp(state);
+    enforceCeilings({ reservation: ceilingReservation(clamp), existing: state }, input.ceilings);
+    const reservation: BillingReservation = {
+      id: input.id, kind: "case-gauntlet", runId: input.runId, assignmentId: input.assignmentId, attempt: input.attempt, sessionId: null,
+      model: "gauntlet", inputTokens: 0, reservedOutputTokens: clamp, prices: input.prices ?? null,
+      status: "reserved", costUsd: null, cause: null, createdAt: new Date().toISOString(),
+    };
+    reservation.costUsd = conservativeCost(reservation);
+    state.reservations[input.id] = reservation;
+    try {
+      await service.updateSharedState(caller, { threadId: EXPERTS_BILLING_THREAD, update: { snapshot: json(state) }, expectedVersion: version, idempotencyKey: `billing-gauntlet:${input.id}:${version}` });
+      return { reservation, claimed: true, clampTokens: clamp, remainingTokens: remaining, ...(remainingUsd !== undefined ? { remainingUsd } : {}) };
+    } catch (error) {
+      if (!(error instanceof ServiceError) || !["failed_precondition", "unavailable"].includes(error.code)) throw error;
+    }
+  }
+  throw new Error("Expert billing ledger is busy; retry this reservation");
+}
+
 async function transitionReservation(service: RuntimeService, caller: Caller, id: string, apply: (reservation: BillingReservation) => BillingReservation): Promise<BillingReservation> {
   for (let attempt = 0; attempt < 30; attempt++) {
     const { state, version } = await readBillingState(service, caller);
@@ -493,6 +649,23 @@ export async function settleModelCall(service: RuntimeService, caller: Caller, i
     const prices = reservation.prices;
     const costUsd = prices ? (usage.inputTokens * prices.inputUsdPerMillion + usage.outputTokens * prices.outputUsdPerMillion) / 1_000_000 : null;
     return { ...reservation, status: "settled", usage, costUsd, cause, updatedAt: new Date().toISOString() };
+  });
+}
+
+/** Settle a gauntlet reservation from checkpoint readback (thread 7): tokens settle as observed
+ * usage and the checkpoint's actual USD is stored verbatim (`null` = checkpoint reported no
+ * valid USD, booked unknown — never repriced from tokens at the parent's prices). */
+export async function settleGauntletCall(service: RuntimeService, caller: Caller, id: string, usage: BillingUsage, actualCostUsd: number | null, cause: string): Promise<BillingReservation> {
+  if (actualCostUsd !== null && !(typeof actualCostUsd === "number" && Number.isFinite(actualCostUsd) && actualCostUsd >= 0)) {
+    throw new BillingError("reconciliation_required", "Gauntlet settlement requires a valid actual USD amount or null (unknown)");
+  }
+  if (!Number.isSafeInteger(usage.inputTokens) || usage.inputTokens < 0 || !Number.isSafeInteger(usage.outputTokens) || usage.outputTokens < 0) {
+    throw new BillingError("reconciliation_required", "Gauntlet settlement requires valid observed token usage");
+  }
+  return transitionReservation(service, caller, id, reservation => {
+    if (reservation.kind !== "case-gauntlet") throw new BillingError("reconciliation_required", "Only a gauntlet reservation settles from a gauntlet checkpoint");
+    if (reservation.status !== "reserved" && reservation.status !== "settled") throw new BillingError("reconciliation_required", `Billing reservation ${id} is ${reservation.status} and cannot be settled`);
+    return { ...reservation, status: "settled", usage, actualCostUsd, costUsd: actualCostUsd, cause, updatedAt: new Date().toISOString() };
   });
 }
 

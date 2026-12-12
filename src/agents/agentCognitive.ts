@@ -25,6 +25,7 @@ export const COGNITIVE_EVENT_TYPES: ReadonlySet<string> = new Set([
   "ui.focus.proposed",
   // SEA-Forge#145: gauntlet escalation facts (evidence only; they establish no verdict).
   "case.escalation.accepted",
+  "case.escalation.launched",
   "case.escalation.recorded",
 ]);
 

@@ -716,6 +716,7 @@ export const ESTABLISHING_PRODUCERS: Readonly<Record<string, readonly string[]>>
   "case.opened": ["agent.cognitive"],
   // SEA-Forge#145: gauntlet escalation accept/outcome facts (evidence only, never a verdict).
   "case.escalation.accepted": ["agent.cognitive"],
+  "case.escalation.launched": ["agent.cognitive"],
   "case.escalation.recorded": ["agent.cognitive"],
   "criterion.frozen": ["agent.cognitive"],
   "world.baseline.frozen": ["agent.cognitive"],
@@ -1555,6 +1556,9 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   // its own genesis. Stateless per read, so resolving it separately is safe; an explicit
   // instance resolves to itself here and to its wrapped form above.
   const seaAssignmentAdmissionRaw = resolveSeaAssignmentAdmission(options, process.env);
+  // SEA-Forge#145 thread 20: held by reference so the boot sweep can run after the service is
+  // published (component activation happens before `serviceRef.current` exists).
+  const caseEscalateComponentRef = caseEscalateComponent({ getService, systemCaller: SYSTEM_CALLER, operatorCaller: LOCAL_OPERATOR, getAssignments: () => getRuntime().assignments, getExperts: () => experts, runner: gauntletRunner, ...(options.gauntletPollMs !== undefined ? { pollMs: options.gauntletPollMs } : {}), ...(options.gauntletTrackTimeoutMs !== undefined ? { trackTimeoutMs: options.gauntletTrackTimeoutMs } : {}) });
   const runtime: Runtime = await createRuntime({
     store,
     // SLP: producer authority over events. Every agent-origin append is decided by the policy above before it is
@@ -1647,7 +1651,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       executionWorldsManageComponent({ getService, systemCaller: SYSTEM_CALLER, registry: executionWorlds, secrets, semanticRefs: { ...worldBindings, wslList: gapRefs["execution.wsl.list"] }, containmentConfig, onShowing: showingSink.onShowing }),
       containedWorkspaceComponent({ executionPosture, getService, systemCaller: SYSTEM_CALLER, registry: executionWorlds, getKnownWorkspaceIds: () => knownWorkspaceIds, config: containmentConfig, onShowing: showingSink.onShowing, protectedHome: home, protectedSecrets: [join(dirname(home), "secrets")], semanticRefs: worldBindings }),
       cognitiveComponent({ getService, systemCaller: SYSTEM_CALLER, registry: executionWorlds, extraMediators: options.extraMediators ?? [], semanticRefs: cognitiveRefs, ...(options.experimentAttemptExecutor ? { experimentAttempt: options.experimentAttemptExecutor } : {}), experimentSeaForge: options.experimentSeaForge ?? externalAuthority?.client, ...(options.experimentAttemptTimeoutMs !== undefined ? { experimentAttemptTimeoutMs: options.experimentAttemptTimeoutMs } : {}) }),
-      caseEscalateComponent({ getService, systemCaller: SYSTEM_CALLER, operatorCaller: LOCAL_OPERATOR, getAssignments: () => runtime.assignments, getExperts: () => experts, runner: gauntletRunner, ...(options.gauntletPollMs !== undefined ? { pollMs: options.gauntletPollMs } : {}), ...(options.gauntletTrackTimeoutMs !== undefined ? { trackTimeoutMs: options.gauntletTrackTimeoutMs } : {}) }),
+      caseEscalateComponentRef,
       secretPutComponent(secrets, bindings.secretPut.semanticRef),
       identityAdminComponent({ getService, systemCaller: SYSTEM_CALLER, operatorTenant: LOCAL_OPERATOR.tenant, operatorActorId: LOCAL_OPERATOR.actor.id, semanticRefs: t8.identity }),
       connectHorizonComponent({ getService, systemCaller: SYSTEM_CALLER, operatorTenant: LOCAL_OPERATOR.tenant, operatorActorId: LOCAL_OPERATOR.actor.id, secretsDir: join(dirname(home), "secrets"), semanticRef: t8.identity.connectHorizon }),
@@ -2030,6 +2034,12 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   } catch (error) {
     console.warn(`[cognate-workbench] billing: boot reconciliation failed (${error instanceof Error ? error.message : String(error)}); interrupted reservations stay fail-closed`);
   }
+  // SEA-Forge#145 thread 20: the gauntlet sweep runs only now — after the service is published
+  // and Experts seeded — because component activation precedes both. Interrupted gauntlet
+  // reservations (and terminal rows missing outcome/spend writeback) reconcile from here.
+  void caseEscalateComponentRef.sweep().catch((error: unknown) => {
+    console.warn(`[cognate-workbench] case.escalate: boot sweep failed (${error instanceof Error ? error.message : String(error)}); interrupted gauntlet reservations stay fail-closed`);
+  });
 
   // Usage pass U6: the RealityTrace observation adapter — an at-least-once background drain from
   // the committed outbox to the pinned SXR CLI. SXR-down never blocks or breaks the app (the

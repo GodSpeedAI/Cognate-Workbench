@@ -117,6 +117,19 @@ export class ExpertsService {
   async seed(tenant: string): Promise<void> {
     await this.mutate(tenant,"initialize:v1",{kind:"seed:v1"},state => {seedExperts(state);return {ok:true};});
   }
+  /** SEA-Forge#145: record one gauntlet reservation's spend against its Expert Assignment.
+   * Idempotent by reservationId (the mutate command id and the in-state guard agree), so the
+   * case.escalate sweep can retry the writeback after a crash without double-recording. */
+  async recordGauntletSpend(tenant: string, assignmentId: string, entry: { readonly reservationId: string; readonly tokens: number; readonly costUsd: number | null; readonly at: string }): Promise<void> {
+    await this.mutate(tenant,`gauntlet-spend:${entry.reservationId}`,{kind:"gauntlet-spend",assignmentId,entry},state => {
+      const assignment = state.assignments[assignmentId];
+      if (!assignment) throw new Error(`Assignment ${assignmentId} is not registered`);
+      const entries = [...(assignment.gauntletSpend ?? [])];
+      if (!entries.some(candidate => candidate.reservationId === entry.reservationId)) entries.push(entry);
+      assignment.gauntletSpend = entries;
+      return {ok:true};
+    });
+  }
   async invocation(ctx: HandlerContext, assignmentId?: unknown, allowEffectDispatch=false): Promise<Assignment> {
     if (!ctx.runId) throw new Error("This capability requires a registered Expert run");
     const run = await this.service.getRun(this.caller(ctx.tenant),{runId:ctx.runId});

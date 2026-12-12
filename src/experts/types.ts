@@ -111,6 +111,10 @@ export interface Assignment {
   reconciled: boolean; review: { verdict: "revision" | "accept" | "escalate"; rationale: string; evidence: string[]; by: string } | null;
   effects?: Record<string,{commitmentId:string;state:string;tool:string;resolvedBy?:string}>;
   settlement: { decision: "accepted" | "revision"; by: string; rationale: string } | null;
+  /** SEA-Forge#145: gauntlet spend written back when the run has no native runtime Assignment
+   * for `assignment.spend` to land on (bridge-started Expert runs). One entry per gauntlet
+   * reservation; `costUsd: null` is the unknown/poison marker. Absent on pre-#145 records. */
+  gauntletSpend?: readonly { readonly reservationId: string; readonly tokens: number; readonly costUsd: number | null; readonly at: string }[];
 }
 export interface ExpertMemory {
   id: string; expertId: string; teamId: string | null; scope: "personal" | "team" | "private-team";

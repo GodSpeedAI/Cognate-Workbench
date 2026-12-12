@@ -30,6 +30,7 @@ import { gauntletBookedForAssignment, readBillingState } from "../experts/billin
 import { ModelBudgetError, priorModelConsumption } from "../experts/economics.ts";
 import type { ExpertsService } from "../experts/service.ts";
 import type { Assignment } from "../experts/types.ts";
+import { parentAdmissionKey, withAdmissionFence } from "./admissionFence.ts";
 import type { AdmittedInvocation } from "./rlmAdmissionGuard.ts";
 
 /** Solo Experts have no Team limit; this is the baseline Team's `maxDepth` (`state.ts` baselineTeam). */
@@ -181,6 +182,11 @@ export function governedRlmComponent(options: GovernedRlmOptions): Component {
     if (typeof requestId !== "string" || requestId.length === 0 || requestId.length > 300) throw new Error("requestId is required");
     const invocationId = `${runId}:rlm:${requestId}`;
 
+    // SEA-Forge#145 (thread 17): from here to the runtime admission below is one fenced section
+    // shared with `case.escalate` — the remaining-ceiling computation (including the gauntlet
+    // fold) and the child admission commit under the same parent fence, so neither side can
+    // commit against a stale read of the other.
+    return await withAdmissionFence([parentAdmissionKey(parent.id)], async () => {
     // 6. Reservation: the parent's frozen per-attempt cost ceiling, less its real spend and its earlier child reservations.
     const events: StoredEvent[] = [];
     for await (const event of service.events(system, { runId })) events.push(event);
@@ -237,7 +243,7 @@ export function governedRlmComponent(options: GovernedRlmOptions): Component {
       let gauntletUsd = 0;
       try {
         const { state: billing } = await readBillingState(service, system);
-        const gauntlet = gauntletBookedForAssignment(billing, parent.id, runId);
+        const gauntlet = gauntletBookedForAssignment(billing, parent.id, runId, parent.attempt);
         if (gauntlet.unknown) throw refuse("rlm-budget-unverifiable", "a gauntlet reservation against this parent is unpriced; the remaining cost reservation cannot be verified");
         gauntletUsd = gauntlet.knownUsd;
       } catch (error) {
@@ -340,6 +346,7 @@ export function governedRlmComponent(options: GovernedRlmOptions): Component {
       reservationRef: derived.budget.reservationRef ?? null,
       evidence: [`rlm-invocation:${invocationId}`, `rlm-child-run:${admitted.runId}`, `rlm-context:sha256:${contextDigest}`],
     } as unknown as Json;
+    });
   };
 
   /** Parent-scoped standing: the parent run itself, or the operator acting through the parent run's principal. */
