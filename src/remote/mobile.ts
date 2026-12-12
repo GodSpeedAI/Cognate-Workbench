@@ -5,7 +5,8 @@
 // nothing here claims end-to-end encryption: TLS terminates at the operator's tunnel or proxy.
 import { randomBytes, randomUUID } from "node:crypto";
 import type { Server } from "bun";
-import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
+import { isInvalidCursorError, type Caller, type RuntimeService } from "@godspeedai/cognate-runtime-api";
+import { checkpointKeyFor, HotBuffer, type CheckpointStore } from "./checkpoints.ts";
 import type { Json } from "@godspeedai/cognate-events";
 import { authenticateSessionToken, issueSession, revokeSession } from "../auth/identity.ts";
 import { Pairing } from "./pairing.ts";
@@ -50,6 +51,11 @@ export interface RemoteHost {
    *  Fire-and-forget from the remote's perspective — a failed recording never breaks the control
    *  path, and the polls never call this. */
   readonly record?: (events: readonly { readonly type: string; readonly payload: Json }[]) => Promise<void>;
+  /** #153 AC(h): WB-side checkpoint/outcome persistence in workbench.sqlite (24h bounded TTL).
+   *  Absent = the in-memory reply cache only (unit hosts); the BOOT wiring always supplies one. */
+  readonly checkpoints?: CheckpointStore;
+  /** Injectable clock for checkpoint/outcome timestamps (expiry tests); defaults to Date.now. */
+  readonly now?: () => number;
 }
 
 export interface RemoteStatus {
@@ -114,6 +120,12 @@ export class MobileRemote {
   private readonly limiter = new Limiter();
   private readonly replies = new Map<string, Response>();
   private readonly streams = new Set<AbortController>();
+  /** #153 R8: WB-owned bounded ring of recently observed change positions for fast replay. */
+  private readonly hot = new HotBuffer();
+
+  private clock(): number {
+    return this.host.now?.() ?? Date.now();
+  }
 
   constructor(private readonly host: RemoteHost, private readonly settings: RemoteSettings) {}
 
@@ -182,6 +194,8 @@ export class MobileRemote {
 
   async close(): Promise<void> {
     if (this.server) await this.stop();
+    // The checkpoint store only closes with the whole remote (a stop/start cycle reuses it).
+    this.host.checkpoints?.close();
   }
 
   private listen(): void {
@@ -427,9 +441,22 @@ export class MobileRemote {
     };
   }
 
+  /**
+   * The phone change stream (#153 AC(c)(d)(i)).
+   *
+   * Resume cursor, in order: a validated `Last-Event-ID` header (the browser's own last seen
+   * position), else the persisted per-operator checkpoint in workbench.sqlite, else — only for a
+   * genuinely fresh connection with neither — the current head (the phone refetches its snapshot
+   * on open, so history replay would only flood it). Replay is served from the bounded hot ring
+   * when it still proves contiguity after the cursor, otherwise from the store starting after
+   * the cursor; live events then follow. Every delivered position updates the persisted
+   * checkpoint, so a daemon restart resumes with no duplicate and no gap.
+   *
+   * A malformed header, a corrupt/expired persisted checkpoint, or an unsatisfiable cursor
+   * (`> head`, rejected terminally by the 0.24 service at open) is the named `invalid_cursor`
+   * terminal: one SSE event naming it, then the stream closes. It is never coerced to 0/head.
+   */
   private events(request: Request, caller: Caller): Response {
-    const last = Number(request.headers.get("last-event-id") ?? "0");
-    const afterPosition = Number.isSafeInteger(last) && last >= 0 ? last : 0;
     const encoder = new TextEncoder();
     const abort = new AbortController();
     this.streams.add(abort);
@@ -439,6 +466,11 @@ export class MobileRemote {
         const send = (chunk: string) => {
           try { controller.enqueue(encoder.encode(chunk)); } catch { /* closed */ }
         };
+        const sendTerminal = (detail: string) => {
+          const message = detail.startsWith("invalid_cursor:") ? detail : `invalid_cursor: ${detail}`;
+          send(`event: invalid_cursor\ndata: ${JSON.stringify({ error: "invalid_cursor", message })}\n\n`);
+          this.diag("workbench.remote.error", { message });
+        };
         send("retry: 2000\n\n");
         // Heartbeat well under Bun's default 10s idle timeout; idleTimeout is also set on the listener.
         ping = setInterval(() => send(": ping\n\n"), SSE_HEARTBEAT_MS);
@@ -446,16 +478,72 @@ export class MobileRemote {
           try {
             // Every committed event is a change signal: the phone refetches what it shows, so no
             // change reaches the screen only through a reload. Payloads are never forwarded.
-            // A fresh stream (no Last-Event-ID) starts at the current head: the phone refetches on open,
-            // so replaying history as change signals would only flood it.
-            let from = afterPosition;
-            if (!request.headers.has("last-event-id")) {
-              for await (const event of this.host.service.events(caller, { afterPosition: 0, signal: abort.signal })) from = Math.max(from, event.position);
+            const store = this.host.checkpoints;
+            const key = checkpointKeyFor(caller);
+            const now = this.clock();
+            const raw = request.headers.get("last-event-id");
+            let terminal: string | undefined;
+            let cursor: number | undefined;
+            if (raw !== null) {
+              if (!/^(0|[1-9]\d*)$/.test(raw) || !Number.isSafeInteger(Number(raw))) {
+                terminal = `Last-Event-ID ${JSON.stringify(raw)} is not a valid cursor`;
+              } else {
+                cursor = Number(raw);
+              }
             }
-            for await (const event of this.host.service.events(caller, { afterPosition: from, follow: true, signal: abort.signal })) {
-              send(`id: ${event.position}\nevent: changed\ndata: {}\n\n`);
+            const stored = store?.readCheckpoint(key, now);
+            if (!terminal && stored?.kind === "expired") {
+              store?.deleteCheckpoint(key);
+              terminal = `persisted checkpoint cursor ${stored.cursor} expired beyond the 24h retention`;
+            } else if (!terminal && stored?.kind === "corrupt") {
+              store?.deleteCheckpoint(key);
+              terminal = stored.detail;
+            } else if (!terminal && raw === null && stored?.kind === "ok") {
+              cursor = stored.cursor;
             }
-          } catch { /* aborted or store closed */ } finally {
+            // Bounded-retention cleanup (R5) after resolving our own checkpoint, so an expired
+            // checkpoint above still surfaces its terminal instead of vanishing silently.
+            store?.sweep(now);
+            if (terminal) {
+              sendTerminal(terminal);
+              return;
+            }
+            const emit = (position: number) => {
+              this.hot.note(position);
+              send(`id: ${position}\nevent: changed\ndata: {}\n\n`);
+              if (store) {
+                try {
+                  store.writeCheckpoint(key, position, this.clock());
+                } catch {
+                  this.diag("workbench.remote.error", { message: "checkpoint persistence failed; resume falls back to Last-Event-ID" });
+                }
+              }
+            };
+            let from: number;
+            if (cursor === undefined) {
+              // Fresh connection: jump to the head (documented above), then follow live.
+              from = 0;
+              for await (const event of this.host.service.events(caller, { afterPosition: 0, requestId: randomUUID(), signal: abort.signal })) from = Math.max(from, event.position);
+              this.hot.discontinuity();
+            } else {
+              from = cursor;
+              const buffered = this.hot.since(cursor);
+              if (buffered) {
+                for (const position of buffered) emit(position);
+                from = buffered[buffered.length - 1] ?? cursor;
+              }
+            }
+            if (this.hot.latest !== undefined && from > this.hot.latest) this.hot.discontinuity();
+            for await (const event of this.host.service.events(caller, { afterPosition: from, follow: true, requestId: randomUUID(), signal: abort.signal })) {
+              emit(event.position);
+            }
+          } catch (error) {
+            // A terminal cursor error surfaces by name and closes (the phone UI closes its
+            // EventSource on it, so it does not reconnect-loop). Anything else — abort, a DERP
+            // cut, the store closing — just ends this stream; the browser reconnects with its
+            // Last-Event-ID and resumes above.
+            if (isInvalidCursorError(error)) sendTerminal(error instanceof Error ? error.message : "invalid_cursor");
+          } finally {
             if (ping) clearInterval(ping);
             this.streams.delete(abort);
             try { controller.close(); } catch { /* already closed */ }
@@ -480,6 +568,12 @@ export class MobileRemote {
     const commandId = typeof body?.commandId === "string" && /^[A-Za-z0-9_-]{8,80}$/.test(body.commandId) ? body.commandId : undefined;
     if (!commandId) return json({ error: "invalid" }, 400);
     const key = `${device.id}:${commandId}`;
+    // #153 AC(h): a persisted request outcome (24h TTL) replays after a daemon restart, so a
+    // retried command never dispatches twice. The in-memory cache remains the no-store fallback.
+    const persisted = this.host.checkpoints?.readOutcome(key, this.clock());
+    if (persisted) {
+      return new Response(persisted.body, { status: persisted.status, headers: hardened({ "content-type": "application/json" }) });
+    }
     const replay = this.replies.get(key);
     if (replay) return replay.clone();
     if (!this.limiter.allow(`cmd:${device.id}`, 60)) return json({ error: "rate" }, 429);
@@ -557,6 +651,13 @@ export class MobileRemote {
     });
     const reply = json({ received: true, accepted: true, ...outcome });
     this.replies.set(key, reply.clone());
+    if (this.host.checkpoints) {
+      try {
+        this.host.checkpoints.writeOutcome(key, { status: reply.status, body: await reply.clone().text() }, this.clock());
+      } catch {
+        this.diag("workbench.remote.error", { message: "request outcome persistence failed; replay falls back to the in-memory cache" });
+      }
+    }
     return reply;
   }
 }

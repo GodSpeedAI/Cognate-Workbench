@@ -182,6 +182,14 @@ export function MobileApp() {
       timer = setTimeout(() => void refresh().catch((error) => { if (error instanceof SignedOut) onSignedOut(); else setOffline(true); }), 250);
     };
     source.addEventListener("changed", changed);
+    // #153: a named invalid_cursor terminal can never be satisfied by reconnecting at the same
+    // cursor, so close the EventSource (stopping the browser's automatic retry) and say so —
+    // a page reload starts explicitly fresh instead of looping on a dead cursor.
+    source.addEventListener("invalid_cursor", (event) => {
+      source.close();
+      setOffline(false);
+      setNotice(`Live updates stopped (invalid_cursor): ${String((event as MessageEvent).data ?? "")} Reload the page to reconnect.`);
+    });
     source.onopen = changed;
     source.onerror = () => {
       setOffline(true);

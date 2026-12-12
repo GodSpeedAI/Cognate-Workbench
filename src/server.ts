@@ -12,7 +12,8 @@ import type { Policy } from "@godspeedai/cognate-kernel-api";
 import { ServiceError, type AssignmentAdmission, type Caller, type RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { createRlmAgent, createRlmComponent, createRlmRegistry, createRuntime, type RlmProviderRegistration } from "@godspeedai/cognate-runtime-bun";
 import { authorizeAssignmentAction } from "./assignments/assignmentBinding.ts";
-import { detectLegacyPg0, storeConfigForHome } from "./store.ts";
+import { detectLegacyPg0, sqlitePathFor, storeConfigForHome } from "./store.ts";
+import { openCheckpointStore } from "./remote/checkpoints.ts";
 import { EXECUTION_POSTURE_ENV, parseExecutionPosture, postureRegistry, type ExecutionPosture } from "./executionPosture.ts";
 import type { ActionPolicy, Runtime } from "@godspeedai/cognate-runtime-bun";
 import { devTokenAuthenticator, seaAssignmentAdmission, ENV_SEA_ASSIGNMENT_ACTOR, ENV_SEA_ASSIGNMENT_SEMANTIC_REF, ENV_SEA_ASSIGNMENT_SOCKET, type SeaAdmissionOptions } from "@godspeedai/cognate-protocol-connect-bun";
@@ -1144,6 +1145,12 @@ const authToken = ${JSON.stringify(authToken)};
 const transport = connectTransport(window.location.origin);
 const service = coalesceProjectionReads(createRemoteRuntimeService(transport, () => authToken));
 const client = createClient({ service, caller });
+// #153: consume the Engine's terminal stream error (a named invalid_cursor ends the loop in
+// 0.24 instead of reconnecting forever). Surface it; never recreate the client to retry a
+// cursor the server has terminally rejected.
+client.terminalError.subscribe((error) => {
+  if (error) console.error("[cognate-workbench] event stream ended terminally:", error.code, error.message);
+});
 // Mobile remote control: the desktop's own loopback calls to /remote/* carry this boot session bearer.
 setRemoteFetch((path, init) => fetch(path, { ...init, headers: { ...(init?.headers as Record<string, string> | undefined), authorization: "Bearer " + authToken } }));
 // Surfaces that cannot set headers on their transport (websockets) present the same bearer as
@@ -2151,6 +2158,9 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     system: SYSTEM_CALLER,
     operatorIdentityId: operatorIdentity.id,
     record: (events) => recordWorkbenchEvents(runtime.service, SYSTEM_CALLER, events),
+    // #153 AC(h): phone stream checkpoints + request outcomes persist in workbench.sqlite
+    // (WB-owned tables, 24h bounded TTL) regardless of the Cognate event-store backend.
+    checkpoints: openCheckpointStore(sqlitePathFor(home)),
     assets: () => {
       if (!phoneAssets) {
         const building = buildPhoneAssets(appCss);
