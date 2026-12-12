@@ -98,6 +98,20 @@ export type SettlementStatus = "settled" | "rejected" | "unsettled" | "refused" 
 
 const obj = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : {});
 
+/** The case anchor + trace the candidate was actually judged under (real, or the labelled
+ *  synthetic fallback), read back from the candidate so evidence and settlement records agree. */
+const candidateFacts = (candidate: CriterionObservationCandidate): Record<string, Json> => {
+  const context = obj(candidate.event.context);
+  const correlation = obj(candidate.event.correlation);
+  return {
+    ...(typeof context.case_id === "string" ? { caseId: context.case_id } : {}),
+    ...(typeof context.plan_item_id === "string" ? { planItemId: context.plan_item_id } : {}),
+    ...(typeof context.episode_ref === "string" ? { episodeRef: context.episode_ref } : {}),
+    ...(typeof context.assignment_id === "string" ? { assignmentId: context.assignment_id } : {}),
+    ...(typeof correlation.trace_id === "string" ? { traceId: correlation.trace_id } : {}),
+  };
+};
+
 async function collect(it: AsyncIterable<StoredEvent>): Promise<StoredEvent[]> {
   const out: StoredEvent[] = [];
   for await (const e of it) out.push(e);
@@ -189,11 +203,6 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
           }
         : undefined;
     const frozenTraceId = typeof startedMeta.traceId === "string" ? startedMeta.traceId : undefined;
-    const caseFacts: Record<string, Json> = {
-      ...(frozenCaseContext ? { caseId: frozenCaseContext.caseId, planItemId: frozenCaseContext.planItemId } : {}),
-      ...(frozenCaseContext?.assignmentId !== undefined ? { assignmentId: frozenCaseContext.assignmentId } : {}),
-      ...(frozenTraceId !== undefined ? { traceId: frozenTraceId } : {}),
-    };
     // #222 writer resolution (R5/R2): selection mode/epoch as of `run.started`; a run started
     // while paused proceeds only once resumed (current mode converged) and then settles as
     // converged at the resume epoch, while a still-paused writer records and issues nothing.
@@ -316,7 +325,7 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
         }
         const { outcome: sxrOutcome, anchor: anchorOutcome } = await runSxr(root, rebuilt);
         const measured = {
-          ...base, ...caseFacts, kind: "criterion-verifier", argv: (prior.argv ?? argv) as Json,
+          ...base, ...candidateFacts(rebuilt), kind: "criterion-verifier", argv: (prior.argv ?? argv) as Json,
           worldId: (prior.worldId ?? null) as Json, attemptNumeric: numericAttemptFor(selBinding.attempt_id),
           attemptMapping: "sha256(attempt_id)[0..4]BE mod 2^31",
           exitCode: Number(prior.exitCode ?? -1), timedOut: prior.timedOut === true,
@@ -377,7 +386,7 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
         }, options.signer);
         const candidateFingerprint = createHash("sha256").update(candidate.line).digest("hex");
         const measured = {
-          ...base, ...caseFacts, kind: "criterion-verifier", argv: argv as unknown as Json, worldId, attemptNumeric,
+          ...base, ...candidateFacts(candidate), kind: "criterion-verifier", argv: argv as unknown as Json, worldId, attemptNumeric,
           attemptMapping: "sha256(attempt_id)[0..4]BE mod 2^31",
           exitCode: result.exitCode, timedOut: result.timedOut,
           outputSha256: createHash("sha256").update(result.stdout ?? "").digest("hex"),
@@ -419,8 +428,14 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
         observationQualified: sxrRecord.qualified === true,
         operationReceipts: open.map((op) => op.operationId),
       });
+      const evidenceFacts: Record<string, Json> = {
+        ...(typeof evidence.caseId === "string" ? { caseId: evidence.caseId } : {}),
+        ...(typeof evidence.planItemId === "string" ? { planItemId: evidence.planItemId } : {}),
+        ...(typeof evidence.assignmentId === "string" ? { assignmentId: evidence.assignmentId } : {}),
+        ...(typeof evidence.traceId === "string" ? { traceId: evidence.traceId } : {}),
+      };
       const critFields: Record<string, Json> = {
-        ...caseFacts,
+        ...evidenceFacts,
         attemptId: selBinding.attempt_id, invocationId: selBinding.invocation_id, observationId,
         showingId: showingSaved?.id ?? null, timedOut: evidence.timedOut === true,
         exitCode: evidence.exitCode as Json,
