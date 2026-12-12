@@ -34,7 +34,7 @@ const OBSERVED_EVENT_TYPES = new Set([
   // ingest subprocess per settled operation (the same cost the module doc names for every observed
   // event). `workbench.proof.declared` is the pre-run expectation, not a settlement record, so it stays out.
   "workbench.settlement.recorded", "workbench.settlement.evidence",
-  "sentinel.finding", "experiment.round.completed", "method.recommended", "method.accepted",
+  "sentinel.finding", "experiment.round.completed", "experiment.round.recorded", "experiment.declared", "experiment.comparison.recorded", "method.recommended", "method.accepted",
   // A user turn (`session.turn.started`) and a model request (`run.invocation` of a model capability).
   "session.turn.started", "run.invocation",
 ]);

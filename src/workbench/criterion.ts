@@ -240,6 +240,18 @@ export function toApprovedCriterionView(approved: ApprovedCriterion): ApprovedCr
 }
 
 /**
+ * The latest approved-criterion payload recorded for a Task (#229 PR74): selection is by EVENT
+ * TYPE first — a later settlement payload carrying `taskId`+`criterionId` (orchestrator records)
+ * must never hide the approval it was judged under.
+ */
+export function latestApprovedCriterionPayload(
+  events: readonly { readonly eventType: string; readonly payload: Record<string, unknown> }[],
+  taskId: string,
+): Record<string, unknown> | undefined {
+  return [...events].reverse().find((e) => e.eventType === "workbench.task.criterion.approved" && e.payload.taskId === taskId)?.payload;
+}
+
+/**
  * Rebuild a surfaced view from a recorded row, tolerating the pre-convergence shape: a row that
  * lacks the approved-criterion fields (or a digest) reads as "no approved criterion" rather than
  * throwing, so legacy task rows stay readable with their historical attribution.

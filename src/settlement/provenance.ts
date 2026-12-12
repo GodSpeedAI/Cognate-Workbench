@@ -33,3 +33,20 @@ export const LOCAL_SETTLEMENT: SettlementProvenance = { settlementScope: "local"
 export function governedSettlement(receiptRef: string | null): SettlementProvenance {
   return { settlementScope: "governed", receiptRef };
 }
+
+/**
+ * The demotion label (#229 AC6): a local verdict/assertion carried for replay, never authority.
+ * `world.settle` in a legacy workspace and `judgeRound` labels wear it; in a converged workspace
+ * `world.settle` refuses outright (#222 R1) and no local label may present as settlement.
+ */
+export const LOCAL_LABEL_ONLY = { verdictAuthority: "local-label-only" } as const;
+
+/**
+ * Explicit human settle-act provenance (scoped correction to the :348 fix): `world.settle` in a
+ * legacy workspace IS the legacy writer (#222: authoritative until cutover; converged
+ * workspaces refuse outright), so its records carry this act stamp alongside the local label
+ * and foldLineage still promotes them. Judge-derived/assertion labels carry LOCAL_LABEL_ONLY
+ * WITHOUT this stamp and never promote. Historical records predate both markers and replay
+ * with promotion preserved.
+ */
+export const HUMAN_SETTLE_ACT = { settlementAct: "human-world-settle" } as const;
