@@ -47,7 +47,7 @@ import {
   type ShowingSink,
 } from "./criterionChain.ts";
 import { validateInstrumentArgv } from "../workbench/criterion.ts";
-import { buildCriterionObservationCandidate, SxrIngestCli, type CriterionObservationCandidate, type SxrAnchorOutcome, type SxrIngestOutcome, type SxrIngestSettings } from "./sxrIngest.ts";
+import { buildCriterionObservationCandidate, SxrIngestCli, type CriterionObservationCandidate, type FrozenCaseContext, type SxrAnchorOutcome, type SxrIngestOutcome, type SxrIngestSettings } from "./sxrIngest.ts";
 import type { ObservationSigner } from "./sxrSigning.ts";
 
 export { createShowingSink };
@@ -174,6 +174,26 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
     const allEvents = await collect(service().events(options.systemCaller, {}));
     const binding = bindingFromStarted(started);
     const selection = binding ? resolveApprovedCriterion(allEvents, started.position, binding) : undefined;
+    // SEA-Forge#142 R5/R2: the run's frozen case anchor and trace-id ride on run.started. They are
+    // recorded on the SXR candidate as facts (never re-derived): the real case/item/episode/assignment
+    // when the run carried a CaseContext, and the trace-id part for correlation.
+    const startedMeta = obj(started.metadata);
+    const frozenCase = obj(startedMeta.caseContext);
+    const frozenCaseContext: FrozenCaseContext | undefined =
+      typeof frozenCase.caseId === "string" && typeof frozenCase.planItemId === "string"
+        ? {
+            caseId: frozenCase.caseId,
+            planItemId: frozenCase.planItemId,
+            ...(typeof frozenCase.episodeRef === "string" ? { episodeRef: frozenCase.episodeRef } : {}),
+            ...(typeof frozenCase.assignmentId === "string" ? { assignmentId: frozenCase.assignmentId } : {}),
+          }
+        : undefined;
+    const frozenTraceId = typeof startedMeta.traceId === "string" ? startedMeta.traceId : undefined;
+    const caseFacts: Record<string, Json> = {
+      ...(frozenCaseContext ? { caseId: frozenCaseContext.caseId, planItemId: frozenCaseContext.planItemId } : {}),
+      ...(frozenCaseContext?.assignmentId !== undefined ? { assignmentId: frozenCaseContext.assignmentId } : {}),
+      ...(frozenTraceId !== undefined ? { traceId: frozenTraceId } : {}),
+    };
     // #222 writer resolution (R5/R2): selection mode/epoch as of `run.started`; a run started
     // while paused proceeds only once resumed (current mode converged) and then settles as
     // converged at the resume epoch, while a still-paused writer records and issues nothing.
@@ -280,6 +300,8 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
           instrumentIdentity: view.instrumentId,
           exitCode: Number(prior.exitCode ?? -1), timedOut: prior.timedOut === true, showing: savedShowing,
           recordedAt: typeof prior.recordedAt === "string" ? prior.recordedAt : "",
+          ...(frozenCaseContext ? { caseContext: frozenCaseContext } : {}),
+          ...(frozenTraceId !== undefined ? { traceId: frozenTraceId } : {}),
         }, options.signer);
         const rebuiltFingerprint = createHash("sha256").update(rebuilt.line).digest("hex");
         const persistedFingerprint = typeof prior.candidateFingerprint === "string" ? prior.candidateFingerprint : "";
@@ -294,7 +316,7 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
         }
         const { outcome: sxrOutcome, anchor: anchorOutcome } = await runSxr(root, rebuilt);
         const measured = {
-          ...base, kind: "criterion-verifier", argv: (prior.argv ?? argv) as Json,
+          ...base, ...caseFacts, kind: "criterion-verifier", argv: (prior.argv ?? argv) as Json,
           worldId: (prior.worldId ?? null) as Json, attemptNumeric: numericAttemptFor(selBinding.attempt_id),
           attemptMapping: "sha256(attempt_id)[0..4]BE mod 2^31",
           exitCode: Number(prior.exitCode ?? -1), timedOut: prior.timedOut === true,
@@ -350,10 +372,12 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
           instrumentIdentity: view.instrumentId,
           exitCode: result.exitCode, timedOut: result.timedOut, showing,
           recordedAt: candidateRecordedAt,
+          ...(frozenCaseContext ? { caseContext: frozenCaseContext } : {}),
+          ...(frozenTraceId !== undefined ? { traceId: frozenTraceId } : {}),
         }, options.signer);
         const candidateFingerprint = createHash("sha256").update(candidate.line).digest("hex");
         const measured = {
-          ...base, kind: "criterion-verifier", argv: argv as unknown as Json, worldId, attemptNumeric,
+          ...base, ...caseFacts, kind: "criterion-verifier", argv: argv as unknown as Json, worldId, attemptNumeric,
           attemptMapping: "sha256(attempt_id)[0..4]BE mod 2^31",
           exitCode: result.exitCode, timedOut: result.timedOut,
           outputSha256: createHash("sha256").update(result.stdout ?? "").digest("hex"),
@@ -396,6 +420,7 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
         operationReceipts: open.map((op) => op.operationId),
       });
       const critFields: Record<string, Json> = {
+        ...caseFacts,
         attemptId: selBinding.attempt_id, invocationId: selBinding.invocation_id, observationId,
         showingId: showingSaved?.id ?? null, timedOut: evidence.timedOut === true,
         exitCode: evidence.exitCode as Json,
