@@ -89,7 +89,7 @@ export async function withTempHome<T>(fn: (home: string) => Promise<T>): Promise
  * posture (`uncontained-local`, `devAuth`) are out of T2 scope by design: the packaged app runs
  * its default posture.
  */
-export async function bootApp(home: string, extra: Partial<Pick<ServerOptions, "capabilityRuntimeHooks" | "executionPostureRecords" | "mcpSupervisorTimings" | "writerActiveForTest">> = {}): Promise<{ readonly app: AppServer; readonly client: ReturnType<typeof createClient> }> {
+export async function bootApp(home: string, extra: Partial<Pick<ServerOptions, "capabilityRuntimeHooks" | "executionPostureRecords" | "mcpSupervisorTimings" | "writerActiveForTest" | "publicBasePath">> = {}): Promise<{ readonly app: AppServer; readonly client: ReturnType<typeof createClient> }> {
   const { app, client } = await bootAppOnce(home, 0, extra);
   return {
     app: {
@@ -110,7 +110,7 @@ export async function bootApp(home: string, extra: Partial<Pick<ServerOptions, "
  *  race the same instance start and the losers get "Instance already running" from the pg0
  *  binary — the instance is up moments later. Retry the boot; per-attempt failures surface
  *  after the retries are spent. */
-async function bootAppOnce(home: string, attempt: number, extra: Partial<Pick<ServerOptions, "capabilityRuntimeHooks" | "executionPostureRecords" | "mcpSupervisorTimings" | "writerActiveForTest">> = {}): Promise<{ readonly app: AppServer; readonly client: ReturnType<typeof createClient> }> {
+async function bootAppOnce(home: string, attempt: number, extra: Partial<Pick<ServerOptions, "capabilityRuntimeHooks" | "executionPostureRecords" | "mcpSupervisorTimings" | "writerActiveForTest" | "publicBasePath">> = {}): Promise<{ readonly app: AppServer; readonly client: ReturnType<typeof createClient> }> {
   const sidecar = process.env.COGNATE_TEST_SIDECAR;
   // A sidecar child takes only port and resource settings: fail fast rather than run against a silent default.
   if (sidecar && ("executionPostureRecords" in extra || "mcpSupervisorTimings" in extra)) throw new Error("bootApp: executionPostureRecords and mcpSupervisorTimings cannot be forwarded to a sidecar boot");
@@ -143,6 +143,7 @@ async function bootAppOnce(home: string, attempt: number, extra: Partial<Pick<Se
       ...process.env,
       PORT: String(port),
       COGNATE_NO_WINDOW: "1",
+      ...(extra.publicBasePath ? { COGNATE_PUBLIC_BASE_PATH: extra.publicBasePath } : {}),
       ...(process.env.COGNATE_TEST_SIDECAR_RESOURCES
         ? { COGNATE_RESOURCE_DIR: process.env.COGNATE_TEST_SIDECAR_RESOURCES }
         : {}),

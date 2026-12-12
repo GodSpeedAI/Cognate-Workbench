@@ -203,6 +203,26 @@ export function parseDevAuth(raw: string | undefined): boolean {
   throw new Error("COGNATE_DEV_AUTH must be '1' (explicit test/dev arming) or unset");
 }
 
+/** #141 S6/R4: the public base path Horizon's `/workbench` proxy mounts this server under.
+ *  The proxy strips the prefix before forwarding, so WB itself keeps serving root paths on
+ *  loopback; the configured value only changes the URLs the browser side emits (entry asset
+ *  refs, the Connect transport base, panel websocket URLs). Unset/empty/root = no prefix,
+ *  byte-identical to direct loopback. Malformed values fail boot loudly: a half-valid prefix
+ *  would emit URLs no proxy shape can honour. */
+export const PUBLIC_BASE_PATH_ENV = "COGNATE_PUBLIC_BASE_PATH";
+export function parsePublicBasePath(raw: string | undefined): string {
+  const value = raw?.trim() ?? "";
+  if (value === "" || value === "/") return "";
+  const normalized = value.endsWith("/") ? value.slice(0, -1) : value;
+  const segments = normalized.startsWith("/") ? normalized.slice(1).split("/") : [];
+  const valid = normalized.startsWith("/")
+    && !normalized.includes("//")
+    && segments.length > 0
+    && segments.every((segment) => /^[A-Za-z0-9._~-]+$/.test(segment) && segment !== "." && segment !== "..");
+  if (!valid) throw new Error(`COGNATE_PUBLIC_BASE_PATH must be an absolute path like "/workbench" (no query, fragment, or empty segments); got ${JSON.stringify(raw)}`);
+  return normalized;
+}
+
 /** The admitted coding turn for one assignment, resolved from established projection rows only:
  *  the `session-assignment-bindings` row naming the assignment (hence its session), then that
  *  session's workspace from the `sessions` row (the same source `session.caseAssignment.handoff`
@@ -374,6 +394,12 @@ export interface ServerOptions {
    *  dev/test opt-in re-arms the legacy client-claimed `Bearer <tenant>:<actorId>` format for the
    *  test harness; a production deployment never sets it (default COGNATE_DEV_AUTH, unset). */
   readonly devAuth?: boolean;
+  /** #141 S6/R4: public base path this server is mounted under by Horizon's `/workbench`
+   *  proxy (e.g. "/workbench"). Trusted host configuration only — never a request input. The
+   *  server keeps serving root paths on loopback (the proxy strips the prefix); the value only
+   *  prefixes the URLs the browser emits. `undefined` (the default) reads
+   *  COGNATE_PUBLIC_BASE_PATH; `null` forces it off; ""/"/" mean no prefix. */
+  readonly publicBasePath?: string | null;
   /** Where agent effects may run (default COGNATE_EXECUTION_POSTURE, unset = "contained"). Under
    *  "contained", commands and writes in uncontained `local` worlds are refused; "uncontained-local"
    *  is the operator's explicit opt-in to run them on this host as this user (src/executionPosture.ts). */
@@ -419,6 +445,8 @@ export interface AppServer {
   readonly executionPosture: ExecutionPosture;
   /** T8: this boot's operator browser session token (the session-authenticated HTTP test seam). */
   readonly operatorSessionToken: string;
+  /** #141 S6/R4: the configured public base path ("" when unset — direct loopback). */
+  readonly publicBasePath: string;
   /** #116: each contained spawn SEA-Forge authorized (digests and decision id only, never raw packets). */
   readonly profileAuthorizations: () => readonly ProfileAuthorization[];
   /** P03: the settlement orchestrator, when SEA-Forge governance and RealityTrace are configured. */
@@ -1120,13 +1148,17 @@ export const BOOT_TOKEN_PLACEHOLDER = "__COGNATE_BOOT_TOKEN__";
  *  close contracts read it: "chromium-app" installs the beforeunload guard, the Tauri shell
  *  runs its own fail-closed close guard instead. */
 export const SHELL_KIND_PLACEHOLDER = "__COGNATE_SHELL_KIND__";
+/** #141 S6/R4: where this boot's public base path goes in a packaged bundle. The packaged
+ *  build bakes this placeholder (never a per-deployment value); the server substitutes the
+ *  configured COGNATE_PUBLIC_BASE_PATH at boot, exactly like the boot token. */
+export const PUBLIC_BASE_PATH_PLACEHOLDER = "__COGNATE_PUBLIC_BASE_PATH__";
 /** The desktop surface this boot serves: "chromium-app" for the `--app` fallback, "" for a
  *  plain browser/CLI boot, "tauri@<version>" inside the Tauri shell (B5 reports it in /health). */
 export function shellKindForEnv(env: NodeJS.ProcessEnv = process.env): string {
   const shell = env.COGNATE_SHELL ?? "";
   return shell.startsWith("chromium-app") ? "chromium-app" : shell.startsWith("tauri") ? shell : "";
 }
-export const BROWSER_ENTRY_TEMPLATE = (caller: { readonly tenant: string; readonly actorId: string }, authToken: string, shellKind: string = "") => `
+export const BROWSER_ENTRY_TEMPLATE = (caller: { readonly tenant: string; readonly actorId: string }, authToken: string, shellKind: string = "", basePath: string = "") => `
 import { createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { createClient } from "@godspeedai/cognate-client";
@@ -1136,13 +1168,14 @@ import { createRemoteRuntimeService } from "@godspeedai/cognate-protocol-connect
 import { App } from "../src/ui/App.tsx";
 import { setRemoteFetch } from "../src/ui/remoteFetch.ts";
 import { setBootToken } from "../src/ui/bootToken.ts";
+import { setPublicBasePath } from "../src/ui/publicBasePath.ts";
 import { coalesceProjectionReads } from "../src/ui/coalesceReads.ts";
 
 const caller = { tenant: ${JSON.stringify(caller.tenant)}, actor: { id: ${JSON.stringify(caller.actorId)}, kind: "user" } };
 // T8: the browser presents the server-issued session token for this boot; the server resolves it
 // against the durable session ledger on every request and never trusts this string as an identity.
 const authToken = ${JSON.stringify(authToken)};
-const transport = connectTransport(window.location.origin);
+const transport = connectTransport(window.location.origin + ${JSON.stringify(basePath)});
 const service = coalesceProjectionReads(createRemoteRuntimeService(transport, () => authToken));
 const client = createClient({ service, caller });
 // #153: consume the Engine's terminal stream error (a named invalid_cursor ends the loop in
@@ -1156,6 +1189,10 @@ setRemoteFetch((path, init) => fetch(path, { ...init, headers: { ...(init?.heade
 // Surfaces that cannot set headers on their transport (websockets) present the same bearer as
 // their first message; the server resolves it against the durable session ledger like any request.
 setBootToken(authToken);
+// #141 S6/R4: when WB sits behind Horizon's /workbench proxy the browser's own URLs carry the
+// prefix (panel websockets read it from here); unset it is "" and every emitted URL is the
+// historical root shape.
+setPublicBasePath(${JSON.stringify(basePath)});
 
 // Desktop close contract (desktop-native-completion B4): in the Chromium --app fallback the
 // browser owns the close chrome, so the page asks before leaving while work is in flight
@@ -1187,7 +1224,9 @@ if (root) {
 }
 `;
 
-function indexHtml(): string {
+/** The entry document. #141 S6/R4: asset refs carry the configured public base path when WB
+ *  is mounted behind Horizon's proxy; unset they are the historical root refs byte-identically. */
+export function indexHtml(publicBasePath: string = ""): string {
   return `<!doctype html>
 <html>
 <head>
@@ -1195,13 +1234,13 @@ function indexHtml(): string {
 <title>Cognate Workbench</title>
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-<link rel="stylesheet" href="/astryx.css" />
-<link rel="stylesheet" href="/theme.css" />
-<link rel="stylesheet" href="/app.css" />
+<link rel="stylesheet" href="${publicBasePath}/astryx.css" />
+<link rel="stylesheet" href="${publicBasePath}/theme.css" />
+<link rel="stylesheet" href="${publicBasePath}/app.css" />
 </head>
 <body>
 <div id="root"></div>
-<script type="module" src="/app.js"></script>
+<script type="module" src="${publicBasePath}/app.js"></script>
 </body>
 </html>
 `;
@@ -1214,6 +1253,9 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   // operator reconciliation of an interrupted effect, so the value no longer changes runtime options.
   void (options.runOwnership ?? parseRunOwnershipMode(process.env.COGNATE_RUN_OWNERSHIP));
   const executionPosture = options.executionPosture ?? parseExecutionPosture(process.env[EXECUTION_POSTURE_ENV]);
+  // #141 S6/R4: resolved once at boot (trusted host configuration only). Invalid values
+  // refuse boot via parsePublicBasePath; unset keeps every emitted URL at its root shape.
+  const publicBasePath = options.publicBasePath === null ? "" : parsePublicBasePath(options.publicBasePath ?? process.env[PUBLIC_BASE_PATH_ENV]);
   const externalAuthority = options.externalAuthority === null ? undefined : options.externalAuthority ?? externalAuthorityFromEnv(process.env);
   // Any process of this OS user can speak on_behalf_of the operator to SEA-Forge. Only the contained
   // posture keeps agent processes away from the SEA-Forge socket (readiness S02), so governance
@@ -2125,12 +2167,13 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   if (packaged) {
     bundleJs = (await Bun.file(resourcePath("dist", "web", "app.js")).text())
       .replaceAll(JSON.stringify(BOOT_TOKEN_PLACEHOLDER), JSON.stringify(operatorSession.token))
-      .replaceAll(JSON.stringify(SHELL_KIND_PLACEHOLDER), JSON.stringify(shellKindForEnv()));
+      .replaceAll(JSON.stringify(SHELL_KIND_PLACEHOLDER), JSON.stringify(shellKindForEnv()))
+      .replaceAll(JSON.stringify(PUBLIC_BASE_PATH_PLACEHOLDER), JSON.stringify(publicBasePath));
   } else {
     const generatedDir = resourcePath(".generated");
     await mkdir(generatedDir, { recursive: true });
     const entryPath = join(generatedDir, "entry.tsx");
-    await writeFile(entryPath, BROWSER_ENTRY_TEMPLATE({ tenant: LOCAL_OPERATOR.tenant, actorId: LOCAL_OPERATOR.actor.id }, operatorSession.token, shellKindForEnv()));
+    await writeFile(entryPath, BROWSER_ENTRY_TEMPLATE({ tenant: LOCAL_OPERATOR.tenant, actorId: LOCAL_OPERATOR.actor.id }, operatorSession.token, shellKindForEnv(), publicBasePath));
     const build = await Bun.build({ entrypoints: [entryPath], target: "browser", format: "esm" });
     if (!build.success) throw new Error(`server: failed to bundle the UI: ${build.logs.map((log) => String(log)).join("; ")}`);
     bundleJs = await build.outputs[0]!.text();
@@ -2268,7 +2311,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       if (url.pathname === "/astryx.css" && cssPaths[0]) return new Response(Bun.file(cssPaths[0]), { headers: hardened() });
       if (url.pathname === "/theme.css" && cssPaths[1]) return new Response(Bun.file(cssPaths[1]), { headers: hardened() });
       if (url.pathname === "/app.css") return new Response(appCss, { headers: hardened({ "content-type": "text/css", "cache-control": "no-store" }) });
-      if (url.pathname === "/") return new Response(indexHtml(), { headers: hardened({
+      if (url.pathname === "/") return new Response(indexHtml(publicBasePath), { headers: hardened({
         "content-type": "text/html",
         "cache-control": "no-store",
         // The document never needs anything beyond its own origin, the two Google Fonts hosts and
@@ -2303,6 +2346,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     /** T8: this boot's browser session token — the test seam for session-authenticated HTTP.
      *  In the real browser it never leaves the generated entry; production never logs it. */
     operatorSessionToken: operatorSession.token,
+    publicBasePath,
     profileAuthorizations: () => [...profileAuthorizations],
     ...(legacyPg0Notice ? { legacyPg0Notice } : {}),
     ...(settlement ? { settlement: { settleRun: settlement.settleRun, idle: settlement.idle, sweepComplete: settlement.sweepComplete } } : {}),
