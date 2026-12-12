@@ -406,20 +406,11 @@ liveTraceTest("#142 S7 (live): the traced, cased criterion observation qualifies
     });
     await until(() => app!.runtime.service.readProjection(LOCAL_OPERATOR, { name: "workbench" }).then((r) => r.rows.some((row) => row.key === `task/${taskId}` && (row.value as { approvedCriterion?: { criterionId?: string } }).approvedCriterion?.criterionId === "crit:ac-1")), Boolean, "approved criterion folded", 30_000);
 
-    // One traceparent on the start; the run carries the case anchor a delegated hand-off would supply.
-    // Started in-process: a full CaseContext is a trusted in-process input and never crosses the
-    // Connect wire (Cognate refuses it there), while the traceparent is the same carrier either way.
-    const liveCase = {
-      ...caseContext, caseId: `case:${taskId}`, planItemId: taskId,
-      episodeRef: `episode:${taskId}:${taskId}:1@sha256:${DIGEST}`,
-      assignmentId: `assign:${taskId}:${taskId}:1:1`,
-    };
-    const { runId } = await app.runtime.service.startRun(LOCAL_OPERATOR, {
-      agent: "agent.coding",
-      input: { sessionId, workspaceId, message: "[[scenario:edit]] change the greeting" } as unknown as Json,
-      idempotencyKey: randomUUID(), correlationId: `session:${sessionId}`,
-      caseContext: liveCase, traceparent: TRACEPARENT,
-    });
+    // One traceparent on the start, exactly as the Workbench opens a session-bound run; its
+    // trace-id is frozen on run.started. (A case-anchored start is the delegated-assignment
+    // journey: its CaseContext must agree with the admitted criterion's case/plan item, which only
+    // a real SEA assignment supplies — that is the owner-gateway leg below, NOT_RUN here.)
+    const { runId } = await client.startRun("agent.coding", { sessionId, workspaceId, message: "[[scenario:edit]] change the greeting" } as never, { idempotencyKey: randomUUID(), correlationId: `session:${sessionId}`, traceparent: TRACEPARENT });
     const started = await until(async () => {
       const events: StoredEvent[] = [];
       for await (const e of app!.runtime.service.events(LOCAL_OPERATOR, { runId })) events.push(e);
@@ -441,10 +432,13 @@ liveTraceTest("#142 S7 (live): the traced, cased criterion observation qualifies
     const statusOf = async () => client.invoke("settlement.status", { runId }) as Promise<{ operations: Record<string, unknown>[]; evidence: Record<string, unknown>[] }>;
     const settled = await until(statusOf, (s) => s.operations.length > 0 && s.operations.every((o) => o.final === true), "criterion settlement recorded", 180_000);
     const op = settled.operations[0]! as { criterionBasis?: string; criterionDecision?: { outcome?: string }; caseId?: string; traceId?: string };
-    expect(op.criterionBasis).toBe("sea-decision");
+    expect(op.criterionBasis, JSON.stringify(op)).toBe("sea-decision");
     expect(op.criterionDecision?.outcome).toBe("accepted");
+    // The trace that started the run is the one recorded at settlement (no hop loses it).
     expect(op.traceId).toBe(TRACE_ID);
-    expect(op.caseId).toBe(`case:${taskId}`);
+    // This run carries no CaseContext (the delegated-assignment journey does), so the candidate's
+    // case anchor is the labelled synthetic fallback — never a fabricated real case id.
+    expect(op.caseId).toBe(`case-synthetic-${runId}`);
     const evidence = settled.evidence.filter((e) => (e as { path?: string }).path === "criterion").at(-1) as { sxr?: { qualified?: boolean; status?: string } } | undefined;
     expect(evidence?.sxr).toMatchObject({ qualified: true, status: "accepted" });
   } finally {
