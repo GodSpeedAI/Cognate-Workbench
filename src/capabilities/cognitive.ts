@@ -40,7 +40,7 @@ import {
 import { CRITERION_OWNER, SNAPSHOT_SOURCE_KIND, latestApprovedCriterionPayload, readApprovedCriterionView } from "../workbench/criterion.ts";
 import { acceptMethod, recommendFromRounds } from "../cognitive/method.ts";
 import { contextOf, createFocusStore, parseRef, envelopeFor, authenticatedFocusActor, type FocusContext, type FocusActor, type FocusProposal, type SemanticOp } from "../cognitive/focus.ts";
-import { LOCAL_LABEL_ONLY, LOCAL_SETTLEMENT, governedSettlement } from "../settlement/provenance.ts";
+import { HUMAN_SETTLE_ACT, LOCAL_LABEL_ONLY, LOCAL_SETTLEMENT, governedSettlement } from "../settlement/provenance.ts";
 import { writerStateAsOf } from "../settlement/writer.ts";
 import { requireOperator } from "../workbench/operatorGuard.ts";
 
@@ -363,10 +363,13 @@ export function cognitiveComponent(options: CognitiveOptions): Component {
           settlementReachable: projection.candidateWorldHash === i.candidateHash && projection.settlementReachable,
         });
         if (!decision.ok) throw new Error(`world.settle refused: ${decision.reason}`);
-        // #229 AC6 demotion: in a legacy workspace this verdict is a labelled local assertion
-        // only (`verdictAuthority:"local-label-only"` + `settlementScope:"local"`), never an
-        // authoritative settlement; converged workspaces refused above (#222 R1).
-        await record(WORLD_EVENTS.settled, { worldHash: i.candidateHash, parentWorldHash: lineage.worlds.get(i.candidateHash)?.parentWorldHash ?? null, caseId: i.caseId, evidenceRefs: projection.evidencePositions.map(String), authority: { actorId: ctx.actor.id, kind: ctx.actor.kind }, ...LOCAL_SETTLEMENT, ...LOCAL_LABEL_ONLY });
+        // #229 AC6 demotion (scoped): this explicit human act in a legacy workspace wears the
+        // local label (`verdictAuthority:"local-label-only"` + `settlementScope:"local"`) — it is
+        // not governed/SEA settlement — but as the legacy writer (#222) it carries explicit-act
+        // provenance (`settlementAct:"human-world-settle"`) and still promotes settledHead here.
+        // Judge-derived labels never carry the act stamp and never promote; converged
+        // workspaces refused above (#222 R1).
+        await record(WORLD_EVENTS.settled, { worldHash: i.candidateHash, parentWorldHash: lineage.worlds.get(i.candidateHash)?.parentWorldHash ?? null, caseId: i.caseId, evidenceRefs: projection.evidencePositions.map(String), authority: { actorId: ctx.actor.id, kind: ctx.actor.kind }, ...LOCAL_SETTLEMENT, ...LOCAL_LABEL_ONLY, ...HUMAN_SETTLE_ACT });
         return { settled: i.candidateHash };
       }));
 

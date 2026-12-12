@@ -269,6 +269,12 @@ describe("PR #74 thread fixes", () => {
     const historical = foldLineage([...evs, { position: 3, eventType: WORLD_EVENTS.settled, payload: { worldHash: c1, caseId: "k", authority: { actorId: "u" } } }]);
     expect(historical.settledHead).toBe(c1);
     expect(historical.worlds.get(c1)?.status).toBe("settled");
+    // Scoped correction (CI shard 2/4): an explicit human world.settle act in a legacy
+    // workspace carries settlementAct provenance beside the label and IS the legacy writer —
+    // it promotes (J-COG-cleanup semantics); only act-less assertion labels never promote.
+    const humanAct = foldLineage([...evs, { position: 3, eventType: WORLD_EVENTS.settled, payload: { worldHash: c1, caseId: "k", verdictAuthority: "local-label-only", settlementAct: "human-world-settle", settlementScope: "local", receiptRef: null, authority: { actorId: "u", kind: "user" } } }]);
+    expect(humanAct.settledHead).toBe(c1);
+    expect(humanAct.worlds.get(c1)?.status).toBe("settled");
   });
 
   test("T5 (cognitive.ts:541): approval selection filters by event type; settlement payloads cannot hide it", () => {

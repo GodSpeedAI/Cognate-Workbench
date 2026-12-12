@@ -84,12 +84,14 @@ export function foldLineage(events: readonly LineageEvent[]): Lineage {
     } else if (e.eventType === WORLD_EVENTS.rejected) {
       rejected.add(p.candidateHash);
     } else if (e.eventType === WORLD_EVENTS.settled) {
-      // #229 PR74: a record carrying the local-label demotion (`verdictAuthority:
-      // "local-label-only"`, written by world.settle since #229) is an assertion for replay,
-      // never a promotion — it must not move settledHead or mark the world settled. Historical
-      // records written before the marker existed carry no such field and replay exactly as
+      // #229 PR74 (scoped): a local-label ASSERTION (`verdictAuthority:"local-label-only"`
+      // without explicit-act provenance) is replay-only and must never promote. An explicit
+      // human `world.settle` act in a legacy workspace carries `settlementAct:
+      // "human-world-settle"` alongside the label and IS the legacy writer (#222 cutover keeps
+      // it authoritative until cutover; converged workspaces refuse world.settle outright), so
+      // it still promotes. Historical records predate both markers and replay exactly as
       // before (promotion preserved).
-      if (p.verdictAuthority === "local-label-only") continue;
+      if (p.verdictAuthority === "local-label-only" && p.settlementAct !== "human-world-settle") continue;
       const prior = worlds.get(p.worldHash);
       if (prior?.status === "candidate") {
         worlds.set(p.worldHash, { ...prior, status: "settled", settledFromCandidate: true, evidenceRefs: p.evidenceRefs, settledBy: p.authority?.actorId });

@@ -141,15 +141,13 @@ describe("E2E cognitive console", () => {
         expect(await settle.isEnabled()).toBe(true);
         expect((await events(app)).some((e) => e.eventType === "world.settled")).toBe(false);
         await settle.click();
-        // #229 PR74: the human's local verdict is recorded as a demoted label only — it never
-        // promotes the settled head, so the frame stays "reachable, not settled" until SEA
-        // settlement (governed path) decides. The label event is the visible record of the act.
-        for (let i = 0; i < 200; i++) {
-          if ((await events(app)).some((e) => e.eventType === "world.settled" && e.payload.verdictAuthority === "local-label-only")) break;
-          await Bun.sleep(50);
-        }
-        expect((await events(app)).some((e) => e.eventType === "world.settled" && e.payload.verdictAuthority === "local-label-only")).toBe(true);
-        expect(await frame.getByText(/Reachable — not yet settled/).count()).toBe(1);
+        // Scoped :348 semantics: the human's explicit settle act in this legacy (unbound)
+        // workspace is the legacy writer — labelled local scope, but it promotes the settled
+        // head (J-COG-cleanup). Judge-derived labels (no act provenance) never promote.
+        await frame.getByText(/^Settled$/).waitFor({ timeout: 10_000 });
+        const settledEvents = (await events(app)).filter((e) => e.eventType === "world.settled");
+        expect(settledEvents).toHaveLength(1);
+        expect(settledEvents[0]!.payload).toMatchObject({ verdictAuthority: "local-label-only", settlementAct: "human-world-settle", settlementScope: "local" });
         expect(errors).toEqual([]);
       } finally {
         await browser.close();
