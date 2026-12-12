@@ -145,7 +145,14 @@ describe("E2E cognitive console", () => {
         // workspace is the legacy writer — labelled local scope, but it promotes the settled
         // head (J-COG-cleanup). Judge-derived labels (no act provenance) never promote.
         await frame.getByText(/^Settled$/).waitFor({ timeout: 10_000 });
-        const settledEvents = (await events(app)).filter((e) => e.eventType === "world.settled");
+        // The frame's Settled derives server-side from folding this very event (deriveCase
+        // justSettled), but a second immediate events() read can lag its visibility under CI
+        // Postgres+shard load (local sqlite masks it) — poll bounded, no fixed sleep.
+        let settledEvents = (await events(app)).filter((e) => e.eventType === "world.settled");
+        for (let i = 0; settledEvents.length === 0 && i < 200; i++) {
+          await Bun.sleep(50);
+          settledEvents = (await events(app)).filter((e) => e.eventType === "world.settled");
+        }
         expect(settledEvents).toHaveLength(1);
         expect(settledEvents[0]!.payload).toMatchObject({ verdictAuthority: "local-label-only", settlementAct: "human-world-settle", settlementScope: "local" });
         expect(errors).toEqual([]);
