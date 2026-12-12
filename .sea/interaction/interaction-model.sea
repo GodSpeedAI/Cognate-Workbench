@@ -2033,7 +2033,6 @@ Entity "DevPreview"
 
 // (#141 S6: the phone-remote RemoteControl entity and its J-REMOTE-diagnostics journey were
 // removed with the MobileRemote endpoint; phone access is the Horizon /workbench proxy now.)
-
 Resource "PageFeedback" units
 
 Flow "PageFeedback" from "User" to "OperatorAgent" quantity 1
