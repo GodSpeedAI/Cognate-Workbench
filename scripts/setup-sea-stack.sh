@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Provide the real SEA-Forge / RealityTrace / DomainForge / SWE_SEED binaries the live authority and settlement suites need (J-SEA-FORGE-AUTHORITY,
-# J-SW01-SETTLEMENT, J-SW02-PROOF-CONTRACT) from PINNED, VERIFIED sources, into .tmp/sea-stack. Linux x86_64 only (the CI runner).
+# J-SW01-SETTLEMENT, J-SW02-PROOF-CONTRACT) from PINNED, VERIFIED sources, into .tmp/sea-stack. Linux x86_64 (the CI runner) and aarch64
+# (the ARM64 remote worker): the released RealityTrace and DomainForge assets carry one digest per architecture, selected below.
 #   - SEA-Forge: built from the pinned full commit SHA (the checkout is refused unless HEAD equals it) with `--locked`. It must be
 #     built, not downloaded: the world-ref digest includes the DomainForge producer version, so a released server built on an older
 #     domainforge-core answers `cep_world_refused: unknown world` to a world a 0.23.0 CLI derived. Building the pinned source keeps the
@@ -11,12 +12,27 @@
 # No credentials are used: the sources are public and fetched anonymously. To bump a pin, change the version and digest together.
 set -euo pipefail
 
-SEA_FORGE_REV=7e9f9e6a19d5cc650f52172a8a92713c324fd5ee   # SEA-Forge main (#221 R8: criterion settlement + WP-23 + record-only admission; domainforge-core 0.23.0)
-REALITYTRACE_VERSION=0.6.0
-REALITYTRACE_SHA256=e26866064ac8e218c9f786839d9e9e0ed33b4561973293333d2cbbe51da05387   # realitytrace-0.6.0-x86_64-unknown-linux-gnu.tar.gz
+SEA_FORGE_REV=360f465c30cf7f154d613ba250f27a66e2d0976c   # SEA-Forge main (#142 S6: trace correlation through CEP decisions + dispatch logs; still domainforge-core 0.23.0)
+REALITYTRACE_VERSION=0.6.1
 DOMAINFORGE_VERSION=0.23.0                                                              # the stack lockstep (test/support/domainforge.ts)
-DOMAINFORGE_SHA256=d3cfa34b3ca10dafefabcf5175af68fdd05fea33912ee562b6f5dbfc6761c114   # domainforge-0.23.0-x86_64-unknown-linux-gnu.tar.gz
 SWE_SEED_REV=737f0b344591cd13a4f9008e652b02285223e0d9
+
+# One digest per architecture, from the release's SHA256SUMS (RT 0.6.1, DF 0.23.0).
+case "$(uname -m)" in
+  x86_64|amd64)
+    RT_ARCH=x86_64-unknown-linux-gnu
+    RT_SHA256=b0e9f0b6c6d522e3d90e9ade6b1bec33caceac688ce2f7e96a0848ecc4a5bf58   # realitytrace-0.6.1-x86_64-unknown-linux-gnu.tar.gz
+    DF_ARCH=x86_64-unknown-linux-gnu
+    DF_SHA256=d3cfa34b3ca10dafefabcf5175af68fdd05fea33912ee562b6f5dbfc6761c114   # domainforge-0.23.0-x86_64-unknown-linux-gnu.tar.gz
+    ;;
+  aarch64|arm64)
+    RT_ARCH=aarch64-unknown-linux-gnu
+    RT_SHA256=3f432b4a058ab645826b04540a7eb6e79c6275f834291345a93ab4def7cebd9c   # realitytrace-0.6.1-aarch64-unknown-linux-gnu.tar.gz
+    DF_ARCH=aarch64-unknown-linux-gnu
+    DF_SHA256=bd156dc1de710321213b190b94cfcd4b2a7f4575a8f8b25e642ff7bc20e63f3d   # domainforge-0.23.0-aarch64-unknown-linux-gnu.tar.gz
+    ;;
+  *) echo "setup-sea-stack: unsupported architecture $(uname -m)" >&2; exit 1 ;;
+esac
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 out="${SEA_STACK_DIR:-$root/.tmp/sea-stack}"
@@ -51,8 +67,8 @@ if [ ! -x "$sf" ]; then
   (cd "$src" && CARGO_TARGET_DIR="$out/sea-forge-$SEA_FORGE_REV/target" cargo build --release --locked -p sea-forge-server >&2)
   rm -rf "$src"
 fi
-rt="$(release_asset RealityTrace "realitytrace-v$REALITYTRACE_VERSION" "realitytrace-$REALITYTRACE_VERSION-x86_64-unknown-linux-gnu" "$REALITYTRACE_SHA256" realitytrace)"
-df="$(release_asset DomainForge "v$DOMAINFORGE_VERSION" "domainforge-$DOMAINFORGE_VERSION-x86_64-unknown-linux-gnu" "$DOMAINFORGE_SHA256" domainforge)"
+rt="$(release_asset RealityTrace "realitytrace-v$REALITYTRACE_VERSION" "realitytrace-$REALITYTRACE_VERSION-$RT_ARCH" "$RT_SHA256" realitytrace)"
+df="$(release_asset DomainForge "v$DOMAINFORGE_VERSION" "domainforge-$DOMAINFORGE_VERSION-$DF_ARCH" "$DF_SHA256" domainforge)"
 [ "$("$df" --version)" = "domainforge $DOMAINFORGE_VERSION" ] || { say "domainforge --version is not $DOMAINFORGE_VERSION"; exit 1; }
 [ "$("$rt" --version)" = "realitytrace $REALITYTRACE_VERSION" ] || { say "realitytrace --version is not $REALITYTRACE_VERSION"; exit 1; }
 
