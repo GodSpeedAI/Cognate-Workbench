@@ -19,7 +19,7 @@ const HOST = { hostname: "test-host", platform: "linux", arch: "x64", kernel: "6
 function baseManifest(): Cge221Manifest {
   return buildCge221Manifest({
     sea: { rev: CGE221_SEA_REV, provenance: "pinned-build", serverBinarySha256: "1".repeat(64) },
-    realitytrace: { version: "realitytrace 0.6.0", sha256: "2".repeat(64) },
+    realitytrace: { version: "realitytrace 0.6.1", sha256: "2".repeat(64) },
     bubblewrap: {
       path: "/opt/bwrap", version: "bubblewrap 0.12.0",
       sha256: BWRAP_SHA,
@@ -218,7 +218,7 @@ describe("#221 AC6 structural stand-in refusals (each named)", () => {
     {
       name: "wrong RealityTrace version refused",
       mutate: (m) => { m.realitytrace.version = "realitytrace 0.4.0"; },
-      needle: "realitytrace 0.6.0",
+      needle: "realitytrace 0.6.1",
     },
     {
       name: "unpinned bubblewrap source refused",
