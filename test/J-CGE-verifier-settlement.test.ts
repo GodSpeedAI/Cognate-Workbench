@@ -263,6 +263,8 @@ interface RigOpts {
   readonly crashAfterIngest?: boolean;
   /** Seed a persisted pending measurement whose fingerprint does not match its facts (divergent evidence). */
   readonly seedDivergentPendingEvidence?: boolean;
+  /** Seed a pending measurement in the pre-#142 candidate format (old synthetic label, no candidateLine). */
+  readonly seedLegacyPendingEvidence?: boolean;
   /** The real case anchor frozen on run.started (SEA-Forge#142 R5), as Cognate records it. */
   readonly caseContext?: { readonly caseId: string; readonly planItemId: string; readonly episodeRef: string; readonly assignmentId: string };
   /** The trace-id frozen on run.started from the start's traceparent (SEA-Forge#142 S2). */
@@ -463,6 +465,27 @@ async function setupRig(opts: RigOpts = {}) {
       showing: { id: `showing-${runId}`, evidenceEligible: true },
       showingId: `showing-${runId}`, showingEligible: true,
       observationId: "interaction:divergent",
+      sxr: { status: "pending", qualified: false, limitations: ["measurement_recording_pending"] },
+    }));
+  }
+
+  if (opts.seedLegacyPendingEvidence) {
+    // A pending measurement persisted by the previous version: built in the legacy-synthetic
+    // format (case-<runId>, no trace/assignment), fingerprint recorded, candidate bytes NOT
+    // persisted. Recovery must rebuild in that exact format and still verify the fingerprint.
+    const legacyShowing = { id: `showing-${runId}`, evidenceEligible: true } as never;
+    const legacyCandidate = buildCriterionObservationCandidate({
+      worldRef: WORLD, decisionId: "env-authority_decision-op-215-1", runId, taskIdentity: `task:${taskId}`, binding,
+      instrumentIdentity: view.instrumentId, exitCode: 0, timedOut: false, showing: legacyShowing,
+      recordedAt: "2026-12-10T00:00:00Z", candidateFormat: "legacy-synthetic",
+    }, signerFromSeed(GOLDEN_SEED, "wl:wp33-test/1"));
+    log.push(ev("workbench.settlement.evidence", {
+      runId, workspaceId, path: "criterion", kind: "criterion-verifier",
+      exitCode: 0, timedOut: false, recordedAt: "2026-12-10T00:00:00Z",
+      candidateFingerprint: createHash("sha256").update(legacyCandidate.line).digest("hex"),
+      showing: legacyShowing,
+      showingId: `showing-${runId}`, showingEligible: true,
+      observationId: legacyCandidate.observationId,
       sxr: { status: "pending", qualified: false, limitations: ["measurement_recording_pending"] },
     }));
   }
@@ -856,6 +879,23 @@ describe("#215 fixture: approved criterion runs contained, settles from SEA's de
       }
     } finally { await rig.close(); }
   }, 30_000);
+
+  test("legacy-format pending measurement (#142 review): recovery rebuilds the old format, fingerprint verifies, no re-exec", async () => {
+    const rig = await setupRig({ seedLegacyPendingEvidence: true });
+    try {
+      await rig.orchestrator.settleRun(rig.runId);
+      expect(rig.execCalls).toEqual([]);
+      expect(await rig.ingestCount()).toBe(1);
+      const evidenceRecords = rig.recorded.filter((r) => r.type === SETTLEMENT_EVIDENCE);
+      const finalEvidence = evidenceRecords.at(-1)!;
+      expect(finalEvidence.payload.sxr).toMatchObject({ status: "accepted", qualified: true });
+      expect(finalEvidence.payload.candidateLine).toContain("case-run-215-1");
+      expect(finalEvidence.payload.caseId).toBe("case-run-215-1");
+      const records = rig.recorded.filter((r) => r.type === SETTLEMENT_RECORDED);
+      expect(records.length).toBeGreaterThan(0);
+      for (const r of records) expect(r.payload).toMatchObject({ status: "settled", criterionBasis: "sea-decision" });
+    } finally { await rig.close(); }
+  }, 60_000);
 
   test("a non-bubblewrap (ssh/wsl) world is refused before exec: only linux-bubblewrap enforces read-only", async () => {
     const rig = await setupRig({ providerKind: "ssh" });

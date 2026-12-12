@@ -47,7 +47,7 @@ import {
   type ShowingSink,
 } from "./criterionChain.ts";
 import { validateInstrumentArgv } from "../workbench/criterion.ts";
-import { buildCriterionObservationCandidate, SxrIngestCli, type CriterionObservationCandidate, type FrozenCaseContext, type SxrAnchorOutcome, type SxrIngestOutcome, type SxrIngestSettings } from "./sxrIngest.ts";
+import { buildCriterionObservationCandidate, candidateFromPersistedLine, SxrIngestCli, type CriterionObservationCandidate, type FrozenCaseContext, type SxrAnchorOutcome, type SxrIngestOutcome, type SxrIngestSettings } from "./sxrIngest.ts";
 import type { ObservationSigner } from "./sxrSigning.ts";
 
 export { createShowingSink };
@@ -302,7 +302,7 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
         const savedShowing = prior.showing && typeof prior.showing === "object" && !Array.isArray(prior.showing)
           ? prior.showing as unknown as ContainmentShowing
           : undefined;
-        const rebuilt = buildCriterionObservationCandidate({
+        const rebuiltArgs = {
           worldRef: open[0]!.worldRef,
           decisionId: open[0]!.decisionEnvelopeId,
           runId, taskIdentity: selBinding.task.identity, binding: selBinding,
@@ -311,12 +311,23 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
           recordedAt: typeof prior.recordedAt === "string" ? prior.recordedAt : "",
           ...(frozenCaseContext ? { caseContext: frozenCaseContext } : {}),
           ...(frozenTraceId !== undefined ? { traceId: frozenTraceId } : {}),
-        }, options.signer);
-        const rebuiltFingerprint = createHash("sha256").update(rebuilt.line).digest("hex");
+        };
+        let rebuilt = buildCriterionObservationCandidate(rebuiltArgs, options.signer);
         const persistedFingerprint = typeof prior.candidateFingerprint === "string" ? prior.candidateFingerprint : "";
-        if (!persistedFingerprint || rebuiltFingerprint !== persistedFingerprint) {
-          await recordAll("unsettled", true, localRefusal(`the rebuilt criterion measurement diverges from the persisted fingerprint (persisted ${persistedFingerprint || "<none>"}, rebuilt ${rebuiltFingerprint}); refusing to present a divergent measurement as the stored observation`));
-          return;
+        const fingerprintOf = (line: string) => createHash("sha256").update(line).digest("hex");
+        if (!persistedFingerprint || fingerprintOf(rebuilt.line) !== persistedFingerprint) {
+          // Format changed since the pending measurement was persisted (#142 review): replay
+          // the persisted bytes verbatim when present, else rebuild in the legacy format —
+          // either way the persisted fingerprint must still verify before anything is sent.
+          const persistedLine = typeof prior.candidateLine === "string" ? prior.candidateLine : undefined;
+          const fromLine = persistedLine !== undefined ? candidateFromPersistedLine(persistedLine) : undefined;
+          const legacy = buildCriterionObservationCandidate({ ...rebuiltArgs, caseContext: undefined, traceId: undefined, candidateFormat: "legacy-synthetic" }, options.signer);
+          if (fromLine && fingerprintOf(fromLine.line) === persistedFingerprint) rebuilt = fromLine;
+          else if (fingerprintOf(legacy.line) === persistedFingerprint) rebuilt = legacy;
+          else {
+            await recordAll("unsettled", true, localRefusal(`the rebuilt criterion measurement diverges from the persisted fingerprint (persisted ${persistedFingerprint || "<none>"}, rebuilt ${fingerprintOf(rebuilt.line)}); refusing to present a divergent measurement as the stored observation`));
+            return;
+          }
         }
         const root = await workspaceRoot(service(), options.systemCaller, workspaceId);
         if (root === undefined) {
@@ -332,7 +343,7 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
           outputSha256: (prior.outputSha256 ?? null) as Json,
           showing: (savedShowing ? savedShowing : null) as unknown as Json,
           showingId: savedShowing?.id ?? null, showingEligible: savedShowing?.evidenceEligible ?? false,
-          candidateFingerprint: persistedFingerprint, observationDigest: persistedFingerprint, recordedAt: prior.recordedAt as Json,
+          candidateFingerprint: persistedFingerprint, observationDigest: persistedFingerprint, candidateLine: rebuilt.line, recordedAt: prior.recordedAt as Json,
           references: rebuilt.references as unknown as Json,
         } as Record<string, Json>;
         evidence = { ...measured, observationId: sxrOutcome.observationId, sxr: sxrBlock(sxrOutcome, anchorOutcome, rebuilt) } as Record<string, Json>;
@@ -392,7 +403,7 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
           outputSha256: createHash("sha256").update(result.stdout ?? "").digest("hex"),
           showing: (showing ? showing : null) as unknown as Json,
           showingId: showing?.id ?? null, showingEligible: showing?.evidenceEligible ?? false,
-          candidateFingerprint, observationDigest: candidateFingerprint, recordedAt: candidateRecordedAt,
+          candidateFingerprint, observationDigest: candidateFingerprint, candidateLine: candidate.line, recordedAt: candidateRecordedAt,
           references: candidate.references as unknown as Json,
         } as Record<string, Json>;
         // Persist the pending measurement BEFORE anchor/ingest (see crash-replay note above):
