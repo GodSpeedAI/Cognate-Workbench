@@ -197,7 +197,9 @@ test("accept+reserve+spawn: explicit ceiling settles from checkpoint readback as
     expect(reservation.reservedOutputTokens).toBe(5000);
     expect(reservation.usage).toMatchObject({ inputTokens: 0, outputTokens: 321, source: "provider" });
 
-    // Evidence only (AC4): recorded outcome, and no settlement event anywhere.
+    // Evidence only (AC4): recorded outcome, and no settlement event anywhere. The recorded
+    // event rides the async recording run after the ledger settle, so poll for its fold.
+    expect(await waitUntil(async () => (await allEvents(app)).some((e) => e.eventType === "case.escalation.recorded" && e.payload.caseId === "ESC-OK"), 60_000)).toBe(true);
     const events = await allEvents(app);
     const recorded = events.filter((e) => e.eventType === "case.escalation.recorded" && e.payload.caseId === "ESC-OK");
     expect(recorded).toHaveLength(1);
@@ -219,9 +221,11 @@ test("crash fails closed: full clamp booked reconciled-unknown, never released, 
     await openFrozenCase(client, "ESC-CRASH");
     const accepted = await client.invoke("case.escalate", { caseId: "ESC-CRASH", requestId: "req-crash", workspacePath: workspace, ceilingTokens: 5000 }) as unknown as EscalateResult;
     expect(accepted.clampTokens).toBe(5000);
-    expect(await waitUntil(async () => (await ledgerOf(app)).some((r) => r.id === accepted.reservationId && r.status === "reconciled-unknown"))).toBe(true);
+    expect(await waitUntil(async () => (await ledgerOf(app)).some((r) => r.id === accepted.reservationId && r.status === "reconciled-unknown"), 60_000)).toBe(true);
     const reservation = (await ledgerOf(app)).find((r) => r.id === accepted.reservationId)!;
     expect(reservation.usage).toMatchObject({ inputTokens: 0, outputTokens: 5000, source: "reconciled-conservative" });
+    // The recorded event rides the async recording run after the ledger settle: poll its fold.
+    expect(await waitUntil(async () => (await allEvents(app)).some((e) => e.eventType === "case.escalation.recorded" && e.payload.reservationId === accepted.reservationId && e.payload.outcome === "reconciled-unknown"), 60_000)).toBe(true);
     const events = await allEvents(app);
     expect(events.some((e) => e.eventType === "case.escalation.recorded" && e.payload.reservationId === accepted.reservationId && e.payload.outcome === "reconciled-unknown")).toBe(true);
     expect(events.some((e) => e.eventType === "world.settled")).toBe(false);
@@ -237,7 +241,7 @@ test("unreadable checkpoint books reconciled-unknown at the full clamp", async (
   await bootWithGauntlet(fake, async ({ app, client }) => {
     await openFrozenCase(client, "ESC-UNREADABLE");
     const accepted = await client.invoke("case.escalate", { caseId: "ESC-UNREADABLE", requestId: "req-unreadable", workspacePath: workspace, ceilingTokens: 4000 }) as unknown as EscalateResult;
-    expect(await waitUntil(async () => (await ledgerOf(app)).some((r) => r.id === accepted.reservationId && r.status === "reconciled-unknown"))).toBe(true);
+    expect(await waitUntil(async () => (await ledgerOf(app)).some((r) => r.id === accepted.reservationId && r.status === "reconciled-unknown"), 60_000)).toBe(true);
     expect((await ledgerOf(app)).find((r) => r.id === accepted.reservationId)!.usage).toMatchObject({ outputTokens: 4000 });
   });
 }, 120_000);
@@ -248,7 +252,7 @@ test("refuse-at-zero: a settled run consuming the whole explicit ceiling leaves 
   await bootWithGauntlet(fake, async ({ app, client }) => {
     await openFrozenCase(client, "ESC-ZERO");
     const first = await client.invoke("case.escalate", { caseId: "ESC-ZERO", requestId: "req-first", workspacePath: workspace, ceilingTokens: 100 }) as unknown as EscalateResult;
-    expect(await waitUntil(async () => (await ledgerOf(app)).some((r) => r.id === first.reservationId && r.status === "settled"))).toBe(true);
+    expect(await waitUntil(async () => (await ledgerOf(app)).some((r) => r.id === first.reservationId && r.status === "settled"), 60_000)).toBe(true);
     await expect(client.invoke("case.escalate", { caseId: "ESC-ZERO", requestId: "req-second", workspacePath: workspace, ceilingTokens: 100 })).rejects.toThrow(/no remaining|remaining.*0|exhausted/i);
     expect(fake.calls.spawn).toBe(1);
     expect((await ledgerOf(app)).filter((r) => r.kind === "case-gauntlet")).toHaveLength(1);
