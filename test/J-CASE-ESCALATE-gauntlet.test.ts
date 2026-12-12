@@ -953,3 +953,5 @@ test("child admission and gauntlet escalation share one fence: escalation waits 
     await waitForAssignment(t, started.assignmentId, (a) => a.status === "reconciliation-required" || !!a.handoff);
   }, { rlmProviders: [registration] as never, gauntletRunner: fake.runner, gauntletPollMs: 10 });
 }, 180_000);
+
+// Fold-lag polls above: recorded events ride the async recording run (CI Postgres lag).
