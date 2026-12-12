@@ -21,7 +21,10 @@ const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as
 // held at an older pin. Raising the line again must re-verify each name the same way.
 // #221 (2026-12-11): line raised 0.20.0 -> 0.21.0; all 35 unique names verified individually
 // on npm at 0.21.0 (the SDK unblocker: SeaForgeAuthority.requestDecision + typed envelopes).
-const EXPECTED_PIN = "0.21.0";
+// #229 (2026-12-11): line raised 0.21.0 -> 0.22.0; all 35 unique names verified individually
+// on npm at 0.22.0 (release d5521421 / Cognate PR #133: settle() comparisonEvidence +
+// ComparisonSettlementReport for SEA-Forge#229 comparison settlement).
+const EXPECTED_PIN = "0.22.0";
 
 const cognateDeps = Object.entries(manifest.dependencies).filter(([name]) =>
   name.startsWith("@godspeedai/cognate-"),
