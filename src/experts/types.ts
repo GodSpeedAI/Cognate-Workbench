@@ -92,6 +92,10 @@ export interface ExpertExecution {
    * snapshot (delegated children inherit it from their parent's snapshot, never from a model). Absent in
    * snapshots written before this field, which behave as no recursive execution. */
   rlm?: { providerId: string };
+  /** SEA-Forge#142 S7: the validated W3C traceparent the hand-off arrived with, frozen at
+   * assignment and passed to the run's `startRun` so its `run.started` carries one `traceId`.
+   * Absent (or a snapshot written before this field) starts the run exactly as before. */
+  traceparent?: string;
 }
 export interface Assignment {
   id: string; expertId: string; conversationId: string; teamId: string | null; parentId: string | null;

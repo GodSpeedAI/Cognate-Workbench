@@ -35,6 +35,7 @@ import { AGENT_CODING, type AgentCodingInput } from "../agents/agentCoding.ts";
 import { AGENT_CONFIG } from "../agents/agentConfig.ts";
 import { operatorOnly } from "../workbench/operatorGuard.ts";
 import { createRuntimeMutex } from "../workbench/runtimeMutex.ts";
+import { currentTraceparent } from "../workbench/requestTrace.ts";
 
 export interface CaseAssignmentHandoffInput {
   readonly sessionId: string;
@@ -112,6 +113,7 @@ export function sessionCaseAssignmentComponent(options: {
         for (const member of ["assignment", "caseContext", "linkExpiresAt", "budget", "brief"]) {
           if (member in input) throw new Error(`session.caseAssignment.handoff: the request carries "${member}"; the approved assignment is resolved by the server, never supplied`);
         }
+        const traceparent = currentTraceparent();
         if (!text(input.sessionId)) throw new Error("session.caseAssignment.handoff: a sessionId is required");
         if (!text(input.candidateId)) throw new Error("session.caseAssignment.handoff: a candidateId is required");
         const source = options.handoffSource;
@@ -144,6 +146,7 @@ export function sessionCaseAssignmentComponent(options: {
           caseContext: candidate.caseContext,
           assignment: candidate.assignment,
           linkExpiresAt: candidate.linkExpiresAt,
+          ...(traceparent ? { traceparent } : {}),
         });
         return { runId: run.runId, sessionId: input.sessionId, assignmentId: candidate.assignment.assignment_id, candidate: handoffCandidateView(candidate) };
       });
@@ -189,6 +192,7 @@ export function sessionCaseAssignmentComponent(options: {
         }
         if (!DELEGATE_ID.test(delegateId)) throw new Error(`${cap}: delegate ${delegateId} is not a provisionable delegate principal id`);
 
+        const traceparent = currentTraceparent();
         const refRaw = input.assignmentRef as Record<string, unknown> | undefined;
         if (!refRaw || typeof refRaw !== "object" || Array.isArray(refRaw)) throw new Error(`${cap}: an assignmentRef is required`);
         for (const key of Object.keys(refRaw)) {
@@ -286,6 +290,7 @@ export function sessionCaseAssignmentComponent(options: {
             idempotencyKey: `session-assignment-admit:${ref.assignmentId}:${sessionId}`,
             correlationId: `session:${sessionId}`,
             scopeId: sessionId,
+            ...(traceparent ? { traceparent } : {}),
           });
           const deadline = Date.now() + 5_000;
           for (;;) {

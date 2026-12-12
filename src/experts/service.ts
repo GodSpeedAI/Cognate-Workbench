@@ -13,6 +13,7 @@ import { decodeExpertCursor, encodeExpertCursor, EXPERT_PAGE_DEFAULT, pageExpert
 import { EXPERT_AGENT, EXPERT_TOOLS, isUnfinished, type Assignment, type Conversation, type Expert, type ExpertExecution, type ExpertMemory, type ExpertMessage, type ExpertState, type ExpertTool, type Handoff, type Team } from "./types.ts";
 import { assertTeamInvariant, fingerprint, integer, json, mutateExperts, readExperts, readExpertsScope, readExpertRoot, restoreExperts, seedExperts, text, tools } from "./state.ts";
 import { readExpertRecords } from "./persistence.ts";
+import { currentTraceparent } from "../workbench/requestTrace.ts";
 
 type Command = Record<string, unknown>;
 function record(raw: unknown): Command {
@@ -198,7 +199,7 @@ export class ExpertsService {
     }
     return [...selected,...recent];
   }
-  makeAssignment(state: ExpertState, input: {id:string; e:Expert; conversation:Conversation; purpose:string; acceptance:string[]; model:ModelConfig; parent?:Assignment; mode:string; authorityTools:ExpertTool[]; taskId?:string | null; reviews?:string | null; caseContext?:CaseContext; assertedBy?:string; worldCorroboration?:"verified" | "asserted"; rlm?:{providerId:string}}): Assignment {
+  makeAssignment(state: ExpertState, input: {id:string; e:Expert; conversation:Conversation; purpose:string; acceptance:string[]; model:ModelConfig; parent?:Assignment; mode:string; authorityTools:ExpertTool[]; taskId?:string | null; reviews?:string | null; caseContext?:CaseContext; assertedBy?:string; worldCorroboration?:"verified" | "asserted"; rlm?:{providerId:string}; traceparent?:string}): Assignment {
     if (state.assignments[input.id]) throw new Error("Assignment identity already exists");
     const {e,conversation,parent} = input;
     const t = conversation.teamId ? team(state,conversation.teamId,true) : undefined;
@@ -232,6 +233,9 @@ export class ExpertsService {
       ...(taskId ? {taskId} : {}),
       ...(input.caseContext ? {caseContext:structuredClone(input.caseContext),worldCorroboration:input.worldCorroboration ?? "asserted"} : {}),
       ...(input.assertedBy !== undefined ? {assertedBy:input.assertedBy} : {}),
+      // SEA-Forge#142 S7: the request's traceparent, frozen with the snapshot so the bridge opens
+      // this Assignment's run under the same trace the hand-off arrived with.
+      ...(input.traceparent !== undefined ? {traceparent:input.traceparent} : {}),
       // J-RLM-CHILD-RUN: the operator's provider selection is frozen here; a delegated child inherits its parent's frozen selection.
       ...((input.rlm ?? parent?.execution.rlm) ? {rlm:{providerId:(input.rlm ?? parent!.execution.rlm)!.providerId}} : {}),
     };
@@ -360,11 +364,15 @@ export class ExpertsService {
     let handoffContext: CaseContext | undefined;
     let handoffAssertedBy: string | undefined;
     let handoffCorroboration: "verified" | "asserted" | undefined;
+    // SEA-Forge#142 S7: the validated traceparent of the Connect request that created this
+    // Assignment, frozen beside caseContext and handed to the bridge's startRun.
+    let handoffTraceparent: string | undefined;
     let selectedRlm: {providerId:string} | undefined;
     if (capability === "expert.converse" || capability === "team.converse") {
       // J-RLM-CHILD-RUN: an explicit provider selection is a plain registry id; whether it is registered or
       // available is decided at invocation, so a stale selection fails typed instead of being silently dropped.
       if (input.rlmProvider !== undefined && input.rlmProvider !== null) selectedRlm={providerId:text(input.rlmProvider,"rlmProvider",200)};
+      handoffTraceparent = currentTraceparent();
       handoffContext = caseContextFrom(input.caseContext);
       if (input.assertedBy !== undefined) {
         if (typeof input.assertedBy !== "string" || input.assertedBy.length > 500) throw new Error("assertedBy must be a string of at most 500 characters");
@@ -460,7 +468,7 @@ export class ExpertsService {
           if (!c) {c={id:`conversation:${id}`,scope,teamId:t?.id ?? null,expertId:scope==="team" ? null:e.id,workspaceId,title:text(input.message,"message",20000).slice(0,80),messageIds:[],assignmentIds:[],createdAt:new Date().toISOString()};state.conversations[c.id]=c;}
           c.updatedAt=new Date().toISOString();
           const purpose=text(input.message,"message");
-          const a=this.makeAssignment(state,{id,e,conversation:c,purpose,acceptance:["Answer the human's objective with attributable evidence and disclose unresolved conditions"],model:selectedRoute!,mode:input.mode === "workspace-write" ? "workspace-write" : "read-only",authorityTools:t?.tools ?? [...EXPERT_TOOLS],...(namedTaskId?{taskId:namedTaskId}:{}),...(handoffContext?{caseContext:handoffContext}:{}),...(handoffAssertedBy!==undefined?{assertedBy:handoffAssertedBy}:{}),...(handoffCorroboration?{worldCorroboration:handoffCorroboration}:{}),...(input.reviews!==undefined&&input.reviews!==null?{reviews:text(input.reviews,"reviews",200)}:{}),...(selectedRlm?{rlm:selectedRlm}:{})});
+          const a=this.makeAssignment(state,{id,e,conversation:c,purpose,acceptance:["Answer the human's objective with attributable evidence and disclose unresolved conditions"],model:selectedRoute!,mode:input.mode === "workspace-write" ? "workspace-write" : "read-only",authorityTools:t?.tools ?? [...EXPERT_TOOLS],...(namedTaskId?{taskId:namedTaskId}:{}),...(handoffContext?{caseContext:handoffContext}:{}),...(handoffAssertedBy!==undefined?{assertedBy:handoffAssertedBy}:{}),...(handoffCorroboration?{worldCorroboration:handoffCorroboration}:{}),...(handoffTraceparent?{traceparent:handoffTraceparent}:{}),...(input.reviews!==undefined&&input.reviews!==null?{reviews:text(input.reviews,"reviews",200)}:{}),...(selectedRlm?{rlm:selectedRlm}:{})});
           const messageId=`message:${id}`;
           state.messages[messageId]={id:messageId,conversationId:c.id,assignmentId:a.id,sender:{kind:"human",id:ctx.actor.id},recipientId:e.id,text:purpose,correlationId:`expert:${a.id}:1`,causationId:ctx.causationId ?? null,delivery:"queued",replyTo:null};c.messageIds.push(messageId);
           return {conversationId:c.id,assignmentId:a.id};

@@ -34,6 +34,9 @@ export interface StartRunRequest {
   readonly linkExpiresAt?: string;
   /** The run's scope (the session for a session-scoped run), recorded by the runtime at start. */
   readonly scopeId?: string;
+  /** SEA-Forge#142 S7: the validated W3C traceparent of the request that opens the run; its
+   * trace-id part is frozen as `traceId` on `run.started`. Absent opens the run as before. */
+  readonly traceparent?: string;
 }
 
 /**
