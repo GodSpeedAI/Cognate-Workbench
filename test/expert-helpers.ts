@@ -7,6 +7,7 @@ import type { ModelMessage, ModelProvider, ModelRequest, ModelResponse } from "@
 import { connectTransport, devToken } from "@godspeedai/cognate-protocol-connect-bun";
 import { createRemoteRuntimeService } from "@godspeedai/cognate-protocol-connect";
 import type { RlmProviderRegistration } from "@godspeedai/cognate-runtime-bun";
+import type { AssignmentAdmission } from "@godspeedai/cognate-runtime-api";
 import type { ExpertState } from "../src/experts/types.ts";
 import { readExperts } from "../src/experts/state.ts";
 import type { ContainedStdioPortConfig } from "../src/capabilities/containedLaunch.ts";
@@ -47,7 +48,7 @@ export function collaborationResponder(route: ModelConfig, request: ModelRequest
   return Promise.resolve(completed(route.model, `${route.model} completed the objective.`));
 }
 
-export async function withExpertApp<T>(responder: FakeResponder, fn: (testApp: ExpertTestApp) => Promise<T>, options: { readonly runCapacity?: 1 | 2 | 4 | 8; readonly rlmProviders?: readonly import("../src/capabilities/rlmGoverned.ts").WorkbenchRlmProviderRegistration[]; readonly rlmContainedPort?: Omit<ContainedStdioPortConfig, "authorize">; readonly rlmProfileAuthority?: { readonly authority: import("../src/capabilities/containedProfileAuthority.ts").ProfileAuthority; readonly worldRef: string }; readonly executionPosture?: "contained" | "uncontained-local"; readonly externalAuthority?: import("../src/capabilities/governance.ts").ExternalAuthority } = {}): Promise<T> {
+export async function withExpertApp<T>(responder: FakeResponder, fn: (testApp: ExpertTestApp) => Promise<T>, options: { readonly runCapacity?: 1 | 2 | 4 | 8; readonly rlmProviders?: readonly import("../src/capabilities/rlmGoverned.ts").WorkbenchRlmProviderRegistration[]; readonly rlmContainedPort?: Omit<ContainedStdioPortConfig, "authorize">; readonly rlmProfileAuthority?: { readonly authority: import("../src/capabilities/containedProfileAuthority.ts").ProfileAuthority; readonly worldRef: string }; readonly executionPosture?: "contained" | "uncontained-local"; readonly externalAuthority?: import("../src/capabilities/governance.ts").ExternalAuthority; readonly seaAssignmentAdmission?: AssignmentAdmission | null } = {}): Promise<T> {
   const home = await mkdtemp(join(tmpdir(), "cognate-experts-test-"));
   const calls: { model: string; toolNames: readonly string[]; messages: readonly ModelMessage[] }[] = [];
   const providerFactory = (route: ModelConfig): ModelProvider => ({

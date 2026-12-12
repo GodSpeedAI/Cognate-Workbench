@@ -263,6 +263,10 @@ interface RigOpts {
   readonly crashAfterIngest?: boolean;
   /** Seed a persisted pending measurement whose fingerprint does not match its facts (divergent evidence). */
   readonly seedDivergentPendingEvidence?: boolean;
+  /** The real case anchor frozen on run.started (SEA-Forge#142 R5), as Cognate records it. */
+  readonly caseContext?: { readonly caseId: string; readonly planItemId: string; readonly episodeRef: string; readonly assignmentId: string };
+  /** The trace-id frozen on run.started from the start's traceparent (SEA-Forge#142 S2). */
+  readonly traceId?: string;
 }
 
 async function setupRig(opts: RigOpts = {}) {
@@ -439,6 +443,8 @@ async function setupRig(opts: RigOpts = {}) {
   log.push(ev("run.started", { input: { workspaceId, sessionId: "s-215" } }, {
     agent: "agent.coding",
     ...(opts.withBinding === false ? {} : { admissionBinding: binding }),
+    ...(opts.caseContext ? { caseContext: { ...opts.caseContext, principal: "wb-agent:builder" } } : {}),
+    ...(opts.traceId ? { traceId: opts.traceId } : {}),
   }, runId));
   for (const [operationId, capability] of [["op-215-1", "tool.edit"], ["op-215-2", "tool.bash"]] as const) {
     log.push(ev("run.invocation", {}, { ok: true, capability, decision: { authority: { operationId, decisionEnvelopeId: `env-authority_decision-${operationId}`, worldRef: WORLD } } }, runId));
@@ -650,6 +656,37 @@ describe("#215 fixture: approved criterion runs contained, settles from SEA's de
       expect(rig.decisions).toHaveLength(1);
       expect(rig.seaSeen.filter((r) => r.verb === "authority_settle" && r.criterion_evidence)).toHaveLength(1);
       expect(rig.recorded.length).toBe(recordedCount);
+    } finally { await rig.close(); }
+  }, 30_000);
+
+  test("#142 S5: a traced, cased run's candidate carries the frozen case/assignment/trace (correlation only)", async () => {
+    const TRACE = "4bf92f3577b34da6a3ce929d0e0e4736";
+    const frozen = {
+      caseId: "case_142", planItemId: "item_142",
+      episodeRef: `episode:case_142:item_142:1@sha256:${"c".repeat(64)}`,
+      assignmentId: "assign:case_142:item_142:1:1",
+    };
+    const rig = await setupRig({ caseContext: frozen, traceId: TRACE });
+    try {
+      await rig.orchestrator.settleRun(rig.runId);
+      const cand = await rig.candidate();
+      const event = cand.extensions["godspeed.interaction_event"];
+      expect(event.context).toEqual({
+        case_id: frozen.caseId, plan_item_id: frozen.planItemId,
+        episode_ref: frozen.episodeRef, assignment_id: frozen.assignmentId,
+      });
+      expect(event.correlation).toEqual({
+        case_id: frozen.caseId, run_id: rig.runId, episode_ref: frozen.episodeRef,
+        assignment_id: frozen.assignmentId, trace_id: TRACE,
+      });
+      // R6: assignment/trace stay OUT of the six-reference qualification set.
+      expect(Object.keys(cand.extensions["sxr.observation_references"]).sort()).toEqual(
+        ["attempt", "criterion", "expectation", "instrument", "invocation", "run", "showing"],
+      );
+      const evidence = rig.lastEvidence();
+      expect(evidence.payload).toMatchObject({ caseId: frozen.caseId, planItemId: frozen.planItemId, assignmentId: frozen.assignmentId, traceId: TRACE });
+      const record = rig.recorded.find((r) => r.type === SETTLEMENT_RECORDED)!;
+      expect(record.payload).toMatchObject({ caseId: frozen.caseId, assignmentId: frozen.assignmentId, traceId: TRACE });
     } finally { await rig.close(); }
   }, 30_000);
 

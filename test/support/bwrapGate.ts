@@ -7,6 +7,8 @@
 //   COGNATE_REQUIRE_BWRAP=1   REQUIRED run (the `containment (linux)` CI job): a gated test that would skip FAILS instead, so the
 //                             containment proof cannot silently vanish. Missing opt-in, a non-Linux host, a missing or non-running
 //                             launcher, a missing attestation, or a user-namespace failure are all failures in this mode.
+//   COGNATE_REQUIRE_OWNER_GATEWAY=1  a required run of a suite that needs the owner-installed Horizon gateway
+//                             (COGNATE_OWNER_GATEWAY_BIN): a missing or unusable gateway FAILS instead of skipping.
 //
 // Without COGNATE_REQUIRE_BWRAP a gated test still skips when it is not opted in, and it fails (never skips) when it IS opted in but the
 // host cannot run it, exactly as before.
@@ -22,12 +24,16 @@ export interface GateOptions {
   readonly attestation?: boolean;
   /** The suite also needs these real binaries. Each is located by its environment variable (BINARY_ENV). */
   readonly binaries?: readonly Binary[];
+  /** The suite also needs the owner-installed Horizon gateway named by COGNATE_OWNER_GATEWAY_BIN. */
+  readonly ownerGateway?: boolean;
 }
 
 export type GateVerdict = { readonly kind: "run" } | { readonly kind: "skip"; readonly reason: string } | { readonly kind: "fail"; readonly reason: string };
 
 export const bwrapRequired = (env: Readonly<Record<string, string | undefined>> = process.env): boolean => env.COGNATE_REQUIRE_BWRAP === "1";
 export const seaStackRequired = (env: Readonly<Record<string, string | undefined>> = process.env): boolean => env.COGNATE_REQUIRE_SEA_STACK === "1";
+export const OWNER_GATEWAY_ENV = "COGNATE_OWNER_GATEWAY_BIN" as const;
+export const ownerGatewayRequired = (env: Readonly<Record<string, string | undefined>> = process.env): boolean => env.COGNATE_REQUIRE_OWNER_GATEWAY === "1";
 
 /** The launcher the suite will run: the attested executable, or COGNATE_BWRAP_PATH, or `bwrap` on PATH. */
 function launcherFor(env: Readonly<Record<string, string | undefined>>, options: GateOptions): { path?: string; problem?: string } {
@@ -82,10 +88,18 @@ export function gateVerdict(options: GateOptions = {}, env: Readonly<Record<stri
     for (const reason of broken) fails.push(`BLOCKED: ${reason}`);
     for (const reason of missing) skips.push({ reason, required: seaStackRequired(env) });
   }
+  if (options.ownerGateway) {
+    const path = env[OWNER_GATEWAY_ENV];
+    // A required gateway run is also required once the SEA stack itself is a required run: the
+    // lane that proves the stack must not silently drop the gateway leg either.
+    const required = ownerGatewayRequired(env) || seaStackRequired(env);
+    if (!path) skips.push({ reason: `${OWNER_GATEWAY_ENV} is not set (the owner-installed Horizon gateway)`, required });
+    else { try { accessSync(path, constants.X_OK); } catch { fails.push(`BLOCKED: ${OWNER_GATEWAY_ENV}=${path} is not an executable file`); } }
+  }
   if (fails.length) return { kind: "fail", reason: fails.join("; ") };
   if (skips.length === 0) return { kind: "run" };
   const requiredSkips = skips.filter((s) => s.required);
-  if (requiredSkips.length) return { kind: "fail", reason: `a required run (COGNATE_REQUIRE_BWRAP / COGNATE_REQUIRE_SEA_STACK) would have skipped: ${requiredSkips.map((s) => s.reason).join("; ")}` };
+  if (requiredSkips.length) return { kind: "fail", reason: `a required run (COGNATE_REQUIRE_BWRAP / COGNATE_REQUIRE_SEA_STACK / COGNATE_REQUIRE_OWNER_GATEWAY) would have skipped: ${requiredSkips.map((s) => s.reason).join("; ")}` };
   return { kind: "skip", reason: skips.map((s) => s.reason).join("; ") };
 }
 
