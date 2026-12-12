@@ -70,6 +70,17 @@ function uuid5(namespace: Uint8Array, name: string): string {
 
 const idPart = (value: string): string => value.replace(/[^A-Za-z0-9._-]/g, "-") || "unknown";
 
+/** The trace-id part of a W3C traceparent: 32 lowercase hex (SEA-Forge#142 R2/R8). */
+const TRACE_ID = /^[0-9a-f]{32}$/;
+
+/** The CaseContext Cognate freezes on `run.started` (SEA-Forge#142 R5), as far as this seam reads it. */
+export interface FrozenCaseContext {
+  readonly caseId: string;
+  readonly planItemId: string;
+  readonly episodeRef?: string;
+  readonly assignmentId?: string;
+}
+
 export interface CriterionObservationInput {
   readonly worldRef: string;
   readonly decisionId: string;
@@ -88,6 +99,17 @@ export interface CriterionObservationInput {
   readonly timedOut: boolean;
   readonly showing?: ContainmentShowing;
   readonly recordedAt: string;
+  /** The real case anchor frozen on the run's `run.started`, when the run carried one (#142 R5). */
+  readonly caseContext?: FrozenCaseContext;
+  /** The trace-id frozen on `run.started` from the start's traceparent (#142 S2/R2); correlation only. */
+  readonly traceId?: string;
+  /**
+   * Replay format for candidates persisted by the previous version (#142 review): a pending
+   * measurement recorded before the frozen-anchor build carries the old synthetic label
+   * (`case-<runId>`, no trace/assignment). Recovery rebuilds with that exact format so the
+   * persisted fingerprint still verifies; fresh measurements use the current format.
+   */
+  readonly candidateFormat?: "current" | "legacy-synthetic";
 }
 
 export interface CriterionObservationCandidate {
@@ -112,9 +134,19 @@ export function buildCriterionObservationCandidate(
 ): CriterionObservationCandidate {
   const { binding } = input;
   const semanticRef = "cognate-workbench::criterion-verifier";
-  const caseId = `case-${idPart(input.runId)}`;
-  const planItemId = idPart(binding.attempt_id);
-  const episodeRef = `episode:${caseId}:${planItemId}:1@sha256:${binding.criterion_digest.sha256}`;
+  // #142 R5: a run that froze a real CaseContext is judged under that case/item/episode/assignment.
+  // A standalone criterion run (no case anchor) keeps a synthetic case, labelled as such inside the
+  // schema's case_id (the sxr 0.6.1 schema is closed; it has no separate origin field to carry the
+  // label). The episode is a real one when frozen, otherwise synthesized from the case/item the run
+  // was judged under — it is a payload fact only; the record/observation ids stay attempt-scoped.
+  const legacy = input.candidateFormat === "legacy-synthetic";
+  const frozen = !legacy && input.caseContext && input.caseContext.caseId.length > 0 && input.caseContext.planItemId.length > 0 ? input.caseContext : undefined;
+  const syntheticCaseId = legacy ? `case-${idPart(input.runId)}` : `case-synthetic-${idPart(input.runId)}`;
+  const caseId = frozen?.caseId ?? syntheticCaseId;
+  const planItemId = frozen?.planItemId ?? idPart(binding.attempt_id);
+  const episodeRef = frozen?.episodeRef ?? `episode:${caseId}:${planItemId}:1@sha256:${binding.criterion_digest.sha256}`;
+  const assignmentId = frozen?.assignmentId;
+  const traceId = !legacy && input.traceId !== undefined && TRACE_ID.test(input.traceId) ? input.traceId : undefined;
   const recordId = `criterion-verifier:${binding.attempt_id}`;
   const system = "cognate-workbench";
   // The pinned expectation is the approved criterion itself, named as an SXR question
@@ -137,8 +169,19 @@ export function buildCriterionObservationCandidate(
     actor: { principal: "cognate-workbench-verifier-host", role: "verifier" },
     operation: "criterion.verify",
     resource: binding.criterion.identity,
-    context: { case_id: caseId, plan_item_id: planItemId, episode_ref: episodeRef },
-    correlation: { case_id: caseId, run_id: input.runId, episode_ref: episodeRef },
+    context: {
+      case_id: caseId,
+      plan_item_id: planItemId,
+      episode_ref: episodeRef,
+      ...(assignmentId !== undefined ? { assignment_id: assignmentId } : {}),
+    },
+    correlation: {
+      case_id: caseId,
+      run_id: input.runId,
+      episode_ref: episodeRef,
+      ...(assignmentId !== undefined ? { assignment_id: assignmentId } : {}),
+      ...(traceId !== undefined ? { trace_id: traceId } : {}),
+    },
     authority: { decision_id: input.decisionId || "not_required" },
     outcome: { status: input.timedOut || input.exitCode !== 0 ? "failed" : "succeeded" },
     source: { system, record_id: recordId, sequence: 1, recorded_at: input.recordedAt },
@@ -165,6 +208,39 @@ export function buildCriterionObservationCandidate(
     observationId: predictedObservationId(system, recordId),
     recordId,
   };
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/**
+ * Reconstruct a candidate from its persisted NDJSON line (crash-replay after a format
+ * change): the persisted bytes are the measurement of record, so recovery replays them
+ * verbatim instead of rebuilding under a newer format and diverging from the fingerprint.
+ */
+export function candidateFromPersistedLine(line: string): CriterionObservationCandidate | undefined {
+  try {
+    const envelope = JSON.parse(line) as Record<string, unknown>;
+    const extensions = isRecord(envelope["extensions"]) ? envelope["extensions"] : undefined;
+    const event = extensions?.["godspeed.interaction_event"];
+    const references = extensions?.["sxr.observation_references"];
+    if (!isRecord(event) || !isRecord(references)) return undefined;
+    const source = isRecord(event["source"]) ? event["source"] : undefined;
+    const recordId = source?.["record_id"];
+    if (typeof recordId !== "string" || recordId === "") return undefined;
+    const system = "cognate-workbench";
+    return {
+      line,
+      envelope,
+      event,
+      references: references as Record<string, string>,
+      signed: REFERENCES_BINDING_KEY in extensions!,
+      occurrenceId: `${system}:${recordId}`,
+      observationId: predictedObservationId(system, recordId),
+      recordId,
+    };
+  } catch {
+    return undefined;
+  }
 }
 
 export interface SxrIngestOutcome {

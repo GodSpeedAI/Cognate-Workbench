@@ -47,7 +47,7 @@ import {
   type ShowingSink,
 } from "./criterionChain.ts";
 import { validateInstrumentArgv } from "../workbench/criterion.ts";
-import { buildCriterionObservationCandidate, SxrIngestCli, type CriterionObservationCandidate, type SxrAnchorOutcome, type SxrIngestOutcome, type SxrIngestSettings } from "./sxrIngest.ts";
+import { buildCriterionObservationCandidate, candidateFromPersistedLine, SxrIngestCli, type CriterionObservationCandidate, type FrozenCaseContext, type SxrAnchorOutcome, type SxrIngestOutcome, type SxrIngestSettings } from "./sxrIngest.ts";
 import type { ObservationSigner } from "./sxrSigning.ts";
 
 export { createShowingSink };
@@ -97,6 +97,20 @@ interface Operation {
 export type SettlementStatus = "settled" | "rejected" | "unsettled" | "refused" | "not-attempted";
 
 const obj = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : {});
+
+/** The case anchor + trace the candidate was actually judged under (real, or the labelled
+ *  synthetic fallback), read back from the candidate so evidence and settlement records agree. */
+const candidateFacts = (candidate: CriterionObservationCandidate): Record<string, Json> => {
+  const context = obj(candidate.event.context);
+  const correlation = obj(candidate.event.correlation);
+  return {
+    ...(typeof context.case_id === "string" ? { caseId: context.case_id } : {}),
+    ...(typeof context.plan_item_id === "string" ? { planItemId: context.plan_item_id } : {}),
+    ...(typeof context.episode_ref === "string" ? { episodeRef: context.episode_ref } : {}),
+    ...(typeof context.assignment_id === "string" ? { assignmentId: context.assignment_id } : {}),
+    ...(typeof correlation.trace_id === "string" ? { traceId: correlation.trace_id } : {}),
+  };
+};
 
 async function collect(it: AsyncIterable<StoredEvent>): Promise<StoredEvent[]> {
   const out: StoredEvent[] = [];
@@ -174,6 +188,21 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
     const allEvents = await collect(service().events(options.systemCaller, {}));
     const binding = bindingFromStarted(started);
     const selection = binding ? resolveApprovedCriterion(allEvents, started.position, binding) : undefined;
+    // SEA-Forge#142 R5/R2: the run's frozen case anchor and trace-id ride on run.started. They are
+    // recorded on the SXR candidate as facts (never re-derived): the real case/item/episode/assignment
+    // when the run carried a CaseContext, and the trace-id part for correlation.
+    const startedMeta = obj(started.metadata);
+    const frozenCase = obj(startedMeta.caseContext);
+    const frozenCaseContext: FrozenCaseContext | undefined =
+      typeof frozenCase.caseId === "string" && typeof frozenCase.planItemId === "string"
+        ? {
+            caseId: frozenCase.caseId,
+            planItemId: frozenCase.planItemId,
+            ...(typeof frozenCase.episodeRef === "string" ? { episodeRef: frozenCase.episodeRef } : {}),
+            ...(typeof frozenCase.assignmentId === "string" ? { assignmentId: frozenCase.assignmentId } : {}),
+          }
+        : undefined;
+    const frozenTraceId = typeof startedMeta.traceId === "string" ? startedMeta.traceId : undefined;
     // #222 writer resolution (R5/R2): selection mode/epoch as of `run.started`; a run started
     // while paused proceeds only once resumed (current mode converged) and then settles as
     // converged at the resume epoch, while a still-paused writer records and issues nothing.
@@ -273,19 +302,32 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
         const savedShowing = prior.showing && typeof prior.showing === "object" && !Array.isArray(prior.showing)
           ? prior.showing as unknown as ContainmentShowing
           : undefined;
-        const rebuilt = buildCriterionObservationCandidate({
+        const rebuiltArgs = {
           worldRef: open[0]!.worldRef,
           decisionId: open[0]!.decisionEnvelopeId,
           runId, taskIdentity: selBinding.task.identity, binding: selBinding,
           instrumentIdentity: view.instrumentId,
           exitCode: Number(prior.exitCode ?? -1), timedOut: prior.timedOut === true, showing: savedShowing,
           recordedAt: typeof prior.recordedAt === "string" ? prior.recordedAt : "",
-        }, options.signer);
-        const rebuiltFingerprint = createHash("sha256").update(rebuilt.line).digest("hex");
+          ...(frozenCaseContext ? { caseContext: frozenCaseContext } : {}),
+          ...(frozenTraceId !== undefined ? { traceId: frozenTraceId } : {}),
+        };
+        let rebuilt = buildCriterionObservationCandidate(rebuiltArgs, options.signer);
         const persistedFingerprint = typeof prior.candidateFingerprint === "string" ? prior.candidateFingerprint : "";
-        if (!persistedFingerprint || rebuiltFingerprint !== persistedFingerprint) {
-          await recordAll("unsettled", true, localRefusal(`the rebuilt criterion measurement diverges from the persisted fingerprint (persisted ${persistedFingerprint || "<none>"}, rebuilt ${rebuiltFingerprint}); refusing to present a divergent measurement as the stored observation`));
-          return;
+        const fingerprintOf = (line: string) => createHash("sha256").update(line).digest("hex");
+        if (!persistedFingerprint || fingerprintOf(rebuilt.line) !== persistedFingerprint) {
+          // Format changed since the pending measurement was persisted (#142 review): replay
+          // the persisted bytes verbatim when present, else rebuild in the legacy format —
+          // either way the persisted fingerprint must still verify before anything is sent.
+          const persistedLine = typeof prior.candidateLine === "string" ? prior.candidateLine : undefined;
+          const fromLine = persistedLine !== undefined ? candidateFromPersistedLine(persistedLine) : undefined;
+          const legacy = buildCriterionObservationCandidate({ ...rebuiltArgs, caseContext: undefined, traceId: undefined, candidateFormat: "legacy-synthetic" }, options.signer);
+          if (fromLine && fingerprintOf(fromLine.line) === persistedFingerprint) rebuilt = fromLine;
+          else if (fingerprintOf(legacy.line) === persistedFingerprint) rebuilt = legacy;
+          else {
+            await recordAll("unsettled", true, localRefusal(`the rebuilt criterion measurement diverges from the persisted fingerprint (persisted ${persistedFingerprint || "<none>"}, rebuilt ${fingerprintOf(rebuilt.line)}); refusing to present a divergent measurement as the stored observation`));
+            return;
+          }
         }
         const root = await workspaceRoot(service(), options.systemCaller, workspaceId);
         if (root === undefined) {
@@ -294,14 +336,14 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
         }
         const { outcome: sxrOutcome, anchor: anchorOutcome } = await runSxr(root, rebuilt);
         const measured = {
-          ...base, kind: "criterion-verifier", argv: (prior.argv ?? argv) as Json,
+          ...base, ...candidateFacts(rebuilt), kind: "criterion-verifier", argv: (prior.argv ?? argv) as Json,
           worldId: (prior.worldId ?? null) as Json, attemptNumeric: numericAttemptFor(selBinding.attempt_id),
           attemptMapping: "sha256(attempt_id)[0..4]BE mod 2^31",
           exitCode: Number(prior.exitCode ?? -1), timedOut: prior.timedOut === true,
           outputSha256: (prior.outputSha256 ?? null) as Json,
           showing: (savedShowing ? savedShowing : null) as unknown as Json,
           showingId: savedShowing?.id ?? null, showingEligible: savedShowing?.evidenceEligible ?? false,
-          candidateFingerprint: persistedFingerprint, observationDigest: persistedFingerprint, recordedAt: prior.recordedAt as Json,
+          candidateFingerprint: persistedFingerprint, observationDigest: persistedFingerprint, candidateLine: rebuilt.line, recordedAt: prior.recordedAt as Json,
           references: rebuilt.references as unknown as Json,
         } as Record<string, Json>;
         evidence = { ...measured, observationId: sxrOutcome.observationId, sxr: sxrBlock(sxrOutcome, anchorOutcome, rebuilt) } as Record<string, Json>;
@@ -350,16 +392,18 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
           instrumentIdentity: view.instrumentId,
           exitCode: result.exitCode, timedOut: result.timedOut, showing,
           recordedAt: candidateRecordedAt,
+          ...(frozenCaseContext ? { caseContext: frozenCaseContext } : {}),
+          ...(frozenTraceId !== undefined ? { traceId: frozenTraceId } : {}),
         }, options.signer);
         const candidateFingerprint = createHash("sha256").update(candidate.line).digest("hex");
         const measured = {
-          ...base, kind: "criterion-verifier", argv: argv as unknown as Json, worldId, attemptNumeric,
+          ...base, ...candidateFacts(candidate), kind: "criterion-verifier", argv: argv as unknown as Json, worldId, attemptNumeric,
           attemptMapping: "sha256(attempt_id)[0..4]BE mod 2^31",
           exitCode: result.exitCode, timedOut: result.timedOut,
           outputSha256: createHash("sha256").update(result.stdout ?? "").digest("hex"),
           showing: (showing ? showing : null) as unknown as Json,
           showingId: showing?.id ?? null, showingEligible: showing?.evidenceEligible ?? false,
-          candidateFingerprint, observationDigest: candidateFingerprint, recordedAt: candidateRecordedAt,
+          candidateFingerprint, observationDigest: candidateFingerprint, candidateLine: candidate.line, recordedAt: candidateRecordedAt,
           references: candidate.references as unknown as Json,
         } as Record<string, Json>;
         // Persist the pending measurement BEFORE anchor/ingest (see crash-replay note above):
@@ -395,7 +439,14 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
         observationQualified: sxrRecord.qualified === true,
         operationReceipts: open.map((op) => op.operationId),
       });
+      const evidenceFacts: Record<string, Json> = {
+        ...(typeof evidence.caseId === "string" ? { caseId: evidence.caseId } : {}),
+        ...(typeof evidence.planItemId === "string" ? { planItemId: evidence.planItemId } : {}),
+        ...(typeof evidence.assignmentId === "string" ? { assignmentId: evidence.assignmentId } : {}),
+        ...(typeof evidence.traceId === "string" ? { traceId: evidence.traceId } : {}),
+      };
       const critFields: Record<string, Json> = {
+        ...evidenceFacts,
         attemptId: selBinding.attempt_id, invocationId: selBinding.invocation_id, observationId,
         showingId: showingSaved?.id ?? null, timedOut: evidence.timedOut === true,
         exitCode: evidence.exitCode as Json,
