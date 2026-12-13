@@ -1334,6 +1334,12 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   // same decision check. A caller-supplied bare hook is not accepted (it could skip SEA-Forge), and with no authority at all the
   // port is refused at startup rather than spawning without a decision.
   const profileAuthorizations: ProfileAuthorization[] = [];
+  // #111: with SEA-Forge governance configured the affordance field asks it for a read-only preview (advisory; invocation
+  // still goes through `decide`). An unreachable or old server answers indeterminate, so governed moves stay blocked (fail
+  // closed). With no SEA-Forge configured there is no authority to ask and the local-label field is unchanged.
+  const casePreviewOptions = externalAuthority?.governance.worldRef
+    ? { port: externalAuthority.client, worldRef: externalAuthority.governance.worldRef, actor: SYSTEM_CALLER.actor, tenant: SYSTEM_CALLER.tenant }
+    : undefined;
   const profileAuthority = options.rlmProfileAuthority ?? (externalAuthority ? { authority: externalAuthority.client, worldRef: externalAuthority.governance.worldRef } : undefined);
   const rlmContainedConfig: ContainedStdioPortConfig | undefined = options.rlmContainedPort
     ? profileAuthority
@@ -1669,7 +1675,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       executionWorldsComponent(executionWorlds, { semanticRef: worldBindings.family }),
       executionWorldsManageComponent({ getService, systemCaller: SYSTEM_CALLER, registry: executionWorlds, secrets, semanticRefs: { ...worldBindings, wslList: gapRefs["execution.wsl.list"] }, containmentConfig, onShowing: showingSink.onShowing }),
       containedWorkspaceComponent({ executionPosture, getService, systemCaller: SYSTEM_CALLER, registry: executionWorlds, getKnownWorkspaceIds: () => knownWorkspaceIds, config: containmentConfig, onShowing: showingSink.onShowing, protectedHome: home, protectedSecrets: [join(dirname(home), "secrets")], semanticRefs: worldBindings }),
-      cognitiveComponent({ getService, systemCaller: SYSTEM_CALLER, registry: executionWorlds, extraMediators: options.extraMediators ?? [], semanticRefs: cognitiveRefs, ...(options.experimentAttemptExecutor ? { experimentAttempt: options.experimentAttemptExecutor } : {}), experimentSeaForge: options.experimentSeaForge ?? externalAuthority?.client, ...(options.experimentAttemptTimeoutMs !== undefined ? { experimentAttemptTimeoutMs: options.experimentAttemptTimeoutMs } : {}) }),
+      cognitiveComponent({ getService, systemCaller: SYSTEM_CALLER, registry: executionWorlds, extraMediators: options.extraMediators ?? [], semanticRefs: cognitiveRefs, ...(options.experimentAttemptExecutor ? { experimentAttempt: options.experimentAttemptExecutor } : {}), experimentSeaForge: options.experimentSeaForge ?? externalAuthority?.client, ...(casePreviewOptions ? { authorityPreview: casePreviewOptions } : {}), ...(options.experimentAttemptTimeoutMs !== undefined ? { experimentAttemptTimeoutMs: options.experimentAttemptTimeoutMs } : {}) }),
       caseEscalateComponentRef,
       secretPutComponent(secrets, bindings.secretPut.semanticRef),
       identityAdminComponent({ getService, systemCaller: SYSTEM_CALLER, operatorTenant: LOCAL_OPERATOR.tenant, operatorActorId: LOCAL_OPERATOR.actor.id, semanticRefs: t8.identity }),
