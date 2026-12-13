@@ -1,30 +1,35 @@
 # Current status
 
-**Status revision:** 122
+**Status revision:** 123
 
-**Stage:** SEA-Forge#147 slice 1: WB inner safe-mode production boot wiring (lane cwb-147, not pushed)
+**Stage:** SEA-Forge#147 slice 2: WB outer safe-mode shell + audit journal + replay + file crash counter (lane cwb-147s2, not pushed)
 
-**Summary:** Slice 1 of #147 landed in lane cwb-147 (branch ticket/147-wb-safemode-boot, local commits c135874 test + e62fa81 feat over 33c131a, not pushed/merged). Production wiring was dead: src/server.ts constructed SafeModeController with [] extensionIds and never called boot()/bootReady() (tests only), so the two-failed-boots quarantine could never fire live. Now extensionIds derive from actually-registered bundles at boot (coordinator ruling R6): the workbench projection's `bundle/` rows (the reducer's registration registry) minus uninstalled bundles (capabilityRuntime's bundleFor rule). SafeModeController.boot(store, tenant, ids) at the former construction site reads the exclusion first, then records the attempt; bootReady() is awaited immediately after Bun.serve listens (warn-only if the evidence write fails — the attempt stays folded, so the failure direction is quarantine, never silently-ready). safeMode.ts is untouched: fold threshold, operator-only clear, and banner/status surfaces keep their exact semantics. No outer-shell, journal, offline-gate, or godspeed work (slices 2-4).
+**Summary:** Slice 2 of #147 landed in lane cwb-147s2 (branch ticket/147-wb-outer-shell, local commits 8f04da2 test + 8c42b4b feat over 0268c14 slice 1, not pushed/merged). Rulings R1/R3/R4/R5: cli.ts start now catches store-open/createRuntime/bundled-db failures (occupied-port refusal unchanged) and, instead of exiting 1, holds the home lock and serves a loopback-only outer diagnostics shell (new `src/workbench/outerSafeMode.ts`) on the configured port (ephemeral loopback fallback if occupied, actual url logged). The page renders the doctor checks (cli `doctor()` refactored to `collectDoctorChecks()` shared with the shell), outer safe-mode status from the file counter, and journal summaries (kind/id/time/outcome/operator only — never payloads). Queue-only (R3): the shell executes nothing and writes no store; it appends repair intents for the exact allowlist (experts.restore, capability.bundle.suspend, capability.bundle.deactivate, secret.put, provider.delete/list/activate/test, config.file.apply) to `<home>/safe-mode-audit.jsonl` (0600, synced appends). SECRET RULE: `secret.put` and any credential-keyed payload journal only a redacted declaration `{redacted:true, fields:[names]}` — secret values never reach the file or the page. Unknown kinds are refused at submit (400, not journaled). Guards: the server's `loopbackRefusal` (moved verbatim to `src/loopbackGuard.ts`, re-exported from server.ts) plus, for POST /intents, an exact same-shell Origin requirement (a foreign loopback-origin page cannot queue an operator replay). Replay (R4): after boot_ready in startServer (service already published, Experts seeded), unreplayed non-secret intents drain through `governedService.invoke` as the operator with `idempotencyKey` = journal entry id; secret declarations append needs-operator outcomes unexecuted; replay-outcome lines append separately (intents immutable); failures record refused outcomes and never block boot. Counter (R5): `<home>/safe-mode-counter.json` `{count,last_attempt_at,last_failure{at,message}}` (0600, temp+rename atomic replace) incremented per failed boot; schema documented in outerSafeMode.ts for the identical sea-rs godspeed counterpart shape in the SEA cell root (slice 4). Store fold stays inner truth; the counter is outer/diagnostic only. Malformed/torn journal lines surface with line numbers and are skipped everywhere.
 
 **Verified:**
 
-- Baseline attributed before changes at 33c131a: test/J-CASE-ASSIGNMENT-handoff.test.ts 2 pass / 1 fail; identical 2 pass / 1 fail after this lane (same H1..H7 reconciliation-timeout leg) — pre-existing, not attributable to #147.
-- TDD: the new production-boot test in test/J-CAP-safe-boot.test.ts failed at base for the expected reason (workbench.safemode.status safe:false after two crashed production boots), then passed after wiring. Two crashed startServer boots (occupied listen port, so the attempt records but readiness never does) fold to safe:true reason:failed-boots; attempted events carry extensionSetHash([capability.bundle.safe-mode-crash]) with zero boot_ready for that hash; bundle activation is refused /safe.mode/ with 0 mounts; operator clear restores status and activation mounts once.
-- Local: tsc clean; test/J-CAP-safe-boot.test.ts 2 pass / 0 fail (19 expects); affected batch J-CAP-safemode + J-CAP-safe-control + boot-app-cleanup + boundary-sfwp + native-select-guard + J-EXPERTS-restore-safe-mode + ui-bundle-detail 20 pass / 0 fail (2807 expects); smoke (workbench-contract/workbench-glob/skill-bundle) 73 pass / 0 fail.
-- Final remote rb job + check-current at this status revision is recorded in the lane report (not embedded here, so the revision stays the verified tree).
+- Baseline attributed before changes at 0268c14: test/J-CASE-ASSIGNMENT-handoff.test.ts 2 pass / 1 fail; identical 2 pass / 1 fail after this lane — pre-existing, not attributable to #147.
+- TDD: test/J-CAP-outer-safemode.test.ts written first (red: module missing), then green: 8 pass / 0 fail (74 expects) — journal 0600 + full non-secret payload; secret.put and apiKey-keyed payloads journal redactions only (secret value absent from file and page); unknown kinds refused unjournaled; torn + wrong-shape lines surfaced/skipped; counter increments, 0600, malformed-counter reset; fake-invoker replay (idempotencyKey = entry id, secret skipped, refusal recorded, second drain no-op, outcomes immutable-append); shell page/POST/form/guards (foreign Host 421, foreign + foreign-loopback Origin 403); cli start() with a directory-as-sqlite store serves the shell and counts boots 1 then 2; real bootApp replay of experts.restore exactly once across two boots with a torn line present.
+- Local: tsc clean; affected batch J-CAP-safe-boot + J-CAP-safemode + J-CAP-safe-control + J-EXPERTS-restore + restore-blocked + restore-safe-mode + J-AUTH-REBIND + boot-app-cleanup + boundary-sfwp + native-select-guard + containedProfileCli 33 pass / 0 fail (2978 expects); smoke 73 pass / 0 fail; check-cognate-pins ok (35); check-pe-subsystem exit 0; `cognate-workbench doctor` healthy (exit 0, output shape unchanged).
+- Final remote-build job + check-current at this status revision is recorded in the lane report (not embedded here, so the revision stays the verified tree).
 
 **Limits:**
 
-- NOT_RUN: outer safe-mode shell, audit journal and offline gate (#147 slices 2-3) and the sea-rs godspeed safe-mode check (slice 4) — later slices, untouched here. NOT_RUN: pg0/Postgres store path; the derivation reads the same workbench projection on either backend, but only the SQLite-default path was exercised.
-- A boot_ready evidence-write failure is warn-only by design (server stays listening, attempt remains folded toward quarantine); covered by code path inspection, not a fault-injection leg.
+- NOT_RUN: slice 3 offline gate (allowlist/queue enforcement regardless of governance mode in the online path), slice 4 sea-rs godspeed safe-mode entrypoint/counter check, pg0/Postgres store path (SQLite default exercised; journal/counter are backend-independent files).
+- Shell POST authentication is the loopback + Host/Origin posture above (no Origin or exact same-shell Origin); a same-OS-user process can still queue intents — that is the documented single-operator boundary (home 0700/journal 0600), unchanged from the main server's local posture. Intents only execute later through the normal governed operator invoke path on a successful boot.
+- Credential detection is key-name based (recursive); a secret value smuggled under an innocuous key name in a non-secret.put payload would journal — secret.put itself is always redacted by kind. Documented in outerSafeMode.ts.
+- Cross-process counter increments (slice 4 godspeed vs WB) can lose an increment under a true race (whole-file rename); the counter is outer/diagnostic truth only (R5), never a gate.
 
 **Next:**
 
-- Coordinator: review and merge the lane; slice 2 (WB outer shell + journal) is the next #147 slice.
-- Slice 2 keeps the store-fold inner truth separate from the file crash-counter outer truth (R5); slice 1's boot_attempted/boot_ready events are the inner truth it builds beside, not on.
+- Coordinator: review and merge the lane when remote verification is fresh; slice 4 (sea-rs godspeed safe-mode check + counter shape) can proceed in parallel against the documented counter schema.
+- Slice 3 (offline gate) remains the last #147 slice; nothing in this lane executes repairs offline unsupervised (R3).
 
 **Evidence:**
 
-- src/server.ts (bootExtensionIds derivation from workbench projection bundle/ rows minus uninstalled; SafeModeController.boot at the former direct-construction site; bootReady awaited after Bun.serve)
-- test/J-CAP-safe-boot.test.ts (production two-crash quarantine test via startServer/bootApp)
-- local commits c135874 (test) + e62fa81 (feat) over 33c131a
+- src/workbench/outerSafeMode.ts (journal/counter schemas + secret rule, replay drain, loopback diagnostics shell, allowlist)
+- src/cli.ts (start() outer fallback on store-open/createRuntime failure; collectDoctorChecks shared with doctor)
+- src/server.ts (replay after boot_ready/service publish; loopbackRefusal re-export)
+- src/loopbackGuard.ts (guard moved verbatim, shared by server + shell)
+- test/J-CAP-outer-safemode.test.ts (8 tests)
+- local commits 8f04da2 (test) + 8c42b4b (feat) over 0268c14
