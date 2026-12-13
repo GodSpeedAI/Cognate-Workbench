@@ -21,7 +21,6 @@ import type { SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { OutcomeFact, TaskOutcomeRow } from "../workbench/outcomeProjection.ts";
 import { SshWorkspaceForm, WorldBanner, WslWorkspaceForm, useExecutionWorlds } from "./RemoteWorkspaceForm.tsx";
 import { DirectoryField } from "./DirectoryField.tsx";
-import { FirstRunFlow } from "./onboarding/FirstRun.tsx";
 import { capabilityErrorMessage } from "./models/providerCatalog.ts";
 import { ProvidersPane } from "./models/ProvidersPane.tsx";
 import { AgentsPane } from "./agents/AgentsPane.tsx";
@@ -623,24 +622,6 @@ export function SessionRowButton({
 }
 
 // The modal focus trap / Escape stack lives in ./shell/useModalFocus.ts (shared with the palette).
-
-/** Gates the first-run flow on the durable `onboarding` projection (steps "notice" and "apikey"),
- *  the model config and the workspaces; the flow itself lives in ./onboarding/FirstRun.tsx. */
-function FirstRunDialogs({ onFinished }: { readonly onFinished: () => void }) {
-  const rows = useProjection("onboarding");
-  const modelConfig = useModelConfig();
-  const workspaces = useWorkspaces();
-  const has = (step: string) => rows?.some((r) => r.key === step) ?? false;
-  return (
-    <FirstRunFlow
-      noticeDismissed={rows === undefined ? undefined : has("notice")}
-      apikeyDismissed={has("apikey")}
-      hasModel={modelConfig !== undefined}
-      hasWorkspace={workspaces.length > 0}
-      onFinished={onFinished}
-    />
-  );
-}
 
 /** Shown on the empty states while no model is configured: one clear way forward. */
 function ConnectModelNotice({ onConnect }: { readonly onConnect: () => void }) {
@@ -6597,7 +6578,6 @@ function AppShell() {
       {deleteFor && <DeleteWorkspaceDialog workspace={deleteFor} onClose={() => setDeleteFor(undefined)} />}
       {renameFor && <RenameWorkspaceDialog workspace={renameFor} onClose={() => setRenameFor(undefined)} />}
       {renameSessionFor && <RenameSessionDialog session={renameSessionFor} onClose={() => setRenameSessionFor(undefined)} />}
-      <FirstRunDialogs onFinished={() => setComposerFocusToken((t) => t + 1)} />
     </div>
   );
 }
