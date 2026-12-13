@@ -8,6 +8,7 @@ import { interpretReceipt, validReceiptOperation, type ReceiptOperation, type Ve
 export { interpretReceipt, validReceiptOperation, type ReceiptOperation, type VerifiedReceipt };
 
 export interface ReceiptRelaySettings { readonly bin: string; readonly socket: string; readonly serverUid: number }
+
 export function receiptRelayFromEnv(env: Readonly<Record<string, string | undefined>>): ReceiptRelaySettings | undefined {
   const mode = env.COGNATE_RECEIPT_MODE;
   const bin = env.COGNATE_RECEIPT_RELAY_BIN;
@@ -18,7 +19,9 @@ export function receiptRelayFromEnv(env: Readonly<Record<string, string | undefi
   return { bin, socket, serverUid: Number(uid) };
 }
 
-ildSettleReceiptRelayRequest(operation.operationId, actor)) + "\n";
+/** A single exchange. Every failure is ambiguous and callers must never retry it automatically. */
+export async function requestReceipt(settings: ReceiptRelaySettings, operation: ReceiptOperation, actor: SeaForgeActor, timeoutMs = 120_000): Promise<VerifiedReceipt> {
+  const request = JSON.stringify(buildSettleReceiptRelayRequest(operation.operationId, actor)) + "\n";
   const output = await new Promise<string>((resolve, reject) => {
     const child = spawn(settings.bin, ["receipt-relay", "--socket", settings.socket, "--server-uid", String(settings.serverUid)], { stdio: ["pipe", "pipe", "ignore"], env: {} });
     let bytes = 0; const chunks: Buffer[] = []; let failed = false;
