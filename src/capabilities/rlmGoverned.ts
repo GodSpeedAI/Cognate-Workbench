@@ -26,9 +26,11 @@ import type { Json, StoredEvent } from "@godspeedai/cognate-events";
 import type { CapabilityContract, CapabilityHandler, Component, FiberContext, HandlerContext, Principal } from "@godspeedai/cognate-kernel-api";
 import { RLM_CAPABILITIES, type RlmInvokeInput, type RlmProvidersOutput, type RlmRefusalCode } from "@godspeedai/cognate-runtime-api";
 import { RlmRefusedError, type RlmProviderRegistration, type RlmRegistry } from "@godspeedai/cognate-runtime-bun";
+import { gauntletBookedForAssignment, readBillingState, usdToNanos } from "../experts/billing.ts";
 import { ModelBudgetError, priorModelConsumption } from "../experts/economics.ts";
 import type { ExpertsService } from "../experts/service.ts";
 import type { Assignment } from "../experts/types.ts";
+import { parentAdmissionKey, withAdmissionFence } from "./admissionFence.ts";
 import type { AdmittedInvocation } from "./rlmAdmissionGuard.ts";
 
 /** Solo Experts have no Team limit; this is the baseline Team's `maxDepth` (`state.ts` baselineTeam). */
@@ -180,6 +182,11 @@ export function governedRlmComponent(options: GovernedRlmOptions): Component {
     if (typeof requestId !== "string" || requestId.length === 0 || requestId.length > 300) throw new Error("requestId is required");
     const invocationId = `${runId}:rlm:${requestId}`;
 
+    // SEA-Forge#145 (thread 17): from here to the runtime admission below is one fenced section
+    // shared with `case.escalate` — the remaining-ceiling computation (including the gauntlet
+    // fold) and the child admission commit under the same parent fence, so neither side can
+    // commit against a stale read of the other.
+    return await withAdmissionFence([parentAdmissionKey(parent.id)], async () => {
     // 6. Reservation: the parent's frozen per-attempt cost ceiling, less its real spend and its earlier child reservations.
     const events: StoredEvent[] = [];
     for await (const event of service.events(system, { runId })) events.push(event);
@@ -208,7 +215,10 @@ export function governedRlmComponent(options: GovernedRlmOptions): Component {
       .filter((payload) => typeof payload.invocationId === "string" && (payload.invocationId as string).length > 0);
     const seenInvocations = new Set<string>();
     let existingRunId: string | undefined;
-    let reserved = 0;
+    // Thread 30: the shared ceiling is checked in integer nanodollars — $0.50 − $0.40 is
+    // exactly $0.10 here, so a child that exactly fits the remaining balance is admitted
+    // instead of dying on float subtraction dust, while anything above refuses.
+    let reservedNanos = 0n;
     for (const fact of startedFacts) {
       const id = fact.invocationId as string;
       if (seenInvocations.has(id)) continue;
@@ -222,11 +232,31 @@ export function governedRlmComponent(options: GovernedRlmOptions): Component {
       }
       const child = await service.getRun(system, { runId: childRunId });
       const limit = asRecord(asRecord(child.input).budget).limit;
-      if (typeof limit !== "number" || !Number.isFinite(limit)) throw refuse("rlm-budget-unverifiable", `child ${id} has no recorded numeric reservation`);
-      reserved += limit;
+      if (typeof limit !== "number" || !Number.isFinite(limit) || limit < 0) throw refuse("rlm-budget-unverifiable", `child ${id} has no recorded numeric reservation`);
+      reservedNanos += usdToNanos(limit, true);
     }
-    const remaining = budget.maxCostUsd - spent - reserved;
-    if (existingRunId === undefined && asked > remaining) throw refuse("rlm-budget-unverifiable", `the parent's remaining cost reservation (${remaining.toFixed(6)} USD) cannot cover ${asked} USD`);
+    // SEA-Forge#145 (shared counter): live `case-gauntlet` reservations against this parent
+    // Assignment/run draw on the same ceiling. Their booked USD (conservative while reserved,
+    // actual once settled from the gauntlet checkpoint, full clamp when reconciled-unknown)
+    // folds into the remaining computation; an unpriced gauntlet reservation makes the
+    // remaining unverifiable and refuses rather than counting as zero.
+    // A repeat of an already-admitted child adds no reservation (see above), so the gauntlet
+    // fold is skipped for it exactly as the child reservations are.
+    if (existingRunId === undefined) {
+      try {
+        const { state: billing } = await readBillingState(service, system);
+        const gauntlet = gauntletBookedForAssignment(billing, parent.id, runId, parent.attempt);
+        if (gauntlet.unknown) throw refuse("rlm-budget-unverifiable", "a gauntlet reservation against this parent is unpriced; the remaining cost reservation cannot be verified");
+        reservedNanos += gauntlet.knownNanos;
+      } catch (error) {
+        if (error instanceof RlmRefusedError) throw error;
+        throw refuse("rlm-budget-unverifiable", `the billing ledger cannot be verified for gauntlet reservations (${error instanceof Error ? error.message : String(error)})`);
+      }
+    }
+    const remainingNanos = usdToNanos(budget.maxCostUsd, false) - usdToNanos(spent, true) - reservedNanos;
+    if (existingRunId === undefined && usdToNanos(asked, true) > remainingNanos) {
+      throw refuse("rlm-budget-unverifiable", `the parent's remaining cost reservation (${(Number(remainingNanos) / 1e9).toFixed(6)} USD) cannot cover ${asked} USD`);
+    }
 
     // 7. Context: resolved from the frozen Assignment and pinned by digest; a caller digest must match.
     const task = asRecord(input.task);
@@ -319,6 +349,7 @@ export function governedRlmComponent(options: GovernedRlmOptions): Component {
       reservationRef: derived.budget.reservationRef ?? null,
       evidence: [`rlm-invocation:${invocationId}`, `rlm-child-run:${admitted.runId}`, `rlm-context:sha256:${contextDigest}`],
     } as unknown as Json;
+    });
   };
 
   /** Parent-scoped standing: the parent run itself, or the operator acting through the parent run's principal. */
