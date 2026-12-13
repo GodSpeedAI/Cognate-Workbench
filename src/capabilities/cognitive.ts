@@ -24,6 +24,7 @@ import { AGENT_COGNITIVE } from "../agents/agentCognitive.ts";
 import { hashOf } from "../cognitive/canonical.ts";
 import { checkPromotion, foldLineage, worldHash, worldManifest, WORLD_EVENTS, type WorldManifest } from "../cognitive/world.ts";
 import { freezeCriterion, reviseCriterion, type CriterionSpec, type FrozenCriterion } from "../cognitive/criterion.ts";
+import { deriveGroundedCase, type BudgetRemaining, type PreviewOptions } from "../cognitive/affordanceFacts.ts";
 import { CASE_EVENTS, deriveCase, reality, type CaseEvent, type CaseProjection } from "../cognitive/case.ts";
 import type { PossibleOperation } from "../cognitive/affordance.ts";
 import { createMediationHost, type MediatorSpec, type Outcome } from "../cognitive/mediation.ts";
@@ -48,10 +49,10 @@ const IGNORED = new Set([".git", "node_modules"]);
 
 /** The operations a coding Case may offer. Pure data; the resolver decides which are reachable. */
 export const CASE_OPERATIONS: readonly PossibleOperation[] = [
-  { id: "propose-change", label: "Propose change in a candidate world", purpose: "produce a candidate", advances: "the desired outcome", capability: "tool.edit", produces: ["candidate.exists"], requires: ["baseline.frozen"], priority: 3 },
-  { id: "run-verification", label: "Run frozen checks", purpose: "behavioral evidence", advances: "verification", capability: "tool.bash", requires: ["candidate.exists", "criterion.frozen"], produces: ["verification.ran"], priority: 5 },
-  { id: "inspect-failure", label: "Inspect first failing check", purpose: "locate the material deviation", advances: "repair", capability: "tool.read", requires: ["verification.failed"], priority: 6 },
-  { id: "settle", label: "Settle candidate", purpose: "promote candidate to the settled world", advances: "settlement", requires: ["verification.passed", "settlement.reachable", "candidate.current", "writer.legacy", "evidence.recorded"], authority: "human" },
+  { id: "propose-change", governed: true, label: "Propose change in a candidate world", purpose: "produce a candidate", advances: "the desired outcome", capability: "tool.edit", produces: ["candidate.exists"], requires: ["baseline.frozen"], priority: 3 },
+  { id: "run-verification", governed: true, label: "Run frozen checks", purpose: "behavioral evidence", advances: "verification", capability: "tool.bash", requires: ["candidate.exists", "criterion.frozen"], produces: ["verification.ran"], priority: 5 },
+  { id: "inspect-failure", governed: true, label: "Inspect first failing check", purpose: "locate the material deviation", advances: "repair", capability: "tool.read", requires: ["verification.failed"], priority: 6 },
+  { id: "settle", governed: true, label: "Settle candidate", purpose: "promote candidate to the settled world", advances: "settlement", requires: ["verification.passed", "settlement.reachable", "candidate.current", "writer.legacy", "evidence.recorded"], authority: "human" },
 ];
 
 /**
@@ -80,6 +81,10 @@ export interface CognitiveOptions {
   readonly experimentAttempt?: ExperimentAttemptExecutor;
   /** #229 comparison presentation seam (the SEA-Forge authority client in production). */
   readonly experimentSeaForge?: ExperimentSeaForge;
+  /** #111: read-only authority preview port for the affordance field. Advisory; invocation still calls `decide`. */
+  readonly authorityPreview?: PreviewOptions;
+  /** #111: remaining assignment budget for a Case (null/absent = unknown, so payment-unverified). */
+  readonly assignmentBudget?: (caseId: string) => BudgetRemaining | null | Promise<BudgetRemaining | null>;
   /** Deadline for one governed attempt (run + settlement), ms. Default 600_000. */
   readonly experimentAttemptTimeoutMs?: number;
 }
@@ -153,6 +158,11 @@ export function cognitiveComponent(options: CognitiveOptions): Component {
   const caseContext = (ctx: HandlerContext) => ({
     operations: CASE_OPERATIONS,
     facts: { availableCapabilities: null, directOperator: isDirectOperator(ctx), recoveryAvailable: true, observerAvailable: true },
+  });
+
+  const grounding = (caseId: string) => ({
+    ...(options.authorityPreview ? { preview: options.authorityPreview } : {}),
+    ...(options.assignmentBudget ? { budget: () => options.assignmentBudget!(caseId) } : {}),
   });
 
   return {
@@ -298,7 +308,7 @@ export function cognitiveComponent(options: CognitiveOptions): Component {
         // reachable. There is no caller-supplied operation list and no second catalogue.
         const evs = await events(callerOf(ctx));
         if (!evs.some((e) => e.eventType === CASE_EVENTS.opened && e.payload.caseId === i.caseId)) throw new Error(`affordance.field: unknown case ${i.caseId}`);
-        const projection = deriveCase(i.caseId, evs, caseContext(ctx));
+        const projection = await deriveGroundedCase(i.caseId, evs, caseContext(ctx), grounding(i.caseId));
         if (i.operation !== undefined) {
           const op = CASE_OPERATIONS.find((o) => o.id === i.operation);
           if (!op) throw new Error(`affordance.field: unknown operation ${i.operation}`);
@@ -310,10 +320,10 @@ export function cognitiveComponent(options: CognitiveOptions): Component {
 
       fiber.provide(contract("case.derive"), withCtx(async (i: { caseId: string }, ctx) => {
         const evs = await events(callerOf(ctx));
-        const projection: CaseProjection = deriveCase(i.caseId, evs, {
+        const projection: CaseProjection = await deriveGroundedCase(i.caseId, evs, {
           ...caseContext(ctx),
           optional: [{ id: "fresh-context-critic", label: "Fresh-context critic", payment: "unknown" }],
-        });
+        }, grounding(i.caseId));
         const recs = evs.filter((e) => e.eventType === "method.recommended").map((e) => e.payload);
         const accepted = new Set(evs.filter((e) => e.eventType === "method.accepted").map((e) => e.payload.recommendationId));
         const search = foldSearch(roundsOf(evs, i.caseId));

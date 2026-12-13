@@ -19,6 +19,13 @@ export interface PossibleOperation {
   readonly recovery?: "required" | "none";
   readonly needsObserver?: boolean;
   readonly priority?: number;
+  /** A governed move: when a read-only authority preview is supplied, its outcome gates this move. */
+  readonly governed?: boolean;
+}
+/** Read-only SEA-Forge preview of one move. Never an authorization: invocation still goes through `decide`. */
+export interface AuthorityPreviewFact {
+  readonly outcome: "would_allow" | "would_deny" | "requires_approval" | "indeterminate";
+  readonly reasons: readonly string[];
 }
 export interface Facts {
   readonly holds: ReadonlySet<string>;
@@ -29,6 +36,11 @@ export interface Facts {
   readonly recoveryAvailable: boolean;
   readonly observerAvailable: boolean;
   readonly budgetRemaining?: { readonly unit: string; readonly amount: number };
+  /**
+   * Preview per governed move id. When present, a governed move that is otherwise reachable is
+   * available only on `would_allow`; a missing or unknown entry fails closed (`authority-unverified`).
+   */
+  readonly authorityPreview?: ReadonlyMap<string, AuthorityPreviewFact>;
 }
 export interface Affordance extends PossibleOperation {
   readonly whyNow: string;
@@ -51,7 +63,7 @@ export interface AffordanceField {
 }
 
 export function resolveAffordances(ops: readonly PossibleOperation[], facts: Facts): AffordanceField {
-  const reasons = (op: PossibleOperation): string[] => {
+  const reasons = (op: PossibleOperation, withPreview = true): string[] => {
     const r: string[] = [];
     for (const k of op.requires ?? []) if (!facts.holds.has(k)) r.push(`missing:${k}`);
     if (op.capability && facts.availableCapabilities === null) r.push(`capability-eligibility-unverified:${op.capability}`);
@@ -67,6 +79,16 @@ export function resolveAffordances(ops: readonly PossibleOperation[], facts: Fac
         r.push("payment-unverified");
       } else if (estimate > budget.amount) r.push("unaffordable");
     }
+    // The preview gates only a move that is otherwise reachable, so it is asked about nothing else.
+    if (withPreview && r.length === 0 && op.governed && facts.authorityPreview) {
+      const p = facts.authorityPreview.get(op.id);
+      switch (p?.outcome) {
+        case "would_allow": break;
+        case "requires_approval": r.push("human-authority-required"); break;
+        case "would_deny": if (p.reasons.length === 0) r.push("authority-denied"); else for (const x of p.reasons) r.push(`authority-denied:${x}`); break;
+        default: r.push("authority-unverified");
+      }
+    }
     return r;
   };
   const sorted = [...ops].sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0) || (a.id < b.id ? -1 : 1));
@@ -74,7 +96,7 @@ export function resolveAffordances(ops: readonly PossibleOperation[], facts: Fac
   const currentOps = evaluated.filter((e) => e.why.length === 0).map((e) => e.op);
   const successorOf = (op: PossibleOperation): string | undefined => {
     const made = new Set(op.produces ?? []);
-    return sorted.find((o) => o.id !== op.id && (o.requires ?? []).some((k) => made.has(k)) && reasons({ ...o, requires: (o.requires ?? []).filter((k) => !made.has(k)) }).length === 0)?.id;
+    return sorted.find((o) => o.id !== op.id && (o.requires ?? []).some((k) => made.has(k)) && reasons({ ...o, requires: (o.requires ?? []).filter((k) => !made.has(k)) }, false).length === 0)?.id;
   };
   const current: Affordance[] = currentOps.map((op) => {
     const successor = successorOf(op);
