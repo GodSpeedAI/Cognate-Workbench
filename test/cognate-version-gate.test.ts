@@ -32,7 +32,9 @@ const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as
 // individually on npm at 0.24.0 (resumable idempotent Connect stream envelopes: monotonic
 // sequence cursor + echoed request token, and the named terminal `invalid_cursor` error
 // that closes an unsatisfiable stream instead of blocking).
-const EXPECTED_PIN = "0.24.0";
+// SEA-Forge#111 (2026-12-13): line raised 0.24.0 -> 0.25.0 (read-only SeaForgeAuthority.previewAuthority
+// and assignmentBudgetRemaining, Cognate PR #141).
+const EXPECTED_PIN = "0.25.0";
 
 const cognateDeps = Object.entries(manifest.dependencies).filter(([name]) =>
   name.startsWith("@godspeedai/cognate-"),
