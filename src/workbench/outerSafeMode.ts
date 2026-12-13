@@ -42,6 +42,17 @@
 // Fail-closed posture (R3): the shell serves diagnostics + the intent queue ONLY — no capability
 // execution, no store writes, loopback bind with the server's Host/Origin guard. Only
 // OUTER_REPAIR_KINDS may be queued; anything else is refused at submit (and not journaled).
+//
+// Slice 3 (#147, R3/R7): the allowlist is enforced at the capability-ADMISSION seam for the
+// offline contexts only — intent acceptance (`appendSafeModeIntent`, incl. programmatic callers
+// bypassing shell POST) and the boot-replay invoke (`withOuterSafeModeAdmissionGate`, wrapped
+// solely around the replay drain in `src/server.ts`). The gate is opt-in by construction: the
+// normal online invoke path never wraps it, so online behaviour (governance off or sea-forge)
+// is unchanged. Refusals are typed (`OuterSafeModeRefusalError`, code
+// `outer_safemode_kind_not_allowlisted`), fail-closed regardless of governance mode, journal
+// nothing as an executable intent, and invoke nothing. `readOuterSafeModeStatus` is the
+// inspectable A4 surface (governance mode, shell state, queued/outcome counts, refusal shape —
+// never payloads).
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, open, readFile, rename, rm } from "node:fs/promises";
@@ -68,6 +79,42 @@ export type OuterRepairKind = (typeof OUTER_REPAIR_KINDS)[number];
 
 export const isOuterRepairKind = (kind: string): kind is OuterRepairKind =>
   (OUTER_REPAIR_KINDS as readonly string[]).includes(kind);
+
+/** Slice 3: the named refusal for a kind outside the offline allowlist. Typed and fail-closed
+ *  regardless of governance mode (R7: allowlist/queue-based, no tier enum). */
+export const OUTER_SAFEMODE_REFUSAL_CODE = "outer_safemode_kind_not_allowlisted";
+
+/** The inspectable refusal shape: code/message/allowlist only — never a payload or secret. */
+export interface OuterSafeModeRefusalShape {
+  readonly code: typeof OUTER_SAFEMODE_REFUSAL_CODE;
+  readonly message: string;
+  readonly allowlist: readonly OuterRepairKind[];
+}
+
+export function outerSafeModeRefusalShape(): OuterSafeModeRefusalShape {
+  return {
+    code: OUTER_SAFEMODE_REFUSAL_CODE,
+    message: "kind is not in the outer safe-mode allowlist; offline admission refuses it fail-closed regardless of governance mode",
+    allowlist: OUTER_REPAIR_KINDS,
+  };
+}
+
+export class OuterSafeModeRefusalError extends Error {
+  readonly code = OUTER_SAFEMODE_REFUSAL_CODE;
+  constructor(
+    readonly kind: string,
+    readonly allowlist: readonly OuterRepairKind[] = OUTER_REPAIR_KINDS,
+  ) {
+    super(`outer safe-mode admission refused: ${kind} is not in the outer safe-mode allowlist`);
+    this.name = "OuterSafeModeRefusalError";
+  }
+}
+
+/** The admission assertion. Callers invoke it ONLY in offline contexts (outer-shell intent
+ *  acceptance, boot replay); the online invoke path never calls it. */
+export function assertOuterRepairKindAdmitted(kind: string): asserts kind is OuterRepairKind {
+  if (!isOuterRepairKind(kind)) throw new OuterSafeModeRefusalError(kind);
+}
 
 export const SAFE_MODE_AUDIT_FILE = "safe-mode-audit.jsonl";
 export const SAFE_MODE_COUNTER_FILE = "safe-mode-counter.json";
@@ -133,6 +180,71 @@ export function summarizeSafeModeJournal(journal: SafeModeJournal): SafeModeJour
     operator: intent.operator,
     outcome: latest.get(intent.id) ?? "queued",
   }));
+}
+
+export interface OuterSafeModeOutcomeCounts {
+  readonly queued: number;
+  readonly replayed: number;
+  readonly refused: number;
+  readonly needsOperator: number;
+}
+
+/** Per-intent latest-outcome counts (the same settlements `summarizeSafeModeJournal` reports). */
+export function summarizeOuterSafeModeOutcomes(summaries: readonly SafeModeJournalSummary[]): OuterSafeModeOutcomeCounts {
+  const counts: { queued: number; replayed: number; refused: number; needsOperator: number } = { queued: 0, replayed: 0, refused: 0, needsOperator: 0 };
+  for (const summary of summaries) {
+    if (summary.outcome === "queued") counts.queued++;
+    else if (summary.outcome === "replayed") counts.replayed++;
+    else if (summary.outcome === "refused") counts.refused++;
+    else counts.needsOperator++;
+  }
+  return { ...counts };
+}
+
+/** The inspectable A4 status: governance mode, outer-shell state, queued/outcome counts, the
+ *  crash counter, and the refusal shape. Summaries only — never payloads or secrets. */
+export interface OuterSafeModeStatus {
+  readonly governanceMode: "off" | "sea-forge";
+  readonly outerShell: "active" | "inactive";
+  readonly queuedIntents: number;
+  readonly outcomes: OuterSafeModeOutcomeCounts;
+  readonly malformedLines: number;
+  readonly crashCounter: SafeModeCrashCounter | null;
+  readonly refusal: OuterSafeModeRefusalShape;
+  /** True only when the journal/counter could not be read at all (counts zeroed, never guessed). */
+  readonly unavailable?: boolean;
+}
+
+export async function readOuterSafeModeStatus(
+  home: string,
+  options: { readonly governanceMode: "off" | "sea-forge"; readonly outerShell: "active" | "inactive" },
+): Promise<OuterSafeModeStatus> {
+  const refusal = outerSafeModeRefusalShape();
+  const zeroed: OuterSafeModeOutcomeCounts = { queued: 0, replayed: 0, refused: 0, needsOperator: 0 };
+  try {
+    const journal = await readSafeModeJournal(home);
+    const outcomes = summarizeOuterSafeModeOutcomes(summarizeSafeModeJournal(journal));
+    return {
+      governanceMode: options.governanceMode,
+      outerShell: options.outerShell,
+      queuedIntents: outcomes.queued,
+      outcomes,
+      malformedLines: journal.malformed.length,
+      crashCounter: await readSafeModeCounter(home),
+      refusal,
+    };
+  } catch {
+    return {
+      governanceMode: options.governanceMode,
+      outerShell: options.outerShell,
+      queuedIntents: 0,
+      outcomes: zeroed,
+      malformedLines: 0,
+      crashCounter: null,
+      refusal,
+      unavailable: true,
+    };
+  }
 }
 
 // In-process serialization for journal appends and counter read-modify-write. Cross-process
@@ -212,13 +324,15 @@ async function appendJournalLine(home: string, line: SafeModeIntent | SafeModeRe
   }
 }
 
-/** Queue one repair intent. Unknown kinds are refused (thrown, never journaled). */
+/** Queue one repair intent — the offline intent-acceptance admission seam. Unknown kinds are
+ *  refused with the typed slice-3 refusal (never journaled, nothing invoked), whoever calls:
+ *  the shell POST and programmatic callers alike. */
 export function appendSafeModeIntent(
   home: string,
   input: { readonly kind: string; readonly payload?: unknown; readonly operator?: string },
 ): Promise<SafeModeIntent> {
   if (!isOuterRepairKind(input.kind)) {
-    return Promise.reject(new Error(`unknown outer safe-mode repair kind: ${input.kind}`));
+    return Promise.reject(new OuterSafeModeRefusalError(input.kind));
   }
   const payload = input.payload ?? {};
   if (!isPlainObject(payload)) {
@@ -386,6 +500,18 @@ export type SafeModeReplayInvoke = (
   idempotencyKey: string,
 ) => Promise<unknown>;
 
+/** Slice 3: the capability-admission gate for the boot-replay context. Wrapping an invoke with
+ *  this is the ONLY place the offline allowlist binds the normal invoke path — callers opt in
+ *  explicitly (server.ts wraps solely the replay drain). Unwrapped (online) invokes are
+ *  byte-behaviour-identical to before: this wrapper simply does not exist there. A
+ *  non-allowlisted kind is refused typed, before the underlying invoke is reached. */
+export function withOuterSafeModeAdmissionGate(invoke: SafeModeReplayInvoke): SafeModeReplayInvoke {
+  return async (kind, payload, idempotencyKey) => {
+    assertOuterRepairKindAdmitted(kind);
+    return invoke(kind, payload, idempotencyKey);
+  };
+}
+
 export interface SafeModeReplaySummary {
   readonly replayed: number;
   readonly refused: number;
@@ -412,14 +538,18 @@ export async function replaySafeModeIntents(home: string, invoke: SafeModeReplay
       skipped++;
       continue;
     }
+    // Slice 3: the allowlist binds BEFORE the redaction branch — a hand-edited non-allowlisted
+    // line (even one shaped like a redacted declaration) is refused, never needs-operator and
+    // never invoked. The refusal journals as a refused outcome per slice-2 semantics; the
+    // intent line itself is never rewritten.
+    if (!isOuterRepairKind(intent.kind)) {
+      await appendReplayOutcome(home, { record: "replay-outcome", refId: intent.id, kind: intent.kind, outcome: "refused", detail: `${OUTER_SAFEMODE_REFUSAL_CODE}: kind is not in the outer safe-mode allowlist` });
+      refused++;
+      continue;
+    }
     if (isRedactedDeclaration(intent.payload)) {
       await appendReplayOutcome(home, { record: "replay-outcome", refId: intent.id, kind: intent.kind, outcome: "needs-operator", detail: "credential-bearing repair declared offline; complete it online" });
       needsOperator++;
-      continue;
-    }
-    if (!isOuterRepairKind(intent.kind)) {
-      await appendReplayOutcome(home, { record: "replay-outcome", refId: intent.id, kind: intent.kind, outcome: "refused", detail: "kind is not in the outer safe-mode allowlist" });
-      refused++;
       continue;
     }
     try {
@@ -468,6 +598,7 @@ const hardenedHeaders = (headers: Record<string, string> = {}): Record<string, s
 
 function diagnosticsPage(input: {
   readonly failure: string;
+  readonly governanceMode: "off" | "sea-forge";
   readonly checks: readonly OuterSafeModeCheck[];
   readonly checksError?: string;
   readonly counter: SafeModeCrashCounter | null;
@@ -475,6 +606,8 @@ function diagnosticsPage(input: {
   readonly malformed: readonly { readonly line: number; readonly reason: string }[];
   readonly journalError?: string;
 }): string {
+  const counts = summarizeOuterSafeModeOutcomes(input.summaries);
+  const refusal = outerSafeModeRefusalShape();
   const checks = input.checksError
     ? `<p>doctor checks unavailable: ${escapeHtml(input.checksError)}</p>`
     : `<table><tbody>${input.checks.map((check) => `<tr><td>${check.ok ? "ok" : "FAIL"}</td><td>${escapeHtml(check.label)}</td><td>${escapeHtml(check.value)}</td></tr>`).join("")}</tbody></table>`;
@@ -501,6 +634,8 @@ It can show diagnostics and queue repair intents only: nothing executes here, an
 <p><strong>Boot failure:</strong> ${escapeHtml(input.failure)}</p>
 <h2>Safe-mode status</h2>
 <p><strong>Outer safe mode: ACTIVE.</strong> The inner (store-fold) status is unreadable — the store is why we are here.</p>
+<p>Governance mode: <strong>${escapeHtml(input.governanceMode)}</strong>. Intents: ${counts.queued} queued, ${counts.replayed} replayed, ${counts.refused} refused, ${counts.needsOperator} needs-operator.</p>
+<p>Offline admission refusal: <code>${escapeHtml(refusal.code)}</code> — ${escapeHtml(refusal.message)}. Allowlist: ${escapeHtml(refusal.allowlist.join(", "))}.</p>
 ${counter}
 <h2>Doctor checks</h2>
 ${checks}
@@ -526,9 +661,11 @@ export async function startOuterSafeModeShell(options: {
   readonly home: string;
   readonly port: number;
   readonly failure: string;
+  readonly governanceMode?: "off" | "sea-forge";
   readonly collectChecks: () => Promise<readonly OuterSafeModeCheck[]>;
 }): Promise<OuterSafeModeShell> {
   const { home, failure, collectChecks } = options;
+  const governanceMode = options.governanceMode ?? "off";
 
   const renderPage = async (): Promise<string> => {
     let checks: readonly OuterSafeModeCheck[] = [];
@@ -549,7 +686,7 @@ export async function startOuterSafeModeShell(options: {
       journalError = sanitizeDetail(error instanceof Error ? error.message : String(error), 200);
     }
     const counter = await readSafeModeCounter(home).catch(() => null);
-    return diagnosticsPage({ failure, checks, checksError, counter, summaries, malformed, journalError });
+    return diagnosticsPage({ failure, governanceMode, checks, checksError, counter, summaries, malformed, journalError });
   };
 
   const serve = (port: number): OuterSafeModeShell => {
@@ -577,6 +714,10 @@ export async function startOuterSafeModeShell(options: {
             { ok: false, outerSafeMode: true, safeMode: "outer", ...(queued !== undefined ? { queuedIntents: queued } : {}) },
             { status: 503, headers: hardenedHeaders() },
           );
+        }
+        if (request.method === "GET" && url.pathname === "/status") {
+          const status = await readOuterSafeModeStatus(home, { governanceMode, outerShell: "active" });
+          return Response.json({ ...status, refusal: { ...status.refusal, allowlist: [...status.refusal.allowlist] } }, { headers: hardenedHeaders() });
         }
         if (request.method === "GET" && url.pathname === "/intents") {
           const journal = await readSafeModeJournal(home).catch(() => undefined);
@@ -623,8 +764,9 @@ export async function startOuterSafeModeShell(options: {
             return Response.json({ error: "invalid_body" }, { status: 400, headers: hardenedHeaders() });
           }
           if (typeof kind !== "string" || !isOuterRepairKind(kind)) {
+            const refusal = new OuterSafeModeRefusalError(typeof kind === "string" ? kind : "");
             return Response.json(
-              { error: "unknown_kind", kind: typeof kind === "string" ? kind : null, allowlist: [...OUTER_REPAIR_KINDS] },
+              { error: OUTER_SAFEMODE_REFUSAL_CODE, code: OUTER_SAFEMODE_REFUSAL_CODE, kind: typeof kind === "string" ? kind : null, message: refusal.message, allowlist: [...OUTER_REPAIR_KINDS] },
               { status: 400, headers: hardenedHeaders() },
             );
           }
