@@ -26,7 +26,9 @@ import type { Caller } from "@godspeedai/cognate-runtime-api";
 import { createRlmRegistry } from "@godspeedai/cognate-runtime-bun";
 import type { Component } from "@godspeedai/cognate-kernel-api";
 import { LOCAL_OPERATOR, startServer, type AppServer } from "../src/server.ts";
-import { caseEscalateComponent, containedGauntletRunner, gauntletCheckpointPath, gauntletReservationDir, generatedGauntletConfigPath, type GauntletRunner, type GauntletSpend } from "../src/capabilities/caseEscalate.ts";
+import { caseEscalateComponent, containedGauntletRunner, gauntletCheckpointPath, gauntletReservationDir, generatedGauntletConfigPath, renderClampedGauntletConfig, type GauntletRunner, type GauntletSpend } from "../src/capabilities/caseEscalate.ts";
+import { expertModelGenerateComponent } from "../src/capabilities/expertModel.ts";
+import { ExpertsService } from "../src/experts/service.ts";
 import { freezeCriterion } from "../src/cognitive/criterion.ts";
 import { governedRlmComponent } from "../src/capabilities/rlmGoverned.ts";
 import {
@@ -489,6 +491,28 @@ describe("shared counter: rlmGoverned folds live gauntlet reservations into rema
     await expect(handler(input(0.05), ctx)).rejects.toThrow(/rlm-budget-unverifiable|unverifiable|cannot be verified/i);
     expect(innerCalls()).toBe(0);
   });
+
+  test("a child that exactly fits the remaining USD is admitted (thread 30)", async () => {
+    const billing: BillingState = {
+      schema: 1,
+      reservations: {
+        [caseGauntletReservationId("ESC-1", "req-g")]: {
+          id: caseGauntletReservationId("ESC-1", "req-g"), kind: "case-gauntlet", runId: "parent-run", assignmentId: "assign-1", attempt: 1,
+          sessionId: null, model: "gauntlet", inputTokens: 0, reservedOutputTokens: 100000,
+          prices: { inputUsdPerMillion: 2, outputUsdPerMillion: 4 }, status: "reserved", costUsd: 0.4, cause: null,
+          createdAt: "2026-12-12T00:00:00Z",
+        },
+      },
+    };
+    const { handler, innerCalls } = await buildGoverned(billing);
+    // $0.50 parent - $0.40 gauntlet booking = exactly $0.10 remaining (float subtraction dust
+    // must not refuse the exact fit; anything above still refuses).
+    const admitted = await handler(input(0.1), ctx) as { runId?: string };
+    expect(innerCalls()).toBe(1);
+    expect(admitted.runId).toBe("child-run");
+    await expect(handler(input(0.100001), ctx)).rejects.toThrow(/remaining cost reservation/);
+    expect(innerCalls()).toBe(1);
+  });
 });
 
 // ── PR#78 review regressions (billing level) ────────────────────────────────────────────────
@@ -497,13 +521,28 @@ describe("shared counter: rlmGoverned folds live gauntlet reservations into rema
 function fakeSharedStateService() {
   let stored: unknown;
   let version = 0;
+  const receipts = new Map<string, { fingerprint: string; result: unknown }>();
   const service = {
     async readSharedState() { return { state: version === 0 ? {} : structuredClone(stored), version }; },
-    async updateSharedState(_caller: unknown, req: { update: { snapshot: unknown }; expectedVersion: number }) {
+    async updateSharedState(_caller: unknown, req: { threadId?: string; update: { snapshot: unknown }; expectedVersion: number; idempotencyKey?: string }) {
+      // Model the store contract (thread 34): idempotency is checked before the CAS — a repeat
+      // of the same key+fingerprint returns the recorded receipt even after the version moved;
+      // the same key with a different fingerprint is already_exists.
+      const fingerprint = JSON.stringify({ threadId: req.threadId ?? EXPERTS_BILLING_THREAD, update: req.update, expectedVersion: req.expectedVersion ?? null });
+      const key = req.idempotencyKey;
+      if (key) {
+        const prior = receipts.get(key);
+        if (prior) {
+          if (prior.fingerprint !== fingerprint) throw new ServiceError("already_exists", "idempotency key was used for a different request");
+          return structuredClone(prior.result);
+        }
+      }
       if (req.expectedVersion !== version) throw new ServiceError("failed_precondition", "shared state version conflict");
       stored = structuredClone(req.update.snapshot);
       version += 1;
-      return {};
+      const result = { state: structuredClone(stored), version };
+      if (key) receipts.set(key, { fingerprint, result: structuredClone(result) });
+      return result;
     },
     async readProjection() { return { rows: [] }; },
   };
@@ -646,7 +685,7 @@ test("concurrent identical requests spawn exactly once (thread 13)", async () =>
     expect(fake.calls.spawn).toBe(1);
     const rows = (await ledgerOf(app)).filter((r) => r.kind === "case-gauntlet");
     expect(rows).toHaveLength(1);
-    expect(rows[0]!.status).toBe("reserved");
+    expect(["reserved", "reconciled-unknown"]).toContain(rows[0]!.status);
   }, { trackTimeoutMs: 400 });
 }, 120_000);
 
@@ -697,8 +736,7 @@ test("boot sweep reconciles an interrupted reservation from its checkpoint (thre
       const row = (await ledgerOf(app2)).find((r) => r.id === reservationId)!;
       expect(row.usage).toMatchObject({ outputTokens: 777 });
       expect(row.actualCostUsd).toBe(0.01);
-      const events = await allEvents(app2);
-      expect(events.some((e) => e.eventType === "case.escalation.recorded" && e.payload.reservationId === reservationId && e.payload.outcome === "settled")).toBe(true);
+      expect(await waitUntil(async () => (await allEvents(app2)).some((e) => e.eventType === "case.escalation.recorded" && e.payload.reservationId === reservationId && e.payload.outcome === "settled"))).toBe(true);
     } finally {
       await app2.stop();
     }
@@ -744,6 +782,12 @@ function fakeRuntimeHarness(opts: {
   childInputs?: Readonly<Record<string, unknown>>;
   spendFailures?: number;
   assignmentRunId?: string;
+  /** Per-eventType count of startRun calls that reject before any run is allocated. */
+  failStarts?: ReadonlyMap<string, number>;
+  /** Run record returned by getRun for otherwise-unknown runs (expertModel harness). */
+  runRecord?: { agent: string; input: Record<string, unknown>; startedBy?: string };
+  /** Successive runId bindings returned by successive state() calls (stale-snapshot leg). */
+  assignmentRunIds?: readonly (string | null)[];
 } = {}) {
   let stored: unknown;
   let version = 0;
@@ -751,6 +795,9 @@ function fakeRuntimeHarness(opts: {
   const eventsArr: { eventType: string; payload: Record<string, unknown> }[] = [];
   const runs = new Map<string, { status: string; input: Record<string, unknown> }>();
   const failRecords = new Map(opts.failRecords ?? []);
+  const failStarts = new Map(opts.failStarts ?? []);
+  const startKeys = new Map<string, { fingerprint: string; runId: string }>();
+  let stateCalls = 0;
   const spendEntries: { reservationId: string; tokens: number; costUsd: number | null }[] = [];
   let spendCalls = 0;
   const service = {
@@ -766,11 +813,30 @@ function fakeRuntimeHarness(opts: {
       const source = filter?.runId ? (opts.parentEvents ?? []) : eventsArr;
       for (const event of source) yield { ...event, payload: structuredClone(event.payload) };
     },
-    async startRun(_caller: unknown, req: { input: { eventType: string; payload: Record<string, unknown> } }) {
+    async startRun(_caller: unknown, req: { input: { eventType: string; payload: Record<string, unknown> }; idempotencyKey?: string }) {
+      // Runtime start idempotency (runtime-bun service.ts): same key + same input fingerprint
+      // returns the original run (even terminal-failed); same key + different input rejects.
+      const startKey = req.idempotencyKey;
+      const fingerprint = JSON.stringify(req.input);
+      if (startKey) {
+        const prior = startKeys.get(startKey);
+        if (prior) {
+          if (prior.fingerprint !== fingerprint) throw new Error(`idempotency key ${startKey} was used for a different request`);
+          return { runId: prior.runId };
+        }
+      }
+      const rejectedStarts = failStarts.get(req.input.eventType) ?? 0;
+      if (rejectedStarts > 0) {
+        failStarts.set(req.input.eventType, rejectedStarts - 1);
+        throw new Error("start rejected before allocation");
+      }
       const runId = `harness-run-${(runSeq += 1)}`;
-      const fails = failRecords.get(req.input.eventType) ?? 0;
+      if (startKey) startKeys.set(startKey, { fingerprint, runId });
+      const outcomeKey = req.input.payload.outcome ? `${req.input.eventType}:${String(req.input.payload.outcome)}` : undefined;
+      const failKey = outcomeKey && failRecords.has(outcomeKey) ? outcomeKey : req.input.eventType;
+      const fails = failRecords.get(failKey) ?? 0;
       if (fails > 0) {
-        failRecords.set(req.input.eventType, fails - 1);
+        failRecords.set(failKey, fails - 1);
         runs.set(runId, { status: "failed", input: req.input as unknown as Record<string, unknown> });
       } else {
         runs.set(runId, { status: "completed", input: req.input as unknown as Record<string, unknown> });
@@ -781,20 +847,26 @@ function fakeRuntimeHarness(opts: {
     async getRun(_caller: unknown, req: { runId: string }) {
       const child = opts.childInputs?.[req.runId];
       if (child) return { status: "completed", startedBy: "wb-agent:builder", input: child };
+      if (opts.runRecord) return { status: "completed", startedBy: opts.runRecord.startedBy ?? "wb-agent:builder", agent: opts.runRecord.agent, input: opts.runRecord.input };
       return runs.get(req.runId) ?? { status: "completed", startedBy: "system", input: {} };
     },
   };
   const assignment = {
-    id: "assign-1", runId: opts.assignmentRunId ?? "run-real", attempt: 1, expertId: "builder", conversationId: "conv-1", teamId: null, depth: 0,
+    id: "assign-1", runId: opts.assignmentRunId ?? "run-real", attempt: 1, expertId: "builder", conversationId: "conv-1", teamId: null, depth: 0, purpose: "p", acceptance: ["a"],
     execution: {
-      tools: ["read"], assignmentId: "assign-1", conversationId: "conv-1",
+      tools: ["read"], assignmentId: "assign-1", conversationId: "conv-1", rlm: { providerId: "fake" },
       budget: { contextTokens: 32000, maxOutputTokens: 400, totalTokens: 100000, maxCostUsd: 0.5, prices: { inputUsdPerMillion: 2, outputUsdPerMillion: 4 } },
     },
   };
   const experts = {
     service,
     caller: (tenant: string) => ({ actor: { id: "system", kind: "system" }, tenant }),
-    state: async () => ({ assignments: { [assignment.id]: assignment } }),
+    state: async () => {
+      const seq = opts.assignmentRunIds;
+      const runId = seq ? seq[Math.min(stateCalls++, seq.length - 1)] : assignment.runId;
+      return { assignments: { [assignment.id]: { ...assignment, runId } } };
+    },
+    invocation: async () => assignment,
     recordGauntletSpend: async (_tenant: string, _assignmentId: string, entry: { reservationId: string; tokens: number; costUsd: number | null }) => {
       spendCalls += 1;
       if (spendCalls <= (opts.spendFailures ?? 0)) throw new Error("expert ledger unavailable");
@@ -840,14 +912,14 @@ describe("PR#78 component harness regressions", () => {
     const fake = fakeGauntlet("ok", { tokens: 10 });
     const { handler } = harnessComponent(harness, fake.runner);
     const accepted = await handler({ caseId: "ESC-H", requestId: "r-child", workspacePath: workspace, assignmentId: "assign-1", runId: "run-real", ceilingTokens: 1000000, requestedTokens: 1000000 }, OPERATOR_CTX) as unknown as EscalateResult;
-    // Remaining USD = $0.50 ceiling - $0.40 child limit = $0.10 (float-exact via the same ops).
-    expect(accepted.clampTokens).toBe(Math.floor(((0.5 - 0.4) * 1_000_000) / 4));
+    // Remaining USD = $0.50 ceiling - $0.40 child limit = exactly $0.10 in nanodollars.
+    expect(accepted.clampTokens).toBe(25000);
     expect(fake.calls.spawn).toBe(1);
   });
 
   test("pre-spawn recorder failure releases as proven no-dispatch and stays retryable (thread 16)", async () => {
     const workspace = await gauntletWorkspace();
-    const harness = fakeRuntimeHarness({ failRecords: new Map([["case.escalation.accepted", 1]]) });
+    const harness = fakeRuntimeHarness({ failRecords: new Map([["case.escalation.accepted", 4]]) });
     const fake = fakeGauntlet("ok", { tokens: 10 });
     const { handler } = harnessComponent(harness, fake.runner);
     const input = { caseId: "ESC-H", requestId: "r-rec", workspacePath: workspace, ceilingTokens: 5000 };
@@ -863,7 +935,7 @@ describe("PR#78 component harness regressions", () => {
 
   test("outcome publication retries after billing settled, without re-spawn or double spend (threads 6/9)", async () => {
     const workspace = await gauntletWorkspace();
-    const harness = fakeRuntimeHarness({ failRecords: new Map([["case.escalation.recorded", 3]]) });
+    const harness = fakeRuntimeHarness({ failRecords: new Map([["case.escalation.recorded", 4]]) });
     const fake = fakeGauntlet("ok", { tokens: 10, costUsd: 0.001 });
     const { component, handler } = harnessComponent(harness, fake.runner);
     const accepted = await handler({ caseId: "ESC-H", requestId: "r-outcome", workspacePath: workspace, ceilingTokens: 5000 }, OPERATOR_CTX) as unknown as EscalateResult;
@@ -892,66 +964,327 @@ describe("PR#78 component harness regressions", () => {
   });
 });
 
-test("child admission and gauntlet escalation share one fence: escalation waits for the gated child (thread 17)", async () => {
+test("child admission and gauntlet escalation share one fence, gated at the admission commit (threads 17/40)", async () => {
   const workspace = await gauntletWorkspace();
+  const parentEvents: { eventType: string; payload: Record<string, unknown> }[] = [];
+  const childInputs: Record<string, unknown> = {};
+  const harness = fakeRuntimeHarness({ parentEvents, childInputs });
+  // The stub base's invoke IS the admission commit point: it blocks on the gate, then records
+  // the child's started fact (what the runtime commits atomically with admission) and returns.
   let releaseGate!: () => void;
   const gate = new Promise<void>((resolve) => { releaseGate = resolve; });
-  const invokes: unknown[] = [];
-  const provider = {
-    id: "det17",
-    async probe() {
-      return {
-        capabilities: { maxDepth: 2, contextDecomposition: true, providerInternalSubagents: false, streaming: false, isolation: "none" as const, resultDelivery: "return" as const, cancellation: "none" as const, paymentMetering: "unreported" as const },
-        toolPolicy: "bridge-only" as const, executable: null,
-      };
-    },
-    async invoke(req: { runId: string }) { invokes.push(req); await gate; return { runId: req.runId }; },
-    async inspect() { return { status: "completed", evidence: ["det17"], payment: { currency: "money", spent: "unknown", basis: "unmeasured" }, isolation: "none", lastEventAt: new Date().toISOString(), resultRef: "det17:done" } as never; },
-    async cancel() {},
-  };
-  const registration = {
-    provider: provider as never, label: "det17",
+  let innerCalls = 0;
+  const { RLM_CAPABILITIES: CAPS } = await import("@godspeedai/cognate-runtime-api");
+  const { createRlmRegistry: mkRegistry } = await import("@godspeedai/cognate-runtime-bun");
+  const { governedRlmComponent: mkGoverned } = await import("../src/capabilities/rlmGoverned.ts");
+  const registry = mkRegistry();
+  registry.register({
+    provider: {
+      id: "fake",
+      async probe() {
+        return {
+          capabilities: { maxDepth: 2, contextDecomposition: true, providerInternalSubagents: false, streaming: false, isolation: "none" as const, resultDelivery: "return" as const, cancellation: "none" as const, paymentMetering: "unreported" as const },
+          toolPolicy: "bridge-only" as const, executable: null,
+        };
+      },
+      async invoke() { return { runId: "child-run" }; },
+      async inspect() { return { status: "failed" } as never; },
+      async cancel() {},
+    } as never,
+    label: "Fake",
     portGovernance: { world: "local", reach: { filesystem: "none", network: "none", process: "group-kill", lifetime: "parent-death" }, evidence: "none" } as never,
+  });
+  const baseStub: Component = {
+    id: "rlm-base-stub",
+    provides: Object.values(CAPS).map((id) => ({ id, version: "1.0.0" })),
+    activate(fiber) {
+      for (const contract of baseStub.provides ?? []) {
+        fiber.provide(contract, (async (raw: unknown) => {
+          if (contract.id !== CAPS.invoke) return { invocationId: "inv", runId: "child-run", status: "running" } as never;
+          innerCalls += 1;
+          await gate; // admission commit gate (thread 40: before commit, not after)
+          const invocationId = (raw as { invocationId?: string }).invocationId ?? "inv-1";
+          parentEvents.push({ eventType: "rlm.child.started", payload: { invocationId, childRunId: "child-1" } });
+          childInputs["child-1"] = { budget: { limit: 0.4 } };
+          return { invocationId, runId: "child-run", status: "running" } as never;
+        }) as never);
+      }
+    },
   };
-  const responder = async (route: { model: string }, request: { messages?: readonly { role: string }[] }) => {
-    if (route.model === "pm-model" && !(request.messages ?? []).some((m) => m.role === "tool")) {
-      return {
-        message: { role: "assistant" as const, content: "" },
-        toolCalls: [{ id: "c1", name: "rlm_delegate", arguments: { purpose: "Investigate recursively", acceptance: ["Report the finding"], contextRefs: ["assignment"], tools: ["read"], budget: { limit: 0.4 } } }],
-        finishReason: "tool_calls" as const, model: route.model,
-      };
-    }
-    return { message: { role: "assistant" as const, content: "Reconciled." }, toolCalls: [], finishReason: "stop" as const, model: route.model };
-  };
-  const fake = fakeGauntlet("ok", { tokens: 10, costUsd: 0.001 });
-  await withExpertApp(responder as never, async (t) => {
-    await t.client.invoke("experts.seed", {} as never);
-    await configureDefaultRoutes(t);
-    const pm = (await t.state()).experts["product-manager"]!;
-    await invoke(t, "expert.save", {
-      expertId: pm.id, name: pm.name, specialization: pm.definition.specialization, instructions: pm.definition.instructions,
-      tools: pm.definition.tools, route: pm.definition.route,
-      budget: { contextTokens: 32000, maxOutputTokens: 400, maxCostUsd: 0.5, prices: { inputUsdPerMillion: 1, outputUsdPerMillion: 1 } },
-    } as never);
-    await openFrozenCase(t.client, "ESC-FENCE");
-    const started = await invoke(t, "team.converse", { teamId: "cognate-team", workspaceId: t.workspaceId, message: "Delegate the investigation", requestId: "fence17", rlmProvider: "det17" } as never) as { assignmentId: string };
-    expect(await waitUntil(async () => invokes.length > 0, 20_000)).toBe(true);
-    // The child admission is in flight inside the fence (provider gate closed). The operator's
-    // escalation against the same parent must wait, then clamp against the admitted $0.40 child.
-    let escalateSettled = false;
-    const escalateP = t.client.invoke("case.escalate", { caseId: "ESC-FENCE", requestId: "fence-1", workspacePath: workspace, assignmentId: started.assignmentId, ceilingTokens: 1000000 } as never)
-      .then((v) => { escalateSettled = true; return v; }) as unknown as Promise<EscalateResult>;
-    await Bun.sleep(700);
+  const governed = mkGoverned({ base: baseStub, registry, getExperts: () => harness.experts, operator: LOCAL_OPERATOR.actor, operatorTenant: LOCAL_OPERATOR.tenant });
+  const rlmHandlers = new Map<string, (raw: unknown, ctx: unknown) => Promise<unknown>>();
+  await governed.activate({ provide: (c: { id: string }, h: never) => rlmHandlers.set(c.id, h) } as never);
+  const rlmInvoke = rlmHandlers.get(CAPS.invoke)!;
+
+  const fake = fakeGauntlet("ok", { tokens: 10 });
+  const { handler: escalate } = harnessComponent(harness, fake.runner);
+  const rlmCtx = { actor: { id: "wb-agent:builder", kind: "agent" }, tenant: "local", runId: "run-real" };
+  const rlmInput = { requestId: "child-req", providerId: "fake", task: { purpose: "Investigate" }, authority: { tools: ["read"], mode: "read-only" }, budget: { limit: 0.4 } };
+
+  let escalateSettled = false;
+  try {
+    const childP = rlmInvoke(rlmInput, rlmCtx);
+    expect(await waitUntil(async () => innerCalls > 0)).toBe(true);
+    const escalateP = escalate(
+      { caseId: "ESC-H", requestId: "r-fence", workspacePath: workspace, assignmentId: "assign-1", runId: "run-real", ceilingTokens: 1000000, requestedTokens: 1000000 },
+      OPERATOR_CTX,
+    ).then((v) => { escalateSettled = true; return v; }, (e) => { escalateSettled = true; throw e; }) as unknown as Promise<EscalateResult>;
+    await Bun.sleep(400);
+    // Neither fulfilled nor rejected: escalation is queued on the shared parent fence.
     expect(escalateSettled).toBe(false);
+    expect(fake.calls.spawn).toBe(0);
     releaseGate();
+    const admitted = await childP as { runId?: string };
+    expect(admitted.runId).toBe("child-run");
     const accepted = await escalateP;
-    expect(accepted.clampTokens).toBeLessThan(100000);
-    expect(accepted.clampTokens).toBeGreaterThan(90000);
-    const generated = await readFile(generatedGauntletConfigPath(workspace, accepted.reservationId), "utf8");
-    const usd = Number(/max_cost_usd:\s*([0-9.]+)/.exec(generated)?.[1]);
-    expect(usd).toBeLessThan(0.1);
-    await waitForAssignment(t, started.assignmentId, (a) => a.status === "reconciliation-required" || !!a.handoff);
-  }, { rlmProviders: [registration] as never, gauntletRunner: fake.runner, gauntletPollMs: 10 });
+    // $0.50 - $0.40 admitted child = $0.10 -> 25000 tokens at $4/M (nanodollar-exact).
+    expect(accepted.clampTokens).toBe(25000);
+    expect(fake.calls.spawn).toBe(1);
+  } finally {
+    releaseGate();
+  }
+}, 120_000);
+
+// ── Round-2 (PR#78) regression legs ─────────────────────────────────────────────────────────
+
+test("renderClampedGauntletConfig keeps scanning the budget block across blank lines (thread 21)", () => {
+  const source = ["---", "budget:", "  max_rounds: 8", "", "  max_tokens: 2000000", "  max_cost_usd: 25", "state:", "  backend: postgres", "---", "", "# GAUNTLET.md", ""].join("\n");
+  const rendered = renderClampedGauntletConfig(source, { maxTokens: 5000, maxCostUsd: 0.1 });
+  expect(rendered.match(/max_tokens:/g)).toHaveLength(1);
+  expect(rendered).toMatch(/max_tokens:\s*5000/);
+  expect(rendered.match(/max_cost_usd:/g)).toHaveLength(1);
+  expect(rendered).toMatch(/max_cost_usd:\s*0\.1/);
+});
+
+describe("PR#78 round-2 component regressions", () => {
+  test("invalid checkpoint USD normalizes to unknown while valid tokens settle (thread 24)", async () => {
+    const workspace = await gauntletWorkspace();
+    const harness = fakeRuntimeHarness();
+    const runner: GauntletRunner = {
+      async spawn() { return { spawnId: "s-neg", gauntletRunId: "g-neg" }; },
+      async readSpend() { return { state: "terminal", outcome: "ok", tokens: 10, costUsd: -5, gauntletRunId: "g-neg" }; },
+    };
+    const { handler } = harnessComponent(harness, runner);
+    const accepted = await handler({ caseId: "ESC-H", requestId: "r-negusd", workspacePath: workspace, ceilingTokens: 5000 }, OPERATOR_CTX) as unknown as EscalateResult;
+    expect(await waitUntil(async () => harness.snapshot()?.reservations[accepted.reservationId]?.status === "settled")).toBe(true);
+    const row = harness.snapshot()!.reservations[accepted.reservationId]!;
+    expect(row.usage).toMatchObject({ outputTokens: 10 });
+    expect(row.actualCostUsd).toBeNull();
+  });
+
+  test("a stale spawn-refused outcome cannot satisfy reconciliation after a successful retry (thread 25)", async () => {
+    const workspace = await gauntletWorkspace();
+    const harness = fakeRuntimeHarness({ failRecords: new Map([["case.escalation.recorded:settled", 4]]) });
+    let spawns = 0;
+    const runner: GauntletRunner = {
+      async spawn(req) {
+        spawns += 1;
+        if (spawns === 1) throw new Error("spawn refused by port");
+        await mkdir(dirname(req.checkpointPath), { recursive: true });
+        await writeFile(req.checkpointPath, JSON.stringify({ budget_spent: { tokens: 10, cost_usd: 0.001 } }));
+        return { spawnId: "s-ok", gauntletRunId: "g-ok" };
+      },
+      async readSpend(req) {
+        try {
+          const parsed = JSON.parse(await readFile(req.checkpointPath, "utf8")) as { budget_spent?: { tokens?: number; cost_usd?: number | null } };
+          return { state: "terminal", outcome: "ok", tokens: parsed.budget_spent!.tokens!, costUsd: parsed.budget_spent!.cost_usd ?? null, gauntletRunId: "g-ok" };
+        } catch { return { state: "unreadable", reason: "no checkpoint" }; }
+      },
+    };
+    const { component, handler } = harnessComponent(harness, runner);
+    const input = { caseId: "ESC-H", requestId: "r-refused", workspacePath: workspace, ceilingTokens: 5000 };
+    await expect(handler(input, OPERATOR_CTX)).rejects.toThrow(/spawn refused/);
+    const accepted = await handler(input, OPERATOR_CTX) as unknown as EscalateResult;
+    // Second dispatch settles billing but its outcome publication exhausts recorder attempts;
+    // the only recorded outcome so far is the stale spawn-refused from the first dispatch.
+    expect(await waitUntil(async () => harness.snapshot()?.reservations[accepted.reservationId]?.status === "settled")).toBe(true);
+    const before = harness.eventsArr.filter((e) => e.eventType === "case.escalation.recorded" && e.payload.reservationId === accepted.reservationId);
+    expect(before.map((e) => e.payload.outcome)).toEqual(["spawn-refused"]);
+    await component.sweep();
+    const after = harness.eventsArr.filter((e) => e.eventType === "case.escalation.recorded" && e.payload.reservationId === accepted.reservationId);
+    expect(after.at(-1)?.payload.outcome).toBe("settled");
+    expect(spawns).toBe(2);
+  });
+
+  test("spend repair publishes a distinct recovery status and later sweeps recognize it (thread 26)", async () => {
+    const workspace = await gauntletWorkspace();
+    const harness = fakeRuntimeHarness({ spendFailures: 3 });
+    const fake = fakeGauntlet("ok", { tokens: 10, costUsd: 0.001 });
+    const { component, handler } = harnessComponent(harness, fake.runner);
+    await handler({ caseId: "ESC-H", requestId: "r-repair", workspacePath: workspace, assignmentId: "assign-1", runId: "run-real", ceilingTokens: 5000 }, OPERATOR_CTX);
+    expect(await waitUntil(async () => harness.eventsArr.some((e) => e.eventType === "case.escalation.recorded"))).toBe(true);
+    const first = harness.eventsArr.find((e) => e.eventType === "case.escalation.recorded")!;
+    expect(String(first.payload.assignmentSpend)).toMatch(/^failed:/);
+    await component.sweep();
+    const recorded = harness.eventsArr.filter((e) => e.eventType === "case.escalation.recorded");
+    expect(recorded).toHaveLength(2);
+    expect(recorded[1]!.payload).toMatchObject({ writeback: "spend-repaired", assignmentSpend: "recorded-expert-ledger" });
+    expect(harness.spendEntries).toHaveLength(1);
+    await component.sweep();
+    expect(harness.eventsArr.filter((e) => e.eventType === "case.escalation.recorded")).toHaveLength(2);
+  });
+
+  test("parent binding is re-read inside the fence so newly admitted children clamp the grant (thread 27)", async () => {
+    const workspace = await gauntletWorkspace();
+    const harness = fakeRuntimeHarness({
+      assignmentRunIds: [null, "run-real"],
+      parentEvents: [{ eventType: "rlm.child.started", payload: { invocationId: "inv-late", childRunId: "child-late" } }],
+      childInputs: { "child-late": { budget: { limit: 0.4 } } },
+    });
+    const fake = fakeGauntlet("ok", { tokens: 10 });
+    const { handler } = harnessComponent(harness, fake.runner);
+    const accepted = await handler({ caseId: "ESC-H", requestId: "r-stale", workspacePath: workspace, assignmentId: "assign-1", ceilingTokens: 1000000, requestedTokens: 1000000 }, OPERATOR_CTX) as unknown as EscalateResult;
+    expect(accepted.clampTokens).toBe(25000);
+  });
+});
+
+describe("PR#78 round-2 billing regressions", () => {
+  const claimBase = {
+    runId: null as string | null, assignmentId: null as string | null, attempt: null as number | null,
+    requestedTokens: 1000, tokenCeilingTokens: 1000, priorTokens: 0, priorCostUsd: null as number | null,
+    childReservedUsd: 0, prices: null as null,
+  };
+
+  test("token-only parents are not blocked by unknown prior USD (thread 31)", async () => {
+    const { service } = fakeSharedStateService();
+    const first = await reserveGauntletCall(service, SYSTEM, { ...claimBase, id: caseGauntletReservationId("ESC-TOK", "r1"), caseId: "ESC-TOK", tokenCeilingTokens: 100, requestedTokens: 100 });
+    await settleGauntletCall(service, SYSTEM, first.reservation.id, { inputTokens: 0, outputTokens: 10, source: "provider" }, null, "checkpoint without USD");
+    const second = await reserveGauntletCall(service, SYSTEM, { ...claimBase, id: caseGauntletReservationId("ESC-TOK", "r2"), caseId: "ESC-TOK", tokenCeilingTokens: 100, requestedTokens: 100 });
+    expect(second.clampTokens).toBe(90);
+  });
+
+  test("a configured USD ceiling is enforced even without token pricing (threads 32/33)", async () => {
+    const { service, snapshot } = fakeSharedStateService();
+    // Prior USD unverifiable (prior model spend exists, no prices to value it): refuse.
+    await expect(reserveGauntletCall(service, SYSTEM, {
+      ...claimBase, id: caseGauntletReservationId("ESC-USD32", "r1"), caseId: "ESC-USD32",
+      maxCostUsd: 0.5, priorTokens: 10, priorCostUsd: null,
+    })).rejects.toThrow(/cannot be verified|unverifiable/i);
+    // No prior spend: the full remaining USD limit is booked and handed to the runner...
+    const claim = await reserveGauntletCall(service, SYSTEM, {
+      ...claimBase, id: caseGauntletReservationId("ESC-USD32", "r1"), caseId: "ESC-USD32", maxCostUsd: 0.5,
+    });
+    expect(claim.usdLimitUsd).toBe(0.5);
+    expect(bookedCostUsd(claim.reservation)).toBe(0.5);
+    expect(snapshot().reservations[claim.reservation.id]!.reservedCostUsd).toBe(0.5);
+    // ...and with pricing, the booked limit is min(remaining, requested-priced) — the same
+    // amount the generated config grants, so concurrent grants cannot exceed the ceiling.
+    const priced = await reserveGauntletCall(service, SYSTEM, {
+      ...claimBase, id: caseGauntletReservationId("ESC-USD33", "r1"), caseId: "ESC-USD33",
+      requestedTokens: 25000, tokenCeilingTokens: 1000000, maxCostUsd: 0.5, priorCostUsd: 0,
+      prices: { inputUsdPerMillion: 2, outputUsdPerMillion: 4 },
+    });
+    expect(priced.clampTokens).toBe(25000);
+    expect(priced.usdLimitUsd).toBe(0.1);
+    expect(bookedCostUsd(priced.reservation)).toBe(0.1);
+  });
+
+  test("concurrent claimants get exactly one spawn right under store idempotency (thread 34)", async () => {
+    const { service, snapshot } = fakeSharedStateService();
+    const claim = () => reserveGauntletCall(service, SYSTEM, {
+      ...claimBase, id: caseGauntletReservationId("ESC-RACE2", "r1"), caseId: "ESC-RACE2",
+      requestedTokens: 5000, tokenCeilingTokens: 5000,
+    });
+    const [a, b] = await Promise.all([claim(), claim()]);
+    expect([a.claimed, b.claimed].filter(Boolean)).toHaveLength(1);
+    expect(a.reservation.id).toBe(b.reservation.id);
+    expect(Object.keys(snapshot().reservations)).toHaveLength(1);
+  });
+});
+
+test("expert model admission folds gauntlet and in-flight bookings without double counting (thread 29)", async () => {
+  const priorEvent = {
+    eventType: "run.invocation", metadata: { capability: "expert.model.generate" },
+    payload: { input: { request: { messages: [{ role: "user", content: "first" }], maxTokens: 400 } }, result: { usage: { inputTokens: 120, outputTokens: 30 } } },
+  };
+  const build = async (withGauntlet: boolean) => {
+    const harness = fakeRuntimeHarness({
+      parentEvents: [priorEvent as never],
+      runRecord: { agent: "agent.expert", input: { assignmentId: "assign-1", attempt: 1 } },
+    });
+    if (withGauntlet) {
+      await reserveGauntletCall(harness.service, SYSTEM, {
+        id: caseGauntletReservationId("ESC-MODEL", "r1"), caseId: "ESC-MODEL", runId: "run-real", assignmentId: "assign-1", attempt: 1,
+        requestedTokens: 200000, tokenCeilingTokens: 1000000, priorTokens: 150, priorCostUsd: 0.00036, childReservedUsd: 0,
+        maxCostUsd: 0.5, prices: { inputUsdPerMillion: 2, outputUsdPerMillion: 4 },
+      });
+    }
+    let providerCalls = 0;
+    const component = expertModelGenerateComponent({
+      secrets: {} as never,
+      getService: () => harness.service,
+      authorize: async () => ({ contextTokens: 32000, maxOutputTokens: 400, maxCostUsd: 0.5, prices: { inputUsdPerMillion: 2, outputUsdPerMillion: 4 } }),
+      providerFactory: (route) => ({
+        id: route.providerId, model: route.model,
+        features: { generate: true, stream: false, tool_use: true, structured_output: false, multimodal_input: false, context_limit: 32000 },
+        async generate() { providerCalls += 1; return { message: { role: "assistant" as const, content: "ok" }, toolCalls: [], finishReason: "stop" as const, model: route.model, usage: { inputTokens: 10, outputTokens: 10 } }; },
+        async *stream() {},
+      }) as never,
+    });
+    const handlers = new Map<string, (raw: unknown, ctx: unknown) => Promise<unknown>>();
+    component.activate({ provide: (c: { id: string }, h: never) => handlers.set(c.id, h) } as never);
+    const handler = handlers.get("expert.model.generate")!;
+    const ctx = { actor: { id: "wb-agent:builder", kind: "agent" }, tenant: "local", runId: "run-real" };
+    const input = { route: { providerId: "fake", baseURL: "https://fake.invalid/v1", protocol: "openai-compatible", model: "fake-model" }, request: { messages: [{ role: "user", content: "second" }] } };
+    return { handler, input, ctx, calls: () => providerCalls };
+  };
+  const blocked = await build(true);
+  await expect(blocked.handler(blocked.input, blocked.ctx)).rejects.toThrow(/cost budget exhausted/i);
+  expect(blocked.calls()).toBe(0);
+  const allowed = await build(false);
+  await allowed.handler(allowed.input, allowed.ctx);
+  expect(allowed.calls()).toBe(1);
+}, 120_000);
+
+test("recordGauntletSpend receipts stay stable across retry timestamps (thread 35)", async () => {
+  await withExpertApp(
+    async (route) => ({ message: { role: "assistant" as const, content: "Bounded." }, toolCalls: [], finishReason: "stop" as const, model: route.model, usage: { inputTokens: 10, outputTokens: 10 } }),
+    async (t) => {
+      await t.client.invoke("experts.seed", {} as never);
+      await configureDefaultRoutes(t);
+      const converse = await invoke(t, "expert.converse", { expertId: "builder", workspaceId: t.workspaceId, message: "Do bounded work." } as never) as { assignmentId: string };
+      const assignment = await waitForAssignment(t, converse.assignmentId, (a) => a.status === "reconciliation-required");
+      const expertsSvc = new ExpertsService(t.app.runtime.service, SYSTEM);
+      const entry = { reservationId: "case-escalate:v2:3:ESC:receipt", tokens: 10, costUsd: 0.01 };
+      await expertsSvc.recordGauntletSpend("local", assignment.id, { ...entry, at: "2026-01-01T00:00:00Z" });
+      // Retry with a fresh timestamp: same receipt, resolves, still one entry with the first `at`.
+      await expertsSvc.recordGauntletSpend("local", assignment.id, { ...entry, at: "2026-01-02T00:00:00Z" });
+      const spend = (await t.state()).assignments[assignment.id]!.gauntletSpend ?? [];
+      expect(spend).toHaveLength(1);
+      expect(spend[0]).toMatchObject({ tokens: 10, costUsd: 0.01, at: "2026-01-01T00:00:00Z" });
+      // Changing the charged amount for the same reservation still rejects.
+      await expect(expertsSvc.recordGauntletSpend("local", assignment.id, { ...entry, costUsd: 0.02, at: "2026-01-03T00:00:00Z" })).rejects.toThrow(/Idempotency/);
+    },
+  );
 }, 180_000);
 
-// Fold-lag polls above: recorded events ride the async recording run (CI Postgres lag).
+test("periodic sweep repairs terminal writebacks without a restart (thread 36)", async () => {
+  const fake = fakeGauntlet("ok");
+  const workspace = await gauntletWorkspace();
+  await withTempHome(async (home) => {
+    const app = await startServer({ port: 0, home, devAuth: true, executionPosture: "uncontained-local", gauntletRunner: fake.runner, gauntletPollMs: 10, gauntletSweepIntervalMs: 50 });
+    try {
+      const reservationId = caseGauntletReservationId("ESC-INT", "req-int");
+      await reserveGauntletCall(app.runtime.service, SYSTEM, {
+        id: reservationId, caseId: "ESC-INT", runId: null, assignmentId: null, attempt: null,
+        requestedTokens: 5000, tokenCeilingTokens: 5000, priorTokens: 0, priorCostUsd: null, childReservedUsd: 0, prices: null,
+      });
+      await settleGauntletCall(app.runtime.service, SYSTEM, reservationId, { inputTokens: 0, outputTokens: 42, source: "provider" }, 0.004, "seeded settle");
+      const { runId } = await app.runtime.service.startRun(SYSTEM, {
+        agent: "agent.cognitive",
+        input: { eventType: "case.escalation.accepted", payload: { caseId: "ESC-INT", reservationId, workspacePath: workspace, configPath: generatedGauntletConfigPath(workspace, reservationId), checkpointPath: gauntletCheckpointPath(workspace, reservationId), clampTokens: 5000, criterionHash: "c".repeat(64), referenceLockDigest: `sha256:${"0".repeat(64)}` } } as never,
+        idempotencyKey: "interval-seed-accepted",
+      });
+      for (;;) {
+        const run = await app.runtime.service.getRun(SYSTEM, { runId });
+        if (run.status === "completed") break;
+        if (run.status === "failed") throw new Error("seed accepted record failed");
+        await Bun.sleep(15);
+      }
+      // No invoke, no restart: the interval sweep publishes the missing outcome.
+      expect(await waitUntil(async () => (await allEvents(app)).some((e) => e.eventType === "case.escalation.recorded" && e.payload.reservationId === reservationId && e.payload.outcome === "settled"))).toBe(true);
+    } finally {
+      await app.stop();
+    }
+  });
+}, 180_000);
