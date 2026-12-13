@@ -98,7 +98,8 @@ describe("J-COG-cleanup", () => {
         let derived = (await client.invoke("case.derive", { caseId: "C1" })) as { case: any; reality: any[] };
         expect(derived.case.materialDeviation).toMatch(/rebuild-ok/);
         expect(derived.case.settlementReachable).toBe(false);
-        expect(derived.case.field.primary).toBe("inspect-failure");
+        expect(derived.case.field.primary).toBeUndefined();
+        expect(derived.case.field.blocked.find((b: any) => b.id === "inspect-failure").blockedBy).toContain("capability-eligibility-unverified:tool.read");
         expect(derived.case.field.blocked.find((b: any) => b.id === "settle").blockedBy).toContain("missing:verification.passed");
 
         // -- repair, re-freeze, re-verify: settlement reachable, NOT settled ---------------------
@@ -129,6 +130,9 @@ describe("J-COG-cleanup", () => {
         expect(lineage.settledHead).toBe(c2.worldHash);
         expect(lineage.worlds.get(c2.worldHash)).toMatchObject({ status: "settled", parentWorldHash: baseline.worldHash, settledFromCandidate: true });
         expect(lineage.worlds.get(baseline.worldHash)?.status).toBe("settled");
+        const currentCheck = evs.find((e) => e.eventType === "verification.observed" && e.payload.candidateHash === c2.worldHash);
+        expect(currentCheck?.payload.passed).toBe(true);
+        expect(lineage.worlds.get(c2.worldHash)?.evidenceRefs).toEqual([String(currentCheck!.position)]);
         expect(realityOfCheck(evs, "rebuild-ok")).toBe("passed");
         const order = reality(evs).map((f) => f.eventType);
         const idx = (t: string, from = 0) => order.indexOf(t, from);

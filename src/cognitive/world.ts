@@ -112,12 +112,19 @@ export interface PromotionRequest {
 
 export type PromotionDecision = { readonly ok: true } | { readonly ok: false; readonly reason: "unknown-candidate" | "rejected" | "stale-parent" | "not-human-authority" | "no-evidence" | "settlement-not-reachable" };
 
+/** The read projection and the promotion decision must use the same global head. */
+export function checkCandidateLineage(lineage: Lineage, candidateHash: string): PromotionDecision {
+  const record = lineage.worlds.get(candidateHash);
+  if (!record || record.status !== "candidate") return { ok: false, reason: "unknown-candidate" };
+  if (lineage.rejected.has(candidateHash)) return { ok: false, reason: "rejected" };
+  if (record.parentWorldHash !== lineage.settledHead) return { ok: false, reason: "stale-parent" };
+  return { ok: true };
+}
+
 /** Execution produces candidates; only this check lets one become settled. */
 export function checkPromotion(lineage: Lineage, req: PromotionRequest): PromotionDecision {
-  const record = lineage.worlds.get(req.candidateHash);
-  if (!record || record.status !== "candidate") return { ok: false, reason: "unknown-candidate" };
-  if (lineage.rejected.has(req.candidateHash)) return { ok: false, reason: "rejected" };
-  if (record.parentWorldHash !== lineage.settledHead) return { ok: false, reason: "stale-parent" };
+  const current = checkCandidateLineage(lineage, req.candidateHash);
+  if (!current.ok) return current;
   if (req.authority.kind !== "user") return { ok: false, reason: "not-human-authority" };
   if (req.evidenceRefs.length === 0) return { ok: false, reason: "no-evidence" };
   if (!req.settlementReachable) return { ok: false, reason: "settlement-not-reachable" };

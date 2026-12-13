@@ -37,7 +37,8 @@ describe("J-COG-liveverify", () => {
         await turn("[[scenario:break]] change the rebuild file");
         let d = await derive();
         expect(d.case.materialDeviation).toMatch(/1 required check failed: rebuild-ok/);
-        expect(d.case.field.primary).toBe("inspect-failure");
+        expect(d.case.field.primary).toBeUndefined();
+        expect(d.case.field.blocked.find((b: any) => b.id === "inspect-failure").blockedBy).toContain("capability-eligibility-unverified:tool.read");
         expect(d.case.settlementReachable).toBe(false);
         const failedHash = d.case.candidateWorldHash;
 

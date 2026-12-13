@@ -1,30 +1,29 @@
 # Current status
 
-**Status revision:** 126
+**Status revision:** 127
 
-**Stage:** SEA-Forge#147 slice 3 review fix: unreadable crash counter surfaces unavailable in status (PR #82 minor)
+**Stage:** SEA-Forge #111 bounded affordances and local Candidate Promotion
 
-**Summary:** CodeRabbit minor on PR #82 fixed: readOuterSafeModeStatus now distinguishes an absent counter (valid null) from a present-but-unreadable/malformed one, which routes to the unavailable status response instead of silently reporting no counter. Writer-path tolerant semantics unchanged (malformed resets to 1 on record). New test leg: absent counter -> no unavailable flag; directory at counter path -> unavailable:true.
+**Summary:** The Case field and focus projection ignore caller eligibility claims. Local promotion requires a direct operator, an applicable criterion, complete observations, matching evidence, a current parent and a legacy writer. Replayed promotions retain evidence for the selected candidate. Tool eligibility remains unverified.
 
 **Verified:**
 
-- Local: J-CAP-outer-safemode 14 pass incl. unreadable-counter leg; typecheck clean.
+- 45 focused Bun tests passed across cognitive-affordance-reachability, cognitive-semantics, cognitive-focus, cognitive-bindings and J-COG-focus-authority.
+- 10 focused Bun journey tests passed across J-COG-AFFORDANCE-field, cleanup, liveverify, attention, settlement-provenance and realitytrace using the existing RealityTrace CLI as SXR_BIN.
+- The focused J-CGE-workspace-cutover R1 world.settle test passed for legacy, converged and paused workspaces.
 
 **Limits:**
 
-- NOT_RUN: pg0/Postgres path; live SEA-Forge governance boot leg (governanceMode sea-forge proven via shell option + reader wiring; production mapping is externalAuthority presence, off leg proven end-to-end online). Live degraded-store leg exercised only through the suite's fake seams + cli directory-as-sqlite shell leg.
-- The gate binds only the two offline contexts slice 2 creates (intent acceptance, boot replay). A same-OS-user process still owns the journal file itself by the documented single-operator boundary; hand-edits are refused at replay, not prevented at the filesystem.
-- First remote handoff attempt 20261213-013205-5cf414 failed module-not-found (job ran without bun install) and is superseded by 20261213-013303-5fbbdf (with install; its wrapper PIPESTATUS quoting failed the job state while the log counts above are the evidence; check-current exit 0).
+- The installed Cognate API cannot preview caller-specific authorization, lease and payment together. The three tool moves stay blocked. Resolver tests exercise verified facts and unit-aware payment checks without asserting live eligibility.
+- The settlement-provenance governed peer is a test fixture. This evidence covers local promotion, observation and replay. It supplies no live SEA-Forge settlement receipt.
+- Typecheck, the browser console journey and the full verification gate were not run locally. Broader verification belongs to the remote worker.
 
 **Next:**
 
-- Coordinator: merge PR #82 when CI clear (authority-settlement rerun pending).
+- Qualify the branch on the remote worker. Keep #111 open for the upstream read-only eligibility and payment preview before exposing tool moves as current.
 
 **Evidence:**
 
-- src/workbench/outerSafeMode.ts (typed refusal + admission gate, replay allowlist-before-redaction, readOuterSafeModeStatus, shell /status + page governance/refusal rendering, typed POST refusal)
-- src/server.ts (gate wrapped solely around the boot-replay invoke; outerSafeModeStatus provider on capabilityBundlesComponent from home + externalAuthority)
-- src/capabilities/capabilityBundles.ts (workbench.safemode.status additive governance/outer fields when provider wired; exact legacy shape otherwise)
-- src/cli.ts (shell governanceMode from COGNATE_GOVERNANCE=sea-forge, else off)
-- test/J-CAP-outer-safemode.test.ts (5 new slice-3 tests; 13 total)
-- local commits f5ea656 (test) + fc1126d (feat) over 51d8c04
+- src/capabilities/cognitive.ts and src/cognitive/{affordance,case,world}.ts
+- test/J-COG-AFFORDANCE-field.test.ts and test/cognitive-affordance-reachability.test.ts
+- docs/workflows/cognitive-case-settlement.md

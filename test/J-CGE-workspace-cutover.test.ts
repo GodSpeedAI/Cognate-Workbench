@@ -1114,6 +1114,18 @@ describe("#222 boot journeys: cutover capability, preflight, pause/resume, resta
         };
 
         const convHash = await settleableCase("C-conv", conv.workspaceId);
+        const readField = async (caseId: string) => {
+          const field = await inv(client, "affordance.field", { caseId, operation: "settle" }) as any;
+          const derived = await inv(client, "case.derive", { caseId }) as any;
+          expect(field).toEqual(derived.case.field);
+          return field;
+        };
+        const cutOver = await readField("C-conv");
+        expect(cutOver.blocked.find((b: any) => b.id === "settle")?.blockedBy).toContain("missing:writer.legacy");
+        await expect(inv(client, "world.settle", { caseId: "C-conv", candidateHash: convHash, workspaceId: conv.workspaceId })).rejects.toThrow(/converged settlement writer/);
+        await inv(client, "workspace.settlement.pause", { workspaceId: conv.workspaceId });
+        const paused = await readField("C-conv");
+        expect(paused.blocked.find((b: any) => b.id === "settle")?.blockedBy).toContain("missing:writer.legacy");
         await expect(inv(client, "world.settle", { caseId: "C-conv", candidateHash: convHash, workspaceId: conv.workspaceId })).rejects.toThrow(/converged settlement writer/);
         // #73 T2: the recorded case binding wins — naming a legacy workspace cannot bypass R1,
         // and an empty supplied id is refused outright instead of skipping the guard.
@@ -1123,6 +1135,7 @@ describe("#222 boot journeys: cutover capability, preflight, pause/resume, resta
         expect(settled).toHaveLength(0);
 
         const legHash = await settleableCase("C-leg", leg.workspaceId);
+        expect((await readField("C-leg")).primary).toBe("settle");
         await inv(client, "world.settle", { caseId: "C-leg", candidateHash: legHash, workspaceId: leg.workspaceId });
         settled = (await allEventList(app)).filter((e) => e.eventType === "world.settled" && (e.payload as { caseId?: string }).caseId === "C-leg");
         expect(settled).toHaveLength(1);

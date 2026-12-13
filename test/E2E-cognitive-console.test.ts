@@ -75,7 +75,8 @@ describe("E2E cognitive console", () => {
         expect(await frame.locator(".cf-hash-settled").count()).toBe(1);
         expect(await frame.getByText(/^Required checks: 0 \/ 2 passed/).count()).toBe(1);
         expect(await frame.getByText(/2 required checks failed: unit, integration/).count()).toBe(1);
-        expect(await frame.locator(".cf-primary strong").innerText()).toBe("Inspect first failing check");
+        expect(await frame.locator(".cf-primary").count()).toBe(0);
+        expect(await frame.getByRole("button", { name: /Inspect first failing check .*blocked · capability-eligibility-unverified:tool.read/ }).isVisible()).toBe(true);
         expect(await frame.getByText(/blocked · missing:verification.passed/).count()).toBe(1); // blocked op explains why
         expect(await frame.getByText(/Not reachable/).count()).toBe(1);
         expect(await frame.getByRole("button", { name: "Settle candidate", exact: true }).isDisabled()).toBe(true);
@@ -138,6 +139,7 @@ describe("E2E cognitive console", () => {
         expect(await frame.getByText("No material deviation recorded.").count()).toBe(1);
         expect(await frame.getByText(/Optional: Fresh-context critic/).count()).toBe(1);
         const settle = frame.getByRole("button", { name: "Settle candidate", exact: true });
+        expect(await frame.locator(".cf-primary strong").innerText()).toBe("Settle candidate");
         expect(await settle.isEnabled()).toBe(true);
         expect((await events(app)).some((e) => e.eventType === "world.settled")).toBe(false);
         await settle.click();
