@@ -97,6 +97,8 @@ export interface StartLiveCellOptions {
   /** Provision a per-cell WP-33 host signer + trusted emitters (env set until stop). Default false:
    *  legacy live cells (SW01/SW02/authority) keep their unsigned posture byte-identically. */
   readonly provisionSigner?: boolean;
+  /** Replace the cell's policy YAML (default SETTLEMENT_POLICY). A joined proof prepends its boundary rule here. */
+  readonly policy?: string;
 }
 
 export const LIVE_CELL_SIGNING_KEY_ID = "wl:cognate-workbench-host/1" as const;
@@ -137,7 +139,7 @@ export async function startLiveCell(prefix: string, options: StartLiveCellOption
     expect(envelope.exitCode, envelope.stderr.toString()).toBe(0);
     const worldRef = JSON.parse(envelope.stdout.toString()).scope.world_ref as string;
     const uid = process.getuid!();
-    await writeFile(join(root, "policy.yaml"), SETTLEMENT_POLICY);
+    await writeFile(join(root, "policy.yaml"), options.policy ?? SETTLEMENT_POLICY);
     await writeFile(join(root, "server.yaml"), JSON.stringify({
       socket_path: socket,
       root,
