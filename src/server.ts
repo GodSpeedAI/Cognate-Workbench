@@ -30,6 +30,8 @@ import { authorityGrantsComponent, classifyCapabilityStore, seedOperatorRootGran
 import { capabilityBundlesComponent } from "./capabilities/capabilityBundles.ts";
 import { capabilityRuntimeComponent, type CapabilityRuntimeHooks } from "./capabilities/capabilityRuntime.ts";
 import { SafeModeController } from "./workbench/safeMode.ts";
+import { loopbackRefusal } from "./loopbackGuard.ts";
+import { SAFE_MODE_AUDIT_FILE, replaySafeModeIntents } from "./workbench/outerSafeMode.ts";
 import { createMcpSupervisor, reconcileAfterIndex, type McpSupervisor } from "./capabilities/mcpManage.ts";
 import { acquireLongLeaseSlot, releaseAllLongLeaseSlots, releaseLongLeaseSlot } from "./capabilities/aggregateContainment.ts";
 import type { PostureRecord } from "./capabilities/execSpawn.ts";
@@ -172,26 +174,9 @@ export function parseRunOwnershipMode(raw: string | undefined): "single-process"
   throw new Error("COGNATE_RUN_OWNERSHIP must be 'single-process' or 'multi-process'");
 }
 
-const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "localhost", "[::1]"]);
-
-/** The server binds loopback only, but a browser page whose name DNS-rebinds to 127.0.0.1 is
- *  same-origin with it, and the UI bundle carries the operator session. The Host header (and
- *  Origin, when a browser sends one) is the only signal of that, so any non-loopback name is
- *  refused before routing. Ports are not compared, so local port forwards keep working. */
-export function loopbackRefusal(headers: Headers): { status: number; reason: string } | undefined {
-  const hostname = (value: string): string | undefined => {
-    try { return new URL(value).hostname.toLowerCase(); } catch { return undefined; }
-  };
-  const host = headers.get("host");
-  const h = host === null ? undefined : hostname(`http://${host}`);
-  if (h === undefined || !LOOPBACK_HOSTNAMES.has(h)) return { status: 421, reason: "misdirected request: non-loopback Host" };
-  const origin = headers.get("origin");
-  if (origin !== null) {
-    const o = hostname(origin);
-    if (o === undefined || !LOOPBACK_HOSTNAMES.has(o)) return { status: 403, reason: "forbidden: non-loopback Origin" };
-  }
-  return undefined;
-}
+// #147 slice 2: `loopbackRefusal` is defined in `./loopbackGuard.ts` (shared verbatim with the
+// outer safe-mode shell) and re-exported below for the existing importers (`test/J-AUTH-REBIND`).
+export { loopbackRefusal };
 
 /** T8 (J-AUTH-SESSION): the dev authenticator is opt-in and loud. Any value other than an explicit
  *  "1" keeps the production posture (durable sessions only). */
@@ -2358,6 +2343,22 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     await safeMode.bootReady();
   } catch (error) {
     console.warn(`[cognate-workbench] safemode: boot_ready write failed (${error instanceof Error ? error.message : String(error)}); this boot stays counted as not-ready`);
+  }
+
+  // #147 slice 2 (R4): drain repair intents queued by the outer safe-mode shell while this home
+  // last failed to boot. The service published long before listen (`serviceRef.current` above) and
+  // Experts are seeded, so intents replay through the NORMAL governed invoke path as the operator,
+  // idempotencyKey = journal entry id; secret declarations surface as needs-operator without
+  // executing. Outcomes append as separate journal lines (intents immutable). A replay failure
+  // never blocks boot: the outcome line records it and the next boot retries with the same key.
+  try {
+    const replay = await replaySafeModeIntents(home, async (kind, payload, idempotencyKey) =>
+      governedService.invoke(LOCAL_OPERATOR, { capability: kind, input: payload as unknown as Json, idempotencyKey }));
+    if (replay.replayed > 0 || replay.refused > 0 || replay.needsOperator > 0 || replay.malformed > 0) {
+      console.warn(`[cognate-workbench] outer safe mode: replayed ${replay.replayed} queued intent(s), refused ${replay.refused}, ${replay.needsOperator} need operator completion online, ${replay.malformed} malformed journal line(s) skipped (see ${SAFE_MODE_AUDIT_FILE} in the data home)`);
+    }
+  } catch (error) {
+    console.warn(`[cognate-workbench] outer safe mode: journal replay failed (${error instanceof Error ? error.message : String(error)}); boot continues, queued intents retry on the next boot`);
   }
 
   return {

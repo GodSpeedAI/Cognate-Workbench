@@ -13,6 +13,7 @@ import { detectLegacyPg0, isPg0OptIn, setBundledDatabaseUrl, sqlitePathFor } fro
 import { describeSecretBackend } from "./secrets.ts";
 import { parseDevAuth, parsePublicBasePath, PUBLIC_BASE_PATH_ENV, startServer } from "./server.ts";
 import { EXECUTION_POSTURE_ENV } from "./executionPosture.ts";
+import { recordSafeModeBootFailure, startOuterSafeModeShell } from "./workbench/outerSafeMode.ts";
 import { findAppBrowser, launchAppWindow, openDefaultBrowser } from "./desktopWindow.ts";
 import packageJson from "../package.json";
 
@@ -104,7 +105,7 @@ async function assertPortFree(port: number): Promise<void> {
 
 interface Running { readonly url: string; readonly shutdown: (signal: string) => Promise<void> }
 
-async function start(): Promise<Running> {
+export async function start(): Promise<Running> {
   const pg0OptIn = isPg0OptIn(process.env);
   // Packaged pg0 is used only when explicitly opted in and no external PostgreSQL URL is set.
   if (packaged && pg0OptIn) process.env.COGNATE_PG0_BIN ??= pg0Path();
@@ -137,8 +138,33 @@ async function start(): Promise<Running> {
     }
     app = await startServer({ port, home });
   } catch (error) {
-    await releaseLock();
-    throw error;
+    const message = error instanceof Error ? error.message : String(error);
+    // An occupied port is not a store failure: another service (or a live Workbench) owns it, and
+    // the historical refusal/exit stands. Every other start failure — store-open, createRuntime,
+    // bundled-database prep — falls back (#147 slice 2, R1/R3/R5) to the outer safe-mode shell:
+    // loopback diagnostics + the repair-intent journal ONLY, never a capability execution. The
+    // home lock stays held (one live owner per home, shell included) until the shell stops.
+    if (/already in use|EADDRINUSE/.test(message)) {
+      await releaseLock();
+      throw error;
+    }
+    console.warn(`[cognate-workbench] start failed (${message}); serving the outer safe-mode diagnostics shell instead of exiting`);
+    const counter = await recordSafeModeBootFailure(home, message).catch((counterError: unknown) => {
+      console.warn(`[cognate-workbench] outer safe mode: crash-counter write failed (${counterError instanceof Error ? counterError.message : String(counterError)}); the shell still serves`);
+      return undefined;
+    });
+    const shell = await startOuterSafeModeShell({ home, port, failure: message, collectChecks: collectDoctorChecks });
+    console.warn(`[cognate-workbench] outer safe mode: diagnostics + intent queue at ${shell.url} (failed boot #${counter?.count ?? "?"} in ${home}; queued intents replay on the next successful boot)`);
+    let shellClosing: Promise<void> | undefined;
+    const shellShutdown = (signal: string): Promise<void> => shellClosing ??= (async () => {
+      console.log(`[cognate-workbench] ${signal}: closing the outer safe-mode shell`);
+      await shell.stop();
+      await releaseLock();
+      console.log(`[cognate-workbench] ${signal}: data-home lock released; exiting`);
+    })();
+    process.once("SIGTERM", () => void shellShutdown("SIGTERM"));
+    process.once("SIGINT", () => void shellShutdown("SIGINT"));
+    return { url: shell.url, shutdown: shellShutdown };
   }
 
   // A clean shutdown closes the application first, then stops the bundled database this home owns.
@@ -257,7 +283,9 @@ function redact(url: string): string {
   return url.replace(/\/\/([^:/@]+):[^@]*@/, "//$1:***@");
 }
 
-async function doctor(): Promise<number> {
+/** The doctor checks as data (#147 slice 2): `doctor` prints them; the outer safe-mode shell
+ *  renders the same list on its diagnostics page. Read-only, never prints a credential. */
+async function collectDoctorChecks(): Promise<Check[]> {
   const checks: Check[] = [];
   const add = (label: string, value: string, ok = true) => checks.push({ label, value, ok });
   const release = await manifest();
@@ -364,6 +392,11 @@ async function doctor(): Promise<number> {
     add("secret storage", error instanceof Error ? error.message : String(error), false);
   }
 
+  return checks;
+}
+
+async function doctor(): Promise<number> {
+  const checks = await collectDoctorChecks();
   const width = Math.max(...checks.map((c) => c.label.length));
   for (const check of checks) console.log(`${check.ok ? "  ok " : "  FAIL"} ${check.label.padEnd(width)}  ${check.value}`);
   const failed = checks.filter((c) => !c.ok).length;
@@ -380,7 +413,8 @@ async function run(bin: string, args: readonly string[]): Promise<string> {
 const USAGE = `cognate-workbench — Cognate Workbench local application
 
 Usage:
-  cognate-workbench [start]     start the Workbench server (default)
+  cognate-workbench [start]     start the Workbench server (default); if the store cannot open, serves the
+                                loopback outer safe-mode diagnostics + repair-intent queue instead of exiting
   cognate-workbench launch      start (or reuse) the Workbench in its own app window; closing the window quits
                                 (COGNATE_NO_WINDOW=1: like start; COGNATE_APP_BROWSER=<path>: choose the browser)
   cognate-workbench stop        ask the running Workbench for this data home to stop (forceful on Windows)
