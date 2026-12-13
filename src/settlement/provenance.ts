@@ -10,7 +10,7 @@
 // Absence reads as local/null, never as governed: a record that never declared a scope must not be
 // promoted by omission, so historical records keep the weaker standing their fields support.
 
-import { interpretReceipt } from "./receiptRelay.ts";
+import { interpretReceipt } from "./receiptInterpret.ts";
 
 export type SettlementScope = "local" | "governed";
 

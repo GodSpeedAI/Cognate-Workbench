@@ -90,3 +90,14 @@ describe("RealityTrace ingestion of a receipt observation (#117)", () => {
     }
   });
 });
+
+describe("browser-bundle boundary (#117)", () => {
+  test("provenance and receiptInterpret import nothing from node, the runtime or the DB", async () => {
+    const { readFile } = await import("node:fs/promises");
+    for (const file of ["../src/settlement/provenance.ts", "../src/settlement/receiptInterpret.ts"]) {
+      const source = await readFile(new URL(file, import.meta.url), "utf8");
+      const specs = [...source.matchAll(/^\s*(?:import|export)\b[^"']*?from\s+["']([^"']+)["']/gm)].map((m) => m[1]!);
+      for (const spec of specs) expect(spec, `${file} imports ${spec}`).toMatch(/^\.\/(receiptInterpret|provenance)\.ts$/);
+    }
+  });
+});
