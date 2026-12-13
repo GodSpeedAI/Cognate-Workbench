@@ -235,19 +235,26 @@ describe("affordance field", () => {
 describe("case, reality and settlement", () => {
   const crit = freezeCriterion(spec);
   const ctx = { operations: ops, facts };
+  const candidate = (position: number, hash: string, criterion = crit) => {
+    const manifest = worldManifest({ ...base, files: { "a.ts": hash }, criterionHash: criterion.criterionHash });
+    return ev(position, WORLD_EVENTS.candidate, { candidateHash: worldHash(manifest), parentWorldHash: s0, manifest, caseId: "k" });
+  };
+  const initial = candidate(4, "h2");
+  const initialHash = String(initial.payload.candidateHash);
   const E = [
     ev(1, CASE_EVENTS.opened, { caseId: "k", desiredOutcome: "clean rebuild without losing uncommitted work", unknowns: ["CI parity"] }),
     ev(2, WORLD_EVENTS.baseline, { worldHash: s0, caseId: "k" }),
     ev(3, CASE_EVENTS.criterion, { caseId: "k", criterion: crit }),
-    ev(4, WORLD_EVENTS.candidate, { candidateHash: c1, parentWorldHash: s0, caseId: "k" }),
+    initial,
   ];
-  const v = (position: number, checkId: string, passed: boolean, candidateHash = c1) => ev(position, CASE_EVENTS.verification, { caseId: "k", checkId, passed, criterionHash: crit.criterionHash, candidateHash });
+  const v = (position: number, checkId: string, passed: boolean, candidateHash = initialHash) => ev(position, CASE_EVENTS.verification, { caseId: "k", checkId, passed, criterionHash: crit.criterionHash, candidateHash });
   test("failure becomes the material deviation; repair makes settlement reachable, not settled", () => {
     const failing = deriveCase("k", [...E, v(5, "unit", true), v(6, "integration", false)], ctx);
     expect(failing.materialDeviation).toMatch(/1 required check failed: integration/);
     expect(failing.settlementReachable).toBe(false);
-    const c2 = worldHash(worldManifest({ ...base, files: { "a.ts": "h3" } }));
-    const repaired = deriveCase("k", [...E, v(5, "unit", true), v(6, "integration", false), ev(7, WORLD_EVENTS.candidate, { candidateHash: c2, parentWorldHash: s0, caseId: "k" }), v(8, "unit", true, c2), v(9, "integration", true, c2)], ctx);
+    const next = candidate(7, "h3");
+    const c2 = String(next.payload.candidateHash);
+    const repaired = deriveCase("k", [...E, v(5, "unit", true), v(6, "integration", false), next, v(8, "unit", true, c2), v(9, "integration", true, c2)], ctx);
     expect(repaired.candidateWorldHash).toBe(c2);
     expect(repaired.settlementReachable).toBe(true);
     expect(repaired.currentState).toBe("candidate"); // reachable != settled
@@ -255,7 +262,8 @@ describe("case, reality and settlement", () => {
   });
   test("a green observer with a coverage gap is not settleable", () => {
     const gap = freezeCriterion({ ...spec, unobserved: ["guest path"] });
-    const k = deriveCase("k", [...E.slice(0, 2), ev(3, CASE_EVENTS.criterion, { caseId: "k", criterion: gap }), E[3]!, ...["unit", "integration"].map((id, i) => ev(5 + i, CASE_EVENTS.verification, { caseId: "k", checkId: id, passed: true, criterionHash: gap.criterionHash, candidateHash: c1 }))], ctx);
+    const subject = candidate(4, "h2", gap);
+    const k = deriveCase("k", [...E.slice(0, 2), ev(3, CASE_EVENTS.criterion, { caseId: "k", criterion: gap }), subject, ...["unit", "integration"].map((id, i) => ev(5 + i, CASE_EVENTS.verification, { caseId: "k", checkId: id, passed: true, criterionHash: gap.criterionHash, candidateHash: subject.payload.candidateHash }))], ctx);
     expect(k.observation?.allRequiredPassed).toBe(true);
     expect(k.settlementReachable).toBe(false);
     expect(k.materialDeviation).toMatch(/observer gap: guest path/);

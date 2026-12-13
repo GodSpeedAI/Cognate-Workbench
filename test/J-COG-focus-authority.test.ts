@@ -20,7 +20,7 @@ const SYSTEM = { actor: { id: "system", kind: "system" as const }, tenant: "loca
 
 const FOCUS_CAPABILITIES = [
   "ui.focus.publish", "ui.context", "ui.request", "ui.pending",
-  "case.open", "criterion.freeze", "world.freeze", "verification.run", "world.settle",
+  "case.open", "criterion.freeze", "world.freeze", "verification.run", "world.settle", "affordance.field",
   "filesystem.resolve", "filesystem.readText", "filesystem.list", "process.exec",
 ];
 
@@ -77,6 +77,13 @@ describe("J-COG-focus-authority", () => {
         return (await context.invoke("ui.request", { op: "focus", ref: "evidence:7" })) as Json;
       },
     };
+    const inspectingAgent: AgentDefinition = {
+      id: "test.affordance-inspector",
+      version: "1.0.0",
+      async run(_input, context) {
+        return await context.invoke("affordance.field", { caseId: "C1", directOperator: true }) as Json;
+      },
+    };
     let runtime: Runtime | undefined;
     const component = cognitiveComponent({
       getService: () => {
@@ -90,7 +97,7 @@ describe("J-COG-focus-authority", () => {
       store: ":memory:",
       policy: allowCapabilities("focus-authority-test", FOCUS_CAPABILITIES),
       actions: { authorize: () => ({ allow: true, reason: "test" }) },
-      agents: [proposingAgent, agentCognitiveAgent],
+      agents: [proposingAgent, inspectingAgent, agentCognitiveAgent],
       components: [stubDependencies(), component],
     });
 
@@ -146,6 +153,15 @@ describe("J-COG-focus-authority", () => {
       const base = (await invoke(runtime, OPERATOR, "world.freeze", { caseId: "C1", kind: "baseline", worldId: "local", root: "/tmp/x", criterionHash })) as { worldHash: string };
       const cand = (await invoke(runtime, OPERATOR, "world.freeze", { caseId: "C1", kind: "candidate", worldId: "local", root: "/tmp/x", parentWorldHash: base.worldHash, criterionHash })) as { worldHash: string };
       await invoke(runtime, OPERATOR, "verification.run", { caseId: "C1", worldId: "local", root: "/tmp/x", candidateHash: cand.worldHash, checks: [{ id: "unit", argv: ["true"] }] });
+      // A user-started run inherits a user actor but cannot take the operator's role.
+      const inspection = await runtime.service.startRun(OPERATOR, { agent: inspectingAgent.id, input: {}, idempotencyKey: randomUUID() });
+      await waitDone(runtime, inspection.runId);
+      const { output } = await runtime.service.getRun(OPERATOR, { runId: inspection.runId });
+      const agentField = await invoke(runtime, AGENT, "affordance.field", { caseId: "C1", directOperator: true }) as any;
+      expect(output).toEqual(agentField);
+      expect(agentField.blocked.find((b: any) => b.id === "settle").blockedBy).toContain("human-authority-required");
+      await expect(invoke(runtime, AGENT, "world.settle", { caseId: "C1", candidateHash: cand.worldHash })).rejects.toThrow(/not-human-authority/);
+      expect((await invoke(runtime, OPERATOR, "affordance.field", { caseId: "C1" }) as any).primary).toBe("settle");
       await invoke(runtime, OPERATOR, "world.settle", { caseId: "C1", candidateHash: cand.worldHash });
       expect(await focused()).toBe("evidence:5");
     } finally {

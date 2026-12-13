@@ -42,7 +42,7 @@ import { acceptMethod, recommendFromRounds } from "../cognitive/method.ts";
 import { contextOf, createFocusStore, parseRef, envelopeFor, authenticatedFocusActor, type FocusContext, type FocusActor, type FocusProposal, type SemanticOp } from "../cognitive/focus.ts";
 import { HUMAN_SETTLE_ACT, LOCAL_LABEL_ONLY, LOCAL_SETTLEMENT, governedSettlement } from "../settlement/provenance.ts";
 import { writerStateAsOf } from "../settlement/writer.ts";
-import { requireOperator } from "../workbench/operatorGuard.ts";
+import { isDirectOperator, requireOperator } from "../workbench/operatorGuard.ts";
 
 const IGNORED = new Set([".git", "node_modules"]);
 
@@ -51,7 +51,7 @@ export const CASE_OPERATIONS: readonly PossibleOperation[] = [
   { id: "propose-change", label: "Propose change in a candidate world", purpose: "produce a candidate", advances: "the desired outcome", capability: "tool.edit", produces: ["candidate.exists"], requires: ["baseline.frozen"], priority: 3 },
   { id: "run-verification", label: "Run frozen checks", purpose: "behavioral evidence", advances: "verification", capability: "tool.bash", requires: ["candidate.exists", "criterion.frozen"], produces: ["verification.ran"], priority: 5 },
   { id: "inspect-failure", label: "Inspect first failing check", purpose: "locate the material deviation", advances: "repair", capability: "tool.read", requires: ["verification.failed"], priority: 6 },
-  { id: "settle", label: "Settle candidate", purpose: "promote candidate to the settled world", advances: "settlement", requires: ["verification.passed"], authority: "human" },
+  { id: "settle", label: "Settle candidate", purpose: "promote candidate to the settled world", advances: "settlement", requires: ["verification.passed", "settlement.reachable", "candidate.current", "writer.legacy", "evidence.recorded"], authority: "human" },
 ];
 
 /**
@@ -144,10 +144,16 @@ export function cognitiveComponent(options: CognitiveOptions): Component {
   }
   async function events(caller: Caller): Promise<CaseEvent[]> {
     const out: CaseEvent[] = [];
-    for await (const e of options.getService().events(caller, {})) out.push({ position: e.position, eventType: e.eventType, payload: (e.payload ?? {}) as Record<string, unknown> });
+    for await (const e of options.getService().events(caller, {})) out.push({ position: e.position, eventType: e.eventType, metadata: e.metadata, payload: (e.payload ?? {}) as Record<string, unknown> });
     return out;
   }
   const callerOf = (ctx: HandlerContext): Caller => ({ actor: ctx.actor, tenant: ctx.tenant });
+  // Provider resolution alone cannot establish policy, lease or payment eligibility.
+  // Neither read capability accepts authority facts from its caller.
+  const caseContext = (ctx: HandlerContext) => ({
+    operations: CASE_OPERATIONS,
+    facts: { availableCapabilities: null, directOperator: isDirectOperator(ctx), recoveryAvailable: true, observerAvailable: true },
+  });
 
   return {
     id: "cognitive:capabilities",
@@ -284,7 +290,7 @@ export function cognitiveComponent(options: CognitiveOptions): Component {
         return { observed: true, candidateHash: hash, healthy, facts: facts as unknown as Json };
       }));
 
-      fiber.provide(contract("affordance.field"), withCtx(async (i: { caseId: string; operation?: string; availableCapabilities?: string[] }, ctx) => {
+      fiber.provide(contract("affordance.field"), withCtx(async (i: { caseId: string; operation?: string }, ctx) => {
         // Read-only: the Case's current/blocked moves, resolved by the one existing resolver
         // (`resolveAffordances` via `deriveCase`) over the bounded `CASE_OPERATIONS` catalogue. The
         // optional single `operation` names one catalogue move the caller wants evaluated; an
@@ -292,11 +298,8 @@ export function cognitiveComponent(options: CognitiveOptions): Component {
         // reachable. There is no caller-supplied operation list and no second catalogue.
         const evs = await events(callerOf(ctx));
         if (!evs.some((e) => e.eventType === CASE_EVENTS.opened && e.payload.caseId === i.caseId)) throw new Error(`affordance.field: unknown case ${i.caseId}`);
-        const projection = deriveCase(i.caseId, evs, {
-          operations: CASE_OPERATIONS,
-          facts: { availableCapabilities: new Set(i.availableCapabilities ?? ["tool.edit", "tool.bash", "tool.read"]), recoveryAvailable: true, observerAvailable: true },
-        });
-        if (i.operation) {
+        const projection = deriveCase(i.caseId, evs, caseContext(ctx));
+        if (i.operation !== undefined) {
           const op = CASE_OPERATIONS.find((o) => o.id === i.operation);
           if (!op) throw new Error(`affordance.field: unknown operation ${i.operation}`);
           const criterionApplies = projection.settlementConditions.find((c) => c.id === "criterion")?.satisfied === true;
@@ -305,21 +308,21 @@ export function cognitiveComponent(options: CognitiveOptions): Component {
         return projection.field as unknown as Json;
       }));
 
-      fiber.provide(contract("case.derive"), withCtx(async (i: { caseId: string; availableCapabilities?: string[] }, ctx) => {
+      fiber.provide(contract("case.derive"), withCtx(async (i: { caseId: string }, ctx) => {
         const evs = await events(callerOf(ctx));
         const projection: CaseProjection = deriveCase(i.caseId, evs, {
-          operations: CASE_OPERATIONS,
-          facts: { availableCapabilities: new Set(i.availableCapabilities ?? ["tool.edit", "tool.bash", "tool.read"]), recoveryAvailable: true, observerAvailable: true },
+          ...caseContext(ctx),
           optional: [{ id: "fresh-context-critic", label: "Fresh-context critic", payment: "unknown" }],
         });
         const recs = evs.filter((e) => e.eventType === "method.recommended").map((e) => e.payload);
         const accepted = new Set(evs.filter((e) => e.eventType === "method.accepted").map((e) => e.payload.recommendationId));
         const search = foldSearch(roundsOf(evs, i.caseId));
+        const evidence = new Set(projection.evidencePositions);
         const lineage = foldLineage(evs);
         return {
           case: projection as unknown as Json,
           reality: reality(evs) as unknown as Json,
-          evidence: evs.filter((e) => e.eventType === CASE_EVENTS.verification && e.payload.caseId === i.caseId && e.payload.candidateHash === projection.candidateWorldHash).map((e) => ({ position: e.position, checkId: String(e.payload.checkId), passed: e.payload.passed === true })) as unknown as Json,
+          evidence: evs.filter((e) => evidence.has(e.position)).map((e) => ({ position: e.position, checkId: String(e.payload.checkId), passed: e.payload.passed === true })) as unknown as Json,
           search: { rounds: search.rounds.map((r) => ({ roundId: r.roundId, candidateWorldHash: r.candidateWorldHash ?? null, result: r.result, decision: r.decision, qualification: roundQualificationOf(r), status: r.status ?? "completed", attempts: r.attempts?.length ?? 0, ...(r.score === undefined ? {} : { score: r.score }) })), best: (search.bestRound?.candidateWorldHash ?? null) as Json, criterionHash: (projection.criterionHash ?? null) as Json, comparison: (comparisonProjection(comparisonOf(evs, i.caseId)) ?? null) as Json } as unknown as Json,
           method: { activeMethodHash: activeMethod(evs), recommendations: recs.filter((r) => !accepted.has(r.id)) } as unknown as Json,
           settledHead: (lineage.settledHead ?? null) as Json,
@@ -373,7 +376,7 @@ export function cognitiveComponent(options: CognitiveOptions): Component {
         return { settled: i.candidateHash };
       }));
 
-      const focusEnv = async (ctx: HandlerContext) => ({ events: await events(callerOf(ctx)), caseContext: { operations: CASE_OPERATIONS, facts: { availableCapabilities: new Set(["tool.edit", "tool.bash", "tool.read"]), recoveryAvailable: true, observerAvailable: true } } });
+      const focusEnv = async (ctx: HandlerContext) => ({ events: await events(callerOf(ctx)), caseContext: caseContext(ctx) });
 
       // Operator attention (Q10/Q31). Only the operator's own act moves focus; an agent or
       // page-mediated principal may propose one. The guard is the same identity boundary approvals

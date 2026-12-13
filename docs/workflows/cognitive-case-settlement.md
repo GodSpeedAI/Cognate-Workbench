@@ -34,7 +34,8 @@ against the frozen criterion, and settle it with a human decision.
    - no enclosing run (`ctx.runId` must be absent, or it throws),
    - reachable mandatory conditions,
    - a current parent (a stale parent is detected),
-   - recorded evidence.
+   - evidence from checks recorded after this candidate was frozen, under its active criterion,
+   - a legacy local writer. A converged or paused workspace has retired local promotion.
 
 ## What the settled world means
 
@@ -49,18 +50,31 @@ manifest includes them.
 
 ## The affordance field
 
-At each point, `resolveAffordances` returns what is available *now* and what is blocked. The
-built-in ladder:
+The read-only `affordance.field` and the field inside `case.derive` use the same
+`deriveCase` and `resolveAffordances` projection. The catalogue is fixed.
+`affordance.field` refuses an unknown Case or operation. Naming an evaluated
+move requires an intact frozen criterion that applies to the candidate.
 
 | Operation | Advances | Requires |
 |---|---|---|
-| … | … | `candidate.exists`, `criterion.frozen` |
-| verification | verification | a capability and budget |
-| inspect the first failing check | repair | `verification.failed` |
-| settle | settlement | `verification.passed`, **human authority** |
+| `propose-change` | Candidate | Frozen baseline and eligible `tool.edit` |
+| `run-verification` | Evidence | Candidate, applicable criterion and eligible `tool.bash` |
+| `inspect-failure` | Repair | Recorded failure under that criterion and eligible `tool.read` |
+| `settle` | Local Candidate Promotion | Direct human operator outside a run, complete closure conditions, current parent, legacy writer and matching evidence |
 
-Only settlement carries `authority: "human"`. At most one `successor` is shown per affordance, and
-payment is omitted rather than zeroed when unknown.
+A local promotion is a human decision. The operator must still invoke
+`world.settle`, which checks the workspace, authority and current evidence again.
+The resulting `world.settled` record remains local and carries no SEA-Forge receipt.
+
+The installed Cognate API can resolve a provider but has no read-only preview
+of governed tool eligibility and payment for the caller. Tool moves therefore
+report `capability-eligibility-unverified:<capability>`. Supplying a capability
+list, a budget or an operator claim in either read request cannot clear a block.
+An upstream preview must establish the policy decision, lease and applicable
+payment for the specific caller and operation before tool moves can be current.
+For a priced operation the resolver requires a finite estimate with a basis and
+a sufficient verified budget in the same unit. The current catalogue supplies
+no price estimates. Unknown payment is never displayed as zero.
 
 ## Bounded search
 

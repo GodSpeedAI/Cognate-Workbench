@@ -22,11 +22,13 @@ export interface PossibleOperation {
 }
 export interface Facts {
   readonly holds: ReadonlySet<string>;
-  /** Capabilities with an eligible provider and a lease that policy allows. */
-  readonly availableCapabilities: ReadonlySet<string>;
+  /** Verified capabilities with an eligible provider and policy-allowed lease; null means unknown. */
+  readonly availableCapabilities: ReadonlySet<string> | null;
+  /** Authenticated human outside a run, never an approval supplied by the caller. */
+  readonly directOperator?: boolean;
   readonly recoveryAvailable: boolean;
   readonly observerAvailable: boolean;
-  readonly budgetRemaining?: number;
+  readonly budgetRemaining?: { readonly unit: string; readonly amount: number };
 }
 export interface Affordance extends PossibleOperation {
   readonly whyNow: string;
@@ -52,10 +54,19 @@ export function resolveAffordances(ops: readonly PossibleOperation[], facts: Fac
   const reasons = (op: PossibleOperation): string[] => {
     const r: string[] = [];
     for (const k of op.requires ?? []) if (!facts.holds.has(k)) r.push(`missing:${k}`);
-    if (op.capability && !facts.availableCapabilities.has(op.capability)) r.push(`capability-unavailable:${op.capability}`);
+    if (op.capability && facts.availableCapabilities === null) r.push(`capability-eligibility-unverified:${op.capability}`);
+    else if (op.capability && !facts.availableCapabilities?.has(op.capability)) r.push(`capability-unavailable:${op.capability}`);
+    if (op.authority === "human" && !facts.directOperator) r.push("human-authority-required");
     if (op.recovery === "required" && !facts.recoveryAvailable) r.push("recovery-unavailable");
     if (op.needsObserver && !facts.observerAvailable) r.push("observer-unavailable");
-    if (op.payment && facts.budgetRemaining !== undefined && op.payment.estimate > facts.budgetRemaining) r.push("unaffordable");
+    if (op.payment) {
+      const budget = facts.budgetRemaining;
+      const { unit, estimate, basis } = op.payment;
+      if (!budget || !unit.trim() || !basis.trim() || budget.unit !== unit ||
+          !Number.isFinite(budget.amount) || budget.amount < 0 || !Number.isFinite(estimate) || estimate < 0) {
+        r.push("payment-unverified");
+      } else if (estimate > budget.amount) r.push("unaffordable");
+    }
     return r;
   };
   const sorted = [...ops].sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0) || (a.id < b.id ? -1 : 1));
