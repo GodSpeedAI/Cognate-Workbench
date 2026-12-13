@@ -467,6 +467,22 @@ test("status reader (slice 3): governance mode, shell state, queued/outcome coun
   });
 }, 30000);
 
+test("status reader (review): a present-but-unreadable counter surfaces unavailable, an absent counter does not", async () => {
+  await withTempHome(async (home) => {
+    // Absent counter: normal status, no unavailable flag.
+    const absent = await readOuterSafeModeStatus(home, { governanceMode: "off", outerShell: "inactive" });
+    expect(absent.crashCounter).toBeNull();
+    expect(absent.unavailable).toBeUndefined();
+    // Present but unreadable (a directory where the file belongs): status must not
+    // silently report "no counter" — it routes to the unavailable response.
+    const { mkdirSync } = await import("node:fs");
+    mkdirSync(join(home, "safe-mode-counter.json"));
+    const broken = await readOuterSafeModeStatus(home, { governanceMode: "off", outerShell: "inactive" });
+    expect(broken.unavailable).toBe(true);
+    expect(broken.crashCounter).toBeNull();
+  });
+}, 30000);
+
 test("shell (slice 3): /status and the diagnostics page report governance mode, counts and the typed refusal shape without secrets; unknown POST refuses typed and journals nothing", async () => {
   await withTempHome(async (home) => {
     const shell = await startOuterSafeModeShell({

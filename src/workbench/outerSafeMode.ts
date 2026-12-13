@@ -230,7 +230,7 @@ export async function readOuterSafeModeStatus(
       queuedIntents: outcomes.queued,
       outcomes,
       malformedLines: journal.malformed.length,
-      crashCounter: await readSafeModeCounter(home),
+      crashCounter: await readSafeModeCounterForStatus(home),
       refusal,
     };
   } catch {
@@ -439,6 +439,20 @@ const asCounter = (value: unknown): SafeModeCrashCounter | undefined => {
     last_failure: failure,
   };
 };
+
+/**
+ * Status-path counter read: absent file is a valid null, but a PRESENT counter that cannot
+ * be read or interpreted throws — the status reader routes that to `unavailable` instead of
+ * silently reporting "no counter" (review fix; the writer path below keeps its tolerant
+ * malformed-resets-to-1 semantics via `readSafeModeCounter`).
+ */
+async function readSafeModeCounterForStatus(home: string): Promise<SafeModeCrashCounter | null> {
+  const path = safeModeCounterPath(home);
+  if (!existsSync(path)) return null;
+  const parsed = asCounter(JSON.parse(await readFile(path, "utf8")) as unknown);
+  if (parsed === undefined) throw new Error(`safe-mode counter at ${path} is malformed`);
+  return parsed;
+}
 
 /** The crash counter, or null when absent/malformed (diagnostic only — never throws). */
 export async function readSafeModeCounter(home: string): Promise<SafeModeCrashCounter | null> {
