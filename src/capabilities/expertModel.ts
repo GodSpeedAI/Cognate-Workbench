@@ -14,7 +14,8 @@ import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { buildProvider, type ModelConfig } from "../components/providerRegistry.ts";
 import type { SecretStore } from "../secrets.ts";
 import { enforceExpertBudget, estimateRequestTokens, modelAccounting, priorModelConsumption, type ExpertModelBudget, type ModelAccounting } from "../experts/economics.ts";
-import { readSpendingCeilings, reserveModelCall, settleModelCall, type BillingPrices } from "../experts/billing.ts";
+import { bookedCostUsd, gauntletBookedForAssignment, readBillingState, readSpendingCeilings, reservationBookedTokens, reserveModelCall, settleModelCall, type BillingPrices } from "../experts/billing.ts";
+import { parentAdmissionKey, withAdmissionFence } from "./admissionFence.ts";
 import { tokenizerForRoute } from "../experts/tokenizer.ts";
 import type { StoredEvent } from "@godspeedai/cognate-events";
 
@@ -89,24 +90,62 @@ export function expertModelGenerateComponent(options: ExpertModelGenerateOptions
         const provider = createProvider(input.route, options.secrets);
         const tokenizer = await tokenizerForRoute(input.route.model, input.route.protocol);
         const events = await invocationEvents(service, caller, ctx.runId);
-        let request=input.request;
-        if(budget){
-          request=enforceExpertBudget(request,budget,provider.features.context_limit,priorModelConsumption(events,budget,tokenizer),tokenizer);
-        }
+        const runInput = run.input as { assignmentId?: string; attempt?: number };
+        const assignmentId = runInput.assignmentId ?? null;
+        const attempt = runInput.attempt ?? null;
+        const expertRunId = ctx.runId;
         // The durable pre-dispatch reservation. The invocation index keeps the id deterministic
         // across crash recovery, so a replayed attempt collides with its own interrupted
         // reservation and fails closed instead of double-dispatching.
         const invocationIndex = events.filter(event => event.eventType === "run.invocation" && event.metadata?.capability === "expert.model.generate").length;
         const reservationId = `${ctx.runId}:expert-model:${invocationIndex}`;
-        const inputTokens = estimateRequestTokens(request, tokenizer);
-        const reservedOutputTokens = request.maxTokens ?? budget?.maxOutputTokens ?? DEFAULT_RESERVED_OUTPUT_TOKENS;
-        const prices: BillingPrices | null = budget?.prices ?? null;
-        const runInput = run.input as { assignmentId?: string; attempt?: number };
-        const reservation = await reserveModelCall(service, caller, {
-          id: reservationId, kind: "expert-model", runId: ctx.runId, assignmentId: runInput.assignmentId ?? null,
-          attempt: runInput.attempt ?? null, sessionId: null, model: input.route.model,
-          inputTokens, reservedOutputTokens, prices,
-        }, await readSpendingCeilings(service, caller));
+        let request=input.request;
+        let inputTokens = 0;
+        let reservedOutputTokens = DEFAULT_RESERVED_OUTPUT_TOKENS;
+        let reservation!: Awaited<ReturnType<typeof reserveModelCall>>;
+        const admit = async (): Promise<void> => {
+          if(budget){
+            let prior = priorModelConsumption(events,budget,tokenizer);
+            // Thread 29: the same per-attempt admission also folds gauntlet bookings and
+            // in-flight (reserved, not yet invoked-event) model reservations for this
+            // Assignment attempt — settled model rows are already in `prior` via invocation
+            // events and are NOT counted again; only still-reserved rows are. The check and
+            // the reservation commit run inside the shared parent fence (released before the
+            // provider dispatch below), so a gauntlet claim cannot interleave between them.
+            if (assignmentId) {
+              const { state: billing } = await readBillingState(service, caller);
+              const gauntlet = gauntletBookedForAssignment(billing, assignmentId, expertRunId, attempt);
+              let inflightTokens = 0;
+              let inflightUsd = 0;
+              let inflightUnknown = false;
+              for (const row of Object.values(billing.reservations)) {
+                if (row.kind !== "expert-model" || row.status !== "reserved" || row.id === reservationId) continue;
+                if (row.assignmentId !== assignmentId) continue;
+                if (attempt !== null && row.attempt !== null && row.attempt !== attempt) continue;
+                inflightTokens += reservationBookedTokens(row);
+                const cost = bookedCostUsd(row);
+                if (cost === null) inflightUnknown = true;
+                else inflightUsd += cost;
+              }
+              const costUsd = prior.costUsd === null || gauntlet.unknown || inflightUnknown ? null : prior.costUsd + gauntlet.knownUsd + inflightUsd;
+              prior = { tokens: prior.tokens + gauntlet.tokens + inflightTokens, costUsd };
+            }
+            request=enforceExpertBudget(request,budget,provider.features.context_limit,prior,tokenizer);
+          }
+          inputTokens = estimateRequestTokens(request, tokenizer);
+          reservedOutputTokens = request.maxTokens ?? budget?.maxOutputTokens ?? DEFAULT_RESERVED_OUTPUT_TOKENS;
+          const prices: BillingPrices | null = budget?.prices ?? null;
+          reservation = await reserveModelCall(service, caller, {
+            id: reservationId, kind: "expert-model", runId: expertRunId, assignmentId, attempt,
+            sessionId: null, model: input.route.model,
+            inputTokens, reservedOutputTokens, prices,
+          }, await readSpendingCeilings(service, caller));
+        };
+        if (budget && assignmentId) {
+          await withAdmissionFence([parentAdmissionKey(assignmentId)], admit);
+        } else {
+          await admit();
+        }
         const bookedReservationId = reservation.id;
         const settleFrom = (response: ModelResponse) => {
           const reported = reportedUsageOf(response);

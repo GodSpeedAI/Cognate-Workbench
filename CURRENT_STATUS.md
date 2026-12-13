@@ -1,6 +1,6 @@
 # Current status
 
-**Status revision:** 119
+**Status revision:** 122
 
 **Stage:** SEA-Forge#147 slice 1: WB inner safe-mode production boot wiring (lane cwb-147, not pushed)
 
@@ -22,3 +22,9 @@
 
 - Coordinator: review and merge the lane; slice 2 (WB outer shell + journal) is the next #147 slice.
 - Slice 2 keeps the store-fold inner truth separate from the file crash-counter outer truth (R5); slice 1's boot_attempted/boot_ready events are the inner truth it builds beside, not on.
+
+**Evidence:**
+
+- src/server.ts (bootExtensionIds derivation from workbench projection bundle/ rows minus uninstalled; SafeModeController.boot at the former direct-construction site; bootReady awaited after Bun.serve)
+- test/J-CAP-safe-boot.test.ts (production two-crash quarantine test via startServer/bootApp)
+- local commits c135874 (test) + e62fa81 (feat) over 33c131a
