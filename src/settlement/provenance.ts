@@ -10,6 +10,8 @@
 // Absence reads as local/null, never as governed: a record that never declared a scope must not be
 // promoted by omission, so historical records keep the weaker standing their fields support.
 
+import { interpretReceipt } from "./receiptRelay.ts";
+
 export type SettlementScope = "local" | "governed";
 
 export interface SettlementProvenance {
@@ -50,3 +52,30 @@ export const LOCAL_LABEL_ONLY = { verdictAuthority: "local-label-only" } as cons
  * with promotion preserved.
  */
 export const HUMAN_SETTLE_ACT = { settlementAct: "human-world-settle" } as const;
+
+/**
+ * What a settlement record may be called (#117). One mechanism, so no reader decides on its own:
+ *   "local"   — a Candidate Promotion, or any record that never declared a governed scope.
+ *   "attempt" — governed, but without a peer-verified SEA receipt. A direct-socket `settle()` answer
+ *               (peerVerified:false), a refusal, a lost response, and every legacy governed record
+ *               (which carries no receiptProjection) are attempts and stay attempts through replay.
+ *   "receipt" — governed AND carries the relay path's allowlisted `receiptProjection`, re-verified
+ *               here against the record's own operation/world/decision/status/ledger fields. A final
+ *               receipt may be unsuccessful (`status:"rejected"`).
+ * Absent or mismatched provenance never upgrades a record.
+ */
+export type SettlementStanding = "local" | "attempt" | "receipt";
+
+export function settlementStanding(payload: unknown): SettlementStanding {
+  const p = (payload && typeof payload === "object" && !Array.isArray(payload) ? payload : {}) as Record<string, unknown>;
+  if (p.settlementScope !== "governed") return "local";
+  if ((p.status !== "settled" && p.status !== "rejected") || p.final !== true) return "attempt";
+  try {
+    const verified = interpretReceipt({ ok: true, receipt: p.receiptProjection }, {
+      operationId: String(p.operationId), worldRef: String(p.worldRef), decisionEnvelopeId: String(p.decisionEnvelopeId),
+    });
+    return verified.status === p.status && verified.ledgerEntry === p.receiptRef && verified.ledgerEntry === p.ledgerEntry ? "receipt" : "attempt";
+  } catch {
+    return "attempt";
+  }
+}
