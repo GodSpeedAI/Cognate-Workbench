@@ -20,6 +20,7 @@ import { materializeVersion, pruneVersions, scanBundle, versionDir, BUNDLE_LIMIT
 import { buildDescriptor, type BundleManifestData } from "./skillLoader.ts";
 import { HarnessPatchError, hasHarness, validateHarness } from "../workbench/harnessPatches.ts";
 import { ingestDirectorySource, type IngestedSource } from "../workbench/bundleSources.ts";
+import type { OuterSafeModeStatus } from "../workbench/outerSafeMode.ts";
 
 const registerSchema = {
   type: "object",
@@ -95,6 +96,11 @@ export interface CapabilityBundlesOptions {
   /** The shared runtime mutex: uninstall serializes with activation/deactivation/grant changes. */
   readonly mutex?: import("../workbench/runtimeMutex.ts").RuntimeMutex;
   readonly safeMode?: () => import("../workbench/safeMode.ts").SafeModeController;
+  /** Slice 3 (#147): when wired (production boot), `workbench.safemode.status` also reports the
+   *  inspectable offline-governance surface (governance mode + outer journal counts + refusal
+   *  shape, never payloads). Absent (isolated component tests), the status result is exactly
+   *  the pre-slice-3 `{safe, reason, canClear}` shape. */
+  readonly outerSafeModeStatus?: () => Promise<OuterSafeModeStatus>;
 }
 
 export function capabilityBundlesComponent(options: CapabilityBundlesOptions): Component {
@@ -127,7 +133,11 @@ export function capabilityBundlesComponent(options: CapabilityBundlesOptions): C
         const controller = options.safeMode?.();
         if (!controller) throw new Error("safe mode is unavailable");
         const { safe, reason } = controller.read();
-        return { safe, reason, canClear: isDirectOperator(ctx) };
+        const base = { safe, reason, canClear: isDirectOperator(ctx) };
+        if (!options.outerSafeModeStatus) return base;
+        const outer = await options.outerSafeModeStatus();
+        const { governanceMode, ...outerSafeMode } = outer;
+        return { ...base, governanceMode, outerSafeMode };
       });
       fiber.provide(contracts[3] as CapabilityContract, async (_raw: unknown, ctx: HandlerContext) => {
         await requireOperator(ctx, "workbench.safemode.clear", async () => {

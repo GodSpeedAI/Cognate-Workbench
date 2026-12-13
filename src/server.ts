@@ -31,7 +31,7 @@ import { capabilityBundlesComponent } from "./capabilities/capabilityBundles.ts"
 import { capabilityRuntimeComponent, type CapabilityRuntimeHooks } from "./capabilities/capabilityRuntime.ts";
 import { SafeModeController } from "./workbench/safeMode.ts";
 import { loopbackRefusal } from "./loopbackGuard.ts";
-import { SAFE_MODE_AUDIT_FILE, replaySafeModeIntents } from "./workbench/outerSafeMode.ts";
+import { SAFE_MODE_AUDIT_FILE, readOuterSafeModeStatus, replaySafeModeIntents, withOuterSafeModeAdmissionGate } from "./workbench/outerSafeMode.ts";
 import { createMcpSupervisor, reconcileAfterIndex, type McpSupervisor } from "./capabilities/mcpManage.ts";
 import { acquireLongLeaseSlot, releaseAllLongLeaseSlots, releaseLongLeaseSlot } from "./capabilities/aggregateContainment.ts";
 import type { PostureRecord } from "./capabilities/execSpawn.ts";
@@ -1735,6 +1735,10 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       }),
       capabilityBundlesComponent({
         safeMode: () => { if (!safeModeController) throw new Error("safe mode is not initialized"); return safeModeController; },
+        // #147 slice 3: the inspectable offline-governance surface on workbench.safemode.status.
+        // Reads the outer journal/counter files only (summaries, never payloads); the online
+        // server is never the outer shell, so outerShell is "inactive" here.
+        outerSafeModeStatus: () => readOuterSafeModeStatus(home, { governanceMode: externalAuthority ? "sea-forge" : "off", outerShell: "inactive" }),
         mutex: capabilityMutex,
         getService,
         lifecycleRecorder: () => capabilityRuntimeRecorder,
@@ -2352,8 +2356,14 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   // executing. Outcomes append as separate journal lines (intents immutable). A replay failure
   // never blocks boot: the outcome line records it and the next boot retries with the same key.
   try {
-    const replay = await replaySafeModeIntents(home, async (kind, payload, idempotencyKey) =>
+    // #147 slice 3: the boot-replay drain is an offline context, so its invoke is wrapped in the
+    // admission gate — a non-allowlisted kind (hand-edited journal) is refused typed before any
+    // capability is reached, regardless of governance mode. This wrapper exists ONLY here: the
+    // normal online invoke path (`governedService.invoke` via clients/Connect) is never wrapped,
+    // so online behaviour is byte-identical, governance off included (R3/R7).
+    const replayInvoke = withOuterSafeModeAdmissionGate(async (kind, payload, idempotencyKey) =>
       governedService.invoke(LOCAL_OPERATOR, { capability: kind, input: payload as unknown as Json, idempotencyKey }));
+    const replay = await replaySafeModeIntents(home, replayInvoke);
     if (replay.replayed > 0 || replay.refused > 0 || replay.needsOperator > 0 || replay.malformed > 0) {
       console.warn(`[cognate-workbench] outer safe mode: replayed ${replay.replayed} queued intent(s), refused ${replay.refused}, ${replay.needsOperator} need operator completion online, ${replay.malformed} malformed journal line(s) skipped (see ${SAFE_MODE_AUDIT_FILE} in the data home)`);
     }

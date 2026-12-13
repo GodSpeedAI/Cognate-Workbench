@@ -153,7 +153,7 @@ export async function start(): Promise<Running> {
       console.warn(`[cognate-workbench] outer safe mode: crash-counter write failed (${counterError instanceof Error ? counterError.message : String(counterError)}); the shell still serves`);
       return undefined;
     });
-    const shell = await startOuterSafeModeShell({ home, port, failure: message, collectChecks: collectDoctorChecks });
+    const shell = await startOuterSafeModeShell({ home, port, failure: message, governanceMode: process.env.COGNATE_GOVERNANCE === "sea-forge" ? "sea-forge" : "off", collectChecks: collectDoctorChecks });
     console.warn(`[cognate-workbench] outer safe mode: diagnostics + intent queue at ${shell.url} (failed boot #${counter?.count ?? "?"} in ${home}; queued intents replay on the next successful boot)`);
     let shellClosing: Promise<void> | undefined;
     const shellShutdown = (signal: string): Promise<void> => shellClosing ??= (async () => {
