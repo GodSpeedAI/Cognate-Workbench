@@ -203,6 +203,15 @@ const settlement = (over: Record<string, unknown> = {}, decisionOver: Record<str
   },
 });
 
+// #117: a governed settlement counts for the operation only with the relay path's verified receipt projection.
+const receiptFor = (op = "op-1"): Record<string, unknown> => {
+  const world = `world:workbench@sha256:${"a".repeat(64)}`;
+  return {
+    operationId: op, worldRef: world, decisionEnvelopeId: `env-authority_decision-${op}`, ledgerEntry: "ledger-receipt", receiptRef: "ledger-receipt",
+    receiptProjection: { representation: "verified_projection", operation_id: op, subject_refs: ["cognate", op], world_ref: world, authority_decision_ref: `env-authority_decision-${op}`, issuer: "sea-forge-authority", status: "settled", final: true, ledger_id: "cognate-authority", ledger_entry: "ledger-receipt", payload_hash: `sha256:${"b".repeat(64)}`, envelope_id: `env-settlement_packet-${op}-1` },
+  };
+};
+
 const criterionOf = (row: TaskOutcomeRow, id = "ac-1"): CriterionOutcome =>
   row.criteria.find((c) => c.criterionId === id) ?? (() => { throw new Error(`no criterion ${id} in ${JSON.stringify(row.criteria)}`); })();
 
@@ -228,7 +237,7 @@ describe("#217 rung walk: each rung from its required record, no-action task sta
     expect(s.task()!.rung).toBe("Observed");
     expect(criterionOf(s.task()!).rung).toBe("Observed");
 
-    await fold(s, [settlement()]);
+    await fold(s, [settlement(receiptFor())]);
     const settled = s.task()!;
     expect(settled.rung).toBe("Settled");
     expect(settled.exit).toBeUndefined();
@@ -473,7 +482,10 @@ describe("#217 historical local settlements keep their label (Q3/Q4)", () => {
         },
       },
     ]);
-    expect(s.operation("op-legacy-proof")).toMatchObject({ rung: "Settled", scope: "operation" });
+    // #117: a direct-socket governed record has no relay receipt: an attempt, never an operation Settled.
+    expect(s.operation("op-legacy-proof")).toMatchObject({ scope: "operation", receiptStanding: "attempt" });
+    expect(s.operation("op-legacy-proof")!.rung).not.toBe("Settled");
+    expect(s.operation("op-legacy-proof")!.settled).not.toBe(true);
     expect(criterionOf(s.task()!).settled).toBe(false);
     expect(s.task()!.rung).toBe("Attempted");
   });
@@ -897,7 +909,7 @@ describe("#217 CodeRabbit fixes: settlement dedupe + operation exits (302/669/67
       settlement({ status: "refused", final: false, criterionBasis: "local-refusal", criterionDecision: undefined, reason: "transport down" }),
     ]);
     expect(s.operation("op-1")!.exit).toMatchObject({ kind: "Inconclusive" });
-    await fold(s, [settlement()]);
+    await fold(s, [settlement(receiptFor())]);
     const op = s.operation("op-1")!;
     expect(op.exit).toBeUndefined();
     expect(op).toMatchObject({ settled: true, rung: "Settled" });

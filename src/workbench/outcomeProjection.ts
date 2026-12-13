@@ -17,6 +17,7 @@
 import type { Json } from "@godspeedai/cognate-events";
 import { readApprovedCriterionView, type ApprovedCriterionView } from "./criterion.ts";
 import { recordedEstablishmentDenies } from "./establishment.ts";
+import { settlementStanding, type SettlementStanding } from "../settlement/provenance.ts";
 
 /** The `task-outcomes` projection registration version (`src/projections/outcome.ts` reads it
  *  from here): pinned SemanticRefs minted over outcome material carry it as their
@@ -90,6 +91,8 @@ export interface OutcomeFact {
   readonly status?: string;
   readonly final?: boolean;
   readonly settlementScope?: string;
+  /** #117: local | attempt | receipt, computed once from the recorded payload (settlementStanding). */
+  readonly receiptStanding?: SettlementStanding;
   readonly criterionBasis?: string;
   readonly reasons?: readonly string[];
   readonly reason?: string;
@@ -280,6 +283,8 @@ export interface OperationOutcomeRow {
   readonly localLabel?: typeof LOCAL_SETTLEMENT_LABEL;
   readonly pendingApproval?: boolean;
   readonly settled?: boolean;
+  /** #117: standing of the latest governed settlement record: "attempt" (never counted as settled) or "receipt" (relay-verified). */
+  readonly receiptStanding?: "attempt" | "receipt";
   readonly historical: readonly OutcomeHistoricalFact[];
   readonly history: readonly OutcomeHistoryEntry[];
   readonly facts: readonly OutcomeFact[];
@@ -768,6 +773,12 @@ function deriveAttempt(facts: readonly OutcomeFact[]): { rung?: OutcomeRung; exi
   return { ...(rung ? { rung } : {}), ...(exit ? { exit } : {}), historical };
 }
 
+function governedStanding(facts: readonly OutcomeFact[]): "attempt" | "receipt" | undefined {
+  const g = facts.filter((f) => f.eventType === "workbench.settlement.recorded" && f.settlementScope === "governed");
+  const last = g[g.length - 1];
+  return last ? (last.receiptStanding === "receipt" ? "receipt" : "attempt") : undefined;
+}
+
 function deriveOperation(facts: readonly OutcomeFact[]): { rung?: OutcomeRung; exit?: OutcomeExit; localLabel?: typeof LOCAL_SETTLEMENT_LABEL; pendingApproval?: boolean; settled?: boolean } {
   const auth = facts.filter((f) => f.cls === "authoritative");
   let rung: OutcomeRung | undefined;
@@ -810,6 +821,12 @@ function deriveOperation(facts: readonly OutcomeFact[]): { rung?: OutcomeRung; e
       case "workbench.settlement.recorded": {
         if (f.settlementScope !== "governed") break;
         const e = settlementExit(f);
+        // #117: a governed record without a relay-verified receipt is an attempt: its exits still show, but it never counts as settled.
+        if (f.receiptStanding !== "receipt") {
+          if (e) exit = e;
+          if (f.status === "refused") settled = false;
+          break;
+        }
         if (e) exit = e;
         else if (f.status === "settled") exit = undefined; // a successful retry clears the prior exit (kept in history)
         if (f.criterionBasis === "sea-decision" && f.outcome === "accepted" && f.status === "settled") { bump("Settled"); settled = true; }
@@ -1321,6 +1338,7 @@ export function reduceOutcome(
         status: str(p.status),
         final: p.final === true,
         settlementScope: str(p.settlementScope),
+        ...(eventType === "workbench.settlement.recorded" ? { receiptStanding: settlementStanding(p) } : {}),
         criterionBasis: str(p.criterionBasis),
         reasons: reasons.length > 0 ? reasons : undefined,
         reason: str(p.reason) ?? str(refused.reason) ?? str(refused.message),
@@ -1470,6 +1488,7 @@ export function reduceOutcome(
       ...(derived.localLabel ? { localLabel: derived.localLabel } : {}),
       ...(derived.pendingApproval !== undefined ? { pendingApproval: derived.pendingApproval } : {}),
       ...(derived.settled !== undefined ? { settled: derived.settled } : {}),
+      ...(governedStanding(facts) ? { receiptStanding: governedStanding(facts) } : {}),
       historical: facts.filter((f) => f.cls === "legacy").map((f) => ({ label: `historical (${f.eventType}) — legacy standing, labelled only`, eventType: f.eventType, eventId: f.eventId })),
       history: acc.history,
       facts: retainedFacts(acc.facts),
