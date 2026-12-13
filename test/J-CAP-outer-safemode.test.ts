@@ -9,7 +9,12 @@ import { appendFile, mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   OUTER_REPAIR_KINDS,
+  OUTER_SAFEMODE_REFUSAL_CODE,
+  OuterSafeModeRefusalError,
   appendSafeModeIntent,
+  assertOuterRepairKindAdmitted,
+  outerSafeModeRefusalShape,
+  readOuterSafeModeStatus,
   readSafeModeCounter,
   readSafeModeJournal,
   recordSafeModeBootFailure,
@@ -18,6 +23,7 @@ import {
   safeModeCounterPath,
   startOuterSafeModeShell,
   summarizeSafeModeJournal,
+  withOuterSafeModeAdmissionGate,
 } from "../src/workbench/outerSafeMode.ts";
 import { start } from "../src/cli.ts";
 import { bootApp, withTempHome } from "./wb-helpers.ts";
@@ -347,6 +353,222 @@ test("next good boot: queued intents replay through normal invokes exactly once;
     } finally {
       await rebooted.app.runtime.idle().catch(() => {});
       await rebooted.app.stop();
+    }
+  });
+}, 180000);
+
+// ---- slice 3 (#147): admission-side gate + inspectable governance status ----
+
+test("admission gate: non-allowlisted kinds are refused with a typed refusal at the seam — programmatically, bypassing shell POST — and nothing is journaled or invoked", async () => {
+  // The pure admission assertion: allowlisted passes, others throw the typed refusal.
+  expect(() => assertOuterRepairKindAdmitted("experts.restore")).not.toThrow();
+  let thrown: unknown;
+  try {
+    assertOuterRepairKindAdmitted("workspace.delete");
+  } catch (error) {
+    thrown = error;
+  }
+  expect(thrown).toBeInstanceOf(OuterSafeModeRefusalError);
+  expect((thrown as OuterSafeModeRefusalError).code).toBe(OUTER_SAFEMODE_REFUSAL_CODE);
+  expect((thrown as OuterSafeModeRefusalError).kind).toBe("workspace.delete");
+  expect((thrown as OuterSafeModeRefusalError).allowlist).toEqual([...OUTER_REPAIR_KINDS]);
+  expect((thrown as Error).message).toContain("workspace.delete");
+  // The inspectable refusal shape (code/message/allowlist only — never a payload).
+  expect(outerSafeModeRefusalShape()).toEqual({
+    code: OUTER_SAFEMODE_REFUSAL_CODE,
+    message: expect.any(String),
+    allowlist: [...OUTER_REPAIR_KINDS],
+  });
+
+  await withTempHome(async (home) => {
+    // Programmatic intent acceptance (the seam behind shell POST): typed refusal, nothing journaled.
+    const refusal = await appendSafeModeIntent(home, { kind: "tool.bash", payload: {}, operator: "op" }).catch((error: unknown) => error);
+    expect(refusal).toBeInstanceOf(OuterSafeModeRefusalError);
+    expect((refusal as OuterSafeModeRefusalError).code).toBe(OUTER_SAFEMODE_REFUSAL_CODE);
+    expect((await readSafeModeJournal(home)).intents).toEqual([]);
+    await expect(readFile(safeModeAuditPath(home), "utf8")).rejects.toThrow();
+
+    // The wrapped replay invoke (the capability-admission seam for the boot-replay context):
+    // a non-allowlisted kind never reaches the underlying invoke; an allowlisted one passes
+    // through exactly once with its idempotencyKey preserved.
+    const calls: { kind: string; key: string }[] = [];
+    const gated = withOuterSafeModeAdmissionGate(async (kind: string, _payload: Record<string, unknown>, key: string) => {
+      calls.push({ kind, key });
+      return { ok: true };
+    });
+    const gatedRefusal = await gated("workspace.delete", {}, "key-1").catch((error: unknown) => error);
+    expect(gatedRefusal).toBeInstanceOf(OuterSafeModeRefusalError);
+    expect((gatedRefusal as OuterSafeModeRefusalError).code).toBe(OUTER_SAFEMODE_REFUSAL_CODE);
+    expect(calls).toEqual([]);
+    await expect(gated("experts.restore", { includeArchived: true }, "key-2")).resolves.toEqual({ ok: true });
+    expect(calls).toEqual([{ kind: "experts.restore", key: "key-2" }]);
+  });
+}, 30000);
+
+test("replay (slice 3): a hand-edited non-allowlisted line refuses even when redacted-shaped — never invoked, never needs-operator", async () => {
+  await withTempHome(async (home) => {
+    const handEdited = JSON.stringify({
+      record: "intent",
+      id: "hand-edited-1",
+      recorded_at: new Date().toISOString(),
+      kind: "workspace.delete",
+      payload: { redacted: true, fields: ["value"] },
+      operator: "op",
+    });
+    await writeFile(safeModeAuditPath(home), `${handEdited}\n`, { mode: 0o600 });
+
+    const calls: string[] = [];
+    const gated = withOuterSafeModeAdmissionGate(async (kind: string) => {
+      calls.push(kind);
+      return { ok: true };
+    });
+    const summary = await replaySafeModeIntents(home, gated);
+    expect(summary).toMatchObject({ replayed: 0, refused: 1, needsOperator: 0, skipped: 0 });
+    expect(calls).toEqual([]);
+    const journal = await readSafeModeJournal(home);
+    expect(journal.outcomes).toHaveLength(1);
+    expect(journal.outcomes[0]).toMatchObject({ refId: "hand-edited-1", kind: "workspace.delete", outcome: "refused" });
+    expect(journal.outcomes[0]?.detail).toContain(OUTER_SAFEMODE_REFUSAL_CODE);
+
+    // The refusal outcome settles the entry: a second drain neither re-invokes nor re-journals.
+    const again = await replaySafeModeIntents(home, gated);
+    expect(again).toMatchObject({ replayed: 0, refused: 0, needsOperator: 0, skipped: 1 });
+    expect(calls).toEqual([]);
+    expect((await readSafeModeJournal(home)).outcomes).toHaveLength(1);
+  });
+}, 30000);
+
+test("status reader (slice 3): governance mode, shell state, queued/outcome counts, crash counter and refusal shape — no payloads or secrets", async () => {
+  await withTempHome(async (home) => {
+    await appendSafeModeIntent(home, { kind: "experts.restore", payload: { includeArchived: true }, operator: "op" });
+    await appendSafeModeIntent(home, { kind: "secret.put", payload: { key: "k", value: SECRET }, operator: "op" });
+    await replaySafeModeIntents(home, async () => ({ ok: true }));
+    await appendSafeModeIntent(home, { kind: "capability.bundle.suspend", payload: { capabilityId: "capability.bundle.z" }, operator: "op" });
+    await recordSafeModeBootFailure(home, "store unreadable: status leg");
+
+    const status = await readOuterSafeModeStatus(home, { governanceMode: "off", outerShell: "inactive" });
+    expect(status).toMatchObject({
+      governanceMode: "off",
+      outerShell: "inactive",
+      queuedIntents: 1,
+      outcomes: { queued: 1, replayed: 1, refused: 0, needsOperator: 1 },
+      malformedLines: 0,
+    });
+    expect(status.crashCounter).toMatchObject({ count: 1, last_failure: "store unreadable: status leg" });
+    expect(status.refusal).toEqual({
+      code: OUTER_SAFEMODE_REFUSAL_CODE,
+      message: expect.any(String),
+      allowlist: [...OUTER_REPAIR_KINDS],
+    });
+    const rendered = JSON.stringify(status);
+    expect(rendered).not.toContain(SECRET);
+    expect(rendered).not.toContain("includeArchived");
+    expect(rendered).not.toContain("capability.bundle.z");
+  });
+}, 30000);
+
+test("shell (slice 3): /status and the diagnostics page report governance mode, counts and the typed refusal shape without secrets; unknown POST refuses typed and journals nothing", async () => {
+  await withTempHome(async (home) => {
+    const shell = await startOuterSafeModeShell({
+      home,
+      port: 0,
+      failure: "store unreadable: simulated",
+      governanceMode: "sea-forge",
+      collectChecks: async () => [{ label: "version", value: "0.0.0", ok: true }],
+    });
+    try {
+      const secretPost = await fetch(`${shell.url}/intents`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ kind: "secret.put", payload: { key: "model-provider:p", value: SECRET }, operator: "op-9" }),
+      });
+      expect(secretPost.status).toBe(202);
+
+      const unknown = await fetch(`${shell.url}/intents`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ kind: "workspace.delete", payload: {} }),
+      });
+      expect(unknown.status).toBe(400);
+      const unknownBody = (await unknown.json()) as { error: string; code: string; kind: string; allowlist: string[] };
+      expect(unknownBody.code).toBe(OUTER_SAFEMODE_REFUSAL_CODE);
+      expect(unknownBody.error).toBe(OUTER_SAFEMODE_REFUSAL_CODE);
+      expect(unknownBody.kind).toBe("workspace.delete");
+      expect(unknownBody.allowlist).toEqual([...OUTER_REPAIR_KINDS]);
+      expect((await readSafeModeJournal(home)).intents).toHaveLength(1);
+
+      const statusRes = await fetch(`${shell.url}/status`);
+      expect(statusRes.status).toBe(200);
+      const status = (await statusRes.json()) as {
+        governanceMode: string;
+        outerShell: string;
+        queuedIntents: number;
+        outcomes: { queued: number; replayed: number; refused: number; needsOperator: number };
+        refusal: { code: string; allowlist: string[] };
+      };
+      expect(status).toMatchObject({
+        governanceMode: "sea-forge",
+        outerShell: "active",
+        queuedIntents: 1,
+        outcomes: { queued: 1, replayed: 0, refused: 0, needsOperator: 0 },
+      });
+      expect(status.refusal.code).toBe(OUTER_SAFEMODE_REFUSAL_CODE);
+      expect(status.refusal.allowlist).toEqual([...OUTER_REPAIR_KINDS]);
+      expect(JSON.stringify(status)).not.toContain(SECRET);
+
+      const page = await (await fetch(`${shell.url}/`)).text();
+      expect(page).toContain("sea-forge");
+      expect(page).toContain(OUTER_SAFEMODE_REFUSAL_CODE);
+      expect(page).toContain("1 queued");
+      expect(page).not.toContain(SECRET);
+    } finally {
+      await shell.stop();
+    }
+  });
+}, 60000);
+
+test("online (slice 3): normal non-repair invokes are unaffected by the offline gate; workbench.safemode.status reports governance mode and outer counts after replay", async () => {
+  await withTempHome(async (home) => {
+    const restore = await appendSafeModeIntent(home, { kind: "experts.restore", payload: { includeArchived: true }, operator: "op-boot" });
+    await appendSafeModeIntent(home, { kind: "secret.put", payload: { key: "model-provider:p", value: SECRET }, operator: "op-boot" });
+
+    const booted = await bootApp(home);
+    try {
+      // Boot replay drained the queued intents exactly once (slice-2 behavior, unchanged).
+      expect((await readSafeModeJournal(home)).outcomes.filter((o) => o.refId === restore.id)).toHaveLength(1);
+
+      // Regression leg: the offline gate is NOT a global online refusal. Non-repair
+      // capabilities outside OUTER_REPAIR_KINDS invoke normally on the online path.
+      expect(await booted.client.invoke("governance.status", {})).toEqual({ mode: "off" });
+
+      const status = (await booted.client.invoke("workbench.safemode.status", {})) as {
+        safe: boolean;
+        reason: string;
+        canClear: boolean;
+        governanceMode: string;
+        outerSafeMode: {
+          outerShell: string;
+          queuedIntents: number;
+          outcomes: { queued: number; replayed: number; refused: number; needsOperator: number };
+          refusal: { code: string; allowlist: string[] };
+        };
+      };
+      expect(status).toMatchObject({
+        safe: false,
+        reason: "none",
+        governanceMode: "off",
+        outerSafeMode: {
+          outerShell: "inactive",
+          queuedIntents: 0,
+          outcomes: { queued: 0, replayed: 1, refused: 0, needsOperator: 1 },
+        },
+      });
+      expect(status.outerSafeMode.refusal.code).toBe(OUTER_SAFEMODE_REFUSAL_CODE);
+      expect(status.outerSafeMode.refusal.allowlist).toEqual([...OUTER_REPAIR_KINDS]);
+      expect(JSON.stringify(status)).not.toContain(SECRET);
+    } finally {
+      await booted.app.runtime.idle().catch(() => {});
+      await booted.app.stop();
     }
   });
 }, 180000);
