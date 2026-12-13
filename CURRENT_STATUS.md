@@ -1,30 +1,30 @@
 # Current status
 
-**Status revision:** 122
+**Status revision:** 124
 
-**Stage:** SEA-Forge#147 slice 1: WB inner safe-mode production boot wiring (lane cwb-147, not pushed)
+**Stage:** SEA-Forge#147 slice 2: crash-counter schema aligned to sea PR #245 SafeModeCounter contract (lane cwb-147s2, not pushed)
 
-**Summary:** Slice 1 of #147 landed in lane cwb-147 (branch ticket/147-wb-safemode-boot, local commits c135874 test + e62fa81 feat over 33c131a, not pushed/merged). Production wiring was dead: src/server.ts constructed SafeModeController with [] extensionIds and never called boot()/bootReady() (tests only), so the two-failed-boots quarantine could never fire live. Now extensionIds derive from actually-registered bundles at boot (coordinator ruling R6): the workbench projection's `bundle/` rows (the reducer's registration registry) minus uninstalled bundles (capabilityRuntime's bundleFor rule). SafeModeController.boot(store, tenant, ids) at the former construction site reads the exclusion first, then records the attempt; bootReady() is awaited immediately after Bun.serve listens (warn-only if the evidence write fails — the attempt stays folded, so the failure direction is quarantine, never silently-ready). safeMode.ts is untouched: fold threshold, operator-only clear, and banner/status surfaces keep their exact semantics. No outer-shell, journal, offline-gate, or godspeed work (slices 2-4).
+**Summary:** Contract-alignment fix on top of rev123 (commit 7a137d2 over 4043281, branch ticket/147-wb-outer-shell, not pushed/merged). Rev123's counter emitted `last_failure:{at,message}|null` and `last_attempt_at:string|null`, which does NOT match the shared contract already implemented in sea PR #245 (`crates/sea-forge-godspeed/src/config.rs` `SafeModeCounter`): `{count:u64, last_attempt_at:RFC3339 string, last_failure:string}` with `""` when none, all fields required — godspeed doctor reading a WB home via `COGNATE_WORKBENCH_HOME` would have reported the rev123 counter malformed/broken. WB now emits exactly `{count:number, last_attempt_at:string, last_failure:string}`: the nested `at` is dropped (`last_attempt_at` carries the time), sanitizeDetail'd failure text is the string. Reads stay tolerant (legacy `{at,message}` object contributes its message; null/missing becomes `""`; missing `last_attempt_at` becomes `""`) but every write is contract shape, so a legacy file self-heals on the next failed boot. The diagnostics page renders the string directly and omits the clause when `""`. The outerSafeMode.ts header now states the exact shared schema, names the sea-rs counterpart (config.rs SafeModeCounter, PR #245), and records read-tolerance/write-strictness. No journal, replay, shell, or guard behavior changes.
 
 **Verified:**
 
-- Baseline attributed before changes at 33c131a: test/J-CASE-ASSIGNMENT-handoff.test.ts 2 pass / 1 fail; identical 2 pass / 1 fail after this lane (same H1..H7 reconciliation-timeout leg) — pre-existing, not attributable to #147.
-- TDD: the new production-boot test in test/J-CAP-safe-boot.test.ts failed at base for the expected reason (workbench.safemode.status safe:false after two crashed production boots), then passed after wiring. Two crashed startServer boots (occupied listen port, so the attempt records but readiness never does) fold to safe:true reason:failed-boots; attempted events carry extensionSetHash([capability.bundle.safe-mode-crash]) with zero boot_ready for that hash; bundle activation is refused /safe.mode/ with 0 mounts; operator clear restores status and activation mounts once.
-- Local: tsc clean; test/J-CAP-safe-boot.test.ts 2 pass / 0 fail (19 expects); affected batch J-CAP-safemode + J-CAP-safe-control + boot-app-cleanup + boundary-sfwp + native-select-guard + J-EXPERTS-restore-safe-mode + ui-bundle-detail 20 pass / 0 fail (2807 expects); smoke (workbench-contract/workbench-glob/skill-bundle) 73 pass / 0 fail.
-- Final remote rb job + check-current at this status revision is recorded in the lane report (not embedded here, so the revision stays the verified tree).
+- TDD: counter test updated first (red at 4043281: emitted object last_failure rejected by the new string assertions; 7 pass / 1 fail), then green after alignment.
+- Local: tsc clean; test/J-CAP-outer-safemode.test.ts 8 pass / 0 fail (82 expects) including new contract legs — on-disk file has exactly keys [count,last_attempt_at,last_failure] with number/string/string types; a `{count:0,last_attempt_at:...,last_failure:""}` contract file reads back verbatim and the next failure writes its string; a legacy `{at,message}` file reads tolerantly (message lifted, count preserved) and rewrites in contract shape; malformed-counter reset still count 1 with string failure.
+- Local affected: J-CAP-safe-boot + J-CAP-safemode + J-CAP-safe-control + J-EXPERTS-restore-safe-mode + J-AUTH-REBIND 12 pass / 0 fail (2833 expects).
+- Final remote-build job + check-current at this status revision is recorded in the lane report (not embedded here, so the revision stays the verified tree).
 
 **Limits:**
 
-- NOT_RUN: outer safe-mode shell, audit journal and offline gate (#147 slices 2-3) and the sea-rs godspeed safe-mode check (slice 4) — later slices, untouched here. NOT_RUN: pg0/Postgres store path; the derivation reads the same workbench projection on either backend, but only the SQLite-default path was exercised.
-- A boot_ready evidence-write failure is warn-only by design (server stays listening, attempt remains folded toward quarantine); covered by code path inspection, not a fault-injection leg.
+- Unchanged from rev123: NOT_RUN slice 3 offline gate, slice 4 sea-rs godspeed entrypoint (PR #245 already carries the sea side of this contract), pg0/Postgres path.
+- A legacy counter whose count is not a finite number still reads as malformed (null) and resets to 1 on the next failure — same failure direction as rev123.
 
 **Next:**
 
-- Coordinator: review and merge the lane; slice 2 (WB outer shell + journal) is the next #147 slice.
-- Slice 2 keeps the store-fold inner truth separate from the file crash-counter outer truth (R5); slice 1's boot_attempted/boot_ready events are the inner truth it builds beside, not on.
+- Coordinator: publish slice 2 (rev123 + this alignment) — godspeed doctor now reads WB-home counters as contract-valid.
+- Slice 4 godspeed doctor check consumes this exact shape; no further WB counter change expected.
 
 **Evidence:**
 
-- src/server.ts (bootExtensionIds derivation from workbench projection bundle/ rows minus uninstalled; SafeModeController.boot at the former direct-construction site; bootReady awaited after Bun.serve)
-- test/J-CAP-safe-boot.test.ts (production two-crash quarantine test via startServer/bootApp)
-- local commits c135874 (test) + e62fa81 (feat) over 33c131a
+- src/workbench/outerSafeMode.ts (SafeModeCrashCounter contract shape, tolerant asCounter read, contract write in recordSafeModeBootFailure, string page rendering, header contract comment naming config.rs SafeModeCounter / PR #245)
+- test/J-CAP-outer-safemode.test.ts (contract-shape counter leg + `""` default + legacy-read tolerance)
+- local commit 7a137d2 over 4043281 (rev123)

@@ -1,0 +1,352 @@
+// #147 slice 2: the WB outer safe-mode shell, audit journal, replay, and file crash counter.
+// Rulings (notes/cge-147-safemode.md, coordinator 2026-12-12): R1 cli.ts shell, R3 queue-only
+// (the shell executes NOTHING — journal append + diagnostics reads only), R4 auto-replay on the
+// next successful boot through normal invokes (idempotencyKey = journal entry id), R5 the file
+// counter is outer/diagnostic truth when the store is unreadable.
+import { expect, test } from "bun:test";
+import { connect } from "node:net";
+import { appendFile, mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import {
+  OUTER_REPAIR_KINDS,
+  appendSafeModeIntent,
+  readSafeModeCounter,
+  readSafeModeJournal,
+  recordSafeModeBootFailure,
+  replaySafeModeIntents,
+  safeModeAuditPath,
+  safeModeCounterPath,
+  startOuterSafeModeShell,
+  summarizeSafeModeJournal,
+} from "../src/workbench/outerSafeMode.ts";
+import { start } from "../src/cli.ts";
+import { bootApp, withTempHome } from "./wb-helpers.ts";
+
+const SECRET = "sk-outer-test-value-must-never-journal";
+
+/** A raw HTTP request with caller-controlled headers (fetch forbids overriding Host). */
+async function rawHttp(port: number, request: string): Promise<{ status: number; body: string }> {
+  return new Promise((resolve, reject) => {
+    const socket = connect({ host: "127.0.0.1", port }, () => socket.end(request));
+    let data = "";
+    socket.setEncoding("utf8");
+    socket.on("data", (chunk) => { data += chunk; });
+    socket.on("error", reject);
+    socket.on("close", () => {
+      const [head, ...rest] = data.split("\r\n\r\n");
+      resolve({ status: Number((head ?? "").split(" ")[1] ?? 0), body: rest.join("\r\n\r\n") });
+    });
+    socket.setTimeout(10_000, () => { socket.destroy(new Error("rawHttp timeout")); });
+  });
+}
+
+test("journal: non-secret intents journal full payload 0600; secret.put and credential keys journal declarations only", async () => {
+  await withTempHome(async (home) => {
+    const restore = await appendSafeModeIntent(home, { kind: "experts.restore", payload: { includeArchived: true }, operator: "op-1" });
+    expect(restore.record).toBe("intent");
+    expect(restore.id).toMatch(/^[0-9a-f-]{36}$/);
+    expect(restore.recorded_at).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+    expect(restore.kind).toBe("experts.restore");
+    expect(restore.payload).toEqual({ includeArchived: true });
+    expect(restore.operator).toBe("op-1");
+
+    const secret = await appendSafeModeIntent(home, { kind: "secret.put", payload: { key: "model-provider:p", value: SECRET }, operator: "op-1" });
+    expect(secret.payload).toEqual({ redacted: true, fields: ["key", "value"] });
+
+    const credential = await appendSafeModeIntent(home, { kind: "provider.activate", payload: { providerId: "p", apiKey: SECRET }, operator: "op-1" });
+    expect(credential.payload).toEqual({ redacted: true, fields: ["apiKey"] });
+
+    const file = safeModeAuditPath(home);
+    expect((await stat(file)).mode & 0o777).toBe(0o600);
+    const text = await readFile(file, "utf8");
+    expect(text).not.toContain(SECRET);
+    const journal = await readSafeModeJournal(home);
+    expect(journal.malformed).toEqual([]);
+    expect(journal.intents.map((i) => i.id)).toEqual([restore.id, secret.id, credential.id]);
+    expect(summarizeSafeModeJournal(journal).map((s) => s.outcome)).toEqual(["queued", "queued", "queued"]);
+  });
+}, 30000);
+
+test("journal: unknown kinds are refused and never appended; allowlist is exactly the repair set", async () => {
+  expect([...OUTER_REPAIR_KINDS]).toEqual([
+    "experts.restore",
+    "capability.bundle.suspend",
+    "capability.bundle.deactivate",
+    "secret.put",
+    "provider.delete",
+    "provider.list",
+    "provider.activate",
+    "provider.test",
+    "config.file.apply",
+  ]);
+  await withTempHome(async (home) => {
+    await expect(appendSafeModeIntent(home, { kind: "workspace.delete", payload: {}, operator: "op" })).rejects.toThrow(/workspace\.delete/);
+    await expect(appendSafeModeIntent(home, { kind: "tool.bash", payload: {}, operator: "op" })).rejects.toThrow(/tool\.bash/);
+    await expect(readFile(safeModeAuditPath(home), "utf8")).rejects.toThrow();
+  });
+}, 30000);
+
+test("journal: a torn/malformed line is surfaced and skipped, never fatal", async () => {
+  await withTempHome(async (home) => {
+    const first = await appendSafeModeIntent(home, { kind: "experts.restore", payload: {}, operator: "op" });
+    await appendFile(safeModeAuditPath(home), "{torn json line\n");
+    const second = await appendSafeModeIntent(home, { kind: "capability.bundle.suspend", payload: { capabilityId: "capability.bundle.x" }, operator: "op" });
+    await appendFile(safeModeAuditPath(home), '{"record":"intent"}\n'); // parses, wrong shape
+    const journal = await readSafeModeJournal(home);
+    expect(journal.intents.map((i) => i.id)).toEqual([first.id, second.id]);
+    expect(journal.malformed.map((m) => m.line)).toEqual([2, 4]);
+  });
+}, 30000);
+
+test("counter: increments per failed boot, 0600, emitted in the exact shared contract shape, and a malformed counter resets instead of crashing", async () => {
+  await withTempHome(async (home) => {
+    expect(await readSafeModeCounter(home)).toBeNull();
+    const one = await recordSafeModeBootFailure(home, "store unreadable: boom");
+    expect(one.count).toBe(1);
+    expect(one.last_attempt_at).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/);
+    expect(one.last_failure).toBe("store unreadable: boom");
+    const two = await recordSafeModeBootFailure(home, "store unreadable: boom again");
+    expect(two.count).toBe(2);
+    expect(two.last_failure).toBe("store unreadable: boom again");
+    expect(await readSafeModeCounter(home)).toEqual(two);
+    expect((await stat(safeModeCounterPath(home))).mode & 0o777).toBe(0o600);
+
+    // The on-disk bytes are the shared contract with sea-rs PR #245
+    // (`crates/sea-forge-godspeed/src/config.rs` SafeModeCounter): exactly these three keys,
+    // count number, last_attempt_at RFC3339 string, last_failure string ("" when none).
+    const onDisk = JSON.parse(await readFile(safeModeCounterPath(home), "utf8")) as Record<string, unknown>;
+    expect(Object.keys(onDisk).sort()).toEqual(["count", "last_attempt_at", "last_failure"]);
+    expect(typeof onDisk.count).toBe("number");
+    expect(typeof onDisk.last_attempt_at).toBe("string");
+    expect(typeof onDisk.last_failure).toBe("string");
+
+    // "" is the no-failure value: a contract counter carrying it reads back verbatim, and the
+    // next failed boot overwrites it with the failure string.
+    await writeFile(safeModeCounterPath(home), JSON.stringify({ count: 0, last_attempt_at: "2026-01-01T00:00:00Z", last_failure: "" }), { mode: 0o600 });
+    expect(await readSafeModeCounter(home)).toEqual({ count: 0, last_attempt_at: "2026-01-01T00:00:00Z", last_failure: "" });
+    const afterEmpty = await recordSafeModeBootFailure(home, "store unreadable: later boom");
+    expect(afterEmpty).toMatchObject({ count: 1, last_failure: "store unreadable: later boom" });
+
+    // Legacy WB shape ({at,message} object / null) is tolerated on READ only; the next write is
+    // the contract string shape again.
+    await writeFile(safeModeCounterPath(home), JSON.stringify({ count: 5, last_attempt_at: "2026-01-01T00:00:00Z", last_failure: { at: "2026-01-01T00:00:00Z", message: "legacy boom" } }), { mode: 0o600 });
+    expect(await readSafeModeCounter(home)).toEqual({ count: 5, last_attempt_at: "2026-01-01T00:00:00Z", last_failure: "legacy boom" });
+    const rewritten = await recordSafeModeBootFailure(home, "store unreadable: sixth");
+    expect(rewritten).toMatchObject({ count: 6, last_failure: "store unreadable: sixth" });
+
+    await writeFile(safeModeCounterPath(home), "{not json", { mode: 0o600 });
+    const reset = await recordSafeModeBootFailure(home, "store unreadable: third");
+    expect(reset.count).toBe(1);
+    expect(reset.last_failure).toBe("store unreadable: third");
+  });
+}, 30000);
+
+test("replay: non-secret intents invoke once with idempotencyKey = entry id; secrets need the operator; failures refuse without blocking; a second drain is a no-op", async () => {
+  await withTempHome(async (home) => {
+    const restore = await appendSafeModeIntent(home, { kind: "experts.restore", payload: { includeArchived: true }, operator: "op" });
+    const suspend = await appendSafeModeIntent(home, { kind: "capability.bundle.suspend", payload: { capabilityId: "capability.bundle.x" }, operator: "op" });
+    await appendSafeModeIntent(home, { kind: "secret.put", payload: { key: "k", value: SECRET }, operator: "op" });
+    const greet = await appendSafeModeIntent(home, { kind: "config.file.apply", payload: { text: "{}", expectedVersion: "v1" }, operator: "op" });
+    await appendFile(safeModeAuditPath(home), "torn-tail\n");
+
+    const calls: { kind: string; payload: unknown; key: string }[] = [];
+    const invoke = async (kind: string, payload: Record<string, unknown>, idempotencyKey: string) => {
+      calls.push({ kind, payload, key: idempotencyKey });
+      if (kind === "config.file.apply") throw new Error("conflict: settings changed");
+      return { ok: true };
+    };
+    const first = await replaySafeModeIntents(home, invoke);
+    expect(first).toMatchObject({ replayed: 2, refused: 1, needsOperator: 1, skipped: 0, malformed: 1 });
+    expect(calls.map((c) => [c.kind, c.key])).toEqual([
+      ["experts.restore", restore.id],
+      ["capability.bundle.suspend", suspend.id],
+      ["config.file.apply", greet.id],
+    ]);
+    expect(calls[0]?.payload).toEqual({ includeArchived: true });
+
+    const journal = await readSafeModeJournal(home);
+    expect(journal.outcomes.map((o) => [o.refId, o.outcome])).toEqual([
+      [restore.id, "replayed"],
+      [suspend.id, "replayed"],
+      [journal.intents[2]!.id, "needs-operator"],
+      [greet.id, "refused"],
+    ]);
+    expect(journal.outcomes[3]?.detail).toContain("conflict");
+    expect(await readFile(safeModeAuditPath(home), "utf8")).not.toContain(SECRET);
+    // Original intent lines are immutable: outcome lines are separate records referencing them.
+    expect(journal.intents).toHaveLength(4);
+
+    const second = await replaySafeModeIntents(home, invoke);
+    expect(second).toMatchObject({ replayed: 0, refused: 0, needsOperator: 0, skipped: 4 });
+    expect(calls).toHaveLength(3);
+    expect((await readSafeModeJournal(home)).outcomes).toHaveLength(4);
+  });
+}, 30000);
+
+test("shell: diagnostics page 200 with doctor results, queue-only intents, unknown refused, loopback Host/Origin guards", async () => {
+  await withTempHome(async (home) => {
+    const shell = await startOuterSafeModeShell({
+      home,
+      port: 0,
+      failure: "store unreadable: simulated",
+      collectChecks: async () => [
+        { label: "version", value: "0.0.0 (development checkout)", ok: true },
+        { label: "database health", value: "unreadable: simulated", ok: false },
+      ],
+    });
+    try {
+      const port = shell.port;
+      const page = await fetch(`${shell.url}/`);
+      expect(page.status).toBe(200);
+      const html = await page.text();
+      expect(html).toContain("outer safe mode");
+      expect(html).toContain("database health");
+      expect(html).toContain("unreadable: simulated");
+      expect(html).toContain("store unreadable: simulated");
+
+      const queued = await fetch(`${shell.url}/intents`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ kind: "experts.restore", payload: { includeArchived: true }, operator: "op-9" }),
+      });
+      expect(queued.status).toBe(202);
+      const queuedBody = (await queued.json()) as { id: string; kind: string };
+      expect(queuedBody.kind).toBe("experts.restore");
+
+      const secret = await fetch(`${shell.url}/intents`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ kind: "secret.put", payload: { key: "model-provider:p", value: SECRET }, operator: "op-9" }),
+      });
+      expect(secret.status).toBe(202);
+      expect(await ((await readSafeModeJournal(home)).intents.map((i) => i.id)).includes(queuedBody.id)).toBe(true);
+      const journalText = await readFile(safeModeAuditPath(home), "utf8");
+      expect(journalText).not.toContain(SECRET);
+      const pageAfter = await (await fetch(`${shell.url}/`)).text();
+      expect(pageAfter).not.toContain(SECRET);
+      expect(pageAfter).toContain(queuedBody.id);
+      expect(pageAfter).toContain("experts.restore");
+
+      const unknown = await fetch(`${shell.url}/intents`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ kind: "workspace.delete", payload: {} }),
+      });
+      expect(unknown.status).toBe(400);
+      expect((await readSafeModeJournal(home)).intents).toHaveLength(2);
+
+      const garbage = await fetch(`${shell.url}/intents`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{nope",
+      });
+      expect(garbage.status).toBe(400);
+
+      // Form-encoded operator submission (the page's own form) redirects back to the page.
+      const form = await fetch(`${shell.url}/intents`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ kind: "capability.bundle.deactivate", payload: JSON.stringify({ capabilityId: "capability.bundle.y" }), operator: "op-9" }).toString(),
+        redirect: "manual",
+      });
+      expect(form.status).toBe(303);
+      expect(form.headers.get("location")).toBe("/");
+
+      // Foreign Host / Origin are refused exactly like the main server (loopbackRefusal).
+      const badHost = await rawHttp(port, "GET / HTTP/1.1\r\nHost: evil.example\r\nConnection: close\r\n\r\n");
+      expect(badHost.status).toBe(421);
+      const badOrigin = await rawHttp(port, "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://evil.example\r\nConnection: close\r\n\r\n");
+      expect(badOrigin.status).toBe(403);
+      // A page on ANOTHER loopback service passes the generic guard (loopback hostname) but must
+      // not queue intents: POST requires no Origin or this shell's exact origin.
+      const foreignLoopbackBody = JSON.stringify({ kind: "experts.restore", payload: {} });
+      const foreignLoopback = await rawHttp(port, `POST /intents HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nOrigin: http://localhost:9999\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(foreignLoopbackBody)}\r\nConnection: close\r\n\r\n${foreignLoopbackBody}`);
+      expect(foreignLoopback.status).toBe(403);
+      expect((await readSafeModeJournal(home)).intents).toHaveLength(3);
+    } finally {
+      await shell.stop();
+    }
+  });
+}, 60000);
+
+test("cli start: a store-open failure serves the outer shell instead of exiting, and counts each failed boot", async () => {
+  await withTempHome(async (home) => {
+    // A directory where the SQLite file belongs makes store-open fail deterministically.
+    await mkdir(join(home, "workbench.sqlite"), { recursive: true });
+    const saved = {
+      home: process.env.COGNATE_WORKBENCH_HOME,
+      port: process.env.PORT,
+      url: process.env.COGNATE_POSTGRES_URL,
+      pg0: process.env.COGNATE_PG0_OPT_IN,
+    };
+    process.env.COGNATE_WORKBENCH_HOME = home;
+    process.env.PORT = "0";
+    delete process.env.COGNATE_POSTGRES_URL;
+    delete process.env.COGNATE_PG0_OPT_IN;
+    try {
+      const first = await start();
+      try {
+        const page = await fetch(`${first.url}/`);
+        expect(page.status).toBe(200);
+        const html = await page.text();
+        expect(html).toContain("outer safe mode");
+        expect(html).toContain("database health");
+        expect(await readSafeModeCounter(home)).toMatchObject({ count: 1 });
+        const post = await fetch(`${first.url}/intents`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ kind: "experts.restore", payload: {}, operator: "op-cli" }),
+        });
+        expect(post.status).toBe(202);
+      } finally {
+        await first.shutdown("test");
+      }
+
+      const second = await start();
+      try {
+        expect(await readSafeModeCounter(home)).toMatchObject({ count: 2 });
+      } finally {
+        await second.shutdown("test");
+      }
+    } finally {
+      for (const [key, value] of [["COGNATE_WORKBENCH_HOME", saved.home], ["PORT", saved.port], ["COGNATE_POSTGRES_URL", saved.url], ["COGNATE_PG0_OPT_IN", saved.pg0]] as const) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+}, 120000);
+
+test("next good boot: queued intents replay through normal invokes exactly once; secrets surface as needs-operator; torn lines tolerated", async () => {
+  await withTempHome(async (home) => {
+    const restore = await appendSafeModeIntent(home, { kind: "experts.restore", payload: { includeArchived: true }, operator: "op-boot" });
+    const secret = await appendSafeModeIntent(home, { kind: "secret.put", payload: { key: "model-provider:p", value: SECRET }, operator: "op-boot" });
+    await appendFile(safeModeAuditPath(home), "{torn at crash\n");
+
+    const booted = await bootApp(home);
+    try {
+      // Replay is awaited inside startServer after the service publishes; the outcome lines are
+      // the durable evidence the normal invoke ran (this boot's seed alone appends none).
+      const journal = await readSafeModeJournal(home);
+      expect(journal.malformed).toHaveLength(1);
+      expect(journal.outcomes).toContainEqual(expect.objectContaining({ refId: restore.id, kind: "experts.restore", outcome: "replayed" }));
+      expect(journal.outcomes).toContainEqual(expect.objectContaining({ refId: secret.id, kind: "secret.put", outcome: "needs-operator" }));
+      expect(await readFile(safeModeAuditPath(home), "utf8")).not.toContain(SECRET);
+      const again = await booted.client.invoke("experts.restore", { includeArchived: true });
+      expect((again as { kept?: string[] }).kept).toContain("product-manager");
+    } finally {
+      await booted.app.runtime.idle().catch(() => {});
+      await booted.app.stop();
+    }
+
+    const rebooted = await bootApp(home);
+    try {
+      const journal = await readSafeModeJournal(home);
+      expect(journal.outcomes.filter((o) => o.refId === restore.id)).toHaveLength(1);
+      expect(journal.outcomes.filter((o) => o.refId === secret.id)).toHaveLength(1);
+    } finally {
+      await rebooted.app.runtime.idle().catch(() => {});
+      await rebooted.app.stop();
+    }
+  });
+}, 180000);
