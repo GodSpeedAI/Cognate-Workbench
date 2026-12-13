@@ -98,23 +98,46 @@ test("journal: a torn/malformed line is surfaced and skipped, never fatal", asyn
   });
 }, 30000);
 
-test("counter: increments per failed boot, 0600, and a malformed counter resets instead of crashing", async () => {
+test("counter: increments per failed boot, 0600, emitted in the exact shared contract shape, and a malformed counter resets instead of crashing", async () => {
   await withTempHome(async (home) => {
     expect(await readSafeModeCounter(home)).toBeNull();
     const one = await recordSafeModeBootFailure(home, "store unreadable: boom");
     expect(one.count).toBe(1);
-    expect(one.last_attempt_at).toMatch(/^\d{4}-\d{2}-\d{2}T/);
-    expect(one.last_failure).toMatchObject({ message: "store unreadable: boom" });
+    expect(one.last_attempt_at).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/);
+    expect(one.last_failure).toBe("store unreadable: boom");
     const two = await recordSafeModeBootFailure(home, "store unreadable: boom again");
     expect(two.count).toBe(2);
-    expect(two.last_failure?.message).toBe("store unreadable: boom again");
+    expect(two.last_failure).toBe("store unreadable: boom again");
     expect(await readSafeModeCounter(home)).toEqual(two);
     expect((await stat(safeModeCounterPath(home))).mode & 0o777).toBe(0o600);
+
+    // The on-disk bytes are the shared contract with sea-rs PR #245
+    // (`crates/sea-forge-godspeed/src/config.rs` SafeModeCounter): exactly these three keys,
+    // count number, last_attempt_at RFC3339 string, last_failure string ("" when none).
+    const onDisk = JSON.parse(await readFile(safeModeCounterPath(home), "utf8")) as Record<string, unknown>;
+    expect(Object.keys(onDisk).sort()).toEqual(["count", "last_attempt_at", "last_failure"]);
+    expect(typeof onDisk.count).toBe("number");
+    expect(typeof onDisk.last_attempt_at).toBe("string");
+    expect(typeof onDisk.last_failure).toBe("string");
+
+    // "" is the no-failure value: a contract counter carrying it reads back verbatim, and the
+    // next failed boot overwrites it with the failure string.
+    await writeFile(safeModeCounterPath(home), JSON.stringify({ count: 0, last_attempt_at: "2026-01-01T00:00:00Z", last_failure: "" }), { mode: 0o600 });
+    expect(await readSafeModeCounter(home)).toEqual({ count: 0, last_attempt_at: "2026-01-01T00:00:00Z", last_failure: "" });
+    const afterEmpty = await recordSafeModeBootFailure(home, "store unreadable: later boom");
+    expect(afterEmpty).toMatchObject({ count: 1, last_failure: "store unreadable: later boom" });
+
+    // Legacy WB shape ({at,message} object / null) is tolerated on READ only; the next write is
+    // the contract string shape again.
+    await writeFile(safeModeCounterPath(home), JSON.stringify({ count: 5, last_attempt_at: "2026-01-01T00:00:00Z", last_failure: { at: "2026-01-01T00:00:00Z", message: "legacy boom" } }), { mode: 0o600 });
+    expect(await readSafeModeCounter(home)).toEqual({ count: 5, last_attempt_at: "2026-01-01T00:00:00Z", last_failure: "legacy boom" });
+    const rewritten = await recordSafeModeBootFailure(home, "store unreadable: sixth");
+    expect(rewritten).toMatchObject({ count: 6, last_failure: "store unreadable: sixth" });
 
     await writeFile(safeModeCounterPath(home), "{not json", { mode: 0o600 });
     const reset = await recordSafeModeBootFailure(home, "store unreadable: third");
     expect(reset.count).toBe(1);
-    expect(reset.last_failure?.message).toBe("store unreadable: third");
+    expect(reset.last_failure).toBe("store unreadable: third");
   });
 }, 30000);
 

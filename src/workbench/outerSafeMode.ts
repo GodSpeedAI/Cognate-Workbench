@@ -20,14 +20,19 @@
 //    never payloads.
 //
 // 2. Crash counter `<home>/safe-mode-counter.json` — the OUTER truth when the store is
-//    unreadable (the store fold in safeMode.ts stays the inner truth; never conflated):
-//      { count: number, last_attempt_at: string | null,
-//        last_failure: { at: string, message: string } | null }
-//    `count` increments once per failed boot the outer shell catches (cli.ts). The sea-rs
-//    `godspeed safe-mode` counterpart (slice 4) MUST use this identical shape in the SEA cell
-//    root and record its attempts there; godspeed doctor reads count/metadata only, never the
-//    journal contents. A malformed counter file resets to count 1 on the next failure (the
-//    failure is recorded, never a crash).
+//    unreadable (the store fold in safeMode.ts stays the inner truth; never conflated). SHARED
+//    CONTRACT with sea-rs (PR #245, `crates/sea-forge-godspeed/src/config.rs` `SafeModeCounter`):
+//      { count: <u64 number>, last_attempt_at: <RFC3339 string>, last_failure: <string> }
+//    All three fields are REQUIRED in every emitted file; `last_failure` is "" when no failure
+//    has been recorded yet (the timestamp lives in `last_attempt_at` — there is no nested `at`).
+//    The sea-rs `godspeed safe-mode` counterpart uses this identical shape in the SEA cell root
+//    and godspeed doctor reads WB counters (home via `COGNATE_WORKBENCH_HOME`) against it — a
+//    different emitted shape reads as malformed/broken there. Doctor reads count/metadata only,
+//    never the journal contents. `count` increments once per failed boot the outer shell catches
+//    (cli.ts). A malformed counter file resets to count 1 on the next failure (the failure is
+//    still recorded, never a crash). Legacy WB files (`last_failure: {at,message} | null`,
+//    `last_attempt_at: null`, pre-alignment) are tolerated on READ only — every write replaces
+//    them with the contract shape above.
 //
 // 3. Replay (R4): on the next successful boot, after the service publishes (`src/server.ts`),
 //    unreplayed non-secret intents drain through NORMAL capability invokes with
@@ -93,10 +98,12 @@ export interface SafeModeReplayOutcome {
   readonly detail?: string;
 }
 
+/** The shared crash-counter contract (sea-rs PR #245 `SafeModeCounter`): all fields required,
+ *  `last_failure` is "" when no failure has been recorded yet. */
 export interface SafeModeCrashCounter {
   readonly count: number;
-  readonly last_attempt_at: string | null;
-  readonly last_failure: { readonly at: string; readonly message: string } | null;
+  readonly last_attempt_at: string;
+  readonly last_failure: string;
 }
 
 export interface SafeModeJournal {
@@ -303,14 +310,18 @@ export async function readSafeModeJournal(home: string): Promise<SafeModeJournal
   return { intents, outcomes, malformed };
 }
 
+/** Parse a counter file. Contract shape first; legacy WB tolerances on read only: a
+ *  `{at,message}` object last_failure contributes its message, null/missing becomes "". */
 const asCounter = (value: unknown): SafeModeCrashCounter | undefined => {
   if (!isPlainObject(value) || typeof value.count !== "number" || !Number.isFinite(value.count)) return undefined;
-  const failure = isPlainObject(value.last_failure) && typeof value.last_failure.at === "string" && typeof value.last_failure.message === "string"
-    ? { at: value.last_failure.at, message: value.last_failure.message }
-    : null;
+  const failure = typeof value.last_failure === "string"
+    ? value.last_failure
+    : isPlainObject(value.last_failure) && typeof value.last_failure.message === "string"
+      ? value.last_failure.message
+      : "";
   return {
     count: value.count,
-    last_attempt_at: typeof value.last_attempt_at === "string" ? value.last_attempt_at : null,
+    last_attempt_at: typeof value.last_attempt_at === "string" ? value.last_attempt_at : "",
     last_failure: failure,
   };
 };
@@ -336,7 +347,7 @@ export function recordSafeModeBootFailure(home: string, failure: string): Promis
     const counter: SafeModeCrashCounter = {
       count: (prior?.count ?? 0) + 1,
       last_attempt_at: now,
-      last_failure: { at: now, message: sanitizeDetail(failure) },
+      last_failure: sanitizeDetail(failure),
     };
     await mkdir(home, { recursive: true, mode: 0o700 });
     const path = safeModeCounterPath(home);
@@ -468,7 +479,7 @@ function diagnosticsPage(input: {
     ? `<p>doctor checks unavailable: ${escapeHtml(input.checksError)}</p>`
     : `<table><tbody>${input.checks.map((check) => `<tr><td>${check.ok ? "ok" : "FAIL"}</td><td>${escapeHtml(check.label)}</td><td>${escapeHtml(check.value)}</td></tr>`).join("")}</tbody></table>`;
   const counter = input.counter
-    ? `<p>Failed boots recorded in the outer crash counter: <strong>${input.counter.count}</strong> (last attempt ${escapeHtml(input.counter.last_attempt_at ?? "unknown")}${input.counter.last_failure ? `, last failure: ${escapeHtml(input.counter.last_failure.message)}` : ""}).</p>`
+    ? `<p>Failed boots recorded in the outer crash counter: <strong>${input.counter.count}</strong> (last attempt ${escapeHtml(input.counter.last_attempt_at || "unknown")}${input.counter.last_failure ? `, last failure: ${escapeHtml(input.counter.last_failure)}` : ""}).</p>`
     : `<p>No outer crash counter file yet.</p>`;
   const queued = input.summaries.filter((s) => s.outcome === "queued").length;
   const journal = input.journalError
