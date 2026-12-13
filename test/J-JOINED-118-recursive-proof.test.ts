@@ -198,29 +198,104 @@ liveTest("J-JOINED-118: committed allow before spawn, metered recursion, evidenc
       const receiptRowsAgain = (await ledgerRows(cell)).filter((r) => JSON.stringify((r as { subject_refs?: unknown }).subject_refs).includes(X.operationId) && /settlement/.test(String(r.record_kind)));
       expect(receiptRowsAgain.map((r) => r.entry_ulid)).toEqual(receiptRows.map((r) => r.entry_ulid));   // replay appended no second receipt
       const issuer = new Set(receiptRows.map((r) => (r.payload as any)?.created_by ?? (r as any).writer_identity_ref));
-      // ---- criterion 5 (joined level): changed criteria -- a SECOND investigation whose declared proof differs from what it observed ----
-      const run2 = await investigate(t, "j118b");
-      const spawn2 = t.app.profileAuthorizations().find((a) => a.runId === run2.childRunId)!;
-      expect(spawn2.decisionId).not.toBe(Y.decisionId);
-      const invocation2 = run2.events.find((e) => e.eventType === "run.invocation" && (e.metadata as { capability?: string }).capability === "rlm.invoke")!;
-      const X2 = (invocation2.metadata as { decision: { authority: { operationId: string; decisionEnvelopeId: string; decisionRef: string } } }).decision.authority;
-      expect(X2.operationId).not.toBe(X.operationId);
-      const meter2 = (await meterEntries(t.app)).filter((m) => (m.value.egress as { decisionRef: string }).decisionRef === spawn2.decisionId);
-      expect(meter2).toHaveLength(2);
-      const observed2 = meter2.reduce((sum, m) => sum + BigInt((m.value.egress as { bookedNanodollars: string }).bookedNanodollars), 0n);
-      const report2: Report = { ...report, operationId: X2.operationId, decisionRef: X2.decisionRef, childRunId: run2.childRunId, spawnDecisionRef: spawn2.decisionId, bookedNanodollars: observed2.toString() };
-      const op2 = { operationId: X2.operationId, decisionEnvelopeId: X2.decisionEnvelopeId, worldRef: WORLD };
-      // the criterion declared for this operation expected a smaller spend than the meter booked: RealityTrace's read-only proof fails.
-      const changedCriteria = await verifyReport(cell, cell.containmentConfig, "evidence-changed", report2, proofScript({ ...report2, bookedNanodollars: "4001000" }));
+      // ---- criterion 5 (joined level): more investigations, each its own operation, for the criteria negatives ---------------
+      const another = async (name: string) => {
+        const r = await investigate(t, name);
+        const spawn = t.app.profileAuthorizations().find((a) => a.runId === r.childRunId)!;
+        expect(spawn.decisionId).not.toBe(Y.decisionId);
+        const inv = r.events.find((e) => e.eventType === "run.invocation" && (e.metadata as { capability?: string }).capability === "rlm.invoke")!;
+        const auth = (inv.metadata as { decision: { authority: { operationId: string; decisionEnvelopeId: string; decisionRef: string } } }).decision.authority;
+        expect(auth.operationId).not.toBe(X.operationId);
+        const m = (await meterEntries(t.app)).filter((e) => (e.value.egress as { decisionRef: string }).decisionRef === spawn.decisionId);
+        expect(m).toHaveLength(2);
+        const observed = m.reduce((sum, e) => sum + BigInt((e.value.egress as { bookedNanodollars: string }).bookedNanodollars), 0n);
+        const rep: Report = { ...report, operationId: auth.operationId, decisionRef: auth.decisionRef, childRunId: r.childRunId, spawnDecisionRef: spawn.decisionId, bookedNanodollars: observed.toString() };
+        return { rep, op: { operationId: auth.operationId, decisionEnvelopeId: auth.decisionEnvelopeId, worldRef: WORLD } };
+      };
+
+      // changed criteria (1): evidence whose declared question is not the frozen criterion. SEA records it, but the injected
+      // question has no supporting evidence, so the operation stays UNSETTLED and non-final -- it never settles successfully.
+      // (Characterized, not a SEA defect: the frozen criterion `workbench-task-proof` is supported; the extra question is unresolved.)
+      const b = await another("j118b");
+      const vb = (await verifyReport(cell, cell.containmentConfig, "evidence-altered-question", b.rep)).verified;
+      expect(vb.exitCode).toBe(0);
+      const alteredPacket = packetFor(b.op, vb, { ...(vb.question as object), question_id: "q-changed-criteria" });
+      expect((await sea.submitEvidence(alteredPacket)).ok).toBe(true);
+      const unsettled = await sea.settle(b.op.operationId, WORLD);
+      expect(unsettled.ok).toBe(true);
+      if (!unsettled.ok) throw new Error("unreachable");
+      expect(unsettled.status).toBe("unsettled");
+      expect(unsettled.final).toBe(false);
+      const unsettledQuestions = ((unsettled as unknown as { envelope: { extensions: Record<string, { question_epistemic: Record<string, string> }> } }).envelope.extensions["godspeed.settlement_packet"]!).question_epistemic;
+      expect(unsettledQuestions).toEqual({ "q-changed-criteria": "unresolved", "workbench-task-proof": "supported" });
+
+      // changed criteria (2): the criterion declared for the operation differs from what the meter booked, so RealityTrace's
+      // read-only proof fails; the contradicting evidence is recorded and the operation can only be rejected.
+      const c = await another("j118c");
+      const changedCriteria = await verifyReport(cell, cell.containmentConfig, "evidence-changed", c.rep, proofScript({ ...c.rep, bookedNanodollars: "4001000" }));
       expect(changedCriteria.verified.exitCode).not.toBe(0);
-      expect((await sea.submitEvidence(packetFor(op2, changedCriteria.verified))).ok).toBe(true);   // contradicting evidence is recorded, never hidden ...
-      const rejected = await sea.settle(X2.operationId, WORLD);
+      expect((await sea.submitEvidence(packetFor(c.op, changedCriteria.verified))).ok).toBe(true);
+      const rejected = await sea.settle(c.op.operationId, WORLD);
       expect(rejected.ok).toBe(true);
       if (!rejected.ok) throw new Error("unreachable");
-      expect(rejected.status).toBe("rejected");                                       // ... and it can never settle successfully
+      expect(rejected.status).toBe("rejected");
       expect(rejected.final).toBe(true);
+      // ---- criterion 6: qualification evidence (refs only; no prompts, payloads or secrets) ---------------------------------
+      const serverBin = process.env.SEA_FORGE_SERVER_BIN!;
+      const workbenchSha = process.env.GITHUB_SHA ?? Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: join(import.meta.dir, "..") }).stdout.toString().trim();
+      const evidenceDir = join(import.meta.dir, "../.tmp/joined-proof");
+      await mkdir(evidenceDir, { recursive: true });
+      const evidenceRecord = {
+        schema: "joined-proof-evidence/1", ticket: "GodSpeedAI/SEA-Forge#118", recordedAt: new Date().toISOString(),
+        refs: {
+          seaForgeServer: { path: serverBin, sha256: createHash("sha256").update(await readFile(serverBin)).digest("hex"), rev: /sea-forge-([0-9a-f]{40})/.exec(serverBin)?.[1] ?? process.env.SEA_FORGE_REV ?? null },
+          cognatePackageVersion: (JSON.parse(await readFile(join(import.meta.dir, "../node_modules/@godspeedai/cognate-runtime-bun/package.json"), "utf8")) as { version: string }).version,
+          workbenchSha,
+        },
+        operation: { operationId: X.operationId, decisionRef: X.decisionRef, decisionEnvelopeId: X.decisionEnvelopeId, worldRef: WORLD, traceId: TRACE_ID },
+        spawn: { decisionRef: Y.decisionId, executionProfileDigest: rig.digest, childRunId: run.childRunId },
+        meter: { requests: meter.length, destination: rig.policy.destination, bookedNanodollars: bookedNanos.toString() },
+        settlement: { status: settled.status, final: settled.final, receiptLedgerEntry: settled.ledgerEntry, replayStable: true, relayVerified: false, relayNote: "direct authority_settle receipt; the dedicated-UID receipt relay is not available in this job (see report)" },
+        negatives: { wrongLineageRefused: true, contradictoryDirectionRefused: true, alteredQuestion: "unsettled/non-final", changedCriteria: "rejected/final" },
+      };
+      await writeFile(join(evidenceDir, `joined-proof-${workbenchSha.slice(0, 12)}.json`), `${JSON.stringify(evidenceRecord, null, 2)}\n`);
       console.log("J118-RECEIPT-ROWS", JSON.stringify(receiptRows.map((r) => ({ kind: r.record_kind, entry: r.entry_ulid, by: (r.payload as any)?.created_by, writer: (r as any).writer_identity_ref, status: (r.payload as any)?.extensions ? Object.keys((r.payload as any).extensions) : null }))));
       console.log("J118-SETTLED", JSON.stringify({ settled, replay, issuer: [...issuer], proof: proofScript(report).length }));
     }, { rlmProviders: [{ provider, label: "j118 child", portGovernance: egressGovernance(rig.policy.destination), egressProtocol: EGRESS_PROTOCOL_VERSION }], rlmContainedPort: (({ authorize: _a, ...rest }) => rest)(rig.config), executionPosture: "contained", externalAuthority: cell.externalAuthority });
   } finally { await cell.stop(); await rig.stop(); }
 }, 600_000);
+
+// ---------------------------------------------------------------------------------------------------------------------
+// A denied profile never spawns: with no boundary rule for the profile (only the broad allow), the real SEA-Forge answers allow
+// WITHOUT the profile binding, the host refuses, and nothing starts, nothing reaches the model endpoint, nothing is metered.
+
+liveTest("J-JOINED-118: a launch without the profile-bound allow never spawns, never reaches the destination, is never metered", async () => {
+  const rig = await buildRig(process.env.COGNATE_BWRAP_TEST_ATTESTATION!);
+  const cell: LiveCell = await startLiveCell("wb-j118d", { policy: jointPolicy(undefined) });
+  const { provider, log } = childProvider(rig);
+  try {
+    await withExpertApp(responder, async (t) => {
+      await prepare(t, rig);
+      await investigate(t, "j118-denied");
+      expect(log.invokes).toBe(1);                                                  // the Child Run was admitted ...
+      expect(log.spawnRefusals).toHaveLength(1);                                    // ... and the launch was refused
+      expect(log.spawnRefusals[0]).toContain("rlm-profile-unauthorized");
+      expect(log.lines).toEqual([]);                                                // the sandbox never ran
+      expect(rig.upstream.calls).toEqual([]);                                       // nothing reached the destination
+      expect(await meterEntries(t.app)).toEqual([]);                                // nothing metered
+      expect(t.app.profileAuthorizations()).toEqual([]);                            // no authorization recorded
+      const rows = await ledgerRows(cell);
+      expect(rows.some((r) => r.record_kind === "authority_decision" && (r.payload as any).operation?.resource_id === CONTAINED_SPAWN_CAPABILITY && (r.payload as any).boundary_constraints && JSON.stringify((r.payload as any).boundary_constraints).includes(rig.digest))).toBe(false);
+    }, { rlmProviders: [{ provider, label: "j118 child", portGovernance: egressGovernance(rig.policy.destination), egressProtocol: EGRESS_PROTOCOL_VERSION }], rlmContainedPort: (({ authorize: _a, ...rest }) => rest)(rig.config), executionPosture: "contained", externalAuthority: cell.externalAuthority });
+  } finally { await cell.stop(); await rig.stop(); }
+}, 600_000);
+
+/* JOINED_GAPS (hops that do not exist on main; the rest above is real):
+ *  - Settlement of an rlm.invoke operation is driven by this test through the governed primitives (RealityTrace verify ->
+ *    SEA authority_evidence -> authority_settle); the production orchestrator only settles agent.coding tool.edit/bash/run_code
+ *    (src/settlement/orchestrator.ts: CONSEQUENTIAL_CAPABILITIES, SETTLED_AGENT).
+ *  - The receipt is the direct authority_settle receipt (peerVerified:false), NOT a relay-verified receipt: the dedicated-UID
+ *    receipt relay needs a distinct-UID SEA server and the CLI with `receipt-relay` (scripts/test-receipt-peer.sh); not wired in CI.
+ *  - The settlement record reaches the Workbench outbox via recordWorkbenchEvents (the real recording path), but no production
+ *    code records settlement for a Child Run operation (same orchestrator gap).
+ */

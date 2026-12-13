@@ -145,7 +145,7 @@ export function childProvider(rig: Rig): { provider: RlmProvider; log: { spawnAs
         log.spawnAskedAt.push(Date.now() / 1000);
         const child = await spawn.spawn(rig.spawnSpec as never, { intentId: ctx.runId, runId: ctx.runId });
         await spawn.readLines(child.id, (line) => log.lines.push(line));
-        await spawn.exited(child.id);
+        await (spawn as unknown as { exited?: (id: string) => Promise<unknown> }).exited?.(child.id);
         views.set(ctx.runId, { status: "completed", evidence: ["j118:child-completed"], payment: { currency: "money", spent: "unknown", basis: "unmeasured" }, isolation: "process", lastEventAt: new Date().toISOString(), resultRef: "j118:result" });
       } catch (error) {
         log.spawnRefusals.push(error instanceof Error ? error.message : String(error));

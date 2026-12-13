@@ -30,6 +30,10 @@ test-containment:
 test-authority-settlement:
     scripts/test-authority-settlement.sh
 
+# The joined recursive proof (SEA-Forge#118) as a required run (0 skips); writes .tmp/joined-proof/*.json qualification evidence.
+test-joined-proof:
+    scripts/test-joined-proof.sh
+
 verify:
     ./.tmp/pg0/pg0 start --name cognate-dev || true
     bun run verify
