@@ -29,7 +29,7 @@ import { LifecycleRecorder } from "./workbench/lifecycleRecorder.ts";
 import { authorityGrantsComponent, classifyCapabilityStore, seedOperatorRootGrant, sweepExpiredGrants } from "./capabilities/authorityGrants.ts";
 import { capabilityBundlesComponent } from "./capabilities/capabilityBundles.ts";
 import { capabilityRuntimeComponent, type CapabilityRuntimeHooks } from "./capabilities/capabilityRuntime.ts";
-import { readBootExclusion, SafeModeController } from "./workbench/safeMode.ts";
+import { SafeModeController } from "./workbench/safeMode.ts";
 import { createMcpSupervisor, reconcileAfterIndex, type McpSupervisor } from "./capabilities/mcpManage.ts";
 import { acquireLongLeaseSlot, releaseAllLongLeaseSlots, releaseLongLeaseSlot } from "./capabilities/aggregateContainment.ts";
 import type { PostureRecord } from "./capabilities/execSpawn.ts";
@@ -1776,8 +1776,16 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   // the app still looked healthy. Refuse to start instead, naming what is wrong.
   assertEventAuthorityEnforced(runtime);
   runtimeRef = runtime;
-  // T4a: read committed exclusions before the server can accept a bundle mount.
-  const safeMode = new SafeModeController(runtime.store, LOCAL_OPERATOR.tenant, await readBootExclusion(runtime.store, []), []);
+  // T4a (#147): boot the safe-mode controller on the production path — the exclusion read happens
+  // FIRST, then the attempt is recorded (SafeModeController.boot); boot_ready follows after listen
+  // below. The extension set is the actually-registered bundles: the workbench projection's
+  // `bundle/` rows (the registration registry the reducer folds), minus uninstalled bundles
+  // (the same rule capabilityRuntime's bundleFor applies). A boot that dies between here and
+  // boot_ready leaves only its attempt, which is what the two-failed-boots quarantine folds.
+  const bootExtensionIds = ((await runtime.service.readProjection(SYSTEM_CALLER, { name: "workbench" })).rows)
+    .filter((row) => row.key.startsWith("bundle/") && !(row.value as { uninstalled?: boolean } | undefined)?.uninstalled)
+    .map((row) => row.key.slice("bundle/".length));
+  const safeMode = await SafeModeController.boot(runtime.store, LOCAL_OPERATOR.tenant, bootExtensionIds);
   safeModeController = safeMode;
   const expertService = expertGovernedService(runtime.service, SYSTEM_CALLER);
   // WP-23 (#120, PR #70): externally authenticated agent principals (durable agent-kind delegate
@@ -2298,6 +2306,17 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       },
     },
   });
+
+  // #147: listening = readiness. Record boot_ready (a no-op write while quarantined) so a
+  // completed boot clears the failed-boot run; a crash before this point leaves only the
+  // attempt SafeModeController.boot recorded. A failed evidence write must not un-listen the
+  // server: the attempt stays folded, so the failure direction is an earlier quarantine the
+  // operator can clear, never a silently-ready boot.
+  try {
+    await safeMode.bootReady();
+  } catch (error) {
+    console.warn(`[cognate-workbench] safemode: boot_ready write failed (${error instanceof Error ? error.message : String(error)}); this boot stays counted as not-ready`);
+  }
 
   return {
     url: `http://127.0.0.1:${server.port}`,
