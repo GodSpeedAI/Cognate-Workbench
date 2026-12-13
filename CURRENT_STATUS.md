@@ -1,35 +1,30 @@
 # Current status
 
-**Status revision:** 123
+**Status revision:** 124
 
-**Stage:** SEA-Forge#147 slice 2: WB outer safe-mode shell + audit journal + replay + file crash counter (lane cwb-147s2, not pushed)
+**Stage:** SEA-Forge#147 slice 2: crash-counter schema aligned to sea PR #245 SafeModeCounter contract (lane cwb-147s2, not pushed)
 
-**Summary:** Slice 2 of #147 landed in lane cwb-147s2 (branch ticket/147-wb-outer-shell, local commits 8f04da2 test + 8c42b4b feat over 0268c14 slice 1, not pushed/merged). Rulings R1/R3/R4/R5: cli.ts start now catches store-open/createRuntime/bundled-db failures (occupied-port refusal unchanged) and, instead of exiting 1, holds the home lock and serves a loopback-only outer diagnostics shell (new `src/workbench/outerSafeMode.ts`) on the configured port (ephemeral loopback fallback if occupied, actual url logged). The page renders the doctor checks (cli `doctor()` refactored to `collectDoctorChecks()` shared with the shell), outer safe-mode status from the file counter, and journal summaries (kind/id/time/outcome/operator only — never payloads). Queue-only (R3): the shell executes nothing and writes no store; it appends repair intents for the exact allowlist (experts.restore, capability.bundle.suspend, capability.bundle.deactivate, secret.put, provider.delete/list/activate/test, config.file.apply) to `<home>/safe-mode-audit.jsonl` (0600, synced appends). SECRET RULE: `secret.put` and any credential-keyed payload journal only a redacted declaration `{redacted:true, fields:[names]}` — secret values never reach the file or the page. Unknown kinds are refused at submit (400, not journaled). Guards: the server's `loopbackRefusal` (moved verbatim to `src/loopbackGuard.ts`, re-exported from server.ts) plus, for POST /intents, an exact same-shell Origin requirement (a foreign loopback-origin page cannot queue an operator replay). Replay (R4): after boot_ready in startServer (service already published, Experts seeded), unreplayed non-secret intents drain through `governedService.invoke` as the operator with `idempotencyKey` = journal entry id; secret declarations append needs-operator outcomes unexecuted; replay-outcome lines append separately (intents immutable); failures record refused outcomes and never block boot. Counter (R5): `<home>/safe-mode-counter.json` `{count,last_attempt_at,last_failure{at,message}}` (0600, temp+rename atomic replace) incremented per failed boot; schema documented in outerSafeMode.ts for the identical sea-rs godspeed counterpart shape in the SEA cell root (slice 4). Store fold stays inner truth; the counter is outer/diagnostic only. Malformed/torn journal lines surface with line numbers and are skipped everywhere.
+**Summary:** Contract-alignment fix on top of rev123 (commit 7a137d2 over 4043281, branch ticket/147-wb-outer-shell, not pushed/merged). Rev123's counter emitted `last_failure:{at,message}|null` and `last_attempt_at:string|null`, which does NOT match the shared contract already implemented in sea PR #245 (`crates/sea-forge-godspeed/src/config.rs` `SafeModeCounter`): `{count:u64, last_attempt_at:RFC3339 string, last_failure:string}` with `""` when none, all fields required — godspeed doctor reading a WB home via `COGNATE_WORKBENCH_HOME` would have reported the rev123 counter malformed/broken. WB now emits exactly `{count:number, last_attempt_at:string, last_failure:string}`: the nested `at` is dropped (`last_attempt_at` carries the time), sanitizeDetail'd failure text is the string. Reads stay tolerant (legacy `{at,message}` object contributes its message; null/missing becomes `""`; missing `last_attempt_at` becomes `""`) but every write is contract shape, so a legacy file self-heals on the next failed boot. The diagnostics page renders the string directly and omits the clause when `""`. The outerSafeMode.ts header now states the exact shared schema, names the sea-rs counterpart (config.rs SafeModeCounter, PR #245), and records read-tolerance/write-strictness. No journal, replay, shell, or guard behavior changes.
 
 **Verified:**
 
-- Baseline attributed before changes at 0268c14: test/J-CASE-ASSIGNMENT-handoff.test.ts 2 pass / 1 fail; identical 2 pass / 1 fail after this lane — pre-existing, not attributable to #147.
-- TDD: test/J-CAP-outer-safemode.test.ts written first (red: module missing), then green: 8 pass / 0 fail (74 expects) — journal 0600 + full non-secret payload; secret.put and apiKey-keyed payloads journal redactions only (secret value absent from file and page); unknown kinds refused unjournaled; torn + wrong-shape lines surfaced/skipped; counter increments, 0600, malformed-counter reset; fake-invoker replay (idempotencyKey = entry id, secret skipped, refusal recorded, second drain no-op, outcomes immutable-append); shell page/POST/form/guards (foreign Host 421, foreign + foreign-loopback Origin 403); cli start() with a directory-as-sqlite store serves the shell and counts boots 1 then 2; real bootApp replay of experts.restore exactly once across two boots with a torn line present.
-- Local: tsc clean; affected batch J-CAP-safe-boot + J-CAP-safemode + J-CAP-safe-control + J-EXPERTS-restore + restore-blocked + restore-safe-mode + J-AUTH-REBIND + boot-app-cleanup + boundary-sfwp + native-select-guard + containedProfileCli 33 pass / 0 fail (2978 expects); smoke 73 pass / 0 fail; check-cognate-pins ok (35); check-pe-subsystem exit 0; `cognate-workbench doctor` healthy (exit 0, output shape unchanged).
+- TDD: counter test updated first (red at 4043281: emitted object last_failure rejected by the new string assertions; 7 pass / 1 fail), then green after alignment.
+- Local: tsc clean; test/J-CAP-outer-safemode.test.ts 8 pass / 0 fail (82 expects) including new contract legs — on-disk file has exactly keys [count,last_attempt_at,last_failure] with number/string/string types; a `{count:0,last_attempt_at:...,last_failure:""}` contract file reads back verbatim and the next failure writes its string; a legacy `{at,message}` file reads tolerantly (message lifted, count preserved) and rewrites in contract shape; malformed-counter reset still count 1 with string failure.
+- Local affected: J-CAP-safe-boot + J-CAP-safemode + J-CAP-safe-control + J-EXPERTS-restore-safe-mode + J-AUTH-REBIND 12 pass / 0 fail (2833 expects).
 - Final remote-build job + check-current at this status revision is recorded in the lane report (not embedded here, so the revision stays the verified tree).
 
 **Limits:**
 
-- NOT_RUN: slice 3 offline gate (allowlist/queue enforcement regardless of governance mode in the online path), slice 4 sea-rs godspeed safe-mode entrypoint/counter check, pg0/Postgres store path (SQLite default exercised; journal/counter are backend-independent files).
-- Shell POST authentication is the loopback + Host/Origin posture above (no Origin or exact same-shell Origin); a same-OS-user process can still queue intents — that is the documented single-operator boundary (home 0700/journal 0600), unchanged from the main server's local posture. Intents only execute later through the normal governed operator invoke path on a successful boot.
-- Credential detection is key-name based (recursive); a secret value smuggled under an innocuous key name in a non-secret.put payload would journal — secret.put itself is always redacted by kind. Documented in outerSafeMode.ts.
-- Cross-process counter increments (slice 4 godspeed vs WB) can lose an increment under a true race (whole-file rename); the counter is outer/diagnostic truth only (R5), never a gate.
+- Unchanged from rev123: NOT_RUN slice 3 offline gate, slice 4 sea-rs godspeed entrypoint (PR #245 already carries the sea side of this contract), pg0/Postgres path.
+- A legacy counter whose count is not a finite number still reads as malformed (null) and resets to 1 on the next failure — same failure direction as rev123.
 
 **Next:**
 
-- Coordinator: review and merge the lane when remote verification is fresh; slice 4 (sea-rs godspeed safe-mode check + counter shape) can proceed in parallel against the documented counter schema.
-- Slice 3 (offline gate) remains the last #147 slice; nothing in this lane executes repairs offline unsupervised (R3).
+- Coordinator: publish slice 2 (rev123 + this alignment) — godspeed doctor now reads WB-home counters as contract-valid.
+- Slice 4 godspeed doctor check consumes this exact shape; no further WB counter change expected.
 
 **Evidence:**
 
-- src/workbench/outerSafeMode.ts (journal/counter schemas + secret rule, replay drain, loopback diagnostics shell, allowlist)
-- src/cli.ts (start() outer fallback on store-open/createRuntime failure; collectDoctorChecks shared with doctor)
-- src/server.ts (replay after boot_ready/service publish; loopbackRefusal re-export)
-- src/loopbackGuard.ts (guard moved verbatim, shared by server + shell)
-- test/J-CAP-outer-safemode.test.ts (8 tests)
-- local commits 8f04da2 (test) + 8c42b4b (feat) over 0268c14
+- src/workbench/outerSafeMode.ts (SafeModeCrashCounter contract shape, tolerant asCounter read, contract write in recordSafeModeBootFailure, string page rendering, header contract comment naming config.rs SafeModeCounter / PR #245)
+- test/J-CAP-outer-safemode.test.ts (contract-shape counter leg + `""` default + legacy-read tolerance)
+- local commit 7a137d2 over 4043281 (rev123)
