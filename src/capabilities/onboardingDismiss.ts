@@ -1,3 +1,6 @@
+// NOTE (#148): the Workbench first-run modal that invoked this capability was removed; first-run setup is the one
+// unified wizard in Horizon /desk. The capability and its projection stay only because they are in the semantic
+// model and existing callers/tests still invoke them; nothing in the UI reads them any more.
 // `onboarding.dismiss`: the capability the first-run dialog pair invokes on "Continue" /
 // "Configure later" / "Save and continue" (critic round-1 P0-1). Like `workspace.select` and
 // `model.configure`, this is a `client.invoke` capability whose only side effect is starting a
