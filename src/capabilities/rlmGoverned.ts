@@ -26,7 +26,7 @@ import type { Json, StoredEvent } from "@godspeedai/cognate-events";
 import type { CapabilityContract, CapabilityHandler, Component, FiberContext, HandlerContext, Principal } from "@godspeedai/cognate-kernel-api";
 import { RLM_CAPABILITIES, type RlmInvokeInput, type RlmProvidersOutput, type RlmRefusalCode } from "@godspeedai/cognate-runtime-api";
 import { RlmRefusedError, type RlmProviderRegistration, type RlmRegistry } from "@godspeedai/cognate-runtime-bun";
-import { gauntletBookedForAssignment, readBillingState } from "../experts/billing.ts";
+import { gauntletBookedForAssignment, readBillingState, usdToNanos } from "../experts/billing.ts";
 import { ModelBudgetError, priorModelConsumption } from "../experts/economics.ts";
 import type { ExpertsService } from "../experts/service.ts";
 import type { Assignment } from "../experts/types.ts";
@@ -215,7 +215,10 @@ export function governedRlmComponent(options: GovernedRlmOptions): Component {
       .filter((payload) => typeof payload.invocationId === "string" && (payload.invocationId as string).length > 0);
     const seenInvocations = new Set<string>();
     let existingRunId: string | undefined;
-    let reserved = 0;
+    // Thread 30: the shared ceiling is checked in integer nanodollars — $0.50 − $0.40 is
+    // exactly $0.10 here, so a child that exactly fits the remaining balance is admitted
+    // instead of dying on float subtraction dust, while anything above refuses.
+    let reservedNanos = 0n;
     for (const fact of startedFacts) {
       const id = fact.invocationId as string;
       if (seenInvocations.has(id)) continue;
@@ -229,8 +232,8 @@ export function governedRlmComponent(options: GovernedRlmOptions): Component {
       }
       const child = await service.getRun(system, { runId: childRunId });
       const limit = asRecord(asRecord(child.input).budget).limit;
-      if (typeof limit !== "number" || !Number.isFinite(limit)) throw refuse("rlm-budget-unverifiable", `child ${id} has no recorded numeric reservation`);
-      reserved += limit;
+      if (typeof limit !== "number" || !Number.isFinite(limit) || limit < 0) throw refuse("rlm-budget-unverifiable", `child ${id} has no recorded numeric reservation`);
+      reservedNanos += usdToNanos(limit, true);
     }
     // SEA-Forge#145 (shared counter): live `case-gauntlet` reservations against this parent
     // Assignment/run draw on the same ceiling. Their booked USD (conservative while reserved,
@@ -240,20 +243,20 @@ export function governedRlmComponent(options: GovernedRlmOptions): Component {
     // A repeat of an already-admitted child adds no reservation (see above), so the gauntlet
     // fold is skipped for it exactly as the child reservations are.
     if (existingRunId === undefined) {
-      let gauntletUsd = 0;
       try {
         const { state: billing } = await readBillingState(service, system);
         const gauntlet = gauntletBookedForAssignment(billing, parent.id, runId, parent.attempt);
         if (gauntlet.unknown) throw refuse("rlm-budget-unverifiable", "a gauntlet reservation against this parent is unpriced; the remaining cost reservation cannot be verified");
-        gauntletUsd = gauntlet.knownUsd;
+        reservedNanos += gauntlet.knownNanos;
       } catch (error) {
         if (error instanceof RlmRefusedError) throw error;
         throw refuse("rlm-budget-unverifiable", `the billing ledger cannot be verified for gauntlet reservations (${error instanceof Error ? error.message : String(error)})`);
       }
-      reserved += gauntletUsd;
     }
-    const remaining = budget.maxCostUsd - spent - reserved;
-    if (existingRunId === undefined && asked > remaining) throw refuse("rlm-budget-unverifiable", `the parent's remaining cost reservation (${remaining.toFixed(6)} USD) cannot cover ${asked} USD`);
+    const remainingNanos = usdToNanos(budget.maxCostUsd, false) - usdToNanos(spent, true) - reservedNanos;
+    if (existingRunId === undefined && usdToNanos(asked, true) > remainingNanos) {
+      throw refuse("rlm-budget-unverifiable", `the parent's remaining cost reservation (${(Number(remainingNanos) / 1e9).toFixed(6)} USD) cannot cover ${asked} USD`);
+    }
 
     // 7. Context: resolved from the frozen Assignment and pinned by digest; a caller digest must match.
     const task = asRecord(input.task);

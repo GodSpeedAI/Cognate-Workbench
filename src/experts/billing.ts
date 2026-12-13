@@ -6,6 +6,7 @@
 // conservative amount. Unknown prices are carried as null and never fabricated as zero; a
 // configured spending ceiling cannot be verified while unknown-price activity exists and fails
 // closed. The durable event log of this thread is the truth; this module never caches it.
+import { randomUUID } from "node:crypto";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { ServiceError } from "@godspeedai/cognate-runtime-api";
 import type { Json } from "@godspeedai/cognate-events";
@@ -39,6 +40,10 @@ export interface BillingReservation {
    * Present (null = checkpoint reported no valid USD, i.e. unknown) only on gauntlet settles;
    * absent on every other row kind and on pre-#145 gauntlet rows. */
   actualCostUsd?: number | null;
+  /** SEA-Forge#145 (threads 32/33): the USD limit booked for a live `case-gauntlet` reservation
+   * when a USD ceiling applied at claim time — exactly the amount handed to the runner config,
+   * so concurrent grants cannot exceed the parent ceiling before either reports spend. */
+  reservedCostUsd?: number;
   costUsd: number | null;
   cause: string | null;
   readonly createdAt: string;
@@ -112,7 +117,25 @@ export function bookedCostUsd(reservation: BillingReservation): number | null {
     if (reservation.kind === "case-gauntlet" && reservation.actualCostUsd !== undefined) return reservation.actualCostUsd;
     return usageCost(reservation);
   }
+  // A live gauntlet row under a USD ceiling books the limit handed to the runner (thread 33).
+  if (reservation.kind === "case-gauntlet" && reservation.reservedCostUsd !== undefined) return reservation.reservedCostUsd;
   return conservativeCost(reservation);
+}
+
+/** Exact USD→nanodollars conversion for shared ceiling checks (thread 30): the decimal
+ * spelling of the JS number is converted rationally, never via float multiplication, so
+ * $0.50 − $0.40 is exactly 100000000n. Ceilings round down, charges round up. */
+export function usdToNanos(value: number, roundUp: boolean): bigint {
+  if (!Number.isFinite(value) || value < 0) throw new BillingError("ceiling_exceeded", "USD amount cannot be converted to nanodollars");
+  return scaledDecimal(value, 1_000_000_000n, roundUp);
+}
+
+/** Booked nanodollars of one gauntlet row (its booked USD at integer precision), or null when
+ * its USD is unknown. Released rows book zero. */
+export function gauntletRowNanos(row: BillingReservation): bigint | null {
+  if (row.status === "released") return 0n;
+  const cost = bookedCostUsd(row);
+  return cost === null ? null : scaledDecimal(cost, 1_000_000_000n, true);
 }
 
 export function emptyBillingState(): BillingState { return { schema: 1, reservations: {} }; }
@@ -133,6 +156,7 @@ export function isBillingState(value: unknown): value is BillingState {
     }
     if (entry.kind === "rlm-egress" && (!entry.egress || typeof entry.egress !== "object" || Array.isArray(entry.egress))) return false;
     if (entry.actualCostUsd !== undefined && entry.actualCostUsd !== null && !(typeof entry.actualCostUsd === "number" && Number.isFinite(entry.actualCostUsd) && entry.actualCostUsd >= 0)) return false;
+    if (entry.reservedCostUsd !== undefined && !(typeof entry.reservedCostUsd === "number" && Number.isFinite(entry.reservedCostUsd) && entry.reservedCostUsd >= 0)) return false;
     return true;
   });
 }
@@ -223,8 +247,9 @@ export function gauntletBookedForAssignment(
   runId: string | null,
   attempt?: number | null,
   excludeId?: string,
-): { readonly knownUsd: number; readonly unknown: boolean; readonly tokens: number } {
+): { readonly knownUsd: number; readonly knownNanos: bigint; readonly unknown: boolean; readonly tokens: number } {
   let knownUsd = 0;
+  let knownNanos = 0n;
   let unknown = false;
   let tokens = 0;
   for (const reservation of Object.values(state.reservations)) {
@@ -234,11 +259,14 @@ export function gauntletBookedForAssignment(
     const bound = assignmentBound || (runId !== null && reservation.runId === runId);
     if (!bound) continue;
     tokens += reservationBookedTokens(reservation);
-    const cost = bookedCostUsd(reservation);
-    if (cost === null) unknown = true;
-    else knownUsd += cost;
+    const nanos = gauntletRowNanos(reservation);
+    if (nanos === null) unknown = true;
+    else {
+      knownNanos += nanos;
+      knownUsd += bookedCostUsd(reservation) ?? 0;
+    }
   }
-  return { knownUsd, unknown, tokens };
+  return { knownUsd, knownNanos, unknown, tokens };
 }
 
 export async function readBillingState(service: RuntimeService, caller: Caller): Promise<{ state: BillingState; version: number }> {
@@ -298,8 +326,8 @@ function entryBookedNanos(entry: BillingReservation): bigint | null {
     const value = entry.egress?.bookedNanodollars;
     return typeof value === "string" && /^\d+$/.test(value) ? BigInt(value) : null;
   }
-  if (entry.kind === "case-gauntlet" && entry.status === "settled" && entry.actualCostUsd !== undefined) {
-    return entry.actualCostUsd === null ? null : scaledDecimal(entry.actualCostUsd, 1_000_000_000n, true);
+  if (entry.kind === "case-gauntlet") {
+    return gauntletRowNanos(entry);
   }
   if (!entry.prices) return null;
   const usage = entry.status === "settled" ? entry.usage : undefined;
@@ -512,6 +540,8 @@ export interface GauntletClaimResult {
   readonly clampTokens: number;
   readonly remainingTokens: number;
   readonly remainingUsd?: number;
+  /** The one per-run USD limit booked on the row and handed to the runner config (thread 33). */
+  readonly usdLimitUsd?: number;
 }
 
 /** Atomically claim a gauntlet reservation (threads 13/14). Unlike `reserveModelCall`, a repeat
@@ -533,23 +563,61 @@ export async function reserveGauntletCall(service: RuntimeService, caller: Calle
     throw new BillingError("identity_conflict", "Invalid gauntlet reservation claim");
   }
   const fingerprint = JSON.stringify(["case-gauntlet", input.runId, input.assignmentId, input.attempt, input.prices]);
-  const computeClamp = (state: BillingState): { clamp: number; remaining: number; remainingUsd?: number } => {
+  // Thread 34: one writer identity per contender, stable only across this call's own CAS
+  // retransmissions. The store checks idempotency before the CAS, so a shared key would hand
+  // the winner's receipt (and thus a spawn right) to the loser; unique keys make the loser's
+  // write conflict, re-read the winning row, and return claimed:false.
+  const writerId = randomUUID();
+  const computeClamp = (state: BillingState): { clamp: number; remaining: number; remainingUsd?: number; usdLimitUsd?: number } => {
     const booked = input.assignmentId !== null
       ? gauntletBookedForAssignment(state, input.assignmentId, input.runId, input.attempt, input.id)
       : null;
-    if (booked?.unknown) throw new BillingError("ceiling_exceeded", "an earlier gauntlet reservation against this parent is unpriced; the remaining ceiling cannot be verified");
+    const usdApplies = input.maxCostUsd !== undefined;
+    // Thread 31: unknown prior USD blocks only when a USD ceiling actually applies; a
+    // token-only parent folds tokens and grants what remains (the unknown USD stays unknown
+    // in the ledger, so any applicable global ceiling still fails closed).
+    if (usdApplies && booked?.unknown) throw new BillingError("ceiling_exceeded", "an earlier gauntlet reservation against this parent is unpriced; the remaining USD ceiling cannot be verified");
     const bookedTokens = booked ? booked.tokens : caseGauntletTokensForCase(state, input.caseId, input.id);
     let remaining = input.tokenCeilingTokens - input.priorTokens - bookedTokens;
-    let remainingUsd: number | undefined;
-    if (input.maxCostUsd !== undefined && input.prices && input.prices.outputUsdPerMillion > 0) {
-      remainingUsd = input.maxCostUsd - (input.priorCostUsd ?? 0) - input.childReservedUsd - (booked?.knownUsd ?? 0);
-      remaining = Math.min(remaining, Math.floor((remainingUsd * 1_000_000) / input.prices.outputUsdPerMillion));
+    let remainingUsdNanos: bigint | undefined;
+    let usdLimitNanos: bigint | undefined;
+    if (usdApplies) {
+      // Thread 32: a configured USD ceiling is never skipped. If prior model spend cannot be
+      // valued (unpriced budget with prior calls), the balance is unverifiable — refuse.
+      if (input.priorCostUsd === null && input.priorTokens > 0) {
+        throw new BillingError("ceiling_exceeded", "the USD balance cannot be verified: prior model spend is unpriced");
+      }
+      remainingUsdNanos = usdToNanos(input.maxCostUsd!, false)
+        - usdToNanos(input.priorCostUsd ?? 0, true)
+        - usdToNanos(input.childReservedUsd, true)
+        - (booked?.knownNanos ?? 0n);
+      const perTokenNanos = input.prices ? scaledDecimal(input.prices.outputUsdPerMillion, 1000n, true) : 0n;
+      if (input.prices && perTokenNanos > 0n) {
+        const byUsd = remainingUsdNanos / perTokenNanos;
+        remaining = Math.min(remaining, byUsd > BigInt(Number.MAX_SAFE_INTEGER) ? Number.MAX_SAFE_INTEGER : Number(byUsd));
+        // Thread 33: one per-run USD limit — min(remaining, requested priced at output) —
+        // booked on the row AND handed to the runner config, so live grants never exceed the
+        // ceiling in aggregate.
+        const requestedNanos = scaledDecimal(input.prices.outputUsdPerMillion, BigInt(input.requestedTokens) * 1000n, true);
+        usdLimitNanos = remainingUsdNanos < requestedNanos ? remainingUsdNanos : requestedNanos;
+      } else {
+        // No usable output price: enforce the USD balance directly by booking the full
+        // remaining limit (threads 32/33) instead of omitting the USD bound.
+        usdLimitNanos = remainingUsdNanos;
+      }
+      if (usdLimitNanos <= 0n) {
+        throw new BillingError("ceiling_exceeded", `no remaining token ceiling for case ${input.caseId} (remaining USD balance is unverifiable or exhausted)`);
+      }
     }
     const clamp = Math.min(input.requestedTokens, remaining);
     if (!Number.isSafeInteger(clamp) || clamp <= 0) {
       throw new BillingError("ceiling_exceeded", `no remaining token ceiling for case ${input.caseId} (remaining ${remaining} tokens is unverifiable or exhausted)`);
     }
-    return { clamp, remaining, ...(remainingUsd !== undefined ? { remainingUsd } : {}) };
+    return {
+      clamp, remaining,
+      ...(remainingUsdNanos !== undefined ? { remainingUsd: Number(remainingUsdNanos) / 1e9 } : {}),
+      ...(usdLimitNanos !== undefined ? { usdLimitUsd: Number(usdLimitNanos) / 1e9 } : {}),
+    };
   };
   const ceilingReservation = (clamp: number): BillingReservationInput => ({
     id: input.id, kind: "case-gauntlet", runId: input.runId, assignmentId: input.assignmentId, attempt: input.attempt,
@@ -566,36 +634,37 @@ export async function reserveGauntletCall(service: RuntimeService, caller: Calle
       if (existing.status !== "released") {
         return { reservation: existing, claimed: false, clampTokens: existing.reservedOutputTokens, remainingTokens: existing.reservedOutputTokens };
       }
-      const { clamp, remaining, remainingUsd } = computeClamp(state);
+      const { clamp, remaining, remainingUsd, usdLimitUsd } = computeClamp(state);
       enforceCeilings({ reservation: ceilingReservation(clamp), existing: state }, input.ceilings);
       const reactivated: BillingReservation = {
         ...existing, status: "reserved", reservedOutputTokens: clamp, usage: undefined, actualCostUsd: undefined,
-        costUsd: null, cause: "re-reserved after a proven no-dispatch release", updatedAt: new Date().toISOString(),
+        reservedCostUsd: usdLimitUsd, costUsd: null, cause: "re-reserved after a proven no-dispatch release", updatedAt: new Date().toISOString(),
       };
-      reactivated.costUsd = conservativeCost(reactivated);
+      reactivated.costUsd = usdLimitUsd ?? conservativeCost(reactivated);
       state.reservations[input.id] = reactivated;
       try {
-        await service.updateSharedState(caller, { threadId: EXPERTS_BILLING_THREAD, update: { snapshot: json(state) }, expectedVersion: version, idempotencyKey: `billing-gauntlet:${input.id}:${version}:reactivate` });
-        return { reservation: reactivated, claimed: true, clampTokens: clamp, remainingTokens: remaining, ...(remainingUsd !== undefined ? { remainingUsd } : {}) };
+        await service.updateSharedState(caller, { threadId: EXPERTS_BILLING_THREAD, update: { snapshot: json(state) }, expectedVersion: version, idempotencyKey: `billing-gauntlet:${input.id}:${writerId}:${version}:reactivate` });
+        return { reservation: reactivated, claimed: true, clampTokens: clamp, remainingTokens: remaining, ...(remainingUsd !== undefined ? { remainingUsd } : {}), ...(usdLimitUsd !== undefined ? { usdLimitUsd } : {}) };
       } catch (error) {
-        if (!(error instanceof ServiceError) || !["failed_precondition", "unavailable"].includes(error.code)) throw error;
+        if (!(error instanceof ServiceError) || !["failed_precondition", "unavailable", "already_exists"].includes(error.code)) throw error;
         continue;
       }
     }
-    const { clamp, remaining, remainingUsd } = computeClamp(state);
+    const { clamp, remaining, remainingUsd, usdLimitUsd } = computeClamp(state);
     enforceCeilings({ reservation: ceilingReservation(clamp), existing: state }, input.ceilings);
     const reservation: BillingReservation = {
       id: input.id, kind: "case-gauntlet", runId: input.runId, assignmentId: input.assignmentId, attempt: input.attempt, sessionId: null,
       model: "gauntlet", inputTokens: 0, reservedOutputTokens: clamp, prices: input.prices ?? null,
+      reservedCostUsd: usdLimitUsd,
       status: "reserved", costUsd: null, cause: null, createdAt: new Date().toISOString(),
     };
-    reservation.costUsd = conservativeCost(reservation);
+    reservation.costUsd = usdLimitUsd ?? conservativeCost(reservation);
     state.reservations[input.id] = reservation;
     try {
-      await service.updateSharedState(caller, { threadId: EXPERTS_BILLING_THREAD, update: { snapshot: json(state) }, expectedVersion: version, idempotencyKey: `billing-gauntlet:${input.id}:${version}` });
-      return { reservation, claimed: true, clampTokens: clamp, remainingTokens: remaining, ...(remainingUsd !== undefined ? { remainingUsd } : {}) };
+      await service.updateSharedState(caller, { threadId: EXPERTS_BILLING_THREAD, update: { snapshot: json(state) }, expectedVersion: version, idempotencyKey: `billing-gauntlet:${input.id}:${writerId}:${version}` });
+      return { reservation, claimed: true, clampTokens: clamp, remainingTokens: remaining, ...(remainingUsd !== undefined ? { remainingUsd } : {}), ...(usdLimitUsd !== undefined ? { usdLimitUsd } : {}) };
     } catch (error) {
-      if (!(error instanceof ServiceError) || !["failed_precondition", "unavailable"].includes(error.code)) throw error;
+      if (!(error instanceof ServiceError) || !["failed_precondition", "unavailable", "already_exists"].includes(error.code)) throw error;
     }
   }
   throw new Error("Expert billing ledger is busy; retry this reservation");

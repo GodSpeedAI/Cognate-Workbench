@@ -25,7 +25,7 @@ import { criterionIntact, type FrozenCriterion } from "../cognitive/criterion.ts
 import {
   bookedCostUsd, caseGauntletReservationId, markReconciledUnknown, parseCaseGauntletReservationId,
   readBillingState, readSpendingCeilings, releaseModelCall, reserveGauntletCall, settleGauntletCall,
-  type BillingPrices, type BillingReservation,
+  type BillingPrices, type BillingReservation, type GauntletClaimResult,
 } from "../experts/billing.ts";
 import { ModelBudgetError, priorModelConsumption, type ExpertModelBudget } from "../experts/economics.ts";
 import type { ExpertsService } from "../experts/service.ts";
@@ -188,6 +188,9 @@ export function renderClampedGauntletConfig(source: string, clamp: { readonly ma
   const out = [...lines];
   for (let i = 1; i < close; i += 1) {
     const line = out[i]!;
+    // Thread 21: blank lines do not end the budget mapping — skipping them keeps the scan
+    // inside the same YAML block instead of inserting a duplicate key below the blank line.
+    if (line.trim() === "") continue;
     if (!/^\s/.test(line)) {
       inBudget = /^budget:\s*$/.test(line);
       if (inBudget) budgetLine = i;
@@ -274,9 +277,11 @@ function spendFromLines(lines: readonly string[]): { tokens: number; costUsd: nu
  * The child receives the generated config by its sandbox-relative path (thread 1) under the
  * `workspace:ro` restriction the planner accepts (thread 2). Captured output and the exit
  * record are mirrored to durable files beside the checkpoint locator (thread 3), so spend
- * readback survives a host restart without the in-memory process map (thread 10). */
+ * readback survives a host restart without the in-memory process map (thread 10). Once a run
+ * ends, its captured lines are compacted into a terminal result and the live entry is dropped
+ * (thread 22) — the durable mirror is the long-lived readback source. */
 export function containedGauntletRunner(options: { readonly port: ContainedStdioSpawnPort; readonly binaryPath: string }): GauntletRunner {
-  const live = new Map<string, { lines: string[]; gauntletRunId?: string; exit?: ExitRecord }>();
+  const live = new Map<string, { lines: string[]; gauntletRunId?: string; exit?: ExitRecord; terminal?: GauntletSpend }>();
   const durableFor = (checkpointPath: string) => {
     const dir = dirname(checkpointPath);
     return { dir, outputPath: join(dir, "runner-output.jsonl"), exitPath: join(dir, "runner-exit.json") };
@@ -294,8 +299,24 @@ export function containedGauntletRunner(options: { readonly port: ContainedStdio
       };
       const { id } = await runInContainedLease({ runId: request.leaseRunId, reach: "none" }, () =>
         options.port.spawn(spec, { intentId: `case-escalate:${request.reservationId}`, runId: request.leaseRunId }));
-      const entry: { lines: string[]; gauntletRunId?: string; exit?: ExitRecord } = { lines: [] };
+      const entry: { lines: string[]; gauntletRunId?: string; exit?: ExitRecord; terminal?: GauntletSpend } = { lines: [] };
       live.set(id, entry);
+      const finishEntry = (): void => {
+        // Compact to the terminal result and release the captured-output buffer + live entry
+        // (thread 22); readback after this point serves from the compact result or the mirror.
+        if (!entry.exit) return;
+        if (entry.exit.reason !== "exited" || entry.exit.exitCode !== 0) {
+          entry.terminal = { state: "terminal", outcome: "failed", gauntletRunId: entry.gauntletRunId, reason: `gauntlet exited ${entry.exit.reason} (code ${String(entry.exit.exitCode)}): ${entry.exit.stderr.slice(0, 300)}` };
+        } else {
+          const spent = spendFromLines(entry.lines);
+          entry.terminal = spent
+            ? { state: "terminal", outcome: "ok", tokens: spent.tokens, costUsd: spent.costUsd, gauntletRunId: entry.gauntletRunId }
+            : { state: "unreadable", reason: "gauntlet exited without a parseable budget_spent report" };
+        }
+        entry.lines.length = 0;
+        entry.exit = undefined;
+        live.delete(id);
+      };
       let chain: Promise<void> = Promise.resolve();
       const appendLine = (line: string): void => {
         entry.lines.push(line);
@@ -308,6 +329,7 @@ export function containedGauntletRunner(options: { readonly port: ContainedStdio
         entry.exit = exit;
         await chain;
         await writeFile(exitPath, JSON.stringify({ reason: exit.reason, exitCode: exit.exitCode, signalCode: exit.signalCode, stderr: exit.stderr.slice(0, 2000) })).catch(() => undefined);
+        finishEntry();
       }, () => undefined);
       void options.port.readLines(id, appendLine).catch(() => undefined);
       return { spawnId: id, ...(entry.gauntletRunId ? { gauntletRunId: entry.gauntletRunId } : {}) };
@@ -315,7 +337,10 @@ export function containedGauntletRunner(options: { readonly port: ContainedStdio
     async readSpend(request) {
       const entry = request.spawnId ? live.get(request.spawnId) : undefined;
       if (entry) {
+        if (entry.terminal) return entry.terminal;
         if (!entry.exit) return { state: "running", gauntletRunId: entry.gauntletRunId ?? request.gauntletRunId };
+        // Exit observed but finishEntry has not compacted yet (mirror write still in flight):
+        // serve from the buffer this once; finishEntry drops the entry right behind us.
         if (entry.exit.reason !== "exited" || entry.exit.exitCode !== 0) {
           return { state: "terminal", outcome: "failed", gauntletRunId: entry.gauntletRunId ?? request.gauntletRunId, reason: `gauntlet exited ${entry.exit.reason} (code ${String(entry.exit.exitCode)}): ${entry.exit.stderr.slice(0, 300)}` };
         }
@@ -398,46 +423,94 @@ interface EscalationMeta {
 
 interface ScannedEvent { readonly eventType: string; readonly payload: Record<string, unknown> }
 
-export function caseEscalateComponent(options: CaseEscalateOptions): Component & { sweep: () => Promise<void> } {
+export function caseEscalateComponent(options: CaseEscalateOptions): Component & { sweep: () => Promise<void>; whenIdle: () => Promise<void> } {
   const pollMs = options.pollMs ?? DEFAULT_POLL_MS;
   const trackTimeoutMs = options.trackTimeoutMs ?? DEFAULT_TRACK_TIMEOUT_MS;
   const tracking = new Set<string>();
   const retrySleep = async (attempt: number): Promise<void> => sleep(Math.min(pollMs, 250) * (attempt + 1));
 
-  async function waitDone(service: RuntimeService, runId: string): Promise<void> {
+  /** Next recorder attempt index per logical event (thread 23). The runtime's start
+   * idempotency returns the ORIGINAL run for a reused key — including a terminally failed one
+   * that emitted nothing — so retries must advance to a fresh attempt key, while an ambiguous
+   * (still-running) result must reuse the same attempt. The counter is monotonic per logical
+   * event within this process; after a restart it replays earlier keys (fast-failing) and
+   * advances past them within the per-call allocation budget below. */
+  const recordAttempts = new Map<string, number>();
+
+  async function waitDoneOutcome(service: RuntimeService, runId: string): Promise<"completed" | "failed" | "ambiguous"> {
     for (let i = 0; i < 400; i += 1) {
       const run = await service.getRun(options.systemCaller, { runId });
-      if (run.status === "completed") return;
-      if (run.status === "failed" || run.status === "cancelled") throw new Error(`case.escalate record failed: run ${runId} ${run.status}`);
+      if (run.status === "completed") return "completed";
+      if (run.status === "failed" || run.status === "cancelled") return "failed";
       await sleep(15);
     }
-    throw new Error(`case.escalate record timed out: ${runId}`);
+    return "ambiguous";
+  }
+
+  async function eventPresent(service: RuntimeService, eventType: string, payload: Record<string, unknown>): Promise<boolean> {
+    try {
+      const events = await scanEvents(service);
+      return events.some((e) => e.eventType === eventType
+        && e.payload.reservationId === payload.reservationId
+        && (payload.outcome === undefined || e.payload.outcome === payload.outcome)
+        && (payload.writeback === undefined || e.payload.writeback === payload.writeback));
+    } catch {
+      return false;
+    }
   }
 
   async function record(eventType: string, payload: Record<string, unknown>): Promise<void> {
     const service = options.getService();
-    const { runId } = await service.startRun(options.systemCaller, {
-      agent: AGENT_COGNITIVE,
-      input: { eventType, payload } as unknown as Json,
-      idempotencyKey: `case-escalate-record:${eventType}:${String(payload.reservationId)}:${String(payload.outcome ?? "accepted")}`,
-    });
-    await waitDone(service, runId);
-  }
-
-  /** Outcome publication with bounded retry on the same stable idempotency identity (thread 9):
-   * a redelivery resolves to the same recording run, so retrying cannot duplicate the event. */
-  async function recordWithRetries(eventType: string, payload: Record<string, unknown>): Promise<void> {
-    let lastError: unknown;
-    for (let attempt = 0; attempt < WRITEBACK_ATTEMPTS; attempt += 1) {
+    const logicalKey = `case-escalate-record:${eventType}:${String(payload.reservationId)}:${String(payload.outcome ?? "accepted")}${payload.writeback ? `:${String(payload.writeback)}` : ""}`;
+    let allocations = 0;
+    let tries = 0;
+    let lastError: unknown = new Error(`case.escalate record for ${eventType} exhausted recorder attempts`);
+    while (allocations < 4 && tries < 8) {
+      tries += 1;
+      const attempt = recordAttempts.get(logicalKey) ?? 0;
+      recordAttempts.set(logicalKey, attempt + 1);
+      let runId: string;
       try {
-        await record(eventType, payload);
-        return;
+        ({ runId } = await service.startRun(options.systemCaller, {
+          agent: AGENT_COGNITIVE,
+          input: { eventType, payload } as unknown as Json,
+          idempotencyKey: `${logicalKey}:a${attempt}`,
+        }));
+        allocations += 1;
       } catch (error) {
+        // Rejected start (no run allocated, key unrecorded): the next attempt key is fresh.
         lastError = error;
-        if (attempt < WRITEBACK_ATTEMPTS - 1) await retrySleep(attempt);
+        continue;
       }
+      let outcome: "completed" | "failed" | "ambiguous";
+      try {
+        outcome = await waitDoneOutcome(service, runId);
+      } catch (error) {
+        // Status unobservable: ambiguous — reuse this attempt (same key returns the same run).
+        lastError = error;
+        recordAttempts.set(logicalKey, attempt);
+        allocations -= 1;
+        continue;
+      }
+      if (outcome === "completed") return;
+      if (outcome === "ambiguous") {
+        recordAttempts.set(logicalKey, attempt);
+        allocations -= 1;
+        lastError = new Error(`case.escalate record for ${eventType} is ambiguous (run ${runId} still active)`);
+        continue;
+      }
+      // Terminal failure: only a confirmed-absent event may advance to a new attempt.
+      if (await eventPresent(service, eventType, payload)) return;
+      lastError = new Error(`case.escalate record failed: run ${runId} failed before emitting ${eventType}`);
     }
     throw lastError;
+  }
+
+  /** Outcome publication (thread 9): retries live inside `record` — a confirmed-failed recorder
+   * advances to a new attempt under the same logical identity, an ambiguous one is reused, so
+   * retrying can neither duplicate the event nor resurrect a dead recorder run. */
+  async function recordWithRetries(eventType: string, payload: Record<string, unknown>): Promise<void> {
+    await record(eventType, payload);
   }
 
   async function scanEvents(service: RuntimeService): Promise<ScannedEvent[]> {
@@ -557,7 +630,9 @@ export function caseEscalateComponent(options: CaseEscalateOptions): Component &
   async function finishSettled(meta: EscalationMeta, spend: Extract<GauntletSpend, { state: "terminal" }>): Promise<void> {
     const service = options.getService();
     const tokens = spend.tokens!;
-    const costUsd = spend.costUsd ?? null;
+    // Thread 24: a configured runner's invalid USD (negative/nonfinite) normalizes to unknown
+    // at this boundary — valid tokens still settle, billing never sees an invalid amount.
+    const costUsd = spend.costUsd !== null && spend.costUsd !== undefined && Number.isFinite(spend.costUsd) && spend.costUsd >= 0 ? spend.costUsd : null;
     await settleGauntletCall(service, options.systemCaller, meta.reservationId, { inputTokens: 0, outputTokens: tokens, source: "provider" }, costUsd,
       `gauntlet checkpoint budget_spent readback (${tokens} tokens)`);
     const assignmentSpend = await writeAssignmentSpend(meta, costUsd, tokens);
@@ -673,11 +748,28 @@ export function caseEscalateComponent(options: CaseEscalateOptions): Component &
     };
   }
 
-  /** Restart/boot sweep (threads 3/6/9/10/20): reserved rows resume tracking from their durable
-   * accepted+launched records and checkpoint locators; terminal rows with a missing outcome
-   * publication or a failed spend writeback get exactly that step retried — never a re-spawn,
-   * never a second spend (both writeback identities are idempotent). */
-  async function sweep(): Promise<void> {
+  let sweepInFlight: Promise<void> | undefined;
+
+  /** Single-flight sweep entry (thread 36): concurrent callers (boot, interval, operator)
+   * share one run instead of overlapping reconciliations. */
+  function sweep(): Promise<void> {
+    sweepInFlight ??= sweepOnce().finally(() => { sweepInFlight = undefined; });
+    return sweepInFlight;
+  }
+
+  /** Drain helper for server shutdown: resolves when no sweep is in flight. */
+  async function whenIdle(): Promise<void> {
+    const current = sweepInFlight;
+    if (current) await current.catch(() => undefined);
+  }
+
+  /** Restart/boot sweep (threads 3/6/9/10/20/25/26): reserved rows resume tracking from their
+   * durable accepted+launched records and checkpoint locators; terminal rows get exactly the
+   * missing step retried — outcome publication when no VALID recorded outcome matches the
+   * current dispatch (a stale spawn-refused never satisfies it), or a distinct spend-repair
+   * recovery event when only the spend writeback failed. Never a re-spawn, never a second
+   * spend (both writeback identities are idempotent). */
+  async function sweepOnce(): Promise<void> {
     if (!options.runner) return;
     let service: RuntimeService;
     try { service = options.getService(); } catch { return; }
@@ -700,16 +792,39 @@ export function caseEscalateComponent(options: CaseEscalateOptions): Component &
         void track(meta);
         continue;
       }
-      const recorded = latestPayload(CASE_ESCALATION_RECORDED, row.id);
-      const spendFailed = typeof recorded?.assignmentSpend === "string" && recorded.assignmentSpend.startsWith("failed");
-      if (recorded && !spendFailed) continue;
-      const outcome = row.status === "settled" ? "settled" : "reconciled-unknown";
+      const recordedEvents = events.filter((e) => e.eventType === CASE_ESCALATION_RECORDED && e.payload.reservationId === row.id);
+      const expectedOutcome = row.status === "settled" ? "settled" : "reconciled-unknown";
+      // Thread 26: a published spend-repair recovery is terminal for this row — later sweeps
+      // recognize it and neither re-spend nor re-publish.
+      const spendRepaired = recordedEvents.some((e) => e.payload.writeback === "spend-repaired"
+        && !(typeof e.payload.assignmentSpend === "string" && e.payload.assignmentSpend.startsWith("failed")));
+      if (spendRepaired) continue;
+      // Thread 25: only an outcome matching the current dispatch satisfies reconciliation;
+      // a stale spawn-refused from a previous dispatch of the same id never does.
+      const latestRecorded = recordedEvents.at(-1)?.payload;
+      const validRecorded = latestRecorded && latestRecorded.outcome === expectedOutcome
+        && (latestRecorded.outcome === "settled" || latestRecorded.outcome === "reconciled-unknown")
+        ? latestRecorded : undefined;
+      const spendFailed = validRecorded !== undefined && typeof validRecorded.assignmentSpend === "string" && validRecorded.assignmentSpend.startsWith("failed");
+      if (validRecorded && !spendFailed) continue;
       const tokensSpent = row.usage ? row.usage.inputTokens + row.usage.outputTokens : row.reservedOutputTokens;
-      const costUsd = outcome === "settled" ? (row.actualCostUsd !== undefined ? row.actualCostUsd : bookedCostUsd(row)) : null;
+      const costUsd = expectedOutcome === "settled" ? (row.actualCostUsd !== undefined ? row.actualCostUsd : bookedCostUsd(row)) : null;
       const assignmentSpend = await writeAssignmentSpend(meta, costUsd, tokensSpent).catch((error: unknown) => `failed: ${errorText(error)}`);
-      if (recorded && spendFailed && assignmentSpend.startsWith("failed")) continue;
-      await recordWithRetries(CASE_ESCALATION_RECORDED, {
-        caseId: meta.caseId, reservationId: row.id, outcome,
+      if (validRecorded) {
+        // Spend-only repair: publish a DISTINCT recovery status under its own recorder
+        // identity (thread 26) — never resubmit a changed payload under the original key.
+        if (assignmentSpend.startsWith("failed")) continue;
+        await record(CASE_ESCALATION_RECORDED, {
+          caseId: meta.caseId, reservationId: row.id, outcome: expectedOutcome,
+          tokensSpent, costUsd, clampTokens: row.reservedOutputTokens,
+          gauntletRunId: meta.gauntletRunId ?? null,
+          criterionHash: meta.criterionHash, referenceLockDigest: meta.referenceLockDigest,
+          assignmentId: meta.assignmentId, runId: meta.runId, assignmentSpend, writeback: "spend-repaired",
+        }).catch(() => undefined);
+        continue;
+      }
+      await record(CASE_ESCALATION_RECORDED, {
+        caseId: meta.caseId, reservationId: row.id, outcome: expectedOutcome,
         tokensSpent, costUsd, clampTokens: row.reservedOutputTokens,
         gauntletRunId: meta.gauntletRunId ?? null,
         ...(row.cause ? { cause: row.cause } : {}),
@@ -768,24 +883,30 @@ export function caseEscalateComponent(options: CaseEscalateOptions): Component &
     }
     const runner = options.runner;
 
-    const parent = await resolveParent({ assignmentId: boundAssignmentId, runId: boundRunId }, tenant);
-    const intendedAssignmentId = parent?.assignmentId ?? boundAssignmentId ?? null;
-    const intendedRunId = parent?.runId ?? boundRunId ?? null;
+    // Pre-fence resolve identifies the parent ONLY for fence keys (thread 27). The binding is
+    // re-read inside the parent fence below, so a run bound (and children admitted) between
+    // this snapshot and fence entry reduce the grant instead of being invisible to it.
+    const preParent = await resolveParent({ assignmentId: boundAssignmentId, runId: boundRunId }, tenant);
+    const preAssignmentId = preParent?.assignmentId ?? boundAssignmentId ?? null;
     const reservationId = caseGauntletReservationId(caseId, requestId);
-    const fenceKeys = [
-      ...(intendedAssignmentId ? [parentAdmissionKey(intendedAssignmentId)] : []),
-      `case:${caseId}`,
-      `reservation:${reservationId}`,
-    ];
 
-    // The fence serializes this claim against concurrent escalations for the case and against
-    // RLM child admissions for the parent (thread 17); the billing CAS recomputes the clamp
+    // Dispatch serialization (case + reservation keys) is held across config I/O, the accepted
+    // record and spawn, so a repeat can neither double-spawn nor report acceptance early
+    // (thread 28). The shared PARENT fence is scoped inside it to the budget read + claim CAS
+    // and releases at commit: child/model admissions for this parent wait only for the booking,
+    // not for recorder polling or an unresolved spawn. The billing CAS recomputes the clamp
     // from its own snapshot on every attempt regardless (thread 14).
-    return await withAdmissionFence(fenceKeys, async () => {
-      const facts = parent ? await parentBudgetFacts(parent, tenant) : { priorTokens: 0, priorCostUsd: null, childReservedUsd: 0 };
-      const budget = parent?.budget;
+    return await withAdmissionFence([`case:${caseId}`, `reservation:${reservationId}`], async () => {
+      let freshParent = preParent;
+      let facts = { priorTokens: 0, priorCostUsd: null as number | null, childReservedUsd: 0 };
+      let tokenCeiling = 0;
+      let prices: BillingPrices | null = null;
+      let claim: GauntletClaimResult | undefined;
+      await withAdmissionFence(preAssignmentId ? [parentAdmissionKey(preAssignmentId)] : [], async () => {
+        freshParent = (await resolveParent({ assignmentId: boundAssignmentId, runId: boundRunId }, tenant)) ?? preParent;
+        facts = freshParent ? await parentBudgetFacts(freshParent, tenant) : facts;
+        const budget = freshParent?.budget;
       // R6: ceiling from the parent budget when bound, else the explicit ceilingTokens.
-      let tokenCeiling: number;
       if (budget?.totalTokens !== undefined) {
         tokenCeiling = ceilingInput !== undefined ? Math.min(budget.totalTokens, ceilingInput) : budget.totalTokens;
       } else if (ceilingInput !== undefined) {
@@ -795,13 +916,12 @@ export function caseEscalateComponent(options: CaseEscalateOptions): Component &
       } else {
         throw new Error("case.escalate: ceilingTokens is required when no parent Expert Assignment budget bounds the case");
       }
-      const prices: BillingPrices | null = budget?.prices ?? null;
+      prices = budget?.prices ?? null;
       const ceilings = await readSpendingCeilings(service, { actor: ctx.actor, tenant });
-      let claim;
       try {
         claim = await reserveGauntletCall(service, options.systemCaller, {
           id: reservationId, caseId,
-          runId: intendedRunId, assignmentId: intendedAssignmentId, attempt: parent?.attempt ?? null,
+          runId: freshParent?.runId ?? boundRunId ?? null, assignmentId: freshParent?.assignmentId ?? boundAssignmentId ?? null, attempt: freshParent?.attempt ?? null,
           requestedTokens: requestedInput ?? tokenCeiling,
           tokenCeilingTokens: tokenCeiling,
           priorTokens: facts.priorTokens, priorCostUsd: facts.priorCostUsd,
@@ -812,6 +932,14 @@ export function caseEscalateComponent(options: CaseEscalateOptions): Component &
       } catch (error) {
         throw new Error(errorText(error));
       }
+      });
+      // Parent fence released at the claim commit (thread 28); dispatch continues above under
+      // the case+reservation fences only.
+      const parent = freshParent;
+      const intendedAssignmentId = parent?.assignmentId ?? boundAssignmentId ?? null;
+      const intendedRunId = parent?.runId ?? boundRunId ?? null;
+      const budget = parent?.budget;
+      if (!claim) throw new Error("case.escalate: internal claim missing");
       const clampTokens = claim.clampTokens;
       const configPath = generatedGauntletConfigPath(workspacePath, reservationId);
       const checkpointPath = gauntletCheckpointPath(workspacePath, reservationId);
@@ -854,9 +982,10 @@ export function caseEscalateComponent(options: CaseEscalateOptions): Component &
       try {
         const rendered = renderClampedGauntletConfig(gauntletConfigSource, {
           maxTokens: clampTokens,
-          // Thread 15: the generated USD limit is the verified REMAINING USD at claim time,
-          // not the parent's full ceiling.
-          ...(claim.remainingUsd !== undefined ? { maxCostUsd: claim.remainingUsd } : {}),
+          // Threads 15/33: the generated USD limit is the one per-run limit booked on the
+          // reservation at claim time — remaining USD, priced down to the request when the
+          // token price bounds it — never the parent's full ceiling.
+          ...(claim.usdLimitUsd !== undefined ? { maxCostUsd: claim.usdLimitUsd } : {}),
         });
         await mkdir(gauntletReservationDir(workspacePath, reservationId), { recursive: true });
         await writeFile(configPath, rendered);
@@ -925,5 +1054,6 @@ export function caseEscalateComponent(options: CaseEscalateOptions): Component &
       if (options.sweepOnActivate !== false) void sweep().catch(() => undefined);
     },
     sweep,
+    whenIdle,
   };
 }

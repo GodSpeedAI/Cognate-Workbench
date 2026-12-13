@@ -121,7 +121,11 @@ export class ExpertsService {
    * Idempotent by reservationId (the mutate command id and the in-state guard agree), so the
    * case.escalate sweep can retry the writeback after a crash without double-recording. */
   async recordGauntletSpend(tenant: string, assignmentId: string, entry: { readonly reservationId: string; readonly tokens: number; readonly costUsd: number | null; readonly at: string }): Promise<void> {
-    await this.mutate(tenant,`gauntlet-spend:${entry.reservationId}`,{kind:"gauntlet-spend",assignmentId,entry},state => {
+    // Thread 35: the retry-generated `at` timestamp is NOT part of the command fingerprint —
+    // a sweep retry after a committed-but-unrecorded spend must reach the receipt/callback and
+    // recognize the existing entry instead of being rejected for a changed fingerprint.
+    // Assignment, tokens and USD remain fingerprinted: changing the charge still rejects.
+    await this.mutate(tenant,`gauntlet-spend:${entry.reservationId}`,{kind:"gauntlet-spend",assignmentId,reservationId:entry.reservationId,tokens:entry.tokens,costUsd:entry.costUsd},state => {
       const assignment = state.assignments[assignmentId];
       if (!assignment) throw new Error(`Assignment ${assignmentId} is not registered`);
       const entries = [...(assignment.gauntletSpend ?? [])];

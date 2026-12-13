@@ -371,6 +371,8 @@ export interface ServerOptions {
   readonly gauntletPollMs?: number;
   /** #145 fixture seam: gauntlet tracking timeout before booking reconciled-unknown. */
   readonly gauntletTrackTimeoutMs?: number;
+  /** #145: periodic gauntlet reconciliation sweep interval (thread 36; default 60s). */
+  readonly gauntletSweepIntervalMs?: number;
   /** #222/#73 fixture seam: assert the converged replacement writer is active for cutover
    *  preflight in hosts that boot without a settlement orchestrator (fake-seam tests only;
    *  production leaves it unset and readiness follows orchestrator construction). */
@@ -2072,6 +2074,14 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   void caseEscalateComponentRef.sweep().catch((error: unknown) => {
     console.warn(`[cognate-workbench] case.escalate: boot sweep failed (${error instanceof Error ? error.message : String(error)}); interrupted gauntlet reservations stay fail-closed`);
   });
+  // Thread 36: reconciliation retries without a restart — a bounded, single-flight periodic
+  // sweep (the component coalesces overlaps) cleared and drained in stop() below.
+  const gauntletSweepTimer = setInterval(() => {
+    void caseEscalateComponentRef.sweep().catch((error: unknown) => {
+      console.warn(`[cognate-workbench] case.escalate: periodic sweep failed (${error instanceof Error ? error.message : String(error)}); gauntlet reservations stay fail-closed until the next sweep`);
+    });
+  }, options.gauntletSweepIntervalMs ?? 60_000);
+  gauntletSweepTimer.unref?.();
 
   // Usage pass U6: the RealityTrace observation adapter — an at-least-once background drain from
   // the committed outbox to the pinned SXR CLI. SXR-down never blocks or breaks the app (the
@@ -2343,6 +2353,8 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     ...(legacyPg0Notice ? { legacyPg0Notice } : {}),
     ...(settlement ? { settlement: { settleRun: settlement.settleRun, idle: settlement.idle, sweepComplete: settlement.sweepComplete } } : {}),
     async stop() {
+      clearInterval(gauntletSweepTimer);
+      await caseEscalateComponentRef.whenIdle();
       unwatchMcp();
       await mcpSupervisor.shutdown();
       await terminalService.dispose();
