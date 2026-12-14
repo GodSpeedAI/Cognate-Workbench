@@ -10,7 +10,10 @@ describe("dedicated receipt relay", () => {
     expect(receiptRelayFromEnv({})).toBeUndefined();
     expect(() => receiptRelayFromEnv({ COGNATE_RECEIPT_MODE: "dedicated" })).toThrow();
     expect(() => receiptRelayFromEnv({ COGNATE_RECEIPT_MODE: "dedicated", COGNATE_RECEIPT_RELAY_BIN: "relative", COGNATE_RECEIPT_SOCKET: "/run/server.sock", COGNATE_RECEIPT_SERVER_UID: "993" })).toThrow();
-    expect(receiptRelayFromEnv({ COGNATE_RECEIPT_MODE: "dedicated", COGNATE_RECEIPT_RELAY_BIN: "/bin/sea-forge", COGNATE_RECEIPT_SOCKET: "/run/server.sock", COGNATE_RECEIPT_SERVER_UID: "993" })).toEqual({ bin: "/bin/sea-forge", socket: "/run/server.sock", serverUid: 993 });
+    // no pin location: the ledger proof cannot be pinned, so dedicated mode is refused rather than run unproven
+    expect(() => receiptRelayFromEnv({ COGNATE_RECEIPT_MODE: "dedicated", COGNATE_RECEIPT_RELAY_BIN: "/bin/sea-forge", COGNATE_RECEIPT_SOCKET: "/run/server.sock", COGNATE_RECEIPT_SERVER_UID: "993" })).toThrow();
+    expect(() => receiptRelayFromEnv({ COGNATE_RECEIPT_MODE: "dedicated", COGNATE_RECEIPT_RELAY_BIN: "/bin/sea-forge", COGNATE_RECEIPT_SOCKET: "/run/server.sock", COGNATE_RECEIPT_SERVER_UID: "993", COGNATE_RECEIPT_TRUST_PIN: "relative" })).toThrow();
+    expect(receiptRelayFromEnv({ COGNATE_RECEIPT_MODE: "dedicated", COGNATE_RECEIPT_RELAY_BIN: "/bin/sea-forge", COGNATE_RECEIPT_SOCKET: "/run/server.sock", COGNATE_RECEIPT_SERVER_UID: "993" }, "/var/pin.json")).toEqual({ bin: "/bin/sea-forge", socket: "/run/server.sock", serverUid: 993, ledgerTrust: { publishedPath: "/run/server.sock.ledger-trust.json", pinPath: "/var/pin.json" } });
   });
   test("accepts only final, fully correlated SEA projection", () => {
     expect(interpretReceipt(receipt(), operation)).toMatchObject({ status: "settled", final: true, ledgerEntry: "01LEDGER" });

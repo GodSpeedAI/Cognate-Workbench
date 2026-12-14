@@ -49,7 +49,7 @@ export class ExpertCompletionBridge {
         // to the operator or the shared system caller. Narrowing is lineage-derived (the child's
         // own assignment bounds); the principal creates no new identity authority (§1.7).
         const runCaller={actor:{id:`wb-agent:${a.expertId}`,kind:"agent" as const},tenant:this.tenant};
-        const run=await service.startRun(runCaller,{agent:EXPERT_AGENT,input:{assignmentId:a.id,attempt:a.attempt},idempotencyKey:`expert-run:${a.id}:${a.attempt}`,correlationId:`expert:${a.id}:${a.attempt}`,...(a.execution.caseContext ? {caseContext:a.execution.caseContext} : {}),...(a.execution.traceparent ? {traceparent:a.execution.traceparent} : {})});
+        const run=await service.startRun(runCaller,{agent:EXPERT_AGENT,input:{assignmentId:a.id,attempt:a.attempt,workspaceId:a.workspaceId},idempotencyKey:`expert-run:${a.id}:${a.attempt}`,correlationId:`expert:${a.id}:${a.attempt}`,...(a.execution.caseContext ? {caseContext:a.execution.caseContext} : {}),...(a.execution.traceparent ? {traceparent:a.execution.traceparent} : {})});
         startedThisPass.set(groupKey,(startedThisPass.get(groupKey) ?? 0)+1);
         await this.experts.mutate(this.tenant,`bind:${a.id}:${a.attempt}`,{runId:run.runId},s=>{
           const current=s.assignments[a.id]!;

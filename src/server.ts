@@ -1270,7 +1270,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   }
   // P03: settlement needs SEA-Forge to settle and host containment to run the proof; no partial setup.
   const realitytrace = options.realitytrace === null ? undefined : options.realitytrace ?? realityTraceFromEnv(process.env);
-  const receiptRelay = receiptRelayFromEnv(process.env);
+  const receiptRelay = receiptRelayFromEnv(process.env, join(home, "sea-receipt-ledger-trust.pin.json"));
   if (receiptRelay && (!externalAuthority || !realitytrace)) throw new Error("dedicated receipt mode requires governed settlement");
   if (receiptRelay && receiptRelay.socket !== externalAuthority?.socketPath) throw new Error("dedicated receipt socket must match the configured SEA authority socket");
   if (realitytrace && !externalAuthority) throw new Error("governed settlement (COGNATE_REALITYTRACE_*) requires COGNATE_GOVERNANCE=sea-forge");

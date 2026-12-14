@@ -1,38 +1,60 @@
 // Host-configured, receipt-only adapter. The binary and its service UID are a deployment trust anchor.
-import { spawn } from "node:child_process";
+// A receipt stands only when BOTH hold (SEA-Forge#117 D1): the native relay verified the server peer (SO_PEERCRED) AND the
+// receipt's committed ledger proof verifies under the pinned ledger key. Both checks live in Cognate's SeaForgeAuthority
+// (`settleReceipt` / `recoverReceipt`); this module only configures it and keeps Workbench's own projection check on top.
 import { isAbsolute } from "node:path";
-import { buildSettleReceiptRelayRequest } from "@godspeedai/cognate-runtime-bun";
+import { SeaForgeAuthority } from "@godspeedai/cognate-runtime-bun";
 import type { SeaForgeActor } from "../capabilities/governance.ts";
 import { interpretReceipt, validReceiptOperation, type ReceiptOperation, type VerifiedReceipt } from "./receiptInterpret.ts";
 
 export { interpretReceipt, validReceiptOperation, type ReceiptOperation, type VerifiedReceipt };
 
-export interface ReceiptRelaySettings { readonly bin: string; readonly socket: string; readonly serverUid: number }
+export interface ReceiptRelaySettings {
+  readonly bin: string;
+  readonly socket: string;
+  readonly serverUid: number;
+  /** The gateway's published ledger trust file (beside the socket) and Workbench's own TOFU pin of it (never in the server's directory). */
+  readonly ledgerTrust: { readonly publishedPath: string; readonly pinPath: string };
+}
 
-export function receiptRelayFromEnv(env: Readonly<Record<string, string | undefined>>): ReceiptRelaySettings | undefined {
+/** `defaultPinPath` is where Workbench keeps its own pin when `COGNATE_RECEIPT_TRUST_PIN` is not set; with neither, dedicated mode is refused. */
+export function receiptRelayFromEnv(env: Readonly<Record<string, string | undefined>>, defaultPinPath?: string): ReceiptRelaySettings | undefined {
   const mode = env.COGNATE_RECEIPT_MODE;
   const bin = env.COGNATE_RECEIPT_RELAY_BIN;
   const socket = env.COGNATE_RECEIPT_SOCKET;
   const uid = env.COGNATE_RECEIPT_SERVER_UID;
-  if (!mode && !bin && !socket && !uid) return undefined;
+  const pin = env.COGNATE_RECEIPT_TRUST_PIN ?? defaultPinPath;
+  if (!mode && !bin && !socket && !uid && !env.COGNATE_RECEIPT_TRUST_PIN) return undefined;
   if (mode !== "dedicated" || !bin || !socket || !isAbsolute(bin) || !isAbsolute(socket) || !uid || !/^(0|[1-9][0-9]*)$/.test(uid) || Number(uid) > 4294967294) throw new Error("dedicated receipt mode requires absolute relay and socket paths and a numeric service UID");
-  return { bin, socket, serverUid: Number(uid) };
+  if (!pin || !isAbsolute(pin)) throw new Error("dedicated receipt mode requires an absolute ledger trust pin path (COGNATE_RECEIPT_TRUST_PIN)");
+  return { bin, socket, serverUid: Number(uid), ledgerTrust: { publishedPath: `${socket}.ledger-trust.json`, pinPath: pin } };
 }
 
-/** A single exchange. Every failure is ambiguous and callers must never retry it automatically. */
-export async function requestReceipt(settings: ReceiptRelaySettings, operation: ReceiptOperation, actor: SeaForgeActor, timeoutMs = 120_000): Promise<VerifiedReceipt> {
-  const request = JSON.stringify(buildSettleReceiptRelayRequest(operation.operationId, actor)) + "\n";
-  const output = await new Promise<string>((resolve, reject) => {
-    const child = spawn(settings.bin, ["receipt-relay", "--socket", settings.socket, "--server-uid", String(settings.serverUid)], { stdio: ["pipe", "pipe", "ignore"], env: {} });
-    let bytes = 0; const chunks: Buffer[] = []; let failed = false;
-    const fail = () => { if (!failed) { failed = true; child.kill(); reject(new Error("receipt exchange failed; settlement outcome may be committed")); } };
-    const timer = setTimeout(fail, timeoutMs);
-    child.on("error", fail);
-    child.stdin.on("error", fail);
-    child.stdout.on("data", (chunk: Buffer) => { bytes += chunk.length; if (bytes > 1024 * 1024) fail(); else chunks.push(chunk); });
-    child.on("close", (code) => { clearTimeout(timer); if (!failed) { if (code !== 0) fail(); else resolve(Buffer.concat(chunks).toString("utf8")); } });
-    child.stdin.end(request);
-  });
-  try { return interpretReceipt(JSON.parse(output), operation); }
-  catch { throw new Error("receipt exchange failed; settlement outcome may be committed"); }
+/** A failed or unverifiable exchange. `requestId` is set once the request reached the relay: the settlement may be committed, so never settle again; recover with it. */
+export class ReceiptExchangeError extends Error {
+  override readonly name = "ReceiptExchangeError";
+  constructor(message: string, readonly requestId?: string, readonly refusal?: string) { super(message); }
+}
+
+const client = (settings: ReceiptRelaySettings, actor: SeaForgeActor, timeoutMs?: number): SeaForgeAuthority =>
+  new SeaForgeAuthority({ socketPath: settings.socket, actor, ...(timeoutMs ? { timeoutMs } : {}), receiptRelay: { binaryPath: settings.bin, serverUid: settings.serverUid }, ledgerTrust: settings.ledgerTrust });
+
+function accept(result: Awaited<ReturnType<SeaForgeAuthority["settleReceipt"]>>, operation: ReceiptOperation): VerifiedReceipt & { readonly requestId: string } {
+  if (!result.ok) throw new ReceiptExchangeError("receipt exchange failed; settlement outcome may be committed", result.requestId, result.errorClass);
+  // peer AND proof: a receipt whose ledger proof did not verify is never receipt standing.
+  if (!result.peerVerified || !result.proofVerified || !result.verified) throw new ReceiptExchangeError("receipt proof not verified; settlement outcome may be committed", result.requestId, result.proofRefusal ?? "proof_unverified");
+  try { return { ...interpretReceipt({ ok: true, receipt: result.receipt }, operation), requestId: result.requestId }; }
+  catch { throw new ReceiptExchangeError("receipt exchange failed; settlement outcome may be committed", result.requestId, "invalid_receipt"); }
+}
+
+/** A single execution exchange. Every failure is ambiguous and callers must never settle again; they may `recoverReceipt` with the carried request id. */
+export async function requestReceipt(settings: ReceiptRelaySettings, operation: ReceiptOperation, actor: SeaForgeActor, timeoutMs?: number): Promise<VerifiedReceipt & { readonly requestId: string }> {
+  if (!validReceiptOperation(operation)) throw new ReceiptExchangeError("invalid SEA receipt operation");
+  return accept(await client(settings, actor, timeoutMs).settleReceipt(operation.operationId, operation.worldRef), operation);
+}
+
+/** Retrieval, never execution: the committed receipt of an already-admitted settlement, verified exactly like a first-call receipt. */
+export async function recoverReceipt(settings: ReceiptRelaySettings, requestId: string, operation: ReceiptOperation, actor: SeaForgeActor, timeoutMs?: number): Promise<VerifiedReceipt & { readonly requestId: string }> {
+  if (!validReceiptOperation(operation)) throw new ReceiptExchangeError("invalid SEA receipt operation");
+  return accept(await client(settings, actor, timeoutMs).recoverReceipt(requestId, operation.worldRef), operation);
 }

@@ -36,7 +36,7 @@ import { RealityTraceCli, type DeclaredProof, type RealityTraceSettings } from "
 import { governedSettlement } from "./provenance.ts";
 import { admitSettlementWriter, CUTOVER_EVENT, writerStateAsOf, type SettlementWriterMode } from "./writer.ts";
 import { admitReceiptSend } from "./receiptAdmission.ts";
-import { requestReceipt, validReceiptOperation, type ReceiptRelaySettings } from "./receiptRelay.ts";
+import { ReceiptExchangeError, recoverReceipt, requestReceipt, validReceiptOperation, type ReceiptRelaySettings, type VerifiedReceipt } from "./receiptRelay.ts";
 import type { ProofSourceMode } from "./sweSeed.ts";
 import {
   bindingFromStarted,
@@ -52,12 +52,19 @@ import type { ObservationSigner } from "./sxrSigning.ts";
 
 export { createShowingSink };
 
-/** Agent capabilities whose effects settlement must account for. */
-export const CONSEQUENTIAL_CAPABILITIES: ReadonlySet<string> = new Set(["tool.edit", "tool.bash", "tool.run_code"]);
+/** Agent capabilities whose effects settlement must account for. `rlm.invoke` (a governed recursive Child Run, SEA-Forge#118) settles
+ *  under the same gates as the tool effects: only an invocation that SEA-Forge committed an allow for (it carries the committed
+ *  decision's operation id) is settled, and only on RealityTrace evidence through the same corroborated, receipt-verified path. */
+export const CONSEQUENTIAL_CAPABILITIES: ReadonlySet<string> = new Set(["tool.edit", "tool.bash", "tool.run_code", "rlm.invoke"]);
+/** Which of those a settled agent's run accounts for. A coding run settles every one; an Expert run is the production caller of
+ *  `rlm.invoke` (its `rlm_delegate` tool) and settles that alone, so no Expert tool effect newly becomes settlement-bearing. */
+const SETTLED_AGENTS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  ["agent.coding", CONSEQUENTIAL_CAPABILITIES],
+  ["agent.expert", new Set(["rlm.invoke"])],
+]);
 export const PROOF_DECLARED = "workbench.proof.declared";
 export const SETTLEMENT_EVIDENCE = "workbench.settlement.evidence";
 export const SETTLEMENT_RECORDED = "workbench.settlement.recorded";
-const SETTLED_AGENT = "agent.coding";
 const TERMINAL = new Set(["run.completed", "run.failed", "run.cancelled"]);
 
 export interface SettlementOptions {
@@ -155,13 +162,14 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
     const runEvents = await collect(service().events(options.systemCaller, { runId }));
     const started = runEvents.find((e) => e.eventType === "run.started");
     if (!started || !runEvents.some((e) => TERMINAL.has(e.eventType))) return;
-    if (obj(started.metadata).agent !== SETTLED_AGENT) return;
+    const accounted = SETTLED_AGENTS.get(String(obj(started.metadata).agent));
+    if (!accounted) return;
     const operations: Operation[] = [];
     for (const e of runEvents) {
       if (e.eventType !== "run.invocation") continue;
       const meta = obj(e.metadata);
       const authority = obj(obj(meta.decision).authority);
-      if (meta.ok !== true || !CONSEQUENTIAL_CAPABILITIES.has(String(meta.capability)) || typeof authority.operationId !== "string") continue;
+      if (meta.ok !== true || !accounted.has(String(meta.capability)) || typeof authority.operationId !== "string") continue;
       operations.push({ operationId: authority.operationId, decisionEnvelopeId: String(authority.decisionEnvelopeId), worldRef: String(authority.worldRef), capability: String(meta.capability) });
     }
     if (operations.length === 0) return;
@@ -644,11 +652,30 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
     // qualifies for nothing — including records written before stamps existed.
     const facts = { exitCode: evidence.exitCode as Json, targetDigest: String(evidence.targetDigest), evidenceId: String(evidence.evidenceId), evidenceQualified: qualifies(evidence.world as Json | undefined) };
     const results: { type: string; payload: Json }[] = [];
+    const receiptPayload = (op: Operation, verified: VerifiedReceipt): Json => ({ ...base, operationId: op.operationId, worldRef: op.worldRef, decisionEnvelopeId: op.decisionEnvelopeId, capability: op.capability, status: verified.status, final: true, ...facts, ...governedSettlement(verified.ledgerEntry), ledgerEntry: verified.ledgerEntry, receiptProjection: verified.receipt as Json });
+    const recoveredRecord = async (op: Operation, requestId: string): Promise<{ type: string; payload: Json } | undefined> => {
+      try {
+        return { type: SETTLEMENT_RECORDED, payload: receiptPayload(op, await recoverReceipt(options.receiptRelay!, requestId, op, options.authority.service, options.authority.timeoutMs)) };
+      } catch {
+        return undefined;
+      }
+    };
     for (const op of open) {
       // #222 paused per-op re-check (R2): while paused this writer issues nothing further.
       if (await pausedNow()) {
         if (results.length) await options.record(results, `settlement:${runId}`);
         return;
+      }
+      // A settlement whose delivery was lost after SEA-Forge committed it (the relay died, the answer failed verification)
+      // is RETRIEVED by its request id, never settled again: the request id is on the record that left it open. Retrieval
+      // executes nothing, and a final record already present for the operation makes it a no-op (idempotent per operation).
+      if (options.receiptRelay) {
+        const lost = priorSettlements.filter((p) => p.operationId === op.operationId && p.final !== true && typeof p.receiptRequestId === "string").at(-1);
+        if (lost && validReceiptOperation(op)) {
+          const recovered = await recoveredRecord(op, String(lost.receiptRequestId));
+          if (recovered) await options.record([recovered], `settlement:${runId}`);
+          continue;
+        }
       }
       // Old nonfinal records have no mode pin and may represent an already-sent
       // request. Never promote them into the dedicated first-call path.
@@ -675,9 +702,13 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
         let result: { type: string; payload: Json };
         try {
           const verified = await requestReceipt(options.receiptRelay, op, options.authority.service, options.authority.timeoutMs);
-          result = { type: SETTLEMENT_RECORDED, payload: { ...base, operationId: op.operationId, worldRef: op.worldRef, decisionEnvelopeId: op.decisionEnvelopeId, capability: op.capability, status: verified.status, final: true, ...facts, ...governedSettlement(verified.ledgerEntry), ledgerEntry: verified.ledgerEntry, receiptProjection: verified.receipt as Json } };
-        } catch {
-          result = { type: SETTLEMENT_RECORDED, payload: { ...base, operationId: op.operationId, capability: op.capability, status: "refused", final: false, ...facts, ...governedSettlement(null), reason: "SEA receipt outcome is ambiguous; automatic retry is disabled" } };
+          result = { type: SETTLEMENT_RECORDED, payload: receiptPayload(op, verified) };
+        } catch (error) {
+          // Ambiguous: SEA-Forge may have committed. Never settle again; retrieve by request id (the same peer-verified,
+          // proof-verified relay). Only if retrieval also fails does the record stay open, carrying the id for a later retrieval.
+          const requestId = error instanceof ReceiptExchangeError ? error.requestId : undefined;
+          const recovered = requestId ? await recoveredRecord(op, requestId) : undefined;
+          result = recovered ?? { type: SETTLEMENT_RECORDED, payload: { ...base, operationId: op.operationId, capability: op.capability, status: "refused", final: false, ...facts, ...governedSettlement(null), ...(requestId ? { receiptRequestId: requestId } : {}), reason: "SEA receipt outcome is ambiguous; automatic retry is disabled" } };
         }
         // Persist immediately: failure leaves the durable claim closed, with no retry.
         await options.record([result], `settlement:${runId}`);
@@ -693,6 +724,9 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
     }
     if (results.length) await options.record(results, `settlement:${runId}`);
   }
+
+  /** Every run of an agent whose operations settlement accounts for. */
+  const listSettledRuns = async () => (await Promise.all([...SETTLED_AGENTS.keys()].map((agent) => service().listRuns(options.systemCaller, { agent })))).flat();
 
   /** Settle runs one at a time, in order. */
   const enqueue = (runId: string): Promise<void> => {
@@ -729,7 +763,7 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
           if (typeof workspaceId !== "string" || !workspaceId || typeof service().listRuns !== "function") continue;
           void (async () => {
             try {
-              const runs = await service().listRuns(options.systemCaller, { agent: SETTLED_AGENT });
+              const runs = await listSettledRuns();
               for (const run of runs) {
                 if (run.status !== "completed" && run.status !== "failed" && run.status !== "cancelled") continue;
                 if (obj(run.input).workspaceId !== workspaceId) continue;
@@ -746,7 +780,7 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
      *  the boot pass runs once, however often sweep()/sweepComplete are read. */
     sweep(): Promise<void> {
       bootSweep ??= (async () => {
-        const runs = await service().listRuns(options.systemCaller, { agent: SETTLED_AGENT });
+        const runs = await listSettledRuns();
         for (const run of runs) if (run.status === "completed" || run.status === "failed" || run.status === "cancelled") await enqueue(run.runId);
       })();
       return bootSweep;
