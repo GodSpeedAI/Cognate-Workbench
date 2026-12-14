@@ -64,11 +64,15 @@ function sudoNobody(): ServiceUid {
     mode: "sudo-nobody", uid: nobody, clientUid: uid, socketGid: gid,
     async prepare(root) { await run(["sudo", "-n", "chown", "-R", `${nobody}:${gid}`, root]); await run(["sudo", "-n", "chmod", "-R", "ug+rwX", root]); await run(["sudo", "-n", "chmod", "2770", root]); },
     async start({ bin, root, socket, env }) {
-      const child = Bun.spawn(["sudo", "-n", "-u", "nobody", "-g", `#${gid}`, "--", "env", "-i", ...envArgs(SERVER_ENV(root, socket, env)), "sh", "-c", `echo $$; ${SERVE}`, "sh", bin], { stdout: "pipe", stderr: "ignore" });
+      const child = Bun.spawn(["sudo", "-n", "-u", "nobody", "-g", `#${gid}`, "--", "env", "-i", ...envArgs(SERVER_ENV(root, socket, env)), "sh", "-c", `echo $$; exec 2>/dev/null; ${SERVE}`, "sh", bin], { stdout: "pipe", stderr: "pipe" });
       const reader = (child.stdout as ReadableStream<Uint8Array>).getReader();
       const first = await reader.read();
       const pid = Number(new TextDecoder().decode(first.value ?? new Uint8Array()).split("\n")[0]);
-      if (!Number.isInteger(pid) || pid <= 1) throw new Error("the service process did not report its pid");
+      if (!Number.isInteger(pid) || pid <= 1) {
+        // Only sudo and sh write here before the server starts (the server's own stderr is closed above).
+        const why = await new Response(child.stderr as ReadableStream<Uint8Array>).text().catch(() => "");
+        throw new Error(`the service process did not report its pid: ${why.trim().slice(0, 400)}`);
+      }
       return { pid, async stop() { await run(["sudo", "-n", "kill", String(pid)]).catch(() => {}); reader.cancel().catch(() => {}); child.kill(); await child.exited.catch(() => {}); } };
     },
     reclaimCommand: (paths) => ["sudo", "-n", "sh", "-c", `chown -R ${uid}:${gid} "$@" && chmod -R ug+rwX "$@"`, "sh", ...paths],
