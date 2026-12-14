@@ -12,7 +12,7 @@
 # No credentials are used: the sources are public and fetched anonymously. To bump a pin, change the version and digest together.
 set -euo pipefail
 
-SEA_FORGE_REV=754750f2d84472ecfb6188ba9f41daad1300d763   # TEMPORARY: SEA-Forge #253 head (receipt proof, actor-scoped ids, recovery). MUST be re-pinned to the merged main commit that carries #249/#252/#253 and D1' (settlement_receipt attestation) before this merges.
+SEA_FORGE_REV=bccaf6f58ebd7bec6196b39e6620b8a2d71d03d3   # SEA-Forge main: #249/#252/#253 (receipt attestation proof D1', actor-scoped ids, recovery)
 REALITYTRACE_VERSION=0.6.1
 DOMAINFORGE_VERSION=0.23.0                                                              # the stack lockstep (test/support/domainforge.ts)
 SWE_SEED_REV=737f0b344591cd13a4f9008e652b02285223e0d9

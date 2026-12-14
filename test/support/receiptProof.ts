@@ -21,8 +21,9 @@ export function provenReceipt(opts: { operation: string; world: string; ledgerEn
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
   const publicKeyHex = (publicKey.export({ format: "der", type: "spki" }) as Buffer).subarray(-32).toString("hex");
   const envelopeId = `env-settlement_packet-${operation}-0123456789ab`;
-  const payload = { envelope_id: envelopeId, envelope_kind: "settlement_packet", created_by: "sea-forge-authority", scope: { world_ref: world }, extensions: { "godspeed.settlement_packet": { operation_id: operation, overall_status: status, final: true } } };
-  const entry: Obj = { version: "0.2", ledger_id: "cognate-authority", entry_ulid: ledgerEntry, record_ulid: ledgerEntry, append_ordinal: 2, record_kind: "settlement_packet", idempotency_key: `settle:final:${operation}`, subject_refs: ["cognate", operation], canonicalization: "jcs-nfc-v1", hash_algorithm: "sha256-v1", payload_hash: dom("sea-forge/payload/v1", canonicalJson(payload)), payload, previous_entry_hash: null, mmr_leaf_index: 1, committed_at: "2026-12-13T00:00:00Z", writer_identity_ref: "w", authority_refs: [] };
+  // SEA-Forge#117 D1': the proof covers a separate `settlement_receipt` attestation whose payload is exactly the receipt projection.
+  const receipt = { representation: "verified_projection", operation_id: operation, subject_refs: ["cognate", operation], world_ref: world, authority_decision_ref: `env-authority_decision-${operation}`, issuer: "sea-forge-authority", status, final: true, ledger_id: "cognate-authority", ledger_entry: ledgerEntry, payload_hash: dom("sea-forge/payload/v1", `settlement:${operation}`), envelope_id: envelopeId };
+  const entry: Obj = { version: "0.2", ledger_id: "cognate-authority", entry_ulid: `${ledgerEntry}-ATT`, record_ulid: `${ledgerEntry}-ATT`, append_ordinal: 3, record_kind: "settlement_receipt", idempotency_key: `settle:receipt:${operation}`, subject_refs: ["cognate", operation], canonicalization: "jcs-nfc-v1", hash_algorithm: "sha256-v1", payload_hash: dom("sea-forge/payload/v1", canonicalJson(receipt)), payload: receipt, previous_entry_hash: null, mmr_leaf_index: 1, committed_at: "2026-12-13T00:00:00Z", writer_identity_ref: "w", authority_refs: [] };
   entry.entry_hash = dom("sea-forge/ledger-entry/v1", canonicalJson(entry));
   const sibling = dom("sea-forge/ledger-entry/v1", "first-entry");
   const mmr = { peaks: [node(sibling, entry.entry_hash)], leaf_count: 2 };
@@ -30,6 +31,5 @@ export function provenReceipt(opts: { operation: string; world: string; ledgerEn
   const bytes = canonicalJson(cp);
   cp.checkpoint_hash = dom("sea-forge/checkpoint/v1", bytes);
   cp.signature = `ed25519:${edSign(null, Buffer.from(bytes), createPrivateKey(privateKey.export({ format: "pem", type: "pkcs8" }))).toString("base64")}`;
-  const receipt = { representation: "verified_projection", operation_id: operation, subject_refs: ["cognate", operation], world_ref: world, authority_decision_ref: `env-authority_decision-${operation}`, issuer: "sea-forge-authority", status, final: true, ledger_id: "cognate-authority", ledger_entry: entry.entry_ulid, payload_hash: entry.payload_hash, envelope_id: envelopeId };
   return { response: { ok: true, receipt, proof: { entry, checkpoint: cp, inclusion: { leaf_index: 1, proof_hashes: [sibling] }, mmr } }, trust: { key_id: keyId, algorithm: "ed25519", public_key: publicKeyHex } };
 }
