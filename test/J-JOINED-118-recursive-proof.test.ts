@@ -91,12 +91,17 @@ distinctTest("J-JOINED-118: committed allow before spawn, metered recursion, evi
   const SEAMS = process.env.SEA_FORGE_RECEIPT_SEAMS_BIN;
   if (!SEAMS || !existsSync(SEAMS)) throw new Error("SEA_FORGE_RECEIPT_SEAMS_BIN (a sea-forge CLI built with --features test-seams) is required for the receipt-recovery qualification");
   const service = serviceUid(SERVICE_MODE!);
-  await mkdir(join(REPO, ".tmp/joined-proof"), { recursive: true });
-  const pins = await mkdtemp(join(REPO, ".tmp/joined-proof/pin-"));
-  const rig = await buildRig(process.env.COGNATE_BWRAP_TEST_ATTESTATION!);
-  const cell: LiveCell = await startLiveCell("wb-j118", { policy: jointPolicy(rig.digest), service, ledgerSigning: true });
-  const { provider, log } = childProvider(rig);
+  // Every acquisition below is fallible and sits inside the try: whatever was acquired is disposed, in reverse order, on any failure.
+  const cleanups: (() => Promise<unknown>)[] = [];
   try {
+    await mkdir(join(REPO, ".tmp/joined-proof"), { recursive: true });
+    const pins = await mkdtemp(join(REPO, ".tmp/joined-proof/pin-"));
+    cleanups.push(() => rm(pins, { recursive: true, force: true }));
+    const rig = await buildRig(process.env.COGNATE_BWRAP_TEST_ATTESTATION!);
+    cleanups.push(() => rig.stop());
+    const cell: LiveCell = await startLiveCell("wb-j118", { policy: jointPolicy(rig.digest), service, ledgerSigning: true });
+    cleanups.push(() => cell.stop());
+    const { provider, log } = childProvider(rig);
     await withExpertApp(responder, async (t) => {
       await prepare(t, rig);
       // The proof the workspace is judged by is declared BEFORE the run (a later declaration cannot reach back); it is recorded exactly
@@ -376,7 +381,7 @@ distinctTest("J-JOINED-118: committed allow before spawn, metered recursion, evi
       console.log("J118-RECEIPT-ROWS", JSON.stringify(receiptRows.map((r) => ({ kind: r.record_kind, entry: r.entry_ulid, by: (r.payload as any)?.created_by, writer: (r as any).writer_identity_ref, status: (r.payload as any)?.extensions ? Object.keys((r.payload as any).extensions) : null }))));
       console.log("J118-SETTLED", JSON.stringify({ receipt, replay, producer, issuer, proof: proofScript(report).length }));
     }, { rlmProviders: [{ provider, label: "j118 child", portGovernance: egressGovernance(rig.policy.destination), egressProtocol: EGRESS_PROTOCOL_VERSION }], rlmContainedPort: (({ authorize: _a, ...rest }) => rest)(rig.config), executionPosture: "contained", externalAuthority: cell.externalAuthority });
-  } finally { await cell.stop(); await rig.stop(); await rm(pins, { recursive: true, force: true }); }
+  } finally { for (const dispose of cleanups.reverse()) await dispose().catch(() => {}); }
 }, 900_000);
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -384,10 +389,13 @@ distinctTest("J-JOINED-118: committed allow before spawn, metered recursion, evi
 // This is the arrangement a developer host without a second uid has; it must be REFUSED, never quietly accepted as a receipt.
 
 relayTest("J-JOINED-118: the dedicated receipt relay refuses a server that shares its uid", async () => {
-  const pins = await mkdtemp(join(REPO, ".tmp/joined-proof-pin-"));
-  await mkdir(join(REPO, ".tmp"), { recursive: true });
-  const cell: LiveCell = await startLiveCell("wb-j118u", { ledgerSigning: true });      // a real server, under THIS process's uid
+  const cleanups: (() => Promise<unknown>)[] = [];
   try {
+    await mkdir(join(REPO, ".tmp"), { recursive: true });                                // before mkdtemp: the parent must exist
+    const pins = await mkdtemp(join(REPO, ".tmp/joined-proof-pin-"));
+    cleanups.push(() => rm(pins, { recursive: true, force: true }));
+    const cell: LiveCell = await startLiveCell("wb-j118u", { ledgerSigning: true });      // a real server, under THIS process's uid
+    cleanups.push(() => cell.stop());
     expect(cell.serverUid).toBe(process.getuid!());
     const operation = { operationId: "same-uid-refusal", decisionEnvelopeId: "env-authority_decision-same-uid-refusal", worldRef: cell.worldRef };
     const actor = { actor_id: "cognate-service", role: "service" };
@@ -404,7 +412,7 @@ relayTest("J-JOINED-118: the dedicated receipt relay refuses a server that share
     expect(direct.exitCode).not.toBe(0);
     expect(direct.stdout.toString()).toBe("");
     expect(direct.stderr.toString()).toContain("distinct");
-  } finally { await cell.stop(); await rm(pins, { recursive: true, force: true }); }
+  } finally { for (const dispose of cleanups.reverse()) await dispose().catch(() => {}); }
 }, 120_000);
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -412,10 +420,13 @@ relayTest("J-JOINED-118: the dedicated receipt relay refuses a server that share
 // WITHOUT the profile binding, the host refuses, and nothing starts, nothing reaches the model endpoint, nothing is metered.
 
 liveTest("J-JOINED-118: a launch without the profile-bound allow never spawns, never reaches the destination, is never metered", async () => {
-  const rig = await buildRig(process.env.COGNATE_BWRAP_TEST_ATTESTATION!);
-  const cell: LiveCell = await startLiveCell("wb-j118d", { policy: jointPolicy(undefined) });
-  const { provider, log } = childProvider(rig);
+  const cleanups: (() => Promise<unknown>)[] = [];
   try {
+    const rig = await buildRig(process.env.COGNATE_BWRAP_TEST_ATTESTATION!);
+    cleanups.push(() => rig.stop());
+    const cell: LiveCell = await startLiveCell("wb-j118d", { policy: jointPolicy(undefined) });
+    cleanups.push(() => cell.stop());
+    const { provider, log } = childProvider(rig);
     await withExpertApp(responder, async (t) => {
       await prepare(t, rig);
       await investigate(t, "j118-denied");
@@ -429,7 +440,7 @@ liveTest("J-JOINED-118: a launch without the profile-bound allow never spawns, n
       const rows = await ledgerRows(cell);
       expect(rows.some((r) => r.record_kind === "authority_decision" && (r.payload as any).operation?.resource_id === CONTAINED_SPAWN_CAPABILITY && (r.payload as any).boundary_constraints && JSON.stringify((r.payload as any).boundary_constraints).includes(rig.digest))).toBe(false);
     }, { rlmProviders: [{ provider, label: "j118 child", portGovernance: egressGovernance(rig.policy.destination), egressProtocol: EGRESS_PROTOCOL_VERSION }], rlmContainedPort: (({ authorize: _a, ...rest }) => rest)(rig.config), executionPosture: "contained", externalAuthority: cell.externalAuthority });
-  } finally { await cell.stop(); await rig.stop(); }
+  } finally { for (const dispose of cleanups.reverse()) await dispose().catch(() => {}); }
 }, 600_000);
 
 /* JOINED_GAPS (hops that do not exist on main; the rest above is real):

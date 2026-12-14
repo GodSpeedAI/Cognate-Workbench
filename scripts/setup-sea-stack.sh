@@ -56,7 +56,8 @@ release_asset() {
 
 # SEA-Forge: the cache key in CI is this revision, so a hit means the binary was built from exactly it.
 sf="$out/sea-forge-$SEA_FORGE_REV/target/release/sea-forge-server"
-if [ ! -x "$sf" ]; then
+# Reuse only a complete set: the server, the regular CLI AND the seams CLI. Any missing one rebuilds all three.
+if [ ! -x "$sf" ] || [ ! -x "$out/sea-forge-$SEA_FORGE_REV/sea-forge" ] || [ ! -x "$out/sea-forge-$SEA_FORGE_REV/sea-forge-seams" ]; then
   src="$out/sea-forge-src"
   rm -rf "$src"; mkdir -p "$src"
   say "building sea-forge-server at $SEA_FORGE_REV"

@@ -82,16 +82,32 @@ function sudoNobody(): ServiceUid {
   };
 }
 
+/** One `name:start:count` entry of /etc/subuid or /etc/subgid for this user (by name, or by numeric id as shadow-utils also allows). */
+function subRange(file: string, username: string, id: number): { start: number; count: number } | undefined {
+  if (!existsSync(file)) return undefined;
+  for (const line of readFileSync(file, "utf8").split("\n")) {
+    const [owner, start, count] = line.split(":");
+    if (owner !== username && owner !== String(id)) continue;
+    if (!/^[0-9]+$/.test(start ?? "") || !/^[0-9]+$/.test(count ?? "")) continue;
+    return { start: Number(start), count: Number(count) };
+  }
+  return undefined;
+}
+
 function userns(): ServiceUid {
   const me = userInfo({ encoding: "utf8" });
   const gid = process.getgid!();
-  const range = existsSync("/etc/subuid") ? readFileSync("/etc/subuid", "utf8").split("\n").map((l) => l.split(":")).find((f) => f[0] === me.username) : undefined;
-  if (!range || !Number.isInteger(Number(range[1])) || Number(range[2]) < 2 || !Bun.which("newuidmap") || !Bun.which("unshare") || !Bun.which("setpriv")) throw new Error("userns mode needs a /etc/subuid range, newuidmap, unshare and setpriv");
-  const start = Number(range[1]);
+  const uids = subRange("/etc/subuid", me.username, me.uid);
+  const gids = subRange("/etc/subgid", me.username, me.uid);
+  if (!uids || uids.count < 2 || !gids || gids.count < 2 || !Bun.which("newuidmap") || !Bun.which("newgidmap") || !Bun.which("unshare") || !Bun.which("setpriv")) throw new Error("userns mode needs /etc/subuid and /etc/subgid ranges (each of at least 2), newuidmap, newgidmap, unshare and setpriv");
+  const start = uids.start;
   // The server refuses socket_gid 0, so the Workbench's group is mapped to a non-zero namespace gid.
   const NS_GID = 60000;
-  // namespace uid 0 = the Workbench's own uid; namespace uid 1.. = the subordinate range. The server runs as namespace uid 1.
-  const ns = ["unshare", "--user", `--map-users=0:${me.uid}:1`, `--map-users=1:${start}:${Number(range[2]) - 1}`, `--map-groups=1:${start}:59999`, `--map-groups=${NS_GID}:${gid}:1`, "--"];
+  // The subordinate gids fill namespace gids 1..count-1, which must stay below NS_GID so the Workbench's group does not overlap them.
+  const subGids = Math.min(gids.count, NS_GID);
+  // namespace uid 0 = the Workbench's own uid; namespace uid 1.. = the subordinate uid range. The server runs as namespace uid 1.
+  // namespace gid 1.. = the subordinate gid range (from /etc/subgid, never the uid range); NS_GID = the Workbench's own group.
+  const ns = ["unshare", "--user", `--map-users=0:${me.uid}:1`, `--map-users=1:${start}:${uids.count - 1}`, `--map-groups=1:${gids.start}:${subGids - 1}`, `--map-groups=${NS_GID}:${gid}:1`, "--"];
   return {
     mode: "userns", uid: start, clientUid: 0, socketGid: NS_GID,
     async prepare(root) { await run([...ns, "sh", "-c", `chown -R 1:${NS_GID} "$1" && chmod 2770 "$1" && find "$1" -type d -exec chmod 2770 {} + && find "$1" -type f -exec chmod g+rw {} +`, "sh", root]); },
