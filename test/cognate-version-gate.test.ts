@@ -34,7 +34,7 @@ const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as
 // that closes an unsatisfiable stream instead of blocking).
 // SEA-Forge#111 (2026-12-13): line raised 0.24.0 -> 0.25.0 (read-only SeaForgeAuthority.previewAuthority
 // and assignmentBudgetRemaining, Cognate PR #141).
-const EXPECTED_PIN = "0.25.0";
+const EXPECTED_PIN = "0.26.0";
 
 const cognateDeps = Object.entries(manifest.dependencies).filter(([name]) =>
   name.startsWith("@godspeedai/cognate-"),
