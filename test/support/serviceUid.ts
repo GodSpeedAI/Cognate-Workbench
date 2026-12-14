@@ -82,13 +82,15 @@ function sudoNobody(): ServiceUid {
   };
 }
 
-/** One `name:start:count` entry of /etc/subuid or /etc/subgid for this user (by name, or by numeric id as shadow-utils also allows). */
+/** The first `name:start:count` entry of /etc/subuid or /etc/subgid for this user (by name, or by numeric id as shadow-utils also allows) with at least 2 ids. */
 function subRange(file: string, username: string, id: number): { start: number; count: number } | undefined {
   if (!existsSync(file)) return undefined;
   for (const line of readFileSync(file, "utf8").split("\n")) {
     const [owner, start, count] = line.split(":");
     if (owner !== username && owner !== String(id)) continue;
     if (!/^[0-9]+$/.test(start ?? "") || !/^[0-9]+$/.test(count ?? "")) continue;
+    // A range too small for the server's uid/gid plus the Workbench's mapping is skipped, so file order cannot hide a usable one.
+    if (Number(count) < 2) continue;
     return { start: Number(start), count: Number(count) };
   }
   return undefined;

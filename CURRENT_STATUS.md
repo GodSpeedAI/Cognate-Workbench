@@ -1,10 +1,10 @@
 # Current status
 
-**Status revision:** 128
+**Status revision:** 129
 
 **Stage:** PR #88 review fixes: recursive Expert settlement, recoverable receipt identity
 
-**Summary:** Cutover preflight now queues Expert rlm.invoke operations through the orchestrator's own agent and capability selection. The actor-bound receipt request id is minted and persisted with the single-use send claim before the send, so a crash between send and result commit recovers by that id without re-executing. The relay timeout override moves into receiptRelay.timeoutMs. Test harness acquisition and userns subgid mapping are fixed.
+**Summary:** Cutover preflight now queues Expert rlm.invoke operations through the orchestrator's own agent and capability selection. The actor-bound receipt request id is minted and persisted with the single-use send claim before the send, so a crash between send and result commit recovers by that id without re-executing. The relay timeout override moves into receiptRelay.timeoutMs. Test harness acquisition and userns subgid mapping are fixed. Settling under the persisted request id now uses Cognate 0.27.0's public settleReceipt(operationId, worldRef, { requestId }) (Cognate#146); Cognate pinned at 0.27.0.
 
 **Verified:**
 
@@ -15,7 +15,6 @@
 **Limits:**
 
 - A crash between writing the claim and the send leaves the operation open and unrecoverable by design: the claim is single-use and recovery of an id SEA-Forge never saw is refused.
-- The caller-chosen request id uses a private method of Cognate 0.26.0 SeaForgeAuthority; a Cognate upgrade must re-verify it.
 
 **Next:**
 
