@@ -58,7 +58,7 @@ export { createShowingSink };
 export const CONSEQUENTIAL_CAPABILITIES: ReadonlySet<string> = new Set(["tool.edit", "tool.bash", "tool.run_code", "rlm.invoke"]);
 /** Which of those a settled agent's run accounts for. A coding run settles every one; an Expert run is the production caller of
  *  `rlm.invoke` (its `rlm_delegate` tool) and settles that alone, so no Expert tool effect newly becomes settlement-bearing. */
-const SETTLED_AGENTS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+export const SETTLED_AGENTS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ["agent.coding", CONSEQUENTIAL_CAPABILITIES],
   ["agent.expert", new Set(["rlm.invoke"])],
 ]);
