@@ -35,8 +35,8 @@ import { containedProvenance, qualifies } from "./producingWorld.ts";
 import { RealityTraceCli, type DeclaredProof, type RealityTraceSettings } from "./realitytrace.ts";
 import { governedSettlement } from "./provenance.ts";
 import { admitSettlementWriter, CUTOVER_EVENT, writerStateAsOf, type SettlementWriterMode } from "./writer.ts";
-import { admitReceiptSend } from "./receiptAdmission.ts";
-import { ReceiptExchangeError, recoverReceipt, requestReceipt, validReceiptOperation, type ReceiptRelaySettings, type VerifiedReceipt } from "./receiptRelay.ts";
+import { admitReceiptSend, readReceiptIntent } from "./receiptAdmission.ts";
+import { mintReceiptRequestId, ReceiptExchangeError, recoverReceipt, requestReceipt, validReceiptOperation, type ReceiptRelaySettings, type VerifiedReceipt } from "./receiptRelay.ts";
 import type { ProofSourceMode } from "./sweSeed.ts";
 import {
   bindingFromStarted,
@@ -677,6 +677,16 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
           continue;
         }
       }
+      // A send intent persisted with the claim (before the send) survives a crash between the send and its record: recover by that
+      // actor-bound id, never settle again. No intent (an older claim) falls through to the pin's fail-closed handling below.
+      if (options.receiptRelay && validReceiptOperation(op)) {
+        const intent = await readReceiptIntent(service(), options.systemCaller, op.operationId);
+        if (intent && intent.actorId === options.authority.service.actor_id) {
+          const recovered = await recoveredRecord(op, intent.requestId);
+          if (recovered) await options.record([recovered], `settlement:${runId}`);
+          continue;
+        }
+      }
       // Old nonfinal records have no mode pin and may represent an already-sent
       // request. Never promote them into the dedicated first-call path.
       if (options.receiptRelay && priorSettlements.some((p) => p.operationId === op.operationId)) continue;
@@ -696,17 +706,19 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
         continue;
       }
       // Pin the transport before the first settlement send, across processes and modes.
-      const admitted = await admitReceiptSend(service(), options.systemCaller, op.operationId, options.receiptRelay ? "dedicated" : "legacy");
+      // Dedicated: the actor-bound request id is minted and made durable WITH the claim, before the send.
+      const intentId = options.receiptRelay ? mintReceiptRequestId(op.operationId) : undefined;
+      const admitted = await admitReceiptSend(service(), options.systemCaller, op.operationId, options.receiptRelay ? "dedicated" : "legacy", intentId ? { requestId: intentId, actorId: options.authority.service.actor_id } : undefined);
       if (!admitted) continue;
       if (options.receiptRelay) {
         let result: { type: string; payload: Json };
         try {
-          const verified = await requestReceipt(options.receiptRelay, op, options.authority.service, options.authority.timeoutMs);
+          const verified = await requestReceipt(options.receiptRelay, op, options.authority.service, options.authority.timeoutMs, intentId);
           result = { type: SETTLEMENT_RECORDED, payload: receiptPayload(op, verified) };
         } catch (error) {
           // Ambiguous: SEA-Forge may have committed. Never settle again; retrieve by request id (the same peer-verified,
           // proof-verified relay). Only if retrieval also fails does the record stay open, carrying the id for a later retrieval.
-          const requestId = error instanceof ReceiptExchangeError ? error.requestId : undefined;
+          const requestId = (error instanceof ReceiptExchangeError ? error.requestId : undefined) ?? intentId;
           const recovered = requestId ? await recoveredRecord(op, requestId) : undefined;
           result = recovered ?? { type: SETTLEMENT_RECORDED, payload: { ...base, operationId: op.operationId, capability: op.capability, status: "refused", final: false, ...facts, ...governedSettlement(null), ...(requestId ? { receiptRequestId: requestId } : {}), reason: "SEA receipt outcome is ambiguous; automatic retry is disabled" } };
         }

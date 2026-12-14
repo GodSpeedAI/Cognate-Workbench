@@ -1,13 +1,14 @@
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test } from "bun:test";
+import { requestReceipt, recoverReceipt } from "../src/settlement/receiptRelay.ts";
 import { createSettlementOrchestrator } from "../src/settlement/orchestrator.ts";
 import { provenReceipt } from "./support/receiptProof.ts";
 
 const world = `world:workbench@sha256:${"a".repeat(64)}`;
 
 /** How the fake relay answers a first call (`first`) and a `--recover` call (`recover`). `proof:false` answers like a gateway without ledger_signing. */
-interface RelayPlan { readonly first: "receipt" | "fail"; readonly recover: "receipt" | "fail"; readonly proof?: boolean; readonly operation?: string }
+interface RelayPlan { readonly first: "receipt" | "fail" | "hang"; readonly recover: "receipt" | "fail" | "hang"; readonly proof?: boolean; readonly operation?: string }
 
 async function setupRig(plan: RelayPlan) {
   // The relay is a security boundary (Cognate refuses an untrusted path): a directory under the repo, never world-writable /tmp.
@@ -43,14 +44,16 @@ async function setupRig(plan: RelayPlan) {
   const answer = JSON.stringify(plan.proof === false ? { ...bare, proof_unavailable: "ledger_signing_not_configured" } : proven.response);
   await writeFile(`${socketPath}.ledger-trust.json`, JSON.stringify(proven.trust));
   const log = JSON.stringify(join(dir, "relay.log"));
-  const answerOr = (kind: string) => (kind === "receipt" ? `printf '%s\\n' '${answer}'` : "exit 1");
+  const reqLog = JSON.stringify(join(dir, "relay.req"));
+  const answerOr = (kind: string) => (kind === "receipt" ? `printf '%s\\n' '${answer}'` : kind === "hang" ? "sleep 4" : "exit 1");
   const writeRelay = async (p: RelayPlan) => {
-    await writeFile(relayBin, `#!/bin/sh\nIFS= read -r _\ncase "$*" in\n  *--recover*) echo recover >> ${log}; ${answerOr(p.recover)} ;;\n  *) echo dedicated >> ${log}; ${answerOr(p.first)} ;;\nesac\n`);
+    await writeFile(relayBin, `#!/bin/sh\nIFS= read -r REQ\necho "$* $REQ" >> ${reqLog}\ncase "$*" in\n  *--recover*) echo recover >> ${log}; ${answerOr(p.recover)} ;;\n  *) echo dedicated >> ${log}; ${answerOr(p.first)} ;;\nesac\n`);
     await chmod(relayBin, 0o755);
   };
   await writeRelay(plan);
   return {
     seen, socketPath, relayBin, dir, pinPath: join(dir, "pin.json"), reconfigure: writeRelay,
+    relayRequests: async () => (await Bun.file(join(dir, "relay.req")).text().catch(() => "")).trim().split("\n").filter(Boolean),
     relayCalls: async () => (await Bun.file(join(dir, "relay.log")).text().catch(() => "")).trim().split("\n").filter(Boolean),
     close: async () => { server.stop(true); await rm(dir, { recursive: true, force: true }); },
   };
@@ -70,9 +73,10 @@ function harness(rig: Rig, run: { agent: string; capability: string }) {
     async updateSharedState(_: unknown, request: { threadId: string; update: { snapshot: unknown } }) { if (states.has(request.threadId)) throw new Error("conflict"); states.set(request.threadId, { version: 1, state: request.update.snapshot }); },
   };
   const recorded: { type: string; payload: Record<string, unknown> }[] = [];
-  const options = { authority: { socketPath: rig.socketPath, service: { actor_id: "cognate-service", role: "service" } }, realitytrace: {}, containment: {}, getService: () => service, systemCaller: {}, record: async (batch: { type: string; payload: Record<string, unknown> }[]) => { for (const e of batch) { recorded.push(e); events.push(event(e.type, e.payload)); } } };
+  const crash = { recordFails: false };
+  const options = { authority: { socketPath: rig.socketPath, service: { actor_id: "cognate-service", role: "service" } }, realitytrace: {}, containment: {}, getService: () => service, systemCaller: {}, record: async (batch: { type: string; payload: Record<string, unknown> }[]) => { if (crash.recordFails) throw new Error("process died before the result record committed"); for (const e of batch) { recorded.push(e); events.push(event(e.type, e.payload)); } } };
   const relay = { bin: rig.relayBin, socket: rig.socketPath, serverUid: 993, ledgerTrust: { publishedPath: `${rig.socketPath}.ledger-trust.json`, pinPath: rig.pinPath } };
-  return { runId, recorded, options, dedicated: () => createSettlementOrchestrator({ ...options, receiptRelay: relay } as never), legacy: () => createSettlementOrchestrator(options as never) };
+  return { runId, recorded, options, states, crash, dedicated: () => createSettlementOrchestrator({ ...options, receiptRelay: relay } as never), legacy: () => createSettlementOrchestrator(options as never) };
 }
 
 test("dedicated receipt is recorded once and survives a legacy-mode replay", async () => {
@@ -180,4 +184,67 @@ test("no gate is loosened: other capabilities of an Expert run, and other agents
       expect(h.recorded, JSON.stringify(run)).toEqual([]);
     } finally { await rig.close(); }
   }
+});
+
+// ---- #117 recovery identity: durable before the send; a crash between send and result commit still recovers, never re-executes ------------
+
+test("a crash after the send and before the result record commits is recovered after a restart, with no second execution", async () => {
+  for (const agent of [{ agent: "agent.coding", capability: "tool.edit" }, { agent: "agent.expert", capability: "rlm.invoke" }]) {
+    const rig = await setupRig({ first: "receipt", recover: "receipt" });
+    try {
+      const h = harness(rig, agent);
+      h.crash.recordFails = true;                       // the process dies after the relay answered, before the record commits
+      await h.dedicated().settleRun(h.runId);           // settleRun's failure is swallowed by the queue, as at a crash
+      expect(h.recorded).toEqual([]);
+      expect(await rig.relayCalls()).toEqual(["dedicated"]);
+      // the recovery identity was made durable with the claim BEFORE the send, and is the id the relay saw
+      const claim = [...h.states.values()].map((v) => v.state as { requestId?: string; actorId?: string }).find((st) => st.requestId);
+      expect(claim).toMatchObject({ actorId: "cognate-service" });
+      expect(claim!.requestId).toMatch(/^settle:op:[0-9a-f-]{36}$/);
+      expect((await rig.relayRequests())[0]).toContain(`"request_id":"${claim!.requestId}"`);
+      // restart: a fresh orchestrator, nothing remembered but the durable log and claim
+      h.crash.recordFails = false;
+      await h.dedicated().settleRun(h.runId);
+      expect(await rig.relayCalls()).toEqual(["dedicated", "recover"]);
+      expect((await rig.relayRequests())[1]).toContain(`--recover ${claim!.requestId}`);
+      expect(rig.seen).toEqual(["evidence"]);            // nothing executed or submitted twice
+      expect(h.recorded).toHaveLength(1);
+      expect(h.recorded[0]!.payload).toMatchObject({ operationId: "op", status: "settled", final: true, receiptRef: "01LEDGER" });
+      await h.dedicated().settleRun(h.runId);            // idempotent
+      expect(await rig.relayCalls()).toEqual(["dedicated", "recover"]);
+    } finally { await rig.close(); }
+  }
+});
+
+test("a relay still down after the restart keeps the operation open and never re-executes", async () => {
+  const rig = await setupRig({ first: "receipt", recover: "fail" });
+  try {
+    const h = harness(rig, { agent: "agent.coding", capability: "tool.edit" });
+    h.crash.recordFails = true;
+    await h.dedicated().settleRun(h.runId);
+    h.crash.recordFails = false;
+    await h.dedicated().settleRun(h.runId);
+    expect(h.recorded).toEqual([]);
+    await rig.reconfigure({ first: "fail", recover: "receipt" });
+    await h.dedicated().settleRun(h.runId);
+    expect(await rig.relayCalls()).toEqual(["dedicated", "recover", "recover"]);
+    expect(h.recorded).toHaveLength(1);
+    expect(h.recorded[0]!.payload).toMatchObject({ status: "settled", final: true });
+  } finally { await rig.close(); }
+});
+
+// ---- Cognate 0.26.0 reads the relay deadline from receiptRelay.timeoutMs ------------------------------------------------------------
+
+test("a timeout override reaches both the settle and the recover relay exchange", async () => {
+  const rig = await setupRig({ first: "hang", recover: "hang" });
+  try {
+    const settings = { bin: rig.relayBin, socket: rig.socketPath, serverUid: 993, ledgerTrust: { publishedPath: `${rig.socketPath}.ledger-trust.json`, pinPath: rig.pinPath } };
+    const op = { operationId: "op", worldRef: world, decisionEnvelopeId: "env-authority_decision-op" };
+    const actor = { actor_id: "cognate-service", role: "service" };
+    for (const call of [() => requestReceipt(settings, op, actor, 400), () => recoverReceipt(settings, `settle:op:${crypto.randomUUID()}`, op, actor, 400)]) {
+      const t0 = Date.now();
+      await expect(call()).rejects.toThrow(/receipt exchange failed/);
+      expect(Date.now() - t0).toBeLessThan(3000);       // the 125 s dependency default would have waited out the 4 s relay
+    }
+  } finally { await rig.close(); }
 });

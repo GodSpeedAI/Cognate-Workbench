@@ -2,6 +2,7 @@
 // A receipt stands only when BOTH hold (SEA-Forge#117 D1): the native relay verified the server peer (SO_PEERCRED) AND the
 // receipt's committed ledger proof verifies under the pinned ledger key. Both checks live in Cognate's SeaForgeAuthority
 // (`settleReceipt` / `recoverReceipt`); this module only configures it and keeps Workbench's own projection check on top.
+import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { SeaForgeAuthority } from "@godspeedai/cognate-runtime-bun";
 import type { SeaForgeActor } from "../capabilities/governance.ts";
@@ -36,8 +37,23 @@ export class ReceiptExchangeError extends Error {
   constructor(message: string, readonly requestId?: string, readonly refusal?: string) { super(message); }
 }
 
+// Cognate 0.26.0 reads the relay deadline from `receiptRelay.timeoutMs` (a top-level `timeoutMs` governs only the plain socket verbs);
+// with no override the dependency's own default stands (above the relay's server deadline).
 const client = (settings: ReceiptRelaySettings, actor: SeaForgeActor, timeoutMs?: number): SeaForgeAuthority =>
-  new SeaForgeAuthority({ socketPath: settings.socket, actor, ...(timeoutMs ? { timeoutMs } : {}), receiptRelay: { binaryPath: settings.bin, serverUid: settings.serverUid }, ledgerTrust: settings.ledgerTrust });
+  new SeaForgeAuthority({ socketPath: settings.socket, actor, receiptRelay: { binaryPath: settings.bin, serverUid: settings.serverUid, ...(timeoutMs ? { timeoutMs } : {}) }, ledgerTrust: settings.ledgerTrust });
+
+/** A settlement request id minted by Workbench so it can be made durable BEFORE the send (the shape `recoverReceipt` requires). SEA-Forge scopes it to the authenticated actor. */
+export const mintReceiptRequestId = (operationId: string): string => `settle:${operationId}:${randomUUID()}`;
+
+/** The one call Cognate 0.26.0 does not expose: a first settlement exchange under a caller-chosen request id. It reuses the dependency's
+ *  peer-verifying relay and proof check unchanged; only the id is ours. (`settleReceipt` always mints a fresh id the caller never sees until the answer.) */
+class DurableIdAuthority extends SeaForgeAuthority {
+  settleReceiptAs(requestId: string, operationId: string, worldRef: string, actor: SeaForgeActor): ReturnType<SeaForgeAuthority["settleReceipt"]> {
+    const relay = (this as unknown as { relayReceipt(request: { readonly request_id: string }, extraArgs: readonly string[], operationId: string, worldRef: string): ReturnType<SeaForgeAuthority["settleReceipt"]> }).relayReceipt;
+    if (typeof relay !== "function") throw new Error("the Cognate receipt relay no longer exposes the exchange this module depends on");
+    return relay.call(this, { verb: "authority_settle_receipt", operation_id: operationId, request_id: requestId, actor: { actor_id: actor.actor_id, role: actor.role } } as { readonly request_id: string }, [], operationId, worldRef);
+  }
+}
 
 function accept(result: Awaited<ReturnType<SeaForgeAuthority["settleReceipt"]>>, operation: ReceiptOperation): VerifiedReceipt & { readonly requestId: string } {
   if (!result.ok) throw new ReceiptExchangeError("receipt exchange failed; settlement outcome may be committed", result.requestId, result.errorClass);
@@ -48,9 +64,12 @@ function accept(result: Awaited<ReturnType<SeaForgeAuthority["settleReceipt"]>>,
 }
 
 /** A single execution exchange. Every failure is ambiguous and callers must never settle again; they may `recoverReceipt` with the carried request id. */
-export async function requestReceipt(settings: ReceiptRelaySettings, operation: ReceiptOperation, actor: SeaForgeActor, timeoutMs?: number): Promise<VerifiedReceipt & { readonly requestId: string }> {
+export async function requestReceipt(settings: ReceiptRelaySettings, operation: ReceiptOperation, actor: SeaForgeActor, timeoutMs?: number, requestId?: string): Promise<VerifiedReceipt & { readonly requestId: string }> {
   if (!validReceiptOperation(operation)) throw new ReceiptExchangeError("invalid SEA receipt operation");
-  return accept(await client(settings, actor, timeoutMs).settleReceipt(operation.operationId, operation.worldRef), operation);
+  if (requestId === undefined) return accept(await client(settings, actor, timeoutMs).settleReceipt(operation.operationId, operation.worldRef), operation);
+  if (!requestId.startsWith(`settle:${operation.operationId}:`)) throw new ReceiptExchangeError("request id does not belong to this operation");
+  const durable = new DurableIdAuthority({ socketPath: settings.socket, actor, receiptRelay: { binaryPath: settings.bin, serverUid: settings.serverUid, ...(timeoutMs ? { timeoutMs } : {}) }, ledgerTrust: settings.ledgerTrust });
+  return accept(await durable.settleReceiptAs(requestId, operation.operationId, operation.worldRef, actor), operation);
 }
 
 /** Retrieval, never execution: the committed receipt of an already-admitted settlement, verified exactly like a first-call receipt. */
