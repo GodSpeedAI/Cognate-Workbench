@@ -16,7 +16,7 @@ import { accessSync, constants, existsSync, readFileSync } from "node:fs";
 import { test } from "bun:test";
 
 /** The external binaries a live suite can need, and the environment variable that locates each. */
-export const BINARY_ENV = { "sea-forge": "SEA_FORGE_SERVER_BIN", realitytrace: "REALITYTRACE_BIN", "swe-seed": "SWE_SEED_BIN" } as const;
+export const BINARY_ENV = { "sea-forge": "SEA_FORGE_SERVER_BIN", realitytrace: "REALITYTRACE_BIN", "sea-forge-cli": "SEA_FORGE_RECEIPT_BIN", "swe-seed": "SWE_SEED_BIN" } as const;
 export type Binary = keyof typeof BINARY_ENV;
 
 export interface GateOptions {
