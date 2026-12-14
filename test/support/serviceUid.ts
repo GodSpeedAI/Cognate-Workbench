@@ -1,7 +1,8 @@
 // Run the real sea-forge-server under a uid DISTINCT from the Workbench (SEA-Forge#117 D2, the receipt relay's SO_PEERCRED check).
 // The dedicated receipt relay refuses a server that shares its uid, so the joined proof needs a real second uid. Two ways to get one,
 // both real kernel uids (nothing is faked):
-//   JOINED_SERVICE_UID_MODE=sudo-nobody  hosted CI: `sudo -n -u nobody` (the scripts/test-receipt-peer.sh approach).
+//   JOINED_SERVICE_UID_MODE=sudo-nobody  hosted CI: `sudo -n setpriv` drops to nobody with the Workbench's gid and no supplementary
+//                                        groups or capabilities (the runner's sudoers grants no runas group, so `sudo -u nobody -g` is refused).
 //   JOINED_SERVICE_UID_MODE=userns       a developer host with /etc/subuid and newuidmap: the server runs as a subordinate uid in
 //                                        a user namespace that the host sees as that uid (so SO_PEERCRED reports it).
 // Unset: same uid. The joined proof then asserts the relay REFUSES that arrangement and does not claim the production path.
@@ -64,7 +65,7 @@ function sudoNobody(): ServiceUid {
     mode: "sudo-nobody", uid: nobody, clientUid: uid, socketGid: gid,
     async prepare(root) { await run(["sudo", "-n", "chown", "-R", `${nobody}:${gid}`, root]); await run(["sudo", "-n", "chmod", "-R", "ug+rwX", root]); await run(["sudo", "-n", "chmod", "2770", root]); },
     async start({ bin, root, socket, env }) {
-      const child = Bun.spawn(["sudo", "-n", "-u", "nobody", "-g", `#${gid}`, "--", "env", "-i", ...envArgs(SERVER_ENV(root, socket, env)), "sh", "-c", `echo $$; exec 2>/dev/null; ${SERVE}`, "sh", bin], { stdout: "pipe", stderr: "pipe" });
+      const child = Bun.spawn(["sudo", "-n", "setpriv", `--reuid=${nobody}`, `--regid=${gid}`, "--clear-groups", "--inh-caps=-all", "--", "env", "-i", ...envArgs(SERVER_ENV(root, socket, env)), "sh", "-c", `echo $$; exec 2>/dev/null; ${SERVE}`, "sh", bin], { stdout: "pipe", stderr: "pipe" });
       const reader = (child.stdout as ReadableStream<Uint8Array>).getReader();
       const first = await reader.read();
       const pid = Number(new TextDecoder().decode(first.value ?? new Uint8Array()).split("\n")[0]);
