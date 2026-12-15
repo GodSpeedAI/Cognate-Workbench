@@ -28,7 +28,7 @@ import {
   type WorkspaceFence,
 } from "../settlement/writer.ts";
 import { computeCutoverPreflight, type CutoverPreflight } from "../workbench/cutoverPreflight.ts";
-import { CONSEQUENTIAL_CAPABILITIES, SETTLEMENT_EVIDENCE, SETTLEMENT_RECORDED } from "../settlement/orchestrator.ts";
+import { SETTLED_AGENTS, SETTLEMENT_EVIDENCE, SETTLEMENT_RECORDED } from "../settlement/orchestrator.ts";
 
 export const SETTLEMENT_CURRENT = "workspace.settlement.current" as const;
 export const SETTLEMENT_PREFLIGHT = "workspace.settlement.preflight" as const;
@@ -64,6 +64,50 @@ export interface SettlementCutoverOptions {
 
 const obj = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : {});
 const str = (v: unknown): string | undefined => (typeof v === "string" && v ? v : undefined);
+
+/** #73 T18 / SEA-Forge#118: queued settlement work, derived from the log with the orchestrator's own selection (SETTLED_AGENTS:
+ *  an agent's run accounts for exactly the capabilities the orchestrator settles for that agent). A terminal run's operation with no
+ *  final settlement record is queued. The run's workspace resolves as the runs inventory resolves it: the run input, else its
+ *  `session:` correlation, else its input session; an unresolvable run has no workspace and so blocks no cutover. */
+export function deriveQueuedSettlements(events: readonly StoredEvent[], sessionWorkspace: ReadonlyMap<string, string>): { runId: string; operationId: string; workspaceId?: string }[] {
+  const TERMINAL_EVENTS = new Set(["run.completed", "run.failed", "run.cancelled"]);
+  const runWorkspace = new Map<string, string>();
+  const runAgent = new Map<string, string>();
+  const terminalRuns = new Set<string>();
+  const opsByRun = new Map<string, { operationId: string; capability: string }[]>();
+  const finalOps = new Set<string>();
+  for (const e of events) {
+    const p = obj(e.payload);
+    const meta = obj(e.metadata);
+    if (e.eventType === "run.started" && e.runId) {
+      const input = obj(p.input);
+      const corr = str((e as { correlationId?: unknown }).correlationId);
+      const correlationSession = corr?.startsWith("session:") ? corr.slice("session:".length) : undefined;
+      const sessionId = str(input.sessionId);
+      const ws = str(input.workspaceId) ?? (correlationSession ? sessionWorkspace.get(correlationSession) : undefined) ?? (sessionId ? sessionWorkspace.get(sessionId) : undefined);
+      if (ws) runWorkspace.set(e.runId, ws);
+      runAgent.set(e.runId, String(meta.agent));
+    } else if (e.eventType === "run.invocation" && e.runId) {
+      const authority = obj(obj(meta.decision).authority);
+      if (meta.ok === true && typeof authority.operationId === "string") opsByRun.set(e.runId, [...(opsByRun.get(e.runId) ?? []), { operationId: authority.operationId, capability: String(meta.capability) }]);
+    } else if (TERMINAL_EVENTS.has(e.eventType) && e.runId) {
+      terminalRuns.add(e.runId);
+    } else if (e.eventType === SETTLEMENT_RECORDED && p.final === true) {
+      const op = str(p.operationId);
+      if (op) finalOps.add(op);
+    }
+  }
+  const queued: { runId: string; operationId: string; workspaceId?: string }[] = [];
+  for (const runId of terminalRuns) {
+    const accounted = SETTLED_AGENTS.get(runAgent.get(runId) ?? "");
+    if (!accounted) continue;
+    const ws = runWorkspace.get(runId);
+    for (const { operationId, capability } of opsByRun.get(runId) ?? []) {
+      if (accounted.has(capability) && !finalOps.has(operationId)) queued.push({ runId, operationId, ...(ws ? { workspaceId: ws } : {}) });
+    }
+  }
+  return queued;
+}
 
 export function workspaceSettlementComponent(options: SettlementCutoverOptions): Component {
   const contract = (id: string) => ({ id, version: "1.0.0", ...(options.semanticRefs?.[id] ? { semanticRef: options.semanticRefs[id] } : {}) });
@@ -166,24 +210,9 @@ export function workspaceSettlementComponent(options: SettlementCutoverOptions):
     // #73 T18: queued settlement work — terminal coding runs whose consequential operations
     // have no final settlement record yet (including none at all). Derived from the log the
     // same way the orchestrator selects runs, so preflight sees work before its first record.
-    const runWorkspace = new Map<string, string>();
-    const terminalRuns = new Set<string>();
-    const opsByRun = new Map<string, string[]>();
-    const TERMINAL_EVENTS = new Set(["run.completed", "run.failed", "run.cancelled"]);
+    const queuedSettlements = deriveQueuedSettlements(events, sessionWorkspace);
     for (const e of events) {
       const p = obj(e.payload);
-      const meta = obj(e.metadata);
-      if (e.eventType === "run.started" && e.runId && meta.agent === "agent.coding") {
-        const ws = str(obj(p.input).workspaceId);
-        if (ws) runWorkspace.set(e.runId, ws);
-      } else if (e.eventType === "run.invocation" && e.runId) {
-        const authority = obj(obj(meta.decision).authority);
-        if (meta.ok === true && CONSEQUENTIAL_CAPABILITIES.has(String(meta.capability)) && typeof authority.operationId === "string") {
-          opsByRun.set(e.runId, [...(opsByRun.get(e.runId) ?? []), authority.operationId]);
-        }
-      } else if (TERMINAL_EVENTS.has(e.eventType) && e.runId) {
-        terminalRuns.add(e.runId);
-      }
       if (e.eventType === SETTLEMENT_RECORDED) {
         const op = str(p.operationId); const ws = str(p.workspaceId);
         if (op) settlementsByOp.set(`${ws ?? ""}:${op}`, { operationId: op, ...(ws ? { workspaceId: ws } : {}), final: p.final === true });
@@ -191,14 +220,6 @@ export function workspaceSettlementComponent(options: SettlementCutoverOptions):
         const runId = str(p.runId); const ws = str(p.workspaceId);
         const pending = obj(p.sxr).status === "pending";
         if (runId) evidenceByRun.set(runId, { ...(ws ? { workspaceId: ws } : {}), runId, pending });
-      }
-    }
-    const finalOperationIds = new Set([...settlementsByOp.values()].filter((s) => s.final === true).map((s) => s.operationId));
-    const queuedSettlements: { runId: string; operationId: string; workspaceId?: string }[] = [];
-    for (const runId of terminalRuns) {
-      const ws = runWorkspace.get(runId);
-      for (const operationId of opsByRun.get(runId) ?? []) {
-        if (!finalOperationIds.has(operationId)) queuedSettlements.push({ runId, operationId, ...(ws ? { workspaceId: ws } : {}) });
       }
     }
 

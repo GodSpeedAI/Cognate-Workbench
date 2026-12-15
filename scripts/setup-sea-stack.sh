@@ -12,7 +12,7 @@
 # No credentials are used: the sources are public and fetched anonymously. To bump a pin, change the version and digest together.
 set -euo pipefail
 
-SEA_FORGE_REV=360f465c30cf7f154d613ba250f27a66e2d0976c   # SEA-Forge main (#142 S6: trace correlation through CEP decisions + dispatch logs; still domainforge-core 0.23.0)
+SEA_FORGE_REV=bccaf6f58ebd7bec6196b39e6620b8a2d71d03d3   # SEA-Forge main: #249/#252/#253 (receipt attestation proof D1', actor-scoped ids, recovery)
 REALITYTRACE_VERSION=0.6.1
 DOMAINFORGE_VERSION=0.23.0                                                              # the stack lockstep (test/support/domainforge.ts)
 SWE_SEED_REV=737f0b344591cd13a4f9008e652b02285223e0d9
@@ -56,7 +56,8 @@ release_asset() {
 
 # SEA-Forge: the cache key in CI is this revision, so a hit means the binary was built from exactly it.
 sf="$out/sea-forge-$SEA_FORGE_REV/target/release/sea-forge-server"
-if [ ! -x "$sf" ]; then
+# Reuse only a complete set: the server, the regular CLI AND the seams CLI. Any missing one rebuilds all three.
+if [ ! -x "$sf" ] || [ ! -x "$out/sea-forge-$SEA_FORGE_REV/sea-forge" ] || [ ! -x "$out/sea-forge-$SEA_FORGE_REV/sea-forge-seams" ]; then
   src="$out/sea-forge-src"
   rm -rf "$src"; mkdir -p "$src"
   say "building sea-forge-server at $SEA_FORGE_REV"
@@ -64,7 +65,11 @@ if [ ! -x "$sf" ]; then
   git -C "$src" fetch --quiet --depth 1 https://github.com/GodSpeedAI/SEA-Forge.git "$SEA_FORGE_REV"
   git -C "$src" checkout --quiet --detach FETCH_HEAD
   [ "$(git -C "$src" rev-parse HEAD)" = "$SEA_FORGE_REV" ] || { say "SEA-Forge checkout is not $SEA_FORGE_REV"; exit 1; }
-  (cd "$src" && CARGO_TARGET_DIR="$out/sea-forge-$SEA_FORGE_REV/target" cargo build --release --locked -p sea-forge-server >&2)
+  (cd "$src" && CARGO_TARGET_DIR="$out/sea-forge-$SEA_FORGE_REV/target" cargo build --release --locked -p sea-forge-server -p sea-forge-cli >&2)
+  # The CLI again with the test-only fault seam (SEA_FORGE_RELAY_TEST_FAULT), kept as a separate file: only the receipt-recovery qualification uses it.
+  cp "$out/sea-forge-$SEA_FORGE_REV/target/release/sea-forge" "$out/sea-forge-$SEA_FORGE_REV/sea-forge"
+  (cd "$src" && CARGO_TARGET_DIR="$out/sea-forge-$SEA_FORGE_REV/target" cargo build --release --locked -p sea-forge-cli --features test-seams >&2)
+  cp "$out/sea-forge-$SEA_FORGE_REV/target/release/sea-forge" "$out/sea-forge-$SEA_FORGE_REV/sea-forge-seams"
   rm -rf "$src"
 fi
 rt="$(release_asset RealityTrace "realitytrace-v$REALITYTRACE_VERSION" "realitytrace-$REALITYTRACE_VERSION-$RT_ARCH" "$RT_SHA256" realitytrace)"
@@ -89,6 +94,8 @@ fi
 "$swe" --help >/dev/null 2>&1 || { say "swe-seed does not run"; exit 1; }
 
 echo "SEA_FORGE_SERVER_BIN=$sf"
+echo "SEA_FORGE_RECEIPT_BIN=$out/sea-forge-$SEA_FORGE_REV/sea-forge"
+echo "SEA_FORGE_RECEIPT_SEAMS_BIN=$out/sea-forge-$SEA_FORGE_REV/sea-forge-seams"
 echo "REALITYTRACE_BIN=$rt"
 echo "SWE_SEED_BIN=$swe"
 echo "WB_DOMAINFORGE_BIN=$df"

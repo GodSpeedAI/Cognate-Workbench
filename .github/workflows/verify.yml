@@ -353,6 +353,8 @@ jobs:
       - name: Build the pinned SEA-Forge and SWE_SEED, and fetch the pinned RealityTrace and DomainForge
         run: scripts/setup-sea-stack.sh >> "$GITHUB_ENV"
       - name: Run the joined recursive proof as a required run
+        env:
+          JOINED_SERVICE_UID_MODE: sudo-nobody   # the server runs as nobody; the receipt relay refuses a same-uid server
         run: just test-joined-proof
       - name: Upload joined-proof logs and qualification evidence
         if: always()

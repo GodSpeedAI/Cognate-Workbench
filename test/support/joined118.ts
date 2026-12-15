@@ -161,8 +161,9 @@ export function childProvider(rig: Rig): { provider: RlmProvider; log: { spawnAs
 
 export async function ledgerRows(cell: LiveCell): Promise<Record<string, unknown>[]> {
   const path = join(cell.root, "ledgers", "cognate-authority", "entries.jsonl");
-  if (!existsSync(path)) return [];
-  return (await readFile(path, "utf8")).split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l) as Record<string, unknown>);
+  let text: string;
+  try { text = await cell.readText(path); } catch { return []; }
+  return text.split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l) as Record<string, unknown>);
 }
 
 export async function meterEntries(app: { runtime: { service: import("@godspeedai/cognate-runtime-api").RuntimeService } }): Promise<{ id: string; value: Record<string, unknown> }[]> {
@@ -204,7 +205,7 @@ export const proofScript = (r: Report): string => [
 export interface Verified { readonly row: unknown; readonly question: unknown; readonly repoId: string; readonly exitCode: number | null; readonly evidenceId: string }
 
 export async function verifyReport(cell: LiveCell, containment: ContainmentConfig, name: string, report: Report, proof: string = proofScript(report)): Promise<{ root: string; verified: Verified }> {
-  const root = join(cell.root, name);
+  const root = join(cell.scratch, name);
   await gitWorkspace(root, { "report.json": `${JSON.stringify(report)}\n` });
   const launcher = await containedVerifierLauncher(containment, root);
   const verified = await new RealityTraceCli(cell.realitytrace).verify({ root, snapshot: `workbench:${name}`, proof: { argv: ["/usr/bin/python3", "-c", proof], cwd: ".", timeoutS: 30 }, launcher });
@@ -215,3 +216,52 @@ export const seaClient = (cell: LiveCell): SeaForgeAuthority => new SeaForgeAuth
 
 export const packetFor = (op: OperationRef, v: Verified, question: unknown = v.question): Record<string, unknown> =>
   evidencePacketEnvelope({ worldRef: op.worldRef, authority: { operationId: op.operationId, decisionEnvelopeId: op.decisionEnvelopeId }, question: question as never, rows: [v.row as never] }) as Record<string, unknown>;
+
+// ---- settlement through the PRODUCTION orchestrator and the dedicated receipt relay (SEA-Forge#117/#118) ------------------------
+
+import { chmod } from "node:fs/promises";
+import { createSettlementOrchestrator } from "../../src/settlement/orchestrator.ts";
+import type { ReceiptRelaySettings } from "../../src/settlement/receiptRelay.ts";
+import { recordWorkbenchEvents } from "../../src/capabilities/settlement.ts";
+
+/** The workspace proof declared BEFORE the run: the read-only check RealityTrace runs after it. It passes only when the report the host
+ *  observed (`report.json`: from the committed ledger rows and the meter) equals what the run itself bound (`expected.json`: from the
+ *  run's events, the spawn authorization and the destination). Two sources, one comparison; a report naming another operation,
+ *  decision, world, profile, destination or spend fails it. */
+export const COMPARE_PROOF = ["import json,sys", "r=json.load(open('report.json'))", "e=json.load(open('expected.json'))", "sys.exit(0 if r and r==e else 1)"].join("\n");
+export const compareProofArgv = ["/usr/bin/python3", "-c", COMPARE_PROOF] as const;
+
+/** Write (or rewrite) the workspace's report.json/expected.json as one new commit, so RealityTrace judges exactly this operation. */
+export async function refreshWorkspace(dir: string, files: Readonly<Record<string, string>>): Promise<void> {
+  for (const [path, text] of Object.entries(files)) await writeFile(join(dir, path), text);
+  for (const args of [["init", "-q"], ["add", "-A"], ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "operation"]]) {
+    const done = Bun.spawnSync(["git", ...args], { cwd: dir });
+    expect(done.exitCode, done.stderr.toString()).toBe(0);
+  }
+}
+
+/** The relay settings the production server would read from COGNATE_RECEIPT_*: the pinned CLI, the cell socket, the server's uid, and
+ *  a ledger-trust pin that lives in the Workbench's own directory (never in the server's). */
+export const relaySettings = (cell: LiveCell, bin: string, pinDir: string): ReceiptRelaySettings =>
+  ({ bin, socket: cell.socket, serverUid: cell.serverUid, ledgerTrust: { publishedPath: cell.ledgerTrustPath, pinPath: join(pinDir, "ledger-trust.pin.json") } });
+
+/** The relay as a test-seams CLI that "crashes" after the settlement is committed and before the receipt is delivered
+ *  (SEA_FORGE_RELAY_TEST_FAULT=drop_before_delivery). Only the first call (settle) faults; `--recover` is the real retrieval. The wrapper
+ *  logs each invocation so the test can state exactly what ran. Returns the wrapper path and a reader of its log. */
+export async function faultingRelay(dir: string, seamsBin: string): Promise<{ readonly path: string; calls(): Promise<string[]>; recoveredBytes(): Promise<string> }> {
+  const path = join(dir, "relay-fault.sh");
+  const log = join(dir, "relay-fault.log");
+  await writeFile(path, `#!/bin/sh\ncase "$*" in\n  *--recover*) echo recover >> '${log}'; '${seamsBin}' "$@" | tee '${log}.recovered'; exit 0 ;;\n  *) echo settle-faulted >> '${log}'; SEA_FORGE_RELAY_TEST_FAULT=drop_before_delivery exec '${seamsBin}' "$@" ;;\nesac\n`);
+  await chmod(path, 0o755);
+  return { path, async recoveredBytes() { return existsSync(`${log}.recovered`) ? readFile(`${log}.recovered`, "utf8") : ""; }, async calls() { return existsSync(log) ? (await readFile(log, "utf8")).split("\n").filter(Boolean) : []; } };
+}
+
+export function productionOrchestrator(t: { app: { runtime: { service: import("@godspeedai/cognate-runtime-api").RuntimeService } } }, cell: LiveCell, relay: ReceiptRelaySettings) {
+  const system = { actor: { id: "system", kind: "system" as const }, tenant: LOCAL_OPERATOR.tenant };
+  return createSettlementOrchestrator({
+    authority: cell.externalAuthority, realitytrace: cell.realitytrace, containment: cell.containmentConfig,
+    getService: () => t.app.runtime.service, systemCaller: system,
+    record: (events, correlationId) => recordWorkbenchEvents(t.app.runtime.service, system, events, correlationId),
+    receiptRelay: relay,
+  });
+}
