@@ -121,6 +121,17 @@ try {
       await page.getByText("Add a note or drop an image here").waitFor();
       await page.locator("select[aria-label=Composition]").selectOption({ label: "Notebook" });
       await page.getByText("Shared material", { exact: true }).first().waitFor();
+      await click("Split");
+      await page.getByLabel("Right composition", {exact: true}).selectOption({label: "Scratch"});
+      await panes.last().getByRole("button", {name: "Paragraph", exact: true}).click();
+      await panes.last().locator("[data-edit]").first().fill("Separate draft");
+      assert.equal(await panes.first().getByText("Separate draft").count(), 0);
+      await page.getByLabel("Right composition", {exact: true}).selectOption({label: "Same composition"});
+      await panes.last().getByText("Shared material", {exact: true}).waitFor();
+      await page.getByLabel("Right composition", {exact: true}).selectOption({label: "Scratch"});
+      await panes.last().getByText("Separate draft", {exact: true}).waitFor();
+      await page.screenshot({path: out + "/" + app + "-documents.png"});
+      await click("Close split");
       console.log(app, "passed", await page.evaluate(()=>({pointerdown:sessionStorage.pointerdown,keydown:sessionStorage.keydown})));
     } catch (e) {
       process.exitCode = 1;
