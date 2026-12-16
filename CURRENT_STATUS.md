@@ -1,26 +1,26 @@
 # Current status
 
-**Status revision:** 129
+**Status revision:** 130
 
-**Stage:** PR #88 review fixes: recursive Expert settlement, recoverable receipt identity
+**Stage:** Freeform and Flow feature branch, release blocked
 
-**Summary:** Cutover preflight now queues Expert rlm.invoke operations through the orchestrator's own agent and capability selection. The actor-bound receipt request id is minted and persisted with the single-use send claim before the send, so a crash between send and result commit recovers by that id without re-executing. The relay timeout override moves into receiptRelay.timeoutMs. Test harness acquisition and userns subgid mapping are fixed. Settling under the persisted request id now uses Cognate 0.27.0's public settleReceipt(operationId, worldRef, { requestId }) (Cognate#146); Cognate pinned at 0.27.0.
+**Summary:** Integrated the Astryx composition workspace, file drops and trusted surface references into the conversation area.
 
 **Verified:**
 
-- bun run typecheck passed.
-- 73 focused Bun tests passed (1 skipped) across receipt-orchestrator, receipt-relay, queued-settlement-derivation, J-CGE-workspace-cutover, J-CGE-222-live-cutover and the J-COG receipt and provenance journeys.
-- The joined proof J-JOINED-118 passed 3 of 3 in userns mode against the SEA bccaf6f5 binaries.
+- Typecheck and ten receipt orchestrator tests passed. Segmented runs across 297 files yielded 2601 passes and 40 skips after retries. Playwright verified file navigation, both visual modes, shared and separate panes.
 
 **Limits:**
 
-- A crash between writing the claim and the send leaves the operation open and unrecoverable by design: the claim is single-use and recovery of an id SEA-Forge never saw is refused.
+- Local browser drafts and staged SDK exports only. No production release, governed co-editing proof or comprehensive experiential settlement.
+- See Horizon .agents/reports/composition/settlement.md on feat/compositional-workspace for verification scope and remaining blockers. Existing release and authority requirements still apply.
 
-**Next:**
-
-- Review PR #88 on the branch head; the owner resolves the threads.
+**Next:** Qualify observer-scoped durability, host attention resolution and capability-to-evidence interaction before release. Recheck both hosts with a compatible SDK distribution.
 
 **Evidence:**
 
-- src/settlement/{orchestrator,receiptAdmission,receiptRelay}.ts and src/capabilities/workspaceSettlement.ts
-- test/receipt-orchestrator.test.ts and test/queued-settlement-derivation.test.ts
+- scripts/composition.md
+- scripts/composition.mjs
+- scripts/composition-proposal.mjs
+
+**Spec:** Cognate surface/2 and existing host contracts, no normative revision
