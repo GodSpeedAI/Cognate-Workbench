@@ -8,13 +8,13 @@ import { useCognate } from "@godspeedai/cognate-react";
 import { ConfigTab } from "./ConfigTab.tsx";
 import { FilesTab, type Invoke } from "./FilesTab.tsx";
 
-export function InspectorExtraTabs({ workspaceId, workspaceName, invoke, fileRequest, onHighlight }: { onHighlight?: ((selection:import("./FilesTab.tsx").FileSelection)=>void) | undefined; readonly fileRequest?:{workspaceId:string,path:string}; readonly workspaceId: string | undefined; readonly workspaceName?: string | undefined; readonly invoke?: Invoke }) {
+export function InspectorExtraTabs({ workspaceId, workspaceName, invoke, fileRequest, onHighlight, local, discuss }: { local?:boolean; discuss?:((q:string)=>void)|undefined; onHighlight?: ((selection:import("./FilesTab.tsx").FileSelection)=>void) | undefined; readonly fileRequest?:{workspaceId:string,path:string,passage?:import("@godspeedai/cognate-ui-astryx/composition").Passage|undefined}; readonly workspaceId: string | undefined; readonly workspaceName?: string | undefined; readonly invoke?: Invoke }) {
   const client = useCognate();
   const real = useCallback<Invoke>((cap, input) => client.invoke(cap as never, input as never) as unknown as Promise<unknown>, [client]);
   const fn = invoke ?? real;
   return (
     <>
-      <FilesTab onHighlight={onHighlight} fileRequest={fileRequest} invoke={fn} workspaceId={workspaceId} workspaceName={workspaceName} />
+      <FilesTab local={!!local} discuss={discuss} onHighlight={onHighlight} fileRequest={fileRequest} invoke={fn} workspaceId={workspaceId} workspaceName={workspaceName} />
       <ConfigTab invoke={fn} />
     </>
   );

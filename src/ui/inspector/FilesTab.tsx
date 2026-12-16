@@ -1,8 +1,8 @@
-// Files inspector tab: lazy workspace tree, small file tabs and a read-only CodeView.
+// Files inspector tab: lazy workspace tree, small file tabs and the shared source reader and device editor.
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { ChevronDownIcon, ChevronRightIcon, CopyIcon, FileIcon, FolderIcon, XIcon } from "../icons.tsx";
 import { InspectorEmpty, InspectorTab, useInspector } from "../shell/Inspector.tsx";
-import { CodeView } from "./CodeView.tsx";
+import {SourceReader,useDeviceFiles,type FileSelection} from "@godspeedai/cognate-ui-astryx/composition";
 
 export type Invoke = (capability: string, input: unknown) => Promise<unknown>;
 
@@ -20,15 +20,17 @@ function glyph(name: string): string {
   return map[ext] ?? "";
 }
 
-export type FileSelection = { path:string; text:string; start:number; end:number };
-export function FilesTab({ invoke, workspaceId, workspaceName, fileRequest, onHighlight }: { onHighlight?: ((selection:FileSelection)=>void) | undefined; readonly fileRequest?:{workspaceId:string,path:string}; readonly invoke: Invoke; readonly workspaceId: string | undefined; readonly workspaceName?: string | undefined }) {
+export type {FileSelection};
+export function FilesTab({ invoke, workspaceId, workspaceName, fileRequest, onHighlight, local, discuss }: { local?:boolean; discuss?:((q:string)=>void)|undefined; onHighlight?: ((selection:FileSelection)=>void) | undefined; readonly fileRequest?:{workspaceId:string,path:string,passage?:import("@godspeedai/cognate-ui-astryx/composition").Passage|undefined}; readonly invoke: Invoke; readonly workspaceId: string | undefined; readonly workspaceName?: string | undefined }) {
+  const [device,showDevice]=useState(false);
+  const deviceFiles=useDeviceFiles(fileRequest?.workspaceId===workspaceId?fileRequest:undefined,onHighlight,discuss);
   const [dirs, setDirs] = useState<Readonly<Record<string, DirState>>>({});
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const [filter, setFilter] = useState("");
   const [active, setActive] = useState(0);
   const [open, setOpen] = useState<readonly OpenFile[]>([]);
   const [current, setCurrent] = useState<string | undefined>(undefined); // undefined => tree view
-  const [wrap, setWrap] = useState(false);
+  const [wrap, setWrap] = useState(true);
   const [copied, setCopied] = useState(false);
   const wsRef = useRef(workspaceId);
   // List only while this tab is actually on screen, so a hidden tab never calls the server (a workspace
@@ -88,10 +90,13 @@ export function FilesTab({ invoke, workspaceId, workspaceName, fileRequest, onHi
     });
   };
 
-  const openFile = async (entry: Entry) => {
+  const openFile = async (entry: Entry, reload=false) => {
     if (!workspaceId) return;
     setCurrent(entry.path);
-    if (open.some((f) => f.path === entry.path)) return;
+    const loaded=open.some(f=>f.path===entry.path);
+    if(loaded && !reload)return;
+    if(loaded)setOpen(o=>o.map(f=>f.path===entry.path?{path:f.path,name:f.name}:f));
+    else
     setOpen((o) => [...(o.length >= MAX_TABS ? o.slice(1) : o), { path: entry.path, name: entry.name }]);
     try {
       const data = (await invoke("workspace.file.read", { workspaceId, path: entry.path })) as FileData;
@@ -116,7 +121,9 @@ export function FilesTab({ invoke, workspaceId, workspaceName, fileRequest, onHi
   useEffect(() => {
     if (!fileRequest || fileRequest.workspaceId !== workspaceId) return;
     const { path } = fileRequest;
-    void openFile({ kind: "file", path, name: path.split("/").pop() ?? path });
+    showDevice(!path);
+    if(!path)return;
+    void openFile({ kind: "file", path, name: path.split("/").pop() ?? path },true);
   }, [fileRequest]);
   const activate = (r: { entry: Entry }) => (r.entry.kind === "directory" ? toggleDir(r.entry.path) : void openFile(r.entry));
   const onTreeKey = (e: KeyboardEvent) => {
@@ -134,35 +141,12 @@ export function FilesTab({ invoke, workspaceId, workspaceName, fileRequest, onHi
     else if (e.key === "End") { e.preventDefault(); setActive(Math.max(0, rows.length - 1)); }
   };
 
-  const viewer = useRef<HTMLDivElement>(null);
-  const [selection,setSelection] = useState<FileSelection>();
   const cur = open.find((f) => f.path === current);
-  useEffect(() => {
-    setSelection(undefined);
-    if (!shown || !onHighlight || !cur?.data?.text || cur.data.truncated) return;
-    const text = cur.data.text;
-    const lines = text.split("\n");
-    const update = () => {
-      const sel = window.getSelection();
-      const code = viewer.current?.querySelector(".cv-code");
-      if (!code || !sel?.rangeCount || sel.isCollapsed) return setSelection(undefined);
-      const r = sel.getRangeAt(0);
-      const offset = (node:Node, index:number) => {
-        if (node === code) return index === 0 ? 0 : text.length;
-        const line = (node.nodeType === Node.TEXT_NODE ? node.parentElement : node as Element)?.closest(".cv-line");
-        if (!line || !code.contains(line)) return -1;
-        const n = Array.prototype.indexOf.call(code.children,line);
-        const prefix = document.createRange();
-        prefix.selectNodeContents(line);
-        prefix.setEnd(node,index);
-        return lines.slice(0,n).reduce((sum,l)=>sum+l.length+1,0) + Math.min(lines[n]?.length??0,prefix.toString().length);
-      };
-      const start=offset(r.startContainer,r.startOffset), end=offset(r.endContainer,r.endOffset);
-      setSelection(start>=0 && end>start && text.slice(start,end).trim() ? {path:cur.path,text,start,end} : undefined);
-    };
-    document.addEventListener("selectionchange",update);
-    return () => document.removeEventListener("selectionchange",update);
-  },[shown,cur,!!onHighlight]);
+  const target=fileRequest?.workspaceId===workspaceId && fileRequest?.path===current ? fileRequest?.passage:undefined;
+  const lastSave=deviceFiles.changes.length;
+  useEffect(()=>{
+    if(lastSave && cur)void openFile({kind:"file",path:cur.path,name:cur.name},true);
+  },[lastSave]);
   const copy = async () => {
     if (!cur?.data?.text) return;
     try { await navigator.clipboard.writeText(cur.data.text); setCopied(true); setTimeout(() => setCopied(false), 1500); } catch { /* clipboard blocked */ }
@@ -237,11 +221,7 @@ export function FilesTab({ invoke, workspaceId, workspaceName, fileRequest, onHi
           </div>
         )}
         {cur && (
-          <div className="ft-viewer" ref={viewer}>
-            {onHighlight && cur.data?.text && !cur.data.truncated && <button type="button"
-              disabled={!selection || selection.path!==cur.path}
-              onMouseDown={e=>e.preventDefault()}
-              onClick={()=>{if(selection)onHighlight(selection)}}>Highlight selection</button>}
+          <div className="ft-viewer">
             <div className="ft-vbar">
               <span className="ft-lang">{cur.data?.language ?? "text"}</span>
               <span className="ft-path" title={cur.path}>{cur.path}</span>
@@ -257,7 +237,12 @@ export function FilesTab({ invoke, workspaceId, workspaceName, fileRequest, onHi
             ) : (
               <>
                 {cur.data.truncated && <p className="ci-note ci-warn">Truncated at 512 KiB</p>}
-                <CodeView text={cur.data.text ?? ""} language={cur.data.language} wrap={wrap} label={`Contents of ${cur.name}`} />
+                {local && deviceFiles.canEdit && !cur.data.truncated && <button className="device-edit" title="Choose the matching file on your device to authorize editing" onClick={async()=>{
+                  if(await deviceFiles.editFile({name:cur.name,text:cur.data?.text??""}))showDevice(true);
+                }}>Edit</button>}
+                {deviceFiles.error && <span role="alert">{deviceFiles.error}</span>}
+                <SourceReader key={cur.path} source={{path:cur.path,name:cur.name,start:0,end:0}} text={cur.data.text??""} language={cur.data.language} wrap={wrap}
+                  passage={target} insert={cur.data.truncated?undefined:onHighlight} discuss={cur.data.truncated?undefined:discuss}/>
               </>
             )}
           </div>
@@ -266,5 +251,8 @@ export function FilesTab({ invoke, workspaceId, workspaceName, fileRequest, onHi
       </div>
     );
   }
-  return <InspectorTab id="files" label="Files" icon={<FolderIcon />} order={40}>{body}</InspectorTab>;
+  return <InspectorTab id="files" label="Files" icon={<FolderIcon />} order={40}><div className="file-modes">
+    <div className="device-switch"><button aria-pressed={!device} onClick={()=>showDevice(false)}>Workspace</button>
+    <button aria-pressed={device} onClick={()=>showDevice(true)}>Device files{deviceFiles.dirty?" •":""}</button></div>
+    {device?deviceFiles.pane:body}</div></InspectorTab>;
 }

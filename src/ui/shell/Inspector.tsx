@@ -1,3 +1,4 @@
+import {PaneHeader} from "@godspeedai/cognate-ui-astryx/composition";
 // The right inspector: a generic, tabbed column at the right of the shell.
 //
 // Extension contract (any surface, any tranche):
@@ -20,7 +21,7 @@ import {
   useMemo,
   useRef,
   useState,
-  type KeyboardEvent,
+
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
@@ -270,32 +271,18 @@ export function Inspector({ sidebarWidth }: { readonly sidebarWidth: number }) {
     return () => window.removeEventListener("keydown", onKey);
   }, [open, overlay, closeInspector]);
 
+  const [expanded, expand] = useState(false);
+  useEffect(() => { if (!open) expand(false); }, [open]);
   if (!open) return null;
-
-  const onTabKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    const i = tabs.findIndex((t) => t.id === tab);
-    let next = i;
-    if (e.key === "ArrowRight") next = (i + 1) % tabs.length;
-    else if (e.key === "ArrowLeft") next = (i - 1 + tabs.length) % tabs.length;
-    else if (e.key === "Home") next = 0;
-    else if (e.key === "End") next = tabs.length - 1;
-    else return;
-    e.preventDefault();
-    const target = tabs[next];
-    if (!target) return;
-    selectTab(target.id);
-    requestAnimationFrame(() => asideRef.current?.querySelector<HTMLElement>(`#inspector-tab-${CSS.escape(target.id)}`)?.focus());
-  };
-
   return (
     <>
       {overlay && <div className="inspector-scrim" onClick={closeInspector} aria-hidden="true" />}
       <aside
         ref={asideRef}
         id="inspector"
-        className={`inspector${overlay ? " inspector-overlay" : ""}`}
+        className={`inspector${expanded ? " source-max" : ""}${overlay ? " inspector-overlay" : ""}`}
         aria-label="Inspector"
-        style={{ width: overlay && !fullscreen ? `${shown}px` : fullscreen ? "100%" : `${shown}px` }}
+        style={{ width: expanded ? "100%" : overlay && !fullscreen ? `${shown}px` : fullscreen ? "100%" : `${shown}px` }}
       >
         {!overlay && (
           <ResizeHandle
@@ -309,32 +296,8 @@ export function Inspector({ sidebarWidth }: { readonly sidebarWidth: number }) {
             onChange={setWidth}
           />
         )}
-        <div className="inspector-head">
-          <div className="inspector-tabs" role="tablist" aria-label="Inspector tabs" onKeyDown={onTabKeyDown}>
-            {tabs.map((t) => (
-              <button
-                key={t.id}
-                id={`inspector-tab-${t.id}`}
-                type="button"
-                role="tab"
-                aria-selected={t.id === tab}
-                aria-controls="inspector-panel"
-                tabIndex={t.id === tab ? 0 : -1}
-                className="inspector-tab"
-                title={t.label}
-                aria-label={t.badge ? `${t.label} (${t.badge})` : t.label}
-                onClick={() => selectTab(t.id)}
-              >
-                {t.icon}
-                <span className="inspector-tab-label">{t.label}</span>
-                {t.badge && <span className="inspector-tab-badge">{t.badge}</span>}
-              </button>
-            ))}
-          </div>
-          <button type="button" className="icon-btn inspector-close" aria-label="Hide inspector" title="Hide inspector" onClick={closeInspector}>
-            <PanelRightIcon />
-          </button>
-        </div>
+        <PaneHeader tabs={tabs} tab={tab} selectTab={selectTab} expanded={expanded} onExpand={()=>expand(!expanded)}
+          closeInspector={()=>{expand(false);closeInspector()}} closeIcon={<PanelRightIcon/>}/>
         <div
           id="inspector-panel"
           role="tabpanel"

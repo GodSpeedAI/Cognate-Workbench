@@ -56,3 +56,13 @@ OPENCODE_CONFIG_CONTENT='{"permission":{"*":"deny"}}' opencode run --standalone 
 ```
 
 The test driver takes the first plain text answer and submits it to the existing Horizon agent panel endpoint. It checks anonymous rejection and authenticated delivery, then exercises owner review, recovery and panel insertion. This isolates the model call from application data. It does not exercise autonomous agent edits or prove composer-to-model routing.
+
+## Side-by-side sources
+
+Choose **Freeform & Flow → Browse files**. In **Workspace**, open a file through the existing workspace tree. **Device files** opens a file selected in your browser. Use **Edit** on local text or **Open for editing** in Device files. The workspace Edit action asks you to select the matching local file in the browser. Verify the path in the native picker. Workbench checks the filename and text, and cannot prove that two identical files have the same absolute path. Save writes only the chosen file. SSH, WSL execution worlds and other remote tree sources remain governed by their existing read-only capability. Files on a WSL share explicitly selected through your own browser are device files.
+
+Select a passage or find a phrase, then choose **Insert excerpt**. The excerpt goes to the last focused composition pane. When split, choose the insertion side explicitly in the notebook toolbar. **Open in Viewer** returns to Files. **Discuss** prepares an editable question containing the source coordinates. Verify the draft before sending. After a reload an attached revision remains available without restoring write access.
+
+Use a secure context or localhost in desktop Chrome or Edge for disk writes. When the browser cannot provide file handles only reading and excerpting are available. The text import limit is 2 MB and the host workspace read limit remains 512 KiB. Use the existing Config tab for configuration changes.
+
+The browser regression uses isolated seeded hosts on ports 4654 and 3656. Run from the Workbench checkout with TEST_PREVIEW ending in /highlight-test/cw-preview and EVIDENCE_DIR pointing to a private output directory. Horizon must have a fresh pairing terminal in verify-cw-horizon. Run `node scripts/check-highlights.mjs`. This mutates the test notebooks. Actual OS permission checks require a separate temporary file and the native picker. Verify cancellation, successful save and external modification before a second save. Never test with a real working file.

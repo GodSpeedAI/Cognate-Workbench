@@ -2,7 +2,7 @@ import {CliModelPicker} from "./agents/CliModels.tsx";
 import { bootToken } from "./bootToken.ts";
 import { prefixedPath } from "./publicBasePath.ts";
 import { CompositionWorkspace } from "@godspeedai/cognate-ui-astryx";
-import { Fragment, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, lazy, Suspense, useSyncExternalStore, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ClipboardEvent, ReactNode } from "react";
 import type { Json } from "@godspeedai/cognate-events";
 import { useCognate, useContinuations, useProjection } from "@godspeedai/cognate-react";
@@ -2624,8 +2624,26 @@ export function WhyDetailPanel({
   );
 }
 
+// Text belongs to the session across the three composer placements. Keep it in
+// memory and subscribe only the composer, so typing does not redraw the shell.
+function composerText() {
+  let value = "";
+  const listeners = new Set<() => void>();
+  return {
+    get: () => value,
+    set(text: string) {
+      value = text;
+      for (const notify of listeners) notify();
+    },
+    subscribe(notify: () => void) {
+      listeners.add(notify);
+      return () => { listeners.delete(notify); };
+    },
+  };
+}
+
 export function Composer({
-  selectionQuestion,
+  textDraft,
   disabled,
   sending,
   modelLabel,
@@ -2689,13 +2707,13 @@ export function Composer({
   readonly pinnedEvidence?: PinnedEvidenceChip;
   readonly onRemovePinnedEvidence?: () => void;
   /** #220: immediate authority feedback for a why lookup (denial/failure), beside the durable row. */
-  readonly selectionQuestion?: string;
+  readonly textDraft?: ReturnType<typeof composerText>;
   readonly whyAlert?: string;
 }) {
-  const [message, setMessage] = useState("");
-  useEffect(()=>{
-    if(selectionQuestion) setMessage(previous=>[previous,selectionQuestion].filter(Boolean).join("\n"))
-  },[selectionQuestion]);
+  const [localText] = useState(composerText);
+  const store = textDraft ?? localText;
+  const message = useSyncExternalStore(store.subscribe, store.get, store.get);
+  const setMessage = store.set;
   const [attachments, setAttachments] = useState<readonly PastedImage[]>([]);
   const [pasteNotice, setPasteNotice] = useState<string | undefined>(undefined);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -4287,6 +4305,7 @@ function TraceDetailsPanel({
  *  composer) with no tab bar or header actions. The session chrome (title bar, Chat/Trajectory
  *  tabs) only appears once the session has an actual message (06-user-message onward). */
 function HeroLanding({
+  textDraft,
   workspaceLabel,
   composerDisabled,
   modelLabel,
@@ -4303,6 +4322,7 @@ function HeroLanding({
   contextBar,
 }: {
   readonly contextBar?: ReactNode;
+  readonly textDraft: ReturnType<typeof composerText>;
   readonly workspaceLabel: string;
   readonly modeLabel?: string;
   readonly composerDisabled: boolean;
@@ -4395,6 +4415,7 @@ function HeroLanding({
         {noModelNotice}
         <div className="hero-composer">
           <Composer
+            textDraft={textDraft}
             disabled={composerDisabled}
             sending={false}
             modelLabel={modelLabel}
@@ -5669,9 +5690,12 @@ function AppShell() {
           : "conversation";
   const [compose, composing] = useState(false)
   const [excerpt,showExcerpt] = useState<import("./inspector/FilesTab.tsx").FileSelection & {workspaceId:string;consume:()=>void}>();
-  const [fileRequest, requestFile] = useState<{workspaceId:string,path:string}>()
-  const [question, setQuestion] = useState<{workspaceId:string,text:string}>()
-  useEffect(()=>{setQuestion(undefined)},[currentWorkspaceId,compose,activeSessionId])
+  const [fileRequest, requestFile] = useState<{workspaceId:string,path:string,passage?:import("@godspeedai/cognate-ui-astryx/composition").Passage|undefined}>()
+  const textDraft = useMemo(composerText, [currentWorkspaceId, activeSessionId]);
+  const discussSource = (text: string) => {
+    textDraft.set([textDraft.get(), text].filter(Boolean).join("\n"));
+    setComposerFocusToken(n => n + 1);
+  };
   const setView = useCallback(
     (view: "conversation" | "trajectory" | "workbench" | "experts") => {
       composing(false);
@@ -6382,15 +6406,19 @@ function AppShell() {
           <WorkspaceChooser {...(modelConfig ? {} : { onConnectModel: () => openSettings("models", { edit: false }) })} />
         ) : compose && currentView==="conversation" && !pendingApproval && !planReviewContinuation && !governanceContinuation && !ambiguousContinuation ? (
           <>
-            <CompositionWorkspace fileSelection={excerpt?.workspaceId===currentWorkspaceId?excerpt:undefined} endpoint={{url:prefixedPath("/notebooks")+"?workspace="+encodeURIComponent(currentWorkspaceId),token:bootToken()}} scope={"workbench:"+currentWorkspaceId}
+            <CompositionWorkspace reveal={passage=>{
+              const path=passage?.source.path??"";
+              if(path)setFocusSelection({kind:"file",id:path,label:path,workspaceId:currentWorkspaceId});
+              inspector.openInspector("files");requestFile({workspaceId:currentWorkspaceId,path,passage});
+            }} fileSelection={excerpt?.workspaceId===currentWorkspaceId?excerpt:undefined} endpoint={{url:prefixedPath("/notebooks")+"?workspace="+encodeURIComponent(currentWorkspaceId),token:bootToken()}} scope={"workbench:"+currentWorkspaceId}
               proposals={transcript.flatMap(m=>m.role==="assistant"&&!m.failed&&m.eventIds?.length?[{source:m.eventIds.join(", "),text:m.content}]:[]).reverse()}
               sources={governedItems.flatMap(item=>item.kind==="record"?[]:[{
                 id:"surface:"+item.envelope.surfaceId,label:item.kind+" "+item.envelope.surfaceId,
                 view:<SharedSurface surface={item.envelope} projection={item.projection} loadDetail={loadSurfaceDetail} onWhy={askWhy}/>
               }])}
               openFile={path=>{setFocusSelection({kind:"file",id:path,label:path,workspaceId:currentWorkspaceId});inspector.openInspector("files");requestFile({workspaceId:currentWorkspaceId,path})}}
-              onDiscuss={text=>setQuestion({workspaceId:currentWorkspaceId,text})} />
-            <Composer key={currentWorkspaceId} onBusySubmit={busySubmit} selectionQuestion={question?.workspaceId===currentWorkspaceId?question.text:undefined} disabled={composerDisabled} sending={streaming.status==="streaming"} modelLabel={modelLabel} modelControl={modelPicker}
+              onDiscuss={discussSource} />
+            <Composer key={currentWorkspaceId} onBusySubmit={busySubmit} textDraft={textDraft} focusToken={composerFocusToken} disabled={composerDisabled} sending={streaming.status==="streaming"} modelLabel={modelLabel} modelControl={modelPicker}
               planMode={Boolean(planState?.on)} onSend={send} onStop={stop} onTogglePlanMode={togglePlanMode}
               accessMode={effectiveAccessMode} onAccessModeChange={changeAccessMode} sendBehavior={settings.sendBehavior}
               {...(contextBar?{contextBar}:{})} />
@@ -6398,6 +6426,7 @@ function AppShell() {
         ) : showHero ? (
           <>
           <HeroLanding
+            textDraft={textDraft}
             workspaceLabel={currentWorkspace?.title || currentWorkspace?.id || ""}
             modeLabel={AGENT_PRESET_LABELS[settings.preset]}
             composerDisabled={composerDisabled}
@@ -6503,6 +6532,7 @@ function AppShell() {
               />
             ) : (
               <Composer
+                textDraft={textDraft}
                 disabled={composerDisabled}
                 sending={streaming.status === "streaming"}
                 modelLabel={modelLabel}
@@ -6621,7 +6651,7 @@ function AppShell() {
           <InspectorEmpty title="Nothing selected" hint="Select a step in the Trajectory view or open a subagent to see its details here." />
         )}
       </InspectorTab>
-      <InspectorExtraTabs onHighlight={compose && currentWorkspaceId ? input=>showExcerpt({...input,workspaceId:currentWorkspaceId,consume:()=>showExcerpt(undefined)}) : undefined} fileRequest={fileRequest} workspaceId={currentWorkspace ? currentWorkspaceId : undefined} workspaceName={currentWorkspace?.title} />
+      <InspectorExtraTabs local={(currentWorkspace?.executionWorldId??"local")==="local"} discuss={compose && currentWorkspaceId ? discussSource:undefined} onHighlight={compose && currentWorkspaceId ? input=>showExcerpt({...input,workspaceId:currentWorkspaceId,consume:()=>showExcerpt(undefined)}) : undefined} fileRequest={fileRequest} workspaceId={currentWorkspace ? currentWorkspaceId : undefined} workspaceName={currentWorkspace?.title} />
       {paletteOpen && <CommandPalette items={paletteItems} onClose={() => setPaletteOpen(false)} />}
       {addWorkspaceOpen && <AddWorkspaceDialog onClose={() => setAddWorkspaceOpen(false)} />}
       {deleteFor && <DeleteWorkspaceDialog workspace={deleteFor} onClose={() => setDeleteFor(undefined)} />}
