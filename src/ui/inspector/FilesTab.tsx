@@ -20,7 +20,7 @@ function glyph(name: string): string {
   return map[ext] ?? "";
 }
 
-export function FilesTab({ invoke, workspaceId, workspaceName }: { readonly invoke: Invoke; readonly workspaceId: string | undefined; readonly workspaceName?: string | undefined }) {
+export function FilesTab({ invoke, workspaceId, workspaceName, fileRequest }: { readonly fileRequest?:{workspaceId:string,path:string}; readonly invoke: Invoke; readonly workspaceId: string | undefined; readonly workspaceName?: string | undefined }) {
   const [dirs, setDirs] = useState<Readonly<Record<string, DirState>>>({});
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const [filter, setFilter] = useState("");
@@ -94,8 +94,10 @@ export function FilesTab({ invoke, workspaceId, workspaceName }: { readonly invo
     setOpen((o) => [...(o.length >= MAX_TABS ? o.slice(1) : o), { path: entry.path, name: entry.name }]);
     try {
       const data = (await invoke("workspace.file.read", { workspaceId, path: entry.path })) as FileData;
+      if (wsRef.current !== workspaceId) return;
       setOpen((o) => o.map((f) => (f.path === entry.path ? { ...f, data } : f)));
     } catch (e) {
+      if (wsRef.current !== workspaceId) return;
       setOpen((o) => o.map((f) => (f.path === entry.path ? { ...f, error: errText(e) } : f)));
     }
   };
@@ -110,6 +112,11 @@ export function FilesTab({ invoke, workspaceId, workspaceName }: { readonly invo
     });
   };
 
+  useEffect(() => {
+    if (!fileRequest || fileRequest.workspaceId !== workspaceId) return;
+    const { path } = fileRequest;
+    void openFile({ kind: "file", path, name: path.split("/").pop() ?? path });
+  }, [fileRequest]);
   const activate = (r: { entry: Entry }) => (r.entry.kind === "directory" ? toggleDir(r.entry.path) : void openFile(r.entry));
   const onTreeKey = (e: KeyboardEvent) => {
     const row = rows[active];
@@ -176,6 +183,8 @@ export function FilesTab({ invoke, workspaceId, workspaceName }: { readonly invo
                       <div
                         id={`ft-${r.entry.path}`}
                         role="treeitem"
+                        draggable={r.entry.kind==="file"}
+                        onDragStart={event=>event.dataTransfer.setData("application/x-cognate-file",r.entry.path)}
                         aria-level={r.depth + 1}
                         aria-selected={r.entry.path === current}
                         {...(dir ? { "aria-expanded": isOpen } : {})}
