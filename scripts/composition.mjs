@@ -91,6 +91,9 @@ try {
       await page.keyboard.press("Enter");
 
       await page.keyboard.type("Findings");
+      const rows = page.locator(".cw-row");
+      await page.getByRole("button", {name: "Move Findings"}).dragTo(rows.first());
+      assert.equal(await rows.first().getAttribute("data-kind"), "Heading");
       await page.screenshot({ path: out + "/" + app + "-flow.png" });
       await page.reload();
       await click("Freeform & Flow");
@@ -103,6 +106,7 @@ try {
       assert.equal(await page.locator("article[data-kind=Note]").last().getAttribute("style"), placement);
       await click("Flow");
       await page.getByText("Findings", { exact: true }).first().waitFor();
+      assert.equal(await rows.first().getAttribute("data-kind"), "Heading");
       await click("Split");
       const panes = page.locator(".cw");
       await panes.last().getByRole("button", { name: "Freeform", exact: true }).click();
@@ -161,9 +165,9 @@ try {
       await click("Fit all");
       for (const [n, x, y] of [
         [0, 45, 80],
-        [1, 390, 80],
+        [1, 480, 80],
         [2, 45, 320],
-        [3, 390, 320],
+        [3, 480, 320],
       ]) {
         const r = await grip(n).boundingBox(),
           a = await board.boundingBox();
@@ -210,9 +214,21 @@ try {
       await grip(0).click()
       await click("Add to Flow")
       await page.locator(".cw-map").waitFor()
+      await page.locator(".cw-row[data-kind=Heading] [data-edit]").fill("Horizon • First session");
       await page.locator(".cw-map").click()
       await page.locator(".cw-board").waitFor()
-      console.log("atlas persisted and frame reopened from Flow");
+      await click("Keys");
+      const download = page.waitForEvent("download");
+      await page.getByText("Download local copy").click();
+      const artifact = out + "/native-atlas.json";
+      await (await download).saveAs(artifact);
+      const picker = page.waitForEvent("filechooser");
+      await click("Restore copy");
+      await (await picker).setFiles(artifact);
+      await page.getByRole("button", { name: /Next stop 0\/5/ }).waitFor();
+      assert.equal(await page.locator(".cw-links line").count(), 3);
+      assert.match(await page.locator("select[aria-label=Composition]").inputValue(), /native-atlas/);
+      console.log("atlas persisted, frame reopened from Flow, exported and restored as a new composition");
     } catch (e) {
       process.exitCode = 1;
       console.log(e.message.slice(0, 360));
@@ -249,7 +265,8 @@ try {
         await page.locator("#settings-tab-appearance").click();
         await click("Light")
       await page.waitForFunction(()=>document.documentElement.dataset.theme==="light")
-      await click("Dark");
+        await click("Dark");
+        await page.getByRole("button", {name: "Dark", exact: true, pressed: true}).waitFor();
         await page.keyboard.press("Escape");
       } else {
         await page.getByLabel("Appearance", { exact: true }).selectOption("light")
@@ -277,11 +294,16 @@ try {
         await click("Settings");
         await page.locator("#settings-tab-appearance").click();
         await click("System");
+        await page.getByRole("button", {name: "System", exact: true, pressed: true}).waitFor();
         await page.keyboard.press("Escape");
       }
       for (const theme of ["light", "dark"]) {
         await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
-        await page.waitForTimeout(450);
+        await page.waitForFunction(
+          expected => getComputedStyle(document.documentElement).colorScheme === expected,
+          theme,
+          { timeout: 4000 }
+        );
         assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme), theme);
       }
     } catch (e) {

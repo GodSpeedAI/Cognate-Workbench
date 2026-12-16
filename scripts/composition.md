@@ -41,3 +41,18 @@ Once both local services are ready, run the following in the same shell. Start f
 ```
 
 The driver uses an ephemeral browser context and the same pairing form as a person. It verifies both shells, split editing, relaunch, a separate notebook, labeled links, file drops, opening the source, dark preference, System updates and a native Atlas route. Axe scans the dark composition region only. The last workload measures 50 authored notes and 40 links with one scripted pan. Timing includes browser automation overhead. No model is provisioned.
+
+The driver saves an editable native-atlas.json via **Keys → Download local copy**. Choose **Restore copy** and select this file to make a new local notebook. Use Fit all, Next stop, then Flow to follow the frame reference. This path accepts small self-contained snapshots. File references and attributed agent drafts are deliberately ineligible. Do not rely on a browser profile for backups.
+
+## Optional live text proposal
+
+Use a fresh disposable Horizon test home and terminal log as above on port 4652. Keep the loopback key private. Set HZ_TTY_LOG to that terminal log and HORIZON_AGENT_KEY_FILE to that instance's key path. Run only with a fresh test profile. This driver clears the test notebook on reuse. The CLI sees two synthetic sentences. Use an already configured free router and deny tools.
+
+```bash
+umask 077
+export OPENCODE_RESPONSE="$R/response.jsonl" TEST_PROFILE="$R/proposal-browser"
+OPENCODE_CONFIG_CONTENT='{"permission":{"*":"deny"}}' opencode run --standalone --agent plan --model openrouter/openrouter/free --format json 'No tools. Here are two synthetic notes for an exploratory workspace. A: Discover material. B: Explain the choice. Suggest a short relationship label and a one-sentence revision of B. Return only one plain English line.' > "$OPENCODE_RESPONSE"
+(cd cognate-workbench && node scripts/composition-proposal.mjs)
+```
+
+The test driver takes the first plain text answer and submits it to the existing Horizon agent panel endpoint. It checks anonymous rejection and authenticated delivery, then exercises owner review, recovery and panel insertion. This isolates the model call from application data. It does not exercise autonomous agent edits or prove composer-to-model routing.
