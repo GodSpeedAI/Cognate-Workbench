@@ -67,6 +67,8 @@
   "description": "Capability-native agent Workbench, powered by the published Cognate SDK",
   "packageManager": "bun@1.4.0",
   "overrides": {
+    "@astryxdesign/core": "0.7.26",
+    "@astryxdesign/theme-neutral": "0.7.26",
     "@godspeedai/cognate-ag-ui": "0.27.0",
     "@godspeedai/cognate-artifacts": "0.27.0",
     "@godspeedai/cognate-capabilities": "0.27.0",
