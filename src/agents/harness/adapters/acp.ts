@@ -1,7 +1,7 @@
 // ACP (Agent Client Protocol v1) adapter: JSON-RPC over stdio, used by OpenCode, Kimi, Copilot CLI,
 // Grok, Cline, Kilo, Devin, Command Code and (probe-gated) Gemini / Qwen.
 //
-// Flow: initialize(1) -> session/new | session/resume | session/load (2) -> [session/set_model (5)]
+// Flow: initialize(1) -> session/new | session/resume | session/load (2) -> [session/set_config_option or legacy session/set_model (5)]
 // -> session/prompt (3). `session/update` notifications carry text chunks and tool calls;
 // `session/request_permission` is a request from the agent answered with the id of one of the
 // offered options (`allow_once` / `reject_once` kinds). Stop = a `session/cancel` notification.
@@ -48,6 +48,8 @@ export class AcpDriver extends BaseDriver implements HarnessDriver {
     const picked = wanted.map((kind) => options.find((o) => o.kind === kind)).find(Boolean);
     this.io.write({ jsonrpc: "2.0", id: request.id, result: { outcome: picked ? { outcome: "selected", optionId: picked.optionId } : { outcome: "cancelled" } } });
   }
+
+  private modelOption?: string;
 
   private prompt(): void {
     this.live = true;
@@ -102,9 +104,23 @@ export class AcpDriver extends BaseDriver implements HarnessDriver {
       this.io.push({ kind: "session", id: this.sessionId });
       const model = this.config.model;
       if (model && model !== "default" && this.config.entry.modelMechanism === "protocol") {
+        const option = Array.isArray(result.configOptions)
+          ? result.configOptions.map(rec).find(o => o.category === "model" || o.id === "model")
+          : undefined;
+        if (option && str(option.id)) {
+          this.modelOption = str(option.id);
+          this.io.write({ jsonrpc: "2.0", id: 5, method: "session/set_config_option",
+            params: { sessionId: this.sessionId, configId: this.modelOption, value: model } });
+          return;
+        }
         this.io.write({ jsonrpc: "2.0", id: 5, method: "session/set_model", params: { sessionId: this.sessionId, modelId: model } });
       } else this.prompt();
     } else if (id === 5) {
+      if (this.modelOption && !(Array.isArray(result.configOptions) &&
+          result.configOptions.map(rec).some(o => o.id === this.modelOption && o.currentValue === this.config.model))) {
+        this.io.fail("The agent did not confirm the chosen model. No message was sent.");
+        return;
+      }
       this.prompt();
     } else if (id === 3) {
       const stop = str(result.stopReason) || "end_turn";

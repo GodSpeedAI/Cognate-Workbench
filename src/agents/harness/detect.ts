@@ -1,3 +1,4 @@
+import { discoverModels } from "./models.ts";
 // Host-side detection of harness CLIs (J-HARNESS-detect) and the minimal child environment.
 //
 // Detection runs on the HOST the Workbench server runs on (PATH plus the catalog's known install
@@ -156,6 +157,19 @@ export class HarnessDetector {
 
   constructor(host: HarnessHostEnv = {}) {
     this.host = { env: host.env ?? process.env, homeDir: host.homeDir ?? homedir(), platform: host.platform ?? process.platform };
+  }
+
+  private catalog = new Map<string,{at:number;models:Promise<string[]>}>();
+  async models(id:string, refresh=false):Promise<string[]> {
+    const entry = HARNESS_CATALOG.find(h=>h.id===id);
+    if (!entry) return [];
+    const launch=await this.launchFor(id);
+    if(!launch) return [];
+    const cached=this.catalog.get(id);
+    if(!refresh && cached && Date.now()-cached.at<CACHE_MS) return cached.models;
+    const models=discoverModels(id,launch,this.host.homeDir,buildHarnessEnv(entry,this.host)).catch(()=>[]);
+    this.catalog.set(id,{at:Date.now(),models});
+    return models;
   }
 
   get hostEnv(): HarnessHostEnv { return this.host; }

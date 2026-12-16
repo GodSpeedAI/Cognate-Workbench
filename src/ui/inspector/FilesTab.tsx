@@ -20,7 +20,8 @@ function glyph(name: string): string {
   return map[ext] ?? "";
 }
 
-export function FilesTab({ invoke, workspaceId, workspaceName, fileRequest }: { readonly fileRequest?:{workspaceId:string,path:string}; readonly invoke: Invoke; readonly workspaceId: string | undefined; readonly workspaceName?: string | undefined }) {
+export type FileSelection = { path:string; text:string; start:number; end:number };
+export function FilesTab({ invoke, workspaceId, workspaceName, fileRequest, onHighlight }: { onHighlight?: ((selection:FileSelection)=>void) | undefined; readonly fileRequest?:{workspaceId:string,path:string}; readonly invoke: Invoke; readonly workspaceId: string | undefined; readonly workspaceName?: string | undefined }) {
   const [dirs, setDirs] = useState<Readonly<Record<string, DirState>>>({});
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const [filter, setFilter] = useState("");
@@ -133,7 +134,35 @@ export function FilesTab({ invoke, workspaceId, workspaceName, fileRequest }: { 
     else if (e.key === "End") { e.preventDefault(); setActive(Math.max(0, rows.length - 1)); }
   };
 
+  const viewer = useRef<HTMLDivElement>(null);
+  const [selection,setSelection] = useState<FileSelection>();
   const cur = open.find((f) => f.path === current);
+  useEffect(() => {
+    setSelection(undefined);
+    if (!shown || !onHighlight || !cur?.data?.text || cur.data.truncated) return;
+    const text = cur.data.text;
+    const lines = text.split("\n");
+    const update = () => {
+      const sel = window.getSelection();
+      const code = viewer.current?.querySelector(".cv-code");
+      if (!code || !sel?.rangeCount || sel.isCollapsed) return setSelection(undefined);
+      const r = sel.getRangeAt(0);
+      const offset = (node:Node, index:number) => {
+        if (node === code) return index === 0 ? 0 : text.length;
+        const line = (node.nodeType === Node.TEXT_NODE ? node.parentElement : node as Element)?.closest(".cv-line");
+        if (!line || !code.contains(line)) return -1;
+        const n = Array.prototype.indexOf.call(code.children,line);
+        const prefix = document.createRange();
+        prefix.selectNodeContents(line);
+        prefix.setEnd(node,index);
+        return lines.slice(0,n).reduce((sum,l)=>sum+l.length+1,0) + Math.min(lines[n]?.length??0,prefix.toString().length);
+      };
+      const start=offset(r.startContainer,r.startOffset), end=offset(r.endContainer,r.endOffset);
+      setSelection(start>=0 && end>start && text.slice(start,end).trim() ? {path:cur.path,text,start,end} : undefined);
+    };
+    document.addEventListener("selectionchange",update);
+    return () => document.removeEventListener("selectionchange",update);
+  },[shown,cur,!!onHighlight]);
   const copy = async () => {
     if (!cur?.data?.text) return;
     try { await navigator.clipboard.writeText(cur.data.text); setCopied(true); setTimeout(() => setCopied(false), 1500); } catch { /* clipboard blocked */ }
@@ -208,7 +237,11 @@ export function FilesTab({ invoke, workspaceId, workspaceName, fileRequest }: { 
           </div>
         )}
         {cur && (
-          <div className="ft-viewer">
+          <div className="ft-viewer" ref={viewer}>
+            {onHighlight && cur.data?.text && !cur.data.truncated && <button type="button"
+              disabled={!selection || selection.path!==cur.path}
+              onMouseDown={e=>e.preventDefault()}
+              onClick={()=>{if(selection)onHighlight(selection)}}>Highlight selection</button>}
             <div className="ft-vbar">
               <span className="ft-lang">{cur.data?.language ?? "text"}</span>
               <span className="ft-path" title={cur.path}>{cur.path}</span>

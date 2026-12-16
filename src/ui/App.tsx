@@ -1,3 +1,6 @@
+import {CliModelPicker} from "./agents/CliModels.tsx";
+import { bootToken } from "./bootToken.ts";
+import { prefixedPath } from "./publicBasePath.ts";
 import { CompositionWorkspace } from "@godspeedai/cognate-ui-astryx";
 import { Fragment, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ClipboardEvent, ReactNode } from "react";
@@ -26,7 +29,7 @@ import { capabilityErrorMessage } from "./models/providerCatalog.ts";
 import { ProvidersPane } from "./models/ProvidersPane.tsx";
 import { AgentsPane } from "./agents/AgentsPane.tsx";
 import { AgentChip, AgentNotice, agentLabel } from "./agents/AgentChip.tsx";
-import { useHarnessBindings, useHarnessList, type HarnessChoice, type HarnessInfo } from "./agents/useHarness.ts";
+import { defaultModeFor, useHarnessBindings, useHarnessList, type HarnessChoice, type HarnessInfo } from "./agents/useHarness.ts";
 import { ModelPicker } from "./models/ModelPicker.tsx";
 import { errorText } from "./workbench/data.ts";
 import type { TraceRow, TraceRequest, TraceTool, TraceTurn } from "../projections/sessionTrace.ts";
@@ -2769,7 +2772,7 @@ export function Composer({
         disabled={disabled}
         placeholder={
           disabled
-            ? "Select a workspace and configure a model to start"
+            ? "Choose a workspace and model to start"
             : planMode
               ? "describe your task to generate plan"
               : "Message or run a task, / commands, @ files or sessions"
@@ -4935,7 +4938,10 @@ function AppShell() {
     return () => mq.removeEventListener("change", apply);
   }, []);
 
-  const composerDisabled = !currentWorkspaceId || !modelConfig;
+  const selectedCli = activeSessionId ? harnessBindings.get(activeSessionId)?.harnessId : pendingHarness.harnessId;
+  const cliInfo = harnessList.harnesses?.find(h=>h.installed && h.id===selectedCli);
+  const hasCli = harnessList.harnesses?.some(h=>h.installed);
+  const composerDisabled = !currentWorkspaceId || (selectedCli ? !cliInfo : !modelConfig);
   const currentSession = sessions.find((s) => s.id === activeSessionId);
   const currentWorkspace = workspaces.find((w) => w.id === currentWorkspaceId);
   // Usage pass U2: the composer dropdown's effective value — the per-session override, else the
@@ -5384,6 +5390,7 @@ function AppShell() {
             setPendingHarness({ harnessId: null });
           } catch (e) {
             setAgentBindError(capabilityErrorMessage(e));
+            return; // Never fall through to a native model when CLI binding failed.
           }
         }
         if (pendingTaskId) {
@@ -5630,14 +5637,6 @@ function AppShell() {
   }, [streaming.status, streaming.text, streaming.retries, streaming.failure, toolEntries]);
 
   const modelLabel = modelConfig ? `${modelConfig.model}` : undefined;
-  const modelPicker = (
-    <ModelPicker
-      config={modelConfig}
-      openRequest={pickerRequest}
-      onOpened={clearPickerRequest}
-      onManage={() => openSettings("models")}
-    />
-  );
   const sessionTitle = currentSession?.title || "New Session";
   const breadcrumbTitle = sessionTitle.length > 64 ? `${sessionTitle.slice(0, 63)}…` : sessionTitle;
   // 04/05 hero landing (see HeroLanding's doc comment above): a workspace is chosen but no turn has
@@ -5669,6 +5668,7 @@ function AppShell() {
           ? "trajectory"
           : "conversation";
   const [compose, composing] = useState(false)
+  const [excerpt,showExcerpt] = useState<import("./inspector/FilesTab.tsx").FileSelection & {workspaceId:string;consume:()=>void}>();
   const [fileRequest, requestFile] = useState<{workspaceId:string,path:string}>()
   const [question, setQuestion] = useState<{workspaceId:string,text:string}>()
   useEffect(()=>{setQuestion(undefined)},[currentWorkspaceId,compose,activeSessionId])
@@ -5782,6 +5782,24 @@ function AppShell() {
     [client, activeSessionId],
   );
   const agentLocked = Boolean(activeRunId) || streaming.status === "streaming" || Boolean(pendingApproval);
+  const nativePicker = (
+    <ModelPicker
+      config={modelConfig}
+      agents={agentLocked ? [] : (harnessList.harnesses ?? []).filter(h=>h.installed).map(h=>({
+        label:h.label, select:()=>{
+          const mode=defaultModeFor(h);
+          changeAgent({harnessId:h.id,...(mode ? {permissionMode:mode}:{})});
+          setPickerRequest(true);
+        }
+      }))}
+      openRequest={pickerRequest}
+      onOpened={clearPickerRequest}
+      onManage={() => openSettings("models")}
+    />
+  );
+  const modelPicker = cliInfo
+    ? <CliModelPicker requested={pickerRequest} ack={clearPickerRequest} manage={()=>openSettings("models")} key={cliInfo.id} choice={agentChoice} info={cliInfo} change={changeAgent} locked={agentLocked} />
+    : nativePicker;
   // The window title is the shell's one sanctioned web→shell cue (desktop-native-completion
   // B3): states and counts only, never session content. Precedence (approval →
   // reconciliation → waiting → running) is titleStatus's documented contract, and the format
@@ -6364,7 +6382,7 @@ function AppShell() {
           <WorkspaceChooser {...(modelConfig ? {} : { onConnectModel: () => openSettings("models", { edit: false }) })} />
         ) : compose && currentView==="conversation" && !pendingApproval && !planReviewContinuation && !governanceContinuation && !ambiguousContinuation ? (
           <>
-            <CompositionWorkspace scope={"workbench:"+currentWorkspaceId}
+            <CompositionWorkspace fileSelection={excerpt?.workspaceId===currentWorkspaceId?excerpt:undefined} endpoint={{url:prefixedPath("/notebooks")+"?workspace="+encodeURIComponent(currentWorkspaceId),token:bootToken()}} scope={"workbench:"+currentWorkspaceId}
               proposals={transcript.flatMap(m=>m.role==="assistant"&&!m.failed&&m.eventIds?.length?[{source:m.eventIds.join(", "),text:m.content}]:[]).reverse()}
               sources={governedItems.flatMap(item=>item.kind==="record"?[]:[{
                 id:"surface:"+item.envelope.surfaceId,label:item.kind+" "+item.envelope.surfaceId,
@@ -6372,7 +6390,7 @@ function AppShell() {
               }])}
               openFile={path=>{setFocusSelection({kind:"file",id:path,label:path,workspaceId:currentWorkspaceId});inspector.openInspector("files");requestFile({workspaceId:currentWorkspaceId,path})}}
               onDiscuss={text=>setQuestion({workspaceId:currentWorkspaceId,text})} />
-            <Composer key={currentWorkspaceId} onBusySubmit={busySubmit} selectionQuestion={question?.workspaceId===currentWorkspaceId?question.text:undefined} disabled={composerDisabled} sending={streaming.status==="streaming"} modelLabel={modelLabel}
+            <Composer key={currentWorkspaceId} onBusySubmit={busySubmit} selectionQuestion={question?.workspaceId===currentWorkspaceId?question.text:undefined} disabled={composerDisabled} sending={streaming.status==="streaming"} modelLabel={modelLabel} modelControl={modelPicker}
               planMode={Boolean(planState?.on)} onSend={send} onStop={stop} onTogglePlanMode={togglePlanMode}
               accessMode={effectiveAccessMode} onAccessModeChange={changeAccessMode} sendBehavior={settings.sendBehavior}
               {...(contextBar?{contextBar}:{})} />
@@ -6385,7 +6403,7 @@ function AppShell() {
             composerDisabled={composerDisabled}
             modelLabel={modelLabel}
             {...(modelPicker ? { modelControl: modelPicker } : {})}
-            noModelNotice={modelConfig ? undefined : <ConnectModelNotice onConnect={() => openSettings("models", { edit: false })} />}
+            noModelNotice={modelConfig || selectedCli ? undefined : hasCli ? <p className="cli-hint">Choose a model below to browse installed agents or connect a provider.</p> : <ConnectModelNotice onConnect={() => openSettings("models", { edit: false })} />}
             onSend={send}
             accessMode={effectiveAccessMode}
             onAccessModeChange={changeAccessMode}
@@ -6603,7 +6621,7 @@ function AppShell() {
           <InspectorEmpty title="Nothing selected" hint="Select a step in the Trajectory view or open a subagent to see its details here." />
         )}
       </InspectorTab>
-      <InspectorExtraTabs fileRequest={fileRequest} workspaceId={currentWorkspace ? currentWorkspaceId : undefined} workspaceName={currentWorkspace?.title} />
+      <InspectorExtraTabs onHighlight={compose && currentWorkspaceId ? input=>showExcerpt({...input,workspaceId:currentWorkspaceId,consume:()=>showExcerpt(undefined)}) : undefined} fileRequest={fileRequest} workspaceId={currentWorkspace ? currentWorkspaceId : undefined} workspaceName={currentWorkspace?.title} />
       {paletteOpen && <CommandPalette items={paletteItems} onClose={() => setPaletteOpen(false)} />}
       {addWorkspaceOpen && <AddWorkspaceDialog onClose={() => setAddWorkspaceOpen(false)} />}
       {deleteFor && <DeleteWorkspaceDialog workspace={deleteFor} onClose={() => setDeleteFor(undefined)} />}

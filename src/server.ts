@@ -1,3 +1,4 @@
+import { serveNotebooks } from "@godspeedai/cognate-ui-astryx/notebooks";
 // Single Bun process: runtime + Connect RuntimeService + bundled React UI + CSS.
 // See docs/explanation/why-single-bun-process.md for why this is a hand-composed
 // `createRuntime` rather than `createHarness`.
@@ -2305,6 +2306,16 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
           },
           { headers: hardened() },
         );
+      }
+      if (url.pathname === "/notebooks") {
+        const user = await authenticate(request.headers);
+        const id = url.searchParams.get("workspace");
+        if (!user || user.actor.kind !== "user" || !id) return new Response(null,{status:403,headers:hardened()});
+        const visible = await governedService.readProjection(user,{name:"workspaces"});
+        if (!visible.rows.some(row => row.key === "record/"+id)) return new Response(null,{status:403,headers:hardened()});
+        const reply = await serveNotebooks(request,runtime.store,{ tenant:user.tenant,operator:user.actor.id,scope:"workbench:"+id });
+        for (const [k,v] of Object.entries(hardened())) reply.headers.set(k,v);
+        return reply;
       }
       if (url.pathname.startsWith("/cognate.v1.RuntimeService/")) {
         const handler = connectHandlersByPath.get(url.pathname);

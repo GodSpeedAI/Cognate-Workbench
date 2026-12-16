@@ -1,0 +1,67 @@
+import { HostProcess } from "./hostProcess.ts";
+import type { ResolvedLaunch } from "./detect.ts";
+
+// Only accept advertised identifiers. Never forward raw output, stderr, settings or credentials.
+export function modelId(s: unknown): s is string {
+  return (
+    typeof s === "string" && /^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$/.test(s) && !/^(sk-|ghp_|github_pat_|eyJ)/i.test(s)
+  );
+}
+
+export async function discoverModels(id: string, launch: ResolvedLaunch, cwd: string, env: Record<string, string>) {
+  const codex = id === "codex",
+    openCode = id === "opencode";
+  if (!codex && !openCode && id !== "claude" && id !== "github-copilot") return [];
+  const args = codex ? ["app-server"] : openCode ? ["models", "--standalone"] : ["--help"];
+  const found = new Set<string>();
+  const proc = HostProcess.spawn({ argv: [...launch.prefix, ...args], cwd, env });
+  let finish!: () => void;
+  const done = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  let help = "",
+    pages = 0;
+  proc.subscribe((line) => {
+    if (found.size >= 3000) return finish();
+    if (openCode) {
+      if (modelId(line.trim()) && line.includes("/")) found.add(line.trim());
+    } else if (codex) {
+      try {
+        const frame = JSON.parse(line);
+        if (frame.id === 1 && frame.result) {
+          proc.write({ method: "initialized", params: {} });
+          proc.write({ id: 2, method: "model/list", params: { limit: 100 } });
+        }
+        if (frame.id === 2) {
+          for (const item of frame.result?.data ?? []) {
+            const model = item.model ?? item.id;
+            if (!item.hidden && modelId(model)) found.add(model);
+          }
+          const cursor = frame.result?.nextCursor;
+          if (typeof cursor === "string" && cursor && ++pages < 8)
+            proc.write({ id: 2, method: "model/list", params: { cursor, limit: 100 } });
+          else finish();
+        }
+      } catch {
+        /* unrelated line */
+      }
+    } else if (help.length < 65536) help += line + "\n";
+  }, finish);
+  if (codex)
+    proc.write({ id: 1, method: "initialize", params: { clientInfo: { name: "cognate-workbench", version: "1" } } });
+  else proc.closeStdin();
+  try {
+    await Promise.race([done, Bun.sleep(9000)]);
+  } finally {
+    await proc.terminate(150);
+  }
+  if (id === "claude") {
+    const option = help.match(/--model <model>[\s\S]{0,260}/)?.[0] ?? "";
+    for (const alias of ["sonnet", "opus", "haiku", "fable"]) if (option.includes("'" + alias + "'")) found.add(alias);
+  }
+  if (id === "github-copilot") {
+    const choices = help.match(/--model\s+<[^>]+>[^]*?\(choices: ([^)]+)\)/)?.[1] ?? "";
+    for (const token of choices.matchAll(/"([^"]+)"/g)) if (modelId(token[1])) found.add(token[1]);
+  }
+  return [...found].sort();
+}
