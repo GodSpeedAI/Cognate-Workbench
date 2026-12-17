@@ -1,25 +1,26 @@
 # Current status
 
-**Status revision:** 131
+**Status revision:** 132
 
-**Stage:** Notebook migration and CLI selection, release blocked
+**Stage:** Shared Explorer and excerpt integration, release blocked
 
-**Summary:** Added workspace highlights and provider-grouped CLI model search with ACP confirmation.
+**Summary:** Integrated shared Files navigation and device editing through the existing inspector.
 
 **Verified:**
 
-- 30 harness and picker tests and typecheck passed. A free OpenRouter response was observed.
+- Typecheck, 12 inspector and workspace tests, Playwright and native device saves passed.
 
 **Limits:**
 
-- Host-scoped notebooks and staged SDK exports. No production release, governed co-editing proof or comprehensive experiential settlement.
-- See Horizon .agents/reports/composition/settlement.md on feat/compositional-workspace for verification scope and remaining blockers. Existing release and authority requirements still apply.
+- Staged SDK, trusted test folders and in-memory editor drafts. No production release, governed co-editing proof or comprehensive experiential settlement.
+- See Horizon .agents/reports/composition/secondary.md on feat/compositional-workspace for verification scope and remaining blockers. Existing release and authority requirements still apply.
 
-**Next:** Qualify conflict recovery, host attention resolution and capability-to-evidence interaction before release. Recheck both hosts with a compatible SDK distribution.
+**Next:** Verify draft recovery across workspace changes, remote provider access and multi-source attention before release. Recheck both hosts with a compatible SDK distribution.
 
 **Evidence:**
 
-- scripts/check-picker.mjs
+- scripts/check-explorer.mjs
 - scripts/check-highlights.mjs
+- scripts/composition.md
 
 **Spec:** Cognate surface/2 and existing host contracts, no normative revision
