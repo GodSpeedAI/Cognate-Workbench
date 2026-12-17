@@ -39,7 +39,8 @@ try {
   if (!(await edits.count())) {
     await click("Note");
     await edits.first().fill("Discover material");
-    await click("Branch");
+    await page.locator('.cw-port[data-side="right"]').last().click();
+    await click("New connected note");
     await edits.last().fill("Explain the choice");
   }
   const board = page.locator(".cw-board");

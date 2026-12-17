@@ -65,7 +65,7 @@ try {
       await click("Maximize pane");
       await click("Restore pane");
       await click("Hide inspector");
-      await click("Browse files");
+      await click(wb ? "Browse files" : "Show inspector");
       await viewer.locator("mark").first().waitFor();
       await click("New");
       const name = "Study " + Date.now();
@@ -107,7 +107,8 @@ try {
       assert(await excerpt.evaluate((el) => el.scrollTop > 0));
       for (let i = 0; i < 8; i++) await resize.press("ArrowDown");
       assert((await measure())[2] > before[2]);
-      await click("Branch");
+      await page.locator('.cw-port[data-side="right"]').last().click();
+      await click("New connected note");
       await grip.click({ modifiers: ["Shift"] });
       await click("Frame");
       await click("Fit selection");

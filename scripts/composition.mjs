@@ -58,7 +58,8 @@ try {
       if (!(await text.count())) {
         await click("Note");
         await text.first().fill("Discover material");
-        await click("Branch");
+        await page.locator('.cw-port[data-side="right"]').last().click();
+        await click("New connected note");
         await text.last().fill("Explain the choice");
       }
       const drag = async (el, x, y) => {
@@ -70,12 +71,16 @@ try {
       };
       await drag(page.locator(".cw-grip").last(), -12, 126);
       await drag(page.locator(".cw-size").last(), 32, 26);
-      await page.locator(".cw-links text").first().click();
+      await page.locator(".cw-links g").first().evaluate(el=>{
+        const path=el.querySelector("path");
+        const point=path.getPointAtLength(path.getTotalLength()/2).matrixTransform(path.getScreenCTM());
+        return {x:point.x,y:point.y};
+      }).then(({x,y})=>page.mouse.click(x,y));
       await page.getByLabel("Relationship", { exact: true }).fill("informs");
       await click("Dashed");
       await click("Undo");
       await click("Redo");
-      assert.equal(await page.locator(".cw-links line").first().getAttribute("stroke-dasharray"), "6 4");
+      assert.equal(await page.locator(".cw-links .cw-edge").first().getAttribute("stroke-dasharray"), "6 4");
       const placement = await page.locator("article[data-kind=Note]").last().getAttribute("style");
       await click("Fit all");
       await page.waitForTimeout(250);
@@ -190,8 +195,7 @@ try {
         [0, 2, "Save note"],
       ]) {
         await grip(a).click();
-        await click("Connect");
-        await grip(b).click();
+        await grip(a).locator("..").locator('.cw-port[data-side="right"]').dragTo(grip(b));
         await page.getByLabel("Links", { exact: true }).selectOption({
           index:
             1 +
@@ -237,7 +241,7 @@ try {
       await click("Restore copy");
       await (await picker).setFiles(artifact);
       await page.getByRole("button", { name: /Next stop 0\/5/ }).waitFor();
-      assert.equal(await page.locator(".cw-links line").count(), 3);
+      assert.equal(await page.locator(".cw-links .cw-edge").count(), 3);
       assert.match(await page.locator("select[aria-label=Composition]").inputValue(), /native-atlas/);
       console.log("atlas persisted, frame reopened from Flow, exported and restored as a new composition");
     } catch (e) {
@@ -331,8 +335,9 @@ try {
     const times = [];
     for (let i = 0; i < 50; i++) {
       const begin = performance.now();
+      if(i%5) await page.locator('.cw-port[data-side="right"]').last().press("Enter");
       await page
-        .getByRole("button", { name: i % 5 === 0 ? "Note" : "Branch", exact: true })
+        .getByRole("button", { name: i % 5 === 0 ? "Note" : "New connected note", exact: true })
         .first()
         .click();
       await page
@@ -358,7 +363,7 @@ try {
     await page.mouse.up();
     const summary = await page.evaluate(() => ({
       nodes: document.querySelectorAll(".cw article").length,
-      edges: document.querySelectorAll(".cw-links line").length,
+      edges: document.querySelectorAll(".cw-links .cw-edge").length,
       heap: performance.memory?.usedJSHeapSize,
       frames: window.samples.slice(1).map((t, i) => t - window.samples[i]),
     }));
