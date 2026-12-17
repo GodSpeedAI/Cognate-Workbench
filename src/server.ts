@@ -20,7 +20,7 @@ import { devTokenAuthenticator, seaAssignmentAdmission, ENV_SEA_ASSIGNMENT_ACTOR
 import { registerRuntimeService } from "@godspeedai/cognate-protocol-connect";
 import { createConnectRouter } from "@connectrpc/connect";
 import { createFetchHandler } from "@connectrpc/connect/protocol";
-import { cobaltCss, compositionCss, stylesheetPaths } from "@godspeedai/cognate-ui-astryx/styles";
+import { cobaltCss, compositionCss, explorerCss, stylesheetPaths } from "@godspeedai/cognate-ui-astryx/styles";
 
 import { bindRuntimeExecution, bindScheduleCapabilities, SCHEDULE_CAPABILITY_ANCHORS, bindCognitiveCapabilities, bindExpertCapabilities, EXPERT_CAPABILITY_ANCHORS, bindRlmCapabilities, RLM_CAPABILITY_ANCHORS, bindAmbiguousCapabilities, AMBIGUOUS_CAPABILITY_ANCHORS, bindGovernanceCapabilities, GOVERNANCE_CAPABILITY_ANCHORS, bindSettlementCapabilities, SETTLEMENT_CAPABILITY_ANCHORS, bindExecutionWorlds, bindWorkbench, bindTranche5, bindTranche7, bindTranche9, bindTranche10, bindSessionPin, bindTranche11, bindUsage2, bindUsage3, bindT8Identity, bindRedJourneys, bindCheckoutCapabilities, bindHarnessCapabilities, bindSurfaceCapabilities, SURFACES_CAPABILITY_ANCHORS, bindProviderCapabilities, bindConformanceGaps, loadDomain, bindCapabilityRuntime, bindCaseAssignment } from "../domain/index.ts";
 import { AuthorityIndex } from "./workbench/authorityIndex.ts";
@@ -2227,7 +2227,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   for (const file of [appCssPath, xtermCssPath, ...WORKBENCH_CSS.map((n) => resourcePath("src", "ui", "workbench", `${n}.css`)), resourcePath("src", "ui", "experts", "experts.css"), resourcePath("src", "ui", "inspector", "inspector.css")]) {
     if (existsSync(file)) cssParts.push(await Bun.file(file).text());
   }
-  const appCss = cobaltCss + compositionCss + cssParts.join("\n");
+  const appCss = cobaltCss + compositionCss + explorerCss + cssParts.join("\n");
   // #141 S6: the MobileRemote phone listener and its `/remote/*` desktop control routes are
   // retired. Phone access arrives only as ordinary Workbench browser sessions through
   // Horizon's authenticated `/workbench` proxy (operator-role); there is no WB-side phone

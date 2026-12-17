@@ -257,7 +257,7 @@ try {
         await page.keyboard.press("Control+a");
         await click("Delete everywhere");
         await click("Browse files");
-        await page.locator(".ft-tab-tree").first().click();
+        await page.getByRole("tab",{name:"Explorer",exact:true}).first().click();
         await page.waitForTimeout(500);
 
         for (const [path, x] of [

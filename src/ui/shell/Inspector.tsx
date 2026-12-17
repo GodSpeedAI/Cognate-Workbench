@@ -220,6 +220,15 @@ export function InspectorTab({
     () => registerTab({ id, label, order, ...(badge ? { badge } : {}), ...(iconRef.current ? { icon: iconRef.current } : {}) }),
     [registerTab, id, label, order, badge],
   );
+  // A stable portal keeps file handles, pending saves, drafts and the tree alive across pane switches.
+  const [host] = useState(() => id === "files" && typeof document !== "undefined" ? document.createElement("div") : null);
+  useLayoutEffect(()=>{
+    if (!host || !panelEl || !open || tab!==id) return;
+    host.className="file-modes";
+    panelEl.appendChild(host);
+    return ()=>host.remove();
+  },[host,panelEl,open,tab,id]);
+  if(host) return createPortal(children,host);
   if (!open || tab !== id || !panelEl) return null;
   return createPortal(children, panelEl);
 }

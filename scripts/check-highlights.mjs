@@ -150,7 +150,7 @@ try {
       await page.locator(".cw-row[data-kind=Highlight]").first().waitFor();
       await shot("restore");
       if (wb) {
-        await click("Workspace");
+        await tab("Explorer").click();
         await page.getByRole("treeitem").filter({ hasText: "Harbour Walk.txt" }).first().click();
         await viewer.locator(".cv-code").waitFor();
         const fileSearch = page.getByRole("searchbox", { name: "Find in file" });

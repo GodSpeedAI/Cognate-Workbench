@@ -5690,7 +5690,7 @@ function AppShell() {
           : "conversation";
   const [compose, composing] = useState(false)
   const [excerpt,showExcerpt] = useState<import("./inspector/FilesTab.tsx").FileSelection & {workspaceId:string;consume:()=>void}>();
-  const [fileRequest, requestFile] = useState<{workspaceId:string,path:string,passage?:import("@godspeedai/cognate-ui-astryx/composition").Passage|undefined}>()
+  const [fileRequest, requestFile] = useState<{workspaceId:string,path:string,resource?:import("@godspeedai/cognate-ui-astryx/composition").ViewerRequest["resource"],passage?:import("@godspeedai/cognate-ui-astryx/composition").Passage|undefined}>()
   const textDraft = useMemo(composerText, [currentWorkspaceId, activeSessionId]);
   const discussSource = (text: string) => {
     textDraft.set([textDraft.get(), text].filter(Boolean).join("\n"));
@@ -6408,7 +6408,7 @@ function AppShell() {
           <>
             <CompositionWorkspace reveal={passage=>{
               const path=passage?.source.path??"";
-              if(path)setFocusSelection({kind:"file",id:path,label:path,workspaceId:currentWorkspaceId});
+              if(path && (!passage?.source.rootId || passage.source.rootId===currentWorkspaceId))setFocusSelection({kind:"file",id:path,label:path,workspaceId:currentWorkspaceId});
               inspector.openInspector("files");requestFile({workspaceId:currentWorkspaceId,path,passage});
             }} fileSelection={excerpt?.workspaceId===currentWorkspaceId?excerpt:undefined} endpoint={{url:prefixedPath("/notebooks")+"?workspace="+encodeURIComponent(currentWorkspaceId),token:bootToken()}} scope={"workbench:"+currentWorkspaceId}
               proposals={transcript.flatMap(m=>m.role==="assistant"&&!m.failed&&m.eventIds?.length?[{source:m.eventIds.join(", "),text:m.content}]:[]).reverse()}
@@ -6416,7 +6416,7 @@ function AppShell() {
                 id:"surface:"+item.envelope.surfaceId,label:item.kind+" "+item.envelope.surfaceId,
                 view:<SharedSurface surface={item.envelope} projection={item.projection} loadDetail={loadSurfaceDetail} onWhy={askWhy}/>
               }])}
-              openFile={path=>{setFocusSelection({kind:"file",id:path,label:path,workspaceId:currentWorkspaceId});inspector.openInspector("files");requestFile({workspaceId:currentWorkspaceId,path})}}
+              openFile={(path,resource)=>{if(!resource || resource.rootId===currentWorkspaceId)setFocusSelection({kind:"file",id:path,label:path,workspaceId:currentWorkspaceId});inspector.openInspector("files");requestFile({workspaceId:currentWorkspaceId,path,resource})}}
               onDiscuss={discussSource} />
             <Composer key={currentWorkspaceId} onBusySubmit={busySubmit} textDraft={textDraft} focusToken={composerFocusToken} disabled={composerDisabled} sending={streaming.status==="streaming"} modelLabel={modelLabel} modelControl={modelPicker}
               planMode={Boolean(planState?.on)} onSend={send} onStop={stop} onTogglePlanMode={togglePlanMode}
@@ -6651,7 +6651,16 @@ function AppShell() {
           <InspectorEmpty title="Nothing selected" hint="Select a step in the Trajectory view or open a subagent to see its details here." />
         )}
       </InspectorTab>
-      <InspectorExtraTabs local={(currentWorkspace?.executionWorldId??"local")==="local"} discuss={compose && currentWorkspaceId ? discussSource:undefined} onHighlight={compose && currentWorkspaceId ? input=>showExcerpt({...input,workspaceId:currentWorkspaceId,consume:()=>showExcerpt(undefined)}) : undefined} fileRequest={fileRequest} workspaceId={currentWorkspace ? currentWorkspaceId : undefined} workspaceName={currentWorkspace?.title} />
+      <InspectorExtraTabs
+        local={(currentWorkspace?.executionWorldId??"local")==="local"}
+        executionWorldId={currentWorkspace?.executionWorldId}
+        workspaceRoot={currentWorkspace?.root}
+        discuss={compose && currentWorkspaceId ? discussSource:undefined}
+        onHighlight={compose && currentWorkspaceId ? input=>showExcerpt({...input,workspaceId:currentWorkspaceId,consume:()=>showExcerpt(undefined)}) : undefined}
+        fileRequest={fileRequest}
+        workspaceId={currentWorkspace ? currentWorkspaceId : undefined}
+        workspaceName={currentWorkspace?.title}
+      />
       {paletteOpen && <CommandPalette items={paletteItems} onClose={() => setPaletteOpen(false)} />}
       {addWorkspaceOpen && <AddWorkspaceDialog onClose={() => setAddWorkspaceOpen(false)} />}
       {deleteFor && <DeleteWorkspaceDialog workspace={deleteFor} onClose={() => setDeleteFor(undefined)} />}
