@@ -215,7 +215,7 @@ try {
         await page.getByText(/Save or revert the affected drafts/).waitFor();
         fs.writeFileSync(path, "External change");
         await click("Save");
-        await page.getByText(/File changed on disk/).waitFor();
+        await page.getByRole("alert").filter({ hasText: "File changed on disk" }).waitFor();
         assert.equal(fs.readFileSync(path, "utf8"), "External change");
         await shot("conflict");
         await click("Revert");

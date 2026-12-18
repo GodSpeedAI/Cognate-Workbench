@@ -75,9 +75,9 @@ describe("E2E terminal dock", () => {
         }
 
         // Maximize re-lays the dock as the whole center; restore brings the conversation back.
-        await browser.page.getByRole("button", { name: "Maximize" }).click();
+        await browser.page.getByRole("button", { name: "Maximize", exact: true }).click();
         await browser.page.locator(".surface-dock.maximized").waitFor({ state: "visible", timeout: 5000 });
-        await browser.page.getByRole("button", { name: "Restore" }).click();
+        await browser.page.getByRole("button", { name: "Restore", exact: true }).click();
         await browser.page.locator(".surface-dock:not(.maximized)").waitFor({ state: "visible", timeout: 5000 });
 
         // Detach: closing the dock keeps the session; reopening replays the scrollback.

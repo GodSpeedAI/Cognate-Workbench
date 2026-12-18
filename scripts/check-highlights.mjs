@@ -194,7 +194,11 @@ try {
         const picker = page.getByRole("combobox", { name: "Composition", exact: true });
         await picker.selectOption(name);
         assert(
-          await page.evaluate((k) => !!localStorage.getItem(k) && localStorage.getItem("migrated:" + k) === "1", key),
+          // The browser copy stays as a backup; the marker names the revision that moved and where it went.
+          await page.evaluate((k) => {
+            const marker = JSON.parse(localStorage.getItem("migrated:" + k) ?? "null");
+            return !!localStorage.getItem(k) && !!marker?.revision && marker.destination === k;
+          }, key),
         );
         await page.reload();
         await click("Freeform & Flow");
