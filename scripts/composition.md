@@ -1,19 +1,17 @@
 # Reproduce the composition run
 
-Use isolated checkouts of the three feature branches. This example assumes sibling directories named Horizon, cognate and cognate-workbench. Run the commands from their parent. Use Bun 1.4, Node, jq, util-linux script, Playwright Chromium and a Linux shell. No SDK release is required for this development run.
+Use isolated checkouts of Horizon and cognate-workbench as sibling directories. Run the commands from their parent. Use Bun 1.4, Node, jq, util-linux script, Playwright Chromium and a Linux shell. Both apps use the published `@godspeedai/cognate-ui-astryx` pinned in their lockfiles.
 
 ```bash
 set -eu
-(cd cognate && bun install --frozen-lockfile --ignore-scripts)
 (cd Horizon && bun install --frozen-lockfile)
 (cd cognate-workbench && bun install --frozen-lockfile)
-bash cognate/packages/ui-astryx/stage-composition.sh Horizon cognate-workbench
 (cd Horizon && bun run build:desk)
 ```
 
-The two installed consumers still use their locked npm versions. The staging script adds the unreleased composition files and exports to these disposable installs only. Reapply after installing. Do not build a release from these installations. Buf postinstall was unavailable during this run. Ignoring scripts in Cognate is sufficient for this UI path and does not qualify protobuf generation.
+To try unreleased SDK changes instead, see `stage-composition.sh` in the Cognate `packages/ui-astryx` README. It changes disposable installs only; never build a release from one.
 
-For interactive use, run `bun run dev` inside each app after staging. In Workbench choose a workspace and open **Freeform & Flow**. In Horizon pair with the local desk and use **Freeform & Flow** above the open view.
+For interactive use, run `bun run dev` inside each app. In Workbench choose a workspace and open **Freeform & Flow**. In Horizon pair with the local desk and use **Freeform & Flow** above the open view.
 
 ## Automated UI run
 
