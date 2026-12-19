@@ -78,6 +78,12 @@ try {
   assert(answer.length > 40 && !/No output returned|The start was refused/.test(answer), "the agent returned an answer");
   await assignment.getByText("Returned artifacts, failures and follow-up").click();
   await assignment.getByText(/^Disposition result/).waitFor();
+  // The page stays in its frame, and nothing in the conversation is cut off at the side.
+  const beyond = await page.evaluate(() => [
+    document.documentElement.scrollHeight - innerHeight,
+    ...[...document.querySelectorAll(".experts-panel, .experts-conversation")].map((el) => el.scrollWidth - el.clientWidth),
+  ]);
+  assert(beyond.every((px) => px <= 2), "spills out of its frame by " + beyond);
   await shot("expert");
   console.log("connected journey passed");
 } catch (e) {

@@ -54,9 +54,9 @@ try {
       await click("Create");
       await tab("Files").click();
       const explorer = tab("Explorer");
-      const row = (name) =>
+      const row = (name, level) =>
         page
-          .getByRole("treeitem")
+          .getByRole("treeitem", { level })
           .filter({ has: page.getByText(name, { exact: true }) })
           .first();
       const docs = page.locator(".gxp-tab-main");
@@ -90,9 +90,9 @@ try {
       await page.getByRole("menu").waitFor({ state: "hidden" });
       await row("src").click();
       await row("nested").click();
-      await row("README.md").waitFor();
+      await row("README.md", 3).waitFor(); // the workspace may have one of its own at the top
       await shot("expanded");
-      await row("README.md").click();
+      await row("README.md", 3).click();
       await viewer.getByText("Nested readme", { exact: true }).waitFor();
       await shot("document");
       await audit("document");

@@ -262,7 +262,8 @@ try {
         await click("Settings");
         await page.locator("#settings-tab-appearance").click();
         await click("Light")
-      await page.waitForFunction(()=>document.documentElement.dataset.theme==="light")
+        // The choice is saved through SEA-Forge before it shows.
+        await page.waitForFunction(() => document.documentElement.dataset.theme === "light", undefined, { timeout: 20000 });
         await click("Dark");
         await page.getByRole("button", {name: "Dark", exact: true, pressed: true}).waitFor();
         await page.keyboard.press("Escape");

@@ -159,6 +159,8 @@
   align-items: center;
 }
 
+.experts-section-head > div { min-width: 0; overflow-wrap: anywhere; }
+
 .experts-section-head p:last-child {
   margin-bottom: 0;
 }
@@ -356,6 +358,7 @@
 
 .experts-review {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
   width: 100%;
   margin-top: 12px;
@@ -371,7 +374,8 @@
   align-items: end;
   gap: 10px;
 }
-.experts-review label { display: grid; gap: 5px; }
+.experts-review fieldset { min-width: 0; grid-column: 1 / -1; }
+.experts-review label { display: grid; gap: 5px; overflow-wrap: anywhere; }
 .experts-review small { color: var(--cg-text-muted); }
 
 .experts-memory {

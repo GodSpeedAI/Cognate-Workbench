@@ -188,6 +188,7 @@ input:focus-visible {
 
 .session-tree {
   overflow-y: auto;
+  position: relative; /* its hidden labels scroll with it, and do not lengthen the page */
   flex: 1;
 }
 
