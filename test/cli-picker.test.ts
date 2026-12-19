@@ -1,8 +1,8 @@
-import { test, expect } from "bun:test";
+import { describe, test, expect } from "bun:test";
 import { AcpDriver } from "../src/agents/harness/adapters/acp.ts";
 import type { DriverIo, TurnConfig } from "../src/agents/harness/types.ts";
 import { HarnessDetector } from "../src/agents/harness/detect.ts";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { modelId } from "../src/agents/harness/models.ts";
@@ -36,20 +36,38 @@ test("ACP waits for confirmation of the requested model before sending", () => {
     expect(methods.at(-1)).toBe(confirmed ? "session/prompt" : "failed");
   }
 });
-test.skipIf(process.platform === "win32")("a CLI that listed nothing is asked again; a list it gave is kept", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "cli-models-"));
-  try {
-    // Counts its model listings, and has no answer for the first one.
-    writeFileSync(
-      join(dir, "opencode"),
-      `#!/bin/sh\n[ "$1" = models ] || { echo 2.2.0; exit 0; }\necho x >> ${dir}/calls\n[ "$(wc -l < ${dir}/calls)" -gt 1 ] && echo p/m-$(wc -l < ${dir}/calls | tr -d ' ')\nexit 0\n`,
-      { mode: 0o755 },
-    );
-    const detector = new HarnessDetector({ env: { PATH: `${dir}:/usr/bin:/bin` }, homeDir: dir });
-    expect(await detector.models("opencode")).toEqual([]);
-    expect(await detector.models("opencode")).toEqual(["p/m-2"]);
-    expect(await detector.models("opencode")).toEqual(["p/m-2"]);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+describe.skipIf(process.platform === "win32")("listing the models of a CLI", () => {
+  /** An `opencode` that counts its listings and answers each one as `script` says. */
+  const withCli = async (script: string, use: (detector: HarnessDetector, listings: () => number) => Promise<void>) => {
+    const dir = mkdtempSync(join(tmpdir(), "cli-models-"));
+    try {
+      writeFileSync(
+        join(dir, "opencode"),
+        `#!/bin/sh\n[ "$1" = models ] || { echo 2.2.0; exit 0; }\necho x >> ${dir}/calls\nn=$(wc -l < ${dir}/calls | tr -d ' ')\n${script}\n`,
+        { mode: 0o755 },
+      );
+      await use(new HarnessDetector({ env: { PATH: `${dir}:/usr/bin:/bin` }, homeDir: dir }), () => readFileSync(join(dir, "calls"), "utf8").length / 2);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  test("an empty list is asked for again, and a list that came is kept", () =>
+    withCli(`[ $n -gt 1 ] && echo p/m-$n; exit 0`, async (detector, listings) => {
+      expect(await detector.models("opencode")).toEqual([]);
+      expect(await detector.models("opencode")).toEqual(["p/m-2"]);
+      expect(await detector.models("opencode")).toEqual(["p/m-2"]);
+      expect(listings()).toBe(2);
+    }));
+
+  test("a CLI that failed to start is tried once more", () =>
+    withCli(`[ $n -gt 1 ] || exit 1; echo p/m`, async (detector) => {
+      expect(await detector.models("opencode")).toEqual(["p/m"]);
+    }));
+
+  test("a CLI that keeps failing is an error with a reason, and the next look tries again", () =>
+    withCli(`[ $n -gt 2 ] || exit 1; echo p/m`, async (detector) => {
+      await expect(detector.models("opencode")).rejects.toThrow("could not list its models");
+      expect(await detector.models("opencode")).toEqual(["p/m"]);
+    }));
 });

@@ -63,6 +63,8 @@ export function ModelPicker({
     label: string;
     groups: Map<string, string[]>;
     loading: boolean;
+    /** Why there is no list, when the lookup failed or was refused. */
+    problem?: string;
     current: string;
     refresh: () => void;
     select: (model: string) => void;
@@ -310,7 +312,7 @@ export function ModelPicker({
                   <p className="model-picker-empty" role="status">
                     {q
                       ? "No matching models."
-                      : "No list available. Use the CLI default or enter an ID in the agent menu."}
+                      : cli.problem ?? "No list available. Use the CLI default or enter an ID in the agent menu."}
                   </p>
                 )}
               </>

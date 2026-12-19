@@ -8,10 +8,19 @@ export function modelId(s: unknown): s is string {
   );
 }
 
+/** The models the CLI lists. One that has no way to list them gives an empty list; one that failed to is an error. */
 export async function discoverModels(id: string, launch: ResolvedLaunch, cwd: string, env: Record<string, string>) {
+  const first = await listOnce(id, launch, cwd, env);
+  // OpenCode gives up on its own start when the machine is busy. Once more is usually enough.
+  const listed = first.models.length || !first.exit ? first : await listOnce(id, launch, cwd, env);
+  if (!listed.models.length && listed.exit !== 0) throw new Error("The CLI could not list its models. Refresh tries again.");
+  return listed.models;
+}
+
+async function listOnce(id: string, launch: ResolvedLaunch, cwd: string, env: Record<string, string>): Promise<{ models: string[]; exit: number | null }> {
   const codex = id === "codex",
     openCode = id === "opencode";
-  if (!codex && !openCode && id !== "claude" && id !== "github-copilot") return [];
+  if (!codex && !openCode && id !== "claude" && id !== "github-copilot") return { models: [], exit: 0 };
   const args = codex ? ["app-server"] : openCode ? ["models", "--standalone"] : ["--help"];
   const found = new Set<string>();
   const proc = HostProcess.spawn({ argv: [...launch.prefix, ...args], cwd, env });
@@ -64,5 +73,6 @@ export async function discoverModels(id: string, launch: ResolvedLaunch, cwd: st
     const choices = help.match(/--model\s+<[^>]+>[^]*?\(choices: ([^)]+)\)/)?.[1] ?? "";
     for (const token of choices.matchAll(/"([^"]+)"/g)) if (modelId(token[1])) found.add(token[1]);
   }
-  return [...found].sort();
+  // Codex serves until it is stopped, so its answer is the list and not its exit.
+  return { models: [...found].sort(), exit: codex ? 0 : await proc.exited };
 }

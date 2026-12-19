@@ -69,8 +69,11 @@ try {
   await enter(page, "wb");
   await page.getByRole("button", { name: "Experts & Teams" }).first().click();
   await page.getByText("Horizon demo helper").first().click();
+  await page.getByRole("button", { name: "Open solo conversation" }).click();
+  await page.getByRole("button", { name: /^Conversation history:/ }).click();
+  await page.getByRole("menuitemradio").filter({ hasText: step.slice(0, 60) }).first().click();
   const assignment = page.locator("li[id^=assignment-]").filter({ hasText: step }).first();
-  await assignment.getByText("Handoff and evidence").click({ timeout: 60000 });
+  await assignment.getByText("Handoff and evidence").click({ timeout: 240000 }); // a free model may need several slow calls
   const answer = await assignment.locator("details[open] > p").first().innerText();
   assert(answer.length > 40 && !/No output returned|The start was refused/.test(answer), "the agent returned an answer");
   await assignment.getByText("Returned artifacts, failures and follow-up").click();

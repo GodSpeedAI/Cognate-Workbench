@@ -55,6 +55,25 @@ export async function deviceFile(page, path) {
   if ((await input.count()) === 0) await page.getByRole("tab", { name: /^Device files/ }).click();
   await input.setInputFiles(path);
 }
+/** Selects whole lines of a file in the Viewer and inserts them as an excerpt. The file may still be loading into the
+ *  pane, which drops a selection, so it selects again until the button is offered. */
+export async function insertLines(page, code, first, last, endOffset) {
+  const insert = page.getByRole("button", { name: "Insert excerpt", exact: true }).first();
+  for (let attempt = 0; attempt < 20; attempt++) {
+    await code.evaluate((el, [from, to, end]) => {
+      const lines = el.querySelectorAll(".cv-line");
+      const range = document.createRange();
+      range.setStart(lines[from].firstChild, 0);
+      if (end === undefined) range.setEndAfter(lines[to]);
+      else range.setEnd(lines[to].firstChild, end);
+      getSelection().removeAllRanges();
+      getSelection().addRange(range);
+    }, [first, last, endOffset]);
+    await page.waitForTimeout(300);
+    if (await insert.isEnabled()) return insert.click();
+  }
+  throw new Error("selected text was never offered as an excerpt");
+}
 /** Seeds the open composition with a source excerpt, through the Viewer, when it has none. */
 export async function ensureExcerpt(page) {
   const excerpt = page.locator("article[data-kind=Highlight]").first();
@@ -64,15 +83,7 @@ export async function ensureExcerpt(page) {
   await deviceFile(page, sample + "/Harbour Walk.txt");
   const code = page.locator(".source-reader:visible .cv-code").first();
   await code.locator(".cv-line").nth(5).waitFor();
-  await code.evaluate((el) => {
-    const lines = el.querySelectorAll(".cv-line");
-    const range = document.createRange();
-    range.setStart(lines[0].firstChild, 0);
-    range.setEndAfter(lines[5]);
-    getSelection().removeAllRanges();
-    getSelection().addRange(range);
-  });
-  await page.getByRole("button", { name: "Insert excerpt", exact: true }).first().click();
+  await insertLines(page, code, 0, 5);
   await excerpt.waitFor();
   await page.getByText("Saved to database", { exact: true }).waitFor();
 }

@@ -79,7 +79,7 @@ Restart Horizon before each journey, because a pairing code works once. Then run
 | `check-highlights.mjs` | Source excerpts |
 | `check-explorer.mjs` | The Explorer and the editable Viewer |
 | `check-branches.mjs` | Relationships, naming and deletion |
-| `check-picker.mjs` | Model discovery, and with `TEST_FREE_OPENROUTER=1` a real OpenCode answer |
+| `check-picker.mjs` | Run it on a Workbench **without** SEA-Forge: with governance on, outside CLIs are refused, because their tool calls cannot be governed. Model discovery, and with `TEST_FREE_OPENROUTER=1` a real OpenCode answer |
 
 ## Optional live text proposal
 

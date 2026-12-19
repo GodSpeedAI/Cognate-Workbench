@@ -108,7 +108,10 @@ export async function configurationEffectKeys(service: RuntimeService, tenant: s
       }
       return bounded(keys);
     }
+    // This records which workspace is open. It changes neither the workspace nor a file, so an agent at work there does
+    // not hold it up; the configuration key keeps it in order with adding, renaming and deleting.
     case "workspace.selected":
+      return (await workspaceRecordFor(service, tenant, command.workspaceId)) ? [CONFIGURATION_RESOURCE_KEY] : [WORKSPACE_EFFECTS_RESOURCE_KEY];
     case "workspace.renamed":
     case "workspace.deleted": {
       const record = await workspaceRecordFor(service, tenant, command.workspaceId);
@@ -269,9 +272,12 @@ export function createExpertAdmissionResourceKeys(sources: AdmissionLookupSource
   };
 }
 
-/** Startup-only setting. Unknown values fail closed to serial execution. */
-export function parseExpertAdmissionCapacity(raw: string | undefined): 1 | 2 | 4 | 8 {
-  if (raw === undefined || raw.trim() === "") return 1;
+/** Startup-only setting: how many runs may be active at once. Left out, a contained host runs 4, so a working agent does
+ * not hold up what the person does elsewhere; runs that touch the same thing still wait for each other. Where agent
+ * commands are not contained by the system, overlap would rest on weaker isolation, so everything runs in turn unless
+ * the operator sets it. Any other value is refused at startup. */
+export function parseExpertAdmissionCapacity(raw: string | undefined, contained: boolean): 1 | 2 | 4 | 8 {
+  if (raw === undefined || raw.trim() === "") return contained ? 4 : 1;
   const value = Number(raw);
   if (value === 1 || value === 2 || value === 4 || value === 8) return value;
   throw new RangeError("Expert model-only admission capacity must be one of 1, 2, 4, or 8");

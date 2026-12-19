@@ -1,5 +1,6 @@
 import { ModelPicker } from "../models/ModelPicker.tsx";
 import { useEffect, useState } from "react";
+import { capabilityErrorMessage } from "../models/providerCatalog.ts";
 import { useCognate } from "@godspeedai/cognate-react";
 import { useHarnessList, type HarnessChoice, type HarnessInfo } from "./useHarness.ts";
 
@@ -7,22 +8,26 @@ function useCatalog(id: string) {
   const client = useCognate();
   const [attempt, refresh] = useState(0);
   const [models, show] = useState<string[]>();
+  const [problem, explain] = useState<string>();
   useEffect(() => {
     let active = true;
     show(undefined);
+    explain(undefined);
     void client.invoke("agent.harness.list", { modelsFor: id, refresh: attempt > 0 } as never).then(
       (result) => {
         if (active) show((result as unknown as { models?: string[] }).models ?? []);
       },
-      () => {
-        if (active) show([]);
+      (error) => {
+        if (!active) return;
+        show([]);
+        explain(capabilityErrorMessage(error));
       },
     );
     return () => {
       active = false;
     };
   }, [id, client, attempt]);
-  return { models, refresh: () => refresh((a) => a + 1) };
+  return { models, problem, refresh: () => refresh((a) => a + 1) };
 }
 
 export function groupModels(id: string, label: string, models: readonly string[]) {
@@ -53,7 +58,7 @@ export function CliModelPicker({
   requested: boolean;
   ack: () => void;
 }) {
-  const { models, refresh } = useCatalog(info.id);
+  const { models, problem, refresh } = useCatalog(info.id);
   const available = models ?? [];
   const values = choice.model && !available.includes(choice.model) ? [choice.model, ...available] : available;
   return (
@@ -67,6 +72,7 @@ export function CliModelPicker({
         label: info.label,
         groups: groupModels(info.id, info.label, values),
         loading: models === undefined,
+        problem,
         current: choice.model ?? "",
         refresh,
         select(model) {
@@ -79,14 +85,14 @@ export function CliModelPicker({
 }
 
 function CliCatalog({ info }: { info: HarnessInfo }) {
-  const { models, refresh } = useCatalog(info.id);
+  const { models, problem, refresh } = useCatalog(info.id);
   return (
     <details className="cli-catalog">
       <summary>
         {info.label} · {models === undefined ? "Checking…" : models.length ? models.length + " choices" : "CLI default"}
       </summary>
       {models?.length === 0 && (
-        <p>The CLI did not list models. Use its default or enter a model ID in the agent menu.</p>
+        <p>{problem ?? "The CLI did not list models. Use its default or enter a model ID in the agent menu."}</p>
       )}
       {models &&
         [...groupModels(info.id, info.label, models)].map(([provider, ids]) => (

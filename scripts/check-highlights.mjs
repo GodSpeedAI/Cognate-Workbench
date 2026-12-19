@@ -2,7 +2,7 @@
 import { chromium } from "playwright";
 import { strict as assert } from "node:assert";
 import fs from "node:fs";
-import { deviceFile, enter, ensureExcerpt, sample } from "./journey-host.mjs";
+import { deviceFile, enter, ensureExcerpt, sample, insertLines } from "./journey-host.mjs";
 const out = process.env.EVIDENCE_DIR;
 assert(sample && out);
 fs.mkdirSync(out, { recursive: true });
@@ -68,15 +68,7 @@ try {
       await deviceFile(page, sample + "/Harbour Walk.txt");
       await page.getByText("Read only", { exact: true }).first().waitFor();
       const region = viewer.locator(".cv-code");
-      await region.evaluate((el) => {
-        const ls = el.querySelectorAll(".cv-line");
-        const range = document.createRange();
-        range.setStart(ls[3].firstChild, 0);
-        range.setEnd(ls[13].firstChild, 25);
-        getSelection().removeAllRanges();
-        getSelection().addRange(range);
-      });
-      await click("Insert excerpt");
+      await insertLines(page, region, 3, 13, 25);
       await highlight.first().waitFor();
       const excerpt = highlight.first().locator("[role=region]");
       const measure = () =>
@@ -111,15 +103,7 @@ try {
       await click("Open in Viewer");
       await viewer.locator("mark").first().waitFor();
       await click("Flow");
-      await region.evaluate((el) => {
-        const ls = el.querySelectorAll(".cv-line");
-        const range = document.createRange();
-        range.setStart(ls[0].firstChild, 0);
-        range.setEndAfter(ls[10]);
-        getSelection().removeAllRanges();
-        getSelection().addRange(range);
-      });
-      await click("Insert excerpt");
+      await insertLines(page, region, 0, 10);
       await page.locator(".cw-row[data-kind=Highlight]").first().waitFor();
       await click("Open in Viewer");
       await viewer.locator("mark").first().waitFor();

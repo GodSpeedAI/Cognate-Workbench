@@ -387,6 +387,23 @@ export const RLM_TOOL_DEF: ToolDefinition = {
   },
 };
 
+/** What the model asked for. Some models send a list as its JSON text ("[]"); where the tool takes a list, that text is
+ *  read as the list it spells. Anything else reaches the tool as sent, to be checked there. */
+export function toolArguments(call: Pick<ToolCall, "name" | "arguments">): Record<string, unknown> {
+  const args = { ...((call.arguments ?? {}) as Record<string, unknown>) };
+  const schema = [...TOOL_DEFS, ...EXPERT_TOOL_DEFS, RLM_TOOL_DEF].find((tool) => tool.name === call.name)?.inputSchema as
+    | { readonly properties?: Readonly<Record<string, { readonly type?: string }>> }
+    | undefined;
+  for (const [name, value] of Object.entries(args)) {
+    if (typeof value !== "string" || schema?.properties?.[name]?.type !== "array") continue;
+    try {
+      const list: unknown = JSON.parse(value);
+      if (Array.isArray(list)) args[name] = list;
+    } catch { /* not a list: the tool says so */ }
+  }
+  return args;
+}
+
 function toolsForExpert(execution: NonNullable<AgentCodingInput["expertExecution"]>): readonly ToolDefinition[] {
   const allowed = new Set(execution.tools);
   // Expert agents do not inherit the generic subagent escape hatch. Delegation is a governed
@@ -434,7 +451,7 @@ async function invokeTool(
   expertExecution?: AgentCodingInput["expertExecution"],
   effectToolCallId?: string,
 ): Promise<string> {
-  const args = (call.arguments ?? {}) as Record<string, unknown>;
+  const args = toolArguments(call);
 
   // Read-before-edit guard (journey J-C-tool-execution: "edit tool (gated by prior read of the
   // unchanged file: fs_not_observed ... if violated)"). A file that does not exist yet (a new file)
@@ -693,7 +710,7 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
       let changedThisStep = false;
       for (const call of response.toolCalls) {
         const effectToolCallId = `expert:${step}:${toolCallPosition++}`;
-        const args = (call.arguments ?? {}) as Record<string, unknown>;
+        const args = toolArguments(call);
         // Emitted once, up front, regardless of whether this call needs approval — so the UI (and
         // any other observer of durable events) always has a `tool.call.*` entry to hang an
         // approval's pending/decided state off of. Emitting it only after approval would leave a

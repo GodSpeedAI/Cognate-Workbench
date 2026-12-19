@@ -63,13 +63,15 @@ try {
   // the person answers each of its requests until the edit itself is settled.
   const record = page.locator("div, section, article").filter({ hasText: /capability: ?tool\.edit/ }).filter({ hasText: /final: ?/ }).last();
   const settled = record.getByText(/^status: ?settled$/);
+  let changed = false;
   for (let request = 0; !(await settled.isVisible()); request++) {
     assert(request < 6, "the model asked for six things and edited nothing");
     await waiting.or(settled).first().waitFor({ timeout: 180000 });
     if (!(await waiting.isVisible())) continue;
     const asked = await waiting.innerText();
     if (/tool\.edit/.test(asked)) {
-      assert.match(fs.readFileSync(path.join(SETTLED_DIR, "greeting.txt"), "utf8"), /^Hello/);
+      if (!changed) assert.match(fs.readFileSync(path.join(SETTLED_DIR, "greeting.txt"), "utf8"), /^Hello/, "nothing is written before the person agrees");
+      changed = true;
       await shot("waiting");
     }
     await waiting.getByRole("button", { name: "Approve", exact: true }).click();

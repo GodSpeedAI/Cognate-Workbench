@@ -331,7 +331,7 @@ export function resolveSeaAssignmentAdmission(
 export interface ServerOptions {
   readonly port: number;
   readonly home: string;
-  /** Host startup capacity; default one. Eligibility never widens captured Expert authority. */
+  /** Host startup capacity; default four on a contained host, else one. Eligibility never widens captured Expert authority. */
   readonly runCapacity?: 1 | 2 | 4 | 8;
   /** T7: verified multi-process run-ownership configuration (defaults to COGNATE_RUN_OWNERSHIP,
    * then "single-process"). Multi-process semantics: fenced run writes + ambiguous-effect
@@ -1243,11 +1243,11 @@ export function indexHtml(publicBasePath: string = ""): string {
 
 export async function startServer(options: ServerOptions): Promise<AppServer> {
   const home = options.home;
-  const runCapacity = parseExpertAdmissionCapacity(options.runCapacity === undefined ? process.env.COGNATE_RUN_CAPACITY : String(options.runCapacity));
   // The mode is still parsed (invalid COGNATE_RUN_OWNERSHIP fails boot); every mode now waits for
   // operator reconciliation of an interrupted effect, so the value no longer changes runtime options.
   void (options.runOwnership ?? parseRunOwnershipMode(process.env.COGNATE_RUN_OWNERSHIP));
   const executionPosture = options.executionPosture ?? parseExecutionPosture(process.env[EXECUTION_POSTURE_ENV]);
+  const runCapacity = parseExpertAdmissionCapacity(options.runCapacity === undefined ? process.env.COGNATE_RUN_CAPACITY : String(options.runCapacity), executionPosture === "contained");
   // #141 S6/R4: resolved once at boot (trusted host configuration only). Invalid values
   // refuse boot via parsePublicBasePath; unset keeps every emitted URL at its root shape.
   const publicBasePath = options.publicBasePath === null ? "" : parsePublicBasePath(options.publicBasePath ?? process.env[PUBLIC_BASE_PATH_ENV]);

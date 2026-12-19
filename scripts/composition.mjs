@@ -239,9 +239,10 @@ try {
     try {
       await click("Freeform & Flow");
       if (app === "wb") {
+        await page.waitForTimeout(1500); // a saved composition loads after the board is drawn
         await page.locator(".cw-board").focus();
         await page.keyboard.press("Control+a");
-        await click("Delete everywhere");
+        if (await btn("Delete everywhere").first().isVisible()) await click("Delete everywhere");
         await click("Browse files");
         await page.getByRole("tab",{name:"Explorer",exact:true}).first().click();
         await page.waitForTimeout(500);

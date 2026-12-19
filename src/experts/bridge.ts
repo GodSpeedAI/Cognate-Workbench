@@ -217,11 +217,23 @@ export class ExpertCompletionBridge {
       // Replay from zero closes the scan/follow race. Operations deduplicate in the registry and SDK.
       for await(const event of this.experts.service.events(this.experts.caller(this.tenant),{follow:true,signal:this.controller.signal})){
         if(this.controller.signal.aborted)return;
-        if(event.eventType==="state.changed" && event.metadata?.threadId===EXPERTS_THREAD || ["run.started","run.completed","run.failed","run.cancelled","run.waiting"].includes(event.eventType)){
-          try{await this.reconcile();this.error=null;}catch(error){this.error=error instanceof Error ? error.message:"Expert completion bridge failed";console.error("[experts] completion reconciliation failed",this.error);}
-        }
+        if(event.eventType==="state.changed" && event.metadata?.threadId===EXPERTS_THREAD || ["run.started","run.completed","run.failed","run.cancelled","run.waiting"].includes(event.eventType))this.#wake();
       }
     })().catch(error=>{if(!this.controller.signal.aborted){this.error=String(error);console.error("[experts] completion stream failed",this.error);}});
   }
-  async stop():Promise<void>{this.controller.abort();await this.#task;}
+  #due=false;
+  #working:Promise<void>|undefined;
+  /** A reconciliation reads the state as it is, so one answers for every event that came before it began. An event that
+   *  comes while one is running gets another after it. */
+  #wake():void{
+    this.#due=true;
+    this.#working??=(async()=>{
+      while(this.#due && !this.controller.signal.aborted){
+        await Bun.sleep(0); // events already waiting are counted in, and timers and sockets get their turn
+        this.#due=false;
+        try{await this.reconcile();this.error=null;}catch(error){this.error=error instanceof Error ? error.message:"Expert completion bridge failed";console.error("[experts] completion reconciliation failed",this.error);}
+      }
+    })().finally(()=>{this.#working=undefined;if(this.#due && !this.controller.signal.aborted)this.#wake();});
+  }
+  async stop():Promise<void>{this.controller.abort();await this.#task;await this.#working;}
 }
