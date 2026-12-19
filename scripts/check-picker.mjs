@@ -50,7 +50,8 @@ try {
     });
     const words = await input.evaluate((el) => el.value ?? el.textContent);
     await input.press("Enter");
-    await page.waitForTimeout(3000);
+    for (const end = Date.now() + 30000; Date.now() < end; await page.waitForTimeout(100))
+      if (refused && (await input.evaluate((el) => el.value ?? el.textContent)) === words) break;
     assert.equal(refused, 1, "the first attempt to attach the agent was refused");
     assert.equal(await input.evaluate((el) => el.value ?? el.textContent), words);
     await page.getByRole("button", { name: /OpenCode model, openrouter\/openrouter\/free/i }).waitFor();

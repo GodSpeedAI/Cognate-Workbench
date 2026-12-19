@@ -128,6 +128,8 @@ export interface ExpertState {
   inboxReceipts?: Record<string, { assignmentId: string; runId: string; boundary: string; messageIds: string[]; lateMessageIds?: string[] }>;
   audit?: {id:string;capability:string;by:string;actorKind:string;runId:string|null;causationId:string|null}[];
   receipts: Record<string, { fingerprint: string; result: unknown }>;
+  /** In the public view only: the position of the latest change, private ones included. It tells a page to ask again. */
+  revision?: number;
 }
 export const emptyExpertState = (): ExpertState => ({schema:1,experts:{},teams:{},conversations:{},assignments:{},messages:{},memory:{},receipts:{}});
 export const isUnfinished = (a: Assignment) => ["queued", "running", "waiting"].includes(a.status);

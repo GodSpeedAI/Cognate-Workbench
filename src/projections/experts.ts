@@ -35,7 +35,7 @@ function publicStateFromManifest(manifest: ExpertStateManifest, projectionState:
 }
 
 export const expertsProjection: Projection = {
-  name:"experts",version:"3.0.0",
+  name:"experts",version:"3.1.0",
   apply(event, projectionState) {
     if (event.eventType === "erasure.recorded") {
       const eventId = (event.payload as { eventId?: unknown } | null)?.eventId;
@@ -93,7 +93,7 @@ export const expertsProjection: Projection = {
       validateExpertManifestReferences(payload.snapshot);
       const current = publicStateFromManifest(payload.snapshot,projectionState,event.tenant);
       return current ? [
-        {key:`${event.tenant}/current`,value:json(current)},
+        {key:`${event.tenant}/current`,value:json({...current,revision:event.position})},
         {key:`${event.tenant}/_meta/current-refs`,value:json({hashes:payload.snapshot.partitions.map((ref)=>ref.hash)})},
         {key:`${event.tenant}/_meta/current-root`,value:json({eventId:event.eventId})},
         {key:`${event.tenant}/_source/${event.eventId}`,value:json({kind:"root"})},
@@ -106,7 +106,7 @@ export const expertsProjection: Projection = {
     }
     if ((payload.snapshot as {schema?: number} | undefined)?.schema === 1) {
       return [
-        {key:`${event.tenant}/current`,value:json(publicExperts(payload.snapshot as ExpertState))},
+        {key:`${event.tenant}/current`,value:json({...publicExperts(payload.snapshot as ExpertState),revision:event.position})},
         {key:`${event.tenant}/_meta/current-refs`,value:json({hashes:[]})},
         {key:`${event.tenant}/_meta/current-root`,value:json({eventId:event.eventId})},
         {key:`${event.tenant}/_source/${event.eventId}`,value:json({kind:"root"})},

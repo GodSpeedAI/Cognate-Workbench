@@ -5389,6 +5389,10 @@ function AppShell() {
       const sendWorkspaceId = currentSession?.workspaceId ?? currentWorkspaceId;
       if (!sendWorkspaceId) return;
       let sessionId = activeSessionId ?? "";
+      // The operator may open another session while this one is made and bound. The turn still runs, and the view stays
+      // where they went.
+      let shown = activeSessionId;
+      const stillHere = () => activeSessionIdRef.current === shown;
       // The task this turn serves: the active session's durable binding, or — on the session-
       // creating first send — the parked choice, bound durably below before the run freezes it.
       let runTaskId = activeTaskId;
@@ -5425,8 +5429,11 @@ function AppShell() {
           }
         }
         firstSend.current = undefined;
-        setActiveSessionId(sessionId);
-        rememberSession(sendWorkspaceId, sessionId);
+        if (stillHere()) {
+          setActiveSessionId(sessionId);
+          activeSessionIdRef.current = shown = sessionId;
+          rememberSession(sendWorkspaceId, sessionId);
+        }
         if (pendingTaskId) {
           const taskId = pendingTaskId;
           setPendingTaskId(undefined);
@@ -5457,12 +5464,12 @@ function AppShell() {
       // mirror the reference's inline notice optimistically here so it appears with this turn
       // rather than waiting a round trip for the `plans` projection to catch up.
       const enteringPlan = /^\/plan\s+\S/i.test(message) && !planState?.on;
-      setTranscript((prev) => [
+      if (stillHere()) setTranscript((prev) => [
         ...prev,
         ...(enteringPlan ? [{ role: "system" as const, content: "plan · Plan mode on. Use /plan off to leave." }] : []),
         { role: "user", content: message, at },
       ]);
-      runStartedAtRef.current = Date.now();
+      if (stillHere()) runStartedAtRef.current = Date.now();
       // A session bound to an external agent CLI runs `agent.harness` (same input shape); every other
       // session runs the native `agent.coding`.
       const view = await client.startRun(
@@ -5473,7 +5480,7 @@ function AppShell() {
         // The run's shared state is seeded with an empty steering list: "Steer now" appends to it.
         { idempotencyKey: crypto.randomUUID(), correlationId: `session:${sessionId}`, state: { steer: [] } as unknown as Json },
       );
-      setActiveRunId(view.runId);
+      if (stillHere()) setActiveRunId(view.runId);
     },
     [client, harnessBindings, pendingHarness, currentWorkspaceId, currentSession, activeSessionId, activeTaskId, rememberSession, pendingTaskId, planState?.on, accessModeOverrides, pendingAccessMode, settings.permission, presetOverrides, settings.preset, activeCaseId, messageWithFocus],
   );

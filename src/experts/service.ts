@@ -426,7 +426,7 @@ export class ExpertsService {
             specialization:text(input.specialization ?? input.name,"specialization",500),instructions:text(input.instructions,"instructions"),route:route(input.route),tools:tools(input.tools ?? []),
             contextBudget:integer(input.contextBudget,16000,2000,64000),maxSteps:integer(input.maxSteps,12,1,20),
             budget:input.budget===undefined ? previous?.definition.budget:parseExpertBudget(input.budget)}};
-          state.experts[eId]=e; return {expertId:eId};
+          state.experts[eId]=e; return {expertId:eId,expert:structuredClone(e)};
         }
         case "expert.copy": {
           if (state.experts[id]) throw new Error("Expert identity already exists");
@@ -444,7 +444,7 @@ export class ExpertsService {
           if (!input.teamId && previous) throw new Error("Team identity already exists; edit by teamId");
           const t: Team = {id:tId,name:text(input.name,"name",100),lifecycle:previous?.lifecycle ?? "draft",members:previous?.members ?? [],tools:tools(input.tools ?? previous?.tools ?? EXPERT_TOOLS),
             limits:{maxDepth:integer(l.maxDepth,previous?.limits.maxDepth ?? 2,1,5),maxAssignments:integer(l.maxAssignments,previous?.limits.maxAssignments ?? 12,1,30),maxUnread:integer(l.maxUnread,previous?.limits.maxUnread ?? 20,1,100),maxRounds:integer(l.maxRounds,previous?.limits.maxRounds ?? 8,1,30),maxConcurrentRuns:integer(l.maxConcurrentRuns,previous?.limits.maxConcurrentRuns ?? 2,1,8),admissionBatch:integer(l.admissionBatch,previous?.limits.admissionBatch ?? 1,1,8)}};
-          state.teams[tId]=t;return {teamId:tId};
+          state.teams[tId]=t;return {teamId:tId,team:structuredClone(t)};
         }
         case "team.copy": {
           if (state.teams[id]) throw new Error("Team identity already exists");

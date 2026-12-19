@@ -2,6 +2,7 @@
 import { bootApp, inv, LOCAL_OPERATOR, waitUntil } from "../test/wb-helpers.ts";
 import { join, resolve } from "node:path";
 import { existsSync } from "node:fs";
+import { isPg0OptIn } from "../src/store.ts";
 import { seedBooks } from "./seed-notebooks.ts";
 
 const root = resolve(process.argv[2] ?? "");
@@ -10,7 +11,7 @@ if (
   !root.endsWith("/cw-preview") ||
   !existsSync(join(home, "workbench.sqlite")) ||
   process.env.COGNATE_POSTGRES_URL ||
-  process.env.COGNATE_PG0_OPT_IN === "1"
+  isPg0OptIn()
 )
   throw Error("Use an existing SQLite cw-preview home");
 const { app, client } = await bootApp(home);
