@@ -14,6 +14,7 @@ import { EXPERT_AGENT, EXPERT_TOOLS, isUnfinished, type Assignment, type Convers
 import { assertTeamInvariant, fingerprint, integer, json, mutateExperts, readExperts, readExpertsScope, readExpertRoot, restoreExperts, seedExperts, text, tools } from "./state.ts";
 import { readExpertRecords } from "./persistence.ts";
 import { currentTraceparent } from "../workbench/requestTrace.ts";
+import { readApprovedCriterionView } from "../workbench/criterion.ts";
 
 type Command = Record<string, unknown>;
 function record(raw: unknown): Command {
@@ -380,6 +381,7 @@ export class ExpertsService {
     // episodeRef rule) is refused with a typed message; `assertedBy` is a claim and never a refusal.
     let handoffContext: CaseContext | undefined;
     let handoffAssertedBy: string | undefined;
+    let namedTaskApproved = false;
     let handoffCorroboration: "verified" | "asserted" | undefined;
     // SEA-Forge#142 S7: the validated traceparent of the Connect request that created this
     // Assignment, frozen beside caseContext and handed to the bridge's startRun.
@@ -401,10 +403,14 @@ export class ExpertsService {
         namedTaskId = text(input.taskId,"taskId",200);
         const workspaceId = text(input.workspaceId,"workspaceId",200);
         const rows=(await this.service.readProjection(this.caller(ctx.tenant),{name:"workbench"})).rows;
-        const task=rows.find(r=>r.key===`task/${namedTaskId}`)?.value as {readonly id:string;readonly workspaceId:string}|undefined;
+        const task=rows.find(r=>r.key===`task/${namedTaskId}`)?.value as {readonly id:string;readonly workspaceId:string;readonly approvedCriterion?:unknown}|undefined;
         if(!task)throw new Error(`Task ${namedTaskId} does not exist in this workspace`);
         if(task.workspaceId!==workspaceId)throw new Error(`Task ${namedTaskId} belongs to another workspace; move it before delegating work for it`);
+        namedTaskApproved = readApprovedCriterionView(task.approvedCriterion) !== undefined;
       }
+      // The runtime refuses every start that carries a case context but no approved criterion. Saying so here tells the
+      // caller at once, instead of accepting an Assignment that can never run.
+      if (handoffContext && !namedTaskApproved) throw new Error("A case hand-off must name a Task whose criterion the operator approved; nothing was assigned");
     }
     const result = await this.mutate(ctx.tenant,`${ctx.actor.id}:${capability}:${requestId}`,{capability,input},state => {
       state.audit ??= [];

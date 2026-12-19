@@ -6,6 +6,9 @@ import { RLM_AGENT_ID } from "@godspeedai/cognate-runtime-api";
 import { EXPERT_AGENT, EXPERTS_THREAD, isUnfinished, type Assignment, type Handoff, type RlmChildOutcome } from "./types.ts";
 import { ExpertsService } from "./service.ts";
 
+/** The answers that mean "this start is not admitted", as opposed to a service that could not answer. */
+const REFUSED_START:ReadonlySet<string>=new Set(["failed_precondition","permission_denied","invalid_argument","not_found"]);
+
 export class ExpertCompletionBridge {
   readonly controller=new AbortController();
   #task:Promise<void>|undefined;
@@ -49,7 +52,15 @@ export class ExpertCompletionBridge {
         // to the operator or the shared system caller. Narrowing is lineage-derived (the child's
         // own assignment bounds); the principal creates no new identity authority (§1.7).
         const runCaller={actor:{id:`wb-agent:${a.expertId}`,kind:"agent" as const},tenant:this.tenant};
-        const run=await service.startRun(runCaller,{agent:EXPERT_AGENT,input:{assignmentId:a.id,attempt:a.attempt,workspaceId:a.workspaceId},idempotencyKey:`expert-run:${a.id}:${a.attempt}`,correlationId:`expert:${a.id}:${a.attempt}`,...(a.execution.caseContext ? {caseContext:a.execution.caseContext} : {}),...(a.execution.traceparent ? {traceparent:a.execution.traceparent} : {})});
+        let run:Awaited<ReturnType<RuntimeService["startRun"]>>;
+        try{run=await service.startRun(runCaller,{agent:EXPERT_AGENT,input:{assignmentId:a.id,attempt:a.attempt,workspaceId:a.workspaceId},idempotencyKey:`expert-run:${a.id}:${a.attempt}`,correlationId:`expert:${a.id}:${a.attempt}`,...(a.execution.caseContext ? {caseContext:a.execution.caseContext} : {}),...(a.execution.traceparent ? {traceparent:a.execution.traceparent} : {})});}
+        catch(error){
+          // A refused start is an answer about this Assignment alone. It fails with the reason and the pass goes on, so one
+          // refusal never holds up the others. Anything else (a store or service that did not answer) is still thrown and retried.
+          if(!REFUSED_START.has((error as {code?:string}).code ?? ""))throw error;
+          await this.refuseStart(a,error instanceof Error ? error.message:String(error));
+          continue;
+        }
         startedThisPass.set(groupKey,(startedThisPass.get(groupKey) ?? 0)+1);
         await this.experts.mutate(this.tenant,`bind:${a.id}:${a.attempt}`,{runId:run.runId},s=>{
           const current=s.assignments[a.id]!;
@@ -123,6 +134,18 @@ export class ExpertCompletionBridge {
       await service.resolveContinuation(caller,{continuationId:wait.id,action:"resume",input:JSON.parse(JSON.stringify(result)),idempotencyKey:`expert-return:${a.id}:${a.attempt}`});
       await this.experts.mutate(this.tenant,`reconciled:${a.id}:${a.attempt}`,{parentId:parent.id},s=>{s.assignments[a.id]!.reconciled=true;return {ok:true};});
     }
+  }
+  /** Returns an Assignment whose start was refused: failed, with the refusal as its handoff, and no run. */
+  async refuseStart(a:Assignment,reason:string):Promise<void>{
+    await this.experts.mutate(this.tenant,`refused:${a.id}:${a.attempt}`,{reason},s=>{
+      const current=s.assignments[a.id]!;if(!isUnfinished(current) || current.runId || current.attempt!==a.attempt)return {ok:true};
+      const text=`The start was refused: ${reason}`;
+      current.handoff={assignmentId:a.id,expertId:a.expertId,runId:"",disposition:"failed",output:text,artifacts:[],evidence:[],uncertainties:[],failures:[reason],followUp:[]};
+      current.status="failed";
+      const c=s.conversations[current.conversationId]!;const id=`return:${a.id}:${a.attempt}`;
+      s.messages[id]={id,conversationId:c.id,assignmentId:a.id,sender:{kind:"expert",id:a.expertId},recipientId:a.parentId ? s.assignments[a.parentId]!.expertId:"human",text,correlationId:`expert:${a.id}:${a.attempt}`,causationId:null,delivery:"delivered",replyTo:a.parentId};
+      if(!c.messageIds.includes(id))c.messageIds.push(id);return {ok:true};
+    });
   }
   /** J-RLM-CHILD-RUN: resolve a parent's `rlm-child` wait once the linked child run is terminal. The wait's own
    * condition is never trusted: the child must be an `agent.rlm` run correlated to exactly this parent. */

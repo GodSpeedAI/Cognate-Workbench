@@ -8,8 +8,9 @@
 // none, so it records `asserted`). With no `caseContext` the path is unchanged.
 import { describe, expect, test } from "bun:test";
 import type { StoredEvent } from "@godspeedai/cognate-events";
+import { ServiceError } from "@godspeedai/cognate-runtime-api";
 import { LOCAL_OPERATOR } from "../src/server.ts";
-import { configureDefaultRoutes, invoke, waitForAssignment, withExpertApp, type ExpertTestApp } from "./expert-helpers.ts";
+import { configureDefaultRoutes, invoke, waitForAssignment, waitForState, withExpertApp, type ExpertTestApp } from "./expert-helpers.ts";
 
 const HEX = "a".repeat(64);
 const worldRef = `world:horizon@sha256:${HEX}`;
@@ -131,4 +132,44 @@ describe("J-HANDOFF-case-context", () => {
       expect(await contextOf(app, assignment.runId!)).toBeUndefined();
     });
   }, 60_000);
+
+  test("a case hand-off that names no approved Task is refused at once, and nothing is assigned", async () => {
+    await withExpertApp(responder, async (app) => {
+      await configureDefaultRoutes(app);
+      const { taskId } = (await invoke(app, "task.create", {
+        title: "Not approved", workspaceId: app.workspaceId,
+        contract: { acceptance: [{ id: "ac-1", kind: "test", description: "case explored", required: true }] },
+      })) as { taskId: string };
+      for (let i = 0; i < 400; i += 1) {
+        const rows = (await app.app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "workbench" })).rows;
+        if (rows.some((r) => r.key === `task/${taskId}`)) break;
+        await Bun.sleep(15);
+      }
+      for (const named of [{}, { taskId }])
+        await expect(invoke(app, "expert.converse", {
+          expertId: "builder", workspaceId: app.workspaceId, message: "Explore the case.", requestId: `handoff-unapproved-${Object.keys(named).length}`,
+          ...named, caseContext: exploratory, assertedBy: "horizon:operator:win-1",
+        })).rejects.toThrow(/must name a Task whose criterion the operator approved/);
+      expect(Object.keys((await waitForState(app, () => true, "state")).assignments)).toEqual([]);
+    });
+  });
+
+  test("a refused start fails its own Assignment with the reason, and the next one still runs", async () => {
+    await withExpertApp(responder, async (app) => {
+      await configureDefaultRoutes(app);
+      const service = app.app.runtime.service as unknown as { startRun: (caller: unknown, request: { correlationId?: string }) => Promise<unknown> };
+      const startRun = service.startRun.bind(service);
+      service.startRun = async (caller, request) => {
+        if (request.correlationId?.startsWith("expert:refused:")) throw new ServiceError("failed_precondition", "admission_binding_missing: refused here");
+        return startRun(caller, request);
+      };
+      const say = (id: string) => invoke(app, "expert.converse", { id, requestId: id, expertId: "builder", workspaceId: app.workspaceId, message: "Explore.", newConversation: true });
+      await say("refused");
+      await say("accepted");
+      const refused = await waitForAssignment(app, "refused", (a) => a.status === "failed");
+      expect(refused.runId).toBeNull();
+      expect(refused.handoff?.failures).toEqual(["admission_binding_missing: refused here"]);
+      expect((await waitForAssignment(app, "accepted", (a) => !!a.runId)).runId).toBeTruthy();
+    });
+  });
 });
