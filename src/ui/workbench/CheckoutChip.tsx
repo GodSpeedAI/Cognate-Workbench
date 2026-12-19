@@ -69,9 +69,10 @@ export function CheckoutChip({ workspaceId, taskId, taskTitle, locked }: Checkou
     }
   }, [binding, invoke, taskId]);
 
+  // Read again when a run starts or ends, and when the menu opens: the folder can change without its row changing.
   useEffect(() => {
     void refresh();
-  }, [refresh]);
+  }, [refresh, locked, open]);
 
   const openForm = async (existing?: BindingRow) => {
     setName(existing ? existing.branch.replace(/^workbench\//, "") : suggestBranchName(taskTitle, taskId));

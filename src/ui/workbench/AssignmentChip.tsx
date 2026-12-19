@@ -116,7 +116,22 @@ export function AssignmentChip({ sessionId, mode, preset, state, onHandedOff }: 
   const boundRunId = binding?.runId;
   const boundRunRef = useRef(boundRunId);
   boundRunRef.current = boundRunId;
-  // It also re-reads whenever the binding row is re-served (the projection moves with the run's events).
+  // It also re-reads when the run's own events say that something happened, a burst of them once.
+  const [moved, setMoved] = useState(0);
+  useEffect(() => {
+    if (!boundRunId) return;
+    let soon: ReturnType<typeof setTimeout> | undefined;
+    const stop = client.subscribe({ runId: boundRunId }, () => {
+      soon ??= setTimeout(() => {
+        soon = undefined;
+        setMoved((n) => n + 1);
+      }, 100);
+    });
+    return () => {
+      stop();
+      clearTimeout(soon);
+    };
+  }, [client, boundRunId]);
   useEffect(() => {
     if (!boundRunId) return;
     let live = true;
@@ -128,7 +143,7 @@ export function AssignmentChip({ sessionId, mode, preset, state, onHandedOff }: 
     return () => {
       live = false;
     };
-  }, [client, binding, boundRunId, state]);
+  }, [client, moved, boundRunId, state]);
 
   useEffect(() => {
     if (!open) return;
