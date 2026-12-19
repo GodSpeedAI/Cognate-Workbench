@@ -404,6 +404,12 @@ export function toolArguments(call: Pick<ToolCall, "name" | "arguments">): Recor
   return args;
 }
 
+/** The todos of a `todo_write` call, or undefined when one of them is not a todo: what is recorded here is drawn later. */
+export function todoList(args: Record<string, unknown>): TodoItem[] | undefined {
+  const todos = (Array.isArray(args.todos) ? args.todos : []) as TodoItem[];
+  return todos.every((t) => typeof t?.content === "string" && typeof t.status === "string") ? todos : undefined;
+}
+
 function toolsForExpert(execution: NonNullable<AgentCodingInput["expertExecution"]>): readonly ToolDefinition[] {
   const allowed = new Set(execution.tools);
   // Expert agents do not inherit the generic subagent escape hatch. Delegation is a governed
@@ -786,12 +792,17 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
             await ctx.emit("tool.call.failed", { sessionId, toolCallId: call.id, tool: call.name, error: resultText });
           }
         } else if (call.name === "todo_write") {
-          const todos = (Array.isArray(args.todos) ? args.todos : []) as TodoItem[];
-          await ctx.emit("plan.todos.updated", { sessionId, todos } as unknown as Json);
-          const inProgress = todos.filter((t) => t.status === "in_progress").length;
-          const pending = todos.filter((t) => t.status === "pending").length;
-          resultText = `Todos updated (${inProgress} in progress, ${pending} pending).`;
-          await ctx.emit("tool.call.completed", { sessionId, toolCallId: call.id, tool: call.name, result: { todos } } as unknown as Json);
+          const todos = todoList(args);
+          if (!todos) {
+            resultText = "Error: each todo needs a content and a status, both text. The list was not changed.";
+            await ctx.emit("tool.call.failed", { sessionId, toolCallId: call.id, tool: call.name, error: resultText });
+          } else {
+            await ctx.emit("plan.todos.updated", { sessionId, todos } as unknown as Json);
+            const inProgress = todos.filter((t) => t.status === "in_progress").length;
+            const pending = todos.filter((t) => t.status === "pending").length;
+            resultText = `Todos updated (${inProgress} in progress, ${pending} pending).`;
+            await ctx.emit("tool.call.completed", { sessionId, toolCallId: call.id, tool: call.name, result: { todos } } as unknown as Json);
+          }
         } else if (call.name === "exit_plan_mode") {
           if (!planState.on) {
             resultText = EXIT_PLAN_MODE_NOT_IN_PLAN_MODE;

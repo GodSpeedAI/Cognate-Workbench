@@ -39,6 +39,22 @@ try {
     await input.fill(
       "No tools. Give one short sign placement recommendation for a fictional ferry landing. Include the words Cedar Lane.",
     );
+    // The first time, the agent cannot be attached. The words and the chosen agent stay, and sending again works.
+    let refused = 0;
+    await page.route(/./, async (route) => {
+      if (!refused && ((route.request().postData() ?? "").includes("session.harness.bind") || route.request().url().includes("session.harness.bind"))) {
+        refused++;
+        return route.abort();
+      }
+      return route.fallback();
+    });
+    const words = await input.evaluate((el) => el.value ?? el.textContent);
+    await input.press("Enter");
+    await page.waitForTimeout(3000);
+    assert.equal(refused, 1, "the first attempt to attach the agent was refused");
+    assert.equal(await input.evaluate((el) => el.value ?? el.textContent), words);
+    await page.getByRole("button", { name: /OpenCode model, openrouter\/openrouter\/free/i }).waitFor();
+    await shot("kept");
     await input.press("Enter");
     await page.waitForFunction(
       () =>

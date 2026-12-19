@@ -38,12 +38,12 @@ test("ACP waits for confirmation of the requested model before sending", () => {
 });
 describe.skipIf(process.platform === "win32")("listing the models of a CLI", () => {
   /** An `opencode` that counts its listings and answers each one as `script` says. */
-  const withCli = async (script: string, use: (detector: HarnessDetector, listings: () => number) => Promise<void>) => {
+  const withCli = async (script: string, use: (detector: HarnessDetector, listings: () => number) => Promise<void>, name = "opencode", listing = "models") => {
     const dir = mkdtempSync(join(tmpdir(), "cli-models-"));
     try {
       writeFileSync(
-        join(dir, "opencode"),
-        `#!/bin/sh\n[ "$1" = models ] || { echo 2.2.0; exit 0; }\necho x >> ${dir}/calls\nn=$(wc -l < ${dir}/calls | tr -d ' ')\n${script}\n`,
+        join(dir, name),
+        `#!/bin/sh\n[ "$1" = ${listing} ] || { echo 2.2.0; exit 0; }\necho x >> ${dir}/calls\nn=$(wc -l < ${dir}/calls | tr -d ' ')\n${script}\n`,
         { mode: 0o755 },
       );
       await use(new HarnessDetector({ env: { PATH: `${dir}:/usr/bin:/bin` }, homeDir: dir }), () => readFileSync(join(dir, "calls"), "utf8").length / 2);
@@ -64,6 +64,18 @@ describe.skipIf(process.platform === "win32")("listing the models of a CLI", () 
     withCli(`[ $n -gt 1 ] || exit 1; echo p/m`, async (detector) => {
       expect(await detector.models("opencode")).toEqual(["p/m"]);
     }));
+
+  test("one that a signal ended is tried once more too", () =>
+    withCli(`[ $n -gt 1 ] || kill -TERM $$; echo p/m`, async (detector) => {
+      expect(await detector.models("opencode")).toEqual(["p/m"]);
+    }));
+
+  test("Codex has listed when it answered, and has failed when it ended or refused without an answer", async () => {
+    const answer = `read a; echo '{"id":1,"result":{}}'; read b; read c; echo '{"id":2,"result":{"data":[{"id":"gpt-x"}]}}'; sleep 5`;
+    await withCli(answer, async (detector) => expect(await detector.models("codex")).toEqual(["gpt-x"]), "codex", "app-server");
+    for (const failure of ["exit 1", `read a; echo '{"id":1,"error":{"message":"no"}}'; sleep 5`])
+      await withCli(failure, async (detector) => expect(detector.models("codex")).rejects.toThrow("could not list its models"), "codex", "app-server");
+  });
 
   test("a CLI that keeps failing is an error with a reason, and the next look tries again", () =>
     withCli(`[ $n -gt 2 ] || exit 1; echo p/m`, async (detector) => {

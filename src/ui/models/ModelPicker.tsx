@@ -289,6 +289,11 @@ export function ModelPicker({
                     Loading models…
                   </p>
                 )}
+                {!cli.loading && cli.problem && (
+                  <p className="model-picker-empty" role="status">
+                    {cli.problem}
+                  </p>
+                )}
                 {filtered.map(({ provider, ids }) => (
                   <div key={provider} role="group" aria-label={provider} className="model-picker-section">
                     <div className="model-picker-group">{provider}</div>
@@ -308,11 +313,11 @@ export function ModelPicker({
                     ))}
                   </div>
                 ))}
-                {!cli.loading && !filtered.length && (
+                {!cli.loading && !filtered.length && (q || !cli.problem) && (
                   <p className="model-picker-empty" role="status">
                     {q
                       ? "No matching models."
-                      : cli.problem ?? "No list available. Use the CLI default or enter an ID in the agent menu."}
+                      : "No list available. Use the CLI default or enter an ID in the agent menu."}
                   </p>
                 )}
               </>

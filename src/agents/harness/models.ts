@@ -12,7 +12,7 @@ export function modelId(s: unknown): s is string {
 export async function discoverModels(id: string, launch: ResolvedLaunch, cwd: string, env: Record<string, string>) {
   const first = await listOnce(id, launch, cwd, env);
   // OpenCode gives up on its own start when the machine is busy. Once more is usually enough.
-  const listed = first.models.length || !first.exit ? first : await listOnce(id, launch, cwd, env);
+  const listed = first.models.length || first.exit === 0 ? first : await listOnce(id, launch, cwd, env);
   if (!listed.models.length && listed.exit !== 0) throw new Error("The CLI could not list its models. Refresh tries again.");
   return listed.models;
 }
@@ -29,7 +29,8 @@ async function listOnce(id: string, launch: ResolvedLaunch, cwd: string, env: Re
     finish = resolve;
   });
   let help = "",
-    pages = 0;
+    pages = 0,
+    answered = false;
   proc.subscribe((line) => {
     if (found.size >= 3000) return finish();
     if (openCode) {
@@ -41,7 +42,9 @@ async function listOnce(id: string, launch: ResolvedLaunch, cwd: string, env: Re
           proc.write({ method: "initialized", params: {} });
           proc.write({ id: 2, method: "model/list", params: { limit: 100 } });
         }
+        if (frame.id === 1 && frame.error) return finish();
         if (frame.id === 2) {
+          answered = Array.isArray(frame.result?.data);
           for (const item of frame.result?.data ?? []) {
             const model = item.model ?? item.id;
             if (!item.hidden && modelId(model)) found.add(model);
@@ -73,6 +76,6 @@ async function listOnce(id: string, launch: ResolvedLaunch, cwd: string, env: Re
     const choices = help.match(/--model\s+<[^>]+>[^]*?\(choices: ([^)]+)\)/)?.[1] ?? "";
     for (const token of choices.matchAll(/"([^"]+)"/g)) if (modelId(token[1])) found.add(token[1]);
   }
-  // Codex serves until it is stopped, so its answer is the list and not its exit.
-  return { models: [...found].sort(), exit: codex ? 0 : await proc.exited };
+  // Codex serves until it is stopped, so whether it answered counts and not how it ended.
+  return { models: [...found].sort(), exit: codex ? (answered ? 0 : 1) : await proc.exited };
 }

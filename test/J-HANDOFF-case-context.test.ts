@@ -173,6 +173,13 @@ describe("J-HANDOFF-case-context", () => {
       const { messages } = await app.state();
       expect(Object.values(messages).filter((m) => m.assignmentId === refused.id && m.sender.kind === "human").map((m) => m.delivery)).toEqual(["cancelled"]);
       expect((await waitForAssignment(app, "accepted", (a) => !!a.runId)).runId).toBeTruthy();
+      // The next request in the refused one's own conversation goes to the model without it.
+      const before = app.providerCalls.length;
+      await invoke(app, "expert.converse", { id: "again", requestId: "again", expertId: "builder", workspaceId: app.workspaceId, conversationId: refused.conversationId, message: "Look at the harbour." });
+      await waitForAssignment(app, "again", (a) => a.status === "reconciliation-required");
+      const sent = JSON.stringify(app.providerCalls.slice(before).map((call) => call.messages));
+      expect(sent).toContain("Look at the harbour.");
+      expect(sent).not.toContain("Explore.");
     });
   });
 });

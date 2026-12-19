@@ -24,7 +24,11 @@ const promptFor = (messages: Msg[], tools: Tool[]) =>
   ].join("\n\n");
 
 /** opencode tells the model which folder it was started in. A path in there means that path in the caller's own folder. */
-const callerPaths = (args: string) => args.replaceAll(CWD + "/", "").replaceAll(CWD, ".");
+const callerPaths = (input: object) =>
+  Object.fromEntries(Object.entries(input).map(([name, value]) => {
+    const inside = typeof value === "string" && /path|^(cwd|dir|folder|file)$/i.test(name) && (value === CWD || value.startsWith(CWD + "/"));
+    return [name, inside ? value.slice(CWD.length + 1) || "." : value];
+  }));
 
 async function ask(model: string, messages: Msg[], tools: Tool[]): Promise<Answer> {
   const p = Bun.spawn(["opencode", "run", "--standalone", "--format", "json", "-m", model], {
@@ -44,7 +48,7 @@ async function ask(model: string, messages: Msg[], tools: Tool[]): Promise<Answe
       const name = e.type === "tool_use" && e.part?.state?.status === "error" ? e.part.tool : undefined;
       if (tools.some((t) => t.function.name === name)) {
         p.kill(); // left running, the model would only try the refused call again
-        return { call: { name: name!, arguments: callerPaths(JSON.stringify(e.part!.state!.input ?? {})) } };
+        return { call: { name: name!, arguments: JSON.stringify(callerPaths(e.part!.state!.input ?? {})) } };
       }
     }
   }

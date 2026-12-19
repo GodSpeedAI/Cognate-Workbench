@@ -13,6 +13,8 @@ export async function seedBooks(store: DurableStore, owner: Owner, folder: strin
   const file = join(folder, source.name);
   if (!existsSync(file)) writeFileSync(file, source.body, { flag: "wx" });
   if (read(file) !== source.body) throw Error("The preview source has been edited. Keeping your file.");
-  for (const [name, raw] of [["Notebook", book], ["UX Atlas", read(atlas)]] as const)
-    if (!(await store.getRecord("cognate-composition-v1", notebookId(owner, name)))) await putNotebook(store, owner, name, raw, 0);
+  const missing = async (name: string) => !(await store.getRecord("cognate-composition-v1", notebookId(owner, name)));
+  if (await missing("Notebook")) await putNotebook(store, owner, "Notebook", book, 0);
+  // The atlas is what composition.mjs saved; without one the rest of the sample is still seeded.
+  if ((await missing("UX Atlas")) && existsSync(atlas)) await putNotebook(store, owner, "UX Atlas", read(atlas), 0);
 }

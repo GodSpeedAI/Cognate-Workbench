@@ -77,6 +77,7 @@ try {
     await waiting.getByRole("button", { name: "Approve", exact: true }).click();
     await page.getByText(asked.match(/apr-[\w-]+/)[0]).first().waitFor({ state: "hidden" });
   }
+  assert(changed, "the edit waited for the person");
   assert.equal(fs.readFileSync(path.join(SETTLED_DIR, "greeting.txt"), "utf8"), "Howdy from the ferry landing\n");
   for (const field of [/^final: ?true$/, /^proof exited: ?0$/]) await record.getByText(field).first().waitFor();
   await shot("settled");

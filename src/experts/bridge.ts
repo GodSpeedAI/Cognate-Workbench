@@ -142,7 +142,7 @@ export class ExpertCompletionBridge {
       const text=`The start was refused: ${reason}`;
       current.handoff={assignmentId:a.id,expertId:a.expertId,runId:"",disposition:"failed",output:text,artifacts:[],evidence:[],uncertainties:[],failures:[reason],followUp:[]};
       current.status="failed";
-      for(const m of Object.values(s.messages))if(m.assignmentId===a.id && m.delivery==="queued" && !m.targetAssignmentId)m.delivery="cancelled";
+      for(const m of Object.values(s.messages))if(m.assignmentId===a.id && m.delivery==="queued" && !m.targetAssignmentId)m.delivery=m.inboxStatus="cancelled";
       const c=s.conversations[current.conversationId]!;const id=`return:${a.id}:${a.attempt}`;
       s.messages[id]={id,conversationId:c.id,assignmentId:a.id,sender:{kind:"expert",id:a.expertId},recipientId:a.parentId ? s.assignments[a.parentId]!.expertId:"human",text,correlationId:`expert:${a.id}:${a.attempt}`,causationId:null,delivery:"delivered",replyTo:a.parentId};
       if(!c.messageIds.includes(id))c.messageIds.push(id);return {ok:true};

@@ -4498,7 +4498,9 @@ function AppShell() {
   // The agent chosen before a session exists (hero composer); bound when the first send creates it.
   const [pendingHarness, setPendingHarness] = useState<HarnessChoice>({ harnessId: null });
   const [agentBindError, setAgentBindError] = useState<string | undefined>(undefined);
+  const firstSend = useRef<{ workspaceId: string; requestId: string } | undefined>(undefined);
   const currentWorkspaceId = useCurrentWorkspaceId();
+  const workspacesKnown = useProjection("workspaces") !== undefined;
   // The open Case (if any) rides on each run so the agent gets the Case-scoped tools and mediation context.
   const activeCaseId = useProjection("cognitive")?.find((r) => r.key === "activeCase")?.value as string | undefined;
   // Usage pass U2: every General setting resolves from the durable `settings` row (one merged
@@ -5396,9 +5398,10 @@ function AppShell() {
         // (idempotent `session.create`), binds the parked task choice if any, and only then
         // starts the run — the same session.create the + button uses, so every conversation has
         // exactly one durable row and never a duplicate.
-        const requestId = crypto.randomUUID();
+        // Sending again after the chosen CLI could not be bound asks for the same session, not a second one.
+        if (firstSend.current?.workspaceId !== sendWorkspaceId) firstSend.current = { workspaceId: sendWorkspaceId, requestId: crypto.randomUUID() };
         try {
-          const created = (await client.invoke("session.create", { workspaceId: sendWorkspaceId, requestId } as never)) as { sessionId: string };
+          const created = (await client.invoke("session.create", firstSend.current as never)) as { sessionId: string };
           sessionId = created.sessionId;
         } catch (e) {
           // The turn still runs (the run itself records the session row); the visible draft-
@@ -5406,8 +5409,6 @@ function AppShell() {
           console.error("session.create (first send) failed", e);
           sessionId = crypto.randomUUID();
         }
-        setActiveSessionId(sessionId);
-        rememberSession(sendWorkspaceId, sessionId);
         if (pendingHarness.harnessId) {
           const choice = pendingHarness;
           try {
@@ -5418,9 +5419,14 @@ function AppShell() {
             setAgentBindError(capabilityErrorMessage(e));
             const draft = textDraftRef.current;
             draft.set([message, draft.get()].filter(Boolean).join("\n")); // nothing was sent, so the words go back
-            return; // Never fall through to a native model when CLI binding failed.
+            // Never fall through to a native model when CLI binding failed. The session is not opened either, so the
+            // chosen CLI, access mode and task are still there for the next send.
+            return;
           }
         }
+        firstSend.current = undefined;
+        setActiveSessionId(sessionId);
+        rememberSession(sendWorkspaceId, sessionId);
         if (pendingTaskId) {
           const taskId = pendingTaskId;
           setPendingTaskId(undefined);
@@ -6440,6 +6446,9 @@ function AppShell() {
             onFocus={setFocusSelection}
             onClose={() => setWorkbenchOpen(false)}
           />
+        ) : !currentWorkspaceId && !workspacesKnown ? (
+          // Until the list is here, nobody can say that there is no workspace.
+          <div className="term-empty" role="status"><p>Loading workspaces…</p></div>
         ) : !currentWorkspaceId ? (
           <WorkspaceChooser {...(modelConfig ? {} : { onConnectModel: () => openSettings("models", { edit: false }) })} />
         ) : compose && currentView==="conversation" && !pendingApproval && !planReviewContinuation && !governanceContinuation && !ambiguousContinuation ? (

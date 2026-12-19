@@ -22,7 +22,7 @@ try {
     app.runtime.store,
     { tenant: LOCAL_OPERATOR.tenant, operator: LOCAL_OPERATOR.actor.id, scope },
     folder,
-    resolve("../Horizon/.agents/reports/composition/native-atlas.json"),
+    resolve(process.argv[3] ?? join(root, "screenshots/native-atlas.json")),
   );
   const rows = async () => (await app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "sessions" })).rows;
   for (const [i, title] of [
