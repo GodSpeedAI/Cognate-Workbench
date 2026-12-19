@@ -1,13 +1,11 @@
 // Run against disposable seeded instances only. Uses a single-use test pairing terminal.
 import { chromium } from "playwright";
-import { execFileSync } from "node:child_process";
 import { strict as assert } from "node:assert";
 import fs from "node:fs";
-const home = process.env.TEST_PREVIEW,
-  out = process.env.EVIDENCE_DIR;
-assert(home?.endsWith("/highlight-test/cw-preview") && out);
+import { enter, sample } from "./journey-host.mjs";
+const out = process.env.EVIDENCE_DIR;
+assert(sample && out);
 fs.mkdirSync(out, { recursive: true });
-const sample = home + "/home/sample";
 assert(!fs.lstatSync(sample).isSymbolicLink());
 for (const [rel, body] of [
   ["docs/README.md", "Documentation\n"],
@@ -37,14 +35,8 @@ try {
     });
     page.on("pageerror", (e) => console.log(host, e.name, e.message.slice(0, 80)));
     try {
-      await page.goto(wb ? "http://127.0.0.1:3656" : "http://127.0.0.1:4654/desk");
+      await enter(page, host);
       if (!wb) {
-        const code = execFileSync("tmux", ["capture-pane", "-pt", "verify-cw-horizon", "-S", "-"], {
-          encoding: "utf8",
-        }).match(/[A-Z0-9]{4}-[A-Z0-9]{4}/)?.[0];
-        assert(code);
-        await page.locator("#pairing-code").fill(code);
-        await page.locator("#pairing-code").press("Enter");
         const mode = page.getByLabel("Composer mode", { exact: true });
         await mode.selectOption("find");
         assert.equal(await mode.inputValue(), "find");
@@ -55,8 +47,6 @@ try {
       await shot("start");
       await click("Freeform & Flow");
       await page.locator(".cw-board").waitFor();
-      const highlight = page.locator("article[data-kind=Highlight]");
-      await highlight.first().waitFor();
       const tab = (name) => page.getByRole("tab", { name, exact: true }).first();
       const viewer = page.locator(".source-reader:visible").first();
       await click("New");
@@ -148,6 +138,7 @@ try {
       await resize.press("ArrowLeft");
       await page.getByRole("searchbox", { name: "Find in file" }).fill("Cedar Lane");
       await click("Insert excerpt");
+      const highlight = page.locator("article[data-kind=Highlight]");
       const added = highlight.filter({ has: page.getByText("Cedar Lane", { exact: true }) }).last();
       await added.waitFor();
       await explorer.click();
@@ -187,7 +178,7 @@ try {
       await page.getByLabel("Close AGENTS.md", { exact: true }).click();
       if (!wb) {
         const name = "proof-" + Date.now() + ".md";
-        const path = home + "/home/sample/" + name;
+        const path = sample + "/" + name;
         await page.getByRole("treeitem").first().click({ button: "right" });
         await page
           .getByRole("menuitem", { name: /New File/i })
@@ -231,7 +222,7 @@ try {
         await menu("Delete").click();
         await page.getByRole("alertdialog").getByRole("button", { name: "Delete" }).click();
         await page.getByText("Deleted renamed-" + name).waitFor();
-        assert(!fs.existsSync(home + "/home/sample/renamed-" + name));
+        assert(!fs.existsSync(sample + "/renamed-" + name));
       }
       await page.emulateMedia({ colorScheme: "dark" });
       await page.waitForTimeout(450);

@@ -2,6 +2,7 @@
 import { chromium } from "playwright";
 import fs from "node:fs";
 import assert from "node:assert/strict";
+import { enter } from "./journey-host.mjs";
 const { ATLAS, HZ_TTY_LOG, SAMPLE_WORKSPACE, AXE_PATH } = process.env;
 assert(ATLAS && HZ_TTY_LOG && SAMPLE_WORKSPACE && AXE_PATH, "See composition test setup in scripts/composition.md");
 const out = process.env.EVIDENCE_DIR ?? "composition-evidence";
@@ -9,7 +10,7 @@ fs.mkdirSync(out, { recursive: true });
 const engine = await chromium.launch();
 const browser = await engine.newContext({ viewport: { width: 1400, height: 900 } });
 const start = performance.now();
-async function visit(path) {
+async function visit(app) {
   const page = await browser.newPage();
   page.setDefaultTimeout(8000);
   page.on("pageerror", (e) => {
@@ -22,35 +23,16 @@ async function visit(path) {
       sessionStorage.setItem(type, String(1+Number(sessionStorage.getItem(type))))
     },true)
   })
-  await page.goto("http://127.0.0.1:" + path);
-  if (path.endsWith("desk")) {
-    await page.locator("#pairing-code, .desk").first().waitFor();
-    if (await page.locator("#pairing-code").isVisible()) {
-      const code = /[A-Z0-9]{4}-[A-Z0-9]{4}/.exec(fs.readFileSync(HZ_TTY_LOG, "utf8"));
-      assert(code, "Run Horizon with a private terminal log");
-      await page.locator("input").first().fill(code[0]);
-      await page.locator("input").first().press("Enter");
-      await page.locator(".desk").waitFor();
-    }
-  }
+  await enter(page, app);
   return page;
 }
-const apps = [
-  ["wb", "3654"],
-  ["hz", "4651/desk"],
-];
+const apps = ["wb", "hz"];
 try {
-  for (const [app, path] of apps) {
-    const page = await visit(path);
+  for (const app of apps) {
+    const page = await visit(app);
     const btn = (name) => page.getByRole("button", { name, exact: true });
     const click = (name) => btn(name).first().click();
     try {
-      if (app === "wb") await page.locator(".cw-switch, input[placeholder='/path/to/project']").first().waitFor();
-
-      if (app === "wb" && (await page.getByPlaceholder("/path/to/project").isVisible())) {
-        await page.getByPlaceholder("/path/to/project").fill(SAMPLE_WORKSPACE);
-        await click("Choose workspace");
-      }
       await click("Freeform & Flow");
       const board = page.locator(".cw-board");
       await board.waitFor();
@@ -145,7 +127,7 @@ try {
     }
   }
   {
-    const page = await visit(apps[1][1]);
+    const page = await visit("hz");
     const btn = (name) => page.getByRole("button", { name, exact: true }).first();
     const click = (name) => btn(name).click();
     const grip = (n) => page.locator(".cw-grip").nth(n);
@@ -250,8 +232,8 @@ try {
       await page.screenshot({ path: out + "/atlas-err.png" });
     }
   }
-  for (const [app, path] of apps) {
-    const page = await visit(path);
+  for (const app of apps) {
+    const page = await visit(app);
     const btn = (name) => page.getByRole("button", { name, exact: true });
     const click = (name) => btn(name).first().click();
     try {
@@ -330,7 +312,7 @@ try {
 
   {
     const page = await engine.newPage({ viewport: { width: 1440, height: 960 } });
-    await page.goto("http://127.0.0.1:3654");
+    await enter(page, "wb");
     await page.getByRole("button", { name: "Freeform & Flow" }).click({ timeout: 5000 });
     const times = [];
     for (let i = 0; i < 50; i++) {

@@ -35,12 +35,51 @@ sed -e 's/^port = .*/port = 4651/' -e "s#^runtime_store = .*#runtime_store = \"$
 Once both local services are ready, run the following in the same shell. Start fresh homes for another run. Stop these development jobs after testing.
 
 ```bash
-(cd cognate-workbench && node scripts/composition.mjs)
+(cd cognate-workbench && JOURNEY_PARTIAL_STACK=1 node scripts/composition.mjs)
 ```
 
 The driver uses an ephemeral browser context and the same pairing form as a person. It verifies both shells, split editing, relaunch, a separate notebook, labeled links, file drops, opening the source, dark preference, System updates and a native Atlas route. Axe scans the dark composition region only. The last workload measures 50 authored notes and 40 links with one scripted pan. Timing includes browser automation overhead. No model is provisioned.
 
 The driver saves an editable native-atlas.json via **Keys → Download local copy**. Choose **Restore copy** and select this file to make a new local notebook. Use Fit all, Next stop, then Flow to follow the frame reference. This path accepts small self-contained snapshots. File references and attributed agent drafts are deliberately ineligible. Do not rely on a browser profile for backups.
+
+## The connected stack
+
+The journeys stop unless every part of Horizon's desk is connected. A run with parts switched off does not test the product. Set `JOURNEY_PARTIAL_STACK=1` only to look at the workspace alone.
+
+You need these released binaries on `PATH`, at the versions Horizon's CI pins: `sea-forge-server`, `realitytrace`, `domainforge`, `context-kernal` and `swe-seed`. Agent steps also need an attested bubblewrap. Use a setup of its own, never the one you work in:
+
+```bash
+umask 077
+export HORIZON_SETUPS_BASE="$HOME/.cache/godspeed/fs" HORIZON_SETUP=testing
+R="$HORIZON_SETUPS_BASE/testing"
+(cd Horizon && bun run scripts/setup-init.ts testing)
+```
+
+1. **Agent.** Start the free-model bridge: `BRIDGE_PORT=3199 BRIDGE_CWD="$R/empty" BRIDGE_MODEL=openrouter/nvidia/nemotron-3.5-lightning:free bun run scripts/opencode-bridge.ts`. It answers through your `opencode` CLI with every tool denied, refuses any model that is not free, and reads no key.
+2. **Shared cell.** In Horizon, start `bun run ignite --unisolated-development --cell "$R/cell" --workshop <path to this checkout>` once. It adds this product's rulebook to the cell, so one SEA-Forge decides for both, and writes the Workbench's settings to `$R/cell/workshop.json`.
+3. **Workbench.** Start it with the environment `bun run scripts/setup-env.ts testing --service workbench` prints (run in Horizon), plus `COGNATE_PROOF_SOURCE=swe_seed`, `SXR_BIN` (the `realitytrace` binary) and `COGNATE_LINUX_CONTAINMENT_CONFIG` (the bubblewrap attestation). **Settings > Governance & evidence** must then say that SEA-Forge decides and that only SWE_SEED contracts count as proof. In Settings > Providers add a custom OpenAI-compatible provider at `http://127.0.0.1:3199/v1`. In Settings > Governance & evidence press **Connect Horizon**.
+4. **Reference library.** Run `context-kernal migrate`, start `context-kernal serve`, and send it `tools/call` `ingest_source` for a folder of documents, with both the source and the corpus named `godspeed-docs`. Then add this to `$R/horizon.toml`:
+
+   ```toml
+   [context_kernel]
+   command = ["context-kernal", "serve", "--database", "<R>/library.db", "--data-dir", "<R>/library-data"]
+   corpus_id = "godspeed-docs"
+   ```
+
+5. **Records.** Remove the `personal` record source from `$R/horizon.toml`. It reads your own record.
+6. **Horizon.** Start the command of step 2 again with the environment for `--service horizon`, keeping its terminal output in a private log. Run `bun run scripts/seed.ts`, then start Horizon again so it reads the agent, workspace and approved task the seed recorded. The seed also declares a SWE_SEED contract for the demo workspace, which settles the agent's work.
+
+Restart Horizon before each journey, because a pairing code works once. Then run, with `WB_PORT`, `HZ_PORT`, `HZ_TTY_LOG`, `SAMPLE_WORKSPACE` and `EVIDENCE_DIR` set:
+
+| Journey | What it covers |
+| --- | --- |
+| `check-connected.mjs` | Cases, records, a library answer with citations, a step given to a real agent, and the desk's recorded refusal to finish that step itself |
+| `check-settled.mjs` | An agent's change in a contained workspace: proposed, approved by a person, proved by a SWE_SEED contract and settled by SEA-Forge |
+| `composition.mjs` | Freeform and Flow, saving, restoring, the atlas route and the 50-note workload |
+| `check-highlights.mjs` | Source excerpts |
+| `check-explorer.mjs` | The Explorer and the editable Viewer |
+| `check-branches.mjs` | Relationships, naming and deletion |
+| `check-picker.mjs` | Model discovery, and with `TEST_FREE_OPENROUTER=1` a real OpenCode answer |
 
 ## Optional live text proposal
 

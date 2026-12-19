@@ -1,0 +1,83 @@
+// Test bridge: an OpenAI-compatible chat endpoint on loopback that answers through the local `opencode` CLI.
+// Workbench experts need an HTTP model route; the CLI holds its own sign-in, so no key is read or stored here.
+// Only free models are served. opencode gets no tools and an empty folder: when the model calls one of the caller's
+// tools, opencode refuses it, and the refused call goes back to the caller, the only one that may carry it out.
+import { mkdirSync } from "node:fs";
+const PORT = Number(process.env.BRIDGE_PORT ?? 3199);
+const CWD = process.env.BRIDGE_CWD!;
+mkdirSync(CWD, { recursive: true });
+const isFree = (m: string) => /^opencode\/[\w.-]+-free$/.test(m) || /^openrouter\/[\w./-]+:free$/.test(m) || m === "openrouter/openrouter/free";
+const deny = JSON.stringify({ permission: { "*": "deny" }, agent: { build: { permission: { "*": "deny" } } } });
+
+type Call = { function: { name: string; arguments: string } };
+type Msg = { role: string; content?: unknown; tool_calls?: Call[] };
+type Tool = { function: { name: string; description?: string; parameters?: unknown } };
+type Answer = { text: string } | { call: Call["function"] };
+const textOf = (c: unknown): string =>
+  typeof c === "string" ? c : Array.isArray(c) ? c.map((p) => (p as { text?: string }).text ?? "").join("") : c == null ? "" : JSON.stringify(c);
+const shown = (m: Msg) => `[${m.role}]\n${[textOf(m.content), ...(m.tool_calls ?? []).map((c) => `called ${c.function.name} ${c.function.arguments}`)].filter(Boolean).join("\n")}`;
+const promptFor = (messages: Msg[], tools: Tool[]) =>
+  [
+    ...(tools.length ? ["Your tools. Call one at a time. They work in a folder of their own, not the one you were started in: give paths relative to it.\n" + tools.map((t) => JSON.stringify(t.function)).join("\n")] : []),
+    ...messages.map(shown),
+    tools.length ? "Call the next tool. If the [tool] results above show that the work is finished, answer in plain text instead." : "Answer the last user message directly in plain text. You have no tools.",
+  ].join("\n\n");
+
+async function ask(model: string, messages: Msg[], tools: Tool[]): Promise<Answer> {
+  const p = Bun.spawn(["opencode", "run", "--standalone", "--format", "json", "-m", model, promptFor(messages, tools)], {
+    cwd: CWD, stdin: "ignore", stdout: "pipe", stderr: "pipe", env: { ...process.env, PWD: CWD, OPENCODE_CONFIG_CONTENT: deny }, timeout: 60_000,
+  });
+  const err = new Response(p.stderr).text();
+  const decoder = new TextDecoder();
+  let text = "", pending = "", last = "";
+  for await (const part of p.stdout) {
+    const lines = (pending + decoder.decode(part, { stream: true })).split("\n");
+    pending = lines.pop()!;
+    for (const line of lines.filter((l) => l.startsWith("{"))) {
+      last = line;
+      const e = JSON.parse(line) as { type?: string; part?: { text?: string; tool?: string; state?: { status?: string; input?: unknown } } };
+      if (e.type === "text" && e.part?.text) text += e.part.text;
+      const name = e.type === "tool_use" && e.part?.state?.status === "error" ? e.part.tool : undefined;
+      if (tools.some((t) => t.function.name === name)) {
+        p.kill(); // left running, the model would only try the refused call again
+        return { call: { name: name!, arguments: JSON.stringify(e.part!.state!.input ?? {}) } };
+      }
+    }
+  }
+  const code = await p.exited;
+  if (code !== 0 || !text.trim()) throw new Error(`opencode exit ${code}: ${((await err) || last).slice(-300)}`);
+  return { text: text.trim() };
+}
+
+Bun.serve({
+  hostname: "127.0.0.1", port: PORT, idleTimeout: 200,
+  async fetch(req) {
+    const path = new URL(req.url).pathname;
+    if (path === "/health") return Response.json({ ok: true });
+    if (path.endsWith("/models")) return Response.json({ object: "list", data: [{ id: process.env.BRIDGE_MODEL, object: "model" }] });
+    if (!path.endsWith("/chat/completions") || req.method !== "POST") return new Response(null, { status: 404 });
+    const body = (await req.json()) as { model: string; messages: Msg[]; tools?: Tool[]; stream?: boolean };
+    if (!isFree(body.model)) return Response.json({ error: { message: `refused: ${body.model} is not a free model` } }, { status: 403 });
+    const started = Date.now();
+    try {
+      const once = () => ask(body.model, body.messages, body.tools ?? []);
+      const answer = await once().catch((e: Error) => (console.error(new Date().toISOString(), body.model, "again after:", e.message), once())); // a free route stalls now and then
+      console.log(new Date().toISOString(), body.model, "messages", body.messages.length, "call" in answer ? `call ${answer.call.name}` : `chars ${answer.text.length}`, "ms", Date.now() - started);
+      const message = { role: "assistant", ...("call" in answer ? { content: null, tool_calls: [{ index: 0, id: "call-" + started, type: "function", function: answer.call }] } : { content: answer.text }) };
+      const finish_reason = "call" in answer ? "tool_calls" : "stop";
+      const base = { id: "oc-" + started, created: Math.floor(started / 1000), model: body.model };
+      const size = (s: string) => Math.ceil(s.length / 4);
+      const prompt_tokens = body.messages.reduce((n, m) => n + size(textOf(m.content)), 0), completion_tokens = size(JSON.stringify(answer));
+      const usage = { prompt_tokens, completion_tokens, total_tokens: prompt_tokens + completion_tokens };
+      if (!body.stream) return Response.json({ ...base, object: "chat.completion", choices: [{ index: 0, message, finish_reason }], usage });
+      const chunk = (x: object) => `data: ${JSON.stringify({ ...base, object: "chat.completion.chunk", ...x })}\n\n`;
+      return new Response(
+        chunk({ choices: [{ index: 0, delta: message, finish_reason: null }] }) + chunk({ choices: [{ index: 0, delta: {}, finish_reason }], usage }) + "data: [DONE]\n\n",
+        { headers: { "content-type": "text/event-stream" } });
+    } catch (e) {
+      console.error(new Date().toISOString(), body.model, (e as Error).message);
+      return Response.json({ error: { message: (e as Error).message } }, { status: 502 });
+    }
+  },
+});
+console.log("opencode bridge on", PORT);

@@ -1,6 +1,7 @@
 // Run only against the disposable profiles in scripts/composition.md.
 import { chromium } from "playwright";
 import fs from "node:fs";
+import { enter } from "./journey-host.mjs";
 import assert from "node:assert/strict";
 const { HZ_TTY_LOG, SAMPLE_WORKSPACE, EVIDENCE_DIR } = process.env;
 assert(HZ_TTY_LOG && SAMPLE_WORKSPACE && EVIDENCE_DIR);
@@ -13,23 +14,7 @@ try {
     page.on("pageerror", (e) => console.log(e.message.slice(0, 80)));
     const button = (name) => page.getByRole("button", { name, exact: true }).first();
     const click = (name) => button(name).click();
-    await page.goto(
-      "http://127.0.0.1:" + (app === "wb" ? process.env.WB_PORT || "3654" : (process.env.HZ_PORT || "4651") + "/desk"),
-    );
-    if (app === "hz") {
-      await page.locator("#pairing-code").waitFor();
-      await page
-        .locator("input")
-        .first()
-        .fill(/[A-Z0-9]{4}-[A-Z0-9]{4}/.exec(fs.readFileSync(HZ_TTY_LOG, "utf8"))[0]);
-      await page.locator("input").first().press("Enter");
-    } else {
-      await page.locator(".cw-switch, input[placeholder='/path/to/project']").first().waitFor();
-      if (await page.getByPlaceholder("/path/to/project").isVisible()) {
-        await page.getByPlaceholder("/path/to/project").fill(SAMPLE_WORKSPACE);
-        await click("Choose workspace");
-      }
-    }
+    await enter(page, app);
     await click("Freeform & Flow");
     const board = page.locator(".cw-board").first();
     await board.waitFor();

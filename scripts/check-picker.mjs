@@ -1,12 +1,13 @@
 import { chromium } from "playwright";
 import { strict as assert } from "node:assert";
+import { enter } from "./journey-host.mjs";
 const browser = await chromium.launch();
 const page = await browser.newPage({ viewport: { width: 1366, height: 850 } });
 page.setDefaultTimeout(12000);
 const shot = (name) => page.screenshot({ path: process.env.EVIDENCE_DIR + "/picker-" + name + ".png" });
 try {
-  await page.goto("http://127.0.0.1:3656");
-  await page.getByRole("button", { name: "Choose model or CLI agent" }).first().click();
+  await enter(page, "wb");
+  await page.locator(".model-chip").first().click();
   await page.getByRole("option", { name: /OpenCode/i }).click();
   const search = page.getByRole("searchbox", { name: "Search models" });
   await search.waitFor();
