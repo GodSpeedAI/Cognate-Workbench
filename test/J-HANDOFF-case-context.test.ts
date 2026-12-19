@@ -169,6 +169,9 @@ describe("J-HANDOFF-case-context", () => {
       const refused = await waitForAssignment(app, "refused", (a) => a.status === "failed");
       expect(refused.runId).toBeNull();
       expect(refused.handoff?.failures).toEqual(["admission_binding_missing: refused here"]);
+      // Its message is no longer waiting, so a later start does not take it along.
+      const { messages } = await app.state();
+      expect(Object.values(messages).filter((m) => m.assignmentId === refused.id && m.sender.kind === "human").map((m) => m.delivery)).toEqual(["cancelled"]);
       expect((await waitForAssignment(app, "accepted", (a) => !!a.runId)).runId).toBeTruthy();
     });
   });

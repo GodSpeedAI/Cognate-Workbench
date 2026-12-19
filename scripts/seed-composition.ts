@@ -2,6 +2,7 @@
 import { bootApp, inv, LOCAL_OPERATOR, waitUntil } from "../test/wb-helpers.ts";
 import { join, resolve } from "node:path";
 import { existsSync } from "node:fs";
+import { seedBooks } from "./seed-notebooks.ts";
 
 const root = resolve(process.argv[2] ?? "");
 const home = join(root, "workbench");
@@ -12,7 +13,6 @@ if (
   process.env.COGNATE_PG0_OPT_IN === "1"
 )
   throw Error("Use an existing SQLite cw-preview home");
-const { seedBooks } = await import(resolve("../cognate/packages/ui-astryx/scripts/seed-notebooks.ts"));
 const { app, client } = await bootApp(home);
 try {
   const folder = join(root, "home/sample");

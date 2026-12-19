@@ -24,8 +24,9 @@ const promptFor = (messages: Msg[], tools: Tool[]) =>
   ].join("\n\n");
 
 async function ask(model: string, messages: Msg[], tools: Tool[]): Promise<Answer> {
-  const p = Bun.spawn(["opencode", "run", "--standalone", "--format", "json", "-m", model, promptFor(messages, tools)], {
-    cwd: CWD, stdin: "ignore", stdout: "pipe", stderr: "pipe", env: { ...process.env, PWD: CWD, OPENCODE_CONFIG_CONTENT: deny }, timeout: 60_000,
+  const p = Bun.spawn(["opencode", "run", "--standalone", "--format", "json", "-m", model], {
+    // The conversation goes in on stdin: one argument cannot hold a long one.
+    cwd: CWD, stdin: new Blob([promptFor(messages, tools)]), stdout: "pipe", stderr: "pipe", env: { ...process.env, PWD: CWD, OPENCODE_CONFIG_CONTENT: deny }, timeout: 60_000,
   });
   const err = new Response(p.stderr).text();
   const decoder = new TextDecoder();

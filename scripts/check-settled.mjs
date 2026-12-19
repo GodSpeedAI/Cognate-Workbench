@@ -59,16 +59,24 @@ try {
   await box.fill("Change the word Hello to Howdy in the file greeting.txt, using your edit tool. Change nothing else. Then say it is done.");
   await box.press("Enter");
   const waiting = page.getByRole("region", { name: "Action awaiting SEA-Forge approval" });
-  await waiting.waitFor({ timeout: 180000 });
-  assert.match(fs.readFileSync(path.join(SETTLED_DIR, "greeting.txt"), "utf8"), /^Hello/);
-  await shot("waiting");
-  await waiting.getByRole("button", { name: "Approve", exact: true }).click();
-
-  // SEA-Forge settles the change on RealityTrace's record of the contract's own check.
-  await page.getByText(/settlement · settled/).first().waitFor({ timeout: 240000 });
+  // SEA-Forge settles the change on RealityTrace's record of the contract's own check. The model may look around first, and
+  // the person answers each of its requests until the edit itself is settled.
+  const record = page.locator("div, section, article").filter({ hasText: /capability: ?tool\.edit/ }).filter({ hasText: /final: ?/ }).last();
+  const settled = record.getByText(/^status: ?settled$/);
+  for (let request = 0; !(await settled.isVisible()); request++) {
+    assert(request < 6, "the model asked for six things and edited nothing");
+    await waiting.or(settled).first().waitFor({ timeout: 180000 });
+    if (!(await waiting.isVisible())) continue;
+    const asked = await waiting.innerText();
+    if (/tool\.edit/.test(asked)) {
+      assert.match(fs.readFileSync(path.join(SETTLED_DIR, "greeting.txt"), "utf8"), /^Hello/);
+      await shot("waiting");
+    }
+    await waiting.getByRole("button", { name: "Approve", exact: true }).click();
+    await page.getByText(asked.match(/apr-[\w-]+/)[0]).first().waitFor({ state: "hidden" });
+  }
   assert.equal(fs.readFileSync(path.join(SETTLED_DIR, "greeting.txt"), "utf8"), "Howdy from the ferry landing\n");
-  const record = await page.getByText(/capability: ?tool\.edit/).first().innerText();
-  assert.match(record.replace(/\s+/g, " "), /status: ?settled.*final: ?true.*proof exited: ?0/);
+  for (const field of [/^final: ?true$/, /^proof exited: ?0$/]) await record.getByText(field).first().waitFor();
   await shot("settled");
   console.log("settled journey passed");
 } catch (e) {

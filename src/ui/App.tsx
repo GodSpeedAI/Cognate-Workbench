@@ -193,6 +193,8 @@ interface ChatMessage {
   readonly at?: string;
   /** Durable event ids of the run this message belongs to (from history), so a `#sessions/<id>/<eventId>` link can find it. */
   readonly eventIds?: readonly string[];
+  /** The run a live answer came from; history gives its event ids instead. */
+  readonly runId?: string;
   /** This message's own durable position (from `session.history`'s per-message anchor): the
    *  chronology anchor for governed interleaving, independent of retained conversation records. */
   readonly position?: number;
@@ -4558,8 +4560,9 @@ function AppShell() {
     setSettingsSection(undefined);
     setSettingsWizard(undefined);
   }, []);
-  const [pickerRequest, setPickerRequest] = useState(false);
-  const clearPickerRequest = useCallback(() => setPickerRequest(false), []);
+  /** Opens the model picker: whichever one is shown, or only the one of the agent named, once the session is bound to it. */
+  const [pickerRequest, setPickerRequest] = useState<true | { readonly agent: string } | undefined>(undefined);
+  const clearPickerRequest = useCallback(() => setPickerRequest(undefined), []);
   const [paletteOpen, setPaletteOpen] = useState(false);
   // Usage pass U2: per-session access mode (the composer dropdown) — an override map keyed by
   // session id, seeded from the settings default for new sessions (`pendingAccessMode` carries a
@@ -4999,6 +5002,7 @@ function AppShell() {
     async (sessionId: string) => {
       openingSessionRef.current = sessionId;
       setActiveSessionId(sessionId);
+      composing(false);
       // PR69: Why lookup state is scoped to its originating session — never leak across sessions.
       pinnedLookupRef.current = undefined;
       setPinnedEvidence(undefined);
@@ -5114,6 +5118,7 @@ function AppShell() {
   const startNewSession = useCallback(
     async (workspaceId: string) => {
       if (newSessionPending) return;
+      composing(false);
       // An empty draft (no prompt yet) elsewhere in the list already is "a new session": take the person to it
       // instead of stacking identical untitled rows. (Pressing + while already on one still starts a fresh one.)
       const emptyDraft = sessions.find((row) => row.workspaceId === workspaceId && row.lastStatus === "draft" && row.archived !== true && row.id !== activeSessionId);
@@ -5411,6 +5416,8 @@ function AppShell() {
             setPendingHarness({ harnessId: null });
           } catch (e) {
             setAgentBindError(capabilityErrorMessage(e));
+            const draft = textDraftRef.current;
+            draft.set([message, draft.get()].filter(Boolean).join("\n")); // nothing was sent, so the words go back
             return; // Never fall through to a native model when CLI binding failed.
           }
         }
@@ -5626,7 +5633,7 @@ function AppShell() {
         if (result?.file_path) byPath.set(result.file_path, result);
       }
       const editSummaries = [...byPath.values()];
-      setTranscript((prev) => [...prev, { role: "assistant", content: streaming.text, at, tookMs, editSummary, ...(editSummaries.length > 0 ? { editSummaries } : {}), stepCount: toolEntries.length + 1, steps: toolEntries }]);
+      setTranscript((prev) => [...prev, { role: "assistant", content: streaming.text, at, ...(activeRunId ? { runId: activeRunId } : {}), tookMs, editSummary, ...(editSummaries.length > 0 ? { editSummaries } : {}), stepCount: toolEntries.length + 1, steps: toolEntries }]);
       setActiveRunId(undefined);
     } else if (streaming.status === "cancelled") {
       // T11 (J-H-cancellation): the partial streamed text is kept, not discarded, with a "Stopped"
@@ -5692,6 +5699,8 @@ function AppShell() {
   const [excerpt,showExcerpt] = useState<import("./inspector/FilesTab.tsx").FileSelection & {workspaceId:string;consume:()=>void}>();
   const [fileRequest, requestFile] = useState<{workspaceId:string,path:string,resource?:import("@godspeedai/cognate-ui-astryx/composition").ViewerRequest["resource"],passage?:import("@godspeedai/cognate-ui-astryx/composition").Passage|undefined}>()
   const textDraft = useMemo(composerText, [currentWorkspaceId, activeSessionId]);
+  const textDraftRef = useRef(textDraft);
+  textDraftRef.current = textDraft;
   const discussSource = (text: string) => {
     textDraft.set([textDraft.get(), text].filter(Boolean).join("\n"));
     setComposerFocusToken(n => n + 1);
@@ -5813,16 +5822,16 @@ function AppShell() {
         label:h.label, select:()=>{
           const mode=defaultModeFor(h);
           changeAgent({harnessId:h.id,...(mode ? {permissionMode:mode}:{})});
-          setPickerRequest(true);
+          setPickerRequest({ agent: h.id });
         }
       }))}
-      openRequest={pickerRequest}
+      openRequest={pickerRequest === true}
       onOpened={clearPickerRequest}
       onManage={() => openSettings("models")}
     />
   );
   const modelPicker = cliInfo
-    ? <CliModelPicker requested={pickerRequest} ack={clearPickerRequest} manage={()=>openSettings("models")} key={cliInfo.id} choice={agentChoice} info={cliInfo} change={changeAgent} locked={agentLocked} />
+    ? <CliModelPicker requested={pickerRequest === true || pickerRequest?.agent === cliInfo.id} ack={clearPickerRequest} manage={()=>openSettings("models")} key={cliInfo.id} choice={agentChoice} info={cliInfo} change={changeAgent} locked={agentLocked} />
     : nativePicker;
   // The window title is the shell's one sanctioned web→shell cue (desktop-native-completion
   // B3): states and counts only, never session content. Precedence (approval →
@@ -5879,6 +5888,35 @@ function AppShell() {
       onClearFocus={() => setFocusSelection(undefined)}
     />
   ) : undefined;
+
+  /** One composer for a conversation, below its transcript or below the canvas. */
+  const conversationComposer = (
+    <Composer
+      textDraft={textDraft}
+      disabled={composerDisabled}
+      sending={streaming.status === "streaming"}
+      modelLabel={modelLabel}
+      {...(modelPicker ? { modelControl: modelPicker } : {})}
+      planMode={Boolean(planState?.on)}
+      onSend={send}
+      onStop={stop}
+      onTogglePlanMode={togglePlanMode}
+      turns={sessionTurns}
+      steps={sessionSteps}
+      accessMode={effectiveAccessMode}
+      onAccessModeChange={changeAccessMode}
+      sendBehavior={settings.sendBehavior}
+      onBusySubmit={busySubmit}
+      queued={queuedMessages}
+      onCancelQueued={cancelQueued}
+      onSteerQueued={steerQueued}
+      focusToken={composerFocusToken}
+      {...(contextBar ? { contextBar } : {})}
+      {...(scopedPinnedEvidence ? { pinnedEvidence: scopedPinnedEvidence } : {})}
+      onRemovePinnedEvidence={() => { pinnedLookupRef.current = undefined; setPinnedEvidence(undefined); setWhyAlert(undefined); }}
+      {...(whyAlert ? { whyAlert } : {})}
+    />
+  );
 
   return (
     <div className="app-shell" data-theme={theme}>
@@ -6411,17 +6449,14 @@ function AppShell() {
               if(path && (!passage?.source.rootId || passage.source.rootId===currentWorkspaceId))setFocusSelection({kind:"file",id:path,label:path,workspaceId:currentWorkspaceId});
               inspector.openInspector("files");requestFile({workspaceId:currentWorkspaceId,path,passage});
             }} fileSelection={excerpt?.workspaceId===currentWorkspaceId?excerpt:undefined} endpoint={{url:prefixedPath("/notebooks")+"?workspace="+encodeURIComponent(currentWorkspaceId),token:bootToken()}} scope={"workbench:"+currentWorkspaceId}
-              proposals={transcript.flatMap(m=>m.role==="assistant"&&!m.failed&&m.eventIds?.length?[{source:m.eventIds.join(", "),text:m.content}]:[]).reverse()}
+              proposals={transcript.flatMap(m=>{const source=m.eventIds?.join(", ") || m.runId;return m.role==="assistant"&&!m.failed&&source?[{source,text:m.content}]:[]}).reverse()}
               sources={governedItems.flatMap(item=>item.kind==="record"?[]:[{
                 id:"surface:"+item.envelope.surfaceId,label:item.kind+" "+item.envelope.surfaceId,
                 view:<SharedSurface surface={item.envelope} projection={item.projection} loadDetail={loadSurfaceDetail} onWhy={askWhy}/>
               }])}
               openFile={(path,resource)=>{if(!resource || resource.rootId===currentWorkspaceId)setFocusSelection({kind:"file",id:path,label:path,workspaceId:currentWorkspaceId});inspector.openInspector("files");requestFile({workspaceId:currentWorkspaceId,path,resource})}}
               onDiscuss={discussSource} />
-            <Composer key={currentWorkspaceId} onBusySubmit={busySubmit} textDraft={textDraft} focusToken={composerFocusToken} disabled={composerDisabled} sending={streaming.status==="streaming"} modelLabel={modelLabel} modelControl={modelPicker}
-              planMode={Boolean(planState?.on)} onSend={send} onStop={stop} onTogglePlanMode={togglePlanMode}
-              accessMode={effectiveAccessMode} onAccessModeChange={changeAccessMode} sendBehavior={settings.sendBehavior}
-              {...(contextBar?{contextBar}:{})} />
+            {conversationComposer}
           </>
         ) : showHero ? (
           <>
@@ -6531,31 +6566,7 @@ function AppShell() {
                 onDecide={decidePlanReview}
               />
             ) : (
-              <Composer
-                textDraft={textDraft}
-                disabled={composerDisabled}
-                sending={streaming.status === "streaming"}
-                modelLabel={modelLabel}
-                {...(modelPicker ? { modelControl: modelPicker } : {})}
-                planMode={Boolean(planState?.on)}
-                onSend={send}
-                onStop={stop}
-                onTogglePlanMode={togglePlanMode}
-                turns={sessionTurns}
-                steps={sessionSteps}
-                accessMode={effectiveAccessMode}
-                onAccessModeChange={changeAccessMode}
-                sendBehavior={settings.sendBehavior}
-                onBusySubmit={busySubmit}
-                queued={queuedMessages}
-                onCancelQueued={cancelQueued}
-                onSteerQueued={steerQueued}
-                focusToken={composerFocusToken}
-                {...(contextBar ? { contextBar } : {})}
-                {...(scopedPinnedEvidence ? { pinnedEvidence: scopedPinnedEvidence } : {})}
-                onRemovePinnedEvidence={() => { pinnedLookupRef.current = undefined; setPinnedEvidence(undefined); setWhyAlert(undefined); }}
-                {...(whyAlert ? { whyAlert } : {})}
-              />
+              conversationComposer
             )}
           </>
         )}

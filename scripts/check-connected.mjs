@@ -69,7 +69,12 @@ try {
   await enter(page, "wb");
   await page.getByRole("button", { name: "Experts & Teams" }).first().click();
   await page.getByText("Horizon demo helper").first().click();
-  await page.getByText(step.slice(0, 40)).first().waitFor({ timeout: 60000 });
+  const assignment = page.locator("li[id^=assignment-]").filter({ hasText: step }).first();
+  await assignment.getByText("Handoff and evidence").click({ timeout: 60000 });
+  const answer = await assignment.locator("details[open] > p").first().innerText();
+  assert(answer.length > 40 && !/No output returned|The start was refused/.test(answer), "the agent returned an answer");
+  await assignment.getByText("Returned artifacts, failures and follow-up").click();
+  await assignment.getByText(/^Disposition result/).waitFor();
   await shot("expert");
   console.log("connected journey passed");
 } catch (e) {

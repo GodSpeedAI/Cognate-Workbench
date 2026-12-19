@@ -338,7 +338,7 @@ export function ModelPicker({
                   </div>
                 )}
                 {groups.map(({ provider: p, models, cat }) => {
-                  if (q && !models.length && cat?.state !== "loading") return null;
+                  if (q && !models.length && cat?.state !== "loading" && cat?.state !== "failed") return null;
                   const usable = p.keyless || p.hasKey;
                   return (
                     <div

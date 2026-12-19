@@ -2,7 +2,7 @@
 // ExplorerPane. Preserves operator-only read-only workspace browsing (`workspace.files.list` /
 // `workspace.file.read`), execution-world identity (local, contained, SSH, WSL), Freeform & Flow
 // excerpt anchoring, and browser-authorized local device editing (`useDeviceFiles`).
-import { useMemo } from "react";
+import { useMemo, useRef } from "react";
 import { FolderIcon } from "../icons.tsx";
 import { InspectorEmpty, InspectorTab, useInspector } from "../shell/Inspector.tsx";
 import { useDeviceFiles, type FileSelection, type Passage } from "@godspeedai/cognate-ui-astryx/composition";
@@ -101,14 +101,20 @@ export function FilesTab({
     [invoke],
   );
 
+  // The Explorer opens each request object once, so one request keeps one object, also when its workspace is left and reopened.
+  const requests = useRef(new WeakMap<object, ExplorerOpenRequest>());
   const openRequest = useMemo<ExplorerOpenRequest | undefined>(() => {
     if (!fileRequest || fileRequest.workspaceId !== workspaceId) return undefined;
-    return {
+    const known = requests.current.get(fileRequest);
+    if (known) return known;
+    const request: ExplorerOpenRequest = {
       rootId: fileRequest.resource?.rootId ?? fileRequest.passage?.source.rootId ?? fileRequest.workspaceId,
       environmentId: fileRequest.resource?.environmentId ?? fileRequest.passage?.source.environmentId ?? envId,
       path: fileRequest.path,
       passage: fileRequest.passage,
     };
+    requests.current.set(fileRequest, request);
+    return request;
   }, [fileRequest, workspaceId, envId]);
 
   return (

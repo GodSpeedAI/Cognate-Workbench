@@ -285,7 +285,7 @@ export function Inspector({ sidebarWidth }: { readonly sidebarWidth: number }) {
   if (!open) return null;
   return (
     <>
-      {overlay && <div className="inspector-scrim" onClick={closeInspector} aria-hidden="true" />}
+      {overlay && !expanded && <div className="inspector-scrim" onClick={closeInspector} aria-hidden="true" />}
       <aside
         ref={asideRef}
         id="inspector"
@@ -293,7 +293,7 @@ export function Inspector({ sidebarWidth }: { readonly sidebarWidth: number }) {
         aria-label="Inspector"
         style={{ width: expanded ? "100%" : overlay && !fullscreen ? `${shown}px` : fullscreen ? "100%" : `${shown}px` }}
       >
-        {!overlay && (
+        {!overlay && !expanded && (
           <ResizeHandle
             edge="left"
             label="Resize inspector"
