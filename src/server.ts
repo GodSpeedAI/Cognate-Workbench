@@ -2,6 +2,7 @@ import { serveNotebooks } from "@godspeedai/cognate-ui-astryx/notebooks";
 // Single Bun process: runtime + Connect RuntimeService + bundled React UI + CSS.
 // See docs/explanation/why-single-bun-process.md for why this is a hand-composed
 // `createRuntime` rather than `createHarness`.
+import { FONT_CSS, FONT_FILES } from "./ui/fonts.ts";
 import { bundleBrowser } from "./ui/bundle.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -1207,14 +1208,6 @@ if (shellKind === "chromium-app") {
 
 const root = document.getElementById("root");
 
-// T8: the optional Google Fonts stylesheet loads from here — dynamically appended, so a slow
-// or held font response never blocks DOMContentLoaded or the local app's bootstrap, and the
-// document itself carries no inline event handler (the CSP forbids it).
-const fonts = document.createElement("link");
-fonts.rel = "stylesheet";
-fonts.href = "https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap";
-document.head.append(fonts);
-
 if (root) {
   createRoot(root).render(createElement(CognateProvider, { client }, createElement(App)));
 }
@@ -1228,8 +1221,6 @@ export function indexHtml(publicBasePath: string = ""): string {
 <head>
 <meta charset="utf-8" />
 <title>Cognate Workbench</title>
-<link rel="preconnect" href="https://fonts.googleapis.com" />
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link rel="stylesheet" href="${publicBasePath}/astryx.css" />
 <link rel="stylesheet" href="${publicBasePath}/theme.css" />
 <link rel="stylesheet" href="${publicBasePath}/app.css" />
@@ -2226,7 +2217,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   for (const file of [appCssPath, xtermCssPath, ...WORKBENCH_CSS.map((n) => resourcePath("src", "ui", "workbench", `${n}.css`)), resourcePath("src", "ui", "experts", "experts.css"), resourcePath("src", "ui", "inspector", "inspector.css")]) {
     if (existsSync(file)) cssParts.push(await Bun.file(file).text());
   }
-  const appCss = cobaltCss + compositionCss + explorerCss + cssParts.join("\n");
+  const appCss = FONT_CSS + cobaltCss + compositionCss + explorerCss + cssParts.join("\n");
   // #141 S6: the MobileRemote phone listener and its `/remote/*` desktop control routes are
   // retired. Phone access arrives only as ordinary Workbench browser sessions through
   // Horizon's authenticated `/workbench` proxy (operator-role); there is no WB-side phone
@@ -2326,13 +2317,15 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       if (url.pathname === "/astryx.css" && cssPaths[0]) return new Response(Bun.file(cssPaths[0]), { headers: hardened() });
       if (url.pathname === "/theme.css" && cssPaths[1]) return new Response(Bun.file(cssPaths[1]), { headers: hardened() });
       if (url.pathname === "/app.css") return new Response(appCss, { headers: hardened({ "content-type": "text/css", "cache-control": "no-store" }) });
+      const font = url.pathname.startsWith("/fonts/") ? FONT_FILES.get(url.pathname.slice(7)) : undefined;
+      if (font) return new Response(Bun.file(packaged ? resourcePath("dist", "web", "fonts", url.pathname.slice(7)) : resourcePath("node_modules", font)), { headers: hardened({ "content-type": "font/woff2", "cache-control": "public, max-age=86400" }) });
       if (url.pathname === "/") return new Response(indexHtml(publicBasePath), { headers: hardened({
         "content-type": "text/html",
         "cache-control": "no-store",
-        // The document never needs anything beyond its own origin, the two Google Fonts hosts and
+        // The document never needs anything beyond its own origin and
         // inline styles (theme + component CSS-in-JS conventions); the boot-token-bearing bundle is
         // same-origin script and nothing else may execute.
-        "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+        "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
       }) });
       return new Response("not found", { status: 404, headers: hardened() });
     },

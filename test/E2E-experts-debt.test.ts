@@ -107,12 +107,11 @@ test("loaded personal memory clears when selecting another Expert or Team scope"
     await waitForAssignment(app,source.assignmentId,a=>!!a.handoff);
     await invoke(app,"expert.memory.write",{expertId:"builder",scope:"personal",kind:"assertion",text:"Builder personal scope sentinel",sources:[source.assignmentId]});
     const browser=await chromium.launch();
-    let releaseFonts!:()=>void;
-    const fontsHeld=new Promise<void>(resolve=>{releaseFonts=resolve;});
     try{
-      // A slow optional font stylesheet must not block the local app's module/bootstrap.
+      // The page needs no host but its own.
+      const outside:string[]=[];
       const page=await browser.newPage({viewport:{width:1440,height:1000}});page.setDefaultTimeout(10000);
-      await page.route(/https:\/\/fonts\.googleapis\.com\//,async route=>{await fontsHeld;await route.abort().catch(()=>{});});
+      page.on("request",request=>{if(/^https?:/.test(request.url())&&new URL(request.url()).origin!==new URL(app.app.url).origin)outside.push(request.url());});
       await page.goto(app.app.url,{waitUntil:"domcontentloaded"});
       await page.getByRole("button",{name:"Experts and Teams",exact:true}).click();
       const roster=page.getByRole("list",{name:"Experts",exact:true});
@@ -130,7 +129,8 @@ test("loaded personal memory clears when selecting another Expert or Team scope"
       expect(await page.getByText("Builder personal scope sentinel",{exact:true}).count()).toBe(0);
       await page.getByRole("button",{name:"Load scoped memory",exact:true}).click();
       expect(await page.getByText("Builder personal scope sentinel",{exact:true}).count()).toBe(0);
-    }finally{releaseFonts();await browser.close();}
+      expect(outside).toEqual([]);
+    }finally{await browser.close();}
   });
 },60000);
 

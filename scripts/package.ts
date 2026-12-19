@@ -13,6 +13,7 @@
 //
 // The staging steps (web bundles, stylesheets, .sea model, pg0, manifest) are shared with
 // scripts/tauri-sidecar.ts, which stages the same tree for the Tauri desktop shell.
+import { FONT_FILES } from "../src/ui/fonts.ts";
 import { bundleBrowser } from "../src/ui/bundle.ts";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -80,6 +81,7 @@ export async function stageShareTree(repo: string, share: string, bunTarget: str
   const [astryx, theme] = stylesheetPaths();
   await copyInto(astryx!, join(web, "astryx.css"));
   await copyInto(theme!, join(web, "theme.css"));
+  for (const [name, source] of FONT_FILES) await copyInto(join(repo, "node_modules", source), join(web, "fonts", name));
   const cssFiles = [
     "src/ui/app.css", "src/ui/experts/experts.css", "src/ui/inspector/inspector.css",
     ...["base", "contract", "tasks", "review", "skills", "workflow", "automation", "cockpit"].map((n) => `src/ui/workbench/${n}.css`),

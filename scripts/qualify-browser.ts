@@ -15,7 +15,6 @@ const browser = await chromium.launch({ headless: true, executablePath: executab
 const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
 
 const appErrors: string[] = [];
-const thirdPartyFailures: string[] = [];
 const apiStatuses: number[] = [];
 page.on("pageerror", (error) => appErrors.push(`pageerror: ${error.message}`));
 page.on("console", (message) => {
@@ -25,8 +24,7 @@ page.on("console", (message) => {
 });
 page.on("requestfailed", (request) => {
   const target = request.url();
-  if (target.startsWith("https://fonts.googleapis.com") || target.startsWith("https://fonts.gstatic.com")) thirdPartyFailures.push(target);
-  else appErrors.push(`requestfailed: ${target} ${request.failure()?.errorText ?? ""}`);
+  appErrors.push(`requestfailed: ${target} ${request.failure()?.errorText ?? ""}`);
 });
 page.on("response", (response) => {
   if (response.url().includes("/cognate.v1.RuntimeService/")) apiStatuses.push(response.status());
@@ -59,7 +57,6 @@ const result = {
   renderedTextLength: text.length,
   apiResponses: apiStatuses.length,
   apiNon2xx: apiStatuses.filter((status) => status >= 300).length,
-  thirdPartyFailures: thirdPartyFailures.length,
   appErrors,
 };
 console.log(JSON.stringify(result, null, 2));
