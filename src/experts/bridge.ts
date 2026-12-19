@@ -6,6 +6,9 @@ import { RLM_AGENT_ID } from "@godspeedai/cognate-runtime-api";
 import { EXPERT_AGENT, EXPERTS_THREAD, isUnfinished, type Assignment, type Handoff, type RlmChildOutcome } from "./types.ts";
 import { ExpertsService } from "./service.ts";
 
+/** The answers that mean "this start is not admitted", as opposed to a service that could not answer. */
+const REFUSED_START:ReadonlySet<string>=new Set(["failed_precondition","permission_denied","invalid_argument","not_found"]);
+
 export class ExpertCompletionBridge {
   readonly controller=new AbortController();
   #task:Promise<void>|undefined;
@@ -49,7 +52,15 @@ export class ExpertCompletionBridge {
         // to the operator or the shared system caller. Narrowing is lineage-derived (the child's
         // own assignment bounds); the principal creates no new identity authority (§1.7).
         const runCaller={actor:{id:`wb-agent:${a.expertId}`,kind:"agent" as const},tenant:this.tenant};
-        const run=await service.startRun(runCaller,{agent:EXPERT_AGENT,input:{assignmentId:a.id,attempt:a.attempt,workspaceId:a.workspaceId},idempotencyKey:`expert-run:${a.id}:${a.attempt}`,correlationId:`expert:${a.id}:${a.attempt}`,...(a.execution.caseContext ? {caseContext:a.execution.caseContext} : {}),...(a.execution.traceparent ? {traceparent:a.execution.traceparent} : {})});
+        let run:Awaited<ReturnType<RuntimeService["startRun"]>>;
+        try{run=await service.startRun(runCaller,{agent:EXPERT_AGENT,input:{assignmentId:a.id,attempt:a.attempt,workspaceId:a.workspaceId},idempotencyKey:`expert-run:${a.id}:${a.attempt}`,correlationId:`expert:${a.id}:${a.attempt}`,...(a.execution.caseContext ? {caseContext:a.execution.caseContext} : {}),...(a.execution.traceparent ? {traceparent:a.execution.traceparent} : {})});}
+        catch(error){
+          // A refused start is an answer about this Assignment alone. It fails with the reason and the pass goes on, so one
+          // refusal never holds up the others. Anything else (a store or service that did not answer) is still thrown and retried.
+          if(!REFUSED_START.has((error as {code?:string}).code ?? ""))throw error;
+          await this.refuseStart(a,error instanceof Error ? error.message:String(error));
+          continue;
+        }
         startedThisPass.set(groupKey,(startedThisPass.get(groupKey) ?? 0)+1);
         await this.experts.mutate(this.tenant,`bind:${a.id}:${a.attempt}`,{runId:run.runId},s=>{
           const current=s.assignments[a.id]!;
@@ -124,6 +135,19 @@ export class ExpertCompletionBridge {
       await this.experts.mutate(this.tenant,`reconciled:${a.id}:${a.attempt}`,{parentId:parent.id},s=>{s.assignments[a.id]!.reconciled=true;return {ok:true};});
     }
   }
+  /** Returns an Assignment whose start was refused: failed, with the refusal as its handoff, and no run. */
+  async refuseStart(a:Assignment,reason:string):Promise<void>{
+    await this.experts.mutate(this.tenant,`refused:${a.id}:${a.attempt}`,{reason},s=>{
+      const current=s.assignments[a.id]!;if(!isUnfinished(current) || current.runId || current.attempt!==a.attempt)return {ok:true};
+      const text=`The start was refused: ${reason}`;
+      current.handoff={assignmentId:a.id,expertId:a.expertId,runId:"",disposition:"failed",output:text,artifacts:[],evidence:[],uncertainties:[],failures:[reason],followUp:[]};
+      current.status="failed";
+      for(const m of Object.values(s.messages))if(m.assignmentId===a.id && m.delivery==="queued" && !m.targetAssignmentId)m.delivery=m.inboxStatus="cancelled";
+      const c=s.conversations[current.conversationId]!;const id=`return:${a.id}:${a.attempt}`;
+      s.messages[id]={id,conversationId:c.id,assignmentId:a.id,sender:{kind:"expert",id:a.expertId},recipientId:a.parentId ? s.assignments[a.parentId]!.expertId:"human",text,correlationId:`expert:${a.id}:${a.attempt}`,causationId:null,delivery:"delivered",replyTo:a.parentId};
+      if(!c.messageIds.includes(id))c.messageIds.push(id);return {ok:true};
+    });
+  }
   /** J-RLM-CHILD-RUN: resolve a parent's `rlm-child` wait once the linked child run is terminal. The wait's own
    * condition is never trusted: the child must be an `agent.rlm` run correlated to exactly this parent. */
   async reconcileRlmChildren(waits:readonly {id:string;type:string;runId:string;condition:unknown}[]):Promise<void>{
@@ -193,11 +217,23 @@ export class ExpertCompletionBridge {
       // Replay from zero closes the scan/follow race. Operations deduplicate in the registry and SDK.
       for await(const event of this.experts.service.events(this.experts.caller(this.tenant),{follow:true,signal:this.controller.signal})){
         if(this.controller.signal.aborted)return;
-        if(event.eventType==="state.changed" && event.metadata?.threadId===EXPERTS_THREAD || ["run.started","run.completed","run.failed","run.cancelled","run.waiting"].includes(event.eventType)){
-          try{await this.reconcile();this.error=null;}catch(error){this.error=error instanceof Error ? error.message:"Expert completion bridge failed";console.error("[experts] completion reconciliation failed",this.error);}
-        }
+        if(event.eventType==="state.changed" && event.metadata?.threadId===EXPERTS_THREAD || ["run.started","run.completed","run.failed","run.cancelled","run.waiting"].includes(event.eventType))this.#wake();
       }
     })().catch(error=>{if(!this.controller.signal.aborted){this.error=String(error);console.error("[experts] completion stream failed",this.error);}});
   }
-  async stop():Promise<void>{this.controller.abort();await this.#task;}
+  #due=false;
+  #working:Promise<void>|undefined;
+  /** A reconciliation reads the state as it is, so one answers for every event that came before it began. An event that
+   *  comes while one is running gets another after it. */
+  #wake():void{
+    this.#due=true;
+    this.#working??=(async()=>{
+      while(this.#due && !this.controller.signal.aborted){
+        await Bun.sleep(0); // events already waiting are counted in, and timers and sockets get their turn
+        this.#due=false;
+        try{await this.reconcile();this.error=null;}catch(error){this.error=error instanceof Error ? error.message:"Expert completion bridge failed";console.error("[experts] completion reconciliation failed",this.error);}
+      }
+    })().finally(()=>{this.#working=undefined;if(this.#due && !this.controller.signal.aborted)this.#wake();});
+  }
+  async stop():Promise<void>{this.controller.abort();await this.#task;await this.#working;}
 }

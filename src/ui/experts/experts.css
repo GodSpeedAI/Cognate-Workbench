@@ -159,6 +159,8 @@
   align-items: center;
 }
 
+.experts-section-head > div { min-width: 0; overflow-wrap: anywhere; }
+
 .experts-section-head p:last-child {
   margin-bottom: 0;
 }
@@ -356,6 +358,7 @@
 
 .experts-review {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
   width: 100%;
   margin-top: 12px;
@@ -371,7 +374,8 @@
   align-items: end;
   gap: 10px;
 }
-.experts-review label { display: grid; gap: 5px; }
+.experts-review fieldset { min-width: 0; grid-column: 1 / -1; }
+.experts-review label { display: grid; gap: 5px; overflow-wrap: anywhere; }
 .experts-review small { color: var(--cg-text-muted); }
 
 .experts-memory {
@@ -383,10 +387,11 @@
   border-radius: 10px;
   background: var(--cg-surface);
 }
+.experts-memory, .experts-memory form { grid-template-columns: minmax(0, 1fr); }
 .experts-memory form { display: grid; gap: 10px; }
 .experts-memory label { display: grid; gap: 5px; }
-.experts-memory fieldset { display: grid; gap: 7px; }
-.experts-memory fieldset label { display: flex; align-items: flex-start; gap: 8px; }
+.experts-memory fieldset { display: grid; gap: 7px; min-width: 0; }
+.experts-memory fieldset label { display: flex; align-items: flex-start; gap: 8px; overflow-wrap: anywhere; }
 .experts-memory ul { margin: 0; padding-left: 20px; }
 .experts-memory li + li { margin-top: 8px; }
 .experts-memory li p { margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; }

@@ -1,0 +1,119 @@
+{
+  "version": 1,
+  "items": [
+    {
+      "id": "title",
+      "kind": "Heading",
+      "text": "Harbour Walk",
+      "x": 0,
+      "y": 0,
+      "w": 240,
+      "h": 90,
+      "flowOnly": true
+    },
+    {
+      "id": "intro",
+      "kind": "Paragraph",
+      "text": "How can first-time visitors find the step-free path from the ferry to the market?",
+      "x": 0,
+      "y": 0,
+      "w": 240,
+      "h": 100,
+      "flowOnly": true
+    },
+    {
+      "id": "observations",
+      "kind": "Highlight",
+      "text": "08:15   Ferry landing\nPeople leaving the ferry can see the clock tower across the water. The entrance to the riverside path is behind the ticket office. Three people paused at the fork to look for a street name.\n\n08:40   Market steps\nA visitor carrying a suitcase turned around at the first stair. The accessible route starts one block earlier at Cedar Lane. Its sign faces the market instead of the landing.\n\n09:05   Library bridge\nThe bridge is the first place where both ends of the walk are visible. People stopped beside the rail to compare the skyline with their paper maps. A small overview here could help visitors decide how much farther to go.\n\n09:30   Rain shelter\nA printed map was easy to read from the bench, even in drizzle. The nearest sign had a reflective finish. It disappeared into the glare when seen from the direction of the ferry.",
+      "x": 24,
+      "y": 28,
+      "w": 284,
+      "h": 226,
+      "highlight": {
+        "name": "Harbour Walk.txt",
+        "body": "Harbour Walk · field notebook\nIllustrative observations for a wayfinding study\n\n08:15   Ferry landing\nPeople leaving the ferry can see the clock tower across the water. The entrance to the riverside path is behind the ticket office. Three people paused at the fork to look for a street name.\n\n08:40   Market steps\nA visitor carrying a suitcase turned around at the first stair. The accessible route starts one block earlier at Cedar Lane. Its sign faces the market instead of the landing.\n\n09:05   Library bridge\nThe bridge is the first place where both ends of the walk are visible. People stopped beside the rail to compare the skyline with their paper maps. A small overview here could help visitors decide how much farther to go.\n\n09:30   Rain shelter\nA printed map was easy to read from the bench, even in drizzle. The nearest sign had a reflective finish. It disappeared into the glare when seen from the direction of the ferry.\n\n10:15   Return walk\nTest a reversible sign at the landing before changing permanent markers. Repeat the walk with a wheelchair user, a parent pushing a stroller and someone arriving after dark. Check the return trip separately.\n",
+        "start": 80,
+        "end": 934
+      }
+    },
+    {
+      "id": "issue",
+      "kind": "Note",
+      "text": "The step-free turn comes before the sign. Move the cue closer to the ferry.",
+      "x": 406,
+      "y": 28,
+      "w": 228,
+      "h": 166
+    },
+    {
+      "id": "figures",
+      "kind": "Table",
+      "text": "Stop,Pauses\nLanding,8\nMarket,5\nBridge,2",
+      "x": 24,
+      "y": 320,
+      "w": 230,
+      "h": 186
+    },
+    {
+      "id": "trial",
+      "kind": "Checklist",
+      "text": "Test a temporary sign at Cedar Lane",
+      "x": 406,
+      "y": 320,
+      "w": 228,
+      "h": 150
+    },
+    {
+      "id": "later",
+      "kind": "Section",
+      "text": "Next walk",
+      "x": 0,
+      "y": 0,
+      "w": 230,
+      "h": 120,
+      "flowOnly": true
+    },
+    {
+      "id": "plan",
+      "kind": "List",
+      "text": "Compare the outbound and return routes after sunset.",
+      "x": 0,
+      "y": 0,
+      "w": 230,
+      "h": 150,
+      "flowOnly": true
+    }
+  ],
+  "order": [
+    "title",
+    "intro",
+    "observations",
+    "issue",
+    "figures",
+    "trial",
+    "later",
+    "plan"
+  ],
+  "links": [
+    {
+      "from": "observations",
+      "to": "issue",
+      "label": "suggests",
+      "directed": true,
+      "dashed": true
+    },
+    {
+      "from": "issue",
+      "to": "trial",
+      "label": "test",
+      "directed": true,
+      "dashed": false
+    }
+  ],
+  "route": [
+    "observations",
+    "issue",
+    "figures",
+    "trial"
+  ]
+}

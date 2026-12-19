@@ -1,152 +1,4 @@
-/*
- * Hallmark · genre: modern-minimal · theme: cobalt (app-adapted) · designed-as-app
- * Cognate Console — an independent visual system (see ../../DESIGN.md), no longer a forensic
- * reconstruction of the DeepSeek Harness reference. Token NAMES are kept stable from the prior
- * system (hundreds of rules below reference them); token VALUES and the radius/type scale are new.
- * Geometry (sidebar widths, breakpoint) is retained from the settled reconstruction — it was judged
- * structurally sound in redesign/hallmark-audit.md and is not part of this redesign's scope.
- */
-
-:root {
-  color-scheme: light;
-
-  /* ---- Cobalt palette (DESIGN.md § Theme) — cool engineered paper, one electric signal ---- */
-  --cg-bg: oklch(96.5% 0.006 250);
-  --cg-surface: oklch(98.5% 0.004 250);
-  --cg-surface-raised: oklch(99% 0.003 250);
-  --cg-surface-sunken: oklch(94% 0.008 250);
-  --cg-border: oklch(88% 0.008 255);
-  --cg-border-strong: oklch(80% 0.01 255);
-  --cg-text: oklch(24% 0.02 258);
-  --cg-text-muted: oklch(52% 0.014 257);
-  --cg-text-faint: oklch(64% 0.012 256);
-  /* One signal accent (Hallmark color.md: "one accent, ≤3-5% of viewport") — replaces the prior
-   * two-accent (near-black CTA / separate blue interactive) scheme; hallmark-audit.md finding 1.
-   * Lightness tuned to 52% (darker than Cobalt's reference 58%) so white button text clears
-   * WCAG 4.5:1 against it — color.md's own contrast table, not just the "large text" 3:1 floor. */
-  --cg-accent: oklch(52% 0.19 256);
-  --cg-accent-contrast: oklch(99% 0.006 256);
-  --cg-accent-interactive: var(--cg-accent);
-  --cg-accent-interactive-contrast: var(--cg-accent-contrast);
-  --cg-message-bubble-bg: oklch(94% 0.03 256);
-  --cg-message-bubble-text: var(--cg-text);
-  --cg-danger: oklch(52% 0.19 25);
-  --cg-danger-bg: oklch(96% 0.03 25);
-  --cg-success: oklch(55% 0.14 152);
-  --cg-code-bg: oklch(93% 0.01 255);
-  --cg-placeholder: oklch(45% 0.012 257);
-  --cg-hover: oklch(24% 0.02 258 / 0.045);
-  --cg-active: oklch(24% 0.02 258 / 0.08);
-  --cg-shadow: 0 1px 2px oklch(24% 0.02 258 / 0.06), 0 1px 3px oklch(24% 0.02 258 / 0.08);
-  /* The "consequential" surface register (DESIGN.md § Surface/elevation) — approval + plan-review
-   * cards get a deliberately stronger lift than ambient cards; nothing else uses this token. */
-  --cg-shadow-consequential: 0 4px 16px oklch(24% 0.02 258 / 0.14), 0 1px 2px oklch(24% 0.02 258 / 0.1);
-  /* The "graphite" register — code/diff/tool-call surfaces (Cobalt's "code is the hero" move). */
-  --cg-graphite: oklch(22% 0.016 260);
-  --cg-graphite-ink: oklch(94% 0.01 258);
-
-  /* ---- Radii — Cobalt's tight technical scale, replacing the reference's 4/8/12/16/20/28 ---- */
-  --cg-radius-xs: 4px;
-  --cg-radius-sm: 6px;
-  --cg-radius-md: 8px;
-  --cg-radius-lg: 10px;
-  --cg-radius-xl: 12px;
-  --cg-radius-panel: 14px;
-
-  --cg-sidebar-width: 280px;
-  --cg-sidebar-min: 264px;
-  --cg-sidebar-max: 420px;
-  --cg-sidebar-collapsed: 56px;
-  --cg-center-min: 400px;
-  --cg-chat-column-max-width: 790px;
-
-  /* ---- Typography — Space Grotesk display, Inter body, JetBrains Mono outlier (DESIGN.md) ---- */
-  --cg-font-display: "Space Grotesk", ui-sans-serif, system-ui, sans-serif;
-  --cg-font: "Inter", ui-sans-serif, system-ui, sans-serif;
-  --cg-font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
-
-  --cg-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
-
-  /* ---- Aliases: names the stylesheet already referenced but never defined. They resolve to real
-   * tokens (and so follow the dark overrides below) instead of silently falling back to a light-mode
-   * hex literal. New rules should use the canonical names on the left of each alias. ---- */
-  --cg-fg: var(--cg-text);
-  --cg-fg-muted: var(--cg-text-muted);
-  --cg-muted: var(--cg-text-muted);
-  --cg-focus: var(--cg-accent);
-  --cg-paper-2: var(--cg-surface-sunken);
-  --cg-panel: var(--cg-surface);
-  --cg-mono: var(--cg-font-mono);
-  --cg-radius: var(--cg-radius-md);
-  --cg-danger-text: var(--cg-danger);
-  --cg-danger-border: var(--cg-danger);
-  --cg-accent-soft: color-mix(in oklch, var(--cg-accent) 14%, transparent);
-  --cg-accent-hover: color-mix(in oklch, var(--cg-accent) 82%, var(--cg-text));
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    color-scheme: dark;
-    --cg-bg: oklch(14% 0.01 258);
-    --cg-surface: oklch(16% 0.012 258);
-    --cg-surface-raised: oklch(19% 0.014 258);
-    --cg-surface-sunken: oklch(12% 0.01 258);
-    --cg-border: oklch(28% 0.012 258);
-    --cg-border-strong: oklch(36% 0.014 258);
-    --cg-text: oklch(94% 0.008 258);
-    --cg-text-muted: oklch(74% 0.012 257);
-    --cg-text-faint: oklch(58% 0.012 257);
-    --cg-accent: oklch(66% 0.17 256);
-    --cg-accent-contrast: oklch(14% 0.012 258);
-    --cg-accent-interactive: var(--cg-accent);
-    --cg-accent-interactive-contrast: var(--cg-accent-contrast);
-    --cg-message-bubble-bg: oklch(28% 0.05 256);
-    --cg-message-bubble-text: var(--cg-text);
-    --cg-danger: oklch(68% 0.17 25);
-    --cg-danger-bg: oklch(24% 0.05 25);
-    --cg-success: oklch(72% 0.15 152);
-    --cg-code-bg: oklch(19% 0.012 258);
-    --cg-hover: oklch(94% 0.008 258 / 0.06);
-    --cg-active: oklch(94% 0.008 258 / 0.14);
-    --cg-shadow: 0 1px 2px oklch(0% 0 0 / 0.4), 0 1px 3px oklch(0% 0 0 / 0.5);
-    --cg-shadow-consequential: 0 4px 16px oklch(0% 0 0 / 0.5), 0 1px 2px oklch(0% 0 0 / 0.4);
-    /* Dark-mode recipe: elevated surfaces are lighter, not darker (color.md) — graphite becomes the
-     * *raised* surface here, the inverse of light mode where it's the one deliberate dark band. */
-    --cg-graphite: oklch(26% 0.018 260);
-    --cg-graphite-ink: oklch(94% 0.01 258);
-  }
-}
-
-:root[data-theme="dark"] {
-  color-scheme: dark;
-  --cg-bg: oklch(14% 0.01 258);
-  --cg-surface: oklch(16% 0.012 258);
-  --cg-surface-raised: oklch(19% 0.014 258);
-  --cg-surface-sunken: oklch(12% 0.01 258);
-  --cg-border: oklch(28% 0.012 258);
-  --cg-border-strong: oklch(45% 0.014 258);
-  --cg-text: oklch(94% 0.008 258);
-  --cg-text-muted: oklch(74% 0.012 257);
-  --cg-text-faint: oklch(58% 0.012 257);
-  --cg-accent: oklch(66% 0.17 256);
-  --cg-accent-contrast: oklch(14% 0.012 258);
-  --cg-accent-interactive: var(--cg-accent);
-  --cg-accent-interactive-contrast: var(--cg-accent-contrast);
-  --cg-message-bubble-bg: oklch(28% 0.05 256);
-  --cg-message-bubble-text: var(--cg-text);
-  --cg-danger: oklch(68% 0.17 25);
-  --cg-danger-bg: oklch(24% 0.05 25);
-  --cg-success: oklch(72% 0.15 152);
-  --cg-code-bg: oklch(19% 0.012 258);
-  --cg-hover: oklch(94% 0.008 258 / 0.06);
-  --cg-placeholder: oklch(65% 0.012 257);
-  --cg-active: oklch(94% 0.008 258 / 0.14);
-  --cg-shadow: 0 1px 2px oklch(0% 0 0 / 0.4), 0 1px 3px oklch(0% 0 0 / 0.5);
-  --cg-shadow-consequential: 0 4px 16px oklch(0% 0 0 / 0.5), 0 1px 2px oklch(0% 0 0 / 0.4);
-  --cg-graphite: oklch(26% 0.018 260);
-  --cg-graphite-ink: oklch(94% 0.01 258);
-}
-
+/* Cobalt tokens come from Cognate ui-astryx. See DESIGN.md. */
 * {
   box-sizing: border-box;
 }
@@ -336,6 +188,7 @@ input:focus-visible {
 
 .session-tree {
   overflow-y: auto;
+  position: relative; /* its hidden labels scroll with it, and do not lengthen the page */
   flex: 1;
 }
 
@@ -1365,6 +1218,9 @@ input:focus-visible {
 }
 
 .message-bubble {
+  box-sizing: border-box;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   background: var(--cg-message-bubble-bg);
   color: var(--cg-message-bubble-text);
   border-radius: var(--cg-radius-xl);
@@ -4316,36 +4172,6 @@ body.is-col-resizing {
 
 /* ---------- Resize handle (sidebar right edge, inspector left edge) ---------- */
 
-.resize-handle {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  width: 9px;
-  z-index: 6;
-  cursor: col-resize;
-  touch-action: none;
-  background: transparent;
-}
-.resize-handle-left { left: -5px; }
-.resize-handle-right { right: -5px; }
-.resize-handle::after {
-  content: "";
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 4px;
-  width: 1px;
-  background: transparent;
-  transition: background-color 120ms, width 120ms, left 120ms;
-}
-.resize-handle:hover::after,
-.resize-handle:focus-visible::after,
-body.is-col-resizing .resize-handle:active::after {
-  left: 3px;
-  width: 3px;
-  background: var(--cg-accent);
-}
-.resize-handle:focus-visible { outline: none; }
 
 /* ---------- Main header ---------- */
 
@@ -4458,53 +4284,6 @@ body.is-col-resizing .resize-handle:active::after {
   background: var(--cg-surface);
 }
 
-.inspector-head {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-height: 52px;
-  padding: 0 8px 0 10px;
-  border-bottom: 1px solid var(--cg-border);
-  flex-shrink: 0;
-}
-.inspector-tabs {
-  display: flex;
-  gap: 2px;
-  flex: 1;
-  min-width: 0;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-.inspector-tabs::-webkit-scrollbar { display: none; }
-.inspector-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-  padding: 6px 10px;
-  border: 0;
-  border-radius: var(--cg-radius-sm);
-  background: transparent;
-  color: var(--cg-text-muted);
-  font-size: 13px;
-  cursor: pointer;
-  position: relative;
-}
-.inspector-head { container-type: inline-size; container-name: inspector-head; }
-.inspector-tab-label { white-space: nowrap; }
-/* D-13: labels show at the default 340px inspector width — icon-only kicks in only when the
- * operator drags the panel genuinely narrow (the old 460px threshold made every default-width
- * tab icon-only but the active one). The strip scrolls if a narrow width still overflows. */
-.inspector-tabs { overflow-x: auto; scrollbar-width: none; }
-@container inspector-head (max-width: 330px) {
-  .inspector-tab:not([aria-selected="true"]) .inspector-tab-label { display: none; }
-  .inspector-tab:not([aria-selected="true"]) { padding: 6px 8px; }
-}
-.inspector-tab svg { width: 14px; height: 14px; }
-.inspector-tab:hover { background: var(--cg-hover); color: var(--cg-text); }
-.inspector-tab[aria-selected="true"] { color: var(--cg-text); font-weight: 600; background: var(--cg-active); }
-.inspector-tab[aria-selected="true"] svg { color: var(--cg-accent); }
-.inspector-tab:focus-visible { outline: 2px solid var(--cg-accent); outline-offset: -2px; }
 .inspector-tab-badge {
   font-family: var(--cg-font-mono);
   font-size: 10px;
@@ -5427,3 +5206,15 @@ body.is-col-resizing .resize-handle:active::after {
 .browser-annotate-note:focus-visible { outline: 2px solid var(--cg-accent); outline-offset: -1px; }
 .browser-annotate-actions { display: flex; gap: 8px; }
 .browser-annotate-actions .term-tab-btn:disabled { opacity: 0.5; }
+
+.cli-hint {color:var(--cg-text-muted);font-size:14px}
+.cli-catalog {padding:10px 0;border-bottom:1px solid var(--cg-border);overflow-wrap:anywhere}
+.cli-catalog summary {cursor:pointer;font-weight:600}
+.cli-catalog details {margin:8px 16px}
+.cli-catalog ul {max-height:240px;overflow:auto}
+.model-picker .model-chip span {display:block;max-width:min(30vw,260px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.model-picker-list .model-picker-group {position:sticky;top:0;background:var(--cg-surface-raised);color:var(--cg-text-muted);font-weight:600;padding-block:7px}
+.model-picker-opt span {white-space:normal;overflow-wrap:anywhere}
+.model-picker-section {flex-shrink:0}
+.model-picker-pop .model-picker-search {flex:none;min-height:34px}
+.model-picker-opt[aria-selected=true] {background:var(--cg-accent-soft);color:var(--cg-accent)}

@@ -743,6 +743,8 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
   /** Settle runs one at a time, in order. */
   const enqueue = (runId: string): Promise<void> => {
     const next = chain.then(async () => {
+      // Storage answers without waiting, so a long queue would keep timers and sockets from their turn.
+      await Bun.sleep(0);
       activeRunId = runId;
       activeCount++;
       try {

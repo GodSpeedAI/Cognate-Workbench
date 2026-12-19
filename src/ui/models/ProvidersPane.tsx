@@ -1,3 +1,4 @@
+import {CliCatalogs} from "../agents/CliModels.tsx";
 // Settings -> Providers (PandaCode-style): one card per stored provider, each expandable with
 // Test connection / Make active / Edit / Delete, and an "Add provider" wizard. Everything goes through
 // capabilities (`provider.list|test|activate|delete`, `model.configure`); this file holds no key.
@@ -140,7 +141,7 @@ export function ProvidersPane({ startWizard }: { readonly startWizard?: Provider
       {providers === undefined ? (
         <p className="empty-state small" role="status">Loading providers…</p>
       ) : providers.length === 0 ? (
-        <p className="empty-state small">No model provider configured yet.</p>
+        <p className="empty-state small">No direct API provider configured.</p>
       ) : (
         <ul className="prov-list" aria-label="Providers">
           {providers.map((p) => {
@@ -236,6 +237,7 @@ export function ProvidersPane({ startWizard }: { readonly startWizard?: Provider
           })}
         </ul>
       )}
+      <CliCatalogs/>
       <button type="button" className="add-provider-btn" onClick={() => setWizard({})}>
         <PlusIcon /> Add provider
       </button>

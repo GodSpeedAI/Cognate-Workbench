@@ -13,7 +13,7 @@ import { randomUUID } from "node:crypto";
 import type { ExecutionWorldRegistry } from "@godspeedai/cognate-execution";
 import type { Json } from "@godspeedai/cognate-events";
 import type { CapabilityContract, Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
-import { requireOperator } from "../workbench/operatorGuard.ts";
+import { operatorOnly, requireOperator } from "../workbench/operatorGuard.ts";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { AGENT_CONFIG } from "../agents/agentConfig.ts";
 import { findHarness, isPermissionMode, postureFor, type HarnessPermissionMode } from "../agents/harness/catalog.ts";
@@ -97,8 +97,13 @@ export function harnessComponent(options: {
     id: "harness",
     provides: contracts,
     activate(fiber) {
-      fiber.provide(contract("agent.harness.list"), async (raw) => {
-        const input = (raw ?? {}) as { readonly refresh?: boolean };
+      fiber.provide(contract("agent.harness.list"), async (raw,ctx) => {
+        const input = (raw ?? {}) as { readonly refresh?: boolean; readonly modelsFor?: string };
+        if (typeof input.modelsFor === "string") {
+          await operatorOnly(ctx,"agent.harness.list");
+          assertGovernanceOff();
+          return {models:await options.detector.models(input.modelsFor,input.refresh===true)} as unknown as Json;
+        }
         return (await options.detector.list({ refresh: input.refresh === true })) as unknown as Json;
       });
 
