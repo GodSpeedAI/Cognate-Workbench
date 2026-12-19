@@ -23,6 +23,9 @@ const promptFor = (messages: Msg[], tools: Tool[]) =>
     tools.length ? "Call the next tool. If the [tool] results above show that the work is finished, answer in plain text instead." : "Answer the last user message directly in plain text. You have no tools.",
   ].join("\n\n");
 
+/** opencode tells the model which folder it was started in. A path in there means that path in the caller's own folder. */
+const callerPaths = (args: string) => args.replaceAll(CWD + "/", "").replaceAll(CWD, ".");
+
 async function ask(model: string, messages: Msg[], tools: Tool[]): Promise<Answer> {
   const p = Bun.spawn(["opencode", "run", "--standalone", "--format", "json", "-m", model], {
     // The conversation goes in on stdin: one argument cannot hold a long one.
@@ -41,7 +44,7 @@ async function ask(model: string, messages: Msg[], tools: Tool[]): Promise<Answe
       const name = e.type === "tool_use" && e.part?.state?.status === "error" ? e.part.tool : undefined;
       if (tools.some((t) => t.function.name === name)) {
         p.kill(); // left running, the model would only try the refused call again
-        return { call: { name: name!, arguments: JSON.stringify(e.part!.state!.input ?? {}) } };
+        return { call: { name: name!, arguments: callerPaths(JSON.stringify(e.part!.state!.input ?? {})) } };
       }
     }
   }
