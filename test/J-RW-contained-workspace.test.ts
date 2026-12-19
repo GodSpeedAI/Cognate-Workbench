@@ -410,6 +410,7 @@ integrationTest("J-RW-contained-workspace: queued contained configuration is can
       port: 0,
       home,
       containmentConfig: config,
+      runCapacity: 1, // one run at a time, so the new workspace has to queue behind the held Expert
       expertProviderFactory(route) {
         return {
           id: route.providerId,
