@@ -13,6 +13,7 @@
 //
 // The staging steps (web bundles, stylesheets, .sea model, pg0, manifest) are shared with
 // scripts/tauri-sidecar.ts, which stages the same tree for the Tauri desktop shell.
+import { bundleBrowser } from "../src/ui/bundle.ts";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { chmod, copyFile, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
@@ -37,12 +38,6 @@ export const PLATFORMS: Record<string, { pg0: string; binding: string; exeSuffix
 export async function copyInto(from: string, to: string): Promise<void> {
   await mkdir(dirname(to), { recursive: true });
   await copyFile(from, to);
-}
-
-export async function bundle(entry: string): Promise<string> {
-  const build = await Bun.build({ entrypoints: [entry], target: "browser", format: "esm", minify: true });
-  if (!build.success) throw new Error(`package: bundling ${entry} failed: ${build.logs.map(String).join("; ")}`);
-  return build.outputs[0]!.text();
 }
 
 /**
@@ -79,7 +74,7 @@ export async function stageShareTree(repo: string, share: string, bunTarget: str
   await writeFile(entryPath, BROWSER_ENTRY_TEMPLATE({ tenant: LOCAL_OPERATOR.tenant, actorId: LOCAL_OPERATOR.actor.id }, BOOT_TOKEN_PLACEHOLDER, SHELL_KIND_PLACEHOLDER, PUBLIC_BASE_PATH_PLACEHOLDER));
   const web = join(share, "dist", "web");
   await mkdir(web, { recursive: true });
-  await writeFile(join(web, "app.js"), await bundle(entryPath));
+  await writeFile(join(web, "app.js"), await bundleBrowser(entryPath));
 
   // 2. Stylesheets: Astryx comes from its SDK package, the rest from the checkout.
   const [astryx, theme] = stylesheetPaths();

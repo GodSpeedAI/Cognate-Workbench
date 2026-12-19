@@ -2,6 +2,7 @@ import { serveNotebooks } from "@godspeedai/cognate-ui-astryx/notebooks";
 // Single Bun process: runtime + Connect RuntimeService + bundled React UI + CSS.
 // See docs/explanation/why-single-bun-process.md for why this is a hand-composed
 // `createRuntime` rather than `createHarness`.
+import { bundleBrowser } from "./ui/bundle.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -2210,9 +2211,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     await mkdir(generatedDir, { recursive: true });
     const entryPath = join(generatedDir, "entry.tsx");
     await writeFile(entryPath, BROWSER_ENTRY_TEMPLATE({ tenant: LOCAL_OPERATOR.tenant, actorId: LOCAL_OPERATOR.actor.id }, operatorSession.token, shellKindForEnv(), publicBasePath));
-    const build = await Bun.build({ entrypoints: [entryPath], target: "browser", format: "esm" });
-    if (!build.success) throw new Error(`server: failed to bundle the UI: ${build.logs.map((log) => String(log)).join("; ")}`);
-    bundleJs = await build.outputs[0]!.text();
+    bundleJs = await bundleBrowser(entryPath);
   }
   // A packaged build serves the Astryx stylesheets from its share directory, copied there at build time.
   const cssPaths = packaged ? [resourcePath("dist", "web", "astryx.css"), resourcePath("dist", "web", "theme.css")] : stylesheetPaths();

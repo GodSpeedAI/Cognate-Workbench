@@ -16,8 +16,7 @@ function pairingCode() {
 
 /** Opens a folder through the "Add workspace" dialog; one that is already listed becomes the current one again. */
 export async function openWorkspace(page, path, contained = false) {
-  // After a load the page decodes the whole event history before it reacts (GodSpeedAI/Cognate#158).
-  await page.getByRole("button", { name: "Add workspace" }).first().click({ timeout: 30000 });
+  await page.getByRole("button", { name: "Add workspace" }).first().click();
   const dialog = page.getByRole("dialog").filter({ hasText: "Add workspace" });
   await dialog.getByPlaceholder("/path/to/project").fill(path);
   if (contained) await dialog.getByRole("radio", { name: "Linux child containment" }).check();
@@ -30,7 +29,7 @@ export async function enter(page, host) {
   await page.goto(urlOf(host));
   if (host === "wb") {
     const path = page.getByPlaceholder("/path/to/project");
-    await page.getByRole("button", { name: "Freeform & Flow", exact: true }).or(path).first().waitFor({ timeout: 30000 });
+    await page.getByRole("button", { name: "Freeform & Flow", exact: true }).or(path).first().waitFor();
     if (await path.isVisible()) {
       await path.fill(sample);
       await page.getByRole("button", { name: "Choose workspace", exact: true }).first().click();
