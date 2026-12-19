@@ -50,8 +50,9 @@ export async function discoverModels(id: string, launch: ResolvedLaunch, cwd: st
   if (codex)
     proc.write({ id: 1, method: "initialize", params: { clientInfo: { name: "cognate-workbench", version: "1" } } });
   else proc.closeStdin();
+  // A CLI that lists hundreds of models needs many seconds on a busy machine, and the picker says it is loading.
   try {
-    await Promise.race([done, Bun.sleep(9000)]);
+    await Promise.race([done, Bun.sleep(45_000)]);
   } finally {
     await proc.terminate(150);
   }

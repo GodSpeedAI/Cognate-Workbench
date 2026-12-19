@@ -167,7 +167,11 @@ export class HarnessDetector {
     if(!launch) return [];
     const cached=this.catalog.get(id);
     if(!refresh && cached && Date.now()-cached.at<CACHE_MS) return cached.models;
-    const models=discoverModels(id,launch,this.host.homeDir,buildHarnessEnv(entry,this.host)).catch(()=>[]);
+    const models:Promise<string[]>=discoverModels(id,launch,this.host.homeDir,buildHarnessEnv(entry,this.host)).catch(()=>[]).then(list=>{
+      // No list came, so the next look asks again instead of repeating the empty answer.
+      if(list.length===0 && this.catalog.get(id)?.models===models)this.catalog.delete(id);
+      return list;
+    });
     this.catalog.set(id,{at:Date.now(),models});
     return models;
   }

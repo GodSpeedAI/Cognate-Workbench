@@ -2,7 +2,7 @@
 import { chromium } from "playwright";
 import { strict as assert } from "node:assert";
 import fs from "node:fs";
-import { enter, ensureExcerpt, sample } from "./journey-host.mjs";
+import { deviceFile, enter, ensureExcerpt, sample } from "./journey-host.mjs";
 const out = process.env.EVIDENCE_DIR;
 assert(sample && out);
 fs.mkdirSync(out, { recursive: true });
@@ -65,7 +65,7 @@ try {
       const name = "Study " + Date.now();
       await page.getByLabel("New composition name").fill(name);
       await click("Create");
-      await page.getByLabel("Open text file").setInputFiles(sample + "/Harbour Walk.txt");
+      await deviceFile(page, sample + "/Harbour Walk.txt");
       await page.getByText("Read only", { exact: true }).first().waitFor();
       const region = viewer.locator(".cv-code");
       await region.evaluate((el) => {

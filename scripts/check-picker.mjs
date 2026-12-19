@@ -11,7 +11,7 @@ try {
   await page.getByRole("option", { name: /OpenCode/i }).click();
   const search = page.getByRole("searchbox", { name: "Search models" });
   await search.waitFor();
-  await page.locator('[role=option][title="openrouter/openrouter/free"]').waitFor({ state: "attached" });
+  await page.locator('[role=option][title="openrouter/openrouter/free"]').waitFor({ state: "attached", timeout: 50000 });
   const groups = await page
     .locator(".model-picker-section")
     .evaluateAll((els) => els.map((el) => el.getAttribute("aria-label")));

@@ -49,13 +49,19 @@ export async function enter(page, host) {
   }
 }
 
+/** The input that opens a file of this device. Its pane is drawn once Device files was chosen. */
+export async function deviceFile(page, path) {
+  const input = page.getByLabel("Open text file");
+  if ((await input.count()) === 0) await page.getByRole("tab", { name: /^Device files/ }).click();
+  await input.setInputFiles(path);
+}
 /** Seeds the open composition with a source excerpt, through the Viewer, when it has none. */
 export async function ensureExcerpt(page) {
   const excerpt = page.locator("article[data-kind=Highlight]").first();
   await page.waitForTimeout(1500); // a saved composition loads after the board is drawn
   if (await excerpt.isVisible()) return;
   await page.getByRole("tab", { name: "Files", exact: true }).first().click();
-  await page.getByLabel("Open text file").setInputFiles(sample + "/Harbour Walk.txt");
+  await deviceFile(page, sample + "/Harbour Walk.txt");
   const code = page.locator(".source-reader:visible .cv-code").first();
   await code.locator(".cv-line").nth(5).waitFor();
   await code.evaluate((el) => {
