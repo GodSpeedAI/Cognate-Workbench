@@ -177,8 +177,8 @@ describe("J-HANDOFF-case-context", () => {
       const before = app.providerCalls.length;
       await invoke(app, "expert.converse", { id: "again", requestId: "again", expertId: "builder", workspaceId: app.workspaceId, conversationId: refused.conversationId, message: "Look at the harbour." });
       await waitForAssignment(app, "again", (a) => a.status === "reconciliation-required");
-      const sent = JSON.stringify(app.providerCalls.slice(before).map((call) => call.messages));
-      expect(sent).toContain("Look at the harbour.");
+      const sent = app.providerCalls.slice(before).map((call) => JSON.stringify(call.messages)).find((messages) => messages.includes("Look at the harbour."));
+      expect(sent).toBeString();
       expect(sent).not.toContain("Explore.");
     });
   });

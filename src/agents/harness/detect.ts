@@ -5,7 +5,8 @@ import { discoverModels } from "./models.ts";
 // directories), never in a workspace's execution world: an SSH or WSL workspace does not change
 // what is detected here. It only reads the file system and runs `<bin> --version` / `<bin> --help`
 // with a 2 s timeout. It starts no model and performs no login. Results are cached for 60 s.
-import { accessSync, constants, existsSync, readFileSync, statSync } from "node:fs";
+import { constants, existsSync, readFileSync } from "node:fs";
+import { access, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { HARNESS_CATALOG, PERMISSION_MODE_LABELS, type HarnessCatalogEntry, type HarnessPermissionMode, type HarnessProtocol } from "./catalog.ts";
@@ -51,10 +52,11 @@ const WIN_EXTS = [".exe", ".com", ".cmd", ".bat", ""];
 const CACHE_MS = 60_000;
 const PROBE_TIMEOUT_MS = 2000;
 
-function isFile(path: string, platform: NodeJS.Platform): boolean {
+/** Asynchronous: there are hundreds of candidates, and a PATH folder can be slow (the Windows ones under WSL are). */
+async function isFile(path: string, platform: NodeJS.Platform): Promise<boolean> {
   try {
-    if (!statSync(path).isFile()) return false;
-    if (platform !== "win32") accessSync(path, constants.X_OK);
+    if (!(await stat(path)).isFile()) return false;
+    if (platform !== "win32") await access(path, constants.X_OK);
     return true;
   } catch { return false; }
 }
@@ -87,12 +89,12 @@ export function resolveWindowsShim(shimPath: string): ResolvedLaunch | undefined
   } catch { return undefined; }
 }
 
-export function resolveBinary(entry: HarnessCatalogEntry, host: Required<Pick<HarnessHostEnv, "env" | "homeDir" | "platform">>): ResolvedLaunch | undefined {
+export async function resolveBinary(entry: HarnessCatalogEntry, host: Required<Pick<HarnessHostEnv, "env" | "homeDir" | "platform">>): Promise<ResolvedLaunch | undefined> {
   const base = host.platform === "win32" ? entry.binaries.win32 : entry.binaries.posix;
   for (const dir of searchDirs(entry, host)) {
     for (const ext of host.platform === "win32" ? WIN_EXTS : [""]) {
       const candidate = join(dir, base + ext);
-      if (!isFile(candidate, host.platform)) continue;
+      if (!(await isFile(candidate, host.platform))) continue;
       if (host.platform === "win32" && /\.(cmd|bat)$/i.test(candidate)) {
         const shim = resolveWindowsShim(candidate);
         if (shim) return shim;
@@ -212,7 +214,7 @@ export class HarnessDetector {
       signInHint: entry.signInHint,
       verification: entry.verification,
     } satisfies Partial<HarnessInfo>;
-    const resolved = resolveBinary(entry, this.host);
+    const resolved = await resolveBinary(entry, this.host);
     if (!resolved) {
       // Unverified entries stay hidden until proven present.
       if (entry.verification === "unverified") return undefined;
