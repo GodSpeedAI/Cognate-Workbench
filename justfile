@@ -73,7 +73,7 @@ tauri-smoke *ARGS:
 # Full RealityTrace integration tests require the pinned SXR CLI.
 # Installs into this repository only; no global Rust packages are changed.
 setup-realitytrace:
-    cargo install realitytrace --version 0.4.0 --locked --root .tmp/realitytrace
+    cargo install realitytrace --version 0.6.2 --locked --root .tmp/realitytrace
 
 # Pinned DomainForge CLI (stack lockstep version, test/support/domainforge.ts) for the SEA format fidelity test.
 # This is its documented crates.io install, kept inside the checkout; scripts/setup-sea-stack.sh is the other

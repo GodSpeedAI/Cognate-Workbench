@@ -95,7 +95,7 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .tmp/realitytrace
-          key: realitytrace-0.4.0-${{ runner.os }}
+          key: realitytrace-0.6.2-${{ runner.os }}
       - name: Install pinned RealityTrace CLI for integration tests
         run: '[ -x .tmp/realitytrace/bin/realitytrace ] || just setup-realitytrace'
       - name: Cache pinned DomainForge CLI
