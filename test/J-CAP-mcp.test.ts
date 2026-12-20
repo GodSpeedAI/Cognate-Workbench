@@ -142,6 +142,18 @@ describe("J-CAP-mcp: record-before-spawn, secrets, slots, sweep (CUJ 3)", () => 
     });
   });
 
+  test("what the server says before anyone listens is kept for the first listener", async () => {
+    await withTempHome(async (home) => {
+      const result = await spawnGoverned(deps({ ledger: [] }), request({ argv: ["sh", "-c", "echo early; sleep 1"], cwd: home }));
+      if (!result.ok) throw new Error(result.code);
+      await sleep(300); // the second authorization of a start takes its time
+      const said: string[] = [];
+      result.handle.channel.onData((chunk) => { said.push(chunk.toString()); });
+      await result.handle.exited;
+      expect(said.join("")).toBe("early\n");
+    });
+  });
+
   test("a failed spawn is recorded and its slot released", async () => {
     const events: LedgerEvent[] = [];
     const released: string[] = [];

@@ -275,7 +275,11 @@ export async function spawnGoverned(deps: SpawnDeps, request: SpawnRequest): Pro
   let closeFired = false;
   const fireClose = (): void => { if (closeFired) return; closeFired = true; for (const l of closeListeners) l(); };
   let stderrSealed = false;
-  const stdoutDrained = pump(proc.stdout as ReadableStream<Uint8Array>, async (chunk) => { await Promise.all(dataListeners.map((l) => l(chunk))); }).then(fireClose); // stdout closing closes the connection
+  // The server can speak before anyone listens (its start is authorized once more after it exists). That output waits:
+  // lost, it would hide a protocol violation.
+  let listen!: () => void;
+  const listening = new Promise<void>((resolve) => { listen = resolve; });
+  const stdoutDrained = pump(proc.stdout as ReadableStream<Uint8Array>, async (chunk) => { await listening; await Promise.all(dataListeners.map((l) => l(chunk))); }).then(fireClose); // stdout closing closes the connection
   const stderrDrained = pump(proc.stderr as ReadableStream<Uint8Array>, (chunk) => { if (stderrSealed) return; stderrBytes += chunk.length; stderrHash.update(chunk); });
 
   let stopping = false;
@@ -320,6 +324,7 @@ export async function spawnGoverned(deps: SpawnDeps, request: SpawnRequest): Pro
     const recorded = survivors ? "reconcile-incomplete" : outcome;
     // Process exit and pipe end-of-file are separate events: wait (bounded, a surviving descendant can hold the pipe open)
     // for both pumps before the stderr digest is taken, then seal it so a late chunk is ignored rather than throwing.
+    listen(); // nobody will listen to a process that is gone
     let drainTimer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([Promise.all([stdoutDrained, stderrDrained]), new Promise((resolve) => { drainTimer = setTimeout(resolve, 1000); })]);
     clearTimeout(drainTimer);
@@ -336,7 +341,7 @@ export async function spawnGoverned(deps: SpawnDeps, request: SpawnRequest): Pro
     get stopping() { return stopping; },
     channel: {
       write: async (data) => { await stdin.write(data); await stdin.flush?.(); }, // a write fault (EPIPE) rejects
-      onData: (l) => { dataListeners.push(l); },
+      onData: (l) => { dataListeners.push(l); listen(); },
       pause: () => { gate ??= new Promise<void>((resolve) => { openGate = resolve; }); },
       resume: () => { const open = openGate; gate = undefined; openGate = undefined; open?.(); },
       onClose: (l) => { closeListeners.push(l); },
