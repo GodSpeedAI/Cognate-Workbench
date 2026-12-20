@@ -66,7 +66,7 @@ try {
   let changed = false;
   for (let request = 0; !(await settled.isVisible()); request++) {
     assert(request < 6, "the model asked for six things and edited nothing");
-    await waiting.or(settled).first().waitFor({ timeout: 180000 });
+    await waiting.or(settled).first().waitFor({ timeout: 400000 }); // a free model can take 40 s for each reply
     if (!(await waiting.isVisible())) continue;
     const asked = await waiting.innerText();
     if (/tool\.edit/.test(asked)) {
