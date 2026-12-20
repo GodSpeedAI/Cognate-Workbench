@@ -12,22 +12,22 @@
 # No credentials are used: the sources are public and fetched anonymously. To bump a pin, change the version and digest together.
 set -euo pipefail
 
-SEA_FORGE_REV=bccaf6f58ebd7bec6196b39e6620b8a2d71d03d3   # SEA-Forge main: #249/#252/#253 (receipt attestation proof D1', actor-scoped ids, recovery)
-REALITYTRACE_VERSION=0.6.1
+SEA_FORGE_REV=069f7194539ef55fce5b2a198710385504b7c716   # SEA-Forge 0.8.3
+REALITYTRACE_VERSION=0.6.2
 DOMAINFORGE_VERSION=0.23.0                                                              # the stack lockstep (test/support/domainforge.ts)
-SWE_SEED_REV=737f0b344591cd13a4f9008e652b02285223e0d9
+SWE_SEED_REV=a783e87525e28514d7f79257821113f6929b47fe   # SWE_SEED 0.2.0
 
-# One digest per architecture, from the release's SHA256SUMS (RT 0.6.1, DF 0.23.0).
+# One digest per architecture, from the release's SHA256SUMS (RT 0.6.2, DF 0.23.0).
 case "$(uname -m)" in
   x86_64|amd64)
     RT_ARCH=x86_64-unknown-linux-gnu
-    RT_SHA256=b0e9f0b6c6d522e3d90e9ade6b1bec33caceac688ce2f7e96a0848ecc4a5bf58   # realitytrace-0.6.1-x86_64-unknown-linux-gnu.tar.gz
+    RT_SHA256=e2ad4135d8b950ff1fc376c7b1297813579442e909c839f99d5ff4e5459e743e   # realitytrace-0.6.2-x86_64-unknown-linux-gnu.tar.gz
     DF_ARCH=x86_64-unknown-linux-gnu
     DF_SHA256=d3cfa34b3ca10dafefabcf5175af68fdd05fea33912ee562b6f5dbfc6761c114   # domainforge-0.23.0-x86_64-unknown-linux-gnu.tar.gz
     ;;
   aarch64|arm64)
     RT_ARCH=aarch64-unknown-linux-gnu
-    RT_SHA256=3f432b4a058ab645826b04540a7eb6e79c6275f834291345a93ab4def7cebd9c   # realitytrace-0.6.1-aarch64-unknown-linux-gnu.tar.gz
+    RT_SHA256=5da5a5b82e9be345f68ac54b2a30b00c839581515156cf8b9e42d11b592d5d70   # realitytrace-0.6.2-aarch64-unknown-linux-gnu.tar.gz
     DF_ARCH=aarch64-unknown-linux-gnu
     DF_SHA256=bd156dc1de710321213b190b94cfcd4b2a7f4575a8f8b25e642ff7bc20e63f3d   # domainforge-0.23.0-aarch64-unknown-linux-gnu.tar.gz
     ;;

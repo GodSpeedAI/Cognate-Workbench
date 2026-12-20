@@ -20,8 +20,8 @@ import { bubblewrapRecord, defaultRun, sha256File, type BubblewrapRecord, type H
 
 export const CGE221_MANIFEST_SCHEMA = "cge-221-run-evidence/1" as const;
 /** Mirrors SEA_FORGE_REV in scripts/setup-sea-stack.sh (unit-tested for equality with the script). */
-export const CGE221_SEA_REV = "bccaf6f58ebd7bec6196b39e6620b8a2d71d03d3" as const;
-export const CGE221_REALITYTRACE_VERSION = "realitytrace 0.6.1" as const;
+export const CGE221_SEA_REV = "069f7194539ef55fce5b2a198710385504b7c716" as const;
+export const CGE221_REALITYTRACE_VERSION = "realitytrace 0.6.2" as const;
 export const CGE221_BWRAP_SOURCE_COMMIT = "2a76602a8c71f36c1527cf9fc3417d9149822e0c" as const;
 
 export type Cge221JourneyKind = "qualified" | "missing-showing";
