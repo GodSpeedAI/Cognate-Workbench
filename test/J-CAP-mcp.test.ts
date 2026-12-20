@@ -5,7 +5,7 @@
 // worlds whose framework process port exposes no stream (see execSpawn.ts).
 import { describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { access, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { localExecutionWorld, createExecutionWorldRegistry } from "@godspeedai/cognate-execution";
@@ -139,6 +139,33 @@ describe("J-CAP-mcp: record-before-spawn, secrets, slots, sweep (CUJ 3)", () => 
       expect(refused).toMatchObject({ ok: false, code: "record-failed" });
       await sleep(300);
       expect(await access(marker2).then(() => true, () => false)).toBe(false);
+    });
+  });
+
+  test("what the server says before anyone listens is kept for the first listener", async () => {
+    await withTempHome(async (home) => {
+      const result = await spawnGoverned(deps({ ledger: [] }), request({ argv: ["sh", "-c", `head -c 100000 /dev/zero | tr '\\0' x; touch ${home}/said; sleep 1`], cwd: home }));
+      if (!result.ok) throw new Error(result.code);
+      // More than a pipe holds: the server gets this far only once the output is being read.
+      while (!existsSync(join(home, "said"))) await sleep(5);
+      let said = 0;
+      result.handle.channel.onData((chunk) => { said += chunk.length; });
+      await result.handle.exited;
+      expect(said).toBe(100_000);
+    });
+  });
+
+  test("what a server said is kept when it is gone before anyone listens, and the close is told after it", async () => {
+    await withTempHome(async (home) => {
+      const result = await spawnGoverned(deps({ ledger: [] }), request({ argv: ["sh", "-c", "echo early"], cwd: home }));
+      if (!result.ok) throw new Error(result.code);
+      await result.handle.exited;
+      const told: string[] = [];
+      await new Promise<void>((resolve) => {
+        result.handle.channel.onData(async (chunk) => { await sleep(5); told.push(chunk.toString()); });
+        result.handle.channel.onClose(() => { told.push("closed"); resolve(); });
+      });
+      expect(told).toEqual(["early\n", "closed"]);
     });
   });
 

@@ -111,6 +111,9 @@ export interface StartLiveCellOptions {
   readonly service?: import("./support/serviceUid.ts").ServiceUid;
   /** Configure the gateway's ledger signing key (SEA-Forge#190/#117): decisions and settlement receipts then carry a signed inclusion proof, and the public key is published beside the socket. */
   readonly ledgerSigning?: boolean;
+  /** Give the Workbench a sandbox launcher that leaves the host network shared. Every contained run then carries a showing whose
+   *  network fact is refuted, so it is recorded but never evidence-eligible, whatever the timing. */
+  readonly launcherSharesHostNetwork?: boolean;
 }
 
 export const LIVE_CELL_SIGNING_KEY_ID = "wl:cognate-workbench-host/1" as const;
@@ -211,11 +214,18 @@ export async function startLiveCell(prefix: string, options: StartLiveCellOption
       server = Bun.spawn([SF!], { env: { ...process.env, SEA_FORGE_ROOT: root, SEA_FORGE_SOCKET: socket }, stdout: "ignore", stderr: process.env.WB_SF_LOG ? Bun.file(process.env.WB_SF_LOG) : "ignore" });
     }
     await until(async () => existsSync(socket), Boolean, "sea-forge-server socket");
+    let containmentConfig = JSON.parse(await readFile(process.env.COGNATE_BWRAP_TEST_ATTESTATION!, "utf8")) as ContainmentConfig;
+    if (options.launcherSharesHostNetwork) {
+      const executablePath = join(scratch, "bwrap-shared-network");
+      const script = `#!/bin/bash\n# bubblewrap with the host network shared: adds --share-net before the command\nargs=(); for a; do if [ "$a" = -- ] && [ -z "$done" ]; then args+=(--share-net); done=1; fi; args+=("$a"); done\nexec '${containmentConfig.executablePath}' "\${args[@]}"\n`;
+      await writeFile(executablePath, script, { mode: 0o755 });
+      containmentConfig = { ...containmentConfig, executablePath, provenance: { ...containmentConfig.provenance, binarySha256: createHash("sha256").update(script).digest("hex") } };
+    }
     return {
       root, socket, scratch, rtData, worldRef, readText: (path) => (options.service ? options.service.read(path) : readFile(path, "utf8")), serverUid: options.service?.uid ?? process.getuid!(), ledgerTrustPath: `${socket}.ledger-trust.json`,
       realitytrace: { bin: rtBin, dataHome: rtData, stateHome: rtState },
       externalAuthority: externalAuthorityFromEnv({ COGNATE_GOVERNANCE: "sea-forge", COGNATE_SEA_FORGE_SOCKET: socket, COGNATE_WORLD_REF: worldRef, COGNATE_SEA_FORGE_OPERATOR: "operator" })!,
-      containmentConfig: JSON.parse(await readFile(process.env.COGNATE_BWRAP_TEST_ATTESTATION!, "utf8")) as ContainmentConfig,
+      containmentConfig,
       ...(signer ? { signer } : {}),
       rtRun(args) {
         const p = Bun.spawnSync([rtBin, ...args, "--json"], { env: { XDG_DATA_HOME: rtData, XDG_STATE_HOME: rtState, PATH: process.env.PATH ?? "" } });

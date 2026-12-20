@@ -3,6 +3,7 @@
 // and must be confirmed before anything authenticates); secrets are typed into password fields and go
 // straight to the server's secret store — they are never kept in component state after submit, never
 // shown again, and never part of the durable record the sidebar reads.
+import { chooseWorkspace } from "./workspaceChoice.ts";
 import { MenuSelect } from "./shell/MenuSelect.tsx";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useCognate, useProjection } from "@godspeedai/cognate-react";
@@ -58,7 +59,7 @@ function FolderStep({ world, onAdded, onBack }: { readonly world: Connected; rea
   const submit = async () => {
     setBusy(true); setError(undefined);
     try {
-      await client.invoke("workspace.select", { path, worldId: world.worldId });
+      await chooseWorkspace(client, { path, worldId: world.worldId });
       onAdded();
     } catch (e) {
       setError(friendlyConnectionError(e instanceof Error ? e.message : String(e)));

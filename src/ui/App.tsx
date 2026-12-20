@@ -23,6 +23,7 @@ import { useOutcomeRow } from "./workbench/data.ts";
 import { mergeConversationRecords, pickBasisDetail, type ConversationItem, type ConversationRecord, type ConversationRow } from "../workbench/conversationProjection.ts";
 import type { SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { OutcomeFact, TaskOutcomeRow } from "../workbench/outcomeProjection.ts";
+import { chooseWorkspace, useChosenWorkspace } from "./workspaceChoice.ts";
 import { SshWorkspaceForm, WorldBanner, WslWorkspaceForm, useExecutionWorlds } from "./RemoteWorkspaceForm.tsx";
 import { DirectoryField } from "./DirectoryField.tsx";
 import { capabilityErrorMessage } from "./models/providerCatalog.ts";
@@ -662,9 +663,7 @@ function WorkspaceChooser({ onConnectModel }: { readonly onConnectModel?: () => 
     setBusy(true);
     setError(undefined);
     try {
-      // The `workspaces` projection (subscribed via useProjection) picks up `workspace.selected`
-      // as soon as it commits — no local state needed here.
-      await client.invoke("workspace.select", { path });
+      await chooseWorkspace(client, { path });
       setPath("");
     } catch (err) {
       setError(workspaceErrorText(err));
@@ -3288,7 +3287,9 @@ function AddWorkspaceDialog({ onClose }: { readonly onClose: () => void }) {
   const dialogRef = useRef<HTMLDivElement>(null);
   useModalFocus(dialogRef, onClose);
   const invoke = useCallback<WorkspaceInvoke>(
-    (capability, input) => client.invoke(capability, input as never) as unknown as Promise<unknown>,
+    (capability, input) => capability === "workspace.select" || capability === "workspace.contained.select"
+      ? chooseWorkspace(client, input as { path: string }, { capability })
+      : client.invoke(capability, input as never) as unknown as Promise<unknown>,
     [client],
   );
   const places = [["local", "This computer"], ["ssh", "SSH"], ["wsl", "WSL"]] as const;
@@ -4451,13 +4452,15 @@ function WorkbenchIcon() {
 }
 
 /** Short, never-truncated posture word for chips, plus the full statement for the tooltip. */
-function workspacePosture(worldId: string | undefined, world: { readonly kind?: string; readonly label?: string } | undefined, root: string | undefined): { readonly short: string; readonly detail: string } {
+export function workspacePosture(worldId: string | undefined, world: { readonly kind?: string; readonly label?: string } | undefined, root: string | undefined): { readonly short: string; readonly detail: string } {
   if (!worldId || worldId === "local") {
     return { short: "Local", detail: `Local · uncontained. Commands run directly on this computer with your user permissions${root ? ` in ${root}` : ""}.` };
   }
   const label = world?.label ?? worldId;
   if (world?.kind === "linux-bubblewrap") return { short: "Contained", detail: `Linux child containment · ${label}. Commands run inside a restricted sandbox${root ? ` over ${root}` : ""}.` };
-  const kind = (world?.kind ?? "remote").toUpperCase();
+  // The list of workspaces can arrive before the list of places they run in. Never name a place by guessing.
+  if (!world?.kind) return { short: "Unknown", detail: `${label}. It is not known yet where commands run${root ? ` for ${root}` : ""}.` };
+  const kind = world.kind.toUpperCase();
   return { short: kind, detail: `${kind} · ${label}. Commands run on a remote machine${root ? ` in ${root}` : ""}.` };
 }
 
@@ -4499,24 +4502,9 @@ function AppShell() {
   const [pendingHarness, setPendingHarness] = useState<HarnessChoice>({ harnessId: null });
   const [agentBindError, setAgentBindError] = useState<string | undefined>(undefined);
   const firstSend = useRef<{ workspaceId: string; requestId: string } | undefined>(undefined);
-  // A workspace the person just chose is the current one at once. Its event takes a moment to come back, and what they
-  // send in that moment must not go to the workspace they left.
   const recordedWorkspaceId = useCurrentWorkspaceId();
-  const [chosenWorkspaceId, setChosenWorkspaceId] = useState<string | undefined>(undefined);
-  useEffect(() => setChosenWorkspaceId(undefined), [recordedWorkspaceId]);
-  const currentWorkspaceId = chosenWorkspaceId ?? recordedWorkspaceId;
-  const chooseWorkspace = useCallback(
-    async (ws: WorkspaceRow) => {
-      if (ws.id !== recordedWorkspaceId) setChosenWorkspaceId(ws.id);
-      try {
-        await client.invoke("workspace.select", { path: ws.root, worldId: ws.executionWorldId ?? "local" } as never);
-      } catch (error) {
-        setChosenWorkspaceId(undefined);
-        throw error;
-      }
-    },
-    [client, recordedWorkspaceId],
-  );
+  const chosenWorkspace = useChosenWorkspace();
+  const currentWorkspaceId = chosenWorkspace?.id ?? recordedWorkspaceId;
   const workspacesKnown = useProjection("workspaces") !== undefined;
   // The open Case (if any) rides on each run so the agent gets the Case-scoped tools and mediation context.
   const activeCaseId = useProjection("cognitive")?.find((r) => r.key === "activeCase")?.value as string | undefined;
@@ -4986,7 +4974,7 @@ function AppShell() {
   const hasCli = harnessList.harnesses?.some(h=>h.installed);
   const composerDisabled = !currentWorkspaceId || (selectedCli ? !cliInfo : !modelConfig);
   const currentSession = sessions.find((s) => s.id === activeSessionId);
-  const currentWorkspace = workspaces.find((w) => w.id === currentWorkspaceId);
+  const currentWorkspace = workspaces.find((w) => w.id === currentWorkspaceId) ?? chosenWorkspace;
   // Usage pass U2: the composer dropdown's effective value — the per-session override, else the
   // `sessions` projection's folded access mode (last run's `mode`), else the settings default
   // (hero composer: a pending choice made before the session exists, else the settings default).
@@ -5198,14 +5186,14 @@ function AppShell() {
     async (ws: WorkspaceRow) => {
       showConversation();
       try {
-        await chooseWorkspace(ws);
+        await chooseWorkspace(client, { path: ws.root, worldId: ws.executionWorldId ?? "local" }, { known: ws });
       } catch (error) {
         setNewSessionError(errorText(error));
         return;
       }
       await startNewSession(ws.id, false);
     },
-    [startNewSession, showConversation, chooseWorkspace],
+    [client, startNewSession, showConversation],
   );
 
   // ---- Global keyboard shortcuts + command palette (T1a) -----------------------------------
@@ -5352,7 +5340,7 @@ function AppShell() {
         detail: ws.root,
         icon: <FolderIcon />,
         keywords: "workspace switch",
-        run: go(() => void chooseWorkspace(ws).catch((e) => toast.show(errorText(e)))),
+        run: go(() => void chooseWorkspace(client, { path: ws.root, worldId: ws.executionWorldId ?? "local" }, { known: ws }).catch((e) => toast.show(errorText(e)))),
       });
     }
     const titleOf = new Map(workspaces.map((w) => [w.id, w.title || w.id]));

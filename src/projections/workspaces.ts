@@ -30,9 +30,12 @@ function writerWrites(event: { readonly tenant: string; readonly payload: unknow
   return [{ key, value: { ...existing, settlementWriter: mode, writerEpoch: epoch } as unknown as Json }];
 }
 
+/** How many recorded choices the `choices` row keeps. A browser only looks for the few it has just made. */
+const CHOICES_KEPT = 32;
+
 export const workspacesProjection: Projection = {
   name: "workspaces",
-  version: "1.3.0",
+  version: "1.4.0",
   apply(event, state) {
     if (event.eventType === "workspace.added") {
       const payload = event.payload as { readonly workspaceId: string; readonly root: string; readonly title: string; readonly executionWorldId: string };
@@ -41,11 +44,18 @@ export const workspacesProjection: Projection = {
           key: `${event.tenant}/record/${payload.workspaceId}`,
           value: { id: payload.workspaceId, root: payload.root, title: payload.title, executionWorldId: payload.executionWorldId },
         },
+        { key: `${event.tenant}/deleted/${payload.workspaceId}`, value: null },
       ];
     }
     if (event.eventType === "workspace.selected") {
       const payload = event.payload as { readonly workspaceId: string };
-      return [{ key: `${event.tenant}/current`, value: payload.workspaceId }];
+      // `choices` names the runs that recorded the last choices, so a browser can tell whether `current` already
+      // takes its own choice into account (src/ui/workspaceChoice.ts).
+      const choices = (state.get(`${event.tenant}/choices`) ?? []) as string[];
+      return [
+        { key: `${event.tenant}/current`, value: payload.workspaceId },
+        ...(event.runId ? [{ key: `${event.tenant}/choices`, value: [...choices, event.runId].slice(-CHOICES_KEPT) }] : []),
+      ];
     }
     if (event.eventType === "workspace.renamed") {
       const payload = event.payload as { readonly workspaceId: string; readonly title: string };
@@ -59,7 +69,11 @@ export const workspacesProjection: Projection = {
     if (event.eventType === "workspace.deleted") {
       const payload = event.payload as { readonly workspaceId: string };
       const current = state.get(`${event.tenant}/current`);
-      const writes: { key: string; value: Json | null }[] = [{ key: `${event.tenant}/record/${payload.workspaceId}`, value: null }];
+      const writes: { key: string; value: Json | null }[] = [
+        { key: `${event.tenant}/record/${payload.workspaceId}`, value: null },
+        // Kept until it is added again: a missing record alone can also mean that the list has not caught up.
+        { key: `${event.tenant}/deleted/${payload.workspaceId}`, value: true },
+      ];
       if (current === payload.workspaceId) writes.push({ key: `${event.tenant}/current`, value: null });
       return writes;
     }

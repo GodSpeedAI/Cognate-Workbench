@@ -18,6 +18,8 @@ export interface WorkspaceManageInput {
 export function workspaceManageComponent(options: {
   readonly getService: () => RuntimeService;
   readonly systemCaller: Caller;
+  /** A deleted workspace is unknown at once: no session starts in it, and choosing its directory again adds it again. */
+  readonly forgetWorkspace?: (workspaceId: string) => void;
   readonly semanticRefs: { readonly rename: SemanticRef | undefined; readonly remove: SemanticRef | undefined };
 }): Component {
   const renameContract = { id: "workspace.rename", version: "1.0.0", semanticRef: options.semanticRefs.rename };
@@ -59,6 +61,7 @@ export function workspaceManageComponent(options: {
           input: { kind: "workspace.deleted", workspaceId: input.workspaceId, archiveSessionIds },
           idempotencyKey: randomUUID(),
         });
+        options.forgetWorkspace?.(input.workspaceId);
         return { ok: true };
       });
     },

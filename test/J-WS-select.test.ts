@@ -36,6 +36,34 @@ describe("J-WS-select", () => {
     });
   });
 
+  test("every choice is named in the list once it is recorded, and a deleted workspace can be added again", async () => {
+    await withTempHome(async (home) => {
+      const path = await mkdtemp(join(tmpdir(), "deepseek-harness-ws-"));
+      const { app, client } = await bootApp(home);
+      try {
+        const list = async () => {
+          await app.runtime.idle();
+          return new Map((await app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "workspaces" })).rows.map((r) => [r.key, r.value as unknown]));
+        };
+        const select = async () => (await client.invoke("workspace.select", { path })) as { readonly workspaceId: string; readonly choiceId: string };
+        const added = await select();
+        expect((await list()).get("choices")).toEqual([added.choiceId]);
+        const again = await select();
+        expect((await list()).get("choices")).toEqual([added.choiceId, again.choiceId]);
+
+        await client.invoke("workspace.delete", { workspaceId: added.workspaceId });
+        expect((await list()).has(`record/${added.workspaceId}`)).toBe(false);
+        const back = await select();
+        const rows = await list();
+        expect(rows.get("choices")).toEqual([added.choiceId, again.choiceId, back.choiceId]);
+        expect(rows.get("current")).toBe(added.workspaceId);
+        expect(rows.has(`record/${added.workspaceId}`)).toBe(true);
+      } finally {
+        await app.stop();
+      }
+    });
+  });
+
   test("selecting a non-existent path fails closed", async () => {
     await withTempHome(async (home) => {
       const { app, client } = await bootApp(home);

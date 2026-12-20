@@ -93,6 +93,16 @@ integrationTest("J-RW-contained-workspace: real bwrap isolates a selected worksp
     expect(selected.root).toBe(workspace);
     expect(selected.executionWorldId).toMatch(/^contained-[a-f0-9]{16}$/);
 
+    // Deleted and chosen again: it is listed again, in the world it had.
+    const listed = async () => {
+      await app!.runtime.idle();
+      return (await app!.runtime.service.readProjection(LOCAL_OPERATOR, { name: "workspaces" })).rows.find((r) => r.key === `record/${selected.workspaceId}`)?.value as { executionWorldId?: string } | undefined;
+    };
+    await client.invoke("workspace.delete", { workspaceId: selected.workspaceId });
+    expect(await listed()).toBeUndefined();
+    await client.invoke("workspace.contained.select", { path: workspace });
+    expect((await listed())?.executionWorldId).toBe(selected.executionWorldId);
+
     const readInput = { workspaceRoot: workspace, executionWorldId: selected.executionWorldId, file_path: "notes.txt" };
     expect(await client.invoke("tool.read", readInput)).toMatchObject({ content: "before\n" });
     expect(await client.invoke("tool.edit", {
@@ -278,7 +288,8 @@ integrationTest("J-RW-contained-workspace: lost configuration start acknowledgme
       readonly root: string;
       readonly executionWorldId: string;
     };
-    expect(afterRestartSelection).toEqual(selected);
+    const { workspaceId, root, executionWorldId } = selected; // the same workspace; each choice has its own id
+    expect(afterRestartSelection).toMatchObject({ workspaceId, root, executionWorldId });
     const afterRestartExec = await client.invoke("process.exec", {
       worldId: expectedWorldId,
       argv: ["/usr/bin/printf", "provider-restored-after-restart"],

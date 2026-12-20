@@ -42,7 +42,7 @@ import { workspaceIdFor } from "../src/capabilities/workspaceSelect.ts";
 import type { AppServer } from "../src/server.ts";
 
 // ---------------------------------------------------------------------------------------------
-// A. workspaces projection v1.3.0: additive writer state, absent = legacy, epoch monotonic.
+// A. workspaces projection v1.4.0: additive writer state, absent = legacy, epoch monotonic.
 // ---------------------------------------------------------------------------------------------
 describe("#222 workspaces projection: settlement writer state is additive and monotonic", () => {
   const ev = (eventType: string, payload: unknown, position = 0): StoredEvent =>
@@ -59,8 +59,8 @@ describe("#222 workspaces projection: settlement writer state is additive and mo
     return state;
   }
 
-  test("version is 1.3.0 and pre-cutover rows carry no writer fields (absent = legacy)", async () => {
-    expect(workspacesProjection.version).toBe("1.3.0");
+  test("version is 1.4.0 and pre-cutover rows carry no writer fields (absent = legacy)", async () => {
+    expect(workspacesProjection.version).toBe("1.4.0");
     const state = await fold([ev("workspace.added", { workspaceId: "ws-1", root: "/r", title: "R", executionWorldId: "local" })]);
     const row = state.get("local/record/ws-1") as Record<string, unknown>;
     expect(row).toEqual({ id: "ws-1", root: "/r", title: "R", executionWorldId: "local" });

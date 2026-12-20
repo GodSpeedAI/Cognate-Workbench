@@ -1686,7 +1686,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       subagentStartComponent({ getService, systemActor: SYSTEM_CALLER.actor, semanticRef: subagentBindings.subagentStart.semanticRef }),
       onboardingDismissComponent({ getService, systemCaller: SYSTEM_CALLER, semanticRef: gapRefs["onboarding.dismiss"] }),
       settingsChangeComponent({ getService, systemCaller: SYSTEM_CALLER, semanticRefs: [...usage2.settingsChange, t8.containment], shortcutsSemanticRef: t11["settings.changeShortcuts"] }),
-      workspaceManageComponent({ getService, systemCaller: SYSTEM_CALLER, semanticRefs: usage3 }),
+      workspaceManageComponent({ forgetWorkspace: (workspaceId) => { knownWorkspaceIds.delete(workspaceId); }, getService, systemCaller: SYSTEM_CALLER, semanticRefs: usage3 }),
       workspaceSettlementComponent({
         getService, systemCaller: SYSTEM_CALLER,
         dedicatedReceiptMode: Boolean(receiptRelay),
@@ -2130,6 +2130,8 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
         if (event.eventType === "workspace.added") {
           const payload = event.payload as { readonly workspaceId: string };
           knownWorkspaceIds.add(payload.workspaceId);
+        } else if (event.eventType === "workspace.deleted") {
+          knownWorkspaceIds.delete((event.payload as { readonly workspaceId: string }).workspaceId);
         }
       }
     } catch {

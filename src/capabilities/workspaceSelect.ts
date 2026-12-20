@@ -78,14 +78,14 @@ export function workspaceSelectComponent(options: {
         // select would look like a reselect and never record `workspace.added`.
         const isNew = !options.getKnownWorkspaceIds().has(workspaceId);
         options.noteKnownWorkspace?.(workspaceId);
-        await service.startRun(options.systemCaller, {
+        const { runId: choiceId } = await service.startRun(options.systemCaller, {
           agent: AGENT_CONFIG,
           input: isNew
             ? { kind: "workspace.added", workspaceId, root, title: titleFor(root, worldId), executionWorldId: worldId }
             : { kind: "workspace.selected", workspaceId },
           idempotencyKey: randomUUID(),
         });
-        return { ok: true, workspaceId, root, executionWorldId: worldId };
+        return { ok: true, workspaceId, root, executionWorldId: worldId, choiceId };
       });
     },
   };

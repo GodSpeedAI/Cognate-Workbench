@@ -128,14 +128,14 @@ async function committedConfigEffects(service: RuntimeService, caller: Caller, r
   }
 }
 
-/** Wait for the durable configuration run. On deadline, cancel then reread its terminal fold;
+/** Wait for the durable configuration run and name it. On deadline, cancel then reread its terminal fold;
  * event evidence controls whether the caller may safely remove the preflighted provider. */
 export async function awaitConfigurationRun(
   service: RuntimeService,
   caller: Caller,
   input: Json,
   options: { readonly timeoutMs?: number; readonly pollIntervalMs?: number; readonly cancelWaitMs?: number; readonly correlationId?: string } = {},
-): Promise<void> {
+): Promise<string> {
   const timeoutMs = options.timeoutMs ?? 6_000;
   const pollIntervalMs = options.pollIntervalMs ?? 15;
   const cancelWaitMs = options.cancelWaitMs ?? 1_000;
@@ -206,7 +206,7 @@ export async function awaitConfigurationRun(
     );
     runId = receipt.runId;
 
-    if (receipt.status === "completed") return;
+    if (receipt.status === "completed") return runId;
     if (receipt.status === "failed" || receipt.status === "cancelled") {
       if (priorReceipt?.runId === receipt.runId && hasStableInputRequestId) {
         const scan = await committedConfigEffects(service, caller, receipt.runId);
@@ -232,7 +232,7 @@ export async function awaitConfigurationRun(
   while (Date.now() < deadline) {
     try {
       const run = await service.getRun(caller, { runId });
-      if (run.status === "completed") return;
+      if (run.status === "completed") return runId;
     if (run.status === "failed" || run.status === "cancelled") return failTerminal(runId, run, false);
     } catch {
       // A transient read failure is resolved by the cancel + authoritative reread at the deadline.
@@ -248,7 +248,7 @@ export async function awaitConfigurationRun(
   await Promise.race([cancellation, new Promise(resolve => setTimeout(resolve, cancelWaitMs))]);
   try {
     const run = await service.getRun(caller, { runId });
-    if (run.status === "completed") return;
+    if (run.status === "completed") return runId;
     if (run.status === "failed" || run.status === "cancelled") return failTerminal(runId, run, true);
     const scan = await committedConfigEffects(service, caller, runId);
     throw new ConfigurationRunError(`configuration run ${runId} remains ${run.status}; ${scan.events.length ? `committed ${scan.events.join(", ")}; ` : ""}provider retained; inspect the run and reconcile before retry`, {
@@ -265,7 +265,7 @@ export async function awaitConfigurationRun(
 export function containedWorkspaceComponent(options: ContainedWorkspaceOptions): Component {
   const inspect = { id: "execution.containment.inspect", version: "1.0.0", semanticRef: options.semanticRefs.containmentInspect };
   const contained = { id: "workspace.contained.select", version: "1.0.0", semanticRef: options.semanticRefs.contained };
-  const inFlight = new Map<string, Promise<{ readonly workspaceId: string; readonly root: string; readonly executionWorldId: string; readonly title: string }>>();
+  const inFlight = new Map<string, Promise<{ readonly workspaceId: string; readonly root: string; readonly executionWorldId: string; readonly title: string; readonly choiceId: string }>>();
     async function select(input: unknown, ctx: HandlerContext) {
     await operatorOnly(ctx, contained.id, `${contained.id}: only a direct human operator may select a contained workspace`);
     if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error(`${contained.id}: accepts only a path`);
@@ -323,18 +323,24 @@ export function containedWorkspaceComponent(options: ContainedWorkspaceOptions):
         };
         const connection = { kind: "linux-bubblewrap", workspaceRoot: root } as unknown as Json;
         const correlationId = `contained-config:${workspaceId}`;
+        let choiceId: string;
         if (options.getKnownWorkspaceIds().has(workspaceId) && durableWorldAlreadyRecorded) {
-          await awaitConfigurationRun(service, options.systemCaller, {
+          choiceId = await awaitConfigurationRun(service, options.systemCaller, {
             kind: "workspace.selected", workspaceId,
           } as unknown as Json, { correlationId });
+        } else if ((await service.readProjection(options.systemCaller, { name: "workspaces" })).rows.some(row => row.key === `deleted/${workspaceId}`)) {
+          // Its world is still recorded. The receipt of the first addition would only be answered again, adding nothing.
+          choiceId = await awaitConfigurationRun(service, options.systemCaller, {
+            kind: "workspace.added", workspaceId, root, title, executionWorldId: worldId,
+          } as unknown as Json, { correlationId });
         } else {
-          await awaitConfigurationRun(service, options.systemCaller, {
+          choiceId = await awaitConfigurationRun(service, options.systemCaller, {
             kind: "workspace.contained.added", requestId: worldId, workspaceId, root, title,
             executionWorldId: worldId, worldLabel: `Contained: ${basename(root)}`,
             worldMetadata: metadata, connection,
           } as unknown as Json, { correlationId });
         }
-        return { workspaceId, root, executionWorldId: worldId, title };
+        return { workspaceId, root, executionWorldId: worldId, title, choiceId };
       } catch (error) {
         const safeToRemoveNewProvider = !(error instanceof ConfigurationRunError) || error.safeToRollback;
         if (registeredHere && !durableWorldAlreadyRecorded && safeToRemoveNewProvider) await options.registry.unregister(worldId).catch(() => {});
