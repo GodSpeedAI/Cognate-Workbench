@@ -26,10 +26,13 @@ export async function openWorkspace(page, path, contained = false) {
 
 /** Opens the app as a person does, and refuses to test a product whose parts are not connected. */
 export async function enter(page, host) {
+  const opened = performance.now();
   await page.goto(urlOf(host));
   if (host === "wb") {
     const path = page.getByPlaceholder("/path/to/project");
-    await page.getByRole("button", { name: "Freeform & Flow", exact: true }).or(path).first().waitFor();
+    // The first page after a start, in a new browser, can take several seconds on a busy machine.
+    await page.getByRole("button", { name: "Freeform & Flow", exact: true }).or(path).first().waitFor({ timeout: 30000 });
+    console.log("wb ready ms", Math.round(performance.now() - opened));
     if (await path.isVisible()) {
       await path.fill(sample);
       await page.getByRole("button", { name: "Choose workspace", exact: true }).first().click();

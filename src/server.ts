@@ -1369,7 +1369,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   // J-TERMINAL / J-BROWSER / J-PREVIEW: the desktop collaboration surfaces (terminal PTYs,
   // the shared browser, dev-server previews); see SURFACES_CAPABILITY_ANCHORS in domain/index.ts.
   const surfaceRefs = bindSurfaceCapabilities(domain);
-  const harnessDetector = new HarnessDetector(options.harnessHost ?? {});
+  const harnessDetector = new HarnessDetector({ modelLists: join(home, "cli-models.json"), ...options.harnessHost });
   const harnessHost = new HarnessSessionHost(harnessDetector);
 
   const serviceRef: { current: RuntimeService | undefined } = { current: undefined };

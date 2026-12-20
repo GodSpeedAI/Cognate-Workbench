@@ -57,13 +57,24 @@ try {
     await page.getByRole("button", { name: /OpenCode model, openrouter\/openrouter\/free/i }).waitFor();
     await shot("kept");
     await input.press("Enter");
-    await page.waitForFunction(
-      () =>
-        document.body.innerText.split(/Cedar\s*Lane/i).length > 2 ||
-        document.body.innerText.includes("This turn failed"),
-      undefined,
-      { timeout: 65000 },
-    );
+    const ended = () =>
+      page.waitForFunction(
+        () =>
+          document.body.innerText.split(/Cedar\s*Lane/i).length > 2 ||
+          document.body.innerText.includes("This turn failed"),
+        undefined,
+        { timeout: 65000 },
+      );
+    await ended();
+    assert.equal(await page.getByText("Failed to fetch").count(), 0, "the refusal is gone once the agent is attached");
+    // OpenCode's own server is sometimes not up yet. The turn then says so, and the person presses Retry.
+    const retry = page.getByRole("button", { name: "Retry", exact: true });
+    for (let tries = 0; tries < 3 && (await retry.isVisible()); tries++) {
+      console.log("retry:", (await page.locator(".failure-card, [role=alert]").first().innerText().catch(() => "")).slice(0, 160));
+      await retry.click();
+      await page.getByText("This turn failed").first().waitFor({ state: "hidden" }).catch(() => undefined);
+      await ended();
+    }
     console.log(
       "Cedar Lane occurrences",
       await page.evaluate(() => document.body.innerText.split(/Cedar\s*Lane/i).length - 1),

@@ -5418,6 +5418,7 @@ function AppShell() {
           try {
             await client.invoke("session.harness.bind", { sessionId, harnessId: choice.harnessId, ...(choice.permissionMode ? { permissionMode: choice.permissionMode } : {}), ...(choice.model ? { model: choice.model } : {}) } as never);
             runHarnessId = choice.harnessId;
+            setAgentBindError(undefined);
             setPendingHarness({ harnessId: null });
           } catch (e) {
             setAgentBindError(capabilityErrorMessage(e));

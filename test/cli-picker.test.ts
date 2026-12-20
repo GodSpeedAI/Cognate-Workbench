@@ -46,7 +46,7 @@ describe.skipIf(process.platform === "win32")("listing the models of a CLI", () 
         `#!/bin/sh\n[ "$1" = ${listing} ] || { echo 2.2.0; exit 0; }\necho x >> ${dir}/calls\nn=$(wc -l < ${dir}/calls | tr -d ' ')\n${script}\n`,
         { mode: 0o755 },
       );
-      await use(new HarnessDetector({ env: { PATH: `${dir}:/usr/bin:/bin` }, homeDir: dir }), () => readFileSync(join(dir, "calls"), "utf8").length / 2);
+      await use(new HarnessDetector({ env: { PATH: `${dir}:/usr/bin:/bin` }, homeDir: dir, modelLists: join(dir, "lists.json") }), () => readFileSync(join(dir, "calls"), "utf8").length / 2);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -76,6 +76,19 @@ describe.skipIf(process.platform === "win32")("listing the models of a CLI", () 
     for (const failure of ["exit 1", `read a; echo '{"id":1,"error":{"message":"no"}}'; sleep 5`])
       await withCli(failure, async (detector) => expect(detector.models("codex")).rejects.toThrow("could not list its models"), "codex", "app-server");
   });
+
+  test("after a restart the last list is there at once while a new one is fetched, and a refresh that fails says so", () =>
+    withCli(`[ $n = 2 ] && { sleep 1; echo p/new; exit 0; }; [ $n = 1 ] || exit 1; echo p/old`, async (detector, listings) => {
+      expect(await detector.models("opencode")).toEqual(["p/old"]);
+      const { env, homeDir } = detector.hostEnv;
+      const restarted = new HarnessDetector({ env, homeDir, modelLists: join(homeDir!, "lists.json") });
+      expect(await restarted.models("opencode")).toEqual(["p/old"]);
+      for (const end = Date.now() + 5_000; Date.now() < end && (await restarted.models("opencode"))[0] !== "p/new"; ) await Bun.sleep(50);
+      expect(await restarted.models("opencode")).toEqual(["p/new"]);
+      expect(listings()).toBe(2);
+      await expect(restarted.models("opencode", true)).rejects.toThrow("could not list its models");
+      expect(await restarted.models("opencode")).toEqual(["p/new"]);
+    }));
 
   test("a CLI that keeps failing is an error with a reason, and the next look tries again", () =>
     withCli(`[ $n -gt 5 ] || exit 1; echo p/m`, async (detector, listings) => {
