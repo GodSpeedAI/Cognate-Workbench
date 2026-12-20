@@ -4499,7 +4499,24 @@ function AppShell() {
   const [pendingHarness, setPendingHarness] = useState<HarnessChoice>({ harnessId: null });
   const [agentBindError, setAgentBindError] = useState<string | undefined>(undefined);
   const firstSend = useRef<{ workspaceId: string; requestId: string } | undefined>(undefined);
-  const currentWorkspaceId = useCurrentWorkspaceId();
+  // A workspace the person just chose is the current one at once. Its event takes a moment to come back, and what they
+  // send in that moment must not go to the workspace they left.
+  const recordedWorkspaceId = useCurrentWorkspaceId();
+  const [chosenWorkspaceId, setChosenWorkspaceId] = useState<string | undefined>(undefined);
+  useEffect(() => setChosenWorkspaceId(undefined), [recordedWorkspaceId]);
+  const currentWorkspaceId = chosenWorkspaceId ?? recordedWorkspaceId;
+  const chooseWorkspace = useCallback(
+    async (ws: WorkspaceRow) => {
+      if (ws.id !== recordedWorkspaceId) setChosenWorkspaceId(ws.id);
+      try {
+        await client.invoke("workspace.select", { path: ws.root, worldId: ws.executionWorldId ?? "local" } as never);
+      } catch (error) {
+        setChosenWorkspaceId(undefined);
+        throw error;
+      }
+    },
+    [client, recordedWorkspaceId],
+  );
   const workspacesKnown = useProjection("workspaces") !== undefined;
   // The open Case (if any) rides on each run so the agent gets the Case-scoped tools and mediation context.
   const activeCaseId = useProjection("cognitive")?.find((r) => r.key === "activeCase")?.value as string | undefined;
@@ -5117,29 +5134,31 @@ function AppShell() {
   // focused and ready when prerequisites are satisfied" — a model must be configured).
   const [composerFocusToken, setComposerFocusToken] = useState(0);
 
+  // J-SESSION-draft: the + action means "take me to the conversation" — the center surface
+  // switches immediately (from Workbench, Experts & Teams, Plugins or chat), so the composer
+  // is visible the moment the click lands; only the durable identity then arrives async, and
+  // does not bring the person back when they have gone elsewhere by then.
+  const showConversation = useCallback(() => {
+    setExpertsPanelOpen(false);
+    setPluginsPanelOpen(false);
+    setWorkbenchOpen(false);
+  }, []);
+
   const startNewSession = useCallback(
-    async (workspaceId: string) => {
+    async (workspaceId: string, show = true) => {
       if (newSessionPending) return;
+      if (show) showConversation();
       composing(false);
       // An empty draft (no prompt yet) elsewhere in the list already is "a new session": take the person to it
       // instead of stacking identical untitled rows. (Pressing + while already on one still starts a fresh one.)
       const emptyDraft = sessions.find((row) => row.workspaceId === workspaceId && row.lastStatus === "draft" && row.archived !== true && row.id !== activeSessionId);
       if (emptyDraft) {
-        setExpertsPanelOpen(false);
-        setPluginsPanelOpen(false);
-        setWorkbenchOpen(false);
         setNewSessionError(undefined);
         await openSession(emptyDraft.id);
         return;
       }
       setNewSessionPending(true);
       setNewSessionError(undefined);
-      // J-SESSION-draft: the + action means "take me to the conversation" — the center surface
-      // switches immediately (from Workbench, Experts & Teams, Plugins or chat), so the composer
-      // is visible the moment the click lands; only the durable identity then arrives async.
-      setExpertsPanelOpen(false);
-      setPluginsPanelOpen(false);
-      setWorkbenchOpen(false);
       try {
         const result = (await client.invoke("session.create", { workspaceId, requestId: crypto.randomUUID() } as never)) as { sessionId: string };
         // No state may leak from a previous session: transcript, review, trace, plan tab and the
@@ -5164,7 +5183,7 @@ function AppShell() {
         setNewSessionPending(false);
       }
     },
-    [client, newSessionPending, rememberSession, sessions, openSession, activeSessionId],
+    [client, newSessionPending, rememberSession, sessions, openSession, activeSessionId, showConversation],
   );
 
   const newSession = useCallback(() => {
@@ -5177,15 +5196,16 @@ function AppShell() {
   // so the current pointer and the creation can never race.
   const newSessionIn = useCallback(
     async (ws: WorkspaceRow) => {
+      showConversation();
       try {
-        await client.invoke("workspace.select", { path: ws.root, worldId: ws.executionWorldId ?? "local" } as never);
+        await chooseWorkspace(ws);
       } catch (error) {
         setNewSessionError(errorText(error));
         return;
       }
-      await startNewSession(ws.id);
+      await startNewSession(ws.id, false);
     },
-    [client, startNewSession],
+    [startNewSession, showConversation, chooseWorkspace],
   );
 
   // ---- Global keyboard shortcuts + command palette (T1a) -----------------------------------
@@ -5332,7 +5352,7 @@ function AppShell() {
         detail: ws.root,
         icon: <FolderIcon />,
         keywords: "workspace switch",
-        run: go(() => void client.invoke("workspace.select", { path: ws.root, worldId: ws.executionWorldId ?? "local" } as never).catch((e) => toast.show(errorText(e)))),
+        run: go(() => void chooseWorkspace(ws).catch((e) => toast.show(errorText(e)))),
       });
     }
     const titleOf = new Map(workspaces.map((w) => [w.id, w.title || w.id]));

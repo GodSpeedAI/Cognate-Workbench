@@ -97,7 +97,11 @@ test("J-EXPERT-WORKSPACE-ADMISSION: browser-visible tool-bearing Experts on two 
       secondPage.on("pageerror", (error) => errors.push(error.message));
       secondPage.on("console", (message) => { if (message.type() === "error") errors.push(message.text()); });
       await secondPage.goto(app.app.url, { waitUntil: "domcontentloaded" });
-      // The second conversation binds to the other workspace.
+      // The second conversation binds to the other workspace, also while the choice itself is still on its way.
+      await secondPage.route((url) => url.pathname.includes("/cognate."), async (route) => {
+        if ((route.request().postData() ?? "").includes("workspace.select")) await Bun.sleep(3_000);
+        await route.continue();
+      });
       await secondPage.getByRole("button", { name: "Choose workspace" }).click();
       await secondPage.getByRole("menuitem", { name: "workspace-b", exact: true }).click();
       await openExpertChat(secondPage, "Critic", "Review the second cross-workspace objective.");

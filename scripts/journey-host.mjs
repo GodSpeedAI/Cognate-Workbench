@@ -21,7 +21,7 @@ export async function openWorkspace(page, path, contained = false) {
   await dialog.getByPlaceholder("/path/to/project").fill(path);
   if (contained) await dialog.getByRole("radio", { name: "Linux child containment" }).check();
   await dialog.getByRole("button", { name: /^(Choose|Add|Open)/ }).last().click();
-  await dialog.waitFor({ state: "hidden" });
+  await dialog.waitFor({ state: "hidden", timeout: 20000 });
 }
 
 /** Opens the app as a person does, and refuses to test a product whose parts are not connected. */
