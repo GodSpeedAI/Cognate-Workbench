@@ -10,12 +10,13 @@ let fireEvent: typeof import("@testing-library/react/pure").fireEvent;
 let render: typeof import("@testing-library/react/pure").render;
 let waitFor: typeof import("@testing-library/react/pure").waitFor;
 let LocalWorkspaceForm: typeof import("../src/ui/App.tsx").LocalWorkspaceForm;
+let workspacePosture: typeof import("../src/ui/App.tsx").workspacePosture;
 let selectWorkspaceForExecution: typeof import("../src/ui/App.tsx").selectWorkspaceForExecution;
 
 beforeAll(async () => {
   registerDom();
   ({ act, cleanup, fireEvent, render, waitFor } = await import("@testing-library/react/pure"));
-  ({ LocalWorkspaceForm, selectWorkspaceForExecution } = await import("../src/ui/App.tsx"));
+  ({ LocalWorkspaceForm, selectWorkspaceForExecution, workspacePosture } = await import("../src/ui/App.tsx"));
 });
 afterEach(async () => {
   await act(async () => {
@@ -119,5 +120,12 @@ describe("contained workspace picker", () => {
     expect(ui.getByRole("status").textContent).toContain("network access is denied");
     expect(ui.getByRole("status").textContent).toContain("Wall-time limit: 30 seconds; output limit: 1.0 MiB.");
     expect(ui.getByRole("status").textContent).toContain("Workbench host application is not isolated");
+  });
+
+  test("never names where commands run before the list of worlds has said so", () => {
+    expect(workspacePosture("contained-1", undefined, "/work").short).toBe("Unknown");
+    expect(workspacePosture("contained-1", { kind: "linux-bubblewrap" }, "/work").short).toBe("Contained");
+    expect(workspacePosture("ssh-1", { kind: "ssh" }, "/work").short).toBe("SSH");
+    expect(workspacePosture("local", undefined, "/work").short).toBe("Local");
   });
 });

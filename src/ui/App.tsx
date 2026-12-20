@@ -4452,13 +4452,15 @@ function WorkbenchIcon() {
 }
 
 /** Short, never-truncated posture word for chips, plus the full statement for the tooltip. */
-function workspacePosture(worldId: string | undefined, world: { readonly kind?: string; readonly label?: string } | undefined, root: string | undefined): { readonly short: string; readonly detail: string } {
+export function workspacePosture(worldId: string | undefined, world: { readonly kind?: string; readonly label?: string } | undefined, root: string | undefined): { readonly short: string; readonly detail: string } {
   if (!worldId || worldId === "local") {
     return { short: "Local", detail: `Local · uncontained. Commands run directly on this computer with your user permissions${root ? ` in ${root}` : ""}.` };
   }
   const label = world?.label ?? worldId;
   if (world?.kind === "linux-bubblewrap") return { short: "Contained", detail: `Linux child containment · ${label}. Commands run inside a restricted sandbox${root ? ` over ${root}` : ""}.` };
-  const kind = (world?.kind ?? "remote").toUpperCase();
+  // The list of workspaces can arrive before the list of places they run in. Never name a place by guessing.
+  if (!world?.kind) return { short: "Unknown", detail: `${label}. It is not known yet where commands run${root ? ` for ${root}` : ""}.` };
+  const kind = world.kind.toUpperCase();
   return { short: kind, detail: `${kind} · ${label}. Commands run on a remote machine${root ? ` in ${root}` : ""}.` };
 }
 
