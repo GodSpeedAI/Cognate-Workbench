@@ -69,7 +69,8 @@ integrationTest("Add Workspace explains unavailable containment, then opens and 
     const unavailable = dialog.getByLabel("Linux child containment");
     await unavailable.waitFor();
     expect(await unavailable.isDisabled()).toBe(true);
-    expect(await dialog.getByRole("status").innerText()).toMatch(/isn't set up|not configured|unavailable/i);
+    // The form says "Checking host support…" until the host has answered.
+    await dialog.getByRole("status").filter({ hasText: /isn't set up|not configured|unavailable/i }).waitFor();
     expect(await dialog.getByLabel("Local · read-only to agents — commands and writes need a contained workspace").isChecked()).toBe(true);
     await dialog.screenshot({ path: join(screenshotDir, "no-config-desktop.png") });
     await dialog.getByRole("button", { name: "Close" }).click();
