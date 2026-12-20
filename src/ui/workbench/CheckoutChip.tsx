@@ -4,7 +4,7 @@
 // `git.checkout.status`, and every mutation goes through the operator-only `git.checkout.*`
 // capabilities so their refusals — RUNNING task, uncommitted work, unmerged branch — reach the
 // person verbatim. No action here bypasses the capability layer.
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useCognate, useProjection } from "@godspeedai/cognate-react";
 import type { Json } from "@godspeedai/cognate-events";
 import { canMerge, checkoutStatusText, mergeOutcomeText, suggestBranchName, type BranchListLike } from "../../workbench/checkoutUi.ts";
@@ -57,21 +57,26 @@ export function CheckoutChip({ workspaceId, taskId, taskTitle, locked }: Checkou
     [client],
   );
 
+  // Reads can overlap, and only the latest one may say how the checkout stands.
+  const lastRead = useRef(0);
   const refresh = useCallback(async () => {
+    const read = ++lastRead.current;
     if (!binding) {
       setStatus(undefined);
       return;
     }
     try {
-      setStatus(await invoke<WorktreeStatus>("git.checkout.status", { taskId }));
+      const next = await invoke<WorktreeStatus>("git.checkout.status", { taskId });
+      if (read === lastRead.current) setStatus(next);
     } catch (error) {
-      setNotice({ kind: "error", text: errorText(error) });
+      if (read === lastRead.current) setNotice({ kind: "error", text: errorText(error) });
     }
   }, [binding, invoke, taskId]);
 
+  // Read again when a run starts or ends, and when the menu opens: the folder can change without its row changing.
   useEffect(() => {
     void refresh();
-  }, [refresh]);
+  }, [refresh, locked, open]);
 
   const openForm = async (existing?: BindingRow) => {
     setName(existing ? existing.branch.replace(/^workbench\//, "") : suggestBranchName(taskTitle, taskId));

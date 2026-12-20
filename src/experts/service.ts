@@ -14,6 +14,7 @@ import { EXPERT_AGENT, EXPERT_TOOLS, isUnfinished, type Assignment, type Convers
 import { assertTeamInvariant, fingerprint, integer, json, mutateExperts, readExperts, readExpertsScope, readExpertRoot, restoreExperts, seedExperts, text, tools } from "./state.ts";
 import { readExpertRecords } from "./persistence.ts";
 import { currentTraceparent } from "../workbench/requestTrace.ts";
+import { readApprovedCriterionView } from "../workbench/criterion.ts";
 
 type Command = Record<string, unknown>;
 function record(raw: unknown): Command {
@@ -380,6 +381,7 @@ export class ExpertsService {
     // episodeRef rule) is refused with a typed message; `assertedBy` is a claim and never a refusal.
     let handoffContext: CaseContext | undefined;
     let handoffAssertedBy: string | undefined;
+    let namedTaskApproved = false;
     let handoffCorroboration: "verified" | "asserted" | undefined;
     // SEA-Forge#142 S7: the validated traceparent of the Connect request that created this
     // Assignment, frozen beside caseContext and handed to the bridge's startRun.
@@ -400,11 +402,19 @@ export class ExpertsService {
       if (input.taskId !== undefined && input.taskId !== null && String(input.taskId).trim() !== "") {
         namedTaskId = text(input.taskId,"taskId",200);
         const workspaceId = text(input.workspaceId,"workspaceId",200);
-        const rows=(await this.service.readProjection(this.caller(ctx.tenant),{name:"workbench"})).rows;
-        const task=rows.find(r=>r.key===`task/${namedTaskId}`)?.value as {readonly id:string;readonly workspaceId:string}|undefined;
+        const readTask=async()=>(await this.service.readProjection(this.caller(ctx.tenant),{name:"workbench"})).rows
+          .find(r=>r.key===`task/${namedTaskId}`)?.value as {readonly id:string;readonly workspaceId:string;readonly approvedCriterion?:unknown}|undefined;
+        let task=await readTask();
+        // An approval recorded a moment ago may not be in the Task's row yet, so a hand-off waits for it as briefly as the
+        // runtime's binding resolver does (criterionBinding.ts).
+        for(const end=Date.now()+3_000;handoffContext&&task&&readApprovedCriterionView(task.approvedCriterion)===undefined&&Date.now()<end;task=await readTask())await Bun.sleep(25);
         if(!task)throw new Error(`Task ${namedTaskId} does not exist in this workspace`);
         if(task.workspaceId!==workspaceId)throw new Error(`Task ${namedTaskId} belongs to another workspace; move it before delegating work for it`);
+        namedTaskApproved = readApprovedCriterionView(task.approvedCriterion) !== undefined;
       }
+      // The runtime refuses every start that carries a case context but no approved criterion. Saying so here tells the
+      // caller at once, instead of accepting an Assignment that can never run.
+      if (handoffContext && !namedTaskApproved) throw new Error("A case hand-off must name a Task whose criterion the operator approved; nothing was assigned");
     }
     const result = await this.mutate(ctx.tenant,`${ctx.actor.id}:${capability}:${requestId}`,{capability,input},state => {
       state.audit ??= [];
@@ -420,7 +430,7 @@ export class ExpertsService {
             specialization:text(input.specialization ?? input.name,"specialization",500),instructions:text(input.instructions,"instructions"),route:route(input.route),tools:tools(input.tools ?? []),
             contextBudget:integer(input.contextBudget,16000,2000,64000),maxSteps:integer(input.maxSteps,12,1,20),
             budget:input.budget===undefined ? previous?.definition.budget:parseExpertBudget(input.budget)}};
-          state.experts[eId]=e; return {expertId:eId};
+          state.experts[eId]=e; return {expertId:eId,expert:structuredClone(e)};
         }
         case "expert.copy": {
           if (state.experts[id]) throw new Error("Expert identity already exists");
@@ -438,7 +448,7 @@ export class ExpertsService {
           if (!input.teamId && previous) throw new Error("Team identity already exists; edit by teamId");
           const t: Team = {id:tId,name:text(input.name,"name",100),lifecycle:previous?.lifecycle ?? "draft",members:previous?.members ?? [],tools:tools(input.tools ?? previous?.tools ?? EXPERT_TOOLS),
             limits:{maxDepth:integer(l.maxDepth,previous?.limits.maxDepth ?? 2,1,5),maxAssignments:integer(l.maxAssignments,previous?.limits.maxAssignments ?? 12,1,30),maxUnread:integer(l.maxUnread,previous?.limits.maxUnread ?? 20,1,100),maxRounds:integer(l.maxRounds,previous?.limits.maxRounds ?? 8,1,30),maxConcurrentRuns:integer(l.maxConcurrentRuns,previous?.limits.maxConcurrentRuns ?? 2,1,8),admissionBatch:integer(l.admissionBatch,previous?.limits.admissionBatch ?? 1,1,8)}};
-          state.teams[tId]=t;return {teamId:tId};
+          state.teams[tId]=t;return {teamId:tId,team:structuredClone(t)};
         }
         case "team.copy": {
           if (state.teams[id]) throw new Error("Team identity already exists");

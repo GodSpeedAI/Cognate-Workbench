@@ -145,8 +145,10 @@ describe("J-EXPERT-MODEL-PARALLEL admission", () => {
     });
     const { run } = fixture();
     await expect(resourceKeys(run)).rejects.toThrow("not ready");
-    expect([undefined, "", "1", "2", "4", "8"].map(parseExpertAdmissionCapacity)).toEqual([1, 1, 1, 2, 4, 8]);
-    for (const invalid of ["3", "0", "2.5", "NaN"]) expect(() => parseExpertAdmissionCapacity(invalid)).toThrow(RangeError);
+    const parsed = (contained: boolean) => [undefined, "", "1", "2", "4", "8"].map((raw) => parseExpertAdmissionCapacity(raw, contained));
+    expect(parsed(true)).toEqual([4, 4, 1, 2, 4, 8]);
+    expect(parsed(false)).toEqual([1, 1, 1, 2, 4, 8]);
+    for (const invalid of ["3", "0", "2.5", "NaN"]) expect(() => parseExpertAdmissionCapacity(invalid, true)).toThrow(RangeError);
   });
 
   test("keys tool-bearing work by its authoritative Assignment workspace, never by run input", async () => {
@@ -178,6 +180,8 @@ describe("J-EXPERT-MODEL-PARALLEL admission", () => {
     // Unresolvable configuration records fail closed; only the established record keys the work.
     expect(await resourceKeys({ ...run, agent: "agent.config", input: { kind: "workspace.deleted", workspaceId: "workspace-forged" } }))
       .toEqual([WORKSPACE_EFFECTS_RESOURCE_KEY]);
+    expect(await resourceKeys({ ...run, agent: "agent.config", input: { kind: "workspace.selected", workspaceId: "workspace-forged" } }))
+      .toEqual([WORKSPACE_EFFECTS_RESOURCE_KEY]);
   });
 
   test("configuration runs key the exact records they name, and world mutators enumerate their workspaces", async () => {
@@ -187,6 +191,11 @@ describe("J-EXPERT-MODEL-PARALLEL admission", () => {
       getService: async () => fakeService(["workspace-a", "workspace-b"]),
     });
     expect(await resourceKeys({ ...run, agent: "agent.config", input: { kind: "workspace.renamed", workspaceId: "workspace-a", title: "Renamed" } }))
+      .toEqual([CONFIGURATION_RESOURCE_KEY, workspaceResourceKey("workspace-a")]);
+    // Choosing a workspace must not wait for the agent at work in it; deleting it must.
+    expect(await resourceKeys({ ...run, agent: "agent.config", input: { kind: "workspace.selected", workspaceId: "workspace-a" } }))
+      .toEqual([CONFIGURATION_RESOURCE_KEY]);
+    expect(await resourceKeys({ ...run, agent: "agent.config", input: { kind: "workspace.deleted", workspaceId: "workspace-a" } }))
       .toEqual([CONFIGURATION_RESOURCE_KEY, workspaceResourceKey("workspace-a")]);
     expect(await resourceKeys({ ...run, agent: "agent.config", input: { kind: "workspace.added", workspaceId: "workspace-c", executionWorldId: "world-c" } }))
       .toEqual([CONFIGURATION_RESOURCE_KEY, workspaceResourceKey("workspace-c"), worldResourceKey("world-c")]);

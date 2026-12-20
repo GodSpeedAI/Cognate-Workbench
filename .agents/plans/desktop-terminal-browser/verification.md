@@ -152,7 +152,7 @@ Three full `bun run verify` runs, one on the pre-desktop baseline, two on this b
   arms inspect, selects the heading (a click that cannot activate), annotates with a note; the
   model's journal shows the structured payload with the untrusted-input fence; the agent's edit
   lands in the served file; an explicit refresh in the SAME browser workspace shows the change.
-  Port note: the fixture authors the bash, so the mission port (47190) is fixed; the test
+  Port note: the fixture authors the bash, so the mission port (17190) is fixed; the test
   reclaims it before and after.
 - Tauri shell: `cargo check` in `src-tauri` → clean (2m24s). `J-DESKTOP-launch` (real launch
   path with a fake browser: app window opens, quits with it, second launch reuses the running

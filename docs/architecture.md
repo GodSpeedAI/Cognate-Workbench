@@ -181,8 +181,10 @@ contracts and their limits.
 
 ## Trust and security boundaries
 
-Published Cognate 0.6.1 owns bounded run scheduling. Workbench defaults to capacity1; host startup
-`COGNATE_RUN_CAPACITY=2`,4 or8 enables overlapping execution. Admission resolves the registered run
+Cognate owns bounded run scheduling. A contained Workbench runs up to 4 runs at once, so a working agent does
+not hold up what the person does elsewhere. With `COGNATE_EXECUTION_POSTURE=uncontained-local` everything runs in
+turn. Host startup `COGNATE_RUN_CAPACITY` (1, 2, 4 or 8) overrides both. Choosing a workspace holds only the
+configuration key, so it does not wait for an agent at work there. Admission resolves the registered run
 and frozen Assignment; no cache or prompt grants authority. Model-only solo Experts and Team
 Specialists may overlap freely. All other work is keyed by canonical per-resource identities
 derived from authoritative state — workspace records, execution-world records and configuration —

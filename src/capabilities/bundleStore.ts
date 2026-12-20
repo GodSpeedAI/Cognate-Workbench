@@ -10,6 +10,8 @@
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { mkdir, readdir, readFile, cp, rm } from "node:fs/promises";
+import { canonicalJson } from "../canonicalJson.ts";
+export { canonicalJson };
 
 /** Pinned ceilings (design Verification Plan / CR-B1): enforced at registration. */
 export const BUNDLE_LIMITS = {
@@ -37,16 +39,6 @@ export function versionHashFor(payload: readonly string[], manifest?: unknown): 
   // only the payload files: a changed declaration is a different version (review R1-2).
   if (manifest !== undefined) hash.update(`\n--manifest--\n${canonicalJson(manifest)}`);
   return hash.digest("hex").slice(0, 16);
-}
-
-/** Key-order-independent JSON (the projection store may reorder keys); undefined fields drop. */
-export function canonicalJson(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map((v) => canonicalJson(v === undefined ? null : v)).join(",")}]`;
-  if (value && typeof value === "object") {
-    const entries = Object.entries(value as Record<string, unknown>).filter(([, v]) => v !== undefined).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-    return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(",")}}`;
-  }
-  return JSON.stringify(value) ?? "null";
 }
 
 /** Walks `sourceDir` (bounded), enforces the ceilings, returns the sorted manifest lines. */

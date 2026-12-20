@@ -6,6 +6,7 @@ import { useCognate, useContinuations, useProjection } from "@godspeedai/cognate
 import type { ModelConfig } from "../../components/providerRegistry.ts";
 import { SharedSurface } from "../SharedSurface.tsx";
 import { type Assignment, type Conversation, type Expert, type ExpertMemory, type ExpertState, type ExpertTool, type Team } from "../../experts/types.ts";
+import { canonicalJson } from "../../canonicalJson.ts";
 import { ExpertEditor } from "./ExpertEditor.tsx";
 import { TeamEditor, type TeamDraft } from "./TeamEditor.tsx";
 import { SchedulesSurface } from "./SchedulesSurface.tsx";
@@ -220,11 +221,25 @@ export function ExpertsTeamsPanel({ workspaceId, onOpenSettings }: { readonly wo
     }, "Message sent. Run and handoff state will appear as the projection updates.");
   };
 
+  /** Waits until this page shows what was just saved: an editor opened before that would start from the old text. */
+  const shows = (saved: (state: ExpertState) => unknown, expected: unknown) => new Promise<void>((resolve) => {
+    const view = client.projection("experts");
+    const check = () => {
+      const current = currentValue<ExpertState>(view.get());
+      if (current && canonicalJson(saved(current)) === canonicalJson(expected)) done();
+    };
+    const stop = view.subscribe(check);
+    const limit = setTimeout(() => done(), 10_000); // someone else may have changed it since
+    const done = () => { stop(); clearTimeout(limit); resolve(); };
+    check();
+  });
+
   const createExpert = async (draft: { name: string; specialization: string; instructions: string; route: ModelConfig | null; tools: ExpertTool[]; contextBudget: number; maxSteps: number }) => {
     await run(async () => {
       let expertId = editingExpertId;
       if (copying && editingExpertId) expertId = (await invoke<{ expertId: string }>("expert.copy", { expertId: editingExpertId, name: draft.name })).expertId;
-      const saved = await invoke<{ expertId: string }>("expert.save", { ...draft, ...(expertId ? { expertId } : {}) });
+      const saved = await invoke<{ expertId: string; expert: Expert }>("expert.save", { ...draft, ...(expertId ? { expertId } : {}) });
+      await shows((current) => current.experts[saved.expertId], saved.expert);
       setPendingExpertSelection(saved.expertId);
       setEditor(undefined);
       setCopying(false);
@@ -236,7 +251,8 @@ export function ExpertsTeamsPanel({ workspaceId, onOpenSettings }: { readonly wo
     await run(async () => {
       let teamId = editingTeamId;
       if (copying && editingTeamId) teamId = (await invoke<{ teamId: string }>("team.copy", { teamId: editingTeamId, name: draft.name })).teamId;
-      const saved = await invoke<{ teamId: string }>("team.save", { ...(teamId ? { teamId } : {}), ...draft });
+      const saved = await invoke<{ teamId: string; team: Team }>("team.save", { ...(teamId ? { teamId } : {}), ...draft });
+      await shows((current) => current.teams[saved.teamId], saved.team);
       setPendingTeamSelection(saved.teamId);
       setEditor(undefined);
       setCopying(false);

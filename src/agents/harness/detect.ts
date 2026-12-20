@@ -1,10 +1,12 @@
+import { discoverModels, modelId } from "./models.ts";
 // Host-side detection of harness CLIs (J-HARNESS-detect) and the minimal child environment.
 //
 // Detection runs on the HOST the Workbench server runs on (PATH plus the catalog's known install
 // directories), never in a workspace's execution world: an SSH or WSL workspace does not change
 // what is detected here. It only reads the file system and runs `<bin> --version` / `<bin> --help`
 // with a 2 s timeout. It starts no model and performs no login. Results are cached for 60 s.
-import { accessSync, constants, existsSync, readFileSync, statSync } from "node:fs";
+import { constants, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { access, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { HARNESS_CATALOG, PERMISSION_MODE_LABELS, type HarnessCatalogEntry, type HarnessPermissionMode, type HarnessProtocol } from "./catalog.ts";
@@ -15,6 +17,8 @@ export interface HarnessHostEnv {
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly homeDir?: string;
   readonly platform?: NodeJS.Platform;
+  /** Where the last model list of each CLI is kept, so that the picker opens while a CLI is slow or fails to start. */
+  readonly modelLists?: string;
 }
 
 export interface HarnessInfo {
@@ -50,10 +54,11 @@ const WIN_EXTS = [".exe", ".com", ".cmd", ".bat", ""];
 const CACHE_MS = 60_000;
 const PROBE_TIMEOUT_MS = 2000;
 
-function isFile(path: string, platform: NodeJS.Platform): boolean {
+/** Asynchronous: there are hundreds of candidates, and a PATH folder can be slow (the Windows ones under WSL are). */
+async function isFile(path: string, platform: NodeJS.Platform): Promise<boolean> {
   try {
-    if (!statSync(path).isFile()) return false;
-    if (platform !== "win32") accessSync(path, constants.X_OK);
+    if (!(await stat(path)).isFile()) return false;
+    if (platform !== "win32") await access(path, constants.X_OK);
     return true;
   } catch { return false; }
 }
@@ -86,12 +91,12 @@ export function resolveWindowsShim(shimPath: string): ResolvedLaunch | undefined
   } catch { return undefined; }
 }
 
-export function resolveBinary(entry: HarnessCatalogEntry, host: Required<Pick<HarnessHostEnv, "env" | "homeDir" | "platform">>): ResolvedLaunch | undefined {
+export async function resolveBinary(entry: HarnessCatalogEntry, host: Required<Pick<HarnessHostEnv, "env" | "homeDir" | "platform">>): Promise<ResolvedLaunch | undefined> {
   const base = host.platform === "win32" ? entry.binaries.win32 : entry.binaries.posix;
   for (const dir of searchDirs(entry, host)) {
     for (const ext of host.platform === "win32" ? WIN_EXTS : [""]) {
       const candidate = join(dir, base + ext);
-      if (!isFile(candidate, host.platform)) continue;
+      if (!(await isFile(candidate, host.platform))) continue;
       if (host.platform === "win32" && /\.(cmd|bat)$/i.test(candidate)) {
         const shim = resolveWindowsShim(candidate);
         if (shim) return shim;
@@ -155,7 +160,45 @@ export class HarnessDetector {
   private readonly host: Required<Pick<HarnessHostEnv, "env" | "homeDir" | "platform">>;
 
   constructor(host: HarnessHostEnv = {}) {
+    this.modelLists = host.modelLists;
     this.host = { env: host.env ?? process.env, homeDir: host.homeDir ?? homedir(), platform: host.platform ?? process.platform };
+  }
+
+  private readonly modelLists: string | undefined;
+  private kept: Record<string, string[]> | undefined;
+  /** The last list of each CLI. A file that cannot be read or written only costs the wait for a new list. */
+  private keptLists(): Record<string, string[]> {
+    if (this.kept) return this.kept;
+    this.kept = {};
+    if (this.modelLists) {
+      try {
+        for (const [id, list] of Object.entries(JSON.parse(readFileSync(this.modelLists, "utf8")) as Record<string, unknown>))
+          if (Array.isArray(list)) this.kept[id] = list.filter((model): model is string => typeof model === "string" && modelId(model));
+      } catch { /* no list yet */ }
+    }
+    return this.kept;
+  }
+  private keep(id: string, list: string[]): void {
+    this.kept = { ...this.keptLists(), [id]: list };
+    if (!this.modelLists) return;
+    try { writeFileSync(this.modelLists, JSON.stringify(this.kept)); } catch { /* listed again after the next start */ }
+  }
+  private catalog = new Map<string,{at:number;models:Promise<string[]>}>();
+  /** The models a CLI lists. The last list is given at once while a new one is fetched; `refresh` waits for the new one. */
+  async models(id:string, refresh=false):Promise<string[]> {
+    const entry = HARNESS_CATALOG.find(h=>h.id===id);
+    if (!entry) return [];
+    const launch=await this.launchFor(id);
+    if(!launch) return [];
+    const cached=this.catalog.get(id);
+    const last=refresh?undefined:this.keptLists()[id];
+    if(!refresh && cached && Date.now()-cached.at<CACHE_MS) return last?.length?last:cached.models;
+    const models=discoverModels(id,launch,this.host.homeDir,buildHarnessEnv(entry,this.host));
+    // Without a list the next look asks again instead of repeating the answer.
+    const forget=()=>{if(this.catalog.get(id)?.models===models)this.catalog.delete(id);};
+    void models.then(list=>{if(list.length)this.keep(id,list);else forget();},forget);
+    this.catalog.set(id,{at:Date.now(),models});
+    return last?.length?last:models;
   }
 
   get hostEnv(): HarnessHostEnv { return this.host; }
@@ -195,7 +238,7 @@ export class HarnessDetector {
       signInHint: entry.signInHint,
       verification: entry.verification,
     } satisfies Partial<HarnessInfo>;
-    const resolved = resolveBinary(entry, this.host);
+    const resolved = await resolveBinary(entry, this.host);
     if (!resolved) {
       // Unverified entries stay hidden until proven present.
       if (entry.verification === "unverified") return undefined;

@@ -199,6 +199,10 @@ test("J-EXPERT-MODEL-PARALLEL: workspace rename waits behind an active tool-bear
       await waitUntil(() => gate.entered.length === 1, "tool-bearing Expert provider call");
       const beforeRows = (await app.app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "workspaces" })).rows;
       const beforeTitle = (beforeRows.find((row) => row.key.endsWith(`record/${app.workspaceId}`))?.value as { title?: string } | undefined)?.title;
+      // Opening a workspace is not held up by the agent at work in it.
+      const root = (beforeRows.find((row) => row.key.endsWith(`record/${app.workspaceId}`))?.value as { root: string }).root;
+      expect(await invoke(app, "workspace.select", { path: root })).toMatchObject({ workspaceId: app.workspaceId });
+      expect(gate.entered).toHaveLength(1);
       const rename = invoke(app, "workspace.rename", { workspaceId: app.workspaceId, title: "Serialized Rename" });
 
       let renameRun: Awaited<ReturnType<typeof app.app.runtime.service.getRun>> | undefined;

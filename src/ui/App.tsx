@@ -1,4 +1,8 @@
-import { Fragment, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {CliModelPicker} from "./agents/CliModels.tsx";
+import { bootToken } from "./bootToken.ts";
+import { prefixedPath } from "./publicBasePath.ts";
+import { CompositionWorkspace } from "@godspeedai/cognate-ui-astryx";
+import { Fragment, lazy, Suspense, useSyncExternalStore, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ClipboardEvent, ReactNode } from "react";
 import type { Json } from "@godspeedai/cognate-events";
 import { useCognate, useContinuations, useProjection } from "@godspeedai/cognate-react";
@@ -25,7 +29,7 @@ import { capabilityErrorMessage } from "./models/providerCatalog.ts";
 import { ProvidersPane } from "./models/ProvidersPane.tsx";
 import { AgentsPane } from "./agents/AgentsPane.tsx";
 import { AgentChip, AgentNotice, agentLabel } from "./agents/AgentChip.tsx";
-import { useHarnessBindings, useHarnessList, type HarnessChoice, type HarnessInfo } from "./agents/useHarness.ts";
+import { defaultModeFor, useHarnessBindings, useHarnessList, type HarnessChoice, type HarnessInfo } from "./agents/useHarness.ts";
 import { ModelPicker } from "./models/ModelPicker.tsx";
 import { errorText } from "./workbench/data.ts";
 import type { TraceRow, TraceRequest, TraceTool, TraceTurn } from "../projections/sessionTrace.ts";
@@ -189,6 +193,8 @@ interface ChatMessage {
   readonly at?: string;
   /** Durable event ids of the run this message belongs to (from history), so a `#sessions/<id>/<eventId>` link can find it. */
   readonly eventIds?: readonly string[];
+  /** The run a live answer came from; history gives its event ids instead. */
+  readonly runId?: string;
   /** This message's own durable position (from `session.history`'s per-message anchor): the
    *  chronology anchor for governed interleaving, independent of retained conversation records. */
   readonly position?: number;
@@ -2620,7 +2626,26 @@ export function WhyDetailPanel({
   );
 }
 
+// Text belongs to the session across the three composer placements. Keep it in
+// memory and subscribe only the composer, so typing does not redraw the shell.
+function composerText() {
+  let value = "";
+  const listeners = new Set<() => void>();
+  return {
+    get: () => value,
+    set(text: string) {
+      value = text;
+      for (const notify of listeners) notify();
+    },
+    subscribe(notify: () => void) {
+      listeners.add(notify);
+      return () => { listeners.delete(notify); };
+    },
+  };
+}
+
 export function Composer({
+  textDraft,
   disabled,
   sending,
   modelLabel,
@@ -2684,9 +2709,13 @@ export function Composer({
   readonly pinnedEvidence?: PinnedEvidenceChip;
   readonly onRemovePinnedEvidence?: () => void;
   /** #220: immediate authority feedback for a why lookup (denial/failure), beside the durable row. */
+  readonly textDraft?: ReturnType<typeof composerText>;
   readonly whyAlert?: string;
 }) {
-  const [message, setMessage] = useState("");
+  const [localText] = useState(composerText);
+  const store = textDraft ?? localText;
+  const message = useSyncExternalStore(store.subscribe, store.get, store.get);
+  const setMessage = store.set;
   const [attachments, setAttachments] = useState<readonly PastedImage[]>([]);
   const [pasteNotice, setPasteNotice] = useState<string | undefined>(undefined);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -2763,7 +2792,7 @@ export function Composer({
         disabled={disabled}
         placeholder={
           disabled
-            ? "Select a workspace and configure a model to start"
+            ? "Choose a workspace and model to start"
             : planMode
               ? "describe your task to generate plan"
               : "Message or run a task, / commands, @ files or sessions"
@@ -4278,6 +4307,7 @@ function TraceDetailsPanel({
  *  composer) with no tab bar or header actions. The session chrome (title bar, Chat/Trajectory
  *  tabs) only appears once the session has an actual message (06-user-message onward). */
 function HeroLanding({
+  textDraft,
   workspaceLabel,
   composerDisabled,
   modelLabel,
@@ -4294,6 +4324,7 @@ function HeroLanding({
   contextBar,
 }: {
   readonly contextBar?: ReactNode;
+  readonly textDraft: ReturnType<typeof composerText>;
   readonly workspaceLabel: string;
   readonly modeLabel?: string;
   readonly composerDisabled: boolean;
@@ -4386,6 +4417,7 @@ function HeroLanding({
         {noModelNotice}
         <div className="hero-composer">
           <Composer
+            textDraft={textDraft}
             disabled={composerDisabled}
             sending={false}
             modelLabel={modelLabel}
@@ -4466,7 +4498,26 @@ function AppShell() {
   // The agent chosen before a session exists (hero composer); bound when the first send creates it.
   const [pendingHarness, setPendingHarness] = useState<HarnessChoice>({ harnessId: null });
   const [agentBindError, setAgentBindError] = useState<string | undefined>(undefined);
-  const currentWorkspaceId = useCurrentWorkspaceId();
+  const firstSend = useRef<{ workspaceId: string; requestId: string } | undefined>(undefined);
+  // A workspace the person just chose is the current one at once. Its event takes a moment to come back, and what they
+  // send in that moment must not go to the workspace they left.
+  const recordedWorkspaceId = useCurrentWorkspaceId();
+  const [chosenWorkspaceId, setChosenWorkspaceId] = useState<string | undefined>(undefined);
+  useEffect(() => setChosenWorkspaceId(undefined), [recordedWorkspaceId]);
+  const currentWorkspaceId = chosenWorkspaceId ?? recordedWorkspaceId;
+  const chooseWorkspace = useCallback(
+    async (ws: WorkspaceRow) => {
+      if (ws.id !== recordedWorkspaceId) setChosenWorkspaceId(ws.id);
+      try {
+        await client.invoke("workspace.select", { path: ws.root, worldId: ws.executionWorldId ?? "local" } as never);
+      } catch (error) {
+        setChosenWorkspaceId(undefined);
+        throw error;
+      }
+    },
+    [client, recordedWorkspaceId],
+  );
+  const workspacesKnown = useProjection("workspaces") !== undefined;
   // The open Case (if any) rides on each run so the agent gets the Case-scoped tools and mediation context.
   const activeCaseId = useProjection("cognitive")?.find((r) => r.key === "activeCase")?.value as string | undefined;
   // Usage pass U2: every General setting resolves from the durable `settings` row (one merged
@@ -4528,8 +4579,9 @@ function AppShell() {
     setSettingsSection(undefined);
     setSettingsWizard(undefined);
   }, []);
-  const [pickerRequest, setPickerRequest] = useState(false);
-  const clearPickerRequest = useCallback(() => setPickerRequest(false), []);
+  /** Opens the model picker: whichever one is shown, or only the one of the agent named, once the session is bound to it. */
+  const [pickerRequest, setPickerRequest] = useState<true | { readonly agent: string } | undefined>(undefined);
+  const clearPickerRequest = useCallback(() => setPickerRequest(undefined), []);
   const [paletteOpen, setPaletteOpen] = useState(false);
   // Usage pass U2: per-session access mode (the composer dropdown) — an override map keyed by
   // session id, seeded from the settings default for new sessions (`pendingAccessMode` carries a
@@ -4929,7 +4981,10 @@ function AppShell() {
     return () => mq.removeEventListener("change", apply);
   }, []);
 
-  const composerDisabled = !currentWorkspaceId || !modelConfig;
+  const selectedCli = activeSessionId ? harnessBindings.get(activeSessionId)?.harnessId : pendingHarness.harnessId;
+  const cliInfo = harnessList.harnesses?.find(h=>h.installed && h.id===selectedCli);
+  const hasCli = harnessList.harnesses?.some(h=>h.installed);
+  const composerDisabled = !currentWorkspaceId || (selectedCli ? !cliInfo : !modelConfig);
   const currentSession = sessions.find((s) => s.id === activeSessionId);
   const currentWorkspace = workspaces.find((w) => w.id === currentWorkspaceId);
   // Usage pass U2: the composer dropdown's effective value — the per-session override, else the
@@ -4966,6 +5021,7 @@ function AppShell() {
     async (sessionId: string) => {
       openingSessionRef.current = sessionId;
       setActiveSessionId(sessionId);
+      composing(false);
       // PR69: Why lookup state is scoped to its originating session — never leak across sessions.
       pinnedLookupRef.current = undefined;
       setPinnedEvidence(undefined);
@@ -5078,28 +5134,31 @@ function AppShell() {
   // focused and ready when prerequisites are satisfied" — a model must be configured).
   const [composerFocusToken, setComposerFocusToken] = useState(0);
 
+  // J-SESSION-draft: the + action means "take me to the conversation" — the center surface
+  // switches immediately (from Workbench, Experts & Teams, Plugins or chat), so the composer
+  // is visible the moment the click lands; only the durable identity then arrives async, and
+  // does not bring the person back when they have gone elsewhere by then.
+  const showConversation = useCallback(() => {
+    setExpertsPanelOpen(false);
+    setPluginsPanelOpen(false);
+    setWorkbenchOpen(false);
+  }, []);
+
   const startNewSession = useCallback(
-    async (workspaceId: string) => {
+    async (workspaceId: string, show = true) => {
       if (newSessionPending) return;
+      if (show) showConversation();
+      composing(false);
       // An empty draft (no prompt yet) elsewhere in the list already is "a new session": take the person to it
       // instead of stacking identical untitled rows. (Pressing + while already on one still starts a fresh one.)
       const emptyDraft = sessions.find((row) => row.workspaceId === workspaceId && row.lastStatus === "draft" && row.archived !== true && row.id !== activeSessionId);
       if (emptyDraft) {
-        setExpertsPanelOpen(false);
-        setPluginsPanelOpen(false);
-        setWorkbenchOpen(false);
         setNewSessionError(undefined);
         await openSession(emptyDraft.id);
         return;
       }
       setNewSessionPending(true);
       setNewSessionError(undefined);
-      // J-SESSION-draft: the + action means "take me to the conversation" — the center surface
-      // switches immediately (from Workbench, Experts & Teams, Plugins or chat), so the composer
-      // is visible the moment the click lands; only the durable identity then arrives async.
-      setExpertsPanelOpen(false);
-      setPluginsPanelOpen(false);
-      setWorkbenchOpen(false);
       try {
         const result = (await client.invoke("session.create", { workspaceId, requestId: crypto.randomUUID() } as never)) as { sessionId: string };
         // No state may leak from a previous session: transcript, review, trace, plan tab and the
@@ -5124,7 +5183,7 @@ function AppShell() {
         setNewSessionPending(false);
       }
     },
-    [client, newSessionPending, rememberSession, sessions, openSession, activeSessionId],
+    [client, newSessionPending, rememberSession, sessions, openSession, activeSessionId, showConversation],
   );
 
   const newSession = useCallback(() => {
@@ -5137,15 +5196,16 @@ function AppShell() {
   // so the current pointer and the creation can never race.
   const newSessionIn = useCallback(
     async (ws: WorkspaceRow) => {
+      showConversation();
       try {
-        await client.invoke("workspace.select", { path: ws.root, worldId: ws.executionWorldId ?? "local" } as never);
+        await chooseWorkspace(ws);
       } catch (error) {
         setNewSessionError(errorText(error));
         return;
       }
-      await startNewSession(ws.id);
+      await startNewSession(ws.id, false);
     },
-    [client, startNewSession],
+    [startNewSession, showConversation, chooseWorkspace],
   );
 
   // ---- Global keyboard shortcuts + command palette (T1a) -----------------------------------
@@ -5269,6 +5329,7 @@ function AppShell() {
       }),
     });
     items.push({ id: "experts", group: "Actions", label: "Experts & Teams", icon: <BotIcon />, keywords: "agents teams", run: go(() => { closeCenterPanels(); setExpertsPanelOpen(true); }) });
+    if (currentWorkspaceId) items.push({ id:"compose",group:"Actions",label:"Freeform & Flow",icon:<WorkbenchIcon/>,keywords:"canvas note document diagram",run:go(()=>{closeCenterPanels();setSessionTab("chat");composing(true)}) })
     if (currentWorkspaceId) items.push({ id: "workbench", group: "Actions", label: "Workbench", icon: <WorkbenchIcon />, keywords: "tasks workflows automations", run: go(() => { closeCenterPanels(); setWorkbenchOpen(true); }) });
     items.push({ id: "plugins", group: "Actions", label: "Plugins", icon: <PluginIcon />, keywords: "extensions", run: go(() => { setExpertsPanelOpen(false); setWorkbenchOpen(false); setPluginsPanelOpen(true); }) });
     items.push({ id: "settings", group: "Settings", label: "Settings", icon: <GearIcon />, chord: chordFor("open-settings"), keywords: "preferences configuration", run: () => openSettings() });
@@ -5291,7 +5352,7 @@ function AppShell() {
         detail: ws.root,
         icon: <FolderIcon />,
         keywords: "workspace switch",
-        run: go(() => void client.invoke("workspace.select", { path: ws.root, worldId: ws.executionWorldId ?? "local" } as never).catch((e) => toast.show(errorText(e)))),
+        run: go(() => void chooseWorkspace(ws).catch((e) => toast.show(errorText(e)))),
       });
     }
     const titleOf = new Map(workspaces.map((w) => [w.id, w.title || w.id]));
@@ -5348,6 +5409,10 @@ function AppShell() {
       const sendWorkspaceId = currentSession?.workspaceId ?? currentWorkspaceId;
       if (!sendWorkspaceId) return;
       let sessionId = activeSessionId ?? "";
+      // The operator may open another session while this one is made and bound. The turn still runs, and the view stays
+      // where they went.
+      let shown = activeSessionId;
+      const stillHere = () => activeSessionIdRef.current === shown || (sessionId !== "" && activeSessionIdRef.current === sessionId);
       // The task this turn serves: the active session's durable binding, or — on the session-
       // creating first send — the parked choice, bound durably below before the run freezes it.
       let runTaskId = activeTaskId;
@@ -5357,9 +5422,10 @@ function AppShell() {
         // (idempotent `session.create`), binds the parked task choice if any, and only then
         // starts the run — the same session.create the + button uses, so every conversation has
         // exactly one durable row and never a duplicate.
-        const requestId = crypto.randomUUID();
+        // Sending again after the chosen CLI could not be bound asks for the same session, not a second one.
+        if (firstSend.current?.workspaceId !== sendWorkspaceId) firstSend.current = { workspaceId: sendWorkspaceId, requestId: crypto.randomUUID() };
         try {
-          const created = (await client.invoke("session.create", { workspaceId: sendWorkspaceId, requestId } as never)) as { sessionId: string };
+          const created = (await client.invoke("session.create", firstSend.current as never)) as { sessionId: string };
           sessionId = created.sessionId;
         } catch (e) {
           // The turn still runs (the run itself records the session row); the visible draft-
@@ -5367,17 +5433,27 @@ function AppShell() {
           console.error("session.create (first send) failed", e);
           sessionId = crypto.randomUUID();
         }
-        setActiveSessionId(sessionId);
-        rememberSession(sendWorkspaceId, sessionId);
         if (pendingHarness.harnessId) {
           const choice = pendingHarness;
           try {
             await client.invoke("session.harness.bind", { sessionId, harnessId: choice.harnessId, ...(choice.permissionMode ? { permissionMode: choice.permissionMode } : {}), ...(choice.model ? { model: choice.model } : {}) } as never);
             runHarnessId = choice.harnessId;
+            setAgentBindError(undefined);
             setPendingHarness({ harnessId: null });
           } catch (e) {
             setAgentBindError(capabilityErrorMessage(e));
+            const draft = textDraftRef.current;
+            draft.set([message, draft.get()].filter(Boolean).join("\n")); // nothing was sent, so the words go back
+            // Never fall through to a native model when CLI binding failed. The session is not opened either, so the
+            // chosen CLI, access mode and task are still there for the next send.
+            return;
           }
+        }
+        firstSend.current = undefined;
+        if (stillHere()) {
+          setActiveSessionId(sessionId);
+          activeSessionIdRef.current = shown = sessionId;
+          rememberSession(sendWorkspaceId, sessionId);
         }
         if (pendingTaskId) {
           const taskId = pendingTaskId;
@@ -5409,12 +5485,12 @@ function AppShell() {
       // mirror the reference's inline notice optimistically here so it appears with this turn
       // rather than waiting a round trip for the `plans` projection to catch up.
       const enteringPlan = /^\/plan\s+\S/i.test(message) && !planState?.on;
-      setTranscript((prev) => [
+      if (stillHere()) setTranscript((prev) => [
         ...prev,
         ...(enteringPlan ? [{ role: "system" as const, content: "plan · Plan mode on. Use /plan off to leave." }] : []),
         { role: "user", content: message, at },
       ]);
-      runStartedAtRef.current = Date.now();
+      if (stillHere()) runStartedAtRef.current = Date.now();
       // A session bound to an external agent CLI runs `agent.harness` (same input shape); every other
       // session runs the native `agent.coding`.
       const view = await client.startRun(
@@ -5425,7 +5501,7 @@ function AppShell() {
         // The run's shared state is seeded with an empty steering list: "Steer now" appends to it.
         { idempotencyKey: crypto.randomUUID(), correlationId: `session:${sessionId}`, state: { steer: [] } as unknown as Json },
       );
-      setActiveRunId(view.runId);
+      if (stillHere()) setActiveRunId(view.runId);
     },
     [client, harnessBindings, pendingHarness, currentWorkspaceId, currentSession, activeSessionId, activeTaskId, rememberSession, pendingTaskId, planState?.on, accessModeOverrides, pendingAccessMode, settings.permission, presetOverrides, settings.preset, activeCaseId, messageWithFocus],
   );
@@ -5591,7 +5667,7 @@ function AppShell() {
         if (result?.file_path) byPath.set(result.file_path, result);
       }
       const editSummaries = [...byPath.values()];
-      setTranscript((prev) => [...prev, { role: "assistant", content: streaming.text, at, tookMs, editSummary, ...(editSummaries.length > 0 ? { editSummaries } : {}), stepCount: toolEntries.length + 1, steps: toolEntries }]);
+      setTranscript((prev) => [...prev, { role: "assistant", content: streaming.text, at, ...(activeRunId ? { runId: activeRunId } : {}), tookMs, editSummary, ...(editSummaries.length > 0 ? { editSummaries } : {}), stepCount: toolEntries.length + 1, steps: toolEntries }]);
       setActiveRunId(undefined);
     } else if (streaming.status === "cancelled") {
       // T11 (J-H-cancellation): the partial streamed text is kept, not discarded, with a "Stopped"
@@ -5623,14 +5699,6 @@ function AppShell() {
   }, [streaming.status, streaming.text, streaming.retries, streaming.failure, toolEntries]);
 
   const modelLabel = modelConfig ? `${modelConfig.model}` : undefined;
-  const modelPicker = (
-    <ModelPicker
-      config={modelConfig}
-      openRequest={pickerRequest}
-      onOpened={clearPickerRequest}
-      onManage={() => openSettings("models")}
-    />
-  );
   const sessionTitle = currentSession?.title || "New Session";
   const breadcrumbTitle = sessionTitle.length > 64 ? `${sessionTitle.slice(0, 63)}…` : sessionTitle;
   // 04/05 hero landing (see HeroLanding's doc comment above): a workspace is chosen but no turn has
@@ -5661,8 +5729,19 @@ function AppShell() {
         : sessionTab === "trajectory" && inSession && !expertsPanelOpen
           ? "trajectory"
           : "conversation";
+  const [compose, composing] = useState(false)
+  const [excerpt,showExcerpt] = useState<import("./inspector/FilesTab.tsx").FileSelection & {workspaceId:string;consume:()=>void}>();
+  const [fileRequest, requestFile] = useState<{workspaceId:string,path:string,resource?:import("@godspeedai/cognate-ui-astryx/composition").ViewerRequest["resource"],passage?:import("@godspeedai/cognate-ui-astryx/composition").Passage|undefined}>()
+  const textDraft = useMemo(composerText, [currentWorkspaceId, activeSessionId]);
+  const textDraftRef = useRef(textDraft);
+  textDraftRef.current = textDraft;
+  const discussSource = (text: string) => {
+    textDraft.set([textDraft.get(), text].filter(Boolean).join("\n"));
+    setComposerFocusToken(n => n + 1);
+  };
   const setView = useCallback(
     (view: "conversation" | "trajectory" | "workbench" | "experts") => {
+      composing(false);
       if (pluginsPanelOpen) closePluginsPanel();
       setExpertsPanelOpen(view === "experts");
       setWorkbenchOpen(view === "workbench");
@@ -5770,6 +5849,24 @@ function AppShell() {
     [client, activeSessionId],
   );
   const agentLocked = Boolean(activeRunId) || streaming.status === "streaming" || Boolean(pendingApproval);
+  const nativePicker = (
+    <ModelPicker
+      config={modelConfig}
+      agents={agentLocked ? [] : (harnessList.harnesses ?? []).filter(h=>h.installed).map(h=>({
+        label:h.label, select:()=>{
+          const mode=defaultModeFor(h);
+          changeAgent({harnessId:h.id,...(mode ? {permissionMode:mode}:{})});
+          setPickerRequest({ agent: h.id });
+        }
+      }))}
+      openRequest={pickerRequest === true}
+      onOpened={clearPickerRequest}
+      onManage={() => openSettings("models")}
+    />
+  );
+  const modelPicker = cliInfo
+    ? <CliModelPicker requested={pickerRequest === true || pickerRequest?.agent === cliInfo.id} ack={clearPickerRequest} manage={()=>openSettings("models")} key={cliInfo.id} choice={agentChoice} info={cliInfo} change={changeAgent} locked={agentLocked} />
+    : nativePicker;
   // The window title is the shell's one sanctioned web→shell cue (desktop-native-completion
   // B3): states and counts only, never session content. Precedence (approval →
   // reconciliation → waiting → running) is titleStatus's documented contract, and the format
@@ -5825,6 +5922,35 @@ function AppShell() {
       onClearFocus={() => setFocusSelection(undefined)}
     />
   ) : undefined;
+
+  /** One composer for a conversation, below its transcript or below the canvas. */
+  const conversationComposer = (
+    <Composer
+      textDraft={textDraft}
+      disabled={composerDisabled}
+      sending={streaming.status === "streaming"}
+      modelLabel={modelLabel}
+      {...(modelPicker ? { modelControl: modelPicker } : {})}
+      planMode={Boolean(planState?.on)}
+      onSend={send}
+      onStop={stop}
+      onTogglePlanMode={togglePlanMode}
+      turns={sessionTurns}
+      steps={sessionSteps}
+      accessMode={effectiveAccessMode}
+      onAccessModeChange={changeAccessMode}
+      sendBehavior={settings.sendBehavior}
+      onBusySubmit={busySubmit}
+      queued={queuedMessages}
+      onCancelQueued={cancelQueued}
+      onSteerQueued={steerQueued}
+      focusToken={composerFocusToken}
+      {...(contextBar ? { contextBar } : {})}
+      {...(scopedPinnedEvidence ? { pinnedEvidence: scopedPinnedEvidence } : {})}
+      onRemovePinnedEvidence={() => { pinnedLookupRef.current = undefined; setPinnedEvidence(undefined); setWhyAlert(undefined); }}
+      {...(whyAlert ? { whyAlert } : {})}
+    />
+  );
 
   return (
     <div className="app-shell" data-theme={theme}>
@@ -6315,6 +6441,10 @@ function AppShell() {
           onToggleInspector={inspector.toggleInspector}
           inspectorChord={chordFor("toggle-inspector")}
         />
+        {currentWorkspaceId && currentView==="conversation" && <div className="cw-switch">
+          <button aria-pressed={compose} onClick={()=>composing(!compose)}>{compose?"Back to conversation":"Freeform & Flow"}</button>
+          {compose&&<button onClick={()=>inspector.openInspector("files")}>Browse files</button>}
+        </div>}
         {expertsPanelOpen ? (
           <ExpertsTeamsPanel workspaceId={currentWorkspaceId} onOpenSettings={() => openSettings("models")} />
         ) : pluginsPanelOpen ? (
@@ -6344,17 +6474,37 @@ function AppShell() {
             onFocus={setFocusSelection}
             onClose={() => setWorkbenchOpen(false)}
           />
+        ) : !currentWorkspaceId && !workspacesKnown ? (
+          // Until the list is here, nobody can say that there is no workspace.
+          <div className="term-empty" role="status"><p>Loading workspaces…</p></div>
         ) : !currentWorkspaceId ? (
           <WorkspaceChooser {...(modelConfig ? {} : { onConnectModel: () => openSettings("models", { edit: false }) })} />
+        ) : compose && currentView==="conversation" && !pendingApproval && !planReviewContinuation && !governanceContinuation && !ambiguousContinuation ? (
+          <>
+            <CompositionWorkspace reveal={passage=>{
+              const path=passage?.source.path??"";
+              if(path && (!passage?.source.rootId || passage.source.rootId===currentWorkspaceId))setFocusSelection({kind:"file",id:path,label:path,workspaceId:currentWorkspaceId});
+              inspector.openInspector("files");requestFile({workspaceId:currentWorkspaceId,path,passage});
+            }} fileSelection={excerpt?.workspaceId===currentWorkspaceId?excerpt:undefined} endpoint={{url:prefixedPath("/notebooks")+"?workspace="+encodeURIComponent(currentWorkspaceId),token:bootToken()}} scope={"workbench:"+currentWorkspaceId}
+              proposals={transcript.flatMap(m=>{const source=m.eventIds?.join(", ") || m.runId;return m.role==="assistant"&&!m.failed&&source?[{source,text:m.content}]:[]}).reverse()}
+              sources={governedItems.flatMap(item=>item.kind==="record"?[]:[{
+                id:"surface:"+item.envelope.surfaceId,label:item.kind+" "+item.envelope.surfaceId,
+                view:<SharedSurface surface={item.envelope} projection={item.projection} loadDetail={loadSurfaceDetail} onWhy={askWhy}/>
+              }])}
+              openFile={(path,resource)=>{if(!resource || resource.rootId===currentWorkspaceId)setFocusSelection({kind:"file",id:path,label:path,workspaceId:currentWorkspaceId});inspector.openInspector("files");requestFile({workspaceId:currentWorkspaceId,path,resource})}}
+              onDiscuss={discussSource} />
+            {conversationComposer}
+          </>
         ) : showHero ? (
           <>
           <HeroLanding
+            textDraft={textDraft}
             workspaceLabel={currentWorkspace?.title || currentWorkspace?.id || ""}
             modeLabel={AGENT_PRESET_LABELS[settings.preset]}
             composerDisabled={composerDisabled}
             modelLabel={modelLabel}
             {...(modelPicker ? { modelControl: modelPicker } : {})}
-            noModelNotice={modelConfig ? undefined : <ConnectModelNotice onConnect={() => openSettings("models", { edit: false })} />}
+            noModelNotice={modelConfig || selectedCli ? undefined : hasCli ? <p className="cli-hint">Choose a model below to browse installed agents or connect a provider.</p> : <ConnectModelNotice onConnect={() => openSettings("models", { edit: false })} />}
             onSend={send}
             accessMode={effectiveAccessMode}
             onAccessModeChange={changeAccessMode}
@@ -6453,30 +6603,7 @@ function AppShell() {
                 onDecide={decidePlanReview}
               />
             ) : (
-              <Composer
-                disabled={composerDisabled}
-                sending={streaming.status === "streaming"}
-                modelLabel={modelLabel}
-                {...(modelPicker ? { modelControl: modelPicker } : {})}
-                planMode={Boolean(planState?.on)}
-                onSend={send}
-                onStop={stop}
-                onTogglePlanMode={togglePlanMode}
-                turns={sessionTurns}
-                steps={sessionSteps}
-                accessMode={effectiveAccessMode}
-                onAccessModeChange={changeAccessMode}
-                sendBehavior={settings.sendBehavior}
-                onBusySubmit={busySubmit}
-                queued={queuedMessages}
-                onCancelQueued={cancelQueued}
-                onSteerQueued={steerQueued}
-                focusToken={composerFocusToken}
-                {...(contextBar ? { contextBar } : {})}
-                {...(scopedPinnedEvidence ? { pinnedEvidence: scopedPinnedEvidence } : {})}
-                onRemovePinnedEvidence={() => { pinnedLookupRef.current = undefined; setPinnedEvidence(undefined); setWhyAlert(undefined); }}
-                {...(whyAlert ? { whyAlert } : {})}
-              />
+              conversationComposer
             )}
           </>
         )}
@@ -6572,7 +6699,16 @@ function AppShell() {
           <InspectorEmpty title="Nothing selected" hint="Select a step in the Trajectory view or open a subagent to see its details here." />
         )}
       </InspectorTab>
-      <InspectorExtraTabs workspaceId={currentWorkspace ? currentWorkspaceId : undefined} workspaceName={currentWorkspace?.title} />
+      <InspectorExtraTabs
+        local={(currentWorkspace?.executionWorldId??"local")==="local"}
+        executionWorldId={currentWorkspace?.executionWorldId}
+        workspaceRoot={currentWorkspace?.root}
+        discuss={compose && currentWorkspaceId ? discussSource:undefined}
+        onHighlight={compose && currentWorkspaceId ? input=>showExcerpt({...input,workspaceId:currentWorkspaceId,consume:()=>showExcerpt(undefined)}) : undefined}
+        fileRequest={fileRequest}
+        workspaceId={currentWorkspace ? currentWorkspaceId : undefined}
+        workspaceName={currentWorkspace?.title}
+      />
       {paletteOpen && <CommandPalette items={paletteItems} onClose={() => setPaletteOpen(false)} />}
       {addWorkspaceOpen && <AddWorkspaceDialog onClose={() => setAddWorkspaceOpen(false)} />}
       {deleteFor && <DeleteWorkspaceDialog workspace={deleteFor} onClose={() => setDeleteFor(undefined)} />}

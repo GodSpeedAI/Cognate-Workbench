@@ -194,7 +194,9 @@ async function driveJourney(spec: JourneySpec): Promise<void> {
     expect(op.criterionBasis).toBe("sea-decision");
 
     if (spec.settled) {
-      expect(op.criterionDecision?.outcome).toBe("accepted");
+      const measured = settled.evidence.at(-1);
+      const why = JSON.stringify({ reasons: op.criterionDecision?.reasons, showingEligible: measured?.showingEligible, sxr: { status: measured?.sxr?.status, qualified: measured?.sxr?.qualified, limitations: measured?.sxr?.limitations, reason: measured?.sxr?.reason } });
+      expect(op.criterionDecision?.outcome, why).toBe("accepted");
       expect(sha256(await readFile(join(dir, "config.json"), "utf8"))).toBe(REV2_SHA);
       await expectCriterionSurface(page, spec);
     } else {

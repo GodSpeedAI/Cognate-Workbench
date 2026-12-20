@@ -44,6 +44,8 @@ describe("J-B-basic-session", () => {
         const finalRun = await waitForCompletion(app, view1.runId);
         expect(finalRun.status).toBe("completed");
         expect((finalRun.output as { readonly text?: string }).text).toContain("Summary");
+        // The run is read from the service; its events reach the client a moment later.
+        for (let i = 0; i < 100 && progressEvents.length < 2; i++) await Bun.sleep(20);
         expect(progressEvents.length).toBeGreaterThanOrEqual(2);
 
         await app.runtime.idle();
