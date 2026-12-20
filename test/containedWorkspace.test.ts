@@ -189,7 +189,7 @@ test("J-RW-contained-workspace: a later invocation reuses the base receipt then 
   await expect(awaitConfigurationRun(service, caller, originalInput as unknown as Json, { correlationId: "contained-config:w-1" }))
     .rejects.toMatchObject({ safeToRollback: false, reconciliationRequired: true });
   await expect(awaitConfigurationRun(service, caller, originalInput as unknown as Json, { correlationId: "contained-config:w-1" }))
-    .resolves.toBeUndefined();
+    .resolves.toBe("completed-retry");
 
   expect(requests.slice(0, 3).map(request => request.idempotencyKey)).toEqual([
     "contained-config:stable-world-operation", "contained-config:stable-world-operation", "contained-config:stable-world-operation",
@@ -241,7 +241,7 @@ test("J-RW-contained-workspace: timeout cancels and rereads before allowing safe
 
 test("J-RW-contained-workspace: completion racing timeout is reread and returned as success", async () => {
   const fixture = configRunService({ statuses: ["running"], afterCancel: "completed" });
-  await expect(awaitConfigurationRun(fixture.service, { actor: { id: "system", kind: "system" }, tenant: "local" }, {} as Json, { timeoutMs: 1, pollIntervalMs: 1, cancelWaitMs: 5 })).resolves.toBeUndefined();
+  await expect(awaitConfigurationRun(fixture.service, { actor: { id: "system", kind: "system" }, tenant: "local" }, {} as Json, { timeoutMs: 1, pollIntervalMs: 1, cancelWaitMs: 5 })).resolves.toBe("config-run-1");
   expect(fixture.cancelled).toBe(true);
 });
 

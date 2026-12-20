@@ -4501,7 +4501,7 @@ function AppShell() {
   const [agentBindError, setAgentBindError] = useState<string | undefined>(undefined);
   const firstSend = useRef<{ workspaceId: string; requestId: string } | undefined>(undefined);
   const recordedWorkspaceId = useCurrentWorkspaceId();
-  const chosenWorkspace = useChosenWorkspace(recordedWorkspaceId);
+  const chosenWorkspace = useChosenWorkspace();
   const currentWorkspaceId = chosenWorkspace?.id ?? recordedWorkspaceId;
   const workspacesKnown = useProjection("workspaces") !== undefined;
   // The open Case (if any) rides on each run so the agent gets the Case-scoped tools and mediation context.

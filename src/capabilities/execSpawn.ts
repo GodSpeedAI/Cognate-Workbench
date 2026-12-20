@@ -146,6 +146,8 @@ export type SpawnResult = { readonly ok: true; readonly handle: SpawnHandle } | 
 
 /** Secrets shorter than this (UTF-8 bytes) are not scrubbed: too short to match meaningfully. */
 const MIN_SCRUB_BYTES = 8;
+/** What is kept of the output of a server that is gone before anyone listened. */
+const EARLY_OUTPUT_LIMIT = 1_048_576;
 
 /** The scrubber for one server's resolved secrets: the exact value plus its common encodings (base64 in
  *  its standard/URL-safe, padded/unpadded forms, URL-encoded, hex) become `[REDACTED:<NAME>]`. Applied to
@@ -273,13 +275,24 @@ export async function spawnGoverned(deps: SpawnDeps, request: SpawnRequest): Pro
     try { for await (const chunk of stream) { await sink(Buffer.from(chunk)); while (gate) await gate; } } catch { /* closed */ }
   };
   let closeFired = false;
-  const fireClose = (): void => { if (closeFired) return; closeFired = true; for (const l of closeListeners) l(); };
+  let earlyDelivered: Promise<unknown> = Promise.resolve();
+  /** A listener hears of the close after it has had the early output, also when it starts to listen after the close. */
+  const tellClosed = (): void => { if (closeFired) void earlyDelivered.then(() => { for (const l of closeListeners.splice(0)) l(); }); };
+  const fireClose = (): void => { closeFired = true; tellClosed(); };
+  // The server can speak, and even exit, before anyone listens (its start is authorized once more after it exists).
+  // That output is kept for the first listener: lost, it would hide a protocol violation. While the server lives, one
+  // chunk is held and the pipe holds the server; once it is gone, what is left in the pipe is kept here, up to a limit.
+  const early: Buffer[] = [];
+  let earlyBytes = 0;
+  const deliver = async (chunk: Buffer): Promise<void> => {
+    await listening;
+    if (dataListeners.length > 0) { await Promise.all(dataListeners.map((l) => l(chunk))); return; }
+    if (earlyBytes < EARLY_OUTPUT_LIMIT) { early.push(chunk); earlyBytes += chunk.length; }
+  };
   let stderrSealed = false;
-  // The server can speak before anyone listens (its start is authorized once more after it exists). That output waits:
-  // lost, it would hide a protocol violation.
   let listen!: () => void;
   const listening = new Promise<void>((resolve) => { listen = resolve; });
-  const stdoutDrained = pump(proc.stdout as ReadableStream<Uint8Array>, async (chunk) => { await listening; await Promise.all(dataListeners.map((l) => l(chunk))); }).then(fireClose); // stdout closing closes the connection
+  const stdoutDrained = pump(proc.stdout as ReadableStream<Uint8Array>, deliver).then(fireClose); // stdout closing closes the connection
   const stderrDrained = pump(proc.stderr as ReadableStream<Uint8Array>, (chunk) => { if (stderrSealed) return; stderrBytes += chunk.length; stderrHash.update(chunk); });
 
   let stopping = false;
@@ -324,7 +337,7 @@ export async function spawnGoverned(deps: SpawnDeps, request: SpawnRequest): Pro
     const recorded = survivors ? "reconcile-incomplete" : outcome;
     // Process exit and pipe end-of-file are separate events: wait (bounded, a surviving descendant can hold the pipe open)
     // for both pumps before the stderr digest is taken, then seal it so a late chunk is ignored rather than throwing.
-    listen(); // nobody will listen to a process that is gone
+    listen(); // the process is gone: its pipe is emptied whether or not anyone listens yet
     let drainTimer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([Promise.all([stdoutDrained, stderrDrained]), new Promise((resolve) => { drainTimer = setTimeout(resolve, 1000); })]);
     clearTimeout(drainTimer);
@@ -341,10 +354,10 @@ export async function spawnGoverned(deps: SpawnDeps, request: SpawnRequest): Pro
     get stopping() { return stopping; },
     channel: {
       write: async (data) => { await stdin.write(data); await stdin.flush?.(); }, // a write fault (EPIPE) rejects
-      onData: (l) => { dataListeners.push(l); listen(); },
+      onData: (l) => { dataListeners.push(l); earlyDelivered = Promise.allSettled(early.splice(0).map((chunk) => l(chunk))); listen(); },
       pause: () => { gate ??= new Promise<void>((resolve) => { openGate = resolve; }); },
       resume: () => { const open = openGate; gate = undefined; openGate = undefined; open?.(); },
-      onClose: (l) => { closeListeners.push(l); },
+      onClose: (l) => { closeListeners.push(l); tellClosed(); },
       close: async () => { stop("channel-closed", "graceful"); },
     },
   };
