@@ -433,7 +433,7 @@ liveTraceTest("#142 S7 (live): the traced, cased criterion observation qualifies
     const settled = await until(statusOf, (s) => s.operations.length > 0 && s.operations.every((o) => o.final === true), "criterion settlement recorded", 180_000);
     const op = settled.operations[0]! as { criterionBasis?: string; criterionDecision?: { outcome?: string }; caseId?: string; traceId?: string };
     expect(op.criterionBasis, JSON.stringify(op)).toBe("sea-decision");
-    expect(op.criterionDecision?.outcome).toBe("accepted");
+    expect(op.criterionDecision?.outcome, JSON.stringify({ decision: op.criterionDecision, evidence: settled.evidence })).toBe("accepted");
     // The trace that started the run is the one recorded at settlement (no hop loses it).
     expect(op.traceId).toBe(TRACE_ID);
     // This run carries no CaseContext (the delegated-assignment journey does), so the candidate's
