@@ -7,11 +7,13 @@
 import { describe, expect, test } from "bun:test";
 import { bootApp, bootAimock, inv, aimockChatRequests, LOCAL_OPERATOR, seedWorkspaceOnly, waitUntil, wbRows, withTempHome } from "./wb-helpers.ts";
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { annotationIsStale, type BrowserRow, type PreviewRow } from "../src/workbench/state.ts";
 import type { Page } from "playwright-core";
 
-/** The mission port is fixed in the static aimock fixture (the fixture authors the bash). */
-const MISSION_PORT = 47190;
+/** The mission port is fixed in the static aimock fixture (the fixture authors the bash). It is below the range the system
+ *  hands out for connections (32768 and up), so no other connection can hold it. */
+const MISSION_PORT = 17190;
 const MISSION_URL = `http://127.0.0.1:${MISSION_PORT}/`;
 
 /** Kill any listener on the mission port left by an earlier attempt (the agent's bash-spawned
@@ -81,7 +83,10 @@ describe("E2E mission", () => {
           }
           await Bun.sleep(300);
         }
-        expect(serving).toContain("Mission Draft");
+        if (!serving.includes("Mission Draft")) {
+          const log = [...new Bun.Glob("**/mission-app/server.log").scanSync({ cwd: home, absolute: true })].map((path) => readFileSync(path, "utf8"));
+          throw new Error(`the mission server did not answer: ${JSON.stringify(serving)}; its log: ${log.join("") || "empty"}`);
+        }
         const stillServing = async (label: string): Promise<void> => {
           try {
             const text = await fetch(MISSION_URL, { signal: AbortSignal.timeout(1000) }).then((r) => r.text());

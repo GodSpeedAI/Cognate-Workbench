@@ -7,7 +7,7 @@
     "toolCallId": "call_mission_bash_1"
    },
    "response": {
-    "content": "The app is written to mission-app/index.html and serving on port 47190."
+    "content": "The app is written to mission-app/index.html and serving on port 17190."
    }
   },
   {
@@ -20,7 +20,7 @@
    }
   },
   {
-   "_comment": "T12 mission journey leg 1: the agent builds a tiny app and serves it on the fixed mission port 47190 (real bash, real server).",
+   "_comment": "T12 mission journey leg 1: the agent builds a tiny app and serves it on the fixed mission port 17190 (real bash, real server).",
    "match": {
     "userMessage": "[[scenario:mission-build]]",
     "hasToolResult": false
@@ -30,7 +30,7 @@
      {
       "id": "call_mission_bash_1",
       "name": "bash",
-      "arguments": "{\"command\": \"mkdir -p mission-app && printf '%s' '<!doctype html><html><head><title>Mission App</title></head><body><h1 id=\\\"hdr\\\">Mission Draft</h1><button id=\\\"go\\\">Go</button></body></html>' > mission-app/index.html && { setsid nohup bun -e 'Bun.serve({ port: 47190, fetch: () => new Response(require(\\\"fs\\\").readFileSync(\\\"mission-app/index.html\\\", \\\"utf8\\\"), { headers: { \\\"content-type\\\": \\\"text/html\\\" } }) }); setInterval(() => {}, 10000);' >/dev/null 2>&1 </dev/null & echo server-started; }\", \"description\": \"Write the mission app and start its server\"}"
+      "arguments": "{\"command\": \"mkdir -p mission-app && printf '%s' '<!doctype html><html><head><title>Mission App</title></head><body><h1 id=\\\"hdr\\\">Mission Draft</h1><button id=\\\"go\\\">Go</button></body></html>' > mission-app/index.html && { setsid nohup bun -e 'Bun.serve({ port: 17190, fetch: () => new Response(require(\\\"fs\\\").readFileSync(\\\"mission-app/index.html\\\", \\\"utf8\\\"), { headers: { \\\"content-type\\\": \\\"text/html\\\" } }) }); setInterval(() => {}, 10000);' >mission-app/server.log 2>&1 </dev/null & echo server-started; }\", \"description\": \"Write the mission app and start its server\"}"
      }
     ]
    }
