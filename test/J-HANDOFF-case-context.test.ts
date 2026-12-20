@@ -43,14 +43,7 @@ const approvedTaskId = async (app: ExpertTestApp): Promise<string> => {
     taskId, requirementSource: "issue:test#119",
     instrument: { identity: "instrument:json-check", revision: "rev-1", executable: "bun", controlledInputs: ["test"], materialUnderTest: { identity: "material:case", revision: "rev-1" } },
   });
-  const deadline = Date.now() + 8_000;
-  for (;;) {
-    const rows = (await app.app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "workbench" })).rows;
-    const row = rows.find((r) => r.key === `task/${taskId}`)?.value as { approvedCriterion?: { criterionId?: string } } | undefined;
-    if (row?.approvedCriterion?.criterionId) return taskId;
-    if (Date.now() > deadline) throw new Error("timed out waiting for the approved criterion fold");
-    await Bun.sleep(15);
-  }
+  return taskId; // at once: the hand-off itself waits for the approval to reach the Task's row
 };
 
 const contextOf = async (app: ExpertTestApp, runId: string): Promise<unknown> => {

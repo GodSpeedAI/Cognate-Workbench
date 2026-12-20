@@ -402,8 +402,12 @@ export class ExpertsService {
       if (input.taskId !== undefined && input.taskId !== null && String(input.taskId).trim() !== "") {
         namedTaskId = text(input.taskId,"taskId",200);
         const workspaceId = text(input.workspaceId,"workspaceId",200);
-        const rows=(await this.service.readProjection(this.caller(ctx.tenant),{name:"workbench"})).rows;
-        const task=rows.find(r=>r.key===`task/${namedTaskId}`)?.value as {readonly id:string;readonly workspaceId:string;readonly approvedCriterion?:unknown}|undefined;
+        const readTask=async()=>(await this.service.readProjection(this.caller(ctx.tenant),{name:"workbench"})).rows
+          .find(r=>r.key===`task/${namedTaskId}`)?.value as {readonly id:string;readonly workspaceId:string;readonly approvedCriterion?:unknown}|undefined;
+        let task=await readTask();
+        // An approval recorded a moment ago may not be in the Task's row yet, so a hand-off waits for it as briefly as the
+        // runtime's binding resolver does (criterionBinding.ts).
+        for(const end=Date.now()+3_000;handoffContext&&task&&readApprovedCriterionView(task.approvedCriterion)===undefined&&Date.now()<end;task=await readTask())await Bun.sleep(25);
         if(!task)throw new Error(`Task ${namedTaskId} does not exist in this workspace`);
         if(task.workspaceId!==workspaceId)throw new Error(`Task ${namedTaskId} belongs to another workspace; move it before delegating work for it`);
         namedTaskApproved = readApprovedCriterionView(task.approvedCriterion) !== undefined;

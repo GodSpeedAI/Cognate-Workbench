@@ -8,16 +8,23 @@ export function modelId(s: unknown): s is string {
   );
 }
 
+const LIST_TIME_MS = 45_000;
+
 /** The models the CLI lists. One that has no way to list them gives an empty list; one that failed to is an error. */
 export async function discoverModels(id: string, launch: ResolvedLaunch, cwd: string, env: Record<string, string>) {
-  const first = await listOnce(id, launch, cwd, env);
-  // OpenCode gives up on its own start when the machine is busy. Once more is usually enough.
-  const listed = first.models.length || first.exit === 0 ? first : await listOnce(id, launch, cwd, env);
+  // A CLI that lists hundreds of models needs many seconds on a busy machine, and the picker says it is loading. OpenCode
+  // also gives up on its own start when its plugins are slow to load, so a failed listing runs again, up to five times while there is time.
+  const end = Date.now() + LIST_TIME_MS;
+  let listed = await listOnce(id, launch, cwd, env, end);
+  for (let tries = 1; tries < 5 && !listed.models.length && listed.exit !== 0 && Date.now() + 1_000 < end; tries++) {
+    await Bun.sleep(250);
+    listed = await listOnce(id, launch, cwd, env, end);
+  }
   if (!listed.models.length && listed.exit !== 0) throw new Error("The CLI could not list its models. Refresh tries again.");
   return listed.models;
 }
 
-async function listOnce(id: string, launch: ResolvedLaunch, cwd: string, env: Record<string, string>): Promise<{ models: string[]; exit: number | null }> {
+async function listOnce(id: string, launch: ResolvedLaunch, cwd: string, env: Record<string, string>, end: number): Promise<{ models: string[]; exit: number | null }> {
   const codex = id === "codex",
     openCode = id === "opencode";
   if (!codex && !openCode && id !== "claude" && id !== "github-copilot") return { models: [], exit: 0 };
@@ -62,9 +69,8 @@ async function listOnce(id: string, launch: ResolvedLaunch, cwd: string, env: Re
   if (codex)
     proc.write({ id: 1, method: "initialize", params: { clientInfo: { name: "cognate-workbench", version: "1" } } });
   else proc.closeStdin();
-  // A CLI that lists hundreds of models needs many seconds on a busy machine, and the picker says it is loading.
   try {
-    await Promise.race([done, Bun.sleep(45_000)]);
+    await Promise.race([done, Bun.sleep(Math.max(0, end - Date.now()))]);
   } finally {
     await proc.terminate(150);
   }

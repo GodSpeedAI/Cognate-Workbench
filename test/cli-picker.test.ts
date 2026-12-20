@@ -60,12 +60,12 @@ describe.skipIf(process.platform === "win32")("listing the models of a CLI", () 
       expect(listings()).toBe(2);
     }));
 
-  test("a CLI that failed to start is tried once more", () =>
-    withCli(`[ $n -gt 1 ] || exit 1; echo p/m`, async (detector) => {
+  test("a CLI that failed to start is tried again, also when it fails a few times in a row", () =>
+    withCli(`[ $n -gt 3 ] || exit 1; echo p/m`, async (detector) => {
       expect(await detector.models("opencode")).toEqual(["p/m"]);
     }));
 
-  test("one that a signal ended is tried once more too", () =>
+  test("one that a signal ended is tried again too", () =>
     withCli(`[ $n -gt 1 ] || kill -TERM $$; echo p/m`, async (detector) => {
       expect(await detector.models("opencode")).toEqual(["p/m"]);
     }));
@@ -78,8 +78,9 @@ describe.skipIf(process.platform === "win32")("listing the models of a CLI", () 
   });
 
   test("a CLI that keeps failing is an error with a reason, and the next look tries again", () =>
-    withCli(`[ $n -gt 2 ] || exit 1; echo p/m`, async (detector) => {
+    withCli(`[ $n -gt 5 ] || exit 1; echo p/m`, async (detector, listings) => {
       await expect(detector.models("opencode")).rejects.toThrow("could not list its models");
+      expect(listings()).toBe(5);
       expect(await detector.models("opencode")).toEqual(["p/m"]);
     }));
 });

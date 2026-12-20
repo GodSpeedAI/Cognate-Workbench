@@ -5392,7 +5392,7 @@ function AppShell() {
       // The operator may open another session while this one is made and bound. The turn still runs, and the view stays
       // where they went.
       let shown = activeSessionId;
-      const stillHere = () => activeSessionIdRef.current === shown;
+      const stillHere = () => activeSessionIdRef.current === shown || (sessionId !== "" && activeSessionIdRef.current === sessionId);
       // The task this turn serves: the active session's durable binding, or — on the session-
       // creating first send — the parked choice, bound durably below before the run freezes it.
       let runTaskId = activeTaskId;
