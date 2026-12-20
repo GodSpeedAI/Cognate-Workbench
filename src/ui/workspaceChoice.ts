@@ -11,20 +11,23 @@ import type { WorkspaceRow } from "../sidebarView.ts";
 
 type Client = ReturnType<typeof useCognate>;
 interface Choice {
-  chosen: WorkspaceRow | undefined;
-  /** Counts choices: only the answer to the last one applies. */
+  /** The listed workspace that was clicked, while the server has not answered. */
+  asking: WorkspaceRow | undefined;
+  /** The last workspace the server took, until the projection moves. A later refusal comes back to it. */
+  accepted: WorkspaceRow | undefined;
+  /** Numbers the choices, so that a late answer to an early one changes nothing. */
   asked: number;
-  pending: boolean;
+  answered: number;
   readonly listeners: Set<() => void>;
 }
 const choices = new WeakMap<object, Choice>();
 function choiceOf(client: Client): Choice {
   let choice = choices.get(client);
-  if (!choice) choices.set(client, (choice = { chosen: undefined, asked: 0, pending: false, listeners: new Set() }));
+  if (!choice) choices.set(client, (choice = { asking: undefined, accepted: undefined, asked: 0, answered: 0, listeners: new Set() }));
   return choice;
 }
-function put(choice: Choice, chosen: WorkspaceRow | undefined): void {
-  choice.chosen = chosen;
+function put(choice: Choice, change: Partial<Pick<Choice, "asking" | "accepted">>): void {
+  Object.assign(choice, change);
   for (const listener of choice.listeners) listener();
 }
 
@@ -36,26 +39,21 @@ export async function chooseWorkspace(
 ): Promise<void> {
   const choice = choiceOf(client);
   const asked = ++choice.asked;
-  choice.pending = true;
-  if (options.known) put(choice, options.known);
+  put(choice, { asking: options.known });
   try {
     const made = (await client.invoke(options.capability ?? "workspace.select", input as never)) as unknown as {
       readonly workspaceId: string; readonly root: string; readonly title?: string; readonly executionWorldId: string;
     };
-    if (asked !== choice.asked) return;
-    choice.pending = false;
-    put(choice, options.known ?? {
+    if (asked < choice.answered) return;
+    choice.answered = asked;
+    put(choice, { accepted: options.known ?? {
       id: made.workspaceId,
       root: made.root,
       title: made.title ?? made.root.split("/").filter(Boolean).pop() ?? made.workspaceId,
       executionWorldId: made.executionWorldId,
-    });
-  } catch (error) {
-    if (asked === choice.asked) {
-      choice.pending = false;
-      put(choice, undefined);
-    }
-    throw error;
+    } });
+  } finally {
+    if (asked === choice.asked) put(choice, { asking: undefined });
   }
 }
 
@@ -63,14 +61,14 @@ export async function chooseWorkspace(
 export function useChosenWorkspace(recordedId: string | undefined): WorkspaceRow | undefined {
   const choice = choiceOf(useCognate());
   useEffect(() => {
-    if (!choice.pending) put(choice, undefined);
+    put(choice, { accepted: undefined });
   }, [choice, recordedId]);
   return useSyncExternalStore(
     (listener) => {
       choice.listeners.add(listener);
       return () => choice.listeners.delete(listener);
     },
-    () => choice.chosen,
-    () => choice.chosen,
+    () => choice.asking ?? choice.accepted,
+    () => choice.asking ?? choice.accepted,
   );
 }

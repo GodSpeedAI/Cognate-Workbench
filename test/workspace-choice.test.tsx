@@ -49,7 +49,7 @@ test("an added workspace is the current one as soon as the server answers, befor
   expect(text()).toBe("ws-other ");
 });
 
-test("a known row is current from the click on, only the last choice counts, and a refused one goes back", async () => {
+test("a known row is current from the click on, only the last choice counts, and a refused one goes back to the last one taken", async () => {
   const { client, answers, text } = page("ws-old");
   let first!: Promise<void>, second!: Promise<void>;
   rtl.act(() => { first = choice.chooseWorkspace(client, { path: "/work/a" }, { known: row("a") }); });
@@ -58,5 +58,5 @@ test("a known row is current from the click on, only the last choice counts, and
   await rtl.act(async () => { answers[0]!.resolve(); await first; });
   expect(text()).toBe("ws-b b");
   await rtl.act(async () => { answers[1]!.reject(new Error("refused")); await second.catch(() => {}); });
-  expect(text()).toBe("ws-old ");
+  expect(text()).toBe("ws-a a");
 });
