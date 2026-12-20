@@ -1,10 +1,10 @@
 // SEA-Forge#221 Lane B2: AC2 missing-showing journey + AC3 scope/idempotency legs, live on
 // the supported backend (linux-bubblewrap), service/product-entry level (browser = Lane C).
 //
-// AC2 (R1 ruling): the deterministic ineligible-showing producer is the grep-class fast-exit
-// instrument — `grep -q` exits in ~1ms, before the provider's kernel showing observation can
-// locate the sandbox process, so every fact reads `unsupported` and the showing is present but
-// evidence-ineligible (reproduced 3/3 in the S0 probe). SEA-Forge then records an explicit
+// AC2: the ineligible showing comes from a real loss of isolation: the cell's launcher leaves the host
+// network shared, so the network fact reads `refuted` and the showing is present but evidence-ineligible.
+// (It used to come from an instrument that exited before its showing was read. Cognate 0.28.6 holds the
+// instrument until it is read, so a short check is as eligible as any other.) SEA-Forge then records an explicit
 // inconclusive decision with reason `missing_containment_showing` — required end state:
 // measurement/attempt kept, reason recorded+visible, NO accepted decision, Task fold UNSETTLED,
 // Conversation unsettled, why? names the missing containment showing specifically.
@@ -130,13 +130,13 @@ async function outcomeRow(app: App, taskId: string): Promise<TaskOutcomeRow> {
     .find((row) => row.key === `outcome/task/${taskId}`)?.value as unknown as TaskOutcomeRow;
 }
 
-liveSettlementTest("#221 AC2 (live): fast-exit instrument yields explicit missing_containment_showing, unsettled everywhere", async () => {
+liveSettlementTest("#221 AC2 (live): an instrument run without network isolation yields explicit missing_containment_showing, unsettled everywhere", async () => {
   let cell: LiveCell | undefined;
   let app: App | undefined;
   let client: Client | undefined;
   const aimock = await bootAimock();
   try {
-    cell = await startLiveCell("wb-cge221-ac2", { provisionSigner: true });
+    cell = await startLiveCell("wb-cge221-ac2", { provisionSigner: true, launcherSharesHostNetwork: true });
     ({ app, client } = await bootCellApp(cell, aimock.port, join(cell.root, "home")));
     const dir = join(cell.root, "ws-marker");
     await gitWorkspace(dir, { "src/greet.ts": "export const greet = () => \"Hello\";\n", "marker.txt": "Hello\n" });
@@ -171,6 +171,7 @@ liveSettlementTest("#221 AC2 (live): fast-exit instrument yields explicit missin
     expect(finalEvidence.sxr?.status).toBe("accepted");
     expect(finalEvidence.showingEligible).toBe(false);
     expect(typeof finalEvidence.showingId).toBe("string");
+    expect(finalEvidence.showing.facts.filter((f: { result: string }) => f.result !== "shown").map((f: { property: string; result: string }) => `${f.property}:${f.result}`)).toEqual(["network:refuted"]);
 
     // Task fold UNSETTLED with the specific exit reason.
     const row = await until(

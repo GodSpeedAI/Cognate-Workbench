@@ -1006,12 +1006,8 @@ describe("#219 fixture: criterion surfaces render the settlement criterion block
 // submitted no packet), then `the operation carries no admitted criterion` (the binding rode
 // only run.start, not the settled consequential op). All three are bridged in product code
 // (src/capabilities/criterionAdmission.ts Option A; orchestrator packet corroboration) with no
-// check weakened. Instrument note: this leg originally pinned `grep -q Hello marker.txt`;
-// grep exits in ~1ms, before the provider's kernel showing observation can locate the sandbox
-// process (all facts `unsupported` -> SEA inconclusive `missing_containment_showing`, correct
-// behaviour, reproduced 3/3 locally). The instrument below is therefore python3 (interpreter
-// startup gives the observation its window, as any real test runner does); every assertion is
-// unchanged and SEA still refuses acceptance without an eligible showing.
+// check weakened. The instrument is `grep -q`, which ends in about a millisecond: Cognate holds it until its
+// showing is read, so the shortest check settles like any other.
 // ---------------------------------------------------------------------------------------------
 liveSettlementTest("J-CGE-verifier-settlement (live): approved verifier runs contained and SEA-Forge accepts the criterion decision bound to attempt+observation", async () => {
   let cell: Awaited<ReturnType<typeof import("./liveSettlement.ts").startLiveCell>> | undefined;
@@ -1060,7 +1056,7 @@ liveSettlementTest("J-CGE-verifier-settlement (live): approved verifier runs con
     );
     await client.invoke("task.criterion.approve", {
       taskId, requirementSource: "issue:test#215-live",
-      instrument: { identity: "instrument:marker-check", revision: "rev-1", executable: "python3", controlledInputs: ["-c", 'import sys; sys.exit(0 if open("marker.txt","rb").read()==b"Hello\\n" else 1)'], materialUnderTest: { identity: "material:marker.txt", revision: "rev-1" } },
+      instrument: { identity: "instrument:marker-check", revision: "rev-1", executable: "grep", controlledInputs: ["-q", "Hello", "marker.txt"], materialUnderTest: { identity: "material:marker.txt", revision: "rev-1" } },
     });
     await until(
       () => app!.runtime.service.readProjection(OP, { name: "workbench" }).then((r) => r.rows.some((row) => row.key === `task/${taskId}` && (row.value as { approvedCriterion?: { criterionId?: string } }).approvedCriterion?.criterionId === "crit:ac-1")),

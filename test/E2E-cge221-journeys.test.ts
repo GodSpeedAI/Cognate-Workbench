@@ -1,7 +1,7 @@
 // SEA-Forge#221 Lane C: BOTH live journeys through normal product (UI) entry points against
 // real SEA-Forge + RealityTrace on the verified bubblewrap backend — qualified config-migration
-// (AC1) settles visibly, and the grep fast-exit missing-showing journey (AC2) shows unsettled
-// with the missing-showing reason. Journey steps are UI-only (Add-workspace contained dialog,
+// (AC1) settles visibly, and the missing-showing journey (AC2, a launcher that leaves the host network
+// shared) shows unsettled with the missing-showing reason. Journey steps are UI-only (Add-workspace contained dialog,
 // New Session, Workbench New task, Authority + Acceptance editors, criterion approval form,
 // composer run, Conversation criterion surface, Why? inspector panel, page reload); harness
 // provisioning (live cell, signer env, model configure, onboarding dismiss) stays test-side,
@@ -67,7 +67,7 @@ async function driveJourney(spec: JourneySpec): Promise<void> {
   };
   try {
     await mkdir(shotDir, { recursive: true });
-    cell = await startLiveCell(spec.settled ? "wb-cge221-ui-ok" : "wb-cge221-ui-ac2", { provisionSigner: true });
+    cell = await startLiveCell(spec.settled ? "wb-cge221-ui-ok" : "wb-cge221-ui-ac2", { provisionSigner: true, launcherSharesHostNetwork: !spec.settled });
     const home = join(cell.root, "home");
     const { startServer } = await import("../src/server.ts");
     app = await startServer({
