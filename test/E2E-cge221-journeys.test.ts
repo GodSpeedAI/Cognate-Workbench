@@ -103,7 +103,9 @@ async function driveJourney(spec: JourneySpec): Promise<void> {
     await dialog.waitFor({ state: "detached", timeout: 30_000 });
     const workspaceRow = page.locator(".workspace-row", { hasText: "ws-ui" });
     await workspaceRow.waitFor();
-    expect(await workspaceRow.locator(".workspace-world-badge").innerText()).toMatch(/^CONTAINED$/i);
+    // "Unknown" until the page has the list of worlds (E2E-contained-workspace): wait for the
+    // badge instead of reading it the moment the row appears, which raced to "UNKNOWN" on main.
+    await workspaceRow.locator(".workspace-world-badge", { hasText: /^CONTAINED$/i }).waitFor({ timeout: 30_000 });
 
     // --- UI: New Session (so the task can be created in-session and bound) ---
     await page.locator("button", { hasText: "New Session" }).first().click();
@@ -200,8 +202,20 @@ async function driveJourney(spec: JourneySpec): Promise<void> {
       expect(sha256(await readFile(join(dir, "config.json"), "utf8"))).toBe(REV2_SHA);
       await expectCriterionSurface(page, spec);
     } else {
-      expect(op.criterionDecision?.outcome).toBe("inconclusive");
+      // Deterministic by construction, not by timing (#89): this cell's launcher shares the host
+      // network (launcherSharesHostNetwork), so the instrument's showing is refuted on the network
+      // property and never evidence-eligible, however quickly the instrument exits. A change that
+      // makes this showing eligible again fails here, not intermittently.
+      const measured = settled.evidence.filter((e) => e.path === "criterion").at(-1);
+      const why = JSON.stringify({
+        reasons: op.criterionDecision?.reasons,
+        showingEligible: measured?.showingEligible,
+        facts: (measured?.showing?.facts as Array<{ property: string; result: string }> | undefined)?.map((f) => `${f.property}:${f.result}`),
+      });
+      expect(op.criterionDecision?.outcome, why).toBe("inconclusive");
       expect(op.criterionDecision?.reasons).toContain("missing_containment_showing");
+      expect(measured?.showingEligible, why).toBe(false);
+      expect((measured?.showing?.facts as Array<{ property: string; result: string }> | undefined)?.filter((f) => f.result !== "shown").map((f) => `${f.property}:${f.result}`), why).toEqual(["network:refuted"]);
       expect(await readFile(join(dir, "marker.txt"), "utf8")).toBe("Hello\n");
       await expectCriterionSurface(page, spec);
     }
