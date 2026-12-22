@@ -469,7 +469,12 @@ export async function gitCommit(
   }
   // Git names the commit it made; a hook may have moved HEAD on since.
   const made = /^\[[^\n]*? ([0-9a-f]{4,64})\] /m.exec(output.stdout)?.[1];
-  const [commit = "", parent = ""] = mustGit(await repo.git(["rev-list", "--parents", "-n", "1", made ?? "HEAD"]), "reading the commit").stdout.trim().split(" ");
+  // No answer here must not read as "no commit": the person would make it a second time.
+  const orMade = (error: unknown): never => {
+    throw new Error(`Git made the commit${made ? ` ${made}` : ""}, but it could not be checked: ${(error as Error).message}. Look at the branch in a terminal before committing again.`);
+  };
+  const [commit = "", parent = ""] = await repo.git(["rev-list", "--parents", "-n", "1", made ?? "HEAD"])
+    .then(answer => mustGit(answer, "reading the commit").stdout.trim().split(" ")).catch(orMade);
   const detached = async () => !(await repo.git(["symbolic-ref", "--quiet", "HEAD"])).ok;
   const contains = async (ref: string) => (await repo.git(["merge-base", "--is-ancestor", commit, ref])).ok;
   const holders = async (): Promise<string[]> => [
@@ -480,12 +485,13 @@ export async function gitCommit(
   if (parent !== expected) {
     // The branch moved between reading it and committing: this tree would undo what arrived.
     // Only the recorded branch is put back, and only while it still holds our commit.
-    let taken = false;
-    if (made && (branch || await detached())) {
+    const putBack = async () => {
+      if (!made || !(branch || await detached())) return false;
       const move = [...(branch ? [] : ["--no-deref"]), ...(parent ? [] : ["-d"]), branch || "HEAD", ...(parent ? [parent] : []), commit];
-      taken = (await repo.git(["update-ref", ...move])).ok;
-    }
-    const left = await holders();
+      return (await repo.git(["update-ref", ...move])).ok;
+    };
+    const taken = await putBack().catch(orMade);
+    const left = await holders().catch(orMade);
     if (taken && !left.length) throw new Error("The branch moved while committing, so nothing was committed: check the changes again");
     throw new Error(`The branch moved while committing. Commit ${commit.slice(0, 7)} was made and is ${where(left)}: check it in a terminal before committing again.`);
   }

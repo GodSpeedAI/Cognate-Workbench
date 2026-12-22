@@ -502,9 +502,11 @@ describe("J-WS-git-deliver: what changed since it was shown is not acted on", ()
 
     const local = localExecutionWorld();
     let made = false;
+    let stall: string | undefined;
     const world: ExecutionWorldProvider = {
       ...local,
       process: { exec: async (spec, options) => {
+        if (stall && spec.argv.includes(stall)) throw new Error("git timed out");
         const result = await local.process.exec(spec, options);
         if (spec.argv.includes("commit")) made = true;
         return made && ["diff-tree", "ls-tree", "log", "merge-base"].some(command => spec.argv.includes(command)) ? { ...result, exitCode: 128, stdout: "", stderr: "fatal: no answer" } : result;
@@ -517,6 +519,13 @@ describe("J-WS-git-deliver: what changed since it was shown is not acted on", ()
     expect(await gitIn(dir, ["log", "-1", "--format=%s"])).toBe("blind\n");
     expect(blind).toMatchObject({ ok: true, commit: head.slice(0, 7) });
     expect(blind.ok && blind.notes?.join(" ")).toContain("could not be compared with what you reviewed");
+
+    made = false;
+    stall = "rev-list";
+    await writeFile(join(dir, "b.txt"), "again\n");
+    const told = await messageOf(gitCommit(world, dir, await listed(dir, ["b.txt"]), "stalled"));
+    expect(await gitIn(dir, ["log", "-1", "--format=%s"])).toBe("stalled\n");
+    expect(told).toContain(`Git made the commit ${(await gitIn(dir, ["rev-parse", "--short", "HEAD"])).trim()}, but it could not be checked`);
   }, 90_000);
 
   test("a rename is another version when it comes from another file", async () => {
