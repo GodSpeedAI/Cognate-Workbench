@@ -21,9 +21,12 @@ export const HANDOFF_STATE_WORDS: Record<HandoffState, string> = {
 
 export function HandoffOriginBanner({ origin }: { readonly origin: unknown }) {
   const safe = handoffOrigin(origin);
+  const shown = useRef<HTMLDivElement>(null);
+  // A link from Horizon lands on the step's own words, not at the top of a long page.
+  useEffect(() => { shown.current?.scrollIntoView?.({ block: "start" }); }, [safe?.stepTitle]);
   if (!safe) return null;
   return (
-    <div className="handoff-origin">
+    <div className="handoff-origin" ref={shown}>
       <p>Step from Horizon: <strong>{safe.caseTitle || "Case"}</strong> / <strong>{safe.stepTitle}</strong></p>
       {safe.returnUrl && <a href={safe.returnUrl} rel="noreferrer">Back to the case<span> ({new URL(safe.returnUrl).host})</span></a>}
     </div>
