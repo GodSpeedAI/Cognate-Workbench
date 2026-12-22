@@ -154,7 +154,7 @@ describe("publishing the commit shown", () => {
 
   test("a token in the address is not shown", async () => {
     const at = await published();
-    await gitIn(at.directory, ["remote", "set-url", "origin", "https://git.test/o/r.git?access_token=SECRET#SECRET"]);
+    await gitIn(at.directory, ["remote", "set-url", "origin", "https://git.test/o/r.git?x=a'&access_token=SECRET#SECRET"]);
     const asked = await at.push(at.head);
     expect(!asked.ok && asked.confirm).toMatchObject({ host: "git.test", repository: "o/r", url: "https://git.test/o/r.git" });
     expect(JSON.stringify(asked)).not.toContain("SECRET");
@@ -202,10 +202,25 @@ describe("publishing the commit shown", () => {
   }, 60_000);
 });
 
+describe("the address shown", () => {
+  test("is built from the host and path only", async () => {
+    for (const [url, shown] of [
+      ["git@git.test:o/r.git", "git.test:o/r.git"],
+      ["ssh://git@git.test:22/o/r.git", "ssh://git.test:22/o/r.git"],
+      ["https://git.test/o/r'quote.git?t=SECRET", "https://git.test/o/r'quote.git"],
+    ]) {
+      const at = await published();
+      await gitIn(at.directory, ["remote", "set-url", "origin", url!]);
+      const asked = await at.push(at.head);
+      expect(!asked.ok && asked.confirm!.url).toBe(shown!);
+    }
+  }, 60_000);
+});
+
 describe("sandbox output and addresses", () => {
   test("an IPv6 host is accepted and a transport helper is not", () => {
-    expect(parseRemoteUrl("https://[::1]/o/r.git")).toEqual({ host: "[::1]", repository: "o/r" });
-    expect(parseRemoteUrl("ssh://git@[fe80::2]:22/o/r")).toEqual({ host: "[fe80::2]", repository: "o/r" });
+    expect(parseRemoteUrl("https://[::1]/o/r.git")).toEqual({ host: "[::1]", repository: "o/r", url: "https://[::1]/o/r.git" });
+    expect(parseRemoteUrl("ssh://git@[fe80::2]:22/o/r")).toEqual({ host: "[fe80::2]", repository: "o/r", url: "ssh://[fe80::2]:22/o/r" });
     for (const url of ["ext::sh -c x", "fd::3", "evil::https://h/r"]) expect(() => parseRemoteUrl(url)).toThrow();
   });
 

@@ -140,7 +140,7 @@ describe("J-WS-git-deliver in a sandbox", () => {
           // First push: the exact destination, nothing sent until it is confirmed.
           type Push = { ok: boolean; reason: string; message: string; confirm?: { host: string; repository: string; branch: string; url: string; key: string } };
           const asked = await call<Push>("workspace.git.push", await shownHead());
-          expect(asked.confirm).toMatchObject({ host: "git.test", repository: "acme/widgets", branch: "main", url: "git@git.test:acme/widgets.git" });
+          expect(asked.confirm).toMatchObject({ host: "git.test", repository: "acme/widgets", branch: "main", url: "git.test:acme/widgets.git" });
           expect((await call<Push>("workspace.git.push", { ...await shownHead(), confirm: "0".repeat(32) })).confirm).toBeDefined();
           expect(existsSync(join(person, "ssh.log"))).toBe(false);
           expect(await call("workspace.git.pullRequest", { ...at, title: "T" })).toMatchObject({ ok: false, reason: "Push the branch first." });
@@ -265,9 +265,9 @@ describe("J-WS-git-deliver where the sandbox cannot see the repository", () => {
 
 describe("remote addresses a sandboxed repository may name", () => {
   sandboxTest("only https and ssh without credentials", () => {
-    expect(parseRemoteUrl("https://github.com/o/r.git")).toEqual({ host: "github.com", repository: "o/r" });
-    expect(parseRemoteUrl("ssh://git@host.example:22/o/r")).toEqual({ host: "host.example", repository: "o/r" });
-    expect(parseRemoteUrl("git@github.com:o/r.git")).toEqual({ host: "github.com", repository: "o/r" });
+    expect(parseRemoteUrl("https://github.com/o/r.git")).toEqual({ host: "github.com", repository: "o/r", url: "https://github.com/o/r.git" });
+    expect(parseRemoteUrl("ssh://git@host.example:22/o/r")).toEqual({ host: "host.example", repository: "o/r", url: "ssh://host.example:22/o/r" });
+    expect(parseRemoteUrl("git@github.com:o/r.git")).toEqual({ host: "github.com", repository: "o/r", url: "github.com:o/r.git" });
     for (const url of ["ext::sh -c x", "fd::3", "https://a@b.test/r", "git://h/r", "http://h/r", "../r", "/r", "file:///r", "-u:x", "h:-x", "h:a b", "ssh://u:p@h/r"]) {
       expect(() => parseRemoteUrl(url)).toThrow();
     }

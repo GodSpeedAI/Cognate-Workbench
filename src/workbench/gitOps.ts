@@ -48,14 +48,68 @@ export async function runGit(
   return { ok: result.exitCode === 0, exitCode: result.exitCode, stdout: out.text, stderr: err.text, truncated: cut || out.truncated || err.truncated };
 }
 
+const SCHEME = /[A-Za-z0-9+.-]/;
+const HOST_CHAR = /[A-Za-z0-9._-]/;
+
+/** `scheme://host[:port]/path` of a token that starts with its scheme: no userinfo, query or
+ *  fragment. A later address inside the path is dropped with everything after it. */
+function withoutSecrets(url: string): string {
+  const start = url.indexOf("://") + 3;
+  const rest = url.slice(start);
+  let end = rest.search(/[/?#]/);
+  if (end < 0) end = rest.length;
+  let authority = rest.slice(0, end);
+  let after = rest.slice(end);
+  // A port that is no number means the "/", "?" or "#" was part of a password.
+  const port = /:([^:\]]*)$/.exec(authority.slice(authority.lastIndexOf("@") + 1))?.[1];
+  const at = rest.lastIndexOf("@");
+  if (port !== undefined && !/^\d*\W?$/.test(port) && at >= 0) {
+    authority = "";
+    after = rest.slice(at + 1);
+  }
+  const host = authority.slice(authority.lastIndexOf("@") + 1);
+  let path = host + after;
+  const query = path.search(/[?#]/);
+  if (query >= 0) path = path.slice(0, query);
+  const next = path.indexOf("://");
+  if (next >= 0) path = path.slice(0, next);
+  return url.slice(0, start) + path;
+}
+
+/** One run of characters without spaces. `alone` says it is the whole text. */
+function redactToken(token: string, alone: boolean): string {
+  const scheme = token.indexOf("://");
+  if (scheme >= 0) {
+    let start = scheme;
+    while (start > 0 && SCHEME.test(token[start - 1]!)) start--;
+    return token.slice(0, start) + withoutSecrets(token.slice(start));
+  }
+  // `[user@]host:path`. Inside text a host needs a user or a dot to be told from prose.
+  const last = Math.max(token.lastIndexOf("?"), token.lastIndexOf("#"));
+  for (let colon = token.indexOf(":"), floor = 0; colon >= 0; floor = colon + 1, colon = token.indexOf(":", floor)) {
+    let from = colon;
+    const bracketed = token[colon - 1] === "]";
+    if (bracketed) from = token.lastIndexOf("[", colon);
+    else while (from > floor && HOST_CHAR.test(token[from - 1]!)) from--;
+    if (from < 0 || from === colon) continue;
+    const user = token[from - 1] === "@";
+    const host = token.slice(from, colon);
+    if (!user && !(last > colon && (alone || bracketed || host.includes(".")))) continue;
+    let rest = token.slice(colon + 1);
+    const query = rest.search(/[?#]/);
+    if (query >= 0) rest = rest.slice(0, query);
+    // Whatever is before the "@" is the user, apart from the punctuation that quotes the address.
+    const before = user ? /^['"`(<[]*/.exec(token)![0] : token.slice(0, from);
+    return `${before}${host}:${rest}`;
+  }
+  return token;
+}
+
 /** A remote address can carry a secret as userinfo, query or fragment: nothing shown, logged or
- *  returned keeps any of them. Works on a bare address and on text that quotes one. */
-export const redact = (text: string): string => text
-  .replace(/([a-z][a-z0-9+.-]*:\/\/)(?:[^\s\/'"<>]*@)?([^\s'"<>?#]*)(?:[?#][^\s'"<>]*)?/gi, "$1$2")
-  // The `[user@]host:path` form has no userinfo but its user; it can still carry the rest.
-  .replace(/((?:[\w.-]+@)?(?:[\w-]+(?:\.[\w-]+)+|\[[0-9a-f:]+\]):[^\s'"<>?#]*)[?#][^\s'"<>]*/gi, "$1")
-  // Inside text a host needs a dot to be told from prose; an address on its own does not.
-  .replace(/^((?:[\w.-]+@)?[\w.-]+:[^\s?#]*)[?#]\S*$/, "$1");
+ *  returned keeps any of them. An address runs to the next space or control character, whatever
+ *  quotes it contains, and keeps only its scheme, host and path. One pass over the text. */
+export const redact = (text: string): string =>
+  text.replace(/[^\s\x00-\x1f\x7f]+/g, token => redactToken(token, token.length === text.length));
 
 /** Fail on a Git command that must succeed, with the first meaningful stderr line as the reason. */
 export function mustGit(output: GitOutput, what: string): GitOutput {

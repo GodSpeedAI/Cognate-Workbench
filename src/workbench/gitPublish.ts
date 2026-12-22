@@ -39,22 +39,33 @@ export interface Publisher {
 const HOST = "[A-Za-z0-9](?:[A-Za-z0-9.-]*)|\\[[0-9A-Fa-f:]+\\]";
 const USER = "[A-Za-z0-9_][A-Za-z0-9._-]*";
 const URL_FORMS = [
-  new RegExp(`^https://(${HOST})(?::\\d+)?/(.+)$`),
-  new RegExp(`^ssh://(?:${USER}@)?(${HOST})(?::\\d+)?/(.+)$`),
+  new RegExp(`^(https://)(${HOST})(:\\d+)?/(.+)$`),
+  new RegExp(`^(ssh://)(?:${USER}@)?(${HOST})(:\\d+)?/(.+)$`),
   // scp style: [user@]host:path. A transport helper such as ext:: is refused before this.
-  new RegExp(`^(?:${USER}@)?(${HOST}):(?!:|//)(.+)$`),
+  new RegExp(`^()(?:${USER}@)?(${HOST})(:)(?!:|//)(.+)$`),
 ];
 
-/** Only https and ssh remotes without embedded credentials; everything else is refused. */
-export function parseRemoteUrl(url: string): { readonly host: string; readonly repository: string } {
-  const refused = () => new Error(`'${redact(url).slice(0, 200)}' is not an https or ssh remote without credentials: push from a terminal if it is meant`);
+/** Only https and ssh remotes without embedded credentials; everything else is refused. `url` is
+ *  the address as it may be shown: built from the parts, without user, query or fragment. */
+export function parseRemoteUrl(url: string): { readonly host: string; readonly repository: string; readonly url: string } {
+  const refused = () => new Error("the remote's address is not an https or ssh remote without credentials: push from a terminal if it is meant");
   if (!url || url.startsWith("-") || /[\s\x00-\x1f\x7f]/.test(url) || /^[A-Za-z0-9+.-]*::/.test(url)) throw refused();
   for (const form of URL_FORMS) {
     const match = form.exec(url);
     if (!match) continue;
-    const [, host, path] = match as unknown as [string, string, string];
-    if (path.startsWith("-")) throw refused();
-    return { host, repository: path.replace(/[?#].*$/, "").replace(/^\/+/, "").replace(/\/+$/, "").replace(/\.git$/, "") };
+    const [, scheme = "", host = "", port = "", full = ""] = match;
+    if (full.startsWith("-")) throw refused();
+    const query = full.search(/[?#]/);
+    const path = query < 0 ? full : full.slice(0, query);
+    let from = 0;
+    let to = path.length;
+    while (path[from] === "/") from++;
+    while (to > from && path[to - 1] === "/") to--;
+    return {
+      host,
+      repository: path.slice(from, to).replace(/\.git$/, ""),
+      url: scheme ? `${scheme}${host}${port}/${path}` : `${host}:${path}`,
+    };
   }
   throw refused();
 }
@@ -122,14 +133,15 @@ async function destination(publisher: Publisher, to: Target): Promise<Omit<Desti
   const bare = await bareRepository(publisher);
   mustGit(await runGit(publisher.host, bare, ["config", "remote.publish.url", to.url]), "preparing the push");
   const url = mustGit(await runGit(publisher.host, bare, ["remote", "get-url", "--push", "publish"]), "preparing the push").stdout.trim();
-  // A rewrite of the person's own to something else (a local path, say) is still shown, and refused at push.
-  let shown: { host: string; repository: string };
+  // A rewrite of the person's own to something else (a local path, say) is still asked about, and
+  // refused at push. Only parsed parts are ever shown.
+  let shown: { host: string; repository: string; url: string };
   try {
     shown = parseRemoteUrl(url);
   } catch {
-    shown = { host: "this machine or a custom transport", repository: redact(url) };
+    shown = { host: "this machine or a custom transport", repository: "unknown", url: "not an https or ssh address" };
   }
-  return { ...shown, branch: to.remoteBranch, url: redact(url), key: createHash("sha256").update(JSON.stringify([to.url, url, to.remoteBranch])).digest("hex").slice(0, 32) };
+  return { ...shown, branch: to.remoteBranch, key: createHash("sha256").update(JSON.stringify([to.url, url, to.remoteBranch])).digest("hex").slice(0, 32) };
 }
 
 interface Confirmed { readonly key: string; readonly sha: string }
