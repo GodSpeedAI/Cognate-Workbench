@@ -38,13 +38,14 @@ export async function settlePatch(ctx: RunContext, turn: { readonly sessionId: s
       const lines = file.diff ? diffOnly(file.diff) : [];
       await ctx.emit("tool.call.completed", { sessionId, toolCallId: id, tool: "edit", result: { file_path: file.path, replacements: 1, diffLines: lines, additions: lines.filter((l) => l.startsWith("+")).length, deletions: lines.filter((l) => l.startsWith("-")).length, summary: file.op === "delete" ? "deleted" : file.binary ? "binary file" : file.op === "create" ? "created" : "changed" } } as unknown as Json);
     }
-    return `\n\nApplied ${patch.total} change${patch.total === 1 ? "" : "s"} to your files.${leftOut}`;
+    const kept = result.recovery ? ` The previous versions of replaced and deleted files are in ${result.recovery}; delete that folder when you no longer need them.` : "";
+    return `\n\nApplied ${patch.total} change${patch.total === 1 ? "" : "s"} to your files.${kept}${leftOut}`;
   }
   const text = result.outcome === "conflict"
     ? `${result.applied ? "Only partly applied" : "Not applied"}: ${result.detail ?? "your files changed since the agent saw them"}. Nothing was overwritten.`
     : result.outcome === "refused"
       ? `Not applied: ${result.detail ?? "refused"}.`
-      : `Workbench stopped while applying these changes. The files show them ${result.state ?? "partly applied"}; they will not be applied again. Check the files listed.`;
+      : `Workbench stopped while applying these changes. The files show them ${result.state ?? "partly applied"}; they will not be applied again. Check the files listed.${result.detail ? ` (${result.detail})` : ""}`;
   await failed(text);
   return `\n\n${text}${leftOut}`;
 }

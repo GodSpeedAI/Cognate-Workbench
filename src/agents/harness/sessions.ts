@@ -56,6 +56,8 @@ interface Live {
   readonly proc: AgentProcess;
   /** Governed turns: end the sandbox and turn what changed into events. */
   readonly finish?: (outcome: GovernedTurnOutcome, signal?: AbortSignal) => Promise<HarnessEvent[]>;
+  /** Set for a sandboxed turn. */
+  readonly sessionId?: string;
   readonly driver: HarnessDriver;
   queue: HarnessEvent[];
   terminal: { kind: "completed"; stopReason: string } | { kind: "failed"; message: string } | undefined;
@@ -151,8 +153,9 @@ export class HarnessSessionHost {
   async advance(input: AdvanceInput, hooks: AdvanceHooks = {}): Promise<AdvanceResult> {
     let live: Live;
     if (input.op === "start") {
-      const existing = this.live.get(input.runId);
-      if (existing) await this.discard(existing);
+      // A session runs one turn at a time, so a process still held for it belongs to a turn that is over.
+      const session = input.governed?.sessionId;
+      for (const stale of [...this.live.values()]) if (stale.runId === input.runId || (session && stale.sessionId === session)) await this.discard(stale);
       live = await this.spawn(input, hooks.signal);
     } else {
       const found = this.live.get(input.runId);
@@ -185,12 +188,17 @@ export class HarnessSessionHost {
     const ctx = { mode: input.mode, ...(input.model ? { model: input.model } : {}), ...(input.resumeId ? { resumeId: input.resumeId } : {}), ...(input.instructions ? { instructions: input.instructions } : {}), ...(launch.acpFlag ? { acpFlag: launch.acpFlag } : {}) };
     let proc: AgentProcess;
     let finish: Live["finish"];
+    let notice: string | undefined;
     let turn: TurnConfig = { entry, cwd: input.cwd, message: input.message, mode: input.mode, ...(input.model ? { model: input.model } : {}), ...(input.resumeId ? { resumeId: input.resumeId } : {}), ...(input.instructions ? { instructions: input.instructions } : {}) };
     if (input.governed) {
       if (!this.governed) throw new Error("This Workbench cannot run a governed agent.");
       const sandbox = await this.governed.start({ runId: input.runId, ...input.governed, root: input.cwd, cli: launch.path, message: input.message, signal });
       proc = sandbox.proc;
       finish = sandbox.finish;
+      if (sandbox.withheld.length) {
+        const more = sandbox.withheld.length - 20;
+        notice = `Not shown to the agent, because the name suggests a secret: ${sandbox.withheld.slice(0, 20).join(", ")}${more > 0 ? ` and ${more} more` : ""}.`;
+      }
       // The sandbox picks the model (the operator's configured one), so none is asked of the CLI.
       const { model: _model, ...rest } = turn;
       turn = { ...rest, cwd: "/workspace", message: sandbox.message, contained: true };
@@ -208,7 +216,7 @@ export class HarnessSessionHost {
       fail: (message) => { if (state.live && !state.live.terminal) { state.live.terminal = { kind: "failed", message }; wake(); } },
     };
     const driver = createDriver(turn, io);
-    const live: Live = { runId: input.runId, entry, proc, ...(finish ? { finish } : {}), driver, queue: [], terminal: undefined, wake: undefined, busy: false, awaiting: new Set(), lastActivity: Date.now(), gotFrame: false };
+    const live: Live = { runId: input.runId, ...(input.governed ? { sessionId: input.governed.sessionId } : {}), entry, proc, ...(finish ? { finish } : {}), driver, queue: notice ? [{ kind: "status", text: notice }] : [], terminal: undefined, wake: undefined, busy: false, awaiting: new Set(), lastActivity: Date.now(), gotFrame: false };
     state.live = live;
     this.live.set(input.runId, live);
     proc.subscribe(

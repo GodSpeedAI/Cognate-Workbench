@@ -6,7 +6,8 @@ import { lstat, mkdir, readFile, readdir, rm, symlink, writeFile } from "node:fs
 import { join } from "node:path";
 import { settlePatch } from "../src/agents/governedPatch.ts";
 import { applyPatch } from "../src/agents/harness/governed/apply.ts";
-import { COPY_LIMITS, syncCopy } from "../src/agents/harness/governed/copy.ts";
+import { Dir, Slice } from "../src/agents/harness/governed/beneath.ts";
+import { COPY_LIMITS, maskFolders, syncCopy } from "../src/agents/harness/governed/copy.ts";
 import { GovernedHarness } from "../src/agents/harness/governed/host.ts";
 import { readJournal, writeJournal } from "../src/agents/harness/governed/patch.ts";
 import { gitInit, sandbox, writeTree } from "./support/sandboxPatch.ts";
@@ -97,10 +98,13 @@ describe("what the sandbox is shown", () => {
       expect(Object.keys(snapshot).filter((p) => /\.env|build\.log/.test(p))).toEqual([]);
       expect(Object.keys(snapshot)).toEqual(expect.arrayContaining(["sub/lib.js", "sub/new.js", "nested/code.js"]));
       expect(listing.readOnly).toEqual(["node_modules"]);
-      expect(listing.masks.map((m) => m.path).sort()).toEqual(["node_modules/p/.env", "node_modules/p/.git", "node_modules/p/.npmrc", "node_modules/p/server.pem"]);
-      // A folder with more secrets than can be hidden is not shown at all.
-      const { listing: strict } = await syncCopy(box.root, box.copy, {}, { ...COPY_LIMITS, masks: 2 });
-      expect(strict.readOnly).toEqual([]);
+      const folder = Dir.root(join(box.root, "node_modules"));
+      try {
+        const { masks } = await maskFolders([{ path: "node_modules", dir: folder }], new Slice());
+        expect(masks.map((m) => m.path).sort()).toEqual(["node_modules/p/.env", "node_modules/p/.git", "node_modules/p/.npmrc", "node_modules/p/server.pem"]);
+        // A folder with more secrets than can be hidden is not shown at all.
+        expect((await maskFolders([{ path: "node_modules", dir: folder }], new Slice(), { ...COPY_LIMITS, masks: 2 })).mounted).toEqual([]);
+      } finally { folder.close(); }
       // A new ignored file inside the submodule is judged by the submodule's rules.
       const change = await box.propose(async (copy) => { await writeFile(join(copy, "sub/build.log"), "agent"); await writeFile(join(copy, "sub/ok.js"), "ok"); });
       expect(change.patch.changes.map((c) => c.path)).toEqual(["sub/ok.js"]);
@@ -147,7 +151,7 @@ describe("a save during the apply survives", () => {
       const change = await box.propose(async (copy) => { await writeFile(join(copy, "d/f"), "agent\n"); await writeFile(join(copy, "d/g"), "agent\n"); });
       writeJournal(change.dir, "proposed");
       const done = await applyPatch(change.dir, change.patch, (step, path) => { if (step === "compared" && path === "d/f") writeFileSync(join(box.root, "d/g"), "person\n"); });
-      expect(done).toEqual({ applied: ["d/f"], conflict: { path: "d/g" } });
+      expect(done).toMatchObject({ applied: ["d/f"], conflict: { path: "d/g" } });
       expect(await read(join(box.root, "d/g"))).toBe("person\n");
     } finally { await box.done(); }
   });
@@ -174,7 +178,9 @@ describe("a crash in the middle of an apply", () => {
         const after = await everyFile(box.root);
         await host.apply(change.request, "r1", box.root);
         expect(await everyFile(box.root)).toEqual(after);
-        expect(["applied", "applying"]).toContain(readJournal(change.dir).state);
+        expect(["applied", "interrupted"]).toContain(readJournal(change.dir).state);
+        // What was there is still there: under its name, or in the recovery folder.
+        if (op !== "create") expect([await read(join(box.root, "d/f")), await read(join(change.dir, "recovery/d/f"))]).toContain("base\n");
       } finally { await box.done(); }
     });
   }

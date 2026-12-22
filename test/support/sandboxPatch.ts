@@ -40,7 +40,7 @@ export async function sandbox(files: Record<string, string> = {}) {
   const propose = async (edit: (copy: string) => Promise<void>) => {
     const synced = await sync();
     await edit(copy);
-    const computed = (await computePatch({ root, copy, snapshot: synced.snapshot, readOnly: synced.listing.readOnly, repositories: synced.listing.repositories, store: join(session, "patches"), identity: { runId: "r1", sessionId: "s1", workspaceId: "w1" } }))!;
+    const computed = (await computePatch({ root, copy, snapshot: synced.snapshot, readOnly: synced.listing.readOnly, repositories: synced.listing.repositories, withheld: synced.listing.withheld, store: join(session, "patches"), identity: { runId: "r1", sessionId: "s1", workspaceId: "w1" } }))!;
     const { patch } = computed;
     const request = { sessionId: "s1", patchId: patch.id, patchDigest: patch.patchDigest, baseDigest: patch.baseDigest };
     const dir = join(session, "patches", patch.id);

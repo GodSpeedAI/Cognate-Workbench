@@ -1,22 +1,30 @@
-// Puts a decided patch into the workspace without ever destroying content it did not expect. Each file is
-// moved aside, compared with the base the decision was about, and only then replaced; new content arrives
-// under a name that must be free. The names used are written down first, so a crash leaves nothing unknown.
-import { closeSync, fchmodSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+// Puts a decided patch into the workspace without ever destroying what was there. Each original is moved
+// into the turn's recovery folder, compared with the base the decision was about, and only then replaced;
+// new content arrives under a name that must be free. Workbench never removes the recovery folder, so a
+// program still writing through an open descriptor loses nothing. What is about to happen is written to a
+// journal first, so a crash leaves nothing unknown.
+import { appendFileSync, closeSync, fchmodSync, fstatSync, readFileSync, writeSync } from "node:fs";
+import { join, relative } from "node:path";
 import { Dir, Slice, segments } from "./beneath.ts";
 import { digestFile, hashAt, type Entry } from "./copy.ts";
+import { RECOVERY_IN_TREE } from "./names.ts";
 import { linkStaysInside, pathRefusal, PatchRefused, sameEntry, writeDurably, type Change, type Patch } from "./patch.ts";
 
-/** The names one change may leave beside its file. */
-interface Operation { readonly path: string; readonly temp: string; readonly aside: string; readonly kept: string }
+/** The new file one change may leave beside its target. */
+interface Operation { readonly path: string; readonly temp: string }
 interface Plan { readonly operations: readonly Operation[] }
+/** One journal line. `mine` identifies a file we created; `original` is where the old one is being moved;
+ *  `done` closes the change. */
+interface Line { readonly i: number; readonly mine?: string; readonly original?: string; readonly done?: true }
 
 export interface Applied {
   readonly applied: readonly string[];
-  /** Set when the apply stopped: the file that was not what the decision saw, and where a version was kept. */
+  /** Set when the apply stopped: the file that was not what the decision saw, and where its other version is. */
   readonly conflict?: { readonly path: string; readonly kept?: string | undefined };
+  /** Where the replaced and deleted originals are. */
+  readonly recovery?: string | undefined;
 }
-export interface Recovered { readonly restored: readonly string[]; readonly kept: readonly string[] }
+export interface Recovered { readonly restored: readonly string[]; readonly kept: readonly string[]; readonly left: readonly string[] }
 
 const code = (error: unknown): string | undefined => (error as NodeJS.ErrnoException).code;
 const NO_HARD_LINKS = new Set(["EPERM", "ENOTSUP", "EOPNOTSUPP", "ENOSYS"]);
@@ -82,27 +90,78 @@ export async function reconcile(patch: Patch): Promise<"applied" | "not applied"
   } finally { root.close(); }
 }
 
-/** Give `aside` its old name back; if something else took the name, keep both and say where. */
-function putBack(parent: Dir, op: Operation, name: string): string | undefined {
+const identity = (info: { readonly dev: bigint; readonly ino: bigint }): string => `${info.dev}:${info.ino}`;
+const log = (dir: string, line: Line): void => appendFileSync(join(dir, "apply.log"), `${JSON.stringify(line)}\n`, { mode: 0o600 });
+
+/** Where an original now is: a held directory and a name in it. */
+interface Original { readonly dir: Dir; readonly name: string; readonly path: string }
+
+/** Move `name` out of the way into a recovery folder on the same file system: beside the change set, else
+ *  inside the workspace. Returns undefined when there is nothing at `name`. */
+function moveAside(store: string, patch: Patch, i: number, parent: Dir, parts: readonly string[], name: string): Original | undefined {
+  const tag = patch.id.slice(0, 8);
+  const inTree = [RECOVERY_IN_TREE, tag];
+  const candidates = [
+    { base: store, dirs: ["recovery", ...parts] },
+    { base: patch.root, dirs: [...inTree, ...parts] },
+    // A file system mounted inside the workspace.
+    { base: patch.root, dirs: [...parts, ...inTree] },
+  ];
+  for (const [n, candidate] of candidates.entries()) {
+    const base = Dir.root(candidate.base);
+    try {
+      const dir = base.down(candidate.dirs, true);
+      if (!dir) continue;
+      try {
+        if (n > 0) ignoreInTree(base, candidate.dirs.slice(0, candidate.dirs.indexOf(RECOVERY_IN_TREE) + 1));
+        const path = join(candidate.base, ...candidate.dirs, name);
+        // Never onto something already there.
+        if (dir.lstat(name)) throw new PatchRefused(`${path} already exists.`);
+        log(store, { i, original: path });
+        parent.rename(name, dir, name);
+        return { dir, name, path };
+      } catch (error) {
+        dir.close();
+        if (code(error) === "ENOENT") return undefined;
+        if (code(error) !== "EXDEV") throw error;
+      }
+    } finally { base.close(); }
+  }
+  throw new PatchRefused(`${join(...parts, name)} cannot be set aside on its own file system.`);
+}
+
+/** The recovery folder inside a workspace must not show up as changes of the project. */
+function ignoreInTree(root: Dir, parts: readonly string[]): void {
+  const dir = root.down(parts);
+  if (!dir) return;
+  try { if (!dir.lstat(".gitignore")) { const fd = dir.createFile(".gitignore", 0o600); try { writeSync(fd, "*\n"); } finally { closeSync(fd); } } }
+  finally { dir.close(); }
+}
+
+/** Give the original its name back; false when something else took the name, so it stays where it is. */
+function putBack(original: Original, parent: Dir, name: string): boolean {
   try {
-    parent.link(op.aside, parent, name);
-    parent.unlink(op.aside);
-    return undefined;
+    original.dir.link(original.name, parent, name);
+    original.dir.unlink(original.name);
+    return true;
   } catch (error) {
     // A directory or a file system without hard links: rename, but only onto a free name.
-    if (code(error) !== "EEXIST" && !parent.lstat(name)) { parent.rename(op.aside, parent, name); return undefined; }
-    parent.rename(op.aside, parent, op.kept);
-    return join(segments(op.path).slice(0, -1).join("/"), op.kept);
+    if (code(error) !== "EEXIST" && !parent.lstat(name)) { original.dir.rename(original.name, parent, name); return true; }
+    return false;
   }
 }
 
-/** Write the decided content at `as`, which must be free. */
-async function place(parent: Dir, as: string, after: Entry, blobs: Dir, slice: Slice): Promise<void> {
-  if (after.type === "link") return parent.symlink(after.target, as);
+/** Write the decided content at `as`, which must be free. `created` runs as soon as the file is ours. */
+async function place(parent: Dir, as: string, after: Entry, blobs: Dir, slice: Slice, created: (identity: string) => void = () => {}): Promise<void> {
+  if (after.type === "link") {
+    parent.symlink(after.target, as);
+    return created(identity(parent.lstat(as)!));
+  }
   const from = blobs.openFile(after.sha);
   try {
     const to = parent.createFile(as, after.mode);
     try {
+      created(identity(fstatSync(to, { bigint: true })));
       const read = await digestFile(from, slice, to);
       if (read.sha !== after.sha) throw new PatchRefused("The stored content no longer matches its digest.");
       fchmodSync(to, after.mode);
@@ -110,11 +169,14 @@ async function place(parent: Dir, as: string, after: Entry, blobs: Dir, slice: S
   } finally { closeSync(from); }
 }
 
+export type ApplyStep = "planned" | "aside" | "compared" | "placed";
+
 /** Apply a patch whose conflicts were checked. `onStep` is for tests: it runs between the steps of one file. */
-export async function applyPatch(dir: string, patch: Patch, onStep?: (step: "aside" | "compared" | "placed", path: string) => void | Promise<void>): Promise<Applied> {
+export async function applyPatch(dir: string, patch: Patch, onStep?: (step: ApplyStep, path: string) => void | Promise<void>): Promise<Applied> {
   const slice = new Slice();
   const blobs = Dir.root(join(dir, "blobs"));
   let root: Dir | undefined;
+  let recovery: string | undefined;
   try {
     for (const change of patch.changes) {
       const refused = pathRefusal(change.path);
@@ -123,63 +185,70 @@ export async function applyPatch(dir: string, patch: Patch, onStep?: (step: "asi
     }
     root = Dir.root(patch.root);
     const tag = patch.id.slice(0, 8);
-    const operations: Operation[] = patch.changes.map((c, i) => ({ path: c.path, temp: `.wb-new-${tag}-${i}`, aside: `.wb-old-${tag}-${i}`, kept: `${segments(c.path).pop()!.slice(0, 200)}.wb-kept-${tag}` }));
+    const operations: Operation[] = patch.changes.map((c, i) => ({ path: c.path, temp: `.wb-new-${tag}-${i}` }));
     writeDurably(join(dir, "plan.json"), { operations } satisfies Plan);
 
-    const order = patch.changes.map((change, i) => ({ change, op: operations[i]! }));
+    const order = patch.changes.map((change, i) => ({ change, i, temp: operations[i]!.temp }));
     const deletes = order.filter((o) => !o.change.after).sort((a, b) => b.change.path.length - a.change.path.length);
     const applied: string[] = [];
-    for (const { change, op } of [...deletes, ...order.filter((o) => o.change.after)]) {
+    for (const { change, i, temp } of [...deletes, ...order.filter((o) => o.change.after)]) {
       await slice.pause();
       const parts = segments(change.path);
       const name = parts.pop()!;
-      const stop = (kept?: string): Applied => ({ applied, conflict: { path: change.path, ...(kept ? { kept } : {}) } });
+      const stop = (kept?: string): Applied => ({ applied, conflict: { path: change.path, ...(kept ? { kept } : {}) }, recovery });
       let parent: Dir | undefined;
       try { parent = root.down(parts, change.after !== null); }
       catch { return stop(); }
       if (!parent) return stop();
+      let original: Original | undefined;
       try {
         const { after, before } = change;
-        if (after) await place(parent, op.temp, after, blobs, slice);
+        await onStep?.("planned", change.path);
+        let mine = "";
+        // Ours to remove only while it is still the file we created.
+        const discard = (): void => { if (after && mine && identity(parent!.lstat(temp) ?? { dev: -1n, ino: -1n }) === mine) parent!.unlink(temp); };
+        if (after) await place(parent, temp, after, blobs, slice, (made) => { mine = made; log(dir, { i, mine }); });
+        const unchanged = async (): Promise<boolean> => equals(await entryAt(original!.dir, original!.name, slice), before);
+        /** Undo the move, or say where the other version is. */
+        const give = (): string | undefined => (putBack(original!, parent!, name) ? undefined : original!.path);
         if (before) {
-          try { parent.rename(name, parent, op.aside); }
-          catch (error) { if (code(error) !== "ENOENT") throw error; if (after) parent.unlink(op.temp); return stop(); }
+          original = moveAside(dir, patch, i, parent, parts, name);
+          if (!original) { discard(); return stop(); }
+          recovery = original.path.slice(0, original.path.length - change.path.length - 1);
           await onStep?.("aside", change.path);
-          if (!equals(await entryAt(parent, op.aside, slice), before)) {
-            if (after) parent.unlink(op.temp);
-            return stop(putBack(parent, op, name));
-          }
+          if (!await unchanged()) { discard(); return stop(give()); }
           await onStep?.("compared", change.path);
         }
         if (after) {
           // An emptied directory may still be where a file goes now.
           if (!before && parent.lstat(name)?.isDirectory()) { try { parent.rmdir(name); } catch { /* not empty: the link below refuses */ } }
           try {
-            try { parent.link(op.temp, parent, name); }
+            try { parent.link(temp, parent, name); }
             catch (error) {
               if (!NO_HARD_LINKS.has(code(error) ?? "")) throw error;
               await place(parent, name, after, blobs, slice);
             }
           } catch (error) {
             if (code(error) !== "EEXIST") throw error;
-            // Someone made this file while we worked: theirs stays.
-            parent.unlink(op.temp);
-            return stop(before && !equals(await entryAt(parent, op.aside, slice), before) ? keep(parent, op) : drop(parent, op, Boolean(before)));
+            // Someone made this file while we worked: theirs stays, the original stays in recovery.
+            discard();
+            return stop(original?.path);
           }
-          parent.unlink(op.temp);
+          discard();
           await onStep?.("placed", change.path);
         }
-        // Looked at once more: a program still writing into the old file must not lose what it wrote.
-        if (before) {
-          if (!equals(await entryAt(parent, op.aside, slice), before)) return stop(after ? keep(parent, op) : putBack(parent, op, name));
-          parent.unlink(op.aside);
-        }
+        // Looked at once more: what a program wrote into the old file meanwhile is reported, not replaced.
+        if (before && !await unchanged()) return stop(after ? original!.path : give());
+        log(dir, { i, done: true });
         applied.push(change.path);
-      } finally { parent.close(); }
+      } finally {
+        original?.dir.close();
+        parent.close();
+      }
       if (!change.after) {
-        for (let i = parts.length; i > 0; i--) {
-          const above = root.down(parts.slice(0, i - 1));
-          try { above?.rmdir(parts[i - 1]!); }
+        for (let n = parts.length; n > 0; n--) {
+          const above = root.down(parts.slice(0, n - 1));
+          try { above?.rmdir(parts[n - 1]!); }
           catch { break; }
           finally { above?.close(); }
         }
@@ -189,54 +258,62 @@ export async function applyPatch(dir: string, patch: Patch, onStep?: (step: "asi
     for (const change of patch.changes) {
       if (change.after?.type === "link" && !linkStaysInside(root, change.path)) {
         root.within(change.path, (parent, name) => parent.unlink(name), undefined);
-        return { applied: applied.filter((p) => p !== change.path), conflict: { path: change.path } };
+        return { applied: applied.filter((p) => p !== change.path), conflict: { path: change.path }, recovery };
       }
     }
-    return { applied };
+    return { applied, recovery };
   } finally {
     blobs.close();
     root?.close();
   }
 }
 
-function keep(parent: Dir, op: Operation): string {
-  parent.rename(op.aside, parent, op.kept);
-  return join(segments(op.path).slice(0, -1).join("/"), op.kept);
-}
-function drop(parent: Dir, op: Operation, had: boolean): undefined {
-  if (had) parent.unlink(op.aside);
-  return undefined;
-}
-
-/** Clean up after a crash in `applyPatch`: our temporary files go, a set-aside file is restored or, when
- *  its name is taken by something unexpected, kept beside it. Safe to run again. */
+/** Clean up after a crash in `applyPatch`: a temporary file the journal shows to be ours goes, and a
+ *  moved original whose name is free goes back. Nothing else is deleted or moved. */
 export async function recover(dir: string, patch: Patch): Promise<Recovered> {
-  let plan: Plan;
-  try { plan = JSON.parse(readFileSync(join(dir, "plan.json"), "utf8")) as Plan; }
-  catch (error) { if (code(error) === "ENOENT") return { restored: [], kept: [] }; throw error; }
-  const slice = new Slice();
-  const root = Dir.root(patch.root);
   const restored: string[] = [];
   const kept: string[] = [];
+  const left: string[] = [];
+  let plan: Plan;
+  try { plan = JSON.parse(readFileSync(join(dir, "plan.json"), "utf8")) as Plan; }
+  catch (error) { if (code(error) === "ENOENT") return { restored, kept, left }; throw error; }
+  let lines: Line[] = [];
   try {
-    for (const op of plan.operations) {
+    // A line cut short by the crash says nothing.
+    lines = readFileSync(join(dir, "apply.log"), "utf8").split("\n").flatMap((l) => { try { return l ? [JSON.parse(l) as Line] : []; } catch { return []; } });
+  } catch (error) { if (code(error) !== "ENOENT") throw error; }
+  const slice = new Slice();
+  const root = Dir.root(patch.root);
+  try {
+    for (const [i, op] of plan.operations.entries()) {
       await slice.pause();
-      const change = patch.changes.find((c) => c.path === op.path);
-      if (!change) continue;
+      const mine = new Set(lines.filter((l) => l.i === i && l.mine).map((l) => l.mine));
       const parts = segments(op.path);
       const name = parts.pop()!;
       const parent = root.down(parts);
-      if (!parent) continue;
       try {
-        if (parent.lstat(op.temp)) parent.unlink(op.temp);
-        if (!parent.lstat(op.aside)) continue;
-        if (!parent.lstat(name)) {
-          const where = putBack(parent, op, name);
-          if (where) kept.push(where); else restored.push(op.path);
-        } else if (equals(await entryAt(parent, op.aside, slice), change.before) && equals(await entryAt(parent, name, slice), change.after)) parent.unlink(op.aside);
-        else kept.push(keep(parent, op));
-      } finally { parent.close(); }
+        const temp = parent?.lstat(op.temp);
+        if (temp) {
+          if (mine.has(identity(temp))) parent!.unlink(op.temp);
+          else left.push([...parts, op.temp].join("/"));
+        }
+        if (lines.some((l) => l.i === i && l.done)) continue;
+        const moved = lines.filter((l) => l.i === i && l.original).map((l) => l.original!);
+        for (const path of moved) {
+          const folder = join(path, "..");
+          let holder: Dir;
+          try { holder = Dir.root(folder); } catch { continue; }
+          try {
+            const file = path.slice(folder.length + 1);
+            if (!holder.lstat(file)) continue;
+            const change = patch.changes.find((c) => c.path === op.path);
+            if (parent && !parent.lstat(name) && putBack({ dir: holder, name: file, path }, parent, name)) restored.push(op.path);
+            // The change is complete and only its closing line is missing: the original stays in recovery.
+            else if (!(parent && change && equals(await entryAt(parent, name, slice), change.after))) kept.push(relative(patch.root, path).startsWith("..") ? path : relative(patch.root, path));
+          } finally { holder.close(); }
+        }
+      } finally { parent?.close(); }
     }
-    return { restored, kept };
+    return { restored, kept, left };
   } finally { root.close(); }
 }

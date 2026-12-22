@@ -1,12 +1,14 @@
 // The private copy the sandbox works on. A real copy, not an overlay: the patch is judged against a
 // snapshot, and an overlay over a workspace that keeps changing has no stable base. Symlinks are copied
-// as links and never followed. What any repository in the workspace ignores is left out; ignored dependency
-// folders are mounted read-only instead, with their secret-looking files hidden. `.git` is never copied.
+// as links and never followed. What any repository in the workspace ignores is left out, and so is every
+// file whose name suggests a secret, ignored or not. Ignored dependency folders are mounted read-only
+// instead, with their secret-looking files hidden. `.git` is never copied.
 import { createHash } from "node:crypto";
 import { closeSync, fchmodSync, fstatSync, read, write, type BigIntStats } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { Dir, Slice, segments, walk } from "./beneath.ts";
+import { RECOVERY_IN_TREE } from "./names.ts";
 
 export const HEAVY_DIRECTORIES = new Set(["node_modules", "target", ".venv", "venv", "vendor", "__pycache__", ".next", ".gradle"]);
 
@@ -27,8 +29,8 @@ export interface Listing {
   readonly files: readonly string[];
   /** Ignored dependency folders, workspace-relative; mounted read-only. */
   readonly readOnly: readonly string[];
-  /** Secret-looking entries inside them, hidden from the sandbox. */
-  readonly masks: readonly Mask[];
+  /** Files left out of the copy because their names suggest a secret. */
+  readonly withheld: readonly string[];
   /** Where git's ignore rules apply: "" for the workspace, then submodules and nested repositories. */
   readonly repositories: readonly string[];
 }
@@ -59,7 +61,11 @@ export async function listWorkspace(rootPath: string, root: Dir, slice: Slice, l
   const files = new Set<string>();
   const readOnly = new Set<string>();
   const repositories: string[] = [];
+  const withheld = new Set<string>();
   const add = (path: string): void => {
+    const parts = segments(path);
+    if (parts.includes(RECOVERY_IN_TREE)) return;
+    if (maySecret(parts[parts.length - 1]!)) return void withheld.add(path);
     files.add(path);
     if (files.size > limits.files) throw new Error(`more than ${limits.files} files`);
   };
@@ -96,7 +102,7 @@ export async function listWorkspace(rootPath: string, root: Dir, slice: Slice, l
     await walk(root, slice, {
       file: ({ path }) => add(path),
       enter: ({ path, name, parent }) => {
-        if (name === ".git") return false;
+        if (name === ".git" || name === RECOVERY_IN_TREE) return false;
         if (HEAVY_DIRECTORIES.has(name)) { readOnly.add(path); return false; }
         const inside = parent.dir(name);
         const repo = Boolean(inside?.lstat(".git"));
@@ -108,15 +114,19 @@ export async function listWorkspace(rootPath: string, root: Dir, slice: Slice, l
     for (const path of nested) await repository(path);
   }
 
+  return { files: [...files], readOnly: [...readOnly].slice(0, limits.readOnlyMounts), withheld: [...withheld].sort(), repositories };
+}
+
+/** What to hide inside the dependency folders about to be mounted, read through the descriptors that will
+ *  be mounted. A folder that cannot be checked completely is not shown at all. */
+export async function maskFolders(folders: readonly { readonly path: string; readonly dir: Dir }[], slice: Slice, limits: CopyLimits = COPY_LIMITS, signal?: AbortSignal): Promise<{ mounted: string[]; masks: Mask[] }> {
   const masks: Mask[] = [];
   const mounted: string[] = [];
   let scanned = 0;
-  for (const path of [...readOnly].slice(0, limits.readOnlyMounts)) {
-    const inside = root.down(segments(path));
-    if (!inside) continue;
+  for (const { path, dir } of folders) {
     const found: Mask[] = [];
     try {
-      await walk(inside, slice, {
+      await walk(dir, slice, {
         file: ({ path: rel, name, info }) => {
           scanned++;
           // A link needs no mask: what it points to is masked where it is, or is not in the sandbox.
@@ -130,13 +140,11 @@ export async function listWorkspace(rootPath: string, root: Dir, slice: Slice, l
         },
       });
     } catch { signal?.throwIfAborted(); continue; }
-    finally { inside.close(); }
-    // A folder that cannot be checked completely is not shown at all.
     if (scanned > limits.scanned || masks.length + found.length > limits.masks) continue;
     mounted.push(path);
     masks.push(...found);
   }
-  return { files: [...files], readOnly: mounted, masks, repositories };
+  return { mounted, masks };
 }
 
 const CHUNK_BYTES = 1 << 20;

@@ -24,6 +24,9 @@ export class Dir {
     return dir;
   }
 
+  /** A handle of one's own on a directory someone else holds open. */
+  static reopen(descriptor: number): Dir { return new Dir(openSync(`/proc/self/fd/${descriptor}`, constants.O_RDONLY | constants.O_DIRECTORY)); }
+
   close(): void {
     if (this.fd >= 0) closeSync(this.fd);
     this.fd = -1;

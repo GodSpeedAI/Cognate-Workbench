@@ -169,7 +169,7 @@ async function main(bunTarget: string, tag: string) {
   const exe = join(prefix, "bin", `cognate-workbench${platform.exeSuffix}`);
   // Without the DomainForge binding the exe compiles but crashes at startup, so stop here.
   domainforgeBinding(repo, platform.binding, "package");
-  const compile = Bun.spawn([process.execPath, "build", "--compile", "--target", bunTarget, join(repo, "src/cli.ts"), "--outfile", exe], { cwd: repo, stdout: "inherit", stderr: "inherit" });
+  const compile = Bun.spawn([process.execPath, "build", "--compile", "--target", bunTarget, join(repo, "src/cli.ts"), join(repo, "src/agents/harness/governed/jobsWorker.ts"), "--outfile", exe], { cwd: repo, stdout: "inherit", stderr: "inherit" });
   if ((await compile.exited) !== 0) throw new Error(`package: bun build --compile failed for ${bunTarget}`);
 
   // 4b. Desktop integration. Windows: a second, windowed (GUI-subsystem, icon-bearing) executable whose only job is

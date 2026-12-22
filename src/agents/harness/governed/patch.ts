@@ -5,8 +5,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { closeSync, constants, fsyncSync, mkdirSync, openSync, readFileSync, readSync, renameSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, posix } from "node:path";
 import { canonicalJson } from "../../../capabilities/containedLaunch.ts";
-import { simpleDiff } from "../types.ts";
+import { simpleDiff, type HarnessEvent } from "../types.ts";
 import { Dir, Slice, segments, walk } from "./beneath.ts";
+import { RECOVERY_IN_TREE } from "./names.ts";
 import { git, HEAVY_DIRECTORIES, hashAt, snapshotDigest, stamp, type Entry, type Snapshot } from "./copy.ts";
 
 export interface PatchLimits { readonly scanned: number; readonly changes: number; readonly fileBytes: number; readonly totalBytes: number; readonly diffBytes: number }
@@ -35,7 +36,8 @@ export interface Patch {
   readonly leftOut: readonly { readonly path: string; readonly reason: string }[];
 }
 
-export type PatchState = "proposed" | "applying" | "applied" | "conflict" | "refused";
+/** "interrupted": a crashed apply that has been cleaned up; it is only reported from then on. */
+export type PatchState = "proposed" | "applying" | "applied" | "conflict" | "refused" | "interrupted";
 export interface Journal { readonly state: PatchState; readonly detail?: string; readonly at: string }
 
 export class PatchRefused extends Error {}
@@ -48,6 +50,7 @@ export function pathRefusal(path: string): string | undefined {
   if (!path || path.includes("\0") || isAbsolute(path) || posix.normalize(path) !== path || path === ".." || path.startsWith("../")) return "not a path inside the workspace";
   // Git reads these names case-insensitively on some file systems, and `git~1` is its short form.
   if (path.split("/").some((part) => /^(\.git[. ]*|git~1)$/i.test(part))) return "git's own files (hooks and config can run commands) are never changed";
+  if (path.split("/").some((part) => part.toLowerCase() === RECOVERY_IN_TREE)) return "Workbench's recovery folder is never changed";
   return undefined;
 }
 
@@ -98,6 +101,8 @@ export interface ComputeInput {
   readonly snapshot: Snapshot;
   readonly readOnly: readonly string[];
   readonly repositories: readonly string[];
+  /** Files the sandbox was not shown; it does not get to replace them. */
+  readonly withheld?: readonly string[];
   /** Where patches are kept (outside the copy). */
   readonly store: string;
   readonly identity: { readonly runId: string; readonly sessionId: string; readonly workspaceId: string };
@@ -110,6 +115,7 @@ export async function computePatch(input: ComputeInput): Promise<{ patch: Patch;
   const limits = { ...PATCH_LIMITS, ...input.limits };
   const { snapshot, root } = input;
   const slice = new Slice(input.signal);
+  const withheld = new Set(input.withheld);
   const mounted = new Set(input.readOnly);
   const present = new Set<string>();
   const found: { path: string; after: Entry }[] = [];
@@ -185,6 +191,7 @@ export async function computePatch(input: ComputeInput): Promise<{ patch: Patch;
         await slice.pause();
         const before = entryOf(path);
         const reason = pathRefusal(path)
+          ?? (withheld.has(path) ? "not shown to the agent because its name suggests a secret, so it is never changed" : undefined)
           ?? (ignored.has(path) ? "ignored by the workspace's ignore rules" : undefined)
           ?? (after.type === "link" && (isAbsolute(after.target) || !linkStaysInside(copy, path)) ? "a link that leads out of the workspace" : undefined);
         if (reason) { leftOut.push({ path, reason }); continue; }
@@ -254,3 +261,14 @@ export function loadPatch(dir: string): Patch {
   if (patch.patchDigest !== patchDigest(patch)) throw new PatchRefused("The stored change set no longer matches its digest.");
   return patch;
 }
+
+/** What the recorded turn says about a change set. */
+export function patchEvent(patch: Patch, diffs: ReadonlyMap<string, string>): HarnessEvent {
+  return {
+    kind: "patch", total: patch.changes.length, patchId: patch.id, patchDigest: patch.patchDigest, baseDigest: patch.baseDigest,
+    // The event is recorded, so it carries what a person reads, not every byte.
+    files: patch.changes.slice(0, 200).map((c) => ({ path: c.path, op: c.op, binary: c.binary, ...(diffs.has(c.path) ? { diff: diffs.get(c.path)!.slice(0, 20_000) } : {}) })),
+    leftOut: patch.leftOut,
+  };
+}
+
