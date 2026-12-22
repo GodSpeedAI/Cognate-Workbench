@@ -110,6 +110,8 @@ export interface Assignment {
   /** Stage 6: the id of the Assignment this one reviews; null for ordinary work (and for data saved before this field). */
   reviews: string | null;
   execution: ExpertExecution; runId: string | null; handoff: Handoff | null;
+  /** The run this attempt follows, when an ended one was tried again. */
+  follows?: string;
   reconciled: boolean; review: { verdict: "revision" | "accept" | "escalate"; rationale: string; evidence: string[]; by: string } | null;
   effects?: Record<string,{commitmentId:string;state:string;tool:string;resolvedBy?:string}>;
   settlement: { decision: "accepted" | "revision"; by: string; rationale: string } | null;

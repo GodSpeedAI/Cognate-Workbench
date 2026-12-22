@@ -1,5 +1,6 @@
 // Capability mutation boundary for native Experts & Teams. Every command commits a typed,
 // version-checked state.changed snapshot through Cognate; no second database or event emitter.
+import { writeArrival } from "../assignments/handoffArrival.ts";
 import { caseStepOf, stepTakenBy, STEP_ALREADY_STARTED } from "../assignments/caseStep.ts";
 import { handoffOrigin } from "../assignments/handoffOrigin.ts";
 import { randomUUID } from "node:crypto";
@@ -267,8 +268,46 @@ export class ExpertsService {
       authorityTools:input.authorityTools,taskId,reviews:input.reviews ?? null,execution,runId:null,handoff:null,reconciled:false,review:null,settlement:null,effects:{}};
     state.assignments[a.id]=a;conversation.assignmentIds.push(a.id); return a;
   }
+  /** How long a handed-over step is waited for before its sender is told it has arrived and is still being admitted. */
+  arrivalPatienceMs = 3_000;
+  readonly #arriving = new Set<string>();
+  isArriving(step: string): boolean { return this.#arriving.has(step); }
+
   async command(capability: string, raw: unknown, ctx: HandlerContext): Promise<unknown> {
     const input = record(raw);
+    const step = capability === "expert.converse" && ctx.actor.kind === "user" && typeof input.id === "string" && caseStepOf(input.id) === input.id ? input.id : undefined;
+    return step === undefined ? this.perform(capability, input, ctx) : this.arrived(step, input, ctx, () => this.perform(capability, input, ctx));
+  }
+
+  /** Writes a handed-over step down before anything it could wait for, then admits it. */
+  private async arrived(step: string, input: Record<string, unknown>, ctx: HandlerContext, admit: () => Promise<unknown>): Promise<unknown> {
+    const origin = handoffOrigin(input.origin);
+    const arrival = { actorId: ctx.actor.id, at: new Date().toISOString(), ...(origin ? { origin } : {}) };
+    this.#arriving.add(step);
+    const admitted = (async () => {
+      try {
+        await writeArrival(this.service, this.caller(ctx.tenant), step, arrival);
+        return await admit();
+      } catch (error) {
+        await writeArrival(this.service, this.caller(ctx.tenant), step, { ...arrival, refused: error instanceof Error ? error.message : String(error) }).catch(() => {});
+        throw error;
+      } finally {
+        this.#arriving.delete(step);
+      }
+    })();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const first = await Promise.race([admitted, new Promise<"late">((resolve) => { timer = setTimeout(resolve, this.arrivalPatienceMs, "late"); })]).finally(() => clearTimeout(timer));
+    if (first !== "late") return first;
+    admitted.catch(() => {});
+    return { assignmentId: step, accepted: true };
+  }
+
+  /** What the read of handed-over steps needs, without restoring every section of Expert state. */
+  async handoffScope(tenant: string): Promise<ExpertState> {
+    return (await readExpertsScope(this.service, this.caller(tenant), ["assignments", "messages", "experts"])).state as ExpertState;
+  }
+
+  private async perform(capability: string, input: Record<string, unknown>, ctx: HandlerContext): Promise<unknown> {
     const internal = ["expert.context","team.delegate","team.handoff","team.message","team.inbox.consume","expert.memory.read","expert.memory.write"].includes(capability) && !!ctx.runId;
     let invoking: Assignment | undefined;
     if (internal) invoking = await this.invocation(ctx,input.assignmentId);
@@ -608,6 +647,9 @@ export class ExpertsService {
           if(a.parentId)throw new Error("Retry the root objective so the Orchestrator reconciles the failure");
           if(a.attempt>=3)throw new Error("Retry limit reached; create a new bounded objective");
           if(a.teamId)team(state,a.teamId,true);
+          // Trying again from elsewhere names the ended run it follows, so a stale request cannot start over a newer one.
+          if(input.follows!==undefined && input.follows!==(a.runId ?? ""))throw new Error("failed_precondition: that run is no longer the latest one of this step; look again before trying");
+          if(a.runId)a.follows=a.runId;
           a.attempt++;a.status="queued";a.runId=null;a.handoff=null;a.reconciled=false;a.review=null;a.settlement=null;return {assignmentId:a.id};
         }
         case "team.review": {

@@ -3,7 +3,8 @@
 // else's step and a step that was never handed over get the same answer.
 import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RunView, RuntimeService } from "@godspeedai/cognate-runtime-api";
-import { deriveHandoff, type HandoffFacts, type HandoffState } from "../assignments/handoffState.ts";
+import { readArrival } from "../assignments/handoffArrival.ts";
+import { deriveHandoff, plainReason, type HandoffFacts, type HandoffState } from "../assignments/handoffState.ts";
 import { bookedCostUsd, readBillingState, type BillingReservation } from "../experts/billing.ts";
 import type { ExpertState } from "../experts/types.ts";
 import type { SessionAssignmentBindingRow } from "../projections/sessionAssignmentBindings.ts";
@@ -26,6 +27,9 @@ export interface HandoffStatus extends HandoffRef {
   readonly workspace?: string;
   readonly startedAt?: string;
   readonly endedAt?: string;
+  /** The latest run, and the ended run it was started after. */
+  readonly runId?: string;
+  readonly follows?: string;
   readonly answer?: string;
   /** Any further execution of the same step this caller started. */
   readonly others?: readonly { readonly state: HandoffState; readonly agent: string }[];
@@ -102,6 +106,8 @@ export interface CaseHandoffStatusOptions {
   readonly getService: () => RuntimeService;
   readonly systemCaller: Caller;
   readonly getExperts: (tenant: string) => Promise<ExpertState>;
+  /** Whether a handed-over step that has arrived is still being admitted in this process. */
+  readonly arriving?: (step: string) => boolean;
   /** The person who provisions delegate agents, and so whose hand-offs theirs are. */
   readonly operator: { readonly tenant: string; readonly actorId: string };
   readonly semanticRef?: SemanticRef;
@@ -139,13 +145,19 @@ export async function handoffStatuses(options: CaseHandoffStatusOptions, tenant:
         },
         ...(record ? { run: record.run, waits: record.waits } : {}),
       };
-      const derived = deriveHandoff(facts);
+      let derived: ReturnType<typeof deriveHandoff> = deriveHandoff(facts);
+      if (derived.state === "queued" && derived.needs === undefined) {
+        const busy = Object.values(experts.assignments).some((other) => other.id !== id && other.workspaceId === assignment.workspaceId && (other.status === "running" || other.status === "waiting"));
+        derived = { ...derived, needs: busy ? `Waiting for the folder ${workspaceName(assignment.workspaceId)}: another run is using it.` : "Waiting to start." };
+      }
       const cost = costOf(reservations.filter((row) => row.assignmentId === id));
       const origin = assignment.execution.origin;
       runs.push({
         ...base, ...derived,
         agent: experts.experts[assignment.expertId]?.name ?? "Agent",
         model: assignment.execution.route.model,
+        ...(assignment.runId ? { runId: assignment.runId } : {}),
+        ...(assignment.follows ? { follows: assignment.follows } : {}),
         workspace: workspaceName(assignment.workspaceId),
         ...(record?.startedAt ? { startedAt: record.startedAt } : {}),
         ...(record?.endedAt ? { endedAt: record.endedAt } : {}),
@@ -176,7 +188,14 @@ export async function handoffStatuses(options: CaseHandoffStatusOptions, tenant:
     }
     // One run speaks for the step: one still going if there is one. The others are listed, never hidden.
     const first = runs.find((run) => LIVE.includes(run.state)) ?? runs[0];
-    if (!first) return { ...base, state: "not-found" };
+    if (!first) {
+      const { arrival } = await readArrival(service, system, id);
+      if (!arrival || (arrival.actorId !== actorId && !isOperator)) return { ...base, state: "not-found" };
+      const origin = arrival.origin ? { origin: arrival.origin } : {};
+      if (arrival.refused !== undefined) return { ...base, ...origin, state: "failed", reason: plainReason(arrival.refused) };
+      // Written down but neither admitted nor being admitted: Workbench stopped in between, and it did not start.
+      return options.arriving?.(id) ? { ...base, ...origin, state: "queued", needs: "Waiting for Workbench to record it." } : { ...base, state: "not-found" };
+    }
     const others = runs.filter((run) => run !== first).map((run) => ({ state: run.state, agent: run.agent ?? "Agent" }));
     return others.length === 0 ? first : { ...first, others };
   }));
