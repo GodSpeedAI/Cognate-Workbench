@@ -131,6 +131,30 @@ describe("J-WS-files-find", () => {
     });
   }, 90_000);
 
+  test.skipIf(!Bun.which("rg"))("a pattern matching every line of a large file stops at the limit, and others are answered", async () => {
+    await withRepo(false, async ({ dir, grep, find }) => {
+      await writeFile(join(dir, "blank.txt"), "\n".repeat(512 * 1024 - 1));
+      const spawn = Bun.spawn;
+      const runs: { lines: number; bounded: boolean }[] = [];
+      const spy = spyOn(Bun, "spawn").mockImplementation(((command: string[], options: { stdin?: unknown }) => {
+        if (options?.stdin instanceof Uint8Array) runs.push({ lines: options.stdin.byteLength, bounded: command.includes("--max-count=2") });
+        return spawn(command, options as never);
+      }) as never);
+      try {
+        const [result, found] = await Promise.all([grep("^", { regex: true, limit: 1 }), find("payment")]);
+        expect(result.matches.length).toBe(1);
+        expect(result.truncated).toBe(true);
+        expect(found.length).toBe(1);
+      } finally {
+        spy.mockRestore();
+      }
+      // One small batch, and ripgrep told to stop at the limit: little to read back and convert.
+      expect(runs.length).toBe(1);
+      expect(runs[0]!.bounded).toBe(true);
+      expect(runs[0]!.lines).toBeLessThan(16 * 1024);
+    });
+  }, 90_000);
+
   test("a newer search ends the one still matching", async () => {
     await withRepo(false, async ({ dir, grep }) => {
       await writeFile(join(dir, "slow.txt"), `${"a".repeat(40)}!\n`.repeat(30)); // past the time limit if left running

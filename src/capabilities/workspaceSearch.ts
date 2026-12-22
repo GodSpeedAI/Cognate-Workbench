@@ -12,7 +12,7 @@ import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import { fuzzyScore } from "../fuzzy.ts";
 import { operatorOnly } from "../workbench/operatorGuard.ts";
 import { type LineMatch, MatcherClosed, MatchTimeout, lineMatcher } from "./lineMatcher.ts";
-import { WORKSPACE_TRASH, absolute, readable, scopeFor, underOrEqual, type Scope, type ScopeOptions } from "./workspaceScope.ts";
+import { absolute, isWorkspaceTrash, readable, scopeFor, underOrEqual, type Scope, type ScopeOptions } from "./workspaceScope.ts";
 
 const CAPABILITY = "workspace.files.search";
 export const MAX_FILES = 20_000;
@@ -133,7 +133,7 @@ export function workspaceSearchComponent(options: ScopeOptions & { readonly sema
 
   function hidden(scope: Scope, rel: string): boolean {
     const parts = rel.split("/");
-    if (parts[0] === WORKSPACE_TRASH || parts.includes("..") || parts.includes(".git")) return true;
+    if (isWorkspaceTrash(parts[0]!) || parts.includes("..") || parts.includes(".git")) return true;
     return scope.host && options.protectedHome !== undefined && underOrEqual(nodePath, absolute(scope, rel), options.protectedHome);
   }
 
@@ -247,10 +247,17 @@ export function workspaceSearchComponent(options: ScopeOptions & { readonly sema
     const flush = async (): Promise<boolean> => {
       let found: readonly LineMatch[];
       try {
-        found = matcher ? await matcher.match(lines, deadline) : lines.flatMap((line, index) => {
-          const match = pattern.exec(line);
-          return match ? [{ index, column: match.index + 1 }] : [];
-        });
+        // One more than there is room for, to know that something was left out.
+        const room = limit - matches.length + 1;
+        if (matcher) found = await matcher.match(lines, deadline, room);
+        else {
+          const literal: LineMatch[] = [];
+          for (let index = 0; index < lines.length && literal.length < room; index++) {
+            const match = pattern.exec(lines[index]!);
+            if (match) literal.push({ index, column: match.index + 1 });
+          }
+          found = literal;
+        }
       } catch (error) {
         if (!(error instanceof MatchTimeout || error instanceof MatcherClosed)) throw error;
         truncated = true;
@@ -279,12 +286,15 @@ export function workspaceSearchComponent(options: ScopeOptions & { readonly sema
         }
         if (content === undefined) { truncated = true; continue; }
         if (content.includes("\0")) continue;
-        content.split("\n").forEach((text, index) => {
-          lines.push(text);
-          origins.push({ path, line: index + 1 });
-        });
         held += Buffer.byteLength(content);
-        if ((lines.length >= MATCH_BATCH_LINES || held >= MATCH_BATCH_BYTES) && !(await flush())) return { matches, truncated };
+        const inFile = content.split("\n");
+        for (let index = 0; index < inFile.length; index++) {
+          lines.push(inFile[index]!);
+          origins.push({ path, line: index + 1 });
+          // Also inside a file: one of nothing but newlines is half a million lines.
+          if (lines.length >= MATCH_BATCH_LINES && !(await flush())) return { matches, truncated };
+        }
+        if (held >= MATCH_BATCH_BYTES && !(await flush())) return { matches, truncated };
       }
       if (!signal.aborted) await flush();
       return { matches, truncated };

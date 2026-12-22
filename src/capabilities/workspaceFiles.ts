@@ -19,7 +19,7 @@ import type { ExecutionWorldRegistry } from "@godspeedai/cognate-execution";
 import type { Component, HandlerContext, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { operatorOnly } from "../workbench/operatorGuard.ts";
-import { WORKSPACE_TRASH, absolute, assertRealContained, cleanRelative, readable, scopeFor } from "./workspaceScope.ts";
+import { absolute, isWorkspaceTrash, assertRealContained, cleanRelative, readable, scopeFor } from "./workspaceScope.ts";
 
 export const MAX_LIST_ENTRIES = 500;
 export const MAX_READ_BYTES = 512 * 1024;
@@ -117,7 +117,7 @@ export function workspaceFilesComponent(options: {
           if (error instanceof Error && error.message.startsWith(capability)) throw error;
           throw readable(capability, error);
         }
-        const visible = raw.filter((e) => !(rel === "" && (e.name === ".git" || e.name === WORKSPACE_TRASH)));
+        const visible = raw.filter((e) => !(rel === "" && (e.name === ".git" || isWorkspaceTrash(e.name))));
         const entries = await Promise.all(visible.map(async (e): Promise<WorkspaceFileEntry> => {
           const entryRel = rel === "" ? e.name : `${rel}/${e.name}`;
           const entryAbs = scope.api.join(abs, e.name);

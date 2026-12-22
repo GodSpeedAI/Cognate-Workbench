@@ -197,23 +197,35 @@ describe("J-WS-files-edit", () => {
       const folder = await call<{ trashId: string }>("workspace.file.delete", { path: "src" });
       await call("workspace.file.restore", { trashId: folder.trashId });
       expect((await read("src/a.txt")).text).toBe("one\ntwo\n");
-      expect(await readdir(dir)).not.toContain(".wb-trash");
+      // The folder stays for next time; the entries are gone.
+      expect((await readdir(join(dir, ".wb-trash"))).sort()).toEqual([".gitignore", ".workbench-trash"]);
 
       await writeFile(join(dir, "src", "a.txt"), "newer\n");
       await refused("workspace.file.delete", { path: "src/a.txt", expectedVersion: version }, /was not deleted/);
       expect((await read("src/a.txt")).text).toBe("newer\n");
-      expect(await readdir(dir)).not.toContain(".wb-trash");
+      expect((await readdir(join(dir, ".wb-trash"))).sort()).toEqual([".gitignore", ".workbench-trash"]);
     }, "/dev/shm");
   }, 90_000);
 
-  test.skipIf(!otherDrive)("a link in place of the workspace trash takes nothing out of the workspace", async () => {
-    await withWorkspace(async ({ dir, outside, refused }) => {
-      await symlink(outside, join(dir, ".wb-trash"));
-      await refused("workspace.file.delete", { path: "src/a.txt" }, /not a folder/);
-      expect(await readFile(join(dir, "src", "a.txt"), "utf8")).toBe("one\ntwo\n");
-      expect(await readdir(outside)).toEqual(["secret.txt"]);
-    }, "/dev/shm");
-  }, 60_000);
+  for (const theirs of ["a link", "a folder"]) {
+    test.skipIf(!otherDrive)(`${theirs} already called .wb-trash is neither used nor removed`, async () => {
+      await withWorkspace(async ({ dir, outside, call, read }) => {
+        if (theirs === "a link") await symlink(outside, join(dir, ".wb-trash"));
+        else {
+          await mkdir(join(dir, ".wb-trash"));
+          await writeFile(join(dir, ".wb-trash", ".gitignore"), "mine\n");
+        }
+        const file = await call<{ trashId: string }>("workspace.file.delete", { path: "src/a.txt" });
+        await call("workspace.file.restore", { trashId: file.trashId });
+        expect((await read("src/a.txt")).text).toBe("one\ntwo\n");
+        if (theirs === "a link") expect(await readdir(outside)).toEqual(["secret.txt"]);
+        else {
+          expect(await readdir(join(dir, ".wb-trash"))).toEqual([".gitignore"]);
+          expect(await readFile(join(dir, ".wb-trash", ".gitignore"), "utf8")).toBe("mine\n");
+        }
+      }, "/dev/shm");
+    }, 60_000);
+  }
 
   test("a file that became a folder since it was read is not deleted", async () => {
     await withWorkspace(async ({ dir, read, refused }) => {

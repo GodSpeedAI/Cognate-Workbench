@@ -96,12 +96,13 @@ export async function placeExclusive(from: string, to: string, io: MoveIo = syst
     if ((await lstat(aside)).isDirectory()) throw failed("ECHANGED", "it changed while being moved");
     await io.link(aside, to);
   } catch (error) {
-    await io.link(aside, from).then(() => unlink(aside), () => {
-      throw failed("EKEPT", `it could not be moved, and is kept next to where it was as ${path.basename(aside)}`);
+    await io.link(aside, from).then(() => unlink(aside).catch(() => {}), () => {
+      throw Object.assign(failed("EKEPT", `it could not be moved, and is kept next to where it was as ${path.basename(aside)}`), { keptAt: aside });
     });
     throw error;
   }
-  await unlink(aside);
+  // It is at its new name: a second name left behind is litter, not a failed move.
+  await unlink(aside).catch(() => {});
 }
 
 /**
@@ -114,11 +115,23 @@ export function exchange(one: string, other: string, io: MoveIo = systemIo): boo
   throw failed(ERRNO[errno] ?? `errno ${errno}`);
 }
 
+/** Where a failed `placeExclusive` had to leave the file, if not under the name it had. */
+export const keptAt = (error: unknown): string | undefined => (error as { keptAt?: string } | undefined)?.keptAt;
+
+/** Inside a trash, where the item's name is its own, give it that name back. */
+export async function placeFromTrash(item: string, to: string, io: MoveIo = systemIo): Promise<void> {
+  await placeExclusive(item, to, io).catch(async (error: unknown) => {
+    const left = keptAt(error);
+    if (left) await io.rename(left, item);
+    throw error;
+  });
+}
+
 const described = (from: string, to: string) => `"${from}" is on a different drive or mount than "${to}", so it cannot be moved there from here. Nothing was changed.`;
 
 /** `placeExclusive`, saying in plain words when the two places are on different filesystems. */
-export async function moveWithin(from: string, to: string, names: { readonly from: string; readonly to: string }, io: MoveIo = systemIo): Promise<void> {
-  await placeExclusive(from, to, io).catch((error: NodeJS.ErrnoException) => {
+export async function moveWithin(from: string, to: string, names: { readonly from: string; readonly to: string }, io: MoveIo = systemIo, place = placeExclusive): Promise<void> {
+  await place(from, to, io).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "EXDEV") throw new Error(described(names.from, names.to));
     throw error;
   });
@@ -154,8 +167,9 @@ export async function takeIntoTrash(from: string, places: readonly (() => Promis
  * or, when its name is taken again, stays in the trash.
  */
 export async function keepIfSeen(item: string, from: string, seen: () => Promise<boolean>, io: MoveIo = systemIo): Promise<"taken" | "put-back" | "kept"> {
-  if (await seen()) return "taken";
-  return placeExclusive(item, from, io).then(() => "put-back" as const, () => "kept" as const);
+  // What cannot be checked was not seen.
+  if (await seen().catch(() => false)) return "taken";
+  return placeFromTrash(item, from, io).then(() => "put-back" as const, () => "kept" as const);
 }
 
 /** Remove a trash folder that has been emptied; anything still in it stays. */

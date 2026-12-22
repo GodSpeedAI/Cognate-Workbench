@@ -16,6 +16,18 @@ function move(from: Draft, to: Draft): void {
   to.set([to.get(), typed].filter(Boolean).join("\n"));
 }
 
+/** A draft that can hand over: afterwards, whatever still reads or writes it uses the one that took its text. */
+function handingOver<D extends Draft>(own: D) {
+  let heir: D | undefined;
+  return {
+    draft: { ...own, get: () => (heir ?? own).get(), set: (text: string) => (heir ?? own).set(text) } as D,
+    handOver(to: D): void {
+      move(own, to);
+      heir = to;
+    },
+  };
+}
+
 export function useArrivingDraft<D extends Draft>(make: () => D) {
   const [arriving, setArriving] = useState<{ readonly from: D; readonly draft: D }>();
   const busy = useRef(false);
@@ -30,7 +42,7 @@ export function useArrivingDraft<D extends Draft>(make: () => D) {
     begin(from: D): ((to?: D) => void) | undefined {
       if (busy.current) return undefined;
       busy.current = true;
-      const draft = make();
+      const { draft, handOver } = handingOver(make());
       // Words still unsent stay in view until the new session is there.
       if (!from.get()) setArriving({ from, draft });
       let settled = false;
@@ -38,7 +50,7 @@ export function useArrivingDraft<D extends Draft>(make: () => D) {
         if (settled) return;
         settled = true;
         busy.current = false;
-        move(draft, to ?? from);
+        handOver(to ?? from);
         setArriving(undefined);
       };
     },

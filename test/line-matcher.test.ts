@@ -43,3 +43,15 @@ test("a match that backtracks is ended at its time limit", async () => {
     matcher.close();
   }
 });
+
+for (const [name, rg] of [["ripgrep", Bun.which("rg")], ["the worker", null]] as const) {
+  test(`${name} looks for no more matching lines than asked`, async () => {
+    const matcher = lineMatcher("^", false, rg);
+    try {
+      const found = await matcher.match(Array.from({ length: 100_000 }, () => ""), Date.now() + 10_000, 2);
+      expect(found).toEqual([{ index: 0, column: 1 }, { index: 1, column: 1 }]);
+    } finally {
+      matcher.close();
+    }
+  });
+}

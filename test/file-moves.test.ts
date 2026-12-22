@@ -1,10 +1,11 @@
 // A move never replaces or loses anything, also where the kernel has no no-replace rename, and a
 // deletion that no trash can take changes nothing.
-import { link, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 import { writeFileSync, renameSync } from "node:fs";
+import { newTrashEntry } from "../src/capabilities/workspaceTrash.ts";
 import { replaceIfUnchanged } from "../src/capabilities/fileReplace.ts";
 import { contentVersion } from "../src/capabilities/workspaceFiles.ts";
 import { keepIfSeen, moveWithin, placeExclusive, systemIo, takeIntoTrash, type MoveIo, type TrashPlace } from "../src/capabilities/fileMoves.ts";
@@ -179,9 +180,10 @@ describe("saving over a file", () => {
         if (to === join(dir, "a.txt")) await writeFile(to, "theirs\n", { flag: "wx" }).catch(() => {});
         await link(from, to);
       } });
-      expect(await save(dir, io)).toEqual({ saved: false });
+      const outcome = await save(dir, io);
+      expect(outcome.saved).toBe(false);
       expect(await read(dir, "a.txt")).toBe("theirs\n");
-      expect(await names(dir)).toEqual(["a.txt", "folder"]);
+      expect(await read(dir, outcome.kept!)).toBe("mine\n");
     });
   });
 
@@ -190,6 +192,60 @@ describe("saving over a file", () => {
       await expect(save(dir, without({ link: failure("EPERM") }))).rejects.toThrow(/cannot be renamed/);
       expect(await read(dir, "a.txt")).toBe("mine\n");
       expect(await names(dir)).toEqual(["a.txt", "folder"]);
+    });
+  });
+});
+
+describe("a save without a swap, failing part way", () => {
+  const old = "mine\n";
+  const fresh = "edited\n";
+  const save = (dir: string, io: MoveIo) => replaceIfUnchanged(join(dir, "a.txt"), Buffer.from(fresh), 0o644, contentVersion(Buffer.from(old)), io);
+  /** Counts the moves; those `fails` picks do not happen. */
+  const faulty = (fails: (step: number) => boolean) => {
+    let step = 0;
+    const next = <A>(run: (from: string, to: string) => Promise<A>) => (from: string, to: string) =>
+      fails(++step) ? (Promise.reject(Object.assign(new Error("no space"), { code: "ENOSPC" })) as Promise<A>) : run(from, to);
+    return { io: without({ link: next(link), rename: next(rename) }), steps: () => step };
+  };
+
+  for (const [name, fails] of [["one step", (n: number) => (step: number) => step === n], ["every step from one on", (n: number) => (step: number) => step >= n]] as const) {
+    test(`keeps the old or the new content at a name it reports, whichever ${name} fails`, async () => {
+      let total = 0;
+      await withFolder(async (dir) => {
+        const counted = faulty(() => false);
+        await save(dir, counted.io);
+        total = counted.steps();
+      });
+      expect(total).toBeGreaterThan(4);
+      for (let n = 1; n <= total; n++) {
+        await withFolder(async (dir) => {
+          const outcome = await save(dir, faulty(fails(n)).io).then((r) => r, (error: Error) => ({ saved: false, kept: undefined, error }));
+          const at = await readFile(join(dir, "a.txt"), "utf8").catch(() => undefined);
+          if (outcome.saved) expect({ step: n, at }).toEqual({ step: n, at: fresh });
+          else if (outcome.kept) expect({ step: n, kept: await read(dir, outcome.kept) }).toEqual({ step: n, kept: old });
+          else expect({ step: n, at }).toEqual({ step: n, at: old });
+        });
+      }
+    });
+  }
+});
+
+describe("the trash at a workspace root", () => {
+  test("stays in the folder it opened when that folder is swapped for a link", async () => {
+    await withFolder(async (dir) => {
+      const outside = join(dir, "outside");
+      await mkdir(outside);
+      const root = { at: (name: string) => join(dir, name), close: async () => {} };
+      const entry = await newTrashEntry(root, "one", async (real) => {
+        if (real.endsWith(".wb-trash")) {
+          await rename(join(dir, ".wb-trash"), join(dir, "moved-away"));
+          await symlink(outside, join(dir, ".wb-trash"));
+        }
+      });
+      await rename(join(dir, "a.txt"), entry.item);
+      await entry.close();
+      expect(await names(outside)).toEqual([]);
+      expect(await read(dir, "moved-away", "one", "item")).toBe("mine\n");
     });
   });
 });

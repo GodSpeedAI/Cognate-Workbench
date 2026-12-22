@@ -3,11 +3,11 @@
 import { randomUUID } from "node:crypto";
 import { lstat, open, readFile, rm, unlink } from "node:fs/promises";
 import * as path from "node:path";
-import { exchange, placeExclusive, systemIo, type MoveIo } from "./fileMoves.ts";
+import { exchange, keptAt, placeExclusive, systemIo, type MoveIo } from "./fileMoves.ts";
 import { contentVersion } from "./workspaceFiles.ts";
 
 export interface Replaced {
-  /** The new content is at the name and the old content, checked, is gone. */
+  /** The new content is at the name, and the old content was what had been read. */
   readonly saved: boolean;
   /** Something that could not be put where it was; it is kept under this name in the same folder. */
   readonly kept?: string;
@@ -32,16 +32,32 @@ export async function replaceIfUnchanged(file: string, bytes: Buffer, mode: numb
   }
   const version = contentVersion(bytes);
 
-  if (exchange(temp, file, io)) {
-    // `temp` now holds what was at the name.
-    if (await holds(temp, expectedVersion)) {
-      await unlink(temp);
+  let swapped: boolean;
+  try {
+    swapped = exchange(temp, file, io);
+  } catch (error) {
+    await rm(temp, { force: true }); // Ours: nothing was swapped.
+    throw error;
+  }
+  if (swapped) {
+    // `temp` now holds what was at the name. It is removed only if that is what was read, with the new
+    // content in its place.
+    const kept = { saved: false, kept: path.basename(temp) };
+    let failure: unknown;
+    const same = await holds(temp, expectedVersion).catch((error: unknown) => { failure = error; return false; });
+    if (same) {
+      await unlink(temp).catch(() => {});
       return { saved: true };
     }
-    exchange(temp, file, io);
+    try {
+      if (!exchange(temp, file, io)) return kept;
+    } catch {
+      return kept;
+    }
     // What came back out is ours, unless something was written there in the moment between.
-    if (!(await holds(temp, version))) return { saved: false, kept: path.basename(temp) };
-    await unlink(temp);
+    if (!(await holds(temp, version).catch(() => false))) return kept;
+    await unlink(temp).catch(() => {});
+    if (failure) throw failure;
     return { saved: false };
   }
 
@@ -54,20 +70,28 @@ export async function replaceIfUnchanged(file: string, bytes: Buffer, mode: numb
     temp = staged;
     await io.rename(file, aside);
   } catch (error) {
-    await rm(temp, { force: true });
+    await rm(temp, { force: true }); // Ours: the person's file has not moved.
     throw error;
   }
-  const same = await holds(aside, expectedVersion);
+  let failure: unknown;
+  let placed = false;
   try {
-    await placeExclusive(same ? temp : aside, file, io);
+    if (await holds(aside, expectedVersion)) {
+      await placeExclusive(temp, file, io);
+      placed = true;
+    }
   } catch (error) {
-    await rm(temp, { force: true });
-    // The name was taken meanwhile. A checked old file can go; anything else stays where it can be found.
-    if (same) await unlink(aside);
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    return same ? { saved: false } : { saved: false, kept: path.basename(aside) };
+    failure = error;
   }
-  if (same) await unlink(aside);
-  else await rm(temp, { force: true });
-  return { saved: same };
+  if (placed) {
+    await unlink(aside).catch(() => {}); // The new content is at the name.
+    return { saved: true };
+  }
+  // The old file goes back, without replacing; where it cannot, it stays and is named.
+  let kept: string | undefined;
+  await placeExclusive(aside, file, io).catch((error: unknown) => { kept = path.basename(keptAt(error) ?? aside); });
+  await rm(temp, { force: true }); // Ours: the new content, which the person still has in the editor.
+  if (kept) return { saved: false, kept };
+  if (failure && (failure as NodeJS.ErrnoException).code !== "EEXIST") throw failure;
+  return { saved: false };
 }

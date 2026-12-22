@@ -103,6 +103,21 @@ describe("E2E late results", () => {
         await left.getByText("[[scenario:plain]] second").click();
         await becomes("the command stayed", "Please review later.");
 
+        // A command given while a session is being made, and arriving after it, shows up there.
+        await composer.fill("/new");
+        const next = await hold(page, "session.create");
+        await page.keyboard.press("Enter");
+        await next.arrived();
+        const slow = await hold(page, "workspace.files.list");
+        await composer.pressSequentially("/review soon");
+        await composer.press("Enter");
+        await slow.arrived();
+        await next.release();
+        await page.getByText("Start a session").first().waitFor();
+        await slow.release();
+        await becomes("the command reached the new session", "Please review soon.");
+        await composer.fill("");
+
         // Choosing a command keeps what already follows it.
         await composer.fill("/plain retain this");
         await composer.press("Home");
