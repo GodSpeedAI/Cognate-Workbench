@@ -135,6 +135,9 @@ export const agentHarnessAgent: AgentDefinition = {
             break;
           case "status":
             break;
+          case "notice":
+            text += `${ev.text}\n\n`;
+            break;
           case "patch":
             patch = ev;
             break;

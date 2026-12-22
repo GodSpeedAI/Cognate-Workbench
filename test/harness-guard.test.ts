@@ -5,6 +5,7 @@ import { closeSync, existsSync, openSync, readFileSync, writeSync } from "node:f
 import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { agentHarnessAgent } from "../src/agents/agentHarness.ts";
 import { applyPatch } from "../src/agents/harness/governed/apply.ts";
 import { GovernedHarness } from "../src/agents/harness/governed/host.ts";
 import { loadPatch, readJournal, writeJournal } from "../src/agents/harness/governed/patch.ts";
@@ -165,5 +166,35 @@ describe("a session's next turn", () => {
     expect((await step("run-1")).stop).toBe("yield");
     await step("run-2");
     expect(order).toEqual(["start 1", "finish 1", "start 2"]);
+  }, 20_000);
+});
+
+describe("files withheld from the agent", () => {
+  test("are named in the reply the person reads", async () => {
+    const emitted: { type: string; payload: { text?: string } }[] = [];
+    const ctx = {
+      invoke: async (id: string) => id === "session.harness.resolve"
+        ? { harnessId: "opencode" }
+        : { stop: "completed", events: [{ kind: "notice", text: "Not shown to the agent: .env." }, { kind: "text", text: "Done." }] },
+      emit: async (type: string, payload: { text?: string }) => { emitted.push({ type, payload }); },
+    };
+    await agentHarnessAgent.run({ sessionId: "s", workspaceId: "w", message: "m" } as never, ctx as never);
+    expect(emitted.find((e) => e.type === "message.completed")?.payload.text).toBe("Not shown to the agent: .env.\n\nDone.");
+  });
+
+  test("are reported by the session host", async () => {
+    let line: (text: string) => void = () => {};
+    let asked = false;
+    const governed = {
+      async start() {
+        return {
+          message: "m", withheld: [".env"], finish: async () => [],
+          proc: { pid: 0, stderrTail: "", stopReason: undefined, frameTooLarge: false, exited: new Promise<number>(() => {}), subscribe: (on: (text: string) => void) => { line = on; }, write: () => { if (!asked) queueMicrotask(() => line(JSON.stringify({ jsonrpc: "2.0", id: 99, method: "session/request_permission", params: { toolCall: { toolCallId: "t", title: "x" }, options: [{ optionId: "a", kind: "allow_once" }] } }))); asked = true; }, terminate: async () => {} },
+        };
+      },
+    };
+    const host = new HarnessSessionHost({ launchFor: async () => ({ path: "/bin/true", prefix: [] }) } as never, governed as never);
+    const result = await host.advance({ runId: "r", op: "start", harnessId: "opencode", cwd: "/tmp", message: "m", mode: "ask", governed: { sessionId: "s", workspaceId: "w" } });
+    expect(result.events[0]).toEqual({ kind: "notice", text: "Not shown to the agent, because the name suggests a secret: .env." });
   }, 20_000);
 });

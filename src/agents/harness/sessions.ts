@@ -216,7 +216,7 @@ export class HarnessSessionHost {
       fail: (message) => { if (state.live && !state.live.terminal) { state.live.terminal = { kind: "failed", message }; wake(); } },
     };
     const driver = createDriver(turn, io);
-    const live: Live = { runId: input.runId, ...(input.governed ? { sessionId: input.governed.sessionId } : {}), entry, proc, ...(finish ? { finish } : {}), driver, queue: notice ? [{ kind: "status", text: notice }] : [], terminal: undefined, wake: undefined, busy: false, awaiting: new Set(), lastActivity: Date.now(), gotFrame: false };
+    const live: Live = { runId: input.runId, ...(input.governed ? { sessionId: input.governed.sessionId } : {}), entry, proc, ...(finish ? { finish } : {}), driver, queue: notice ? [{ kind: "notice", text: notice }] : [], terminal: undefined, wake: undefined, busy: false, awaiting: new Set(), lastActivity: Date.now(), gotFrame: false };
     state.live = live;
     this.live.set(input.runId, live);
     proc.subscribe(
