@@ -6487,6 +6487,7 @@ function AppShell() {
               <GovernanceApprovalCard
                 approvalId={governanceApproval.approvalId}
                 capability={governanceApproval.capability}
+                sessionId={activeSessionId}
                 busy={governanceBusy}
                 error={governanceError}
                 onDecide={(resolution) => void decideGovernance(resolution)}

@@ -119,10 +119,10 @@ export function AgentChip({
             </span>
           </button>
           {installed.map((h) => (
-            <button key={h.id} type="button" role="menuitemradio" aria-checked={choice.harnessId === h.id} onClick={() => pickAgent(h)}>
+            <button key={h.id} type="button" role="menuitemradio" aria-checked={choice.harnessId === h.id} disabled={h.governed === "refused"} onClick={() => pickAgent(h)}>
               <span className="ctx-menu-check">{choice.harnessId === h.id && <CheckIcon />}</span>
               <span>
-                {h.label} <span className="ctx-menu-sub">{h.version ?? "installed"}</span>
+                {h.label} <span className="ctx-menu-sub">{h.governed === "refused" ? "off while SEA-Forge governance is on" : h.governed === "sandbox" ? "runs in a sandbox" : h.version ?? "installed"}</span>
               </span>
             </button>
           ))}

@@ -5246,3 +5246,8 @@ body.is-col-resizing {
 .model-picker-section {flex-shrink:0}
 .model-picker-pop .model-picker-search {flex:none;min-height:34px}
 .model-picker-opt[aria-selected=true] {background:var(--cg-accent-soft);color:var(--cg-accent)}
+/* Sandboxed agent changes awaiting a decision: the list scrolls, the decision buttons stay in view. */
+.patch-files { list-style: none; margin: 0 0 8px; padding: 0; max-height: 40vh; overflow: auto; }
+.patch-files summary { cursor: pointer; padding: 4px 0; overflow-wrap: anywhere; }
+.patch-op { display: inline-block; min-width: 64px; color: var(--cg-text-muted); font-size: 12px; }
+.patch-files .approval-subject { max-height: 24vh; }

@@ -62,7 +62,7 @@ function HarnessRow({ h }: { readonly h: HarnessInfo }) {
           <dt>Protocol</dt>
           <dd>{protocolLabel(h.protocol)}</dd>
           <dt>Approvals</dt>
-          <dd>{h.supportsApprovals ? "Tool calls ask you in Workbench" : "Uses the CLI's own permission rules"}</dd>
+          <dd>{h.governed === "sandbox" ? "Works in a sandboxed copy; SEA-Forge decides its changes" : h.governed === "refused" ? "Off while SEA-Forge governance is on" : h.supportsApprovals ? "Tool calls ask you in Workbench" : "Uses the CLI's own permission rules"}</dd>
           <dt>Sign-in</dt>
           <dd>{h.signInHint}</dd>
         </dl>
