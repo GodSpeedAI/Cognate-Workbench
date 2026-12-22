@@ -48,11 +48,18 @@ export async function runGit(
   return { ok: result.exitCode === 0, exitCode: result.exitCode, stdout: out.text, stderr: err.text, truncated: cut || out.truncated || err.truncated };
 }
 
+/** A remote address can carry a secret as userinfo, query or fragment: nothing shown, logged or
+ *  returned keeps any of them. Works on a bare address and on text that quotes one. */
+export const redact = (text: string): string => text
+  .replace(/([a-z][a-z0-9+.-]*:\/\/)(?:[^\s\/'"<>]*@)?([^\s'"<>?#]*)(?:[?#][^\s'"<>]*)?/gi, "$1$2")
+  // The `[user@]host:path` form has no userinfo but its user; it can still carry the rest.
+  .replace(/((?:[\w.-]+@)?(?:[\w-]+(?:\.[\w-]+)+|\[[0-9a-f:]+\]):[^\s'"<>?#]*)[?#][^\s'"<>]*/gi, "$1");
+
 /** Fail on a Git command that must succeed, with the first meaningful stderr line as the reason. */
 export function mustGit(output: GitOutput, what: string): GitOutput {
   if (!output.ok) {
     const reason = output.stderr.trim().split("\n")[0] || output.stdout.trim().split("\n")[0] || `git exited ${output.exitCode}`;
-    throw new Error(`${what}: ${reason}`);
+    throw new Error(`${what}: ${redact(reason)}`);
   }
   return output;
 }

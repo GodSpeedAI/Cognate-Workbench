@@ -54,7 +54,7 @@ export function parseRemoteUrl(url: string): { readonly host: string; readonly r
     if (!match) continue;
     const [, host, path] = match as unknown as [string, string, string];
     if (path.startsWith("-")) throw refused();
-    return { host, repository: path.replace(/^\/+/, "").replace(/\/+$/, "").replace(/\.git$/, "") };
+    return { host, repository: path.replace(/[?#].*$/, "").replace(/^\/+/, "").replace(/\/+$/, "").replace(/\.git$/, "") };
   }
   throw refused();
 }
@@ -187,12 +187,13 @@ export async function publishPush(publisher: Publisher, head: unknown, confirm: 
   if (to.sha !== shown) return moved();
   const where = await destination(publisher, to);
   const before = await confirmed(publisher);
-  // A confirmation is for one commit; a destination already confirmed is not asked again.
+  // A confirmation given must be for exactly this; without one, a destination already confirmed
+  // is not asked again.
   const key = createHash("sha256").update(`${where.key}\0${shown}`).digest("hex").slice(0, 32);
-  if (before?.key !== where.key && confirm !== key) {
+  if (confirm !== undefined ? confirm !== key : before?.key !== where.key) {
     return {
       ok: false,
-      reason: before ? "The push destination changed. Check it before pushing." : "Check where this will be pushed.",
+      reason: confirm !== undefined || before ? "The push destination changed. Check it before pushing." : "Check where this will be pushed.",
       message: "",
       confirm: { ...where, commit: shown, key },
     };

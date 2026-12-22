@@ -141,6 +141,25 @@ describe("publishing the commit shown", () => {
     expect(await at.tip()).toBe("");
   }, 60_000);
 
+  test("a confirmation for one destination never pushes to another, approved or not", async () => {
+    const at = await published();
+    await at.push(at.head, keyOf(await at.push(at.head)));
+    const next = await at.commit("g.txt", "g\n");
+    await gitIn(at.directory, ["remote", "set-url", "origin", "git@other.test:o/r.git"]);
+    const elsewhere = keyOf(await at.push(next));
+    await gitIn(at.directory, ["remote", "set-url", "origin", "git@git.test:o/r.git"]);
+    expect(await at.push(next, elsewhere)).toMatchObject({ ok: false });
+    expect(await at.tip()).toBe(at.head);
+  }, 60_000);
+
+  test("a token in the address is not shown", async () => {
+    const at = await published();
+    await gitIn(at.directory, ["remote", "set-url", "origin", "https://git.test/o/r.git?access_token=SECRET#SECRET"]);
+    const asked = await at.push(at.head);
+    expect(!asked.ok && asked.confirm).toMatchObject({ host: "git.test", repository: "o/r", url: "https://git.test/o/r.git" });
+    expect(JSON.stringify(asked)).not.toContain("SECRET");
+  }, 60_000);
+
   test("a commit made while the branch is packed is not sent", async () => {
     const at = await published();
     const key = keyOf(await at.push(at.head));
