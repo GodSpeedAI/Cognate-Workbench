@@ -8,10 +8,9 @@
 // ACP has no portable approval *mode*, so plan mode is enforced here by declining state-changing
 // requests (read/search/fetch/think are allowed); any harness that never asks for permission is
 // governed only by its own configuration, which the posture label states.
-import { readFileBoundedSync } from "../../../boundedRead.ts";
-import { resolve } from "node:path";
+import { describeProposal, type ProposedChange } from "../proposal.ts";
 import { BaseDriver, rec, str } from "./base.ts";
-import { boundedArgs, categoryOf, clip, contentText, simpleDiff, TOOL_OUTPUT_LIMIT, type HarnessDriver } from "../types.ts";
+import { boundedArgs, categoryOf, clip, contentText, simpleDiff, TOOL_INPUT_LIMIT, TOOL_OUTPUT_LIMIT, type HarnessDriver } from "../types.ts";
 
 const READ_ONLY_KINDS = new Set(["read", "search", "fetch", "think"]);
 
@@ -36,10 +35,17 @@ function argsSettled(kind: string, args: Record<string, unknown>): boolean {
   return Object.keys(args).some((k) => k !== "kind" && k !== "cwd");
 }
 
-function diffOf(content: unknown, context?: number): { diff: string; count: number } {
-  const diffs = (Array.isArray(content) ? content.map(rec) : []).filter((c) => c.type === "diff");
-  return { diff: clip(diffs.map((c) => simpleDiff(str(c.path), str(c.oldText), str(c.newText), context)).join("\n"), TOOL_OUTPUT_LIMIT), count: diffs.length };
+const changesOf = (content: unknown): ProposedChange[] =>
+  (Array.isArray(content) ? content.map(rec) : []).filter((c) => c.type === "diff").map((c) => ({ path: str(c.path), oldText: str(c.oldText), newText: str(c.newText) }));
+
+/** The changes a finished call reports, in the agent's own words. */
+function diffOf(content: unknown): { diff: string; count: number } {
+  const changes = changesOf(content);
+  return { diff: clip(changes.map((c) => simpleDiff(c.path, c.oldText, c.newText)).join("\n"), TOOL_OUTPUT_LIMIT), count: changes.length };
 }
+
+const pathsOf = (locations: unknown): string[] => (Array.isArray(locations) ? locations.map((l) => str(rec(l).path)).filter(Boolean) : []);
+const PATH_ARGS = ["file_path", "path", "filePath"] as const;
 
 /** The exit code, when the agent reports one. Never inferred from a "completed" status. */
 function exitCodeOf(update: Record<string, unknown>): number | undefined {
@@ -51,8 +57,10 @@ function exitCodeOf(update: Record<string, unknown>): number | undefined {
 export class AcpDriver extends BaseDriver implements HarnessDriver {
   private sessionId = "";
   private live = false;
-  private readonly tools = new Map<string, { name: string; kind: string; args: Record<string, unknown>; started: boolean; done: boolean; exitCode?: number | undefined; content?: string; diff?: string }>();
+  private readonly tools = new Map<string, { name: string; kind: string; args: Record<string, unknown>; locations: readonly string[]; started: boolean; done: boolean; exitCode?: number | undefined; content?: string; diff?: string }>();
   private readonly pending = new Map<string, Record<string, unknown>>();
+  /** Set while a frame is being answered; later frames wait behind it, in the order they came. */
+  private waiting: Promise<void> | undefined;
 
   begin(): void {
     this.io.write({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: "cognate-workbench", version: "1" } } });
@@ -79,7 +87,23 @@ export class AcpDriver extends BaseDriver implements HarnessDriver {
     this.io.write({ jsonrpc: "2.0", id: 3, method: "session/prompt", params: { sessionId: this.sessionId, prompt: [{ type: "text", text: this.config.message }] } });
   }
 
-  onFrame(frame: Record<string, unknown>): void {
+  /** Returns a promise only when this frame, or one before it, has to read a file first. */
+  onFrame(frame: Record<string, unknown>): void | Promise<void> {
+    if (!this.waiting) {
+      const answering = this.handle(frame);
+      return answering && this.hold(answering);
+    }
+    return this.hold(this.waiting.then(() => this.handle(frame)));
+  }
+
+  private hold(work: Promise<void>): Promise<void> {
+    const held: Promise<void> = work
+      .catch((error) => this.io.fail(`adapter error: ${error instanceof Error ? error.message : String(error)}`))
+      .finally(() => { if (this.waiting === held) this.waiting = undefined; });
+    return (this.waiting = held);
+  }
+
+  private handle(frame: Record<string, unknown>): void | Promise<void> {
     const method = str(frame.method);
     if (!method && frame.error) {
       const error = rec(frame.error);
@@ -94,8 +118,7 @@ export class AcpDriver extends BaseDriver implements HarnessDriver {
     }
     if (!method) return;
     if (method === "session/request_permission" && frame.id !== undefined) {
-      this.permission(frame);
-      return;
+      return this.permission(frame);
     }
     if (method === "session/update") {
       const params = rec(frame.params);
@@ -151,7 +174,7 @@ export class AcpDriver extends BaseDriver implements HarnessDriver {
     }
   }
 
-  private permission(frame: Record<string, unknown>): void {
+  private permission(frame: Record<string, unknown>): void | Promise<void> {
     const params = rec(frame.params);
     const reply = (kind: string): void => {
       const options = Array.isArray(params.options) ? (params.options as unknown[]).map(rec) : [];
@@ -179,24 +202,42 @@ export class AcpDriver extends BaseDriver implements HarnessDriver {
       return;
     }
     const requestId = String(frame.id);
-    this.pending.set(requestId, frame);
     const toolCallId = str(call.toolCallId) || requestId;
     const known = this.track(toolCallId, call);
     this.announce(toolCallId, known);
-    const given = diffOf(call.content, 3);
-    const written = given.count ? undefined : this.wholeFileDiff(known);
-    const proposed = written ? { diff: written.short, count: 1 } : given;
-    if (written) known.diff = written.full;
-    this.io.push({
-      kind: "approval",
-      requestId,
-      toolCallId,
-      tool: known.name,
-      args: known.args,
-      permission: permissionFor(known.kind),
-      justification: "",
-      ...(proposed.count ? { diff: proposed.diff } : {}),
-      ...(categoryOf(known.name, known.kind) ? { category: categoryOf(known.name, known.kind)! } : {}),
+    const ask = (args: Record<string, unknown>, justification: string, diff: string): void => {
+      this.pending.set(requestId, frame);
+      this.io.push({
+        kind: "approval",
+        requestId,
+        toolCallId,
+        tool: known.name,
+        args,
+        permission: permissionFor(known.kind),
+        justification,
+        ...(diff ? { diff } : {}),
+        ...(categoryOf(known.name, known.kind) ? { category: categoryOf(known.name, known.kind)! } : {}),
+      });
+    };
+    const changes = changesOf(call.content);
+    if (!changes.length && !["edit", "delete", "move"].includes(known.kind)) return ask(known.args, "", "");
+    const named = PATH_ARGS.map((key) => str(known.args[key])).find(Boolean);
+    const whole = !changes.length && known.kind === "edit" && known.content !== undefined && named ? { path: named, content: known.content } : undefined;
+    const locations = [...pathsOf(call.locations), ...known.locations, ...(named && !changes.length ? [named] : [])];
+    return describeProposal({ cwd: this.config.cwd, named: locations, changes, ...(whole ? { whole } : {}) }).then(({ files, diff, notes, full }) => {
+      if (full !== undefined) known.diff = full;
+      let args = known.args;
+      if (files.length > 1 || (files.length === 1 && !named && !str(args.file_path))) {
+        const rest = Object.fromEntries(Object.entries(args).filter(([key]) => !(PATH_ARGS as readonly string[]).includes(key)));
+        args = files.length > 1 ? { ...rest, files: files.join("\n") } : { ...rest, file_path: files[0] };
+      }
+      // A list that cannot be shown whole cannot be approved.
+      if (files.join("\n").length > TOOL_INPUT_LIMIT) {
+        this.io.push({ kind: "status", text: `Declined: ${title} names ${files.length} files, more than can be shown for approval.` });
+        reply("reject_once");
+        return;
+      }
+      ask(args, notes.join(" "), diff);
     });
   }
 
@@ -231,7 +272,7 @@ export class AcpDriver extends BaseDriver implements HarnessDriver {
 
   /** Merge what this frame says about a call into what is already known. */
   private track(id: string, update: Record<string, unknown>) {
-    const known = this.tools.get(id) ?? { name: "", kind: "", args: {}, started: false, done: false };
+    const known = this.tools.get(id) ?? { name: "", kind: "", args: {}, locations: [], started: false, done: false };
     this.tools.set(id, known);
     known.kind = str(update.kind) || known.kind;
     if (!known.started) known.name = str(update.title) || known.name || known.kind || "tool";
@@ -239,21 +280,9 @@ export class AcpDriver extends BaseDriver implements HarnessDriver {
     known.exitCode = exitCodeOf(update) ?? known.exitCode;
     const { content } = rec(update.rawInput);
     if (typeof content === "string") known.content = content;
+    const locations = pathsOf(update.locations);
+    if (locations.length) known.locations = locations;
     return known;
-  }
-
-  /** Some agents ask to write a file by its whole new content. Compare it with the file as it is now. */
-  private wholeFileDiff(known: { kind: string; args: Record<string, unknown>; content?: string }): { short: string; full: string } | undefined {
-    const path = str(known.args.file_path) || str(known.args.path) || str(known.args.filePath);
-    if (known.kind !== "edit" || known.content === undefined || !path) return undefined;
-    const full = resolve(this.config.cwd, path);
-    let before = "";
-    try {
-      before = readFileBoundedSync(full, 1_000_000);
-    } catch (error) {
-      if ((error as { code?: string }).code !== "ENOENT") return undefined;
-    }
-    return { short: simpleDiff(path, before, known.content, 3), full: simpleDiff(path, before, known.content) };
   }
 
   /** Report the call once, when its arguments are known or it can no longer change. */

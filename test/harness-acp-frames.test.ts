@@ -51,13 +51,13 @@ describe("ACP tool calls", () => {
     expect(events[1]).toMatchObject({ kind: "tool.completed", exitCode: 0 });
   });
 
-  test("a file written by its whole content is shown as a change, before and after", () => {
+  test("a file written by its whole content is shown as a change, before and after", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "acp-write-"));
     writeFileSync(join(cwd, "a.txt"), "one\ntwo");
     for (const [path, content, diff] of [["new.txt", "x", ["+x"]], ["a.txt", "one\n2", [" one", "-two", "+2"]]] as const) {
       const { events, driver, update } = drive("ask", cwd);
       update({ sessionUpdate: "tool_call", toolCallId: "t", title: "write", kind: "edit", status: "pending", rawInput: {} });
-      driver.onFrame({ id: 9, method: "session/request_permission", params: { sessionId: "s", toolCall: { toolCallId: "t", rawInput: { path, content } }, options: [{ kind: "allow_once", optionId: "y" }] } });
+      await driver.onFrame({ id: 9, method: "session/request_permission", params: { sessionId: "s", toolCall: { toolCallId: "t", rawInput: { path, content } }, options: [{ kind: "allow_once", optionId: "y" }] } });
       expect(diffLines((events[1] as { diff: string }).diff).filter((l) => l.trim())).toEqual([...diff]);
       writeFileSync(join(cwd, path), content);
       update({ sessionUpdate: "tool_call_update", toolCallId: "t", status: "completed" });
@@ -103,11 +103,11 @@ test("a diff keeps changed lines that look like file headers", () => {
   expect(diffLines(simpleDiff("q.sql", "-- old", "++ new"))).toEqual(["--- old", "+++ new"]);
 });
 
-test("an approval shows the lines around a change, the finished edit keeps the whole file", () => {
+test("an approval shows the lines around a change, the finished edit keeps the whole file", async () => {
   const { events, driver, update } = drive();
   const oldText = Array.from({ length: 50 }, (_, i) => `l${i + 1}`).join("\n");
   const content = [{ type: "diff", path: "a.txt", oldText, newText: oldText.replace("l21", "new") }];
-  driver.onFrame({ id: 9, method: "session/request_permission", params: { sessionId: "s", toolCall: { toolCallId: "t", kind: "edit", title: "edit", content }, options: [{ kind: "allow_once", optionId: "y" }] } });
+  await driver.onFrame({ id: 9, method: "session/request_permission", params: { sessionId: "s", toolCall: { toolCallId: "t", kind: "edit", title: "edit", content }, options: [{ kind: "allow_once", optionId: "y" }] } });
   update({ sessionUpdate: "tool_call_update", toolCallId: "t", status: "completed", content });
   const rows = (kind: string) => diffLines((events.find((e) => e.kind === kind) as { diff: string }).diff);
   expect(rows("approval").length).toBeLessThan(12);

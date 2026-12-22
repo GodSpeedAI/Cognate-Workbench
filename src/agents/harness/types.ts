@@ -54,7 +54,8 @@ export interface DriverIo {
 export interface HarnessDriver {
   /** Send the opening frames. */
   begin(): void;
-  onFrame(frame: Record<string, unknown>): void;
+  /** A promise, when the frame has to read a file before it can be answered. */
+  onFrame(frame: Record<string, unknown>): void | Promise<void>;
   /** Answer a pending permission request (`requestId` is the id from the `approval` event). */
   respond(requestId: string, approved: boolean): void;
   /** Ask the CLI to stop its current turn through its protocol. */

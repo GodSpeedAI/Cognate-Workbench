@@ -1,6 +1,6 @@
 // Reading a whole file of this machine. The size is checked on what is being read, never beforehand:
 // a file can be replaced or grow between a question about it and the read.
-import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
+import { constants } from "node:fs";
 import { open, type FileHandle } from "node:fs/promises";
 
 /** The most any caller loads whole (the file viewer's limit). Callers with a lower limit pass their own. */
@@ -47,24 +47,5 @@ export async function readFileBounded(path: string, limit = MAX_HOST_READ_BYTES)
     return await readBounded(file, limit);
   } finally {
     await file.close();
-  }
-}
-
-/** The same, for a caller that cannot wait. */
-export function readFileBoundedSync(path: string, limit = MAX_HOST_READ_BYTES): string {
-  const fd = openSync(path, FLAGS);
-  try {
-    if (!fstatSync(fd).isFile()) throw new Error("not a regular file");
-    let buffer = firstBuffer(limit);
-    let size = 0;
-    for (;;) {
-      buffer = withRoom(buffer, size, limit);
-      const bytesRead = readSync(fd, buffer, size, buffer.length - size, null);
-      if (bytesRead === 0) return buffer.toString("utf8", 0, size);
-      size += bytesRead;
-      if (size > limit) throw new FileTooLargeError(limit);
-    }
-  } finally {
-    closeSync(fd);
   }
 }

@@ -186,7 +186,7 @@ export class HarnessSessionHost {
         let frame: unknown;
         try { frame = JSON.parse(line); } catch { return; } // non-JSON chatter (banners, logs) is ignored
         if (frame && typeof frame === "object" && !Array.isArray(frame)) {
-          try { driver.onFrame(frame as Record<string, unknown>); } catch (error) { io.fail(`adapter error: ${error instanceof Error ? error.message : String(error)}`); }
+          try { void driver.onFrame(frame as Record<string, unknown>); } catch (error) { io.fail(`adapter error: ${error instanceof Error ? error.message : String(error)}`); }
         }
       },
       () => {

@@ -47,9 +47,13 @@ export function diffLines(diff: string): string[] {
   // A file header is `---`, `+++`, `@@` in a row. "-- x" changed to "++ y" looks the same without the `@@`.
   const lines = diff.split("\n");
   const headerAt = (i: number): boolean => Boolean(lines[i]?.startsWith("--- ") && lines[i + 1]?.startsWith("+++ ") && lines[i + 2]?.startsWith("@@"));
-  return lines
-    .filter((l, i) => !l.startsWith("@@") && !headerAt(i) && !headerAt(i - 1))
-    .map((l) => (/^[+\- ]/.test(l) ? l : ` ${l}`));
+  // With one file the header says nothing the card does not; with more, each part has to be named.
+  const several = new Set(lines.filter((_, i) => headerAt(i))).size > 1;
+  return lines.flatMap((l, i) => {
+    if (headerAt(i)) return several ? [` === ${l.slice(4)}`] : [];
+    if (l.startsWith("@@") || headerAt(i - 1)) return [];
+    return [/^[+\- ]/.test(l) ? l : ` ${l}`];
+  });
 }
 
 function nativeResult(category: ToolCategory | undefined, args: Record<string, unknown>, ev: Extract<HarnessEvent, { kind: "tool.completed" }>): Json {
