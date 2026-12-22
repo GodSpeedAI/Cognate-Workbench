@@ -1,7 +1,7 @@
 // Journey J-WS-git-deliver: the person reviews, commits, discards, pushes and opens a pull request
 // against a real repository with a bare remote. A fake `gh` on PATH stands in for GitHub.
 import { existsSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -519,7 +519,7 @@ describe("J-WS-git-deliver: what changed since it was shown is not acted on", ()
 
   for (const [name, when, refused] of [
     ["before the old version is moved", (argv: string) => argv.startsWith("mv "), true],
-    ["while the saved version is written", (argv: string) => argv.includes("checkout-index"), false],
+    ["while the saved version is written", (argv: string) => argv.includes("cat-file blob"), false],
   ] as const) {
     for (const path of ["a.txt", "n.txt"]) {
       // A new file has nothing on disk to move: only the write can meet one.
@@ -631,6 +631,239 @@ describe("J-WS-git-deliver: what changed since it was shown is not acted on", ()
   }, 90_000);
 });
 
+/** A local world where `act` runs before the first command matching `when`, every time it is asked. */
+const git = (dir: string, ...args: string[]) => gitIn(dir, args).then(out => out.trim());
+const failed = (run: Promise<unknown>) => run.then(() => false, () => true);
+
+describe("J-WS-git-deliver: an act touches only what was chosen", () => {
+  for (const { name, setup, pick, extra, all } of [
+    {
+      name: "a folder replaced by a file",
+      setup: async (dir: string) => {
+        await mkdir(join(dir, "docs"));
+        await writeFile(join(dir, "docs", "a"), "a\n");
+        await writeFile(join(dir, "docs", "b"), "b\n");
+        await git(dir, "add", "-A");
+        await git(dir, "commit", "-m", "Docs");
+        await rm(join(dir, "docs"), { recursive: true });
+        await writeFile(join(dir, "docs"), "now a file\n");
+      },
+      pick: ["docs"], extra: /also removes docs\/a, docs\/b: select them too/, all: ["docs", "docs/a", "docs/b"],
+    },
+    {
+      name: "a file replaced by a folder",
+      setup: async (dir: string) => {
+        await rm(join(dir, "a.txt"));
+        await mkdir(join(dir, "a.txt"));
+        await writeFile(join(dir, "a.txt", "x"), "inside\n");
+      },
+      pick: ["a.txt/x"], extra: /also removes a\.txt: select it too/, all: ["a.txt", "a.txt/x"],
+    },
+  ]) {
+    test(`commit and discard refuse part of ${name}`, async () => {
+      const { dir } = await repo();
+      await setup(dir);
+      const porcelain = await git(dir, "status", "--porcelain");
+      const head = await headOf(dir);
+      const files = await listed(dir, pick);
+      expect(await messageOf(gitCommit(localExecutionWorld(), dir, files, "m"))).toMatch(extra);
+      expect(await messageOf(gitDiscard(localExecutionWorld(), dir, files))).toMatch(extra);
+      expect(await headOf(dir)).toBe(head);
+      expect(await git(dir, "status", "--porcelain")).toBe(porcelain);
+      expect(await gitCommit(localExecutionWorld(), dir, await listed(dir, all), "All of it")).toMatchObject({ ok: true });
+      expect(await git(dir, "status", "--porcelain")).toBe("");
+    }, 90_000);
+  }
+
+  test("a folder replaced by a file is discarded whole, and comes back", async () => {
+    const { dir } = await repo();
+    await mkdir(join(dir, "docs"));
+    await writeFile(join(dir, "docs", "a"), "a\n");
+    await git(dir, "add", "-A");
+    await git(dir, "commit", "-m", "Docs");
+    await rm(join(dir, "docs"), { recursive: true });
+    await writeFile(join(dir, "docs"), "now a file\n");
+    const { ref } = await gitDiscard(localExecutionWorld(), dir, await listed(dir, ["docs", "docs/a"]));
+    expect(await read(join(dir, "docs", "a"))).toBe("a\n");
+    await gitRestore(localExecutionWorld(), dir, ref);
+    expect(await read(join(dir, "docs"))).toBe("now a file\n");
+  }, 90_000);
+});
+
+describe("J-WS-git-deliver: taking a commit back moves only the branch it was made on", () => {
+  const theirs = (dir: string) => async () => {
+    await writeFile(join(dir, "b.txt"), "theirs\n");
+    await git(dir, "commit", "-m", "Theirs", "--", "b.txt");
+  };
+  const hook = async (dir: string, script: string) => {
+    await writeFile(join(dir, ".git", "hooks", "post-commit"), `#!/bin/sh\n${script}\n`);
+    await chmod(join(dir, ".git", "hooks", "post-commit"), 0o755);
+  };
+  const isCommit = (argv: string) => argv.includes("commit -m");
+  const attempt = async (dir: string, during: () => Promise<unknown>) => {
+    await writeFile(join(dir, "a.txt"), "mine\n");
+    return messageOf(gitCommit(interleaved(isCommit, during), dir, await listed(dir, ["a.txt"]), "Mine"));
+  };
+  const subject = (dir: string, ref: string) => git(dir, "log", "-1", "--format=%s", ref);
+
+  test("a hook that switches branch leaves the new branch alone", async () => {
+    const { dir } = await repo();
+    await hook(dir, "git checkout -q -b other");
+    const message = await attempt(dir, theirs(dir));
+    expect(await subject(dir, "main")).toBe("Theirs");
+    expect(await subject(dir, "other")).toBe("Mine");
+    expect(message).toContain("refs/heads/other");
+    expect(message).not.toContain("nothing was committed");
+  }, 90_000);
+
+  test("a commit that lands on another branch is reported there", async () => {
+    const { dir } = await repo();
+    const message = await attempt(dir, () => git(dir, "switch", "-q", "-c", "other"));
+    expect(message).toContain("refs/heads/other");
+    expect(await subject(dir, "other")).toBe("Mine");
+    expect(await subject(dir, "main")).toBe("Start");
+  }, 90_000);
+
+  test("a detached HEAD that moved is put back, still detached", async () => {
+    const { dir } = await repo();
+    await git(dir, "switch", "-q", "--detach");
+    expect(await attempt(dir, theirs(dir))).toContain("nothing was committed");
+    expect(await subject(dir, "HEAD")).toBe("Theirs");
+    expect(await subject(dir, "main")).toBe("Start");
+    expect(await failed(git(dir, "symbolic-ref", "-q", "HEAD"))).toBe(true);
+  }, 90_000);
+
+  test("a branch checked out by a hook after a detached commit is not moved", async () => {
+    const { dir } = await repo();
+    await git(dir, "switch", "-q", "--detach");
+    await hook(dir, "git checkout -q -b other");
+    const message = await attempt(dir, theirs(dir));
+    expect(await subject(dir, "other")).toBe("Mine");
+    expect(message).toContain("refs/heads/other");
+  }, 90_000);
+});
+
+describe("J-WS-git-deliver: a discard keeps the very bytes", () => {
+  const stripping = async (dir: string) => {
+    await git(dir, "config", "filter.strip.clean", "sed /SECRET/d");
+    await writeFile(join(dir, ".git", "info", "attributes"), "*.txt filter=strip\n");
+  };
+  for (const { name, path, setup, content } of [
+    { name: "a clean filter drops lines", path: "a.txt", setup: stripping, content: "shown\nSECRET=1\n" },
+    { name: "line endings are converted", path: "a.txt", setup: (dir: string) => git(dir, "config", "core.autocrlf", "true"), content: "x\r\ny\nz\r\n" },
+    { name: "a new file is filtered", path: "n.txt", setup: stripping, content: "shown\nSECRET=1\n" },
+  ]) {
+    test(`undo brings the file back exactly when ${name}`, async () => {
+      const { dir } = await repo();
+      await setup(dir);
+      await writeFile(join(dir, path), content);
+      const { ref } = await gitDiscard(localExecutionWorld(), dir, await listed(dir, [path]));
+      expect(await gitStatus(localExecutionWorld(), dir)).toMatchObject({ files: [] });
+      await gitRestore(localExecutionWorld(), dir, ref);
+      expect(await read(join(dir, path))).toBe(content);
+    }, 90_000);
+  }
+
+  const saved = (argv: string) => argv.includes("update-ref refs/workbench/discarded/");
+  for (const { name, after } of [
+    { name: "a line the filter drops", after: (dir: string) => writeFile(join(dir, "a.txt"), "shown\nSECRET=2\n") },
+    { name: "its mode", after: (dir: string) => chmod(join(dir, "a.txt"), 0o755) },
+  ]) {
+    test(`discard refuses when ${name} changed after it was saved`, async () => {
+      const { dir } = await repo();
+      await stripping(dir);
+      await writeFile(join(dir, "a.txt"), "shown\nSECRET=1\n");
+      const files = await listed(dir, ["a.txt"]);
+      expect(await messageOf(gitDiscard(interleaved(saved, () => after(dir), true), dir, files))).toContain("changed since you looked");
+      expect(await read(join(dir, "a.txt"))).not.toBe("one\ntwo\n");
+    }, 90_000);
+  }
+
+  test("a mode-only change is discarded and comes back", async () => {
+    const { dir } = await repo();
+    await chmod(join(dir, "a.txt"), 0o755);
+    const { ref } = await gitDiscard(localExecutionWorld(), dir, await listed(dir, ["a.txt"]));
+    expect((await stat(join(dir, "a.txt"))).mode & 0o111).toBe(0);
+    await gitRestore(localExecutionWorld(), dir, ref);
+    expect((await stat(join(dir, "a.txt"))).mode & 0o111).not.toBe(0);
+  }, 90_000);
+
+  test("undo leaves a later edit the filter hides", async () => {
+    const { dir } = await repo();
+    await stripping(dir);
+    await writeFile(join(dir, "a.txt"), "changed\n");
+    const { ref } = await gitDiscard(localExecutionWorld(), dir, await listed(dir, ["a.txt"]));
+    // Written after the look at what changed, so only the bytes themselves can tell.
+    const world = interleaved(argv => argv.startsWith("mv -- "), () => writeFile(join(dir, "a.txt"), "one\ntwo\nSECRET=3\n"));
+    expect(await messageOf(gitRestore(world, dir, ref))).toContain("changed since you discarded it");
+    expect(await read(join(dir, "a.txt"))).toBe("one\ntwo\nSECRET=3\n");
+  }, 90_000);
+});
+
+describe("J-WS-git-deliver: before the first commit", () => {
+  test("a new file is discarded and comes back", async () => {
+    const dir = await temp();
+    await git(dir, "init", "--initial-branch=main");
+    await writeFile(join(dir, "n.txt"), "n\n");
+    const { ref } = await gitDiscard(localExecutionWorld(), dir, await listed(dir, ["n.txt"]));
+    expect(existsSync(join(dir, "n.txt"))).toBe(false);
+    await gitRestore(localExecutionWorld(), dir, ref);
+    expect(await read(join(dir, "n.txt"))).toBe("n\n");
+  }, 90_000);
+});
+
+describe("J-WS-git-deliver: work staged meanwhile is not lost", () => {
+  /** Stage another version and put the file back, so only the index differs. */
+  const stageBehind = (dir: string) => async () => {
+    const before = await readFile(join(dir, "a.txt"), "utf8");
+    await writeFile(join(dir, "a.txt"), "staged meanwhile\n");
+    await git(dir, "add", "a.txt");
+    await writeFile(join(dir, "a.txt"), before);
+  };
+  const acts = {
+    discard: async (dir: string) => {
+      await writeFile(join(dir, "a.txt"), "changed\n");
+      const files = await listed(dir, ["a.txt"]);
+      return (world: ExecutionWorldProvider) => gitDiscard(world, dir, files);
+    },
+    undo: async (dir: string) => {
+      await writeFile(join(dir, "a.txt"), "changed\n");
+      const { ref } = await gitDiscard(localExecutionWorld(), dir, await listed(dir, ["a.txt"]));
+      return (world: ExecutionWorldProvider) => gitRestore(world, dir, ref);
+    },
+  };
+  for (const [name, prepare] of Object.entries(acts)) {
+    test(`${name} refuses a version staged after it looked`, async () => {
+      const { dir } = await repo();
+      const run = await prepare(dir);
+      await messageOf(run(interleaved(argv => argv.startsWith("mv -- "), stageBehind(dir))));
+      expect(await git(dir, "show", ":a.txt")).toBe("staged meanwhile");
+    }, 90_000);
+
+    test(`${name} holds Git's index lock while it resets`, async () => {
+      const { dir } = await repo();
+      const run = await prepare(dir);
+      await writeFile(join(dir, "b.txt"), "someone else's\n");
+      let shutOut = false;
+      await run(interleaved(argv => argv.includes(" reset "), async () => { shutOut = await failed(git(dir, "add", "b.txt")); }));
+      expect(shutOut).toBe(true);
+      expect(existsSync(join(dir, ".git", "index.lock"))).toBe(false);
+    }, 90_000);
+  }
+});
+
+describe("remote addresses are shown without secrets", () => {
+  test("no userinfo, query or fragment leaves redact or a compare link", () => {
+    for (const [from, to] of [
+      ["https://user:tok@h.test/o/r.git?access_token=SECRET#f", "https://h.test/o/r.git"],
+      ["fatal: unable to access 'https://h.test/o/r?token=SECRET': 403", "fatal: unable to access 'https://h.test/o/r': 403"],
+      ["ssh://git@h.test:22/o/r#SECRET", "ssh://h.test:22/o/r"],
+      ["git@h.test:o/r.git?key=SECRET", "git@h.test:o/r.git"],
+    ]) expect(redact(from!)).toBe(to!);
+    expect(compareUrl("https://github.com/o/r.git?access_token=SECRET", "topic")).toBe("https://github.com/o/r/compare/topic?expand=1");
+  });
+});
+
 describe("git review parsing", () => {
   test("porcelain v2: conflicts, renames and a subfolder prefix", () => {
     const record = ["# branch.head main", "1 .M N... 100644 100644 100644 a b sub/a b.txt", "2 R. N... 100644 100644 100644 a b R100 sub/new", "sub/old", "u UU N... 100644 100644 100644 100644 a b c sub/c", "? elsewhere"].join("\0");
@@ -644,6 +877,6 @@ describe("git review parsing", () => {
     expect(compareUrl("ssh://git@github.com/o/r", "m")).toBe("https://github.com/o/r/compare/m?expand=1");
     expect(compareUrl("https://gitlab.com/o/r.git", "m")).toBeUndefined();
     expect(compareUrl("https://github.com.evil.example/o/r", "m")).toBeUndefined();
-    expect(redact("fatal: https://user:secret@host/r.git")).toBe("fatal: https://***@host/r.git");
+    expect(redact("fatal: https://user:secret@host/r.git")).toBe("fatal: https://host/r.git");
   });
 });

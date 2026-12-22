@@ -127,6 +127,16 @@ describe("J-WS-git-deliver in a sandbox", () => {
           expect(await readFile(join(workspace, "new.txt"), "utf8")).toBe("n\nm\n");
           await noMarkers();
 
+          // A tracked file: the discard checks it out (the planted smudge filter runs, inside), and
+          // the undo writes back the exact bytes.
+          await writeFile(join(workspace, "a.txt"), "two\nmore\n");
+          const tracked = await call<{ ref: string }>("workspace.git.discard", { ...at, files: await pick(["a.txt"]) });
+          expect(await readFile(join(workspace, "a.txt"), "utf8")).toBe("two\n");
+          await call("workspace.git.discard", { ...at, undo: tracked.ref });
+          expect(await readFile(join(workspace, "a.txt"), "utf8")).toBe("two\nmore\n");
+          await call("workspace.git.discard", { ...at, files: await pick(["a.txt"]) });
+          await noMarkers();
+
           // First push: the exact destination, nothing sent until it is confirmed.
           type Push = { ok: boolean; reason: string; message: string; confirm?: { host: string; repository: string; branch: string; url: string; key: string } };
           const asked = await call<Push>("workspace.git.push", await shownHead());
