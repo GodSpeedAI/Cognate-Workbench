@@ -15,6 +15,8 @@ export interface SessionHarnessBindingRow {
   readonly model?: string;
   readonly posture?: string;
   readonly resumeId?: string;
+  /** Context window use, as the CLI last reported it. */
+  readonly context?: { readonly used: number; readonly size: number };
 }
 
 
@@ -40,9 +42,9 @@ function verifiedPosture(harnessId: string | null, permissionMode: unknown): Har
 
 export const sessionHarnessBindingsProjection: Projection = {
   name: "session-harness-bindings",
-  version: "1.1.0",
+  version: "1.2.0",
   apply(event, state) {
-    if (event.eventType !== "session.harness.bound" && event.eventType !== "harness.session.recorded") return [];
+    if (event.eventType !== "session.harness.bound" && event.eventType !== "harness.session.recorded" && event.eventType !== "harness.context.reported") return [];
     const p = event.payload as Record<string, unknown>;
     if (typeof p.sessionId !== "string") return [];
     const key = `${event.tenant}/${p.sessionId}`;
@@ -50,6 +52,10 @@ export const sessionHarnessBindingsProjection: Projection = {
     if (event.eventType === "harness.session.recorded") {
       if (!existing || existing.harnessId !== p.harnessId || typeof p.remoteSessionId !== "string") return [];
       return [{ key, value: { ...existing, resumeId: p.remoteSessionId } }];
+    }
+    if (event.eventType === "harness.context.reported") {
+      if (!existing || existing.harnessId !== p.harnessId || typeof p.used !== "number" || typeof p.size !== "number") return [];
+      return [{ key, value: { ...existing, context: { used: p.used, size: p.size } } }];
     }
     if (typeof p.workspaceId !== "string") return [];
     const harnessId = typeof p.harnessId === "string" ? p.harnessId : null;

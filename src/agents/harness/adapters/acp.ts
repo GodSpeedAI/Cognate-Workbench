@@ -22,13 +22,34 @@ function permissionFor(kind: string): string {
 function acpArgs(update: Record<string, unknown>): Record<string, unknown> {
   const raw = rec(update.rawInput);
   const location = Array.isArray(update.locations) ? str(rec(update.locations[0]).path) : "";
-  return boundedArgs({ ...raw, ...(location && !raw.path && !raw.file_path ? { file_path: location } : {}), ...(str(update.kind) ? { kind: str(update.kind) } : {}) });
+  const kind = str(update.kind);
+  const isFile = kind === "read" || kind === "edit" || kind === "delete" || kind === "move";
+  return boundedArgs({ ...raw, ...(isFile && location && !raw.path && !raw.file_path ? { file_path: location } : {}), ...(kind ? { kind } : {}) });
+}
+
+/** Whether these arguments say what the call will do. Agents open a call with a placeholder
+ *  (`{}` or only a working directory) and send the real arguments in a later update. */
+function argsSettled(kind: string, args: Record<string, unknown>): boolean {
+  if (kind === "execute") return str(args.command) !== "" || str(args.cmd) !== "";
+  return Object.keys(args).some((k) => k !== "kind" && k !== "cwd");
+}
+
+function diffOf(content: unknown): { diff: string; count: number } {
+  const diffs = (Array.isArray(content) ? content.map(rec) : []).filter((c) => c.type === "diff");
+  return { diff: clip(diffs.map((c) => simpleDiff(str(c.path), str(c.oldText), str(c.newText))).join("\n"), TOOL_OUTPUT_LIMIT), count: diffs.length };
+}
+
+/** The exit code, when the agent reports one. Never inferred from a "completed" status. */
+function exitCodeOf(update: Record<string, unknown>): number | undefined {
+  const raw = rec(update.rawOutput);
+  const code = raw.exitCode ?? raw.exit_code ?? rec(raw.metadata).exit ?? rec(raw.metadata).exitCode;
+  return typeof code === "number" ? code : undefined;
 }
 
 export class AcpDriver extends BaseDriver implements HarnessDriver {
   private sessionId = "";
   private live = false;
-  private readonly tools = new Map<string, { name: string; started: boolean; done: boolean }>();
+  private readonly tools = new Map<string, { name: string; kind: string; args: Record<string, unknown>; started: boolean; done: boolean }>();
   private readonly pending = new Map<string, Record<string, unknown>>();
 
   begin(): void {
@@ -157,15 +178,20 @@ export class AcpDriver extends BaseDriver implements HarnessDriver {
     }
     const requestId = String(frame.id);
     this.pending.set(requestId, frame);
+    const toolCallId = str(call.toolCallId) || requestId;
+    const known = this.track(toolCallId, call);
+    this.announce(toolCallId, known);
+    const proposed = diffOf(call.content);
     this.io.push({
       kind: "approval",
       requestId,
-      toolCallId: str(call.toolCallId) || requestId,
-      tool: title,
-      args: boundedArgs(call.rawInput ?? {}),
-      permission: permissionFor(kind),
+      toolCallId,
+      tool: known.name,
+      args: known.args,
+      permission: permissionFor(known.kind),
       justification: "",
-      ...(categoryOf(title, kind) ? { category: categoryOf(title, kind)! } : {}),
+      ...(proposed.count ? { diff: proposed.diff } : {}),
+      ...(categoryOf(known.name, known.kind) ? { category: categoryOf(known.name, known.kind)! } : {}),
     });
   }
 
@@ -176,24 +202,43 @@ export class AcpDriver extends BaseDriver implements HarnessDriver {
       if (content.type === "text" || content.type === undefined) this.text(str(content.text));
       return;
     }
+    if (type === "usage_update") {
+      if (typeof update.used === "number" && typeof update.size === "number" && update.size > 0) this.io.push({ kind: "context", used: update.used, size: update.size });
+      return;
+    }
     if (type !== "tool_call" && type !== "tool_call_update") return;
     const id = str(update.toolCallId);
     if (!id) return;
-    const known = this.tools.get(id) ?? { name: str(update.title) || str(update.kind) || "tool", started: false, done: false };
-    if (str(update.title) && !known.started) known.name = str(update.title);
-    this.tools.set(id, known);
-    if (!known.started) {
-      known.started = true;
-      this.markBoundary();
-      this.io.push({ kind: "tool.started", id, name: known.name, args: acpArgs(update), ...(categoryOf(known.name, str(update.kind)) ? { category: categoryOf(known.name, str(update.kind))! } : {}) });
-    }
+    const known = this.track(id, update);
     const status = str(update.status);
-    if (known.done || (status !== "completed" && status !== "failed")) return;
+    const ended = status === "completed" || status === "failed";
+    if (ended || argsSettled(known.kind, known.args)) this.announce(id, known);
+    if (known.done || !ended) return;
     known.done = true;
     const items = Array.isArray(update.content) ? (update.content as unknown[]).map(rec) : [];
-    const diffs = items.filter((c) => c.type === "diff").map((c) => simpleDiff(str(c.path), str(c.oldText), str(c.newText)));
-    const text = clip(items.filter((c) => c.type !== "diff").map((c) => contentText(c.content ?? c)).filter(Boolean).join("\n") || (diffs.length ? `${diffs.length} file change${diffs.length === 1 ? "" : "s"}` : ""), TOOL_OUTPUT_LIMIT);
+    const change = diffOf(update.content);
+    const text = clip(items.filter((c) => c.type !== "diff").map((c) => contentText(c.content ?? c)).filter(Boolean).join("\n") || (change.count ? `${change.count} file change${change.count === 1 ? "" : "s"}` : ""), TOOL_OUTPUT_LIMIT);
+    const exitCode = exitCodeOf(update);
     if (status === "failed") this.io.push({ kind: "tool.failed", id, name: known.name, error: text || "tool failed" });
-    else this.io.push({ kind: "tool.completed", id, name: known.name, result: text, ...(diffs.length ? { diff: clip(diffs.join("\n"), TOOL_OUTPUT_LIMIT) } : {}) });
+    else this.io.push({ kind: "tool.completed", id, name: known.name, result: text, ...(change.count ? { diff: change.diff } : {}), ...(exitCode !== undefined ? { exitCode } : {}) });
+  }
+
+  /** Merge what this frame says about a call into what is already known. */
+  private track(id: string, update: Record<string, unknown>) {
+    const known = this.tools.get(id) ?? { name: "", kind: "", args: {}, started: false, done: false };
+    this.tools.set(id, known);
+    known.kind = str(update.kind) || known.kind;
+    if (!known.started) known.name = str(update.title) || known.name || known.kind || "tool";
+    known.args = { ...known.args, ...acpArgs({ ...update, kind: known.kind }) };
+    return known;
+  }
+
+  /** Report the call once, when its arguments are known or it can no longer change. */
+  private announce(id: string, known: { name: string; kind: string; args: Record<string, unknown>; started: boolean }): void {
+    if (known.started) return;
+    known.started = true;
+    this.markBoundary();
+    const category = categoryOf(known.name, known.kind);
+    this.io.push({ kind: "tool.started", id, name: known.name, args: known.args, ...(category ? { category } : {}) });
   }
 }

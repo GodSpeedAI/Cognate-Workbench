@@ -104,3 +104,5 @@
 .wb-checkout-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--cg-border); border-radius: var(--cg-radius-md); background: var(--cg-surface-sunken); }
 .wb-checkout-form label { display: inline-flex; align-items: center; gap: 6px; color: var(--cg-text-muted); }
 .wb-checkout-form input, .wb-checkout-form select { font: inherit; font-size: 13px; padding: 5px 8px; border-radius: var(--cg-radius-sm); border: 1px solid var(--cg-border-strong); background: var(--cg-surface); color: var(--cg-text); min-width: 12ch; }
+
+.wb-context-high { color: var(--cg-danger); font-weight: 600; }

@@ -17,6 +17,7 @@ import { GovernanceApprovalCard, governanceApprovalOf } from "./GovernanceApprov
 import { GovernancePane } from "./GovernancePane.tsx";
 import { interruptedCapability, isModelGeneration } from "../capabilities/ambiguousStep.ts";
 import { CognitiveFrame } from "./CognitiveFrame.tsx";
+import { ApprovalBar } from "./ApprovalBar.tsx";
 import { SharedSurface } from "./SharedSurface.tsx";
 import { ConversationTimeline, conversationGovernedItems, messageAnchorPosition, segmentConversationItems } from "./ConversationTimeline.tsx";
 import { useOutcomeRow } from "./workbench/data.ts";
@@ -52,7 +53,6 @@ import {
   revokeAll,
   type PastedImage,
 } from "../attachments.ts";
-import { approvalNeedsDisclosure, summarizeApproval } from "../approvalSummary.ts";
 import {
   enqueue,
   markConsumed,
@@ -248,7 +248,7 @@ export interface ToolEntry {
   readonly status: "running" | "success" | "failed";
   readonly result?: unknown;
   readonly error?: string;
-  readonly approval?: { readonly status: "pending" | "approved" | "denied"; readonly permission?: string; readonly justification?: string; readonly surface?: unknown };
+  readonly approval?: { readonly status: "pending" | "approved" | "denied"; readonly permission?: string; readonly justification?: string; readonly diffLines?: readonly string[]; readonly surface?: unknown };
 }
 
 interface PlanTodo {
@@ -1680,10 +1680,10 @@ function useToolTimeline(runId: string | undefined): readonly ToolEntry[] {
           flush();
         }
       } else if (event.eventType === "tool.approval.requested") {
-        const p = event.payload as { readonly toolCallId: string; readonly permission?: string; readonly justification?: string; readonly surface?: unknown };
+        const p = event.payload as unknown as { readonly toolCallId: string; readonly permission?: string; readonly justification?: string; readonly surface?: unknown; readonly args?: Readonly<Record<string, unknown>>; readonly diffLines?: readonly string[] };
         const prev = byId.get(p.toolCallId);
         if (prev) {
-          byId.set(p.toolCallId, { ...prev, approval: { status: "pending", permission: p.permission, justification: p.justification, surface: p.surface } });
+          byId.set(p.toolCallId, { ...prev, args: p.args ?? prev.args, approval: { status: "pending", permission: p.permission, justification: p.justification, surface: p.surface, diffLines: p.diffLines } });
           flush();
         }
       } else if (event.eventType === "tool.approval.decided") {
@@ -1844,105 +1844,6 @@ function FailureBlock({ code, message: rawMessage, onRetry }: { readonly code: s
       <div className="retry-card-actions">
         {code && <span className="failure-code">{code}</span>}
         {onRetry && <button type="button" className="failure-retry" onClick={onRetry}>Retry</button>}
-      </div>
-    </div>
-  );
-}
-
-/** The approval sentence. A harness CLI's request carries no justification, so name the tool instead. */
-function approvalSentence(entry: ToolEntry): string {
-  const why = entry.approval?.justification;
-  if (typeof why === "string" && why.trim()) return `Allow this operation with ${entry.approval?.permission} permissions: ${why}.`;
-  return `Allow ${entry.tool} with ${entry.approval?.permission} permissions.`;
-}
-
-/** Approval bar: docked where the composer normally sits (reference `11-approval-pending`: the
- *  approval card sits at the bottom of the chat pane, composer hidden underneath it) — exact
- *  strings/buttons/keyboard behavior: Enter = allow once, Escape = reject (characterization's
- *  stated keyboard behavior). */
-export function ApprovalBar({ entry, onDecide }: { readonly entry: ToolEntry; readonly onDecide: (approved: boolean) => void }) {
-  const ref = useRef<HTMLDivElement>(null);
-  // Plan T03 step 3: an in-flight guard covering the `resolveContinuation` await. Without it a fast
-  // double-activation (or Enter followed by a click) can resolve the same continuation twice. State
-  // lives here, in the bar, which is safe because this component mounts once per pending approval and
-  // is not remounted while the request is in flight — see the plan's redesign_trigger.
-  const [deciding, setDeciding] = useState(false);
-  const [expanded, setExpanded] = useState(false);
-  useEffect(() => {
-    ref.current?.focus();
-  }, []);
-  const decide = useCallback(
-    (approved: boolean) => {
-      if (deciding) return;
-      setDeciding(true);
-      // No `finally` reset: the bar unmounts once the continuation resolves (a new `entry` replaces
-      // it), and resetting on completion would briefly re-enable the buttons in the window between
-      // resolution and unmount — exactly the double-submit window this guard exists to close. If the
-      // decision fails the bar stays disabled, which is the safe direction: the user can still reload.
-      onDecide(approved);
-    },
-    [deciding, onDecide],
-  );
-  // Long plain-text justifications get a one-line summary plus a disclosure; a structured `surface`
-  // is exempt because the shared surface renderer paints structured content that must never be clipped or collapsed.
-  const structured = entry.approval?.surface !== undefined;
-  const summary = summarizeApproval(approvalSentence(entry));
-  const showDisclosure = approvalNeedsDisclosure(summary, structured);
-  return (
-    <div
-      className="approval-card surface-consequential"
-      data-approval-panel
-      tabIndex={-1}
-      ref={ref}
-      onKeyDown={(e) => {
-        // Keyboard stays available, but must respect the same guard as the buttons — otherwise Enter
-        // is a second way in to the double-submit the buttons already refuse.
-        if (deciding) return;
-        if (e.key === "Enter") {
-          e.preventDefault();
-          decide(true);
-        } else if (e.key === "Escape") {
-          e.preventDefault();
-          decide(false);
-        }
-      }}
-    >
-      <div className="approval-header">
-        <span className="approval-dot" aria-hidden="true" />
-        <span className="approval-waiting">{deciding ? "Sending your decision…" : "Waiting for approval"}</span>
-      </div>
-      <div role="group" aria-label="Approval details" className="approval-details">
-        {entry.approval?.surface ? (
-          <SharedSurface surface={entry.approval.surface} />
-        ) : showDisclosure ? (
-          <>
-            {expanded ? (
-              <pre className="approval-full-text">{approvalSentence(entry)}</pre>
-            ) : (
-              <span className="approval-summary-line" title={approvalSentence(entry)}>
-                {summary.line}
-              </span>
-            )}
-            <button
-              type="button"
-              className="approval-disclosure"
-              aria-expanded={expanded}
-              onClick={() => setExpanded((v) => !v)}
-            >
-              {expanded ? "Show less" : "Show full request"}
-            </button>
-          </>
-        ) : (
-          <>{approvalSentence(entry)}</>
-        )}
-      </div>
-      <div className="approval-actions">
-        <button type="button" className="approval-btn approval-reject" disabled={deciding} onClick={() => decide(false)}>
-          Reject
-        </button>
-        <button type="button" className="approval-btn approval-allow" disabled={deciding} onClick={() => decide(true)}>
-          Allow once
-        </button>
       </div>
     </div>
   );
@@ -5903,6 +5804,7 @@ function AppShell() {
       steps={showHero ? 0 : toolEntries.length + 1}
       elapsedSeconds={showHero ? 0 : elapsedSeconds}
       approvalsPending={!showHero && pendingApproval ? 1 : 0}
+      {...(!showHero && boundRow?.context ? { context: boundRow.context } : {})}
       {...(showHero ? {} : { workspaceTitle: currentWorkspace?.title || currentWorkspace?.id || "" })}
       {...(!showHero && currentWorkspace?.root ? { workspaceRoot: currentWorkspace.root } : {})}
       posture={postureOfCurrent}

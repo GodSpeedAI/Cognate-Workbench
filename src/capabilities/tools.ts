@@ -12,6 +12,7 @@
 // `agent.coding`'s `ctx.invoke`, which already records the call and its result as a
 // `run.invocation` event — a second progress channel would just duplicate that.
 export { PathEscapeError } from "@godspeedai/cognate-execution";
+import { lineDiff } from "../lineDiff.ts";
 import type { ExecInput, ExecResult, ReadInput, ReadResult, ResolveInput, ResolveResult, WriteInput } from "@godspeedai/cognate-execution";
 import type { CapabilityLease, Component, HandlerContext, SemanticRef } from "@godspeedai/cognate-kernel-api";
 
@@ -78,31 +79,6 @@ function countOccurrences(haystack: string, needle: string): number {
     index = found + needle.length;
   }
   return count;
-}
-
-/** Common-prefix/suffix line diff: everything before the first differing line and after the last
- *  differing line is shown as context (` `); the differing middle is shown as removed (`-`) old
- *  lines followed by added (`+`) new lines. */
-function diffLines(oldText: string, newText: string): { readonly diffLines: readonly string[]; readonly additions: number; readonly deletions: number } {
-  const oldLines = oldText.split("\n");
-  const newLines = newText.split("\n");
-  let prefix = 0;
-  while (prefix < oldLines.length && prefix < newLines.length && oldLines[prefix] === newLines[prefix]) prefix++;
-  let oldSuffix = oldLines.length;
-  let newSuffix = newLines.length;
-  while (oldSuffix > prefix && newSuffix > prefix && oldLines[oldSuffix - 1] === newLines[newSuffix - 1]) {
-    oldSuffix--;
-    newSuffix--;
-  }
-  const removed = oldLines.slice(prefix, oldSuffix);
-  const added = newLines.slice(prefix, newSuffix);
-  const lines: string[] = [
-    ...oldLines.slice(0, prefix).map((l) => ` ${l}`),
-    ...removed.map((l) => `-${l}`),
-    ...added.map((l) => `+${l}`),
-    ...oldLines.slice(oldSuffix).map((l) => ` ${l}`),
-  ];
-  return { diffLines: lines, additions: added.length, deletions: removed.length };
 }
 
 // -- tool.bash ---------------------------------------------------------------------------------
@@ -201,7 +177,7 @@ export function toolCapabilitiesComponent(semanticRef?: SemanticRef): Component 
           ? current.split(input.old_string).join(input.new_string)
           : current.replace(input.old_string, input.new_string);
         await delegate<WriteInput, unknown>(dep.write!, { worldId, path, content: next }, ctx);
-        const diff = diffLines(current, next);
+        const diff = lineDiff(current, next);
         return { file_path: input.file_path, replacements: input.replace_all ? occurrences : 1, ...diff };
       });
 

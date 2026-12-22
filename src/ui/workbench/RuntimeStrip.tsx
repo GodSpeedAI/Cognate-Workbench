@@ -4,6 +4,8 @@
  */
 
 export interface RuntimeStripProps {
+  /** Context window use as the model or agent reports it. */
+  readonly context?: { readonly used: number; readonly size: number };
   readonly state: "idle" | "running" | "waiting" | "review";
   readonly taskTitle?: string;
   readonly elapsedSeconds?: number;
@@ -80,6 +82,7 @@ export function RuntimeStrip({
   budget,
   concurrency,
   approvalsPending,
+  context,
   compact,
 }: RuntimeStripProps) {
   return (
@@ -104,6 +107,15 @@ export function RuntimeStrip({
 
       {steps !== undefined && (
         <span className="wb-runtimeStrip-field">{steps} {steps === 1 ? "step" : "steps"}</span>
+      )}
+
+      {context && (
+        <span
+          className={`wb-runtimeStrip-field${context.used / context.size >= 0.8 ? " wb-context-high" : ""}`}
+          title={`${context.used.toLocaleString("en-US")} of ${context.size.toLocaleString("en-US")} tokens of the model's context window are in use`}
+        >
+          context {Math.min(100, Math.round((context.used / context.size) * 100))}%
+        </span>
       )}
 
       {tokens !== undefined && (

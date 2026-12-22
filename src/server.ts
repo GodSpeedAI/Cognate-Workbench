@@ -769,6 +769,7 @@ export const ESTABLISHING_PRODUCERS: Readonly<Record<string, readonly string[]>>
   "plugin.uninstalled": ["agent.config"],
   // The harness agent's own CLI session id, which the next turn resumes from.
   "harness.session.recorded": ["agent.harness"],
+  "harness.context.reported": ["agent.harness"],
   // Plan mode. Four explicit rows, never a wildcard: the coding agent may record its own planning state, and nothing
   // else in the Workbench may establish these.
   "plan.mode.changed": ["agent.coding"],
@@ -1001,7 +1002,7 @@ export const PROJECTION_REGISTRY: readonly { readonly projection: Projection; re
   ], { policyDigest: establishingPolicyDigest() }), public: true },
   // #226: the handed-off run's `run.started` plus the delegate-first admission event establish this fold.
   { projection: withEstablishmentAuthority(sessionAssignmentBindingsProjection, ["run.started", "session.assignment.bound"], { policyDigest: establishingPolicyDigest() }), public: true },
-  { projection: withEstablishmentAuthority(sessionHarnessBindingsProjection, ["session.harness.bound", "harness.session.recorded"]), public: true },
+  { projection: withEstablishmentAuthority(sessionHarnessBindingsProjection, ["session.harness.bound", "harness.session.recorded", "harness.context.reported"]), public: true },
   { projection: withEstablishmentAuthority(taskCheckoutBindingsProjection, ["workbench.checkout.bound", "workbench.checkout.removed"]), public: true },
   { projection: withEstablishmentAuthority(plansProjection, ["plan.mode.changed", "plan.review.requested", "plan.review.decided", "plan.todos.updated"]), public: true },
   { projection: subagentsProjection, public: true },

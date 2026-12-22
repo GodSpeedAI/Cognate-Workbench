@@ -39,21 +39,25 @@ function nativeArgs(category: ToolCategory | undefined, args: Record<string, unk
     const path = s(args.file_path) || s(args.path) || s(args.notebook_path);
     if (path) out.file_path = path;
   }
-  if (category === "bash" && !s(args.command)) out.command = s(args.cmd) || s(args.description) || harnessTool;
+  if (category === "bash" && !s(args.command)) out.command = s(args.cmd);
   return out;
 }
 
 function diffLines(diff: string): string[] {
-  return diff.split("\n").filter((l) => !l.startsWith("--- ") && !l.startsWith("+++ ") && !l.startsWith("@@")).map((l) => (/^[+-]/.test(l) ? l : ` ${l}`));
+  // File headers come in pairs directly before a hunk; a removed "-- x" line must stay in the diff.
+  const lines = diff.split("\n");
+  return lines
+    .filter((l, i) => !l.startsWith("@@") && !(l.startsWith("--- ") && lines[i + 1]?.startsWith("+++ ")) && !(l.startsWith("+++ ") && lines[i - 1]?.startsWith("--- ")))
+    .map((l) => (/^[+\- ]/.test(l) ? l : ` ${l}`));
 }
 
 function nativeResult(category: ToolCategory | undefined, args: Record<string, unknown>, ev: Extract<HarnessEvent, { kind: "tool.completed" }>): Json {
-  const file = typeof args.file_path === "string" ? args.file_path : "";
+  const file = typeof args.file_path === "string" && args.file_path ? args.file_path : (/^\+\+\+ (.+)$/m.exec(ev.diff ?? "")?.[1] ?? "");
   if (category === "edit") {
     const lines = ev.diff ? diffLines(ev.diff) : [];
     return { file_path: file, replacements: 1, diffLines: lines, additions: lines.filter((l) => l.startsWith("+")).length, deletions: lines.filter((l) => l.startsWith("-")).length, summary: ev.result } as unknown as Json;
   }
-  if (category === "bash") return { command: String(args.command ?? ""), exitCode: 0, stdout: ev.result, stderr: "", timedOut: false } as unknown as Json;
+  if (category === "bash") return { command: String(args.command ?? ""), exitCode: ev.exitCode ?? null, stdout: ev.result, stderr: "", timedOut: false } as unknown as Json;
   if (category === "read") return { file_path: file, content: ev.result } as unknown as Json;
   return { summary: ev.result } as unknown as Json;
 }
@@ -121,6 +125,9 @@ export const agentHarnessAgent: AgentDefinition = {
           case "approval":
             approvals.push(ev);
             break;
+          case "context":
+            await ctx.emit("harness.context.reported", { sessionId, harnessId: binding.harnessId, used: ev.used, size: ev.size } as unknown as Json);
+            break;
           case "status":
             break;
         }
@@ -133,7 +140,7 @@ export const agentHarnessAgent: AgentDefinition = {
             started.set(a.toolCallId, { category: a.category, args: nativeArgs(a.category, a.args, a.tool), name: a.tool });
             await ctx.emit("tool.call.started", { sessionId, toolCallId: a.toolCallId, tool: a.category ?? a.tool, args: started.get(a.toolCallId)!.args } as unknown as Json);
           }
-          await ctx.emit("tool.approval.requested", { sessionId, toolCallId: a.toolCallId, tool: a.category ?? a.tool, permission: a.permission, justification: a.justification } as unknown as Json);
+          await ctx.emit("tool.approval.requested", { sessionId, toolCallId: a.toolCallId, tool: a.category ?? a.tool, permission: a.permission, justification: a.justification, args: nativeArgs(a.category, a.args, a.tool), ...(a.diff ? { diffLines: diffLines(a.diff) } : {}) } as unknown as Json);
           const decision = (await ctx.waitFor(`approve:${a.requestId}`, {
             type: "tool-approval",
             condition: { kind: "human_approval" },

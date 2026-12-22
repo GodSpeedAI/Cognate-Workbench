@@ -27,6 +27,7 @@ export interface ComposerBarProps {
   readonly steps: number;
   readonly elapsedSeconds: number;
   readonly approvalsPending: number;
+  readonly context?: { readonly used: number; readonly size: number };
   /** What "this" means right now, and why (fixed precedence; see `workbench/focus.ts`). */
   readonly referent?: { readonly ref: FocusRef; readonly level: AttentionLevel };
   readonly onClearFocus: () => void;
@@ -160,7 +161,7 @@ function TaskChip({
   );
 }
 
-export function ComposerBar({ workspaceId, sessionId, taskId, onTaskChange, bindError, onOpenWorkbench, state, steps, elapsedSeconds, approvalsPending, referent, onClearFocus, workspaceTitle, workspaceRoot, posture, agentChip, agentNotice, assignmentChip }: ComposerBarProps) {
+export function ComposerBar({ workspaceId, sessionId, taskId, onTaskChange, bindError, onOpenWorkbench, state, steps, elapsedSeconds, approvalsPending, context, referent, onClearFocus, workspaceTitle, workspaceRoot, posture, agentChip, agentNotice, assignmentChip }: ComposerBarProps) {
   const tasks = useBindableTasks(workspaceId, sessionId);
   const bound = tasks.find((t) => t.id === taskId);
   const usage = useWbRow<UsageRow>(`usage/${taskId ?? `session:${sessionId ?? "none"}`}`);
@@ -206,6 +207,7 @@ export function ComposerBar({ workspaceId, sessionId, taskId, onTaskChange, bind
           {...(hasUsage ? { tokens: econ.totalTokens, ...(econ.costUsd !== undefined ? { costUsd: econ.costUsd } : {}), provenance: provenanceLine(econ), concurrency: econ.peakConcurrency } : {})}
           {...(budget && hasUsage ? { budget: budget.level } : {})}
           {...(approvalsPending > 0 ? { approvalsPending } : {})}
+          {...(context ? { context } : {})}
         />
       </div>
       {agentNotice}
