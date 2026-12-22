@@ -183,6 +183,68 @@ describe("E2E late results", () => {
     });
   }, 120_000);
 
+  test("a message sent while the session is being made goes to it, and only to it", async () => {
+    await withTempHome(async (home) => {
+      const model = await bootAimock();
+      const { app, client } = await bootApp(home);
+      const browser = await chromium.launch();
+      const dir = await mkdtemp(join(tmpdir(), "cognate-new-send-"));
+      try {
+        await seed(client, home, model.port);
+        await inv(client, "workspace.select", { path: dir });
+        await inv(client, "onboarding.dismiss", { step: "notice" });
+        await inv(client, "onboarding.dismiss", { step: "apikey" });
+        const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+        await page.goto(app.url);
+        const composer = page.getByRole("textbox", { name: /Message or run a task/i });
+        await composer.waitFor();
+        await waitUntil("composer usable", async () => (await composer.isEnabled()) || undefined);
+        const sidebar = page.getByRole("complementary", { name: "Sidebar" });
+        const carrying = async (text: string) => (await aimockChatRequests(model.port)).map((r) => JSON.stringify(r.body.messages)).filter((r) => r.includes(text));
+        const answered = () => page.getByText("Here is what I found").first().waitFor();
+        const create = async () => {
+          const creating = await hold(page, "session.create");
+          await composer.fill("/new");
+          await composer.press("Enter");
+          await creating.arrived();
+          return creating;
+        };
+
+        await composer.fill("[[scenario:plain]] aye");
+        await composer.press("Enter");
+        await answered();
+        const creating = await create();
+        await composer.fill("[[scenario:plain]] bee");
+        await composer.press("Enter");
+        await waitUntil("box emptied", async () => (await composer.inputValue()) === "" || undefined);
+        await creating.release();
+        await answered();
+        await waitUntil("sent", async () => (await carrying("] bee")).length > 0 || undefined);
+        expect((await carrying("] bee")).every((row) => !row.includes("] aye"))).toBe(true);
+        // Once: no request has it twice.
+        expect((await carrying("] bee")).every((row) => row.split("] bee").length === 2)).toBe(true);
+        expect(await page.getByText("[[scenario:plain]] bee", { exact: true }).locator("visible=true").count()).toBeGreaterThan(0);
+        await sidebar.getByText("[[scenario:plain]] aye").click();
+        await answered();
+        expect(await page.locator(".messages").getByText("[[scenario:plain]] bee").count()).toBe(0);
+
+        // Where no session comes of it, the words are not sent anywhere.
+        const refused = await create();
+        await composer.fill("[[scenario:plain]] sea");
+        await composer.press("Enter");
+        await refused.refuse();
+        await waitUntil("words returned", async () => (await composer.inputValue()) === "[[scenario:plain]] sea" || undefined);
+        expect(await carrying("] sea")).toEqual([]);
+      } finally {
+        await browser.close();
+        await client.close();
+        await app.stop();
+        await model.stop();
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+  }, 120_000);
+
   test("a follow-up waits for the session it was written in", async () => {
     await withTempHome(async (home) => {
       const model = await bootAimock();

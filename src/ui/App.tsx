@@ -179,7 +179,7 @@ import { ResizeHandle, clampWidth } from "./shell/ResizeHandle.tsx";
 import { MenuSelect } from "./shell/MenuSelect.tsx";
 import { MainHeader, type CenterView } from "./shell/MainHeader.tsx";
 import { ComposerAssistContext, useComposerAssist, type ComposerAssistValue, type Prepared } from "./composer/ComposerAssist.tsx";
-import { useArrivingDraft } from "./composer/drafts.ts";
+import { useArrivingDraft, type Draft } from "./composer/drafts.ts";
 import { FileSearch } from "./composer/FileSearch.tsx";
 import { CommandPalette, type PaletteItem } from "./shell/CommandPalette.tsx";
 import { Kbd, chordLabel, isApplePlatform } from "./shell/Kbd.tsx";
@@ -2513,7 +2513,7 @@ export function WhyDetailPanel({
 
 // Text belongs to the session across the three composer placements. Keep it in
 // memory and subscribe only the composer, so typing does not redraw the shell.
-function composerText() {
+function composerText(): Draft & { readonly subscribe: (notify: () => void) => () => void } {
   let value = "";
   const listeners = new Set<() => void>();
   return {
@@ -5074,7 +5074,17 @@ function AppShell() {
         const installed = harnessList.harnesses ?? (await client.invoke("agent.harness.list", {} as never).then((r) => (r as unknown as { harnesses: typeof harnessList.harnesses }).harnesses, () => undefined));
         if (!installed) return setAgentBindError("The installed agents could not be looked up, so your last agent was not selected. Choose one below, or start another session to try again.");
         const agent = lastAgentChoice(sessions, harnessBindings, workspaceId, installed);
-        if (agent.harnessId) await client.invoke("session.harness.bind", { sessionId, ...agent } as never).catch((e) => setAgentBindError(capabilityErrorMessage(e)));
+        if (!agent.harnessId) return;
+        try {
+          await client.invoke("session.harness.bind", { sessionId, ...agent } as never);
+        } catch (e) {
+          return setAgentBindError(capabilityErrorMessage(e));
+        }
+        // A message can be waiting for this session: it must not run before the binding reaches this page.
+        const change = { sessionId, choice: agent, done: Promise.resolve(true) };
+        agentChangeRef.current = change;
+        setAgentChange(change);
+        window.setTimeout(() => setAgentChange((c) => (c === change ? undefined : c)), 1000);
       };
       // Words typed from here on are meant for the new session.
       const arrive = arriving.begin(textDraftRef.current);
@@ -5086,8 +5096,10 @@ function AppShell() {
           if (!harnessBindings.has(emptyDraft.id)) await bindLastAgent(emptyDraft.id);
           arrive(draftFor(emptyDraft.id));
           await openSession(emptyDraft.id);
+          arrive.opened(emptyDraft.id);
         } finally {
           arrive();
+          arrive.opened();
         }
         return;
       }
@@ -5112,11 +5124,13 @@ function AppShell() {
         setFocusSelection(undefined);
         rememberSession(workspaceId, result.sessionId);
         setComposerFocusToken((token) => token + 1);
+        arrive.opened(result.sessionId);
       } catch (e) {
         // Visible, actionable failure (never console-only); the + button retries.
         setNewSessionError(errorText(e));
       } finally {
         arrive();
+        arrive.opened();
         setNewSessionPending(false);
       }
     },
@@ -5523,6 +5537,15 @@ function AppShell() {
     },
     [activeRunId, activeSessionId, client, send, messageWithFocus],
   );
+  /** Send from the draft of a session still being made: it waits for that session, and goes nowhere else. */
+  const sendWhenOpen = useCallback((draft: ReturnType<typeof composerText>, message: string) => {
+    void draft.destination?.then((sessionId) => {
+      // No session came of it: the words go back in the box, unsent.
+      if (sessionId === undefined) return draft.set([message, draft.get()].filter(Boolean).join("\n"));
+      queuedRef.current = enqueue(queuedRef.current, { id: crypto.randomUUID(), text: message, createdAt: Date.now(), sessionId });
+      setQueuedMessages(queuedRef.current);
+    });
+  }, []);
   const cancelQueued = useCallback((id: string) => {
     queuedRef.current = remove(queuedRef.current, id);
     setQueuedMessages(queuedRef.current);
@@ -5704,6 +5727,9 @@ function AppShell() {
   const textDraft = arriving.shown(draftFor(activeSessionId ?? `new:${currentWorkspaceId ?? ""}`));
   const textDraftRef = useRef(textDraft);
   textDraftRef.current = textDraft;
+  // Bound at the time of sending, so a message that takes a moment to prepare keeps the same destination.
+  const composerSend = textDraft.destination ? (message: string) => sendWhenOpen(textDraft, message) : send;
+  const composerBusySubmit = textDraft.destination ? (message: string) => sendWhenOpen(textDraft, message) : busySubmit;
   const discussSource = (text: string) => {
     textDraft.set([textDraft.get(), text].filter(Boolean).join("\n"));
     setComposerFocusToken(n => n + 1);
@@ -5939,7 +5965,7 @@ function AppShell() {
       modelLabel={modelLabel}
       {...(modelPicker ? { modelControl: modelPicker } : {})}
       planMode={Boolean(planState?.on)}
-      onSend={send}
+      onSend={composerSend}
       onStop={stop}
       onTogglePlanMode={togglePlanMode}
       turns={sessionTurns}
@@ -5947,7 +5973,7 @@ function AppShell() {
       accessMode={effectiveAccessMode}
       onAccessModeChange={changeAccessMode}
       sendBehavior={settings.sendBehavior}
-      onBusySubmit={busySubmit}
+      onBusySubmit={composerBusySubmit}
       queued={queuedMessages.filter((m) => m.sessionId === (activeSessionId ?? ""))}
       onCancelQueued={cancelQueued}
       onSteerQueued={steerQueued}
@@ -6513,7 +6539,7 @@ function AppShell() {
             modelLabel={modelLabel}
             {...(modelPicker ? { modelControl: modelPicker } : {})}
             noModelNotice={modelConfig || selectedCli ? undefined : hasCli ? <p className="cli-hint">Choose a model below to browse installed agents or connect a provider.</p> : <ConnectModelNotice onConnect={() => openSettings("models", { edit: false })} />}
-            onSend={send}
+            onSend={composerSend}
             accessMode={effectiveAccessMode}
             onAccessModeChange={changeAccessMode}
             sendBehavior={settings.sendBehavior}
