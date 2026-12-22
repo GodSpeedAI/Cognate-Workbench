@@ -919,6 +919,7 @@ input:focus-visible {
 }
 .composer-queued {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   margin: 8px 12px 0;
@@ -934,6 +935,11 @@ input:focus-visible {
   white-space: nowrap;
   font-size: 12px;
   color: var(--cg-fg-muted, #6b7280);
+}
+.composer-queued-held {
+  flex-basis: 100%;
+  font-size: 12px;
+  color: var(--cg-fg, #111827);
 }
 /* Queued follow-ups (plan T04): one row per parked message, each with its own Steer / Remove so a
    message can be pulled out of the queue or pushed into the running turn without touching the rest.

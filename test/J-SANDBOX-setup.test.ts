@@ -346,3 +346,13 @@ test("a folder asked for as read only is refused by a server that runs agents wi
   expect(rows.filter((row) => row.key.includes("record/"))).toEqual([]);
   await operator("workspace.select", { path: project });
 }, 60_000);
+
+test("patch status: the whole changelog entry is judged, not its first line", () => {
+  const state = (entry: string) => cveState("0.11.1", `bubblewrap (0.11.1-2) unstable; urgency=medium\n\n${entry}\n\n -- Someone <s@example.org>  Mon, 01 Jan 2026 00:00:00 +0000\n`);
+  expect(state("  * Fix CVE-2026-87766\n    only partially; full fix postponed")).toBe("unconfirmed");
+  expect(state("  * Fix CVE-2026-87766\n\n    Not yet complete.")).toBe("unconfirmed");
+  expect(state("  * Fix CVE-2026-87766\n    - reverted again")).toBe("dropped-by-distro");
+  expect(state("  * SECURITY UPDATE: sandbox escape\n    - CVE-2026-87766")).toBe("unconfirmed");
+  expect(state("  * Backport the fix for\n    CVE-2026-87766 (Closes: #112233)")).toBe("patched-by-distro");
+  expect(state("  * Fix CVE-2026-87766.\n  * Refresh patches.")).toBe("patched-by-distro");
+});

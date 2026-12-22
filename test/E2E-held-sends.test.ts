@@ -1,0 +1,159 @@
+// While it is not known what agents may do, or a conversation that was read only meets a server that runs agents
+// without a sandbox, no way of sending reaches the model: the message waits, and says why.
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, test } from "bun:test";
+import { chromium, type Page } from "playwright-core";
+import { createClient } from "@godspeedai/cognate-client";
+import { connectTransport, devToken } from "@godspeedai/cognate-protocol-connect-bun";
+import { createRemoteRuntimeService } from "@godspeedai/cognate-protocol-connect";
+import { LOCAL_OPERATOR, startServer, type AppServer, type ServerOptions } from "../src/server.ts";
+import { approvedGateG3, GATE_G3_INSTRUCTION, standInHandoffSource } from "./handoff-fixture.ts";
+import { shotsDir } from "./support/shots.ts";
+
+/** A model that answers when told to, or refuses the turn. Every request it is sent is kept. */
+function controlledModel() {
+  const sent: string[] = [];
+  let gate = Promise.resolve();
+  let release = () => {};
+  let refuse = false;
+  const server = Bun.serve({
+    port: 0,
+    idleTimeout: 0,
+    async fetch(request) {
+      if (request.method !== "POST") return Response.json({ data: [{ id: "scripted" }] });
+      const messages = ((await request.json()) as { messages: Array<{ role: string; content: unknown }> }).messages;
+      sent.push(JSON.stringify(messages.filter((m) => m.role === "user").at(-1)?.content));
+      await gate;
+      if (refuse) return Response.json({ error: { message: "refused by the test model" } }, { status: 400 });
+      const chunk = (delta: unknown, finish: string | null) => `data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
+      return new Response(`${chunk({ content: "Done." }, null)}${chunk({}, "stop")}data: [DONE]\n\n`, { headers: { "content-type": "text/event-stream" } });
+    },
+  });
+  return {
+    baseURL: `http://127.0.0.1:${server.port}/v1`,
+    sentContaining: (text: string) => sent.filter((content) => content.includes(text)).length,
+    hold: () => { gate = new Promise((done) => (release = done)); },
+    release: () => release(),
+    refuse: (value: boolean) => { refuse = value; },
+    stop: () => server.stop(true),
+  };
+}
+
+const until = async (what: string, condition: () => boolean | Promise<boolean>) => {
+  for (const end = Date.now() + 45_000; !(await condition()); await Bun.sleep(200)) if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+};
+
+async function withApp(options: Partial<ServerOptions>, run: (context: { page: Page; model: ReturnType<typeof controlledModel>; restart: (next: Partial<ServerOptions>) => Promise<void>; answers: (on: boolean) => void }) => Promise<void>) {
+  const root = await mkdtemp(join(tmpdir(), "wb-held-"));
+  const project = join(root, "project");
+  const home = join(root, "data");
+  const model = controlledModel();
+  let app: AppServer | undefined;
+  let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
+  try {
+    await mkdir(project);
+    app = await startServer({ devAuth: true, port: 0, home, ...options });
+    const port = Number(new URL(app.url).port);
+    const client = createClient({ service: createRemoteRuntimeService(connectTransport(app.url), () => devToken(LOCAL_OPERATOR)), caller: LOCAL_OPERATOR });
+    await client.invoke("onboarding.dismiss", { step: "notice" });
+    await client.invoke("onboarding.dismiss", { step: "apikey" });
+    await client.invoke("model.configure", { providerId: "mock", baseURL: model.baseURL, protocol: "openai-compatible", model: "scripted", apiKey: "" });
+    await client.invoke("workspace.select", { path: project });
+    await client.close();
+    browser = await chromium.launch();
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    // A restart ends the browser's session; here the session outlives it, as behind a proxy that signs each request.
+    let answering = true;
+    await page.route("**/cognate.v1.RuntimeService/**", (route) =>
+      !answering && route.request().postData()?.includes("execution.containment.inspect")
+        ? route.abort()
+        : route.continue({ headers: { ...route.request().headers(), authorization: `Bearer ${devToken(LOCAL_OPERATOR)}` } }));
+    await page.goto(app.url);
+    await run({
+      page,
+      model,
+      restart: async (next) => { await app!.stop(); app = await startServer({ devAuth: true, port, home, ...next }); },
+      // Whether the page can learn what agents may do.
+      answers: (on) => { answering = on; },
+    });
+  } finally {
+    model.release();
+    await browser?.close();
+    await app?.stop();
+    model.stop();
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+const composerOf = (page: Page) => page.getByRole("textbox", { name: /Message or run a task/ });
+const type = async (page: Page, text: string) => {
+  await composerOf(page).fill(text);
+  await composerOf(page).press("Enter");
+};
+const queuedRows = (page: Page) => page.getByRole("list", { name: "Queued messages" }).getByRole("listitem");
+
+test("while the answer is unknown, a queued message is neither sent nor steered, and a hand-off waits", async () => {
+  await withApp({ handoffSource: standInHandoffSource([approvedGateG3()]) }, async ({ page, model, answers }) => {
+    model.hold();
+    await type(page, "first turn");
+    await until("the first request", () => model.sentContaining("first turn") === 1);
+    await type(page, "queued-words");
+    await queuedRows(page).first().waitFor();
+
+    // Opening the add-workspace dialog asks again, and this time there is no answer.
+    answers(false);
+    await page.getByRole("button", { name: "Add workspace" }).first().click();
+    await page.keyboard.press("Escape");
+    await page.getByText("Couldn't check what agents may do here.").waitFor();
+
+    await page.getByRole("button", { name: /Steer queued message 1/ }).click();
+    expect(await queuedRows(page).count()).toBe(1);
+    model.release();
+    await page.getByText("Done.").first().waitFor();
+    await Bun.sleep(1500);
+    expect(model.sentContaining("queued-words")).toBe(0);
+    expect(await queuedRows(page).count()).toBe(1);
+    await page.getByText("Held: checking what agents may do here.").waitFor();
+    expect(await composerOf(page).getAttribute("placeholder")).toBe("Couldn't check what agents may do here.");
+    await page.screenshot({ path: join(shotsDir("screenshots/containment"), "held-queue.png") });
+
+    await page.getByRole("button", { name: /^Assignment:/ }).click();
+    const handOff = page.getByRole("menuitem", { name: `Hand off ${GATE_G3_INSTRUCTION}` });
+    await handOff.waitFor();
+    expect(await handOff.isDisabled()).toBe(true);
+    await page.keyboard.press("Escape");
+
+    // Once the answer is back the message goes, once.
+    answers(true);
+    await page.getByRole("button", { name: "Check again" }).click();
+    await until("the queued message", () => model.sentContaining("queued-words") === 1);
+  });
+}, 150_000);
+
+test("retrying in a conversation that was read only sends nothing to a server without a sandbox", async () => {
+  await withApp({}, async ({ page, model, restart }) => {
+    model.refuse(true);
+    await type(page, "retry-words");
+    const retry = page.getByRole("button", { name: "Retry", exact: true }).last();
+    await retry.waitFor();
+    const before = model.sentContaining("retry-words");
+    model.refuse(false);
+
+    await restart({ executionPosture: "uncontained-local" });
+    // The page notices the new server; if its first question went unanswered, the person asks again.
+    await until("the new server's answer", async () => {
+      const again = page.getByRole("button", { name: "Check again" }).first();
+      if (await again.isVisible()) await again.click().catch(() => {});
+      return (await page.locator(".access-readonly").count()) === 0;
+    });
+    await retry.click();
+    await page.getByText(/Held: this conversation was read only/).waitFor();
+    await type(page, "typed-words");
+    await Bun.sleep(1500);
+    expect(model.sentContaining("retry-words")).toBe(before);
+    expect(model.sentContaining("typed-words")).toBe(0);
+    expect(await queuedRows(page).count()).toBe(2);
+  });
+}, 150_000);

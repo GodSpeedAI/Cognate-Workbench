@@ -60,6 +60,8 @@ export interface AssignmentChipProps {
   /** The conversation's run state: a hand-off waits for an idle conversation; a change refreshes the assignment. */
   readonly state: "idle" | "running" | "waiting";
   /** The conversation starts following the handed-off run; its message is the approved Brief's instruction. */
+  /** Why nothing may be started or resumed now, or nothing. */
+  readonly held?: () => string | undefined;
   readonly onHandedOff: (handed: { readonly sessionId: string; readonly runId: string; readonly instruction: string }) => void;
 }
 
@@ -76,7 +78,7 @@ const ceiling = (limit: number | "unknown"): string => (limit === "unknown" ? "u
 const budgetLine = (entry: BudgetEntry, spent: number | "unknown" | undefined): string =>
   `${entry.currency}: ${spent ?? 0} of ${ceiling(entry.limit)} ${entry.unit}`;
 
-export function AssignmentChip({ sessionId, mode, preset, state, onHandedOff }: AssignmentChipProps) {
+export function AssignmentChip({ sessionId, mode, preset, state, onHandedOff, held }: AssignmentChipProps) {
   const client = useCognate();
   const rows = useProjection("session-assignment-bindings");
   const binding = useMemo(
@@ -189,7 +191,9 @@ export function AssignmentChip({ sessionId, mode, preset, state, onHandedOff }: 
       setBusy(false);
     }
   };
+  const blocked = held?.();
   const handOff = async (candidate: Candidate) => {
+    if (held?.()) return;
     setBusy(true);
     setError(undefined);
     try {
@@ -250,7 +254,7 @@ export function AssignmentChip({ sessionId, mode, preset, state, onHandedOff }: 
               <button
                 type="button"
                 role="menuitem"
-                disabled={busy || view?.status !== "interrupted"}
+                disabled={busy || blocked !== undefined || view?.status !== "interrupted"}
                 onClick={() => void control("assignment.resume", { runId: binding.runId ?? "", token: crypto.randomUUID() })}
               >
                 <span className="ctx-menu-check" />
@@ -279,7 +283,7 @@ export function AssignmentChip({ sessionId, mode, preset, state, onHandedOff }: 
                   key={candidate.id}
                   type="button"
                   role="menuitem"
-                  disabled={busy || state !== "idle"}
+                  disabled={busy || blocked !== undefined || state !== "idle"}
                   aria-label={`Hand off ${candidate.assignment.brief.instruction}`}
                   onClick={() => void handOff(candidate)}
                 >
@@ -293,6 +297,7 @@ export function AssignmentChip({ sessionId, mode, preset, state, onHandedOff }: 
               ))}
             </>
           )}
+          {blocked && <p className="ctx-menu-empty" role="status">{blocked}</p>}
           {error && (
             <p className="ctx-menu-empty" role="alert">
               {error}

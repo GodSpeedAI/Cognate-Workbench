@@ -30,7 +30,7 @@ Workbench looks only in `/usr/bin`, `/usr/local/bin` and `~/.local/bin` (never `
 trust it, it runs only a program that is root's, in folders only root can change. Any other (such as
 one in `~/.local/bin`) is shown by path and digest, and is run and checked after you trust it. A
 program inside a folder agents can use is never offered. A distro package older than 0.12.0 counts
-as fixed only when its newest changelog line about the CVE is a plain statement of the fix, such as
+as fixed only when its newest changelog entry about the CVE, continuation lines included, is nothing but a statement of the fix, such as
 "Fix CVE-2026-87766" or "Backport the fix for CVE-2026-87766". Any other wording counts as not fixed. When the program is missing, too old, had
 its fix dropped, or user namespaces are blocked, the dialog shows the commands for this Linux
 distribution; run them yourself and choose **Check again**. See

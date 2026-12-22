@@ -127,14 +127,30 @@ const SAYS_FIXED = [
   /^CVE: (?:fixed|patched|resolved)$/i,
 ];
 
-/** The newest changelog line naming the CVE decides. A version counts by comparison with the fixed one, a package by a
- *  line from the closed list above; any other wording is not a fix. */
+/** The newest changelog entry naming the CVE, on one line: its `*` line and everything under it, up to the next entry
+ *  or the signature. */
+function entryNaming(changelog: string): string | undefined {
+  const lines = changelog.split("\n");
+  const named = lines.findIndex((l) => l.includes(CVE));
+  if (named < 0) return undefined;
+  const starts = (l: string) => /^ {0,2}\*/.test(l);
+  const ends = (l: string) => starts(l) || /^ ?--|^\S|^\s*\[.*\]\s*$/.test(l);
+  let from = named;
+  while (from > 0 && !starts(lines[from]!) && !ends(lines[from - 1]!)) from--;
+  if (!starts(lines[from]!) && from > 0 && starts(lines[from - 1]!)) from--;
+  let to = from + 1;
+  while (to < lines.length && !ends(lines[to]!)) to++;
+  return lines.slice(from, to).join(" ").replace(/\s+/g, " ").trim().replace(/^[*+-] ?/, "");
+}
+
+/** The newest changelog entry naming the CVE decides. A version counts by comparison with the fixed one, a package by an
+ *  entry that is nothing but a statement from the closed list above; any other wording is not a fix. */
 export function cveState(version: string, changelog: string): CveState {
   if (atLeast(version, FIXED_UPSTREAM)) return "fixed-upstream";
-  const line = changelog.split("\n").find((l) => l.includes(CVE));
-  if (!line) return "unpatched";
-  if (/\b(drop|dropped|revert|reverted)\b/i.test(line)) return "dropped-by-distro";
-  const statement = line.replace(/^\s*[*+-]\s*/, "").replace(/\s*\((?:Closes|LP): #[0-9#, ]+\)/gi, "").replace(/\.?\s*$/, "").replace(CVE, "CVE");
+  const entry = entryNaming(changelog);
+  if (entry === undefined) return "unpatched";
+  if (/\b(drop|dropped|revert|reverted)\b/i.test(entry)) return "dropped-by-distro";
+  const statement = entry.replace(/\s*\((?:Closes|LP): #[0-9#, ]+\)/gi, "").replace(/\.?\s*$/, "").replace(CVE, "CVE");
   return SAYS_FIXED.some((form) => form.test(statement)) ? "patched-by-distro" : "unconfirmed";
 }
 

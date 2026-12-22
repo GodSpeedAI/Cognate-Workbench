@@ -19,6 +19,8 @@ export interface QueuedMessage {
   readonly id: string;
   readonly text: string;
   readonly createdAt: number;
+  /** The conversation it was written in, when it had one. */
+  readonly sessionId?: string;
 }
 
 /** How a steering message stands, as far as the durable log actually confirms. */
