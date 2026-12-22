@@ -81,7 +81,7 @@ describe("trying a failed step again", () => {
       const after = await waitForAssignment(app, "assign:c:s", () => true);
       expect(after).toMatchObject({ attempt: 2, runId: second.runId });
       const [status] = ((await invoke(app, "case.handoff.status", { handoffs: [{ caseId: "c", planItemId: "s" }] })) as { handoffs: Record<string, unknown>[] }).handoffs;
-      expect(status).toMatchObject({ state: "answered", runId: second.runId, follows: failed.runId });
+      expect(status).toMatchObject({ state: "answered", runId: second.runId, follows: failed.runId, attempt: 2, access: "Can change files and run commands" });
     });
   }, 60_000);
 });

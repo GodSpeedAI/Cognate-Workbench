@@ -32,6 +32,7 @@ export interface HandoffStatus extends HandoffRef {
   readonly follows?: string;
   /** Which try of the step this describes, counted from 1. */
   readonly attempt?: number;
+  readonly access?: string;
   /** Whether the sender may start it again. */
   readonly retry?: boolean;
   readonly answer?: string;
@@ -163,6 +164,7 @@ export async function handoffStatuses(options: CaseHandoffStatusOptions, tenant:
         ...(assignment.runId ? { runId: assignment.runId } : {}),
         ...(assignment.follows ? { follows: assignment.follows } : {}),
         attempt: assignment.attempt,
+        access: assignment.execution.tools.some((tool) => tool === "edit" || tool === "bash" || tool === "run_code") ? "Can change files and run commands" : "Can read, not change",
         ...((derived.state === "failed" || derived.state === "cancelled") && (assignment.status === "failed" || assignment.status === "cancelled") && !assignment.parentId && assignment.attempt < 3 ? { retry: true } : {}),
         workspace: workspaceName(assignment.workspaceId),
         ...(record?.startedAt ? { startedAt: record.startedAt } : {}),
