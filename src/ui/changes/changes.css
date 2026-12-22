@@ -1,0 +1,35 @@
+.ch { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; font-size: 12.5px; min-width: 0; }
+.ch-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.ch-branch { font-family: var(--cg-font-mono); font-weight: 600; overflow-wrap: anywhere; }
+.ch-muted { color: var(--cg-text-muted); margin: 0; overflow-wrap: anywhere; }
+.ch-spacer { flex: 1; }
+.ch-files { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.ch-file { display: flex; align-items: center; gap: 6px; border-radius: var(--cg-radius-sm); padding: 0 4px; }
+.ch-file:hover, .ch-file.open { background: var(--cg-hover); }
+.ch-open { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; padding: 6px 2px; cursor: pointer; }
+.ch-path { flex: 1; min-width: 0; overflow-wrap: anywhere; font-family: var(--cg-font-mono); font-size: 12px; }
+.ch-state { width: 1.2em; flex: none; text-align: center; font-family: var(--cg-font-mono); font-weight: 600; }
+.ch-state-added, .ch-state-untracked, .ch-add { color: var(--cg-success); }
+.ch-state-deleted, .ch-state-conflicted, .ch-del { color: var(--cg-danger); }
+.ch-counts { flex: none; font-family: var(--cg-font-mono); font-size: 11px; }
+.ch-diff { border: 1px solid var(--cg-border); border-radius: var(--cg-radius-sm); min-width: 0; }
+.ch-diff-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 6px 8px; border-bottom: 1px solid var(--cg-border); }
+.ch-rows { max-height: 45vh; overflow: auto; font-family: var(--cg-font-mono); font-size: 11.5px; line-height: 1.6; }
+.ch-rows .ch-hunk { padding: 0 8px; color: var(--cg-text-muted); background: var(--cg-hover); }
+.ch-line { width: 40px; flex: none; border: 0; background: transparent; color: var(--cg-text-faint); font: inherit; text-align: right; padding: 0 6px; cursor: pointer; }
+.ch-line:hover { color: var(--cg-text); text-decoration: underline; }
+.ch-rows .review-diff-row.ch-selected { box-shadow: inset 3px 0 0 var(--cg-accent); background: color-mix(in oklch, var(--cg-accent) 14%, transparent); }
+.ch-form { display: flex; flex-direction: column; gap: 6px; }
+.ch-form textarea, .ch-form input[type="text"] { width: 100%; box-sizing: border-box; font: inherit; color: var(--cg-text); background: var(--cg-surface); border: 1px solid var(--cg-border-strong); border-radius: var(--cg-radius-sm); padding: 6px 8px; resize: vertical; }
+.ch-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.ch-btn { padding: 5px 10px; border: 1px solid var(--cg-border-strong); border-radius: var(--cg-radius-sm); background: var(--cg-surface); color: var(--cg-text); font: inherit; cursor: pointer; }
+.ch-btn:disabled { opacity: 0.5; cursor: default; }
+.ch-primary { background: var(--cg-accent); border-color: var(--cg-accent); color: var(--cg-accent-contrast); }
+.ch-note { margin: 0; padding: 8px 10px; border: 1px solid var(--cg-border); border-radius: var(--cg-radius-sm); overflow-wrap: anywhere; }
+.ch-note.bad { background: var(--cg-danger-bg); border-color: var(--cg-danger); color: var(--cg-danger); }
+.ch-note pre { margin: 6px 0 0; max-height: 180px; overflow: auto; white-space: pre-wrap; font-size: 11px; color: var(--cg-text); }
+.ch :focus-visible { outline: 2px solid var(--cg-focus); outline-offset: 1px; }
+.ch-destination { display: grid; grid-template-columns: auto 1fr; gap: 2px 8px; margin: 6px 0; font-family: var(--cg-font-mono); font-size: 11.5px; }
+.ch-destination dt { color: var(--cg-text-muted); }
+.ch-destination dd { margin: 0; overflow-wrap: anywhere; }
+.ch-warn { display: block; font-family: var(--cg-font-body, inherit); font-size: 11px; color: var(--cg-danger); }

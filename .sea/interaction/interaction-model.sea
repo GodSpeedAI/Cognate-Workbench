@@ -1692,6 +1692,19 @@ Instance j_ws_files_browse of "CanonicalJourney" {
     variants: "binary file shows no text; large file shows the first 512 KiB flagged truncated; symlink entries are listed but not followed outside the root; an unreadable path explains itself"
 }
 
+Instance j_ws_git_deliver of "CanonicalJourney" {
+    actor: "User",
+    capabilities: "workspace.git.status, workspace.git.diff, workspace.git.commit, workspace.git.discard, workspace.git.push, workspace.git.pullRequest",
+    evidence_class: "declared",
+    initiating_condition: "The operator opens the Changes tab of the inspector for the current workspace",
+    journey_id: "J-WS-git-deliver",
+    precondition: "A workspace is selected in a local, sandboxed, WSL or SSH execution world; a Task bound to a checkout works on that checkout",
+    purpose: "Let the operator review the workspace's real changes and commit, discard, push and open a pull request without leaving the app",
+    settlement: "Status and diffs come from Git in the workspace or its Task checkout; a commit holds exactly the chosen paths and leaves other staged content staged; hooks run and their output is returned; discarded work is saved under a private ref before it is removed and can be restored; a push never forces; failures carry their real reason; paths outside the folder are refused; a repository agents write from a sandbox is only read by Git inside that sandbox, its branch is published from a host-owned copy over https or ssh to a destination the operator confirmed; agent runs cannot use these capabilities",
+    steps: "operator opens the Changes tab -> the changed files are listed -> operator reads each diff and marks it reviewed -> operator commits the chosen files -> operator pushes -> operator opens a pull request",
+    variants: "a folder that is not a repository says so; a binary or very large diff is flagged; a rejected push or a failing hook shows Git's words; without gh a compare page is offered"
+}
+
 Instance j_ws_delete of "CanonicalJourney" {
     actor: "User",
     capabilities: "workspace.delete, session.setArchived",

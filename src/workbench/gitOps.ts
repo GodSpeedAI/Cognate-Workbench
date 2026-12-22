@@ -32,10 +32,10 @@ export async function runGit(
   provider: ExecutionWorldProvider,
   cwd: string,
   args: readonly string[],
-  options: { readonly limitBytes?: number; readonly timeoutMs?: number } = {},
+  options: { readonly limitBytes?: number; readonly timeoutMs?: number; readonly env?: Readonly<Record<string, string>> } = {},
 ): Promise<GitOutput> {
   const limit = options.limitBytes ?? 256 * 1024;
-  const result = await provider.process.exec({ argv: ["git", ...args], cwd, timeoutMs: options.timeoutMs ?? 30_000 });
+  const result = await provider.process.exec({ argv: ["git", ...args], cwd, timeoutMs: options.timeoutMs ?? 30_000, ...(options.env ? { env: options.env } : {}) });
   const clip = (text: string): { readonly text: string; readonly truncated: boolean } => {
     const clipped = text.length > limit ? text.slice(0, limit) : text;
     return { text: clipped, truncated: clipped !== text };
