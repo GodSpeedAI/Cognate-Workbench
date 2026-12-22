@@ -490,6 +490,68 @@ describe("J-WS-git-deliver: what changed since it was shown is not acted on", ()
     expect((await gitIn(dir, ["diff", "--cached", "--name-only"])).trim()).toBe("");
   }, 90_000);
 
+  test("once the commit exists it is reported, whatever cannot be read about it", async () => {
+    const { dir } = await repo();
+    // The hook puts a folder where the selected file was.
+    await writeFile(join(dir, ".git", "hooks", "pre-commit"), "#!/bin/sh\nrm a.txt && mkdir a.txt && echo x > a.txt/x && echo y > a.txt/y && git add -A a.txt\n");
+    await chmod(join(dir, ".git", "hooks", "pre-commit"), 0o755);
+    await writeFile(join(dir, "a.txt"), "x\n");
+    const swapped = await gitCommit(localExecutionWorld(), dir, await listed(dir, ["a.txt"]), "folder");
+    expect(swapped.ok && swapped.notes?.join(" ")).toContain("changed what you selected in a.txt");
+    await rm(join(dir, ".git", "hooks", "pre-commit"));
+
+    const local = localExecutionWorld();
+    let made = false;
+    const world: ExecutionWorldProvider = {
+      ...local,
+      process: { exec: async (spec, options) => {
+        const result = await local.process.exec(spec, options);
+        if (spec.argv.includes("commit")) made = true;
+        return made && ["diff-tree", "ls-tree", "log", "merge-base"].some(command => spec.argv.includes(command)) ? { ...result, exitCode: 128, stdout: "", stderr: "fatal: no answer" } : result;
+      } },
+    };
+    await writeFile(join(dir, "b.txt"), "changed\n");
+    const files = await listed(dir, ["b.txt"]);
+    const blind = await gitCommit(world, dir, files, "blind");
+    const head = (await gitIn(dir, ["rev-parse", "HEAD"])).trim();
+    expect(await gitIn(dir, ["log", "-1", "--format=%s"])).toBe("blind\n");
+    expect(blind).toMatchObject({ ok: true, commit: head.slice(0, 7) });
+    expect(blind.ok && blind.notes?.join(" ")).toContain("could not be compared with what you reviewed");
+  }, 90_000);
+
+  test("a rename is another version when it comes from another file", async () => {
+    const { dir, workspaceId } = await repo();
+    const text = "the same words\n".repeat(20);
+    await writeFile(join(dir, "one.txt"), text);
+    await writeFile(join(dir, "two.txt"), text);
+    await gitIn(dir, ["add", "-A"]);
+    await gitIn(dir, ["commit", "-m", "Twins"]);
+    await rename(join(dir, "one.txt"), join(dir, "three.txt"));
+    await gitIn(dir, ["add", "-A"]);
+    const first = file(await status(workspaceId), "three.txt")!;
+    await writeFile(join(dir, "one.txt"), text);
+    await rm(join(dir, "two.txt"));
+    await gitIn(dir, ["add", "-A"]);
+    const second = file(await status(workspaceId), "three.txt")!;
+    expect([first.state, second.state]).toEqual(["renamed", "renamed"]);
+    expect(second.fingerprint).not.toBe(first.fingerprint);
+  }, 90_000);
+
+  test("where Git keeps its settings is known or nothing goes on", async () => {
+    const { gitStorage } = await import("../src/capabilities/workspaceGit.ts");
+    const { dir } = await repo();
+    const answering = (refuse: (argv: readonly string[]) => boolean): ExecutionWorldProvider => {
+      const local = localExecutionWorld();
+      return { ...local, process: { exec: async (spec, options) => {
+        const result = await local.process.exec(spec, options);
+        return refuse(spec.argv) ? { ...result, exitCode: 128, stdout: "", stderr: "fatal: not a git repository (or any of the parent directories): .git\n" } : result;
+      } } };
+    };
+    expect(await gitStorage(answering(() => false), dir)).toEqual([join(dir, ".git"), join(dir, ".git")]);
+    expect(await gitStorage(answering(() => true), dir)).toEqual([]);
+    for (const one of ["--git-dir", "--git-common-dir"]) await expect(gitStorage(answering(argv => argv.includes(one)), dir)).rejects.toThrow("could not say where");
+  }, 90_000);
+
   for (const [name, when, after] of [
     ["before it is saved", (argv: string) => isStaging(argv), false],
     ["after it is saved", (argv: string) => argv.includes("update-ref refs/workbench/discarded/"), true],
@@ -1088,6 +1150,8 @@ describe("J-WS-git-deliver: programs a repository's own settings name", () => {
     expect(await said("x/a already exists, no checkout\n")).toEqual([expect.stringContaining("'a'")]);
     expect(await said("x/a already exists, no checkout\nx/x/a already exists, no checkout\n")).toHaveLength(2);
     expect(await said("x/c\nd already exists, no checkout\n", ["c\nd"])).toEqual([expect.stringContaining("'c\nd'")]);
+    const deep = await createFiles(async args => ({ ok: false, exitCode: 1, stdout: "", stderr: `a\nb/${args.at(-1)} already exists, no checkout\n`, truncated: false }), "a\nb/", ["x", "y"]);
+    expect(deep).toEqual([expect.stringContaining("'x'"), expect.stringContaining("'y'")]);
     // A name that reads like Git's words about two other files is asked about on its own.
     const odd = "a already exists, no checkout\nx/b";
     const asked: string[][] = [];

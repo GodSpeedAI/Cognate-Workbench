@@ -171,6 +171,27 @@ describe("Changes tab", () => {
       await flush();
       expect(ui.getByText("new")).toBeTruthy();
       expect(sent.every(id => id === undefined)).toBe(true);
+
+      // Neither does coming back while it is still being read: the first answer is shown.
+      const reads: Array<() => void> = [];
+      const quick = invoke;
+      invoke = async (capability, input) => {
+        if (capability === "workspace.git.diff") await new Promise<void>(done => { reads.push(done); });
+        return quick(capability, input);
+      };
+      fingerprint = "modified:slow";
+      await act(async () => { fireEvent.click(ui.getByText("Refresh")); });
+      await flush();
+      expect(reads).toHaveLength(1);
+      await act(async () => { fireEvent.click(ui.getByText("other tab")); });
+      await flush();
+      await act(async () => { fireEvent.click(ui.getByText("changes tab")); });
+      await flush();
+      expect(reads).toHaveLength(1);
+      await act(async () => { reads[0]!(); });
+      await flush();
+      expect(ui.getByText("new")).toBeTruthy();
+      fingerprint = "modified:1";
     } finally { invoke = usual; }
   });
 

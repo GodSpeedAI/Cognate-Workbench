@@ -285,7 +285,7 @@ async function refuseOthers(git: Git, repo: Repository, base: string, paths: rea
 /** What identifies the version of an entry the person was shown. */
 function fingerprintOf(entry: Entry, staged: Staged): string {
   const paths = [...(entry.orig ? [entry.orig] : []), entry.path].map(fileName);
-  const versions = paths.map(path => [staged.head.get(path) ?? "-", staged.work.get(path) ?? "-"]);
+  const versions = paths.map(path => [path, staged.head.get(path) ?? "-", staged.work.get(path) ?? "-"]);
   return createHash("sha256").update(JSON.stringify(versions)).digest("hex").slice(0, 32);
 }
 
@@ -490,26 +490,38 @@ export async function gitCommit(
     throw new Error(`The branch moved while committing. Commit ${commit.slice(0, 7)} was made and is ${where(left)}: check it in a terminal before committing again.`);
   }
   const notes: string[] = [];
-  if (!(branch ? await contains(branch) : await detached() && await contains("HEAD"))) {
+  // From here the commit exists: whatever cannot be read or done is told beside it, never instead of it.
+  const after = async <T>(problem: string, act: () => Promise<T>): Promise<T | undefined> => {
+    try { return await act(); }
+    catch (error) { notes.push(`The commit was made, but ${problem}: ${(error as Error).message}.`); return undefined; }
+  };
+  await after("it could not be checked which branch it is on", async () => {
+    if (branch ? await contains(branch) : await detached() && await contains("HEAD")) return;
     notes.push(`Another branch was checked out meanwhile: commit ${commit.slice(0, 7)} is ${where(await holders())}.`);
-  }
+  });
   // The person's index follows what was committed (hooks may have added files).
-  const names = complete(await repo.git(["diff-tree", "-r", "-z", "--root", "--no-commit-id", "--name-only", "--no-renames", commit], { limitBytes: MAX_STATUS_BYTES }), "reading the commit").stdout.split("\0").filter(Boolean);
+  const names = await after("the files in it could not be listed", async () =>
+    complete(await repo.git(["diff-tree", "-r", "-z", "--root", "--no-commit-id", "--name-only", "--no-renames", commit], { limitBytes: MAX_STATUS_BYTES }), "reading the commit").stdout.split("\0").filter(Boolean)) ?? [];
   const done = [...new Set([...bothSides(entries), ...names.map(name => posix.relative(`/${repo.prefix}`, `/${name}`))])];
-  await resetCommitted(provider, directory, repo, commit, expected, done, bothSides(entries), before)
-    .then(left => { if (left.length) notes.push(`These were staged separately and left as they are: ${left.join(", ")}.`); })
-    .catch((error: Error) => { notes.push(`The commit was made, but the staged list was not updated: ${error.message}.`); });
+  await after("the staged list was not updated", async () => {
+    const left = await resetCommitted(provider, directory, repo, commit, expected, done, bothSides(entries), before);
+    if (left.length) notes.push(`These were staged separately and left as they are: ${left.join(", ")}.`);
+  });
   const meant = new Set(bothSides(entries).map(fileName));
   const added = done.filter(path => !meant.has(fileName(path)));
   if (added.length) notes.push(`A repository hook also put ${added.length === 1 ? "a file" : `${added.length} files`} you did not select into this commit: ${added.slice(0, 10).join(", ")}${added.length > 10 ? ", …" : ""}. Check before you push.`);
-  const inCommit = new Map<string, string>();
-  for (const batch of batches([...meant])) {
-    parseVersions(complete(await repo.git(["--literal-pathspecs", "ls-tree", "-r", "-z", commit, "--", ...batch], { limitBytes: MAX_STATUS_BYTES }), "reading the commit").stdout, inCommit);
-  }
-  const rewritten = [...meant].filter(path => inCommit.get(path) !== approved.get(path));
-  if (rewritten.length) notes.push(`A repository hook changed what you selected in ${rewritten.slice(0, 10).join(", ")}${rewritten.length > 10 ? ", …" : ""}: the commit differs from what you reviewed. Check before you push.`);
+  await after("it could not be compared with what you reviewed", async () => {
+    const inCommit = new Map<string, string>();
+    // Only the entry at each name: a folder a hook put there is one entry, however much it holds.
+    for (const batch of batches([...meant])) {
+      parseVersions(complete(await repo.git(["--literal-pathspecs", "ls-tree", "-z", commit, "--", ...batch], { limitBytes: MAX_STATUS_BYTES }), "reading the commit").stdout, inCommit);
+    }
+    const rewritten = [...meant].filter(path => inCommit.get(path) !== approved.get(path));
+    if (rewritten.length) notes.push(`A repository hook changed what you selected in ${rewritten.slice(0, 10).join(", ")}${rewritten.length > 10 ? ", …" : ""}: the commit differs from what you reviewed. Check before you push.`);
+  });
   const unsigned = sandbox !== undefined && (sandbox.signingWanted || (await repo.git(["config", "--bool", "--get", "commit.gpgsign"])).stdout.trim() === "true");
-  const [short = "", subject = ""] = mustGit(await repo.git(["log", "-1", "--no-show-signature", "--format=%h%n%s", commit]), "reading the commit").stdout.split("\n");
+  const [short = commit.slice(0, 7), subject = ""] = (await after("its title could not be read", async () =>
+    mustGit(await repo.git(["log", "-1", "--no-show-signature", "--format=%h%n%s", commit]), "reading the commit").stdout.split("\n"))) ?? [];
   return { ok: true, commit: short, subject, output: said(output), ...(unsigned ? { unsigned } : {}), ...(notes.length ? { notes } : {}) };
 }
 
@@ -730,14 +742,14 @@ const writtenAgain = (path: string) => `'${path}' was written again meanwhile an
 export async function createFiles(git: Git, prefix: string, paths: readonly string[]): Promise<string[]> {
   const notes: string[] = [];
   // Git ends what it says about a file with a line break, so a name that holds one goes alone.
-  const plain = paths.filter(path => !path.includes("\n"));
-  for (const batch of [...batches(plain), ...paths.filter(path => path.includes("\n")).map(path => [path])]) {
+  const alone = (path: string) => `${prefix}${path}`.includes("\n");
+  for (const batch of [...batches(paths.filter(path => !alone(path))), ...paths.filter(alone).map(path => [path])]) {
     const output = await git(["--literal-pathspecs", "checkout-index", "--index", "--", ...batch], { timeoutMs: 300_000 });
     if (output.ok) continue;
     // Only "already exists" is a file left alone; anything else Git says is a failure to report.
     // Git names it from the top of the repository.
     const said = new Map(batch.map(path => [`${prefix}${path} already exists, no checkout`, path]));
-    const lines = batch[0]!.includes("\n") ? [output.stderr.replace(/\n$/, "")] : output.stderr.split("\n").filter(line => line.trim());
+    const lines = alone(batch[0]!) ? [output.stderr.replace(/\n$/, "")] : output.stderr.split("\n").filter(line => line.trim());
     const taken = lines.flatMap(line => said.get(line) ?? []);
     const others = lines.filter(line => !said.has(line)).join("\n");
     if (!taken.length || others) mustGit({ ...output, stderr: others }, "writing the files");

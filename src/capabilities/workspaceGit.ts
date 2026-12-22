@@ -97,12 +97,12 @@ async function unreachable(root: string): Promise<string | undefined> {
  *  keeps them elsewhere. Git itself is asked, as it would then look: this question runs no hook,
  *  filter or other program a repository can name. Empty where Git finds no repository; without an
  *  answer nothing else may run. */
-async function gitStorage(host: ExecutionWorldProvider, directory: string): Promise<readonly string[]> {
+export async function gitStorage(host: ExecutionWorldProvider, directory: string): Promise<readonly string[]> {
   const answers = await Promise.all(["--git-dir", "--git-common-dir"].map(what => runGit(host, directory, ["rev-parse", what], { env: { LC_ALL: "C" } })));
+  if (answers.every(answer => !answer.ok && /not a git repository/i.test(answer.stderr))) return [];
   const failed = answers.find(answer => !answer.ok);
   if (failed) {
     const reason = failed.stderr.trim().split("\n")[0]!;
-    if (/not a git repository/i.test(reason)) return [];
     throw new UnavailableError(`Git could not say where this repository keeps its settings: ${redact(reason) || `exit ${failed.exitCode}`}`);
   }
   return answers.map(answer => resolve(directory, answer.stdout.replace(/\n$/, "")));

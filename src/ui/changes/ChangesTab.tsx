@@ -59,7 +59,7 @@ export function ChangesTab({ invoke, workspaceId, taskId, runSignal, agentEdits,
   // The repository's own programs the person agreed to run, until the app is closed. They run only
   // for what the person starts: a program can change while its command stays the same.
   const agreed = useRef(new Map<string, string>());
-  // The diff last read. Coming back to the tab shows it again instead of reading it again.
+  // The diff last asked for, answered or not. Coming back to the tab shows it instead of asking again.
   const kept = useRef<KeptDiff>(undefined);
   const call = useCallback(<T,>(capability: string, input: Record<string, unknown> = {}, automatic = false): Promise<T> => {
     const { workspaceId: id, taskId: task, scope: at } = target.current;
@@ -434,7 +434,7 @@ function Repository({ scope, draft, update, status, checkout, selected, onSelect
   );
 }
 
-type KeptDiff = { readonly key: string; readonly diff: Loadable } | undefined;
+type KeptDiff = { readonly key: string; readonly answer: Promise<Loadable> } | undefined;
 type Loadable = { readonly fingerprint?: string; readonly rows?: readonly PatchRow[]; readonly truncated?: boolean; readonly binary?: boolean; readonly error?: string };
 
 function Diff({ file, scope, kept, call, reviewed, onReviewed, onDiscard, onShown, refresh, onAsk, busy }: {
@@ -462,30 +462,27 @@ function Diff({ file, scope, kept, call, reviewed, onReviewed, onDiscard, onShow
   useEffect(() => {
     let live = true;
     setRange(undefined);
-    const key = JSON.stringify([scope, file.path, file.fingerprint]);
-    if (attempt === 0 && kept.current?.key === key) {
-      setDiff(kept.current.diff);
-      onShown({ path: file.path, fingerprint: file.fingerprint });
-      return;
+    const key = JSON.stringify([scope, file.path, file.fingerprint, file.binary]);
+    const again = attempt === 0 && kept.current?.key === key;
+    if (!again) {
+      kept.current = {
+        key,
+        answer: call<{ fingerprint: string; patch: string; truncated: boolean; binary: boolean }>("workspace.git.diff", { path: file.path }).then(
+          result => ({ fingerprint: result.fingerprint, rows: patchRows(result.patch), truncated: result.truncated, binary: result.binary }),
+          error => ({ error: reasonOf(error) }),
+        ),
+      };
     }
-    const show = (next: Loadable) => { kept.current = { key, diff: next }; setDiff(next); };
-    call<{ fingerprint: string; patch: string; truncated: boolean; binary: boolean }>("workspace.git.diff", { path: file.path }).then(
-      result => {
-        if (!live) return;
-        const read = { fingerprint: result.fingerprint, rows: patchRows(result.patch), truncated: result.truncated, binary: result.binary };
-        if (result.fingerprint === file.fingerprint) show(read);
-        else setDiff(read);
-        onShown({ path: file.path, fingerprint: result.fingerprint });
-        if (result.fingerprint !== file.fingerprint && attempt < 3) void refresh().then(() => { if (live) setAttempt(attempt + 1); });
-      },
-      error => {
-        if (!live) return;
-        show({ error: reasonOf(error) });
-        onShown({ path: file.path, fingerprint: file.fingerprint });
-      },
-    );
+    void kept.current!.answer.then(read => {
+      if (!live) return;
+      const changed = read.fingerprint !== undefined && read.fingerprint !== file.fingerprint;
+      // Asking again starts Git, which coming back to the tab must not do.
+      setDiff(changed && again ? { error: "This file changed while its diff was being read." } : read);
+      onShown({ path: file.path, fingerprint: read.fingerprint ?? file.fingerprint });
+      if (changed && !again && attempt < 3) void refresh().then(() => { if (live) setAttempt(attempt + 1); });
+    });
     return () => { live = false; };
-  }, [call, file.path, file.fingerprint, attempt]);
+  }, [call, file.path, file.fingerprint, file.binary, attempt]);
 
   // Only the patch of the version listed is shown, marked or discarded.
   const current = diff.fingerprint === file.fingerprint;
