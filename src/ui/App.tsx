@@ -192,8 +192,13 @@ interface WorkspaceRow {
 // `SessionRow` now comes from `src/sidebarView.ts` (T11): the same shape plus the durable
 // `archived` flag, so the sidebar's grouping/filter/order logic is shared with its unit tests.
 
-interface ChatMessage {
-  readonly role: "user" | "assistant" | "system";
+/** Words and the conversation they were written in ("" before it exists), fixed when they are written. */
+type Outgoing = Pick<QueuedMessage, "text" | "sessionId">;
+
+/** A person's row carries the conversation it was written in: a retry sends there, whatever is on screen by then. */
+type ChatMessage = ChatRow & ({ readonly role: "user"; readonly sessionId: string } | { readonly role: "assistant" | "system" });
+
+interface ChatRow {
   readonly content: string;
   readonly at?: string;
   /** Durable event ids of the run this message belongs to (from history), so a `#sessions/<id>/<eventId>` link can find it. */
@@ -4879,7 +4884,7 @@ function AppShell() {
       if (running) runStartedAtRef.current = Date.parse(running);
       setTranscript(
         history.map((m) => ({
-          role: m.role === "assistant" ? "assistant" : "user",
+          ...(m.role === "assistant" ? { role: "assistant" as const } : { role: "user" as const, sessionId }),
           content: m.content,
           ...(m.at ? { at: clockTime(m.at) } : {}),
           ...(m.tookMs !== undefined ? { tookMs: m.tookMs } : {}),
@@ -5236,21 +5241,27 @@ function AppShell() {
     };
   }, [viewOptionsOpen, chooseWsOpen, wsMenuFor]);
 
-  const park = useCallback((text: string) => {
-    const sessionId = activeSessionIdRef.current;
-    queuedRef.current = enqueue(queuedRef.current, { id: crypto.randomUUID(), text, createdAt: Date.now(), ...(sessionId ? { sessionId } : {}) });
+  const park = useCallback(({ text, sessionId }: Outgoing) => {
+    if (sessionId === "") {
+      // There is no conversation to keep it for, so the words go back to the box. The composer empties itself after this.
+      const draft = textDraftRef.current;
+      queueMicrotask(() => draft.set([text, draft.get()].filter(Boolean).join("\n")));
+      return;
+    }
+    queuedRef.current = enqueue(queuedRef.current, { id: crypto.randomUUID(), text, sessionId, createdAt: Date.now() });
     setQueuedMessages(queuedRef.current);
   }, []);
 
   const send = useCallback(
-    async (message: string) => {
+    async ({ text: message, sessionId: writtenIn }: Outgoing) => {
+      const draft = textDraftRef.current;
       // J-SESSION-draft / J-RUN-task-attribution: submit into the *session's own* workspace (its
       // durable row), never the asynchronously-updated global "current" pointer, so a workspace
       // switch can never land a turn in the wrong workspace.
       const sendWorkspaceId = currentSession?.workspaceId ?? currentWorkspaceId;
       if (!sendWorkspaceId) return;
-      // Nothing is sent; the message waits in the queue, which says why.
-      if (heldRef.current()) { park(message); return; }
+      // Words go only to the conversation they were written in, and only when nothing holds them; else they wait.
+      if (writtenIn !== (activeSessionId ?? "") || heldRef.current(writtenIn)) { park({ text: message, sessionId: writtenIn }); return; }
       let sessionId = activeSessionId ?? "";
       // The operator may open another session while this one is made and bound. The turn still runs, and the view stays
       // where they went.
@@ -5285,7 +5296,6 @@ function AppShell() {
             setPendingHarness(undefined);
           } catch (e) {
             setAgentBindError(capabilityErrorMessage(e));
-            const draft = textDraftRef.current;
             draft.set([message, draft.get()].filter(Boolean).join("\n")); // nothing was sent, so the words go back
             // Never fall through to a native model when CLI binding failed. The session is not opened either, so the
             // chosen CLI, access mode and task are still there for the next send.
@@ -5331,7 +5341,7 @@ function AppShell() {
       if (stillHere()) setTranscript((prev) => [
         ...prev,
         ...(enteringPlan ? [{ role: "system" as const, content: "plan · Plan mode on. Use /plan off to leave." }] : []),
-        { role: "user", content: message, at },
+        { sessionId, role: "user", content: message, at },
       ]);
       if (stillHere()) runStartedAtRef.current = Date.now();
       // A session bound to an external agent CLI runs `agent.harness` (same input shape); every other
@@ -5357,16 +5367,17 @@ function AppShell() {
   // "Plan mode on, press to turn off" (composer toggle) — equivalent to typing "/plan off" and
   // sending it: a new turn that `agent.coding` handles as a pure control command (no model call).
   const togglePlanMode = useCallback(() => {
-    void send("/plan off");
-  }, [send]);
+    void send({ text: "/plan off", sessionId: activeSessionId ?? "" });
+  }, [send, activeSessionId]);
 
   // Send behavior while busy (usage pass U2, §11): Queue parks the message until the active run
   // settles; Steer cancels the run and sends immediately (the interrupted turn renders as the
   // usual "Stopped" partial).
   const busySubmit = useCallback(
-    (message: string, behavior: SendBehavior) => {
-      if (behavior === "steer" && !heldRef.current()) {
-        if (activeRunId && activeSessionId) {
+    ({ text, sessionId }: Outgoing, behavior: SendBehavior) => {
+      const onScreen = sessionId !== "" && sessionId === activeSessionId;
+      if (behavior === "steer" && onScreen && !heldRef.current(sessionId)) {
+        if (activeRunId) {
           // Steer now (V-004): the message joins the ACTIVE trajectory at the agent's next step
           // boundary through the run's shared state. It does not cancel and restart the run.
           //
@@ -5375,12 +5386,12 @@ function AppShell() {
           // appended as pending and promoted by `workbench.steer.consumed` (see the settle effect).
           const id = crypto.randomUUID();
           const at = clockTime();
-          const attempt: SteerAttempt = { id, text: message, runId: activeRunId, status: "pending" };
+          const attempt: SteerAttempt = { id, text, sessionId, runId: activeRunId, status: "pending" };
           steerAttemptsRef.current = [...steerAttemptsRef.current, attempt];
           setSteerAttempts(steerAttemptsRef.current);
-          setTranscript((prev) => [...prev, { role: "user", content: message, at }, { role: "system" as const, content: steerStatusLine("pending"), steerId: id }]);
+          setTranscript((prev) => [...prev, { sessionId, role: "user", content: text, at }, { role: "system" as const, content: steerStatusLine("pending"), steerId: id }]);
           void client
-            .updateState(activeRunId, { patch: [{ op: "add", path: "/steer/-", value: { id, text: messageWithFocus(message) } }] } as never, { idempotencyKey: crypto.randomUUID() })
+            .updateState(activeRunId, { patch: [{ op: "add", path: "/steer/-", value: { id, text: messageWithFocus(text) } }] } as never, { idempotencyKey: crypto.randomUUID() })
             .catch(() => {
               // The write did not land, so the message was never handed to the run. Mark it rejected and
               // give the text back rather than leaving a row that looks like it is on its way.
@@ -5388,10 +5399,11 @@ function AppShell() {
                 a.id === id ? { ...a, status: "rejected" as const } : a,
               );
               setSteerAttempts(steerAttemptsRef.current);
-              park(message);
+              park({ text, sessionId });
             });
-        } else void send(message);
-      } else park(message);
+        } else void send({ text, sessionId });
+      } else if (sessionId !== "") park({ text, sessionId });
+      else void send({ text, sessionId });
     },
     [activeRunId, activeSessionId, client, send, messageWithFocus, park],
   );
@@ -5404,12 +5416,12 @@ function AppShell() {
   // steer cannot also be sent again when the run settles — the text is in exactly one place.
   const steerQueued = useCallback(
     (message: QueuedMessage) => {
-      if (heldRef.current(message.sessionId)) return;
+      if (message.sessionId !== activeSessionId || heldRef.current(message.sessionId)) return;
       queuedRef.current = remove(queuedRef.current, message.id);
       setQueuedMessages(queuedRef.current);
-      busySubmit(message.text, "steer");
+      busySubmit(message, "steer");
     },
-    [busySubmit],
+    [busySubmit, activeSessionId],
   );
 
   // T04: promote steering rows only when the durable log says so. `workbench.steer.consumed` carries
@@ -5440,15 +5452,16 @@ function AppShell() {
   // never consumed them, so the transcript must not keep implying they are on their way.
   useEffect(() => {
     if (streaming.status !== "idle" || activeRunId !== undefined) return;
-    const pending = steerAttemptsRef.current.filter((a) => a.status === "pending");
+    // Only this session's: another session's run being out of view does not mean it has ended.
+    const pending = steerAttemptsRef.current.filter((a) => a.status === "pending" && a.sessionId === activeSessionId);
     if (pending.length === 0) return;
     // Settle every pending attempt: the run they were written into is over.
     let settled = steerAttemptsRef.current;
-    const returned: string[] = [];
+    const returned: SteerAttempt[] = [];
     for (const attempt of pending) {
       const result = settleRun(settled, attempt.runId);
       settled = result.attempts;
-      returned.push(...result.unapplied.map((a) => a.text));
+      returned.push(...result.unapplied);
     }
     steerAttemptsRef.current = settled;
     setSteerAttempts(settled);
@@ -5459,11 +5472,11 @@ function AppShell() {
     // Return the text to the queue so it can be sent as a normal turn rather than vanishing.
     if (returned.length > 0) {
       let next = queuedRef.current;
-      for (const text of returned) next = enqueue(next, { id: crypto.randomUUID(), text, createdAt: Date.now(), ...(activeSessionId ? { sessionId: activeSessionId } : {}) });
+      for (const { text, sessionId } of returned) next = enqueue(next, { id: crypto.randomUUID(), text, sessionId, createdAt: Date.now() });
       queuedRef.current = next;
       setQueuedMessages(next);
     }
-  }, [streaming.status, activeRunId]);
+  }, [streaming.status, activeRunId, activeSessionId]);
 
   useEffect(() => {
     if (streaming.status === "completed" && streaming.text) {
@@ -5585,7 +5598,8 @@ function AppShell() {
       ? "Held: this conversation was read only, and the server now runs agents without a sandbox. Remove it, or copy it into a new conversation."
       : undefined;
   };
-  const queueHeld = queuedMessages[0] ? heldRef.current(queuedMessages[0].sessionId) : undefined;
+  const queuedHere = queuedMessages.filter((m) => m.sessionId === (activeSessionId ?? ""));
+  const queueHeld = queuedHere[0] ? heldRef.current(queuedHere[0].sessionId) : undefined;
 
   // Dispatch one Queue-parked message once the run settles (status returns to idle after the settle
   // effect above has appended the finished turn and cleared activeRunId). Exactly one per idle
@@ -5596,25 +5610,26 @@ function AppShell() {
   // changes when its own dependencies do. Without the guard, a `send` identity change arriving while
   // still idle would dispatch a second message into the same idle window — two concurrent turns from
   // a queue that promises one at a time.
-  const dispatchedForIdleRef = useRef(false);
+  const dispatchedForIdleRef = useRef(new Set<string>());
   useEffect(() => {
     if (streaming.status !== "idle") {
-      dispatchedForIdleRef.current = false;
+      dispatchedForIdleRef.current.clear();
       return;
     }
-    if (dispatchedForIdleRef.current) return;
-    const { next, rest } = shift(queuedRef.current);
+    const sessionId = activeSessionId ?? "";
+    if (activeRunId !== undefined || dispatchedForIdleRef.current.has(sessionId)) return;
+    const { next, rest } = shift(queuedRef.current, sessionId);
     if (next === undefined || heldRef.current(next.sessionId)) return;
-    dispatchedForIdleRef.current = true;
+    dispatchedForIdleRef.current.add(sessionId);
     queuedRef.current = rest;
     setQueuedMessages(rest);
-    void send(next.text);
+    void send(next);
     // `queuedMessages.length` is a dependency so text *returned* to the queue by the steering settle
     // effect below is picked up: that can happen while already idle (the run it was steered into has
     // ended), so a status transition alone would never fire again and the text would sit parked with
     // no way to send it. The ref guard keeps this to one dispatch per idle window, so the remaining
     // entries still wait for the next settle.
-  }, [streaming.status, send, queuedMessages.length, queueHeld]);
+  }, [streaming.status, send, queuedMessages.length, queueHeld, activeRunId, activeSessionId]);
 
   // Selecting something to inspect opens the inspector on the matching tab instead of replacing it.
   const { openInspector } = inspector;
@@ -5747,7 +5762,7 @@ function AppShell() {
   activeSessionIdRef.current = activeSessionId;
   const handOffAssignment = useCallback(({ sessionId, runId, instruction }: { readonly sessionId: string; readonly runId: string; readonly instruction: string }) => {
     if (activeSessionIdRef.current !== sessionId) return;
-    setTranscript((prev) => [...prev, { role: "user", content: instruction, at: clockTime() }]);
+    setTranscript((prev) => [...prev, { sessionId, role: "user", content: instruction, at: clockTime() }]);
     runStartedAtRef.current = Date.now();
     setActiveRunId(runId);
   }, []);
@@ -5756,7 +5771,7 @@ function AppShell() {
     <ComposerBar
       agentChip={<AgentChip harnesses={harnessList.harnesses} choice={agentChoice} locked={agentLocked} error={agentBindError} onChange={changeAgent} onOpenSettings={() => openSettings("agents")} />}
       agentNotice={<AgentNotice harnesses={harnessList.harnesses} choice={agentChoice} />}
-      {...(activeSessionId ? { assignmentChip: <AssignmentChip key={activeSessionId} sessionId={activeSessionId} mode={effectiveAccessMode} preset={presetOverrides[activeSessionId] ?? settings.preset} state={conversationState} onHandedOff={handOffAssignment} held={() => heldRef.current()} /> } : {})}
+      {...(activeSessionId ? { assignmentChip: <AssignmentChip key={activeSessionId} sessionId={activeSessionId} mode={effectiveAccessMode} preset={presetOverrides[activeSessionId] ?? settings.preset} state={conversationState} onHandedOff={handOffAssignment} held={() => heldRef.current(activeSessionId)} /> } : {})}
       workspaceId={currentWorkspaceId}
       {...(activeSessionId ? { sessionId: activeSessionId } : {})}
       {...(activeTaskId ? { taskId: activeTaskId } : {})}
@@ -5785,7 +5800,7 @@ function AppShell() {
       modelLabel={modelLabel}
       {...(modelPicker ? { modelControl: modelPicker } : {})}
       planMode={Boolean(planState?.on)}
-      onSend={send}
+      onSend={(text) => void send({ text, sessionId: activeSessionId ?? "" })}
       onStop={stop}
       onTogglePlanMode={togglePlanMode}
       turns={sessionTurns}
@@ -5793,8 +5808,8 @@ function AppShell() {
       accessMode={effectiveAccessMode}
       onAccessModeChange={changeAccessMode}
       sendBehavior={settings.sendBehavior}
-      onBusySubmit={busySubmit}
-      queued={queuedMessages}
+      onBusySubmit={(text, behavior) => busySubmit({ text, sessionId: activeSessionId ?? "" }, behavior)}
+      queued={queuedHere}
       {...(queueHeld ? { held: queueHeld } : {})}
       {...(readOnly?.kind === "unknown" ? { disabledReason: readOnly.reason } : {})}
       onCancelQueued={cancelQueued}
@@ -6361,7 +6376,7 @@ function AppShell() {
             modelLabel={modelLabel}
             {...(modelPicker ? { modelControl: modelPicker } : {})}
             noModelNotice={modelConfig || selectedCli ? undefined : hasCli ? <p className="cli-hint">Choose a model below to browse installed agents or connect a provider.</p> : <ConnectModelNotice onConnect={() => openSettings("models", { edit: false })} />}
-            onSend={send}
+            onSend={(text) => void send({ text, sessionId: activeSessionId ?? "" })}
             accessMode={effectiveAccessMode}
             onAccessModeChange={changeAccessMode}
             sendBehavior={settings.sendBehavior}
@@ -6394,7 +6409,7 @@ function AppShell() {
                     onOpenReview={openReviewPanel}
                     workDetails={workDetails}
                     {...(message.failed && index === transcript.length - 1 && streaming.status !== "streaming"
-                      ? { onRetry: () => { const prior = transcript.slice(0, index).reverse().find((m) => m.role === "user"); if (prior) void send(prior.content); } }
+                      ? { onRetry: () => { const prior = transcript.slice(0, index).reverse().find((m) => m.role === "user"); if (prior) void send({ text: prior.content, sessionId: prior.sessionId }); } }
                       : {})}
                   />
                 </Fragment>
@@ -6481,7 +6496,7 @@ function AppShell() {
                 maximized={surfaceMaximized}
                 onToggleMaximize={() => setSurfaceMaximized((value) => !value)}
                 onClose={() => setSurface("none")}
-                onSendToConversation={(message) => void send(message)}
+                onSendToConversation={(text) => void send({ text, sessionId: activeSessionId ?? "" })}
               />
             </Suspense>
           </section>

@@ -127,20 +127,22 @@ const SAYS_FIXED = [
   /^CVE: (?:fixed|patched|resolved)$/i,
 ];
 
-/** The newest changelog entry naming the CVE, on one line: its `*` line and everything under it, up to the next entry
- *  or the signature. */
+/** The signature that closes a version's entries: ` -- Name <address>  date`. */
+const SIGNATURE = /^ -- [^<>]*<[^<>]*>  \S/;
+
+/** The newest changelog entry naming the CVE, on one line. An entry is its `*` line and every line after it, whatever it
+ *  looks like, up to the next `*` at the same level or the signature. */
 function entryNaming(changelog: string): string | undefined {
-  const lines = changelog.split("\n");
-  const named = lines.findIndex((l) => l.includes(CVE));
-  if (named < 0) return undefined;
-  const starts = (l: string) => /^ {0,2}\*/.test(l);
-  const ends = (l: string) => starts(l) || /^ ?--|^\S|^\s*\[.*\]\s*$/.test(l);
-  let from = named;
-  while (from > 0 && !starts(lines[from]!) && !ends(lines[from - 1]!)) from--;
-  if (!starts(lines[from]!) && from > 0 && starts(lines[from - 1]!)) from--;
-  let to = from + 1;
-  while (to < lines.length && !ends(lines[to]!)) to++;
-  return lines.slice(from, to).join(" ").replace(/\s+/g, " ").trim().replace(/^[*+-] ?/, "");
+  const entries: string[][] = [];
+  let open: { readonly level: number; readonly lines: string[] } | undefined;
+  for (const line of changelog.split("\n")) {
+    const bullet = /^(\s*)\*\s/.exec(line);
+    if (SIGNATURE.test(line)) open = undefined;
+    else if (bullet && (!open || bullet[1]!.length <= open.level)) entries.push((open = { level: bullet[1]!.length, lines: [line] }).lines);
+    else if (open) open.lines.push(line);
+    else if (line.includes(CVE)) entries.push([line]);
+  }
+  return entries.map((lines) => lines.join(" ").replace(/\s+/g, " ").trim().replace(/^\* /, "")).find((entry) => entry.includes(CVE));
 }
 
 /** The newest changelog entry naming the CVE decides. A version counts by comparison with the fixed one, a package by an
@@ -150,7 +152,7 @@ export function cveState(version: string, changelog: string): CveState {
   const entry = entryNaming(changelog);
   if (entry === undefined) return "unpatched";
   if (/\b(drop|dropped|revert|reverted)\b/i.test(entry)) return "dropped-by-distro";
-  const statement = entry.replace(/\s*\((?:Closes|LP): #[0-9#, ]+\)/gi, "").replace(/\.?\s*$/, "").replace(CVE, "CVE");
+  const statement = entry.replace(/\.$/, "").replace(/(?: \((?:Closes|LP): #\d+(?:, #\d+)*\))+$/i, "").replace(/\.$/, "").replace(CVE, "CVE");
   return SAYS_FIXED.some((form) => form.test(statement)) ? "patched-by-distro" : "unconfirmed";
 }
 

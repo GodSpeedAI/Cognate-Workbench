@@ -1,5 +1,6 @@
 // While it is not known what agents may do, or a conversation that was read only meets a server that runs agents
-// without a sandbox, no way of sending reaches the model: the message waits, and says why.
+// without a sandbox, no way of sending reaches the model: the message waits, and says why. A message is sent only in
+// the conversation it was written in, whatever is on screen when it goes.
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,6 +16,7 @@ import { shotsDir } from "./support/shots.ts";
 /** A model that answers when told to, or refuses the turn. Every request it is sent is kept. */
 function controlledModel() {
   const sent: string[] = [];
+  const whole: string[] = [];
   let gate = Promise.resolve();
   let release = () => {};
   let refuse = false;
@@ -24,6 +26,7 @@ function controlledModel() {
     async fetch(request) {
       if (request.method !== "POST") return Response.json({ data: [{ id: "scripted" }] });
       const messages = ((await request.json()) as { messages: Array<{ role: string; content: unknown }> }).messages;
+      whole.push(JSON.stringify(messages));
       sent.push(JSON.stringify(messages.filter((m) => m.role === "user").at(-1)?.content));
       await gate;
       if (refuse) return Response.json({ error: { message: "refused by the test model" } }, { status: 400 });
@@ -34,6 +37,8 @@ function controlledModel() {
   return {
     baseURL: `http://127.0.0.1:${server.port}/v1`,
     sentContaining: (text: string) => sent.filter((content) => content.includes(text)).length,
+    /** The whole conversation of each request that carries `text`. */
+    conversationsWith: (text: string) => whole.filter((messages) => messages.includes(text)),
     hold: () => { gate = new Promise((done) => (release = done)); },
     release: () => release(),
     refuse: (value: boolean) => { refuse = value; },
@@ -45,7 +50,7 @@ const until = async (what: string, condition: () => boolean | Promise<boolean>) 
   for (const end = Date.now() + 45_000; !(await condition()); await Bun.sleep(200)) if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
 };
 
-async function withApp(options: Partial<ServerOptions>, run: (context: { page: Page; model: ReturnType<typeof controlledModel>; restart: (next: Partial<ServerOptions>) => Promise<void>; answers: (on: boolean) => void }) => Promise<void>) {
+async function withApp(options: Partial<ServerOptions>, run: (context: { page: Page; model: ReturnType<typeof controlledModel>; restart: (next: Partial<ServerOptions>) => Promise<void>; answers: (on: boolean) => void; stall: (marker: string) => (outcome: "fail" | "pass") => void }) => Promise<void>) {
   const root = await mkdtemp(join(tmpdir(), "wb-held-"));
   const project = join(root, "project");
   const home = join(root, "data");
@@ -66,10 +71,13 @@ async function withApp(options: Partial<ServerOptions>, run: (context: { page: P
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
     // A restart ends the browser's session; here the session outlives it, as behind a proxy that signs each request.
     let answering = true;
-    await page.route("**/cognate.v1.RuntimeService/**", (route) =>
-      !answering && route.request().postData()?.includes("execution.containment.inspect")
-        ? route.abort()
-        : route.continue({ headers: { ...route.request().headers(), authorization: `Bearer ${devToken(LOCAL_OPERATOR)}` } }));
+    let stalled: { marker: string; until: Promise<"fail" | "pass"> } | undefined;
+    await page.route("**/cognate.v1.RuntimeService/**", async (route) => {
+      const request = route.request();
+      if (!answering && request.postData()?.includes("execution.containment.inspect")) return route.abort();
+      if (stalled && `${request.url()} ${request.postData()}`.includes(stalled.marker) && (await stalled.until) === "fail") return route.abort();
+      return route.continue({ headers: { ...request.headers(), authorization: `Bearer ${devToken(LOCAL_OPERATOR)}` } });
+    });
     await page.goto(app.url);
     await run({
       page,
@@ -77,6 +85,12 @@ async function withApp(options: Partial<ServerOptions>, run: (context: { page: P
       restart: async (next) => { await app!.stop(); app = await startServer({ devAuth: true, port, home, ...next }); },
       // Whether the page can learn what agents may do.
       answers: (on) => { answering = on; },
+      // Requests carrying `marker` wait until the returned function says how they end.
+      stall: (marker) => {
+        let end = (_: "fail" | "pass") => {};
+        stalled = { marker, until: new Promise((done) => (end = done)) };
+        return (outcome) => { stalled = undefined; end(outcome); };
+      },
     });
   } finally {
     model.release();
@@ -155,5 +169,121 @@ test("retrying in a conversation that was read only sends nothing to a server wi
     expect(model.sentContaining("retry-words")).toBe(before);
     expect(model.sentContaining("typed-words")).toBe(0);
     expect(await queuedRows(page).count()).toBe(2);
+  });
+}, 150_000);
+
+const conversation = (page: Page, first: string) => page.getByRole("button", { name: new RegExp(first) }).first();
+
+/** Conversation B with a finished turn, then conversation A with a turn the model has not answered yet. */
+async function twoConversations(page: Page, model: ReturnType<typeof controlledModel>) {
+  await type(page, "bravo turn");
+  await page.getByText("Done.").first().waitFor();
+  await page.getByRole("button", { name: "New Session" }).first().click();
+  await page.getByText("Done.").first().waitFor({ state: "detached" });
+  model.hold();
+  await type(page, "alpha turn");
+  await until("A's request", () => model.sentContaining("alpha turn") === 1);
+}
+
+const onlyInA = (model: ReturnType<typeof controlledModel>, text: string) => {
+  for (const messages of model.conversationsWith(text)) {
+    expect(messages).toContain("alpha turn");
+    expect(messages).not.toContain("bravo turn");
+  }
+};
+
+const openB = async (page: Page) => {
+  await conversation(page, "bravo turn").click();
+  await page.locator("p, div").getByText("bravo turn", { exact: true }).last().waitFor();
+  await page.getByText("Done.").first().waitFor();
+};
+
+test("a steer that fails after the person has moved on stays in its own conversation", async () => {
+  await withApp({}, async ({ page, model, stall }) => {
+    await twoConversations(page, model);
+    const end = stall("UpdateState");
+    await composerOf(page).fill("steer-words");
+    await composerOf(page).press("Control+Enter");
+    await openB(page);
+    end("fail");
+    await Bun.sleep(1500);
+    expect(model.sentContaining("steer-words")).toBe(0);
+    expect(await queuedRows(page).count()).toBe(0);
+    await conversation(page, "alpha turn").click();
+    await queuedRows(page).filter({ hasText: "steer-words" }).waitFor();
+    model.release();
+    await until("the steer to go, in A", () => model.sentContaining("steer-words") === 1);
+    onlyInA(model, "steer-words");
+  });
+}, 150_000);
+
+test("a steer the run never took up returns to its own conversation", async () => {
+  await withApp({}, async ({ page, model }) => {
+    await twoConversations(page, model);
+    await composerOf(page).fill("steer-words");
+    await composerOf(page).press("Control+Enter");
+    await page.getByText("steer-words").first().waitFor();
+    await openB(page);
+    model.release();
+    await Bun.sleep(2000);
+    expect(await queuedRows(page).count()).toBe(0);
+    onlyInA(model, "steer-words");
+    await conversation(page, "alpha turn").click();
+    await until("the steer to reach A", () => model.conversationsWith("steer-words").length > 0);
+    onlyInA(model, "steer-words");
+  });
+}, 150_000);
+
+test("a message queued in one conversation does not drain into another when the answer returns", async () => {
+  await withApp({}, async ({ page, model, answers }) => {
+    await twoConversations(page, model);
+    await type(page, "queued-words");
+    await queuedRows(page).first().waitFor();
+    answers(false);
+    await page.getByRole("button", { name: "Add workspace" }).first().click();
+    await page.keyboard.press("Escape");
+    await page.getByText("Couldn't check what agents may do here.").waitFor();
+    model.release();
+    await Bun.sleep(1500);
+
+    await openB(page);
+    answers(true);
+    const again = page.getByRole("button", { name: "Check again" }).first();
+    if (await again.isVisible()) await again.click().catch(() => {});
+    await until("B to be ready", () => composerOf(page).isEditable());
+    await Bun.sleep(1500);
+    expect(model.sentContaining("queued-words")).toBe(0);
+    // Nothing of A is listed here, so there is nothing to steer into this conversation.
+    expect(await page.getByRole("button", { name: /Steer queued message/ }).count()).toBe(0);
+    await conversation(page, "alpha turn").click();
+    await until("the queued message to go, in A", () => model.sentContaining("queued-words") === 1);
+    onlyInA(model, "queued-words");
+  });
+}, 150_000);
+
+test("retrying a turn still on screen while another conversation is opening sends it where it was written", async () => {
+  await withApp({}, async ({ page, model, stall }) => {
+    await type(page, "bravo turn");
+    await page.getByText("Done.").first().waitFor();
+    await page.getByRole("button", { name: "New Session" }).first().click();
+    await page.getByText("Done.").first().waitFor({ state: "detached" });
+    model.refuse(true);
+    await type(page, "alpha turn");
+    const retry = page.getByRole("button", { name: "Retry", exact: true }).last();
+    await retry.waitFor();
+    const before = model.sentContaining("alpha turn");
+    model.refuse(false);
+    // B's history has not arrived, so A's failed turn and its Retry are still shown.
+    const end = stall("session.history");
+    await conversation(page, "bravo turn").click();
+    await retry.click();
+    await Bun.sleep(1500);
+    end("pass");
+    await page.getByText("Done.").first().waitFor();
+    expect(model.sentContaining("alpha turn")).toBe(before);
+    expect(await queuedRows(page).count()).toBe(0);
+    await conversation(page, "alpha turn").click();
+    await until("the retry to go, in A", () => model.sentContaining("alpha turn") === before + 1);
+    onlyInA(model, "alpha turn");
   });
 }, 150_000);

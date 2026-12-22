@@ -356,3 +356,28 @@ test("patch status: the whole changelog entry is judged, not its first line", ()
   expect(state("  * Backport the fix for\n    CVE-2026-87766 (Closes: #112233)")).toBe("patched-by-distro");
   expect(state("  * Fix CVE-2026-87766.\n  * Refresh patches.")).toBe("patched-by-distro");
 });
+
+test("patch status: nothing between the bullet and the next one or the signature is left unread", () => {
+  const signature = " -- Someone <s@example.org>  Mon, 01 Jan 2026 00:00:00 +0000";
+  const state = (entry: string) => cveState("0.11.1", `bubblewrap (0.11.1-2) unstable; urgency=medium\n\n${entry}\n\n${signature}\n\nbubblewrap (0.11.1-1) unstable; urgency=medium\n\n  * Initial.\n\n${signature}\n`);
+  const fix = "  * Fix CVE-2026-87766";
+  for (const rest of [
+    "\n    [only partially; full fix postponed]", // the reviewed example
+    "\n  [only partially; full fix postponed]",
+    "\n[only partially]",
+    "\n\n  [ Another Person ]",
+    "\n\n    only partially",
+    "\nonly partially",
+    "\n  only partially",
+    "\n\tonly partially",
+    "\n -- not a signature: full fix postponed",
+    "\n    * only partially",
+    "\n    - only partially",
+    "\n  .\n  only partially",
+    " (Closes: #1) only partially",
+    " (only partially)",
+  ]) expect([rest, state(fix + rest)]).toEqual([rest, "unconfirmed"]);
+  for (const entry of [fix, `${fix}.`, `${fix}\n`, `${fix} (Closes: #112233).`, `${fix}\n  * Refresh patches.`, "  * Fix\n    CVE-2026-87766", `  * Refresh patches.\n    [only partially]\n${fix}`]) {
+    expect([entry, state(entry)]).toEqual([entry, "patched-by-distro"]);
+  }
+});
