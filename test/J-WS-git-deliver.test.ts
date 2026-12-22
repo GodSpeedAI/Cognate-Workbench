@@ -859,6 +859,8 @@ describe("remote addresses are shown without secrets", () => {
       ["fatal: unable to access 'https://h.test/o/r?token=SECRET': 403", "fatal: unable to access 'https://h.test/o/r': 403"],
       ["ssh://git@h.test:22/o/r#SECRET", "ssh://h.test:22/o/r"],
       ["git@h.test:o/r.git?key=SECRET", "git@h.test:o/r.git"],
+      // An SSH alias has no dot in its host.
+      ["alias:o/r.git?key=SECRET#f", "alias:o/r.git"],
     ]) expect(redact(from!)).toBe(to!);
     expect(compareUrl("https://github.com/o/r.git?access_token=SECRET", "topic")).toBe("https://github.com/o/r/compare/topic?expand=1");
   });

@@ -53,7 +53,9 @@ export async function runGit(
 export const redact = (text: string): string => text
   .replace(/([a-z][a-z0-9+.-]*:\/\/)(?:[^\s\/'"<>]*@)?([^\s'"<>?#]*)(?:[?#][^\s'"<>]*)?/gi, "$1$2")
   // The `[user@]host:path` form has no userinfo but its user; it can still carry the rest.
-  .replace(/((?:[\w.-]+@)?(?:[\w-]+(?:\.[\w-]+)+|\[[0-9a-f:]+\]):[^\s'"<>?#]*)[?#][^\s'"<>]*/gi, "$1");
+  .replace(/((?:[\w.-]+@)?(?:[\w-]+(?:\.[\w-]+)+|\[[0-9a-f:]+\]):[^\s'"<>?#]*)[?#][^\s'"<>]*/gi, "$1")
+  // Inside text a host needs a dot to be told from prose; an address on its own does not.
+  .replace(/^((?:[\w.-]+@)?[\w.-]+:[^\s?#]*)[?#]\S*$/, "$1");
 
 /** Fail on a Git command that must succeed, with the first meaningful stderr line as the reason. */
 export function mustGit(output: GitOutput, what: string): GitOutput {
