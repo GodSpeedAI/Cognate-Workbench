@@ -353,7 +353,7 @@ test("patch status: the whole changelog entry is judged, not its first line", ()
   expect(state("  * Fix CVE-2026-87766\n\n    Not yet complete.")).toBe("unconfirmed");
   expect(state("  * Fix CVE-2026-87766\n    - reverted again")).toBe("dropped-by-distro");
   expect(state("  * SECURITY UPDATE: sandbox escape\n    - CVE-2026-87766")).toBe("unconfirmed");
-  expect(state("  * Backport the fix for\n    CVE-2026-87766 (Closes: #112233)")).toBe("patched-by-distro");
+  expect(state("  * Backport the fix for\n    CVE-2026-87766 (Closes: #112233)")).toBe("unconfirmed");
   expect(state("  * Fix CVE-2026-87766.\n  * Refresh patches.")).toBe("patched-by-distro");
 });
 
@@ -377,7 +377,7 @@ test("patch status: nothing between the bullet and the next one or the signature
     " (Closes: #1) only partially",
     " (only partially)",
   ]) expect([rest, state(fix + rest)]).toEqual([rest, "unconfirmed"]);
-  for (const entry of [fix, `${fix}.`, `${fix}\n`, `${fix} (Closes: #112233).`, `${fix}\n  * Refresh patches.`, "  * Fix\n    CVE-2026-87766", `  * Refresh patches.\n    [only partially]\n${fix}`]) {
+  for (const entry of [fix, `${fix}.`, `${fix}\n`, `${fix} (Closes: #112233).`, `${fix}\n  * Refresh patches.`, `  * Refresh patches.\n    [only partially]\n${fix}`]) {
     expect([entry, state(entry)]).toEqual([entry, "patched-by-distro"]);
   }
 });
@@ -393,4 +393,12 @@ test("patch status: text that is not under a bullet never counts", () => {
     "  *Fix CVE-2026-87766\n",
     "  Fix CVE-2026-87766\n  * Fix CVE-2026-87766\n",
   ]) expect([changelog, state(changelog)]).toEqual([changelog, "unconfirmed"]);
+});
+
+test("patch status: nothing under an entry is read past, however it is indented", () => {
+  const fix = "  * Fix CVE-2026-87766";
+  for (const rest of ["\n\t* only partially", "\n\t  only partially", "\n  only partially", "\n\n    * only partially", "\n* only partially", "\n   * only partially"])
+    expect([rest, cveState("0.11.1", fix + rest)]).toEqual([rest, "unconfirmed"]);
+  expect(cveState("0.11.1", "\t* Fix CVE-2026-87766")).toBe("unconfirmed");
+  expect(cveState("0.11.1", `${fix}\n\n -- A <a@b.c>  Mon, 1 Jan 2026 00:00:00 +0000`)).toBe("patched-by-distro");
 });

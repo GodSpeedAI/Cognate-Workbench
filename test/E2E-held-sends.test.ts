@@ -299,10 +299,10 @@ test("retrying a turn still on screen while another conversation is opening send
   });
 }, 150_000);
 
-const steer = async (page: Page, text: string) => {
+const steer = async (page: Page, text: string, line = /steering · sent to the running agent/) => {
   await composerOf(page).fill(text);
   await composerOf(page).press("Control+Enter");
-  await page.getByText(/steering · sent to the running agent/).first().waitFor();
+  await page.getByText(line).first().waitFor();
 };
 
 /** The text is steered into A, which the person then leaves; `ends` settles A's run while B is on screen. */
@@ -359,7 +359,7 @@ test("a steer whose write was accepted but not acknowledged is not sent again", 
   await withApp({}, async ({ page, model, stall }) => {
     await twoConversations(page, model);
     const end = stall("UpdateState");
-    await steer(page, "steer-words");
+    await steer(page, "steer-words", /steering · sending to the running agent/);
     end("lost");
     await Bun.sleep(1500);
     model.release();
@@ -406,3 +406,74 @@ test("when the run's record cannot be read, only the person sends a steer again"
     onlyInA(model, "steer-words");
   });
 }, 150_000);
+
+const doubtfulList = (page: Page) => page.getByRole("list", { name: "Messages that may not have arrived" }).getByRole("listitem");
+
+for (const landed of [false, true]) {
+  test(`a steer the server never acknowledged is in doubt while its run goes on, and Send again gives it once (${landed ? "it had arrived" : "it had not"})`, async () => {
+    await withApp({}, async ({ page, model, stall }) => {
+      await twoConversations(page, model);
+      const end = stall("UpdateState");
+      await steer(page, "steer-words", /steering · sending to the running agent/);
+      end(landed ? "lost" : "fail");
+      expect(await page.getByText(/steering · sent to the running agent/).count()).toBe(0);
+      const doubtful = doubtfulList(page).filter({ hasText: "steer-words" });
+      await doubtful.getByText("It is not known whether the agent got this").waitFor({ timeout: 20_000 });
+      await doubtful.getByRole("button", { name: "Send again" }).click();
+      await page.getByText(/steering · sent to the running agent/).waitFor();
+      model.release();
+      await until("the steer to reach the model", () => model.sentContaining("steer-words") >= 1);
+      await page.getByText("steering · applied at the next step.").waitFor();
+      await Bun.sleep(3000);
+      expect(model.sentContaining("steer-words")).toBe(1);
+      const [request] = model.conversationsWith("steer-words");
+      expect(request!.split("] steer-words").length - 1).toBeLessThanOrEqual(1);
+      expect(request!.split("steer-words").length - 1).toBe(1);
+      expect(await queuedRows(page).count()).toBe(0);
+      expect(await doubtfulList(page).count()).toBe(0);
+    });
+  }, 150_000);
+}
+
+test("a steer that had arrived is not given again when its record could not be read", async () => {
+  await withApp({}, async ({ page, model, unreadable }) => {
+    await twoConversations(page, model);
+    await steer(page, "steer-words");
+    const runId = await page.evaluate(() => (JSON.parse(sessionStorage.getItem("cognate.steers") ?? "[]") as Array<{ runId: string }>)[0]!.runId);
+    await openB(page);
+    unreadable(runId);
+    await page.reload();
+    model.release();
+    await until("the run to take the steer up", () => model.sentContaining("steer-words") === 1);
+    await backInA(page);
+    const doubtful = doubtfulList(page).filter({ hasText: "steer-words" });
+    await doubtful.getByRole("button", { name: "Send again" }).click({ timeout: 20_000 });
+    await page.getByText("The agent already got this message, so it was not given again.").waitFor();
+    expect(model.sentContaining("steer-words")).toBe(1);
+  });
+}, 150_000);
+
+test("two tabs that both recover an unused steer give it to the model once", async () => {
+  await withApp({}, async ({ page, model, aRunHasFailed }) => {
+    await twoConversations(page, model);
+    await steer(page, "steer-words");
+    await openB(page);
+    // A duplicated tab starts with a copy of this one's storage.
+    const [second] = await Promise.all([page.waitForEvent("popup"), page.evaluate(() => void window.open(location.href))]);
+    await second.route("**/cognate.v1.RuntimeService/**", (route) => route.continue({ headers: { ...route.request().headers(), authorization: `Bearer ${devToken(LOCAL_OPERATOR)}` } }));
+    await second.reload();
+    expect(await second.evaluate(() => sessionStorage.getItem("cognate.steers"))).toContain("steer-words");
+    model.refuse(true);
+    model.release();
+    await until("A's run to fail", aRunHasFailed);
+    model.refuse(false);
+    model.hold();
+    for (const tab of [page, second]) await conversation(tab, "alpha turn").click();
+    await until("the steer to go", () => model.sentContaining("steer-words") >= 1);
+    await Bun.sleep(4000);
+    model.release();
+    await Bun.sleep(4000);
+    expect(model.sentContaining("steer-words")).toBe(1);
+    onlyInA(model, "steer-words");
+  });
+}, 180_000);

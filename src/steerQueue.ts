@@ -21,6 +21,8 @@ export interface QueuedMessage {
   readonly createdAt: number;
   /** The session it was written in; it is sent there and nowhere else. */
   readonly sessionId: string;
+  /** Set on a message that was steered first: its identity wherever it goes next. */
+  readonly steerId?: string;
 }
 
 /** How a steering message stands, as far as the durable log actually confirms. */
@@ -34,6 +36,8 @@ export interface SteerAttempt {
   readonly runId: string;
   readonly sessionId: string;
   readonly status: SteerStatus;
+  /** The server has said it has the write. */
+  readonly accepted?: boolean;
 }
 
 /** Append to the queue. Ids are unique, so a re-enqueue of the same id is a no-op rather than a duplicate row. */
@@ -91,6 +95,9 @@ export function settleRun(attempts: readonly SteerAttempt[], runId: string): {
   });
   return { attempts: changed ? next : attempts, unapplied };
 }
+
+/** The line while the server has not yet said it has the write. */
+export const STEER_SENDING = "steering · sending to the running agent.";
 
 /**
  * The transcript line for a steering message.

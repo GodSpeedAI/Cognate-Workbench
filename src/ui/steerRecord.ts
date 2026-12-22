@@ -69,7 +69,8 @@ export function useSteerRecord(options: {
   const { isLive } = options;
   useEffect(() => {
     for (const attempt of attempts) {
-      const waiting = attempt.status === "pending" && !isLive(attempt);
+      // A write the server never acknowledged is in doubt whatever its run is doing.
+      const waiting = attempt.status === "pending" && (!attempt.accepted || !isLive(attempt));
       const timer = timers.current.get(attempt.id);
       if (waiting && timer === undefined) {
         timers.current.set(attempt.id, setTimeout(() => {
@@ -87,6 +88,9 @@ export function useSteerRecord(options: {
   return {
     attempts,
     add: useCallback((attempt: SteerAttempt) => set([...ref.current, attempt]), [set]),
+    /** The server has the write; `again` when the person sent an attempt in doubt a second time. */
+    accept: useCallback((id: string) => set(ref.current.map((a) => (a.id === id ? { ...a, accepted: true } : a))), [set]),
+    again: useCallback((id: string) => set(ref.current.map((a) => (a.id === id ? { ...a, status: "pending" as const, accepted: false } : a))), [set]),
     /** The person has decided about it: send again, or discard. */
     drop: useCallback((id: string) => set(ref.current.filter((a) => a.id !== id)), [set]),
   };

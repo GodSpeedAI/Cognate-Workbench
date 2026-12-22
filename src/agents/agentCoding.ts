@@ -62,6 +62,8 @@ export interface AgentCodingInput {
   readonly sessionId: string;
   readonly workspaceId: string;
   readonly message: string;
+  /** Set when the message was first steered at a run that ended without it: the id it was steered under. */
+  readonly steerId?: string;
   /** Session access mode for `approvalGate`'s comparison; defaults to `"read-only"`. The composer
    *  supplies its per-session selection. */
   readonly mode?: string;
@@ -516,7 +518,7 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
   id: AGENT_CODING,
   version: "1.0.0",
   async run(input, ctx) {
-    const { sessionId, workspaceId, message, mode, preset, caseId, taskId, expertExecution } = input as unknown as AgentCodingInput;
+    const { sessionId, workspaceId, message, steerId, mode, preset, caseId, taskId, expertExecution } = input as unknown as AgentCodingInput;
     // Usage pass U4 (§15): the preset scopes this turn's tool catalog; an absent preset (direct API
     // runs) keeps the full TOOL_DEFS list.
     // Capability runtime (§3.2): every run source resolves its harness configuration at run start
@@ -588,6 +590,15 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
       turnPayload.checkoutRoot = checkout.root;
       turnPayload.checkoutBranch = checkout.branch;
     }
+    // A steer's id is the instruction's identity: a session that was already given it is not given it again.
+    if (typeof steerId === "string") {
+      const { taken } = (await ctx.invoke("steer.pending", { sessionId } as unknown as Json)) as unknown as { readonly taken: readonly string[] };
+      if (taken.includes(steerId)) {
+        const text = "The agent already got this message, so it was not given again.";
+        await ctx.emit("message.completed", { sessionId, workspaceId, text });
+        return { text };
+      }
+    }
     await ctx.emit("session.turn.started", turnPayload as unknown as Json);
     if (resolvedHarness) await ctx.emit(resolvedHarness.assembled.type, resolvedHarness.assembled.payload as unknown as Json);
 
@@ -629,20 +640,26 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
     // `/steer` through `updateState`, which never waits on the executor (a capability that recorded an
     // event would queue behind this very run: runs execute serially). (2) The `workbench` inbox, for
     // steer-now messages enqueued before the run started. Both reads are recorded steps, so replay sees
-    // the same messages at the same boundary; `seen` makes consumption exactly-once.
+    // the same messages at the same boundary; `seen` makes consumption exactly-once. A message counts as taken up only
+    // once the model has answered a request that carried it: until then nothing is recorded, so a run that stops at its
+    // step limit, is cancelled or fails leaves it to be sent again.
+    let carried: string[] = [];
     const seen = new Set<string>();
     let stateReads = 0;
     const drainSteering = async (): Promise<boolean> => {
       const fresh: InboxMessage[] = [];
       const shared = (await ctx.state(`steer:${stateReads++}`)) as unknown as { readonly steer?: readonly { readonly id?: string; readonly text?: string }[] } | null;
       for (const m of shared?.steer ?? []) {
-        if (m && typeof m.id === "string" && typeof m.text === "string" && m.text.trim() && !seen.has(m.id)) fresh.push({ id: m.id, mode: "steer-now", text: m.text });
+        if (m && typeof m.id === "string" && typeof m.text === "string" && m.text.trim() && !seen.has(m.id)) {
+          seen.add(m.id);
+          fresh.push({ id: m.id, mode: "steer-now", text: m.text });
+        }
       }
       const pending = (await ctx.invoke("steer.pending", { sessionId } as unknown as Json)) as unknown as { readonly steer: readonly InboxMessage[] };
       for (const m of pending.steer) if (!seen.has(m.id)) fresh.push(m);
       if (fresh.length === 0) return false;
       for (const m of fresh) seen.add(m.id);
-      await ctx.emit("workbench.steer.consumed", { sessionId, ids: fresh.map((m) => m.id) } as unknown as Json);
+      carried.push(...fresh.map((m) => m.id));
       messages.push({ role: "user", content: steeringReflection(fresh) });
       return true;
     };
@@ -691,6 +708,10 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
       if (step > 0 && resolvedHarness) await refreshDiscovery();
       await consumeExpertInbox(`before-decision:${step}`);
       const response = await invokeModelGenerate(ctx, step, messages, turnTools, expertExecution, resolvedHarness?.instructions || undefined);
+      if (carried.length > 0) {
+        await ctx.emit("workbench.steer.consumed", { sessionId, ids: carried } as unknown as Json);
+        carried = [];
+      }
       if (response.usage) {
         await ctx.emit("workbench.usage.recorded", {
           sessionId,

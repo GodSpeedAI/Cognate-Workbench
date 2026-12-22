@@ -100,4 +100,58 @@ describe("J-WB-steering", () => {
       }
     });
   }, 60_000);
+
+  test("a steer read at the last step is not recorded as taken up, and a later turn gives it once", async () => {
+    await withTempHome(async (home) => {
+      // A model that asks for a tool call on every step but the last, which is the run's answer; the steer is written
+      // while that last request is in flight, so no step is left to carry it.
+      let calls = 0;
+      let seenByModel = 0;
+      let atLast = () => {};
+      let answer = () => {};
+      const reachedLast = new Promise<void>((done) => (atLast = done));
+      const lastMayAnswer = new Promise<void>((done) => (answer = done));
+      let looping = true;
+      const model = Bun.serve({
+        port: 0,
+        idleTimeout: 0,
+        async fetch(request) {
+          if (request.method !== "POST") return Response.json({ data: [{ id: "scripted" }] });
+          if (JSON.stringify(await request.json()).includes("late-words")) seenByModel++;
+          const last = looping && ++calls === 20;
+          if (last) { atLast(); await lastMayAnswer; }
+          const wantsTool = looping && !last;
+          const chunk = (delta: unknown, finish: string | null) => `data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
+          const delta = wantsTool ? { tool_calls: [{ index: 0, id: `t${calls}`, type: "function", function: { name: "todo_write", arguments: JSON.stringify({ todos: [{ content: "x", status: "pending" }] }) } }] } : { content: "Done." };
+          return new Response(`${chunk(delta, null)}${chunk({}, wantsTool ? "tool_calls" : "stop")}data: [DONE]\n\n`, { headers: { "content-type": "text/event-stream" } });
+        },
+      });
+      const { app, client } = await bootApp(home);
+      try {
+        const { workspaceId } = await seed(client, home, model.port!);
+        const sessionId = randomUUID();
+        const run = await client.startRun("agent.coding", { sessionId, workspaceId, message: "loop" } as never, { idempotencyKey: randomUUID(), correlationId: `session:${sessionId}`, state: { steer: [] } as never });
+        await reachedLast;
+        const steerId = randomUUID();
+        await client.updateState(run.runId, { patch: [{ op: "add", path: "/steer/-", value: { id: steerId, text: "late-words" } }] } as never);
+        answer();
+        await waitForCompletion(app, run.runId);
+        expect(seenByModel).toBe(0);
+        expect((await allEvents(app)).filter((e) => e.eventType === "workbench.steer.consumed")).toHaveLength(0);
+
+        // Sent on as a turn of its own, twice under the one id: one run, and the model gets it once.
+        looping = false;
+        const input = { sessionId, workspaceId, message: "late-words", steerId } as never;
+        const options = { idempotencyKey: steerId, correlationId: `session:${sessionId}`, state: { steer: [] } as never };
+        const first = await client.startRun("agent.coding", input, options);
+        expect((await client.startRun("agent.coding", input, options)).runId).toBe(first.runId);
+        await expect(client.startRun("agent.coding", { sessionId, workspaceId, message: "late-words, from elsewhere", steerId } as never, options)).rejects.toMatchObject({ code: "already_exists" });
+        await waitForCompletion(app, first.runId);
+        expect(seenByModel).toBe(1);
+      } finally {
+        await app.stop();
+        model.stop(true);
+      }
+    });
+  }, 60_000);
 });
