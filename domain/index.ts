@@ -534,6 +534,9 @@ export function bindAmbiguousCapabilities(domain: Domain): Readonly<Record<strin
  *   browsing of a workspace for the inspector's Files tab (J-WS-files-browse).
  */
 export const RED_JOURNEY_ANCHORS: Readonly<Record<string, string>> = {
+  // J-SESSION-compact: the person summarises earlier context by hand; the step budget is a preference.
+  "session.compact": "Session",
+  "settings.changeToolBudget": "UserPreferences",
   "session.create": "Session",
   "session.task.bind": "Session",
   "workspace.directory.suggest": "ExecutionWorld",

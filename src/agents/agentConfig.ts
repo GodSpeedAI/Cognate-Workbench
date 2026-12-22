@@ -8,7 +8,7 @@ import type { Json } from "@godspeedai/cognate-events";
 import type { SettingsPatch } from "../settings.ts";
 import {
   isAgentPreset, isAppearanceMode, isContainmentQuotas, isFontSizePx, isLanguageCode,
-  isPerformanceDetailMode, isPermissionMode, isPluginStatePatch, isSendBehavior, isSpendingCeilings,
+  isPerformanceDetailMode, isPermissionMode, isPluginStatePatch, isSendBehavior, isSpendingCeilings, isToolStepBudget,
 } from "../settings.ts";
 import { isWorkDetailsMode } from "../workDetails.ts";
 import { isShortcutOverrides } from "../shortcuts.ts";
@@ -39,6 +39,7 @@ function validateSettingsPatch(patch: Partial<Record<keyof SettingsPatch, unknow
     ["shortcuts", patch.shortcuts, isShortcutOverrides],
     ["spending", patch.spending, isSpendingCeilings],
     ["containment", patch.containment, isContainmentQuotas],
+    ["maxToolSteps", patch.maxToolSteps, isToolStepBudget],
   ];
   const unknownFields = Object.keys(patch).filter(key => !checks.some(([name]) => name === key));
   if (unknownFields.length > 0) throw new Error(`agent.config: unknown settings field(s): ${unknownFields.join(", ")}`);

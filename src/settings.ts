@@ -107,6 +107,13 @@ export function isAgentPreset(value: unknown): value is AgentPreset {
 
 // -- Send behavior while busy -------------------------------------------------------------------
 
+export const DEFAULT_TOOL_STEPS = 200;
+export const MAX_TOOL_STEPS_LIMIT = 1_000;
+
+export function isToolStepBudget(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= MAX_TOOL_STEPS_LIMIT;
+}
+
 export const SEND_BEHAVIORS = ["queue", "steer"] as const;
 export type SendBehavior = (typeof SEND_BEHAVIORS)[number];
 /** Reference default: "Queue" (§11). */
@@ -137,6 +144,8 @@ export interface SettingsPatch {
   readonly sendBehavior?: SendBehavior;
   /** Usage pass U4: the default agent preset for NEW sessions (see agentCoding.ts's PRESET_TOOLS). */
   readonly preset?: AgentPreset;
+  /** How many tool steps one turn of the coding agent may take before it stops and reports. */
+  readonly maxToolSteps?: number;
   /** Usage pass U7: global plugin enable state, per plugin id. Only plugins with real runtime
    *  behavior behind them are toggleable (`TOGGLEABLE_PLUGINS`); a plugin absent from the map is
    *  disabled. The projection fold merges this map per key (see projections/settings.ts). */
@@ -242,6 +251,7 @@ export function resolveGeneralSettings(value: unknown, legacyAppearance?: string
     codingTools: typeof row.codingTools === "boolean" ? row.codingTools : DEFAULT_CODING_TOOLS,
     sendBehavior: isSendBehavior(row.sendBehavior) ? row.sendBehavior : DEFAULT_SEND_BEHAVIOR,
     preset: isAgentPreset(row.preset) ? row.preset : DEFAULT_AGENT_PRESET,
+    maxToolSteps: isToolStepBudget(row.maxToolSteps) ? row.maxToolSteps : DEFAULT_TOOL_STEPS,
     plugins: isPluginStatePatch(row.plugins) ? row.plugins : {},
     // T11: an absent shortcuts field means "no overrides", which resolveAll() falls back to the
     // shipped defaults for — so a fresh home behaves exactly as before editing existed.

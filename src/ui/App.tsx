@@ -170,6 +170,7 @@ import { OPEN_MODAL_STACK, useModalFocus } from "./shell/useModalFocus.ts";
 import { ToastProvider, useToast } from "./shell/Toast.tsx";
 import { Inspector, InspectorEmpty, InspectorProvider, InspectorTab, useInspector } from "./shell/Inspector.tsx";
 import { InspectorExtraTabs } from "./inspector/InspectorExtraTabs.tsx";
+import { CompactNow, ContextSummaryLine, ContinueTurn, InstructionsInUse, ToolBudgetInput, useSessionContext } from "./workbench/SessionContext.tsx";
 // J-TERMINAL/J-BROWSER: the dock surfaces load on first open (React.lazy). Their module graph
 // includes the xterm renderer and the browser panel; keeping them out of the initial chunk keeps
 // every non-dock page load light — measurable in the UI E2Es under parallel load.
@@ -331,6 +332,7 @@ export interface SubagentRowView {
   readonly prompt: string;
   readonly status: "running" | "completed" | "failed";
   readonly output?: string;
+  readonly childRunId?: string;
 }
 
 /** J-F-delegation: this session's subagent rows (keyed `${parentRunId}/${toolCallId}` in
@@ -1341,6 +1343,9 @@ function GeneralPane({
           options={SEND_BEHAVIORS.map((b) => ({ value: b, label: SEND_BEHAVIOR_LABELS[b] }))}
           onPick={(b) => void change("settings.changeSendBehavior", "sendBehavior", b)}
         />
+      </SettingRow>
+      <SettingRow label="Tool steps per turn" description="The coding agent stops and reports what is left when a turn reaches this many steps">
+        <ToolBudgetInput value={settings.maxToolSteps} onSave={(n) => void change("settings.changeToolBudget", "maxToolSteps", n)} />
       </SettingRow>
     </div>
   );
@@ -4876,8 +4881,12 @@ function AppShell() {
     (mode: PermissionMode) => {
       if (activeSessionId) setAccessModeOverrides((prev) => ({ ...prev, [activeSessionId]: mode }));
       else setPendingAccessMode(mode);
+      // Work already running is told too; the server only ever tightens what it started with.
+      for (const runId of [activeRunId, ...subagentRows.filter((r) => r.status === "running").map((r) => r.childRunId)]) {
+        if (runId) void client.updateState(runId, { patch: [{ op: "add", path: "/access", value: mode }] } as never, { idempotencyKey: crypto.randomUUID() }).catch(() => undefined);
+      }
     },
-    [activeSessionId],
+    [activeSessionId, activeRunId, subagentRows, client],
   );
 
   // Remembers the last-open session per workspace (`localStorage`, per-browser only — see Artifact
@@ -5735,6 +5744,7 @@ function AppShell() {
   }, [isMobile, activeSessionId, currentView, settingsSection]);
 
   const boundRow = activeSessionId ? harnessBindings.get(activeSessionId) : undefined;
+  const sessionContext = useSessionContext(activeSessionId ?? undefined);
   const agentChoice: HarnessChoice = activeSessionId
     ? agentChange?.sessionId === activeSessionId ? agentChange.choice : { harnessId: boundRow?.harnessId ?? null, ...(boundRow?.permissionMode ? { permissionMode: boundRow.permissionMode } : {}), ...(boundRow?.model ? { model: boundRow.model } : {}) }
     : pendingHarness;
@@ -5833,7 +5843,7 @@ function AppShell() {
       steps={showHero ? 0 : toolEntries.length + 1}
       elapsedSeconds={showHero ? 0 : elapsedSeconds}
       approvalsPending={!showHero && pendingApproval ? 1 : 0}
-      {...(!showHero && boundRow?.context ? { context: boundRow.context } : {})}
+      {...(!showHero && (boundRow?.harnessId ? boundRow.context : sessionContext?.context) ? { context: (boundRow?.harnessId ? boundRow.context : sessionContext?.context)! } : {})}
       {...(showHero ? {} : { workspaceTitle: currentWorkspace?.title || currentWorkspace?.id || "" })}
       {...(!showHero && currentWorkspace?.root ? { workspaceRoot: currentWorkspace.root } : {})}
       posture={postureOfCurrent}
@@ -6442,6 +6452,7 @@ function AppShell() {
             ) : (
             <MessagesPane sessionId={activeSessionId} sent={transcript.reduce((n, m) => n + (m.role === "user" ? 1 : 0), 0)} fontSize={settings.fontSize}>
               {transcript.length === 0 && streaming.status === "idle" && <p className="empty-state">Start the conversation below.</p>}
+              <ContextSummaryLine sessionId={activeSessionId ?? undefined} />
               {transcript.map((message, index) => (
                 <Fragment key={index}>
                   {(governedSegments.before[index]?.length ?? 0) > 0 && <ConversationTimeline items={governedSegments.before[index]} loadDetail={loadSurfaceDetail} onAskWhy={askWhy} onOpenWhyDetail={openWhyDetail} />}
@@ -6457,6 +6468,7 @@ function AppShell() {
                 </Fragment>
               ))}
               {governedSegments.after.length > 0 && <ConversationTimeline items={governedSegments.after} loadDetail={loadSurfaceDetail} onAskWhy={askWhy} onOpenWhyDetail={openWhyDetail} />}
+              <ContinueTurn sessionId={activeSessionId ?? undefined} busy={streaming.status === "streaming"} onContinue={() => void send("Continue")} />
               {streaming.status === "streaming" && (
                 <>
                   <MessageBubble
@@ -6571,6 +6583,8 @@ function AppShell() {
       <Inspector sidebarWidth={isMobile || collapsed ? 0 : sidebarWidth} />
       <InspectorTab id="context" label="Context" icon={<InfoIcon />} order={10}>
         <CognitiveFrame awaitingDecision={Boolean(pendingApproval)} />
+        <InstructionsInUse sessionId={activeSessionId ?? undefined} />
+        <CompactNow sessionId={activeSessionId ?? undefined} busy={streaming.status === "streaming"} />
       </InspectorTab>
       <InspectorTab id="changes" label="Changes" icon={<BranchIcon />} order={20} {...(availableReviewTabs.length > 0 ? { badge: String(availableReviewTabs.length) } : {})}>
         {openReview ? (

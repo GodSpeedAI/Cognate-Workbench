@@ -1,0 +1,16 @@
+.wb-instructions, .wb-compact { padding: 14px 16px 0; }
+.wb-instructions ul { list-style: none; margin: 0; padding: 0; }
+.wb-instructions li { display: flex; justify-content: space-between; gap: 12px; padding: 4px 0; border-bottom: 1px solid var(--cg-border); font-size: 12px; }
+.wb-instructions-path { overflow-wrap: anywhere; }
+.wb-instructions-size, .wb-instructions-note { color: var(--cg-text-muted); white-space: nowrap; }
+.wb-instructions-note { font-size: 12px; white-space: normal; margin: 6px 0 0; }
+.wb-context-summary { color: var(--cg-text-muted); font-size: 12px; margin: 8px 0; }
+.wb-context-summary summary { cursor: pointer; }
+.wb-context-summary pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 320px; overflow: auto; border: 1px solid var(--cg-border); border-radius: 6px; padding: 10px; color: var(--cg-text); }
+.wb-continue { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 8px 0; font-size: 13px; }
+.wb-compact { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; font-size: 12px; }
+.wb-compact label { display: flex; flex-direction: column; gap: 4px; align-self: stretch; color: var(--cg-text-muted); }
+.wb-compact input, .wb-step-budget { border: 1px solid var(--cg-border); border-radius: 6px; padding: 6px 8px; background: transparent; color: var(--cg-text); font: inherit; }
+.wb-compact button, .wb-continue button { border: 1px solid var(--cg-border); border-radius: 6px; padding: 6px 12px; background: transparent; color: var(--cg-text); font: inherit; cursor: pointer; }
+.wb-compact button:disabled { opacity: 0.5; cursor: default; }
+.wb-step-budget { width: 7em; }

@@ -16,7 +16,7 @@ import { isWorkDetailsMode } from "../workDetails.ts";
 import {
   isAgentPreset,
   isAppearanceMode,
-  isContainmentQuotas,
+  isContainmentQuotas, isToolStepBudget,
   isFontSizePx,
   isLanguageCode,
   isPerformanceDetailMode,
@@ -56,6 +56,7 @@ export const SETTING_FIELDS: readonly SettingField[] = [
   // T8 (J-RW-AGGREGATE-CONTAINMENT): the operator's aggregate contained-execution quotas. The
   // containment ledger enforces them fail-closed across processes, never in this writer.
   { capability: "settings.changeContainment", field: "containment", validate: isContainmentQuotas },
+  { capability: "settings.changeToolBudget", field: "maxToolSteps", validate: isToolStepBudget },
 ];
 
 /**

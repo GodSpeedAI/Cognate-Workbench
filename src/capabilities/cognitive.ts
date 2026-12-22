@@ -15,7 +15,6 @@ import { createHash, randomUUID } from "node:crypto";
 import { cp, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { localExecutionWorld } from "@godspeedai/cognate-execution";
 import type { ExecInput, ExecResult, ExecutionWorldRegistry, ListInput, ListResult, ReadInput, ReadResult } from "@godspeedai/cognate-execution";
 import type { Json } from "@godspeedai/cognate-events";
 import type { CapabilityLease, Component, HandlerContext, SemanticRef } from "@godspeedai/cognate-kernel-api";
@@ -44,6 +43,7 @@ import { contextOf, createFocusStore, parseRef, envelopeFor, authenticatedFocusA
 import { HUMAN_SETTLE_ACT, LOCAL_LABEL_ONLY, LOCAL_SETTLEMENT, governedSettlement } from "../settlement/provenance.ts";
 import { writerStateAsOf } from "../settlement/writer.ts";
 import { isDirectOperator, requireOperator } from "../workbench/operatorGuard.ts";
+import { containedLocalWorld } from "../localContainment.ts";
 
 const IGNORED = new Set([".git", "node_modules"]);
 
@@ -241,14 +241,14 @@ export function cognitiveComponent(options: CognitiveOptions): Component {
         const sandboxId = i.sandboxId ?? `sbx-${randomUUID().slice(0, 8)}`;
         const dir = await mkdtemp(join(forkBase, `${sandboxId}-`));
         await cp(i.sourceRoot, dir, { recursive: true });
-        options.registry.register(localExecutionWorld({ worldId: sandboxId, metadata: { isolation: "directory-copy", provider: "local-fork", cubeSandbox: "absent", root: dir } }));
+        options.registry.register(containedLocalWorld({ worldId: sandboxId, metadata: { isolation: "directory-copy", provider: "local-fork", cubeSandbox: "absent", root: dir } }));
         return { sandboxId, root: dir };
       }));
 
       fiber.provide(contract("world.attach"), withCtx(async (i: { sandboxId: string; root: string }) => {
         // After a restart the in-memory fork provider is gone (fail closed). Re-attaching is an
         // explicit act over a directory that still exists; lineage never depended on it.
-        if (!options.registry.has(i.sandboxId)) options.registry.register(localExecutionWorld({ worldId: i.sandboxId, metadata: { isolation: "directory-copy", provider: "local-fork", cubeSandbox: "absent", root: i.root } }));
+        if (!options.registry.has(i.sandboxId)) options.registry.register(containedLocalWorld({ worldId: i.sandboxId, metadata: { isolation: "directory-copy", provider: "local-fork", cubeSandbox: "absent", root: i.root } }));
         return { attached: i.sandboxId };
       }));
 

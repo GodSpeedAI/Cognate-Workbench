@@ -247,14 +247,14 @@ describe("J-RW-ssh-workspaces", () => {
         const execs = () => [hostA.stats.execs - base[0]!, hostB.stats.execs - base[1]!];
         // switch: remote A, then local, then remote B, then back to A — one tool catalog, one agent loop
         await agent(wsA.workspaceId);
-        expect(execs()).toEqual([1, 0]); // only host A saw the command
+        expect(execs()).toEqual([2, 0]); // only host A saw the turn's git status and the command
         expect(await readFile(join(roots.a, "src/greet.ts"), "utf8")).toContain("Howdy");
         expect(await readFile(join(roots.b, "src/greet.ts"), "utf8")).toContain("Hello"); // no cross-talk
         await agent(wsLocal.workspaceId);
-        expect(execs()).toEqual([1, 0]); // local work did not touch either remote
+        expect(execs()).toEqual([2, 0]); // local work did not touch either remote
         expect(await readFile(join(roots.local, "src/greet.ts"), "utf8")).toContain("Howdy");
         await agent(wsB.workspaceId);
-        expect(execs()).toEqual([1, 1]);
+        expect(execs()).toEqual([2, 2]);
         expect(await readFile(join(roots.b, "src/greet.ts"), "utf8")).toContain("Howdy");
         // switching back re-selects the same workspace in its own world (idempotent, same id)
         expect((await sel(roots.a, a.worldId)).workspaceId).toBe(wsA.workspaceId);

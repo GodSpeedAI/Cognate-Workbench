@@ -1,0 +1,44 @@
+// In a real browser: Read Only chosen while a turn runs holds for the next call.
+import { mkdir, readFile, rm } from "node:fs/promises";
+import { join } from "node:path";
+import { expect, test } from "bun:test";
+import { chromium } from "playwright-core";
+import { bootApp, withTempHome } from "./helpers.ts";
+import { scriptedModel } from "./scripted-model.ts";
+
+test("choosing Read Only during a turn stops the next command", async () => {
+  await withTempHome(async (home) => {
+    const root = `${home}-ws`;
+    await mkdir(root, { recursive: true });
+    // The first command takes long enough for the person to change their mind while it runs.
+    const calls = [{ name: "bash", args: { command: "sleep 6" } }, { name: "bash", args: { command: "echo x > made.txt" } }];
+    const model = scriptedModel((r) => {
+      const next = calls[r.messages.filter((m) => m.role === "tool").length];
+      return next ? { calls: [next] } : { content: "All finished." };
+    });
+    const { app, client } = await bootApp(home);
+    await client.invoke("model.configure", { providerId: "scripted", baseURL: model.baseURL, protocol: "openai-compatible", model: "scripted-1", apiKey: "" });
+    await client.invoke("workspace.select", { path: root } as never);
+    for (const step of ["notice", "apikey"]) await client.invoke("onboarding.dismiss", { step } as never);
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage({ viewport: { width: 1440, height: 800 } });
+      await page.goto(app.url);
+      const composer = page.getByRole("textbox", { name: /Message or run a task|describe your task/i });
+      await composer.fill("go");
+      await composer.press("Enter");
+      await page.getByText("sleep 6").first().waitFor({ timeout: 20_000 });
+      await page.getByRole("button", { name: /^Access mode/ }).click();
+      await page.getByRole("menuitemradio", { name: /^Read Only/ }).click();
+      await page.getByText("All finished.").waitFor({ timeout: 20_000 });
+      expect(await readFile(join(root, "made.txt"), "utf8").catch(() => undefined)).toBeUndefined();
+      expect(model.requests.at(-1)!.messages.filter((m) => m.role === "tool").at(-1)!.content).toContain("chose Read Only");
+    } finally {
+      await browser.close();
+      await client.close();
+      await app.stop();
+      model.stop();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+}, 90_000);

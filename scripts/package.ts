@@ -84,7 +84,7 @@ export async function stageShareTree(repo: string, share: string, bunTarget: str
   for (const [name, source] of FONT_FILES) await copyInto(join(repo, "node_modules", source), join(web, "fonts", name));
   const cssFiles = [
     "src/ui/app.css", "src/ui/experts/experts.css", "src/ui/inspector/inspector.css",
-    ...["base", "contract", "tasks", "review", "skills", "workflow", "automation", "cockpit"].map((n) => `src/ui/workbench/${n}.css`),
+    ...["base", "contract", "tasks", "review", "skills", "workflow", "automation", "cockpit", "sessionContext"].map((n) => `src/ui/workbench/${n}.css`),
   ];
   for (const f of cssFiles) await copyInto(join(repo, f), join(share, f));
   // xterm.js's stylesheet for the terminal dock (the server concat reads it from dist/web when packaged).

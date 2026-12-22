@@ -16,6 +16,7 @@ import { ServiceError, type AssignmentAdmission, type Caller, type RuntimeServic
 import { createRlmAgent, createRlmComponent, createRlmRegistry, createRuntime, type RlmProviderRegistration } from "@godspeedai/cognate-runtime-bun";
 import { authorizeAssignmentAction } from "./assignments/assignmentBinding.ts";
 import { detectLegacyPg0, storeConfigForHome } from "./store.ts";
+import { containedLocalWorld } from "./localContainment.ts";
 import { EXECUTION_POSTURE_ENV, parseExecutionPosture, postureRegistry, type ExecutionPosture } from "./executionPosture.ts";
 import type { ActionPolicy, Runtime } from "@godspeedai/cognate-runtime-bun";
 import { devTokenAuthenticator, seaAssignmentAdmission, ENV_SEA_ASSIGNMENT_ACTOR, ENV_SEA_ASSIGNMENT_SEMANTIC_REF, ENV_SEA_ASSIGNMENT_SOCKET, type SeaAdmissionOptions } from "@godspeedai/cognate-protocol-connect-bun";
@@ -90,6 +91,11 @@ import { browserWsController, type BrowserSocketData } from "./browser/wsControl
 import { HarnessDetector, type HarnessHostEnv } from "./agents/harness/detect.ts";
 import { HarnessSessionHost } from "./agents/harness/sessions.ts";
 import { sessionHarnessBindingsProjection } from "./projections/sessionHarnessBindings.ts";
+import { sessionContextProjection } from "./projections/sessionContext.ts";
+import { sessionCompactComponent } from "./capabilities/sessionCompact.ts";
+import { createCodingHost } from "./agents/codingHost.ts";
+import { resolveGeneralSettings } from "./settings.ts";
+import { modelInfo } from "./agents/modelWindow.ts";
 import { secretPutComponent } from "./capabilities/secretPut.ts";
 import { identityAdminComponent } from "./capabilities/identityAdmin.ts";
 import { connectHorizonComponent } from "./capabilities/connectHorizon.ts";
@@ -110,7 +116,7 @@ import { assignmentControlsComponent } from "./capabilities/assignmentControls.t
 import type { HandoffSource } from "./assignments/handoffSource.ts";
 import { taskCheckoutBindingsProjection } from "./projections/taskCheckoutBindings.ts";
 import { modelConfigureComponent } from "./capabilities/modelConfigure.ts";
-import { EXECUTION_CAPABILITY_IDS, createExecutionWorldRegistry, executionWorldsComponent, localExecutionWorld } from "@godspeedai/cognate-execution";
+import { EXECUTION_CAPABILITY_IDS, createExecutionWorldRegistry, executionWorldsComponent } from "@godspeedai/cognate-execution";
 import { executionWorldsManageComponent, restoreExecutionWorlds } from "./capabilities/executionWorlds.ts";
 import { executionWorldsProjection } from "./projections/executionWorlds.ts";
 import { cognitiveComponent } from "./capabilities/cognitive.ts";
@@ -484,6 +490,9 @@ const GRANTED_CAPABILITIES = [
   "tool.edit",
   "tool.bash",
   "tool.run_code",
+  "tool.grep",
+  "tool.glob",
+  "session.compact",
   "plan.state",
   "subagent.start",
   "onboarding.dismiss",
@@ -500,6 +509,7 @@ const GRANTED_CAPABILITIES = [
   "settings.changeShortcuts",
   "settings.changeSpending",
   "settings.changeContainment",
+  "settings.changeToolBudget",
   "identity.session.issue",
   "identity.session.revoke",
   "identity.inspect",
@@ -603,6 +613,7 @@ export function buildPolicy(): Policy {
   ]);
   const OPERATOR_ONLY_POLICY_IDS: ReadonlySet<string> = new Set([
     "governance.approval.resolve", "governance.approvals.list",
+    "session.compact",
     "identity.session.issue", "identity.session.revoke", "identity.inspect",
     "task.review.decide", "task.criterion.human-close", "authority.elevate",
     "workspace.proof.declare", "workspace.proof.declare_contract", "settlement.status", "evidence.why",
@@ -773,6 +784,11 @@ export const ESTABLISHING_PRODUCERS: Readonly<Record<string, readonly string[]>>
   "harness.context.reported": ["agent.harness"],
   // Plan mode. Four explicit rows, never a wildcard: the coding agent may record its own planning state, and nothing
   // else in the Workbench may establish these.
+  // What the coding agent's turn knows and how it ended.
+  "agent.instructions.loaded": ["agent.coding"],
+  "agent.context.measured": ["agent.coding"],
+  "agent.context.compacted": ["agent.coding"],
+  "agent.turn.paused": ["agent.coding"],
   "plan.mode.changed": ["agent.coding"],
   "plan.todos.updated": ["agent.coding"],
   "plan.review.requested": ["agent.coding"],
@@ -1004,6 +1020,7 @@ export const PROJECTION_REGISTRY: readonly { readonly projection: Projection; re
   // #226: the handed-off run's `run.started` plus the delegate-first admission event establish this fold.
   { projection: withEstablishmentAuthority(sessionAssignmentBindingsProjection, ["run.started", "session.assignment.bound"], { policyDigest: establishingPolicyDigest() }), public: true },
   { projection: withEstablishmentAuthority(sessionHarnessBindingsProjection, ["session.harness.bound", "harness.session.recorded", "harness.context.reported"]), public: true },
+  { projection: withEstablishmentAuthority(sessionContextProjection, ["agent.instructions.loaded", "agent.context.measured", "agent.context.compacted", "agent.turn.paused", "session.turn.started"]), public: true },
   { projection: withEstablishmentAuthority(taskCheckoutBindingsProjection, ["workbench.checkout.bound", "workbench.checkout.removed"]), public: true },
   { projection: withEstablishmentAuthority(plansProjection, ["plan.mode.changed", "plan.review.requested", "plan.review.decided", "plan.todos.updated"]), public: true },
   { projection: subagentsProjection, public: true },
@@ -1441,7 +1458,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   // containment ledger first — one operator-configured ceiling across processes, fail closed.
   // The execution posture wraps the registry first, so every `local`-kind provider — the base
   // world and any directory-copy fork registered later — is effect-refused under "contained".
-  const executionWorlds = aggregateContainedRegistry(postureRegistry(createExecutionWorldRegistry([localExecutionWorld()]), executionPosture), { getService, systemCaller: SYSTEM_CALLER });
+  const executionWorlds = aggregateContainedRegistry(postureRegistry(createExecutionWorldRegistry([containedLocalWorld()]), executionPosture), { getService, systemCaller: SYSTEM_CALLER });
   // #215: host capture for contained providers' showings, threaded into both bubblewrap
   // provider constructions below as a host option (never config JSON).
   const showingSink = createShowingSink();
@@ -1520,7 +1537,22 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       return false;
     }
   };
+  let providers: ProviderRegistry | undefined;
   const capabilityAwareCoding = createAgentCodingAgent({
+    host: createCodingHost({
+      registry: executionWorlds,
+      home,
+      // The provider registry is built after the runtime; it is only read when a turn runs.
+      model: modelInfo({ current: () => providers?.current, apiKey: async (id) => (await secrets.get(`model-provider:${id}`)) ?? "" }),
+      maxToolSteps: async () => {
+        const rows = (await governedService.readProjection(SYSTEM_CALLER, { name: "settings" })).rows;
+        return resolveGeneralSettings(rows.find((r) => r.key === "current")?.value).maxToolSteps;
+      },
+      defaultAccess: async () => {
+        const rows = (await governedService.readProjection(SYSTEM_CALLER, { name: "settings" })).rows;
+        return resolveGeneralSettings(rows.find((r) => r.key === "current")?.value).permission;
+      },
+    }),
     isCapabilityRuntimeEnabled: async () => {
       if (!(await isCapabilityRuntimeEnabled())) return false;
       if (capabilityDeploymentOk()) return true;
@@ -1685,9 +1717,10 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       workspacePathComponent(getService, toolBindings.workspacePath.semanticRef),
       toolCapabilitiesComponent(toolBindings.toolRead.semanticRef),
       planStateComponent(getService, planBindings.planState.semanticRef),
+      sessionCompactComponent({ getService, systemCaller: SYSTEM_CALLER, semanticRef: redRefs["session.compact"] }),
       subagentStartComponent({ getService, systemActor: SYSTEM_CALLER.actor, semanticRef: subagentBindings.subagentStart.semanticRef }),
       onboardingDismissComponent({ getService, systemCaller: SYSTEM_CALLER, semanticRef: gapRefs["onboarding.dismiss"] }),
-      settingsChangeComponent({ getService, systemCaller: SYSTEM_CALLER, semanticRefs: [...usage2.settingsChange, t8.containment], shortcutsSemanticRef: t11["settings.changeShortcuts"] }),
+      settingsChangeComponent({ getService, systemCaller: SYSTEM_CALLER, semanticRefs: [...usage2.settingsChange, t8.containment, redRefs["settings.changeToolBudget"]], shortcutsSemanticRef: t11["settings.changeShortcuts"] }),
       workspaceManageComponent({ forgetWorkspace: (workspaceId) => { knownWorkspaceIds.delete(workspaceId); }, getService, systemCaller: SYSTEM_CALLER, semanticRefs: usage3 }),
       workspaceSettlementComponent({
         getService, systemCaller: SYSTEM_CALLER,
@@ -1983,12 +2016,13 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   // J-CONTEXT-BUDGET: the billing ledger backs every ordinary-session dispatch with a durable
   // reservation and enforces the operator's spending ceilings. Prices and protocol resolve from
   // the registry's current configuration at dispatch time, never from run input.
-  const registry = new ProviderRegistry(runtime.kernel, bindings.modelGenerate.semanticRef, {
+  const registry: ProviderRegistry = new ProviderRegistry(runtime.kernel, bindings.modelGenerate.semanticRef, {
     getService: () => runtime.service,
     systemCaller: LOCAL_OPERATOR,
     prices: () => registry.current?.prices ?? null,
     protocol: () => registry.current?.protocol,
   });
+  providers = registry;
   await runtime.kernel.mount(
     workspaceSelectComponent({
       getService,
@@ -2216,7 +2250,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   const xtermCssPath = packaged ? resourcePath("dist", "web", "xterm.css") : resourcePath("node_modules", "@xterm", "xterm", "css", "xterm.css");
   // The workbench cockpit's styles are layered after app.css: shared primitives first, then each
   // component's layout-only sheet (the server concatenates; components never import CSS).
-  const WORKBENCH_CSS = ["base", "contract", "tasks", "review", "skills", "workflow", "automation", "cockpit"];
+  const WORKBENCH_CSS = ["base", "contract", "tasks", "review", "skills", "workflow", "automation", "cockpit", "sessionContext"];
   const cssParts: string[] = [];
   for (const file of [appCssPath, xtermCssPath, ...WORKBENCH_CSS.map((n) => resourcePath("src", "ui", "workbench", `${n}.css`)), resourcePath("src", "ui", "experts", "experts.css"), resourcePath("src", "ui", "inspector", "inspector.css")]) {
     if (existsSync(file)) cssParts.push(await Bun.file(file).text());

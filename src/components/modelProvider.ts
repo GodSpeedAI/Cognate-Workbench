@@ -44,7 +44,7 @@ export function streamingProviderComponent(provider: ModelProvider, semanticRef?
       fiber.provide(contract, async (rawInput, ctx): Promise<ModelResponse> => {
         const request = rawInput as ModelRequest;
         const generate = async (): Promise<ModelResponse> => {
-          if (!provider.features.stream || !ctx.progress) {
+          if (!provider.features.stream || !ctx.progress || request.stream === false) {
             return provider.generate(request, ctx.signal);
           }
           let text = "";
