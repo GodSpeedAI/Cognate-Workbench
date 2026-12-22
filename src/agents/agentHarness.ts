@@ -16,6 +16,9 @@
 //
 // NOT provided for an external CLI (stated, not hidden): per-tool `authority.check`, containment of
 // the CLI's tool effects, protected-evidence blocking, and settlement as `agent.coding`.
+import type { AccessChoice } from "../accessRecords.ts";
+import { withinTurn } from "../effectGate.ts";
+import { mayActUnder, sessionAccess } from "./accessGate.ts";
 import type { Json } from "@godspeedai/cognate-events";
 import { InvocationFailedError, type AgentDefinition, type RunContext } from "@godspeedai/cognate-runtime-api";
 import type { AdvanceResult } from "./harness/sessions.ts";
@@ -29,6 +32,16 @@ export interface AgentHarnessInput {
   readonly sessionId: string;
   readonly workspaceId: string;
   readonly message: string;
+  /** What the turn was submitted under, as `agent.coding` takes it. */
+  readonly mode?: string;
+  readonly accessChoice?: string;
+}
+
+export interface AgentHarnessDeps {
+  /** The session's access choices as they are now. Absent, no CLI is started or sent anything. */
+  readonly accessChoices?: (tenant: string, sessionId: string) => Promise<readonly AccessChoice[]>;
+  /** What a new session gets. */
+  readonly defaultAccess?: () => Promise<string>;
 }
 
 /** Native-looking args so the existing tool labels (`Reading files · path`) work. */
@@ -67,11 +80,22 @@ function nativeResult(category: ToolCategory | undefined, args: Record<string, u
   return { summary: ev.result } as unknown as Json;
 }
 
-export const agentHarnessAgent: AgentDefinition = {
+export const createAgentHarness = (deps: AgentHarnessDeps = {}): AgentDefinition => ({
   id: AGENT_HARNESS,
   version: "1.0.0",
   async run(input, ctx: RunContext) {
-    const { sessionId, workspaceId, message } = input as unknown as AgentHarnessInput;
+    return withinTurn(async (decide) => {
+    const { sessionId, workspaceId, message, mode, accessChoice } = input as unknown as AgentHarnessInput;
+    const defaultAccess = accessChoice === undefined && mode === undefined ? deps.defaultAccess : undefined;
+    const access = sessionAccess({
+      choice: accessChoice,
+      mode,
+      fallback: defaultAccess ? ((await ctx.step("access-default", async () => (await defaultAccess()) as Json)) as string) : undefined,
+      chosen: async () => ((await ctx.invoke("session.access.chosen", { sessionId } as unknown as Json)) as unknown as { readonly choices: readonly AccessChoice[] }).choices,
+    });
+    // Fixes where the choices that bind this run start.
+    await access.now();
+    decide(mayActUnder(access, deps.accessChoices, ctx.tenant, sessionId));
     const binding = (await ctx.invoke("session.harness.resolve", { sessionId } as unknown as Json)) as unknown as HarnessResolved;
     const fail = async (code: string, text: string): Promise<never> => {
       await ctx.emit("turn.failed", { code, message: text } as unknown as Json);
@@ -174,5 +198,6 @@ export const agentHarnessAgent: AgentDefinition = {
     }
     await ctx.emit("message.completed", { sessionId, workspaceId, text } as unknown as Json);
     return { text };
+    });
   },
-};
+});

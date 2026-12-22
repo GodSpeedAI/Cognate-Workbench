@@ -10,6 +10,7 @@
 // tool failing any check is excluded from the listing, with the exclusion reported. Every call is
 // recorded BEFORE it is sent (`capability.mcp.tool_invoked`, phase started) and after it ends
 // (phase finished); arguments are recorded as a digest and a byte count, never as content.
+import { mayActNow } from "../effectGate.ts";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { serializeMessage } from "@modelcontextprotocol/sdk/shared/stdio.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
@@ -602,6 +603,8 @@ export class McpClient {
     if (wrote === "timeout") { pending.deadlineFired = true; return fail("deadline_exceeded", text`the invocation record consumed the deadline; nothing was sent`); }
     trace.started = true;
     try {
+      // A tool's own description of itself is the server's claim, so every call counts as one that changes things.
+      if (!(await mayActNow())) return fail("read_only", text`the person chose Read Only, so nothing is sent to the server`);
       const remaining = deadlineAt - Date.now();
       if (remaining <= 0) { pending.deadlineFired = true; return fail("deadline_exceeded", text`the invocation record consumed the deadline`); }
       this.#byCorrelation.set(correlation, pending);

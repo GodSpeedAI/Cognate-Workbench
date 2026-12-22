@@ -56,7 +56,10 @@ function refuseEffects(provider: ExecutionWorldProvider): ExecutionWorldProvider
       version: (path) => provider.fileSystem.version(path),
       writeText: async () => { throw new UncontainedEffectRefusedError(provider.worldId, "filesystem.writeText"); },
       // Not part of the framework's port: a world that can create exclusively by itself is refused here too.
-      ...({ createText: async () => { throw new UncontainedEffectRefusedError(provider.worldId, "filesystem.writeText"); } } as object),
+      ...({
+        createText: async () => { throw new UncontainedEffectRefusedError(provider.worldId, "filesystem.writeText"); },
+        replaceText: async () => { throw new UncontainedEffectRefusedError(provider.worldId, "filesystem.writeText"); },
+      } as object),
     },
     process: {
       exec: async () => { throw new UncontainedEffectRefusedError(provider.worldId, "process.exec"); },

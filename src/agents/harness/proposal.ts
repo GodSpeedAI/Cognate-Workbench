@@ -68,6 +68,13 @@ export async function describeProposal(options: {
     const abs = resolve(cwd, path);
     files.set(abs, inside(resolve(cwd), abs) ? relative(cwd, abs) || "." : abs);
   }
+  const changed = new Map<string, ProposedChange[]>();
+  for (const change of changes) {
+    const abs = resolve(cwd, change.path);
+    const of = changed.get(abs);
+    if (of) of.push(change);
+    else changed.set(abs, [change]);
+  }
   const sections: { readonly name: string; readonly text: string }[] = [];
   const outside: string[] = [];
   const unshown: string[] = [];
@@ -75,8 +82,8 @@ export async function describeProposal(options: {
   for (const [abs, name] of files) {
     const now = await current(cwd, abs);
     if (now === "outside") outside.push(name);
-    const given = changes.filter((c) => resolve(cwd, c.path) === abs);
-    if (given.length) {
+    const given = changed.get(abs);
+    if (given) {
       for (const change of given) sections.push({ name, text: simpleDiff(name, change.oldText, change.newText, 3) });
     } else if (whole && resolve(cwd, whole.path) === abs && typeof now === "object") {
       sections.push({ name, text: simpleDiff(name, now.text, whole.content, 3) });

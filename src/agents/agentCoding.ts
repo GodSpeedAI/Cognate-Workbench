@@ -11,8 +11,8 @@ import type { Json } from "@godspeedai/cognate-events";
 import { InvocationFailedError, type AgentDefinition, type RunContext } from "@godspeedai/cognate-runtime-api";
 import type { ModelConfig } from "../components/providerRegistry.ts";
 import { approvalDeniedToolResult, approvalGate } from "../domain/approvalGate.ts";
-import { allowedUnder, refusedByAccess, sessionAccess } from "./accessGate.ts";
-import { withinTurn } from "../processGate.ts";
+import { allowedUnder, mayActUnder, refusedByAccess, sessionAccess } from "./accessGate.ts";
+import { withinTurn } from "../effectGate.ts";
 import type { AccessChoice } from "../accessRecords.ts";
 import {
   EXIT_PLAN_MODE_NOT_IN_PLAN_MODE,
@@ -538,7 +538,7 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
   id: AGENT_CODING,
   version: "1.0.0",
   async run(input, ctx) {
-    return withinTurn(async (decideStarts) => {
+    return withinTurn(async (decide) => {
     const { sessionId, workspaceId, message, mode: requestedMode, accessChoice, preset, caseId, taskId, expertExecution } = input as unknown as AgentCodingInput;
     // Usage pass U4 (§15): the preset scopes this turn's tool catalog; an absent preset (direct API
     // runs) keeps the full TOOL_DEFS list.
@@ -577,9 +577,8 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
     });
     // Also where the choices that bind this run start. Used only for what the model is offered and told.
     const atStart = expertExecution ? undefined : await access.now();
-    // Asked again by whatever starts a process for this turn.
-    const reader = deps.accessChoices;
-    decideStarts(async () => expertExecution !== undefined || (reader !== undefined && (await access.now(() => reader(ctx.tenant, sessionId))) !== "read-only"));
+    // Asked again at every door this turn's effects go through.
+    decide(expertExecution !== undefined ? async () => true : mayActUnder(access, deps.accessChoices, ctx.tenant, sessionId));
     /** The mode the turn was submitted with: the named record's, else what the input said. */
     const submittedMode = accessChoice === undefined ? requestedMode : await access.submitted();
     const mayRun = async () => expertExecution !== undefined || (await access.now()) !== "read-only";

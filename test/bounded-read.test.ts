@@ -8,7 +8,7 @@ import type { ExecutionWorldProvider, ExecutionWorldRegistry } from "@godspeedai
 import { createCodingHost } from "../src/agents/codingHost.ts";
 import { readBounded } from "../src/boundedRead.ts";
 import { containedLocalWorld } from "../src/localContainment.ts";
-import { gatedRegistry, withinTurn } from "../src/processGate.ts";
+import { gatedRegistry, withinTurn } from "../src/effectGate.ts";
 
 async function workspace(run: (root: string, world: ExecutionWorldProvider) => Promise<void>): Promise<void> {
   const root = await realpath(await mkdtemp(join(tmpdir(), "bounded-")));

@@ -1,12 +1,16 @@
 // The local machine's file port, held to the workspace root by where a path really leads. The check is
 // made on the file that was opened, so a link swapped in between cannot redirect the read or the write.
+import { assertMayAct } from "./effectGate.ts";
 import { constants, realpathSync } from "node:fs";
-import { mkdir, open, readdir, readlink, realpath, rename, rm, stat, writeFile, type FileHandle } from "node:fs/promises";
+import { mkdir, open, readdir, readlink, realpath, rm, stat, writeFile, type FileHandle } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { localExecutionWorld, PathEscapeError, type ExecutionWorldProvider, type LocalExecutionWorldOptions } from "@godspeedai/cognate-execution";
 import { FileExistsError, type CreatingFileSystem } from "./capabilities/agentPorts.ts";
-import { MAX_HOST_READ_BYTES, readBounded, readFileBounded } from "./boundedRead.ts";
+import { FileTooLargeError, MAX_HOST_READ_BYTES, readBounded as readHandle, readFileBounded } from "./boundedRead.ts";
+import { placeExclusive, readBounded } from "./capabilities/fileMoves.ts";
+import { replaceIfUnchanged } from "./capabilities/fileReplace.ts";
+import { contentVersion } from "./capabilities/workspaceFiles.ts";
 
 const LINUX = process.platform === "linux";
 const DIRECTORY = constants.O_DIRECTORY ?? 0;
@@ -56,32 +60,45 @@ async function using<T>(handle: FileHandle, work: (handle: FileHandle) => Promis
   }
 }
 
-/** Puts `content` where `existing` is by renaming a new file over its name, inside the same held folder.
- *  Nothing is written into the old file: another name for it (a hard link) keeps what it had, and a crash
- *  leaves the old content or the new, never part of one. */
-async function replaceInside(root: string, existing: FileHandle, path: string, content: string): Promise<void> {
-  const target = await locationOf(existing, path);
-  const { mode } = await existing.stat();
-  const folder = await openInside(root, dirname(target), constants.O_RDONLY | DIRECTORY);
-  const within = (entry: string) => join(LINUX ? `/proc/self/fd/${folder.fd}` : dirname(target), entry);
-  const next = within(`.${randomUUID()}.tmp`);
+/** Asked inside whatever puts bytes under a name, after the reads and preparation it needed. */
+const commit = (): Promise<void> => assertMayAct("file");
+
+/** Replaces the file at `path`, inside the folder held, only if it still holds what was read (`expected`, or
+ *  what is there now). Without a file there, the content is put there as a new one. */
+async function replaceHeld(root: string, resolved: string, path: string, content: string, expected?: string): Promise<void> {
+  let existing: FileHandle;
   try {
-    const file = await open(next, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | NOFOLLOW, 0o600);
-    await using(file, async (handle) => {
-      await handle.writeFile(content, "utf8");
-      await handle.chmod(mode & 0o7777);
-      await handle.sync();
-    });
-    await rename(next, within(basename(target)));
+    // Opened for writing, so a file the person made unwritable stays unwritten.
+    existing = await openInside(root, path, constants.O_WRONLY | NONBLOCK);
   } catch (error) {
-    await rm(next, { force: true });
-    throw error;
-  } finally {
-    await folder.close();
+    if (code(error) !== "ENOENT" || expected !== undefined) throw error;
+    return createInside(root, resolved, content);
   }
+  await using(existing, async (handle) => {
+    const stats = await handle.stat();
+    if (!stats.isFile()) throw new Error(`not a regular file: ${path}`);
+    const target = await locationOf(handle, path);
+    const folder = await openInside(root, dirname(target), constants.O_RDONLY | DIRECTORY);
+    try {
+      const file = join(LINUX ? `/proc/self/fd/${folder.fd}` : dirname(target), basename(target));
+      let version = expected;
+      if (version === undefined) {
+        const now = await readBounded(file, MAX_HOST_READ_BYTES);
+        if (!now) throw new FileTooLargeError(MAX_HOST_READ_BYTES);
+        version = contentVersion(now.bytes);
+      }
+      await commit();
+      const { saved, kept } = await replaceIfUnchanged(file, Buffer.from(content, "utf8"), stats.mode & 0o7777, version);
+      if (saved) return;
+      throw new Error(`${path} changed while it was being written, so it was not replaced${kept ? `; what could not be put back is kept beside it as ${kept}` : ""}. Read it again.`);
+    } finally {
+      await folder.close();
+    }
+  });
 }
 
-/** Creates `path` one folder at a time, each made inside an already checked and held parent. */
+/** Creates `path` one folder at a time, each made inside an already checked and held parent. The content is
+ *  written under a name of its own first, so the file appears whole or not at all, and replaces nothing. */
 async function createInside(root: string, path: string, content: string): Promise<void> {
   const parts = relative(root, path).split(sep);
   const name = parts.pop()!;
@@ -91,17 +108,27 @@ async function createInside(root: string, path: string, content: string): Promis
   try {
     for (const part of parts) {
       const next = within(part);
+      await commit();
       await mkdir(next).catch((error) => { if (code(error) !== "EEXIST") throw error; });
       const child = await openInside(root, next, constants.O_RDONLY | DIRECTORY);
       at = await locationOf(child, next);
       await held.close();
       held = child;
     }
-    // O_EXCL refuses a link already sitting at the name, so nothing is created wherever it points.
-    const file = await open(within(name), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | NOFOLLOW).catch((error) => {
+    const temp = within(`.wb-save-${randomUUID()}`);
+    await commit();
+    const file = await open(temp, "wx");
+    try {
+      await using(file, async (handle) => {
+        await handle.writeFile(content, "utf8");
+        await handle.sync();
+      });
+      await commit();
+      await placeExclusive(temp, within(name), undefined, commit);
+    } catch (error) {
+      await rm(temp, { force: true });
       throw code(error) === "EEXIST" ? new FileExistsError(path) : error;
-    });
-    await using(file, (handle) => handle.writeFile(content, "utf8"));
+    }
   } finally {
     await held.close();
   }
@@ -130,7 +157,7 @@ export function containedLocalWorld(options?: LocalExecutionWorldOptions): Execu
     const root = rootOf(resolve(path));
     if (root === undefined) return readFileBounded(path, bound);
     const handle = await openInside(root, path, constants.O_RDONLY | NONBLOCK);
-    return using(handle, (file) => readBounded(file, bound));
+    return using(handle, (file) => readHandle(file, bound));
   };
 
   const fileSystem: CreatingFileSystem = {
@@ -147,7 +174,9 @@ export function containedLocalWorld(options?: LocalExecutionWorldOptions): Execu
       async createText(path, content) {
         const root = rootOf(resolve(path));
         if (root !== undefined) return createInside(root, resolve(path), content);
+        await commit();
         await mkdir(dirname(path), { recursive: true });
+        await commit();
         await writeFile(path, content, { encoding: "utf8", flag: "wx" }).catch((error) => {
           throw code(error) === "EEXIST" ? new FileExistsError(path) : error;
         });
@@ -168,19 +197,16 @@ export function containedLocalWorld(options?: LocalExecutionWorldOptions): Execu
       },
       async writeText(path, content) {
         const root = rootOf(resolve(path));
-        if (root === undefined) return base.writeText(path, content);
-        let handle: FileHandle;
-        try {
-          // Opened for writing, so a file the person made unwritable stays unwritten.
-          handle = await openInside(root, path, constants.O_WRONLY | NONBLOCK);
-        } catch (error) {
-          if (code(error) !== "ENOENT") throw error;
-          return createInside(root, resolve(path), content);
+        if (root === undefined) {
+          await commit();
+          return base.writeText(path, content);
         }
-        await using(handle, async (file) => {
-          if (!(await file.stat()).isFile()) throw new Error(`not a regular file: ${path}`);
-          await replaceInside(root, file, path, content);
-        });
+        await replaceHeld(root, resolve(path), path, content);
+      },
+      async replaceText(path, content, read) {
+        const root = rootOf(resolve(path));
+        if (root === undefined) throw new PathEscapeError(path);
+        await replaceHeld(root, resolve(path), path, content, contentVersion(Buffer.from(read, "utf8")));
       },
   };
   return { ...world, fileSystem };

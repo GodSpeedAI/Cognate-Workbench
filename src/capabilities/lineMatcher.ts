@@ -9,7 +9,8 @@ export interface LineMatch {
 }
 
 export interface LineMatcher {
-  match(lines: readonly string[], deadline: number): Promise<readonly LineMatch[]>;
+  /** The first `max` matching lines; no more than those are looked for or converted. */
+  match(lines: readonly string[], deadline: number, max?: number): Promise<readonly LineMatch[]>;
   /** Also ends a match that is running, which then fails with `MatcherClosed`. */
   close(): void;
 }
@@ -28,6 +29,7 @@ const WORKER = `self.onmessage = ({ data }) => {
   for (let i = 0; i < data.lines.length; i++) {
     const match = regex.exec(data.lines[i]);
     if (match) found.push({ index: i, column: match.index + 1 });
+    if (found.length >= data.max) break;
   }
   postMessage(found);
 };`;
@@ -41,8 +43,8 @@ export function lineMatcher(pattern: string, ignoreCase: boolean, rg: string | n
   let end: ((reason: Error) => void) | undefined;
   const stop = () => { worker?.terminate(); worker = undefined; };
 
-  const ripgrep = async (lines: readonly string[], timeout: number): Promise<readonly LineMatch[] | undefined> => {
-    const proc = Bun.spawn([rg!, "--no-config", "--text", "--line-number", "--column", "--max-columns=1", "--color=never", ...(ignoreCase ? ["--ignore-case"] : []), "-e", pattern, "-"], {
+  const ripgrep = async (lines: readonly string[], timeout: number, max: number): Promise<readonly LineMatch[] | undefined> => {
+    const proc = Bun.spawn([rg!, "--no-config", "--text", "--line-number", "--column", "--max-columns=1", "--color=never", ...(Number.isFinite(max) ? [`--max-count=${max}`] : []), ...(ignoreCase ? ["--ignore-case"] : []), "-e", pattern, "-"], {
       stdin: Buffer.from(lines.join("\n")), stdout: "pipe", stderr: "ignore",
     });
     let ended: Error | undefined;
@@ -64,7 +66,7 @@ export function lineMatcher(pattern: string, ignoreCase: boolean, rg: string | n
     }
   };
 
-  const inWorker = (lines: readonly string[], timeout: number) =>
+  const inWorker = (lines: readonly string[], timeout: number, max: number) =>
     new Promise<readonly LineMatch[]>((resolve, reject) => {
       url ??= URL.createObjectURL(new Blob([WORKER], { type: "application/javascript" }));
       worker ??= new Worker(url);
@@ -73,11 +75,12 @@ export function lineMatcher(pattern: string, ignoreCase: boolean, rg: string | n
       end = (reason) => { done(); stop(); reject(reason); };
       worker.onmessage = (event: MessageEvent) => { done(); resolve(event.data as LineMatch[]); };
       worker.onerror = (event: ErrorEvent) => end?.(new Error(event.message));
-      worker.postMessage({ pattern, flags: ignoreCase ? "i" : "", lines });
+      worker.postMessage({ pattern, flags: ignoreCase ? "i" : "", lines, max });
     });
 
   return {
-    async match(lines, deadline) {
+    async match(lines, deadline, max = Number.POSITIVE_INFINITY) {
+      if (max < 1) return [];
       const left = () => {
         if (closed) throw new MatcherClosed();
         const ms = deadline - Date.now();
@@ -85,11 +88,11 @@ export function lineMatcher(pattern: string, ignoreCase: boolean, rg: string | n
         return ms;
       };
       if (useRg) {
-        const found = await ripgrep(lines, left());
+        const found = await ripgrep(lines, left(), max);
         if (found) return found;
         useRg = false;
       }
-      return inWorker(lines, left());
+      return inWorker(lines, left(), max);
     },
     close() {
       closed = true;

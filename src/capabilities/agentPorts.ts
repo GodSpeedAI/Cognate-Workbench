@@ -15,6 +15,8 @@ export class FileExistsError extends Error {
 /** A file port that can create exclusively by itself, and stop a read at the caller's limit. */
 export type CreatingFileSystem = FileSystemPort & {
   createText?(path: string, content: string): Promise<void>;
+  /** Writes only over the content that was read; anything else at the name is left there. */
+  replaceText?(path: string, content: string, read: string): Promise<void>;
   readTextUpTo?(path: string, limit: number): Promise<string>;
 };
 
@@ -81,14 +83,22 @@ export function agentPortsComponent(options: {
 }): Component {
   const create = { id: "filesystem.createText", version: "1.0.0", semanticRef: options.createRef };
   const access = { id: "session.access.chosen", version: "1.0.0", semanticRef: options.accessRef };
+  const replace = { id: "filesystem.replaceText", version: "1.0.0", semanticRef: options.createRef };
   const read = { id: "filesystem.readTextUpTo", version: "1.0.0", semanticRef: options.createRef };
   return {
     id: "agent:ports",
-    provides: [create, access, read],
+    provides: [create, replace, access, read],
     activate(fiber) {
       fiber.provide(create, async (raw) => {
         const input = raw as { readonly worldId: string; readonly root: string; readonly path: string; readonly content: string };
         await createExclusive(options.registry.get(input.worldId), input.root, input.path, input.content);
+        return { ok: true };
+      });
+      fiber.provide(replace, async (raw) => {
+        const input = raw as { readonly worldId: string; readonly path: string; readonly content: string; readonly read: string };
+        const fileSystem = options.registry.get(input.worldId).fileSystem as CreatingFileSystem;
+        if (fileSystem.replaceText) await fileSystem.replaceText(input.path, input.content, input.read);
+        else await fileSystem.writeText(input.path, input.content);
         return { ok: true };
       });
       fiber.provide(read, async (raw) => {

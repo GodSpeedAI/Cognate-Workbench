@@ -5443,8 +5443,8 @@ function AppShell() {
       if (stillHere()) runStartedAtRef.current = Date.now();
       // A turn is submitted under the session's recorded choice, named by id. Where nothing is recorded the
       // mode shown is sent instead; the server only ever narrows it by what it has recorded.
-      let access: { readonly accessChoice: string } | { readonly mode: PermissionMode } | undefined;
-      if (!runHarnessId) {
+      let access: { readonly accessChoice: string } | { readonly mode: PermissionMode };
+      {
         const own = accessWrite.current[sessionId];
         if (own) {
           try {
@@ -5463,7 +5463,7 @@ function AppShell() {
       const view = await client.startRun(
         runHarnessId ? "agent.harness" : "agent.coding",
         runHarnessId
-          ? ({ sessionId, workspaceId: sendWorkspaceId, message: messageWithFocus(message) } as unknown as Json)
+          ? ({ sessionId, workspaceId: sendWorkspaceId, message: messageWithFocus(message), ...access } as unknown as Json)
           : { sessionId, workspaceId: sendWorkspaceId, message: messageWithFocus(message), ...access, preset, ...(activeCaseId ? { caseId: activeCaseId } : {}), ...(runTaskId ? { taskId: runTaskId } : {}) } as unknown as Json,
         // The run's shared state is seeded with an empty steering list: "Steer now" appends to it.
         { idempotencyKey: crypto.randomUUID(), correlationId: `session:${sessionId}`, state: { steer: [] } as unknown as Json },

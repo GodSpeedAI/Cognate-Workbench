@@ -24,7 +24,7 @@ import { hashOf } from "../cognitive/canonical.ts";
 import { checkPromotion, foldLineage, worldHash, worldManifest, WORLD_EVENTS, type WorldManifest } from "../cognitive/world.ts";
 import { freezeCriterion, reviseCriterion, type CriterionSpec, type FrozenCriterion } from "../cognitive/criterion.ts";
 import { deriveGroundedCase, type BudgetRemaining, type PreviewOptions } from "../cognitive/affordanceFacts.ts";
-import { mayStartNow } from "../processGate.ts";
+import { mayActNow } from "../effectGate.ts";
 import { CASE_EVENTS, deriveCase, reality, type CaseEvent, type CaseProjection } from "../cognitive/case.ts";
 import type { PossibleOperation } from "../cognitive/affordance.ts";
 import { createMediationHost, type MediatorSpec, type Outcome } from "../cognitive/mediation.ts";
@@ -298,7 +298,7 @@ export function cognitiveComponent(options: CognitiveOptions): Component {
             r = await call<ExecInput, ExecResult>(dep.exec!, { worldId: i.worldId, argv: check.argv, cwd: i.root, timeoutMs: 60_000 }, ctx);
           } catch (error) {
             // Read Only was chosen since the last check started: this one and the rest are not run.
-            if (await mayStartNow()) throw error;
+            if (await mayActNow()) throw error;
             healthy = false;
             break;
           }
@@ -752,7 +752,7 @@ export function cognitiveComponent(options: CognitiveOptions): Component {
         host.register(riskPreflight(async (_command, targets): Promise<Impact> => {
           // A count that may not be taken any more is reported as none; the command itself is refused anyway.
           const run = (argv: string[]) => call<ExecInput, ExecResult>(dep.exec!, { worldId: i.worldId, argv, cwd: i.root }, ctx).catch(async (error) => {
-            if (await mayStartNow()) throw error;
+            if (await mayActNow()) throw error;
             return { exitCode: 1, stdout: "", stderr: "", timedOut: false } as ExecResult;
           });
           const count = await run(["bash", "-lc", `find ${targets.map((t) => JSON.stringify(t)).join(" ")} -type f 2>/dev/null | wc -l`]);

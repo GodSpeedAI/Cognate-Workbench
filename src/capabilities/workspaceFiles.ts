@@ -11,6 +11,7 @@
 // - Protected application home: a workspace root inside the Workbench home is not browseable.
 // - Read-only: no write capability exists here. `.git` is hidden from listings and refused on read.
 // - Bounded: 500 entries per listing, 512 KiB of text per read (truncate + flag).
+import { createHash } from "node:crypto";
 import { lstat, realpath } from "node:fs/promises";
 import * as nodePath from "node:path";
 import type { ExecutionWorldProvider, ExecutionWorldRegistry } from "@godspeedai/cognate-execution";
@@ -56,6 +57,8 @@ export interface WorkspaceFileReadResult {
   readonly truncated: boolean;
   readonly language?: string;
 }
+
+export const contentVersion = (bytes: Uint8Array): string => createHash("sha256").update(bytes).digest("hex");
 
 const LANGUAGES: Readonly<Record<string, string>> = {
   ts: "typescript", mts: "typescript", cts: "typescript", tsx: "tsx", js: "javascript", mjs: "javascript", cjs: "javascript", jsx: "jsx",

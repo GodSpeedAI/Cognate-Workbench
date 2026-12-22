@@ -17,7 +17,7 @@
 //    host-process path. The framework's ProcessPort is buffered (`exec` returns after exit, no
 //    stdin/stdout streams), so a server whose MCP stream must live over a provider cannot be spawned
 //    through it: those worlds refuse with `stream-port-unavailable` (recorded) once the matrix passes.
-import { mayStartNow, StartRefusedError } from "../processGate.ts";
+import { EffectRefusedError, mayActNow } from "../effectGate.ts";
 import type { ExecutionWorldProvider, ExecutionWorldRegistry } from "@godspeedai/cognate-execution";
 import { readdir, readFile, readlink } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
@@ -190,7 +190,8 @@ export async function spawnGoverned(deps: SpawnDeps, request: SpawnRequest): Pro
     await deps.recordRefusal(request, code, operatorText(reason), extra).catch(() => {});
     return { ok: false, code, reason };
   };
-  if (!(await mayStartNow())) return refuse("read-only", new StartRefusedError().message);
+  // Asked now because the containment probe runs a process, and again last thing before the server's own.
+  if (!(await mayActNow())) return refuse("read-only", new EffectRefusedError("process").message);
   if (!deps.registry.has(request.worldId)) return refuse("world-unavailable", `execution world ${request.worldId} is not connected`);
   const world = deps.registry.get(request.worldId);
   const probes = deps.probes ? await deps.probes(world).catch(() => ({ prlimitVerified: false })) : { prlimitVerified: false };
@@ -252,6 +253,12 @@ export async function spawnGoverned(deps: SpawnDeps, request: SpawnRequest): Pro
 
   let proc: ReturnType<typeof Bun.spawn>;
   try {
+    if (!(await mayActNow())) {
+      const reason = new EffectRefusedError("process").message;
+      await queued([{ type: "capability.mcp.exited", payload: { ...base, outcome: adoptId("spawn-failed"), exitCode: null } }]).catch(() => {});
+      await release();
+      return refuse("read-only", reason);
+    }
     // The spawn id travels in the environment (not a secret): descendants inherit it, so the boot sweep can find every
     // process of a spawn even when its leader is gone and it recorded nothing yet.
     proc = Bun.spawn([...request.argv], { cwd: request.cwd, env: { ...env, COGNATE_SPAWN_ID: spawnId }, stdin: "pipe", stdout: "pipe", stderr: "pipe", detached: true });

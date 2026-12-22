@@ -18,6 +18,7 @@
 // slack), and any later admission or boot reaps expired slots and books them conservatively. The
 // kernel caps are applied inside the namespace with `prlimit` — if the quota is configured but the
 // tooling is unavailable inside the world, the execution is refused, never run uncapped.
+import { assertMayAct } from "../effectGate.ts";
 import type { ExecutionWorldProvider, ExecutionWorldRegistry } from "@godspeedai/cognate-execution";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { ServiceError } from "@godspeedai/cognate-runtime-api";
@@ -289,13 +290,16 @@ function wrapContainedProcess(provider: ExecutionWorldProvider, options: Aggrega
       const clampedTimeoutMs = Math.min(spec.timeoutMs ?? 30_000, MAX_CONTAINED_EXEC_MS);
       const admission = await acquireContainedSlot(service(), options.systemCaller, { worldId: provider.worldId, execTimeoutMs: clampedTimeoutMs });
       const caps = prlimitArgv(admission.cpuSecondsPerExecution, admission.addressSpaceBytes);
-      if (caps.length > 0 && !(await prlimitAvailable())) {
-        // Fail closed: a configured quota must not degrade into an uncapped run.
-        await releaseContainedSlot(service(), options.systemCaller, admission.slotId, "cancelled", 0);
-        throw new ContainmentQuotaError("kernel_caps_unavailable", `Aggregate containment caps are configured but the kernel limit tooling is unavailable inside world ${provider.worldId}; the execution is refused rather than run uncapped`);
-      }
-      const startedMs = Date.now();
+      let startedMs = Date.now();
       try {
+        // The wait for a slot and the probe can both outlast the permission this run started with.
+        if (caps.length > 0) {
+          await assertMayAct("process");
+          // Fail closed: a configured quota must not degrade into an uncapped run.
+          if (!(await prlimitAvailable())) throw new ContainmentQuotaError("kernel_caps_unavailable", `Aggregate containment caps are configured but the kernel limit tooling is unavailable inside world ${provider.worldId}; the execution is refused rather than run uncapped`);
+        }
+        await assertMayAct("process");
+        startedMs = Date.now();
         const result = await provider.process.exec({ ...spec, argv: caps.length > 0 ? [...caps, ...spec.argv] : spec.argv, timeoutMs: clampedTimeoutMs }, execOptions);
         const wallMs = Date.now() - startedMs;
         const outcome = result.timedOut ? "killed" : result.exitCode === SIGXCPU_EXIT ? "cpu-capped" : result.exitCode === SIGKILL_EXIT ? "memory-capped" : "completed";

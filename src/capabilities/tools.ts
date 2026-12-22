@@ -188,7 +188,7 @@ export function toolCapabilitiesComponent(semanticRef?: SemanticRef): Component 
     provides: [contract("read"), contract("edit"), contract("bash"), contract("run_code"), contract("grep"), contract("glob")],
     requires: {
       resolve: { capability: "filesystem.resolve" },
-      write: { capability: "filesystem.writeText" },
+      replace: { capability: "filesystem.replaceText" },
       exec: { capability: "process.exec" },
       create: { capability: "filesystem.createText" },
       readUpTo: { capability: "filesystem.readTextUpTo" },
@@ -267,7 +267,7 @@ export function toolCapabilitiesComponent(semanticRef?: SemanticRef): Component 
         const next = input.replace_all
           ? current.split(input.old_string).join(input.new_string)
           : current.replace(input.old_string, input.new_string);
-        await delegate<WriteInput, unknown>(dep.write!, { worldId, path, content: next }, ctx);
+        await delegate<WriteInput & { read: string }, unknown>(dep.replace!, { worldId, path, content: next, read: current }, ctx);
         const diff = lineDiff(current, next);
         return { file_path: input.file_path, replacements: input.replace_all ? occurrences : 1, ...diff };
       });

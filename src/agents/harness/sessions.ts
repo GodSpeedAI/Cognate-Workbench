@@ -9,6 +9,7 @@
 // after the server restarted mid-turn there is no live process to continue: the next advance fails
 // with a readable "session lost" error and the turn fails (an interrupted `start` is additionally
 // held for operator reconciliation by the runtime's `ambiguousSteps: "wait"`).
+import { turnQuestion, type MayAct } from "../../effectGate.ts";
 import { findHarness, type HarnessCatalogEntry, type HarnessPermissionMode } from "./catalog.ts";
 import { buildHarnessEnv, type HarnessDetector } from "./detect.ts";
 import { HostProcess } from "./hostProcess.ts";
@@ -38,7 +39,7 @@ export interface AdvanceResult {
   readonly events: readonly HarnessEvent[];
   readonly stop: AdvanceStop;
   readonly stopReason?: string;
-  readonly error?: { readonly code: "AUTH_REQUIRED" | "RATE_LIMITED" | "CRASHED" | "FAILED" | "SESSION_LOST"; readonly message: string };
+  readonly error?: { readonly code: "AUTH_REQUIRED" | "RATE_LIMITED" | "CRASHED" | "FAILED" | "READ_ONLY" | "SESSION_LOST"; readonly message: string };
 }
 
 export interface AdvanceHooks {
@@ -53,12 +54,14 @@ interface Live {
   readonly proc: HostProcess;
   readonly driver: HarnessDriver;
   queue: HarnessEvent[];
-  terminal: { kind: "completed"; stopReason: string } | { kind: "failed"; message: string } | undefined;
+  terminal: { kind: "completed"; stopReason: string } | { kind: "failed"; message: string; code?: "READ_ONLY" } | undefined;
   wake: (() => void) | undefined;
   busy: boolean;
   awaiting: Set<string>;
   lastActivity: number;
   gotFrame: boolean;
+  /** How the turn now driving this process asks whether it may still be sent anything. */
+  ask: MayAct | undefined;
 }
 
 const YIELD_DEBOUNCE_MS = 30;
@@ -84,6 +87,19 @@ export function classifyFailure(entry: HarnessCatalogEntry, message: string, std
   }
   if (RATE_LIMIT.test(haystack)) return { code: "RATE_LIMITED", message: `${entry.label} reported a rate or usage limit: ${message || stderr.trim().slice(-300)}`.slice(0, 600) };
   return { code: "FAILED", message: (message || `${entry.label} failed`).slice(0, 800) };
+}
+
+// No adapter can hold its CLI to reading only: each has a mode that asks for that, but what runs without
+// asking is decided by the CLI and the person's own configuration of it. So Read Only reaches none of them.
+const readOnlyRefusal = (label: string) => ({
+  code: "READ_ONLY" as const,
+  message: `This session is Read Only, and Workbench cannot guarantee that ${label} would change no file and run no command, so nothing was sent to it. To use it, change the access mode; or keep Read Only and use the built-in agent.`,
+});
+
+class TurnRefusedError extends Error {
+  constructor(readonly label: string) {
+    super(readOnlyRefusal(label).message);
+  }
 }
 
 export class HarnessSessionHost {
@@ -131,16 +147,28 @@ export class HarnessSessionHost {
 
   async advance(input: AdvanceInput, hooks: AdvanceHooks = {}): Promise<AdvanceResult> {
     let live: Live;
+    const ask = turnQuestion();
     if (input.op === "start") {
       const existing = this.live.get(input.runId);
       if (existing) await this.discard(existing);
-      live = await this.spawn(input);
+      try {
+        live = await this.spawn(input, ask);
+      } catch (error) {
+        if (error instanceof TurnRefusedError) return { events: [], stop: "failed", error: readOnlyRefusal(error.label) };
+        throw error;
+      }
     } else {
       const found = this.live.get(input.runId);
       if (!found) {
         return { events: [], stop: "failed", error: { code: "SESSION_LOST", message: "The agent stopped when Workbench restarted, or its process ended. Its last step may be unfinished. Earlier changes are still in your files." } };
       }
       live = found;
+      live.ask = ask;
+      // A CLI that is already running is stopped, not left to carry on.
+      if (ask && !(await ask())) {
+        await this.discard(live);
+        return { events: [], stop: "failed", error: readOnlyRefusal(live.entry.label) };
+      }
       if (input.op === "respond") {
         for (const r of input.responses) {
           live.awaiting.delete(r.requestId);
@@ -158,26 +186,43 @@ export class HarnessSessionHost {
     }
   }
 
-  private async spawn(input: Extract<AdvanceInput, { op: "start" }>): Promise<Live> {
+  private async spawn(input: Extract<AdvanceInput, { op: "start" }>, ask: MayAct | undefined): Promise<Live> {
     const entry = findHarness(input.harnessId);
     if (!entry) throw new Error(`unknown harness ${input.harnessId}`);
+    const assertMayStart = async (): Promise<void> => { if (ask && !(await ask())) throw new TurnRefusedError(entry.label); };
+    // Finding the CLI can run it to read its help, and takes long enough for the choice to change.
+    await assertMayStart();
     const launch = await this.detector.launchFor(entry.id);
     if (!launch) throw new Error(`${entry.label} is not installed on this machine. Install: ${entry.installHint.command ?? entry.installHint.url}`);
     const ctx = { mode: input.mode, ...(input.model ? { model: input.model } : {}), ...(input.resumeId ? { resumeId: input.resumeId } : {}), ...(input.instructions ? { instructions: input.instructions } : {}), ...(launch.acpFlag ? { acpFlag: launch.acpFlag } : {}) };
     const env = buildHarnessEnv(entry, this.detector.hostEnv, entry.buildEnv?.(ctx) ?? {});
+    await assertMayStart();
     const proc = HostProcess.spawn({ argv: [...launch.prefix, ...entry.buildArgv(ctx)], cwd: input.cwd, env });
     const turn: TurnConfig = { entry, cwd: input.cwd, message: input.message, mode: input.mode, ...(input.model ? { model: input.model } : {}), ...(input.resumeId ? { resumeId: input.resumeId } : {}), ...(input.instructions ? { instructions: input.instructions } : {}) };
     // `live` is assigned right after the driver exists; IO callbacks close over it.
     const state: { live?: Live } = {};
     const wake = (): void => { const w = state.live?.wake; if (w) { state.live!.wake = undefined; w(); } };
+    // The message itself goes out only after the CLI has answered the opening frames, so each frame asks.
+    let sending: Promise<void> = Promise.resolve();
+    const send = (frame: unknown): void => {
+      if (!state.live?.ask) return proc.write(frame);
+      sending = sending.then(async () => {
+        const live = state.live!;
+        if (await live.ask!()) return proc.write(frame);
+        if (live.terminal) return;
+        live.terminal = { kind: "failed", ...readOnlyRefusal(entry.label) };
+        wake();
+        await proc.terminate(500);
+      }).catch((error) => io.fail(error instanceof Error ? error.message : String(error)));
+    };
     const io: DriverIo = {
-      write: (frame) => proc.write(frame),
+      write: send,
       push: (event) => { state.live?.queue.push(event); wake(); },
       finish: (stopReason) => { if (state.live && !state.live.terminal) { state.live.terminal = { kind: "completed", stopReason }; wake(); } },
       fail: (message) => { if (state.live && !state.live.terminal) { state.live.terminal = { kind: "failed", message }; wake(); } },
     };
     const driver = createDriver(turn, io);
-    const live: Live = { runId: input.runId, entry, proc, driver, queue: [], terminal: undefined, wake: undefined, busy: false, awaiting: new Set(), lastActivity: Date.now(), gotFrame: false };
+    const live: Live = { runId: input.runId, entry, proc, driver, queue: [], terminal: undefined, wake: undefined, busy: false, awaiting: new Set(), lastActivity: Date.now(), gotFrame: false, ask };
     state.live = live;
     this.live.set(input.runId, live);
     proc.subscribe(
@@ -286,7 +331,7 @@ export class HarnessSessionHost {
       // The turn is over either way; the one-shot process is not reused.
       void this.discard(live);
       if (terminal.kind === "completed") return terminal.stopReason === "cancelled" ? { events: out, stop: "cancelled", stopReason: terminal.stopReason } : { events: out, stop: "completed", stopReason: terminal.stopReason };
-      return { events: out, stop: "failed", error: classifyFailure(live.entry, terminal.message, stderr) };
+      return { events: out, stop: "failed", error: terminal.code ? { code: terminal.code, message: terminal.message } : classifyFailure(live.entry, terminal.message, stderr) };
     } finally {
       hooks.signal?.removeEventListener("abort", onAbort);
     }

@@ -8,6 +8,7 @@
 // ACP has no portable approval *mode*, so plan mode is enforced here by declining state-changing
 // requests (read/search/fetch/think are allowed); any harness that never asks for permission is
 // governed only by its own configuration, which the posture label states.
+import { resolve } from "node:path";
 import { describeProposal, type ProposedChange } from "../proposal.ts";
 import { BaseDriver, rec, str } from "./base.ts";
 import { boundedArgs, categoryOf, clip, contentText, simpleDiff, TOOL_INPUT_LIMIT, TOOL_OUTPUT_LIMIT, type HarnessDriver } from "../types.ts";
@@ -46,6 +47,8 @@ function diffOf(content: unknown): { diff: string; count: number } {
 
 const pathsOf = (locations: unknown): string[] => (Array.isArray(locations) ? locations.map((l) => str(rec(l).path)).filter(Boolean) : []);
 const PATH_ARGS = ["file_path", "path", "filePath"] as const;
+/** More diffs and locations than a person can be shown to approve. */
+const MAX_NAMED_FILES = 200;
 
 /** The exit code, when the agent reports one. Never inferred from a "completed" status. */
 function exitCodeOf(update: Record<string, unknown>): number | undefined {
@@ -204,6 +207,26 @@ export class AcpDriver extends BaseDriver implements HarnessDriver {
     const requestId = String(frame.id);
     const toolCallId = str(call.toolCallId) || requestId;
     const known = this.track(toolCallId, call);
+    const changes = changesOf(call.content);
+    // Where the arguments, the locations and the diffs each say the call acts. Counted before anything is
+    // compared, because the agent decides how many there are.
+    const argued = PATH_ARGS.map((key) => str(known.args[key])).filter(Boolean);
+    const located = [...new Set([...pathsOf(call.locations), ...known.locations])];
+    const decline = (why: string) => {
+      this.io.push({ kind: "status", text: `Declined: ${title} ${why}` });
+      reply("reject_once");
+    };
+    const count = changes.length + located.length;
+    if (count > MAX_NAMED_FILES) return decline(`names ${count} files, more than can be shown for approval.`);
+    // The diffs say what changes (without any, the locations do). Locations have to name the same files and
+    // the arguments none besides, or a change could be read as another file's.
+    const abs = (path: string) => resolve(this.config.cwd, path);
+    const target = new Set((changes.length ? changes.map((c) => c.path) : located).map(abs));
+    const placed = new Set(located.map(abs));
+    const stray = !target.size ? undefined : (changes.length ? [...argued, ...located] : argued).find((path) => !target.has(abs(path)));
+    const missing = placed.size ? [...target].find((path) => !placed.has(path)) : undefined;
+    const odd = stray ?? missing;
+    if (odd !== undefined) return decline(`names different files in its arguments, locations and changes (one of them is ${clip(odd, 200)}), so there is no one set of files to approve.`);
     this.announce(toolCallId, known);
     const ask = (args: Record<string, unknown>, justification: string, diff: string): void => {
       this.pending.set(requestId, frame);
@@ -219,23 +242,21 @@ export class AcpDriver extends BaseDriver implements HarnessDriver {
         ...(categoryOf(known.name, known.kind) ? { category: categoryOf(known.name, known.kind)! } : {}),
       });
     };
-    const changes = changesOf(call.content);
     if (!changes.length && !["edit", "delete", "move"].includes(known.kind)) return ask(known.args, "", "");
-    const named = PATH_ARGS.map((key) => str(known.args[key])).find(Boolean);
+    const named = argued[0];
     const whole = !changes.length && known.kind === "edit" && known.content !== undefined && named ? { path: named, content: known.content } : undefined;
-    const locations = [...pathsOf(call.locations), ...known.locations, ...(named && !changes.length ? [named] : [])];
+    const locations = [...located, ...(changes.length ? [] : argued)];
     return describeProposal({ cwd: this.config.cwd, named: locations, changes, ...(whole ? { whole } : {}) }).then(({ files, diff, notes, full }) => {
       if (full !== undefined) known.diff = full;
       let args = known.args;
-      if (files.length > 1 || (files.length === 1 && !named && !str(args.file_path))) {
+      // With diffs, the paths shown are theirs, in their words and no others'.
+      if (files.length > 1 || (files.length === 1 && (changes.length > 0 || !named))) {
         const rest = Object.fromEntries(Object.entries(args).filter(([key]) => !(PATH_ARGS as readonly string[]).includes(key)));
         args = files.length > 1 ? { ...rest, files: files.join("\n") } : { ...rest, file_path: files[0] };
       }
       // A list that cannot be shown whole cannot be approved.
       if (files.join("\n").length > TOOL_INPUT_LIMIT) {
-        this.io.push({ kind: "status", text: `Declined: ${title} names ${files.length} files, more than can be shown for approval.` });
-        reply("reject_once");
-        return;
+        return decline(`names ${files.length} files, more than can be shown for approval.`);
       }
       ask(args, notes.join(" "), diff);
     });

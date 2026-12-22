@@ -129,7 +129,8 @@ export async function grep(io: SearchIo, input: GrepInput, limits: SearchLimits 
     if (lines.length === 0) return true;
     let found: readonly LineMatch[];
     try {
-      found = await matcher.match(lines, deadline);
+      // One more than there is room for, so that leaving some out is known.
+      found = await matcher.match(lines, deadline, limit - matches.length + 1);
     } catch (error) {
       if (!(error instanceof MatchTimeout)) throw error;
       timedOut = true;

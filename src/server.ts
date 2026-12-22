@@ -76,7 +76,7 @@ import { sweSeedFromEnv, type SweSeedSettings } from "./settlement/sweSeed.ts";
 import { expertGovernedService } from "./experts/governance.ts";
 import { agentConfigAgent, AGENT_CONFIG } from "./agents/agentConfig.ts";
 import { AGENT_CODING, createAgentCodingAgent } from "./agents/agentCoding.ts";
-import { agentHarnessAgent } from "./agents/agentHarness.ts";
+import { createAgentHarness } from "./agents/agentHarness.ts";
 import { harnessComponent } from "./capabilities/harness.ts";
 import { terminalComponent } from "./capabilities/terminal.ts";
 import { TerminalService } from "./terminal/service.ts";
@@ -129,7 +129,7 @@ import { workspaceDirectorySuggestComponent } from "./capabilities/workspaceDire
 import { workspacePathComponent } from "./capabilities/workspacePath.ts";
 import { toolCapabilitiesComponent } from "./capabilities/tools.ts";
 import { agentPortsComponent, readAccessChoices } from "./capabilities/agentPorts.ts";
-import { gatedRegistry } from "./processGate.ts";
+import { gatedRegistry } from "./effectGate.ts";
 import { planStateComponent } from "./capabilities/planState.ts";
 import { subagentStartComponent } from "./capabilities/subagentStart.ts";
 import { governedRlmComponent, type WorkbenchRlmProviderRegistration } from "./capabilities/rlmGoverned.ts";
@@ -486,6 +486,7 @@ const GRANTED_CAPABILITIES = [
   "session.history",
   ...EXECUTION_CAPABILITY_IDS,
   "filesystem.createText",
+  "filesystem.replaceText",
   "filesystem.readTextUpTo",
   "session.access.chosen",
   "execution.world.probe", "execution.wsl.list", "execution.world.connect", "execution.world.check", "execution.world.disconnect",
@@ -1543,6 +1544,10 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     }
   };
   let providers: ProviderRegistry | undefined;
+  const defaultAccess = async () => {
+    const rows = (await governedService.readProjection(SYSTEM_CALLER, { name: "settings" })).rows;
+    return resolveGeneralSettings(rows.find((r) => r.key === "current")?.value).permission;
+  };
   const capabilityAwareCoding = createAgentCodingAgent({
     accessChoices: (tenant, sessionId) => readAccessChoices(getService(), SYSTEM_CALLER, tenant, sessionId),
     host: createCodingHost({
@@ -1554,10 +1559,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
         const rows = (await governedService.readProjection(SYSTEM_CALLER, { name: "settings" })).rows;
         return resolveGeneralSettings(rows.find((r) => r.key === "current")?.value).maxToolSteps;
       },
-      defaultAccess: async () => {
-        const rows = (await governedService.readProjection(SYSTEM_CALLER, { name: "settings" })).rows;
-        return resolveGeneralSettings(rows.find((r) => r.key === "current")?.value).permission;
-      },
+      defaultAccess,
     }),
     isCapabilityRuntimeEnabled: async () => {
       if (!(await isCapabilityRuntimeEnabled())) return false;
@@ -1652,7 +1654,10 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     outboxFor: observationOutboxFor,
     policy: buildPolicy(),
     actions: buildActionPolicy(),
-    agents: [agentConfigAgent, capabilityAwareCoding, agentHarnessAgent, agentCognitiveAgent, createAgentExpert(capabilityAwareCoding), (() => {
+    agents: [agentConfigAgent, capabilityAwareCoding, createAgentHarness({
+      accessChoices: (tenant, sessionId) => readAccessChoices(getService(), SYSTEM_CALLER, tenant, sessionId),
+      defaultAccess,
+    }), agentCognitiveAgent, createAgentExpert(capabilityAwareCoding), (() => {
       const agent = createRlmAgent({ registry: rlmRegistry, getService, getStore: () => getRuntime().store, ...(rlmSpawnPort ? { spawnPort: rlmSpawnPort } : {}) });
       if (!rlmSpawnPort || !rlmGuard) return agent;
       // M9: the admitted child runs inside a context that carries ITS run id and the reach the OPERATOR declared for its provider

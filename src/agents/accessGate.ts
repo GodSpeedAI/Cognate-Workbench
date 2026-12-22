@@ -50,6 +50,11 @@ export function sessionAccess(options: {
   };
 }
 
+/** What a turn answers at the doors of `effectGate.ts`, read from the records as they are now and outside
+ *  the run's own record. With nothing to read them from, or no readable answer, it is no. */
+export const mayActUnder = (access: ReturnType<typeof sessionAccess>, read: ((tenant: string, sessionId: string) => Promise<readonly AccessChoice[]>) | undefined, tenant: string, sessionId: string) =>
+  async (): Promise<boolean> => read !== undefined && (await access.now(() => read(tenant, sessionId)).catch(() => "read-only")) !== "read-only";
+
 export const allowedUnder = (mode: PermissionMode, tool: string): boolean => mode !== "read-only" || EFFECT_FREE.has(tool);
 
 export const refusedByAccess = (tool: string): string =>

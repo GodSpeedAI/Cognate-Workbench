@@ -74,7 +74,7 @@ describe("a proposed edit", () => {
   test("of many files lists all of them and says which changes are not shown", () =>
     workspace(async ({ ask }) => {
       const names = Array.from({ length: 30 }, (_, i) => `file-${i}.txt`);
-      const content = names.slice(0, 20).map((path) => ({ type: "diff", path, oldText: "", newText: `${"x".repeat(900)}\n` }));
+      const content = names.map((path) => ({ type: "diff", path, oldText: "", newText: `${"x".repeat(900)}\n` }));
       const { approval } = await ask({ locations: names.map((path) => ({ path })), content });
       expect((approval.args.files as string).split("\n")).toEqual(names);
       expect(approval.justification).toContain("Not shown here in full:");
@@ -87,5 +87,42 @@ describe("a proposed edit", () => {
       const { approval, replies } = await ask({ locations });
       expect(approval).toBeUndefined();
       expect(JSON.stringify(replies)).toContain('"optionId":"n"');
+    }), 60_000);
+});
+
+describe("a request whose paths disagree", () => {
+  const change = { type: "diff", path: "b.txt", oldText: "", newText: "three\n" };
+  const cases: Record<string, Record<string, unknown>> = {
+    "arguments name a file the change does not": { rawInput: { path: "a.txt" }, content: [change] },
+    "a location the change does not": { locations: [{ path: "a.txt" }, { path: "b.txt" }], content: [change] },
+    "a change the locations do not": { locations: [{ path: "a.txt" }], content: [change] },
+    "arguments name a file the location does not": { rawInput: { path: "a.txt" }, locations: [{ path: "b.txt" }] },
+  };
+  for (const [name, toolCall] of Object.entries(cases)) {
+    test(`is declined with the reason: ${name}`, () =>
+      workspace(async ({ ask }) => {
+        const { events, approval, replies } = await ask(toolCall);
+        expect(approval).toBeUndefined();
+        expect(JSON.stringify(events)).toContain("names different files");
+        expect(events.some((e) => e.kind === "tool.started")).toBe(false);
+        expect(JSON.stringify(replies)).toContain('"optionId":"n"');
+      }));
+  }
+
+  test("a path spelled two ways is one file, shown as the change spells it", () =>
+    workspace(async ({ work, ask }) => {
+      const { approval } = await ask({ rawInput: { path: join(work, "b.txt") }, content: [change] });
+      expect(approval.args.file_path).toBe("b.txt");
+      expect(approval.args.path).toBeUndefined();
+    }));
+
+  test("twenty thousand changes are declined by their number, before they are compared", () =>
+    workspace(async ({ ask }) => {
+      const content = Array.from({ length: 20_000 }, (_, i) => ({ ...change, path: `f${i}` }));
+      const began = performance.now();
+      const { events, approval } = await ask({ content });
+      expect(approval).toBeUndefined();
+      expect(JSON.stringify(events)).toContain("names 20000 files");
+      expect(performance.now() - began).toBeLessThan(2000);
     }), 60_000);
 });
