@@ -1,11 +1,12 @@
 // Measures the Bubblewrap on this computer: what it is, whether it carries the CVE-2026-87766 fix, and whether it can
-// actually start a sandbox here. It never vouches for a binary: only a person's attestation does that.
+// actually start a sandbox here. It never vouches for a binary: only a person's attestation does that, and a program
+// the person's account could have changed is not run until they give it.
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { isAbsolute, join, relative, sep } from "node:path";
-import { gunzipSync } from "node:zlib";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import { promisify } from "node:util";
+import { gunzip } from "node:zlib";
 import { bubblewrapExecutionWorld } from "@godspeedai/cognate-execution";
 import type { ContainmentConfig } from "../capabilities/containedWorkspace.ts";
 
@@ -14,7 +15,7 @@ const FIXED_UPSTREAM: readonly number[] = [0, 12, 0];
 /** Public program and library directories only. `/bin` is `/usr/bin` on a merged-/usr system; scripts need `/bin/sh`. */
 const RUNTIME_ROOTS = ["/usr/bin", "/usr/lib", "/usr/lib64", "/bin", "/lib", "/lib64"];
 
-export type CveState = "fixed-upstream" | "patched-by-distro" | "dropped-by-distro" | "unpatched";
+export type CveState = "fixed-upstream" | "patched-by-distro" | "dropped-by-distro" | "unconfirmed" | "unpatched";
 
 export interface InstallHelp {
   readonly note: string;
@@ -24,6 +25,8 @@ export interface InstallHelp {
 export interface Measurement {
   readonly platform: string;
   readonly usable: boolean;
+  /** The program has not been run: only its path and digest are known until the person trusts it. */
+  readonly unverified?: boolean;
   /** Plain words, present when not usable. */
   readonly reason?: string;
   readonly executablePath?: string;
@@ -48,8 +51,14 @@ export interface MeasureOptions {
   /** Where a binary came from, when only the operator knows (the script's --source). */
   readonly source?: string;
   readonly platform?: string;
-  readonly packageInfo?: (path: string) => PackageInfo | undefined;
+  readonly packageInfo?: (path: string) => PackageInfo | undefined | Promise<PackageInfo | undefined>;
   readonly osRelease?: string;
+  /** The digest the person said they trust: the program with exactly these bytes may be run. */
+  readonly trustedSha256?: string;
+  /** Test seam. The real check: root's file, in folders only root can change. */
+  readonly systemProtected?: (path: string) => Promise<boolean>;
+  /** The longest any one program is waited for. */
+  readonly timeoutMs?: number;
   /** Test seam: the real check starts a contained process the way the provider does. */
   readonly probe?: (config: ContainmentConfig, workspaceRoot: string) => Promise<void>;
 }
@@ -63,21 +72,43 @@ const inside = (root: string, path: string): boolean => {
   return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
 };
 
-function run(argv: readonly string[]): string | undefined {
+const DEFAULT_TIMEOUT_MS = 10_000;
+
+/** A program's output, or nothing when it fails or takes longer than `timeoutMs`. Never blocks the server. */
+async function run(argv: readonly string[], timeoutMs = DEFAULT_TIMEOUT_MS): Promise<{ readonly out?: string; readonly late?: boolean }> {
   try {
-    const result = Bun.spawnSync([...argv], { stdout: "pipe", stderr: "pipe", env: { PATH: "/usr/bin:/bin", LC_ALL: "C" }, timeout: 10_000 });
-    return result.exitCode === 0 ? result.stdout.toString().trim() : undefined;
+    const child = Bun.spawn([...argv], { stdin: "ignore", stdout: "pipe", stderr: "ignore", env: { PATH: "/usr/bin:/bin", LC_ALL: "C" } });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<"late">((done) => { timer = setTimeout(() => done("late"), timeoutMs); });
+    // A grandchild can keep the pipe open after the program is killed, so the read is raced too.
+    const finished = Promise.all([new Response(child.stdout).text(), child.exited]);
+    const result = await Promise.race([finished, late]);
+    clearTimeout(timer);
+    if (result === "late") {
+      child.kill("SIGKILL");
+      return { late: true };
+    }
+    return result[1] === 0 ? { out: result[0].trim() } : {};
   } catch {
-    return undefined;
+    return {};
   }
 }
 
-function dpkgInfo(path: string): PackageInfo | undefined {
-  const name = run(["/usr/bin/dpkg-query", "-S", path])?.split(":")[0];
+/** True only for a file no one but root could have changed: root's, and so is every folder above it. */
+export async function systemProtected(path: string): Promise<boolean> {
+  for (let at = path; ; at = dirname(at)) {
+    const info = await stat(at);
+    if (info.uid !== 0 || (info.mode & 0o022) !== 0) return false;
+    if (at === dirname(at)) return true;
+  }
+}
+
+async function dpkgInfo(path: string): Promise<PackageInfo | undefined> {
+  const name = (await run(["/usr/bin/dpkg-query", "-S", path])).out?.split(":")[0];
   if (!name || !/^[a-z0-9][a-z0-9+.-]*$/.test(name)) return undefined;
-  const version = run(["/usr/bin/dpkg-query", "-W", "-f=${Version}", name]) ?? "unknown";
+  const version = (await run(["/usr/bin/dpkg-query", "-W", "-f=${Version}", name])).out ?? "unknown";
   let changelog = "";
-  try { changelog = gunzipSync(readFileSync(`/usr/share/doc/${name}/changelog.Debian.gz`)).toString("utf8"); } catch { /* no changelog: no distro patch to credit */ }
+  try { changelog = (await promisify(gunzip)(await readFile(`/usr/share/doc/${name}/changelog.Debian.gz`))).toString("utf8"); } catch { /* no changelog: no distro patch to credit */ }
   return { name, version, changelog };
 }
 
@@ -91,12 +122,14 @@ export function atLeast(version: string, minimum: readonly number[]): boolean {
   return true;
 }
 
-/** The newest changelog line naming the CVE decides: an applied patch counts, a "Drop" does not. */
+/** The newest changelog line naming the CVE decides, and only a plain statement that it was fixed counts as fixed. */
 export function cveState(version: string, changelog: string): CveState {
   if (atLeast(version, FIXED_UPSTREAM)) return "fixed-upstream";
   const line = changelog.split("\n").find((l) => l.includes(CVE));
   if (!line) return "unpatched";
-  return /\b(drop|revert)/i.test(line) ? "dropped-by-distro" : "patched-by-distro";
+  if (/\b(drop|dropped|revert|reverted)\b/i.test(line)) return "dropped-by-distro";
+  const doubt = /\b(no|not|never|unfixed|unpatched|remains?|remaining|incomplete|partial(ly)?|without|pending|todo|disabled?|ignored?|open|vulnerable|affected)\b|n't\b/i;
+  return !doubt.test(line) && /\b(fix(es|ed)?|apply|applied|backport(s|ed)?)\b/i.test(line) ? "patched-by-distro" : "unconfirmed";
 }
 
 const BUILD_FROM_SOURCE = [
@@ -131,25 +164,25 @@ export function installHelp(osRelease: string, problem: "missing" | "old" | "use
   return { note: "Install bubblewrap 0.12.0 or newer, or build it from source (needs meson, ninja, gcc and the libcap headers).", commands: BUILD_FROM_SOURCE };
 }
 
-function readOsRelease(): string {
-  try { return readFileSync("/etc/os-release", "utf8"); } catch { return ""; }
-}
+const readOsRelease = (): Promise<string> => readFile("/etc/os-release", "utf8").catch(() => "");
 
 /** The Bun that runs inside the sandbox is this server's own, when it really is a Bun program. */
-function bundledBun(): string | undefined {
-  const path = realpathSync(process.execPath);
-  return run([path, "--version"]) === Bun.version ? path : undefined;
+async function bundledBun(): Promise<string | undefined> {
+  const path = await realpath(process.execPath);
+  return (await run([path, "--version"])).out === Bun.version ? path : undefined;
 }
 
-export function configFor(measured: Measurement): ContainmentConfig {
+export async function configFor(measured: Measurement): Promise<ContainmentConfig> {
   if (!measured.usable || !measured.executablePath || !measured.binarySha256 || !measured.version || !measured.source) {
     throw new Error(measured.reason ?? "bubblewrap cannot be used on this computer");
   }
-  const bun = bundledBun();
+  const bun = await bundledBun();
+  const runtimeRoots: string[] = [];
+  for (const root of RUNTIME_ROOTS) if (await stat(root).then((info) => info.isDirectory(), () => false)) runtimeRoots.push(root);
   return {
     executablePath: measured.executablePath,
     provenance: { operatorVerified: true, binarySha256: measured.binarySha256, version: measured.version, source: measured.source, patchedCve202687766: true },
-    runtimeRoots: RUNTIME_ROOTS.filter((root) => existsSync(root) && statSync(root).isDirectory()),
+    runtimeRoots,
     ...(bun ? { bunExecutable: bun } : {}),
     timeoutMs: 120_000,
     maxOutputBytes: 1_048_576,
@@ -157,26 +190,34 @@ export function configFor(measured: Measurement): ContainmentConfig {
 }
 
 async function startOnce(config: ContainmentConfig, workspaceRoot: string): Promise<void> {
-  // Creating the world runs its own namespace preflight.
+  // Creating the world runs its own namespace preflight, which has its own time limit.
   await (await bubblewrapExecutionWorld({ ...config, worldId: "containment-measure", workspaceRoot })).dispose();
 }
 
+/** A candidate as far as it can be known without running it, or, when it may be run, the whole measurement. */
 async function measureOne(path: string, options: MeasureOptions, platform: string): Promise<Measurement> {
-  const osRelease = options.osRelease ?? readOsRelease();
-  const version = run([path, "--version"]) ?? "";
-  const numeric = /^bubblewrap\s+(\S+)/.exec(version)?.[1];
-  if (!numeric) return { platform, usable: false, executablePath: path, reason: `${path} did not report a bubblewrap version.`, install: installHelp(osRelease, "missing") };
+  const osRelease = options.osRelease ?? await readOsRelease();
   const binarySha256 = await sha256File(path);
-  const pkg = (options.packageInfo ?? dpkgInfo)(path);
+  const pkg = await (options.packageInfo ?? dpkgInfo)(path);
   const source = options.source ?? (pkg ? `distro package ${pkg.name} ${pkg.version}` : `installed on this computer at ${path}`);
+  const known = { platform, executablePath: path, binarySha256, source };
+  if (binarySha256 !== options.trustedSha256 && !(await (options.systemProtected ?? systemProtected)(path))) {
+    return { ...known, usable: false, unverified: true, reason: "This program is in a folder your account can change, so it has not been run." };
+  }
+  const answer = await run([path, "--version"], options.timeoutMs);
+  if (answer.late) return { ...known, usable: false, reason: `${path} did not answer in time.` };
+  const version = answer.out ?? "";
+  const numeric = /^bubblewrap\s+(\S+)/.exec(version)?.[1];
+  if (!numeric) return { ...known, usable: false, reason: `${path} did not report a bubblewrap version.`, install: installHelp(osRelease, "missing") };
   const cve = cveState(numeric, pkg?.changelog ?? "");
-  const found = { platform, executablePath: path, version, binarySha256, source, cve };
+  const found = { ...known, version, cve };
   if (cve === "dropped-by-distro") return { ...found, usable: false, reason: `This package removed its fix for a sandbox escape (${CVE}).`, install: installHelp(osRelease, "old") };
+  if (cve === "unconfirmed") return { ...found, usable: false, reason: `Nothing confirms that this package fixed a known sandbox escape (${CVE}). Version 0.12.0 or newer is needed.`, install: installHelp(osRelease, "old") };
   if (cve === "unpatched") return { ...found, usable: false, reason: `${numeric} is too old: it has a known sandbox escape (${CVE}). Version 0.12.0 or newer is needed.`, install: installHelp(osRelease, "old") };
   const usable: Measurement = { ...found, usable: true };
   const scratch = await mkdtemp(join(tmpdir(), "containment-measure-"));
   try {
-    await (options.probe ?? startOnce)(configFor(usable), scratch);
+    await (options.probe ?? startOnce)(await configFor(usable), scratch);
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     const userns = /namespace|uid map|permission denied|not permitted/i.test(detail);
@@ -187,17 +228,20 @@ async function measureOne(path: string, options: MeasureOptions, platform: strin
   return usable;
 }
 
-/** The first usable Bubblewrap among the candidates, else why the first one found cannot be used. */
+/** The first usable Bubblewrap among the candidates; else one the person could choose to trust; else why the first
+ *  one found cannot be used. */
 export async function measureContainment(options: MeasureOptions = {}): Promise<Measurement> {
   const platform = options.platform ?? process.platform;
   if (platform !== "linux") return { platform, usable: false, reason: "Sandboxed editing needs Linux." };
-  const writable = (options.writableRoots ?? []).flatMap((root) => { try { return [realpathSync(root)]; } catch { return []; } });
+  const writable: string[] = [];
+  for (const root of options.writableRoots ?? []) await realpath(root).then((path) => writable.push(path), () => undefined);
   let first: Measurement | undefined;
+  let unrun: Measurement | undefined;
   for (const candidate of options.candidates ?? defaultCandidates()) {
     let path: string;
     try {
-      path = realpathSync(candidate);
-      if (!statSync(path).isFile()) continue;
+      path = await realpath(candidate);
+      if (!(await stat(path)).isFile()) continue;
     } catch {
       continue;
     }
@@ -207,7 +251,8 @@ export async function measureContainment(options: MeasureOptions = {}): Promise<
     }
     const measured = await measureOne(path, options, platform);
     if (measured.usable) return measured;
-    first ??= measured;
+    if (measured.unverified) unrun ??= measured;
+    else first ??= measured;
   }
-  return first ?? { platform, usable: false, reason: "The sandbox program (bubblewrap) is not installed.", install: installHelp(options.osRelease ?? readOsRelease(), "missing") };
+  return unrun ?? first ?? { platform, usable: false, reason: "The sandbox program (bubblewrap) is not installed.", install: installHelp(options.osRelease ?? await readOsRelease(), "missing") };
 }

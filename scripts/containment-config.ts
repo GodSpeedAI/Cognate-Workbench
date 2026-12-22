@@ -15,14 +15,17 @@ const out = opt("--out");
 const bwrap = opt("--bwrap");
 const source = opt("--source");
 
-const measured = await measureContainment({ ...(bwrap ? { candidates: [bwrap] } : {}), ...(source ? { source } : {}) });
+const measureWith = { ...(bwrap ? { candidates: [bwrap] } : {}), ...(source ? { source } : {}) };
+let measured = await measureContainment(measureWith);
+// --attest is the trust a program in a folder you can change needs before it is run.
+if (measured.unverified && args.includes("--attest")) measured = await measureContainment({ ...measureWith, trustedSha256: measured.binarySha256! });
 if (measured.executablePath) console.log(`bwrap:   ${measured.executablePath}\nversion: ${measured.version ?? "?"}  sha256: ${measured.binarySha256 ?? "?"}\nsource:  ${measured.source ?? "?"}\nCVE:     ${measured.cve ?? "?"}`);
 if (!measured.usable) {
   console.error(`\ncontainment-config: ${measured.reason}`);
   if (measured.install) console.error(`${measured.install.note}\n${measured.install.commands.join("\n")}`);
   process.exit(2);
 }
-const config = validateContainmentConfig(configFor(measured));
+const config = validateContainmentConfig(await configFor(measured));
 const text = `${JSON.stringify(config, null, 2)}\n`;
 if (!args.includes("--attest")) {
   console.log(`\nDraft (not written — review the binary above, then rerun with --attest --out <file>):\n${text}`);

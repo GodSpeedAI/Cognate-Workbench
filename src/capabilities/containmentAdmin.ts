@@ -36,17 +36,17 @@ export function containmentAdminComponent(options: {
     if (ctx.tenant !== options.operator.tenant || ctx.actor.id !== options.operator.actorId) throw new Error(message);
   }
 
-  async function measure(): Promise<Measurement> {
+  async function measure(trustedSha256?: string): Promise<Measurement> {
     const rows = (await options.getService().readProjection(options.systemCaller, { name: "workspaces" })).rows;
     const writableRoots = rows.flatMap((row) => {
       const root = (row.value as { readonly root?: unknown } | null)?.root;
       return typeof root === "string" ? [root] : [];
     });
-    return measureContainment({ ...options.measureOptions, writableRoots });
+    return measureContainment({ ...options.measureOptions, writableRoots, ...(trustedSha256 ? { trustedSha256 } : {}) });
   }
 
-  const refusal = (): string | undefined =>
-    options.host.current() ? "The sandbox is already set up. Restart Workbench to change it."
+  const refusal = (problem?: string): string | undefined =>
+    options.host.current() ? problem ? "Restart Workbench to trust the program that is there now." : "The sandbox is already set up. Restart Workbench to change it."
       : options.host.fromEnvironment ? "This server's sandbox is set by COGNATE_LINUX_CONTAINMENT_CONFIG. Change or unset it, then restart."
         : undefined;
 
@@ -73,28 +73,30 @@ export function containmentAdminComponent(options: {
     activate(fiber) {
       fiber.provide(measureContract, async (_raw, ctx): Promise<ContainmentMeasurement> => {
         await onlyOperator(ctx, measureContract.id);
-        const attestRefusal = refusal();
         const problem = await options.host.problem();
-        return { ...(await measure()), configured: options.host.current() !== undefined, ...(attestRefusal ? { attestRefusal } : {}), ...(problem ? { problem } : {}) };
+        const attestRefusal = refusal(problem);
+        return { ...(await measure()), configured: await options.host.ready(), ...(attestRefusal ? { attestRefusal } : {}), ...(problem ? { problem } : {}) };
       });
       fiber.provide(attestContract, async (raw, ctx) => {
         await onlyOperator(ctx, attestContract.id);
         const input = raw as { readonly executablePath?: unknown; readonly binarySha256?: unknown; readonly version?: unknown } | null;
-        if (!input || typeof input !== "object" || Object.keys(input).sort().join() !== "binarySha256,executablePath,version"
-          || typeof input.executablePath !== "string" || typeof input.binarySha256 !== "string" || typeof input.version !== "string") {
+        // The version is present only when the program could be run before being trusted.
+        if (!input || typeof input !== "object" || Object.keys(input).some((key) => !["binarySha256", "executablePath", "version"].includes(key))
+          || typeof input.executablePath !== "string" || typeof input.binarySha256 !== "string" || !["string", "undefined"].includes(typeof input.version)) {
           throw new Error("containment.attest: accepts the executablePath, binarySha256 and version you were shown");
         }
-        const blocked = refusal();
+        const blocked = refusal(await options.host.problem());
         if (blocked) throw new Error(`containment.attest: ${blocked}`);
         if (attesting) throw new Error("containment.attest: already in progress");
         attesting = true;
         try {
-          const measured = await measure();
-          if (!measured.usable) throw new Error(`containment.attest: ${measured.reason}`);
-          if (measured.binarySha256 !== input.binarySha256 || measured.executablePath !== input.executablePath || measured.version !== input.version) {
+          // The person's act: the program with the digest they were shown may now be run and checked.
+          const measured = await measure(input.binarySha256);
+          if (measured.binarySha256 !== input.binarySha256 || measured.executablePath !== input.executablePath || (input.version !== undefined && measured.version !== input.version)) {
             throw new Error("containment.attest: the program on this computer is not the one you were shown. Check again before trusting it.");
           }
-          const config = configFor(measured);
+          if (!measured.usable) throw new Error(`containment.attest: ${measured.reason}`);
+          const config = await configFor(measured);
           await record({
             attestedBy: ctx.actor.id, tenant: ctx.tenant, attestedAt: new Date().toISOString(),
             executablePath: config.executablePath, binarySha256: config.provenance.binarySha256, version: config.provenance.version,

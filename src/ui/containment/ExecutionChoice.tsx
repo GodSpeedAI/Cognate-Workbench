@@ -13,11 +13,13 @@ export function useExecutionChoice(invoke: Invoke) {
   const uncontained = inspection?.executionPosture === "uncontained-local";
   const ready = sandboxReady(inspection);
   const mode: "local" | "contained" = chosen ?? (ready && !uncontained ? "contained" : "local");
-  return { inspection, error, refresh, ready, uncontained, mode, setMode: useCallback((next: "local" | "contained") => setChosen(next), []) };
+  // What "local" means depends on the server, so nothing is offered before it has said.
+  const known = inspection !== undefined;
+  return { inspection, error, refresh, ready, known, uncontained, mode, setMode: useCallback((next: "local" | "contained") => setChosen(next), []) };
 }
 
 export function ExecutionChoice({ invoke, choice }: { readonly invoke: Invoke; readonly choice: ReturnType<typeof useExecutionChoice> }) {
-  const { inspection, error, refresh, ready, uncontained, mode, setMode } = choice;
+  const { inspection, error, refresh, ready, known, uncontained, mode, setMode } = choice;
   const [settingUp, setSettingUp] = useState(false);
   // The first-run chooser and the Add workspace dialog can both be on the page; each is its own radio group.
   const id = useId();
@@ -37,8 +39,8 @@ export function ExecutionChoice({ invoke, choice }: { readonly invoke: Invoke; r
         Run commands and edit files, inside a sandbox
       </label>
       <label>
-        <input type="radio" name={`${id}mode`} value="local" checked={mode === "local"} onChange={() => setMode("local")} />
-        {uncontained ? "Local · uncontained — agents run commands and write files on this computer as you" : "Read only for agents"}
+        <input type="radio" name={`${id}mode`} value="local" checked={known && mode === "local"} disabled={!known} onChange={() => setMode("local")} />
+        {!known ? "Without a sandbox (checking what that means here)" : uncontained ? "Local · uncontained — agents run commands and write files on this computer as you" : "Read only for agents"}
       </label>
       <p id={`${id}status`} className="settings-description" role="status" aria-live="polite">
         {ready

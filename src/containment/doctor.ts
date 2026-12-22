@@ -12,7 +12,7 @@ export async function containmentCheck(home: string, env: NodeJS.ProcessEnv = pr
     const config = host.current();
     if (config) return [`sandbox set up: ${config.executablePath} (${config.provenance.version}) from ${environmentPath ? CONTAINMENT_ENV : "the app's own settings"}`, true];
     const found = await measureContainment(options);
-    return [found.usable
+    return [found.usable || found.unverified
       ? `not set up: agents read only. ${found.executablePath} can be used; open a folder and choose "Let agents edit safely"`
       : `not set up: agents read only. ${found.reason}`, true];
   } catch (error) {

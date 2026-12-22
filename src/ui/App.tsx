@@ -1,5 +1,5 @@
 import {CliModelPicker} from "./agents/CliModels.tsx";
-import { AccessProvider, AccessSlot, readOnlyState, useContainmentInspection, type ContainmentInspection } from "./containment/access.tsx";
+import { AccessProvider, AccessSlot, folderState, readOnlyState, useContainmentInspection, type ContainmentInspection } from "./containment/access.tsx";
 import { ExecutionChoice, useExecutionChoice } from "./containment/ExecutionChoice.tsx";
 import { bootToken } from "./bootToken.ts";
 import { prefixedPath } from "./publicBasePath.ts";
@@ -684,12 +684,12 @@ function WorkspaceChooser({ onConnectModel }: { readonly onConnectModel?: () => 
           onChange={setPath}
           invoke={invoke}
           onSubmit={() => {
-            if (path.trim() && !busy) void submit();
+            if (path.trim() && !busy && choice.known) void submit();
           }}
           hint="Type a folder path — matching folders appear as you type."
         />
         <ExecutionChoice invoke={invoke} choice={choice} />
-        <button type="button" disabled={busy || path.trim().length === 0} onClick={submit}>
+        <button type="button" disabled={busy || !choice.known || path.trim().length === 0} onClick={submit}>
           Choose workspace
         </button>
         {error && (
@@ -3030,7 +3030,7 @@ export function LocalWorkspaceForm({
 }) {
   const [path, setPath] = useState("");
   const choice = useExecutionChoice(invoke);
-  const { mode, inspection } = choice;
+  const { mode, inspection, known } = choice;
   const [error, setError] = useState<string | undefined>(undefined);
   const [busy, setBusy] = useState(false);
 
@@ -3060,7 +3060,7 @@ export function LocalWorkspaceForm({
         onChange={setPath}
         invoke={invoke}
         onSubmit={() => {
-          if (path.trim() && !busy) void submit();
+          if (path.trim() && !busy && known) void submit();
         }}
         hint="This computer — start typing a folder path to see matches."
       />
@@ -3074,7 +3074,7 @@ export function LocalWorkspaceForm({
         <button type="button" onClick={onClose}>
           Cancel
         </button>
-        <button type="button" className="btn-primary" disabled={busy || path.trim().length === 0} onClick={() => void submit()}>
+        <button type="button" className="btn-primary" disabled={busy || !known || path.trim().length === 0} onClick={() => void submit()}>
           Open
         </button>
       </div>
@@ -4258,9 +4258,11 @@ function WorkbenchIcon() {
 }
 
 /** Short, never-truncated posture word for chips, plus the full statement for the tooltip. */
-export function workspacePosture(worldId: string | undefined, world: { readonly kind?: string; readonly label?: string } | undefined, root: string | undefined, readOnly = false): { readonly short: string; readonly detail: string } {
+export function workspacePosture(worldId: string | undefined, world: { readonly kind?: string; readonly label?: string } | undefined, root: string | undefined, state?: "unknown" | "read-only" | "unavailable"): { readonly short: string; readonly detail: string } {
+  if (state === "unknown") return { short: "Unknown", detail: `It is not known yet what agents may do in ${root ?? "this folder"}.` };
+  if (state === "unavailable") return { short: "Unavailable", detail: `The sandbox for ${root ?? "this folder"} cannot run, so agents cannot work there.` };
   if (!worldId || worldId === "local") {
-    if (readOnly) return { short: "Read only", detail: `Workbench's agent can read ${root ?? "this folder"} but cannot run commands or change files there. Connected command-line agents follow their own rules.` };
+    if (state === "read-only") return { short: "Read only", detail: `Workbench's agent can read ${root ?? "this folder"} but cannot run commands or change files there. Connected command-line agents follow their own rules.` };
     return { short: "Local", detail: `Local · uncontained. Commands run directly on this computer with your user permissions${root ? ` in ${root}` : ""}.` };
   }
   const label = world?.label ?? worldId;
@@ -5567,10 +5569,11 @@ function AppShell() {
     crumbs.push(viewLabel[currentView]);
   }
   const appInvoke = useWorkspaceInvoke();
-  const { inspection: containment, refresh: refreshContainment } = useContainmentInspection(appInvoke);
-  useEffect(() => { refreshContainment(); }, [currentWorkspaceId, addWorkspaceOpen, refreshContainment]);
+  const { inspection: containment, error: containmentError, refresh: refreshContainment } = useContainmentInspection(appInvoke);
+  const containmentFailed = containmentError !== undefined;
+  useEffect(() => { refreshContainment(); }, [currentWorkspaceId, currentWorkspace?.executionWorldId, addWorkspaceOpen, refreshContainment]);
   const readOnly = currentWorkspace
-    ? readOnlyState({ inspection: containment, external: Boolean(selectedCli), worldId: currentWorkspace.executionWorldId, folder: currentWorkspace.root })
+    ? readOnlyState({ inspection: containment, failed: containmentFailed, external: Boolean(selectedCli), worldId: currentWorkspace.executionWorldId, folder: currentWorkspace.root })
     : undefined;
   // Read-only is said once, where the access mode would be.
   const postureOfCurrent = workspacePosture(currentWorkspace?.executionWorldId, currentWorkspace?.executionWorldId ? worlds.get(currentWorkspace.executionWorldId) : undefined, currentWorkspace?.root);
@@ -6082,7 +6085,7 @@ function AppShell() {
                         <FolderIcon aria-hidden="true" />
                         {group.title}
                         {(() => {
-                          const posture = workspacePosture(group.executionWorldId, group.executionWorldId ? worlds.get(group.executionWorldId) : undefined, group.root, containment?.executionPosture !== "uncontained-local");
+                          const posture = workspacePosture(group.executionWorldId, group.executionWorldId ? worlds.get(group.executionWorldId) : undefined, group.root, folderState(containment, containmentFailed, group.executionWorldId));
                           return (
                             <span className="workspace-world-badge" title={posture.detail}>
                               {posture.short}

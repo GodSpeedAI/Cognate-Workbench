@@ -42,7 +42,7 @@ export function SetupDialog({ invoke, folder, onProtect, onClose }: {
     setBusy(true);
     setError(undefined);
     try {
-      if (trust) await invoke("containment.attest", { executablePath: found!.executablePath, binarySha256: found!.binarySha256, version: found!.version });
+      if (trust) await invoke("containment.attest", { executablePath: found!.executablePath, binarySha256: found!.binarySha256, ...(found!.version ? { version: found!.version } : {}) });
       if (folder && onProtect) await onProtect(folder);
       onClose();
     } catch (err) {
@@ -52,7 +52,7 @@ export function SetupDialog({ invoke, folder, onProtect, onClose }: {
   };
 
   const ready = found?.configured === true;
-  const canTrust = found !== undefined && !ready && found.usable && !found.attestRefusal;
+  const canTrust = found !== undefined && !ready && (found.usable || found.unverified === true) && !found.attestRefusal;
   return (
     <div className="modal-backdrop modal-backdrop-stacked">
       <div className="modal containment-dialog" role="dialog" aria-modal="true" aria-labelledby="containment-heading" tabIndex={-1} ref={dialogRef}>
@@ -65,7 +65,7 @@ export function SetupDialog({ invoke, folder, onProtect, onClose }: {
         {!found && !error && <p role="status">Checking this computer…</p>}
         {found && found.platform !== "linux" && !ready && <p role="status">{elsewhere(found.platform)}</p>}
         {found?.problem && <p role="alert" className="form-error">{found.problem}</p>}
-        {found && found.platform === "linux" && !ready && !found.usable && (
+        {found && found.platform === "linux" && !ready && !found.usable && !found.unverified && (
           <div role="status">
             <p>{found.reason}</p>
             {found.install && (
@@ -82,10 +82,13 @@ export function SetupDialog({ invoke, folder, onProtect, onClose }: {
             <p>Workbench found this sandbox program (bubblewrap):</p>
             <dl className="containment-facts">
               <dt>Program</dt><dd>{found.executablePath}</dd>
-              <dt>Version</dt><dd>{found.version}</dd>
+              <dt>Version</dt><dd>{found.version ?? "checked after you trust it"}</dd>
               <dt>From</dt><dd>{found.source}</dd>
               <dt>SHA-256</dt><dd>{found.binarySha256}</dd>
             </dl>
+            {found.unverified && (
+              <p>Workbench has not run it: it is in a folder your account can change. Trust it only if you installed it; it is checked then.</p>
+            )}
             <label className="containment-trust">
               <input type="checkbox" checked={trusted} onChange={(e) => setTrusted(e.target.checked)} />
               I installed this program and trust it

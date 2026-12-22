@@ -36,7 +36,8 @@ async function fakeBwrap(dir: string, version = "bubblewrap 0.12.0"): Promise<st
 
 const noPackage = () => undefined;
 const starts = async () => {};
-const options = (bwrap: string): MeasureOptions => ({ candidates: [bwrap], packageInfo: noPackage, probe: starts });
+// The stand-ins live in a temporary folder; these tests treat them as the system's own unless they say otherwise.
+const options = (bwrap: string): MeasureOptions => ({ candidates: [bwrap], packageInfo: noPackage, probe: starts, systemProtected: async () => true });
 
 async function boot(home: string, bwrap: string) {
   const app = await startServer({ devAuth: true, port: 0, home, containmentMeasure: options(bwrap) });
@@ -211,3 +212,74 @@ test("an operator's own settings file is not overridden from the app", async () 
     delete process.env.COGNATE_LINUX_CONTAINMENT_CONFIG;
   }
 });
+
+test("measure: a program this account can change is not run before the person trusts it", async () => {
+  const root = await scratch();
+  const bwrap = await fakeBwrap(join(root, "bin"));
+  await writeFile(bwrap, `#!/bin/sh\ntouch ${join(root, "ran")}\necho bubblewrap 0.12.0\n`);
+  const own: MeasureOptions = { candidates: [bwrap], packageInfo: noPackage, probe: starts };
+  const found = await measureContainment(own);
+  expect(found).toMatchObject({ usable: false, unverified: true, executablePath: bwrap, binarySha256: expect.stringMatching(/^[a-f0-9]{64}$/) });
+  expect(found.version).toBeUndefined();
+  expect(await exists(join(root, "ran"))).toBe(false);
+
+  const app = await startServer({ devAuth: true, port: 0, home: join(root, "data"), containmentMeasure: own });
+  apps.push(app);
+  const operator = as(app);
+  const seen = await operator("containment.measure");
+  expect(await exists(join(root, "ran"))).toBe(false);
+  await operator("containment.attest", { executablePath: seen.executablePath, binarySha256: seen.binarySha256 });
+  expect(await exists(join(root, "ran"))).toBe(true);
+  expect((await operator("execution.containment.inspect")).configured).toBe(true);
+});
+
+test("patch status needs a positive statement", () => {
+  for (const line of ["CVE-2026-87766 remains unfixed", "CVE-2026-87766: not fixed in this upload", "- CVE-2026-87766", "See CVE-2026-87766 upstream", "Revert the fix for CVE-2026-87766"]) {
+    expect([line, cveState("0.11.1", `  * ${line}\n`)]).not.toEqual([line, "patched-by-distro"]);
+  }
+  expect(cveState("0.11.1", "  * Backport the fix for CVE-2026-87766\n")).toBe("patched-by-distro");
+});
+
+test("measure: a slow program neither stalls the server nor holds it past a limit", async () => {
+  const root = await scratch();
+  const bwrap = await fakeBwrap(join(root, "bin"));
+  await writeFile(bwrap, "#!/bin/sh\nsleep 30\n");
+  let ticks = 0;
+  const ticking = setInterval(() => ticks++, 100);
+  try {
+    const started = Date.now();
+    expect(await measureContainment({ ...options(bwrap), timeoutMs: 1_000 })).toMatchObject({ usable: false, reason: expect.stringContaining("did not answer") });
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(ticks).toBeGreaterThan(4);
+  } finally {
+    clearInterval(ticking);
+  }
+}, 20_000);
+
+test("after the trusted program changes, every place says the sandbox is not ready and names what cannot be restored", async () => {
+  const root = await scratch();
+  const home = join(root, "data");
+  const project = join(root, "project");
+  await mkdir(project);
+  const bwrap = await fakeBwrap(join(root, "bin"));
+  const operator = as(await boot(home, bwrap));
+  await operator("containment.attest", shown(await operator("containment.measure")));
+  const { executionWorldId } = await operator("workspace.contained.select", { path: project });
+  const health = async () => (await (await fetch(`${apps.at(-1)!.url}/health`)).json()).execution.linuxContainmentConfigured;
+  expect(await health()).toBe(true);
+
+  await writeFile(bwrap, `${await readFile(bwrap, "utf8")}# replaced\n`);
+  expect(await health()).toBe(false);
+  expect(await operator("containment.measure")).toMatchObject({ configured: false, problem: expect.stringContaining("changed"), attestRefusal: expect.stringContaining("Restart") });
+
+  await apps.pop()!.stop();
+  const second = as(await boot(home, bwrap));
+  await second("containment.attest", shown(await second("containment.measure")));
+  const inspection = await second("execution.containment.inspect");
+  expect(inspection.configured).toBe(true);
+  expect(inspection.unavailableWorlds).toEqual([executionWorldId]);
+  // Protecting the folder again gives it a world that works.
+  await second("workspace.contained.select", { path: project });
+  for (let i = 0; i < 100 && (await second("execution.containment.inspect")).unavailableWorlds.length; i++) await Bun.sleep(20);
+  expect((await second("execution.containment.inspect")).unavailableWorlds).toEqual([]);
+}, 90_000);

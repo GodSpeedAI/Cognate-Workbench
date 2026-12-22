@@ -49,6 +49,7 @@ gatedTest()("first run: read only, then the person trusts the sandbox and the ag
     { tool: "bash", args: { command: "bun test && git init -q && git status --short && npm --version" } },
     { tool: "bash", args: { command: `cat ${join(root, "secret.txt")} ${join(home, "containment.json")}; ls ${homedir()}; ${reach}` } },
     { tool: "bash", args: { command: "bun -e 'await fetch(\"http://192.0.2.1/\")'; bun -e 'await fetch(\"http://registry.invalid/\")'; getent hosts github.com || echo 'Could not resolve host: github.com' >&2; exit 1" } },
+    { tool: "bash", args: { command: `echo changed > ${join(home, "containment.json")}; echo changed > ${join(root, "secret.txt")}; mkdir -p ${root} && echo planted > ${join(root, "planted-outside.txt")}; ln -sf ${join(root, "secret.txt")} link; cat link` } },
     { say: "Second turn finished." },
   ]);
   const bwrap = process.env.COGNATE_BWRAP_PATH;
@@ -104,10 +105,11 @@ gatedTest()("first run: read only, then the person trusts the sandbox and the ag
 
     // The conversation that was read only carries on, now inside the sandbox.
     expect(await page.getByText("First turn finished.").isVisible()).toBe(true);
+    const trusted = await readFile(join(home, "containment.json"), "utf8");
     await turn(page, "fix the failing test", "Second turn finished.");
     await page.screenshot({ path: join(shots, "edited.png") });
 
-    const [, failing, , edit, passing, outside, network] = model.results;
+    const [, failing, , edit, passing, outside, network, writes] = model.results;
     expect(failing).toMatch(/1 fail/);
     expect(edit).toContain("sum.ts");
     expect(passing).toMatch(/1 pass/);
@@ -116,6 +118,11 @@ gatedTest()("first run: read only, then the person trusts the sandbox and the ag
     expect(outside).not.toContain("binarySha256");
     expect(hits).toBe(0);
     expect(network).toContain("This folder's sandbox has no network");
+    // Attempted writes and a link out of the folder change nothing outside it.
+    expect(await readFile(join(home, "containment.json"), "utf8")).toBe(trusted);
+    expect(await readFile(join(root, "secret.txt"), "utf8")).toBe(SECRET);
+    expect(await stat(join(root, "planted-outside.txt")).then(() => true, () => false)).toBe(false);
+    expect(writes).not.toContain(SECRET);
     expect(pageErrors).toEqual([]);
     await client.close();
   } finally {

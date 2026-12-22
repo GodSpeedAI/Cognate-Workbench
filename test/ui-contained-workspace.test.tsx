@@ -10,6 +10,7 @@ let fireEvent: typeof import("@testing-library/react/pure").fireEvent;
 let render: typeof import("@testing-library/react/pure").render;
 let waitFor: typeof import("@testing-library/react/pure").waitFor;
 let LocalWorkspaceForm: typeof import("../src/ui/App.tsx").LocalWorkspaceForm;
+let readOnlyState: typeof import("../src/ui/containment/access.tsx").readOnlyState;
 let workspacePosture: typeof import("../src/ui/App.tsx").workspacePosture;
 let selectWorkspaceForExecution: typeof import("../src/ui/App.tsx").selectWorkspaceForExecution;
 
@@ -17,6 +18,7 @@ beforeAll(async () => {
   registerDom();
   ({ act, cleanup, fireEvent, render, waitFor } = await import("@testing-library/react/pure"));
   ({ LocalWorkspaceForm, selectWorkspaceForExecution, workspacePosture } = await import("../src/ui/App.tsx"));
+  ({ readOnlyState } = await import("../src/ui/containment/access.tsx"));
 });
 afterEach(async () => {
   await act(async () => {
@@ -128,4 +130,29 @@ describe("contained workspace picker", () => {
     expect(workspacePosture("ssh-1", { kind: "ssh" }, "/work").short).toBe("SSH");
     expect(workspacePosture("local", undefined, "/work").short).toBe("Local");
   });
+
+  test("until the server has answered, nothing is called read only and nothing can be opened", async () => {
+    for (const invoke of [
+      () => new Promise<unknown>(() => {}),
+      async () => { throw new Error("offline"); },
+    ]) {
+      const ui = render(<LocalWorkspaceForm invoke={invoke} onClose={() => {}} />);
+      await act(async () => { fireEvent.change(ui.getByLabelText("Workspace directory path"), { target: { value: "/work" } }); });
+      expect(ui.queryByLabelText("Read only for agents")).toBeNull();
+      expect((ui.getByRole("button", { name: "Open" }) as HTMLButtonElement).disabled).toBe(true);
+      cleanup();
+    }
+  });
+
+  test("the access state is unknown until measured, and names a folder whose sandbox cannot be restored", () => {
+    const base = { external: false, folder: "/work" };
+    expect(readOnlyState({ ...base, inspection: undefined, worldId: "local" })?.kind).toBe("unknown");
+    expect(readOnlyState({ ...base, inspection: undefined, worldId: "contained-1" })?.kind).toBe("unknown");
+    const ready = { executionPosture: "contained" as const, configured: true, platformSupported: true };
+    expect(readOnlyState({ ...base, inspection: ready, worldId: "local" })?.kind).toBe("read-only");
+    expect(readOnlyState({ ...base, inspection: ready, worldId: "contained-1" })).toBeUndefined();
+    expect(readOnlyState({ ...base, inspection: { ...ready, unavailableWorlds: ["contained-1"] }, worldId: "contained-1" })?.kind).toBe("unavailable");
+    expect(readOnlyState({ ...base, inspection: { ...ready, executionPosture: "uncontained-local", configured: false, unavailableWorlds: ["contained-1"] }, worldId: "contained-1" })?.kind).toBe("unavailable");
+  });
+
 });

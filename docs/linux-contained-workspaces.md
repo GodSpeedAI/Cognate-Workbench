@@ -26,8 +26,11 @@ contained workspace below.
    "I installed this program and trust it". The folder moves into the sandbox and keeps its
    conversations. No restart is needed.
 
-Workbench looks only in `/usr/bin`, `/usr/local/bin` and `~/.local/bin` (never `PATH`), and never
-runs a program that sits inside a folder agents can use. When the program is missing, too old, had
+Workbench looks only in `/usr/bin`, `/usr/local/bin` and `~/.local/bin` (never `PATH`). Before you
+trust it, it runs only a program that is root's, in folders only root can change. Any other (such as
+one in `~/.local/bin`) is shown by path and digest, and is run and checked after you trust it. A
+program inside a folder agents can use is never offered. A distro package older than 0.12.0 counts
+as fixed only when its changelog plainly says so. When the program is missing, too old, had
 its fix dropped, or user namespaces are blocked, the dialog shows the commands for this Linux
 distribution; run them yourself and choose **Check again**. See
 [the fixture provenance record](bubblewrap-fixture-provenance.md) for a source build.

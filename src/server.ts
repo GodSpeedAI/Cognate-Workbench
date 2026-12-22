@@ -2297,7 +2297,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
           {
             ok: true,
             semantic: { objects: domain.projection.objects.length, digest: domain.projection.source.digest },
-            execution: { posture: executionPosture, linuxContainmentConfigured: containment.current() !== undefined },
+            execution: { posture: executionPosture, linuxContainmentConfigured: await containment.ready() },
             ...(shell ? { shell } : {}),
             ...(runsInFlight !== undefined ? { runsInFlight } : {}),
             ...(pendingApprovals !== undefined ? { pendingApprovals } : {}),

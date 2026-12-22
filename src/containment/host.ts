@@ -11,6 +11,8 @@ export const CONTAINMENT_ENV = "COGNATE_LINUX_CONTAINMENT_CONFIG";
 
 export interface ContainmentHost {
   current(): ContainmentConfig | undefined;
+  /** Whether the sandbox is in force now: the one fact every surface reports. */
+  ready(): Promise<boolean>;
   /** Why a configured sandbox is not in force, in plain words. */
   problem(): Promise<string | undefined>;
   /** Set by the environment: the data home file is then not used, and nothing can be attested over it. */
@@ -56,6 +58,7 @@ export async function loadContainmentHost(options: { readonly home: string; read
   }
   return {
     current: () => config,
+    ready: async () => process.platform === "linux" && config !== undefined && (await mismatch(config)) === undefined,
     problem: async () => (config ? mismatch(config) : loadProblem),
     fromEnvironment: environmentPath !== undefined,
     configPaths: environmentPath ? [file, environmentPath] : [file],

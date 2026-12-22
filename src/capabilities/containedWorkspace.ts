@@ -83,6 +83,8 @@ export interface ContainmentInspection {
   readonly configured: boolean;
   readonly platformSupported: boolean;
   readonly preflightRequired: true;
+  /** Recorded sandbox worlds this server could not bring back; their folders need protecting again. */
+  readonly unavailableWorlds?: readonly string[];
   readonly problem?: string;
   readonly reason?: string;
   readonly limits: {
@@ -375,7 +377,12 @@ export function containedWorkspaceComponent(options: ContainedWorkspaceOptions):
         await operatorOnly(ctx, inspect.id, `${inspect.id}: only a direct human operator may inspect host containment`);
         const inspection = safeInspection(options.config, options.executionPosture ?? "contained");
         const problem = await options.problem?.();
-        return problem ? { ...inspection, configured: false, reason: problem, problem } : inspection;
+        const rows = (await options.getService().readProjection(options.systemCaller, { name: "workspaces" })).rows;
+        const unavailableWorlds = [...new Set(rows.flatMap((row) => {
+          const worldId = (row.value as { readonly executionWorldId?: unknown } | null)?.executionWorldId;
+          return typeof worldId === "string" && worldId.startsWith("contained-") && !options.registry.has(worldId) ? [worldId] : [];
+        }))];
+        return { ...(problem ? { ...inspection, configured: false, reason: problem, problem } : inspection), unavailableWorlds };
       });
       fiber.provide(contained, select);
     },
