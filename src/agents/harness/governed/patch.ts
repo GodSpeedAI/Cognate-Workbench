@@ -8,7 +8,7 @@ import { canonicalJson } from "../../../capabilities/containedLaunch.ts";
 import { simpleDiff, type HarnessEvent } from "../types.ts";
 import { Dir, Slice, segments, walk } from "./beneath.ts";
 import { RECOVERY_IN_TREE } from "./names.ts";
-import { git, HEAVY_DIRECTORIES, hashAt, snapshotDigest, stamp, type Entry, type Snapshot } from "./copy.ts";
+import { git, HEAVY_DIRECTORIES, hashAt, readAt, snapshotDigest, stamp, type Entry, type Snapshot } from "./copy.ts";
 
 export interface PatchLimits { readonly scanned: number; readonly changes: number; readonly fileBytes: number; readonly totalBytes: number; readonly diffBytes: number }
 export const PATCH_LIMITS: PatchLimits = { scanned: 200_000, changes: 2_000, fileBytes: 10 * 1024 * 1024, totalBytes: 50 * 1024 * 1024, diffBytes: 256 * 1024 };
@@ -174,11 +174,8 @@ export async function computePatch(input: ComputeInput): Promise<{ patch: Patch;
       if (before?.type !== "file" || before.size > 200_000) return "";
       return real.within(path, (parent, name) => {
         try {
-          const fd = parent.openFile(name);
-          try {
-            const text = readFileSync(fd);
-            return createHash("sha256").update(text).digest("hex") === before.sha ? text.toString("utf8") : "";
-          } finally { closeSync(fd); }
+          const text = readAt(parent, name, 200_000);
+          return text && createHash("sha256").update(text).digest("hex") === before.sha ? text.toString("utf8") : "";
         } catch { return ""; }
       }, "");
     };

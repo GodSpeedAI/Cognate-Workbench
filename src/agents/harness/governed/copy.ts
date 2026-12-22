@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { closeSync, fchmodSync, fstatSync, read, readSync, write, writeSync, type BigIntStats } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { Dir, Slice, segments, textOf, walk } from "./beneath.ts";
+import { Dir, Parents, Slice, segments, textOf, walk } from "./beneath.ts";
 import { RECOVERY_IN_TREE } from "./names.ts";
 
 export const HEAVY_DIRECTORIES = new Set(["node_modules", "target", ".venv", "venv", "vendor", "__pycache__", ".next", ".gradle"]);
@@ -94,10 +94,11 @@ export async function listWorkspace(rootPath: string, root: Dir, slice: Slice, l
     const under = (name: string): string => prefix ? `${prefix}/${name}` : name;
     const tracked = names(listed.raw);
     for (const name of tracked.unnamed) unnamed.add(under(name));
+    const parents = new Parents(root);
     for (const name of new Set(tracked.text)) {
       await slice.pause();
       const path = prefix ? `${prefix}/${name.replace(/\/$/, "")}` : name.replace(/\/$/, "");
-      const info = root.info(path);
+      const info = parents.info(path);
       if (!info) continue;
       if (!info.isDirectory()) { add(path); continue; }
       // A submodule or an untracked nested repository: its own ignore rules decide. Any other directory
@@ -107,6 +108,7 @@ export async function listWorkspace(rootPath: string, root: Dir, slice: Slice, l
       try { if (inside.lstat(".git")) await repository(path); }
       finally { inside.close(); }
     }
+    parents.close();
     const ignored = await git(cwd, ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"], undefined, signal);
     const skipped = names(ignored.raw);
     // An ignored file is left out anyway; a dependency folder under such a name would have been mounted.
@@ -181,18 +183,32 @@ const writeChunk = promisify(write);
 /** Read an open file to its end, hashing it and optionally writing it to `into`. */
 export async function digestFile(from: number, slice: Slice, into?: number): Promise<{ sha: string; size: number }> {
   // Sized to the file: a fixed megabyte for each of a hundred thousand small files is mostly garbage.
-  const small = fstatSync(from).size < SMALL_BYTES;
+  const expected = fstatSync(from).size;
+  const small = expected < SMALL_BYTES;
   const chunk = Buffer.allocUnsafe(small ? SMALL_BYTES : CHUNK_BYTES);
   const hash = createHash("sha256");
   let size = 0;
   for (;;) {
     await slice.pause();
-    const n = small ? readSync(from, chunk, 0, chunk.length, size) : (await readChunk(from, chunk, 0, chunk.length, size)).bytesRead;
+    // One byte past the size it had is enough to see that it grew; a file being appended to has no end.
+    const room = Math.min(chunk.length, expected + 1 - size);
+    const n = room <= 0 ? 0 : small ? readSync(from, chunk, 0, room, size) : (await readChunk(from, chunk, 0, room, size)).bytesRead;
     if (n <= 0) return { sha: hash.digest("hex"), size };
     hash.update(chunk.subarray(0, n));
     for (let done = 0; into !== undefined && done < n; ) done += small ? writeSync(into, chunk, done, n - done) : (await writeChunk(into, chunk, done, n - done, null)).bytesWritten;
     size += n;
   }
+}
+
+/** The content of a regular file of at most `max` bytes, without ever waiting on it. */
+export function readAt(dir: Dir, name: string, max: number): Buffer | undefined {
+  const fd = dir.openFile(name);
+  try {
+    const content = Buffer.allocUnsafe(Math.min(fstatSync(fd).size, max) + 1);
+    let size = 0;
+    for (let n = 1; n > 0 && size < content.length; size += n) n = readSync(fd, content, size, content.length - size, size);
+    return size < content.length ? content.subarray(0, size) : undefined;
+  } finally { closeSync(fd); }
 }
 
 /** Hash `name` in `dir`; with `into`, also copy it there under `as`, exclusively. */
@@ -222,16 +238,21 @@ export async function syncCopy(rootPath: string, copyPath: string, previous: Sna
   const slice = new Slice(signal);
   const root = Dir.root(rootPath);
   let copy: Dir | undefined;
+  let sources: Parents | undefined;
+  let targets: Parents | undefined;
   try {
     copy = Dir.root(copyPath);
     const listing = await listWorkspace(rootPath, root, slice, limits, signal);
     // Only what is really there now: a tracked path under a linked parent is not that file.
     const present: string[] = [];
-    for (const path of listing.files) {
-      await slice.pause();
-      const info = root.info(path);
-      if (info && (info.isFile() || info.isSymbolicLink())) present.push(path);
-    }
+    const listed = new Parents(root);
+    try {
+      for (const path of listing.files) {
+        await slice.pause();
+        const info = listed.info(path);
+        if (info && (info.isFile() || info.isSymbolicLink())) present.push(path);
+      }
+    } finally { listed.close(); }
     const wanted = new Set(present);
     const keep = new Set<string>();
     for (const path of [...present.map((p) => p.slice(0, Math.max(p.lastIndexOf("/"), 0))), ...listing.readOnly]) {
@@ -250,43 +271,41 @@ export async function syncCopy(rootPath: string, copyPath: string, previous: Sna
     const snapshot: Snapshot = {};
     let bytes = 0;
     let copied = 0;
+    sources = new Parents(root);
+    targets = new Parents(copy, true);
     for (const path of present) {
       await slice.pause();
       const parts = segments(path);
       const name = parts.pop()!;
-      const from = root.down(parts);
+      const from = sources.at(parts);
       if (!from) continue;
-      let to: Dir | undefined;
-      try {
-        const info = from.lstat(name);
-        if (!info || (!info.isFile() && !info.isSymbolicLink())) continue;
-        bytes += Number(info.size);
-        if (bytes > limits.bytes) throw new Error(`more than ${limits.bytes} bytes of files`);
-        to = copy.down(parts, true);
-        if (!to) throw new Error(`the sandbox copy cannot hold ${path}`);
-        const known = previous[path];
-        const there = to.lstat(name);
-        if (known && there && known.source === stamp(info) && known.copy === stamp(there)) { snapshot[path] = known; continue; }
-        if (there) to.unlink(name);
-        copied++;
-        if (info.isSymbolicLink()) {
-          const target = from.readlink(name);
-          to.symlink(target, name);
-          snapshot[path] = { type: "link", target, source: stamp(info), copy: stamp(to.lstat(name)!) };
-        } else {
-          const mode = Number(info.mode) & 0o777;
-          const { sha, size } = await hashAt(from, name, slice, { dir: to, as: name, mode });
-          snapshot[path] = { type: "file", mode, sha, size, source: stamp(info), copy: stamp(to.lstat(name)!) };
-        }
-      } finally {
-        from.close();
-        to?.close();
+      const info = from.lstat(name);
+      if (!info || (!info.isFile() && !info.isSymbolicLink())) continue;
+      bytes += Number(info.size);
+      if (bytes > limits.bytes) throw new Error(`more than ${limits.bytes} bytes of files`);
+      const to = targets.at(parts);
+      if (!to) throw new Error(`the sandbox copy cannot hold ${path}`);
+      const known = previous[path];
+      const there = to.lstat(name);
+      if (known && there && known.source === stamp(info) && known.copy === stamp(there)) { snapshot[path] = known; continue; }
+      if (there) to.unlink(name);
+      copied++;
+      if (info.isSymbolicLink()) {
+        const target = from.readlink(name);
+        to.symlink(target, name);
+        snapshot[path] = { type: "link", target, source: stamp(info), copy: stamp(to.lstat(name)!) };
+      } else {
+        const mode = Number(info.mode) & 0o777;
+        const { sha, size } = await hashAt(from, name, slice, { dir: to, as: name, mode });
+        snapshot[path] = { type: "file", mode, sha, size, source: stamp(info), copy: stamp(to.lstat(name)!) };
       }
     }
     // The mount points must exist before the sandbox starts.
     for (const path of listing.readOnly) copy.down(segments(path), true)?.close();
     return { snapshot, listing, copied };
   } finally {
+    sources?.close();
+    targets?.close();
     root.close();
     copy?.close();
   }

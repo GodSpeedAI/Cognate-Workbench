@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { Dir, Slice, segments } from "./beneath.ts";
 import { digestFile, hashAt, type Entry } from "./copy.ts";
 import { RECOVERY_IN_TREE } from "./names.ts";
-import { foldersOf, heldFiles, identity, readLog, type Line } from "./recovery.ts";
+import { contentAt, foldersOf, heldFiles, identity, IGNORE_ALL, readLog, type Line } from "./recovery.ts";
 import { linkStaysInside, pathRefusal, PatchRefused, sameEntry, writeDurably, type Change, type Patch } from "./patch.ts";
 
 /** The new file one change may leave beside its target. */
@@ -94,9 +94,10 @@ interface Original { readonly dir: Dir; readonly name: string; readonly path: st
 
 /** Move `name` out of the way into a recovery folder on the same file system: beside the change set, else
  *  inside the workspace. Returns undefined when there is nothing at `name`. */
-function moveAside(store: string, patch: Patch, i: number, parent: Dir, parts: readonly string[], name: string, what: "original" | "leftover" = "original"): Original | undefined {
+async function moveAside(store: string, patch: Patch, i: number, parent: Dir, parts: readonly string[], name: string, what: "original" | "leftover" = "original"): Promise<Original | undefined> {
   const info = parent.lstat(name);
   if (!info) return undefined;
+  const was = await contentAt(parent, name);
   const tag = patch.id.slice(0, 8);
   const inTree = [RECOVERY_IN_TREE, tag];
   const candidates = [
@@ -115,7 +116,7 @@ function moveAside(store: string, patch: Patch, i: number, parent: Dir, parts: r
         const path = join(candidate.base, ...candidate.dirs, name);
         // Never onto something already there.
         if (dir.lstat(name)) throw new PatchRefused(`${path} already exists.`);
-        log(store, { i, [what]: path, was: identity(info), folder: candidate.folder });
+        log(store, { i, [what]: path, was, folder: candidate.folder });
         parent.rename(name, dir, name);
         return { dir, name, path };
       } catch (error) {
@@ -132,7 +133,7 @@ function moveAside(store: string, patch: Patch, i: number, parent: Dir, parts: r
 function ignoreInTree(root: Dir, parts: readonly string[]): void {
   const dir = root.down(parts);
   if (!dir) return;
-  try { if (!dir.lstat(".gitignore")) { const fd = dir.createFile(".gitignore", 0o600); try { writeSync(fd, "*\n"); } finally { closeSync(fd); } } }
+  try { if (!dir.lstat(".gitignore")) { const fd = dir.createFile(".gitignore", 0o600); try { writeSync(fd, IGNORE_ALL); } finally { closeSync(fd); } } }
   finally { dir.close(); }
 }
 
@@ -175,8 +176,8 @@ export async function applyPatch(dir: string, patch: Patch, onStep?: (step: Appl
   const blobs = Dir.root(join(dir, "blobs"));
   let root: Dir | undefined;
   /** Looked up at the end, so a file that was put back is not promised. */
-  const result = (rest: Omit<Applied, "recovery">): Applied => {
-    const folders = foldersOf(heldFiles(dir));
+  const result = async (rest: Omit<Applied, "recovery">): Promise<Applied> => {
+    const folders = foldersOf(await heldFiles(dir));
     return folders.length ? { ...rest, recovery: folders } : rest;
   };
   try {
@@ -197,7 +198,7 @@ export async function applyPatch(dir: string, patch: Patch, onStep?: (step: Appl
       await slice.pause();
       const parts = segments(change.path);
       const name = parts.pop()!;
-      const stop = (kept?: string): Applied => result({ applied, conflict: { path: change.path, ...(kept ? { kept } : {}) } });
+      const stop = (kept?: string): Promise<Applied> => result({ applied, conflict: { path: change.path, ...(kept ? { kept } : {}) } });
       let parent: Dir | undefined;
       try { parent = root.down(parts, change.after !== null); }
       catch { return stop(); }
@@ -214,7 +215,7 @@ export async function applyPatch(dir: string, patch: Patch, onStep?: (step: Appl
         /** Undo the move, or say where the other version is. */
         const give = (): string | undefined => (putBack(original!, parent!, name) ? undefined : original!.path);
         if (before) {
-          original = moveAside(dir, patch, i, parent, parts, name);
+          original = await moveAside(dir, patch, i, parent, parts, name);
           if (!original) { discard(); return stop(); }
           await onStep?.("aside", change.path);
           if (!await unchanged()) { discard(); return stop(give()); }
@@ -279,7 +280,7 @@ export async function recover(dir: string, patch: Patch): Promise<Recovered> {
   let plan: Plan;
   try { plan = JSON.parse(readFileSync(join(dir, "plan.json"), "utf8")) as Plan; }
   catch (error) { if (code(error) === "ENOENT") return { restored, kept, left, recovery: [] }; throw error; }
-  const lines = readLog(dir);
+  const lines = await readLog(dir);
   const slice = new Slice();
   const root = Dir.root(patch.root);
   try {
@@ -293,7 +294,7 @@ export async function recover(dir: string, patch: Patch): Promise<Recovered> {
         const temp = parent?.lstat(op.temp);
         if (temp) {
           let moved: Original | undefined;
-          try { if (mine.has(identity(temp))) moved = moveAside(dir, patch, i, parent!, parts, op.temp, "leftover"); }
+          try { if (mine.has(identity(temp))) moved = await moveAside(dir, patch, i, parent!, parts, op.temp, "leftover"); }
           catch (error) { if (!(error instanceof PatchRefused)) throw error; }
           if (moved) moved.dir.close();
           else left.push([...parts, op.temp].join("/"));
@@ -314,6 +315,6 @@ export async function recover(dir: string, patch: Patch): Promise<Recovered> {
         }
       } finally { parent?.close(); }
     }
-    return { restored, kept, left, recovery: foldersOf(heldFiles(dir)) };
+    return { restored, kept, left, recovery: foldersOf(await heldFiles(dir)) };
   } finally { root.close(); }
 }

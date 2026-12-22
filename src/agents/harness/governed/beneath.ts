@@ -128,12 +128,39 @@ export class Dir {
   }
   readlink(name: string): string { return readlinkSync(this.at(name)); }
   symlink(target: string, name: string): void { symlinkSync(target, this.at(name)); }
-  mkdir(name: string): void { mkdirSync(this.at(name)); }
+  mkdir(name: string, mode?: number): void { mkdirSync(this.at(name), mode); }
   unlink(name: string): void { unlinkSync(this.at(name)); }
   rmdir(name: string): void { rmdirSync(this.at(name)); }
   rename(name: string, to: Dir, as: string): void { renameSync(this.at(name), to.at(as)); }
   /** Give a file a second name; fails when the name is taken, so it never replaces anything. */
   link(name: string, to: Dir, as: string): void { linkSync(this.at(name), to.at(as)); }
+}
+
+/** The last directory looked up under one root, kept open: the files of a folder come one after another,
+ *  so walking down to it again for each of them is mostly repeated opens. */
+export class Parents {
+  private path: string | undefined;
+  private dir: Dir | undefined;
+  constructor(private readonly root: Dir, private readonly create = false) {}
+  /** The caller does not close what it gets. */
+  at(parts: readonly string[]): Dir | undefined {
+    const path = parts.join("/");
+    if (path !== this.path) {
+      this.close();
+      this.dir = this.root.down(parts, this.create);
+      this.path = path;
+    }
+    return this.dir;
+  }
+  info(path: string): BigIntStats | null {
+    const parts = segments(path);
+    const name = parts.pop()!;
+    return this.at(parts)?.lstat(name) ?? null;
+  }
+  close(): void {
+    this.dir?.close();
+    this.dir = this.path = undefined;
+  }
 }
 
 /** Keeps a long file operation from holding the server: it yields every few milliseconds and stops when cancelled. */

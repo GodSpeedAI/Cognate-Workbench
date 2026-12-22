@@ -1,17 +1,18 @@
 // Names that are not text, what a recovery does with a file it finds, where the result says the earlier
 // versions are, what the person is told when a turn fails, and how those versions are listed and removed.
 import { describe, expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
-import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
+import { appendFileSync, closeSync, existsSync, openSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { cp, lstat, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { agentHarnessAgent } from "../src/agents/agentHarness.ts";
 import { settlePatch } from "../src/agents/governedPatch.ts";
 import { applyPatch } from "../src/agents/harness/governed/apply.ts";
 import { Dir, Slice } from "../src/agents/harness/governed/beneath.ts";
-import { maskFolders } from "../src/agents/harness/governed/copy.ts";
+import { digestFile, maskFolders } from "../src/agents/harness/governed/copy.ts";
 import { GovernedHarness } from "../src/agents/harness/governed/host.ts";
 import { applyToolEvent, editsOf } from "../src/toolTimeline.ts";
-import { writeJournal } from "../src/agents/harness/governed/patch.ts";
+import { patchDigest, writeJournal } from "../src/agents/harness/governed/patch.ts";
 import { listRecovery, removeRecovery } from "../src/agents/harness/governed/recovery.ts";
 import { bootHarnessApp, makeFakeHost } from "./harness-helpers.ts";
 import { LOCAL_OPERATOR } from "../src/server.ts";
@@ -144,24 +145,85 @@ describe("the earlier versions kept", () => {
   test("are listed with their size and stay until removed; removing takes only what Workbench put there", async () => {
     const { box, change } = await applied();
     try {
-      const [entry, ...others] = listRecovery(box.directory);
+      const [entry, ...others] = await listRecovery(box.directory);
       expect(others).toEqual([]);
       expect(entry).toMatchObject({ workspace: box.root, files: 2, bytes: 10, folders: [join(change.dir, "recovery")] });
-      expect(listRecovery(box.directory)).toHaveLength(1);
+      expect(await listRecovery(box.directory)).toHaveLength(1);
       await writeFile(join(change.dir, "recovery/d/mine.txt"), "the person's");
-      expect(removeRecovery(box.directory, entry!.id)).toEqual({ files: 2, bytes: 10 });
+      expect(await removeRecovery(box.directory, entry!.id)).toEqual({ files: 2, bytes: 10, kept: [] });
       expect(await readdir(join(change.dir, "recovery/d"))).toEqual(["mine.txt"]);
-      expect(listRecovery(box.directory)).toEqual([]);
-      expect(() => removeRecovery(box.directory, "../..")).toThrow(/unknown recovery folder/);
+      expect(await listRecovery(box.directory)).toEqual([]);
+      // Gone for good: the same content at the same name later is not Workbench's to offer.
+      await writeFile(join(change.dir, "recovery/d/f"), "base\n");
+      expect(await listRecovery(box.directory)).toEqual([]);
+      await expect(removeRecovery(box.directory, "../..")).rejects.toThrow(/unknown recovery folder/);
     } finally { await box.done(); }
   });
+
+  test("are not deleted once they hold something else, even under the same file number", async () => {
+    const { box, change } = await applied();
+    try {
+      const [entry] = await listRecovery(box.directory);
+      const changed = join(change.dir, "recovery/d/f");
+      // Written in place: same file, same number as the one Workbench moved there.
+      await writeFile(changed, "someone's own file");
+      const done = await removeRecovery(box.directory, entry!.id);
+      expect(done).toEqual({ files: 1, bytes: 5, kept: [changed] });
+      expect(read(changed)).toBe("someone's own file");
+      expect((await listRecovery(box.directory))[0]).toMatchObject({ files: 1 });
+      expect(await readdir(join(box.directory, ".removing"))).toEqual([]);
+    } finally { await box.done(); }
+  });
+
+  test("are listed without holding the server", async () => {
+    const { box } = await applied();
+    try {
+      let ran = false;
+      setImmediate(() => { ran = true; });
+      await listRecovery(box.directory);
+      expect(ran).toBe(true);
+    } finally { await box.done(); }
+  });
+
+  test("inside a project are removed even past a pipe where the ignore file was, without waiting on it", async () => {
+    // The project on this disk and the change sets on a memory file system, so originals stay in the project.
+    const root = await mkdtemp(join(import.meta.dir, "../.tmp/gov-ws-"));
+    const store = await mkdtemp("/dev/shm/gov-store-");
+    const box = await sandbox({ "f": "base\n" });
+    try {
+      const change = await box.propose(async (copy) => { await writeFile(join(copy, "f"), "agent\n"); });
+      await writeFile(join(root, "f"), "base\n");
+      const dir = join(store, "0".repeat(32), "patches", change.patch.id);
+      await cp(change.dir, dir, { recursive: true });
+      const patch = { ...change.patch, root, patchDigest: patchDigest({ ...change.patch, root }) };
+      await writeFile(join(dir, "patch.json"), JSON.stringify(patch));
+      const done = await applyPatch(dir, patch);
+      const ignore = join(root, ".wb-recovery/.gitignore");
+      await rm(ignore);
+      Bun.spawnSync(["mkfifo", ignore]);
+      const script = `import { listRecovery, removeRecovery } from ${JSON.stringify(join(import.meta.dir, "../src/agents/harness/governed/recovery.ts"))};
+        const [entry] = await listRecovery(${JSON.stringify(store)});
+        console.log(JSON.stringify(await removeRecovery(${JSON.stringify(store)}, entry.id)));
+        process.exit(0);`;
+      const child = Bun.spawnSync([process.execPath, "-e", script], { timeout: 20_000 });
+      expect(child.stdout.toString().trim() || child.stderr.toString()).toBe(JSON.stringify({ files: 1, bytes: 5, kept: [] }));
+      expect(done.recovery).toEqual([join(root, ".wb-recovery", patch.id.slice(0, 8))]);
+      // The pipe is not Workbench's: it stays.
+      expect((await lstat(ignore)).isFIFO()).toBe(true);
+      expect(await readdir(join(root, ".wb-recovery"))).toEqual([".gitignore"]);
+    } finally {
+      await box.done();
+      await rm(root, { recursive: true, force: true });
+      await rm(store, { recursive: true, force: true });
+    }
+  }, 40_000);
 
   test("cannot be removed while the change is being applied", async () => {
     const { box, change } = await applied();
     try {
-      const [entry] = listRecovery(box.directory);
+      const [entry] = await listRecovery(box.directory);
       writeJournal(change.dir, "applying");
-      expect(() => removeRecovery(box.directory, entry!.id)).toThrow(/still being applied/);
+      await expect(removeRecovery(box.directory, entry!.id)).rejects.toThrow(/still being applied/);
     } finally { await box.done(); }
   });
 
@@ -202,4 +264,19 @@ describe("the files a governed turn says it changed", () => {
       expect(editsOf<{ file_path: string }>(steps.values()).map((e) => e.file_path).sort()).toEqual([...expected]);
     });
   }
+});
+
+describe("a file that grows while it is read", () => {
+  test("is read to just past the size it had, so the read ends and differs", async () => {
+    const top = await mkdtemp(join(tmpdir(), "gov-grow-"));
+    try {
+      await writeFile(join(top, "f"), "base");
+      const fd = openSync(join(top, "f"), "r");
+      let grown = 0;
+      const slice = { pause: async () => { if (++grown < 1000) appendFileSync(join(top, "f"), "more"); } };
+      const result = await digestFile(fd, slice as never);
+      closeSync(fd);
+      expect(result.size).toBe(5);
+    } finally { await rm(top, { recursive: true, force: true }); }
+  });
 });

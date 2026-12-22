@@ -21,13 +21,13 @@ export function harnessRecoveryComponent(options: { readonly directory: string; 
     activate(fiber) {
       fiber.provide(list, async (_raw, ctx) => {
         await operatorOnly(ctx, RECOVERY_LIST);
-        return { entries: listRecovery(options.directory) } as unknown as Json;
+        return { entries: await listRecovery(options.directory) } as unknown as Json;
       });
       fiber.provide(remove, async (raw, ctx) => {
         await operatorOnly(ctx, RECOVERY_REMOVE);
         const { id } = raw as { readonly id?: unknown };
         if (typeof id !== "string") throw new Error(`${RECOVERY_REMOVE}: an id is required`);
-        return removeRecovery(options.directory, id) as unknown as Json;
+        return (await removeRecovery(options.directory, id)) as unknown as Json;
       });
     },
   };
