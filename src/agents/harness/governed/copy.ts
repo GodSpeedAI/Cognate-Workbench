@@ -1,15 +1,17 @@
 // The private copy the sandbox works on. A real copy, not an overlay: the patch is judged against a
 // snapshot, and an overlay over a workspace that keeps changing has no stable base. Symlinks are copied
-// as links and never followed. Ignored files are left out; ignored heavy directories are mounted
-// read-only by the sandbox instead. `.git` is never copied.
+// as links and never followed. What any repository in the workspace ignores is left out; ignored dependency
+// folders are mounted read-only instead, with their secret-looking files hidden. `.git` is never copied.
 import { createHash } from "node:crypto";
-import { chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readlinkSync, readSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeSync, type BigIntStats } from "node:fs";
-import { join, sep } from "node:path";
+import { closeSync, fchmodSync, fstatSync, read, write, type BigIntStats } from "node:fs";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import { Dir, Slice, segments, walk } from "./beneath.ts";
 
 export const HEAVY_DIRECTORIES = new Set(["node_modules", "target", ".venv", "venv", "vendor", "__pycache__", ".next", ".gradle"]);
 
-export interface CopyLimits { readonly files: number; readonly bytes: number; readonly readOnlyMounts: number }
-export const COPY_LIMITS: CopyLimits = { files: 100_000, bytes: 4 * 1024 ** 3, readOnlyMounts: 64 };
+export interface CopyLimits { readonly files: number; readonly bytes: number; readonly readOnlyMounts: number; readonly scanned: number; readonly masks: number }
+export const COPY_LIMITS: CopyLimits = { files: 100_000, bytes: 4 * 1024 ** 3, readOnlyMounts: 64, scanned: 300_000, masks: 500 };
 
 export type Entry =
   | { readonly type: "file"; readonly mode: number; readonly sha: string; readonly size: number }
@@ -19,121 +21,156 @@ export type Entry =
 export type Tracked = Entry & { readonly source: string; readonly copy: string };
 export type Snapshot = Record<string, Tracked>;
 
+export interface Mask { readonly path: string; readonly kind: "file" | "directory" }
+
 export interface Listing {
   readonly files: readonly string[];
-  /** Ignored heavy directories, workspace-relative. */
-  readOnly: string[];
-  readonly git: boolean;
+  /** Ignored dependency folders, workspace-relative; mounted read-only. */
+  readonly readOnly: readonly string[];
+  /** Secret-looking entries inside them, hidden from the sandbox. */
+  readonly masks: readonly Mask[];
+  /** Where git's ignore rules apply: "" for the workspace, then submodules and nested repositories. */
+  readonly repositories: readonly string[];
 }
 
-export const lstatOrNull = (path: string): BigIntStats | null => {
-  try { return lstatSync(path, { bigint: true }); } catch { return null; }
-};
 export const stamp = (s: BigIntStats): string => `${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}:${s.mode}`;
 
-const git = (root: string, args: readonly string[], input?: string): { ok: boolean; status: number; out: string } => {
-  const r = Bun.spawnSync(["git", "-C", root, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.quotepath=false", ...args], {
-    env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: process.env.HOME ?? "/nonexistent", GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" },
-    ...(input === undefined ? {} : { stdin: Buffer.from(input) }),
-    stdout: "pipe", stderr: "pipe",
-  });
-  return { ok: r.success, status: r.exitCode, out: r.stdout.toString() };
+const SECRET_NAMES = [/^\.env(\..*)?$/, /\.(pem|key|p12|pfx)$/, /^id_(rsa|ed25519)/, /^credentials.*\.json$/, /^\.(npmrc|netrc|pypirc|git-credentials)$/];
+/** The Changes tab's rule for a name that suggests a secret, plus the package-manager credential files. */
+export const maySecret = (name: string): boolean => {
+  const lower = name.toLowerCase();
+  return !/\.(example|sample|template)$/.test(lower) && SECRET_NAMES.some((pattern) => pattern.test(lower));
 };
 
-/** Walk without following links; `skip` decides which directories are not entered. `repair` is for the private copy
- *  only: a directory the sandbox made unreadable is made readable again instead of hiding what is in it. */
-export function walk(root: string, start: string, limit: number, skip: (rel: string, name: string) => boolean, visit: (rel: string, info: BigIntStats) => void, repair = false): void {
-  let count = 0;
-  const stack = [start];
-  while (stack.length) {
-    const dir = stack.pop()!;
-    const full = dir ? join(root, dir) : root;
-    if (repair) { const mode = lstatOrNull(full)?.mode; if (mode !== undefined && (mode & 0o700n) !== 0o700n) chmodSync(full, Number(mode & 0o777n) | 0o700); }
-    for (const name of readdirSync(full)) {
-      const rel = dir ? `${dir}/${name}` : name;
-      const info = lstatOrNull(join(root, rel));
-      if (!info) continue;
-      if (++count > limit) throw new Error(`more than ${limit} files`);
-      if (info.isDirectory()) { if (!skip(rel, name)) stack.push(rel); }
-      else visit(rel, info);
-    }
-  }
+export async function git(cwd: string, args: readonly string[], input?: string, signal?: AbortSignal): Promise<{ status: number; out: string }> {
+  const child = Bun.spawn(["git", "-C", cwd, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.quotepath=false", ...args], {
+    env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: process.env.HOME ?? "/nonexistent", GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" },
+    stdin: input === undefined ? "ignore" : Buffer.from(input), stdout: "pipe", stderr: "ignore",
+    ...(signal ? { signal } : {}),
+  });
+  const [out, status] = await Promise.all([new Response(child.stdout as ReadableStream).text(), child.exited]);
+  signal?.throwIfAborted();
+  return { status, out };
 }
 
-export function listWorkspace(root: string, limits: CopyLimits = COPY_LIMITS): Listing {
-  const inGit = git(root, ["rev-parse", "--is-inside-work-tree"]);
-  const files: string[] = [];
-  const readOnly: string[] = [];
-  const skip = (rel: string, name: string): boolean => {
-    if (name === ".git") return true;
-    if (HEAVY_DIRECTORIES.has(name)) { readOnly.push(rel); return true; }
-    return false;
+const names = (out: string): string[] => out.split("\0").filter(Boolean);
+
+export async function listWorkspace(rootPath: string, root: Dir, slice: Slice, limits: CopyLimits = COPY_LIMITS, signal?: AbortSignal): Promise<Listing> {
+  const files = new Set<string>();
+  const readOnly = new Set<string>();
+  const repositories: string[] = [];
+  const add = (path: string): void => {
+    files.add(path);
+    if (files.size > limits.files) throw new Error(`more than ${limits.files} files`);
   };
-  if (inGit.ok && inGit.out.trim() === "true") {
-    const listed = git(root, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"]);
-    if (!listed.ok) throw new Error("git could not list the workspace");
-    for (const path of new Set(listed.out.split("\0").filter(Boolean))) {
-      const info = lstatOrNull(join(root, path));
+
+  const repository = async (prefix: string): Promise<void> => {
+    repositories.push(prefix);
+    const cwd = join(rootPath, prefix);
+    const listed = await git(cwd, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], undefined, signal);
+    if (listed.status !== 0) throw new Error(`git could not list ${prefix || "the workspace"}`);
+    for (const name of new Set(names(listed.out))) {
+      await slice.pause();
+      const path = prefix ? `${prefix}/${name.replace(/\/$/, "")}` : name.replace(/\/$/, "");
+      const info = root.info(path);
       if (!info) continue;
-      // A submodule or an untracked nested repository is listed as its directory.
-      if (info.isDirectory()) walk(root, path.replace(/\/$/, ""), limits.files, skip, (rel) => files.push(rel));
-      else files.push(path);
-      if (files.length > limits.files) throw new Error(`more than ${limits.files} files`);
+      if (!info.isDirectory()) { add(path); continue; }
+      // A submodule or an untracked nested repository: its own ignore rules decide. Any other directory
+      // here replaced a tracked file, and what is in it is listed by name.
+      const inside = root.down(segments(path));
+      if (!inside) continue;
+      try { if (inside.lstat(".git")) await repository(path); }
+      finally { inside.close(); }
     }
-    const ignored = git(root, ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"]);
-    for (const path of ignored.out.split("\0")) {
-      if (path.endsWith("/") && HEAVY_DIRECTORIES.has(path.slice(0, -1).split("/").pop()!)) readOnly.push(path.slice(0, -1));
+    const ignored = await git(cwd, ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"], undefined, signal);
+    for (const name of names(ignored.out)) {
+      if (!name.endsWith("/") || !HEAVY_DIRECTORIES.has(name.slice(0, -1).split("/").pop()!)) continue;
+      readOnly.add(prefix ? `${prefix}/${name.slice(0, -1)}` : name.slice(0, -1));
     }
-    return { files, readOnly: [...new Set(readOnly)].slice(0, limits.readOnlyMounts), git: true };
+  };
+
+  const inGit = await git(rootPath, ["rev-parse", "--is-inside-work-tree"], undefined, signal);
+  if (inGit.status === 0 && inGit.out.trim() === "true") await repository("");
+  else {
+    const nested: string[] = [];
+    await walk(root, slice, {
+      file: ({ path }) => add(path),
+      enter: ({ path, name, parent }) => {
+        if (name === ".git") return false;
+        if (HEAVY_DIRECTORIES.has(name)) { readOnly.add(path); return false; }
+        const inside = parent.dir(name);
+        const repo = Boolean(inside?.lstat(".git"));
+        inside?.close();
+        if (repo) nested.push(path);
+        return !repo;
+      },
+    });
+    for (const path of nested) await repository(path);
   }
-  walk(root, "", limits.files, skip, (rel) => files.push(rel));
-  return { files, readOnly: readOnly.slice(0, limits.readOnlyMounts), git: false };
+
+  const masks: Mask[] = [];
+  const mounted: string[] = [];
+  let scanned = 0;
+  for (const path of [...readOnly].slice(0, limits.readOnlyMounts)) {
+    const inside = root.down(segments(path));
+    if (!inside) continue;
+    const found: Mask[] = [];
+    try {
+      await walk(inside, slice, {
+        file: ({ path: rel, name, info }) => {
+          scanned++;
+          // A link needs no mask: what it points to is masked where it is, or is not in the sandbox.
+          if (!info.isSymbolicLink() && (name === ".git" || maySecret(name))) found.push({ path: `${path}/${rel}`, kind: "file" });
+        },
+        enter: ({ path: rel, name }) => {
+          scanned++;
+          if (name !== ".git") return true;
+          found.push({ path: `${path}/${rel}`, kind: "directory" });
+          return false;
+        },
+      });
+    } catch { signal?.throwIfAborted(); continue; }
+    finally { inside.close(); }
+    // A folder that cannot be checked completely is not shown at all.
+    if (scanned > limits.scanned || masks.length + found.length > limits.masks) continue;
+    mounted.push(path);
+    masks.push(...found);
+  }
+  return { files: [...files], readOnly: mounted, masks, repositories };
 }
 
-/** Which of these (new) paths the workspace's own ignore rules would hide. */
-export function ignoredPaths(root: string, paths: readonly string[], inGit: boolean): Set<string> {
-  if (!inGit) return new Set(paths.filter((p) => p.split("/").some((part) => HEAVY_DIRECTORIES.has(part))));
-  if (paths.length === 0) return new Set();
-  const r = git(root, ["check-ignore", "-z", "--stdin"], `${paths.join("\0")}\0`);
-  if (r.status > 1) throw new Error("git could not check the ignore rules");
-  return new Set(r.out.split("\0").filter(Boolean));
+const CHUNK_BYTES = 1 << 20;
+// Content moves on the runtime's file threads: a full disk queue must not hold the server.
+const readChunk = promisify(read);
+const writeChunk = promisify(write);
+/** Read an open file to its end, hashing it and optionally writing it to `into`. */
+export async function digestFile(from: number, slice: Slice, into?: number): Promise<{ sha: string; size: number }> {
+  const chunk = Buffer.allocUnsafe(CHUNK_BYTES);
+  const hash = createHash("sha256");
+  let size = 0;
+  for (;;) {
+    await slice.pause();
+    const { bytesRead: n } = await readChunk(from, chunk, 0, chunk.length, size);
+    if (n <= 0) return { sha: hash.digest("hex"), size };
+    hash.update(chunk.subarray(0, n));
+    for (let done = 0; into !== undefined && done < n; ) done += (await writeChunk(into, chunk, done, n - done, null)).bytesWritten;
+    size += n;
+  }
 }
 
-const CHUNK = Buffer.alloc(1 << 20);
-/** Read a regular file without following a link, hashing it and optionally copying it. */
-export function hashFile(path: string, into?: string, mode = 0o644): { sha: string; size: number } {
-  const from = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+/** Hash `name` in `dir`; with `into`, also copy it there under `as`, exclusively. */
+export async function hashAt(dir: Dir, name: string, slice: Slice, into?: { readonly dir: Dir; readonly as: string; readonly mode: number }): Promise<{ sha: string; size: number; mode: number }> {
+  const from = dir.openFile(name);
   let to: number | undefined;
   try {
-    if (!fstatSync(from).isFile()) throw new Error(`${path} is not a regular file`);
-    if (into) to = openSync(into, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, mode);
-    const hash = createHash("sha256");
-    let size = 0;
-    for (;;) {
-      const n = readSync(from, CHUNK, 0, CHUNK.length, null);
-      if (n <= 0) break;
-      hash.update(CHUNK.subarray(0, n));
-      for (let done = 0; to !== undefined && done < n; ) done += writeSync(to, CHUNK, done, n - done);
-      size += n;
-    }
-    return { sha: hash.digest("hex"), size };
+    const mode = fstatSync(from).mode & 0o777;
+    if (into) to = into.dir.createFile(into.as, into.mode);
+    const read = await digestFile(from, slice, to);
+    if (into && to !== undefined) fchmodSync(to, into.mode);
+    return { ...read, mode };
   } finally {
     closeSync(from);
     if (to !== undefined) closeSync(to);
-  }
-}
-
-/** Make every parent of `rel` a real directory inside the copy, replacing whatever else is there. */
-function ensureParents(dir: string, rel: string, seen: Set<string>): void {
-  const parts = rel.split("/").slice(0, -1);
-  let current = dir;
-  for (const part of parts) {
-    current = `${current}${sep}${part}`;
-    if (seen.has(current)) continue;
-    const info = lstatOrNull(current);
-    if (info && !info.isDirectory()) unlinkSync(current);
-    if (!info?.isDirectory()) mkdirSync(current);
-    seen.add(current);
   }
 }
 
@@ -144,52 +181,76 @@ export interface Synced {
 }
 
 /** Make the copy equal to the workspace now, reusing files neither side has touched since `previous`. */
-export function syncCopy(root: string, dir: string, previous: Snapshot = {}, limits: CopyLimits = COPY_LIMITS): Synced {
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const listing = listWorkspace(root, limits);
-  const wanted = new Set(listing.files);
-  const mounted = new Set(listing.readOnly);
-  // First remove what the workspace does not have, including anything the sandbox created.
-  const directories: string[] = [];
-  walk(dir, "", Number.MAX_SAFE_INTEGER, (rel) => { directories.push(rel); return false; }, (rel) => { if (!wanted.has(rel)) unlinkSync(join(dir, rel)); }, true);
-  const keep = new Set<string>();
-  for (const rel of [...wanted, ...mounted]) { const parts = rel.split("/"); for (let i = 1; i <= parts.length; i++) keep.add(parts.slice(0, i).join("/")); }
-  for (const rel of directories.sort((a, b) => b.length - a.length)) if (!keep.has(rel) || wanted.has(rel)) rmSync(join(dir, rel), { recursive: true, force: true });
-
-  const snapshot: Snapshot = {};
-  const seen = new Set<string>();
-  let bytes = 0;
-  let copied = 0;
-  for (const rel of listing.files) {
-    const from = join(root, rel);
-    const to = join(dir, rel);
-    const info = lstatOrNull(from);
-    if (!info || (!info.isFile() && !info.isSymbolicLink())) continue;
-    bytes += Number(info.size);
-    if (bytes > limits.bytes) throw new Error(`more than ${limits.bytes} bytes of files`);
-    const known = previous[rel];
-    const there = lstatOrNull(to);
-    if (known && there && known.source === stamp(info) && known.copy === stamp(there)) { snapshot[rel] = known; continue; }
-    ensureParents(dir, rel, seen);
-    if (there) rmSync(to, { recursive: true, force: true });
-    copied++;
-    if (info.isSymbolicLink()) {
-      const target = readlinkSync(from);
-      symlinkSync(target, to);
-      snapshot[rel] = { type: "link", target, source: stamp(info), copy: stamp(lstatSync(to, { bigint: true })) };
-    } else {
-      const mode = Number(info.mode) & 0o777;
-      const { sha, size } = hashFile(from, to, mode);
-      chmodSync(to, mode);
-      snapshot[rel] = { type: "file", mode, sha, size, source: stamp(info), copy: stamp(lstatSync(to, { bigint: true })) };
+export async function syncCopy(rootPath: string, copyPath: string, previous: Snapshot = {}, limits: CopyLimits = COPY_LIMITS, signal?: AbortSignal): Promise<Synced> {
+  const slice = new Slice(signal);
+  const root = Dir.root(rootPath);
+  let copy: Dir | undefined;
+  try {
+    copy = Dir.root(copyPath);
+    const listing = await listWorkspace(rootPath, root, slice, limits, signal);
+    // Only what is really there now: a tracked path under a linked parent is not that file.
+    const present: string[] = [];
+    for (const path of listing.files) {
+      await slice.pause();
+      const info = root.info(path);
+      if (info && (info.isFile() || info.isSymbolicLink())) present.push(path);
     }
+    const wanted = new Set(present);
+    const keep = new Set<string>();
+    for (const path of [...present.map((p) => p.slice(0, Math.max(p.lastIndexOf("/"), 0))), ...listing.readOnly]) {
+      const parts = segments(path);
+      for (let i = 1; path && i <= parts.length; i++) keep.add(parts.slice(0, i).join("/"));
+    }
+    // First remove what the workspace does not have, including anything the sandbox created.
+    await walk(copy, slice, {
+      repair: true,
+      file: ({ path, name, parent }) => { if (!wanted.has(path)) parent.unlink(name); },
+      left: ({ path, name, parent }) => { if (!keep.has(path)) parent.rmdir(name); },
+    });
+
+    const snapshot: Snapshot = {};
+    let bytes = 0;
+    let copied = 0;
+    for (const path of present) {
+      await slice.pause();
+      const parts = segments(path);
+      const name = parts.pop()!;
+      const from = root.down(parts);
+      if (!from) continue;
+      let to: Dir | undefined;
+      try {
+        const info = from.lstat(name);
+        if (!info || (!info.isFile() && !info.isSymbolicLink())) continue;
+        bytes += Number(info.size);
+        if (bytes > limits.bytes) throw new Error(`more than ${limits.bytes} bytes of files`);
+        to = copy.down(parts, true);
+        if (!to) throw new Error(`the sandbox copy cannot hold ${path}`);
+        const known = previous[path];
+        const there = to.lstat(name);
+        if (known && there && known.source === stamp(info) && known.copy === stamp(there)) { snapshot[path] = known; continue; }
+        if (there) to.unlink(name);
+        copied++;
+        if (info.isSymbolicLink()) {
+          const target = from.readlink(name);
+          to.symlink(target, name);
+          snapshot[path] = { type: "link", target, source: stamp(info), copy: stamp(to.lstat(name)!) };
+        } else {
+          const mode = Number(info.mode) & 0o777;
+          const { sha, size } = await hashAt(from, name, slice, { dir: to, as: name, mode });
+          snapshot[path] = { type: "file", mode, sha, size, source: stamp(info), copy: stamp(to.lstat(name)!) };
+        }
+      } finally {
+        from.close();
+        to?.close();
+      }
+    }
+    // The mount points must exist before the sandbox starts.
+    for (const path of listing.readOnly) copy.down(segments(path), true)?.close();
+    return { snapshot, listing, copied };
+  } finally {
+    root.close();
+    copy?.close();
   }
-  // The read-only mount points must exist before the sandbox starts.
-  for (const rel of listing.readOnly) {
-    ensureParents(dir, `${rel}/x`, seen);
-  }
-  for (const rel of directories) { try { if (!keep.has(rel)) rmdirSync(join(dir, rel)); } catch { /* gone or in use */ } }
-  return { snapshot, listing, copied };
 }
 
 export function snapshotDigest(snapshot: Snapshot): string {

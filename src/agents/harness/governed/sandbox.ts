@@ -57,7 +57,7 @@ export class SandboxProcess {
       const { files } = launch;
       const proc = Bun.spawn(launch.argv(mounts), {
         env: {},
-        stdio: ["pipe", "pipe", "pipe", files.cli, files.runtime, pair.child, files.shim, files.seccomp] as never,
+        stdio: ["pipe", "pipe", "pipe", files.cli, files.runtime, pair.child, files.shim, files.seccomp, ...mounts.readOnly.map((m) => m.fd)] as never,
         detached: true,
       }) as unknown as Bun.Subprocess<"pipe", "pipe", "pipe">;
       return new SandboxProcess(proc, pair.host, launch, mounts.copy);

@@ -60,7 +60,7 @@ export function useHarnessBindings(): ReadonlyMap<string, SessionHarnessBindingR
 
 /** One honest sentence about what a harness choice means. `warn` for full access. */
 export function postureNotice(info: HarnessInfo | undefined, label: string, permissionMode: string | undefined): { readonly text: string; readonly warn: boolean } {
-  if (info?.governed === "sandbox") return { text: "Works in a sandboxed copy. SEA-Forge decides before its changes reach your files.", warn: false };
+  if (info?.governed === "sandbox") return { text: "Works in a sandboxed copy. It can read your project files and installed dependencies, except ignored files and secret-looking files in dependencies, and can send them to your model provider. SEA-Forge decides before its changes reach your files.", warn: false };
   if (info?.governed === "refused") return { text: `${label} is unavailable while SEA-Forge governance is on. Choose OpenCode or the native agent.`, warn: true };
   if (permissionMode === "full") {
     return { text: `Full access: ${label} can change files and run commands on this computer without asking you. Workbench containment, approvals and evidence checks don't apply.`, warn: true };

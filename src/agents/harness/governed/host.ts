@@ -2,13 +2,16 @@
 // that profile, the model relay and the patch. Everything about a session lives under one private
 // directory, so an undecided change set is still there after a restart.
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
 import { homedir } from "node:os";
 import type { HarnessEvent } from "../types.ts";
-import { syncCopy, type Snapshot } from "./copy.ts";
+import { applyPatch, conflicts, reconcile, recover } from "./apply.ts";
+import { Dir, segments } from "./beneath.ts";
+import { COPY_LIMITS, syncCopy, type Snapshot } from "./copy.ts";
 import { prepareHarnessLaunch, type HarnessLimits } from "./launch.ts";
-import { applyPatch, computePatch, conflicts, loadPatch, PatchRefused, readJournal, reconcile, writeJournal, type Patch, type PatchLimits } from "./patch.ts";
+import { computePatch, loadPatch, PatchRefused, readJournal, writeJournal, type Patch, type PatchLimits } from "./patch.ts";
 import { serveRelay, type RelayBilling, type RelayLimits, type RelayRoute } from "./relay.ts";
 import { SandboxProcess } from "./sandbox.ts";
 
@@ -34,7 +37,7 @@ export interface GovernedHarnessOptions {
 export interface GovernedTurn {
   readonly proc: SandboxProcess;
   readonly message: string;
-  readonly finish: (outcome: GovernedTurnOutcome) => Promise<HarnessEvent[]>;
+  readonly finish: (outcome: GovernedTurnOutcome, signal?: AbortSignal) => Promise<HarnessEvent[]>;
 }
 
 export interface PatchRequest { readonly sessionId: string; readonly patchId: string; readonly patchDigest: string; readonly baseDigest: string }
@@ -44,8 +47,11 @@ export interface ApplyResult {
   readonly state?: "applied" | "not applied" | "partly applied";
   readonly files: readonly string[];
   readonly detail?: string;
+  /** After a conflict part way through: how many files were applied before it. */
+  readonly applied?: number;
 }
 
+const CLOSING_WAIT_MS = 15_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const within = (parent: string, child: string): boolean => {
   const rel = relative(parent, child);
@@ -57,9 +63,35 @@ const writeJson = (path: string, value: unknown): void => { writeFileSync(`${pat
 
 export class GovernedHarness {
   /** One sandbox or apply at a time per session: they share the copy. */
-  private readonly busy = new Set<string>();
+  private readonly busy = new Map<string, { readonly released: Promise<void>; readonly release: () => void }>();
+  /** One apply at a time per workspace. */
+  private readonly applying = new Map<string, Promise<unknown>>();
+  /** Applies the last run of the server did not finish are cleaned up before anything else happens. */
+  readonly recovered: Promise<void>;
 
-  constructor(private readonly options: GovernedHarnessOptions) {}
+  constructor(private readonly options: GovernedHarnessOptions) {
+    this.recovered = this.recoverInterrupted();
+  }
+
+  private async recoverInterrupted(): Promise<void> {
+    const entries = (path: string): string[] => { try { return readdirSync(path); } catch { return []; } };
+    for (const session of entries(this.options.directory)) {
+      for (const id of entries(join(this.options.directory, session, "patches"))) {
+        const dir = join(this.options.directory, session, "patches", id);
+        try {
+          if (readJournal(dir).state === "applying") await this.settleInterrupted(dir, loadPatch(dir));
+        } catch { /* unreadable or its workspace is gone: stays "applying", so it is never applied */ }
+      }
+    }
+  }
+
+  private async settleInterrupted(dir: string, patch: Patch): Promise<ApplyResult> {
+    const { restored, kept } = await recover(dir, patch);
+    const state = await reconcile(patch);
+    const detail = [restored.length ? `restored: ${restored.slice(0, 20).join(", ")}` : "", kept.length ? `kept beside the file: ${kept.slice(0, 20).join(", ")}` : ""].filter(Boolean).join("; ");
+    writeJournal(dir, state === "applied" ? "applied" : "applying", detail || undefined);
+    return { outcome: "interrupted", state, files: patch.changes.map((c) => c.path), ...(detail ? { detail } : {}) };
+  }
 
   private sessionDir(sessionId: string): string {
     return join(this.options.directory, createHash("sha256").update(sessionId).digest("hex").slice(0, 32));
@@ -87,22 +119,30 @@ export class GovernedHarness {
     } catch { return undefined; }
   }
 
-  async start(input: { readonly runId: string; readonly sessionId: string; readonly workspaceId: string; readonly root: string; readonly cli: string; readonly message: string }): Promise<GovernedTurn> {
+  async start(input: { readonly runId: string; readonly sessionId: string; readonly workspaceId: string; readonly root: string; readonly cli: string; readonly message: string; readonly signal?: AbortSignal | undefined }): Promise<GovernedTurn> {
+    await this.recovered;
     const root = this.assertRoot(input.root);
     const route = await this.options.route();
     if (!route) throw new Error("No model is configured. Choose one in model settings; the sandboxed agent uses it.");
+    // A cancelled turn may still be closing its sandbox: wait for it rather than refuse the next message.
+    const closing = this.busy.get(input.sessionId);
+    if (closing) await Promise.race([closing.released, Bun.sleep(CLOSING_WAIT_MS)]);
+    input.signal?.throwIfAborted();
     if (this.busy.has(input.sessionId)) throw new Error("This session already has a sandbox running.");
-    this.busy.add(input.sessionId);
+    let release!: () => void;
+    this.busy.set(input.sessionId, { released: new Promise<void>((resolve) => { release = resolve; }), release });
     const dir = this.sessionDir(input.sessionId);
     let proc: SandboxProcess | undefined;
+    const held: Dir[] = [];
     try {
       const copy = join(dir, "copy");
       const state = join(dir, "state");
       mkdirSync(state, { recursive: true, mode: 0o700 });
       const note = this.lastNote(dir);
       const previous = readJson<{ root: string; snapshot: Snapshot }>(join(dir, "snapshot.json"));
-      if (previous && previous.root !== root) rmSync(copy, { recursive: true, force: true });
-      const synced = syncCopy(root, copy, previous?.root === root ? previous.snapshot : {});
+      if (previous && previous.root !== root) await rm(copy, { recursive: true, force: true });
+      mkdirSync(copy, { recursive: true, mode: 0o700 });
+      const synced = await syncCopy(root, copy, previous?.root === root ? previous.snapshot : {}, COPY_LIMITS, input.signal);
       writeJson(join(dir, "snapshot.json"), { root, snapshot: synced.snapshot });
       const launch = await prepareHarnessLaunch({ launcher: this.options.launcher, launcherSha256: this.options.launcherSha256, ...(this.options.runtime ? { runtime: this.options.runtime } : {}), cli: input.cli, ...(this.options.limits?.sandbox ? { limits: this.options.limits.sandbox } : {}) });
       try { await this.options.authorize(launch.profileDigest, input.runId); }
@@ -110,7 +150,16 @@ export class GovernedHarness {
         launch.close();
         throw new Error(`SEA-Forge has not approved this sandbox, so the agent was not started. Profile ${launch.profileDigest}. ${error instanceof Error ? error.message : String(error)}`);
       }
-      proc = SandboxProcess.spawn(launch, { copy, state, readOnly: synced.listing.readOnly.map((path) => ({ source: join(root, path), path })) });
+      // Mounted by descriptor, so bubblewrap does not look the paths up again.
+      const workspace = Dir.root(root);
+      held.push(workspace);
+      const readOnly = synced.listing.readOnly.flatMap((path) => {
+        const dir = workspace.down(segments(path));
+        if (dir) held.push(dir);
+        return dir ? [{ fd: dir.descriptor, path }] : [];
+      });
+      input.signal?.throwIfAborted();
+      proc = SandboxProcess.spawn(launch, { copy, state, readOnly, masks: synced.listing.masks.filter((m) => readOnly.some((r) => m.path.startsWith(`${r.path}/`))) });
       const sandbox = proc;
       const relay = await serveRelay({
         fd: sandbox.relayFd, route,
@@ -120,14 +169,14 @@ export class GovernedHarness {
         onFatal: (message) => sandbox.stop(message),
       });
       let finished: Promise<HarnessEvent[]> | undefined;
-      const finish = (outcome: GovernedTurnOutcome): Promise<HarnessEvent[]> => finished ??= (async () => {
+      const finish = (outcome: GovernedTurnOutcome, signal?: AbortSignal): Promise<HarnessEvent[]> => finished ??= (async () => {
         try {
           await sandbox.terminate();
           await relay.close();
           // A cancelled turn offers nothing; the copy is reset at the next one.
           if (outcome === "cancelled") return [];
           if (sandbox.residualPids.length) throw new PatchRefused("A process from the sandbox is still running, so its changes were not read.");
-          const computed = computePatch({ root, copy, snapshot: synced.snapshot, readOnly: synced.listing.readOnly, git: synced.listing.git, store: join(dir, "patches"), identity: { runId: input.runId, sessionId: input.sessionId, workspaceId: input.workspaceId }, ...(this.options.limits?.patch ? { limits: this.options.limits.patch } : {}) });
+          const computed = await computePatch({ signal, root, copy, snapshot: synced.snapshot, readOnly: synced.listing.readOnly, repositories: synced.listing.repositories, store: join(dir, "patches"), identity: { runId: input.runId, sessionId: input.sessionId, workspaceId: input.workspaceId }, ...(this.options.limits?.patch ? { limits: this.options.limits.patch } : {}) });
           if (!computed) return [];
           const { patch, diffs } = computed;
           writeJson(join(dir, "last.json"), { patchId: patch.id });
@@ -137,15 +186,22 @@ export class GovernedHarness {
           if (!(error instanceof PatchRefused)) return [{ kind: "patch.refused", reason: `The agent's changes could not be read: ${error instanceof Error ? error.message : String(error)}` }];
           return [{ kind: "patch.refused", reason: error.message }];
         } finally {
-          this.busy.delete(input.sessionId);
+          this.release(input.sessionId);
         }
       })();
       return { proc: sandbox, message: note ? `${note}\n\n${input.message}` : input.message, finish };
     } catch (error) {
       await proc?.terminate();
-      this.busy.delete(input.sessionId);
+      this.release(input.sessionId);
       throw error;
+    } finally {
+      for (const dir of held) dir.close();
     }
+  }
+
+  private release(sessionId: string): void {
+    this.busy.get(sessionId)?.release();
+    this.busy.delete(sessionId);
   }
 
   private patchDir(sessionId: string, patchId: string): string {
@@ -154,35 +210,44 @@ export class GovernedHarness {
   }
 
   /** Apply one decided change set. The caller has SEA-Forge's allow for exactly these digests. */
-  apply(request: PatchRequest, runId: string, root: string): ApplyResult {
+  async apply(request: PatchRequest, runId: string, root: string): Promise<ApplyResult> {
+    await this.recovered;
     const dir = this.patchDir(request.sessionId, request.patchId);
     const patch = loadPatch(dir);
     if (patch.runId !== runId || patch.sessionId !== request.sessionId || patch.patchDigest !== request.patchDigest || patch.baseDigest !== request.baseDigest || patch.root !== real(root)) {
       throw new Error("The decision is not for this change set, so nothing was applied.");
     }
+    const turn = (this.applying.get(patch.root) ?? Promise.resolve()).then(() => this.applyNow(dir, patch));
+    this.applying.set(patch.root, turn.catch(() => {}));
+    return turn;
+  }
+
+  private async applyNow(dir: string, patch: Patch): Promise<ApplyResult> {
     const files = patch.changes.map((c) => c.path);
     const journal = readJournal(dir);
     if (journal.state === "applied") return { outcome: "applied", files };
     if (journal.state === "conflict" || journal.state === "refused") return { outcome: journal.state, files, ...(journal.detail ? { detail: journal.detail } : {}) };
     // Interrupted between "applying" and "applied": report what the files show. Never apply again.
-    if (journal.state === "applying") return this.interrupted(dir, patch, files);
-    const stale = conflicts(patch);
+    if (journal.state === "applying") return this.settleInterrupted(dir, patch);
+    const stale = await conflicts(patch);
     if (stale.length) {
       const detail = `the files changed since the agent saw them: ${stale.slice(0, 20).join(", ")}`;
       writeJournal(dir, "conflict", detail);
       return { outcome: "conflict", files: stale, detail };
     }
     writeJournal(dir, "applying", "the apply did not finish");
-    try { applyPatch(dir, patch); }
-    catch { return this.interrupted(dir, patch, files); }
+    let done;
+    try { done = await applyPatch(dir, patch); }
+    catch { return this.settleInterrupted(dir, patch); }
+    if (done.conflict) {
+      const { path, kept } = done.conflict;
+      const before = done.applied.length;
+      const detail = `${path} changed while the changes were being applied${kept ? ` (the other version is kept at ${kept})` : ""}${before ? `; ${before} other file${before === 1 ? " was" : "s were"} already applied` : ""}`;
+      writeJournal(dir, "conflict", detail);
+      return { outcome: "conflict", files: [path], detail, applied: before };
+    }
     writeJournal(dir, "applied");
     return { outcome: "applied", files };
-  }
-
-  private interrupted(dir: string, patch: Patch, files: string[]): ApplyResult {
-    const state = reconcile(patch);
-    if (state === "applied") writeJournal(dir, "applied");
-    return { outcome: "interrupted", state, files };
   }
 
   /** SEA-Forge refused it (or the person rejected it): it is never applied. */
@@ -206,7 +271,7 @@ export class GovernedHarness {
 
 function patchEvent(patch: Patch, diffs: ReadonlyMap<string, string>): HarnessEvent {
   return {
-    kind: "patch", patchId: patch.id, patchDigest: patch.patchDigest, baseDigest: patch.baseDigest,
+    kind: "patch", total: patch.changes.length, patchId: patch.id, patchDigest: patch.patchDigest, baseDigest: patch.baseDigest,
     // The event is recorded, so it carries what a person reads, not every byte.
     files: patch.changes.slice(0, 200).map((c) => ({ path: c.path, op: c.op, binary: c.binary, ...(diffs.has(c.path) ? { diff: diffs.get(c.path)!.slice(0, 20_000) } : {}) })),
     leftOut: patch.leftOut,

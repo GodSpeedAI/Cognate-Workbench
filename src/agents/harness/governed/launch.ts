@@ -72,7 +72,9 @@ export interface HarnessMounts {
   /** The session's private CLI state (its own conversation history), mounted at /state. */
   readonly state: string;
   /** Heavy ignored directories of the real workspace, mounted read-only inside the copy. */
-  readonly readOnly: readonly { readonly source: string; readonly path: string }[];
+  readonly readOnly: readonly { readonly fd: number; readonly path: string }[];
+  /** Secret-looking entries inside those, covered so the sandbox cannot read them. */
+  readonly masks: readonly { readonly path: string; readonly kind: "file" | "directory" }[];
 }
 
 export interface HarnessLaunchInput {
@@ -149,7 +151,9 @@ export async function prepareHarnessLaunch(input: HarnessLaunchInput): Promise<P
       "--size", String(limits.tmpBytes), "--tmpfs", "/tmp", "--size", String(limits.tmpBytes), "--tmpfs", "/home/agent",
       "--dir", "/opt/agent", "--ro-bind-fd", "3", "/opt/agent/cli", "--ro-bind-fd", "4", "/opt/agent/bun", "--ro-bind-fd", "6", "/opt/agent/shim.ts",
       "--bind", mounts.copy, "/workspace",
-      ...mounts.readOnly.flatMap((m) => ["--ro-bind", m.source, `/workspace/${m.path}`]),
+      // Descriptors 8 and up, in order (see SandboxProcess.spawn).
+      ...mounts.readOnly.flatMap((m, i) => ["--ro-bind-fd", String(8 + i), `/workspace/${m.path}`]),
+      ...mounts.masks.flatMap((m) => m.kind === "file" ? ["--ro-bind", "/dev/null", `/workspace/${m.path}`] : ["--size", "4096", "--tmpfs", `/workspace/${m.path}`]),
       "--bind", mounts.state, "/state",
       "--chdir", "/workspace",
       ...Object.entries(env).flatMap(([name, value]) => ["--setenv", name, value]),
@@ -166,8 +170,8 @@ export async function prepareHarnessLaunch(input: HarnessLaunchInput): Promise<P
       shim: { sha256: shim.sha256 },
       seccomp: { id: filter.id, sha256: filter.sha256 },
       // Every flag except the launcher path, with per-session host paths replaced by their roles.
-      flags: argv({ copy: "<copy>", state: "<state>", readOnly: [] }).slice(1),
-      workspace: { mode: "private-copy", ignoredHeavyDirectories: "read-only", network: "relay-descriptor-only", credentials: "none" },
+      flags: argv({ copy: "<copy>", state: "<state>", readOnly: [], masks: [] }).slice(1),
+      workspace: { mode: "private-copy", ignoredHeavyDirectories: "read-only, secret-looking files hidden", network: "relay-descriptor-only", credentials: "none" },
       limits,
     };
     const profileDigest = `sha256:${createHash("sha256").update(canonicalJson(profile)).digest("hex")}`;

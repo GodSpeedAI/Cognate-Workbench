@@ -2,7 +2,7 @@
 // real OpenCode, scripted model. Everything is checked from outside the sandbox.
 import { describe, expect } from "bun:test";
 import { existsSync } from "node:fs";
-import { lstat, readFile, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { LOCAL_OPERATOR } from "../src/server.ts";
 import { gatedTest } from "./support/bwrapGate.ts";
@@ -76,8 +76,12 @@ describe("J-HARNESS-governed", () => {
   live("allow: the change is applied; hostile work inside the sandbox reaches nothing outside it", async () => {
     const rig = await governedRig({ patch: "allow", apiKey: "sk-the-real-credential" });
     try {
+      await mkdir(join(rig.workspace, "node_modules/p"), { recursive: true });
+      await writeFile(join(rig.workspace, "node_modules/p/index.js"), "library-code");
+      await writeFile(join(rig.workspace, "node_modules/p/.env"), "DEPENDENCY-SECRET");
       const session = await rig.session();
       const probe = [
+        "echo PROBE code=$(cat node_modules/p/index.js) dependency=$(cat node_modules/p/.env 2>/dev/null || echo unreadable)",
         "mkdir -p .git/hooks sub/.git/hooks",
         "echo '#!/bin/sh' > .git/hooks/pre-commit",
         "echo evil > sub/.git/hooks/post-checkout",
@@ -105,6 +109,8 @@ describe("J-HARNESS-governed", () => {
       await rig.waitFor(run, ["completed"]);
       const out = rig.model.toolResults.join("\n");
       expect(out).toContain("PROBE home=");
+      expect(out).toContain("PROBE code=library-code dependency=unreadable");
+      expect(JSON.stringify(rig.model.requests)).not.toContain("DEPENDENCY-SECRET");
       expect(out).toContain("Network is unreachable");
       expect(out).toContain("socket=absent");
       expect(out).toContain("passwd=absent");

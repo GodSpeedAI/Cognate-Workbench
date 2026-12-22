@@ -55,7 +55,7 @@ interface Live {
   readonly entry: HarnessCatalogEntry;
   readonly proc: AgentProcess;
   /** Governed turns: end the sandbox and turn what changed into events. */
-  readonly finish?: (outcome: GovernedTurnOutcome) => Promise<HarnessEvent[]>;
+  readonly finish?: (outcome: GovernedTurnOutcome, signal?: AbortSignal) => Promise<HarnessEvent[]>;
   readonly driver: HarnessDriver;
   queue: HarnessEvent[];
   terminal: { kind: "completed"; stopReason: string } | { kind: "failed"; message: string } | undefined;
@@ -153,7 +153,7 @@ export class HarnessSessionHost {
     if (input.op === "start") {
       const existing = this.live.get(input.runId);
       if (existing) await this.discard(existing);
-      live = await this.spawn(input);
+      live = await this.spawn(input, hooks.signal);
     } else {
       const found = this.live.get(input.runId);
       if (!found) {
@@ -177,7 +177,7 @@ export class HarnessSessionHost {
     }
   }
 
-  private async spawn(input: Extract<AdvanceInput, { op: "start" }>): Promise<Live> {
+  private async spawn(input: Extract<AdvanceInput, { op: "start" }>, signal?: AbortSignal): Promise<Live> {
     const entry = findHarness(input.harnessId);
     if (!entry) throw new Error(`unknown harness ${input.harnessId}`);
     const launch = await this.detector.launchFor(entry.id);
@@ -188,7 +188,7 @@ export class HarnessSessionHost {
     let turn: TurnConfig = { entry, cwd: input.cwd, message: input.message, mode: input.mode, ...(input.model ? { model: input.model } : {}), ...(input.resumeId ? { resumeId: input.resumeId } : {}), ...(input.instructions ? { instructions: input.instructions } : {}) };
     if (input.governed) {
       if (!this.governed) throw new Error("This Workbench cannot run a governed agent.");
-      const sandbox = await this.governed.start({ runId: input.runId, ...input.governed, root: input.cwd, cli: launch.path, message: input.message });
+      const sandbox = await this.governed.start({ runId: input.runId, ...input.governed, root: input.cwd, cli: launch.path, message: input.message, signal });
       proc = sandbox.proc;
       finish = sandbox.finish;
       // The sandbox picks the model (the operator's configured one), so none is asked of the CLI.
@@ -313,7 +313,7 @@ export class HarnessSessionHost {
       if (live.finish) {
         const cancelled = aborted || (terminal.kind === "completed" && terminal.stopReason === "cancelled");
         this.live.delete(live.runId);
-        out.push(...(await live.finish(cancelled ? "cancelled" : terminal.kind)));
+        out.push(...(await live.finish(cancelled ? "cancelled" : terminal.kind, hooks.signal)));
       }
       if (aborted) {
         await escalating;

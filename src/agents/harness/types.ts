@@ -31,7 +31,7 @@ export type HarnessEvent =
   | { readonly kind: "context"; readonly used: number; readonly size: number }
   | { readonly kind: "status"; readonly text: string }
   /** What a sandboxed turn changed, held by the host until SEA-Forge decides it. */
-  | { readonly kind: "patch"; readonly patchId: string; readonly patchDigest: string; readonly baseDigest: string; readonly files: readonly PatchFile[]; readonly leftOut: readonly { readonly path: string; readonly reason: string }[] }
+  | { readonly kind: "patch"; readonly patchId: string; readonly patchDigest: string; readonly baseDigest: string; readonly files: readonly PatchFile[]; readonly total: number; readonly leftOut: readonly { readonly path: string; readonly reason: string }[] }
   /** The sandboxed turn's changes could not be offered at all. */
   | { readonly kind: "patch.refused"; readonly reason: string };
 
