@@ -47,7 +47,7 @@ function HarnessRow({ h }: { readonly h: HarnessInfo }) {
         <span className={`agent-pill ${h.verification === "verified" ? "is-verified" : "is-unverified"}`} title={h.verification === "verified" ? "Workbench's integration with this CLI has been exercised." : "Workbench's integration with this CLI follows its documented interface but has not been verified against a real install."}>
           {h.verification === "verified" ? "Verified" : "Unverified"}
         </span>
-        {h.version && <span className="agent-version">{h.version}</span>}
+        {h.version ? <span className="agent-version">{h.version}</span> : h.installed && h.governed && <span className="agent-version">version unknown</span>}
       </div>
       {h.installed ? (
         <dl className="agent-facts">

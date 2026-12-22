@@ -1377,7 +1377,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   // J-TERMINAL / J-BROWSER / J-PREVIEW: the desktop collaboration surfaces (terminal PTYs,
   // the shared browser, dev-server previews); see SURFACES_CAPABILITY_ANCHORS in domain/index.ts.
   const surfaceRefs = bindSurfaceCapabilities(domain);
-  const harnessDetector = new HarnessDetector({ modelLists: join(home, "cli-models.json"), ...options.harnessHost });
+  const harnessDetector = new HarnessDetector({ modelLists: join(home, "cli-models.json"), ...options.harnessHost, execute: !externalAuthority });
   // Governed agent CLIs: sandboxed, on a private copy. Needs the operator's bubblewrap pin.
   const governedHarness = externalAuthority && containmentConfig
     ? governedHarnessFor({ authority: externalAuthority, containment: containmentConfig, home, protected: [home, join(dirname(home), "secrets")], getService: () => getService(), systemCaller: SYSTEM_CALLER, secrets, ...(options.governedHarness ? { limits: options.governedHarness } : {}) })

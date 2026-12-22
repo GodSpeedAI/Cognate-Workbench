@@ -5,8 +5,10 @@ import { discoverModels, modelId } from "./models.ts";
 // directories), never in a workspace's execution world: an SSH or WSL workspace does not change
 // what is detected here. It only reads the file system and runs `<bin> --version` / `<bin> --help`
 // with a 2 s timeout. It starts no model and performs no login. Results are cached for 60 s.
+// With `execute: false` (SEA-Forge governance) it runs nothing at all: a CLI is untrusted until it is
+// inside an approved sandbox.
 import { constants, existsSync, readFileSync, writeFileSync } from "node:fs";
-import { access, stat } from "node:fs/promises";
+import { access, realpath, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { HARNESS_CATALOG, PERMISSION_MODE_LABELS, type HarnessCatalogEntry, type HarnessPermissionMode, type HarnessProtocol } from "./catalog.ts";
@@ -19,6 +21,8 @@ export interface HarnessHostEnv {
   readonly platform?: NodeJS.Platform;
   /** Where the last model list of each CLI is kept, so that the picker opens while a CLI is slow or fails to start. */
   readonly modelLists?: string;
+  /** False: never run a detected program, neither for its version nor for its models. */
+  readonly execute?: boolean;
 }
 
 export interface HarnessInfo {
@@ -157,16 +161,32 @@ async function probe(launch: ResolvedLaunch, args: readonly string[], env: Recor
   return { out, ok: finished };
 }
 
+/** The version the installed package declares, without running anything; undefined when it declares none. */
+async function packageVersion(binary: string): Promise<string | undefined> {
+  try {
+    let dir = dirname(await realpath(binary));
+    for (let up = 0; up < 4 && dir.includes("node_modules"); up++, dir = dirname(dir)) {
+      const manifest = join(dir, "package.json");
+      if (!existsSync(manifest)) continue;
+      const { version } = JSON.parse(readFileSync(manifest, "utf8")) as { version?: unknown };
+      return typeof version === "string" && /^[\w.+-]{1,60}$/.test(version) ? version : undefined;
+    }
+  } catch { /* unreadable: unknown */ }
+  return undefined;
+}
+
 export class HarnessDetector {
   private cache: { readonly at: number; readonly infos: readonly HarnessInfo[]; readonly launches: ReadonlyMap<string, ResolvedLaunch> } | undefined;
   private readonly host: Required<Pick<HarnessHostEnv, "env" | "homeDir" | "platform">>;
 
   constructor(host: HarnessHostEnv = {}) {
     this.modelLists = host.modelLists;
+    this.execute = host.execute !== false;
     this.host = { env: host.env ?? process.env, homeDir: host.homeDir ?? homedir(), platform: host.platform ?? process.platform };
   }
 
   private readonly modelLists: string | undefined;
+  private readonly execute: boolean;
   private kept: Record<string, string[]> | undefined;
   /** The last list of each CLI. A file that cannot be read or written only costs the wait for a new list. */
   private keptLists(): Record<string, string[]> {
@@ -189,7 +209,7 @@ export class HarnessDetector {
   /** The models a CLI lists. The last list is given at once while a new one is fetched; `refresh` waits for the new one. */
   async models(id:string, refresh=false):Promise<string[]> {
     const entry = HARNESS_CATALOG.find(h=>h.id===id);
-    if (!entry) return [];
+    if (!entry || !this.execute) return [];
     const launch=await this.launchFor(id);
     if(!launch) return [];
     const cached=this.catalog.get(id);
@@ -248,6 +268,12 @@ export class HarnessDetector {
       // Unverified entries stay hidden until proven present.
       if (entry.verification === "unverified") return undefined;
       return { info: { ...base, installed: false, reasonUnavailable: `\`${entry.binaries[this.host.platform === "win32" ? "win32" : "posix"]}\` was not found on this machine's PATH or in its usual install folders.` } };
+    }
+    if (!this.execute) {
+      // An unverified CLI is only known to work once its help has been read, which would mean running it.
+      if (entry.verification === "unverified") return undefined;
+      const version = await packageVersion(resolved.path);
+      return { info: { ...base, installed: true, path: resolved.path, ...(version ? { version } : {}) }, launch: resolved };
     }
     const env = buildHarnessEnv(entry, this.host);
     const cwd = existsSync(this.host.homeDir) ? this.host.homeDir : tmpdir();
