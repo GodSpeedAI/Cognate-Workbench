@@ -1,16 +1,19 @@
 // Replays the frame order recorded from OpenCode's ACP server on 2026-12-22: a call opens with a
 // placeholder, and its real arguments, exit code and context use arrive in later frames.
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { diffLines } from "../src/agents/agentHarness.ts";
 import { AcpDriver } from "../src/agents/harness/adapters/acp.ts";
 import { CodexDriver } from "../src/agents/harness/adapters/codex.ts";
 import { simpleDiff, type HarnessEvent } from "../src/agents/harness/types.ts";
 import { lineDiff } from "../src/lineDiff.ts";
 
-function drive(mode = "ask") {
+function drive(mode = "ask", cwd = "/w") {
   const events: HarnessEvent[] = [];
   const io = { write() {}, push: (e: HarnessEvent) => events.push(e), fail: (m: string) => { throw new Error(m); }, finish() {} };
-  const driver = new AcpDriver({ cwd: "/w", mode, message: "go", entry: { label: "OpenCode" } } as never, io as never);
+  const driver = new AcpDriver({ cwd, mode, message: "go", entry: { label: "OpenCode" } } as never, io as never);
   driver.onFrame({ id: 1, result: { protocolVersion: 1, agentCapabilities: {} } });
   driver.onFrame({ id: 2, result: { sessionId: "s" } });
   events.length = 0;
@@ -46,6 +49,20 @@ describe("ACP tool calls", () => {
     update({ sessionUpdate: "tool_call_update", toolCallId: "t", status: "completed" });
     expect(events[0]).toMatchObject({ kind: "tool.started", args: { value: "rm -r build" } });
     expect(events[1]).toMatchObject({ kind: "tool.completed", exitCode: 0 });
+  });
+
+  test("a file written by its whole content is shown as a change, before and after", () => {
+    const cwd = mkdtempSync(join(tmpdir(), "acp-write-"));
+    writeFileSync(join(cwd, "a.txt"), "one\ntwo");
+    for (const [path, content, diff] of [["new.txt", "x", ["+x"]], ["a.txt", "one\n2", [" one", "-two", "+2"]]] as const) {
+      const { events, driver, update } = drive("ask", cwd);
+      update({ sessionUpdate: "tool_call", toolCallId: "t", title: "write", kind: "edit", status: "pending", rawInput: {} });
+      driver.onFrame({ id: 9, method: "session/request_permission", params: { sessionId: "s", toolCall: { toolCallId: "t", rawInput: { path, content } }, options: [{ kind: "allow_once", optionId: "y" }] } });
+      expect(diffLines((events[1] as { diff: string }).diff).filter((l) => l.trim())).toEqual([...diff]);
+      writeFileSync(join(cwd, path), content);
+      update({ sessionUpdate: "tool_call_update", toolCallId: "t", status: "completed" });
+      expect((events[2] as { diff: string }).diff).toBe((events[1] as { diff: string }).diff);
+    }
   });
 
   test("an unreported exit code stays unknown", () => {
