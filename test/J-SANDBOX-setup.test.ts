@@ -381,3 +381,16 @@ test("patch status: nothing between the bullet and the next one or the signature
     expect([entry, state(entry)]).toEqual([entry, "patched-by-distro"]);
   }
 });
+
+test("patch status: text that is not under a bullet never counts", () => {
+  const state = (changelog: string) => cveState("0.11.1", changelog);
+  for (const changelog of [
+    "  Fix CVE-2026-87766\n    only partially; full fix postponed\n",
+    "  Fix CVE-2026-87766\n",
+    "Fix CVE-2026-87766\n",
+    "CVE-2026-87766: fixed\n",
+    "  - Fix CVE-2026-87766\n",
+    "  *Fix CVE-2026-87766\n",
+    "  Fix CVE-2026-87766\n  * Fix CVE-2026-87766\n",
+  ]) expect([changelog, state(changelog)]).toEqual([changelog, "unconfirmed"]);
+});

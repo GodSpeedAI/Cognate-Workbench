@@ -50,7 +50,7 @@ const until = async (what: string, condition: () => boolean | Promise<boolean>) 
   for (const end = Date.now() + 45_000; !(await condition()); await Bun.sleep(200)) if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
 };
 
-async function withApp(options: Partial<ServerOptions>, run: (context: { page: Page; model: ReturnType<typeof controlledModel>; restart: (next: Partial<ServerOptions>) => Promise<void>; answers: (on: boolean) => void; stall: (marker: string) => (outcome: "fail" | "pass") => void }) => Promise<void>) {
+async function withApp(options: Partial<ServerOptions>, run: (context: { page: Page; model: ReturnType<typeof controlledModel>; restart: (next: Partial<ServerOptions>) => Promise<void>; answers: (on: boolean) => void; stall: (marker: string) => (outcome: "fail" | "pass" | "lost") => void; unreadable: (marker: string) => void; aRunHasFailed: () => Promise<boolean> }) => Promise<void>) {
   const root = await mkdtemp(join(tmpdir(), "wb-held-"));
   const project = join(root, "project");
   const home = join(root, "data");
@@ -71,12 +71,18 @@ async function withApp(options: Partial<ServerOptions>, run: (context: { page: P
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
     // A restart ends the browser's session; here the session outlives it, as behind a proxy that signs each request.
     let answering = true;
-    let stalled: { marker: string; until: Promise<"fail" | "pass"> } | undefined;
+    let stalled: { marker: string; until: Promise<"fail" | "pass" | "lost"> } | undefined;
+    let hidden: string | undefined;
     await page.route("**/cognate.v1.RuntimeService/**", async (route) => {
       const request = route.request();
       if (!answering && request.postData()?.includes("execution.containment.inspect")) return route.abort();
-      if (stalled && `${request.url()} ${request.postData()}`.includes(stalled.marker) && (await stalled.until) === "fail") return route.abort();
-      return route.continue({ headers: { ...request.headers(), authorization: `Bearer ${devToken(LOCAL_OPERATOR)}` } });
+      if (hidden && request.postData()?.includes(hidden)) return route.abort();
+      const headers = { ...request.headers(), authorization: `Bearer ${devToken(LOCAL_OPERATOR)}` };
+      const outcome = stalled && `${request.url()} ${request.postData()}`.includes(stalled.marker) ? await stalled.until : "pass";
+      if (outcome === "fail") return route.abort();
+      // The server gets it and acts on it; the page never hears.
+      if (outcome === "lost") { await route.fetch({ headers }); return route.abort(); }
+      return route.continue({ headers });
     });
     await page.goto(app.url);
     await run({
@@ -87,10 +93,14 @@ async function withApp(options: Partial<ServerOptions>, run: (context: { page: P
       answers: (on) => { answering = on; },
       // Requests carrying `marker` wait until the returned function says how they end.
       stall: (marker) => {
-        let end = (_: "fail" | "pass") => {};
+        let end = (_: "fail" | "pass" | "lost") => {};
         stalled = { marker, until: new Promise((done) => (end = done)) };
         return (outcome) => { stalled = undefined; end(outcome); };
       },
+      // Every later request that names `marker` fails: a record that cannot be read.
+      unreadable: (marker) => { hidden = marker; },
+      // The model client retries a refusal, so the failure comes some seconds after the first answer.
+      aRunHasFailed: async () => (await app!.runtime.service.readProjection(LOCAL_OPERATOR, { name: "sessions" })).rows.some((row) => (row.value as { lastStatus?: string }).lastStatus === "failed"),
     });
   } finally {
     model.release();
@@ -210,7 +220,8 @@ test("a steer that fails after the person has moved on stays in its own conversa
     expect(model.sentContaining("steer-words")).toBe(0);
     expect(await queuedRows(page).count()).toBe(0);
     await conversation(page, "alpha turn").click();
-    await queuedRows(page).filter({ hasText: "steer-words" }).waitFor();
+    await Bun.sleep(1500);
+    expect(await queuedRows(page).count()).toBe(0);
     model.release();
     await until("the steer to go, in A", () => model.sentContaining("steer-words") === 1);
     onlyInA(model, "steer-words");
@@ -285,5 +296,113 @@ test("retrying a turn still on screen while another conversation is opening send
     await conversation(page, "alpha turn").click();
     await until("the retry to go, in A", () => model.sentContaining("alpha turn") === before + 1);
     onlyInA(model, "alpha turn");
+  });
+}, 150_000);
+
+const steer = async (page: Page, text: string) => {
+  await composerOf(page).fill(text);
+  await composerOf(page).press("Control+Enter");
+  await page.getByText(/steering · sent to the running agent/).first().waitFor();
+};
+
+/** The text is steered into A, which the person then leaves; `ends` settles A's run while B is on screen. */
+async function steerAndLeave(page: Page, model: ReturnType<typeof controlledModel>) {
+  await twoConversations(page, model);
+  await steer(page, "steer-words");
+  await Bun.sleep(500);
+  await openB(page);
+}
+
+/** Back in A, long enough for anything that would be sent again to have gone. */
+async function backInA(page: Page) {
+  await conversation(page, "alpha turn").click();
+  await page.locator("p, div").getByText("alpha turn", { exact: true }).last().waitFor();
+  await Bun.sleep(3000);
+}
+
+for (const reload of [false, true]) {
+  const how = reload ? ", across a reload" : "";
+
+  test(`a steer the run took up while the person was elsewhere is not sent again${how}`, async () => {
+    await withApp({}, async ({ page, model }) => {
+      await steerAndLeave(page, model);
+      if (reload) await page.reload();
+      model.release();
+      await until("the run to take the steer up", () => model.sentContaining("steer-words") === 1);
+      await Bun.sleep(1500);
+      await backInA(page);
+      expect(model.sentContaining("steer-words")).toBe(1);
+      expect(await queuedRows(page).count()).toBe(0);
+      await page.getByText("steering · applied at the next step.").waitFor();
+    });
+  }, 150_000);
+
+  test(`a steer the run ended without goes once, in its own conversation${how}`, async () => {
+    await withApp({}, async ({ page, model, aRunHasFailed }) => {
+      await steerAndLeave(page, model);
+      if (reload) await page.reload();
+      model.refuse(true);
+      model.release();
+      await until("A's run to fail", aRunHasFailed);
+      model.refuse(false);
+      expect(model.sentContaining("steer-words")).toBe(0);
+      await backInA(page);
+      await until("the steer to go", () => model.sentContaining("steer-words") >= 1);
+      await Bun.sleep(2000);
+      expect(model.sentContaining("steer-words")).toBe(1);
+      onlyInA(model, "steer-words");
+    });
+  }, 150_000);
+}
+
+test("a steer whose write was accepted but not acknowledged is not sent again", async () => {
+  await withApp({}, async ({ page, model, stall }) => {
+    await twoConversations(page, model);
+    const end = stall("UpdateState");
+    await steer(page, "steer-words");
+    end("lost");
+    await Bun.sleep(1500);
+    model.release();
+    await until("the run to take the steer up", () => model.sentContaining("steer-words") === 1);
+    await Bun.sleep(3000);
+    expect(model.sentContaining("steer-words")).toBe(1);
+    expect(await queuedRows(page).count()).toBe(0);
+  });
+}, 150_000);
+
+test("when the run's record cannot be read, only the person sends a steer again", async () => {
+  await withApp({}, async ({ page, model, unreadable, aRunHasFailed }) => {
+    await twoConversations(page, model);
+    await steer(page, "steer-words");
+    await composerOf(page).fill("other-words");
+    await composerOf(page).press("Control+Enter");
+    await page.getByText("other-words").first().waitFor();
+    await Bun.sleep(500);
+    const runId = await page.evaluate(() => (JSON.parse(sessionStorage.getItem("cognate.steers") ?? "[]") as Array<{ runId: string }>)[0]!.runId);
+    await openB(page);
+    // Reloaded while the run is still going, the page has only the record to go by, and it cannot read it.
+    unreadable(runId);
+    await page.reload();
+    model.refuse(true);
+    model.release();
+    await until("A's run to fail", aRunHasFailed);
+    model.refuse(false);
+    await backInA(page);
+    const doubtful = page.getByRole("list", { name: "Messages that may not have arrived" }).getByRole("listitem");
+    await doubtful.filter({ hasText: "steer-words" }).getByText("It is not known whether the agent got this").waitFor({ timeout: 20_000 });
+    await doubtful.filter({ hasText: "other-words" }).waitFor();
+    await Bun.sleep(3000);
+    expect(model.sentContaining("steer-words") + model.sentContaining("other-words")).toBe(0);
+    expect(await queuedRows(page).count()).toBe(0);
+    await page.screenshot({ path: join(shotsDir("screenshots/containment"), "doubtful-steer.png") });
+
+    await doubtful.filter({ hasText: "other-words" }).getByRole("button", { name: "Discard" }).click();
+    await doubtful.filter({ hasText: "steer-words" }).getByRole("button", { name: "Send again" }).click();
+    await until("the steer to go", () => model.sentContaining("steer-words") === 1);
+    await Bun.sleep(2000);
+    expect(model.sentContaining("steer-words")).toBe(1);
+    expect(model.sentContaining("other-words")).toBe(0);
+    expect(await doubtful.count()).toBe(0);
+    onlyInA(model, "steer-words");
   });
 }, 150_000);

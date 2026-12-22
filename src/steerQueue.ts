@@ -24,7 +24,7 @@ export interface QueuedMessage {
 }
 
 /** How a steering message stands, as far as the durable log actually confirms. */
-export type SteerStatus = "pending" | "applied" | "not-applied" | "rejected";
+export type SteerStatus = "pending" | "applied" | "not-applied" | "rejected" | "unknown";
 
 /** One `updateState` write into a live run's `/steer`, tracked until the log settles it. */
 export interface SteerAttempt {
@@ -109,6 +109,8 @@ export function steerStatusLine(status: SteerStatus): string {
       return "steering · not applied — the run ended first. The message is back in the composer.";
     case "rejected":
       return "steering · not sent — the agent did not accept it. The message is back in the composer.";
+    case "unknown":
+      return "steering · it is not known whether the agent got this.";
   }
 }
 

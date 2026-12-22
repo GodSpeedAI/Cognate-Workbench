@@ -142,7 +142,7 @@ function entryNaming(changelog: string): string | undefined {
     else if (open) open.lines.push(line);
     else if (line.includes(CVE)) entries.push([line]);
   }
-  return entries.map((lines) => lines.join(" ").replace(/\s+/g, " ").trim().replace(/^\* /, "")).find((entry) => entry.includes(CVE));
+  return entries.map((lines) => lines.join(" ").replace(/\s+/g, " ").trim()).find((entry) => entry.includes(CVE));
 }
 
 /** The newest changelog entry naming the CVE decides. A version counts by comparison with the fixed one, a package by an
@@ -152,7 +152,9 @@ export function cveState(version: string, changelog: string): CveState {
   const entry = entryNaming(changelog);
   if (entry === undefined) return "unpatched";
   if (/\b(drop|dropped|revert|reverted)\b/i.test(entry)) return "dropped-by-distro";
-  const statement = entry.replace(/\.$/, "").replace(/(?: \((?:Closes|LP): #\d+(?:, #\d+)*\))+$/i, "").replace(/\.$/, "").replace(CVE, "CVE");
+  // Only a bulleted entry can be credited: other text has no end that can be relied on.
+  if (!entry.startsWith("* ")) return "unconfirmed";
+  const statement = entry.slice(2).replace(/\.$/, "").replace(/(?: \((?:Closes|LP): #\d+(?:, #\d+)*\))+$/i, "").replace(/\.$/, "").replace(CVE, "CVE");
   return SAYS_FIXED.some((form) => form.test(statement)) ? "patched-by-distro" : "unconfirmed";
 }
 
