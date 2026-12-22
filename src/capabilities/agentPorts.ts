@@ -3,6 +3,7 @@
 import type { ExecutionWorldRegistry, ExecutionWorldProvider, FileSystemPort } from "@godspeedai/cognate-execution";
 import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
+import { recordedChoices, type AccessChoice } from "../accessRecords.ts";
 
 export class FileExistsError extends Error {
   override readonly name = "FileExistsError";
@@ -11,8 +12,11 @@ export class FileExistsError extends Error {
   }
 }
 
-/** A file port that can create exclusively by itself. */
-export type CreatingFileSystem = FileSystemPort & { createText?(path: string, content: string): Promise<void> };
+/** A file port that can create exclusively by itself, and stop a read at the caller's limit. */
+export type CreatingFileSystem = FileSystemPort & {
+  createText?(path: string, content: string): Promise<void>;
+  readTextUpTo?(path: string, limit: number): Promise<string>;
+};
 
 /** One command argument may not exceed the kernel's limit, so content travels in pieces. */
 const PIECE = 100_000;
@@ -54,14 +58,19 @@ export async function createExclusive(provider: ExecutionWorldProvider, root: st
   return createByCommand(provider, root, path, content);
 }
 
-export interface AccessChoice {
-  readonly mode: string;
-  /** New on every choice, so a turn can tell a choice made since it started from an older one. */
-  readonly id: string;
-}
-
 /** Subagent sessions are named under the session that started them. */
 export const rootSessionOf = (sessionId: string): string => sessionId.split(":sub:")[0]!;
+
+/** A port that can stop at the caller's limit does; another machine's cannot, and its caller asks the size first. */
+export function readTextUpTo(fileSystem: FileSystemPort, path: string, limit: number): Promise<string> {
+  const bounded = fileSystem as Partial<CreatingFileSystem>;
+  return bounded.readTextUpTo ? bounded.readTextUpTo(path, limit) : fileSystem.readText(path);
+}
+
+export async function readAccessChoices(service: RuntimeService, systemCaller: Caller, tenant: string, sessionId: string): Promise<readonly AccessChoice[]> {
+  const { state } = await service.readSharedState({ ...systemCaller, tenant }, { threadId: `session:${rootSessionOf(sessionId)}` });
+  return recordedChoices(state);
+}
 
 export function agentPortsComponent(options: {
   readonly registry: ExecutionWorldRegistry;
@@ -72,22 +81,23 @@ export function agentPortsComponent(options: {
 }): Component {
   const create = { id: "filesystem.createText", version: "1.0.0", semanticRef: options.createRef };
   const access = { id: "session.access.chosen", version: "1.0.0", semanticRef: options.accessRef };
+  const read = { id: "filesystem.readTextUpTo", version: "1.0.0", semanticRef: options.createRef };
   return {
     id: "agent:ports",
-    provides: [create, access],
+    provides: [create, access, read],
     activate(fiber) {
       fiber.provide(create, async (raw) => {
         const input = raw as { readonly worldId: string; readonly root: string; readonly path: string; readonly content: string };
         await createExclusive(options.registry.get(input.worldId), input.root, input.path, input.content);
         return { ok: true };
       });
+      fiber.provide(read, async (raw) => {
+        const input = raw as { readonly worldId: string; readonly path: string; readonly limit: number };
+        return { content: await readTextUpTo(options.registry.get(input.worldId).fileSystem, input.path, input.limit) };
+      });
       fiber.provide(access, async (raw, ctx) => {
         const { sessionId } = raw as { readonly sessionId: string };
-        const { state } = await options.getService().readSharedState(
-          { ...options.systemCaller, tenant: ctx.tenant ?? options.systemCaller.tenant },
-          { threadId: `session:${rootSessionOf(sessionId)}` },
-        );
-        return { choices: (state as { readonly accessChoices?: readonly AccessChoice[] } | null)?.accessChoices ?? [] };
+        return { choices: await readAccessChoices(options.getService(), options.systemCaller, ctx.tenant ?? options.systemCaller.tenant, sessionId) };
       });
     },
   };

@@ -17,6 +17,7 @@
 //    host-process path. The framework's ProcessPort is buffered (`exec` returns after exit, no
 //    stdin/stdout streams), so a server whose MCP stream must live over a provider cannot be spawned
 //    through it: those worlds refuse with `stream-port-unavailable` (recorded) once the matrix passes.
+import { mayStartNow, StartRefusedError } from "../processGate.ts";
 import type { ExecutionWorldProvider, ExecutionWorldRegistry } from "@godspeedai/cognate-execution";
 import { readdir, readFile, readlink } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
@@ -189,6 +190,7 @@ export async function spawnGoverned(deps: SpawnDeps, request: SpawnRequest): Pro
     await deps.recordRefusal(request, code, operatorText(reason), extra).catch(() => {});
     return { ok: false, code, reason };
   };
+  if (!(await mayStartNow())) return refuse("read-only", new StartRefusedError().message);
   if (!deps.registry.has(request.worldId)) return refuse("world-unavailable", `execution world ${request.worldId} is not connected`);
   const world = deps.registry.get(request.worldId);
   const probes = deps.probes ? await deps.probes(world).catch(() => ({ prlimitVerified: false })) : { prlimitVerified: false };

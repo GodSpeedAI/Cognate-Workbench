@@ -24,6 +24,7 @@ import { hashOf } from "../cognitive/canonical.ts";
 import { checkPromotion, foldLineage, worldHash, worldManifest, WORLD_EVENTS, type WorldManifest } from "../cognitive/world.ts";
 import { freezeCriterion, reviseCriterion, type CriterionSpec, type FrozenCriterion } from "../cognitive/criterion.ts";
 import { deriveGroundedCase, type BudgetRemaining, type PreviewOptions } from "../cognitive/affordanceFacts.ts";
+import { mayStartNow } from "../processGate.ts";
 import { CASE_EVENTS, deriveCase, reality, type CaseEvent, type CaseProjection } from "../cognitive/case.ts";
 import type { PossibleOperation } from "../cognitive/affordance.ts";
 import { createMediationHost, type MediatorSpec, type Outcome } from "../cognitive/mediation.ts";
@@ -292,7 +293,15 @@ export function cognitiveComponent(options: CognitiveOptions): Component {
         if (!lineage.worlds.has(hash)) facts.push({ eventType: WORLD_EVENTS.candidate, payload: { candidateHash: hash, parentWorldHash: lineage.settledHead, manifest: manifest as unknown as Json, caseId: i.caseId } });
         let healthy = true;
         for (const check of checks) {
-          const r = await call<ExecInput, ExecResult>(dep.exec!, { worldId: i.worldId, argv: check.argv, cwd: i.root, timeoutMs: 60_000 }, ctx);
+          let r: ExecResult;
+          try {
+            r = await call<ExecInput, ExecResult>(dep.exec!, { worldId: i.worldId, argv: check.argv, cwd: i.root, timeoutMs: 60_000 }, ctx);
+          } catch (error) {
+            // Read Only was chosen since the last check started: this one and the rest are not run.
+            if (await mayStartNow()) throw error;
+            healthy = false;
+            break;
+          }
           const passed = r.exitCode === 0 && !r.timedOut;
           healthy = healthy && passed;
           facts.push({ eventType: CASE_EVENTS.verification, payload: { caseId: i.caseId, checkId: check.id, passed, criterionHash: crit.criterionHash, candidateHash: hash, exitCode: r.exitCode, tail: (r.stdout + r.stderr).slice(-400) } });
@@ -741,7 +750,11 @@ export function cognitiveComponent(options: CognitiveOptions): Component {
         const host = createMediationHost();
         host.register(sentinel({ emit: (f) => findings.push(f) }));
         host.register(riskPreflight(async (_command, targets): Promise<Impact> => {
-          const run = (argv: string[]) => call<ExecInput, ExecResult>(dep.exec!, { worldId: i.worldId, argv, cwd: i.root }, ctx);
+          // A count that may not be taken any more is reported as none; the command itself is refused anyway.
+          const run = (argv: string[]) => call<ExecInput, ExecResult>(dep.exec!, { worldId: i.worldId, argv, cwd: i.root }, ctx).catch(async (error) => {
+            if (await mayStartNow()) throw error;
+            return { exitCode: 1, stdout: "", stderr: "", timedOut: false } as ExecResult;
+          });
           const count = await run(["bash", "-lc", `find ${targets.map((t) => JSON.stringify(t)).join(" ")} -type f 2>/dev/null | wc -l`]);
           const dirty = await run(["bash", "-lc", `git status --porcelain -- ${targets.map((t) => JSON.stringify(t)).join(" ")} 2>/dev/null | wc -l`]);
           return { files: Number(count.stdout.trim()) || 0, uncommitted: Number(dirty.stdout.trim()) || 0, recovery: "tracked files restore from git; untracked/uncommitted changes in the target are not recoverable" };

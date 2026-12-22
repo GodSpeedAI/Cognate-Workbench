@@ -1,3 +1,4 @@
+import { recordedChoices } from "../accessRecords.ts";
 import {CliModelPicker} from "./agents/CliModels.tsx";
 import { bootToken } from "./bootToken.ts";
 import { prefixedPath } from "./publicBasePath.ts";
@@ -334,12 +335,8 @@ export interface SubagentRowView {
   readonly output?: string;
 }
 
-interface AccessRecord { readonly id: string; readonly mode: string }
-
-/** The access choices recorded for a session, oldest first, as this client has seen them. */
-function accessChoices(client: ReturnType<typeof useCognate>, sessionId: string): readonly AccessRecord[] | undefined {
-  return (client.threadSharedState(`session:${sessionId}`).get().state as { readonly accessChoices?: readonly AccessRecord[] } | null)?.accessChoices;
-}
+/** The access choices recorded for a session, as this client has seen them. */
+const accessState = (client: ReturnType<typeof useCognate>, sessionId: string) => client.threadSharedState(`session:${sessionId}`).get().state;
 
 /** One write at a time, so that the second of two first choices adds to the list rather than replacing it. */
 let recording: Promise<unknown> = Promise.resolve();
@@ -348,7 +345,7 @@ let recording: Promise<unknown> = Promise.resolve();
 function recordAccess(client: ReturnType<typeof useCognate>, sessionId: string, mode: PermissionMode): Promise<string> {
   const id = crypto.randomUUID();
   const written = recording.catch(() => undefined).then(async () => {
-    const patch = accessChoices(client, sessionId) ? { op: "add", path: "/accessChoices/-", value: { mode, id } } : { op: "add", path: "/accessChoices", value: [{ mode, id }] };
+    const patch = (accessState(client, sessionId) as { readonly accessChoices?: unknown } | null)?.accessChoices ? { op: "add", path: "/accessChoices/-", value: { mode, id } } : { op: "add", path: "/accessChoices", value: [{ mode, id }] };
     await client.updateThreadSharedState(`session:${sessionId}`, { patch: [patch] } as never);
     return id;
   });
@@ -4896,19 +4893,24 @@ function AppShell() {
   // (hero composer: a pending choice made before the session exists, else the settings default).
   const effectiveAccessMode: PermissionMode =
     (activeSessionId ? accessModeOverrides[activeSessionId] : undefined) ??
-    (currentSession && isPermissionMode(currentSession.accessMode) ? currentSession.accessMode : undefined) ??
+    // Never what an earlier turn ran with: that is not a choice, and may be more than the person now allows.
     (activeSessionId ? settings.permission : (pendingAccessMode ?? settings.permission));
-  // What the composer shows for each session, readable by a send that began before it last changed.
-  const accessWanted = useRef<Record<string, PermissionMode>>({});
+  // The last choice made here for each session, so a send waits for it to be recorded.
+  const accessWrite = useRef<Record<string, { readonly mode: PermissionMode; readonly done: Promise<unknown> }>>({});
+  const chooseAccess = useCallback((sessionId: string, mode: PermissionMode) => {
+    const done = recordAccess(client, sessionId, mode);
+    done.catch(() => undefined); // the next send records it again
+    accessWrite.current[sessionId] = { mode, done };
+  }, [client]);
+  // The same for a choice made before the session exists.
   const pendingAccessWanted = useRef(pendingAccessMode);
   pendingAccessWanted.current = pendingAccessMode;
   // A choice recorded for this session (before a reload, or elsewhere) is what the composer shows.
   useEffect(() => {
     if (!activeSessionId) return;
     const show = () => {
-      const chosen = accessChoices(client, activeSessionId)?.at(-1)?.mode;
+      const chosen = recordedChoices(accessState(client, activeSessionId)).at(-1)?.mode;
       if (!isPermissionMode(chosen)) return;
-      accessWanted.current[activeSessionId] = chosen;
       setAccessModeOverrides((prev) => (prev[activeSessionId] === chosen ? prev : { ...prev, [activeSessionId]: chosen }));
     };
     const stop = client.threadSharedState(`session:${activeSessionId}`).subscribe(show);
@@ -4921,12 +4923,10 @@ function AppShell() {
       else setPendingAccessMode(mode);
       // Recorded for the session, so work already running and everything it starts hears of it. A run
       // already going is only ever tightened.
-      if (activeSessionId) {
-        accessWanted.current[activeSessionId] = mode;
-        void recordAccess(client, activeSessionId, mode).catch(() => undefined);
-      } else pendingAccessWanted.current = mode;
+      if (activeSessionId) chooseAccess(activeSessionId, mode);
+      else pendingAccessWanted.current = mode;
     },
-    [activeSessionId, client],
+    [activeSessionId, chooseAccess],
   );
 
   // Remembers the last-open session per workspace (`localStorage`, per-browser only — see Artifact
@@ -5425,6 +5425,7 @@ function AppShell() {
         const pending = pendingAccessWanted.current;
         if (pending !== undefined) {
           setAccessModeOverrides((prev) => ({ ...prev, [sessionId]: pending }));
+          chooseAccess(sessionId, pending);
           setPendingAccessMode(undefined);
         }
       }
@@ -5440,19 +5441,22 @@ function AppShell() {
         { role: "user", content: message, at },
       ]);
       if (stillHere()) runStartedAtRef.current = Date.now();
-      // A turn is submitted under a recorded choice, named by id: what the composer shows now (read after
-      // everything this send waited for) is recorded first if the record does not already say it.
-      let accessChoice: string | undefined;
+      // A turn is submitted under the session's recorded choice, named by id. Where nothing is recorded the
+      // mode shown is sent instead; the server only ever narrows it by what it has recorded.
+      let access: { readonly accessChoice: string } | { readonly mode: PermissionMode } | undefined;
       if (!runHarnessId) {
-        const wanted = accessWanted.current[sessionId] ?? (activeSessionId ? effectiveAccessMode : (pendingAccessWanted.current ?? settings.permission));
-        const latest = accessChoices(client, sessionId)?.at(-1);
-        try {
-          accessChoice = latest?.mode === wanted ? latest.id : await recordAccess(client, sessionId, wanted);
-        } catch (e) {
-          console.error("recording the access choice failed", e);
-          putBack(); // never run under an access they did not choose
-          return;
+        const own = accessWrite.current[sessionId];
+        if (own) {
+          try {
+            await own.done.catch(() => recordAccess(client, sessionId, own.mode));
+          } catch (e) {
+            console.error("recording the access choice failed", e);
+            putBack(); // never run under an access they did not choose
+            return;
+          }
         }
+        const latest = recordedChoices(accessState(client, sessionId)).at(-1);
+        access = latest ? { accessChoice: latest.id } : { mode: activeSessionId ? effectiveAccessMode : settings.permission };
       }
       // A session bound to an external agent CLI runs `agent.harness` (same input shape); every other
       // session runs the native `agent.coding`.
@@ -5460,13 +5464,13 @@ function AppShell() {
         runHarnessId ? "agent.harness" : "agent.coding",
         runHarnessId
           ? ({ sessionId, workspaceId: sendWorkspaceId, message: messageWithFocus(message) } as unknown as Json)
-          : { sessionId, workspaceId: sendWorkspaceId, message: messageWithFocus(message), accessChoice, preset, ...(activeCaseId ? { caseId: activeCaseId } : {}), ...(runTaskId ? { taskId: runTaskId } : {}) } as unknown as Json,
+          : { sessionId, workspaceId: sendWorkspaceId, message: messageWithFocus(message), ...access, preset, ...(activeCaseId ? { caseId: activeCaseId } : {}), ...(runTaskId ? { taskId: runTaskId } : {}) } as unknown as Json,
         // The run's shared state is seeded with an empty steering list: "Steer now" appends to it.
         { idempotencyKey: crypto.randomUUID(), correlationId: `session:${sessionId}`, state: { steer: [] } as unknown as Json },
       );
       if (stillHere()) setActiveRunId(view.runId);
     },
-    [client, harnessBindings, pendingHarness, currentWorkspaceId, currentSession, activeSessionId, activeTaskId, rememberSession, pendingTaskId, planState?.on, effectiveAccessMode, pendingAccessMode, settings.permission, presetOverrides, settings.preset, activeCaseId, messageWithFocus],
+    [client, harnessBindings, pendingHarness, currentWorkspaceId, currentSession, activeSessionId, activeTaskId, rememberSession, pendingTaskId, planState?.on, effectiveAccessMode, chooseAccess, settings.permission, presetOverrides, settings.preset, activeCaseId, messageWithFocus],
   );
 
   const stop = useCallback(async () => {

@@ -1,6 +1,6 @@
 // The one place that decides what Read Only allows. The agent loop asks here before anything with an
 // effect runs, so the answer does not depend on what the model was offered or told.
-import type { AccessChoice } from "../capabilities/agentPorts.ts";
+import type { AccessChoice } from "../accessRecords.ts";
 import { isPermissionMode, PERMISSION_MODES, type PermissionMode } from "../settings.ts";
 
 /** Tools that change nothing outside the session's own record. Anything not listed counts as an effect,
@@ -14,32 +14,37 @@ const known = (mode: unknown): PermissionMode => (isPermissionMode(mode) ? mode 
 /**
  * The one answer to "what may this run do now". The session's choices are kept in the order they were
  * made. A turn that names one (`choice`) was submitted with that record's mode, and nothing the client
- * says beside it counts. A turn that names none was submitted with `mode`, and the choice standing when
- * it starts applies. Either way a run is never above that record, nor above any choice made after it.
+ * says beside it counts. A turn that names none was submitted with `mode`, if it sent one; the choice
+ * standing when it starts applies, and `fallback` (what a new session gets) only where nothing is
+ * recorded. In every case a run is never above any choice made after the one it started under.
  */
 export function sessionAccess(options: {
   readonly choice: string | undefined;
   readonly mode: unknown;
+  readonly fallback: unknown;
   readonly chosen: () => Promise<readonly AccessChoice[]>;
-}): { readonly submitted: () => Promise<PermissionMode>; readonly now: () => Promise<PermissionMode> } {
+}): { readonly submitted: () => Promise<string | undefined>; readonly now: (chosen?: () => Promise<readonly AccessChoice[]>) => Promise<PermissionMode> } {
   const { choice } = options;
   const lowest = (modes: readonly PermissionMode[]): PermissionMode => PERMISSION_MODES[Math.min(...modes.map((m) => PERMISSION_MODES.indexOf(m)))]!;
-  /** Where the choices that bind this run start. */
-  let from: number | undefined;
-  const now = async (): Promise<PermissionMode> => {
-    const choices = await options.chosen();
+  /** What binds a run that named no choice, fixed the first time it is asked. */
+  let start: { readonly from: number; readonly base: readonly PermissionMode[] } | undefined;
+  const now = async (chosen = options.chosen): Promise<PermissionMode> => {
+    const choices = await chosen();
     if (choice !== undefined) {
       const at = choices.findIndex((c) => c.id === choice);
       // A record that is not there says nothing about what was allowed.
       return at < 0 ? "read-only" : lowest(choices.slice(at).map((c) => known(c.mode)));
     }
-    from ??= Math.max(0, choices.length - 1);
-    return lowest([known(options.mode), ...choices.slice(from).map((c) => known(c.mode))]);
+    start ??= {
+      from: Math.max(0, choices.length - 1),
+      base: options.mode !== undefined ? [known(options.mode)] : choices.length === 0 ? [known(options.fallback)] : [],
+    };
+    return lowest([...start.base, ...choices.slice(start.from).map((c) => known(c.mode))]);
   };
   return {
     now,
     async submitted() {
-      if (choice === undefined) return known(options.mode);
+      if (choice === undefined) return options.mode === undefined ? undefined : known(options.mode);
       return known((await options.chosen()).find((c) => c.id === choice)?.mode);
     },
   };

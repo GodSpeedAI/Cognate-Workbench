@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { localExecutionWorld, PathEscapeError, type ExecutionWorldProvider, type LocalExecutionWorldOptions } from "@godspeedai/cognate-execution";
 import { FileExistsError, type CreatingFileSystem } from "./capabilities/agentPorts.ts";
-import { readBounded, readFileBounded } from "./boundedRead.ts";
+import { MAX_HOST_READ_BYTES, readBounded, readFileBounded } from "./boundedRead.ts";
 
 const LINUX = process.platform === "linux";
 const DIRECTORY = constants.O_DIRECTORY ?? 0;
@@ -125,6 +125,14 @@ export function containedLocalWorld(options?: LocalExecutionWorldOptions): Execu
     return real;
   };
 
+  const readTextUpTo = async (path: string, limit: number): Promise<string> => {
+    const bound = Math.min(limit, MAX_HOST_READ_BYTES);
+    const root = rootOf(resolve(path));
+    if (root === undefined) return readFileBounded(path, bound);
+    const handle = await openInside(root, path, constants.O_RDONLY | NONBLOCK);
+    return using(handle, (file) => readBounded(file, bound));
+  };
+
   const fileSystem: CreatingFileSystem = {
       ...base,
       /** Issues paths under the root's real location, whichever way the root and the path were written. */
@@ -147,12 +155,8 @@ export function containedLocalWorld(options?: LocalExecutionWorldOptions): Execu
       stat: async (path) => base.stat(await checked(path)),
       exists: async (path) => base.exists(await checked(path)),
       version: async (path) => base.version(await checked(path)),
-      async readText(path) {
-        const root = rootOf(resolve(path));
-        if (root === undefined) return readFileBounded(path);
-        const handle = await openInside(root, path, constants.O_RDONLY | NONBLOCK);
-        return using(handle, (file) => readBounded(file));
-      },
+      readText: (path) => readTextUpTo(path, MAX_HOST_READ_BYTES),
+      readTextUpTo,
       async list(path) {
         const root = rootOf(resolve(path));
         if (root === undefined) return base.list(path);

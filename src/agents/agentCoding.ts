@@ -12,7 +12,8 @@ import { InvocationFailedError, type AgentDefinition, type RunContext } from "@g
 import type { ModelConfig } from "../components/providerRegistry.ts";
 import { approvalDeniedToolResult, approvalGate } from "../domain/approvalGate.ts";
 import { allowedUnder, refusedByAccess, sessionAccess } from "./accessGate.ts";
-import type { AccessChoice } from "../capabilities/agentPorts.ts";
+import { withinTurn } from "../processGate.ts";
+import type { AccessChoice } from "../accessRecords.ts";
 import {
   EXIT_PLAN_MODE_NOT_IN_PLAN_MODE,
   PLAN_APPROVED_TOOL_RESULT,
@@ -528,12 +529,16 @@ export interface AgentCodingDeps {
   /** The workspace, model and settings behind a coding turn. Absent = no coding prompt, the default budget
    *  and window. */
   readonly host?: CodingHost;
+  /** The session's access choices as they are now, read outside the run's record: asked as a process starts.
+   *  Absent, an ordinary turn starts none. */
+  readonly accessChoices?: (tenant: string, sessionId: string) => Promise<readonly AccessChoice[]>;
 }
 
 export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinition => ({
   id: AGENT_CODING,
   version: "1.0.0",
   async run(input, ctx) {
+    return withinTurn(async (decideStarts) => {
     const { sessionId, workspaceId, message, mode: requestedMode, accessChoice, preset, caseId, taskId, expertExecution } = input as unknown as AgentCodingInput;
     // Usage pass U4 (§15): the preset scopes this turn's tool catalog; an absent preset (direct API
     // runs) keeps the full TOOL_DEFS list.
@@ -566,11 +571,15 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
     // Assignment (its side effects stop for a person's approval below).
     const access = sessionAccess({
       choice: accessChoice,
-      mode: requestedMode ?? (host && accessChoice === undefined ? await recorded("access-default", () => host.defaultAccess()) : undefined),
+      mode: requestedMode,
+      fallback: host && accessChoice === undefined && requestedMode === undefined ? await recorded("access-default", () => host.defaultAccess()) : undefined,
       chosen: async () => ((await ctx.invoke("session.access.chosen", { sessionId } as unknown as Json)) as unknown as { readonly choices: readonly AccessChoice[] }).choices,
     });
     // Also where the choices that bind this run start. Used only for what the model is offered and told.
-    const atStart = await access.now();
+    const atStart = expertExecution ? undefined : await access.now();
+    // Asked again by whatever starts a process for this turn.
+    const reader = deps.accessChoices;
+    decideStarts(async () => expertExecution !== undefined || (reader !== undefined && (await access.now(() => reader(ctx.tenant, sessionId))) !== "read-only"));
     /** The mode the turn was submitted with: the named record's, else what the input said. */
     const submittedMode = accessChoice === undefined ? requestedMode : await access.submitted();
     const mayRun = async () => expertExecution !== undefined || (await access.now()) !== "read-only";
@@ -578,7 +587,7 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
       ? [...toolsForExpert(expertExecution)]
       : [...toolsForPreset(preset, TOOL_DEFS, resolvedHarness?.toolset ?? undefined), ...(caseId ? UI_TOOL_DEFS : [])];
     // Effect tools are not offered under Read Only. One asked for anyway is still refused below.
-    const turnTools = expertExecution ? inTurn : inTurn.filter((t) => allowedUnder(atStart, t.name));
+    const turnTools = atStart === undefined ? inTurn : inTurn.filter((t) => allowedUnder(atStart, t.name));
     const withheld = new Set(inTurn.filter((t) => !turnTools.includes(t)).map((t) => t.name));
     // J-RUN-task-attribution: the effective task association is resolved once, here — the run
     // input's explicit `taskId`, else the task the (server-validated) Expert Assignment serves.
@@ -676,10 +685,10 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
     let system = resolvedHarness?.instructions || undefined;
     if (host && !compactCommand) {
       const place = { root: effectiveRoot, executionWorldId: workspace.executionWorldId };
-      const environment = await recorded("coding-environment", () => host.environment(place, mayRun));
+      const environment = await recorded("coding-environment", () => host.environment(place));
       instructionFiles = await recorded("coding-instructions", () => host.instructions(place));
       await ctx.emit("agent.instructions.loaded", { sessionId, reset: true, files: instructionFiles.map(({ path, digest, size, truncated }) => ({ path, digest, size, truncated })) } as unknown as Json);
-      system = [codingPrompt({ root: effectiveRoot, environment, ...(expertExecution ? (submittedMode ? { mode: submittedMode } : {}) : { mode: atStart }), tools: turnTools.map((t) => t.name), instructions: instructionFiles }), resolvedHarness?.instructions].filter(Boolean).join("\n\n");
+      system = [codingPrompt({ root: effectiveRoot, environment, ...(atStart === undefined ? (submittedMode ? { mode: submittedMode } : {}) : { mode: atStart }), tools: turnTools.map((t) => t.name), instructions: instructionFiles }), resolvedHarness?.instructions].filter(Boolean).join("\n\n");
     }
 
     // Context accounting: the provider's own count of the last request where it gave one, plus an estimate
@@ -1152,6 +1161,7 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
     const text = "Reached the tool-call step limit for this turn.";
     await ctx.emit("message.completed", { sessionId, workspaceId, text });
     return { text };
+    });
   },
 });
 

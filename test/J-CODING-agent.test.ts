@@ -516,6 +516,43 @@ describe("read only", () => {
     );
   }, 60_000);
 
+  test("a Read Only choice recorded before the list was kept still holds", async () => {
+    await withAgent(
+      (r) => (r.messages.at(-1)!.role === "user" ? effects : { content: "done" }),
+      { "a.txt": "one\n" },
+      async ({ booted, at }) => {
+        await booted.client.updateThreadSharedState(`session:${at.sessionId}`, { patch: [{ op: "add", path: "/access", value: { mode: "read-only", id: randomUUID() } }] } as never);
+        for (const extra of [{ mode: "workspace-write" }, {}]) {
+          await settled(booted.app, (await start(booted, at, "go", extra)).runId);
+          expect(await read(at.root, "made.txt")).toBeUndefined();
+        }
+      },
+    );
+  }, 60_000);
+
+  test("Read Only chosen while one case check runs stops the next from starting", async () => {
+    await withAgent(
+      (r) => (resultsSoFar(r) === 0 ? { calls: [{ name: "edit", args: { file_path: "made.txt", old_string: "", new_string: "made\n" } }] } : { content: "done" }),
+      { "a.txt": "one\n" },
+      async ({ booted, at }) => {
+        const { client } = booted;
+        await client.invoke("case.open", { caseId: "C1", desiredOutcome: "x", checks: [
+          { id: "first", argv: ["bash", "-c", "[ -e armed ] || exit 0; touch started; while [ ! -e go ]; do sleep 0.1; done"] },
+          { id: "second", argv: ["bash", "-c", "[ -e armed ] && touch second; true"] },
+        ] } as never);
+        const { criterionHash } = (await client.invoke("criterion.freeze", { caseId: "C1", spec: { version: 1, requiredChecks: ["first", "second"], observed: ["x"], unobserved: [], guardrails: [], protectedInvariants: [] } } as never)) as { criterionHash: string };
+        await client.invoke("world.freeze", { caseId: "C1", kind: "baseline", worldId: "local", root: at.root, criterionHash } as never);
+        await writeFile(join(at.root, "armed"), "");
+        const run = await start(booted, at, "go", { mode: "workspace-write", caseId: "C1" });
+        await until(async () => ((await Bun.file(join(at.root, "started")).exists()) ? true : undefined), "the first check");
+        await record(booted, at.sessionId, "read-only", true);
+        await writeFile(join(at.root, "go"), "");
+        expect((await settled(booted.app, run.runId)).status).toBe("completed");
+        expect(await Bun.file(join(at.root, "second")).exists()).toBe(false);
+      },
+    );
+  }, 60_000);
+
   test("a subagent result is told once after the session is summarised", async () => {
     const asked = (r: SeenRequest, task: string) => r.messages.some((m) => m.role === "user" && (m.content ?? "") === task);
     await withAgent(

@@ -6,7 +6,7 @@ import { lineMatcher, MatchTimeout, type LineMatch } from "./lineMatcher.ts";
 export const MAX_GREP_MATCHES = 200;
 export const MAX_GLOB_RESULTS = 500;
 export const MAX_SEARCH_FILES = 5_000;
-const MAX_FILE_BYTES = 1024 * 1024;
+export const MAX_FILE_BYTES = 1024 * 1024;
 const MAX_LINE = 500;
 export const SEARCH_TIME_MS = 15_000;
 /** Lines are matched in batches, so one slow process or message covers many small files. */
@@ -158,7 +158,10 @@ export async function grep(io: SearchIo, input: GrepInput, limits: SearchLimits 
       if (!stat) return true;
       if ((stat.size ?? 0) > MAX_FILE_BYTES) { skippedLarge++; return true; }
       let text: string;
-      try { text = await io.read(file.abs); } catch { return true; }
+      try { text = await io.read(file.abs); } catch (error) {
+        if (error instanceof Error && error.message.includes("is not loaded")) skippedLarge++;
+        return true;
+      }
       // It can have grown since its size was asked.
       if (Buffer.byteLength(text) > MAX_FILE_BYTES) { skippedLarge++; return true; }
       if (text.includes("\0")) return true;

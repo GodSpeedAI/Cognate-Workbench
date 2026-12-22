@@ -10,10 +10,11 @@ test("the agent loop acts on the submitted access only where it is listed here",
   const uses = (await lines("agentCoding.ts")).filter((line) => /\bsubmittedMode\b|\brequestedMode\b|input\.mode\b/.test(line));
   const allowed = [
     /^const \{ .*mode: requestedMode, accessChoice.* \} = input as unknown as AgentCodingInput;$/,
-    /^mode: requestedMode \?\? /, // into the one answer
+    /^mode: requestedMode,$/, // into the one answer
+    /^fallback: host && accessChoice === undefined && requestedMode === undefined \? /, // the default stands in only where none was sent
     /^const submittedMode = accessChoice === undefined \? requestedMode : await access\.submitted\(\);$/,
     /^if \(typeof submittedMode === "string"\) turnPayload\.mode = submittedMode;$/, // the record of the turn
-    /\.\.\.\(expertExecution \? \(submittedMode \? /, // an Expert's prompt
+    /\.\.\.\(atStart === undefined \? \(submittedMode \? /, // an Expert's prompt
     /approvalGate\(\{ tool: call\.name, args, mode: expertExecution \? submittedMode : submittedMode === undefined \? undefined : await access\.now\(\) \}\)/,
     /^if \(expertExecution && submittedMode === "read-only" && /, // an Expert's own gate
   ];
@@ -25,7 +26,7 @@ test("no answer about access is kept, apart from the one the model is told at th
   const found = [...(await lines("agentCoding.ts")), ...(await lines("codingHost.ts"))]
     // A function that asks keeps nothing, and whether to stop for approval is decided before the tool starts (where it is asked again).
     .filter((line) => kept.test(line) && !/= async \(/.test(line) && !line.startsWith("let approvalDecision = approvalGate("));
-  expect(found).toEqual(["const atStart = await access.now();"]);
+  expect(found).toEqual(["const atStart = expertExecution ? undefined : await access.now();"]);
 });
 
 test("a tool of the turn starts in one place", async () => {

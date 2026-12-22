@@ -13,7 +13,7 @@
 // `run.invocation` event — a second progress channel would just duplicate that.
 export { PathEscapeError } from "@godspeedai/cognate-execution";
 import { lineDiff } from "../lineDiff.ts";
-import { glob, grep, type GrepInput, type SearchIo, type SearchResult } from "./searchTools.ts";
+import { glob, grep, type GrepInput, type SearchIo, type SearchResult, MAX_FILE_BYTES } from "./searchTools.ts";
 import type { ExecInput, ExecResult, ReadInput, ReadResult, ResolveInput, ResolveResult, WriteInput } from "@godspeedai/cognate-execution";
 import type { CapabilityLease, Component, HandlerContext, SemanticRef } from "@godspeedai/cognate-kernel-api";
 
@@ -188,10 +188,10 @@ export function toolCapabilitiesComponent(semanticRef?: SemanticRef): Component 
     provides: [contract("read"), contract("edit"), contract("bash"), contract("run_code"), contract("grep"), contract("glob")],
     requires: {
       resolve: { capability: "filesystem.resolve" },
-      read: { capability: "filesystem.readText" },
       write: { capability: "filesystem.writeText" },
       exec: { capability: "process.exec" },
       create: { capability: "filesystem.createText" },
+      readUpTo: { capability: "filesystem.readTextUpTo" },
       list: { capability: "filesystem.list" },
       stat: { capability: "filesystem.stat" },
     },
@@ -209,7 +209,13 @@ export function toolCapabilitiesComponent(semanticRef?: SemanticRef): Component 
         const refused = (size: number) => ({ large: `the file is ${(size / 1024 / 1024).toFixed(1)} MB, over the ${MAX_READ_FILE_BYTES / 1024 / 1024} MB limit; if commands are available, print the lines you need with bash (sed -n)` });
         const size = (await delegate<{ worldId: string; path: string }, { stat: { size?: number } | null }>(dep.stat!, { worldId, path }, ctx)).stat?.size ?? 0;
         if (size > MAX_READ_FILE_BYTES) return refused(size);
-        const { content } = await delegate<ReadInput, ReadResult>(dep.read!, { worldId, path }, ctx);
+        let content: string;
+        try {
+          ({ content } = await delegate<ReadInput & { limit: number }, ReadResult>(dep.readUpTo!, { worldId, path, limit: MAX_READ_FILE_BYTES }, ctx));
+        } catch (error) {
+          if (error instanceof Error && error.message.includes("is not loaded")) return refused(MAX_READ_FILE_BYTES + 1);
+          throw error;
+        }
         return Buffer.byteLength(content) > MAX_READ_FILE_BYTES ? refused(Buffer.byteLength(content)) : { content };
       };
 
@@ -227,7 +233,7 @@ export function toolCapabilitiesComponent(semanticRef?: SemanticRef): Component 
           resolve: async (path) => (await delegate<ResolveInput, ResolveResult>(dep.resolve!, { worldId, root: input.workspaceRoot, path }, ctx)).path,
           list: async (path) => (await delegate<{ worldId: string; path: string }, { entries: readonly { name: string; kind: string }[] }>(dep.list!, { worldId, path }, ctx)).entries,
           stat: async (path) => (await delegate<{ worldId: string; path: string }, { stat: { kind: string; size?: number } | null }>(dep.stat!, { worldId, path }, ctx)).stat,
-          read: async (path) => (await delegate<ReadInput, ReadResult>(dep.read!, { worldId, path }, ctx)).content,
+          read: async (path) => (await delegate<ReadInput & { limit: number }, ReadResult>(dep.readUpTo!, { worldId, path, limit: MAX_FILE_BYTES }, ctx)).content,
         };
       };
       type Scoped = { readonly workspaceRoot: string; readonly executionWorldId?: string };

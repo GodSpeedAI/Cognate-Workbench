@@ -128,7 +128,8 @@ import { workspaceFilesComponent } from "./capabilities/workspaceFiles.ts";
 import { workspaceDirectorySuggestComponent } from "./capabilities/workspaceDirectorySuggest.ts";
 import { workspacePathComponent } from "./capabilities/workspacePath.ts";
 import { toolCapabilitiesComponent } from "./capabilities/tools.ts";
-import { agentPortsComponent } from "./capabilities/agentPorts.ts";
+import { agentPortsComponent, readAccessChoices } from "./capabilities/agentPorts.ts";
+import { gatedRegistry } from "./processGate.ts";
 import { planStateComponent } from "./capabilities/planState.ts";
 import { subagentStartComponent } from "./capabilities/subagentStart.ts";
 import { governedRlmComponent, type WorkbenchRlmProviderRegistration } from "./capabilities/rlmGoverned.ts";
@@ -485,6 +486,7 @@ const GRANTED_CAPABILITIES = [
   "session.history",
   ...EXECUTION_CAPABILITY_IDS,
   "filesystem.createText",
+  "filesystem.readTextUpTo",
   "session.access.chosen",
   "execution.world.probe", "execution.wsl.list", "execution.world.connect", "execution.world.check", "execution.world.disconnect",
   "workspace.contained.select", "execution.containment.inspect",
@@ -1461,7 +1463,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   // containment ledger first — one operator-configured ceiling across processes, fail closed.
   // The execution posture wraps the registry first, so every `local`-kind provider — the base
   // world and any directory-copy fork registered later — is effect-refused under "contained".
-  const executionWorlds = aggregateContainedRegistry(postureRegistry(createExecutionWorldRegistry([containedLocalWorld()]), executionPosture), { getService, systemCaller: SYSTEM_CALLER });
+  const executionWorlds = gatedRegistry(aggregateContainedRegistry(postureRegistry(createExecutionWorldRegistry([containedLocalWorld()]), executionPosture), { getService, systemCaller: SYSTEM_CALLER }));
   // #215: host capture for contained providers' showings, threaded into both bubblewrap
   // provider constructions below as a host option (never config JSON).
   const showingSink = createShowingSink();
@@ -1542,6 +1544,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   };
   let providers: ProviderRegistry | undefined;
   const capabilityAwareCoding = createAgentCodingAgent({
+    accessChoices: (tenant, sessionId) => readAccessChoices(getService(), SYSTEM_CALLER, tenant, sessionId),
     host: createCodingHost({
       registry: executionWorlds,
       home,
