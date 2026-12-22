@@ -83,7 +83,7 @@ export async function stageShareTree(repo: string, share: string, bunTarget: str
   await copyInto(theme!, join(web, "theme.css"));
   for (const [name, source] of FONT_FILES) await copyInto(join(repo, "node_modules", source), join(web, "fonts", name));
   const cssFiles = [
-    "src/ui/app.css", "src/ui/experts/experts.css", "src/ui/inspector/inspector.css",
+    "src/ui/app.css", "src/ui/experts/experts.css", "src/ui/inspector/inspector.css", "src/ui/composer/composer.css",
     ...["base", "contract", "tasks", "review", "skills", "workflow", "automation", "cockpit"].map((n) => `src/ui/workbench/${n}.css`),
   ];
   for (const f of cssFiles) await copyInto(join(repo, f), join(share, f));

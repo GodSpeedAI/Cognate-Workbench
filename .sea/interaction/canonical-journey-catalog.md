@@ -1063,12 +1063,28 @@ settlement, variants). Capabilities are bound explicitly in `domain/index.ts` an
 ### J-WS-files-browse (`j_ws_files_browse`)
 
 - **Actor/intention**: User. The operator opens the Files tab of the inspector for the current workspace. Purpose: Let the operator browse the workspace file tree and read a file without leaving the app.
-- **Preconditions/affordance**: A workspace is selected and its execution world is connected; browsing is read-only. Capabilities: `workspace.files.list, workspace.file.read`.
-- **Steps**: operator opens the Files tab -> the root is listed directories first -> operator expands a folder -> the folder is listed -> operator selects a file -> the file is read and shown read-only with its language.
-- **Evidence/settlement**: Listings and reads come from the workspace's own execution world, are relative to and contained in the workspace root, bounded (500 entries, 512 KiB of text), hide .git, flag binary and truncated content, and refuse parent traversal, absolute paths, symbolic links that leave the root, the protected application home and unknown workspaces with a readable reason; nothing is ever written and agent runs cannot use these capabilities.
+- **Preconditions/affordance**: A workspace is selected and its execution world is connected; this journey only reads. Capabilities: `workspace.files.list, workspace.file.read`.
+- **Steps**: operator opens the Files tab -> the root is listed directories first -> operator expands a folder -> the folder is listed -> operator selects a file -> the file is read and shown with its language.
+- **Evidence/settlement**: Listings and reads come from the workspace's own execution world, are relative to and contained in the workspace root, bounded (500 entries, 512 KiB of text), hide .git, flag binary and truncated content, and refuse parent traversal, absolute paths, symbolic links that leave the root, the protected application home and unknown workspaces with a readable reason; nothing is written by these two capabilities (J-WS-files-edit writes) and agent runs cannot use them.
 - **Known variants**: binary file shows no text; large file shows the first 512 KiB flagged truncated; symlink entries are listed but not followed outside the root; an unreadable path explains itself.
 - **Evidence class**: declared.
 - **Executable evidence**: `test/J-WS-files-browse.test.ts`.
+
+### J-WS-files-edit (`j_ws_files_edit`)
+
+- **Actor/intention**: User. The operator edits, creates, renames or deletes a file in the Files tab. Purpose: Let a person change their own files without ever silently losing content.
+- **Preconditions/affordance**: A workspace whose files are on this machine is selected; SSH and WSL workspaces are read-only. Capabilities: `workspace.file.write, workspace.file.create, workspace.file.rename, workspace.file.delete, workspace.file.restore`.
+- **Evidence/settlement**: A save names the version that was read and a newer file is a conflict that keeps the person's text; replacement is atomic and keeps mode, BOM and line endings; binary and oversized files are never overwritten; paths stay inside the workspace and outside `.git`; delete moves into a private trash folder and can be undone; agent runs and the system actor are refused.
+- **Evidence class**: declared.
+- **Executable evidence**: `test/J-WS-files-edit.test.ts`, `test/E2E-files-composer.test.ts`.
+
+### J-WS-files-find (`j_ws_files_find`)
+
+- **Actor/intention**: User. The operator looks for a file by name or a line by its text (chord, `@`, `/files`, `/search`).
+- **Preconditions/affordance**: A workspace is selected. Capabilities: `workspace.files.search`.
+- **Evidence/settlement**: Git decides what counts as a file in a repository, a bounded walk elsewhere; results carry a truncated flag; an invalid expression says why; a newer text search cancels the running one; searching runs no repository code; agent runs cannot use it.
+- **Evidence class**: declared.
+- **Executable evidence**: `test/J-WS-files-find.test.ts`, `test/E2E-files-composer.test.ts`.
 
 ### J-PLG-install (`j_plg_install`)
 

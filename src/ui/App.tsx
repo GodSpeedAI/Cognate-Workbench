@@ -178,6 +178,8 @@ const BrowserPanel = lazy(() => import("./browser/BrowserPanel.tsx").then((m) =>
 import { ResizeHandle, clampWidth } from "./shell/ResizeHandle.tsx";
 import { MenuSelect } from "./shell/MenuSelect.tsx";
 import { MainHeader, type CenterView } from "./shell/MainHeader.tsx";
+import { ComposerAssistContext, useComposerAssist, type ComposerAssistValue, type Prepared } from "./composer/ComposerAssist.tsx";
+import { FileSearch } from "./composer/FileSearch.tsx";
 import { CommandPalette, type PaletteItem } from "./shell/CommandPalette.tsx";
 import { Kbd, chordLabel, isApplePlatform } from "./shell/Kbd.tsx";
 
@@ -2619,6 +2621,7 @@ export function Composer({
     setAttachments((current) => removeAttachment(current, id, (url) => URL.revokeObjectURL(url)));
     setPasteNotice(undefined);
   }, []);
+  const assist = useComposerAssist({ value: message, setValue: setMessage, textarea: textareaRef, notify: setPasteNotice });
   /** Preview-only paste handler (plan T02 step 3). Declines to `preventDefault` when the clipboard
    *  holds no image, so an ordinary text paste is never swallowed. */
   const handlePaste = useCallback(
@@ -2649,9 +2652,8 @@ export function Composer({
     }
     const trimmed = message.trim();
     if (!trimmed) return;
-    onSend(trimmed);
-    setMessage("");
-  }, [attachments, message, onSend]);
+    deliver(trimmed, message, onSend);
+  }, [attachments, message, onSend, assist.prepare]);
   const busySubmit = useCallback(
     (behavior: SendBehavior) => {
       if (attachmentsBlockSend(attachments)) {
@@ -2660,14 +2662,37 @@ export function Composer({
       }
       const trimmed = message.trim();
       if (!trimmed) return;
-      onBusySubmit(trimmed, behavior);
-      setMessage("");
+      deliver(trimmed, message, (text, steer) => onBusySubmit(text, steer ? "steer" : behavior));
     },
-    [attachments, message, onBusySubmit],
+    [attachments, message, onBusySubmit, assist.prepare],
   );
+  /** Send what the composer's commands and mentions make of the message; keep the words if that fails. */
+  function deliver(trimmed: string, typed: string, send: (text: string, steer: boolean) => void) {
+    const finish = (prepared: Prepared) => {
+      if (prepared.type === "handled") return;
+      setPasteNotice(undefined);
+      send(prepared.text, prepared.type === "steer");
+    };
+    const prepared = assist.prepare(trimmed);
+    if (!(prepared instanceof Promise)) {
+      // A command that ran, or a message on its way: either way the words are used up.
+      setMessage("");
+      return finish(prepared);
+    }
+    setMessage("");
+    // A "handled" result here is a project command, which has filled the composer again.
+    void prepared.then(
+      finish,
+      (error: unknown) => {
+        setMessage([typed, store.get()].filter(Boolean).join("\n"));
+        setPasteNotice(`Not sent: ${capabilityErrorMessage(error)}`);
+      },
+    );
+  }
   return (
     <div className="composer-card">
       {contextBar}
+      {assist.popup}
       <textarea
         ref={textareaRef}
         aria-label={planMode ? "describe your task to generate plan" : "Message or run a task, / commands, @ files or sessions"}
@@ -2680,9 +2705,14 @@ export function Composer({
               : "Message or run a task, / commands, @ files or sessions"
         }
         value={message}
-        onChange={(e) => setMessage(e.currentTarget.value)}
+        {...assist.inputProps}
+        onChange={(e) => { setMessage(e.currentTarget.value); assist.onCaret(e.currentTarget.selectionStart); }}
+        onSelect={(e) => assist.onCaret(e.currentTarget.selectionStart)}
         onPaste={handlePaste}
         onKeyDown={(e) => {
+          // Keys that compose a character (IME) neither choose nor send.
+          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+          if (assist.onKeyDown(e)) return;
           if (e.key === "Enter" && !e.shiftKey) {
             e.preventDefault();
             if (sending) {
@@ -4461,6 +4491,7 @@ function AppShell() {
   const [pickerRequest, setPickerRequest] = useState<true | { readonly agent: string } | undefined>(undefined);
   const clearPickerRequest = useCallback(() => setPickerRequest(undefined), []);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [fileSearch, setFileSearch] = useState<"name" | "content">();
   // Usage pass U2: per-session access mode (the composer dropdown) — an override map keyed by
   // session id, seeded from the settings default for new sessions (`pendingAccessMode` carries a
   // hero-composer choice into the session send() creates). The `sessions` projection folds each
@@ -5111,6 +5142,16 @@ function AppShell() {
     if (pluginsPanelOpen) closePluginsPanel();
   }, [pluginsPanelOpen, closePluginsPanel]);
 
+  const openFileSearch = useCallback((mode: "name" | "content") => {
+    setPaletteOpen(false);
+    setFileSearch(mode);
+  }, []);
+  const openFoundFile = useCallback((path: string, line?: number) => {
+    if (!currentWorkspaceId) return;
+    closeSettings();
+    inspector.openInspector("files");
+    requestFile({ workspaceId: currentWorkspaceId, path, ...(line ? { line } : {}) });
+  }, [currentWorkspaceId, closeSettings, inspector.openInspector]);
   const actionHandlers = useRef<Record<string, () => void>>({});
   actionHandlers.current = {
     "open-command-palette": () => setPaletteOpen((open) => !open),
@@ -5118,6 +5159,8 @@ function AppShell() {
     "open-shortcuts": () => openSettings("shortcuts"),
     "toggle-sidebar": () => setCollapsed((c) => !c),
     "toggle-inspector": () => inspector.toggleInspector(),
+    "go-to-file": () => openFileSearch("name"),
+    "search-files": () => openFileSearch("content"),
     "new-session": () => {
       closeSettings();
       newSession();
@@ -5177,6 +5220,8 @@ function AppShell() {
       fn();
     };
     items.push({ id: "new-session", group: "Actions", label: "New session", icon: <PlusIcon />, chord: chordFor("new-session"), keywords: "chat conversation create", run: () => actionHandlers.current["new-session"]?.() });
+    items.push({ id: "go-to-file", group: "Actions", label: "Go to file", icon: <FileIcon />, chord: chordFor("go-to-file"), keywords: "open quick find name", run: () => openFileSearch("name") });
+    items.push({ id: "search-files", group: "Actions", label: "Search in files", icon: <FileIcon />, chord: chordFor("search-files"), keywords: "grep find text content", run: () => openFileSearch("content") });
     items.push({ id: "add-workspace", group: "Actions", label: "Add workspace", icon: <FolderIcon />, keywords: "open folder project directory", run: go(() => setAddWorkspaceOpen(true)) });
     items.push({ id: "toggle-sidebar", group: "Actions", label: "Toggle sidebar", icon: <CollapseIcon />, chord: chordFor("toggle-sidebar"), keywords: "collapse expand navigation", run: () => setCollapsed((c) => !c) });
     items.push({ id: "toggle-inspector", group: "Actions", label: "Toggle inspector", icon: <PanelRightIcon />, chord: chordFor("toggle-inspector"), keywords: "right panel context changes details files config", run: () => inspector.toggleInspector() });
@@ -5842,6 +5887,28 @@ function AppShell() {
     />
   ) : undefined;
 
+  const assistInvoke = useCallback((capability: string, input: unknown) => client.invoke(capability as never, input as never) as unknown as Promise<unknown>, [client]);
+  const composerAssist: ComposerAssistValue = {
+    invoke: assistInvoke,
+    workspaceId: currentSession?.workspaceId ?? currentWorkspaceId,
+    sessions: sessions
+      .filter((s) => s.workspaceId === (currentSession?.workspaceId ?? currentWorkspaceId) && s.id !== activeSessionId && !s.archived)
+      .map((s) => ({ id: s.id, title: s.title })),
+    actions: {
+      newSession: () => actionHandlers.current["new-session"]?.(),
+      pickModel: () => {
+        closeCenterPanels();
+        if (currentWorkspaceId) setPickerRequest(true);
+        else openSettings("models", modelConfig ? { edit: true } : { edit: false });
+      },
+      goToFile: () => openFileSearch("name"),
+      searchFiles: () => openFileSearch("content"),
+      showTerminal: () => setSurface("terminal"),
+      showChanges: () => inspector.openInspector("changes"),
+    },
+    shortcuts: SHORTCUT_ACTIONS.map((a) => ({ label: a.label, chord: chordFor(a.id) })),
+  };
+
   /** One composer for a conversation, below its transcript or below the canvas. */
   const conversationComposer = (
     <Composer
@@ -5872,6 +5939,7 @@ function AppShell() {
   );
 
   return (
+    <ComposerAssistContext.Provider value={composerAssist}>
     <div className="app-shell" data-theme={theme}>
       {isMobile && !collapsed && <div className="drawer-scrim" onClick={() => setCollapsed(true)} aria-hidden="true" />}
       <aside
@@ -6613,7 +6681,7 @@ function AppShell() {
         )}
       </InspectorTab>
       <InspectorExtraTabs
-        local={(currentWorkspace?.executionWorldId??"local")==="local"}
+        writable={(currentWorkspace?.executionWorldId??"local")==="local"||worlds.get(currentWorkspace?.executionWorldId??"")?.kind==="linux-bubblewrap"}
         executionWorldId={currentWorkspace?.executionWorldId}
         workspaceRoot={currentWorkspace?.root}
         discuss={compose && currentWorkspaceId ? discussSource:undefined}
@@ -6623,11 +6691,13 @@ function AppShell() {
         workspaceName={currentWorkspace?.title}
       />
       {paletteOpen && <CommandPalette items={paletteItems} onClose={() => setPaletteOpen(false)} />}
+      {fileSearch && currentWorkspaceId && <FileSearch key={fileSearch} mode={fileSearch} invoke={assistInvoke} workspaceId={currentWorkspaceId} onOpen={openFoundFile} onClose={() => setFileSearch(undefined)} />}
       {addWorkspaceOpen && <AddWorkspaceDialog onClose={() => setAddWorkspaceOpen(false)} />}
       {deleteFor && <DeleteWorkspaceDialog workspace={deleteFor} onClose={() => setDeleteFor(undefined)} />}
       {renameFor && <RenameWorkspaceDialog workspace={renameFor} onClose={() => setRenameFor(undefined)} />}
       {renameSessionFor && <RenameSessionDialog session={renameSessionFor} onClose={() => setRenameSessionFor(undefined)} />}
     </div>
+    </ComposerAssistContext.Provider>
   );
 }
 

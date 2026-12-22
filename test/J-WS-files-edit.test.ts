@@ -1,0 +1,190 @@
+// Journey J-WS-files-edit: a person saving, creating, renaming, deleting and restoring files.
+import { chmod, mkdir, mkdtemp, readdir, readFile, readlink, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, test } from "bun:test";
+import { bootApp, inv, SYSTEM, withTempHome } from "./wb-helpers.ts";
+import { LOCAL_OPERATOR } from "../src/server.ts";
+
+type App = Awaited<ReturnType<typeof bootApp>>["app"];
+type Ctx = {
+  app: App;
+  dir: string;
+  outside: string;
+  home: string;
+  workspaceId: string;
+  call: <T = Record<string, unknown>>(capability: string, input?: Record<string, unknown>) => Promise<T>;
+  refused: (capability: string, input: Record<string, unknown>, why: RegExp) => Promise<void>;
+  read: (path: string) => Promise<{ text?: string; version: string; readOnly: boolean; binary: boolean }>;
+};
+
+async function withWorkspace(fn: (ctx: Ctx) => Promise<void>) {
+  await withTempHome(async (home) => {
+    const { app, client } = await bootApp(home);
+    const base = await mkdtemp(join(tmpdir(), "cognate-edit-"));
+    try {
+      const dir = join(base, "ws");
+      const outside = join(base, "outside");
+      await mkdir(join(dir, "src"), { recursive: true });
+      await mkdir(join(dir, ".git", "hooks"), { recursive: true });
+      await mkdir(outside);
+      await writeFile(join(dir, "src", "a.txt"), "one\ntwo\n");
+      await writeFile(join(outside, "secret.txt"), "top secret");
+      await symlink(outside, join(dir, "escape-dir"));
+      await symlink(join(outside, "secret.txt"), join(dir, "escape-file"));
+      await symlink(join(dir, ".git", "hooks"), join(dir, "hooks-link"));
+      const { workspaceId } = (await inv(client, "workspace.select", { path: dir })) as { workspaceId: string };
+      await app.runtime.idle();
+      const call = async <T,>(capability: string, input: Record<string, unknown> = {}) => (await inv(client, capability, { workspaceId, ...input })) as unknown as T;
+      await fn({
+        app, dir, outside, home, workspaceId, call,
+        refused: async (capability, input, why) => {
+          const error = await call(capability, input).then(() => undefined, (e: unknown) => e as Error);
+          expect(error?.message ?? `${capability} was allowed`).toMatch(why);
+        },
+        read: (path) => call("workspace.file.read", { path }),
+      });
+    } finally {
+      await rm(base, { recursive: true, force: true });
+      await client.close();
+      await app.stop();
+    }
+  });
+}
+
+describe("J-WS-files-edit", () => {
+  // The default posture refuses agent writes on this machine; a person's save must still work.
+  test("saves under the default posture, keeping mode, BOM and CRLF line endings, through a symlink too", async () => {
+    await withWorkspace(async ({ dir, call, read }) => {
+      const file = join(dir, "src", "win dows ü.sh");
+      await writeFile(file, "\uFEFFa\r\nb\r\n");
+      await chmod(file, 0o751);
+      await symlink(file, join(dir, "link.sh"));
+      const before = await read("link.sh");
+      const saved = await call<{ version: string }>("workspace.file.write", { path: "link.sh", text: "a\nchanged\n", expectedVersion: before.version });
+      expect(await readFile(file, "utf8")).toBe("\uFEFFa\r\nchanged\r\n");
+      expect((await stat(file)).mode & 0o777).toBe(0o751);
+      expect(await readlink(join(dir, "link.sh"))).toBe(file);
+      expect((await read("src/win dows ü.sh")).version).toBe(saved.version);
+      expect((await readdir(join(dir, "src"))).filter((n) => n.startsWith(".wb-"))).toEqual([]);
+    });
+  }, 60_000);
+
+  test("a file changed since it was read is a conflict and stays as the other writer left it", async () => {
+    await withWorkspace(async ({ dir, read, refused, call }) => {
+      const before = await read("src/a.txt");
+      await writeFile(join(dir, "src", "a.txt"), "theirs\n");
+      await refused("workspace.file.write", { path: "src/a.txt", text: "mine\n", expectedVersion: before.version }, /changed on disk.*Your text is still here/s);
+      expect(await readFile(join(dir, "src", "a.txt"), "utf8")).toBe("theirs\n");
+      // Two saves of one version: exactly one wins.
+      const current = await read("src/a.txt");
+      const results = await Promise.allSettled(["x\n", "y\n"].map((text) => call("workspace.file.write", { path: "src/a.txt", text, expectedVersion: current.version })));
+      expect(results.filter((r) => r.status === "fulfilled").length).toBe(1);
+    });
+  }, 60_000);
+
+  test("never overwrites binary or non-UTF-8 files, and bounds the size", async () => {
+    await withWorkspace(async ({ dir, read, refused }) => {
+      await writeFile(join(dir, "blob.bin"), Buffer.from([1, 0, 2]));
+      await writeFile(join(dir, "latin1.txt"), Buffer.from([0x63, 0x61, 0x66, 0xe9]));
+      expect((await read("blob.bin")).binary).toBe(true);
+      const latin = await read("latin1.txt");
+      expect(latin.readOnly).toBe(true);
+      const { createHash } = await import("node:crypto");
+      const blobVersion = createHash("sha256").update(Buffer.from([1, 0, 2])).digest("hex");
+      await refused("workspace.file.write", { path: "blob.bin", text: "x", expectedVersion: blobVersion }, /not a UTF-8 text file/);
+      const latinVersion = createHash("sha256").update(Buffer.from([0x63, 0x61, 0x66, 0xe9])).digest("hex");
+      await refused("workspace.file.write", { path: "latin1.txt", text: "x", expectedVersion: latinVersion }, /not a UTF-8 text file/);
+      const a = await read("src/a.txt");
+      await refused("workspace.file.write", { path: "src/a.txt", text: "x".repeat(600 * 1024), expectedVersion: a.version }, /larger than/);
+      await refused("workspace.file.write", { path: "src/a.txt", text: "a\0b", expectedVersion: a.version }, /binary content/);
+      expect(await readFile(join(dir, "src", "a.txt"), "utf8")).toBe("one\ntwo\n");
+    });
+  }, 60_000);
+
+  test("refuses every way out of the workspace and into .git", async () => {
+    await withWorkspace(async ({ dir, outside, refused, call }) => {
+      const version = "0".repeat(64);
+      await refused("workspace.file.write", { path: "../outside/secret.txt", text: "x", expectedVersion: version }, /leaves the workspace root/);
+      await refused("workspace.file.write", { path: "escape-file", text: "x", expectedVersion: version }, /outside the workspace root/);
+      await refused("workspace.file.create", { path: "escape-dir/new.txt" }, /outside the workspace root/);
+      await refused("workspace.file.create", { path: join(outside, "abs.txt") }, /absolute paths/);
+      await refused("workspace.file.create", { path: "src/.git/x" }, /\.git/);
+      await refused("workspace.file.create", { path: "hooks-link/pre-commit" }, /\.git/);
+      await refused("workspace.file.rename", { path: "src/a.txt", to: "escape-dir/a.txt" }, /outside the workspace root/);
+      await refused("workspace.file.delete", { path: "escape-dir/secret.txt" }, /outside the workspace root/);
+      await refused("workspace.file.delete", { path: "" }, /file path is required/);
+      expect(await readdir(outside)).toEqual(["secret.txt"]);
+      expect(await readFile(join(outside, "secret.txt"), "utf8")).toBe("top secret");
+      // A link that leaves the root is itself a workspace entry: deleting it removes the link only.
+      await call("workspace.file.delete", { path: "escape-file" });
+      expect(await readFile(join(outside, "secret.txt"), "utf8")).toBe("top secret");
+      expect(await readdir(dir)).not.toContain("escape-file");
+    });
+  }, 60_000);
+
+  test("creates, renames and never clobbers", async () => {
+    await withWorkspace(async ({ dir, call, refused }) => {
+      await call("workspace.file.create", { path: "new folder", kind: "directory" });
+      await call("workspace.file.create", { path: "new folder/ñ.md" });
+      await refused("workspace.file.create", { path: "new folder/ñ.md" }, /already exists/);
+      await refused("workspace.file.rename", { path: "src/a.txt", to: "new folder/ñ.md" }, /already exists/);
+      await call("workspace.file.rename", { path: "src/a.txt", to: "new folder/a.txt" });
+      expect((await readdir(join(dir, "new folder"))).sort()).toEqual(["a.txt", "ñ.md"].sort());
+    });
+  }, 60_000);
+
+  test("delete goes to a private trash folder and can be undone, but not over a new file", async () => {
+    await withWorkspace(async ({ dir, home, call, refused, read }) => {
+      const before = await read("src/a.txt");
+      await writeFile(join(dir, "src", "a.txt"), "newer\n");
+      await refused("workspace.file.delete", { path: "src/a.txt", expectedVersion: before.version }, /was not deleted/);
+      const { trashId } = await call<{ trashId: string }>("workspace.file.delete", { path: "src" });
+      expect(await readdir(dir)).not.toContain("src");
+      expect((await stat(join(home, "trash"))).mode & 0o077).toBe(0);
+      await writeFile(join(dir, "src"), "in the way");
+      await refused("workspace.file.restore", { trashId }, /exists again/);
+      await rm(join(dir, "src"));
+      await call("workspace.file.restore", { trashId });
+      expect(await readFile(join(dir, "src", "a.txt"), "utf8")).toBe("newer\n");
+      await refused("workspace.file.restore", { trashId }, /unknown trash entry/);
+      await refused("workspace.file.restore", { trashId: "../.." }, /unknown trash entry/);
+    });
+  }, 60_000);
+
+  test("a workspace around the application's own folder cannot be selected, so no change reaches it", async () => {
+    await withTempHome(async (parent) => {
+      const home = join(parent, "app-home");
+      await mkdir(home);
+      const { app, client } = await bootApp(home);
+      try {
+        await expect(inv(client, "workspace.select", { path: parent })).rejects.toThrow(/overlaps the app data home/);
+      } finally {
+        await client.close();
+        await app.stop();
+      }
+    });
+  }, 60_000);
+
+  test("an agent and the system actor are refused every change", async () => {
+    await withWorkspace(async ({ app, dir, workspaceId }) => {
+      const agent = { actor: { id: "agent:expert", kind: "agent" as const }, tenant: LOCAL_OPERATOR.tenant };
+      const inputs: Record<string, object> = {
+        "workspace.file.write": { path: "src/a.txt", text: "x", expectedVersion: "v" },
+        "workspace.file.create": { path: "agent.txt" },
+        "workspace.file.rename": { path: "src/a.txt", to: "b.txt" },
+        "workspace.file.delete": { path: "src/a.txt" },
+        "workspace.file.restore": { trashId: crypto.randomUUID() },
+        "workspace.files.search": { mode: "name", query: "a" },
+      };
+      for (const caller of [agent, SYSTEM]) {
+        for (const [capability, input] of Object.entries(inputs)) {
+          const error = await app.runtime.service.invoke(caller, { capability, input: { workspaceId, ...input } } as never).then(() => undefined, (e: unknown) => e as Error);
+          expect(error?.message ?? `${capability} was allowed for ${caller.actor.kind}`).toMatch(/denied|not allowed|may not|only a direct|no policy/i);
+        }
+      }
+      expect((await readdir(dir)).sort()).not.toContain("agent.txt");
+      expect(await readFile(join(dir, "src", "a.txt"), "utf8")).toBe("one\ntwo\n");
+    });
+  }, 60_000);
+});

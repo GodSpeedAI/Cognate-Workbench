@@ -119,6 +119,8 @@ import { agentCognitiveAgent } from "./agents/agentCognitive.ts";
 import type { MediatorSpec } from "./cognitive/mediation.ts";
 import { workspaceSelectComponent } from "./capabilities/workspaceSelect.ts";
 import { workspaceFilesComponent } from "./capabilities/workspaceFiles.ts";
+import { FILE_EDIT_CAPABILITIES, workspaceFileEditsComponent } from "./capabilities/workspaceFileEdits.ts";
+import { workspaceSearchComponent } from "./capabilities/workspaceSearch.ts";
 import { workspaceDirectorySuggestComponent } from "./capabilities/workspaceDirectorySuggest.ts";
 import { workspacePathComponent } from "./capabilities/workspacePath.ts";
 import { toolCapabilitiesComponent } from "./capabilities/tools.ts";
@@ -531,6 +533,8 @@ const GRANTED_CAPABILITIES = [
   "workspace.directory.suggest",
   "workspace.files.list",
   "workspace.file.read",
+  "workspace.files.search",
+  ...FILE_EDIT_CAPABILITIES,
   // J-CHECKOUT (PandaCode worktree affordance): task-scoped Git checkouts. The mutating
   // capabilities are operator-only inside the component; `task.checkout.resolve` is the read the
   // agent loop needs as a recorded step, so it is granted to the system actor as well.
@@ -620,6 +624,7 @@ export function buildPolicy(): Policy {
     "assignment.view", "assignment.interrupt", "assignment.resume", "assignment.spend",
     "plugin.install", "plugin.uninstall", "config.file.apply",
     "workspace.rename", "workspace.delete",
+    "workspace.files.search", ...FILE_EDIT_CAPABILITIES,
     "workspace.settlement.current", "workspace.settlement.preflight", "workspace.settlement.cutover", "workspace.settlement.pause",
     "git.checkout.attach", "git.checkout.merge", "git.checkout.remove", "git.checkout.recreate",
     "session.harness.bind",
@@ -1442,6 +1447,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   // The execution posture wraps the registry first, so every `local`-kind provider — the base
   // world and any directory-copy fork registered later — is effect-refused under "contained".
   const executionWorlds = aggregateContainedRegistry(postureRegistry(createExecutionWorldRegistry([localExecutionWorld()]), executionPosture), { getService, systemCaller: SYSTEM_CALLER });
+  const workspaceSearch = workspaceSearchComponent({ registry: executionWorlds, getService, systemCaller: SYSTEM_CALLER, protectedHome: home, semanticRef: redRefs["workspace.files.search"] });
   // #215: host capture for contained providers' showings, threaded into both bubblewrap
   // provider constructions below as a host option (never config JSON).
   const showingSink = createShowingSink();
@@ -1681,6 +1687,8 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       harnessComponent({ getService, systemCaller: SYSTEM_CALLER, registry: executionWorlds, detector: harnessDetector, host: harnessHost, governanceActive: Boolean(externalAuthority), semanticRefs: harnessRefs }),
       taskCheckoutComponent({ getService, systemCaller: SYSTEM_CALLER, registry: executionWorlds, semanticRefs: checkoutRefs }),
       workspaceFilesComponent({ registry: executionWorlds, getService, systemCaller: SYSTEM_CALLER, protectedHome: home, listSemanticRef: redRefs["workspace.files.list"], readSemanticRef: redRefs["workspace.file.read"] }),
+      workspaceSearch,
+      workspaceFileEditsComponent({ registry: executionWorlds, getService, systemCaller: SYSTEM_CALLER, protectedHome: home, trashDir: join(home, "trash"), semanticRefs: redRefs, onChange: workspaceSearch.invalidate }),
       workspaceDirectorySuggestComponent({ registry: executionWorlds, protectedHome: home, semanticRef: redRefs["workspace.directory.suggest"] }),
       workspacePathComponent(getService, toolBindings.workspacePath.semanticRef),
       toolCapabilitiesComponent(toolBindings.toolRead.semanticRef),
@@ -2218,7 +2226,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   // component's layout-only sheet (the server concatenates; components never import CSS).
   const WORKBENCH_CSS = ["base", "contract", "tasks", "review", "skills", "workflow", "automation", "cockpit"];
   const cssParts: string[] = [];
-  for (const file of [appCssPath, xtermCssPath, ...WORKBENCH_CSS.map((n) => resourcePath("src", "ui", "workbench", `${n}.css`)), resourcePath("src", "ui", "experts", "experts.css"), resourcePath("src", "ui", "inspector", "inspector.css")]) {
+  for (const file of [appCssPath, xtermCssPath, ...WORKBENCH_CSS.map((n) => resourcePath("src", "ui", "workbench", `${n}.css`)), resourcePath("src", "ui", "experts", "experts.css"), resourcePath("src", "ui", "inspector", "inspector.css"), resourcePath("src", "ui", "composer", "composer.css")]) {
     if (existsSync(file)) cssParts.push(await Bun.file(file).text());
   }
   const appCss = FONT_CSS + cobaltCss + compositionCss + explorerCss + cssParts.join("\n");
