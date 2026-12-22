@@ -85,6 +85,15 @@ describe("J-WS-files-find", () => {
     });
   }
 
+  test("a regular expression outside Git shows the place it matched, also far into a line", async () => {
+    await withRepo(false, async ({ dir, grep }) => {
+      await writeFile(join(dir, "far.txt"), `${"x".repeat(400)}needle77\n`);
+      const hit = (await grep("needle\\d{2}$", { regex: true })).matches.find((m) => m.path === "far.txt")!;
+      expect(hit.column).toBe(401);
+      expect(hit.text).toContain("needle77");
+    });
+  });
+
   // The pattern backtracks for seconds and ripgrep does not take it, so it runs in JavaScript.
   test("a slow regular expression does not stop the server answering", async () => {
     await withRepo(false, async ({ dir, grep, find }) => {

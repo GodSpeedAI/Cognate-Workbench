@@ -11,7 +11,7 @@ import * as nodePath from "node:path";
 import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import { fuzzyScore } from "../fuzzy.ts";
 import { operatorOnly } from "../workbench/operatorGuard.ts";
-import { MatchTimeout, lineMatcher } from "./lineMatcher.ts";
+import { type LineMatch, MatcherClosed, MatchTimeout, lineMatcher } from "./lineMatcher.ts";
 import { WORKSPACE_TRASH, absolute, readable, scopeFor, underOrEqual, type Scope, type ScopeOptions } from "./workspaceScope.ts";
 
 const CAPABILITY = "workspace.files.search";
@@ -243,23 +243,22 @@ export function workspaceSearchComponent(options: ScopeOptions & { readonly sema
     // A newer search ends this one's matcher at once instead of leaving it to its time limit.
     const stop = () => matcher?.close();
     signal.addEventListener("abort", stop);
-    const replaced = new Promise<readonly number[]>((resolve) => signal.addEventListener("abort", () => resolve([]), { once: true }));
-    const unlessReplaced = (found: Promise<readonly number[]>) => Promise.race([found, replaced]);
     /** Match the lines gathered so far; false when there is no room or time for more. */
     const flush = async (): Promise<boolean> => {
-      let found: readonly number[];
+      let found: readonly LineMatch[];
       try {
-        found = matcher ? await unlessReplaced(matcher.match(lines, deadline)) : lines.flatMap((line, index) => (pattern.test(line) ? [index] : []));
+        found = matcher ? await matcher.match(lines, deadline) : lines.flatMap((line, index) => {
+          const match = pattern.exec(line);
+          return match ? [{ index, column: match.index + 1 }] : [];
+        });
       } catch (error) {
-        if (!(error instanceof MatchTimeout)) throw error;
+        if (!(error instanceof MatchTimeout || error instanceof MatcherClosed)) throw error;
         truncated = true;
         return false;
       }
-      for (const index of found) {
+      for (const { index, column } of found) {
         if (matches.length >= limit) { truncated = true; return false; }
         const text = lines[index]!;
-        // Where in the line a regular expression matched is not known without running it here.
-        const column = matcher ? 1 : pattern.exec(text)!.index + 1;
         matches.push({ ...origins[index]!, column, text: excerpt(text, column) });
       }
       lines = [];
