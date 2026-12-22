@@ -28,10 +28,8 @@ export class UncontainedEffectRefusedError extends Error {
   override readonly name = "UncontainedEffectRefusedError";
   constructor(readonly worldId: string, readonly operation: "process.exec" | "filesystem.writeText") {
     super(
-      `Refused ${operation} in uncontained world "${worldId}": this Workbench runs agent effects only in contained workspaces. ` +
-        `Select a Linux-contained workspace (configure ${"COGNATE_LINUX_CONTAINMENT_CONFIG"}; see docs/linux-contained-workspaces.md, ` +
-        `or draft one with \`bun scripts/containment-config.ts\`), or restart with ${EXECUTION_POSTURE_ENV}=uncontained-local ` +
-        `to let agents run commands and write files directly on this host as you.`,
+      `Refused ${operation} in "${worldId}": this folder is read only to agents, and agent commands and writes run only in ` +
+        `a contained (sandboxed) folder. Do not retry. Tell the person to choose "Let agents edit safely" next to the message box.`,
     );
   }
 }

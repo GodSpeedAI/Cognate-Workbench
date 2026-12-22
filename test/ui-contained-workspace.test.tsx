@@ -33,7 +33,7 @@ afterAll(async () => {
 });
 
 describe("contained workspace picker", () => {
-  test("contained posture preselects Linux child containment once the host reports it available", async () => {
+  test("contained posture preselects the sandbox once the host reports it available", async () => {
     const calls: Array<[string, unknown]> = [];
     const invoke = async (capability: string, input: unknown) => {
       calls.push([capability, input]);
@@ -43,15 +43,15 @@ describe("contained workspace picker", () => {
     };
     const ui = render(<LocalWorkspaceForm invoke={invoke} onClose={() => {}} />);
 
-    await waitFor(() => expect((ui.getByLabelText("Linux child containment") as HTMLInputElement).checked).toBe(true));
+    await waitFor(() => expect((ui.getByLabelText("Run commands and edit files, inside a sandbox") as HTMLInputElement).checked).toBe(true));
     expect(calls).toContainEqual(["execution.containment.inspect", {}]);
-    const local = ui.getByLabelText("Local · read-only to agents — commands and writes need a contained workspace") as HTMLInputElement;
+    const local = ui.getByLabelText("Read only for agents") as HTMLInputElement;
     expect(local.checked).toBe(false);
 
     // The operator's explicit choice wins and is not overridden.
     await act(async () => { fireEvent.click(local); });
     expect(local.checked).toBe(true);
-    expect((ui.getByLabelText("Linux child containment") as HTMLInputElement).checked).toBe(false);
+    expect((ui.getByLabelText("Run commands and edit files, inside a sandbox") as HTMLInputElement).checked).toBe(false);
   });
 
   test("uncontained-local posture keeps local preselected, says so plainly, and selects through workspace.select", async () => {
@@ -64,7 +64,7 @@ describe("contained workspace picker", () => {
     };
     const ui = render(<LocalWorkspaceForm invoke={invoke} onClose={() => {}} />);
 
-    await waitFor(() => expect(ui.getByLabelText("Linux child containment").hasAttribute("disabled")).toBe(false));
+    await waitFor(() => expect(ui.getByLabelText("Run commands and edit files, inside a sandbox").hasAttribute("disabled")).toBe(false));
     const local = ui.getByLabelText("Local · uncontained — agents run commands and write files on this computer as you") as HTMLInputElement;
     expect(local.checked).toBe(true);
 
@@ -73,14 +73,14 @@ describe("contained workspace picker", () => {
     expect(calls.some(([capability]) => capability === "workspace.contained.select")).toBe(false);
   });
 
-  test("without host containment the picker stays on local, labelled read-only to agents", async () => {
+  test("without host containment the picker stays on local, labelled read only for agents", async () => {
     const invoke = async (capability: string) => capability === "execution.containment.inspect"
       ? { executionPosture: "contained", configured: false, platformSupported: true, reason: "Host containment setup is missing." }
       : {};
     const ui = render(<LocalWorkspaceForm invoke={invoke} onClose={() => {}} />);
 
-    await waitFor(() => expect((ui.getByLabelText("Linux child containment") as HTMLInputElement).disabled).toBe(true));
-    expect((ui.getByLabelText("Local · read-only to agents — commands and writes need a contained workspace") as HTMLInputElement).checked).toBe(true);
+    await waitFor(() => expect((ui.getByLabelText("Run commands and edit files, inside a sandbox") as HTMLInputElement).disabled).toBe(true));
+    expect((ui.getByLabelText("Read only for agents") as HTMLInputElement).checked).toBe(true);
   });
 
   test("shows safe availability facts and disables containment with the host reason", async () => {
@@ -89,10 +89,10 @@ describe("contained workspace picker", () => {
       : {};
     const ui = render(<LocalWorkspaceForm invoke={invoke} onClose={() => {}} />);
 
-    await waitFor(() => expect((ui.getByLabelText("Linux child containment") as HTMLInputElement).disabled).toBe(true));
-    // Plain words in the form; the host's own reason stays available on hover.
-    expect(ui.getByRole("status").textContent).toContain("Contained mode isn't set up on this computer.");
-    expect(ui.getByLabelText("Linux child containment").closest("label")?.getAttribute("title")).toBe("Host containment setup is missing.");
+    await waitFor(() => expect((ui.getByLabelText("Run commands and edit files, inside a sandbox") as HTMLInputElement).disabled).toBe(true));
+    // Plain words in the form, with the way to set it up.
+    expect(ui.getByRole("status").textContent).toContain("Sandboxed editing isn't set up on this computer yet.");
+    expect(ui.getByRole("button", { name: "Let agents edit safely" })).toBeTruthy();
   });
 
   test("uses only the path-only contained capability and never falls back on preflight failure", async () => {
@@ -116,10 +116,10 @@ describe("contained workspace picker", () => {
       : {};
     const ui = render(<LocalWorkspaceForm invoke={invoke} onClose={() => {}} />);
 
-    await waitFor(() => expect(ui.getByRole("status").textContent).toContain("preflighted when opened"));
-    expect(ui.getByRole("status").textContent).toContain("network access is denied");
-    expect(ui.getByRole("status").textContent).toContain("Wall-time limit: 30 seconds; output limit: 1.0 MiB.");
-    expect(ui.getByRole("status").textContent).toContain("Workbench host application is not isolated");
+    await waitFor(() => expect(ui.getByRole("status").textContent).toContain("checked when you open the folder"));
+    expect(ui.getByRole("status").textContent).toContain("no network");
+    expect(ui.getByRole("status").textContent).toContain("stopped after 30 seconds or 1.0 MiB");
+    expect(ui.getByRole("status").textContent).toContain("Workbench app itself is not sandboxed");
   });
 
   test("never names where commands run before the list of worlds has said so", () => {

@@ -647,14 +647,14 @@ Instance j_rw_select_world of "CanonicalJourney" {
 
 Instance j_rw_contained_workspace of "CanonicalJourney" {
     actor: "Human operator",
-    capabilities: "execution.containment.inspect, workspace.contained.select, workspace.path, filesystem.readText, filesystem.writeText, process.exec",
+    capabilities: "execution.containment.inspect, containment.measure, containment.attest, workspace.contained.select, workspace.path, filesystem.readText, filesystem.writeText, process.exec",
     evidence_class: "observed",
     initiating_condition: "The human wants a new workspace whose tool processes and filesystem operations use Linux namespace containment",
     journey_id: "J-RW-contained-workspace",
-    precondition: "Host-owned configuration attests a patched Bubblewrap binary, exact SHA-256 and approved runtime directories; Linux namespaces and a dedicated canonical workspace root pass real provider preflight",
+    precondition: "Host-owned configuration, or the operator attesting the measured binary in the app (recorded, and written owner-only to the data home), names a patched Bubblewrap binary, exact SHA-256 and approved runtime directories; a present policy never changes in a running server; Linux namespaces and a dedicated canonical workspace root pass real provider preflight",
     purpose: "Create an explicitly contained workspace through Cognate execution-world ports without changing existing sessions or accepting binary trust assertions from an agent or browser",
     settlement: "A durable workspace references its own contained execution world; ordinary read/edit/Bash/run_code route through that provider; host sibling paths and network access are denied; restart restores the same boundary or marks it unavailable without local fallback",
-    steps: "human inspects host containment configuration and limits -> explicitly selects a dedicated root for a new contained workspace -> mutation rejects agent invocation and canonicalizes the root -> native provider verifies binary and launches real namespace preflight -> typed configuration events record world and workspace -> existing tools use provider-owned root -> visible status and actual receipts establish the selected boundary",
+    steps: "human inspects host containment configuration and limits -> when none, sees the measured binary and attests the exact digest shown (refused to agents and to a digest that no longer matches) -> explicitly selects a dedicated root for a new contained workspace -> mutation rejects agent invocation and canonicalizes the root -> native provider verifies binary and launches real namespace preflight -> typed configuration events record world and workspace -> existing tools use provider-owned root -> visible status and actual receipts establish the selected boundary",
     variants: "missing configuration, unsupported platform, changed binary or failed namespaces leave no new selectable workspace; restart without approved configuration preserves unavailable identity and denies work; a local uncontained twin remains distinct; Linux child containment does not authenticate users or isolate the host application — aggregate CPU/process ceilings and kernel per-execution caps over contained work are their own journey (J-RW-AGGREGATE-CONTAINMENT); failed or ambiguous external effects still require native reconciliation"
 }
 

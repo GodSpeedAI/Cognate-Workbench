@@ -6,36 +6,64 @@ connected remote workspaces. This is the **execution posture**, set per server b
 
 | Posture | Agent commands and writes in a **local** workspace | How to get it |
 |---|---|---|
-| `contained` (default) | refused with an actionable error; reading and listing still work | nothing to set |
+| `contained` (default) | refused; the folder shows as Read only, with the way into the sandbox | nothing to set |
 | `uncontained-local` | run on this computer as the operator; path checks are not a sandbox | `COGNATE_EXECUTION_POSTURE=uncontained-local` |
 
 The guard sits on the execution-world registry, so it covers the base local world and every
 local-kind world registered later (cognitive directory-copy forks included). `/health` reports
-`execution.posture`, and the Add Workspace dialog labels the local option by posture.
+`execution.posture`, and the folder pickers label the choices by posture. A connected external
+CLI agent runs on this computer under its own rules, whatever this table says.
 
 Containment itself is still an explicit choice for each workspace, made by selecting a Linux
 contained workspace below.
 
-## Draft a host config
+## Set it up in the app
 
-`bun scripts/containment-config.ts --bwrap /path/to/bwrap --source "<where it was built from>"`
-measures the binary (path, SHA-256, reported version, package origin) and checks for the
-CVE-2026-87766 fix (bubblewrap >= 0.12.0, or a distro build whose changelog applies the fix and has
-not dropped it). It refuses a binary known to be unpatched — Ubuntu's `0.11.1-1ubuntu0.3` dropped
-its fix. It writes `operatorVerified: true` only with `--attest`, which records that you reviewed
-the binary; `--out containment.json` writes the file. The script never vouches for a binary by
-itself.
+1. Install bubblewrap 0.12.0 or newer (or a distro build that applies the CVE-2026-87766 fix).
+2. Open a folder. While nothing is set up it is **Read only**; choose **Let agents edit safely**
+   next to the message box.
+3. The dialog shows the program Workbench found (path, version, source, SHA-256). Confirm
+   "I installed this program and trust it". The folder moves into the sandbox and keeps its
+   conversations. No restart is needed.
 
-## Configure the host
+Workbench looks only in `/usr/bin`, `/usr/local/bin` and `~/.local/bin` (never `PATH`), and never
+runs a program that sits inside a folder agents can use. When the program is missing, too old, had
+its fix dropped, or user namespaces are blocked, the dialog shows the commands for this Linux
+distribution; run them yourself and choose **Check again**. See
+[the fixture provenance record](bubblewrap-fixture-provenance.md) for a source build.
 
-Containment requires host-owned Bubblewrap configuration. The browser and agents can provide a
-workspace path, but cannot provide the executable, provenance, or runtime mounts. Set
-`COGNATE_LINUX_CONTAINMENT_CONFIG` to a host-owned JSON file before starting Workbench, or pass the
-equivalent `containmentConfig` through the server options in a controlled host integration.
-Restrict writes to this file to the operator. It contains paths and assertions, not credentials.
+Trusting is `containment.attest`: only the operator, directly, may call it. It measures again,
+refuses if anything differs from what was shown, records a `containment.attested` event (who, what,
+when) and writes `containment.json` in the data home with mode 0600. No contained folder may contain
+the data home, so a sandboxed agent cannot read or change it. A running server takes the settings
+once; to change them, restart and trust again.
 
-Use this shape as a template and replace every placeholder with values reviewed for the actual
-binary and host. The template is not evidence that any binary is patched or trusted.
+At every start and before every command the program's digest is checked. If it changed, agents can
+neither run nor edit until it is trusted again (after a restart if the server was already using it).
+There is no fallback to running on this computer. `cognate-workbench doctor` reports the same state.
+
+macOS and Windows have no Linux sandbox. On Windows, run Workbench inside WSL or add a WSL
+distribution as a place to work; on macOS, add a Linux computer over SSH.
+
+## Inside the sandbox
+
+| Works | Does not |
+|---|---|
+| the folder's own files, including `node_modules` | any network (no installs or downloads) |
+| the system's programs in `/usr/bin`: `git`, `python3`, a system `node`/`npm`/`cargo` | tools installed in your home folder (nvm, mise, rustup, pyenv) |
+| Bun (the one running Workbench), `bun test`, `bun run` | your git identity and other dotfiles (`HOME` is empty) |
+
+Run installs in your own terminal, then let the agent work on the result. A command that fails for
+one of these reasons says so in its output. Mounting tool folders from your home directory is not
+possible: the execution provider (`@godspeedai/cognate-execution`) mounts only public system
+directories.
+
+## A host policy file
+
+A fixed host (CI, managed installs) can set `COGNATE_LINUX_CONTAINMENT_CONFIG` to a file the
+operator owns; it takes precedence over the app's settings and cannot be changed from the app.
+`bun scripts/containment-config.ts [--bwrap <path>] [--source "<where it was built>"] --attest --out containment.json`
+writes one.
 
 ```json
 {
@@ -47,36 +75,23 @@ binary and host. The template is not evidence that any binary is patched or trus
     "source": "<reviewed source and build provenance>",
     "patchedCve202687766": true
   },
-  "runtimeRoots": ["/usr/bin", "/usr/lib", "/lib", "/lib64"],
+  "runtimeRoots": ["/usr/bin", "/usr/lib", "/bin", "/lib", "/lib64"],
   "bunExecutable": "/absolute/path/to/bun",
-  "timeoutMs": 30000,
+  "timeoutMs": 120000,
   "maxOutputBytes": 1048576
 }
 ```
 
-The host validates the fields and permits only explicit public runtime directories from
-`/usr/bin`, `/usr/lib`, `/usr/lib64`, `/bin`, `/lib`, and `/lib64`. Use only directories that exist
-on the host and that you have reviewed. The default timeout is 30 seconds and the default combined
-stdout/stderr limit is 1 MiB. Supported limits are 1–300,000 ms and 1 KiB–16 MiB. Neither limit is
-a CPU, memory, process-count, or disk quota.
+The host permits only the public directories `/usr/bin`, `/usr/lib`, `/usr/lib64`, `/bin`, `/lib`
+and `/lib64`. Limits are 1–300,000 ms and 1 KiB–16 MiB; neither is a CPU, memory, process-count or
+disk quota. The provenance fields are the operator's assertions; a matching hash alone does not
+prove a binary carries a fix. Keep the launcher and Bun outside every workspace.
 
-The host hashes the configured Bubblewrap executable before each launch and refuses a mismatch.
-The provenance fields remain operator assertions; a JSON file or matching hash alone does not
-prove that a binary contains a security fix. Review the actual binary, source, and build record.
-See [the fixture provenance record](bubblewrap-fixture-provenance.md) for the binary used in the
-current OS tests. Keep the launcher and optional Bun executable outside every selectable writable
-workspace. Workbench consumes published Cognate 0.6.1, whose native provider rejects trusted
-launcher/Bun executable paths inside the writable root. The actual Workbench adversarial test
-copies the correctly hashed launcher into that root and proves refusal before configuration events.
+## Open a folder
 
-## Select a contained workspace
-
-Open **Add workspace**, enter an existing dedicated directory, and explicitly choose **Linux child
-containment** before opening it. The dialog reports whether host configuration is present and
-Linux is supported; it also says that native preflight happens when you open the workspace. A
-successful preflight records the contained execution world and selects the workspace. If
-configuration, platform support, or preflight is unavailable, the choice is disabled or the error
-is shown. Selection never falls back to uncontained local execution.
+Once the computer is set up, **Add workspace** opens a folder sandboxed by default; **Read only for
+agents** is the other choice. A folder already open read only moves into the sandbox from the
+message box and keeps its conversations. Selection never falls back to uncontained execution.
 
 Workbench accepts only the selected directory as browser input. It resolves the directory to its
 canonical path, rejects `/`, and rejects a root that contains the protected Workbench home. The
@@ -95,7 +110,9 @@ workspace accordingly.
 The ordinary unit tests cover host-config validation, direct-human-only selection, restart refusal,
 and failure behavior. The opt-in Workbench integration test exercises real Linux namespace
 execution, workspace file access, sibling-file and loopback denial, restart, and changed-binary
-refusal. The browser test covers the explicit UI choice and a contained coding flow. These OS tests
+refusal. The browser tests cover the first run (from an empty data home to an agent edit, with the home
+folder, data home and network observed unreachable from outside: `test/E2E-sandbox-first-run.test.ts`)
+and the explicit UI choice. These OS tests
 need Linux namespace support, a reviewed host attestation, and the controlled PostgreSQL test
 fixture; they are not ordinary CI checks.
 

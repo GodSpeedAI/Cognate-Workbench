@@ -1,4 +1,6 @@
 import {CliModelPicker} from "./agents/CliModels.tsx";
+import { AccessProvider, AccessSlot, readOnlyState, useContainmentInspection, type ContainmentInspection } from "./containment/access.tsx";
+import { ExecutionChoice, useExecutionChoice } from "./containment/ExecutionChoice.tsx";
 import { bootToken } from "./bootToken.ts";
 import { prefixedPath } from "./publicBasePath.ts";
 import { CompositionWorkspace } from "@godspeedai/cognate-ui-astryx";
@@ -645,6 +647,8 @@ function workspaceErrorText(err: unknown): string {
 
 function WorkspaceChooser({ onConnectModel }: { readonly onConnectModel?: () => void }) {
   const client = useCognate();
+  const invoke = useWorkspaceInvoke();
+  const choice = useExecutionChoice(invoke);
   const [path, setPath] = useState("");
   const [error, setError] = useState<string | undefined>(undefined);
   const [busy, setBusy] = useState(false);
@@ -653,14 +657,14 @@ function WorkspaceChooser({ onConnectModel }: { readonly onConnectModel?: () => 
     setBusy(true);
     setError(undefined);
     try {
-      await chooseWorkspace(client, { path });
+      await selectWorkspaceForExecution(invoke, path, choice.mode, choice.inspection);
       setPath("");
     } catch (err) {
       setError(workspaceErrorText(err));
     } finally {
       setBusy(false);
     }
-  }, [client, path]);
+  }, [choice.inspection, choice.mode, invoke, path]);
 
   return (
     <div className="workspace-chooser">
@@ -678,12 +682,13 @@ function WorkspaceChooser({ onConnectModel }: { readonly onConnectModel?: () => 
           placeholder="/path/to/project"
           value={path}
           onChange={setPath}
-          invoke={(capability, input) => client.invoke(capability, input as never) as unknown as Promise<unknown>}
+          invoke={invoke}
           onSubmit={() => {
             if (path.trim() && !busy) void submit();
           }}
           hint="Type a folder path — matching folders appear as you type."
         />
+        <ExecutionChoice invoke={invoke} choice={choice} />
         <button type="button" disabled={busy || path.trim().length === 0} onClick={submit}>
           Choose workspace
         </button>
@@ -2750,13 +2755,15 @@ export function Composer({
         </div>
       )}
       <div className="composer-toolbar">
-        <MenuSelect
-          ariaLabel={`Access mode, current: ${PERMISSION_LABELS[accessMode]}`}
-          value={accessMode}
-          disabled={disabled}
-          options={PERMISSION_MODES.map((m) => ({ value: m, label: PERMISSION_LABELS[m] }))}
-          onPick={onAccessModeChange}
-        />
+        <AccessSlot>
+          <MenuSelect
+            ariaLabel={`Access mode, current: ${PERMISSION_LABELS[accessMode]}`}
+            value={accessMode}
+            disabled={disabled}
+            options={PERMISSION_MODES.map((m) => ({ value: m, label: PERMISSION_LABELS[m] }))}
+            onPick={onAccessModeChange}
+          />
+        </AccessSlot>
         {planMode && (
           <button type="button" className="plan-mode-toggle" aria-label="Plan mode on, press to turn off" onClick={onTogglePlanMode}>
             Plan
@@ -2994,14 +3001,6 @@ function MessageBubble({
  *  flow the no-workspace chooser uses, opened from the sidebar header's "Add workspace" button or
  *  the hero menu's "Add workspace…". (The reference's full directory-browser dialog is out of scope
  *  this pass — docs/known-gaps.md.) */
-type ContainmentInspection = {
-  readonly executionPosture?: "contained" | "uncontained-local";
-  readonly configured: boolean;
-  readonly platformSupported: boolean;
-  readonly reason?: string;
-  readonly limits?: { readonly timeoutMs: number; readonly maxOutputBytes: number };
-};
-
 type WorkspaceInvoke = (capability: string, input: unknown) => Promise<unknown>;
 
 export async function selectWorkspaceForExecution(
@@ -3020,9 +3019,8 @@ export async function selectWorkspaceForExecution(
   await invoke("workspace.select", { path });
 }
 
-/** The local workspace picker. Under the default contained posture it preselects Linux child
- *  containment once the host reports it available (until the operator picks a mode); under the
- *  explicit uncontained-local posture, or without host support, it stays on local. */
+/** The local workspace picker. A folder is opened sandboxed once this computer is ready for it, and read only until
+ *  then; under the explicit uncontained-local posture it stays local. */
 export function LocalWorkspaceForm({
   invoke,
   onClose,
@@ -3031,41 +3029,10 @@ export function LocalWorkspaceForm({
   readonly onClose: () => void;
 }) {
   const [path, setPath] = useState("");
-  const [mode, setModeState] = useState<"local" | "contained">("local");
-  const [modeChosen, setModeChosen] = useState(false);
-  const setMode = useCallback((next: "local" | "contained") => {
-    setModeChosen(true);
-    setModeState(next);
-  }, []);
-  const [inspection, setInspection] = useState<ContainmentInspection | undefined>();
-  const [inspectionError, setInspectionError] = useState<string | undefined>();
+  const choice = useExecutionChoice(invoke);
+  const { mode, inspection } = choice;
   const [error, setError] = useState<string | undefined>(undefined);
   const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    void invoke("execution.containment.inspect", {}).then((result) => {
-      if (active) setInspection(result as ContainmentInspection);
-    }).catch((err: unknown) => {
-      if (active) setInspectionError(err instanceof Error ? err.message : String(err));
-    });
-    return () => { active = false; };
-  }, [invoke]);
-
-  const containmentAvailable = inspection?.configured === true && inspection.platformSupported === true;
-  useEffect(() => {
-    if (!modeChosen && containmentAvailable && inspection?.executionPosture !== "uncontained-local") {
-      setModeState("contained");
-    }
-  }, [containmentAvailable, inspection?.executionPosture, modeChosen]);
-  // Plain words first: the host's own reason is for logs, not for this form.
-  const containmentReason = inspectionError ??
-    (inspection?.platformSupported === false ? "Contained mode needs Linux, so it isn't available on this computer." :
-      inspection?.configured === false ? "Contained mode isn't set up on this computer. Choose Local to open the folder." :
-        inspection?.reason ?? "Checking host support…");
-  const containmentLimits = inspection?.limits
-    ? ` Wall-time limit: ${Math.ceil(inspection.limits.timeoutMs / 1000)} seconds; output limit: ${(inspection.limits.maxOutputBytes / (1024 * 1024)).toFixed(1)} MiB.`
-    : "";
 
   const submit = useCallback(async () => {
     setBusy(true);
@@ -3097,32 +3064,7 @@ export function LocalWorkspaceForm({
         }}
         hint="This computer — start typing a folder path to see matches."
       />
-      <fieldset className="workspace-execution-choice">
-        <legend>Execution mode</legend>
-        <label>
-          <input type="radio" name="workspace-execution-mode" value="local" checked={mode === "local"} onChange={() => setMode("local")} />
-          {inspection?.executionPosture === "uncontained-local"
-            ? "Local · uncontained — agents run commands and write files on this computer as you"
-            : "Local · read-only to agents — commands and writes need a contained workspace"}
-        </label>
-        <label title={containmentAvailable ? undefined : (inspection?.reason ?? containmentReason)}>
-          <input
-            type="radio"
-            name="workspace-execution-mode"
-            value="contained"
-            checked={mode === "contained"}
-            disabled={!containmentAvailable}
-            aria-describedby="workspace-containment-status"
-            onChange={() => setMode("contained")}
-          />
-          Linux child containment
-        </label>
-        <p id="workspace-containment-status" className="settings-description" role="status" aria-live="polite">
-          {containmentAvailable ?
-            `Host configured. The workspace is preflighted when opened; child process network access is denied.${containmentLimits} The Workbench host application is not isolated.` :
-              containmentReason}
-        </p>
-      </fieldset>
+      <ExecutionChoice invoke={invoke} choice={choice} />
       {error && (
         <p role="alert" className="form-error">
           {error}
@@ -3140,17 +3082,22 @@ export function LocalWorkspaceForm({
   );
 }
 
-function AddWorkspaceDialog({ onClose }: { readonly onClose: () => void }) {
+/** Capability calls for the folder pickers: opening a folder also takes the person to it. */
+function useWorkspaceInvoke(): WorkspaceInvoke {
   const client = useCognate();
-  const [place, setPlace] = useState<"local" | "ssh" | "wsl">("local");
-  const dialogRef = useRef<HTMLDivElement>(null);
-  useModalFocus(dialogRef, onClose);
-  const invoke = useCallback<WorkspaceInvoke>(
+  return useCallback<WorkspaceInvoke>(
     (capability, input) => capability === "workspace.select" || capability === "workspace.contained.select"
       ? chooseWorkspace(client, input as { path: string }, { capability })
       : client.invoke(capability, input as never) as unknown as Promise<unknown>,
     [client],
   );
+}
+
+function AddWorkspaceDialog({ onClose }: { readonly onClose: () => void }) {
+  const [place, setPlace] = useState<"local" | "ssh" | "wsl">("local");
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useModalFocus(dialogRef, onClose);
+  const invoke = useWorkspaceInvoke();
   const places = [["local", "This computer"], ["ssh", "SSH"], ["wsl", "WSL"]] as const;
   return (
     <div className="modal-backdrop modal-backdrop-stacked">
@@ -4311,8 +4258,9 @@ function WorkbenchIcon() {
 }
 
 /** Short, never-truncated posture word for chips, plus the full statement for the tooltip. */
-export function workspacePosture(worldId: string | undefined, world: { readonly kind?: string; readonly label?: string } | undefined, root: string | undefined): { readonly short: string; readonly detail: string } {
+export function workspacePosture(worldId: string | undefined, world: { readonly kind?: string; readonly label?: string } | undefined, root: string | undefined, readOnly = false): { readonly short: string; readonly detail: string } {
   if (!worldId || worldId === "local") {
+    if (readOnly) return { short: "Read only", detail: `Agents can read ${root ?? "this folder"} but cannot run commands or change files there.` };
     return { short: "Local", detail: `Local · uncontained. Commands run directly on this computer with your user permissions${root ? ` in ${root}` : ""}.` };
   }
   const label = world?.label ?? worldId;
@@ -5618,6 +5566,13 @@ function AppShell() {
   } else {
     crumbs.push(viewLabel[currentView]);
   }
+  const appInvoke = useWorkspaceInvoke();
+  const { inspection: containment, refresh: refreshContainment } = useContainmentInspection(appInvoke);
+  useEffect(() => { refreshContainment(); }, [currentWorkspaceId, addWorkspaceOpen, refreshContainment]);
+  const readOnly = currentWorkspace
+    ? readOnlyState({ inspection: containment, external: Boolean(selectedCli), worldId: currentWorkspace.executionWorldId, folder: currentWorkspace.root })
+    : undefined;
+  // Read-only is said once, where the access mode would be.
   const postureOfCurrent = workspacePosture(currentWorkspace?.executionWorldId, currentWorkspace?.executionWorldId ? worlds.get(currentWorkspace.executionWorldId) : undefined, currentWorkspace?.root);
 
   // Selecting something to inspect opens the inspector on the matching tab instead of replacing it.
@@ -5774,7 +5729,7 @@ function AppShell() {
       {...(!showHero && boundRow?.context ? { context: boundRow.context } : {})}
       {...(showHero ? {} : { workspaceTitle: currentWorkspace?.title || currentWorkspace?.id || "" })}
       {...(!showHero && currentWorkspace?.root ? { workspaceRoot: currentWorkspace.root } : {})}
-      posture={postureOfCurrent}
+      {...(readOnly ? {} : { posture: postureOfCurrent })}
       {...(resolvedAttention.referent ? { referent: { ref: resolvedAttention.referent, level: resolvedAttention.level } } : {})}
       onClearFocus={() => setFocusSelection(undefined)}
     />
@@ -5810,6 +5765,7 @@ function AppShell() {
   );
 
   return (
+    <AccessProvider state={readOnly} invoke={appInvoke} onProtect={(folder) => appInvoke("workspace.contained.select", { path: folder }).then(() => undefined)} onChanged={refreshContainment}>
     <div className="app-shell" data-theme={theme}>
       {isMobile && !collapsed && <div className="drawer-scrim" onClick={() => setCollapsed(true)} aria-hidden="true" />}
       <aside
@@ -6126,7 +6082,7 @@ function AppShell() {
                         <FolderIcon aria-hidden="true" />
                         {group.title}
                         {(() => {
-                          const posture = workspacePosture(group.executionWorldId, group.executionWorldId ? worlds.get(group.executionWorldId) : undefined, group.root);
+                          const posture = workspacePosture(group.executionWorldId, group.executionWorldId ? worlds.get(group.executionWorldId) : undefined, group.root, containment?.executionPosture !== "uncontained-local");
                           return (
                             <span className="workspace-world-badge" title={posture.detail}>
                               {posture.short}
@@ -6572,6 +6528,7 @@ function AppShell() {
       {renameFor && <RenameWorkspaceDialog workspace={renameFor} onClose={() => setRenameFor(undefined)} />}
       {renameSessionFor && <RenameSessionDialog session={renameSessionFor} onClose={() => setRenameSessionFor(undefined)} />}
     </div>
+    </AccessProvider>
   );
 }
 

@@ -235,14 +235,16 @@ export function executionWorldBindings(domain: Domain): readonly CapabilityBindi
     { semanticId: domain.semanticId("WorldConnection"), capability: { id: "execution.world.probe", version: "1.0.0" } },
     { semanticId: domain.semanticId("WorldConnection"), capability: { id: "execution.world.check", version: "1.0.0" } },
     { semanticId: domain.semanticId("WorldConnection"), capability: { id: "execution.containment.inspect", version: "1.0.0" } },
+    { semanticId: domain.semanticId("WorldConnection"), capability: { id: "containment.measure", version: "1.0.0" } },
+    { semanticId: domain.semanticId("WorldConnection"), capability: { id: "containment.attest", version: "1.0.0" } },
   ];
 }
 
 export function bindExecutionWorlds(domain: Domain) {
   const contracts = bindCapabilities(domain.projection, executionWorldBindings(domain));
-  if (contracts.length !== 7) throw new Error(`domain: expected 7 bound contracts, got ${contracts.length}`);
-  const [family, connect, contained, disconnect, probe, check, containmentInspect] = contracts as [(typeof contracts)[number], (typeof contracts)[number], (typeof contracts)[number], (typeof contracts)[number], (typeof contracts)[number], (typeof contracts)[number], (typeof contracts)[number]];
-  return { family: family.semanticRef, connect: connect.semanticRef, contained: contained.semanticRef, disconnect: disconnect.semanticRef, probe: probe.semanticRef, check: check.semanticRef, containmentInspect: containmentInspect.semanticRef };
+  if (contracts.length !== 9) throw new Error(`domain: expected 9 bound contracts, got ${contracts.length}`);
+  const [family, connect, contained, disconnect, probe, check, containmentInspect, containmentMeasure, containmentAttest] = contracts as [(typeof contracts)[number], (typeof contracts)[number], (typeof contracts)[number], (typeof contracts)[number], (typeof contracts)[number], (typeof contracts)[number], (typeof contracts)[number], (typeof contracts)[number], (typeof contracts)[number]];
+  return { family: family.semanticRef, connect: connect.semanticRef, contained: contained.semanticRef, disconnect: disconnect.semanticRef, probe: probe.semanticRef, check: check.semanticRef, containmentInspect: containmentInspect.semanticRef, containmentMeasure: containmentMeasure.semanticRef, containmentAttest: containmentAttest.semanticRef };
 }
 
 /**

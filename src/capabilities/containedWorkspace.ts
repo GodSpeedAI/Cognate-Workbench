@@ -10,7 +10,7 @@ import type { Component, HandlerContext, SemanticRef } from "@godspeedai/cognate
 import type { Caller, RunView, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { AGENT_CONFIG } from "../agents/agentConfig.ts";
 import { containedWorldId } from "./executionWorlds.ts";
-import { workspaceIdFor } from "./workspaceSelect.ts";
+import { workspaceForRoot, workspaceIdFor } from "./workspaceSelect.ts";
 import { operatorOnly } from "../workbench/operatorGuard.ts";
 
 export type ContainmentConfig = Omit<BubblewrapExecutionWorldOptions, "worldId" | "workspaceRoot">;
@@ -58,7 +58,12 @@ export interface ContainedWorkspaceOptions {
   readonly systemCaller: Caller;
   readonly registry: ExecutionWorldRegistry;
   readonly getKnownWorkspaceIds: () => ReadonlySet<string>;
-  readonly config?: ContainmentConfig;
+  /** Read at each use: a server can gain its configuration once, when a person attests. */
+  readonly config?: ContainmentConfig | undefined;
+  /** Why the configured sandbox is not in force. */
+  readonly problem?: () => Promise<string | undefined>;
+  /** Files that decide the sandbox policy; a workspace may not contain them. */
+  readonly protectedFiles?: readonly string[];
   /** Host capture for this provider's showings (#215), threaded as a host option — never config JSON. */
   readonly onShowing?: (showing: ContainmentShowing) => void;
   /** The server's execution posture, reported by inspection (default "contained"). */
@@ -78,6 +83,7 @@ export interface ContainmentInspection {
   readonly configured: boolean;
   readonly platformSupported: boolean;
   readonly preflightRequired: true;
+  readonly problem?: string;
   readonly reason?: string;
   readonly limits: {
     readonly timeoutMs: number;
@@ -294,9 +300,14 @@ export function containedWorkspaceComponent(options: ContainedWorkspaceOptions):
       const guarded = await realpath(secret).catch(() => resolve(secret));
       if (inside(root, guarded) || inside(guarded, root)) throw new Error(`${contained.id}: workspace root must not overlap a protected secrets directory`);
     }
+    for (const file of options.protectedFiles ?? []) {
+      const guarded = await realpath(file).catch(() => resolve(file));
+      if (inside(root, guarded)) throw new Error(`${contained.id}: workspace root must not contain the sandbox settings`);
+    }
+    const unavailable = await options.problem?.();
+    if (unavailable) throw new Error(`${contained.id}: ${unavailable}`);
 
     const worldId = containedWorldId(config, root);
-    const workspaceId = workspaceIdFor(worldId, root);
     const title = titleFor(root);
     const service = options.getService();
     const existing = inFlight.get(worldId);
@@ -305,6 +316,9 @@ export function containedWorkspaceComponent(options: ContainedWorkspaceOptions):
       let provider: ExecutionWorldProvider | undefined;
       let registeredHere = false;
       let durableWorldAlreadyRecorded = false;
+      // A folder already open here (read only, or contained under earlier settings) keeps its id, so its sessions stay.
+      const row = await workspaceForRoot(service, options.systemCaller, root, (world) => world === worldId || world === "local" || world.startsWith("contained-"));
+      const workspaceId = row?.id ?? workspaceIdFor(worldId, root);
       try {
         const worldRows = (await service.readProjection(options.systemCaller, { name: "execution-worlds" })).rows;
         durableWorldAlreadyRecorded = worldRows.some(row => row.key === `record/${worldId}` || row.key.endsWith(`/record/${worldId}`));
@@ -324,15 +338,16 @@ export function containedWorkspaceComponent(options: ContainedWorkspaceOptions):
         const connection = { kind: "linux-bubblewrap", workspaceRoot: root } as unknown as Json;
         const correlationId = `contained-config:${workspaceId}`;
         let choiceId: string;
-        if (options.getKnownWorkspaceIds().has(workspaceId) && durableWorldAlreadyRecorded) {
+        const moved = row !== undefined && row.executionWorldId !== worldId;
+        if (options.getKnownWorkspaceIds().has(workspaceId) && durableWorldAlreadyRecorded && !moved) {
           choiceId = await awaitConfigurationRun(service, options.systemCaller, {
             kind: "workspace.selected", workspaceId,
           } as unknown as Json, { correlationId });
-        } else if ((await service.readProjection(options.systemCaller, { name: "workspaces" })).rows.some(row => row.key === `deleted/${workspaceId}`)) {
+        } else if ((moved && durableWorldAlreadyRecorded) || (await service.readProjection(options.systemCaller, { name: "workspaces" })).rows.some(entry => entry.key === `deleted/${workspaceId}`)) {
           // Its world is still recorded. The receipt of the first addition would only be answered again, adding nothing.
           choiceId = await awaitConfigurationRun(service, options.systemCaller, {
             kind: "workspace.added", workspaceId, root, title, executionWorldId: worldId,
-          } as unknown as Json, { correlationId });
+          } as unknown as Json, { correlationId: `${correlationId}:${randomUUID()}` });
         } else {
           choiceId = await awaitConfigurationRun(service, options.systemCaller, {
             kind: "workspace.contained.added", requestId: worldId, workspaceId, root, title,
@@ -358,7 +373,9 @@ export function containedWorkspaceComponent(options: ContainedWorkspaceOptions):
     activate(fiber) {
       fiber.provide(inspect, async (_raw, ctx) => {
         await operatorOnly(ctx, inspect.id, `${inspect.id}: only a direct human operator may inspect host containment`);
-        return safeInspection(options.config, options.executionPosture ?? "contained");
+        const inspection = safeInspection(options.config, options.executionPosture ?? "contained");
+        const problem = await options.problem?.();
+        return problem ? { ...inspection, configured: false, reason: problem, problem } : inspection;
       });
       fiber.provide(contained, select);
     },
