@@ -59,7 +59,7 @@ describe("a hand off on arrival", () => {
 });
 
 describe("trying a failed step again", () => {
-  test("names the ended run it follows, refuses any other, and replaying starts nothing more", async () => {
+  test("names the attempt it follows, refuses any other, and replaying starts nothing more", async () => {
     let fail = true;
     await withExpertApp(async (route, request) => {
       if (fail) throw new Error("the model is away");
@@ -70,8 +70,8 @@ describe("trying a failed step again", () => {
       await invoke(app, "expert.converse", first);
       const failed = await waitForAssignment(app, "assign:c:s", (a) => a.status === "failed" && a.runId !== null);
       fail = false;
-      await expect(invoke(app, "team.retry", { assignmentId: "assign:c:s", follows: "another-run", requestId: "retry-wrong" })).rejects.toThrow(/no longer the latest/);
-      const again = { assignmentId: "assign:c:s", follows: failed.runId, requestId: "retry-1" };
+      await expect(invoke(app, "team.retry", { assignmentId: "assign:c:s", attempt: 2, requestId: "retry-wrong" })).rejects.toThrow(/tried again/);
+      const again = { assignmentId: "assign:c:s", attempt: 1, requestId: "retry-1" };
       await invoke(app, "team.retry", again);
       const second = await waitForAssignment(app, "assign:c:s", (a) => a.status === "reconciliation-required");
       expect(second).toMatchObject({ attempt: 2, follows: failed.runId });
@@ -102,15 +102,17 @@ describe("a retry whose start is refused", () => {
       await invoke(app, "expert.converse", { id: "assign:c:s", requestId: "assign:c:s", expertId: "builder", workspaceId: app.workspaceId, message: "Add the report." });
       const first = await waitForAssignment(app, "assign:c:s", (a) => a.status === "failed");
       expect(first.runId).toBeNull();
-      const retry = (requestId: string) => invoke(app, "team.retry", { assignmentId: "assign:c:s", follows: "", requestId });
-      await expect(invoke(app, "team.retry", { assignmentId: "assign:c:s", follows: "", requestId: "other-model", expectedRoute: { ...first.execution.route, model: "another" } })).rejects.toThrow(/different model/);
-      expect(await retry("confirm-1")).toMatchObject({ attempt: 2 });
+      const retry = (requestId: string, attempt: number) => invoke(app, "team.retry", { assignmentId: "assign:c:s", attempt, requestId });
+      await expect(invoke(app, "team.retry", { assignmentId: "assign:c:s", attempt: 1, requestId: "other", expectedDefinition: "not-what-was-frozen" })).rejects.toThrow(/not the one you were shown/);
+      expect(await retry("confirm-1", 1)).toMatchObject({ attempt: 2 });
       await waitForAssignment(app, "assign:c:s", (a) => a.status === "failed" && a.attempt === 2);
+      // Made from the first failure, arriving after the second: the step has no run either time, and it is refused.
+      await expect(retry("other-tab", 1)).rejects.toThrow(/tried again/);
       refuse = false;
-      expect(await retry("confirm-2")).toMatchObject({ attempt: 3 });
-      expect(await retry("confirm-2")).toMatchObject({ attempt: 3 });
+      expect(await retry("confirm-2", 2)).toMatchObject({ attempt: 3 });
+      expect(await retry("confirm-2", 2)).toMatchObject({ attempt: 3 });
       await waitForAssignment(app, "assign:c:s", (a) => a.status === "reconciliation-required");
-      expect(await retry("confirm-2")).toMatchObject({ attempt: 3 });
+      expect(await retry("confirm-2", 2)).toMatchObject({ attempt: 3 });
       expect(started).toBe(1);
     });
   }, 90_000);

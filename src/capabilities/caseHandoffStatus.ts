@@ -4,6 +4,8 @@
 import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RunView, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { readArrival } from "../assignments/handoffArrival.ts";
+import { accessOf, currentDefinition, delegateDefinition, frozenDefinition, type ShownDefinition, type ShownModel } from "../experts/definition.ts";
+import { expectedRouteOf } from "../assignments/expectedRoute.ts";
 import { deriveHandoff, plainReason, type HandoffFacts, type HandoffState } from "../assignments/handoffState.ts";
 import { bookedCostUsd, readBillingState, type BillingReservation } from "../experts/billing.ts";
 import type { ExpertState } from "../experts/types.ts";
@@ -33,6 +35,8 @@ export interface HandoffStatus extends HandoffRef {
   /** Which try of the step this describes, counted from 1. */
   readonly attempt?: number;
   readonly access?: string;
+  /** For a step that may be tried again: what that would run, and whether the Expert has been changed since. */
+  readonly definition?: ShownDefinition & { readonly changed: boolean };
   /** Whether the sender may start it again. */
   readonly retry?: boolean;
   readonly answer?: string;
@@ -51,9 +55,37 @@ export interface HandoffStatus extends HandoffRef {
 export const handoffLink = (caseId: string, planItemId: string): string =>
   `#handoffs/${encodeURIComponent(caseId)}/${encodeURIComponent(planItemId)}`;
 
+/** Who would take a new hand-off: an Expert in a folder, or the person's delegate in its session's folder. */
+export type AgentRef = { readonly expertId: string; readonly workspaceId: string } | { readonly sessionId: string };
+
+function agentRef(raw: unknown): AgentRef | undefined {
+  const agent = (raw as { readonly agent?: unknown } | null)?.agent as { expertId?: unknown; workspaceId?: unknown; sessionId?: unknown } | null | undefined;
+  if (agent === undefined || agent === null) return undefined;
+  const id = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= ID_LIMIT;
+  if (id(agent.sessionId)) return { sessionId: agent.sessionId };
+  if (id(agent.expertId) && id(agent.workspaceId)) return { expertId: agent.expertId, workspaceId: agent.workspaceId };
+  throw new Error(`${HANDOFF_STATUS_CAPABILITY}: agent must be { expertId, workspaceId } or { sessionId }`);
+}
+
+/** Undefined when Workbench cannot say what would run. */
+export async function agentDefinition(options: CaseHandoffStatusOptions, tenant: string, wanted: AgentRef): Promise<ShownDefinition | undefined> {
+  const service = options.getService();
+  const rowsOf = async (name: string) => (await service.readProjection({ ...options.systemCaller, tenant }, { name })).rows;
+  const fallback = async (): Promise<ShownModel | undefined> => expectedRouteOf((await rowsOf("model-config")).find((row) => row.key.endsWith("current"))?.value);
+  if ("sessionId" in wanted) {
+    const workspaceId = ((await rowsOf("sessions")).find((row) => row.key === wanted.sessionId || row.key.endsWith(`/${wanted.sessionId}`))?.value as { readonly workspaceId?: string } | undefined)?.workspaceId;
+    const model = await fallback();
+    return workspaceId && model ? delegateDefinition(model, workspaceId) : undefined;
+  }
+  const expert = (await options.getExperts(tenant)).experts[wanted.expertId];
+  const model = expert?.definition.route ?? await fallback();
+  return expert && model ? currentDefinition(expert, model, wanted.workspaceId) : undefined;
+}
+
 function refs(raw: unknown): readonly HandoffRef[] {
   const list = (raw as { readonly handoffs?: unknown } | null)?.handoffs;
   const id = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= ID_LIMIT && !value.includes(":");
+  if (Array.isArray(list) && list.length === 0 && (raw as { readonly agent?: unknown }).agent !== undefined) return [];
   if (!Array.isArray(list) || list.length === 0 || list.length > HANDOFF_STATUS_LIMIT
     || !list.every((item) => item && typeof item === "object" && id(item.caseId) && id(item.planItemId))) {
     throw new Error(`${HANDOFF_STATUS_CAPABILITY}: handoffs must be a list of 1 to ${HANDOFF_STATUS_LIMIT} { caseId, planItemId }`);
@@ -156,16 +188,22 @@ export async function handoffStatuses(options: CaseHandoffStatusOptions, tenant:
         derived = { ...derived, needs: busy ? `Waiting for the folder ${workspaceName(assignment.workspaceId)}: another run is using it.` : "Waiting to start." };
       }
       const cost = costOf(reservations.filter((row) => row.assignmentId === id));
+      const retry = (derived.state === "failed" || derived.state === "cancelled") && (assignment.status === "failed" || assignment.status === "cancelled") && !assignment.parentId && assignment.attempt < 3;
+      const expert = experts.experts[assignment.expertId];
+      const frozen = retry ? frozenDefinition(assignment) : undefined;
+      // Compared on what the person wrote for the Expert; the model and folder stay the frozen ones either way.
+      const changed = frozen !== undefined && (expert === undefined || currentDefinition(expert, assignment.execution.route, assignment.workspaceId).digest !== frozen.digest);
       const origin = assignment.execution.origin;
       runs.push({
         ...base, ...derived,
-        agent: experts.experts[assignment.expertId]?.name ?? "Agent",
+        // A retry runs what was frozen, so it is named as it was then.
+        agent: frozen?.name || (expert?.name ?? "Agent"),
         model: assignment.execution.route.model,
         ...(assignment.runId ? { runId: assignment.runId } : {}),
         ...(assignment.follows ? { follows: assignment.follows } : {}),
         attempt: assignment.attempt,
-        access: assignment.execution.tools.some((tool) => tool === "edit" || tool === "bash" || tool === "run_code") ? "Can change files and run commands" : "Can read, not change",
-        ...((derived.state === "failed" || derived.state === "cancelled") && (assignment.status === "failed" || assignment.status === "cancelled") && !assignment.parentId && assignment.attempt < 3 ? { retry: true } : {}),
+        access: accessOf(assignment.execution.tools),
+        ...(frozen ? { retry: true, definition: { ...frozen, changed } } : {}),
         workspace: workspaceName(assignment.workspaceId),
         ...(record?.startedAt ? { startedAt: record.startedAt } : {}),
         ...(record?.endedAt ? { endedAt: record.endedAt } : {}),
@@ -218,8 +256,12 @@ export function caseHandoffStatusComponent(options: CaseHandoffStatusOptions): C
       fiber.provide(capability, async (rawInput, ctx) => {
         await operatorOnly(ctx, HANDOFF_STATUS_CAPABILITY);
         if (!ctx.tenant || !ctx.actor) throw new Error(`${HANDOFF_STATUS_CAPABILITY}: a tenant and an actor are required`);
-        const handoffs = await handoffStatuses(options, ctx.tenant, ctx.actor.id, refs(rawInput));
-        return { handoffs } as unknown as Record<string, never>;
+        const wanted = agentRef(rawInput);
+        const [handoffs, agent] = await Promise.all([
+          handoffStatuses(options, ctx.tenant, ctx.actor.id, refs(rawInput)),
+          wanted ? agentDefinition(options, ctx.tenant, wanted) : undefined,
+        ]);
+        return { handoffs, ...(agent ? { agent } : {}) } as unknown as Record<string, never>;
       });
     },
   };

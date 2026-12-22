@@ -1,7 +1,7 @@
 // The one place that says what happened to a step another product handed over. Pure: it reads recorded
 // facts only, so the capability, the screens and the tests cannot disagree.
 
-export const HANDOFF_STATES = ["not-found", "queued", "working", "waiting", "answered", "failed", "cancelled", "uncertain"] as const;
+export const HANDOFF_STATES = ["not-found", "queued", "working", "waiting", "stopping", "answered", "failed", "cancelled", "uncertain"] as const;
 export type HandoffState = (typeof HANDOFF_STATES)[number];
 
 export const ANSWER_LIMIT = 4000;
@@ -44,7 +44,8 @@ export function deriveHandoff(facts: HandoffFacts): DerivedHandoff {
   }
 
   if (assignment) {
-    if (assignment.status === "cancelled") return { state: "cancelled" };
+    // Stopped by the person: "cancelled" only once the run's own record has ended.
+    if (assignment.status === "cancelled") return { state: run && !["completed", "failed", "cancelled"].includes(run.status) ? "stopping" : "cancelled" };
     if (assignment.status === "failed" || assignment.disposition === "failed") {
       return { state: "failed", reason: plainReason(assignment.failures?.at(-1) ?? assignment.output ?? run?.error) };
     }

@@ -25,7 +25,8 @@
 // delegate == caller); the local operator may admit for a delegate principal. No `HandoffSource`
 // is involved: that deferral stands. Establishment creates no session and no task binding —
 // those stay the operator's existing acts, exactly as for a hand-off.
-import { DELEGATE_MODEL_CHANGED, expectedRouteOf, sameAsCurrent } from "../assignments/expectedRoute.ts";
+import { expectedRouteOf } from "../assignments/expectedRoute.ts";
+import { DEFINITION_CHANGED, delegateDefinition } from "../experts/definition.ts";
 import { caseStepOf, stepTakenBy, STEP_ALREADY_STARTED } from "../assignments/caseStep.ts";
 import { handoffOrigin } from "../assignments/handoffOrigin.ts";
 import type { Component, HandlerContext, SemanticRef } from "@godspeedai/cognate-kernel-api";
@@ -62,7 +63,7 @@ export interface CaseAssignmentAdmitInput {
   readonly delegateId?: string;
   /** Where the step came from, in the sender's words; shown to a person, never trusted. */
   readonly origin?: unknown;
-  readonly expectedRoute?: unknown;
+  readonly expectedDefinition?: unknown;
 }
 
 /** The delegate-principal form a durable agent session can actually be provisioned under
@@ -183,7 +184,7 @@ export function sessionCaseAssignmentComponent(options: {
           if (member in input) throw new Error(`${cap}: the request carries "${member}"; verified assignment facts come from the SEA admission read, never supplied`);
         }
         for (const key of Object.keys(input)) {
-          if (!["assignmentRef", "sessionId", "taskId", "delegateId", "origin", "expectedRoute"].includes(key)) throw new Error(`${cap}: unknown field "${key}"; accepts assignmentRef, sessionId, taskId, delegateId, origin and expectedRoute only`);
+          if (!["assignmentRef", "sessionId", "taskId", "delegateId", "origin", "expectedDefinition"].includes(key)) throw new Error(`${cap}: unknown field "${key}"; accepts assignmentRef, sessionId, taskId, delegateId, origin and expectedRoute only`);
         }
         if (!text(input.sessionId)) throw new Error(`${cap}: a sessionId is required`);
         const sessionId = input.sessionId;
@@ -297,9 +298,12 @@ export function sessionCaseAssignmentComponent(options: {
           const existing = admitted.find((r) => r.sessionId === sessionId && r.assignmentId === ref.assignmentId);
           if (existing) return result(true, existing.runId ?? null);
           await stepIsFree(ctx.tenant, ref.assignmentId, admitted.map((r) => r.assignmentId!));
-          const expectedRoute = expectedRouteOf(input.expectedRoute);
-          if (expectedRoute && !sameAsCurrent(expectedRoute, (await service.readProjection(options.systemCaller, { name: "model-config" })).rows)) {
-            throw new Error(`failed_precondition: ${DELEGATE_MODEL_CHANGED}`);
+          // What the person was shown is checked here, inside the mutex that admits. The model is kept for the start,
+          // which refuses when the default has moved by then.
+          let expectedRoute: ReturnType<typeof expectedRouteOf>;
+          if (input.expectedDefinition !== undefined) {
+            expectedRoute = expectedRouteOf((await service.readProjection(options.systemCaller, { name: "model-config" })).rows.find((row) => row.key.endsWith("current"))?.value);
+            if (!expectedRoute || delegateDefinition(expectedRoute, workspaceId).digest !== input.expectedDefinition) throw new Error(DEFINITION_CHANGED);
           }
 
           // Establish through the recording seam (`session.recorded`), deterministically keyed so

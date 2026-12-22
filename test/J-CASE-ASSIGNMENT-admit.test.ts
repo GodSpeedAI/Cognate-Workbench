@@ -483,9 +483,11 @@ describe("#226 WB L2: delegate-first end-to-end over the real server", () => {
         // The delegate's run uses the current default model: admission and the start refuse one the person was not shown.
         const chosen = (await app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "model-config" })).rows.find((r) => r.key.endsWith("current"))!.value as unknown as { providerId: string; baseURL: string; protocol: string; model: string };
         const expectedRoute = { providerId: chosen.providerId, baseURL: chosen.baseURL, model: chosen.model };
-        await expect(inv(delegateClient, "session.caseAssignment.admit", { assignmentRef: REF, sessionId, taskId, expectedRoute: { ...expectedRoute, model: "another" } }))
-          .rejects.toThrow(/model changed/);
-        const admitted = (await inv(delegateClient, "session.caseAssignment.admit", { assignmentRef: REF, sessionId, taskId, expectedRoute, origin: { caseTitle: "Case", stepTitle: "Step" } })) as unknown as Record<string, unknown>;
+        const { agent } = (await inv(operatorClient, "case.handoff.status", { handoffs: [], agent: { sessionId } })) as unknown as { agent: { digest: string; model: typeof expectedRoute } };
+        expect(agent.model).toEqual(expectedRoute);
+        await expect(inv(delegateClient, "session.caseAssignment.admit", { assignmentRef: REF, sessionId, taskId, expectedDefinition: "shown-before-a-change" }))
+          .rejects.toThrow(/not the one you were shown/);
+        const admitted = (await inv(delegateClient, "session.caseAssignment.admit", { assignmentRef: REF, sessionId, taskId, expectedDefinition: agent.digest, origin: { caseTitle: "Case", stepTitle: "Step" } })) as unknown as Record<string, unknown>;
         expect(admitted).toMatchObject({ sessionId, workspaceId, assignmentId: REF.assignmentId, taskId, delegateId: "delegate-1", alreadyAdmitted: false });
         await waitUntil("the admitted assignment binding row", async () => {
           const rows = (await app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "session-assignment-bindings" })).rows;

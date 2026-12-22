@@ -120,18 +120,31 @@ describe("case.handoff.status", () => {
 });
 
 describe("one execution per case step", () => {
-  test("an Expert hand off is refused when the model is not the one that was confirmed", async () => {
+  test("an Expert hand off is refused when the Expert is not the one that was shown", async () => {
     await withExpertApp(failOnRequest, async (app) => {
       await configureDefaultRoutes(app);
       await handOff(app, "first", "Add the report.");
       const done = await waitForAssignment(app, "assign:case-1:first", (a) => a.status === "reconciliation-required");
-      const { providerId, baseURL, model } = done.execution.route;
-      const ask = (stepId: string, expectedRoute: Record<string, string>) => invoke(app, "expert.converse", {
-        id: `assign:case-1:${stepId}`, requestId: `assign:case-1:${stepId}`, expertId: "builder", workspaceId: app.workspaceId, message: "Add it.", expectedRoute,
+      expect(done.status).toBe("reconciliation-required");
+      const shown = async () => ((await invoke(app, "case.handoff.status", { handoffs: [], agent: { expertId: "builder", workspaceId: app.workspaceId } })) as { agent: { digest: string; name: string; instructions: string } }).agent;
+      const ask = (stepId: string, expectedDefinition: string) => invoke(app, "expert.converse", {
+        id: `assign:case-1:${stepId}`, requestId: `assign:case-1:${stepId}`, expertId: "builder", workspaceId: app.workspaceId, message: "Add it.", expectedDefinition,
       });
-      await expect(ask("changed", { providerId, baseURL, model: "another-model" })).rejects.toThrow(/model changed/);
-      expect((await read(app, "changed"))[0]).toMatchObject({ state: "failed", reason: expect.stringMatching(/^the Expert's model changed/i), retry: true });
-      await ask("same", { providerId, baseURL, model });
+      const before = await shown();
+      // The person looked; then the Expert was rewritten under the same id and model.
+      const builder = (await app.state()).experts.builder!;
+      await invoke(app, "expert.save", { expertId: "builder", name: builder.name, specialization: builder.definition.specialization, instructions: "Do something else entirely.", route: builder.definition.route, tools: builder.definition.tools });
+      await expect(ask("changed", before.digest)).rejects.toThrow(/not the one you were shown/);
+      expect((await read(app, "changed"))[0]).toMatchObject({ state: "failed", reason: expect.stringMatching(/^the agent is not the one you were shown/i), retry: true });
+      // The same refusal after a restart: what was shown is compared with what is recorded.
+      await app.restart();
+      await expect(ask("changed", before.digest)).rejects.toThrow(/not the one you were shown/);
+      const now = await shown();
+      expect(now.instructions).toContain("Do something else entirely.");
+      await ask("same", now.digest);
+      // Replayed after another change: there is a receipt, so it is the same answer and no second run.
+      await invoke(app, "expert.save", { expertId: "builder", name: "Renamed", specialization: builder.definition.specialization, instructions: "A third thing.", route: builder.definition.route, tools: builder.definition.tools });
+      await ask("same", now.digest);
       await waitForAssignment(app, "assign:case-1:same", (a) => a.status === "reconciliation-required");
     });
   }, 60_000);

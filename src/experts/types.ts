@@ -74,6 +74,8 @@ export interface ExpertExecution {
   liveInbox?: boolean; liveInboxClosed?: boolean;
   instructions: string; route: ModelConfig; tools: string[]; maxSteps: number; context: ModelMessage[];
   budget?: ExpertModelBudget;
+  /** The Expert's name and instructions as they were when this was admitted, for showing what a retry runs. */
+  definition?: { name: string; instructions: string };
   /** J-TASK-expert-provenance: the Task this Assignment explicitly serves (stamped by the
    * validated `team.converse`/`expert.converse` command, inherited by delegated children). The
    * run freezes it into its evidence and attributes activity/usage — it grants no acceptance. */

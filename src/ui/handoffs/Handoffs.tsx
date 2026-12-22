@@ -15,6 +15,7 @@ export const HANDOFF_STATE_WORDS: Record<HandoffState, string> = {
   waiting: "Waiting for you",
   answered: "Answered",
   failed: "Failed",
+  stopping: "Stopping",
   cancelled: "Cancelled",
   uncertain: "Outcome not known",
 };

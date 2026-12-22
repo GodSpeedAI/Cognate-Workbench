@@ -2,6 +2,7 @@
 // not automatically resolved. Follow committed events, repair on boot, and resolve native waits.
 // Cognate's own durable run outbox remains the executor. This is not a second work scheduler.
 import type { RuntimeService } from "@godspeedai/cognate-runtime-api";
+import { stopAssignmentRun } from "./stopRun.ts";
 import { RLM_AGENT_ID } from "@godspeedai/cognate-runtime-api";
 import { EXPERT_AGENT, EXPERTS_THREAD, isUnfinished, type Assignment, type Handoff, type RlmChildOutcome } from "./types.ts";
 import { ExpertsService } from "./service.ts";
@@ -27,7 +28,7 @@ export class ExpertCompletionBridge {
         if(a.runId){
           const run=await service.getRun(caller,{runId:a.runId});
           await this.cancelRlmChildren(a).catch(error=>console.error("[experts] cancelling RLM children failed",error instanceof Error ? error.message:error));
-          if(["running","waiting"].includes(run.status))await service.cancelRun(caller,{runId:a.runId,reason:"Assignment cancelled by the human operator",idempotencyKey:`expert-cancel:${a.id}:${a.attempt}`});
+          await stopAssignmentRun(service,caller,a);
         }
         continue;
       }
@@ -62,8 +63,11 @@ export class ExpertCompletionBridge {
           continue;
         }
         startedThisPass.set(groupKey,(startedThisPass.get(groupKey) ?? 0)+1);
-        await this.experts.mutate(this.tenant,`bind:${a.id}:${a.attempt}`,{runId:run.runId},s=>{
+        const bound=await this.experts.mutate(this.tenant,`bind:${a.id}:${a.attempt}`,{runId:run.runId},s=>{
           const current=s.assignments[a.id]!;
+          // Stopped or replaced while the run was starting: that run must not be left going.
+          if(current.attempt!==a.attempt)return {stop:true};
+          if(current.status==="cancelled"){current.runId ??=run.runId;return {stop:true};}
           if(!isUnfinished(current))return {ok:true};
           if(current.runId && current.runId!==run.runId)throw new Error("Assignment run identity conflict");
           current.runId=run.runId;current.status="running";
@@ -71,6 +75,7 @@ export class ExpertCompletionBridge {
           for(const mid of s.conversations[current.conversationId]!.messageIds){const m=s.messages[mid]!;if(m.recipientId===current.expertId && m.delivery==="queued" && !m.targetAssignmentId){m.targetAssignmentId=current.id;m.targetRunId=run.runId;m.inboxStatus="incorporated";m.delivery="delivered";m.incorporatedAtBoundary="assignment-start";}}
           return {ok:true};
         });
+        if("stop" in bound){await stopAssignmentRun(service,caller,{id:a.id,attempt:a.attempt,runId:run.runId});continue;}
         a.runId=run.runId;a.status="running";
       }
       if(!a.runId || !isUnfinished(a))continue;
@@ -201,8 +206,9 @@ export class ExpertCompletionBridge {
     }
     for(const [invocationId,childRunId] of children){
       const child=await service.getRun(caller,{runId:childRunId});
-      if(["completed","failed","cancelled"].includes(child.status))continue;
-      await service.invoke(caller,{capability:"rlm.cancel",input:{invocationId,parentRunId:a.runId,reason:"Parent Assignment cancelled"},idempotencyKey:`rlm-parent-cancel:${invocationId}`});
+      if(["completed","failed"].includes(child.status))continue;
+      // The parent's own stop, which goes first, may already have ended the child: it is recorded either way.
+      if(child.status!=="cancelled")await service.invoke(caller,{capability:"rlm.cancel",input:{invocationId,parentRunId:a.runId,reason:"Parent Assignment cancelled"},idempotencyKey:`rlm-parent-cancel:${invocationId}`});
       await this.experts.mutate(this.tenant,`rlm-cancel:${invocationId}`,{invocationId,childRunId},s=>{
         s.audit??=[];
         s.audit.push({id:`rlm-cancel:${invocationId}`,capability:"rlm.cancel",by:"system",actorKind:"system",runId:a.runId,causationId:null});
