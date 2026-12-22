@@ -5,6 +5,8 @@ import type { ModelRequest } from "@godspeedai/cognate-capabilities";
 import type { ModelConfig } from "../src/components/providerRegistry.ts";
 import { deriveHandoff, type HandoffFacts, type HandoffState } from "../src/assignments/handoffState.ts";
 import { handoffOrigin } from "../src/assignments/handoffOrigin.ts";
+import { sessionsProjection } from "../src/projections/sessions.ts";
+import { parseHandoffHash, stepOfAssignment } from "../src/ui/handoffLink.ts";
 import { collaborationResponder, configureDefaultRoutes, invoke, waitForAssignment, withExpertApp, type ExpertTestApp } from "./expert-helpers.ts";
 
 const run = (status: string, error: string | null = null) => ({ status, error });
@@ -111,4 +113,20 @@ describe("case.handoff.status", () => {
       await expect(invoke(app, "case.handoff.status", { handoffs: [{ caseId: "c:1", planItemId: "p" }] })).rejects.toThrow();
     });
   }, 60_000);
+});
+
+describe("the way to a handed-over step", () => {
+  test("its link is read back, and nothing else is taken for one", () => {
+    expect(parseHandoffHash("#handoffs/case%201/item-03")).toEqual({ caseId: "case 1", planItemId: "item-03" });
+    for (const hash of ["#handoffs/only", "#sessions/a/b", "#handoffs/%E0%A4%A/x", ""]) expect(parseHandoffHash(hash)).toBeUndefined();
+    expect(stepOfAssignment("assign:c:p")).toEqual({ caseId: "c", planItemId: "p" });
+    expect(stepOfAssignment("assignment-1")).toBeUndefined();
+  });
+
+  test("a session admitted for a step is listed under the step's name, unless someone renamed it", () => {
+    const event = { eventType: "session.assignment.bound", tenant: "local", correlationId: "session:s1", payload: { sessionId: "s1", origin: { caseTitle: "Totals", stepTitle: "Report totals" } } };
+    const fold = (row: Record<string, unknown>) => sessionsProjection.apply(event as never, new Map([["local/s1", row]]) as never);
+    expect(fold({ id: "s1", title: "New Session" })).toEqual([{ key: "local/s1", value: { id: "s1", title: "Report totals" } }]);
+    expect(fold({ id: "s1", title: "Mine", renamed: true })).toEqual([]);
+  });
 });

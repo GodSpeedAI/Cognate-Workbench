@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { useCognate, useContinuations, useProjection } from "@godspeedai/cognate-react";
+import { HandoffOriginBanner } from "../handoffs/Handoffs.tsx";
 import type { ModelConfig } from "../../components/providerRegistry.ts";
 import { SharedSurface } from "../SharedSurface.tsx";
 import { type Assignment, type Conversation, type Expert, type ExpertMemory, type ExpertState, type ExpertTool, type Team } from "../../experts/types.ts";
@@ -35,7 +36,7 @@ function assignmentLabel(status: Assignment["status"]): string {
   }
 }
 
-export function ExpertsTeamsPanel({ workspaceId, onOpenSettings }: { readonly workspaceId: string | undefined; readonly onClose?: () => void; readonly onOpenNavigation?: () => void; readonly onOpenSettings: () => void }) {
+export function ExpertsTeamsPanel({ workspaceId, onOpenSettings, openConversationId, onConversationOpened }: { readonly openConversationId?: string | undefined; readonly onConversationOpened?: () => void; readonly workspaceId: string | undefined; readonly onClose?: () => void; readonly onOpenNavigation?: () => void; readonly onOpenSettings: () => void }) {
   const client = useCognate();
   const rows = useProjection("experts");
   const configRows = useProjection("model-config");
@@ -66,6 +67,17 @@ export function ExpertsTeamsPanel({ workspaceId, onOpenSettings }: { readonly wo
   const [notice, setNotice] = useState<{ readonly kind: "status" | "error"; readonly text: string }>();
   const [busy, setBusy] = useState(false);
   const [showSchedules,setShowSchedules]=useState(false);
+
+  // A conversation asked for from outside the panel: a step handed over, opened by its link or from the list.
+  const asked = openConversationId ? state?.conversations[openConversationId] : undefined;
+  useEffect(() => {
+    if (!asked) return;
+    setConversationScope(asked.teamId ? "team" : "solo");
+    if (asked.teamId) { setSelectedTeamId(asked.teamId); setDetailMode("team"); }
+    else if (asked.expertId) { setSelectedExpertId(asked.expertId); setDetailMode("expert"); }
+    setConversationId(asked.id);
+    onConversationOpened?.();
+  }, [asked?.id]);
 
   const experts = useMemo(() => Object.values(state?.experts ?? {}).sort((a, b) => a.name.localeCompare(b.name)), [state]);
   const teams = useMemo(() => Object.values(state?.teams ?? {}).sort((a, b) => a.name.localeCompare(b.name)), [state]);
@@ -402,6 +414,7 @@ function ConversationPane({ scope, conversation, history, historyBusy, historyCu
   return <section className="experts-conversation" aria-labelledby="experts-conversation-heading">
     <div className="experts-section-head"><div><p className="experts-eyebrow">{scope === "solo" ? "Solo Expert" : scope === "private-team" ? "Private Expert-in-Team" : "Team conversation"}</p><h2 id="experts-conversation-heading">{conversation?.title ?? "New conversation"}</h2><p>{conversation ? `Conversation ${conversation.id}` : "Your first message starts a durable, scoped conversation."}</p></div></div>
     {conversation && activeWorkspaceId !== conversation.workspaceId && <p className="experts-muted">Continuing in the original workspace ({conversation.workspaceId}).</p>}
+    <HandoffOriginBanner origin={assignments.find((item) => item.execution.origin)?.execution.origin} />
     <label className="experts-history">Conversation history <MenuSelect ariaLabel="Conversation history" value={conversation?.id ?? ""} disabled={historyBusy} variant="field" placement="down" options={[{ value: "", label: "New conversation" }, ...history.map((item) => ({ value: item.id, label: `${item.title} · ${item.messageCount} messages` }))]} onPick={(id) => onSelectConversation(id || undefined)} /></label>
     {historyCursor && <button type="button" className="global-panel-btn" disabled={historyBusy} onClick={onLoadMoreHistory}>Load more conversations</button>}
     {messageCursor && <button type="button" className="global-panel-btn" disabled={messageBusy} onClick={onLoadOlderMessages}>Load older messages</button>}
