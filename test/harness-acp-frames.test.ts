@@ -1,8 +1,10 @@
 // Replays the frame order recorded from OpenCode's ACP server on 2026-12-22: a call opens with a
 // placeholder, and its real arguments, exit code and context use arrive in later frames.
 import { describe, expect, test } from "bun:test";
+import { diffLines } from "../src/agents/agentHarness.ts";
 import { AcpDriver } from "../src/agents/harness/adapters/acp.ts";
-import type { HarnessEvent } from "../src/agents/harness/types.ts";
+import { CodexDriver } from "../src/agents/harness/adapters/codex.ts";
+import { simpleDiff, type HarnessEvent } from "../src/agents/harness/types.ts";
 import { lineDiff } from "../src/lineDiff.ts";
 
 function drive(mode = "ask") {
@@ -37,6 +39,15 @@ describe("ACP tool calls", () => {
     expect(events[1]).toMatchObject({ args: { command: "git push" }, permission: "shell", category: "bash" });
   });
 
+  test("a command sent as plain text is shown, and an exit code sent early is kept", () => {
+    const { events, update } = drive();
+    update({ sessionUpdate: "tool_call", toolCallId: "t", title: "shell", kind: "execute", status: "pending", rawInput: "rm -r build" });
+    update({ sessionUpdate: "tool_call_update", toolCallId: "t", rawOutput: { exitCode: 0 } });
+    update({ sessionUpdate: "tool_call_update", toolCallId: "t", status: "completed" });
+    expect(events[0]).toMatchObject({ kind: "tool.started", args: { value: "rm -r build" } });
+    expect(events[1]).toMatchObject({ kind: "tool.completed", exitCode: 0 });
+  });
+
   test("an unreported exit code stays unknown", () => {
     const { events, update } = drive();
     update({ sessionUpdate: "tool_call", toolCallId: "t", title: "ls", kind: "execute", status: "completed", rawInput: { command: "ls" } });
@@ -62,4 +73,15 @@ test("changes at both ends of a file stay two small changes", () => {
   const diff = lineDiff(old, `first\n${old.replace("line 38", "last")}`, 1);
   expect([diff.additions, diff.deletions]).toEqual([2, 1]);
   expect(diff.diffLines).toEqual(["+first", " line 0", " ⋮", " line 37", "-line 38", "+last", " line 39"]);
+});
+
+test("Codex reports a command's exit code", () => {
+  const events: HarnessEvent[] = [];
+  const driver = new CodexDriver({ cwd: "/w", mode: "ask", message: "go", entry: { label: "Codex" } } as never, { write() {}, push: (e: HarnessEvent) => events.push(e), fail() {}, finish() {} } as never);
+  driver.onFrame({ method: "item/completed", params: { item: { id: "c", type: "commandExecution", command: "ls", status: "completed", exitCode: 0, aggregatedOutput: "a" } } });
+  expect(events.at(-1)).toMatchObject({ kind: "tool.completed", exitCode: 0 });
+});
+
+test("a diff keeps changed lines that look like file headers", () => {
+  expect(diffLines(simpleDiff("q.sql", "-- old", "++ new"))).toEqual(["--- old", "+++ new"]);
 });

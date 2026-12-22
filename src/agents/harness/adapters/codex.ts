@@ -169,7 +169,7 @@ export class CodexDriver extends BaseDriver implements HarnessDriver {
       if (!this.tools.has(id)) { this.tools.set(id, name); this.markBoundary(); this.io.push({ kind: "tool.started", id, name, args: boundedArgs({ command: str(item.command), cwd: str(item.cwd) }), category: "bash" }); }
       if (completed) {
         const out = clip(`${typeof item.exitCode === "number" ? `Exit code: ${item.exitCode}\n` : ""}${str(item.aggregatedOutput)}`, TOOL_OUTPUT_LIMIT);
-        this.io.push(failed ? { kind: "tool.failed", id, name, error: out || "command failed" } : { kind: "tool.completed", id, name, result: out });
+        this.io.push(failed ? { kind: "tool.failed", id, name, error: out || "command failed" } : { kind: "tool.completed", id, name, result: out, ...(typeof item.exitCode === "number" ? { exitCode: item.exitCode } : {}) });
       }
       return;
     }

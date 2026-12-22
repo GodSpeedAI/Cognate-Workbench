@@ -1805,6 +1805,9 @@ function HarnessFailureHint({ code, message }: { readonly code: string; readonly
   );
 }
 
+/** Sent into the agent's own resumed session. Repeating the request could redo finished steps. */
+const CONTINUE_AFTER_LOSS = "You were stopped before you finished my last request, and the step you were waiting to run did not run. Check what is already done in the files, then finish the rest. Do not repeat finished steps.";
+
 /** T11 (J-H-provider-error): the terminal failure block — exactly "This turn failed" / message /
  *  a `code` badge (reference-behavior-matrix.md §8). No manual "Retry"/"Dismiss" button; the composer
  *  stays available underneath to start a new message. */
@@ -1820,7 +1823,7 @@ function FailureBlock({ code, message: rawMessage, onRetry }: { readonly code: s
       {(code === "AUTH_REQUIRED" || code === "HARNESS_UNAVAILABLE") && <HarnessFailureHint code={code} message={message} />}
       <div className="retry-card-actions">
         {code && <span className="failure-code">{code}</span>}
-        {onRetry && <button type="button" className="failure-retry" onClick={onRetry}>Retry</button>}
+        {onRetry && <button type="button" className="failure-retry" onClick={onRetry}>{code === "SESSION_LOST" ? "Continue" : "Retry"}</button>}
       </div>
     </div>
   );
@@ -6416,7 +6419,7 @@ function AppShell() {
                     onOpenReview={openReviewPanel}
                     workDetails={workDetails}
                     {...(message.failed && index === transcript.length - 1 && streaming.status !== "streaming"
-                      ? { onRetry: () => { const prior = transcript.slice(0, index).reverse().find((m) => m.role === "user"); if (prior) void send(prior.content); } }
+                      ? { onRetry: () => { const prior = transcript.slice(0, index).reverse().find((m) => m.role === "user"); if (message.failureCode === "SESSION_LOST") void send(CONTINUE_AFTER_LOSS); else if (prior) void send(prior.content); } }
                       : {})}
                   />
                 </Fragment>

@@ -20,7 +20,7 @@ function permissionFor(kind: string): string {
 }
 
 function acpArgs(update: Record<string, unknown>): Record<string, unknown> {
-  const raw = rec(update.rawInput);
+  const raw = boundedArgs(update.rawInput ?? {});
   const location = Array.isArray(update.locations) ? str(rec(update.locations[0]).path) : "";
   const kind = str(update.kind);
   const isFile = kind === "read" || kind === "edit" || kind === "delete" || kind === "move";
@@ -30,7 +30,7 @@ function acpArgs(update: Record<string, unknown>): Record<string, unknown> {
 /** Whether these arguments say what the call will do. Agents open a call with a placeholder
  *  (`{}` or only a working directory) and send the real arguments in a later update. */
 function argsSettled(kind: string, args: Record<string, unknown>): boolean {
-  if (kind === "execute") return str(args.command) !== "" || str(args.cmd) !== "";
+  if (kind === "execute") return str(args.command) !== "" || str(args.cmd) !== "" || str(args.value) !== "";
   return Object.keys(args).some((k) => k !== "kind" && k !== "cwd");
 }
 
@@ -49,7 +49,7 @@ function exitCodeOf(update: Record<string, unknown>): number | undefined {
 export class AcpDriver extends BaseDriver implements HarnessDriver {
   private sessionId = "";
   private live = false;
-  private readonly tools = new Map<string, { name: string; kind: string; args: Record<string, unknown>; started: boolean; done: boolean }>();
+  private readonly tools = new Map<string, { name: string; kind: string; args: Record<string, unknown>; started: boolean; done: boolean; exitCode?: number | undefined }>();
   private readonly pending = new Map<string, Record<string, unknown>>();
 
   begin(): void {
@@ -218,7 +218,7 @@ export class AcpDriver extends BaseDriver implements HarnessDriver {
     const items = Array.isArray(update.content) ? (update.content as unknown[]).map(rec) : [];
     const change = diffOf(update.content);
     const text = clip(items.filter((c) => c.type !== "diff").map((c) => contentText(c.content ?? c)).filter(Boolean).join("\n") || (change.count ? `${change.count} file change${change.count === 1 ? "" : "s"}` : ""), TOOL_OUTPUT_LIMIT);
-    const exitCode = exitCodeOf(update);
+    const { exitCode } = known;
     if (status === "failed") this.io.push({ kind: "tool.failed", id, name: known.name, error: text || "tool failed" });
     else this.io.push({ kind: "tool.completed", id, name: known.name, result: text, ...(change.count ? { diff: change.diff } : {}), ...(exitCode !== undefined ? { exitCode } : {}) });
   }
@@ -230,6 +230,7 @@ export class AcpDriver extends BaseDriver implements HarnessDriver {
     known.kind = str(update.kind) || known.kind;
     if (!known.started) known.name = str(update.title) || known.name || known.kind || "tool";
     known.args = { ...known.args, ...acpArgs({ ...update, kind: known.kind }) };
+    known.exitCode = exitCodeOf(update) ?? known.exitCode;
     return known;
   }
 

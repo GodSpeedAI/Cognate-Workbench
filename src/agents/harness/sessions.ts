@@ -64,7 +64,8 @@ interface Live {
 const YIELD_DEBOUNCE_MS = 30;
 const PROGRESS_FLUSH_MS = 40;
 const STARTUP_TIMEOUT_MS = 60_000;
-const APPROVAL_TTL_MS = 30 * 60_000;
+// Long enough to leave a question open over a meeting or an afternoon.
+const APPROVAL_TTL_MS = 8 * 60 * 60_000;
 const CANCEL_GRACE_MS = 3000;
 const RATE_LIMIT = /rate.?limit|usage limit|quota|too many requests|\b429\b|overloaded|credit balance/i;
 
@@ -137,7 +138,7 @@ export class HarnessSessionHost {
     } else {
       const found = this.live.get(input.runId);
       if (!found) {
-        return { events: [], stop: "failed", error: { code: "SESSION_LOST", message: "The external CLI session is no longer running (the Workbench restarted or the process exited). Send the message again to start a new turn." } };
+        return { events: [], stop: "failed", error: { code: "SESSION_LOST", message: "The agent stopped when Workbench restarted, or its process ended. Its last step may be unfinished. Earlier changes are still in your files." } };
       }
       live = found;
       if (input.op === "respond") {

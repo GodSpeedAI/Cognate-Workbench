@@ -39,15 +39,16 @@ function nativeArgs(category: ToolCategory | undefined, args: Record<string, unk
     const path = s(args.file_path) || s(args.path) || s(args.notebook_path);
     if (path) out.file_path = path;
   }
-  if (category === "bash" && !s(args.command)) out.command = s(args.cmd);
+  if (category === "bash" && !s(args.command)) out.command = s(args.cmd) || s(args.value);
   return out;
 }
 
-function diffLines(diff: string): string[] {
-  // File headers come in pairs directly before a hunk; a removed "-- x" line must stay in the diff.
+export function diffLines(diff: string): string[] {
+  // A file header is `---`, `+++`, `@@` in a row. "-- x" changed to "++ y" looks the same without the `@@`.
   const lines = diff.split("\n");
+  const headerAt = (i: number): boolean => Boolean(lines[i]?.startsWith("--- ") && lines[i + 1]?.startsWith("+++ ") && lines[i + 2]?.startsWith("@@"));
   return lines
-    .filter((l, i) => !l.startsWith("@@") && !(l.startsWith("--- ") && lines[i + 1]?.startsWith("+++ ")) && !(l.startsWith("+++ ") && lines[i - 1]?.startsWith("--- ")))
+    .filter((l, i) => !l.startsWith("@@") && !headerAt(i) && !headerAt(i - 1))
     .map((l) => (/^[+\- ]/.test(l) ? l : ` ${l}`));
 }
 
@@ -150,6 +151,11 @@ export const agentHarnessAgent: AgentDefinition = {
           responses.push({ requestId: a.requestId, approved: decision.approved });
         }
         result = await call({ op: "respond", sessionId, workspaceId, responses });
+        if (result.error?.code === "SESSION_LOST") {
+          // The agent was waiting for these answers and never got them, so none of the steps ran.
+          for (const a of approvals) await ctx.emit("tool.call.failed", { sessionId, toolCallId: a.toolCallId, tool: a.category ?? a.tool, error: "Not run: the agent stopped before it got your answer." } as unknown as Json);
+          return fail("SESSION_LOST", `${binding.label ?? "The agent"} stopped before it got your answer, so the step you were asked about did not run. Earlier changes are still in your files.`);
+        }
         continue;
       }
       if (result.stop === "yield") {
