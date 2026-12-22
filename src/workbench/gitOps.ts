@@ -60,10 +60,11 @@ function withoutSecrets(url: string): string {
   if (end < 0) end = rest.length;
   let authority = rest.slice(0, end);
   let after = rest.slice(end);
-  // A port that is no number means the "/", "?" or "#" was part of a password.
+  // A port that is no number, or an "@" further on, means the "/", "?" or "#" may have been part
+  // of a password: then only what follows the last "@" is kept.
   const port = /:([^:\]]*)$/.exec(authority.slice(authority.lastIndexOf("@") + 1))?.[1];
   const at = rest.lastIndexOf("@");
-  if (port !== undefined && !/^\d*\W?$/.test(port) && at >= 0) {
+  if (port !== undefined && at >= 0 && (at >= end || !/^\d*\W?$/.test(port))) {
     authority = "";
     after = rest.slice(at + 1);
   }
@@ -86,10 +87,13 @@ function redactToken(token: string, alone: boolean): string {
   }
   // `[user@]host:path`. Inside text a host needs a user or a dot to be told from prose.
   const last = Math.max(token.lastIndexOf("?"), token.lastIndexOf("#"));
+  let bracket = -1;
   for (let colon = token.indexOf(":"), floor = 0; colon >= 0; floor = colon + 1, colon = token.indexOf(":", floor)) {
     let from = colon;
     const bracketed = token[colon - 1] === "]";
-    if (bracketed) from = token.lastIndexOf("[", colon);
+    const opened = token.slice(floor, colon).lastIndexOf("[");
+    if (opened >= 0) bracket = floor + opened;
+    if (bracketed) from = bracket;
     else while (from > floor && HOST_CHAR.test(token[from - 1]!)) from--;
     if (from < 0 || from === colon) continue;
     const user = token[from - 1] === "@";

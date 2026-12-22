@@ -35,8 +35,8 @@ export function changeRequest(path: string, selected: readonly DiffRow[], commen
   if (selected.length === 0) return `In \`${path}\`:\n${comment.trim()}`;
   const kept = selected.filter(row => row.newNo !== undefined);
   const numbers = (kept.length ? kept.map(row => row.newNo!) : selected.map(row => row.oldNo!));
-  const first = Math.min(...numbers);
-  const last = Math.max(...numbers);
+  const first = numbers.reduce((a, b) => Math.min(a, b));
+  const last = numbers.reduce((a, b) => Math.max(a, b));
   const where = `${kept.length ? "" : "removed "}${first === last ? `line ${first}` : `lines ${first}-${last}`}`;
   const quoted = selected.slice(0, MAX_QUOTED).map(row => `${row.kind === "add" ? "+" : row.kind === "del" ? "-" : " "}${row.text}`);
   if (selected.length > MAX_QUOTED) quoted.push("…");
@@ -70,20 +70,29 @@ export function reasonOf(error: unknown): string {
   return text;
 }
 
-const key = (directory: string) => `cognate.reviewed:${directory}`;
+const key = (scope: string) => `cognate.reviewed:${scope}`;
+const programsKey = (scope: string) => `cognate.git-programs:${scope}`;
+
+/** The repository's own programs the person agreed to run, by the id the server gave them. */
+export function readPrograms(scope: string): string | undefined {
+  try { return window.localStorage.getItem(programsKey(scope)) ?? undefined; } catch { return undefined; }
+}
+export function writePrograms(scope: string, id: string): void {
+  try { window.localStorage.setItem(programsKey(scope), id); } catch { /* asked again after a reload */ }
+}
 
 /** path -> fingerprint of the content the person marked as reviewed. */
-export function readReviewed(directory: string): Readonly<Record<string, string>> {
+export function readReviewed(scope: string): Readonly<Record<string, string>> {
   try {
-    const parsed = JSON.parse(window.localStorage.getItem(key(directory)) ?? "{}") as unknown;
+    const parsed = JSON.parse(window.localStorage.getItem(key(scope)) ?? "{}") as unknown;
     return typeof parsed === "object" && parsed !== null ? parsed as Record<string, string> : {};
   } catch {
     return {};
   }
 }
 
-export function writeReviewed(directory: string, marks: Readonly<Record<string, string>>): void {
+export function writeReviewed(scope: string, marks: Readonly<Record<string, string>>): void {
   try {
-    window.localStorage.setItem(key(directory), JSON.stringify(marks));
+    window.localStorage.setItem(key(scope), JSON.stringify(marks));
   } catch { /* storage refused: the marks last as long as the page */ }
 }

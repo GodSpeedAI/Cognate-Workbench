@@ -92,6 +92,66 @@ describe("Changes tab", () => {
     expect(ui.getByText("0 of 1 reviewed")).toBeTruthy();
   });
 
+  test("'Reviewed' in one workspace says nothing about another at the same path", async () => {
+    window.localStorage.clear();
+    fingerprint = "modified:1";
+    const ui = mount();
+    await flush();
+    await act(async () => { fireEvent.click(ui.getByText("src/a.ts")); });
+    await flush();
+    await act(async () => { fireEvent.click(ui.getByLabelText("Reviewed")); });
+    expect(ui.getByText("1 of 1 reviewed")).toBeTruthy();
+    await act(async () => { fireEvent.click(ui.getByText("other workspace")); });
+    await flush();
+    expect(ui.getByText("0 of 1 reviewed")).toBeTruthy();
+  });
+
+  test("a diff that could not be read can be asked for again", async () => {
+    const usual = invoke;
+    let down = true;
+    invoke = async (capability, input) => {
+      if (capability === "workspace.git.diff" && down) throw new Error("git timed out");
+      return usual(capability, input);
+    };
+    try {
+      const ui = mount();
+      await flush();
+      await act(async () => { fireEvent.click(ui.getByText("src/a.ts")); });
+      await flush();
+      expect(ui.getByText(/git timed out/)).toBeTruthy();
+      down = false;
+      await act(async () => { fireEvent.click(ui.getByText("Try again")); });
+      await flush();
+      expect(ui.queryByText(/git timed out/)).toBeNull();
+      expect((ui.getByLabelText("Reviewed") as HTMLInputElement).disabled).toBe(false);
+    } finally { invoke = usual; }
+  });
+
+  test("a repository that names programs is asked about, and the answer goes with every call", async () => {
+    window.localStorage.clear();
+    const usual = invoke;
+    const sent: unknown[] = [];
+    invoke = async (capability, input) => {
+      sent.push((input as { programs?: string }).programs);
+      if (sent.at(-1) !== "id1") return { repository: false, reason: "Programs.", directory: "", checkout: false, programs: { id: "id1", commands: ["filter.x.clean = evil"] } };
+      return usual(capability, input);
+    };
+    try {
+      const ui = mount();
+      await flush();
+      expect(ui.getByText("filter.x.clean = evil")).toBeTruthy();
+      expect(sent.every(id => id === undefined)).toBe(true);
+      await act(async () => { fireEvent.click(ui.getByText("Allow and show changes")); });
+      await flush();
+      expect(ui.getByText("src/a.ts")).toBeTruthy();
+    } finally { invoke = usual; }
+  });
+
+  test("a request about a very large selection names its lines", () => {
+    const rows = Array.from({ length: 200_000 }, (_, at) => ({ kind: "add" as const, text: "x", newNo: at + 1 }));
+    expect(changeRequest("a", rows, "c")).toContain("lines 1-200000");
+  });
+
   test("a rejected push shows the reason and Git's words", async () => {
     const ui = mount();
     await flush();

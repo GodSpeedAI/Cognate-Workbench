@@ -51,7 +51,22 @@ const MAX_STATUS_BYTES = 4 * 1024 * 1024;
 const BASE_ENV: Readonly<Record<string, string>> = { GIT_TERMINAL_PROMPT: "0", GIT_EDITOR: "true", LC_ALL: "C" };
 /** Reads run by themselves (opening a tab), so they must not start programs a repository names. */
 const READ_CONFIG = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.quotepath=false", "--no-optional-locks", "--literal-pathspecs"];
-const DIFF_FLAGS = ["--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/"];
+/** The programs this repository's own settings (not the person's global ones) name for reading and
+ *  writing files. Reading a version needs them, so they run only once the person has agreed. */
+export async function repositoryPrograms(provider: ExecutionWorldProvider, directory: string): Promise<readonly string[]> {
+  const output = await gitIn(provider, directory)([...READ_CONFIG, "config", "--show-scope", "--includes", "-z", "--get-regexp", "^filter\\..*\\.(clean|smudge|process)$"]);
+  // Exit 1: there are none.
+  if (output.exitCode !== 1) complete(output, "reading the repository's settings");
+  const fields = output.stdout.split("\0");
+  const programs: string[] = [];
+  for (let at = 0; at + 1 < fields.length; at += 2) {
+    const [name = "", ...value] = fields[at + 1]!.split("\n");
+    if (["local", "worktree"].includes(fields[at]!) && value.join("\n").trim()) programs.push(`${name} = ${value.join("\n")}`);
+  }
+  return programs;
+}
+// A submodule has settings of its own, so nothing is read inside one: only its commit counts.
+const DIFF_FLAGS = ["--ignore-submodules=dirty", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/"];
 
 interface RunOptions { readonly limitBytes?: number; readonly timeoutMs?: number; readonly env?: Readonly<Record<string, string>> }
 type Git = (args: readonly string[], options?: RunOptions) => Promise<GitOutput>;
@@ -139,7 +154,7 @@ export function parseStatus(text: string, prefix: string): Scan {
 
 async function scan(repo: Repository): Promise<Scan & { readonly truncated: boolean }> {
   const output = mustGit(await repo.git([
-    ...READ_CONFIG, "status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all", "--renames", "--", ".",
+    ...READ_CONFIG, "status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all", "--ignore-submodules=dirty", "--renames", "--", ".",
   ], { limitBytes: MAX_STATUS_BYTES }), "reading the status");
   // A cut list ends in half a record.
   const text = output.truncated ? output.stdout.slice(0, output.stdout.lastIndexOf("\0") + 1) : output.stdout;
@@ -481,6 +496,9 @@ export async function gitCommit(
   await resetCommitted(provider, directory, repo, commit, expected, done, bothSides(entries), before)
     .then(left => { if (left.length) notes.push(`These were staged separately and left as they are: ${left.join(", ")}.`); })
     .catch((error: Error) => { notes.push(`The commit was made, but the staged list was not updated: ${error.message}.`); });
+  const meant = new Set(bothSides(entries).map(fileName));
+  const added = done.filter(path => !meant.has(fileName(path)));
+  if (added.length) notes.push(`A repository hook also put ${added.length === 1 ? "a file" : `${added.length} files`} you did not select into this commit: ${added.slice(0, 10).join(", ")}${added.length > 10 ? ", …" : ""}. Check before you push.`);
   const unsigned = sandbox !== undefined && (sandbox.signingWanted || (await repo.git(["config", "--bool", "--get", "commit.gpgsign"])).stdout.trim() === "true");
   const [short = "", subject = ""] = mustGit(await repo.git(["log", "-1", "--no-show-signature", "--format=%h%n%s", commit]), "reading the commit").stdout.split("\n");
   return { ok: true, commit: short, subject, output: said(output), ...(unsigned ? { unsigned } : {}), ...(notes.length ? { notes } : {}) };
@@ -700,14 +718,22 @@ const writtenAgain = (path: string) => `'${path}' was written again meanwhile an
 
 /** Create the files from the index `git` points at, only where nothing is. The index notes what
  *  was written, or a file whose checkout changes its size would still show as changed. */
-async function createFiles(git: Git, paths: readonly string[]): Promise<string[]> {
+export async function createFiles(git: Git, paths: readonly string[]): Promise<string[]> {
   const notes: string[] = [];
   for (const batch of batches(paths)) {
     const output = await git(["--literal-pathspecs", "checkout-index", "--index", "--", ...batch], { timeoutMs: 300_000 });
     if (output.ok) continue;
-    const taken = batch.filter(path => output.stderr.includes(`${path} already exists`));
-    if (!taken.length) mustGit(output, "writing the files");
-    notes.push(...taken.map(writtenAgain));
+    // Only "already exists" is a file left alone; anything else Git says is a failure to report.
+    const taken = new Set<string>();
+    const others: string[] = [];
+    for (const line of output.stderr.split("\n").filter(text => text.trim())) {
+      const named = / already exists, no checkout$/.test(line) ? line.slice(0, line.lastIndexOf(" already exists")) : undefined;
+      const path = named === undefined ? undefined : batch.filter(name => named === name || named.endsWith(`/${name}`)).sort((a, b) => b.length - a.length)[0];
+      if (path === undefined) others.push(line);
+      else taken.add(path);
+    }
+    if (!taken.size || others.length) mustGit({ ...output, stderr: others.join("\n") }, "writing the files");
+    notes.push(...[...taken].map(writtenAgain));
   }
   return notes;
 }

@@ -207,6 +207,16 @@ describe("J-WS-git-deliver in a sandbox", () => {
           for (const name of ["clean", "smudge", "fsmonitor", "pre-commit", "post-commit", "reference-transaction"]) expect([...fired]).toContain(name);
           for (const name of ["ssh", "credential", "pre-push"]) expect([...fired]).not.toContain(name);
           await noMarkers();
+
+          // A linked worktree outside the sandbox still uses the settings and hooks agents could write.
+          const sibling = join(fixture, "sibling");
+          await gitIn(workspace, ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "worktree", "add", "--no-checkout", "--detach", sibling]);
+          const beside = { workspaceId: (await call<{ workspaceId: string }>("workspace.select", { path: sibling })).workspaceId };
+          await app.runtime.idle();
+          await writeFile(join(sibling, "a.txt"), "beside\n");
+          expect(await call("workspace.git.status", beside)).toMatchObject({ repository: false, reason: expect.stringContaining("shares its Git settings with") });
+          expect(await refusal("workspace.git.commit", { ...beside, files: [{ path: "a.txt", fingerprint: "x" }], message: "m" })).toContain("shares its Git settings with");
+          await noMarkers();
         } finally {
           await client.close();
           await app.stop();

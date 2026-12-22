@@ -7,12 +7,12 @@ import type { EditSummary } from "../../reviewPatch.ts";
 import type { ChangedFile, CommitResult, GitStatus, PullRequestResult, PushResult } from "../../workbench/gitReview.ts";
 import { FileIcon, BranchIcon } from "../icons.tsx";
 import { InspectorEmpty, InspectorTab, useInspector } from "../shell/Inspector.tsx";
-import { changeRequest, matchPath, maySecret, patchRows, readReviewed, reasonOf, writeReviewed, type PatchRow } from "./changesModel.ts";
+import { changeRequest, matchPath, maySecret, patchRows, readPrograms, readReviewed, reasonOf, writePrograms, writeReviewed, type PatchRow } from "./changesModel.ts";
 
 export type Invoke = (capability: string, input: unknown) => Promise<unknown>;
 export interface AgentEdit { readonly summary: EditSummary; readonly turn: number }
 
-type Status = GitStatus & { readonly directory: string; readonly checkout: boolean };
+type Status = GitStatus & { readonly directory: string; readonly checkout: boolean; readonly programs?: { readonly id: string; readonly commands: readonly string[] } };
 type Loaded = { readonly scope: string; readonly status?: Status; readonly error?: string };
 type Confirm = NonNullable<Extract<PushResult, { ok: false }>["confirm"]>;
 type Note = { readonly confirm?: Confirm; readonly bad?: boolean; readonly text: string; readonly detail?: string; readonly link?: { readonly href: string; readonly label: string } };
@@ -56,9 +56,11 @@ export function ChangesTab({ invoke, workspaceId, taskId, runSignal, agentEdits,
   const target = useRef({ workspaceId, taskId, scope });
   target.current = { workspaceId, taskId, scope };
 
+  const agreed = useRef(new Map<string, string>());
   const call = useCallback(<T,>(capability: string, input: Record<string, unknown> = {}): Promise<T> => {
-    const { workspaceId: id, taskId: task } = target.current;
-    return invoke(capability, { workspaceId: id, ...(task ? { taskId: task } : {}), ...input }) as Promise<T>;
+    const { workspaceId: id, taskId: task, scope: at } = target.current;
+    const programs = agreed.current.get(at) ?? readPrograms(at);
+    return invoke(capability, { workspaceId: id, ...(task ? { taskId: task } : {}), ...(programs ? { programs } : {}), ...input }) as Promise<T>;
   }, [invoke]);
 
   const refresh = useCallback(async (): Promise<Status | undefined> => {
@@ -88,6 +90,12 @@ export function ChangesTab({ invoke, workspaceId, taskId, runSignal, agentEdits,
   }, [refresh]);
 
   const current = loaded.scope === scope ? loaded : { scope };
+  const programs = current.status?.programs;
+  const allow = (id: string) => {
+    agreed.current.set(scope, id);
+    writePrograms(scope, id);
+    void refresh();
+  };
   const repository = current.status?.repository ? current.status : undefined;
   const [drafts, setDrafts] = useState<ReadonlyMap<string, Draft>>(new Map());
   const draftKey = repository ? `${scope}:${repository.directory}` : "";
@@ -136,6 +144,7 @@ export function ChangesTab({ invoke, workspaceId, taskId, runSignal, agentEdits,
       {openRequest && recorded === openRequest ? renderAgentEdit() : repository ? (
         <Repository
           key={draftKey}
+          scope={draftKey}
           draft={drafts.get(draftKey) ?? NEW_DRAFT}
           update={update}
           status={repository}
@@ -149,7 +158,15 @@ export function ChangesTab({ invoke, workspaceId, taskId, runSignal, agentEdits,
       ) : (
         <div className="inspector-pane">
           {current.error && <div className="ch"><p className="ch-note bad" role="alert">{current.error} <button type="button" className="ch-btn" onClick={() => void refresh()}>Retry</button></p></div>}
-          {editList || (!current.error && (
+          {programs && (
+            <div className="ch">
+              <div className="ch-note" role="status">This repository's own settings run these programs on this computer when Git reads or writes its files. Allow them only if you trust the repository.
+                <pre>{programs.commands.join("\n")}</pre>
+              </div>
+              <button type="button" className="ch-btn" onClick={() => allow(programs.id)}>Allow and show changes</button>
+            </div>
+          )}
+          {editList || (!current.error && !programs && (
             <InspectorEmpty
               title="No changes yet"
               hint={current.status && !current.status.repository ? `${current.status.reason} When the agent edits files in this session, each change opens here as a diff you can review.` : "When files in this workspace change, they show here to review and commit."}
@@ -161,7 +178,9 @@ export function ChangesTab({ invoke, workspaceId, taskId, runSignal, agentEdits,
   );
 }
 
-function Repository({ draft, update, status, checkout, selected, onSelect, call, refresh, onAsk }: {
+function Repository({ scope, draft, update, status, checkout, selected, onSelect, call, refresh, onAsk }: {
+  /** The workspace, Task and folder: what is marked as reviewed belongs to all three. */
+  readonly scope: string;
   readonly draft: Draft;
   readonly update: Update;
   readonly status: Extract<Status, { repository: true }>;
@@ -173,7 +192,7 @@ function Repository({ draft, update, status, checkout, selected, onSelect, call,
   readonly onAsk: (text: string) => void;
 }) {
   const { ticks, message, pull, note, undo, busy } = draft;
-  const [reviewed, setReviewed] = useState(() => readReviewed(status.directory));
+  const [reviewed, setReviewed] = useState(() => readReviewed(scope));
 
   const secret = (file: ChangedFile) => (file.state === "untracked" || file.state === "added" || file.state === "renamed") && maySecret(file.path);
   const ticked = (file: ChangedFile) => file.state !== "conflicted" && (ticks.get(file.path) ?? !secret(file));
@@ -194,7 +213,7 @@ function Repository({ draft, update, status, checkout, selected, onSelect, call,
     if (on) next[file.path] = file.fingerprint;
     else delete next[file.path];
     setReviewed(next);
-    writeReviewed(status.directory, next);
+    writeReviewed(scope, next);
   };
 
   // Every act: one at a time, its real outcome shown, the list read again.
@@ -471,7 +490,7 @@ function Diff({ file, call, reviewed, onReviewed, onDiscard, onShown, refresh, o
           <div className="ch-actions"><button type="submit" className="ch-btn ch-primary" disabled={!comment.trim()}>Add to message</button></div>
         </form>
       )}
-      {diff.error ? <p className="ch-note bad" role="alert">{diff.error}</p>
+      {diff.error ? <p className="ch-note bad" role="alert">{diff.error} <button type="button" className="ch-btn" onClick={() => setAttempt(attempt + 1)}>Try again</button></p>
         : !current ? <p className="ch-diff-bar ch-muted">Loading…</p>
         : diff.binary ? <p className="ch-diff-bar ch-muted">A binary file: there is no text to show.</p>
         : rows.length === 0 ? <p className="ch-diff-bar ch-muted">No text changes.</p>

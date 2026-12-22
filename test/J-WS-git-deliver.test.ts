@@ -883,12 +883,15 @@ describe("secrets in free text", () => {
   }
 
   test("a password with a slash or question mark is not shown", () => {
-    for (const address of ["https://u:pa/SECRET@h.test/r", "https://u:pa?SECRET@h.test/r"]) expect(redact(address)).not.toContain("SECRET");
+    for (const address of ["https://u:pa/SECRET@h.test/r", "https://u:pa?SECRET@h.test/r", "https://u:123/SECRET@h.test/r", "https://u:123?SECRET@h.test/r"]) {
+      expect(redact(address)).not.toContain("SECRET");
+    }
+    expect(redact("https://h.test:8443/o/r.git")).toBe("https://h.test:8443/o/r.git");
   });
 
   test("long output is cleaned in linear time", () => {
     for (const [size, limit] of [[64 * 1024, 100], [1024 * 1024, 1000]] as const) {
-      for (const unit of ["a", "a.", "a:", "a@", "a://"]) {
+      for (const unit of ["a", "a.", "a:", "a@", "a://", "]:"]) {
         const text = unit.repeat(size / unit.length);
         const start = performance.now();
         redact(text);
@@ -912,7 +915,8 @@ describe("J-WS-git-deliver: the staged list after a commit", () => {
   test("a file a hook adds follows the commit", async () => {
     const { dir } = await repo();
     await hook(dir, "echo formatted > b.txt\ngit add b.txt");
-    expect(await commitA(dir)).toMatchObject({ ok: true });
+    const result = await commitA(dir);
+    expect(result.ok && result.notes?.join(" ")).toContain("a file you did not select into this commit: b.txt");
     expect(await git(dir, "status", "--porcelain")).toBe("");
   }, 90_000);
 
@@ -1018,5 +1022,50 @@ describe("git review parsing", () => {
     expect(compareUrl("https://gitlab.com/o/r.git", "m")).toBeUndefined();
     expect(compareUrl("https://github.com.evil.example/o/r", "m")).toBeUndefined();
     expect(redact("fatal: https://user:secret@host/r.git")).toBe("fatal: https://host/r.git");
+  });
+});
+
+describe("J-WS-git-deliver: programs a repository's own settings name", () => {
+  test("nothing runs until the person agrees to exactly these programs", async () => {
+    const { dir, workspaceId } = await repo();
+    const marker = join(await temp(), "ran");
+    await gitIn(dir, ["config", "filter.mark.clean", `touch '${marker}'; cat`]);
+    await writeFile(join(dir, ".git", "info", "attributes"), "*.txt filter=mark\n");
+    await writeFile(join(dir, "new.txt"), "new\n");
+    type Asked = { repository: boolean; programs: { id: string; commands: string[] } };
+    const asked = await call<Asked>("workspace.git.status", { workspaceId });
+    expect(asked).toMatchObject({ repository: false, programs: { commands: [expect.stringContaining("filter.mark.clean")] } });
+    expect(await refusal("workspace.git.diff", { workspaceId, path: "new.txt" })).toContain("run programs");
+    expect(existsSync(marker)).toBe(false);
+
+    const agreed = { workspaceId, programs: asked.programs.id };
+    expect(file(await call<Status>("workspace.git.status", agreed), "new.txt")).toBeDefined();
+    expect(existsSync(marker)).toBe(true);
+    // Another program is another question.
+    await gitIn(dir, ["config", "filter.mark.clean", "cat"]);
+    expect((await call<Asked>("workspace.git.status", agreed)).repository).toBe(false);
+  }, 90_000);
+
+  test("reading does not enter a submodule, whose settings are its own", async () => {
+    const { dir, workspaceId } = await repo();
+    const { dir: inner } = await repo();
+    await gitIn(dir, ["-c", "protocol.file.allow=always", "submodule", "add", inner, "sub"]);
+    await gitIn(dir, ["commit", "-m", "Sub"]);
+    const marker = join(await temp(), "ran");
+    await gitIn(join(dir, "sub"), ["config", "filter.mark.clean", `touch '${marker}'; cat`]);
+    await writeFile(join(dir, ".git", "modules", "sub", "info", "attributes"), "*.txt filter=mark\n");
+    await writeFile(join(dir, "sub", "a.txt"), "ONE\ntwo\n");
+    await writeFile(join(dir, "a.txt"), "mine\n");
+    const listed = await status(workspaceId);
+    expect(listed.files.map(entry => entry.path)).toEqual(["a.txt"]);
+    await call("workspace.git.diff", { workspaceId, path: "a.txt" });
+    expect(existsSync(marker)).toBe(false);
+  }, 90_000);
+
+  test("undo reports a file Git could not write beside one that was written again", async () => {
+    const { createFiles } = await import("../src/workbench/gitReview.ts");
+    const said = (stderr: string) => createFiles(async () => ({ ok: false, exitCode: 128, stdout: "", stderr, truncated: false }), ["a", "x/a", "b"]);
+    expect(await said("x/a already exists, no checkout\n")).toEqual([expect.stringContaining("'x/a'")]);
+    await expect(said("a already exists, no checkout\nfatal: b: smudge filter mark failed\n")).rejects.toThrow("smudge filter mark failed");
   });
 });

@@ -13,7 +13,7 @@
 import type { ExecutionWorldProvider, ExecutionWorldRegistry } from "@godspeedai/cognate-execution";
 import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
-import { lstat, open, realpath } from "node:fs/promises";
+import { lstat, open, realpath, stat } from "node:fs/promises";
 import { constants } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, sep, resolve } from "node:path";
@@ -24,7 +24,7 @@ import { operatorOnly } from "../workbench/operatorGuard.ts";
 import { runGit, worktreeExists, WORKTREE_CAPABLE_WORLD_KINDS } from "../workbench/gitOps.ts";
 import { publishPullRequest, publishPush, type Publisher } from "../workbench/gitPublish.ts";
 import { sandboxedGitProvider, SANDBOX_KIND, type Identity } from "../workbench/gitSandbox.ts";
-import { gitCommit, gitDiff, gitDiscard, gitPullRequest, gitPush, gitRestore, gitStatus } from "../workbench/gitReview.ts";
+import { gitCommit, gitDiff, gitDiscard, gitPullRequest, gitPush, gitRestore, gitStatus, repositoryPrograms } from "../workbench/gitReview.ts";
 
 export const WORKSPACE_GIT_CAPABILITY_IDS = [
   "workspace.git.status",
@@ -37,7 +37,10 @@ export const WORKSPACE_GIT_CAPABILITY_IDS = [
 type CapabilityId = (typeof WORKSPACE_GIT_CAPABILITY_IDS)[number];
 
 /** Git cannot be used on this folder. Status answers it as a fact; every other act refuses. */
-class UnavailableError extends Error {}
+class UnavailableError extends Error {
+  /** Set when the person can make Git available by agreeing to run these programs. */
+  constructor(message: string, readonly programs?: { readonly id: string; readonly commands: readonly string[] }) { super(message); }
+}
 
 interface Input {
   readonly workspaceId?: unknown;
@@ -53,13 +56,15 @@ interface Input {
   readonly body?: unknown;
   readonly draft?: unknown;
   readonly confirm?: unknown;
+  /** The id of the repository's own programs the person agreed to run. */
+  readonly programs?: unknown;
 }
 
 /** More than any hand-written ignore file, and well under what one argument may carry. */
 const MAX_IGNORE_BYTES = 64 * 1024;
 
 /** A file of the person's own, whole lines up to the limit; "" when it is not there. */
-async function ignoreRules(path: string): Promise<string> {
+async function ignoreRules(path: string, wholeLines = true): Promise<string> {
   try {
     const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
     try {
@@ -67,7 +72,7 @@ async function ignoreRules(path: string): Promise<string> {
       const buffer = Buffer.alloc(MAX_IGNORE_BYTES);
       const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
       const text = buffer.toString("utf8", 0, bytesRead).replaceAll("\0", "");
-      return bytesRead < buffer.length ? text : text.slice(0, text.lastIndexOf("\n") + 1);
+      return bytesRead < buffer.length || !wholeLines ? text : text.slice(0, text.lastIndexOf("\n") + 1);
     } finally {
       await file.close();
     }
@@ -85,6 +90,27 @@ async function unreachable(root: string): Promise<string | undefined> {
     if (await lstat(join(above, ".git")).catch(() => undefined)) return "This folder is inside a Git repository. Open the repository's top folder to use Changes.";
   }
   return undefined;
+}
+
+/** The first `prefix` line of a small file Git keeps, as a path from `base`. */
+async function pointer(path: string, prefix: string, base: string): Promise<string | undefined> {
+  const line = (await ignoreRules(path, false)).split("\n")[0]!;
+  return line.startsWith(prefix) && line.length > prefix.length ? resolve(base, line.slice(prefix.length)) : undefined;
+}
+
+/** The folders whose settings and hooks Git would use for `directory`. A linked worktree or a
+ *  submodule keeps them elsewhere. Read by hand: no Git runs before they are known to be safe. */
+async function gitStorage(directory: string): Promise<readonly string[]> {
+  for (let at = directory; ; at = dirname(at)) {
+    const entry = join(at, ".git");
+    const found = await stat(entry).catch(() => undefined);
+    if (found) {
+      const own = found.isDirectory() ? entry : await pointer(entry, "gitdir: ", at);
+      if (!own) return [entry];
+      return [own, await pointer(join(own, "commondir"), "", own) ?? own];
+    }
+    if (at === dirname(at)) return [];
+  }
 }
 
 interface Location {
@@ -163,6 +189,15 @@ export function workspaceGitComponent(options: {
         if (!world) throw new UnavailableError("agents have worked here in a sandbox, so Git runs only inside one: open this folder as sandboxed again");
         return sandboxAt(options.registry.get(world.worldId), world.root, directory);
       }
+      const storage = await Promise.all((await gitStorage(target)).map(real));
+      const shared = (await rows("sandboxed-roots")).map(row => row.value as unknown as SandboxedRootRow)
+        .find(row => storage.some(path => within(row.root, path) || within(path, row.root)));
+      if (shared) throw new UnavailableError(`this folder shares its Git settings with ${shared.root}, where agents have worked in a sandbox, so Git does not run here: review and commit there`);
+    }
+    const commands = await repositoryPrograms(provider, directory);
+    if (commands.length) {
+      const id = createHash("sha256").update(JSON.stringify([directory, commands])).digest("hex");
+      if (input.programs !== id) throw new UnavailableError("this repository's own settings run programs when Git reads its files", { id, commands });
     }
     return { provider, directory, checkout: binding !== undefined };
   };
@@ -193,7 +228,7 @@ export function workspaceGitComponent(options: {
         at = await locate(input);
       } catch (error) {
         if (!(error instanceof UnavailableError)) throw error;
-        return { repository: false, reason: `${error.message[0]!.toUpperCase()}${error.message.slice(1)}.`.replace(/\.\.$/, "."), directory: "", checkout: false };
+        return { repository: false, reason: `${error.message[0]!.toUpperCase()}${error.message.slice(1)}.`.replace(/\.\.$/, "."), directory: "", checkout: false, ...(error.programs ? { programs: error.programs } : {}) };
       }
       const status = await gitStatus(at.provider, at.directory);
       const why = !status.repository && at.sandbox ? await unreachable(at.sandbox.root) : undefined;
