@@ -17,6 +17,10 @@ async function hold(page: Page, capability: string) {
   };
   await page.route("**/*", handler);
   return {
+    refuse: async () => {
+      await held!.abort();
+      await page.unroute("**/*", handler);
+    },
     arrived: () => waitUntil(`${capability} requested`, async () => held !== undefined || undefined),
     release: async () => {
       await held!.continue();
@@ -49,7 +53,8 @@ describe("E2E late results", () => {
         await composer.waitFor();
         await waitUntil("composer usable", async () => (await composer.isEnabled()) || undefined);
         const value = () => composer.inputValue();
-        const becomes = (what: string, text: string) => waitUntil(what, async () => (await value()) === text || undefined);
+        const becomes = (what: string, text: string) => waitUntil(what, async () => (await value()) === text || undefined)
+          .catch(async (error: Error) => { throw new Error(`${error.message}; the box has ${JSON.stringify(await value())}`); });
         await composer.fill("[[scenario:plain]]");
         await composer.press("Enter");
         await page.getByText("Here is what I found").first().waitFor();
@@ -71,7 +76,7 @@ describe("E2E late results", () => {
         await composer.fill("[[scenario:plain]] second");
         await composer.press("Enter");
         await page.getByText("Here is what I found").first().waitFor();
-        const sent = (await aimockChatRequests(model.port)).length;
+        let sent = (await aimockChatRequests(model.port)).length;
 
         // A project command that loads late does not replace a newer draft.
         await composer.fill("/review notes");
@@ -102,6 +107,15 @@ describe("E2E late results", () => {
         const left = page.getByRole("complementary", { name: "Sidebar" });
         await left.getByText("[[scenario:plain]] second").click();
         await becomes("the command stayed", "Please review later.");
+
+        // The session made just now is empty and would be reused, so it gets a message of its own.
+        await composer.fill("");
+        await page.getByRole("button", { name: "New session", exact: true }).first().click();
+        await page.getByText("Start a session").first().waitFor();
+        await composer.fill("[[scenario:plain]] third");
+        await composer.press("Enter");
+        await page.getByText("Here is what I found").first().waitFor();
+        sent = (await aimockChatRequests(model.port)).length;
 
         // A command given while a session is being made, and arriving after it, shows up there.
         await composer.fill("/new");
@@ -162,6 +176,74 @@ describe("E2E late results", () => {
         await client.close();
         await app.stop();
         await model.stop();
+      }
+    });
+  }, 120_000);
+
+  test("a follow-up waits for the session it was written in", async () => {
+    await withTempHome(async (home) => {
+      const model = await bootAimock();
+      const { app, client } = await bootApp(home);
+      const browser = await chromium.launch();
+      const dir = await mkdtemp(join(tmpdir(), "cognate-queue-"));
+      try {
+        await seed(client, home, model.port);
+        await inv(client, "workspace.select", { path: dir });
+        await inv(client, "onboarding.dismiss", { step: "notice" });
+        await inv(client, "onboarding.dismiss", { step: "apikey" });
+        const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+        await page.goto(app.url);
+        const composer = page.getByRole("textbox", { name: /Message or run a task/i });
+        await composer.waitFor();
+        await waitUntil("composer usable", async () => (await composer.isEnabled()) || undefined);
+        const sidebar = page.getByRole("complementary", { name: "Sidebar" });
+        const asked = async (text: string) => (await aimockChatRequests(model.port)).filter((r) => JSON.stringify(r).includes(text)).length;
+
+        await composer.fill("[[scenario:plain]] bee");
+        await composer.press("Enter");
+        await page.getByText("Here is what I found").first().waitFor();
+        await page.getByRole("button", { name: /new session/i }).first().click();
+        await page.getByText("Start a session").first().waitFor();
+        await composer.fill("[[scenario:wp23-handoff-slow]] aye");
+        await composer.press("Enter");
+        const stop = page.getByRole("button", { name: /^Stop/ });
+        await stop.waitFor();
+
+        // One message parked, and one steered whose write is still on its way when the person leaves.
+        await composer.fill("[[scenario:plain]] parked");
+        await composer.press("Enter");
+        await page.locator(".composer-queued-text").waitFor({ state: "attached" });
+        const steering = await hold(page, "/steer/-");
+        await composer.fill("[[scenario:plain]] steered");
+        await composer.press("Control+Enter");
+        await steering.arrived();
+        await sidebar.getByText("[[scenario:plain]] bee").click();
+        await page.getByText("Here is what I found").first().waitFor();
+        await steering.refuse();
+        // Neither is shown here as waiting to be sent from this session.
+        expect(await page.locator(".composer-queued-text").count()).toBe(0);
+        // A turn of bee's own goes through, and nothing of aye's came with it.
+        await composer.fill("[[scenario:plain]] more bee");
+        await composer.press("Enter");
+        await page.getByText("[[scenario:plain]] more bee").first().waitFor();
+        expect(await page.getByText(/\] (parked|steered)/).count()).toBe(0);
+
+        // Back where they were written, they are sent. The runs of one folder take turns.
+        await sidebar.getByText("[[scenario:wp23-handoff-slow]] aye").click();
+        await stop.click();
+        const carrying = async () => (await aimockChatRequests(model.port)).map((r) => JSON.stringify(r.body.messages)).filter((r) => /\] (parked|steered)/.test(r));
+        await waitUntil("both sent from aye", async () => {
+          const rows = (await carrying()).join();
+          return (rows.includes("] parked") && rows.includes("] steered")) || undefined;
+        }, 60_000);
+        // Each request carries its whole conversation: these were aye's, never bee's.
+        expect((await carrying()).every((row) => row.includes("] aye") && !row.includes("] bee"))).toBe(true);
+      } finally {
+        await browser.close();
+        await client.close();
+        await app.stop();
+        await model.stop();
+        await rm(dir, { recursive: true, force: true });
       }
     });
   }, 120_000);

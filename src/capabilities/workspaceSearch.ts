@@ -5,12 +5,12 @@
 // files of this machine it is the operator's own process (as the operator terminal is), with the
 // repository's hooks and file monitor switched off so that searching never runs repository code.
 // Other worlds run it through their execution-world provider.
-import { constants } from "node:fs";
-import { open, readdir, readlink, realpath } from "node:fs/promises";
+import { opendir, realpath } from "node:fs/promises";
 import * as nodePath from "node:path";
 import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import { fuzzyScore } from "../fuzzy.ts";
 import { operatorOnly } from "../workbench/operatorGuard.ts";
+import { readInside, walkTree, type WalkEntry } from "./workspaceWalk.ts";
 import { type LineMatch, MatcherClosed, MatchTimeout, lineMatcher } from "./lineMatcher.ts";
 import { absolute, isWorkspaceTrash, readable, scopeFor, underOrEqual, type Scope, type ScopeOptions } from "./workspaceScope.ts";
 
@@ -25,6 +25,8 @@ const MAX_QUERY = 500;
 const MAX_WALK_FILE = 512 * 1024;
 const MAX_OUTPUT = 4 * 1024 * 1024;
 const MATCH_BATCH_LINES = 5_000;
+const MAX_QUEUED_FOLDERS = 10_000;
+const MAX_WALK_ENTRIES = 100_000;
 // Lines wait in memory until their batch is matched.
 const MATCH_BATCH_BYTES = 8 * 1024 * 1024;
 const TIME_LIMIT_MS = 10_000;
@@ -137,50 +139,26 @@ export function workspaceSearchComponent(options: ScopeOptions & { readonly sema
     return scope.host && options.protectedHome !== undefined && underOrEqual(nodePath, absolute(scope, rel), options.protectedHome);
   }
 
-  /**
-   * A file's content, or undefined when it is too large. A listed path may have become a link out of the
-   * workspace since, so what was actually opened is what gets checked.
-   */
   async function readContained(scope: Scope, abs: string): Promise<string | undefined> {
     if (!scope.host) {
       const size = (await scope.provider.fileSystem.stat(abs))?.size;
       return size === undefined || size > MAX_WALK_FILE ? undefined : scope.provider.fileSystem.readText(abs);
     }
-    const handle = await open(abs, constants.O_RDONLY | constants.O_NONBLOCK);
-    try {
-      const real = process.platform === "linux" ? await readlink(`/proc/self/fd/${handle.fd}`) : await realpath(abs);
-      const inside = underOrEqual(nodePath, real, await realpath(scope.root))
-        && !(options.protectedHome && underOrEqual(nodePath, real, await realpath(options.protectedHome).catch(() => options.protectedHome!)));
-      const stat = await handle.stat();
-      if (!inside || !stat.isFile()) throw new Error("not a file of this workspace");
-      return stat.size > MAX_WALK_FILE ? undefined : await handle.readFile("utf8");
-    } finally {
-      await handle.close();
-    }
+    return readInside(abs, async (real) => underOrEqual(nodePath, real, await realpath(scope.root))
+      && !(options.protectedHome && underOrEqual(nodePath, real, await realpath(options.protectedHome).catch(() => options.protectedHome!))), MAX_WALK_FILE);
   }
 
-  async function walk(scope: Scope, deadline: number): Promise<{ paths: string[]; truncated: boolean }> {
-    const paths: string[] = [];
-    const queue = [""];
-    let truncated = false;
-    while (queue.length > 0) {
-      if (paths.length >= MAX_FILES || Date.now() > deadline) { truncated = true; break; }
-      const dir = queue.shift()!;
-      const entries = await (scope.host
-        ? readdir(absolute(scope, dir), { withFileTypes: true }).then((list) => list.map((e) => ({ name: e.name, kind: e.isDirectory() ? "directory" : e.isFile() ? "file" : "other" })))
-        : scope.provider.fileSystem.list(absolute(scope, dir))).catch((error: unknown) => {
-          if (dir === "") throw error;
-          return [];
-        });
-      for (const entry of entries) {
-        const rel = dir === "" ? entry.name : `${dir}/${entry.name}`;
-        if (hidden(scope, rel)) continue;
-        if (entry.kind === "directory") { if (!SKIPPED_DIRS.has(entry.name)) queue.push(rel); }
-        else if (entry.kind === "file") { if (paths.length < MAX_FILES) paths.push(rel); else truncated = true; }
-      }
-    }
-    return { paths: paths.sort(), truncated };
+  /** A host folder's entries as they are read, not all at once. */
+  async function* hostEntries(dir: string): AsyncIterable<WalkEntry> {
+    for await (const e of await opendir(dir)) yield { name: e.name, kind: e.isDirectory() ? "directory" : e.isFile() ? "file" : "other" };
   }
+
+  const walk = (scope: Scope, deadline: number): Promise<{ paths: string[]; truncated: boolean }> =>
+    walkTree(
+      (dir) => (scope.host ? hostEntries(absolute(scope, dir)) : scope.provider.fileSystem.list(absolute(scope, dir))),
+      (rel, entry) => hidden(scope, rel) || (entry.kind === "directory" && SKIPPED_DIRS.has(entry.name)),
+      { files: MAX_FILES, folders: MAX_QUEUED_FOLDERS, entries: MAX_WALK_ENTRIES, deadline },
+    );
 
   async function fileList(scope: Scope, workspaceId: string, refresh: boolean, signal: AbortSignal | undefined): Promise<FileList> {
     const cached = lists.get(workspaceId);
@@ -287,11 +265,13 @@ export function workspaceSearchComponent(options: ScopeOptions & { readonly sema
         if (content === undefined) { truncated = true; continue; }
         if (content.includes("\0")) continue;
         held += Buffer.byteLength(content);
-        const inFile = content.split("\n");
-        for (let index = 0; index < inFile.length; index++) {
-          lines.push(inFile[index]!);
-          origins.push({ path, line: index + 1 });
-          // Also inside a file: one of nothing but newlines is half a million lines.
+        // A line at a time, matched in pieces: a file of nothing but newlines is half a million lines.
+        for (let start = 0, line = 1; start <= content.length; line++) {
+          const newline = content.indexOf("\n", start);
+          const end = newline < 0 ? content.length : newline;
+          lines.push(content.slice(start, end));
+          origins.push({ path, line });
+          start = end + 1;
           if (lines.length >= MATCH_BATCH_LINES && !(await flush())) return { matches, truncated };
         }
         if (held >= MATCH_BATCH_BYTES && !(await flush())) return { matches, truncated };

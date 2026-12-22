@@ -18,7 +18,7 @@ import { chmod, lstat, mkdir, open, readFile, readlink, realpath, rm, unlink, wr
 import * as path from "node:path";
 import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import { operatorOnly } from "../workbench/operatorGuard.ts";
-import { keepIfSeen, moveWithin, placeFromTrash, removeIfEmpty, takeIntoTrash, type TrashPlace } from "./fileMoves.ts";
+import { keepIfSeen, moveWithin, placeFromTrash, removeIfEmpty, takeIntoTrash, type TrashPlace, readBounded } from "./fileMoves.ts";
 import { replaceIfUnchanged } from "./fileReplace.ts";
 import { newTrashEntry, openTrashEntry, type Folder, type TrashEntry } from "./workspaceTrash.ts";
 import { MAX_READ_BYTES, contentVersion } from "./workspaceFiles.ts";
@@ -147,8 +147,9 @@ export function workspaceFileEditsComponent(options: ScopeOptions & {
       const read = async (): Promise<{ bytes: Buffer; mode: number }> => {
         const stat = await lstat(file);
         if (!stat.isFile()) throw new Error(`${capability}: ${rel} is not a file`);
-        if (stat.size > MAX_WRITE_BYTES) throw new Error(`${capability}: ${rel} is too large to edit here`);
-        return { bytes: await readFile(file), mode: stat.mode & 0o7777 };
+        const found = await readBounded(file, MAX_WRITE_BYTES);
+        if (!found) throw new Error(`${capability}: ${rel} is too large to edit here`);
+        return found;
       };
       const before = await read();
       if (contentVersion(before.bytes) !== input.expectedVersion) throw conflict(capability, rel);

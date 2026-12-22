@@ -19,6 +19,8 @@ export interface QueuedMessage {
   readonly id: string;
   readonly text: string;
   readonly createdAt: number;
+  /** The session it was written in; it is sent there and nowhere else. */
+  readonly sessionId: string;
 }
 
 /** How a steering message stands, as far as the durable log actually confirms. */
@@ -30,6 +32,7 @@ export interface SteerAttempt {
   readonly id: string;
   readonly text: string;
   readonly runId: string;
+  readonly sessionId: string;
   readonly status: SteerStatus;
 }
 
@@ -44,11 +47,10 @@ export function remove(list: readonly QueuedMessage[], id: string): readonly Que
   return list.filter((m) => m.id !== id);
 }
 
-/** Take the oldest parked message (FIFO). */
-export function shift(list: readonly QueuedMessage[]): { readonly next: QueuedMessage | undefined; readonly rest: readonly QueuedMessage[] } {
-  const [next, ...rest] = list;
-  if (next === undefined) return { next: undefined, rest: list };
-  return { next, rest };
+/** Take the oldest message parked for `sessionId` (FIFO); others stay where they are. */
+export function shift(list: readonly QueuedMessage[], sessionId: string): { readonly next: QueuedMessage | undefined; readonly rest: readonly QueuedMessage[] } {
+  const next = list.find((m) => m.sessionId === sessionId);
+  return next === undefined ? { next, rest: list } : { next, rest: list.filter((m) => m !== next) };
 }
 
 /**

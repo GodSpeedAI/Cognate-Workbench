@@ -3,7 +3,8 @@
 // holds the target name, so checking first and renaming after loses a file when two moves race.
 import { dlopen, FFIType, read } from "bun:ffi";
 import { randomUUID } from "node:crypto";
-import { link, lstat, rename, rmdir, unlink, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { link, lstat, open, readdir, rename, rmdir, stat, unlink, writeFile, type FileHandle } from "node:fs/promises";
 import * as path from "node:path";
 
 const failed = (code: string, message = code): NodeJS.ErrnoException => Object.assign(new Error(message), { code });
@@ -54,14 +55,50 @@ export interface MoveIo {
   readonly exchange: Rename2 | undefined;
   readonly link: (from: string, to: string) => Promise<void>;
   readonly rename: (from: string, to: string) => Promise<void>;
+  /** What a path leads to. */
+  readonly identify: (file: string) => Promise<{ readonly dev: number; readonly ino: number }>;
 }
 
-export const systemIo: MoveIo = { noReplace: kernel?.noReplace, exchange: kernel?.exchange, link, rename };
+export const systemIo: MoveIo = { noReplace: kernel?.noReplace, exchange: kernel?.exchange, link, rename, identify: lstat };
 
-const exists = (file: string): Promise<boolean> => lstat(file).then(() => true, (error: NodeJS.ErrnoException) => {
+const exists = (file: string, look: (file: string) => Promise<unknown> = lstat): Promise<boolean> => look(file).then(() => true, (error: NodeJS.ErrnoException) => {
   if (error.code === "ENOENT") return false;
   throw error;
 });
+
+/**
+ * A file's bytes, read from one open descriptor and never more than `max` of them, or undefined when
+ * it is not a file or holds more. A link at the name is not followed.
+ */
+export async function readBounded(file: string, max: number): Promise<{ readonly bytes: Buffer; readonly mode: number } | undefined> {
+  const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ELOOP") return undefined;
+    throw error;
+  });
+  if (!handle) return undefined;
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.size > max) return undefined;
+    const bytes = await upTo(handle, max);
+    return bytes && { bytes, mode: stat.mode & 0o7777 };
+  } finally {
+    await handle.close();
+  }
+}
+
+/** Everything left in an open file, or undefined when it is more than `max` bytes, however it grows. */
+export async function upTo(handle: FileHandle, max: number): Promise<Buffer | undefined> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for (;;) {
+    const chunk = Buffer.alloc(Math.min(64 * 1024, max + 1 - total));
+    const { bytesRead } = await handle.read(chunk, 0, chunk.length, null);
+    if (bytesRead === 0) return Buffer.concat(chunks, total);
+    chunks.push(chunk.subarray(0, bytesRead));
+    total += bytesRead;
+    if (total > max) return undefined;
+  }
+}
 
 /** Fails, having touched nothing of the person's, where a file cannot be given a second name. */
 async function requireLinks(folder: string, io: MoveIo): Promise<void> {
@@ -78,13 +115,27 @@ async function requireLinks(folder: string, io: MoveIo): Promise<void> {
   }
 }
 
+/**
+ * Whether `to` is only another spelling of `from`: the same file in the same folder, on a volume that
+ * does not tell the two apart. Two real names for one file are both listed, and do not count.
+ */
+async function sameEntry(from: string, to: string, io: MoveIo): Promise<boolean> {
+  const name = path.basename(to);
+  if (path.basename(from) === name || path.basename(from).toLowerCase() !== name.toLowerCase()) return false;
+  const [here, there, one, other] = await Promise.all([stat(path.dirname(from)), stat(path.dirname(to)), io.identify(from), io.identify(to).catch(() => undefined)]);
+  return here.dev === there.dev && here.ino === there.ino && one.dev === other?.dev && one.ino === other.ino
+    && !(await readdir(path.dirname(to))).includes(name);
+}
+
 /** Move to a name that must be free. EEXIST when it is taken, EXDEV across filesystems. */
 export async function placeExclusive(from: string, to: string, io: MoveIo = systemIo): Promise<void> {
   const errno = io.noReplace?.(from, to);
   if (errno === 0) return;
+  if (errno === 17 && (await sameEntry(from, to, io))) return io.rename(from, to);
   if (errno !== undefined && !UNSUPPORTED.has(errno)) throw failed(ERRNO[errno] ?? `errno ${errno}`);
   const source = await lstat(from);
-  if (await exists(to)) throw failed("EEXIST");
+  if (await sameEntry(from, to, io).catch(() => false)) return io.rename(from, to);
+  if (await exists(to, io.identify)) throw failed("EEXIST");
   // A rename onto a folder that appears now replaces it only when it is empty.
   if (source.isDirectory()) return io.rename(from, to);
 

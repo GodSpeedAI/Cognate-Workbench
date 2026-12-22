@@ -5483,7 +5483,7 @@ function AppShell() {
   // usual "Stopped" partial).
   const busySubmit = useCallback(
     (message: string, behavior: SendBehavior) => {
-      // The queue drains into whatever is open, so words that resolve after a move go back to their box.
+      // Words that resolve after a move go back to their box: the run they were meant for is out of view.
       if (activeSessionIdRef.current !== activeSessionId && activeSessionId) {
         const draft = draftFor(activeSessionId);
         draft.set([message, draft.get()].filter(Boolean).join("\n"));
@@ -5499,7 +5499,7 @@ function AppShell() {
           // appended as pending and promoted by `workbench.steer.consumed` (see the settle effect).
           const id = crypto.randomUUID();
           const at = clockTime();
-          const attempt: SteerAttempt = { id, text: message, runId: activeRunId, status: "pending" };
+          const attempt: SteerAttempt = { id, text: message, runId: activeRunId, sessionId: activeSessionId, status: "pending" };
           steerAttemptsRef.current = [...steerAttemptsRef.current, attempt];
           setSteerAttempts(steerAttemptsRef.current);
           setTranscript((prev) => [...prev, { role: "user", content: message, at }, { role: "system" as const, content: steerStatusLine("pending"), steerId: id }]);
@@ -5512,12 +5512,12 @@ function AppShell() {
                 a.id === id ? { ...a, status: "rejected" as const } : a,
               );
               setSteerAttempts(steerAttemptsRef.current);
-              queuedRef.current = enqueue(queuedRef.current, { id: crypto.randomUUID(), text: message, createdAt: Date.now() });
+              queuedRef.current = enqueue(queuedRef.current, { id: crypto.randomUUID(), text: message, createdAt: Date.now(), sessionId: activeSessionId });
               setQueuedMessages(queuedRef.current);
             });
         } else void send(message);
       } else {
-        queuedRef.current = enqueue(queuedRef.current, { id: crypto.randomUUID(), text: message, createdAt: Date.now() });
+        queuedRef.current = enqueue(queuedRef.current, { id: crypto.randomUUID(), text: message, createdAt: Date.now(), sessionId: activeSessionId ?? "" });
         setQueuedMessages(queuedRef.current);
       }
     },
@@ -5548,16 +5548,17 @@ function AppShell() {
   // changes when its own dependencies do. Without the guard, a `send` identity change arriving while
   // still idle would dispatch a second message into the same idle window — two concurrent turns from
   // a queue that promises one at a time.
-  const dispatchedForIdleRef = useRef(false);
+  const dispatchedForIdleRef = useRef(new Set<string>());
   useEffect(() => {
     if (streaming.status !== "idle") {
-      dispatchedForIdleRef.current = false;
+      dispatchedForIdleRef.current.clear();
       return;
     }
-    if (dispatchedForIdleRef.current) return;
-    const { next, rest } = shift(queuedRef.current);
+    const sessionId = activeSessionId ?? "";
+    if (activeRunId !== undefined || dispatchedForIdleRef.current.has(sessionId)) return;
+    const { next, rest } = shift(queuedRef.current, sessionId);
     if (next === undefined) return;
-    dispatchedForIdleRef.current = true;
+    dispatchedForIdleRef.current.add(sessionId);
     queuedRef.current = rest;
     setQueuedMessages(rest);
     void send(next.text);
@@ -5566,7 +5567,7 @@ function AppShell() {
     // ended), so a status transition alone would never fire again and the text would sit parked with
     // no way to send it. The ref guard keeps this to one dispatch per idle window, so the remaining
     // entries still wait for the next settle.
-  }, [streaming.status, send, queuedMessages.length]);
+  }, [streaming.status, send, queuedMessages.length, activeRunId, activeSessionId]);
 
   // T04: promote steering rows only when the durable log says so. `workbench.steer.consumed` carries
   // the ids it actually took up; matching is by id (`ChatMessage.steerId`), so one message's
@@ -5596,15 +5597,16 @@ function AppShell() {
   // never consumed them, so the transcript must not keep implying they are on their way.
   useEffect(() => {
     if (streaming.status !== "idle" || activeRunId !== undefined) return;
-    const pending = steerAttemptsRef.current.filter((a) => a.status === "pending");
+    // Only this session's: another session's run being out of view does not mean it has ended.
+    const pending = steerAttemptsRef.current.filter((a) => a.status === "pending" && a.sessionId === activeSessionId);
     if (pending.length === 0) return;
     // Settle every pending attempt: the run they were written into is over.
     let settled = steerAttemptsRef.current;
-    const returned: string[] = [];
+    const returned: SteerAttempt[] = [];
     for (const attempt of pending) {
       const result = settleRun(settled, attempt.runId);
       settled = result.attempts;
-      returned.push(...result.unapplied.map((a) => a.text));
+      returned.push(...result.unapplied);
     }
     steerAttemptsRef.current = settled;
     setSteerAttempts(settled);
@@ -5615,11 +5617,11 @@ function AppShell() {
     // Return the text to the queue so it can be sent as a normal turn rather than vanishing.
     if (returned.length > 0) {
       let next = queuedRef.current;
-      for (const text of returned) next = enqueue(next, { id: crypto.randomUUID(), text, createdAt: Date.now() });
+      for (const { text, sessionId } of returned) next = enqueue(next, { id: crypto.randomUUID(), text, sessionId, createdAt: Date.now() });
       queuedRef.current = next;
       setQueuedMessages(next);
     }
-  }, [streaming.status, activeRunId]);
+  }, [streaming.status, activeRunId, activeSessionId]);
 
   useEffect(() => {
     if (streaming.status === "completed" && streaming.text) {
@@ -5946,7 +5948,7 @@ function AppShell() {
       onAccessModeChange={changeAccessMode}
       sendBehavior={settings.sendBehavior}
       onBusySubmit={busySubmit}
-      queued={queuedMessages}
+      queued={queuedMessages.filter((m) => m.sessionId === (activeSessionId ?? ""))}
       onCancelQueued={cancelQueued}
       onSteerQueued={steerQueued}
       focusToken={composerFocusToken}

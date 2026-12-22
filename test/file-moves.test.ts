@@ -1,14 +1,15 @@
 // A move never replaces or loses anything, also where the kernel has no no-replace rename, and a
 // deletion that no trash can take changes nothing.
-import { link, mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { link, mkdir, mkdtemp, readdir, readFile, lstat, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { describe, expect, test } from "bun:test";
 import { writeFileSync, renameSync } from "node:fs";
+import { readInside, walkTree } from "../src/capabilities/workspaceWalk.ts";
 import { newTrashEntry } from "../src/capabilities/workspaceTrash.ts";
 import { replaceIfUnchanged } from "../src/capabilities/fileReplace.ts";
 import { contentVersion } from "../src/capabilities/workspaceFiles.ts";
-import { keepIfSeen, moveWithin, placeExclusive, systemIo, takeIntoTrash, type MoveIo, type TrashPlace } from "../src/capabilities/fileMoves.ts";
+import { keepIfSeen, moveWithin, placeExclusive, systemIo, takeIntoTrash, type MoveIo, type TrashPlace, readBounded, upTo } from "../src/capabilities/fileMoves.ts";
 
 async function withFolder(fn: (dir: string) => Promise<void>) {
   const dir = await mkdtemp(join(tmpdir(), "cognate-moves-"));
@@ -26,7 +27,7 @@ const read = (...parts: string[]) => readFile(join(...parts), "utf8");
 const names = async (dir: string) => (await readdir(dir)).sort();
 const failure = (code: string) => () => Promise.reject(Object.assign(new Error(code), { code }));
 /** As on drvfs: the no-replace rename answers EINVAL. */
-const without = (io: Partial<MoveIo> = {}): MoveIo => ({ noReplace: () => 22, exchange: () => 22, link, rename, ...io });
+const without = (io: Partial<MoveIo> = {}): MoveIo => ({ noReplace: () => 22, exchange: () => 22, link, rename, identify: lstat, ...io });
 
 describe("moving without a no-replace rename", () => {
   test("moves a file and a folder, leaving nothing behind", async () => {
@@ -103,6 +104,87 @@ describe("moving without a no-replace rename", () => {
       }
       expect(await read(dir, "taken-file")).toBe("theirs\n");
       expect(await names(join(dir, "taken-folder"))).toEqual(["theirs.txt"]);
+    });
+  });
+});
+
+describe("a rename that only changes case", () => {
+  /** As on a volume that does not tell the two apart: the other spelling leads to the same file. */
+  const folding = (noReplace: MoveIo["noReplace"]): MoveIo => without({ noReplace, identify: (file) => lstat(join(dirname(file), basename(file).toLowerCase())) });
+
+  for (const [name, noReplace] of [["where the kernel says the name is taken", () => 17], ["without a no-replace rename", () => 22]] as const) {
+    test(`is allowed ${name}`, async () => {
+      await withFolder(async (dir) => {
+        await placeExclusive(join(dir, "a.txt"), join(dir, "A.txt"), folding(noReplace));
+        expect(await names(dir)).toEqual(["A.txt", "folder"]);
+      });
+    });
+  }
+
+  test("is still refused when both spellings are real names", async () => {
+    await withFolder(async (dir) => {
+      await link(join(dir, "a.txt"), join(dir, "A.txt"));
+      await expect(placeExclusive(join(dir, "a.txt"), join(dir, "A.txt"), folding(() => 17))).rejects.toThrow("EEXIST");
+      expect(await names(dir)).toEqual(["A.txt", "a.txt", "folder"]);
+    });
+  });
+});
+
+describe("reading without /proc", () => {
+  test("what was opened must be what the checked path leads to", async () => {
+    await withFolder(async (dir) => {
+      const inside = join(dir, "workspace");
+      await mkdir(inside);
+      await writeFile(join(inside, "ok.txt"), "inside\n");
+      await symlink(join(dir, "a.txt"), join(inside, "swapped.txt"));
+      const within = async (real: string) => real.startsWith(`${await realpath(inside)}/`);
+      const noProc = async () => undefined;
+      expect(await readInside(join(inside, "ok.txt"), within, 100, noProc)).toBe("inside\n");
+      // The link is gone again by the time the path is resolved, so it resolves to a file inside.
+      await expect(readInside(join(inside, "swapped.txt"), within, 100, noProc, async () => join(inside, "ok.txt"))).rejects.toThrow(/changed while being opened/);
+    });
+  });
+});
+
+describe("walking a tree", () => {
+  const limits = { files: 100, folders: 10, entries: 1000, deadline: Date.now() + 60_000 };
+
+  test("reads a folder only as far as its limits, however large it is", async () => {
+    let pulled = 0;
+    async function* endless() {
+      for (;;) yield { name: `f${pulled++}`, kind: "file" };
+    }
+    const found = await walkTree(() => endless(), () => false, limits);
+    expect(found.paths.length).toBe(100);
+    expect(found.truncated).toBe(true);
+    expect(pulled).toBeLessThan(110);
+  });
+
+  test("keeps no more folders waiting than allowed, and stops at its number of entries", async () => {
+    let listed = 0;
+    const many = async () => {
+      listed += 1;
+      return Array.from({ length: 50 }, (_, i) => ({ name: `d${i}`, kind: "directory" }));
+    };
+    const found = await walkTree(many, () => false, { ...limits, entries: 200 });
+    expect(found.truncated).toBe(true);
+    expect(listed).toBeLessThan(20);
+  });
+});
+
+describe("reading what was taken", () => {
+  test("stops at its bound and does not follow a link", async () => {
+    await withFolder(async (dir) => {
+      await writeFile(join(dir, "ten"), "0123456789");
+      await symlink(join(dir, "ten"), join(dir, "link"));
+      expect((await readBounded(join(dir, "ten"), 10))?.bytes.toString()).toBe("0123456789");
+      expect(await readBounded(join(dir, "ten"), 9)).toBeUndefined();
+      expect(await readBounded(join(dir, "link"), 100)).toBeUndefined();
+      // A file that keeps growing: its size said nothing about how much it would give.
+      let reads = 0;
+      const growing = { read: async (into: Buffer) => ({ bytesRead: ++reads && into.length }) };
+      expect(await upTo(growing as never, 200_000)).toBeUndefined();
+      expect(reads).toBeLessThan(6);
     });
   });
 });

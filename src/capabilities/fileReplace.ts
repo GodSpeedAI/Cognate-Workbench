@@ -1,9 +1,9 @@
 // Replacing a file's content only if it is still what was read. A check before a rename leaves a gap in
 // which another writer's work is lost, so the old file is taken out first and checked afterwards.
 import { randomUUID } from "node:crypto";
-import { lstat, open, readFile, rm, unlink } from "node:fs/promises";
+import { open, rm, unlink } from "node:fs/promises";
 import * as path from "node:path";
-import { exchange, keptAt, placeExclusive, systemIo, type MoveIo } from "./fileMoves.ts";
+import { exchange, keptAt, placeExclusive, readBounded, systemIo, type MoveIo } from "./fileMoves.ts";
 import { contentVersion } from "./workspaceFiles.ts";
 
 export interface Replaced {
@@ -13,8 +13,13 @@ export interface Replaced {
   readonly kept?: string;
 }
 
-const holds = async (file: string, version: string): Promise<boolean> =>
-  (await lstat(file)).isFile() && contentVersion(await readFile(file)) === version;
+/** The largest file a replacement will read to see what it took. */
+const MAX_REPLACED_BYTES = 16 * 1024 * 1024;
+
+const holds = async (file: string, version: string): Promise<boolean> => {
+  const found = await readBounded(file, MAX_REPLACED_BYTES);
+  return found !== undefined && contentVersion(found.bytes) === version;
+};
 
 export async function replaceIfUnchanged(file: string, bytes: Buffer, mode: number, expectedVersion: string, io: MoveIo = systemIo): Promise<Replaced> {
   const beside = () => path.join(path.dirname(file), `.wb-save-${randomUUID()}`);
