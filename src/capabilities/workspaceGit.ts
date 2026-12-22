@@ -246,7 +246,7 @@ export function workspaceGitComponent(options: {
     },
     "workspace.git.push": async (input) => {
       const at = await locate(input);
-      return serially(at.directory, () => at.sandbox ? publishPush(publisher(at), input.head, input.confirm) : gitPush(at.provider, at.directory, input.head));
+      return serially(at.directory, () => at.sandbox ? publishPush(publisher(at), input) : gitPush(at.provider, at.directory, input));
     },
     "workspace.git.pullRequest": async (input) => {
       const at = await locate(input);

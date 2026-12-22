@@ -330,6 +330,30 @@ describe("Changes tab", () => {
     });
   });
 
+  test("a pull request form belongs to the branch it was opened for", async () => {
+    let branch = "main";
+    await withRepository(capability => {
+      if (capability === "workspace.git.status") {
+        return { repository: true, directory: "/p", checkout: false, branch, head: HEAD, ahead: 0, behind: 0, lastSubject: "Start", truncated: false, files: [] };
+      }
+      return capability === "workspace.git.pullRequest" ? { ok: true, url: "https://git.test/1", existing: false } : undefined;
+    }, async (sent) => {
+      const ui = mount();
+      await flush();
+      await click(ui.getByText("Create pull request"));
+      await change(ui.getByLabelText("Pull request title"), "For main");
+      branch = "topic";
+      await click(ui.getByText("Refresh"));
+      await flush();
+      expect(ui.getByText(/written for 'main'; 'topic' is checked out now/)).toBeTruthy();
+      expect((ui.getByText("Create") as HTMLButtonElement).disabled).toBe(true);
+      await click(ui.getByText("Use it for 'topic'"));
+      await click(ui.getByText("Create"));
+      await flush();
+      expect(sent.find(call => call.capability === "workspace.git.pullRequest")).toMatchObject({ branch: "topic", title: "For main" });
+    });
+  });
+
   test("Undo stays after a failed undo and goes after a successful one", async () => {
     let restores = 0;
     await withRepository((capability, input) => {

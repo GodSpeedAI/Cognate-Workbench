@@ -10,7 +10,7 @@ import { constants } from "node:fs";
 import { mkdir, open, readFile, rm, writeFile } from "node:fs/promises";
 import { join, posix } from "node:path";
 import { mustGit, runGit, type GitOutput } from "./gitOps.ts";
-import { compareUrl, ghPullRequest, moved, redact, shownCommit, type PullRequestInput, type PullRequestResult, type PushResult } from "./gitReview.ts";
+import { compareUrl, ghPullRequest, moved, redact, shownBranch, shownCommit, type PullRequestInput, type PullRequestResult, type PushInput, type PushResult } from "./gitReview.ts";
 
 const MAX_BUNDLE_BYTES = 2 * 1024 * 1024 * 1024;
 
@@ -78,10 +78,8 @@ const inSandbox = (publisher: Publisher, args: readonly string[], cwd = publishe
   runGit(publisher.sandbox, cwd, ["-c", "core.fsmonitor=false", ...args], { env: { LC_ALL: "C" }, timeoutMs: 300_000 });
 
 /** What the workspace says it wants to push, read inside the sandbox and checked here. */
-async function target(publisher: Publisher): Promise<Target> {
-  const head = await inSandbox(publisher, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
-  const branch = head.stdout.trim();
-  if (!head.ok || !branch) throw new Error("no branch is checked out (detached HEAD)");
+async function target(publisher: Publisher, shown: unknown): Promise<Target> {
+  const branch = shownBranch(await inSandbox(publisher, ["symbolic-ref", "--quiet", "HEAD"]), shown);
   const config = async (key: string) => (await inSandbox(publisher, ["config", "--get", key])).stdout.replace(/\n$/, "");
   const configured = await config(`branch.${branch}.remote`);
   const merge = await config(`branch.${branch}.merge`);
@@ -192,10 +190,11 @@ async function fetchBranch(publisher: Publisher, bare: string, branch: string): 
   }
 }
 
-export async function publishPush(publisher: Publisher, head: unknown, confirm: unknown): Promise<PushResult> {
-  const shown = shownCommit(head);
+export async function publishPush(publisher: Publisher, input: PushInput & { readonly confirm?: unknown }): Promise<PushResult> {
+  const shown = shownCommit(input.head);
+  const { confirm } = input;
   await mkdir(publisher.store, { recursive: true, mode: 0o700 });
-  const to = await target(publisher);
+  const to = await target(publisher, input.branch);
   if (to.sha !== shown) return moved();
   const where = await destination(publisher, to);
   const before = await confirmed(publisher);
@@ -242,7 +241,7 @@ export async function publishPush(publisher: Publisher, head: unknown, confirm: 
 
 export async function publishPullRequest(publisher: Publisher, input: PullRequestInput): Promise<PullRequestResult> {
   await mkdir(publisher.store, { recursive: true, mode: 0o700 });
-  const to = await target(publisher);
+  const to = await target(publisher, input.branch);
   const where = await destination(publisher, to);
   const before = await confirmed(publisher);
   if (before?.key !== where.key || before.sha !== to.sha) return { ok: false, reason: "Push the branch first." };

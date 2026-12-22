@@ -525,7 +525,8 @@ export async function gitCommit(
     const rewritten = [...meant].filter(path => inCommit.get(path) !== approved.get(path));
     if (rewritten.length) notes.push(`A repository hook changed what you selected in ${rewritten.slice(0, 10).join(", ")}${rewritten.length > 10 ? ", …" : ""}: the commit differs from what you reviewed. Check before you push.`);
   });
-  const unsigned = sandbox !== undefined && (sandbox.signingWanted || (await repo.git(["config", "--bool", "--get", "commit.gpgsign"])).stdout.trim() === "true");
+  const unsigned = sandbox !== undefined && (sandbox.signingWanted || await after("it could not be read whether commits are to be signed", async () =>
+    (await repo.git(["config", "--bool", "--get", "commit.gpgsign"])).stdout.trim() === "true") === true);
   const [short = commit.slice(0, 7), subject = ""] = (await after("its title could not be read", async () =>
     mustGit(await repo.git(["log", "-1", "--no-show-signature", "--format=%h%n%s", commit]), "reading the commit").stdout.split("\n"))) ?? [];
   return { ok: true, commit: short, subject, output: said(output), ...(unsigned ? { unsigned } : {}), ...(notes.length ? { notes } : {}) };
@@ -926,11 +927,18 @@ export function shownCommit(head: unknown): string {
 
 export const moved = (): PushResult => ({ ok: false, reason: "The branch changed since you looked at it: check it again.", message: "" });
 
-/** Where the current branch is published: its upstream, else a same-named branch on origin. */
-async function publishTarget(repo: Repository): Promise<{ readonly branch: string; readonly remote: string; readonly remoteBranch: string; readonly upstream: boolean }> {
-  const head = await repo.git(["symbolic-ref", "--quiet", "--short", "HEAD"]);
-  const branch = head.stdout.trim();
+/** The checked-out branch, which must be the one the person was shown: a terminal may switch. */
+export function shownBranch(head: GitOutput, shown: unknown): string {
+  const branch = head.stdout.trim().replace(/^refs\/heads\//, "");
   if (!head.ok || !branch) throw new Error("no branch is checked out (detached HEAD)");
+  if (typeof shown !== "string" || !shown) throw new Error("name the branch to publish");
+  if (branch !== shown) throw new Error(`'${branch}' is checked out now, not '${shown}': look at it before you publish`);
+  return branch;
+}
+
+/** Where the current branch is published: its upstream, else a same-named branch on origin. */
+async function publishTarget(repo: Repository, shown: unknown): Promise<{ readonly branch: string; readonly remote: string; readonly remoteBranch: string; readonly upstream: boolean }> {
+  const branch = shownBranch(await repo.git(["symbolic-ref", "--quiet", "HEAD"]), shown);
   const config = async (key: string) => (await repo.git(["config", "--get", `branch.${branch}.${key}`])).stdout.trim();
   const remote = await config("remote");
   const merge = await config("merge");
@@ -940,11 +948,13 @@ async function publishTarget(repo: Repository): Promise<{ readonly branch: strin
   return { branch, remote: "origin", remoteBranch: branch, upstream: false };
 }
 
-export async function gitPush(provider: ExecutionWorldProvider, directory: string, head: unknown): Promise<PushResult> {
+export interface PushInput { readonly branch?: unknown; readonly head?: unknown }
+
+export async function gitPush(provider: ExecutionWorldProvider, directory: string, input: PushInput): Promise<PushResult> {
   const repo = await repository(provider, directory);
-  const sha = shownCommit(head);
+  const sha = shownCommit(input.head);
   if (!repo.born) throw new Error("there is nothing to push: make a commit first");
-  const target = await publishTarget(repo);
+  const target = await publishTarget(repo, input.branch);
   if (!target.upstream && !(await repo.git(["remote", "get-url", target.remote])).ok) {
     return { ok: false, reason: "This repository has no remote named origin and the branch has no upstream.", message: "" };
   }
@@ -976,11 +986,11 @@ export function compareUrl(remoteUrl: string, branch: string): string | undefine
   return `https://github.com/${match[1]}/${match[2]}/compare/${branch.split("/").map(encodeURIComponent).join("/")}?expand=1`;
 }
 
-export interface PullRequestInput { readonly title?: unknown; readonly body?: unknown; readonly draft?: unknown }
+export interface PullRequestInput { readonly branch?: unknown; readonly title?: unknown; readonly body?: unknown; readonly draft?: unknown }
 
 export async function gitPullRequest(provider: ExecutionWorldProvider, directory: string, input: PullRequestInput): Promise<PullRequestResult> {
   const repo = await repository(provider, directory);
-  const target = await publishTarget(repo);
+  const target = await publishTarget(repo, input.branch);
   if (!target.upstream) return { ok: false, reason: "Push the branch first." };
   const unpushed = await repo.git(["rev-list", "--count", "@{upstream}..HEAD"]);
   if (unpushed.ok && Number(unpushed.stdout.trim()) > 0) return { ok: false, reason: "This branch has commits that are not pushed. Push first." };

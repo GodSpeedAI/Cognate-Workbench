@@ -95,13 +95,16 @@ describe("J-WS-git-deliver in a sandbox", () => {
           const { workspaceId } = await call<{ workspaceId: string }>("workspace.contained.select", { path: workspace });
           await app.runtime.idle();
           const at = { workspaceId };
-          type Listed = { head: string; files: { path: string; fingerprint: string }[] };
+          type Listed = { branch: string; head: string; files: { path: string; fingerprint: string }[] };
           const pick = async (paths: string[], where: { workspaceId: string } = at) => {
             const s = await call<Listed>("workspace.git.status", where);
             return paths.map(path => ({ path, fingerprint: s.files.find(file => file.path === path)?.fingerprint ?? "unknown" }));
           };
           /** A push of the commit the tab shows. */
-          const shownHead = async (where: { workspaceId: string } = at) => ({ ...where, head: (await call<Listed>("workspace.git.status", where)).head });
+          const shownHead = async (where: { workspaceId: string } = at) => {
+            const { branch, head } = await call<Listed>("workspace.git.status", where);
+            return { ...where, branch, head };
+          };
           const noMarkers = async () => expect(await readdir(markers)).toEqual([]);
 
           await writeFile(join(workspace, "a.txt"), "two\n");
@@ -143,7 +146,7 @@ describe("J-WS-git-deliver in a sandbox", () => {
           expect(asked.confirm).toMatchObject({ host: "git.test", repository: "acme/widgets", branch: "main", url: "git.test:acme/widgets.git" });
           expect((await call<Push>("workspace.git.push", { ...await shownHead(), confirm: "0".repeat(32) })).confirm).toBeDefined();
           expect(existsSync(join(person, "ssh.log"))).toBe(false);
-          expect(await call("workspace.git.pullRequest", { ...at, title: "T" })).toMatchObject({ ok: false, reason: "Push the branch first." });
+          expect(await call("workspace.git.pullRequest", { ...await shownHead(), title: "T" })).toMatchObject({ ok: false, reason: "Push the branch first." });
           const pushed = await call<Push>("workspace.git.push", { ...await shownHead(), confirm: asked.confirm!.key });
           expect(pushed).toMatchObject({ ok: true, remote: "origin", branch: "main", notes: ["The repository's pre-push hook did not run."] });
           expect((await gitIn(bare, ["log", "-1", "--format=%s by %an <%ae>", "main"])).trim()).toBe("Sandboxed by Real Person <real@example.invalid>");
@@ -153,7 +156,7 @@ describe("J-WS-git-deliver in a sandbox", () => {
           // Confirmed once: a second push does not ask.
           expect(await call<Push>("workspace.git.push", await shownHead())).toMatchObject({ ok: true });
 
-          expect(await call("workspace.git.pullRequest", { ...at, title: "Widgets" })).toMatchObject({ ok: true, url: "https://git.test/acme/widgets/pull/1" });
+          expect(await call("workspace.git.pullRequest", { ...await shownHead(), title: "Widgets" })).toMatchObject({ ok: true, url: "https://git.test/acme/widgets/pull/1" });
           const gh = await readFile(join(person, "gh.log"), "utf8");
           expect(gh).toContain("--repo=git.test/acme/widgets");
           expect(gh.split("\n")[0]).toStartWith(join(home, "git-publish"));
@@ -182,7 +185,7 @@ describe("J-WS-git-deliver in a sandbox", () => {
           await writeFile(join(workspace, ".git", "objects", "info", "alternates"), `${secret}/.git/objects\n`);
           const before = (await readFile(join(workspace, ".git", "refs", "heads", "main"), "utf8")).trim();
           await writeFile(join(workspace, ".git", "refs", "heads", "main"), `${stolen}\n`);
-          expect(await refusal("workspace.git.push", { ...at, head: stolen })).not.toBe("");
+          expect(await refusal("workspace.git.push", { ...at, branch: "main", head: stolen })).not.toBe("");
           expect((await gitIn(bare, ["cat-file", "--batch-check", "--batch-all-objects"]))).not.toContain(stolen);
           await rm(join(workspace, ".git", "objects", "info", "alternates"));
           await writeFile(join(workspace, ".git", "refs", "heads", "main"), `${before}\n`);
@@ -198,7 +201,7 @@ describe("J-WS-git-deliver in a sandbox", () => {
           await noMarkers();
 
           const agent = { actor: { id: "agent:coding", kind: "agent" }, tenant: LOCAL_OPERATOR.tenant };
-          const denied = await app.runtime.service.invoke(agent as never, { capability: "workspace.git.push", input: { ...at, confirm: again.confirm!.key } } as never)
+          const denied = await app.runtime.service.invoke(agent as never, { capability: "workspace.git.push", input: { ...await shownHead(), confirm: again.confirm!.key } } as never)
             .then(() => "", (error: Error) => error.message);
           expect(denied).toMatch(/only a direct human operator|denied|refused/i);
 

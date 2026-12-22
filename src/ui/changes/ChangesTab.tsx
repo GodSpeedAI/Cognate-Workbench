@@ -22,7 +22,7 @@ interface Draft {
   /** What they ticked or unticked; every other file is ticked unless it may hold a secret. */
   readonly ticks: ReadonlyMap<string, boolean>;
   readonly message: string;
-  readonly pull?: { readonly title: string; readonly body: string; readonly draft: boolean } | undefined;
+  readonly pull?: { readonly branch: string; readonly title: string; readonly body: string; readonly draft: boolean } | undefined;
   readonly note?: Note | undefined;
   /** The last discard that can still be brought back. */
   readonly undo?: { readonly ref: string; readonly path: string } | undefined;
@@ -265,7 +265,7 @@ function Repository({ scope, draft, update, status, checkout, selected, onSelect
     return { text: [`Restored ${result.paths.join(", ")}.`, ...result.notes ?? []].join(" ") };
   });
   const push = (confirm?: Confirm) => void act("push", async () => {
-    const result = await call<PushResult>("workspace.git.push", confirm ? { head: confirm.commit, confirm: confirm.key } : { head: status.head });
+    const result = await call<PushResult>("workspace.git.push", confirm ? { branch: status.branch ?? "", head: confirm.commit, confirm: confirm.key } : { branch: status.branch ?? "", head: status.head });
     if (!result.ok && result.confirm) return { text: result.reason, confirm: result.confirm };
     if (!result.ok) return { bad: true, text: result.reason, detail: result.message };
     return { text: [`Pushed ${result.sha.slice(0, 7)} to ${result.remote}/${result.branch}.`, ...result.notes ?? []].join(" "), detail: result.message };
@@ -414,7 +414,7 @@ function Repository({ scope, draft, update, status, checkout, selected, onSelect
             className="ch-btn"
             aria-expanded={pull !== undefined}
             disabled={busy !== undefined || !status.branch}
-            onClick={() => setPull(pull ? undefined : { title: status.lastSubject, body: "", draft: false })}
+            onClick={() => setPull(pull ? undefined : { branch: status.branch!, title: status.lastSubject, body: "", draft: false })}
           >
             Create pull request
           </button>
@@ -423,9 +423,15 @@ function Repository({ scope, draft, update, status, checkout, selected, onSelect
           <form className="ch-form" onSubmit={event => { event.preventDefault(); createPull(); }}>
             <input type="text" aria-label="Pull request title" placeholder="Title" value={pull.title} onChange={event => setPull({ ...pull, title: event.target.value })} />
             <textarea aria-label="Pull request description" placeholder="Description" rows={3} value={pull.body} onChange={event => setPull({ ...pull, body: event.target.value })} />
+            {pull.branch !== status.branch && (
+              <p className="ch-note bad" role="alert">
+                {`This was written for '${pull.branch}'; ${status.branch ? `'${status.branch}'` : "no branch"} is checked out now. `}
+                {status.branch && <button type="button" className="ch-btn" onClick={() => setPull({ ...pull, branch: status.branch! })}>{`Use it for '${status.branch}'`}</button>}
+              </p>
+            )}
             <div className="ch-actions">
               <label><input type="checkbox" checked={pull.draft} onChange={event => setPull({ ...pull, draft: event.target.checked })} /> Draft</label>
-              <button type="submit" className="ch-btn ch-primary" disabled={busy !== undefined || !pull.title.trim()}>{busy === "pull" ? "Creating…" : "Create"}</button>
+              <button type="submit" className="ch-btn ch-primary" disabled={busy !== undefined || !pull.title.trim() || pull.branch !== status.branch}>{busy === "pull" ? "Creating…" : "Create"}</button>
             </div>
           </form>
         )}

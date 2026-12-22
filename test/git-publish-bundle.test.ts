@@ -59,9 +59,9 @@ describe("the packed branch", () => {
       };
       const publisher: Publisher = { sandbox, directory: workspace, root: workspace, host: local, store };
       const head = (await gitIn(workspace, ["rev-parse", "HEAD"])).trim();
-      const asked = await publishPush(publisher, head, undefined);
+      const asked = await publishPush(publisher, { branch: "main", head });
       const key = !asked.ok ? asked.confirm!.key : "";
-      await expect(publishPush(publisher, head, key)).rejects.toThrow();
+      await expect(publishPush(publisher, { branch: "main", head, confirm: key })).rejects.toThrow();
       expect(swapped).toBe(true);
       // Nothing entered the host's copy, and no temporary file stayed behind.
       expect((await gitIn(join(store, "repo.git"), ["for-each-ref"])).trim()).toBe("");
@@ -96,7 +96,7 @@ async function published(nested = false) {
     const saved = process.env.GIT_SSH_COMMAND;
     process.env.GIT_SSH_COMMAND = join(fixture, "ssh");
     try {
-      return await publishPush(using, head, confirm);
+      return await publishPush(using, { branch: "main", head, ...(confirm === undefined ? {} : { confirm }) });
     } finally {
       if (saved === undefined) delete process.env.GIT_SSH_COMMAND;
       else process.env.GIT_SSH_COMMAND = saved;

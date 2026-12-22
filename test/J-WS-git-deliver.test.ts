@@ -84,6 +84,7 @@ const shown = async (workspaceId: string, paths: readonly string[], taskId?: str
   const s = await call<Status>("workspace.git.status", { workspaceId, ...(taskId ? { taskId } : {}) });
   return paths.map(path => ({ path, fingerprint: file(s, path)?.fingerprint ?? "unknown" }));
 };
+const branchOf = async (dir: string) => (await gitIn(dir, ["symbolic-ref", "--short", "HEAD"])).trim();
 const headOf = async (dir: string) => (await gitIn(dir, ["rev-parse", "HEAD"])).trim();
 
 describe("J-WS-git-deliver: status and diff", () => {
@@ -310,11 +311,11 @@ describe("J-WS-git-deliver: push and pull request", () => {
     const { dir, bare, workspaceId } = await repo();
     await writeFile(join(dir, "a.txt"), "mine\n");
     await call("workspace.git.commit", { workspaceId, files: await shown(workspaceId, ["a.txt"]), message: "Mine" });
-    expect(await call("workspace.git.push", { workspaceId, head: await headOf(dir) })).toMatchObject({ ok: true, remote: "origin", branch: "main", upstreamSet: false });
+    expect(await call("workspace.git.push", { workspaceId, branch: await branchOf(dir), head: await headOf(dir) })).toMatchObject({ ok: true, remote: "origin", branch: "main", upstreamSet: false });
     expect((await gitIn(bare, ["log", "-1", "--format=%s", "main"])).trim()).toBe("Mine");
 
     await gitIn(dir, ["switch", "-c", "feature/x"]);
-    expect(await call("workspace.git.push", { workspaceId, head: await headOf(dir) })).toMatchObject({ ok: true, upstreamSet: true });
+    expect(await call("workspace.git.push", { workspaceId, branch: await branchOf(dir), head: await headOf(dir) })).toMatchObject({ ok: true, upstreamSet: true });
     expect((await status(workspaceId)).upstream).toBe("origin/feature/x");
 
     // Someone else moves the remote on.
@@ -328,7 +329,7 @@ describe("J-WS-git-deliver: push and pull request", () => {
     await gitIn(other, ["push"]);
     await writeFile(join(dir, "b.txt"), "diverged\n");
     await call("workspace.git.commit", { workspaceId, files: await shown(workspaceId, ["b.txt"]), message: "Diverged" });
-    const rejected = await call<{ ok: boolean; reason: string; message: string }>("workspace.git.push", { workspaceId, head: await headOf(dir) });
+    const rejected = await call<{ ok: boolean; reason: string; message: string }>("workspace.git.push", { workspaceId, branch: await branchOf(dir), head: await headOf(dir) });
     expect(rejected.ok).toBe(false);
     expect(rejected.reason).toMatch(/Pull them first/);
     expect(rejected.message).toMatch(/rejected/);
@@ -338,8 +339,8 @@ describe("J-WS-git-deliver: push and pull request", () => {
   test("creates a pull request with gh, returns an existing one, and explains a signed-out or missing gh", async () => {
     const { dir, workspaceId } = await repo();
     await gitIn(dir, ["switch", "-c", "topic"]);
-    expect(await call("workspace.git.pullRequest", { workspaceId, title: "T" })).toMatchObject({ ok: false, reason: "Push the branch first." });
-    await call("workspace.git.push", { workspaceId, head: await headOf(dir) });
+    expect(await call("workspace.git.pullRequest", { workspaceId, branch: await branchOf(dir), title: "T" })).toMatchObject({ ok: false, reason: "Push the branch first." });
+    await call("workspace.git.push", { workspaceId, branch: await branchOf(dir), head: await headOf(dir) });
     // Pushes go to the bare repository; the fetch URL says where it lives on GitHub.
     const bare = (await gitIn(dir, ["remote", "get-url", "origin"])).trim();
     await gitIn(dir, ["remote", "set-url", "--push", "origin", bare]);
@@ -361,20 +362,23 @@ echo https://github.com/acme/widgets/pull/7
     try {
       process.env.PATH = `${bin}:${path}`;
       await writeFile(join(bin, "signed-out"), "");
-      expect(await call<unknown>("workspace.git.pullRequest", { workspaceId, title: "T" })).toEqual({
+      expect(await call<unknown>("workspace.git.pullRequest", { workspaceId, branch: await branchOf(dir), title: "T" })).toEqual({
         ok: false, reason: "gh is signed out. Run gh auth login in a terminal.", compareUrl: "https://github.com/acme/widgets/compare/topic?expand=1",
       });
       await rm(join(bin, "signed-out"));
-      expect(await call<unknown>("workspace.git.pullRequest", { workspaceId, title: "Add $(widgets)", body: "-x body", draft: true }))
+      // A terminal switched branches after the person opened the form, or looked at what to push.
+      expect(await messageOf(call("workspace.git.pullRequest", { workspaceId, branch: "main", title: "T" }))).toContain("'topic' is checked out now, not 'main'");
+      expect(await messageOf(call("workspace.git.push", { workspaceId, branch: "main", head: await headOf(dir) }))).toContain("'topic' is checked out now, not 'main'");
+      expect(await call<unknown>("workspace.git.pullRequest", { workspaceId, branch: await branchOf(dir), title: "Add $(widgets)", body: "-x body", draft: true }))
         .toEqual({ ok: true, url: "https://github.com/acme/widgets/pull/7", existing: false });
       expect((await readFile(state, "utf8")).split("\n")).toEqual(["pr", "create", "--head=topic", "--title=Add $(widgets)", "--body=-x body", "--draft", ""]);
-      expect(await call("workspace.git.pullRequest", { workspaceId, title: "Again" })).toMatchObject({ ok: true, existing: true });
+      expect(await call("workspace.git.pullRequest", { workspaceId, branch: await branchOf(dir), title: "Again" })).toMatchObject({ ok: true, existing: true });
 
       // A PATH with git but no gh.
       const only = await temp();
       await symlink(Bun.which("git", { PATH: path ?? "" })!, join(only, "git"));
       process.env.PATH = only;
-      expect(await call("workspace.git.pullRequest", { workspaceId, title: "T" })).toMatchObject({
+      expect(await call("workspace.git.pullRequest", { workspaceId, branch: await branchOf(dir), title: "T" })).toMatchObject({
         ok: false, reason: expect.stringMatching(/not installed/), compareUrl: "https://github.com/acme/widgets/compare/topic?expand=1",
       });
     } finally {
@@ -619,9 +623,9 @@ describe("J-WS-git-deliver: what changed since it was shown is not acted on", ()
       await gitIn(dir, ["commit", "-am", "Unreviewed"]);
     };
     const during = interleaved(argv => argv.includes(" push "), newer);
-    expect(await gitPush(during, dir, head)).toMatchObject({ ok: true, sha: head });
+    expect(await gitPush(during, dir, { branch: "main", head })).toMatchObject({ ok: true, sha: head });
     expect((await gitIn(bare, ["log", "-1", "--format=%s", "main"])).trim()).toBe("Reviewed");
-    expect(await gitPush(localExecutionWorld(), dir, head)).toMatchObject({ ok: false, reason: expect.stringMatching(/changed since you looked/) });
+    expect(await gitPush(localExecutionWorld(), dir, { branch: "main", head })).toMatchObject({ ok: false, reason: expect.stringMatching(/changed since you looked/) });
     expect((await gitIn(bare, ["log", "-1", "--format=%s", "main"])).trim()).toBe("Reviewed");
   }, 90_000);
 
