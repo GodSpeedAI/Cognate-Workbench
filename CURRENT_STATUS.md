@@ -1,8 +1,8 @@
 # Current status
 
-**Status revision:** 136
+**Status revision:** 137
 
-**Stage:** OpenCode under SEA-Forge governance on branch dd/governed-cli (issue #97); three rounds of review findings fixed, not merged; rebase onto the shared file replacement follows #99
+**Stage:** OpenCode under SEA-Forge governance on branch dd/governed-cli (issue #97); four rounds of review findings handled except two that wait for the shared file replacement in #99
 
 **Summary:** With governance on, OpenCode runs in a sandbox on a private copy of the workspace; model calls go through a host relay and each turn's changes are applied only after SEA-Forge allows them.
 
@@ -15,8 +15,8 @@
 
 **Limits:**
 
+- Open until #99: a destination folder moved out of the workspace during an apply takes the new file with it, and without hard links undoing a failed change can overwrite a save made at that moment.
 - The live tests need OpenCode, bubblewrap and sea-forge-server on the host; CI does not run them.
-- On a file system without hard links, undoing a failed change can overwrite a save made at that moment (closed by the shared file replacement).
 - Originals an apply replaces or deletes are kept until the person removes them in Settings, Agents; nothing limits their size.
 - Dependency folders are mounted live: a secret added while the sandbox runs is visible to it.
 - Secrets are recognised by file name only.
