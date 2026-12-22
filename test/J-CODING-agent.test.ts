@@ -450,7 +450,49 @@ const effects: Answer = { calls: [
   { name: "capability_invoke", args: { capabilityId: "anything" } },
 ] };
 
+const chooseReadOnly = (booted: Booted, sessionId: string) =>
+  booted.client.updateThreadSharedState(`session:${sessionId}`, { patch: [{ op: "add", path: "/access", value: { mode: "read-only", id: randomUUID() } }] } as never);
+
 describe("read only", () => {
+  test("Read Only chosen for a session reaches a subagent's subagent", async () => {
+    const asked = (r: SeenRequest, task: string) => r.messages.some((m) => m.role === "user" && (m.content ?? "") === task);
+    await withAgent(
+      (r) => {
+        const first = resultsSoFar(r) === 0;
+        if (asked(r, "GRANDCHILD")) return first ? { calls: [{ name: "run_code", args: { code: "require('fs').writeFileSync('made.txt','x')", sandbox_permissions: "full-access" } }] } : { content: "grandchild done" };
+        if (asked(r, "CHILD")) return first ? { calls: [{ name: "subagent", args: { description: "g", prompt: "GRANDCHILD" } }] } : { content: "child done" };
+        return first ? { calls: [{ name: "subagent", args: { description: "c", prompt: "CHILD" } }] } : { content: "done" };
+      },
+      {},
+      async ({ booted, at, model }) => {
+        await settled(booted.app, (await start(booted, at, "go", { mode: "workspace-write", preset: "ptc" })).runId);
+        const open = await until(async () => (await booted.app.runtime.service.listContinuations(LOCAL_OPERATOR, {})).find((c) => c.status === "OPEN"), "the grandchild's approval");
+        await chooseReadOnly(booted, at.sessionId);
+        await booted.client.resolveContinuation(open.id, "resume", { approved: true });
+        const last = await until(async () => model.requests.find((r) => asked(r, "GRANDCHILD") && resultsSoFar(r) > 0), "the grandchild's result");
+        expect(toolResults(last)[0]).toContain("chose Read Only");
+        expect(await read(at.root, "made.txt")).toBeUndefined();
+      },
+    );
+  }, 90_000);
+
+  test("a Read Only turn runs no command, not even for git status", async () => {
+    await withAgent(
+      () => ({ content: "hello" }),
+      { "UNTRACKED-MARKER.txt": "x" },
+      async ({ booted, at, model }) => {
+        expect(Bun.spawnSync(["git", "init", "-q"], { cwd: at.root }).exitCode).toBe(0);
+        const system = async (mode: string) => {
+          await settled(booted.app, (await start(booted, { ...at, sessionId: randomUUID() }, "hi", { mode })).runId);
+          return model.requests.at(-1)!.messages[0]!.content!;
+        };
+        expect(await system("read-only")).not.toContain("UNTRACKED-MARKER");
+        expect(await Bun.file(join(at.root, ".git/index")).exists()).toBe(false);
+        expect(await system("workspace-write")).toContain("UNTRACKED-MARKER");
+      },
+    );
+  }, 60_000);
+
   test("effect tools are not offered, and are refused when asked for anyway", async () => {
     await withAgent(
       (r) => (resultsSoFar(r) === 0 ? effects : { content: "done" }),
@@ -498,7 +540,7 @@ describe("read only", () => {
         root = at.root;
         const view = await start(booted, at, "go", { mode: "workspace-write" });
         const open = await until(async () => (await booted.app.runtime.service.listContinuations(LOCAL_OPERATOR, { runId: view.runId })).find((c) => c.status === "OPEN"), "an approval");
-        await booted.client.updateState(view.runId, { patch: [{ op: "add", path: "/access", value: "read-only" }] } as never, { idempotencyKey: randomUUID() });
+        await chooseReadOnly(booted, at.sessionId);
         await booted.app.stop();
         booted = await bootApp(home);
         await booted.client.resolveContinuation(open.id, "resume", { approved: true });
@@ -534,6 +576,23 @@ describe("read only", () => {
 });
 
 describe("files", () => {
+  test("a huge file is not loaded for a few lines", async () => {
+    const calls = [
+      { name: "read", args: { file_path: "huge.log", limit: 1 } },
+      { name: "edit", args: { file_path: "huge.log", old_string: "a", new_string: "b" } },
+    ];
+    await withAgent(
+      (r) => (resultsSoFar(r) < calls.length ? { calls: [calls[resultsSoFar(r)]!] } : { content: "done" }),
+      { "huge.log": "a\n".repeat(5 * 1024 * 1024) },
+      async ({ booted, at, model }) => {
+        await settled(booted.app, (await start(booted, at, "go", { mode: "workspace-write" })).runId);
+        const [shown, edited] = toolResults(model.requests.at(-1)!);
+        expect(shown).toContain("over the 8 MB limit");
+        expect(edited).toContain("over the 8 MB limit");
+      },
+    );
+  }, 60_000);
+
   test("edit with an empty old_string creates a file and its folders, never over one, and it can be edited", async () => {
     const calls = [
       { name: "edit", args: { file_path: "new/deep/b.txt", old_string: "", new_string: "alpha\n" } },

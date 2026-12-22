@@ -19,7 +19,8 @@ export interface CodingModel {
 }
 
 export interface CodingHost {
-  environment(workspace: CodingWorkspace): Promise<CodingEnvironment>;
+  /** `mayRun` is false under Read Only: then no command is run, not even to read status. */
+  environment(workspace: CodingWorkspace, mayRun: boolean): Promise<CodingEnvironment>;
   instructions(workspace: CodingWorkspace): Promise<readonly InstructionFile[]>;
   nested(workspace: CodingWorkspace, touched: string, loaded: readonly string[]): Promise<readonly InstructionFile[]>;
   model(): Promise<CodingModel>;
@@ -70,7 +71,7 @@ export function createCodingHost(options: {
     model: options.model,
     maxToolSteps: options.maxToolSteps,
     defaultAccess: options.defaultAccess,
-    async environment(workspace) {
+    async environment(workspace, mayRun) {
       const date = new Date().toISOString().slice(0, 10);
       let provider: ExecutionWorldProvider;
       try {
@@ -84,10 +85,10 @@ export function createCodingHost(options: {
       let branch = head?.startsWith("ref: refs/heads/") ? head.slice("ref: refs/heads/".length).trim() : undefined;
       let status: string | undefined;
       // A contained command spends the person's execution quota, so status is read only where it is free.
-      if (!effectsRefused && (provider.kind === "local" || provider.kind === "ssh" || provider.kind === "wsl")) {
+      if (mayRun && !effectsRefused && (provider.kind === "local" || provider.kind === "ssh" || provider.kind === "wsl")) {
         try {
           // A repository's own configuration must not get to run a program just because a turn started.
-          const out = await provider.process.exec({ argv: ["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "status", "--short", "--branch"], cwd: workspace.root, timeoutMs: 5_000 });
+          const out = await provider.process.exec({ argv: ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "status", "--short", "--branch"], cwd: workspace.root, timeoutMs: 5_000 });
           if (out.exitCode === 0 && !out.timedOut) {
             const lines = out.stdout.split("\n").filter(Boolean);
             if (lines[0]?.startsWith("## ")) branch = lines.shift()!.slice(3).split("...")[0];

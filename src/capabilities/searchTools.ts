@@ -11,12 +11,14 @@ const MAX_LINE = 500;
 export const SEARCH_TIME_MS = 15_000;
 /** Lines are matched in batches, so one slow process or message covers many small files. */
 const BATCH_LINES = 20_000;
+const BATCH_CHARS = 4_000_000;
 export interface SearchLimits {
   readonly timeoutMs?: number;
   /** The ripgrep to use; null searches without it. */
   readonly rg?: string | null;
 }
-const SKIPPED_DIRS = new Set([".git", "node_modules"]);
+/** Not walked into; a `path` that names one (or goes into one) is searched. */
+const SKIPPED_DIRS = new Set([".git", ".hg", ".svn", "node_modules", "target", "dist", ".venv", "__pycache__", ".next", ".cache"]);
 
 export interface SearchIo {
   resolve(path: string): Promise<string>;
@@ -109,6 +111,8 @@ export async function grep(io: SearchIo, input: GrepInput, limits: SearchLimits 
   let skippedLarge = 0;
   let lines: string[] = [];
   let origin: string[] = [];
+  let chars = 0;
+  let cutLines = false;
   const flush = async (): Promise<boolean> => {
     if (lines.length === 0) return true;
     let found: readonly number[];
@@ -121,10 +125,14 @@ export async function grep(io: SearchIo, input: GrepInput, limits: SearchLimits 
     }
     for (const i of found) {
       if (matches.length >= limit) { truncated = true; return false; }
-      matches.push(`${origin[i]}: ${lines[i]}`);
+      // Matched whole; only what is shown is shortened.
+      const line = lines[i]!;
+      if (line.length > MAX_LINE) cutLines = true;
+      matches.push(`${origin[i]}: ${line.length > MAX_LINE ? `${line.slice(0, MAX_LINE)} […line cut, ${line.length} characters]` : line}`);
     }
     lines = [];
     origin = [];
+    chars = 0;
     return true;
   };
   let capped = false;
@@ -140,10 +148,11 @@ export async function grep(io: SearchIo, input: GrepInput, limits: SearchLimits 
       try { text = await io.read(file.abs); } catch { return true; }
       if (text.includes("\0")) return true;
       for (const [i, line] of text.split("\n").entries()) {
-        lines.push(line.slice(0, MAX_LINE));
+        lines.push(line);
+        chars += line.length;
         origin.push(`${file.rel}:${i + 1}`);
       }
-      if (lines.length < BATCH_LINES) return true;
+      if (lines.length < BATCH_LINES && chars < BATCH_CHARS) return true;
       stopped = !(await flush());
       return !stopped;
     }));
@@ -157,6 +166,7 @@ export async function grep(io: SearchIo, input: GrepInput, limits: SearchLimits 
     timedOut ? `[incomplete: ${slow}]` : "",
     truncated ? `[truncated: only the first ${limit} matches are shown; narrow the pattern, path or glob]` : "",
     capped ? `[truncated: stopped after ${MAX_SEARCH_FILES} files; search a smaller path]` : "",
+    cutLines ? `[lines over ${MAX_LINE} characters are cut; the match may be further along the line]` : "",
     skippedLarge ? `[${skippedLarge} file(s) over 1 MB were not searched]` : "",
   ].filter(Boolean);
   return { text: [...(matches.length ? matches : ["No matches."]), ...notes].join("\n"), count: matches.length, truncated: truncated || capped || timedOut };

@@ -87,7 +87,12 @@ export function ToolBudgetInput({ value, onSave }: { readonly value: number; rea
 }
 
 /** Asks the agent to summarise the earlier context now, with an optional focus. */
-export function CompactNow({ sessionId, busy }: { readonly sessionId: string | undefined; readonly busy: boolean }) {
+export function CompactNow(props: { readonly sessionId: string | undefined; readonly busy: boolean }) {
+  // Keyed, so what was typed for one session is never sent to another.
+  return <CompactForm key={props.sessionId ?? ""} {...props} />;
+}
+
+function CompactForm({ sessionId, busy }: { readonly sessionId: string | undefined; readonly busy: boolean }) {
   const client = useCognate();
   const row = useSessionContext(sessionId);
   const [focus, setFocus] = useState("");

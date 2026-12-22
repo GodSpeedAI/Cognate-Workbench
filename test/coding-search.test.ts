@@ -15,6 +15,38 @@ function ioFor(root: string): SearchIo {
 }
 
 describe("search", () => {
+  test("grep matches the whole of a long line and says when it cut what it shows", async () => {
+    const root = await mkdtemp(join(tmpdir(), "coding-long-"));
+    try {
+      await writeFile(join(root, "a.txt"), `${"x".repeat(600)}NEEDLE\n`);
+      for (const rg of [Bun.which("rg"), null]) {
+        const out = await grep(ioFor(root), { pattern: "NEEDLE" }, { rg });
+        expect(out.count).toBe(1);
+        expect(out.text).toContain("a.txt:1: xxx");
+        expect(out.text).toContain("line cut, 606 characters");
+        expect(out.text.length).toBeLessThan(900);
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("build folders are not walked into, and are searched when named", async () => {
+    const root = await mkdtemp(join(tmpdir(), "coding-build-"));
+    try {
+      for (const dir of ["target", "dist", ".venv", "src"]) {
+        await mkdir(join(root, dir), { recursive: true });
+        await writeFile(join(root, dir, "a.txt"), "needle\n");
+      }
+      expect((await grep(ioFor(root), { pattern: "needle" })).text).toBe("src/a.txt:1: needle");
+      expect((await glob(ioFor(root), { pattern: "**/*.txt" })).text).toBe("src/a.txt");
+      expect((await grep(ioFor(root), { pattern: "needle", path: "target" })).text).toBe("target/a.txt:1: needle");
+      expect((await glob(ioFor(root), { pattern: "*.txt", path: "dist" })).text).toBe("dist/a.txt");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   for (const [name, rg] of [["with ripgrep", Bun.which("rg")], ["without ripgrep", null]] as const) {
     test(`a slow pattern neither stalls the server nor runs on, ${name}`, async () => {
       const root = await mkdtemp(join(tmpdir(), "coding-slow-"));

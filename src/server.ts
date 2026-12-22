@@ -128,6 +128,7 @@ import { workspaceFilesComponent } from "./capabilities/workspaceFiles.ts";
 import { workspaceDirectorySuggestComponent } from "./capabilities/workspaceDirectorySuggest.ts";
 import { workspacePathComponent } from "./capabilities/workspacePath.ts";
 import { toolCapabilitiesComponent } from "./capabilities/tools.ts";
+import { agentPortsComponent } from "./capabilities/agentPorts.ts";
 import { planStateComponent } from "./capabilities/planState.ts";
 import { subagentStartComponent } from "./capabilities/subagentStart.ts";
 import { governedRlmComponent, type WorkbenchRlmProviderRegistration } from "./capabilities/rlmGoverned.ts";
@@ -483,6 +484,8 @@ const GRANTED_CAPABILITIES = [
   "workspace.settlement.current", "workspace.settlement.preflight", "workspace.settlement.cutover", "workspace.settlement.pause",
   "session.history",
   ...EXECUTION_CAPABILITY_IDS,
+  "filesystem.createText",
+  "session.access.chosen",
   "execution.world.probe", "execution.wsl.list", "execution.world.connect", "execution.world.check", "execution.world.disconnect",
   "workspace.contained.select", "execution.containment.inspect",
   "case.open", "case.escalate", "criterion.freeze", "world.freeze", "world.fork", "world.attach", "world.discard", "verification.run", "case.derive", "affordance.field", "world.settle", "risk.assess", "case.observe", "ui.focus.publish", "ui.context", "ui.request", "ui.pending", "experiment.round", "experiment.status", "method.review", "method.accept", "method.active",
@@ -1716,6 +1719,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       workspaceDirectorySuggestComponent({ registry: executionWorlds, protectedHome: home, semanticRef: redRefs["workspace.directory.suggest"] }),
       workspacePathComponent(getService, toolBindings.workspacePath.semanticRef),
       toolCapabilitiesComponent(toolBindings.toolRead.semanticRef),
+      agentPortsComponent({ getService, registry: executionWorlds, systemCaller: SYSTEM_CALLER, createRef: worldBindings.family, accessRef: bindings.sessionHistory.semanticRef }),
       planStateComponent(getService, planBindings.planState.semanticRef),
       sessionCompactComponent({ getService, systemCaller: SYSTEM_CALLER, semanticRef: redRefs["session.compact"] }),
       subagentStartComponent({ getService, systemActor: SYSTEM_CALLER.actor, semanticRef: subagentBindings.subagentStart.semanticRef }),

@@ -12,7 +12,6 @@
 // `agent.coding`'s `ctx.invoke`, which already records the call and its result as a
 // `run.invocation` event — a second progress channel would just duplicate that.
 export { PathEscapeError } from "@godspeedai/cognate-execution";
-import { basename, dirname } from "node:path";
 import { lineDiff } from "../lineDiff.ts";
 import { glob, grep, type GrepInput, type SearchIo, type SearchResult } from "./searchTools.ts";
 import type { ExecInput, ExecResult, ReadInput, ReadResult, ResolveInput, ResolveResult, WriteInput } from "@godspeedai/cognate-execution";
@@ -21,6 +20,7 @@ import type { CapabilityLease, Component, HandlerContext, SemanticRef } from "@g
 const MAX_OUTPUT = 20_000;
 export const MAX_READ_LINES = 2_000;
 export const MAX_READ_CHARS = 50_000;
+export const MAX_READ_FILE_BYTES = 8 * 1024 * 1024;
 
 /** Head and tail: the first lines say what ran, the last ones say how it ended. */
 export function cap(text: string): string {
@@ -29,29 +29,35 @@ export function cap(text: string): string {
   return `${text.slice(0, half)}\n…[cut ${text.length - MAX_OUTPUT} characters from the middle]…\n${text.slice(-half)}`;
 }
 
-/** The lines asked for, with a note whenever something was left out. */
+/** The lines asked for, with a note whenever something was left out. Only those lines are split off. */
 export function sliceLines(text: string, offset?: number, limit?: number): { readonly content: string; readonly truncated: boolean } {
-  const lines = text.split("\n");
-  if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
+  const end = text.length > 0 && text.endsWith("\n") ? text.length - 1 : text.length;
+  let total = 1;
+  for (let i = text.indexOf("\n"); i !== -1 && i < end; i = text.indexOf("\n", i + 1)) total++;
   const first = Math.max(1, Math.floor(Number(offset) || 1));
   const count = Math.max(1, Math.min(MAX_READ_LINES, Math.floor(Number(limit) || MAX_READ_LINES)));
-  if (first === 1 && lines.length <= count && text.length <= MAX_READ_CHARS) return { content: text, truncated: false };
-  if (first > lines.length) return { content: `[no lines from ${first}: the file has ${lines.length} lines]`, truncated: false };
+  if (first === 1 && total <= count && text.length <= MAX_READ_CHARS) return { content: text, truncated: false };
+  if (first > total) return { content: `[no lines from ${first}: the file has ${total} lines]`, truncated: false };
+  let at = 0;
+  for (let line = 1; line < first; line++) at = text.indexOf("\n", at) + 1;
   let chars = 0;
   let cutInsideLine = false;
   const shown: string[] = [];
-  for (const line of lines.slice(first - 1, first - 1 + count)) {
-    if (chars + line.length > MAX_READ_CHARS) {
-      if (shown.length === 0) { shown.push(line.slice(0, MAX_READ_CHARS)); cutInsideLine = true; }
+  while (shown.length < count && first + shown.length <= total) {
+    const newline = text.indexOf("\n", at);
+    const stop = newline === -1 || newline > end ? end : newline;
+    if (chars + (stop - at) > MAX_READ_CHARS) {
+      if (shown.length === 0) { shown.push(text.slice(at, at + MAX_READ_CHARS)); cutInsideLine = true; }
       break;
     }
-    chars += line.length + 1;
-    shown.push(line);
+    chars += stop - at + 1;
+    shown.push(text.slice(at, stop));
+    at = stop + 1;
   }
   const last = first + shown.length - 1;
-  const truncated = last < lines.length || cutInsideLine;
+  const truncated = last < total || cutInsideLine;
   const note = truncated
-    ? `\n[cut: showing lines ${first}-${last} of ${lines.length}${cutInsideLine ? `, line ${first} shortened` : ""}; call read with offset ${last + 1} for more]`
+    ? `\n[cut: showing lines ${first}-${last} of ${total}${cutInsideLine ? `, line ${first} shortened` : ""}; call read with offset ${last + 1} for more]`
     : "";
   return { content: `${shown.join("\n")}${note}`, truncated };
 }
@@ -185,6 +191,7 @@ export function toolCapabilitiesComponent(semanticRef?: SemanticRef): Component 
       read: { capability: "filesystem.readText" },
       write: { capability: "filesystem.writeText" },
       exec: { capability: "process.exec" },
+      create: { capability: "filesystem.createText" },
       list: { capability: "filesystem.list" },
       stat: { capability: "filesystem.stat" },
     },
@@ -199,6 +206,8 @@ export function toolCapabilitiesComponent(semanticRef?: SemanticRef): Component 
       fiber.provide(contract("read"), async (rawInput, ctx): Promise<ToolReadResult> => {
         const input = rawInput as ToolReadInput;
         const path = await resolvePath(input, ctx);
+        const large = await tooLarge(world(input), path, ctx);
+        if (large) return { file_path: input.file_path, content: `[not read: ${large}]`, truncated: true };
         const out = await delegate<ReadInput, ReadResult>(dep.read!, { worldId: world(input), path }, ctx);
         return { file_path: input.file_path, ...sliceLines(out.content, input.offset, input.limit) };
       });
@@ -216,35 +225,21 @@ export function toolCapabilitiesComponent(semanticRef?: SemanticRef): Component 
       fiber.provide(contract("grep"), async (rawInput, ctx): Promise<SearchResult> => grep(searchIo(rawInput as Scoped, ctx), rawInput as GrepInput));
       fiber.provide(contract("glob"), async (rawInput, ctx): Promise<SearchResult> => glob(searchIo(rawInput as Scoped, ctx), rawInput as { pattern: string; path?: string }));
 
-      /** `mkdir -p` follows links, so every part of `folder` that exists must be a real folder. */
-      const assertPlainFolders = async (workspaceRoot: string, worldId: string, folder: string, shown: string, ctx: HandlerContext): Promise<void> => {
-        let dir = (await delegate<ResolveInput, ResolveResult>(dep.resolve!, { worldId, root: workspaceRoot, path: "." }, ctx)).path;
-        for (const part of folder.slice(dir.length).split(/[\\/]+/).filter(Boolean)) {
-          const entry = (await delegate<{ worldId: string; path: string }, { entries: readonly { name: string; kind: string }[] }>(dep.list!, { worldId, path: dir }, ctx)).entries.find((e) => e.name === part);
-          if (!entry) return;
-          if (entry.kind !== "directory") throw new Error(`tool.edit: ${shown} goes through a symbolic link or special file, so its folders are not created`);
-          dir = `${dir}/${part}`;
-        }
-      };
-
       /** `edit` with an empty old_string: a new file, its folders included. Never over an existing one. */
       const createFile = async (input: ToolEditInput, worldId: string, path: string, ctx: HandlerContext): Promise<ToolEditResult> => {
-        const at = async (target: string) => (await delegate<{ worldId: string; path: string }, { stat: unknown }>(dep.stat!, { worldId, path: target }, ctx)).stat;
-        const parent = dirname(path);
-        // The listing also shows a link that leads nowhere, which `stat` reports as nothing.
-        const listed = (await at(parent)) ? (await delegate<{ worldId: string; path: string }, { entries: readonly { name: string }[] }>(dep.list!, { worldId, path: parent }, ctx)).entries : [];
-        if (listed.some((e) => e.name === basename(path)) || (await at(path))) throw new Error(`tool.edit: ${input.file_path} already exists — read it, then pass the text to replace as old_string`);
-        const write = () => delegate<WriteInput, unknown>(dep.write!, { worldId, path, content: input.new_string }, ctx);
         try {
-          await write();
+          await delegate<{ worldId: string; root: string; path: string; content: string }, unknown>(dep.create!, { worldId, root: input.workspaceRoot, path, content: input.new_string }, ctx);
         } catch (error) {
-          if (await at(parent)) throw error;
-          await assertPlainFolders(input.workspaceRoot, worldId, parent, input.file_path, ctx);
-          const made = await delegate<ExecInput, ExecResult>(dep.exec!, { worldId, argv: ["mkdir", "-p", "--", parent], cwd: input.workspaceRoot }, ctx);
-          if (made.exitCode !== 0) throw error;
-          await write();
+          if (error instanceof Error && error.name === "FileExistsError") throw new Error(`tool.edit: ${input.file_path} already exists — read it, then pass the text to replace as old_string`);
+          throw error;
         }
         return { file_path: input.file_path, replacements: 0, ...lineDiff("", input.new_string) };
+      };
+
+      /** Files are read whole, so a huge one is refused before it is loaded. */
+      const tooLarge = async (worldId: string, path: string, ctx: HandlerContext): Promise<string | undefined> => {
+        const size = (await delegate<{ worldId: string; path: string }, { stat: { size?: number } | null }>(dep.stat!, { worldId, path }, ctx)).stat?.size ?? 0;
+        return size > MAX_READ_FILE_BYTES ? `the file is ${(size / 1024 / 1024).toFixed(1)} MB, over the ${MAX_READ_FILE_BYTES / 1024 / 1024} MB limit; if commands are available, print the lines you need with bash (sed -n)` : undefined;
       };
 
       fiber.provide(contract("edit"), async (rawInput, ctx): Promise<ToolEditResult> => {
@@ -252,6 +247,8 @@ export function toolCapabilitiesComponent(semanticRef?: SemanticRef): Component 
         const path = await resolvePath(input, ctx);
         const worldId = world(input);
         if (input.old_string === "") return createFile(input, worldId, path, ctx);
+        const large = await tooLarge(worldId, path, ctx);
+        if (large) throw new Error(`tool.edit: not edited, ${large}`);
         const current = (await delegate<ReadInput, ReadResult>(dep.read!, { worldId, path }, ctx)).content;
         const occurrences = countOccurrences(current, input.old_string);
         if (occurrences === 0) throw new Error(`tool.edit: old_string not found in ${input.file_path} — read the file again and copy the text exactly, including whitespace`);

@@ -127,16 +127,26 @@ export async function modelHistory(service: RuntimeService, caller: Caller, inpu
     return next;
   };
   const latest = new Map<string, string>();
+  const delivered: { readonly at: string; readonly message: ContextMessage }[] = [];
   for (const run of runs) {
     if (run.runId === input.excludeRunId) continue;
     if (run.agent !== "agent.coding" && run.agent !== "agent.harness") continue;
     const events: StoredEvent[] = [];
     for await (const event of service.events(caller, { runId: run.runId })) events.push(event);
     turnMessages(out, run, events, rename);
+    // A compaction replaced the history with what this run had read when it started. A result that
+    // arrived after that is in neither the summary nor what was kept, so it is told again.
+    if (events.some((e) => e.eventType === "agent.context.compacted")) {
+      const readAt = events[0]!.recordedAt;
+      for (const result of delivered) if (result.at >= readAt) out.push(result.message);
+    }
     for (const row of subagents) {
       if (!row.key.startsWith(`${run.runId}/`)) continue;
       const child = row.value as unknown as SubagentRow;
-      if (child.status === "completed") out.push({ role: "user", content: `Subagent "${child.title}" completed: ${child.output ?? ""}` });
+      if (child.status !== "completed") continue;
+      const message: ContextMessage = { role: "user", content: `Subagent "${child.title}" completed: ${child.output ?? ""}` };
+      delivered.push({ at: child.completedAt ?? "", message });
+      out.push(message);
     }
   }
   return out;

@@ -12,6 +12,7 @@ import { InvocationFailedError, type AgentDefinition, type RunContext } from "@g
 import type { ModelConfig } from "../components/providerRegistry.ts";
 import { approvalDeniedToolResult, approvalGate } from "../domain/approvalGate.ts";
 import { allowedUnder, refusedByAccess, stricterAccess } from "./accessGate.ts";
+import type { AccessChoice } from "../capabilities/agentPorts.ts";
 import {
   EXIT_PLAN_MODE_NOT_IN_PLAN_MODE,
   PLAN_APPROVED_TOOL_RESULT,
@@ -567,12 +568,14 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
     // Effect tools are not offered under Read Only. One asked for anyway is still refused below.
     const turnTools = expertExecution ? inTurn : inTurn.filter((t) => allowedUnder(turnAccess, t.name));
     const withheld = new Set(inTurn.filter((t) => !turnTools.includes(t)).map((t) => t.name));
-    // What the person chose while the turn runs, written to the run's state by the client. Read as a
-    // recorded step at each call, so a replay sees the choice the first run saw.
-    let accessReads = 0;
+    // What the person has chosen for the session since this turn (or the turn that started this subagent)
+    // began. Read through a recorded invocation, so a replay sees the choice the first run saw.
+    const chosen = async () => ((await ctx.invoke("session.access.chosen", { sessionId } as unknown as Json)) as unknown as { readonly access: AccessChoice | null }).access;
+    const inherited = (input as unknown as { readonly accessSince?: string | null }).accessSince;
+    const accessSince = expertExecution ? null : inherited !== undefined ? inherited : ((await chosen())?.id ?? null);
     const accessNow = async () => {
-      const chosen = (await ctx.state(`access:${accessReads++}`)) as unknown as { readonly access?: unknown } | null;
-      return stricterAccess(turnAccess, chosen?.access);
+      const choice = await chosen();
+      return choice && choice.id !== accessSince ? stricterAccess(turnAccess, choice.mode) : turnAccess;
     };
     // J-RUN-task-attribution: the effective task association is resolved once, here — the run
     // input's explicit `taskId`, else the task the (server-validated) Expert Assignment serves.
@@ -659,7 +662,7 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
     let system = resolvedHarness?.instructions || undefined;
     if (host && !compactCommand) {
       const place = { root: effectiveRoot, executionWorldId: workspace.executionWorldId };
-      const environment = await recorded("coding-environment", () => host.environment(place));
+      const environment = await recorded("coding-environment", () => host.environment(place, turnAccess !== "read-only"));
       instructionFiles = await recorded("coding-instructions", () => host.instructions(place));
       await ctx.emit("agent.instructions.loaded", { sessionId, reset: true, files: instructionFiles.map(({ path, digest, size, truncated }) => ({ path, digest, size, truncated })) } as unknown as Json);
       system = [codingPrompt({ root: effectiveRoot, environment, ...(expertExecution ? (mode ? { mode } : {}) : { mode: turnAccess }), tools: turnTools.map((t) => t.name), instructions: instructionFiles }), resolvedHarness?.instructions].filter(Boolean).join("\n\n");
@@ -1068,7 +1071,7 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
           const childPrompt = String(args.prompt ?? "");
           const { runId: childRunId } = (await ctx.invoke("subagent.start", {
             agent: AGENT_CODING,
-            input: { sessionId: `${sessionId}:sub:${call.id}`, workspaceId, message: childPrompt, ...(access ? { mode: access } : {}) },
+            input: { sessionId: `${sessionId}:sub:${call.id}`, workspaceId, message: childPrompt, ...(access ? { mode: access, accessSince } : {}) },
             key: `${ctx.runId}:${call.id}`,
           } as unknown as Json)) as unknown as { readonly runId: string };
           await ctx.emit("subagent.spawned", { sessionId, toolCallId: call.id, description, prompt: childPrompt, childRunId });
@@ -1124,7 +1127,8 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
       }
       // LiveVerify: one observation per consequential batch (the debounce), only inside a Case that
       // declared checks. Healthy runs add facts but no chat; the Case/frame update from the events.
-      if (caseId && changedThisStep) {
+      // Checks are commands, so none run once the person has chosen Read Only.
+      if (caseId && changedThisStep && (expertExecution || (await accessNow()) !== "read-only")) {
         const observed = (await ctx.invoke("case.observe", { caseId, worldId: workspace.executionWorldId, root: effectiveRoot } as unknown as Json)) as unknown as { readonly facts?: readonly { readonly eventType: string; readonly payload: Json }[] };
         for (const fact of observed.facts ?? []) await ctx.emit(fact.eventType, fact.payload);
       }

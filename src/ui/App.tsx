@@ -332,7 +332,6 @@ export interface SubagentRowView {
   readonly prompt: string;
   readonly status: "running" | "completed" | "failed";
   readonly output?: string;
-  readonly childRunId?: string;
 }
 
 /** J-F-delegation: this session's subagent rows (keyed `${parentRunId}/${toolCallId}` in
@@ -4881,12 +4880,11 @@ function AppShell() {
     (mode: PermissionMode) => {
       if (activeSessionId) setAccessModeOverrides((prev) => ({ ...prev, [activeSessionId]: mode }));
       else setPendingAccessMode(mode);
-      // Work already running is told too; the server only ever tightens what it started with.
-      for (const runId of [activeRunId, ...subagentRows.filter((r) => r.status === "running").map((r) => r.childRunId)]) {
-        if (runId) void client.updateState(runId, { patch: [{ op: "add", path: "/access", value: mode }] } as never, { idempotencyKey: crypto.randomUUID() }).catch(() => undefined);
-      }
+      // Recorded for the session, so work already running and everything it starts hears of it. The
+      // server only ever tightens what a run started with.
+      if (activeSessionId) void client.updateThreadSharedState(`session:${activeSessionId}`, { patch: [{ op: "add", path: "/access", value: { mode, id: crypto.randomUUID() } }] } as never).catch(() => undefined);
     },
-    [activeSessionId, activeRunId, subagentRows, client],
+    [activeSessionId, client],
   );
 
   // Remembers the last-open session per workspace (`localStorage`, per-browser only — see Artifact
