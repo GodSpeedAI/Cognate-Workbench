@@ -814,6 +814,7 @@ input:focus-visible {
 }
 
 .approval-full-text {
+  display: block;
   margin: 6px 0 0;
   max-height: 40vh;
   overflow: auto;

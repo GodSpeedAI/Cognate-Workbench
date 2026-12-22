@@ -7,11 +7,16 @@
 // enabled at rest — the disabled state only appears once a decision is in flight.
 import { describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import { ApprovalBar } from "../src/ui/ApprovalBar.tsx";
+import { ApprovalBar, describeApproval } from "../src/ui/ApprovalBar.tsx";
 import { APPROVAL_SUMMARY_LIMIT } from "../src/approvalSummary.ts";
 import type { ToolEntry } from "../src/toolTimeline.ts";
 
 const noop = () => {};
+
+test("a code run that may write files shows its code", () => {
+  const code = "await Bun.write('a', 'b')";
+  expect(describeApproval({ tool: "run_code", args: { code }, approval: { status: "pending", permission: "workspace-write" } } as never)).toMatchObject({ question: "Allow run_code?", subject: code, unknown: false });
+});
 
 function entry(justification: string, surface?: unknown): ToolEntry {
   return {

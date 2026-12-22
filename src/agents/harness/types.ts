@@ -84,9 +84,13 @@ export function boundedArgs(input: unknown): Record<string, unknown> {
   return out;
 }
 
-/** A readable unified-style diff for an old/new string pair (single hunk, bounded). */
-export function simpleDiff(path: string, oldText: string, newText: string): string {
-  return clip([`--- ${path}`, `+++ ${path}`, "@@", ...lineDiff(oldText, newText, 3).diffLines].join("\n"), TOOL_OUTPUT_LIMIT);
+/** A readable unified-style diff for an old/new string pair (single hunk, bounded). A finished edit keeps
+ *  every line, because the review panel shows the file from it; `context` shortens one a person must
+ *  read to decide. Text too long to keep whole is shortened rather than cut off. */
+export function simpleDiff(path: string, oldText: string, newText: string, context?: number): string {
+  const text = (around?: number): string => [`--- ${path}`, `+++ ${path}`, "@@", ...lineDiff(oldText, newText, around).diffLines].join("\n");
+  const whole = text(context);
+  return clip(whole.length > TOOL_OUTPUT_LIMIT ? text(3) : whole, TOOL_OUTPUT_LIMIT);
 }
 
 /** Stringifies assorted CLI content shapes (string | [{type:text,text}] | {content}) for a tool result. */
