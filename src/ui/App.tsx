@@ -19,8 +19,9 @@ import { interruptedCapability, isModelGeneration } from "../capabilities/ambigu
 import { CognitiveFrame } from "./CognitiveFrame.tsx";
 import type { TurnRecord } from "../capabilities/sessionHistory.ts";
 import { ApprovalBar } from "./ApprovalBar.tsx";
+import { MessagesPane } from "./MessagesPane.tsx";
 import { desktopNotices, NOTICE_NOTES, setDesktopNotices, useNotices } from "./notices.ts";
-import { applyToolEvent, editsOf, type ToolEntry } from "../toolTimeline.ts";
+import { applyToolEvent, editsOf, runFailureMessage, type ToolEntry } from "../toolTimeline.ts";
 import { SharedSurface } from "./SharedSurface.tsx";
 import { ConversationTimeline, conversationGovernedItems, conversationHighlights, messageAnchorPosition, resolvedApprovalKeys, segmentConversationItems } from "./ConversationTimeline.tsx";
 import { useOutcomeRow } from "./workbench/data.ts";
@@ -1636,6 +1637,7 @@ function useStreamingTurn(runId: string | undefined) {
       } else if (event.eventType === "run.cancelled") {
         setStatus("cancelled");
       } else if (event.eventType === "run.failed") {
+        setFailure((told) => told ?? { code: "", message: runFailureMessage(event.payload) });
         setStatus("failed");
       }
     });
@@ -4381,6 +4383,10 @@ function AppShell() {
   const harnessBindings = useHarnessBindings();
   // The agent chosen before a session exists (hero composer); bound when the first send creates it.
   const [agentBindError, setAgentBindError] = useState<string | undefined>(undefined);
+  // A change of agent or model takes a moment. The new choice shows at once, and a message waits for it.
+  const [agentChange, setAgentChange] = useState<{ readonly sessionId: string; readonly choice: HarnessChoice; readonly done: Promise<boolean> } | undefined>(undefined);
+  const agentChangeRef = useRef(agentChange);
+  agentChangeRef.current = agentChange;
   const firstSend = useRef<{ workspaceId: string; requestId: string } | undefined>(undefined);
   const recordedWorkspaceId = useCurrentWorkspaceId();
   const chosenWorkspace = useChosenWorkspace();
@@ -5302,6 +5308,15 @@ function AppShell() {
       // creating first send — the parked choice, bound durably below before the run freezes it.
       let runTaskId = activeTaskId;
       let runHarnessId: string | null = activeSessionId ? (harnessBindings.get(activeSessionId)?.harnessId ?? null) : null;
+      const changing = agentChangeRef.current;
+      if (changing && changing.sessionId === activeSessionId) {
+        if (!(await changing.done)) {
+          const draft = textDraftRef.current;
+          draft.set([message, draft.get()].filter(Boolean).join("\n")); // never run on the agent or model they moved away from
+          return;
+        }
+        runHarnessId = changing.choice.harnessId;
+      }
       if (!sessionId) {
         // The hero composer's first send creates the conversation's durable identity first
         // (idempotent `session.create`), binds the parked task choice if any, and only then
@@ -5711,7 +5726,7 @@ function AppShell() {
 
   const boundRow = activeSessionId ? harnessBindings.get(activeSessionId) : undefined;
   const agentChoice: HarnessChoice = activeSessionId
-    ? { harnessId: boundRow?.harnessId ?? null, ...(boundRow?.permissionMode ? { permissionMode: boundRow.permissionMode } : {}), ...(boundRow?.model ? { model: boundRow.model } : {}) }
+    ? agentChange?.sessionId === activeSessionId ? agentChange.choice : { harnessId: boundRow?.harnessId ?? null, ...(boundRow?.permissionMode ? { permissionMode: boundRow.permissionMode } : {}), ...(boundRow?.model ? { model: boundRow.model } : {}) }
     : pendingHarness;
   const changeAgent = useCallback(
     (next: HarnessChoice) => {
@@ -5720,9 +5735,22 @@ function AppShell() {
         setPendingHarness(next);
         return;
       }
-      void client
-        .invoke("session.harness.bind", { sessionId: activeSessionId, harnessId: next.harnessId, ...(next.permissionMode ? { permissionMode: next.permissionMode } : {}), ...(next.model ? { model: next.model } : {}) } as never)
-        .catch((e) => setAgentBindError(capabilityErrorMessage(e)));
+      const before = agentChangeRef.current?.done;
+      const done = (async () => {
+        await before; // changes land in the order they were made
+        try {
+          await client.invoke("session.harness.bind", { sessionId: activeSessionId, harnessId: next.harnessId, ...(next.permissionMode ? { permissionMode: next.permissionMode } : {}), ...(next.model ? { model: next.model } : {}) } as never);
+          return true;
+        } catch (e) {
+          setAgentBindError(capabilityErrorMessage(e));
+          return false;
+        }
+      })();
+      const change = { sessionId: activeSessionId, choice: next, done };
+      agentChangeRef.current = change;
+      setAgentChange(change);
+      // The stored choice reaches this page just after the call returns.
+      void done.then((ok) => setTimeout(() => setAgentChange((c) => (c === change ? undefined : c)), ok ? 1000 : 0));
     },
     [client, activeSessionId],
   );
@@ -6402,13 +6430,7 @@ function AppShell() {
             {sessionTab === "trajectory" ? (
               <TrajectoryView trace={trace} onSelect={selectTrace} />
             ) : (
-            <div
-              className="messages"
-              aria-live="polite"
-              aria-atomic="false"
-              aria-relevant="additions text"
-              style={{ "--cg-content-font-size": `${settings.fontSize}px` } as React.CSSProperties}
-            >
+            <MessagesPane sessionId={activeSessionId} sent={transcript.reduce((n, m) => n + (m.role === "user" ? 1 : 0), 0)} fontSize={settings.fontSize}>
               {transcript.length === 0 && streaming.status === "idle" && <p className="empty-state">Start the conversation below.</p>}
               {transcript.map((message, index) => (
                 <Fragment key={index}>
@@ -6446,7 +6468,7 @@ function AppShell() {
                   <ToolActivity entries={toolEntries} elapsedSeconds={elapsedSeconds} workDetails={workDetails} />
                 </>
               )}
-            </div>
+            </MessagesPane>
             )}
             {(() => {
               const current = workspaces.find((w) => w.id === currentWorkspaceId);

@@ -19,6 +19,13 @@ export interface ToolEntry {
 type Steps = Map<string, ToolEntry>;
 interface ToolEvent { readonly eventType: string; readonly payload: unknown }
 
+/** Why a run failed, for a run that ended without its own explanation. */
+export function runFailureMessage(payload: unknown): string {
+  const error = (payload as { readonly error?: unknown } | undefined)?.error;
+  const text = typeof error === "string" ? error : (error as { readonly message?: unknown } | undefined)?.message;
+  return typeof text === "string" && text ? text : "The run stopped unexpectedly.";
+}
+
 /** Folds one event into `steps`. Returns whether anything changed. */
 export function applyToolEvent(steps: Steps, event: ToolEvent): boolean {
   const p = event.payload as {

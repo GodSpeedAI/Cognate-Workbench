@@ -197,7 +197,7 @@ export function conversationGovernedItems(records: readonly ConversationRecord[]
  *  approval is docked at the composer. */
 export function conversationHighlights(items: readonly ConversationItem[], resolvedApprovals: ReadonlySet<string>): readonly ConversationItem[] {
   // A failed step shows inside its turn, and a failed turn has its own block.
-  const told = (r: ConversationRecord, s: string): boolean => s === "pending-approval" || (s === "failed" && (r.eventType === "tool.call.failed" || r.eventType === "turn.failed"));
+  const told = (r: ConversationRecord, s: string): boolean => s === "pending-approval" || (s === "failed" && ["tool.call.failed", "turn.failed", "run.failed"].includes(r.eventType));
   const matters = (r: ConversationRecord): boolean => effectiveSalience(r, resolvedApprovals).some((s) => !told(r, s));
   return items.flatMap((item): readonly ConversationItem[] => {
     if (item.kind !== "record" || item.record.cls !== "operation") return [item];

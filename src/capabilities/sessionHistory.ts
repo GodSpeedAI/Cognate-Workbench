@@ -12,7 +12,7 @@
 import type { ModelMessage } from "@godspeedai/cognate-capabilities";
 import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { RuntimeService } from "@godspeedai/cognate-runtime-api";
-import { applyToolEvent, type ToolEntry } from "../toolTimeline.ts";
+import { applyToolEvent, runFailureMessage, type ToolEntry } from "../toolTimeline.ts";
 import type { SubagentRow } from "../projections/subagents.ts";
 
 export interface SessionHistoryInput {
@@ -90,6 +90,7 @@ export function sessionHistoryComponent(getService: () => RuntimeService, semant
                 applyToolEvent(steps, event);
                 if (event.eventType === "message.completed") spoken = String((event.payload as { text?: unknown }).text ?? "");
                 if (event.eventType === "turn.failed") error = event.payload as TurnRecord["error"];
+                if (event.eventType === "run.failed") error ??= { code: "", message: runFailureMessage(event.payload) };
                 if (typeof event.position === "number") {
                   firstPosition ??= event.position;
                   lastPosition = event.position;

@@ -220,8 +220,11 @@ export class HarnessDetector {
     return { harnesses: this.cache!.infos, host: { platform: this.host.platform, arch: process.arch, detectedOn: "server-host", cached: Boolean(hit) } };
   }
 
-  /** The launch for a detected, installed harness (detects if the cache is cold). */
+  /** The launch for a detected, installed harness. A known program that is still there is used at once;
+   *  checking every installed CLI again would delay each message by seconds. */
   async launchFor(id: string): Promise<ResolvedLaunch | undefined> {
+    const known = this.cache?.launches.get(id);
+    if (known && existsSync(known.path)) return known;
     await this.list();
     return this.cache!.launches.get(id);
   }

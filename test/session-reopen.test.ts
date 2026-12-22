@@ -44,7 +44,7 @@ test("an approval's arguments replace the placeholder ones", () => {
 
 test("the conversation leaves out routine records and keeps refusals", () => {
   const rec = (eventId: string, eventType: string, salience: string[], cls = "operation") => ({ kind: "record", record: { eventId, eventType, cls, salience, summary: eventId } });
-  const items = [rec("start", "run.started", []), rec("wait", "tool.approval.requested", ["pending-approval"]), rec("bad", "tool.call.failed", ["failed"]), rec("no", "authority.decision.recorded", ["refused"]), rec("verdict", "x", [], "decision")];
+  const items = [rec("start", "run.started", []), rec("wait", "tool.approval.requested", ["pending-approval"]), rec("bad", "tool.call.failed", ["failed"]), rec("turn", "turn.failed", ["failed"]), rec("run", "run.failed", ["failed"]), rec("no", "authority.decision.recorded", ["refused"]), rec("verdict", "x", [], "decision")];
   expect(conversationHighlights(items as never, new Set()).map((i) => i.record!.eventId)).toEqual(["no", "verdict"]);
 });
 

@@ -1,0 +1,60 @@
+// In a real browser: a message sent right after changing the agent runs on the new agent, a failure
+// is told once, and the conversation stays at its end unless the person scrolls up.
+import { rm } from "node:fs/promises";
+import { expect, test } from "bun:test";
+import { chromium } from "playwright-core";
+import { bootHarnessApp, makeFakeHost } from "./harness-helpers.ts";
+import { withTempHome } from "./helpers.ts";
+
+test("agent change, failure and scrolling", async () => {
+  const host = await makeFakeHost();
+  await withTempHome(async (home) => {
+    const { app, client } = await bootHarnessApp(home, host);
+    await client.invoke("workspace.select", { path: host.workspace } as never);
+    for (const step of ["notice", "apikey"]) await client.invoke("onboarding.dismiss", { step } as never);
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage({ viewport: { width: 1200, height: 640 } });
+      await page.goto(app.url);
+      const pick = async (name: string) => {
+        await page.getByRole("button", { name: /^Agent: / }).click();
+        await page.getByRole("menuitemradio", { name: new RegExp(`^${name}`) }).click();
+        await page.keyboard.press("Escape");
+      };
+      const send = async (text: string) => {
+        const composer = page.getByRole("textbox", { name: /Message or run a task|describe your task/i });
+        await composer.fill(text);
+        await composer.press("Enter");
+      };
+      const fromEnd = () => page.locator(".messages").evaluate((e) => e.scrollHeight - e.scrollTop - e.clientHeight);
+      await pick("OpenCode");
+      await send(Array.from({ length: 40 }, (_, i) => `line ${i}`).join("\n\n"));
+      await page.getByText("Looking at it.").first().waitFor({ timeout: 20_000 });
+      await page.getByText(/^Took /).first().waitFor({ timeout: 20_000 });
+      expect(await fromEnd()).toBeLessThan(5);
+
+      await page.locator(".messages").evaluate((e) => { e.scrollTop = 0; });
+      await page.getByRole("button", { name: "Jump to latest" }).click();
+      expect(await fromEnd()).toBeLessThan(5);
+
+      let held = 0;
+      await page.route("**/*", async (route) => {
+        if (route.request().postDataBuffer()?.includes("session.harness.bind")) { held += 1; await Bun.sleep(1500); }
+        await route.continue();
+      });
+      await pick("Codex");
+      expect(await page.getByRole("button", { name: /^Agent: Codex/ }).count()).toBe(1);
+      await send("authfail please");
+      await page.getByText("This turn failed").waitFor({ timeout: 20_000 });
+      expect(held).toBeGreaterThan(0);
+      expect(await page.locator(".failure-block").textContent()).toContain("Codex");
+      expect(await page.locator(".conversation-group").count()).toBe(0);
+      expect(await fromEnd()).toBeLessThan(5);
+    } finally {
+      await browser.close();
+      await client.close();
+      await app.stop();
+    }
+  });
+  await rm(host.dir, { recursive: true, force: true });
+}, 90_000);
