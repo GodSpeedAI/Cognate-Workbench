@@ -24,12 +24,27 @@ describe("search", () => {
         expect(out.count).toBe(1);
         expect(out.text).toContain("a.txt:1: xxx");
         expect(out.text).toContain("line cut, 606 characters");
+        expect(out.text).toContain("NEEDLE");
         expect(out.text.length).toBeLessThan(900);
       }
     } finally {
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  test("an aborted call ends a search that is matching", async () => {
+    const root = await mkdtemp(join(tmpdir(), "coding-abort-"));
+    try {
+      await writeFile(join(root, "a.txt"), `${"a".repeat(40)}!\n`);
+      const abort = new AbortController();
+      setTimeout(() => abort.abort(new Error("cancelled")), 200);
+      const from = Date.now();
+      await expect(grep(ioFor(root), { pattern: "(a+)+$" }, { rg: null, timeoutMs: 8_000, signal: abort.signal })).rejects.toThrow("cancelled");
+      expect(Date.now() - from).toBeLessThan(4_000);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 20_000);
 
   test("build folders are not walked into, and are searched when named", async () => {
     const root = await mkdtemp(join(tmpdir(), "coding-build-"));

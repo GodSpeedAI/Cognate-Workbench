@@ -222,7 +222,7 @@ export function toolCapabilitiesComponent(semanticRef?: SemanticRef): Component 
         };
       };
       type Scoped = { readonly workspaceRoot: string; readonly executionWorldId?: string };
-      fiber.provide(contract("grep"), async (rawInput, ctx): Promise<SearchResult> => grep(searchIo(rawInput as Scoped, ctx), rawInput as GrepInput));
+      fiber.provide(contract("grep"), async (rawInput, ctx): Promise<SearchResult> => grep(searchIo(rawInput as Scoped, ctx), rawInput as GrepInput, ctx.signal ? { signal: ctx.signal } : {}));
       fiber.provide(contract("glob"), async (rawInput, ctx): Promise<SearchResult> => glob(searchIo(rawInput as Scoped, ctx), rawInput as { pattern: string; path?: string }));
 
       /** `edit` with an empty old_string: a new file, its folders included. Never over an existing one. */

@@ -1,7 +1,8 @@
 // The local machine's file port, held to the workspace root by where a path really leads. The check is
 // made on the file that was opened, so a link swapped in between cannot redirect the read or the write.
 import { constants, realpathSync } from "node:fs";
-import { mkdir, open, readdir, readlink, realpath, stat, writeFile, type FileHandle } from "node:fs/promises";
+import { mkdir, open, readdir, readlink, realpath, rename, rm, stat, writeFile, type FileHandle } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { localExecutionWorld, PathEscapeError, type ExecutionWorldProvider, type LocalExecutionWorldOptions } from "@godspeedai/cognate-execution";
 import { FileExistsError, type CreatingFileSystem } from "./capabilities/agentPorts.ts";
@@ -51,6 +52,31 @@ async function using<T>(handle: FileHandle, work: (handle: FileHandle) => Promis
     return await work(handle);
   } finally {
     await handle.close();
+  }
+}
+
+/** Puts `content` where `existing` is by renaming a new file over its name, inside the same held folder.
+ *  Nothing is written into the old file: another name for it (a hard link) keeps what it had, and a crash
+ *  leaves the old content or the new, never part of one. */
+async function replaceInside(root: string, existing: FileHandle, path: string, content: string): Promise<void> {
+  const target = await locationOf(existing, path);
+  const { mode } = await existing.stat();
+  const folder = await openInside(root, dirname(target), constants.O_RDONLY | DIRECTORY);
+  const within = (entry: string) => join(LINUX ? `/proc/self/fd/${folder.fd}` : dirname(target), entry);
+  const next = within(`.${randomUUID()}.tmp`);
+  try {
+    const file = await open(next, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | NOFOLLOW, 0o600);
+    await using(file, async (handle) => {
+      await handle.writeFile(content, "utf8");
+      await handle.chmod(mode & 0o7777);
+      await handle.sync();
+    });
+    await rename(next, within(basename(target)));
+  } catch (error) {
+    await rm(next, { force: true });
+    throw error;
+  } finally {
+    await folder.close();
   }
 }
 
@@ -143,7 +169,7 @@ export function containedLocalWorld(options?: LocalExecutionWorldOptions): Execu
         if (root === undefined) return base.writeText(path, content);
         let handle: FileHandle;
         try {
-          // Opened without truncating: nothing changes until the file is known to be inside.
+          // Opened for writing, so a file the person made unwritable stays unwritten.
           handle = await openInside(root, path, constants.O_WRONLY | NONBLOCK);
         } catch (error) {
           if (code(error) !== "ENOENT") throw error;
@@ -151,8 +177,7 @@ export function containedLocalWorld(options?: LocalExecutionWorldOptions): Execu
         }
         await using(handle, async (file) => {
           if (!(await file.stat()).isFile()) throw new Error(`not a regular file: ${path}`);
-          await file.truncate(0);
-          await file.writeFile(content, "utf8");
+          await replaceInside(root, file, path, content);
         });
       },
   };

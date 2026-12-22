@@ -476,6 +476,42 @@ describe("read only", () => {
     );
   }, 90_000);
 
+  test("a choice the client had not seen when it submitted applies; one it had seen does not", async () => {
+    await withAgent(
+      // Each turn asks again, whatever earlier turns did.
+      (r) => (r.messages.at(-1)!.role === "user" ? effects : { content: "done" }),
+      { "a.txt": "one\n" },
+      async ({ booted, at }) => {
+        const id = randomUUID();
+        await booted.client.updateThreadSharedState(`session:${at.sessionId}`, { patch: [{ op: "add", path: "/access", value: { mode: "read-only", id } }] } as never);
+        await settled(booted.app, (await start(booted, at, "go", { mode: "workspace-write" })).runId);
+        expect(await read(at.root, "made.txt")).toBeUndefined();
+        await settled(booted.app, (await start(booted, at, "go", { mode: "workspace-write", accessSince: id })).runId);
+        expect(await read(at.root, "made.txt")).toBeDefined();
+      },
+    );
+  }, 60_000);
+
+  test("a subagent result is told once after the session is summarised", async () => {
+    const asked = (r: SeenRequest, task: string) => r.messages.some((m) => m.role === "user" && (m.content ?? "") === task);
+    await withAgent(
+      (r) => {
+        if (isSummaryRequest(r)) return { content: "SUMMARY" };
+        if (asked(r, "CHILD")) return { content: "CHILD-SAID-THIS" };
+        return !asked(r, "next") && resultsSoFar(r) === 0 ? { calls: [{ name: "subagent", args: { description: "c", prompt: "CHILD" } }] } : { content: "done" };
+      },
+      {},
+      async ({ booted, at, model }) => {
+        await settled(booted.app, (await start(booted, at, "go")).runId);
+        await until(async () => (await booted.app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "subagents" })).rows.find((r) => (r.value as { status: string }).status === "completed"), "the child");
+        await settled(booted.app, (await start(booted, at, "/compact")).runId);
+        await settled(booted.app, (await start(booted, at, "next")).runId);
+        expect(textOf(model.requests.at(-1)!).split("CHILD-SAID-THIS").length).toBeLessThanOrEqual(2);
+        expect(textOf(model.requests.at(-1)!)).not.toContain("subagentRun");
+      },
+    );
+  }, 60_000);
+
   test("a Read Only turn runs no command, not even for git status", async () => {
     await withAgent(
       () => ({ content: "hello" }),
@@ -489,6 +525,20 @@ describe("read only", () => {
         expect(await system("read-only")).not.toContain("UNTRACKED-MARKER");
         expect(await Bun.file(join(at.root, ".git/index")).exists()).toBe(false);
         expect(await system("workspace-write")).toContain("UNTRACKED-MARKER");
+      },
+    );
+  }, 60_000);
+
+  test("a turn sent as writable runs no command once Read Only has been chosen", async () => {
+    await withAgent(
+      () => ({ content: "hello" }),
+      { "UNTRACKED-MARKER.txt": "x" },
+      async ({ booted, at, model }) => {
+        expect(Bun.spawnSync(["git", "init", "-q"], { cwd: at.root }).exitCode).toBe(0);
+        await booted.client.updateThreadSharedState(`session:${at.sessionId}`, { patch: [{ op: "add", path: "/access", value: { mode: "read-only", id: randomUUID() } }] } as never);
+        await settled(booted.app, (await start(booted, at, "hi", { mode: "workspace-write" })).runId);
+        expect(model.requests.at(-1)!.messages[0]!.content).not.toContain("UNTRACKED-MARKER");
+        expect(await Bun.file(join(at.root, ".git/index")).exists()).toBe(false);
       },
     );
   }, 60_000);
@@ -576,6 +626,19 @@ describe("read only", () => {
 });
 
 describe("files", () => {
+  test("a huge instruction file is not loaded", async () => {
+    await withAgent(
+      () => ({ content: "hello" }),
+      { "AGENTS.md": `HUGE-MARKER\n${"a\n".repeat(5 * 1024 * 1024)}` },
+      async ({ booted, at, model }) => {
+        await settled(booted.app, (await start(booted, at, "hi")).runId);
+        const system = model.requests[0]!.messages[0]!.content!;
+        expect(system).toContain("not loaded: this file is over 8 MB");
+        expect(system).not.toContain("HUGE-MARKER");
+      },
+    );
+  }, 60_000);
+
   test("a huge file is not loaded for a few lines", async () => {
     const calls = [
       { name: "read", args: { file_path: "huge.log", limit: 1 } },

@@ -1,6 +1,5 @@
 // Two things the agent needs that the framework's ports do not offer: creating a file without ever
 // replacing one, and reading what access the person has chosen for a session.
-import { dirname } from "node:path";
 import type { ExecutionWorldRegistry, ExecutionWorldProvider, FileSystemPort } from "@godspeedai/cognate-execution";
 import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
@@ -17,25 +16,34 @@ export type CreatingFileSystem = FileSystemPort & { createText?(path: string, co
 
 /** One command argument may not exceed the kernel's limit, so content travels in pieces. */
 const PIECE = 100_000;
+// Arguments: the root, the number of folders, their names, the file's name, then the content in pieces.
+// Each folder is entered and checked against the root's real place before the next, and after that
+// only names relative to the folder held are used, so a path swapped under it changes nothing.
 // `set -C` opens with O_EXCL: a file that appears at any moment before is left as it is.
-const CREATE = 'f=$1; shift; if [ -e "$f" ] || [ -L "$f" ]; then exit 73; fi; mkdir -p -- "${f%/*}" || exit 1; set -C; printf %s "$@" | base64 -d > "$f"';
+const CREATE = `cd -P -- "$1" || exit 1; top=$(pwd -P); top=\${top%/}; folders=$2; shift 2
+while [ "$folders" -gt 0 ]; do
+  [ -L "./$1" ] && exit 74
+  mkdir -- "./$1" 2>/dev/null
+  cd -P -- "./$1" || exit 74
+  case "$(pwd -P)/" in "$top"/*) ;; *) exit 74 ;; esac
+  folders=$((folders - 1)); shift
+done
+name=$1; shift
+if [ -e "./$name" ] || [ -L "./$name" ]; then exit 73; fi
+set -C; printf %s "$@" | base64 -d > "./$name"`;
 
 /** For worlds reached only by commands. */
 async function createByCommand(provider: ExecutionWorldProvider, root: string, path: string, content: string): Promise<void> {
   const fs = provider.fileSystem;
-  // `mkdir -p` follows links, so every folder that already exists must be a real folder.
-  let dir = fs.resolve(root, ".");
-  for (const part of dirname(path).slice(dir.length).split(/[\\/]+/).filter(Boolean)) {
-    const entry = (await fs.list(dir)).find((e) => e.name === part);
-    if (!entry) break;
-    if (entry.kind !== "directory") throw new Error(`${path} goes through a symbolic link or special file, so its folders are not created`);
-    dir = `${dir}/${part}`;
-  }
+  const top = fs.resolve(root, ".");
+  const parts = path.slice(top.length).split(/[\\/]+/).filter(Boolean);
+  const name = parts.pop()!;
   const encoded = Buffer.from(content, "utf8").toString("base64");
   const pieces: string[] = [];
   for (let i = 0; i < encoded.length; i += PIECE) pieces.push(encoded.slice(i, i + PIECE));
-  const made = await provider.process.exec({ argv: ["sh", "-c", CREATE, "sh", path, ...(pieces.length ? pieces : [""])], cwd: root });
+  const made = await provider.process.exec({ argv: ["sh", "-c", CREATE, "sh", top, String(parts.length), ...parts, name, ...(pieces.length ? pieces : [""])], cwd: root });
   if (made.exitCode === 0 && !made.timedOut) return;
+  if (made.exitCode === 74) throw new Error(`${path} goes through a symbolic link or special file, so nothing is created there`);
   if (made.exitCode === 73 || (await fs.stat(path))) throw new FileExistsError(path);
   throw new Error(`could not create ${path}: ${made.stderr.trim() || `exit ${made.exitCode}`}`);
 }

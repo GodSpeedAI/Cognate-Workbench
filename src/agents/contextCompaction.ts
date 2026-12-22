@@ -3,7 +3,8 @@
 import type { ModelMessage } from "@godspeedai/cognate-capabilities";
 
 /** `person` marks what the person typed, which is kept in full as long as it fits. */
-export type ContextMessage = ModelMessage & { readonly person?: boolean };
+/** `subagentRun` names the child whose result a message reports. */
+export type ContextMessage = ModelMessage & { readonly person?: boolean; readonly subagentRun?: string };
 export type CountTokens = (text: string) => number;
 
 export const COMPACT_AT = 0.8;
@@ -15,7 +16,7 @@ export const SUMMARY_PREFIX = "Summary of the earlier part of this conversation 
 
 const SUMMARY_SYSTEM = `${SUMMARY_MARKER} You summarise a coding session so that work can continue without its transcript. Write plain text with these headings: Goal; Decisions; Files changed; State of tests; Open points; Next step. Keep exact file paths, commands, error messages and anything the person asked for or ruled out. Do not invent: if something was not verified, say so. Do not answer the person and do not call tools.`;
 
-export const stripMarks = (messages: readonly ContextMessage[]): ModelMessage[] => messages.map(({ person: _person, ...m }) => m);
+export const stripMarks = (messages: readonly ContextMessage[]): ModelMessage[] => messages.map(({ person: _person, subagentRun: _run, ...m }) => m);
 
 const counted = new WeakMap<object, number>();
 export function messageTokens(count: CountTokens, message: ContextMessage): number {

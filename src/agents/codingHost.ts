@@ -1,8 +1,9 @@
 // What the coding agent reads from the host at the start of a turn. The agent calls each of these inside a
 // recorded step, so a replay sees the answer the first run saw.
-import { readFile, realpath } from "node:fs/promises";
+import { readFile, realpath, stat } from "node:fs/promises";
 import { join, sep } from "node:path";
 import type { ExecutionWorldProvider, ExecutionWorldRegistry } from "@godspeedai/cognate-execution";
+import { MAX_READ_FILE_BYTES } from "../capabilities/tools.ts";
 import type { CodingEnvironment } from "./codingPrompt.ts";
 import { folderInstructions, instructionFile, nestedInstructions, type InstructionFile, type ReadInside } from "./projectInstructions.ts";
 
@@ -30,6 +31,7 @@ export interface CodingHost {
 }
 
 const MAX_STATUS_LINES = 30;
+const TOO_LARGE = `[not loaded: this file is over ${MAX_READ_FILE_BYTES / 1024 / 1024} MB]`;
 
 /** Reads files under the workspace root; a symbolic link that leaves the root is not followed. */
 function readerFor(provider: ExecutionWorldProvider, root: string): ReadInside {
@@ -50,7 +52,10 @@ function readerFor(provider: ExecutionWorldProvider, root: string): ReadInside {
           dir = `${dir}/${parts[i]}`;
         }
       }
-      if ((await fs.stat(path))?.kind !== "file") return undefined;
+      const stat = await fs.stat(path);
+      if (stat?.kind !== "file") return undefined;
+      // The same bound as the read tool, applied before anything is loaded.
+      if ((stat.size ?? 0) > MAX_READ_FILE_BYTES) return TOO_LARGE;
       return await fs.readText(path);
     } catch {
       return undefined;
@@ -103,7 +108,8 @@ export function createCodingHost(options: {
     async instructions(workspace) {
       const files: InstructionFile[] = [];
       try {
-        const own = await readFile(join(options.home, "AGENTS.md"), "utf8");
+        const file = join(options.home, "AGENTS.md");
+        const own = (await stat(file)).size > MAX_READ_FILE_BYTES ? TOO_LARGE : await readFile(file, "utf8");
         files.push(instructionFile("(yours) AGENTS.md", own));
       } catch {
         // The person has none.

@@ -1,7 +1,7 @@
 // `tool.grep` / `tool.glob`: read-only search over the workspace's own execution world. They walk with the
 // filesystem capabilities (no process), so they work where commands are refused. Symbolic links are never
 // followed: the walk cannot leave the workspace root.
-import { lineMatcher, MatchTimeout } from "./lineMatcher.ts";
+import { lineMatcher, MatchTimeout, type LineMatch } from "./lineMatcher.ts";
 
 export const MAX_GREP_MATCHES = 200;
 export const MAX_GLOB_RESULTS = 500;
@@ -16,6 +16,8 @@ export interface SearchLimits {
   readonly timeoutMs?: number;
   /** The ripgrep to use; null searches without it. */
   readonly rg?: string | null;
+  /** The call's own signal: a cancelled call ends its search. */
+  readonly signal?: AbortSignal;
 }
 /** Not walked into; a `path` that names one (or goes into one) is searched. */
 const SKIPPED_DIRS = new Set([".git", ".hg", ".svn", "node_modules", "target", "dist", ".venv", "__pycache__", ".next", ".cache"]);
@@ -85,6 +87,13 @@ async function walk(io: SearchIo, from: { rel: string; abs: string; file: boolea
   return { capped: false };
 }
 
+/** A long line, cut to the part that holds the match. `column` counts from 1. */
+function shown(line: string, column: number): string {
+  if (line.length <= MAX_LINE) return line;
+  const from = Math.max(0, Math.min(column - 1 - MAX_LINE / 5, line.length - MAX_LINE));
+  return `${line.slice(from, from + MAX_LINE)} […line cut, ${line.length} characters; shown from character ${from + 1}]`;
+}
+
 /** A glob without a slash matches the file name anywhere, as in ripgrep. Bun's matcher is native and
  *  does not backtrack without bound, as a glob turned into a regular expression can. */
 function globber(pattern: string): (rel: string) => boolean {
@@ -104,7 +113,10 @@ export async function grep(io: SearchIo, input: GrepInput, limits: SearchLimits 
   const deadline = Date.now() + timeoutMs;
   const from = await start(io, "tool.grep", input.path);
   const wanted = input.glob && !from.file ? globber(input.glob) : undefined;
+  limits.signal?.throwIfAborted();
   const matcher = lineMatcher(input.pattern, input.case_insensitive === true, limits.rg);
+  const abort = () => matcher.close();
+  limits.signal?.addEventListener("abort", abort, { once: true });
   const matches: string[] = [];
   let truncated = false;
   let timedOut = false;
@@ -115,7 +127,7 @@ export async function grep(io: SearchIo, input: GrepInput, limits: SearchLimits 
   let cutLines = false;
   const flush = async (): Promise<boolean> => {
     if (lines.length === 0) return true;
-    let found: readonly number[];
+    let found: readonly LineMatch[];
     try {
       found = await matcher.match(lines, deadline);
     } catch (error) {
@@ -123,12 +135,12 @@ export async function grep(io: SearchIo, input: GrepInput, limits: SearchLimits 
       timedOut = true;
       return false;
     }
-    for (const i of found) {
+    for (const { index, column } of found) {
       if (matches.length >= limit) { truncated = true; return false; }
       // Matched whole; only what is shown is shortened.
-      const line = lines[i]!;
+      const line = lines[index]!;
       if (line.length > MAX_LINE) cutLines = true;
-      matches.push(`${origin[i]}: ${line.length > MAX_LINE ? `${line.slice(0, MAX_LINE)} […line cut, ${line.length} characters]` : line}`);
+      matches.push(`${origin[index]}: ${shown(line, column)}`);
     }
     lines = [];
     origin = [];
@@ -139,6 +151,7 @@ export async function grep(io: SearchIo, input: GrepInput, limits: SearchLimits 
   try {
     let stopped = false;
     ({ capped } = await walk(io, from, async (file) => {
+      limits.signal?.throwIfAborted();
       if (Date.now() >= deadline) { timedOut = true; stopped = true; return false; }
       if (wanted && !wanted(file.rel)) return true;
       const stat = await io.stat(file.abs).catch(() => null);
@@ -157,7 +170,13 @@ export async function grep(io: SearchIo, input: GrepInput, limits: SearchLimits 
       return !stopped;
     }));
     if (!stopped) await flush();
+    limits.signal?.throwIfAborted();
+  } catch (error) {
+    // Closing the matcher is how an abort ends a match, so say why rather than that it closed.
+    limits.signal?.throwIfAborted();
+    throw error;
   } finally {
+    limits.signal?.removeEventListener("abort", abort);
     matcher.close();
   }
   const slow = `the search stopped after ${Math.round(timeoutMs / 100) / 10} seconds: the pattern is too slow or there is too much to search. Use a simpler pattern or a smaller path`;
@@ -166,7 +185,7 @@ export async function grep(io: SearchIo, input: GrepInput, limits: SearchLimits 
     timedOut ? `[incomplete: ${slow}]` : "",
     truncated ? `[truncated: only the first ${limit} matches are shown; narrow the pattern, path or glob]` : "",
     capped ? `[truncated: stopped after ${MAX_SEARCH_FILES} files; search a smaller path]` : "",
-    cutLines ? `[lines over ${MAX_LINE} characters are cut; the match may be further along the line]` : "",
+    cutLines ? `[lines over ${MAX_LINE} characters are cut to the part that holds the match]` : "",
     skippedLarge ? `[${skippedLarge} file(s) over 1 MB were not searched]` : "",
   ].filter(Boolean);
   return { text: [...(matches.length ? matches : ["No matches."]), ...notes].join("\n"), count: matches.length, truncated: truncated || capped || timedOut };

@@ -127,25 +127,27 @@ export async function modelHistory(service: RuntimeService, caller: Caller, inpu
     return next;
   };
   const latest = new Map<string, string>();
-  const delivered: { readonly at: string; readonly message: ContextMessage }[] = [];
+  const delivered: ContextMessage[] = [];
+  const covered = new Set<string>();
   for (const run of runs) {
     if (run.runId === input.excludeRunId) continue;
     if (run.agent !== "agent.coding" && run.agent !== "agent.harness") continue;
     const events: StoredEvent[] = [];
     for await (const event of service.events(caller, { runId: run.runId })) events.push(event);
     turnMessages(out, run, events, rename);
-    // A compaction replaced the history with what this run had read when it started. A result that
-    // arrived after that is in neither the summary nor what was kept, so it is told again.
-    if (events.some((e) => e.eventType === "agent.context.compacted")) {
-      const readAt = events[0]!.recordedAt;
-      for (const result of delivered) if (result.at >= readAt) out.push(result.message);
+    // A compaction replaced the history with what this run had read. A result that read did not hold
+    // is in neither the summary nor what was kept, so it is told again.
+    const compacted = events.filter((e) => e.eventType === "agent.context.compacted");
+    if (compacted.length > 0) {
+      for (const e of compacted) for (const id of (e.payload as { readonly subagents?: readonly string[] }).subagents ?? []) covered.add(id);
+      for (const result of delivered) if (!covered.has(result.subagentRun!)) out.push(result);
     }
     for (const row of subagents) {
       if (!row.key.startsWith(`${run.runId}/`)) continue;
       const child = row.value as unknown as SubagentRow;
       if (child.status !== "completed") continue;
-      const message: ContextMessage = { role: "user", content: `Subagent "${child.title}" completed: ${child.output ?? ""}` };
-      delivered.push({ at: child.completedAt ?? "", message });
+      const message: ContextMessage = { role: "user", content: `Subagent "${child.title}" completed: ${child.output ?? ""}`, subagentRun: child.childRunId };
+      delivered.push(message);
       out.push(message);
     }
   }

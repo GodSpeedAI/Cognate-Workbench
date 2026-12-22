@@ -71,6 +71,8 @@ test("a compaction focus typed for one session is not offered to another", async
       await focus.fill("ONLY-FOR-THE-SECOND");
       await page.getByText("first session").first().click();
       await focus.waitFor({ timeout: 20_000 });
+      // The other session takes a moment to be drawn; typed text that travels with it would stay.
+      for (let tries = 0; tries < 100 && (await focus.inputValue()) !== ""; tries++) await Bun.sleep(100);
       expect(await focus.inputValue()).toBe("");
     } finally {
       await browser.close();

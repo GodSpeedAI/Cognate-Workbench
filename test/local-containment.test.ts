@@ -1,6 +1,6 @@
 // The local world's file port: what a root's paths may reach, however roots are spelled or nested, and
 // creation that never replaces a file.
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, link, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
@@ -95,3 +95,49 @@ describe("exclusive creation", () => {
       }));
   }
 });
+
+describe("writing", () => {
+  test("another name for the file, outside the workspace, keeps what it had", () =>
+    folders(async ({ work, outside }) => {
+      await link(join(outside, "private.txt"), join(work, "shared.txt"));
+      await chmod(join(work, "shared.txt"), 0o754);
+      const world = containedLocalWorld();
+      const root = world.fileSystem.resolve(work, ".");
+      await world.fileSystem.writeText(`${root}/shared.txt`, "CHANGED");
+      expect(await readFile(join(work, "shared.txt"), "utf8")).toBe("CHANGED");
+      expect(await readFile(join(outside, "private.txt"), "utf8")).toBe("PRIVATE");
+      expect((await stat(join(work, "shared.txt"))).mode & 0o777).toBe(0o754);
+      expect((await readdir(work)).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+    }));
+
+  test("a link inside the workspace stays a link, and a read-only file stays unwritten", () =>
+    folders(async ({ work }) => {
+      await symlink(join(work, "sub", "a.txt"), join(work, "alias"));
+      const world = containedLocalWorld();
+      const root = world.fileSystem.resolve(work, ".");
+      await world.fileSystem.writeText(`${root}/alias`, "through the link");
+      expect((await lstat(join(work, "alias"))).isSymbolicLink()).toBe(true);
+      expect(await readFile(join(work, "sub", "a.txt"), "utf8")).toBe("through the link");
+      await chmod(join(work, "sub", "a.txt"), 0o444);
+      if (process.getuid?.() !== 0) await expect(world.fileSystem.writeText(`${root}/sub/a.txt`, "no")).rejects.toThrow();
+      expect(await readFile(join(work, "sub", "a.txt"), "utf8")).toBe("through the link");
+    }));
+});
+
+test("a folder swapped for a link just before the command runs redirects nothing", () =>
+  folders(async ({ work, outside }) => {
+    const local = localExecutionWorld();
+    const world: ExecutionWorldProvider = {
+      ...local,
+      process: {
+        async exec(spec, options) {
+          await rename(join(work, "sub"), join(work, "sub.moved"));
+          await symlink(outside, join(work, "sub"));
+          return local.process.exec(spec, options);
+        },
+      },
+    };
+    const root = world.fileSystem.resolve(work, ".");
+    await expect(createExclusive(world, root, `${root}/sub/planted.txt`, "x")).rejects.toThrow("symbolic link");
+    expect(await readdir(outside)).toEqual(["private.txt"]);
+  }));

@@ -334,6 +334,11 @@ export interface SubagentRowView {
   readonly output?: string;
 }
 
+/** The access the person last chose for a session, as this client has seen it. */
+function accessChoice(client: ReturnType<typeof useCognate>, sessionId: string): { readonly id: string; readonly mode: string } | undefined {
+  return (client.threadSharedState(`session:${sessionId}`).get().state as { readonly access?: { readonly id: string; readonly mode: string } } | null)?.access;
+}
+
 /** J-F-delegation: this session's subagent rows (keyed `${parentRunId}/${toolCallId}` in
  *  `src/projections/subagents.ts` — fire-and-forget delegation has no single parent run to key off
  *  of, so rows are matched by their own `sessionId` field instead) — the banner's "N subagent(s)"
@@ -4876,6 +4881,17 @@ function AppShell() {
     (activeSessionId ? accessModeOverrides[activeSessionId] : undefined) ??
     (currentSession && isPermissionMode(currentSession.accessMode) ? currentSession.accessMode : undefined) ??
     (activeSessionId ? settings.permission : (pendingAccessMode ?? settings.permission));
+  // A choice recorded for this session (before a reload, or elsewhere) is what the composer shows.
+  useEffect(() => {
+    if (!activeSessionId) return;
+    const show = () => {
+      const chosen = accessChoice(client, activeSessionId)?.mode;
+      if (isPermissionMode(chosen)) setAccessModeOverrides((prev) => (prev[activeSessionId] === chosen ? prev : { ...prev, [activeSessionId]: chosen }));
+    };
+    const stop = client.threadSharedState(`session:${activeSessionId}`).subscribe(show);
+    show();
+    return stop;
+  }, [client, activeSessionId]);
   const changeAccessMode = useCallback(
     (mode: PermissionMode) => {
       if (activeSessionId) setAccessModeOverrides((prev) => ({ ...prev, [activeSessionId]: mode }));
@@ -5401,13 +5417,15 @@ function AppShell() {
         { role: "user", content: message, at },
       ]);
       if (stillHere()) runStartedAtRef.current = Date.now();
+      // Absent rather than undefined: the run input must be plain JSON.
+      const accessSince = accessChoice(client, sessionId)?.id;
       // A session bound to an external agent CLI runs `agent.harness` (same input shape); every other
       // session runs the native `agent.coding`.
       const view = await client.startRun(
         runHarnessId ? "agent.harness" : "agent.coding",
         runHarnessId
           ? ({ sessionId, workspaceId: sendWorkspaceId, message: messageWithFocus(message) } as unknown as Json)
-          : { sessionId, workspaceId: sendWorkspaceId, message: messageWithFocus(message), mode, preset, ...(activeCaseId ? { caseId: activeCaseId } : {}), ...(runTaskId ? { taskId: runTaskId } : {}) } as unknown as Json,
+          : { sessionId, workspaceId: sendWorkspaceId, message: messageWithFocus(message), mode, ...(accessSince !== undefined ? { accessSince } : {}), preset, ...(activeCaseId ? { caseId: activeCaseId } : {}), ...(runTaskId ? { taskId: runTaskId } : {}) } as unknown as Json,
         // The run's shared state is seeded with an empty steering list: "Steer now" appends to it.
         { idempotencyKey: crypto.randomUUID(), correlationId: `session:${sessionId}`, state: { steer: [] } as unknown as Json },
       );
