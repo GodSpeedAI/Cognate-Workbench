@@ -28,7 +28,7 @@ export function HandoffOriginBanner({ origin }: { readonly origin: unknown }) {
   return (
     <div className="handoff-origin" ref={shown}>
       <p>Step from Horizon: <strong>{safe.caseTitle || "Case"}</strong> / <strong>{safe.stepTitle}</strong></p>
-      {safe.returnUrl && <a href={safe.returnUrl} rel="noreferrer">Back to the case<span> ({new URL(safe.returnUrl).host})</span></a>}
+      {safe.returnUrl && <a href={safe.returnUrl} rel="noreferrer">Back to the case{safe.caseTitle ? ` “${safe.caseTitle}”` : ""}<span> ({new URL(safe.returnUrl).host})</span></a>}
     </div>
   );
 }

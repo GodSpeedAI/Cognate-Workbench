@@ -5,6 +5,9 @@ import type { ModelRequest } from "@godspeedai/cognate-capabilities";
 import type { ModelConfig } from "../src/components/providerRegistry.ts";
 import { deriveHandoff, type HandoffFacts, type HandoffState } from "../src/assignments/handoffState.ts";
 import { caseHandoffStatusComponent } from "../src/capabilities/caseHandoffStatus.ts";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { HandoffOriginBanner } from "../src/ui/handoffs/Handoffs.tsx";
 import { handoffOrigin } from "../src/assignments/handoffOrigin.ts";
 import { sessionsProjection } from "../src/projections/sessions.ts";
 import { parseHandoffHash, stepOfAssignment } from "../src/ui/handoffLink.ts";
@@ -154,6 +157,12 @@ describe("one execution per case step", () => {
 });
 
 describe("the way to a handed-over step", () => {
+  test("the way back names the case it goes to", () => {
+    const markup = renderToStaticMarkup(createElement(HandoffOriginBanner, { origin: { caseTitle: "Totals", stepTitle: "Report", returnUrl: "http://127.0.0.1:4419/desk?case=c1" } }));
+    expect(markup).toContain("Back to the case “Totals”");
+    expect(markup).toContain("case=c1");
+  });
+
   test("its link is read back, and nothing else is taken for one", () => {
     expect(parseHandoffHash("#handoffs/case%201/item-03")).toEqual({ caseId: "case 1", planItemId: "item-03" });
     for (const hash of ["#handoffs/only", "#sessions/a/b", "#handoffs/%E0%A4%A/x", ""]) expect(parseHandoffHash(hash)).toBeUndefined();

@@ -63,7 +63,8 @@ export function ExpertsTeamsPanel({ workspaceId, onOpenSettings, openConversatio
   const [privateRead, setPrivateRead] = useState<{ conversation: Conversation; messages: NonNullable<ExpertState["messages"][string]>[]; assignments: Assignment[] }>();
   const [messagePage, setMessagePage] = useState<{ conversationId?:string; messages: NonNullable<ExpertState["messages"][string]>[]; nextCursor?: string }>({ messages: [] });
   const [messageBusy, setMessageBusy] = useState(false);
-  const [message, setMessage] = useState("");
+  // Unsent words belong to the conversation they were typed in, never to whichever is shown next.
+  const [drafts, setDrafts] = useState<Readonly<Record<string, string>>>({});
   const [notice, setNotice] = useState<{ readonly kind: "status" | "error"; readonly text: string }>();
   const [busy, setBusy] = useState(false);
   const [showSchedules,setShowSchedules]=useState(false);
@@ -91,6 +92,9 @@ export function ExpertsTeamsPanel({ workspaceId, onOpenSettings, openConversatio
   const projectedConversation = conversationId ? state?.conversations[conversationId] : undefined;
   const privateConversation = privateRead?.conversation.id === conversationId ? privateRead : undefined;
   const conversation = privateConversation?.conversation ?? projectedConversation;
+  const draftKey = conversationId ?? `new:${conversationScope ?? ""}:${conversationScope === "team" ? selectedTeamId : selectedExpertId}`;
+  const message = drafts[draftKey] ?? "";
+  const setMessage = (next: string | ((current: string) => string)) => setDrafts((current) => ({ ...current, [draftKey]: typeof next === "function" ? next(current[draftKey] ?? "") : next }));
   const messages = messagePage.conversationId===conversationId ? messagePage.messages:[];
   const projectedAssignments = useMemo(() => Object.values(state?.assignments ?? {})
     .filter((item) => conversation ? item.conversationId === conversation.id : false)
