@@ -136,7 +136,7 @@ async function childrenOf(pid: number): Promise<number[]> {
 }
 
 /** The sandbox pid namespace of the launcher's child, or undefined when unknown or equal to the host's. */
-async function sandboxNamespace(launcherPid: number): Promise<string | undefined> {
+export async function sandboxNamespace(launcherPid: number): Promise<string | undefined> {
   const host = readlinkSync("/proc/self/ns/pid");
   for (const child of await childrenOf(launcherPid)) {
     const ns = await pidNamespace(child);
