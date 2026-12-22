@@ -873,6 +873,7 @@ input:focus-visible {
  * every docked-at-the-composer-position element (`.composer-card`, `.approval-card`,
  * `.plan-review-card`, `.todo-widget`) so the whole column stays visually aligned. */
 .messages {
+  position: relative; /* keeps its hidden labels inside the scrolling area */
   flex: 1;
   min-height: 0;
   overflow-y: auto;
