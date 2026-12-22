@@ -24,6 +24,7 @@
 // The fold's primary sources are what erasure cannot take: the correlation id, the run id and the
 // event's metadata. The payload holds the Brief and the message, which a retention policy may
 // erase, so the payload session is only a fallback that can upgrade an already-admitted row.
+import { expectedRouteOf, type ExpectedRoute } from "../assignments/expectedRoute.ts";
 import { handoffOrigin, type HandoffOrigin } from "../assignments/handoffOrigin.ts";
 import type { Projection } from "@godspeedai/cognate-projections";
 
@@ -32,6 +33,7 @@ const SESSION_CORRELATION = "session:";
 const keptFacts = (row: SessionAssignmentBindingRow | undefined) => ({
   ...(row?.admittedBy ? { admittedBy: row.admittedBy } : {}),
   ...(row?.origin ? { origin: { ...row.origin } } : {}),
+  ...(row?.expectedRoute ? { expectedRoute: { ...row.expectedRoute } } : {}),
 });
 
 export interface SessionAssignmentBindingRow {
@@ -42,6 +44,7 @@ export interface SessionAssignmentBindingRow {
   /** Who admitted it, and where the step came from, when the admission said so. */
   readonly admittedBy?: string;
   readonly origin?: HandoffOrigin;
+  readonly expectedRoute?: ExpectedRoute;
 }
 
 export const sessionAssignmentBindingsProjection: Projection = {
@@ -64,8 +67,9 @@ export const sessionAssignmentBindingsProjection: Projection = {
       if (existing?.assignmentId === payload.assignmentId) return [];
       const admitted = payload as { readonly admittedBy?: unknown; readonly origin?: unknown };
       const origin = handoffOrigin(admitted.origin);
+      const expectedRoute = expectedRouteOf((payload as { readonly expectedRoute?: unknown }).expectedRoute);
       return [{ key, value: { sessionId: payload.sessionId, assignmentId: payload.assignmentId,
-        ...(typeof admitted.admittedBy === "string" ? { admittedBy: admitted.admittedBy } : {}), ...(origin ? { origin: { ...origin } } : {}) } }];
+        ...(typeof admitted.admittedBy === "string" ? { admittedBy: admitted.admittedBy } : {}), ...(origin ? { origin: { ...origin } } : {}), ...(expectedRoute ? { expectedRoute: { ...expectedRoute } } : {}) } }];
     }
     if (event.eventType !== "run.started") return [];
     const metadata = event.metadata as {

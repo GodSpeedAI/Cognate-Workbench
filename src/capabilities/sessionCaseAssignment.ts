@@ -25,6 +25,7 @@
 // delegate == caller); the local operator may admit for a delegate principal. No `HandoffSource`
 // is involved: that deferral stands. Establishment creates no session and no task binding —
 // those stay the operator's existing acts, exactly as for a hand-off.
+import { DELEGATE_MODEL_CHANGED, expectedRouteOf, sameAsCurrent } from "../assignments/expectedRoute.ts";
 import { caseStepOf, stepTakenBy, STEP_ALREADY_STARTED } from "../assignments/caseStep.ts";
 import { handoffOrigin } from "../assignments/handoffOrigin.ts";
 import type { Component, HandlerContext, SemanticRef } from "@godspeedai/cognate-kernel-api";
@@ -61,6 +62,7 @@ export interface CaseAssignmentAdmitInput {
   readonly delegateId?: string;
   /** Where the step came from, in the sender's words; shown to a person, never trusted. */
   readonly origin?: unknown;
+  readonly expectedRoute?: unknown;
 }
 
 /** The delegate-principal form a durable agent session can actually be provisioned under
@@ -152,9 +154,8 @@ export function sessionCaseAssignmentComponent(options: {
           ...(text(input.preset) ? { preset: input.preset } : {}),
         };
         const run = await gate(async () => {
-          const bound = (await service.readProjection(options.systemCaller, { name: "session-assignment-bindings" })).rows
-            .map((r) => (r.value as { readonly assignmentId?: string }).assignmentId ?? "");
-          await stepIsFree(ctx.tenant, candidate.assignment.assignment_id, bound);
+          // Each approved assignment is its own authority for another try, so only an Expert's run of the step is refused.
+          await stepIsFree(ctx.tenant, candidate.assignment.assignment_id, []);
           return startAssignedRun(service, caller, {
           agent: AGENT_CODING,
           input: turn as unknown as Json,
@@ -182,7 +183,7 @@ export function sessionCaseAssignmentComponent(options: {
           if (member in input) throw new Error(`${cap}: the request carries "${member}"; verified assignment facts come from the SEA admission read, never supplied`);
         }
         for (const key of Object.keys(input)) {
-          if (!["assignmentRef", "sessionId", "taskId", "delegateId"].includes(key)) throw new Error(`${cap}: unknown field "${key}"; accepts assignmentRef, sessionId, taskId and delegateId only`);
+          if (!["assignmentRef", "sessionId", "taskId", "delegateId", "origin", "expectedRoute"].includes(key)) throw new Error(`${cap}: unknown field "${key}"; accepts assignmentRef, sessionId, taskId, delegateId, origin and expectedRoute only`);
         }
         if (!text(input.sessionId)) throw new Error(`${cap}: a sessionId is required`);
         const sessionId = input.sessionId;
@@ -296,6 +297,10 @@ export function sessionCaseAssignmentComponent(options: {
           const existing = admitted.find((r) => r.sessionId === sessionId && r.assignmentId === ref.assignmentId);
           if (existing) return result(true, existing.runId ?? null);
           await stepIsFree(ctx.tenant, ref.assignmentId, admitted.map((r) => r.assignmentId!));
+          const expectedRoute = expectedRouteOf(input.expectedRoute);
+          if (expectedRoute && !sameAsCurrent(expectedRoute, (await service.readProjection(options.systemCaller, { name: "model-config" })).rows)) {
+            throw new Error(`failed_precondition: ${DELEGATE_MODEL_CHANGED}`);
+          }
 
           // Establish through the recording seam (`session.recorded`), deterministically keyed so
           // a retried admit replays the same recording run instead of recording twice. Then wait
@@ -307,7 +312,7 @@ export function sessionCaseAssignmentComponent(options: {
             agent: AGENT_CONFIG,
             input: {
               kind: "session.recorded",
-              events: [{ type: "session.assignment.bound", payload: { sessionId, assignmentId: ref.assignmentId, workspaceId, ...(taskId ? { taskId } : {}), admittedBy: ctx.actor.id, ...(origin ? { origin } : {}) } }],
+              events: [{ type: "session.assignment.bound", payload: { sessionId, assignmentId: ref.assignmentId, workspaceId, ...(taskId ? { taskId } : {}), ...(expectedRoute ? { expectedRoute: { ...expectedRoute } } : {}), admittedBy: ctx.actor.id, ...(origin ? { origin } : {}) } }],
             } as unknown as Json,
             idempotencyKey: `session-assignment-admit:${ref.assignmentId}:${sessionId}`,
             correlationId: `session:${sessionId}`,

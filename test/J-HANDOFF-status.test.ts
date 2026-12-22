@@ -130,7 +130,7 @@ describe("one execution per case step", () => {
         id: `assign:case-1:${stepId}`, requestId: `assign:case-1:${stepId}`, expertId: "builder", workspaceId: app.workspaceId, message: "Add it.", expectedRoute,
       });
       await expect(ask("changed", { providerId, baseURL, model: "another-model" })).rejects.toThrow(/model changed/);
-      expect((await read(app, "changed"))[0]).toMatchObject({ state: "not-found" });
+      expect((await read(app, "changed"))[0]).toMatchObject({ state: "failed", reason: expect.stringMatching(/^the Expert's model changed/i), retry: true });
       await ask("same", { providerId, baseURL, model });
       await waitForAssignment(app, "assign:case-1:same", (a) => a.status === "reconciliation-required");
     });

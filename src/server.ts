@@ -2,6 +2,7 @@ import { serveNotebooks } from "@godspeedai/cognate-ui-astryx/notebooks";
 // Single Bun process: runtime + Connect RuntimeService + bundled React UI + CSS.
 // See docs/explanation/why-single-bun-process.md for why this is a hand-composed
 // `createRuntime` rather than `createHarness`.
+import { DELEGATE_MODEL_CHANGED, expectedRouteOf, sameAsCurrent, type ExpectedRoute } from "./assignments/expectedRoute.ts";
 import { FONT_CSS, FONT_FILES } from "./ui/fonts.ts";
 import { bundleBrowser } from "./ui/bundle.ts";
 import { createHash, randomUUID } from "node:crypto";
@@ -219,7 +220,7 @@ async function admittedCodingTurn(
   readers: CriterionBindingReaders,
   caller: Caller,
   assignmentId: string,
-): Promise<{ readonly sessionId: string; readonly workspaceId: string; readonly taskId?: string } | undefined> {
+): Promise<{ readonly sessionId: string; readonly workspaceId: string; readonly taskId?: string; readonly expectedRoute?: ExpectedRoute } | undefined> {
   const rowsOf = async (name: string): Promise<readonly { readonly key: string; readonly value: unknown }[]> => {
     try { return await readers.readProjection(caller, name); } catch { return []; }
   };
@@ -239,7 +240,9 @@ async function admittedCodingTurn(
     .find((v) => v?.sessionId === sessionId);
   const workspaceId = text(sessionRow?.workspaceId) ? sessionRow.workspaceId : text(taskRow?.workspaceId) ? taskRow.workspaceId : undefined;
   if (!workspaceId) return undefined;
-  return { sessionId: sessionId!, workspaceId, ...(text(taskRow?.taskId) ? { taskId: taskRow.taskId } : {}) };
+  const expectedRoute = expectedRouteOf(assignmentRows.map((r) => r.value as { readonly sessionId?: unknown; readonly expectedRoute?: unknown } | null)
+    .find((v) => v?.sessionId === sessionId)?.expectedRoute);
+  return { sessionId: sessionId!, workspaceId, ...(text(taskRow?.taskId) ? { taskId: taskRow.taskId } : {}), ...(expectedRoute ? { expectedRoute } : {}) };
 }
 
 /** WP-23 production seam (#120, PR #70): adapt a SEA provider's `{brief}` input into the turn the
@@ -266,6 +269,9 @@ export function withWorkbenchTurnInput(inner: AssignmentAdmission, readers: Crit
       if (!instruction?.trim()) return undefined;
       const turn = await admittedCodingTurn(readers, caller, ref.assignmentId);
       if (!turn) return undefined;
+      if (turn.expectedRoute && !sameAsCurrent(turn.expectedRoute, await readers.readProjection(caller, "model-config"))) {
+        throw new ServiceError("failed_precondition", DELEGATE_MODEL_CHANGED);
+      }
       return { ...resolved, input: { sessionId: turn.sessionId, workspaceId: turn.workspaceId, message: instruction, ...(turn.taskId ? { taskId: turn.taskId } : {}) } as unknown as typeof resolved.input };
     },
   };

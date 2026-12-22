@@ -30,6 +30,8 @@ export interface HandoffStatus extends HandoffRef {
   /** The latest run, and the ended run it was started after. */
   readonly runId?: string;
   readonly follows?: string;
+  /** Whether the sender may start it again. */
+  readonly retry?: boolean;
   readonly answer?: string;
   /** Any further execution of the same step this caller started. */
   readonly others?: readonly { readonly state: HandoffState; readonly agent: string }[];
@@ -158,6 +160,7 @@ export async function handoffStatuses(options: CaseHandoffStatusOptions, tenant:
         model: assignment.execution.route.model,
         ...(assignment.runId ? { runId: assignment.runId } : {}),
         ...(assignment.follows ? { follows: assignment.follows } : {}),
+        ...((derived.state === "failed" || derived.state === "cancelled") && (assignment.status === "failed" || assignment.status === "cancelled") && !assignment.parentId && assignment.attempt < 3 ? { retry: true } : {}),
         workspace: workspaceName(assignment.workspaceId),
         ...(record?.startedAt ? { startedAt: record.startedAt } : {}),
         ...(record?.endedAt ? { endedAt: record.endedAt } : {}),
@@ -192,7 +195,7 @@ export async function handoffStatuses(options: CaseHandoffStatusOptions, tenant:
       const { arrival } = await readArrival(service, system, id);
       if (!arrival || (arrival.actorId !== actorId && !isOperator)) return { ...base, state: "not-found" };
       const origin = arrival.origin ? { origin: arrival.origin } : {};
-      if (arrival.refused !== undefined) return { ...base, ...origin, state: "failed", reason: plainReason(arrival.refused) };
+      if (arrival.refused !== undefined) return { ...base, ...origin, state: "failed", reason: plainReason(arrival.refused.replace(/^[a-z_]+: /, "")), retry: true };
       // Written down but neither admitted nor being admitted: Workbench stopped in between, and it did not start.
       return options.arriving?.(id) ? { ...base, ...origin, state: "queued", needs: "Waiting for Workbench to record it." } : { ...base, state: "not-found" };
     }

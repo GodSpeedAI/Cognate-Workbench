@@ -480,7 +480,12 @@ describe("#226 WB L2: delegate-first end-to-end over the real server", () => {
         // Before establishment the delegate-first start fails closed: no admitted turn state.
         await expect(remote.startRun(DELEGATE_CALLER, { agent: "agent.coding", input: {} as Json, idempotencyKey: "226-pre-admit", assignmentRef: REF })).rejects.toThrow(/assignment admission denied/);
 
-        const admitted = (await inv(delegateClient, "session.caseAssignment.admit", { assignmentRef: REF, sessionId, taskId })) as unknown as Record<string, unknown>;
+        // The delegate's run uses the current default model: admission and the start refuse one the person was not shown.
+        const chosen = (await app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "model-config" })).rows.find((r) => r.key.endsWith("current"))!.value as unknown as { providerId: string; baseURL: string; protocol: string; model: string };
+        const expectedRoute = { providerId: chosen.providerId, baseURL: chosen.baseURL, model: chosen.model };
+        await expect(inv(delegateClient, "session.caseAssignment.admit", { assignmentRef: REF, sessionId, taskId, expectedRoute: { ...expectedRoute, model: "another" } }))
+          .rejects.toThrow(/model changed/);
+        const admitted = (await inv(delegateClient, "session.caseAssignment.admit", { assignmentRef: REF, sessionId, taskId, expectedRoute, origin: { caseTitle: "Case", stepTitle: "Step" } })) as unknown as Record<string, unknown>;
         expect(admitted).toMatchObject({ sessionId, workspaceId, assignmentId: REF.assignmentId, taskId, delegateId: "delegate-1", alreadyAdmitted: false });
         await waitUntil("the admitted assignment binding row", async () => {
           const rows = (await app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "session-assignment-bindings" })).rows;
@@ -498,6 +503,9 @@ describe("#226 WB L2: delegate-first end-to-end over the real server", () => {
         await expect(inv(otherClient, "session.caseAssignment.admit", { assignmentRef: REF, sessionId: unknownSession })).rejects.toThrow();
         expect((await app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "session-assignment-bindings" })).rows.map((r) => r.value)).toEqual(rowsBefore);
 
+        await inv(operatorClient, "model.configure", { ...chosen, model: "changed-after" });
+        await expect(remote.startRun(DELEGATE_CALLER, { agent: "agent.coding", input: {} as Json, idempotencyKey: "226-changed", assignmentRef: REF })).rejects.toThrow(/admission denied/);
+        await inv(operatorClient, "model.configure", chosen);
         const { runId } = await remote.startRun(DELEGATE_CALLER, { agent: "agent.coding", input: {} as Json, idempotencyKey: "226-admit-e2e-1", assignmentRef: REF });
         const run = await waitUntil(`assigned run ${runId} to settle`, async () => {
           const current = await app.runtime.service.getRun(LOCAL_OPERATOR, { runId });
