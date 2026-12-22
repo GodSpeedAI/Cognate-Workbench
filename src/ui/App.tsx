@@ -21,7 +21,7 @@ import type { TurnRecord } from "../capabilities/sessionHistory.ts";
 import { ApprovalBar } from "./ApprovalBar.tsx";
 import { MessagesPane } from "./MessagesPane.tsx";
 import { desktopNotices, NOTICE_NOTES, setDesktopNotices, useNotices } from "./notices.ts";
-import { applyToolEvent, editsOf, runFailureMessage, type ToolEntry } from "../toolTimeline.ts";
+import { applyToolEvent, editsOf, runFailureMessage, settledSteps, type ToolEntry } from "../toolTimeline.ts";
 import { SharedSurface } from "./SharedSurface.tsx";
 import { ConversationTimeline, conversationGovernedItems, conversationHighlights, messageAnchorPosition, resolvedApprovalKeys, segmentConversationItems } from "./ConversationTimeline.tsx";
 import { useOutcomeRow } from "./workbench/data.ts";
@@ -5037,7 +5037,9 @@ function AppShell() {
       // An empty draft (no prompt yet) elsewhere in the list already is "a new session": take the person to it
       // instead of stacking identical untitled rows. (Pressing + while already on one still starts a fresh one.)
       const bindLastAgent = async (sessionId: string): Promise<void> => {
-        const agent = lastAgentChoice(sessions, harnessBindings, workspaceId, harnessList.harnesses);
+        // Right after the page opens the installed agents may still be looked up.
+        const installed = harnessList.harnesses ?? (await client.invoke("agent.harness.list", {} as never).then((r) => (r as unknown as { harnesses: typeof harnessList.harnesses }).harnesses, () => undefined));
+        const agent = lastAgentChoice(sessions, harnessBindings, workspaceId, installed);
         if (agent.harnessId) await client.invoke("session.harness.bind", { sessionId, ...agent } as never).catch((e) => setAgentBindError(capabilityErrorMessage(e)));
       };
       const emptyDraft = sessions.find((row) => row.workspaceId === workspaceId && row.lastStatus === "draft" && row.archived !== true && row.id !== activeSessionId);
@@ -5308,11 +5310,12 @@ function AppShell() {
       // creating first send — the parked choice, bound durably below before the run freezes it.
       let runTaskId = activeTaskId;
       let runHarnessId: string | null = activeSessionId ? (harnessBindings.get(activeSessionId)?.harnessId ?? null) : null;
+      const ownDraft = textDraftRef.current; // the person may be in another session when this fails
+      const putBack = () => ownDraft.set([message, ownDraft.get()].filter(Boolean).join("\n"));
       const changing = agentChangeRef.current;
       if (changing && changing.sessionId === activeSessionId) {
         if (!(await changing.done)) {
-          const draft = textDraftRef.current;
-          draft.set([message, draft.get()].filter(Boolean).join("\n")); // never run on the agent or model they moved away from
+          putBack(); // never run on the agent or model they moved away from
           return;
         }
         runHarnessId = changing.choice.harnessId;
@@ -5342,8 +5345,7 @@ function AppShell() {
             setPendingHarness(undefined);
           } catch (e) {
             setAgentBindError(capabilityErrorMessage(e));
-            const draft = textDraftRef.current;
-            draft.set([message, draft.get()].filter(Boolean).join("\n")); // nothing was sent, so the words go back
+            putBack(); // nothing was sent, so the words go back
             // Never fall through to a native model when CLI binding failed. The session is not opened either, so the
             // chosen CLI, access mode and task are still there for the next send.
             return;
@@ -5566,7 +5568,7 @@ function AppShell() {
       // T11 (J-H-cancellation): the partial streamed text is kept, not discarded, with a "Stopped"
       // status pill and no duration badge (reference-behavior-matrix.md §7).
       const at = clockTime();
-      setTranscript((prev) => [...prev, { role: "assistant", content: streaming.text, at, cancelled: true, stepCount: toolEntries.length + 1, steps: toolEntries }]);
+      setTranscript((prev) => [...prev, { role: "assistant", content: streaming.text, at, cancelled: true, stepCount: toolEntries.length + 1, steps: settledSteps(toolEntries) }]);
       setActiveRunId(undefined);
     } else if (streaming.status === "failed") {
       // T11 (J-H-provider-error): "This turn failed" / message / CODE, plus the settled retry
@@ -5584,7 +5586,7 @@ function AppShell() {
           failureCode: streaming.failure?.code,
           failureMessage: streaming.failure?.message,
           stepCount: toolEntries.length + 1,
-          steps: toolEntries,
+          steps: settledSteps(toolEntries),
         },
       ]);
       setActiveRunId(undefined);
@@ -5625,7 +5627,14 @@ function AppShell() {
   const [compose, composing] = useState(false)
   const [excerpt,showExcerpt] = useState<import("./inspector/FilesTab.tsx").FileSelection & {workspaceId:string;consume:()=>void}>();
   const [fileRequest, requestFile] = useState<{workspaceId:string,path:string,resource?:import("@godspeedai/cognate-ui-astryx/composition").ViewerRequest["resource"],passage?:import("@godspeedai/cognate-ui-astryx/composition").Passage|undefined}>()
-  const textDraft = useMemo(composerText, [currentWorkspaceId, activeSessionId]);
+  // One per session, kept while the page is open: unsent words wait there when the person looks at another session.
+  const textDrafts = useRef(new Map<string, ReturnType<typeof composerText>>());
+  const draftFor = (key: string) => {
+    let draft = textDrafts.current.get(key);
+    if (!draft) textDrafts.current.set(key, (draft = composerText()));
+    return draft;
+  };
+  const textDraft = draftFor(activeSessionId ?? `new:${currentWorkspaceId ?? ""}`);
   const textDraftRef = useRef(textDraft);
   textDraftRef.current = textDraft;
   const discussSource = (text: string) => {

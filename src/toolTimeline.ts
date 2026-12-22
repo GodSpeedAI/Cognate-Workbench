@@ -26,6 +26,11 @@ export function runFailureMessage(payload: unknown): string {
   return typeof text === "string" && text ? text : "The run stopped unexpectedly.";
 }
 
+/** The steps of a run that has ended: one that never finished was cut short, not still running. */
+export function settledSteps(steps: readonly ToolEntry[]): ToolEntry[] {
+  return steps.map((s) => (s.status === "running" ? { ...s, status: "failed", error: "Stopped before it finished." } : s));
+}
+
 /** Folds one event into `steps`. Returns whether anything changed. */
 export function applyToolEvent(steps: Steps, event: ToolEvent): boolean {
   const p = event.payload as {

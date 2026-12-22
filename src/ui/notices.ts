@@ -24,6 +24,8 @@ export function noticesFor(before: ReadonlyMap<string, string | undefined>, now:
 }
 
 const KEY = "cognate.desktopNotices";
+/** The choice when the browser keeps nothing for this page. */
+let unsaved: string | undefined;
 export const NOTICE_NOTES = {
   on: "Tells you when a session needs your answer or ends while this window is hidden",
   off: "Tells you when a session needs your answer or ends while this window is hidden",
@@ -35,14 +37,18 @@ export type DesktopNotices = "on" | "off" | "blocked" | "unsupported";
 export function desktopNotices(): DesktopNotices {
   if (typeof Notification === "undefined") return "unsupported";
   if (Notification.permission === "denied") return "blocked";
-  try { return Notification.permission === "granted" && localStorage.getItem(KEY) === "on" ? "on" : "off"; } catch { return "off"; }
+  if (Notification.permission !== "granted") return "off";
+  let saved: string | null = null;
+  try { saved = localStorage.getItem(KEY); } catch { /* use the choice made on this page */ }
+  return (unsaved ?? saved) === "on" ? "on" : "off";
 }
 
 /** Kept per browser, because the permission is. */
 export async function setDesktopNotices(on: boolean): Promise<DesktopNotices> {
   if (typeof Notification === "undefined") return "unsupported";
   if (on && Notification.permission === "default") await Notification.requestPermission();
-  try { localStorage.setItem(KEY, on ? "on" : "off"); } catch { /* the choice lasts for this page only */ }
+  const choice = on ? "on" : "off";
+  try { localStorage.setItem(KEY, choice); unsaved = undefined; } catch { unsaved = choice; }
   return desktopNotices();
 }
 

@@ -1410,6 +1410,11 @@ input:focus-visible {
   max-width: calc(var(--cg-chat-column-max-width) - 48px);
   margin: 0 auto 20px;
   overflow: hidden;
+  /* Never taller than its window: the details scroll, the buttons stay. */
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  max-height: min(70vh, calc(100vh - 160px));
 }
 
 .approval-header {
@@ -1436,6 +1441,9 @@ input:focus-visible {
 }
 
 .approval-details {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
   font-size: 13px;
   color: var(--cg-text);
   padding: 14px 16px 0;

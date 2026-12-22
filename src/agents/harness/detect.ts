@@ -8,7 +8,7 @@ import { discoverModels, modelId } from "./models.ts";
 import { constants, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { access, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { HARNESS_CATALOG, PERMISSION_MODE_LABELS, type HarnessCatalogEntry, type HarnessPermissionMode, type HarnessProtocol } from "./catalog.ts";
 import { HostProcess } from "./hostProcess.ts";
 
@@ -224,7 +224,7 @@ export class HarnessDetector {
    *  checking every installed CLI again would delay each message by seconds. */
   async launchFor(id: string): Promise<ResolvedLaunch | undefined> {
     const known = this.cache?.launches.get(id);
-    if (known && existsSync(known.path)) return known;
+    if (known && [known.path, ...known.prefix].every((part) => !isAbsolute(part) || existsSync(part))) return known;
     await this.list();
     return this.cache!.launches.get(id);
   }
