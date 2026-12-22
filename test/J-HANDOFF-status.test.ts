@@ -4,6 +4,7 @@ import { describe, expect, test } from "bun:test";
 import type { ModelRequest } from "@godspeedai/cognate-capabilities";
 import type { ModelConfig } from "../src/components/providerRegistry.ts";
 import { deriveHandoff, type HandoffFacts, type HandoffState } from "../src/assignments/handoffState.ts";
+import { caseHandoffStatusComponent } from "../src/capabilities/caseHandoffStatus.ts";
 import { handoffOrigin } from "../src/assignments/handoffOrigin.ts";
 import { sessionsProjection } from "../src/projections/sessions.ts";
 import { parseHandoffHash, stepOfAssignment } from "../src/ui/handoffLink.ts";
@@ -113,6 +114,43 @@ describe("case.handoff.status", () => {
       await expect(invoke(app, "case.handoff.status", { handoffs: [{ caseId: "c:1", planItemId: "p" }] })).rejects.toThrow();
     });
   }, 60_000);
+});
+
+describe("one execution per case step", () => {
+  test("an Expert hand off is refused when the model is not the one that was confirmed", async () => {
+    await withExpertApp(failOnRequest, async (app) => {
+      await configureDefaultRoutes(app);
+      await handOff(app, "first", "Add the report.");
+      const done = await waitForAssignment(app, "assign:case-1:first", (a) => a.status === "reconciliation-required");
+      const { providerId, baseURL, model } = done.execution.route;
+      const ask = (stepId: string, expectedRoute: Record<string, string>) => invoke(app, "expert.converse", {
+        id: `assign:case-1:${stepId}`, requestId: `assign:case-1:${stepId}`, expertId: "builder", workspaceId: app.workspaceId, message: "Add it.", expectedRoute,
+      });
+      await expect(ask("changed", { providerId, baseURL, model: "another-model" })).rejects.toThrow(/model changed/);
+      expect((await read(app, "changed"))[0]).toMatchObject({ state: "not-found" });
+      await ask("same", { providerId, baseURL, model });
+      await waitForAssignment(app, "assign:case-1:same", (a) => a.status === "reconciliation-required");
+    });
+  }, 60_000);
+
+  test("status lists every run of a step, and the one still going speaks for it", async () => {
+    const binding = (assignmentId: string, sessionId: string) => ({ key: sessionId, value: { sessionId, assignmentId, admittedBy: "local-user" } });
+    const service = {
+      readProjection: async (_c: unknown, { name }: { name: string }) => ({
+        rows: name === "session-assignment-bindings" ? [binding("assign:case-1:s:1:1", "s-old"), binding("assign:case-1:s:2:1", "s-new")] : [],
+      }),
+      readSharedState: async () => ({ version: 0, state: undefined }),
+    };
+    let handler: ((input: unknown, ctx: unknown) => Promise<unknown>) | undefined;
+    caseHandoffStatusComponent({
+      getService: () => service as never,
+      systemCaller: { actor: { id: "system", kind: "system" }, tenant: "local" } as never,
+      getExperts: async () => ({ assignments: {}, messages: {}, experts: {} }) as never,
+      operator: { tenant: "local", actorId: "local-user" },
+    }).activate({ provide: (_contract: unknown, provided: never) => { handler = provided; } } as never);
+    const answer = await handler!({ handoffs: [{ caseId: "case-1", planItemId: "s" }] }, { actor: { id: "local-user", kind: "user" }, tenant: "local" }) as { handoffs: Record<string, any>[] };
+    expect(answer.handoffs[0]).toMatchObject({ state: "queued", place: { sessionId: "s-new" }, others: [{ state: "queued" }] });
+  });
 });
 
 describe("the way to a handed-over step", () => {

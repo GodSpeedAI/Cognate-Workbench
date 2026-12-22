@@ -25,6 +25,7 @@
 // delegate == caller); the local operator may admit for a delegate principal. No `HandoffSource`
 // is involved: that deferral stands. Establishment creates no session and no task binding —
 // those stay the operator's existing acts, exactly as for a hand-off.
+import { caseStepOf, stepTakenBy, STEP_ALREADY_STARTED } from "../assignments/caseStep.ts";
 import { handoffOrigin } from "../assignments/handoffOrigin.ts";
 import type { Component, HandlerContext, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { AssignmentAdmission, Caller, RuntimeService, SeaAssignmentRef } from "@godspeedai/cognate-runtime-api";
@@ -80,6 +81,9 @@ export function sessionCaseAssignmentComponent(options: {
   readonly systemCaller: Caller;
   /** The host's hand-off source; `null` or absent means the host offers no assignments. */
   readonly handoffSource: HandoffSource | null | undefined;
+  /** One lock for every path that starts a case step, and the Expert executions already on record. */
+  readonly caseStepGate?: <T>(work: () => Promise<T>) => Promise<T>;
+  readonly expertAssignmentIds?: (tenant: string) => Promise<readonly string[]>;
   /** The RAW (unwrapped) SEA assignment-admission provider for delegate-first admission.
    *  `null` or absent means SEA admission is not configured: an admit is refused and writes
    *  nothing. It must be the raw provider, never the turn-adapted wrapper — admission verifies
@@ -98,6 +102,14 @@ export function sessionCaseAssignmentComponent(options: {
   // above stays outside the lock — it is read-only — so the next admit inside the lock reads the
   // folded row and conflicts or returns the idempotent re-admission.
   const admitMutex = createRuntimeMutex();
+  const gate = options.caseStepGate ?? (<T>(work: () => Promise<T>): Promise<T> => work());
+  /** Refuses a second execution of a case step, whether it would come from a session or from an Expert. */
+  const stepIsFree = async (tenant: string, assignmentId: string, admitted: Iterable<string>): Promise<void> => {
+    const step = caseStepOf(assignmentId);
+    if (step === null) return;
+    const experts = options.expertAssignmentIds ? await options.expertAssignmentIds(tenant) : [];
+    if (experts.includes(step) || stepTakenBy(assignmentId, admitted)) throw new Error(STEP_ALREADY_STARTED);
+  };
   return {
     id: "session:case-assignment",
     provides: [candidatesContract, handoffContract, admitContract],
@@ -139,7 +151,11 @@ export function sessionCaseAssignmentComponent(options: {
           ...(text(input.mode) ? { mode: input.mode } : {}),
           ...(text(input.preset) ? { preset: input.preset } : {}),
         };
-        const run = await startAssignedRun(service, caller, {
+        const run = await gate(async () => {
+          const bound = (await service.readProjection(options.systemCaller, { name: "session-assignment-bindings" })).rows
+            .map((r) => (r.value as { readonly assignmentId?: string }).assignmentId ?? "");
+          await stepIsFree(ctx.tenant, candidate.assignment.assignment_id, bound);
+          return startAssignedRun(service, caller, {
           agent: AGENT_CODING,
           input: turn as unknown as Json,
           idempotencyKey: candidate.assignment.assignment_id,
@@ -150,6 +166,7 @@ export function sessionCaseAssignmentComponent(options: {
           assignment: candidate.assignment,
           linkExpiresAt: candidate.linkExpiresAt,
           ...(traceparent ? { traceparent } : {}),
+          });
         });
         return { runId: run.runId, sessionId: input.sessionId, assignmentId: candidate.assignment.assignment_id, candidate: handoffCandidateView(candidate) };
       });
@@ -255,7 +272,7 @@ export function sessionCaseAssignmentComponent(options: {
           }
         }
 
-        return admitMutex.run(async () => {
+        return admitMutex.run(() => gate(async () => {
           const bindingRows = (await service.readProjection(options.systemCaller, { name: "session-assignment-bindings" })).rows
             .map((r) => r.value as { readonly sessionId?: string; readonly assignmentId?: string; readonly runId?: string });
           const admitted = bindingRows.filter((r) => typeof r?.sessionId === "string" && typeof r?.assignmentId === "string");
@@ -278,6 +295,7 @@ export function sessionCaseAssignmentComponent(options: {
           });
           const existing = admitted.find((r) => r.sessionId === sessionId && r.assignmentId === ref.assignmentId);
           if (existing) return result(true, existing.runId ?? null);
+          await stepIsFree(ctx.tenant, ref.assignmentId, admitted.map((r) => r.assignmentId!));
 
           // Establish through the recording seam (`session.recorded`), deterministically keyed so
           // a retried admit replays the same recording run instead of recording twice. Then wait
@@ -308,7 +326,7 @@ export function sessionCaseAssignmentComponent(options: {
             await new Promise((resolve) => setTimeout(resolve, 15));
           }
           return result(false, null);
-        });
+        }));
       });
     },
   };

@@ -27,6 +27,8 @@ export interface HandoffStatus extends HandoffRef {
   readonly startedAt?: string;
   readonly endedAt?: string;
   readonly answer?: string;
+  /** Any further execution of the same step this caller started. */
+  readonly others?: readonly { readonly state: HandoffState; readonly agent: string }[];
   readonly answerTruncated?: boolean;
   readonly reason?: string;
   readonly cost?: { readonly usd: number };
@@ -50,13 +52,16 @@ function refs(raw: unknown): readonly HandoffRef[] {
   return list.map((item) => ({ caseId: item.caseId as string, planItemId: item.planItemId as string }));
 }
 
-/** The newest of this step's case assignments (`assign:<case>:<step>:<episode>:<instance>`) this caller admitted. */
-function delegatedRow(rows: readonly SessionAssignmentBindingRow[], prefix: string, sent: (admittedBy: string) => boolean): SessionAssignmentBindingRow | undefined {
+/** Every case assignment of this step (`assign:<case>:<step>:<episode>:<instance>`) this caller admitted, newest first. */
+function delegatedRows(rows: readonly SessionAssignmentBindingRow[], prefix: string, sent: (admittedBy: string) => boolean): SessionAssignmentBindingRow[] {
   const order = (row: SessionAssignmentBindingRow) => row.assignmentId.slice(prefix.length).split(":").map(Number) as [number, number];
   return rows
     .filter((row) => row.admittedBy !== undefined && sent(row.admittedBy) && row.assignmentId.startsWith(prefix) && /^\d+:\d+$/.test(row.assignmentId.slice(prefix.length)))
-    .sort((a, b) => order(b)[0] - order(a)[0] || order(b)[1] - order(a)[1])[0];
+    .sort((a, b) => order(b)[0] - order(a)[0] || order(b)[1] - order(a)[1]);
 }
+
+/** States in which a run can still change the workspace or wants a person. */
+const LIVE: readonly string[] = ["working", "waiting", "uncertain", "queued"];
 
 function costOf(rows: readonly BillingReservation[]): { readonly usd: number } | undefined {
   if (rows.length === 0) return undefined;
@@ -121,6 +126,7 @@ export async function handoffStatuses(options: CaseHandoffStatusOptions, tenant:
     const base = { caseId, planItemId, link: handoffLink(caseId, planItemId) };
     const id = `assign:${caseId}:${planItemId}`;
 
+    const runs: HandoffStatus[] = [];
     const assignment = experts.assignments[id];
     const asked = experts.messages[`message:${id}`];
     if (assignment && asked?.sender.kind === "human" && asked.sender.id === actorId) {
@@ -136,7 +142,7 @@ export async function handoffStatuses(options: CaseHandoffStatusOptions, tenant:
       const derived = deriveHandoff(facts);
       const cost = costOf(reservations.filter((row) => row.assignmentId === id));
       const origin = assignment.execution.origin;
-      return {
+      runs.push({
         ...base, ...derived,
         agent: experts.experts[assignment.expertId]?.name ?? "Agent",
         model: assignment.execution.route.model,
@@ -146,18 +152,18 @@ export async function handoffStatuses(options: CaseHandoffStatusOptions, tenant:
         ...(cost ? { cost } : {}),
         place: { conversationId: assignment.conversationId },
         ...(origin ? { origin } : {}),
-      };
+      });
     }
+
 
     // A delegate admits its own assignment with a key only the operator can issue, so to the operator it is their own.
     const isOperator = tenant === options.operator.tenant && actorId === options.operator.actorId;
-    const row = delegatedRow(bindingRows, `${id}:`, (by) => by === actorId || isOperator);
-    if (!row) return { ...base, state: "not-found" };
+    for (const row of delegatedRows(bindingRows, `${id}:`, (by) => by === actorId || isOperator)) {
     const record = row.runId ? await readRun(service, system, row.runId) : undefined;
     const derived = deriveHandoff(record ? { run: record.run, waits: record.waits, ...(record.lastMessage === undefined ? {} : { lastMessage: record.lastMessage }) } : {});
     const cost = row.runId ? costOf(reservations.filter((entry) => entry.runId === row.runId)) : undefined;
     const session = (await rowsOf("sessions")).find((entry) => entry.key === row.sessionId || entry.key.endsWith(`/${row.sessionId}`))?.value as { readonly workspaceId?: string } | undefined;
-    return {
+    runs.push({
       ...base, ...derived,
       agent: "Agent",
       ...(session?.workspaceId ? { workspace: workspaceName(session.workspaceId) } : {}),
@@ -166,7 +172,13 @@ export async function handoffStatuses(options: CaseHandoffStatusOptions, tenant:
       ...(cost ? { cost } : {}),
       place: { sessionId: row.sessionId },
       ...(row.origin ? { origin: row.origin } : {}),
-    };
+    });
+    }
+    // One run speaks for the step: one still going if there is one. The others are listed, never hidden.
+    const first = runs.find((run) => LIVE.includes(run.state)) ?? runs[0];
+    if (!first) return { ...base, state: "not-found" };
+    const others = runs.filter((run) => run !== first).map((run) => ({ state: run.state, agent: run.agent ?? "Agent" }));
+    return others.length === 0 ? first : { ...first, others };
   }));
 }
 

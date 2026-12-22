@@ -123,7 +123,7 @@ type AdmitHandler = (input: unknown, ctx: never) => Promise<unknown>;
 
 /** A minimal real runtime: the recording agent, the three session projections, and the
  *  case-assignment component's handlers captured directly (the identity-admin C2 pattern). */
-async function bootHarness(admission: ReturnType<typeof fakeAdmission> | null = fakeAdmission()) {
+async function bootHarness(admission: ReturnType<typeof fakeAdmission> | null = fakeAdmission(), expertIds: readonly string[] = []) {
   const rt = await createRuntime({
     store: ":memory:",
     agents: [agentConfigAgent],
@@ -141,6 +141,7 @@ async function bootHarness(admission: ReturnType<typeof fakeAdmission> | null = 
     getService: () => rt.service,
     systemCaller: SYSTEM_CALLER,
     handoffSource: null,
+    expertAssignmentIds: async () => expertIds,
     candidatesRef: undefined,
     handoffRef: undefined,
     admitRef: undefined,
@@ -434,6 +435,15 @@ describe("#226 delegate-first run.started fold: upgrades the admitted row, hando
   }, 60_000);
 });
 
+describe("one execution per case step", () => {
+  test("a session is not admitted to a step an Expert already has", async () => {
+    const h = await bootHarness(fakeAdmission(), ["assign:case-0001:item-03"]);
+    await h.seedSession("s-taken");
+    await expect(h.admit(admitInput("s-taken"), DELEGATE_CTX as never)).rejects.toThrow(/already been given to an agent/);
+    expect(await h.assignmentRow("s-taken")).toBeUndefined();
+  });
+});
+
 describe("#226 WB L2: delegate-first end-to-end over the real server", () => {
   test("E1: admit -> Connect StartAssignedRun adapts the brief into the coding turn and freezes the synthesized verified_assignment", async () => {
     await withTempHome(async (home) => {
@@ -476,6 +486,10 @@ describe("#226 WB L2: delegate-first end-to-end over the real server", () => {
           const rows = (await app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "session-assignment-bindings" })).rows;
           return rows.find((r) => (r.value as unknown as SessionAssignmentBindingRow).sessionId === sessionId)?.value;
         });
+
+        // The step is now this session's: the Expert route cannot start it a second time.
+        await expect(inv(operatorClient, "expert.converse", { id: "assign:case-0001:item-03", requestId: "again", expertId: "product-manager", workspaceId, message: "Do it again." }))
+          .rejects.toThrow(/already been given to an agent/);
 
         // A wrong-delegate caller cannot admit (production auth + handler scope), and writes nothing.
         const other = (await inv(operatorClient, "identity.session.issue", { tenant: "local", actorId: "delegate-2", kind: "agent", cause: "226 wrong delegate" })) as unknown as { token: string };

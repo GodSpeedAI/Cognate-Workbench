@@ -1,5 +1,6 @@
 // Capability mutation boundary for native Experts & Teams. Every command commits a typed,
 // version-checked state.changed snapshot through Cognate; no second database or event emitter.
+import { caseStepOf, stepTakenBy, STEP_ALREADY_STARTED } from "../assignments/caseStep.ts";
 import { handoffOrigin } from "../assignments/handoffOrigin.ts";
 import { randomUUID } from "node:crypto";
 import type { StoredEvent } from "@godspeedai/cognate-events";
@@ -80,6 +81,8 @@ function caseContextFrom(raw: unknown): CaseContext | undefined {
 }
 
 export class ExpertsService {
+  /** Shared with session case admission, so the two cannot both start one case step. */
+  caseStepGate: <T>(work: () => Promise<T>) => Promise<T> = (work) => work();
   constructor(readonly service: RuntimeService, readonly systemCaller: Caller) {}
   caller(tenant: string): Caller { return {...this.systemCaller,tenant}; }
   async state(tenant: string) { return (await readExperts(this.service,this.caller(tenant))).state; }
@@ -419,7 +422,7 @@ export class ExpertsService {
       // caller at once, instead of accepting an Assignment that can never run.
       if (handoffContext && !namedTaskApproved) throw new Error("A case hand-off must name a Task whose criterion the operator approved; nothing was assigned");
     }
-    const result = await this.mutate(ctx.tenant,`${ctx.actor.id}:${capability}:${requestId}`,{capability,input},state => {
+    const mutation = () => this.mutate(ctx.tenant,`${ctx.actor.id}:${capability}:${requestId}`,{capability,input},state => {
       state.audit ??= [];
       state.audit.push({id:requestId,capability,by:invoking?.expertId ?? ctx.actor.id,actorKind:invoking ? "expert":ctx.actor.kind,runId:ctx.runId ?? null,causationId:ctx.causationId ?? null});
       switch (capability) {
@@ -497,6 +500,11 @@ export class ExpertsService {
           if (c && (c.scope!==scope || c.teamId!==(t?.id ?? null) || c.expertId!==(scope==="team" ? null : e.id) || c.workspaceId!==workspaceId)) throw new Error("Conversation scope mismatch");
           if (!c) {c={id:`conversation:${id}`,scope,teamId:t?.id ?? null,expertId:scope==="team" ? null:e.id,workspaceId,title:text(input.message,"message",20000).slice(0,80),messageIds:[],assignmentIds:[],createdAt:new Date().toISOString()};state.conversations[c.id]=c;}
           c.updatedAt=new Date().toISOString();
+          // The person confirmed a particular model: a changed Expert route is not what they agreed to.
+          const agreed = input.expectedRoute as { providerId?: unknown; baseURL?: unknown; model?: unknown } | undefined;
+          if (agreed && (agreed.providerId !== selectedRoute!.providerId || agreed.baseURL !== selectedRoute!.baseURL || agreed.model !== selectedRoute!.model)) {
+            throw new Error("failed_precondition: the Expert's model changed after it was shown. Nothing was started; look at the preview again.");
+          }
           const purpose=text(input.message,"message");
           const a=this.makeAssignment(state,{id,e,conversation:c,purpose,acceptance:["Answer the human's objective with attributable evidence and disclose unresolved conditions"],model:selectedRoute!,mode:input.mode === "workspace-write" ? "workspace-write" : "read-only",authorityTools:t?.tools ?? [...EXPERT_TOOLS],...(namedTaskId?{taskId:namedTaskId}:{}),...(handoffContext?{caseContext:handoffContext}:{}),...(handoffAssertedBy!==undefined?{assertedBy:handoffAssertedBy}:{}),...(handoffCorroboration?{worldCorroboration:handoffCorroboration}:{}),...(handoffTraceparent?{traceparent:handoffTraceparent}:{}),...(input.reviews!==undefined&&input.reviews!==null?{reviews:text(input.reviews,"reviews",200)}:{}),...(selectedRlm?{rlm:selectedRlm}:{}),...(origin ? {origin:{...origin}} : {})});
           const messageId=`message:${id}`;
@@ -634,6 +642,13 @@ export class ExpertsService {
         }
         default: throw new Error(`Unsupported Expert capability ${capability}`);
       }
+    });
+    const step = capability === "expert.converse" && typeof input.id === "string" && caseStepOf(input.id) === input.id ? input.id : undefined;
+    const result = step === undefined ? await mutation() : await this.caseStepGate(async () => {
+      const admitted = (await this.service.readProjection(this.caller(ctx.tenant), { name: "session-assignment-bindings" })).rows
+        .map((row) => (row.value as { readonly assignmentId?: string }).assignmentId ?? "");
+      if (stepTakenBy(step, admitted)) throw new Error(STEP_ALREADY_STARTED);
+      return mutation();
     });
     if(capability==="team.cancel"){
       // Signal running work before acknowledging cancellation. The bridge remains the crash repair path.

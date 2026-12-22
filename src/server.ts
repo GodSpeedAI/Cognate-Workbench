@@ -1390,6 +1390,8 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   };
   let experts: ExpertsService;
   let finishExpertsBoot!: (value: ExpertsService) => void;
+  const caseStepMutex = createRuntimeMutex();
+  const caseStepGate = <T>(work: () => Promise<T>): Promise<T> => caseStepMutex.run(work);
   const expertsBoot = new Promise<ExpertsService>(resolve => { finishExpertsBoot = resolve; });
   // Runtime-service readiness is independent of Expert boot: configuration and coding runs derive
   // their resource keys from projections and must never wait on the Experts registry seed.
@@ -1716,7 +1718,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       sessionArchiveComponent({ getService, systemCaller: SYSTEM_CALLER, semanticRef: t11["session.setArchived"], onArchived: (sessionId, archived) => (archived ? previewService.stopForOwner({ sessionId }) : Promise.resolve([])) }),
       sessionRenameComponent({ getService, systemCaller: SYSTEM_CALLER, semanticRef: t11["session.rename"] }),
       sessionPinComponent({ getService, systemCaller: SYSTEM_CALLER, semanticRef: pinRefs["session.setPinned"] }),
-      sessionCaseAssignmentComponent({ getService, systemCaller: SYSTEM_CALLER, handoffSource: options.handoffSource, seaAssignmentAdmission: seaAssignmentAdmissionRaw, candidatesRef: caseAssignmentRefs["session.caseAssignment.candidates"], handoffRef: caseAssignmentRefs["session.caseAssignment.handoff"], admitRef: caseAssignmentRefs["session.caseAssignment.admit"] }),
+      sessionCaseAssignmentComponent({ caseStepGate, expertAssignmentIds: async (tenant: string) => Object.keys((await (await expertsBoot).state(tenant)).assignments), getService, systemCaller: SYSTEM_CALLER, handoffSource: options.handoffSource, seaAssignmentAdmission: seaAssignmentAdmissionRaw, candidatesRef: caseAssignmentRefs["session.caseAssignment.candidates"], handoffRef: caseAssignmentRefs["session.caseAssignment.handoff"], admitRef: caseAssignmentRefs["session.caseAssignment.admit"] }),
       assignmentControlsComponent({ getAssignments: () => runtime.assignments, refs: caseAssignmentRefs }),
       caseHandoffStatusComponent({ getService, systemCaller: SYSTEM_CALLER, operator: { tenant: LOCAL_OPERATOR.tenant, actorId: LOCAL_OPERATOR.actor.id }, getExperts: async (tenant) => (await expertsBoot).state(tenant), semanticRef: caseAssignmentRefs["case.handoff.status"] }),
       configPathComponent({ home, getService, systemCaller: SYSTEM_CALLER, semanticRef: t11["config.path"] }),
@@ -1831,6 +1833,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   finishServiceBoot(governedService);
   harnessHost.startReaper(async (runId) => (await governedService.getRun(SYSTEM_CALLER, { runId }).catch(() => undefined))?.status);
   experts = new ExpertsService(governedService,SYSTEM_CALLER);
+  experts.caseStepGate = caseStepGate;
   // Capability-bundles tranche T1: the runtime exists — build the index over the store and the
   // recorder over the same store, then rebuild the index from the workbench fold (boot-time read)
   // and seed the operator root grant (idempotent).
