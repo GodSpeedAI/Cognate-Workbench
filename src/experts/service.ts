@@ -1,5 +1,6 @@
 // Capability mutation boundary for native Experts & Teams. Every command commits a typed,
 // version-checked state.changed snapshot through Cognate; no second database or event emitter.
+import { expectedRouteOf } from "../assignments/expectedRoute.ts";
 import { writeArrival } from "../assignments/handoffArrival.ts";
 import { caseStepOf, stepTakenBy, STEP_ALREADY_STARTED } from "../assignments/caseStep.ts";
 import { handoffOrigin } from "../assignments/handoffOrigin.ts";
@@ -650,7 +651,12 @@ export class ExpertsService {
           // Trying again from elsewhere names the ended run it follows, so a stale request cannot start over a newer one.
           if(input.follows!==undefined && input.follows!==(a.runId ?? ""))throw new Error("failed_precondition: that run is no longer the latest one of this step; look again before trying");
           if(a.runId)a.follows=a.runId;
-          a.attempt++;a.status="queued";a.runId=null;a.handoff=null;a.reconciled=false;a.review=null;a.settlement=null;return {assignmentId:a.id};
+          // A retry runs the model frozen for the step; refused when that is not the one the person was shown.
+          const shown=expectedRouteOf(input.expectedRoute),frozen=a.execution.route;
+          if(shown && (shown.providerId!==frozen.providerId || shown.baseURL!==frozen.baseURL || shown.model!==frozen.model))throw new Error("failed_precondition: the step runs a different model from the one shown. Nothing was started.");
+          a.attempt++;a.status="queued";a.runId=null;a.handoff=null;a.reconciled=false;a.review=null;a.settlement=null;
+          // The attempt this request made, so its sender can tell its own run from a later one.
+          return {assignmentId:a.id,attempt:a.attempt};
         }
         case "team.review": {
           const a=state.assignments[text(input.assignmentId,"assignmentId",200)];if(!a?.handoff)throw new Error("Wait for attributable results before reviewing");

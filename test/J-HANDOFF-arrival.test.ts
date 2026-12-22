@@ -3,6 +3,7 @@
 import { describe, expect, test } from "bun:test";
 import { createRuntime } from "@godspeedai/cognate-runtime-bun";
 import { buildActionPolicy, buildPolicy, LOCAL_OPERATOR, startServer, type AppServer } from "../src/server.ts";
+import { ServiceError } from "@godspeedai/cognate-runtime-api";
 import { ExpertsService } from "../src/experts/service.ts";
 import { mutateExperts } from "../src/experts/state.ts";
 import { caseHandoffStatusComponent } from "../src/capabilities/caseHandoffStatus.ts";
@@ -83,4 +84,34 @@ describe("trying a failed step again", () => {
       expect(status).toMatchObject({ state: "answered", runId: second.runId, follows: failed.runId });
     });
   }, 60_000);
+});
+
+describe("a retry whose start is refused", () => {
+  test("each confirmation is its own attempt, a repeated one is not, and the step starts once the cause is gone", async () => {
+    await withExpertApp(collaborationResponder, async (app) => {
+      await configureDefaultRoutes(app);
+      const service = app.app.runtime.service;
+      const real = service.startRun.bind(service);
+      let refuse = true, started = 0;
+      (service as any).startRun = async (caller: never, request: { agent: string }) => {
+        if (request.agent !== "agent.expert") return real(caller, request as never);
+        if (refuse) throw new ServiceError("failed_precondition", "the folder is not available");
+        started += 1;
+        return real(caller, request as never);
+      };
+      await invoke(app, "expert.converse", { id: "assign:c:s", requestId: "assign:c:s", expertId: "builder", workspaceId: app.workspaceId, message: "Add the report." });
+      const first = await waitForAssignment(app, "assign:c:s", (a) => a.status === "failed");
+      expect(first.runId).toBeNull();
+      const retry = (requestId: string) => invoke(app, "team.retry", { assignmentId: "assign:c:s", follows: "", requestId });
+      await expect(invoke(app, "team.retry", { assignmentId: "assign:c:s", follows: "", requestId: "other-model", expectedRoute: { ...first.execution.route, model: "another" } })).rejects.toThrow(/different model/);
+      expect(await retry("confirm-1")).toMatchObject({ attempt: 2 });
+      await waitForAssignment(app, "assign:c:s", (a) => a.status === "failed" && a.attempt === 2);
+      refuse = false;
+      expect(await retry("confirm-2")).toMatchObject({ attempt: 3 });
+      expect(await retry("confirm-2")).toMatchObject({ attempt: 3 });
+      await waitForAssignment(app, "assign:c:s", (a) => a.status === "reconciliation-required");
+      expect(await retry("confirm-2")).toMatchObject({ attempt: 3 });
+      expect(started).toBe(1);
+    });
+  }, 90_000);
 });
