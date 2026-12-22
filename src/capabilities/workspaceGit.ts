@@ -56,7 +56,8 @@ interface Input {
   readonly body?: unknown;
   readonly draft?: unknown;
   readonly confirm?: unknown;
-  /** The id of the repository's own programs the person agreed to run. */
+  /** The id of the repository's own programs the person agreed to run, sent only with what they
+   *  start themselves: what a program does can change without its command changing. */
   readonly programs?: unknown;
 }
 
@@ -92,24 +93,27 @@ async function unreachable(root: string): Promise<string | undefined> {
   return undefined;
 }
 
-/** The first `prefix` line of a small file Git keeps, as a path from `base`. */
+/** The path a small file of Git's names after `prefix`, from `base`. Like Git, only the line breaks
+ *  at the very end are not part of it. */
 async function pointer(path: string, prefix: string, base: string): Promise<string | undefined> {
-  const line = (await ignoreRules(path, false)).split("\n")[0]!;
-  return line.startsWith(prefix) && line.length > prefix.length ? resolve(base, line.slice(prefix.length)) : undefined;
+  const text = (await ignoreRules(path, false)).replace(/[\r\n]+$/, "");
+  return text.startsWith(prefix) && text.length > prefix.length ? resolve(base, text.slice(prefix.length)) : undefined;
 }
 
-/** The folders whose settings and hooks Git would use for `directory`. A linked worktree or a
- *  submodule keeps them elsewhere. Read by hand: no Git runs before they are known to be safe. */
+/** Every folder whose settings and hooks Git might use for `directory`. A linked worktree or a
+ *  submodule keeps them elsewhere. Read by hand: no Git runs before they are known to be safe. Git
+ *  passes over a `.git` it cannot use, so all of them on the way up count, not only the nearest. */
 async function gitStorage(directory: string): Promise<readonly string[]> {
+  const found: string[] = [];
   for (let at = directory; ; at = dirname(at)) {
     const entry = join(at, ".git");
-    const found = await stat(entry).catch(() => undefined);
-    if (found) {
-      const own = found.isDirectory() ? entry : await pointer(entry, "gitdir: ", at);
-      if (!own) return [entry];
-      return [own, await pointer(join(own, "commondir"), "", own) ?? own];
+    const info = await stat(entry).catch(() => undefined);
+    if (info) {
+      const own = info.isDirectory() ? entry : await pointer(entry, "gitdir: ", at);
+      found.push(entry);
+      if (own) found.push(own, await pointer(join(own, "commondir"), "", own) ?? own);
     }
-    if (at === dirname(at)) return [];
+    if (at === dirname(at)) return found;
   }
 }
 

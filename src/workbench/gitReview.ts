@@ -718,22 +718,21 @@ const writtenAgain = (path: string) => `'${path}' was written again meanwhile an
 
 /** Create the files from the index `git` points at, only where nothing is. The index notes what
  *  was written, or a file whose checkout changes its size would still show as changed. */
-export async function createFiles(git: Git, paths: readonly string[]): Promise<string[]> {
+export async function createFiles(git: Git, prefix: string, paths: readonly string[]): Promise<string[]> {
   const notes: string[] = [];
-  for (const batch of batches(paths)) {
+  // Git ends what it says about a file with a line break, so a name that holds one goes alone.
+  const plain = paths.filter(path => !path.includes("\n"));
+  for (const batch of [...batches(plain), ...paths.filter(path => path.includes("\n")).map(path => [path])]) {
     const output = await git(["--literal-pathspecs", "checkout-index", "--index", "--", ...batch], { timeoutMs: 300_000 });
     if (output.ok) continue;
     // Only "already exists" is a file left alone; anything else Git says is a failure to report.
-    const taken = new Set<string>();
-    const others: string[] = [];
-    for (const line of output.stderr.split("\n").filter(text => text.trim())) {
-      const named = / already exists, no checkout$/.test(line) ? line.slice(0, line.lastIndexOf(" already exists")) : undefined;
-      const path = named === undefined ? undefined : batch.filter(name => named === name || named.endsWith(`/${name}`)).sort((a, b) => b.length - a.length)[0];
-      if (path === undefined) others.push(line);
-      else taken.add(path);
-    }
-    if (!taken.size || others.length) mustGit({ ...output, stderr: others.join("\n") }, "writing the files");
-    notes.push(...[...taken].map(writtenAgain));
+    // Git names it from the top of the repository.
+    const said = new Map(batch.map(path => [`${prefix}${path} already exists, no checkout`, path]));
+    const lines = batch[0]!.includes("\n") ? [output.stderr.replace(/\n$/, "")] : output.stderr.split("\n").filter(line => line.trim());
+    const taken = lines.flatMap(line => said.get(line) ?? []);
+    const others = lines.filter(line => !said.has(line)).join("\n");
+    if (!taken.length || others) mustGit({ ...output, stderr: others }, "writing the files");
+    notes.push(...taken.map(writtenAgain));
   }
   return notes;
 }
@@ -815,7 +814,7 @@ export async function gitDiscard(provider: ExecutionWorldProvider, directory: st
       if (remove.length) mustGit(await git(["--literal-pathspecs", "rm", "--cached", "--force", "--quiet", "-r", "--ignore-unmatch", "--", ...remove]), "discarding");
       if (!restore.length) return [];
       mustGit(await git(["--literal-pathspecs", "reset", "--quiet", "HEAD", "--", ...restore]), "discarding");
-      return createFiles(git, restore);
+      return createFiles(git, repo.prefix, restore);
     }));
   return { ref: saved.ref, paths: entries.map(entry => entry.path), ...(notes.length ? { notes } : {}) };
 }
@@ -879,7 +878,7 @@ export async function gitRestore(provider: ExecutionWorldProvider, directory: st
       if (links.length) {
         written.push(...await withIndex(provider, directory, repo, async saved => {
           mustGit(await saved(["read-tree", ref]), "restoring");
-          return createFiles(saved, links);
+          return createFiles(saved, repo.prefix, links);
         }));
       }
       if (index.length) mustGit(await git(["--literal-pathspecs", "reset", "--quiet", staged, "--", ...index]), "restoring");

@@ -127,7 +127,7 @@ describe("Changes tab", () => {
     } finally { invoke = usual; }
   });
 
-  test("a repository that names programs is asked about, and the answer goes with every call", async () => {
+  test("a repository that names programs is asked about, and the answer goes only with what the person starts", async () => {
     window.localStorage.clear();
     const usual = invoke;
     const sent: unknown[] = [];
@@ -144,7 +144,49 @@ describe("Changes tab", () => {
       await act(async () => { fireEvent.click(ui.getByText("Allow and show changes")); });
       await flush();
       expect(ui.getByText("src/a.ts")).toBeTruthy();
+      // Coming back to the window is not the person asking: nothing runs, and the list says so.
+      sent.length = 0;
+      await act(async () => { window.dispatchEvent(new Event("focus")); });
+      await flush();
+      expect(sent).toEqual([undefined]);
+      expect(ui.getByText("src/a.ts")).toBeTruthy();
+      expect(ui.getByText(/may be out of date/)).toBeTruthy();
+      await act(async () => { fireEvent.click(ui.getByText("Refresh")); });
+      await flush();
+      expect(sent.at(-1)).toBe("id1");
+      expect(ui.queryByText(/may be out of date/)).toBeNull();
     } finally { invoke = usual; }
+  });
+
+  test("an act that ends after the person moved on does not run the other repository's programs", async () => {
+    const usual = invoke;
+    let finish = () => {};
+    const held = new Promise<void>(resolve => { finish = resolve; });
+    const sent: { capability: string; workspaceId: string; programs?: string }[] = [];
+    invoke = async (capability, input) => {
+      const asked = input as { workspaceId: string; programs?: string };
+      sent.push({ capability, workspaceId: asked.workspaceId, ...(asked.programs ? { programs: asked.programs } : {}) });
+      if (capability === "workspace.git.push") { await held; return usual(capability, input); }
+      if (asked.workspaceId === "w2" && asked.programs !== "id2") return { repository: false, reason: "Programs.", directory: "", checkout: false, programs: { id: "id2", commands: ["filter.y.clean = evil"] } };
+      return usual(capability, input);
+    };
+    try {
+      const ui = mount();
+      await flush();
+      await act(async () => { fireEvent.click(ui.getByText("other workspace")); });
+      await flush();
+      await act(async () => { fireEvent.click(ui.getByText("Allow and show changes")); });
+      await flush();
+      await act(async () => { fireEvent.click(ui.getByText("other workspace")); });
+      await flush();
+      await act(async () => { fireEvent.click(ui.getByRole("button", { name: /Push/ })); });
+      await act(async () => { fireEvent.click(ui.getByText("other workspace")); });
+      await flush();
+      sent.length = 0;
+      finish();
+      await flush();
+      expect(sent).toEqual([{ capability: "workspace.git.status", workspaceId: "w2" }]);
+    } finally { finish(); invoke = usual; }
   });
 
   test("a request about a very large selection names its lines", () => {

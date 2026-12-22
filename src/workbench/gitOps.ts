@@ -58,16 +58,14 @@ function withoutSecrets(url: string): string {
   const rest = url.slice(start);
   let end = rest.search(/[/?#]/);
   if (end < 0) end = rest.length;
-  let authority = rest.slice(0, end);
-  let after = rest.slice(end);
-  // A port that is no number, or an "@" further on, means the "/", "?" or "#" may have been part
-  // of a password: then only what follows the last "@" is kept.
-  const port = /:([^:\]]*)$/.exec(authority.slice(authority.lastIndexOf("@") + 1))?.[1];
+  const authority = rest.slice(0, end);
+  const after = rest.slice(end);
+  // An "@" after the first "/", "?" or "#" may belong to the path or query, or that sign may be
+  // part of a password. Either side could be the secret, so neither is shown.
   const at = rest.lastIndexOf("@");
-  if (port !== undefined && at >= 0 && (at >= end || !/^\d*\W?$/.test(port))) {
-    authority = "";
-    after = rest.slice(at + 1);
-  }
+  const beforeQuery = rest.search(/[?#]/);
+  const port = authority.slice(authority.lastIndexOf("@") + 1).includes(":") && !authority.endsWith("]");
+  if (at >= end && (port || (beforeQuery < 0 ? rest : rest.slice(0, beforeQuery)).includes("@", end))) return `${url.slice(0, start)}…`;
   const host = authority.slice(authority.lastIndexOf("@") + 1);
   let path = host + after;
   const query = path.search(/[?#]/);

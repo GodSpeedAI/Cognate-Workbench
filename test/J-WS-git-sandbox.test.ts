@@ -207,16 +207,6 @@ describe("J-WS-git-deliver in a sandbox", () => {
           for (const name of ["clean", "smudge", "fsmonitor", "pre-commit", "post-commit", "reference-transaction"]) expect([...fired]).toContain(name);
           for (const name of ["ssh", "credential", "pre-push"]) expect([...fired]).not.toContain(name);
           await noMarkers();
-
-          // A linked worktree outside the sandbox still uses the settings and hooks agents could write.
-          const sibling = join(fixture, "sibling");
-          await gitIn(workspace, ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "worktree", "add", "--no-checkout", "--detach", sibling]);
-          const beside = { workspaceId: (await call<{ workspaceId: string }>("workspace.select", { path: sibling })).workspaceId };
-          await app.runtime.idle();
-          await writeFile(join(sibling, "a.txt"), "beside\n");
-          expect(await call("workspace.git.status", beside)).toMatchObject({ repository: false, reason: expect.stringContaining("shares its Git settings with") });
-          expect(await refusal("workspace.git.commit", { ...beside, files: [{ path: "a.txt", fingerprint: "x" }], message: "m" })).toContain("shares its Git settings with");
-          await noMarkers();
         } finally {
           await client.close();
           await app.stop();
@@ -232,6 +222,49 @@ describe("J-WS-git-deliver in a sandbox", () => {
 });
 
 describe("J-WS-git-deliver where the sandbox cannot see the repository", () => {
+  // The last name reads like another folder when a path is cut at its line break.
+  for (const name of ["project", "team\nproject"]) sandboxTest(`a linked worktree outside the sandbox does not run what agents could plant (${JSON.stringify(name)})`, async () => {
+    const fixture = await realpath(await mkdtemp(join(tmpdir(), "cognate-git-linked-")));
+    try {
+      const workspace = join(fixture, name);
+      const sibling = join(fixture, "sibling");
+      const marker = join(fixture, "ran");
+      await mkdir(workspace);
+      await gitIn(workspace, ["init", "--quiet", "--initial-branch=main"]);
+      for (const [key, value] of [["user.name", "P"], ["user.email", "p@example.invalid"], ["commit.gpgsign", "false"]]) await gitIn(workspace, ["config", key!, value!]);
+      await writeFile(join(workspace, "a.txt"), "one\n");
+      await gitIn(workspace, ["add", "-A"]);
+      await gitIn(workspace, ["commit", "-m", "Start"]);
+      await gitIn(workspace, ["worktree", "add", "--detach", sibling]);
+      await writeFile(join(workspace, ".git", "hooks", "pre-commit"), `#!/bin/sh\ntouch '${marker}'\n`);
+      await chmod(join(workspace, ".git", "hooks", "pre-commit"), 0o755);
+      await writeFile(join(sibling, "a.txt"), "two\n");
+      // An empty `.git` in a subfolder does not stop Git from finding the one above.
+      await mkdir(join(sibling, "sub", ".git"), { recursive: true });
+      await writeFile(join(sibling, "sub", "b.txt"), "b\n");
+      await withTempHome(async (home) => {
+        const { app, client } = await bootApp(home, { executionPosture: "contained", containmentConfig: await containment() });
+        try {
+          const call = <T = Record<string, unknown>>(capability: string, input: Record<string, unknown>) => inv(client, capability, input) as unknown as Promise<T>;
+          await call("workspace.contained.select", { path: workspace });
+          for (const path of [sibling, join(sibling, "sub")]) {
+            const { workspaceId } = await call<{ workspaceId: string }>("workspace.select", { path });
+            await app.runtime.idle();
+            expect(await call("workspace.git.status", { workspaceId })).toMatchObject({ repository: false, reason: expect.stringContaining("shares its Git settings with") });
+            const files = [{ path: path === sibling ? "a.txt" : "b.txt", fingerprint: "x" }];
+            expect(await call("workspace.git.commit", { workspaceId, files, message: "m" }).then(() => "", (error: Error) => error.message)).toContain("shares its Git settings with");
+          }
+          expect(existsSync(marker)).toBe(false);
+        } finally {
+          await client.close();
+          await app.stop();
+        }
+      });
+    } finally {
+      await rm(fixture, { recursive: true, force: true });
+    }
+  }, 120_000);
+
   sandboxTest("a subfolder, a .git link and a gitdir file say what to do, and nothing outside is read", async () => {
     const fixture = await realpath(await mkdtemp(join(tmpdir(), "cognate-git-outside-")));
     try {

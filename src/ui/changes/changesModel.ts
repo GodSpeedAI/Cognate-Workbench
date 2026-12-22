@@ -71,15 +71,6 @@ export function reasonOf(error: unknown): string {
 }
 
 const key = (scope: string) => `cognate.reviewed:${scope}`;
-const programsKey = (scope: string) => `cognate.git-programs:${scope}`;
-
-/** The repository's own programs the person agreed to run, by the id the server gave them. */
-export function readPrograms(scope: string): string | undefined {
-  try { return window.localStorage.getItem(programsKey(scope)) ?? undefined; } catch { return undefined; }
-}
-export function writePrograms(scope: string, id: string): void {
-  try { window.localStorage.setItem(programsKey(scope), id); } catch { /* asked again after a reload */ }
-}
 
 /** path -> fingerprint of the content the person marked as reviewed. */
 export function readReviewed(scope: string): Readonly<Record<string, string>> {

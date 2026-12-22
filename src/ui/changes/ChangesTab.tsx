@@ -7,13 +7,13 @@ import type { EditSummary } from "../../reviewPatch.ts";
 import type { ChangedFile, CommitResult, GitStatus, PullRequestResult, PushResult } from "../../workbench/gitReview.ts";
 import { FileIcon, BranchIcon } from "../icons.tsx";
 import { InspectorEmpty, InspectorTab, useInspector } from "../shell/Inspector.tsx";
-import { changeRequest, matchPath, maySecret, patchRows, readPrograms, readReviewed, reasonOf, writePrograms, writeReviewed, type PatchRow } from "./changesModel.ts";
+import { changeRequest, matchPath, maySecret, patchRows, readReviewed, reasonOf, writeReviewed, type PatchRow } from "./changesModel.ts";
 
 export type Invoke = (capability: string, input: unknown) => Promise<unknown>;
 export interface AgentEdit { readonly summary: EditSummary; readonly turn: number }
 
 type Status = GitStatus & { readonly directory: string; readonly checkout: boolean; readonly programs?: { readonly id: string; readonly commands: readonly string[] } };
-type Loaded = { readonly scope: string; readonly status?: Status; readonly error?: string };
+type Loaded = { readonly scope: string; readonly status?: Status; readonly stale?: boolean; readonly error?: string };
 type Confirm = NonNullable<Extract<PushResult, { ok: false }>["confirm"]>;
 type Note = { readonly confirm?: Confirm; readonly bad?: boolean; readonly text: string; readonly detail?: string; readonly link?: { readonly href: string; readonly label: string } };
 
@@ -56,20 +56,26 @@ export function ChangesTab({ invoke, workspaceId, taskId, runSignal, agentEdits,
   const target = useRef({ workspaceId, taskId, scope });
   target.current = { workspaceId, taskId, scope };
 
+  // The repository's own programs the person agreed to run, until the app is closed. They run only
+  // for what the person starts: a program can change while its command stays the same.
   const agreed = useRef(new Map<string, string>());
   const call = useCallback(<T,>(capability: string, input: Record<string, unknown> = {}): Promise<T> => {
     const { workspaceId: id, taskId: task, scope: at } = target.current;
-    const programs = agreed.current.get(at) ?? readPrograms(at);
+    const programs = agreed.current.get(at);
     return invoke(capability, { workspaceId: id, ...(task ? { taskId: task } : {}), ...(programs ? { programs } : {}), ...input }) as Promise<T>;
   }, [invoke]);
 
-  const refresh = useCallback(async (): Promise<Status | undefined> => {
+  // `by` is the workspace and Task where the person asked for this; without one, or once another is
+  // on screen, it is an automatic read.
+  const refresh = useCallback(async (by?: string): Promise<Status | undefined> => {
     const { workspaceId: id, scope: asked } = target.current;
     if (!id) return undefined;
     const mine = ++sequence.current;
+    const automatic = by !== asked;
     try {
-      const status = await call<Status>("workspace.git.status");
-      if (mine === sequence.current) setLoaded({ scope: asked, status });
+      const status = await call<Status>("workspace.git.status", automatic ? { programs: undefined } : {});
+      // What was read with the person's agreement stays on screen, marked as not read again.
+      if (mine === sequence.current) setLoaded(now => automatic && status.programs && now.scope === asked && now.status?.repository ? { ...now, stale: true } : { scope: asked, status });
       // A newer read may have overtaken this one; whoever asked still gets their answer.
       return asked === target.current.scope ? status : undefined;
     } catch (error) {
@@ -79,6 +85,7 @@ export function ChangesTab({ invoke, workspaceId, taskId, runSignal, agentEdits,
   }, [call]);
 
   useEffect(() => { void refresh(); }, [refresh, scope, runSignal, shown]);
+  const refreshHere = useCallback(() => refresh(scope), [refresh, scope]);
   useEffect(() => {
     const onFocus = () => { if (document.visibilityState === "visible") void refresh(); };
     window.addEventListener("focus", onFocus);
@@ -93,8 +100,7 @@ export function ChangesTab({ invoke, workspaceId, taskId, runSignal, agentEdits,
   const programs = current.status?.programs;
   const allow = (id: string) => {
     agreed.current.set(scope, id);
-    writePrograms(scope, id);
-    void refresh();
+    void refreshHere();
   };
   const repository = current.status?.repository ? current.status : undefined;
   const [drafts, setDrafts] = useState<ReadonlyMap<string, Draft>>(new Map());
@@ -112,14 +118,14 @@ export function ChangesTab({ invoke, workspaceId, taskId, runSignal, agentEdits,
   useEffect(() => {
     if (!openRequest) return;
     let live = true;
-    void refresh().then(status => {
+    void refreshHere().then(status => {
       if (!live) return;
       const path = status?.repository ? matchPath(openRequest.summary.file_path, status.directory, status.files.map(file => file.path)) : undefined;
       if (path === undefined) setRecorded(openRequest);
       else { setSelected(path); onCloseAgentEdit(); }
     });
     return () => { live = false; };
-  }, [openRequest, refresh, onCloseAgentEdit]);
+  }, [openRequest, refreshHere, onCloseAgentEdit]);
 
   const count = repository ? repository.files.length : agentEdits.length;
   const editList = agentEdits.length > 0 && (
@@ -141,6 +147,9 @@ export function ChangesTab({ invoke, workspaceId, taskId, runSignal, agentEdits,
 
   return (
     <InspectorTab id="changes" label="Changes" icon={<BranchIcon />} order={20} {...(count > 0 ? { badge: String(count) } : {})}>
+      {current.stale && repository && (
+        <div className="ch"><p className="ch-note" role="status">This list may be out of date. This repository runs its own programs when Git reads files, so it is read again only when you press Refresh.</p></div>
+      )}
       {openRequest && recorded === openRequest ? renderAgentEdit() : repository ? (
         <Repository
           key={draftKey}
@@ -152,12 +161,12 @@ export function ChangesTab({ invoke, workspaceId, taskId, runSignal, agentEdits,
           selected={selected}
           onSelect={setSelected}
           call={call}
-          refresh={refresh}
+          refresh={refreshHere}
           onAsk={onAsk}
         />
       ) : (
         <div className="inspector-pane">
-          {current.error && <div className="ch"><p className="ch-note bad" role="alert">{current.error} <button type="button" className="ch-btn" onClick={() => void refresh()}>Retry</button></p></div>}
+          {current.error && <div className="ch"><p className="ch-note bad" role="alert">{current.error} <button type="button" className="ch-btn" onClick={() => void refreshHere()}>Retry</button></p></div>}
           {programs && (
             <div className="ch">
               <div className="ch-note" role="status">This repository's own settings run these programs on this computer when Git reads or writes its files. Allow them only if you trust the repository.

@@ -883,7 +883,7 @@ describe("secrets in free text", () => {
   }
 
   test("a password with a slash or question mark is not shown", () => {
-    for (const address of ["https://u:pa/SECRET@h.test/r", "https://u:pa?SECRET@h.test/r", "https://u:123/SECRET@h.test/r", "https://u:123?SECRET@h.test/r"]) {
+    for (const address of ["https://u:pa/SECRET@h.test/r", "https://u:pa?SECRET@h.test/r", "https://u:123/SECRET@h.test/r", "https://u:123?SECRET@h.test/r", "https://h.test:8443/r?token=abc@SECRET", "https://u:12@3/SECRET@h.test/r", "https://u:pa/x@h.test/r?t=a@SECRET"]) {
       expect(redact(address)).not.toContain("SECRET");
     }
     expect(redact("https://h.test:8443/o/r.git")).toBe("https://h.test:8443/o/r.git");
@@ -1064,8 +1064,20 @@ describe("J-WS-git-deliver: programs a repository's own settings name", () => {
 
   test("undo reports a file Git could not write beside one that was written again", async () => {
     const { createFiles } = await import("../src/workbench/gitReview.ts");
-    const said = (stderr: string) => createFiles(async () => ({ ok: false, exitCode: 128, stdout: "", stderr, truncated: false }), ["a", "x/a", "b"]);
-    expect(await said("x/a already exists, no checkout\n")).toEqual([expect.stringContaining("'x/a'")]);
-    await expect(said("a already exists, no checkout\nfatal: b: smudge filter mark failed\n")).rejects.toThrow("smudge filter mark failed");
+    const said = (stderr: string, paths = ["a", "x/a", "b"]) => createFiles(async () => ({ ok: false, exitCode: 128, stdout: "", stderr, truncated: false }), "x/", paths);
+    expect(await said("x/a already exists, no checkout\n")).toEqual([expect.stringContaining("'a'")]);
+    expect(await said("x/a already exists, no checkout\nx/x/a already exists, no checkout\n")).toHaveLength(2);
+    expect(await said("x/c\nd already exists, no checkout\n", ["c\nd"])).toEqual([expect.stringContaining("'c\nd'")]);
+    // A name that reads like Git's words about two other files is asked about on its own.
+    const odd = "a already exists, no checkout\nx/b";
+    const asked: string[][] = [];
+    const notes = await createFiles(async args => {
+      asked.push(args.slice(4));
+      return args.includes(odd) ? { ok: true, exitCode: 0, stdout: "", stderr: "", truncated: false }
+        : { ok: false, exitCode: 1, stdout: "", stderr: "x/a already exists, no checkout\nx/b already exists, no checkout\n", truncated: false };
+    }, "x/", ["a", "b", odd]);
+    expect(asked).toEqual([["a", "b"], [odd]]);
+    expect(notes).toHaveLength(2);
+    await expect(said("x/a already exists, no checkout\nfatal: b: smudge filter mark failed\n")).rejects.toThrow("smudge filter mark failed");
   });
 });
