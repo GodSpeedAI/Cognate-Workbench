@@ -1,6 +1,7 @@
 // The inspector's Changes tab: the workspace's real changes (or the Task checkout's), with review,
-// commit, discard, push and pull request. State lives here so the badge counts while another tab
-// is showing. Edits the agent reported are the fallback where there is no repository.
+// commit, discard, push and pull request. State lives here so the badge counts, and what the person
+// ticked and wrote is kept, while another tab is showing. Edits the agent reported are the fallback
+// where there is no repository.
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { EditSummary } from "../../reviewPatch.ts";
 import type { ChangedFile, CommitResult, GitStatus, PullRequestResult, PushResult } from "../../workbench/gitReview.ts";
@@ -13,7 +14,22 @@ export interface AgentEdit { readonly summary: EditSummary; readonly turn: numbe
 
 type Status = GitStatus & { readonly directory: string; readonly checkout: boolean };
 type Loaded = { readonly scope: string; readonly status?: Status; readonly error?: string };
-type Note = { readonly confirm?: { readonly host: string; readonly repository: string; readonly branch: string; readonly url: string; readonly key: string }; readonly bad?: boolean; readonly text: string; readonly detail?: string; readonly link?: { readonly href: string; readonly label: string }; readonly undo?: string };
+type Confirm = NonNullable<Extract<PushResult, { ok: false }>["confirm"]>;
+type Note = { readonly confirm?: Confirm; readonly bad?: boolean; readonly text: string; readonly detail?: string; readonly link?: { readonly href: string; readonly label: string } };
+
+/** What the person has done in one repository of one workspace and Task, kept while the app is open. */
+interface Draft {
+  /** What they ticked or unticked; every other file is ticked unless it may hold a secret. */
+  readonly ticks: ReadonlyMap<string, boolean>;
+  readonly message: string;
+  readonly pull?: { readonly title: string; readonly body: string; readonly draft: boolean } | undefined;
+  readonly note?: Note | undefined;
+  /** The last discard that can still be brought back. */
+  readonly undo?: { readonly ref: string; readonly path: string } | undefined;
+  readonly busy?: string | undefined;
+}
+const NEW_DRAFT: Draft = { ticks: new Map(), message: "" };
+type Update = (change: (draft: Draft) => Partial<Draft>) => void;
 
 const LETTERS: Readonly<Record<ChangedFile["state"], string>> = { modified: "M", added: "A", deleted: "D", renamed: "R", untracked: "U", conflicted: "!" };
 
@@ -73,6 +89,13 @@ export function ChangesTab({ invoke, workspaceId, taskId, runSignal, agentEdits,
 
   const current = loaded.scope === scope ? loaded : { scope };
   const repository = current.status?.repository ? current.status : undefined;
+  const [drafts, setDrafts] = useState<ReadonlyMap<string, Draft>>(new Map());
+  const draftKey = repository ? `${scope}:${repository.directory}` : "";
+  // Bound to its own key, so an act that ends after the person moved on lands where it began.
+  const update = useCallback<Update>(change => setDrafts(all => {
+    const draft = all.get(draftKey) ?? NEW_DRAFT;
+    return new Map(all).set(draftKey, { ...draft, ...change(draft) });
+  }), [draftKey]);
 
   // A followed edit link opens that file's real diff; the reported edit only where there is none.
   const [selected, setSelected] = useState<string>();
@@ -112,7 +135,9 @@ export function ChangesTab({ invoke, workspaceId, taskId, runSignal, agentEdits,
     <InspectorTab id="changes" label="Changes" icon={<BranchIcon />} order={20} {...(count > 0 ? { badge: String(count) } : {})}>
       {openRequest && recorded === openRequest ? renderAgentEdit() : repository ? (
         <Repository
-          key={`${scope}:${repository.directory}`}
+          key={draftKey}
+          draft={drafts.get(draftKey) ?? NEW_DRAFT}
+          update={update}
           status={repository}
           checkout={repository.checkout}
           selected={selected}
@@ -136,7 +161,9 @@ export function ChangesTab({ invoke, workspaceId, taskId, runSignal, agentEdits,
   );
 }
 
-function Repository({ status, checkout, selected, onSelect, call, refresh, onAsk }: {
+function Repository({ draft, update, status, checkout, selected, onSelect, call, refresh, onAsk }: {
+  readonly draft: Draft;
+  readonly update: Update;
   readonly status: Extract<Status, { repository: true }>;
   readonly checkout: boolean;
   readonly selected: string | undefined;
@@ -145,19 +172,22 @@ function Repository({ status, checkout, selected, onSelect, call, refresh, onAsk
   readonly refresh: () => Promise<unknown>;
   readonly onAsk: (text: string) => void;
 }) {
-  // What the person ticked or unticked; every other file is ticked unless it may hold a secret.
-  const [ticks, setTicks] = useState<ReadonlyMap<string, boolean>>(new Map());
+  const { ticks, message, pull, note, undo, busy } = draft;
   const [reviewed, setReviewed] = useState(() => readReviewed(status.directory));
-  const [message, setMessage] = useState("");
-  const [busy, setBusy] = useState<string>();
-  const [note, setNote] = useState<Note>();
-  const [pull, setPull] = useState<{ title: string; body: string; draft: boolean }>();
 
   const secret = (file: ChangedFile) => (file.state === "untracked" || file.state === "added" || file.state === "renamed") && maySecret(file.path);
   const ticked = (file: ChangedFile) => file.state !== "conflicted" && (ticks.get(file.path) ?? !secret(file));
-  const included = status.files.filter(ticked).map(file => file.path);
+  const included = status.files.filter(ticked).map(({ path, fingerprint }) => ({ path, fingerprint }));
+  const choosable = status.files.filter(file => file.state !== "conflicted");
+  const allTicked = choosable.length > 0 && choosable.every(ticked);
+  const allByDefault = choosable.every(file => ticked(file) || secret(file));
   const open = status.files.find(file => file.path === selected);
   const reviewedCount = status.files.filter(file => reviewed[file.path] === file.fingerprint).length;
+  // The version of the open file whose patch is on screen: it is not committed until that is current.
+  const [onScreen, setOnScreen] = useState<{ readonly path: string; readonly fingerprint: string }>();
+  const patchPending = open !== undefined && ticked(open) && !(onScreen?.path === open.path && onScreen.fingerprint === open.fingerprint);
+  const commitBlocked = busy !== undefined || !message.trim() || included.length === 0 || patchPending;
+  const setPull = (next: Draft["pull"]) => update(() => ({ pull: next }));
 
   const mark = (file: ChangedFile, on: boolean) => {
     const next = { ...reviewed };
@@ -170,44 +200,48 @@ function Repository({ status, checkout, selected, onSelect, call, refresh, onAsk
   // Every act: one at a time, its real outcome shown, the list read again.
   const act = async (name: string, run: () => Promise<Note>) => {
     if (busy) return;
-    setBusy(name);
-    setNote(undefined);
+    update(() => ({ busy: name, note: undefined }));
     try {
-      setNote(await run());
+      const next = await run();
+      update(() => ({ note: next }));
     } catch (error) {
-      setNote({ bad: true, text: reasonOf(error) });
+      update(() => ({ note: { bad: true, text: reasonOf(error) } }));
     }
     await refresh();
-    setBusy(undefined);
+    update(() => ({ busy: undefined }));
   };
 
   const commit = () => {
-    if (!message.trim() || included.length === 0) return;
+    if (commitBlocked) return;
     void act("commit", async () => {
-      const result = await call<CommitResult>("workspace.git.commit", { paths: included, message });
+      const result = await call<CommitResult>("workspace.git.commit", { files: included, message });
       if (!result.ok) return { bad: true, text: result.reason, detail: result.output };
-      setMessage("");
-      return { text: `Committed ${result.commit}: ${result.subject}${result.unsigned ? " (not signed: signing keys stay outside the sandbox)" : ""}` };
+      // Words typed while the commit ran are the next message.
+      update(now => now.message === message ? { message: "" } : {});
+      return { text: [`Committed ${result.commit}: ${result.subject}${result.unsigned ? " (not signed: signing keys stay outside the sandbox)" : ""}`, ...result.notes ?? []].join(" ") };
     });
   };
-  const discard = (path: string) => void act("discard", async () => {
-    const result = await call<{ ref: string }>("workspace.git.discard", { paths: [path] });
-    return { text: `Discarded ${path}. A copy is saved as ${result.ref}.`, undo: result.ref };
+  const discard = ({ path, fingerprint }: ChangedFile) => void act("discard", async () => {
+    const result = await call<{ ref: string; notes?: readonly string[] }>("workspace.git.discard", { files: [{ path, fingerprint }] });
+    update(() => ({ undo: { ref: result.ref, path } }));
+    return { text: [`Discarded ${path}. A copy is saved as ${result.ref}.`, ...result.notes ?? []].join(" ") };
   });
-  const undo = (ref: string) => void act("undo", async () => {
-    const result = await call<{ paths: readonly string[] }>("workspace.git.discard", { undo: ref });
-    return { text: `Restored ${result.paths.join(", ")}.` };
+  const restore = (ref: string) => void act("undo", async () => {
+    const result = await call<{ paths: readonly string[]; notes?: readonly string[] }>("workspace.git.discard", { undo: ref });
+    // With something left as it is, the saved copy is still needed.
+    if (!result.notes) update(() => ({ undo: undefined }));
+    return { text: [`Restored ${result.paths.join(", ")}.`, ...result.notes ?? []].join(" ") };
   });
-  const push = (confirm?: string) => void act("push", async () => {
-    const result = await call<PushResult>("workspace.git.push", confirm ? { confirm } : {});
+  const push = (confirm?: Confirm) => void act("push", async () => {
+    const result = await call<PushResult>("workspace.git.push", confirm ? { head: confirm.commit, confirm: confirm.key } : { head: status.head });
     if (!result.ok && result.confirm) return { text: result.reason, confirm: result.confirm };
     if (!result.ok) return { bad: true, text: result.reason, detail: result.message };
-    return { text: [`Pushed to ${result.remote}/${result.branch}.`, ...result.notes ?? []].join(" "), detail: result.message };
+    return { text: [`Pushed ${result.sha.slice(0, 7)} to ${result.remote}/${result.branch}.`, ...result.notes ?? []].join(" "), detail: result.message };
   });
   const createPull = () => void act("pull", async () => {
     const result = await call<PullRequestResult>("workspace.git.pullRequest", { ...pull });
     if (!result.ok) return { bad: true, text: result.reason, ...(result.compareUrl ? { link: { href: result.compareUrl, label: "Open the compare page" } } : {}) };
-    setPull(undefined);
+    update(now => now.pull === pull ? { pull: undefined } : {});
     return { text: result.existing ? "This branch already has a pull request." : "Pull request created.", link: { href: result.url, label: result.url } };
   });
 
@@ -231,8 +265,10 @@ function Repository({ status, checkout, selected, onSelect, call, refresh, onAsk
               <label>
                 <input
                   type="checkbox"
-                  checked={status.files.every(file => ticked(file) || secret(file) || file.state === "conflicted")}
-                  onChange={event => setTicks(new Map(event.target.checked ? [] : status.files.map(file => [file.path, false])))}
+                  checked={allTicked}
+                  ref={box => { if (box) box.indeterminate = !allTicked && choosable.some(ticked); }}
+                  // Back and forth between nothing and the usual choice, which leaves secrets out.
+                  onChange={() => update(() => ({ ticks: new Map(allByDefault ? status.files.map(file => [file.path, false] as const) : []) }))}
                 />{" "}
                 All files
               </label>
@@ -246,7 +282,10 @@ function Repository({ status, checkout, selected, onSelect, call, refresh, onAsk
                     aria-label={`Include ${file.path}`}
                     disabled={file.state === "conflicted"}
                     checked={ticked(file)}
-                    onChange={event => setTicks(new Map(ticks).set(file.path, event.target.checked))}
+                    onChange={event => {
+                      const on = event.target.checked;
+                      update(now => ({ ticks: new Map(now.ticks).set(file.path, on) }));
+                    }}
                   />
                   <button type="button" className="ch-open" aria-expanded={file.path === selected} onClick={() => onSelect(file.path === selected ? undefined : file.path)}>
                     <span className={`ch-state ch-state-${file.state}`} title={file.state} aria-label={file.state}>{LETTERS[file.state]}</span>
@@ -271,7 +310,9 @@ function Repository({ status, checkout, selected, onSelect, call, refresh, onAsk
             call={call}
             reviewed={reviewed[open.path] === open.fingerprint}
             onReviewed={on => mark(open, on)}
-            onDiscard={() => discard(open.path)}
+            onDiscard={() => discard(open)}
+            onShown={setOnScreen}
+            refresh={refresh}
             busy={busy !== undefined}
             onAsk={onAsk}
           />
@@ -281,7 +322,6 @@ function Repository({ status, checkout, selected, onSelect, call, refresh, onAsk
           <div className={note.bad ? "ch-note bad" : "ch-note"} role={note.bad ? "alert" : "status"}>
             {note.text}
             {note.link && <> <a href={note.link.href} target="_blank" rel="noreferrer">{note.link.label}</a></>}
-            {note.undo && <> <button type="button" className="ch-btn" disabled={busy !== undefined} onClick={() => undo(note.undo!)}>Undo</button></>}
             {note.confirm && (
               <>
                 <dl className="ch-destination">
@@ -289,11 +329,19 @@ function Repository({ status, checkout, selected, onSelect, call, refresh, onAsk
                   <dt>Repository</dt><dd>{note.confirm.repository}</dd>
                   <dt>Branch</dt><dd>{note.confirm.branch}</dd>
                   <dt>Address</dt><dd>{note.confirm.url}</dd>
+                  <dt>Commit</dt><dd>{note.confirm.commit.slice(0, 7)}</dd>
                 </dl>
-                <button type="button" className="ch-btn ch-primary" disabled={busy !== undefined} onClick={() => push(note.confirm!.key)}>Push to this destination</button>
+                <button type="button" className="ch-btn ch-primary" disabled={busy !== undefined} onClick={() => push(note.confirm)}>Push to this destination</button>
               </>
             )}
             {note.detail && <pre>{note.detail}</pre>}
+          </div>
+        )}
+
+        {undo && (
+          <div className="ch-actions">
+            <span className="ch-muted">The discarded changes to {undo.path} are saved.</span>
+            <button type="button" className="ch-btn" disabled={busy !== undefined} onClick={() => restore(undo.ref)}>Undo</button>
           </div>
         )}
 
@@ -304,7 +352,10 @@ function Repository({ status, checkout, selected, onSelect, call, refresh, onAsk
               placeholder="Commit message"
               rows={3}
               value={message}
-              onChange={event => setMessage(event.target.value)}
+              onChange={event => {
+                const value = event.target.value;
+                update(() => ({ message: value }));
+              }}
               onKeyDown={event => {
                 if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
                   event.preventDefault();
@@ -314,7 +365,7 @@ function Repository({ status, checkout, selected, onSelect, call, refresh, onAsk
               }}
             />
             <div className="ch-actions">
-              <button type="button" className="ch-btn ch-primary" disabled={busy !== undefined || !message.trim() || included.length === 0} onClick={commit}>
+              <button type="button" className="ch-btn ch-primary" disabled={commitBlocked} onClick={commit}>
                 {busy === "commit" ? "Committing…" : `Commit ${included.length} ${included.length === 1 ? "file" : "files"}`}
               </button>
               <span className="ch-muted">Ctrl+Enter</span>
@@ -323,7 +374,7 @@ function Repository({ status, checkout, selected, onSelect, call, refresh, onAsk
         )}
 
         <div className="ch-actions">
-          <button type="button" className="ch-btn" disabled={busy !== undefined || !status.branch} onClick={() => push()}>{busy === "push" ? "Pushing…" : "Push"}</button>
+          <button type="button" className="ch-btn" disabled={busy !== undefined || !status.branch || !status.head} onClick={() => push()}>{busy === "push" ? "Pushing…" : "Push"}</button>
           <button
             type="button"
             className="ch-btn"
@@ -349,14 +400,17 @@ function Repository({ status, checkout, selected, onSelect, call, refresh, onAsk
   );
 }
 
-type Loadable = { readonly rows?: readonly PatchRow[]; readonly truncated?: boolean; readonly binary?: boolean; readonly error?: string };
+type Loadable = { readonly fingerprint?: string; readonly rows?: readonly PatchRow[]; readonly truncated?: boolean; readonly binary?: boolean; readonly error?: string };
 
-function Diff({ file, call, reviewed, onReviewed, onDiscard, onAsk, busy }: {
+function Diff({ file, call, reviewed, onReviewed, onDiscard, onShown, refresh, onAsk, busy }: {
   readonly file: ChangedFile;
   readonly call: <T>(capability: string, input?: Record<string, unknown>) => Promise<T>;
   readonly reviewed: boolean;
   readonly onReviewed: (on: boolean) => void;
   readonly onDiscard: () => void;
+  /** The version whose patch is on screen. */
+  readonly onShown: (shown: { readonly path: string; readonly fingerprint: string }) => void;
+  readonly refresh: () => Promise<unknown>;
   readonly onAsk: (text: string) => void;
   readonly busy: boolean;
 }) {
@@ -365,17 +419,31 @@ function Diff({ file, call, reviewed, onReviewed, onDiscard, onAsk, busy }: {
   const [asking, setAsking] = useState(false);
   const [comment, setComment] = useState("");
 
+  // A patch read while the file was being written is asked for again, a few times.
+  const [attempt, setAttempt] = useState(0);
+
   useEffect(() => {
     let live = true;
     setRange(undefined);
-    call<{ patch: string; truncated: boolean; binary: boolean }>("workspace.git.diff", { path: file.path }).then(
-      result => { if (live) setDiff({ rows: patchRows(result.patch), truncated: result.truncated, binary: result.binary }); },
-      error => { if (live) setDiff({ error: reasonOf(error) }); },
+    call<{ fingerprint: string; patch: string; truncated: boolean; binary: boolean }>("workspace.git.diff", { path: file.path }).then(
+      result => {
+        if (!live) return;
+        setDiff({ fingerprint: result.fingerprint, rows: patchRows(result.patch), truncated: result.truncated, binary: result.binary });
+        onShown({ path: file.path, fingerprint: result.fingerprint });
+        if (result.fingerprint !== file.fingerprint && attempt < 3) void refresh().then(() => { if (live) setAttempt(attempt + 1); });
+      },
+      error => {
+        if (!live) return;
+        setDiff({ error: reasonOf(error) });
+        onShown({ path: file.path, fingerprint: file.fingerprint });
+      },
     );
     return () => { live = false; };
-  }, [call, file.path, file.fingerprint]);
+  }, [call, file.path, file.fingerprint, attempt]);
 
-  const rows = diff.rows ?? [];
+  // Only the patch of the version listed is shown, marked or discarded.
+  const current = diff.fingerprint === file.fingerprint;
+  const rows = current ? diff.rows ?? [] : [];
   const low = range ? Math.min(range.from, range.to) : -1;
   const high = range ? Math.max(range.from, range.to) : -2;
   const chosen = rows.slice(low < 0 ? 0 : low, high + 1 > 0 ? high + 1 : 0).flatMap(row => row.kind === "hunk" ? [] : [row]);
@@ -391,10 +459,10 @@ function Diff({ file, call, reviewed, onReviewed, onDiscard, onAsk, busy }: {
   return (
     <section className="ch-diff" aria-label={`Changes to ${file.path}`}>
       <div className="ch-diff-bar">
-        <label><input type="checkbox" checked={reviewed} onChange={event => onReviewed(event.target.checked)} /> Reviewed</label>
+        <label><input type="checkbox" checked={reviewed} disabled={!current} onChange={event => onReviewed(event.target.checked)} /> Reviewed</label>
         <span className="ch-spacer" />
         <button type="button" className="ch-btn" aria-expanded={asking} onClick={() => setAsking(!asking)}>Ask for a change</button>
-        <button type="button" className="ch-btn" disabled={busy || file.folder === true || file.state === "conflicted"} onClick={onDiscard}>Discard</button>
+        <button type="button" className="ch-btn" disabled={busy || !(current || diff.error) || file.folder === true || file.state === "conflicted"} onClick={onDiscard}>Discard</button>
       </div>
       {asking && (
         <form className="ch-form ch-diff-bar" onSubmit={event => { event.preventDefault(); send(); }}>
@@ -404,7 +472,7 @@ function Diff({ file, call, reviewed, onReviewed, onDiscard, onAsk, busy }: {
         </form>
       )}
       {diff.error ? <p className="ch-note bad" role="alert">{diff.error}</p>
-        : !diff.rows ? <p className="ch-diff-bar ch-muted">Loading…</p>
+        : !current ? <p className="ch-diff-bar ch-muted">Loading…</p>
         : diff.binary ? <p className="ch-diff-bar ch-muted">A binary file: there is no text to show.</p>
         : rows.length === 0 ? <p className="ch-diff-bar ch-muted">No text changes.</p>
         : (
@@ -431,7 +499,7 @@ function Diff({ file, call, reviewed, onReviewed, onDiscard, onAsk, busy }: {
             ))}
           </div>
         )}
-      {diff.truncated && <p className="ch-diff-bar ch-muted">This diff is too large to show in full.</p>}
+      {current && diff.truncated && <p className="ch-diff-bar ch-muted">This diff is too large to show in full.</p>}
     </section>
   );
 }

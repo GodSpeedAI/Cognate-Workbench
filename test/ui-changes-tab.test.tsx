@@ -10,13 +10,14 @@ let fireEvent: typeof import("@testing-library/react/pure").fireEvent;
 let render: typeof import("@testing-library/react/pure").render;
 let Inspector: typeof import("../src/ui/shell/Inspector.tsx").Inspector;
 let InspectorProvider: typeof import("../src/ui/shell/Inspector.tsx").InspectorProvider;
+let InspectorTab: typeof import("../src/ui/shell/Inspector.tsx").InspectorTab;
 let useInspector: typeof import("../src/ui/shell/Inspector.tsx").useInspector;
 let ChangesTab: typeof import("../src/ui/changes/ChangesTab.tsx").ChangesTab;
 beforeAll(async () => {
   registerDom();
   window.innerWidth = 1400;
   ({ act, cleanup, fireEvent, render } = await import("@testing-library/react/pure"));
-  ({ Inspector, InspectorProvider, useInspector } = await import("../src/ui/shell/Inspector.tsx"));
+  ({ Inspector, InspectorProvider, InspectorTab, useInspector } = await import("../src/ui/shell/Inspector.tsx"));
   ({ ChangesTab } = await import("../src/ui/changes/ChangesTab.tsx"));
 });
 afterAll(async () => { await releaseDom(); });
@@ -29,25 +30,34 @@ function Opener() {
   return null;
 }
 
+const HEAD = "1".repeat(40);
 let fingerprint = "modified:1";
 let invoke: (capability: string, input?: unknown) => Promise<unknown> = async (capability: string) => {
   if (capability === "workspace.git.status") {
-    return { repository: true, directory: "/p", checkout: false, branch: "main", ahead: 0, behind: 0, lastSubject: "Start", truncated: false,
+    return { repository: true, directory: "/p", checkout: false, branch: "main", head: HEAD, ahead: 0, behind: 0, lastSubject: "Start", truncated: false,
       files: [{ path: "src/a.ts", state: "modified", additions: 1, deletions: 1, binary: false, fingerprint }] };
   }
-  if (capability === "workspace.git.diff") return { path: "src/a.ts", patch: "diff --git a/x b/x\n@@ -1 +1 @@\n-old\n+new\n", truncated: false, binary: false };
+  if (capability === "workspace.git.diff") return { path: "src/a.ts", fingerprint, patch: "diff --git a/x b/x\n@@ -1 +1 @@\n-old\n+new\n", truncated: false, binary: false };
   if (capability === "workspace.git.push") return { ok: false, reason: "The remote has commits this branch does not.", message: "! [rejected]" };
   throw new Error(`invocation failed: ${JSON.stringify({ message: "nope" })}`);
 };
 
-function mount(openPath?: string) {
+function mount(openPath?: string, onAsk: (text: string) => void = () => undefined) {
   const openRequest = openPath ? { summary: { file_path: openPath, additions: 1, deletions: 0, diffLines: ["+x"] }, turnNumber: 1 } : undefined;
   function Host() {
     const [request, setRequest] = React.useState(openRequest);
     const close = React.useCallback(() => setRequest(undefined), []);
+    const { openInspector } = useInspector();
+    const [workspace, setWorkspace] = React.useState("w1");
     return (
-      <ChangesTab invoke={invoke} workspaceId="w1" taskId={undefined} runSignal="" agentEdits={[]} openRequest={request}
-        onCloseAgentEdit={close} onSelectEdit={() => undefined} onAsk={() => undefined} renderAgentEdit={() => <p>recorded edit</p>} />
+      <>
+        <button type="button" onClick={() => openInspector("context")}>other tab</button>
+        <button type="button" onClick={() => openInspector("changes")}>changes tab</button>
+        <button type="button" onClick={() => setWorkspace(workspace === "w1" ? "w2" : "w1")}>other workspace</button>
+        <InspectorTab id="context" label="Context" order={1}><p>context</p></InspectorTab>
+        <ChangesTab invoke={invoke} workspaceId={workspace} taskId={undefined} runSignal="" agentEdits={[]} openRequest={request}
+          onCloseAgentEdit={close} onSelectEdit={() => undefined} onAsk={onAsk} renderAgentEdit={() => <p>recorded edit</p>} />
+      </>
     );
   }
   return render(<InspectorProvider><Opener /><Host /><Inspector sidebarWidth={280} /></InspectorProvider>);
@@ -96,10 +106,10 @@ describe("Changes tab", () => {
     const original = invoke;
     invoke = async (capability: string, input?: unknown) => {
       if (capability !== "workspace.git.push") return original(capability);
-      sent.push((input as { confirm?: string }).confirm);
+      sent.push([(input as { head?: string }).head, (input as { confirm?: string }).confirm]);
       return sent.length === 1
-        ? { ok: false, reason: "Check where this will be pushed.", message: "", confirm: { host: "git.test", repository: "acme/widgets", branch: "main", url: "git@git.test:acme/widgets.git", key: "k1" } }
-        : { ok: true, remote: "origin", branch: "main", upstreamSet: false, message: "" };
+        ? { ok: false, reason: "Check where this will be pushed.", message: "", confirm: { host: "git.test", repository: "acme/widgets", branch: "main", url: "git@git.test:acme/widgets.git", key: "k1", commit: HEAD } }
+        : { ok: true, remote: "origin", branch: "main", sha: HEAD, upstreamSet: false, message: "" };
     };
     try {
       const ui = mount();
@@ -109,8 +119,8 @@ describe("Changes tab", () => {
       expect(ui.getByRole("status").textContent).toContain("acme/widgets");
       await act(async () => { fireEvent.click(ui.getByText("Push to this destination")); });
       await flush();
-      expect(sent).toEqual([undefined, "k1"]);
-      expect(ui.getByRole("status").textContent).toContain("Pushed to origin/main.");
+      expect(ui.getByRole("status").textContent).toContain("Pushed 1111111 to origin/main.");
+      expect(sent).toEqual([[HEAD, undefined], [HEAD, "k1"]]);
     } finally {
       invoke = original;
     }
@@ -133,11 +143,111 @@ describe("Changes tab", () => {
       await act(async () => { fireEvent.click(ui.getByLabelText("All files")); });
       await act(async () => { fireEvent.click(ui.getByLabelText("All files")); });
       expect(box("app/.env").checked).toBe(false);
+      const all = ui.getByLabelText("All files") as HTMLInputElement;
+      expect([all.checked, all.indeterminate]).toEqual([false, true]);
       await act(async () => { fireEvent.click(box("app/.env")); });
       expect(ui.getByText("Commit 3 files")).toBeTruthy();
+      expect([all.checked, all.indeterminate]).toEqual([true, false]);
     } finally {
       invoke = original;
     }
+  });
+
+  const change = (element: Element, value: string) => act(async () => { fireEvent.change(element, { target: { value } }); });
+  const click = async (element: Element) => { await act(async () => { fireEvent.click(element); }); await flush(); };
+
+  /** A repository of one file per workspace, with whatever `answer` overrides. */
+  async function withRepository(answer: (capability: string, input: any) => unknown, run: (sent: any[]) => Promise<void>): Promise<void> {
+    const original = invoke;
+    const sent: any[] = [];
+    invoke = async (capability: string, input?: unknown) => {
+      sent.push({ capability, ...(input as object) });
+      const own = await answer(capability, input);
+      if (own !== undefined) return own;
+      if (capability !== "workspace.git.status") return original(capability);
+      const status = await original(capability) as { files: object[] };
+      return { ...status, directory: `/p/${(input as { workspaceId: string }).workspaceId}` };
+    };
+    try { await run(sent); } finally { invoke = original; }
+  }
+
+  test("ticks, message and pull request form stay with their workspace across tab switches", async () => {
+    fingerprint = "modified:1";
+    await withRepository(() => undefined, async () => {
+      const ui = mount();
+      await flush();
+      await click(ui.getByLabelText("Include src/a.ts"));
+      await change(ui.getByLabelText("Commit message"), "half written");
+      await click(ui.getByText("Create pull request"));
+      await change(ui.getByLabelText("Pull request title"), "My title");
+      const kept = () => [(ui.getByLabelText("Include src/a.ts") as HTMLInputElement).checked, (ui.getByLabelText("Commit message") as HTMLTextAreaElement).value, (ui.queryByLabelText("Pull request title") as HTMLInputElement | null)?.value];
+      await click(ui.getByText("other tab"));
+      await click(ui.getByText("changes tab"));
+      expect(kept()).toEqual([false, "half written", "My title"]);
+      await click(ui.getByText("other workspace"));
+      expect(kept()).toEqual([true, "", undefined]);
+      await click(ui.getByText("other workspace"));
+      expect(kept()).toEqual([false, "half written", "My title"]);
+    });
+  });
+
+  test("Undo stays after a failed undo and goes after a successful one", async () => {
+    let restores = 0;
+    await withRepository((capability, input) => {
+      if (capability !== "workspace.git.discard") return undefined;
+      if (!input.undo) return { ref: "refs/workbench/discarded/1", paths: ["src/a.ts"] };
+      if (restores++ === 0) throw new Error("'src/a.ts' changed since you discarded it");
+      return { ref: input.undo, paths: ["src/a.ts"] };
+    }, async (sent) => {
+      const ui = mount();
+      await flush();
+      await click(ui.getByText("src/a.ts"));
+      await click(ui.getByText("Discard"));
+      expect(sent.find(call => call.capability === "workspace.git.discard")!.files).toEqual([{ path: "src/a.ts", fingerprint }]);
+      await click(ui.getByText("Undo"));
+      expect(ui.getByRole("alert").textContent).toContain("changed since");
+      await click(ui.getByText("Undo"));
+      expect(ui.queryByText("Undo")).toBeNull();
+    });
+  });
+
+  test("a message typed during a slow commit is kept", async () => {
+    let finish: (value: unknown) => void = () => undefined;
+    await withRepository(capability => capability === "workspace.git.commit" ? new Promise(resolve => { finish = resolve; }) : undefined, async (sent) => {
+      const ui = mount();
+      await flush();
+      await change(ui.getByLabelText("Commit message"), "first");
+      await click(ui.getByText("Commit 1 file"));
+      expect(sent.find(call => call.capability === "workspace.git.commit")!.files).toEqual([{ path: "src/a.ts", fingerprint }]);
+      await change(ui.getByLabelText("Commit message"), "next one");
+      await act(async () => { finish({ ok: true, commit: "abc", subject: "first", output: "" }); });
+      await flush();
+      expect((ui.getByLabelText("Commit message") as HTMLTextAreaElement).value).toBe("next one");
+    });
+  });
+
+  test("a patch of older content is not shown, and cannot be marked, committed or discarded", async () => {
+    fingerprint = "modified:1";
+    let answer: (() => void) | undefined;
+    await withRepository(capability => capability === "workspace.git.diff" && fingerprint === "modified:2"
+      ? new Promise(resolve => { answer = () => resolve({ path: "src/a.ts", fingerprint, patch: "@@ -1 +1 @@\n-old\n+newest\n", truncated: false, binary: false }); })
+      : undefined, async () => {
+      const ui = mount();
+      await flush();
+      await change(ui.getByLabelText("Commit message"), "m");
+      await click(ui.getByText("src/a.ts"));
+      fingerprint = "modified:2";
+      await click(ui.getByText("Refresh"));
+      const region = ui.getByRole("region", { name: "Changes to src/a.ts" });
+      expect(region.textContent).not.toContain("new");
+      expect((ui.getByLabelText("Reviewed") as HTMLInputElement).disabled).toBe(true);
+      expect((ui.getByText("Discard") as HTMLButtonElement).disabled).toBe(true);
+      expect((ui.getByText("Commit 1 file") as HTMLButtonElement).disabled).toBe(true);
+      await act(async () => { answer!(); });
+      await flush();
+      expect(region.textContent).toContain("newest");
+      expect((ui.getByText("Commit 1 file") as HTMLButtonElement).disabled).toBe(false);
+    });
   });
 
   test("secret-looking names", () => {
