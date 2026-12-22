@@ -225,7 +225,7 @@ export class HarnessDetector {
   async launchFor(id: string): Promise<ResolvedLaunch | undefined> {
     const known = this.cache?.launches.get(id);
     if (known && [known.path, ...known.prefix].every((part) => !isAbsolute(part) || existsSync(part))) return known;
-    await this.list();
+    await this.list({ refresh: known !== undefined }); // a known program that moved: the recent answer is wrong
     return this.cache!.launches.get(id);
   }
 

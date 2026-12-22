@@ -5039,6 +5039,7 @@ function AppShell() {
       const bindLastAgent = async (sessionId: string): Promise<void> => {
         // Right after the page opens the installed agents may still be looked up.
         const installed = harnessList.harnesses ?? (await client.invoke("agent.harness.list", {} as never).then((r) => (r as unknown as { harnesses: typeof harnessList.harnesses }).harnesses, () => undefined));
+        if (!installed) return setAgentBindError("The installed agents could not be looked up, so your last agent was not selected. Choose one below, or start another session to try again.");
         const agent = lastAgentChoice(sessions, harnessBindings, workspaceId, installed);
         if (agent.harnessId) await client.invoke("session.harness.bind", { sessionId, ...agent } as never).catch((e) => setAgentBindError(capabilityErrorMessage(e)));
       };

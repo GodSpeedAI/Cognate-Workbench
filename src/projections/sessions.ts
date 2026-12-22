@@ -167,7 +167,7 @@ export const sessionsProjection: Projection = {
       // The waiting continuation type (`run.waiting` payload.type) lets the sidebar name what the run
       // needs; "ambiguous-invocation" is an operator reconciliation, not an approval.
       const waitingType = typeof (event.payload as { readonly type?: unknown } | null)?.type === "string" ? (event.payload as { readonly type: string }).type : null;
-      return [{ key, value: { ...existing, lastStatus: "waiting", runId: event.runId, waitingType } }];
+      return [{ key, value: { ...existing, lastStatus: "waiting", runId: event.runId, waitingType, waitId: event.eventId } }];
     }
     // Answered: the run works again. Without this a second question in the same turn looks like no change.
     if (event.eventType === "run.resumed") {
