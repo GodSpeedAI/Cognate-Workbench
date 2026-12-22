@@ -4,7 +4,7 @@
 // file whose name suggests a secret, ignored or not. Ignored dependency folders are mounted read-only
 // instead, with their secret-looking files hidden. `.git` is never copied.
 import { createHash } from "node:crypto";
-import { closeSync, fchmodSync, fstatSync, read, write, type BigIntStats } from "node:fs";
+import { closeSync, fchmodSync, fstatSync, read, readSync, write, writeSync, type BigIntStats } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { Dir, Slice, segments, walk } from "./beneath.ts";
@@ -148,20 +148,24 @@ export async function maskFolders(folders: readonly { readonly path: string; rea
 }
 
 const CHUNK_BYTES = 1 << 20;
-// Content moves on the runtime's file threads: a full disk queue must not hold the server.
+/** Below this a read is served from the cache faster than a hand-over to another thread. */
+const SMALL_BYTES = 64 * 1024;
+// Large content moves on the runtime's file threads: a full disk queue must not hold the server.
 const readChunk = promisify(read);
 const writeChunk = promisify(write);
 /** Read an open file to its end, hashing it and optionally writing it to `into`. */
 export async function digestFile(from: number, slice: Slice, into?: number): Promise<{ sha: string; size: number }> {
-  const chunk = Buffer.allocUnsafe(CHUNK_BYTES);
+  // Sized to the file: a fixed megabyte for each of a hundred thousand small files is mostly garbage.
+  const small = fstatSync(from).size < SMALL_BYTES;
+  const chunk = Buffer.allocUnsafe(small ? SMALL_BYTES : CHUNK_BYTES);
   const hash = createHash("sha256");
   let size = 0;
   for (;;) {
     await slice.pause();
-    const { bytesRead: n } = await readChunk(from, chunk, 0, chunk.length, size);
+    const n = small ? readSync(from, chunk, 0, chunk.length, size) : (await readChunk(from, chunk, 0, chunk.length, size)).bytesRead;
     if (n <= 0) return { sha: hash.digest("hex"), size };
     hash.update(chunk.subarray(0, n));
-    for (let done = 0; into !== undefined && done < n; ) done += (await writeChunk(into, chunk, done, n - done, null)).bytesWritten;
+    for (let done = 0; into !== undefined && done < n; ) done += small ? writeSync(into, chunk, done, n - done) : (await writeChunk(into, chunk, done, n - done, null)).bytesWritten;
     size += n;
   }
 }
