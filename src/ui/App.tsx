@@ -4260,7 +4260,7 @@ function WorkbenchIcon() {
 /** Short, never-truncated posture word for chips, plus the full statement for the tooltip. */
 export function workspacePosture(worldId: string | undefined, world: { readonly kind?: string; readonly label?: string } | undefined, root: string | undefined, readOnly = false): { readonly short: string; readonly detail: string } {
   if (!worldId || worldId === "local") {
-    if (readOnly) return { short: "Read only", detail: `Agents can read ${root ?? "this folder"} but cannot run commands or change files there.` };
+    if (readOnly) return { short: "Read only", detail: `Workbench's agent can read ${root ?? "this folder"} but cannot run commands or change files there. Connected command-line agents follow their own rules.` };
     return { short: "Local", detail: `Local · uncontained. Commands run directly on this computer with your user permissions${root ? ` in ${root}` : ""}.` };
   }
   const label = world?.label ?? worldId;
