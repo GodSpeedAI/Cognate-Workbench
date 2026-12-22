@@ -107,6 +107,7 @@ import { withEstablishmentAuthority, type Projection } from "./workbench/establi
 import { sessionAssignmentBindingsProjection } from "./projections/sessionAssignmentBindings.ts";
 import { sessionCaseAssignmentComponent } from "./capabilities/sessionCaseAssignment.ts";
 import { assignmentControlsComponent } from "./capabilities/assignmentControls.ts";
+import { caseHandoffStatusComponent } from "./capabilities/caseHandoffStatus.ts";
 import type { HandoffSource } from "./assignments/handoffSource.ts";
 import { taskCheckoutBindingsProjection } from "./projections/taskCheckoutBindings.ts";
 import { modelConfigureComponent } from "./capabilities/modelConfigure.ts";
@@ -517,6 +518,7 @@ const GRANTED_CAPABILITIES = [
   // operator naming the delegate it admits for).
   "session.caseAssignment.admit",
   "assignment.view",
+  "case.handoff.status",
   "assignment.interrupt",
   "assignment.resume",
   "assignment.spend",
@@ -618,6 +620,8 @@ export function buildPolicy(): Policy {
     ...SETTING_FIELDS.map((f) => f.capability), "settings.changeShortcuts",
     "session.caseAssignment.candidates", "session.caseAssignment.handoff",
     "assignment.view", "assignment.interrupt", "assignment.resume", "assignment.spend",
+    // The steps another product handed over, and the agent's words on them: for the person who sent them.
+    "case.handoff.status",
     "plugin.install", "plugin.uninstall", "config.file.apply",
     "workspace.rename", "workspace.delete",
     "workspace.settlement.current", "workspace.settlement.preflight", "workspace.settlement.cutover", "workspace.settlement.pause",
@@ -1714,6 +1718,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       sessionPinComponent({ getService, systemCaller: SYSTEM_CALLER, semanticRef: pinRefs["session.setPinned"] }),
       sessionCaseAssignmentComponent({ getService, systemCaller: SYSTEM_CALLER, handoffSource: options.handoffSource, seaAssignmentAdmission: seaAssignmentAdmissionRaw, candidatesRef: caseAssignmentRefs["session.caseAssignment.candidates"], handoffRef: caseAssignmentRefs["session.caseAssignment.handoff"], admitRef: caseAssignmentRefs["session.caseAssignment.admit"] }),
       assignmentControlsComponent({ getAssignments: () => runtime.assignments, refs: caseAssignmentRefs }),
+      caseHandoffStatusComponent({ getService, systemCaller: SYSTEM_CALLER, operator: { tenant: LOCAL_OPERATOR.tenant, actorId: LOCAL_OPERATOR.actor.id }, getExperts: async (tenant) => (await expertsBoot).state(tenant), semanticRef: caseAssignmentRefs["case.handoff.status"] }),
       configPathComponent({ home, getService, systemCaller: SYSTEM_CALLER, semanticRef: t11["config.path"] }),
       secretsBackendDescribeComponent({ describe: () => secretsBackend, semanticRef: t11["secrets.backend.describe"] }),
       configFileComponent({ home, getService, systemCaller: SYSTEM_CALLER, readSemanticRef: t11["config.file.read"], applySemanticRef: t11["config.file.apply"] }),

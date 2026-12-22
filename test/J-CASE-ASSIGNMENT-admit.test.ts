@@ -500,6 +500,13 @@ describe("#226 WB L2: delegate-first end-to-end over the real server", () => {
         }, 30_000);
         expect(boundRow.runId).toBe(runId);
 
+        // The operator, whose delegate this is, reads the step back; another delegate is refused.
+        const ask = { handoffs: [{ caseId: REF.caseId, planItemId: "item-03" }] };
+        const read = (await inv(operatorClient, "case.handoff.status", ask)) as unknown as { handoffs: { state: string; link: string; place?: unknown }[] };
+        expect(read.handoffs[0]!.state).toBe("answered");
+        expect(read.handoffs[0]!.place).toEqual({ sessionId });
+        await expect(inv(delegateClient, "case.handoff.status", ask)).rejects.toThrow();
+
         const events = [];
         for await (const event of app.runtime.service.events(LOCAL_OPERATOR, { runId })) events.push(event);
         const started = events.find((e) => e.eventType === "run.started")!;

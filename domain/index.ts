@@ -351,6 +351,7 @@ export const CASE_ASSIGNMENT_ANCHORS: readonly (readonly [string, string])[] = [
   ["assignment.interrupt", "CaseAssignment"],
   ["assignment.resume", "CaseAssignment"],
   ["assignment.spend", "CaseAssignment"],
+  ["case.handoff.status", "CaseAssignment"],
 ];
 
 export function bindCaseAssignment(domain: Domain) {

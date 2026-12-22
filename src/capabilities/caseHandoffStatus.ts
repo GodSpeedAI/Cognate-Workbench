@@ -1,0 +1,187 @@
+// `case.handoff.status`: the steps another product handed over, as they stand now. It reads recorded
+// facts and starts, resumes or changes nothing. A caller sees only what it handed over itself; someone
+// else's step and a step that was never handed over get the same answer.
+import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
+import type { Caller, RunView, RuntimeService } from "@godspeedai/cognate-runtime-api";
+import { deriveHandoff, type HandoffFacts, type HandoffState } from "../assignments/handoffState.ts";
+import { bookedCostUsd, readBillingState, type BillingReservation } from "../experts/billing.ts";
+import type { ExpertState } from "../experts/types.ts";
+import type { SessionAssignmentBindingRow } from "../projections/sessionAssignmentBindings.ts";
+import { operatorOnly } from "../workbench/operatorGuard.ts";
+
+export const HANDOFF_STATUS_CAPABILITY = "case.handoff.status";
+export const HANDOFF_STATUS_LIMIT = 50;
+const ID_LIMIT = 200;
+
+export interface HandoffRef {
+  readonly caseId: string;
+  readonly planItemId: string;
+}
+
+export interface HandoffStatus extends HandoffRef {
+  readonly state: HandoffState;
+  readonly needs?: string;
+  readonly agent?: string;
+  readonly model?: string;
+  readonly workspace?: string;
+  readonly startedAt?: string;
+  readonly endedAt?: string;
+  readonly answer?: string;
+  readonly answerTruncated?: boolean;
+  readonly reason?: string;
+  readonly cost?: { readonly usd: number };
+  /** Where the work is, inside Workbench. */
+  readonly link: string;
+  /** For Workbench's own screens: the place `link` opens, and what the sender said about the step. */
+  readonly place?: { readonly sessionId: string } | { readonly conversationId: string };
+  readonly origin?: { readonly caseTitle: string; readonly stepTitle: string; readonly returnUrl?: string };
+}
+
+export const handoffLink = (caseId: string, planItemId: string): string =>
+  `#handoffs/${encodeURIComponent(caseId)}/${encodeURIComponent(planItemId)}`;
+
+function refs(raw: unknown): readonly HandoffRef[] {
+  const list = (raw as { readonly handoffs?: unknown } | null)?.handoffs;
+  const id = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= ID_LIMIT && !value.includes(":");
+  if (!Array.isArray(list) || list.length === 0 || list.length > HANDOFF_STATUS_LIMIT
+    || !list.every((item) => item && typeof item === "object" && id(item.caseId) && id(item.planItemId))) {
+    throw new Error(`${HANDOFF_STATUS_CAPABILITY}: handoffs must be a list of 1 to ${HANDOFF_STATUS_LIMIT} { caseId, planItemId }`);
+  }
+  return list.map((item) => ({ caseId: item.caseId as string, planItemId: item.planItemId as string }));
+}
+
+/** The newest of this step's case assignments (`assign:<case>:<step>:<episode>:<instance>`) this caller admitted. */
+function delegatedRow(rows: readonly SessionAssignmentBindingRow[], prefix: string, sent: (admittedBy: string) => boolean): SessionAssignmentBindingRow | undefined {
+  const order = (row: SessionAssignmentBindingRow) => row.assignmentId.slice(prefix.length).split(":").map(Number) as [number, number];
+  return rows
+    .filter((row) => row.admittedBy !== undefined && sent(row.admittedBy) && row.assignmentId.startsWith(prefix) && /^\d+:\d+$/.test(row.assignmentId.slice(prefix.length)))
+    .sort((a, b) => order(b)[0] - order(a)[0] || order(b)[1] - order(a)[1])[0];
+}
+
+function costOf(rows: readonly BillingReservation[]): { readonly usd: number } | undefined {
+  if (rows.length === 0) return undefined;
+  let usd = 0;
+  for (const row of rows) {
+    // One call with no known price makes the total unknown, and unknown is left out rather than shown as less.
+    const booked = bookedCostUsd(row);
+    if (booked === null || (row.status !== "settled" && row.status !== "released")) return undefined;
+    usd += booked;
+  }
+  return { usd };
+}
+
+interface RunRecord {
+  readonly run: RunView;
+  readonly waits: readonly { readonly type: string; readonly status: string }[];
+  readonly startedAt?: string;
+  readonly endedAt?: string;
+  readonly lastMessage?: string;
+}
+
+async function readRun(service: RuntimeService, caller: Caller, runId: string): Promise<RunRecord> {
+  const run = await service.getRun(caller, { runId });
+  const waits = (await service.listContinuations(caller, { runId })).map((wait) => ({ type: wait.type, status: wait.status }));
+  let startedAt: string | undefined, endedAt: string | undefined, lastMessage: string | undefined;
+  for await (const event of service.events(caller, { runId, follow: false })) {
+    if (event.eventType === "run.started") startedAt ??= event.recordedAt;
+    if (["run.completed", "run.failed", "run.cancelled"].includes(event.eventType)) endedAt = event.recordedAt;
+    if (event.eventType === "message.completed") {
+      const text = (event.payload as { readonly text?: unknown } | null)?.text;
+      if (typeof text === "string") lastMessage = text;
+    }
+  }
+  return { run, waits, ...(startedAt ? { startedAt } : {}), ...(endedAt ? { endedAt } : {}), ...(lastMessage === undefined ? {} : { lastMessage }) };
+}
+
+export interface CaseHandoffStatusOptions {
+  readonly getService: () => RuntimeService;
+  readonly systemCaller: Caller;
+  readonly getExperts: (tenant: string) => Promise<ExpertState>;
+  /** The person who provisions delegate agents, and so whose hand-offs theirs are. */
+  readonly operator: { readonly tenant: string; readonly actorId: string };
+  readonly semanticRef?: SemanticRef;
+}
+
+export async function handoffStatuses(options: CaseHandoffStatusOptions, tenant: string, actorId: string, wanted: readonly HandoffRef[]): Promise<HandoffStatus[]> {
+  const service = options.getService();
+  const system: Caller = { ...options.systemCaller, tenant };
+  const rowsOf = async (name: string) => (await service.readProjection(system, { name })).rows;
+  const [experts, bindings, workspaces, billing] = await Promise.all([
+    options.getExperts(tenant),
+    rowsOf("session-assignment-bindings"),
+    rowsOf("workspaces"),
+    readBillingState(service, system),
+  ]);
+  const bindingRows = bindings.map((row) => row.value as unknown as SessionAssignmentBindingRow);
+  const workspaceName = (id: string): string =>
+    (workspaces.find((row) => row.key === `record/${id}` || row.key.endsWith(`/record/${id}`))?.value as { readonly title?: string } | undefined)?.title ?? id;
+  const reservations = Object.values(billing.state.reservations);
+
+  return Promise.all(wanted.map(async ({ caseId, planItemId }): Promise<HandoffStatus> => {
+    const base = { caseId, planItemId, link: handoffLink(caseId, planItemId) };
+    const id = `assign:${caseId}:${planItemId}`;
+
+    const assignment = experts.assignments[id];
+    const asked = experts.messages[`message:${id}`];
+    if (assignment && asked?.sender.kind === "human" && asked.sender.id === actorId) {
+      const record = assignment.runId ? await readRun(service, system, assignment.runId) : undefined;
+      const facts: HandoffFacts = {
+        assignment: {
+          status: assignment.status,
+          ...(assignment.handoff ? { disposition: assignment.handoff.disposition, output: assignment.handoff.output, failures: assignment.handoff.failures } : {}),
+          unknownEffects: Object.values(assignment.effects ?? {}).filter((effect) => effect.state === "UNKNOWN_RECONCILIATION_REQUIRED").length,
+        },
+        ...(record ? { run: record.run, waits: record.waits } : {}),
+      };
+      const derived = deriveHandoff(facts);
+      const cost = costOf(reservations.filter((row) => row.assignmentId === id));
+      const origin = assignment.execution.origin;
+      return {
+        ...base, ...derived,
+        agent: experts.experts[assignment.expertId]?.name ?? "Agent",
+        model: assignment.execution.route.model,
+        workspace: workspaceName(assignment.workspaceId),
+        ...(record?.startedAt ? { startedAt: record.startedAt } : {}),
+        ...(record?.endedAt ? { endedAt: record.endedAt } : {}),
+        ...(cost ? { cost } : {}),
+        place: { conversationId: assignment.conversationId },
+        ...(origin ? { origin } : {}),
+      };
+    }
+
+    // A delegate admits its own assignment with a key only the operator can issue, so to the operator it is their own.
+    const isOperator = tenant === options.operator.tenant && actorId === options.operator.actorId;
+    const row = delegatedRow(bindingRows, `${id}:`, (by) => by === actorId || isOperator);
+    if (!row) return { ...base, state: "not-found" };
+    const record = row.runId ? await readRun(service, system, row.runId) : undefined;
+    const derived = deriveHandoff(record ? { run: record.run, waits: record.waits, ...(record.lastMessage === undefined ? {} : { lastMessage: record.lastMessage }) } : {});
+    const cost = row.runId ? costOf(reservations.filter((entry) => entry.runId === row.runId)) : undefined;
+    const session = (await rowsOf("sessions")).find((entry) => entry.key === row.sessionId || entry.key.endsWith(`/${row.sessionId}`))?.value as { readonly workspaceId?: string } | undefined;
+    return {
+      ...base, ...derived,
+      agent: "Agent",
+      ...(session?.workspaceId ? { workspace: workspaceName(session.workspaceId) } : {}),
+      ...(record?.startedAt ? { startedAt: record.startedAt } : {}),
+      ...(record?.endedAt ? { endedAt: record.endedAt } : {}),
+      ...(cost ? { cost } : {}),
+      place: { sessionId: row.sessionId },
+      ...(row.origin ? { origin: row.origin } : {}),
+    };
+  }));
+}
+
+export function caseHandoffStatusComponent(options: CaseHandoffStatusOptions): Component {
+  const capability = { id: HANDOFF_STATUS_CAPABILITY, version: "1.0.0", semanticRef: options.semanticRef };
+  return {
+    id: "cases:handoff-status",
+    provides: [capability],
+    activate(fiber) {
+      fiber.provide(capability, async (rawInput, ctx) => {
+        await operatorOnly(ctx, HANDOFF_STATUS_CAPABILITY);
+        if (!ctx.tenant || !ctx.actor) throw new Error(`${HANDOFF_STATUS_CAPABILITY}: a tenant and an actor are required`);
+        const handoffs = await handoffStatuses(options, ctx.tenant, ctx.actor.id, refs(rawInput));
+        return { handoffs } as unknown as Record<string, never>;
+      });
+    },
+  };
+}

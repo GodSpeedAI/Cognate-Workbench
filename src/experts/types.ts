@@ -96,6 +96,8 @@ export interface ExpertExecution {
    * assignment and passed to the run's `startRun` so its `run.started` carries one `traceId`.
    * Absent (or a snapshot written before this field) starts the run exactly as before. */
   traceparent?: string;
+  /** Where a handed-over step came from, in the sender's words: shown to a person, never given to the model. */
+  origin?: { caseTitle: string; stepTitle: string; returnUrl?: string };
 }
 export interface Assignment {
   id: string; expertId: string; conversationId: string; teamId: string | null; parentId: string | null;

@@ -1,5 +1,6 @@
 // Capability mutation boundary for native Experts & Teams. Every command commits a typed,
 // version-checked state.changed snapshot through Cognate; no second database or event emitter.
+import { handoffOrigin } from "../assignments/handoffOrigin.ts";
 import { randomUUID } from "node:crypto";
 import type { StoredEvent } from "@godspeedai/cognate-events";
 import type { Component, HandlerContext, SemanticRef } from "@godspeedai/cognate-kernel-api";
@@ -217,7 +218,7 @@ export class ExpertsService {
     }
     return [...selected,...recent];
   }
-  makeAssignment(state: ExpertState, input: {id:string; e:Expert; conversation:Conversation; purpose:string; acceptance:string[]; model:ModelConfig; parent?:Assignment; mode:string; authorityTools:ExpertTool[]; taskId?:string | null; reviews?:string | null; caseContext?:CaseContext; assertedBy?:string; worldCorroboration?:"verified" | "asserted"; rlm?:{providerId:string}; traceparent?:string}): Assignment {
+  makeAssignment(state: ExpertState, input: {id:string; e:Expert; conversation:Conversation; purpose:string; acceptance:string[]; model:ModelConfig; parent?:Assignment; mode:string; authorityTools:ExpertTool[]; taskId?:string | null; reviews?:string | null; caseContext?:CaseContext; assertedBy?:string; worldCorroboration?:"verified" | "asserted"; rlm?:{providerId:string}; traceparent?:string; origin?:ExpertExecution["origin"]}): Assignment {
     if (state.assignments[input.id]) throw new Error("Assignment identity already exists");
     const {e,conversation,parent} = input;
     const t = conversation.teamId ? team(state,conversation.teamId,true) : undefined;
@@ -254,6 +255,7 @@ export class ExpertsService {
       // SEA-Forge#142 S7: the request's traceparent, frozen with the snapshot so the bridge opens
       // this Assignment's run under the same trace the hand-off arrived with.
       ...(input.traceparent !== undefined ? {traceparent:input.traceparent} : {}),
+      ...(input.origin !== undefined ? {origin:input.origin} : {}),
       // J-RLM-CHILD-RUN: the operator's provider selection is frozen here; a delegated child inherits its parent's frozen selection.
       ...((input.rlm ?? parent?.execution.rlm) ? {rlm:{providerId:(input.rlm ?? parent!.execution.rlm)!.providerId}} : {}),
     };
@@ -387,6 +389,7 @@ export class ExpertsService {
     // Assignment, frozen beside caseContext and handed to the bridge's startRun.
     let handoffTraceparent: string | undefined;
     let selectedRlm: {providerId:string} | undefined;
+    const origin = handoffOrigin(input.origin);
     if (capability === "expert.converse" || capability === "team.converse") {
       // J-RLM-CHILD-RUN: an explicit provider selection is a plain registry id; whether it is registered or
       // available is decided at invocation, so a stale selection fails typed instead of being silently dropped.
@@ -495,7 +498,7 @@ export class ExpertsService {
           if (!c) {c={id:`conversation:${id}`,scope,teamId:t?.id ?? null,expertId:scope==="team" ? null:e.id,workspaceId,title:text(input.message,"message",20000).slice(0,80),messageIds:[],assignmentIds:[],createdAt:new Date().toISOString()};state.conversations[c.id]=c;}
           c.updatedAt=new Date().toISOString();
           const purpose=text(input.message,"message");
-          const a=this.makeAssignment(state,{id,e,conversation:c,purpose,acceptance:["Answer the human's objective with attributable evidence and disclose unresolved conditions"],model:selectedRoute!,mode:input.mode === "workspace-write" ? "workspace-write" : "read-only",authorityTools:t?.tools ?? [...EXPERT_TOOLS],...(namedTaskId?{taskId:namedTaskId}:{}),...(handoffContext?{caseContext:handoffContext}:{}),...(handoffAssertedBy!==undefined?{assertedBy:handoffAssertedBy}:{}),...(handoffCorroboration?{worldCorroboration:handoffCorroboration}:{}),...(handoffTraceparent?{traceparent:handoffTraceparent}:{}),...(input.reviews!==undefined&&input.reviews!==null?{reviews:text(input.reviews,"reviews",200)}:{}),...(selectedRlm?{rlm:selectedRlm}:{})});
+          const a=this.makeAssignment(state,{id,e,conversation:c,purpose,acceptance:["Answer the human's objective with attributable evidence and disclose unresolved conditions"],model:selectedRoute!,mode:input.mode === "workspace-write" ? "workspace-write" : "read-only",authorityTools:t?.tools ?? [...EXPERT_TOOLS],...(namedTaskId?{taskId:namedTaskId}:{}),...(handoffContext?{caseContext:handoffContext}:{}),...(handoffAssertedBy!==undefined?{assertedBy:handoffAssertedBy}:{}),...(handoffCorroboration?{worldCorroboration:handoffCorroboration}:{}),...(handoffTraceparent?{traceparent:handoffTraceparent}:{}),...(input.reviews!==undefined&&input.reviews!==null?{reviews:text(input.reviews,"reviews",200)}:{}),...(selectedRlm?{rlm:selectedRlm}:{}),...(origin ? {origin:{...origin}} : {})});
           const messageId=`message:${id}`;
           state.messages[messageId]={id:messageId,conversationId:c.id,assignmentId:a.id,sender:{kind:"human",id:ctx.actor.id},recipientId:e.id,text:purpose,correlationId:`expert:${a.id}:1`,causationId:ctx.causationId ?? null,delivery:"queued",replyTo:null};c.messageIds.push(messageId);
           return {conversationId:c.id,assignmentId:a.id};

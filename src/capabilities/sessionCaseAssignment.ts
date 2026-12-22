@@ -25,6 +25,7 @@
 // delegate == caller); the local operator may admit for a delegate principal. No `HandoffSource`
 // is involved: that deferral stands. Establishment creates no session and no task binding —
 // those stay the operator's existing acts, exactly as for a hand-off.
+import { handoffOrigin } from "../assignments/handoffOrigin.ts";
 import type { Component, HandlerContext, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { AssignmentAdmission, Caller, RuntimeService, SeaAssignmentRef } from "@godspeedai/cognate-runtime-api";
 import { assignmentBindingMatches, synthesizeVerifiedAssignment, verifiedAssignmentMatches } from "@godspeedai/cognate-runtime-api";
@@ -57,6 +58,8 @@ export interface CaseAssignmentAdmitInput {
   readonly sessionId: string;
   readonly taskId?: string;
   readonly delegateId?: string;
+  /** Where the step came from, in the sender's words; shown to a person, never trusted. */
+  readonly origin?: unknown;
 }
 
 /** The delegate-principal form a durable agent session can actually be provisioned under
@@ -166,6 +169,7 @@ export function sessionCaseAssignmentComponent(options: {
         }
         if (!text(input.sessionId)) throw new Error(`${cap}: a sessionId is required`);
         const sessionId = input.sessionId;
+        const origin = handoffOrigin(input.origin);
         if (input.taskId !== undefined && !text(input.taskId)) throw new Error(`${cap}: taskId must be a task id when present`);
         const taskId = text(input.taskId) ? input.taskId : undefined;
         if (input.delegateId !== undefined && !text(input.delegateId)) throw new Error(`${cap}: delegateId must be a delegate principal id when present`);
@@ -285,7 +289,7 @@ export function sessionCaseAssignmentComponent(options: {
             agent: AGENT_CONFIG,
             input: {
               kind: "session.recorded",
-              events: [{ type: "session.assignment.bound", payload: { sessionId, assignmentId: ref.assignmentId, workspaceId, ...(taskId ? { taskId } : {}) } }],
+              events: [{ type: "session.assignment.bound", payload: { sessionId, assignmentId: ref.assignmentId, workspaceId, ...(taskId ? { taskId } : {}), admittedBy: ctx.actor.id, ...(origin ? { origin } : {}) } }],
             } as unknown as Json,
             idempotencyKey: `session-assignment-admit:${ref.assignmentId}:${sessionId}`,
             correlationId: `session:${sessionId}`,
