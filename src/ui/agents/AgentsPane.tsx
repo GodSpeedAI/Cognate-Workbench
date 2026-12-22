@@ -4,6 +4,7 @@ import { useState } from "react";
 import { BotIcon, CheckIcon, CopyIcon, ExternalLinkIcon, TerminalIcon } from "../icons.tsx";
 import { useToast } from "../shell/Toast.tsx";
 import { useHarnessList, type HarnessInfo } from "./useHarness.ts";
+import { RecoveryFolders } from "./RecoveryFolders.tsx";
 
 function CopyCommand({ command }: { readonly command: string }) {
   const toast = useToast();
@@ -121,6 +122,7 @@ export function AgentsPane() {
           <HarnessRow key={h.id} h={h} />
         ))}
       </ul>
+      <RecoveryFolders />
     </>
   );
 }

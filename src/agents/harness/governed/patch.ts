@@ -131,6 +131,7 @@ export async function computePatch(input: ComputeInput): Promise<{ patch: Patch;
     await walk(copy, slice, {
       repair: true,
       enter: ({ path }) => { count(); return !mounted.has(path); },
+      odd: (path) => { count(); leftOut.push({ path, reason: "its name is not valid text, so it is never changed" }); },
       file: async ({ path, name, info, parent }) => {
         count();
         present.add(path);

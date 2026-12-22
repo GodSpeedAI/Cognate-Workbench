@@ -12,6 +12,10 @@ import type { ExternalAuthority } from "./governance.ts";
 
 export type GovernedHarnessLimits = NonNullable<GovernedHarnessOptions["limits"]>;
 
+/** Where the sandboxes' copies, change sets and set-aside originals live: beside the home, not in it,
+ *  because the home is protected from every sandbox and the copies are mounted. */
+export const sandboxDirectory = (home: string): string => join(`${home}-agent-sandboxes`);
+
 export function governedHarnessFor(options: {
   readonly authority: ExternalAuthority;
   readonly containment: ContainmentConfig;
@@ -25,8 +29,7 @@ export function governedHarnessFor(options: {
   const { authority, containment, getService, systemCaller } = options;
   const authorize = profileAuthorize({ authority: authority.client, worldRef: authority.governance.worldRef, actor: systemCaller.actor, tenant: systemCaller.tenant, capability: HARNESS_SPAWN_CAPABILITY });
   return new GovernedHarness({
-    // Beside the home, not in it: the home is protected from every sandbox, and the copies are mounted.
-    directory: join(`${options.home}-agent-sandboxes`),
+    directory: sandboxDirectory(options.home),
     launcher: containment.executablePath,
     launcherSha256: containment.provenance.binarySha256,
     runtime: containment.bunExecutable,

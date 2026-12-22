@@ -37,6 +37,10 @@ export interface GovernedTurn {
   readonly proc: SandboxProcess;
   /** Files of the workspace the agent was not given, because their names suggest a secret. */
   readonly withheld: readonly string[];
+  /** Left out because their names are not valid text. */
+  readonly unnamed: readonly string[];
+  /** Dependency folders that could not be checked for secrets, so they are not there. */
+  readonly unmounted: readonly string[];
   readonly message: string;
   readonly finish: (outcome: GovernedTurnOutcome, signal?: AbortSignal) => Promise<HarnessEvent[]>;
 }
@@ -49,7 +53,7 @@ export interface ApplyResult {
   readonly files: readonly string[];
   readonly detail?: string;
   /** Where the replaced and deleted originals are kept; Workbench never removes them. */
-  readonly recovery?: string;
+  readonly recovery?: readonly string[];
   /** After a conflict part way through: how many files were applied before it. */
   readonly applied?: number;
 }
@@ -94,12 +98,12 @@ export class GovernedHarness {
 
   /** Runs once for a crashed apply: the journal then says it is finished. */
   private async settleInterrupted(dir: string, patch: Patch): Promise<ApplyResult> {
-    const { restored, kept, left } = await recover(dir, patch);
+    const { restored, kept, left, recovery } = await recover(dir, patch);
     const state = await reconcile(patch);
     const list = (label: string, paths: readonly string[]): string => paths.length ? `${label}: ${paths.slice(0, 20).join(", ")}` : "";
     const detail = [list("put back", restored), list("earlier versions kept at", kept), list("left alone because Workbench cannot show it made them", left)].filter(Boolean).join("; ");
     writeJournal(dir, state === "applied" ? "applied" : "interrupted", detail || undefined);
-    return { outcome: "interrupted", state, files: patch.changes.map((c) => c.path), ...(detail ? { detail } : {}) };
+    return { outcome: "interrupted", state, files: patch.changes.map((c) => c.path), ...(detail ? { detail } : {}), ...(recovery.length ? { recovery } : {}) };
   }
 
   private sessionDir(sessionId: string): string {
@@ -200,7 +204,7 @@ export class GovernedHarness {
           this.release(input.sessionId);
         }
       })();
-      return { proc: sandbox, withheld: copyInfo.withheld, message: note ? `${note}\n\n${input.message}` : input.message, finish };
+      return { proc: sandbox, withheld: copyInfo.withheld, unnamed: copyInfo.unnamed, unmounted: folders.map((f) => f.path).filter((path) => !mounted.includes(path)), message: note ? `${note}\n\n${input.message}` : input.message, finish };
     } catch (error) {
       await proc?.terminate();
       this.release(input.sessionId);

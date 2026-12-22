@@ -9,7 +9,7 @@ import { COPY_LIMITS, maskFolders, syncCopy, type Listing, type Mask, type Snaps
 import { computePatch, patchEvent, writeJournal, type PatchLimits } from "./patch.ts";
 
 /** What a turn needs to remember about its copy, without the snapshot. */
-export type CopyInfo = Pick<Listing, "readOnly" | "repositories" | "withheld">;
+export type CopyInfo = Pick<Listing, "readOnly" | "repositories" | "withheld" | "unnamed">;
 
 export interface Jobs {
   /** Make the session's copy equal to the workspace and record the snapshot beside it. */
@@ -32,7 +32,7 @@ export const jobs: { [K in keyof Jobs]: (input: Parameters<Jobs[K]>[0], signal: 
     mkdirSync(copy, { recursive: true, mode: 0o700 });
     const { snapshot, listing } = await syncCopy(root, copy, previous?.root === root ? previous.snapshot : {}, COPY_LIMITS, signal);
     writeJson(join(session, "snapshot.json"), { root, snapshot });
-    return { readOnly: listing.readOnly, repositories: listing.repositories, withheld: listing.withheld };
+    return { readOnly: listing.readOnly, repositories: listing.repositories, withheld: listing.withheld, unnamed: listing.unnamed };
   },
 
   async masks({ folders }, signal) {

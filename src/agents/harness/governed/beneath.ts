@@ -9,6 +9,12 @@ const code = (error: unknown): string | undefined => (error as NodeJS.ErrnoExcep
 /** "There is no such directory here", including "that name is a link or a file". */
 const ABSENT = new Set(["ENOENT", "ENOTDIR", "ELOOP"]);
 
+/** The name as text, or undefined when decoding and encoding it again would name something else. */
+export const textOf = (raw: Uint8Array): string | undefined => {
+  const text = Buffer.from(raw).toString("utf8");
+  return Buffer.from(text, "utf8").equals(raw) ? text : undefined;
+};
+
 export const segments = (path: string): string[] => path.split("/");
 
 export class Dir {
@@ -41,7 +47,31 @@ export class Dir {
   /** The held directory itself (for a child process or a mount, which must not look the path up again). */
   get descriptor(): number { return this.fd; }
   stat(): BigIntStats { return fstatSync(this.fd, { bigint: true }); }
-  names(): string[] { return readdirSync(`/proc/self/fd/${this.fd}`); }
+
+  /** The names here. One that is not valid text cannot be addressed as a string, so it comes as bytes in
+   *  `odd` and the caller has to decide what that means. */
+  entries(): { names: string[]; odd: Buffer[] } {
+    const names: string[] = [];
+    const odd: Buffer[] = [];
+    for (const raw of readdirSync(`/proc/self/fd/${this.fd}`, { encoding: "buffer" })) {
+      const name = textOf(raw);
+      if (name === undefined) odd.push(raw);
+      else names.push(name);
+    }
+    return { names, odd };
+  }
+
+  /** Remove a name given as bytes, with everything under it. For the private copy only. */
+  removeRaw(raw: Buffer): void {
+    const at = Buffer.concat([Buffer.from(`/proc/self/fd/${this.fd}/`), raw]);
+    const info = lstatSync(at);
+    if (!info.isDirectory()) return unlinkSync(at);
+    if ((info.mode & 0o700) !== 0o700) chmodSync(at, (info.mode & 0o777) | 0o700);
+    const inner = new Dir(openSync(at, DIRECTORY));
+    try { for (const child of readdirSync(`/proc/self/fd/${inner.fd}`, { encoding: "buffer" })) inner.removeRaw(child); }
+    finally { inner.close(); }
+    rmdirSync(at);
+  }
 
   lstat(name: string): BigIntStats | null {
     try { return lstatSync(this.at(name), { bigint: true }); }
@@ -127,9 +157,16 @@ export async function walk(dir: Dir, slice: Slice, visitor: {
   readonly file?: (entry: Visit) => void | Promise<void>;
   readonly enter?: (entry: Visit) => boolean;
   readonly left?: (entry: Visit) => void;
+  /** A name that is not valid text; `path` is only for showing it. Never entered. */
+  readonly odd: (path: string, parent: Dir, raw: Buffer) => void;
   readonly repair?: boolean;
 }, prefix = ""): Promise<void> {
-  for (const name of dir.names()) {
+  const { names, odd } = dir.entries();
+  for (const raw of odd) {
+    await slice.pause();
+    visitor.odd(prefix ? `${prefix}/${raw.toString("utf8")}` : raw.toString("utf8"), dir, raw);
+  }
+  for (const name of names) {
     await slice.pause();
     const info = dir.lstat(name);
     if (!info) continue;

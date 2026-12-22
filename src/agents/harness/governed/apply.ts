@@ -4,27 +4,24 @@
 // program still writing through an open descriptor loses nothing. What is about to happen is written to a
 // journal first, so a crash leaves nothing unknown.
 import { appendFileSync, closeSync, fchmodSync, fstatSync, readFileSync, writeSync } from "node:fs";
-import { join, relative } from "node:path";
+import { join } from "node:path";
 import { Dir, Slice, segments } from "./beneath.ts";
 import { digestFile, hashAt, type Entry } from "./copy.ts";
 import { RECOVERY_IN_TREE } from "./names.ts";
+import { foldersOf, heldFiles, identity, readLog, type Line } from "./recovery.ts";
 import { linkStaysInside, pathRefusal, PatchRefused, sameEntry, writeDurably, type Change, type Patch } from "./patch.ts";
 
 /** The new file one change may leave beside its target. */
 interface Operation { readonly path: string; readonly temp: string }
 interface Plan { readonly operations: readonly Operation[] }
-/** One journal line. `mine` identifies a file we created; `original` is where the old one is being moved;
- *  `done` closes the change. */
-interface Line { readonly i: number; readonly mine?: string; readonly original?: string; readonly done?: true }
-
 export interface Applied {
   readonly applied: readonly string[];
   /** Set when the apply stopped: the file that was not what the decision saw, and where its other version is. */
   readonly conflict?: { readonly path: string; readonly kept?: string | undefined };
-  /** Where the replaced and deleted originals are. */
-  readonly recovery?: string | undefined;
+  /** The folders that hold replaced and deleted originals now. */
+  readonly recovery?: readonly string[] | undefined;
 }
-export interface Recovered { readonly restored: readonly string[]; readonly kept: readonly string[]; readonly left: readonly string[] }
+export interface Recovered { readonly restored: readonly string[]; readonly kept: readonly string[]; readonly left: readonly string[]; readonly recovery: readonly string[] }
 
 const code = (error: unknown): string | undefined => (error as NodeJS.ErrnoException).code;
 const NO_HARD_LINKS = new Set(["EPERM", "ENOTSUP", "EOPNOTSUPP", "ENOSYS"]);
@@ -90,22 +87,23 @@ export async function reconcile(patch: Patch): Promise<"applied" | "not applied"
   } finally { root.close(); }
 }
 
-const identity = (info: { readonly dev: bigint; readonly ino: bigint }): string => `${info.dev}:${info.ino}`;
 const log = (dir: string, line: Line): void => appendFileSync(join(dir, "apply.log"), `${JSON.stringify(line)}\n`, { mode: 0o600 });
 
-/** Where an original now is: a held directory and a name in it. */
+/** Where a file set aside now is: a held directory and a name in it. */
 interface Original { readonly dir: Dir; readonly name: string; readonly path: string }
 
 /** Move `name` out of the way into a recovery folder on the same file system: beside the change set, else
  *  inside the workspace. Returns undefined when there is nothing at `name`. */
-function moveAside(store: string, patch: Patch, i: number, parent: Dir, parts: readonly string[], name: string): Original | undefined {
+function moveAside(store: string, patch: Patch, i: number, parent: Dir, parts: readonly string[], name: string, what: "original" | "leftover" = "original"): Original | undefined {
+  const info = parent.lstat(name);
+  if (!info) return undefined;
   const tag = patch.id.slice(0, 8);
   const inTree = [RECOVERY_IN_TREE, tag];
   const candidates = [
-    { base: store, dirs: ["recovery", ...parts] },
-    { base: patch.root, dirs: [...inTree, ...parts] },
+    { base: store, dirs: ["recovery", ...parts], folder: join(store, "recovery") },
+    { base: patch.root, dirs: [...inTree, ...parts], folder: join(patch.root, ...inTree) },
     // A file system mounted inside the workspace.
-    { base: patch.root, dirs: [...parts, ...inTree] },
+    { base: patch.root, dirs: [...parts, ...inTree], folder: join(patch.root, ...parts, ...inTree) },
   ];
   for (const [n, candidate] of candidates.entries()) {
     const base = Dir.root(candidate.base);
@@ -117,7 +115,7 @@ function moveAside(store: string, patch: Patch, i: number, parent: Dir, parts: r
         const path = join(candidate.base, ...candidate.dirs, name);
         // Never onto something already there.
         if (dir.lstat(name)) throw new PatchRefused(`${path} already exists.`);
-        log(store, { i, original: path });
+        log(store, { i, [what]: path, was: identity(info), folder: candidate.folder });
         parent.rename(name, dir, name);
         return { dir, name, path };
       } catch (error) {
@@ -176,7 +174,11 @@ export async function applyPatch(dir: string, patch: Patch, onStep?: (step: Appl
   const slice = new Slice();
   const blobs = Dir.root(join(dir, "blobs"));
   let root: Dir | undefined;
-  let recovery: string | undefined;
+  /** Looked up at the end, so a file that was put back is not promised. */
+  const result = (rest: Omit<Applied, "recovery">): Applied => {
+    const folders = foldersOf(heldFiles(dir));
+    return folders.length ? { ...rest, recovery: folders } : rest;
+  };
   try {
     for (const change of patch.changes) {
       const refused = pathRefusal(change.path);
@@ -195,7 +197,7 @@ export async function applyPatch(dir: string, patch: Patch, onStep?: (step: Appl
       await slice.pause();
       const parts = segments(change.path);
       const name = parts.pop()!;
-      const stop = (kept?: string): Applied => ({ applied, conflict: { path: change.path, ...(kept ? { kept } : {}) }, recovery });
+      const stop = (kept?: string): Applied => result({ applied, conflict: { path: change.path, ...(kept ? { kept } : {}) } });
       let parent: Dir | undefined;
       try { parent = root.down(parts, change.after !== null); }
       catch { return stop(); }
@@ -214,7 +216,6 @@ export async function applyPatch(dir: string, patch: Patch, onStep?: (step: Appl
         if (before) {
           original = moveAside(dir, patch, i, parent, parts, name);
           if (!original) { discard(); return stop(); }
-          recovery = original.path.slice(0, original.path.length - change.path.length - 1);
           await onStep?.("aside", change.path);
           if (!await unchanged()) { discard(); return stop(give()); }
           await onStep?.("compared", change.path);
@@ -258,30 +259,27 @@ export async function applyPatch(dir: string, patch: Patch, onStep?: (step: Appl
     for (const change of patch.changes) {
       if (change.after?.type === "link" && !linkStaysInside(root, change.path)) {
         root.within(change.path, (parent, name) => parent.unlink(name), undefined);
-        return { applied: applied.filter((p) => p !== change.path), conflict: { path: change.path }, recovery };
+        return result({ applied: applied.filter((p) => p !== change.path), conflict: { path: change.path } });
       }
     }
-    return { applied, recovery };
+    return result({ applied });
   } finally {
     blobs.close();
     root?.close();
   }
 }
 
-/** Clean up after a crash in `applyPatch`: a temporary file the journal shows to be ours goes, and a
- *  moved original whose name is free goes back. Nothing else is deleted or moved. */
+/** Clean up after a crash in `applyPatch`: a temporary file the journal shows to be ours is set aside like
+ *  an original, and a moved original whose name is free goes back. Nothing is deleted: a file system can
+ *  give a new file the number of one that is gone. */
 export async function recover(dir: string, patch: Patch): Promise<Recovered> {
   const restored: string[] = [];
   const kept: string[] = [];
   const left: string[] = [];
   let plan: Plan;
   try { plan = JSON.parse(readFileSync(join(dir, "plan.json"), "utf8")) as Plan; }
-  catch (error) { if (code(error) === "ENOENT") return { restored, kept, left }; throw error; }
-  let lines: Line[] = [];
-  try {
-    // A line cut short by the crash says nothing.
-    lines = readFileSync(join(dir, "apply.log"), "utf8").split("\n").flatMap((l) => { try { return l ? [JSON.parse(l) as Line] : []; } catch { return []; } });
-  } catch (error) { if (code(error) !== "ENOENT") throw error; }
+  catch (error) { if (code(error) === "ENOENT") return { restored, kept, left, recovery: [] }; throw error; }
+  const lines = readLog(dir);
   const slice = new Slice();
   const root = Dir.root(patch.root);
   try {
@@ -294,12 +292,14 @@ export async function recover(dir: string, patch: Patch): Promise<Recovered> {
       try {
         const temp = parent?.lstat(op.temp);
         if (temp) {
-          if (mine.has(identity(temp))) parent!.unlink(op.temp);
+          let moved: Original | undefined;
+          try { if (mine.has(identity(temp))) moved = moveAside(dir, patch, i, parent!, parts, op.temp, "leftover"); }
+          catch (error) { if (!(error instanceof PatchRefused)) throw error; }
+          if (moved) moved.dir.close();
           else left.push([...parts, op.temp].join("/"));
         }
         if (lines.some((l) => l.i === i && l.done)) continue;
-        const moved = lines.filter((l) => l.i === i && l.original).map((l) => l.original!);
-        for (const path of moved) {
+        for (const path of lines.filter((l) => l.i === i && l.original).map((l) => l.original!)) {
           const folder = join(path, "..");
           let holder: Dir;
           try { holder = Dir.root(folder); } catch { continue; }
@@ -309,11 +309,11 @@ export async function recover(dir: string, patch: Patch): Promise<Recovered> {
             const change = patch.changes.find((c) => c.path === op.path);
             if (parent && !parent.lstat(name) && putBack({ dir: holder, name: file, path }, parent, name)) restored.push(op.path);
             // The change is complete and only its closing line is missing: the original stays in recovery.
-            else if (!(parent && change && equals(await entryAt(parent, name, slice), change.after))) kept.push(relative(patch.root, path).startsWith("..") ? path : relative(patch.root, path));
+            else if (!(parent && change && equals(await entryAt(parent, name, slice), change.after))) kept.push(path);
           } finally { holder.close(); }
         }
       } finally { parent?.close(); }
     }
-    return { restored, kept, left };
+    return { restored, kept, left, recovery: foldersOf(heldFiles(dir)) };
   } finally { root.close(); }
 }

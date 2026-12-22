@@ -72,7 +72,10 @@ export const agentHarnessAgent: AgentDefinition = {
   async run(input, ctx: RunContext) {
     const { sessionId, workspaceId, message } = input as unknown as AgentHarnessInput;
     const binding = (await ctx.invoke("session.harness.resolve", { sessionId } as unknown as Json)) as unknown as HarnessResolved;
-    const fail = async (code: string, text: string): Promise<never> => {
+    // What Workbench has to tell the person about this turn; a turn that fails still says it.
+    let notices = "";
+    const fail = async (code: string, reason: string): Promise<never> => {
+      const text = notices ? `${reason}\n\n${notices.trim()}` : reason;
       await ctx.emit("turn.failed", { code, message: text } as unknown as Json);
       throw new Error(text);
     };
@@ -136,6 +139,7 @@ export const agentHarnessAgent: AgentDefinition = {
           case "status":
             break;
           case "notice":
+            notices += `${ev.text}\n\n`;
             text += `${ev.text}\n\n`;
             break;
           case "patch":

@@ -195,10 +195,16 @@ export class HarnessSessionHost {
       const sandbox = await this.governed.start({ runId: input.runId, ...input.governed, root: input.cwd, cli: launch.path, message: input.message, signal });
       proc = sandbox.proc;
       finish = sandbox.finish;
-      if (sandbox.withheld.length) {
-        const more = sandbox.withheld.length - 20;
-        notice = `Not shown to the agent, because the name suggests a secret: ${sandbox.withheld.slice(0, 20).join(", ")}${more > 0 ? ` and ${more} more` : ""}.`;
-      }
+      const left = (what: string, paths: readonly string[]): string => {
+        if (!paths.length) return "";
+        const more = paths.length - 20;
+        return `${what}: ${paths.slice(0, 20).join(", ")}${more > 0 ? ` and ${more} more` : ""}.`;
+      };
+      notice = [
+        left("Not shown to the agent, because the name suggests a secret", sandbox.withheld),
+        left("Not shown to the agent, because the name is not valid text", sandbox.unnamed),
+        left("Dependency folders not shown to the agent, because they could not be checked for secrets", sandbox.unmounted),
+      ].filter(Boolean).join("\n") || undefined;
       // The sandbox picks the model (the operator's configured one), so none is asked of the CLI.
       const { model: _model, ...rest } = turn;
       turn = { ...rest, cwd: "/workspace", message: sandbox.message, contained: true };

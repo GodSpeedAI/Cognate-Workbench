@@ -62,10 +62,10 @@ describe("the originals an apply replaces or deletes", () => {
           closeSync(editor);
           expect(done.conflict).toBeUndefined();
           expect(done.recovery).toBeDefined();
-          expect(read(join(done.recovery!, "d/f"))).toBe("late edit\n");
+          expect(read(join(done.recovery![0]!, "d/f"))).toBe("late edit\n");
           expect(read(join(root, "d/f"))).toBe(op === "modify" ? "agent\n" : undefined);
           if (disk) {
-            expect(done.recovery!.startsWith(join(root, ".wb-recovery"))).toBe(true);
+            expect(done.recovery![0]!.startsWith(join(root, ".wb-recovery"))).toBe(true);
             expect(read(join(root, ".wb-recovery/.gitignore"))).toBe("*\n");
             await rm(store, { recursive: true });
           }
@@ -149,7 +149,7 @@ describe("a session's next turn", () => {
         let line: (text: string) => void = () => {};
         let asked = false;
         return {
-          message: "m", withheld: [],
+          message: "m", withheld: [], unnamed: [], unmounted: [],
           finish: async () => { order.push(`finish ${turn}`); return []; },
           proc: {
             pid: 0, stderrTail: "", stopReason: undefined, frameTooLarge: false, exited: new Promise<number>(() => {}),
@@ -188,13 +188,17 @@ describe("files withheld from the agent", () => {
     const governed = {
       async start() {
         return {
-          message: "m", withheld: [".env"], finish: async () => [],
+          message: "m", withheld: [".env"], unnamed: ["a\ufffd"], unmounted: ["node_modules"], finish: async () => [],
           proc: { pid: 0, stderrTail: "", stopReason: undefined, frameTooLarge: false, exited: new Promise<number>(() => {}), subscribe: (on: (text: string) => void) => { line = on; }, write: () => { if (!asked) queueMicrotask(() => line(JSON.stringify({ jsonrpc: "2.0", id: 99, method: "session/request_permission", params: { toolCall: { toolCallId: "t", title: "x" }, options: [{ optionId: "a", kind: "allow_once" }] } }))); asked = true; }, terminate: async () => {} },
         };
       },
     };
     const host = new HarnessSessionHost({ launchFor: async () => ({ path: "/bin/true", prefix: [] }) } as never, governed as never);
     const result = await host.advance({ runId: "r", op: "start", harnessId: "opencode", cwd: "/tmp", message: "m", mode: "ask", governed: { sessionId: "s", workspaceId: "w" } });
-    expect(result.events[0]).toEqual({ kind: "notice", text: "Not shown to the agent, because the name suggests a secret: .env." });
+    expect(result.events[0]).toEqual({ kind: "notice", text: [
+      "Not shown to the agent, because the name suggests a secret: .env.",
+      "Not shown to the agent, because the name is not valid text: a\ufffd.",
+      "Dependency folders not shown to the agent, because they could not be checked for secrets: node_modules.",
+    ].join("\n") });
   }, 20_000);
 });

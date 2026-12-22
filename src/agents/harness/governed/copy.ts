@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { closeSync, fchmodSync, fstatSync, read, readSync, write, writeSync, type BigIntStats } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { Dir, Slice, segments, walk } from "./beneath.ts";
+import { Dir, Slice, segments, textOf, walk } from "./beneath.ts";
 import { RECOVERY_IN_TREE } from "./names.ts";
 
 export const HEAVY_DIRECTORIES = new Set(["node_modules", "target", ".venv", "venv", "vendor", "__pycache__", ".next", ".gradle"]);
@@ -31,6 +31,8 @@ export interface Listing {
   readonly readOnly: readonly string[];
   /** Files left out of the copy because their names suggest a secret. */
   readonly withheld: readonly string[];
+  /** Left out because their names are not valid text; spelled only closely enough to show. */
+  readonly unnamed: readonly string[];
   /** Where git's ignore rules apply: "" for the workspace, then submodules and nested repositories. */
   readonly repositories: readonly string[];
 }
@@ -44,24 +46,38 @@ export const maySecret = (name: string): boolean => {
   return !/\.(example|sample|template)$/.test(lower) && SECRET_NAMES.some((pattern) => pattern.test(lower));
 };
 
-export async function git(cwd: string, args: readonly string[], input?: string, signal?: AbortSignal): Promise<{ status: number; out: string }> {
+export async function git(cwd: string, args: readonly string[], input?: string, signal?: AbortSignal): Promise<{ status: number; out: string; raw: Buffer }> {
   const child = Bun.spawn(["git", "-C", cwd, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.quotepath=false", ...args], {
     env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: process.env.HOME ?? "/nonexistent", GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" },
     stdin: input === undefined ? "ignore" : Buffer.from(input), stdout: "pipe", stderr: "ignore",
     ...(signal ? { signal } : {}),
   });
-  const [out, status] = await Promise.all([new Response(child.stdout as ReadableStream).text(), child.exited]);
+  const [bytes, status] = await Promise.all([new Response(child.stdout as ReadableStream).arrayBuffer(), child.exited]);
   signal?.throwIfAborted();
-  return { status, out };
+  const raw = Buffer.from(bytes);
+  return { status, raw, out: raw.toString("utf8") };
 }
 
-const names = (out: string): string[] => out.split("\0").filter(Boolean);
+/** The NUL-separated names git printed: those that are text, and the rest spelled for showing. */
+function names(raw: Buffer): { text: string[]; unnamed: string[] } {
+  const text: string[] = [];
+  const unnamed: string[] = [];
+  for (let start = 0, end = raw.indexOf(0); end >= 0; start = end + 1, end = raw.indexOf(0, start)) {
+    const part = raw.subarray(start, end);
+    if (!part.length) continue;
+    const name = textOf(part);
+    if (name === undefined) unnamed.push(part.toString("utf8"));
+    else text.push(name);
+  }
+  return { text, unnamed };
+}
 
 export async function listWorkspace(rootPath: string, root: Dir, slice: Slice, limits: CopyLimits = COPY_LIMITS, signal?: AbortSignal): Promise<Listing> {
   const files = new Set<string>();
   const readOnly = new Set<string>();
   const repositories: string[] = [];
   const withheld = new Set<string>();
+  const unnamed = new Set<string>();
   const add = (path: string): void => {
     const parts = segments(path);
     if (parts.includes(RECOVERY_IN_TREE)) return;
@@ -75,7 +91,10 @@ export async function listWorkspace(rootPath: string, root: Dir, slice: Slice, l
     const cwd = join(rootPath, prefix);
     const listed = await git(cwd, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], undefined, signal);
     if (listed.status !== 0) throw new Error(`git could not list ${prefix || "the workspace"}`);
-    for (const name of new Set(names(listed.out))) {
+    const under = (name: string): string => prefix ? `${prefix}/${name}` : name;
+    const tracked = names(listed.raw);
+    for (const name of tracked.unnamed) unnamed.add(under(name));
+    for (const name of new Set(tracked.text)) {
       await slice.pause();
       const path = prefix ? `${prefix}/${name.replace(/\/$/, "")}` : name.replace(/\/$/, "");
       const info = root.info(path);
@@ -89,7 +108,10 @@ export async function listWorkspace(rootPath: string, root: Dir, slice: Slice, l
       finally { inside.close(); }
     }
     const ignored = await git(cwd, ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"], undefined, signal);
-    for (const name of names(ignored.out)) {
+    const skipped = names(ignored.raw);
+    // An ignored file is left out anyway; a dependency folder under such a name would have been mounted.
+    for (const name of skipped.unnamed) if (name.endsWith("/") && HEAVY_DIRECTORIES.has(name.slice(0, -1).split("/").pop()!)) unnamed.add(under(name.slice(0, -1)));
+    for (const name of skipped.text) {
       if (!name.endsWith("/") || !HEAVY_DIRECTORIES.has(name.slice(0, -1).split("/").pop()!)) continue;
       readOnly.add(prefix ? `${prefix}/${name.slice(0, -1)}` : name.slice(0, -1));
     }
@@ -101,6 +123,7 @@ export async function listWorkspace(rootPath: string, root: Dir, slice: Slice, l
     const nested: string[] = [];
     await walk(root, slice, {
       file: ({ path }) => add(path),
+      odd: (path) => void unnamed.add(path),
       enter: ({ path, name, parent }) => {
         if (name === ".git" || name === RECOVERY_IN_TREE) return false;
         if (HEAVY_DIRECTORIES.has(name)) { readOnly.add(path); return false; }
@@ -114,7 +137,7 @@ export async function listWorkspace(rootPath: string, root: Dir, slice: Slice, l
     for (const path of nested) await repository(path);
   }
 
-  return { files: [...files], readOnly: [...readOnly].slice(0, limits.readOnlyMounts), withheld: [...withheld].sort(), repositories };
+  return { files: [...files], readOnly: [...readOnly].slice(0, limits.readOnlyMounts), withheld: [...withheld].sort(), unnamed: [...unnamed].sort(), repositories };
 }
 
 /** What to hide inside the dependency folders about to be mounted, read through the descriptors that will
@@ -138,6 +161,8 @@ export async function maskFolders(folders: readonly { readonly path: string; rea
           found.push({ path: `${path}/${rel}`, kind: "directory" });
           return false;
         },
+        // Masks are named as text, so what is under such a name cannot be hidden: the folder is not shown.
+        odd: () => { throw new Error("a name that is not valid text"); },
       });
     } catch { signal?.throwIfAborted(); continue; }
     if (scanned > limits.scanned || masks.length + found.length > limits.masks) continue;
@@ -218,6 +243,8 @@ export async function syncCopy(rootPath: string, copyPath: string, previous: Sna
       repair: true,
       file: ({ path, name, parent }) => { if (!wanted.has(path)) parent.unlink(name); },
       left: ({ path, name, parent }) => { if (!keep.has(path)) parent.rmdir(name); },
+      // Only the sandbox can have made such a name in the copy.
+      odd: (_path, parent, raw) => parent.removeRaw(raw),
     });
 
     const snapshot: Snapshot = {};

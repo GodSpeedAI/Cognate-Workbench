@@ -78,7 +78,8 @@ import { AGENT_CODING, createAgentCodingAgent } from "./agents/agentCoding.ts";
 import { agentHarnessAgent } from "./agents/agentHarness.ts";
 import { harnessComponent } from "./capabilities/harness.ts";
 import { harnessPatchComponent } from "./capabilities/harnessPatch.ts";
-import { governedHarnessFor, type GovernedHarnessLimits } from "./capabilities/harnessGoverned.ts";
+import { governedHarnessFor, sandboxDirectory, type GovernedHarnessLimits } from "./capabilities/harnessGoverned.ts";
+import { harnessRecoveryComponent } from "./capabilities/harnessRecovery.ts";
 import { terminalComponent } from "./capabilities/terminal.ts";
 import { TerminalService } from "./terminal/service.ts";
 import { localTerminalPort, wslTerminalPort } from "./terminal/local.ts";
@@ -530,6 +531,8 @@ const GRANTED_CAPABILITIES = [
   "harness.turn.advance",
   "harness.patch.apply",
   "harness.patch.show",
+  "harness.recovery.list",
+  "harness.recovery.remove",
   // J-TERMINAL / J-BROWSER / J-PREVIEW: desktop collaboration surfaces. The mutating members
   // (terminal.open/close, browser.input, browser.close, preview.stop) are operator-only inside
   // the component; agent-invocable browser reads are added deliberately in the browser phase.
@@ -608,7 +611,7 @@ export function buildPolicy(): Policy {
     ...SETTING_FIELDS.map((f) => f.capability), "settings.changeShortcuts",
   ]);
   const OPERATOR_ONLY_POLICY_IDS: ReadonlySet<string> = new Set([
-    "harness.patch.show",
+    "harness.patch.show", "harness.recovery.list", "harness.recovery.remove",
     "governance.approval.resolve", "governance.approvals.list",
     "identity.session.issue", "identity.session.revoke", "identity.inspect",
     "task.review.decide", "task.criterion.human-close", "authority.elevate",
@@ -1690,6 +1693,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       sessionTaskBindComponent({ getService, systemCaller: SYSTEM_CALLER, semanticRef: redRefs["session.task.bind"] }),
       harnessComponent({ getService, systemCaller: SYSTEM_CALLER, registry: executionWorlds, detector: harnessDetector, host: harnessHost, governanceActive: Boolean(externalAuthority), governed: governedHarness, semanticRefs: harnessRefs }),
       harnessPatchComponent({ getService, systemCaller: SYSTEM_CALLER, governed: governedHarness, semanticRefs: harnessRefs }),
+      harnessRecoveryComponent({ directory: sandboxDirectory(home), semanticRefs: harnessRefs }),
       taskCheckoutComponent({ getService, systemCaller: SYSTEM_CALLER, registry: executionWorlds, semanticRefs: checkoutRefs }),
       workspaceFilesComponent({ registry: executionWorlds, getService, systemCaller: SYSTEM_CALLER, protectedHome: home, listSemanticRef: redRefs["workspace.files.list"], readSemanticRef: redRefs["workspace.file.read"] }),
       workspaceDirectorySuggestComponent({ registry: executionWorlds, protectedHome: home, semanticRef: redRefs["workspace.directory.suggest"] }),

@@ -1,0 +1,180 @@
+// Names that are not text, what a recovery does with a file it finds, where the result says the earlier
+// versions are, what the person is told when a turn fails, and how those versions are listed and removed.
+import { describe, expect, test } from "bun:test";
+import { existsSync, readFileSync } from "node:fs";
+import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { agentHarnessAgent } from "../src/agents/agentHarness.ts";
+import { settlePatch } from "../src/agents/governedPatch.ts";
+import { applyPatch } from "../src/agents/harness/governed/apply.ts";
+import { Dir, Slice } from "../src/agents/harness/governed/beneath.ts";
+import { maskFolders } from "../src/agents/harness/governed/copy.ts";
+import { GovernedHarness } from "../src/agents/harness/governed/host.ts";
+import { writeJournal } from "../src/agents/harness/governed/patch.ts";
+import { listRecovery, removeRecovery } from "../src/agents/harness/governed/recovery.ts";
+import { bootHarnessApp, makeFakeHost } from "./harness-helpers.ts";
+import { LOCAL_OPERATOR } from "../src/server.ts";
+import { withTempHome } from "./helpers.ts";
+import { gitInit, sandbox } from "./support/sandboxPatch.ts";
+
+const read = (path: string): string | undefined => { try { return readFileSync(path, "utf8"); } catch { return undefined; } };
+/** A path whose last name is not valid UTF-8. */
+const odd = (dir: string, under = ""): Buffer => Buffer.concat([Buffer.from(`${dir}/a`), Buffer.from([0xff]), Buffer.from(under)]);
+
+describe("a name that is not valid text", () => {
+  for (const git of [false, true]) {
+    test(`is left out of the copy and named, ${git ? "in a git workspace" : "without git"}`, async () => {
+      const box = await sandbox({ "ok.txt": "ok" });
+      try {
+        await writeFile(odd(box.root), "file");
+        if (git) gitInit(box.root, ["add", "ok.txt"], ["commit", "-qm", "x"]);
+        const { snapshot, listing } = await box.sync();
+        expect(Object.keys(snapshot)).toEqual(["ok.txt"]);
+        expect(listing.unnamed).toEqual(["a\ufffd"]);
+      } finally { await box.done(); }
+    });
+  }
+
+  test("keeps a dependency folder that holds one out of the sandbox, secret and all", async () => {
+    const box = await sandbox({ "node_modules/p/index.js": "code" });
+    try {
+      await mkdir(odd(join(box.root, "node_modules/p")));
+      await writeFile(odd(join(box.root, "node_modules/p"), "/.env"), "SECRET");
+      const folder = Dir.root(join(box.root, "node_modules"));
+      try { expect((await maskFolders([{ path: "node_modules", dir: folder }], new Slice())).mounted).toEqual([]); }
+      finally { folder.close(); }
+    } finally { await box.done(); }
+  });
+
+  test("made by the sandbox is reported, never applied, and gone from the next copy", async () => {
+    const box = await sandbox({ "ok.txt": "ok" });
+    try {
+      const change = await box.propose(async (copy) => { await mkdir(odd(copy)); await writeFile(odd(copy, "/inner"), "x"); });
+      expect(change.patch.changes).toEqual([]);
+      expect(change.patch.leftOut.map((l) => l.path)).toEqual(["a\ufffd"]);
+      await box.sync();
+      expect(await readdir(box.copy)).toEqual(["ok.txt"]);
+    } finally { await box.done(); }
+  });
+});
+
+describe("a file a recovery finds under its temporary name", () => {
+  test("is set aside, not deleted, even when it carries the number of the file Workbench made", async () => {
+    const box = await sandbox({ "d/f": "base\n" });
+    try {
+      const change = await box.propose(async (copy) => { await writeFile(join(copy, "d/f"), "agent\n"); });
+      writeJournal(change.dir, "applying");
+      await applyPatch(change.dir, change.patch, (step) => { if (step === "compared") throw new Error("crash"); }).catch(() => {});
+      const name = `.wb-new-${change.patch.id.slice(0, 8)}-0`;
+      // Our file is there by now; writing into it keeps its number, as reuse of the number would.
+      await writeFile(join(box.root, "d", name), "someone's own file");
+      await new GovernedHarness({ directory: box.directory } as never).recovered;
+      expect(existsSync(join(box.root, "d", name))).toBe(false);
+      expect(read(join(change.dir, "recovery/d", name))).toBe("someone's own file");
+      expect(read(join(box.root, "d/f"))).toBe("base\n");
+    } finally { await box.done(); }
+  });
+});
+
+const settle = async (result: Record<string, unknown>): Promise<string> => {
+  const ctx = { emit: async () => {}, invoke: async () => result };
+  return settlePatch(ctx as never, { sessionId: "s", workspaceId: "w" }, { kind: "patch", patchId: "p", patchDigest: "d", baseDigest: "b", files: [{ path: "f", op: "modify", binary: false }], total: 1, leftOut: [] } as never);
+};
+
+describe("where the earlier versions are", () => {
+  test("is the folder they were put in, also on a file system mounted inside the workspace", async () => {
+    const box = await sandbox({ "keep": "1" });
+    try {
+      await mkdir(join(box.root, "mounted-project-files"));
+      const script = join(box.top, "apply.ts");
+      await writeFile(script, `
+        import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+        import { applyPatch } from ${JSON.stringify(join(import.meta.dir, "../src/agents/harness/governed/apply.ts"))};
+        import { syncCopy } from ${JSON.stringify(join(import.meta.dir, "../src/agents/harness/governed/copy.ts"))};
+        import { computePatch } from ${JSON.stringify(join(import.meta.dir, "../src/agents/harness/governed/patch.ts"))};
+        const root = ${JSON.stringify(box.root)}, top = "/dev/shm/gov-mounted-" + process.pid;
+        mkdirSync(top + "/copy", { recursive: true });
+        writeFileSync(root + "/mounted-project-files/f", "base\\n");
+        const synced = await syncCopy(root, top + "/copy", {});
+        writeFileSync(top + "/copy/mounted-project-files/f", "agent\\n");
+        const { patch } = await computePatch({ root, copy: top + "/copy", snapshot: synced.snapshot, readOnly: [], repositories: [], store: top + "/patches", identity: { runId: "r", sessionId: "s", workspaceId: "w" } });
+        const done = await applyPatch(top + "/patches/" + patch.id, patch);
+        console.log(JSON.stringify({ recovery: done.recovery, id: patch.id.slice(0, 8), held: readFileSync(root + "/mounted-project-files/.wb-recovery/" + patch.id.slice(0, 8) + "/f", "utf8") }));
+        (await import("node:fs")).rmSync(top, { recursive: true, force: true });
+        process.exit(0);
+      `);
+      const child = Bun.spawnSync(["bwrap", "--dev-bind", "/", "/", "--tmpfs", join(box.root, "mounted-project-files"), process.execPath, script]);
+      const out = JSON.parse(child.stdout.toString() || JSON.stringify({ error: child.stderr.toString() })) as { recovery: unknown; id: string; held: string };
+      expect(out.held).toBe("base\n");
+      expect(out.recovery).toEqual([join(box.root, "mounted-project-files/.wb-recovery", out.id)]);
+    } finally { await box.done(); }
+  }, 30_000);
+
+  test("is named in the reply, with no instruction to delete a folder", async () => {
+    const text = await settle({ outcome: "applied", files: ["f"], recovery: ["/a/recovery", "/b/.wb-recovery/0000"] });
+    expect(text).toContain("/a/recovery and /b/.wb-recovery/0000");
+    expect(text).toContain("Nothing removes them by itself");
+    expect(text).not.toMatch(/delete that folder/);
+  });
+});
+
+describe("a turn that fails", () => {
+  test("still tells the person what was withheld from the agent", async () => {
+    const emitted: { type: string; payload: { message?: string } }[] = [];
+    const ctx = {
+      invoke: async (id: string) => id === "session.harness.resolve"
+        ? { harnessId: "opencode" }
+        : { stop: "failed", error: { code: "FAILED", message: "It crashed." }, events: [{ kind: "notice", text: "Not shown: .env." }] },
+      emit: async (type: string, payload: { message?: string }) => { emitted.push({ type, payload }); },
+    };
+    await expect(agentHarnessAgent.run({ sessionId: "s", workspaceId: "w", message: "m" } as never, ctx as never)).rejects.toThrow("It crashed.");
+    expect(emitted.find((e) => e.type === "turn.failed")?.payload.message).toBe("It crashed.\n\nNot shown: .env.");
+  });
+});
+
+describe("the earlier versions kept", () => {
+  async function applied() {
+    const box = await sandbox({ "d/f": "base\n", "d/g": "gone\n" });
+    const change = await box.propose(async (copy) => { await writeFile(join(copy, "d/f"), "agent\n"); await rm(join(copy, "d/g")); });
+    await applyPatch(change.dir, change.patch);
+    return { box, change };
+  }
+
+  test("are listed with their size and stay until removed; removing takes only what Workbench put there", async () => {
+    const { box, change } = await applied();
+    try {
+      const [entry, ...others] = listRecovery(box.directory);
+      expect(others).toEqual([]);
+      expect(entry).toMatchObject({ workspace: box.root, files: 2, bytes: 10, folders: [join(change.dir, "recovery")] });
+      expect(listRecovery(box.directory)).toHaveLength(1);
+      await writeFile(join(change.dir, "recovery/d/mine.txt"), "the person's");
+      expect(removeRecovery(box.directory, entry!.id)).toEqual({ files: 2, bytes: 10 });
+      expect(await readdir(join(change.dir, "recovery/d"))).toEqual(["mine.txt"]);
+      expect(listRecovery(box.directory)).toEqual([]);
+      expect(() => removeRecovery(box.directory, "../..")).toThrow(/unknown recovery folder/);
+    } finally { await box.done(); }
+  });
+
+  test("cannot be removed while the change is being applied", async () => {
+    const { box, change } = await applied();
+    try {
+      const [entry] = listRecovery(box.directory);
+      writeJournal(change.dir, "applying");
+      expect(() => removeRecovery(box.directory, entry!.id)).toThrow(/still being applied/);
+    } finally { await box.done(); }
+  });
+
+  test("are the person's to list and remove: an agent is refused", async () => {
+    const host = await makeFakeHost();
+    await withTempHome(async (home) => {
+      const { app, client } = await bootHarnessApp(home, host);
+      try {
+        expect(await client.invoke("harness.recovery.list", {} as never)).toEqual({ entries: [] } as never);
+        const agent = { actor: { id: "wb-agent:coding", kind: "agent" }, tenant: LOCAL_OPERATOR.tenant } as never;
+        for (const capability of ["harness.recovery.list", "harness.recovery.remove"]) {
+          await expect(app.runtime.service.invoke(agent, { capability, input: { id: "x" } as never })).rejects.toThrow(/operator|not allowed|denied/i);
+        }
+      } finally { await app.stop(); }
+    });
+  }, 30_000);
+});

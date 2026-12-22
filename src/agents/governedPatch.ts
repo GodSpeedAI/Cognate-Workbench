@@ -38,8 +38,7 @@ export async function settlePatch(ctx: RunContext, turn: { readonly sessionId: s
       const lines = file.diff ? diffOnly(file.diff) : [];
       await ctx.emit("tool.call.completed", { sessionId, toolCallId: id, tool: "edit", result: { file_path: file.path, replacements: 1, diffLines: lines, additions: lines.filter((l) => l.startsWith("+")).length, deletions: lines.filter((l) => l.startsWith("-")).length, summary: file.op === "delete" ? "deleted" : file.binary ? "binary file" : file.op === "create" ? "created" : "changed" } } as unknown as Json);
     }
-    const kept = result.recovery ? ` The previous versions of replaced and deleted files are in ${result.recovery}; delete that folder when you no longer need them.` : "";
-    return `\n\nApplied ${patch.total} change${patch.total === 1 ? "" : "s"} to your files.${kept}${leftOut}`;
+    return `\n\nApplied ${patch.total} change${patch.total === 1 ? "" : "s"} to your files.${earlier(result)}${leftOut}`;
   }
   const text = result.outcome === "conflict"
     ? `${result.applied ? "Only partly applied" : "Not applied"}: ${result.detail ?? "your files changed since the agent saw them"}. Nothing was overwritten.`
@@ -47,7 +46,13 @@ export async function settlePatch(ctx: RunContext, turn: { readonly sessionId: s
       ? `Not applied: ${result.detail ?? "refused"}.`
       : `Workbench stopped while applying these changes. The files show them ${result.state ?? "partly applied"}; they will not be applied again. Check the files listed.${result.detail ? ` (${result.detail})` : ""}`;
   await failed(text);
-  return `\n\n${text}${leftOut}`;
+  return `\n\n${text}${earlier(result)}${leftOut}`;
+}
+
+/** Where the earlier versions are, and who removes them. */
+function earlier(result: ApplyResult): string {
+  if (!result.recovery?.length) return "";
+  return ` Earlier versions of replaced and deleted files are kept in ${result.recovery.join(" and ")}. Nothing removes them by itself; Settings, Agents shows their size and can remove them.`;
 }
 
 function diffOnly(diff: string): string[] {
