@@ -56,3 +56,10 @@ test("a one-line change in a long file counts as one line", () => {
   expect([diff.additions, diff.deletions, diff.diffLines.length]).toEqual([1, 1, 8]);
   expect(lineDiff("", "a\nb")).toMatchObject({ additions: 2, deletions: 0 });
 });
+
+test("changes at both ends of a file stay two small changes", () => {
+  const old = Array.from({ length: 40 }, (_, i) => `line ${i}`).join("\n");
+  const diff = lineDiff(old, `first\n${old.replace("line 38", "last")}`, 1);
+  expect([diff.additions, diff.deletions]).toEqual([2, 1]);
+  expect(diff.diffLines).toEqual(["+first", " line 0", " ⋮", " line 37", "-line 38", "+last", " line 39"]);
+});

@@ -5008,9 +5008,14 @@ function AppShell() {
       composing(false);
       // An empty draft (no prompt yet) elsewhere in the list already is "a new session": take the person to it
       // instead of stacking identical untitled rows. (Pressing + while already on one still starts a fresh one.)
+      const bindLastAgent = async (sessionId: string): Promise<void> => {
+        const agent = lastAgentChoice(sessions, harnessBindings, workspaceId, harnessList.harnesses);
+        if (agent.harnessId) await client.invoke("session.harness.bind", { sessionId, ...agent } as never).catch((e) => setAgentBindError(capabilityErrorMessage(e)));
+      };
       const emptyDraft = sessions.find((row) => row.workspaceId === workspaceId && row.lastStatus === "draft" && row.archived !== true && row.id !== activeSessionId);
       if (emptyDraft) {
         setNewSessionError(undefined);
+        if (!harnessBindings.has(emptyDraft.id)) await bindLastAgent(emptyDraft.id);
         await openSession(emptyDraft.id);
         return;
       }
@@ -5018,8 +5023,7 @@ function AppShell() {
       setNewSessionError(undefined);
       try {
         const result = (await client.invoke("session.create", { workspaceId, requestId: crypto.randomUUID() } as never)) as { sessionId: string };
-        const agent = lastAgentChoice(sessions, harnessBindings, workspaceId, harnessList.harnesses);
-        if (agent.harnessId) await client.invoke("session.harness.bind", { sessionId: result.sessionId, ...agent } as never).catch((e) => setAgentBindError(capabilityErrorMessage(e)));
+        await bindLastAgent(result.sessionId);
         // No state may leak from a previous session: transcript, review, trace, plan tab and the
         // explicit focus selection all reset; the task binding is per-session by construction.
         setActiveSessionId(result.sessionId);
@@ -5042,7 +5046,7 @@ function AppShell() {
         setNewSessionPending(false);
       }
     },
-    [client, newSessionPending, rememberSession, sessions, openSession, activeSessionId, showConversation],
+    [client, newSessionPending, rememberSession, sessions, openSession, activeSessionId, showConversation, harnessBindings, harnessList.harnesses],
   );
 
   const newSession = useCallback(() => {
