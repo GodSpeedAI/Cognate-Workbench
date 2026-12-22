@@ -19,6 +19,7 @@ import { interruptedCapability, isModelGeneration } from "../capabilities/ambigu
 import { CognitiveFrame } from "./CognitiveFrame.tsx";
 import type { TurnRecord } from "../capabilities/sessionHistory.ts";
 import { ApprovalBar } from "./ApprovalBar.tsx";
+import { desktopNotices, NOTICE_NOTES, setDesktopNotices, useNotices } from "./notices.ts";
 import { applyToolEvent, editsOf, type ToolEntry } from "../toolTimeline.ts";
 import { SharedSurface } from "./SharedSurface.tsx";
 import { ConversationTimeline, conversationGovernedItems, conversationHighlights, messageAnchorPosition, resolvedApprovalKeys, segmentConversationItems } from "./ConversationTimeline.tsx";
@@ -1254,6 +1255,23 @@ function useSettingsChange() {
   );
 }
 
+function DesktopNoticesRow() {
+  const [deskNotices, setDeskNotices] = useState(desktopNotices);
+  return (
+    <SettingRow label="Desktop notifications" description={NOTICE_NOTES[deskNotices]}>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={deskNotices === "on"}
+        aria-label="Desktop notifications"
+        disabled={deskNotices === "blocked" || deskNotices === "unsupported"}
+        className="settings-switch"
+        onClick={() => void setDesktopNotices(deskNotices !== "on").then(setDeskNotices)}
+      />
+    </SettingRow>
+  );
+}
+
 function GeneralPane({
   settings,
   fullAccessConfirm,
@@ -1314,6 +1332,7 @@ function GeneralPane({
           onClick={() => void change("settings.changeCodingTools", "codingTools", !settings.codingTools)}
         />
       </SettingRow>
+      <DesktopNoticesRow />
       <SettingRow label="Send behavior while busy" description="What Enter and the Send button do while the agent is running; Cmd/Ctrl+Enter uses the other behavior">
         <SettingMenu
           ariaLabel="Send behavior while busy"
@@ -5723,16 +5742,18 @@ function AppShell() {
   const modelPicker = cliInfo
     ? <CliModelPicker requested={pickerRequest === true || pickerRequest?.agent === cliInfo.id} ack={clearPickerRequest} manage={()=>openSettings("models")} key={cliInfo.id} choice={agentChoice} info={cliInfo} change={changeAgent} locked={agentLocked} />
     : nativePicker;
+  useNotices(sessions, activeSessionId, (id) => { showConversation(); void openSession(id); });
+  const waitingElsewhere = sessions.filter((s) => s.lastStatus === "waiting" && s.archived !== true && s.id !== activeSessionId).length;
   // The window title is the shell's one sanctioned web→shell cue (desktop-native-completion
   // B3): states and counts only, never session content. Precedence (approval →
   // reconciliation → waiting → running) is titleStatus's documented contract, and the format
   // is a two-sided, test-pinned grammar the shell parses strictly.
   useEffect(() => {
     const states: TitleState[] = showHero
-      ? [{ kind: "idle" }]
+      ? [waitingElsewhere > 0 ? { kind: "approval", count: waitingElsewhere } : { kind: "idle" }]
       : [
           streaming.status === "streaming" ? { kind: "running" } : { kind: "idle" },
-          ...(pendingApproval ? [{ kind: "approval", count: 1 } satisfies TitleState] : []),
+          ...(pendingApproval || waitingElsewhere > 0 ? [{ kind: "approval", count: waitingElsewhere + (pendingApproval ? 1 : 0) } satisfies TitleState] : []),
           ...(planReviewContinuation || governanceContinuation ? [{ kind: "waiting" } satisfies TitleState] : []),
           ...(ambiguousContinuation ? [{ kind: "reconciliation" } satisfies TitleState] : []),
         ];
@@ -5740,7 +5761,7 @@ function AppShell() {
     // The Chromium --app fallback's beforeunload guard (B4) consults this flag; the entry
     // template installs that listener only when the boot's shell kind is "chromium-app".
     (window as unknown as { __wbInFlight?: boolean }).__wbInFlight = !showHero && states.some((s) => s.kind !== "idle");
-  }, [showHero, pendingApproval, planReviewContinuation, governanceContinuation, ambiguousContinuation, streaming.status]);
+  }, [waitingElsewhere, showHero, pendingApproval, planReviewContinuation, governanceContinuation, ambiguousContinuation, streaming.status]);
   // WP-23 (J-CASE-ASSIGNMENT-handoff): a handed-off assignment opens this conversation's run
   // through the capability, so the conversation follows it like any sent turn; its message is the
   // approved Brief's instruction.
