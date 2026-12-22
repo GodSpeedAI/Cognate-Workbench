@@ -9,7 +9,7 @@ import { describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ApprovalBar } from "../src/ui/ApprovalBar.tsx";
 import { APPROVAL_SUMMARY_LIMIT } from "../src/approvalSummary.ts";
-import type { ToolEntry } from "../src/ui/App.tsx";
+import type { ToolEntry } from "../src/toolTimeline.ts";
 
 const noop = () => {};
 

@@ -17,9 +17,11 @@ import { GovernanceApprovalCard, governanceApprovalOf } from "./GovernanceApprov
 import { GovernancePane } from "./GovernancePane.tsx";
 import { interruptedCapability, isModelGeneration } from "../capabilities/ambiguousStep.ts";
 import { CognitiveFrame } from "./CognitiveFrame.tsx";
+import type { TurnRecord } from "../capabilities/sessionHistory.ts";
 import { ApprovalBar } from "./ApprovalBar.tsx";
+import { applyToolEvent, editsOf, type ToolEntry } from "../toolTimeline.ts";
 import { SharedSurface } from "./SharedSurface.tsx";
-import { ConversationTimeline, conversationGovernedItems, messageAnchorPosition, segmentConversationItems } from "./ConversationTimeline.tsx";
+import { ConversationTimeline, conversationGovernedItems, conversationHighlights, messageAnchorPosition, resolvedApprovalKeys, segmentConversationItems } from "./ConversationTimeline.tsx";
 import { useOutcomeRow } from "./workbench/data.ts";
 import { mergeConversationRecords, pickBasisDetail, type ConversationItem, type ConversationRecord, type ConversationRow } from "../workbench/conversationProjection.ts";
 import type { SemanticRef } from "@godspeedai/cognate-kernel-api";
@@ -31,7 +33,7 @@ import { capabilityErrorMessage } from "./models/providerCatalog.ts";
 import { ProvidersPane } from "./models/ProvidersPane.tsx";
 import { AgentsPane } from "./agents/AgentsPane.tsx";
 import { AgentChip, AgentNotice, agentLabel } from "./agents/AgentChip.tsx";
-import { defaultModeFor, useHarnessBindings, useHarnessList, type HarnessChoice, type HarnessInfo } from "./agents/useHarness.ts";
+import { defaultModeFor, lastAgentChoice, useHarnessBindings, useHarnessList, type HarnessChoice, type HarnessInfo } from "./agents/useHarness.ts";
 import { ModelPicker } from "./models/ModelPicker.tsx";
 import { errorText } from "./workbench/data.ts";
 import type { TraceRow, TraceRequest, TraceTool, TraceTurn } from "../projections/sessionTrace.ts";
@@ -231,24 +233,12 @@ interface ChatMessage {
   /** Snapshot of this turn's `useToolTimeline(activeRunId)` entries at finalize time — only used by
    *  the "Verbose" Work details mode (reference-behavior-matrix.md §10a: `foldCompletedTurns: false`
    *  — every step stays visible individually instead of folding behind the "Took Ns" disclosure).
-   *  Not persisted across a reload/session-switch (this app's `session.history` only returns
-   *  `stepCount`, not per-step detail — see docs/known-gaps.md); a reloaded historical turn falls
-   *  back to the folded view even under Verbose. */
+   *  A reopened session gets the same steps from `session.history`. */
   readonly steps?: readonly ToolEntry[];
   /** T04: for a steering status row, the `/steer` id it describes. Promotion to "applied" matches
    *  this id against `workbench.steer.consumed`'s `ids` — the row is never located by its text,
    *  which two identical pending steers would collide on. */
   readonly steerId?: string;
-}
-
-export interface ToolEntry {
-  readonly toolCallId: string;
-  readonly tool: string;
-  readonly args: Readonly<Record<string, unknown>>;
-  readonly status: "running" | "success" | "failed";
-  readonly result?: unknown;
-  readonly error?: string;
-  readonly approval?: { readonly status: "pending" | "approved" | "denied"; readonly permission?: string; readonly justification?: string; readonly diffLines?: readonly string[]; readonly surface?: unknown };
 }
 
 interface PlanTodo {
@@ -1651,6 +1641,8 @@ function useElapsedSeconds(active: boolean, startedAtMs: number): number {
 /** Folds this run's `tool.call.*`/`tool.approval.*` events into an ordered `ToolEntry[]`, keyed by
  *  `toolCallId` (a run's tool loop is sequential, so at most one entry is ever `"running"` at a
  *  time — matching the reference's single "current tool" indicator, e.g. `08-tool-running`). */
+const clockTime = (iso?: string): string => (iso ? new Date(iso) : new Date()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
 function useToolTimeline(runId: string | undefined): readonly ToolEntry[] {
   const client = useCognate();
   const [entries, setEntries] = useState<readonly ToolEntry[]>([]);
@@ -1660,41 +1652,7 @@ function useToolTimeline(runId: string | undefined): readonly ToolEntry[] {
     if (!runId) return;
     const byId = new Map<string, ToolEntry>();
     const flush = () => setEntries([...byId.values()]);
-    const unsubscribe = client.subscribe({ runId }, (event) => {
-      if (event.eventType === "tool.call.started") {
-        const p = event.payload as { readonly toolCallId: string; readonly tool: string; readonly args?: Record<string, unknown> };
-        byId.set(p.toolCallId, { toolCallId: p.toolCallId, tool: p.tool, args: p.args ?? {}, status: "running" });
-        flush();
-      } else if (event.eventType === "tool.call.completed") {
-        const p = event.payload as { readonly toolCallId: string; readonly result?: unknown };
-        const prev = byId.get(p.toolCallId);
-        if (prev) {
-          byId.set(p.toolCallId, { ...prev, status: "success", result: p.result });
-          flush();
-        }
-      } else if (event.eventType === "tool.call.failed") {
-        const p = event.payload as { readonly toolCallId: string; readonly error?: string };
-        const prev = byId.get(p.toolCallId);
-        if (prev) {
-          byId.set(p.toolCallId, { ...prev, status: "failed", error: p.error });
-          flush();
-        }
-      } else if (event.eventType === "tool.approval.requested") {
-        const p = event.payload as unknown as { readonly toolCallId: string; readonly permission?: string; readonly justification?: string; readonly surface?: unknown; readonly args?: Readonly<Record<string, unknown>>; readonly diffLines?: readonly string[] };
-        const prev = byId.get(p.toolCallId);
-        if (prev) {
-          byId.set(p.toolCallId, { ...prev, args: p.args ?? prev.args, approval: { status: "pending", permission: p.permission, justification: p.justification, surface: p.surface, diffLines: p.diffLines } });
-          flush();
-        }
-      } else if (event.eventType === "tool.approval.decided") {
-        const p = event.payload as { readonly toolCallId: string; readonly approved?: boolean };
-        const prev = byId.get(p.toolCallId);
-        if (prev?.approval) {
-          byId.set(p.toolCallId, { ...prev, approval: { ...prev.approval, status: p.approved ? "approved" : "denied" } });
-          flush();
-        }
-      }
-    });
+    const unsubscribe = client.subscribe({ runId }, (event) => { if (applyToolEvent(byId, event)) flush(); });
     return unsubscribe;
   }, [client, runId]);
 
@@ -4400,12 +4358,15 @@ function AppShell() {
   const harnessList = useHarnessList();
   const harnessBindings = useHarnessBindings();
   // The agent chosen before a session exists (hero composer); bound when the first send creates it.
-  const [pendingHarness, setPendingHarness] = useState<HarnessChoice>({ harnessId: null });
   const [agentBindError, setAgentBindError] = useState<string | undefined>(undefined);
   const firstSend = useRef<{ workspaceId: string; requestId: string } | undefined>(undefined);
   const recordedWorkspaceId = useCurrentWorkspaceId();
   const chosenWorkspace = useChosenWorkspace();
   const currentWorkspaceId = chosenWorkspace?.id ?? recordedWorkspaceId;
+  const [chosenHarness, setPendingHarness] = useState<HarnessChoice | undefined>();
+  /** The agent for a session that has not started: the person's pick, else the one last used here. */
+  const lastHarness = useMemo(() => lastAgentChoice(sessions, harnessBindings, currentWorkspaceId, harnessList.harnesses), [sessions, harnessBindings, currentWorkspaceId, harnessList.harnesses]);
+  const pendingHarness = chosenHarness ?? lastHarness;
   const workspacesKnown = useProjection("workspaces") !== undefined;
   // The open Case (if any) rides on each run so the agent gets the Case-scoped tools and mediation context.
   const activeCaseId = useProjection("cognitive")?.find((r) => r.key === "activeCase")?.value as string | undefined;
@@ -4611,7 +4572,7 @@ function AppShell() {
     [conversationRow, conversationTaskRow, boundTaskId],
   );
   const governedItems = useMemo(
-    () => (mergedConversationRecords.length > 0 ? conversationGovernedItems(mergedConversationRecords, { ...(outcomeTaskRow ? { taskRow: outcomeTaskRow } : {}), ...(boundTaskId ? { boundTaskId } : {}) }) : []),
+    () => (mergedConversationRecords.length > 0 ? conversationHighlights(conversationGovernedItems(mergedConversationRecords, { ...(outcomeTaskRow ? { taskRow: outcomeTaskRow } : {}), ...(boundTaskId ? { boundTaskId } : {}) }), resolvedApprovalKeys(mergedConversationRecords)) : []),
     [mergedConversationRecords, outcomeTaskRow, boundTaskId],
   );
   /** Interleave governed items between transcript bubbles by server position (R2): each
@@ -4934,19 +4895,26 @@ function AppShell() {
       // duration (`Date.now() - 0`) once the reattached run completes.
       if (stillInFlight) runStartedAtRef.current = Date.now();
       if (row) rememberSession(row.workspaceId, sessionId);
-      const history = (await client.invoke("session.history", { sessionId, includeEventIds: true })) as {
+      const history = (await client.invoke("session.history", { sessionId, includeEventIds: true })) as unknown as ({
         role: string;
         content: string;
         stepCount?: number;
         eventIds?: string[];
         anchorPosition?: number;
-      }[];
+      } & TurnRecord)[];
       if (openingSessionRef.current !== sessionId) return;
+      const running = stillInFlight ? history.findLast((m) => m.role === "user")?.at : undefined;
+      if (running) runStartedAtRef.current = Date.parse(running);
       setTranscript(
         history.map((m) => ({
           role: m.role === "assistant" ? "assistant" : "user",
           content: m.content,
-          at: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+          ...(m.at ? { at: clockTime(m.at) } : {}),
+          ...(m.tookMs !== undefined ? { tookMs: m.tookMs } : {}),
+          ...(m.steps ? { steps: m.steps } : {}),
+          ...(m.steps && editsOf(m.steps).length > 0 ? { editSummaries: editsOf<EditSummary>(m.steps), editSummary: editsOf<EditSummary>(m.steps).at(-1) } : {}),
+          ...(m.status === "cancelled" ? { cancelled: true } : {}),
+          ...(m.status === "failed" ? { failed: true, failureCode: m.error?.code, failureMessage: m.error?.message } : {}),
           // Critic round-4 P1-3: reopening a session from history must feed the same "N turns M
           // steps" footer counter (`sessionSteps` below) that a live-finished turn does — see
           // `sessionHistory.ts`'s `stepCount` (tool-call count + 1, matching `useToolTimeline(...)
@@ -5050,6 +5018,8 @@ function AppShell() {
       setNewSessionError(undefined);
       try {
         const result = (await client.invoke("session.create", { workspaceId, requestId: crypto.randomUUID() } as never)) as { sessionId: string };
+        const agent = lastAgentChoice(sessions, harnessBindings, workspaceId, harnessList.harnesses);
+        if (agent.harnessId) await client.invoke("session.harness.bind", { sessionId: result.sessionId, ...agent } as never).catch((e) => setAgentBindError(capabilityErrorMessage(e)));
         // No state may leak from a previous session: transcript, review, trace, plan tab and the
         // explicit focus selection all reset; the task binding is per-session by construction.
         setActiveSessionId(result.sessionId);
@@ -5328,7 +5298,7 @@ function AppShell() {
             await client.invoke("session.harness.bind", { sessionId, harnessId: choice.harnessId, ...(choice.permissionMode ? { permissionMode: choice.permissionMode } : {}), ...(choice.model ? { model: choice.model } : {}) } as never);
             runHarnessId = choice.harnessId;
             setAgentBindError(undefined);
-            setPendingHarness({ harnessId: null });
+            setPendingHarness(undefined);
           } catch (e) {
             setAgentBindError(capabilityErrorMessage(e));
             const draft = textDraftRef.current;
@@ -5368,7 +5338,7 @@ function AppShell() {
           setPendingAccessMode(undefined);
         }
       }
-      const at = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      const at = clockTime();
       // J-E-plan: a leading "/plan " prefix (composer literal-insertion, reference-behavior-
       // matrix.md §6.3) enters plan mode server-side (`agent.coding`'s `plan.mode.changed` event) —
       // mirror the reference's inline notice optimistically here so it appears with this turn
@@ -5420,7 +5390,7 @@ function AppShell() {
           // asserted "it applies at the next step" before anything had confirmed it; now the row is
           // appended as pending and promoted by `workbench.steer.consumed` (see the settle effect).
           const id = crypto.randomUUID();
-          const at = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+          const at = clockTime();
           const attempt: SteerAttempt = { id, text: message, runId: activeRunId, status: "pending" };
           steerAttemptsRef.current = [...steerAttemptsRef.current, attempt];
           setSteerAttempts(steerAttemptsRef.current);
@@ -5545,23 +5515,16 @@ function AppShell() {
 
   useEffect(() => {
     if (streaming.status === "completed" && streaming.text) {
-      const at = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      const at = clockTime();
       const tookMs = Date.now() - runStartedAtRef.current;
-      // The last successful `edit` this turn made, if any (`10-file-change-collapsed`/`-expanded`).
-      const lastEdit = [...toolEntries].reverse().find((e) => e.tool === "edit" && e.status === "success");
-      const editSummary = lastEdit ? (lastEdit.result as EditSummary | undefined) : undefined;
-      const byPath = new Map<string, EditSummary>();
-      for (const entry of toolEntries) {
-        const result = entry.tool === "edit" && entry.status === "success" ? (entry.result as EditSummary | undefined) : undefined;
-        if (result?.file_path) byPath.set(result.file_path, result);
-      }
-      const editSummaries = [...byPath.values()];
+      const editSummaries = editsOf<EditSummary>(toolEntries);
+      const editSummary = editSummaries.at(-1);
       setTranscript((prev) => [...prev, { role: "assistant", content: streaming.text, at, ...(activeRunId ? { runId: activeRunId } : {}), tookMs, editSummary, ...(editSummaries.length > 0 ? { editSummaries } : {}), stepCount: toolEntries.length + 1, steps: toolEntries }]);
       setActiveRunId(undefined);
     } else if (streaming.status === "cancelled") {
       // T11 (J-H-cancellation): the partial streamed text is kept, not discarded, with a "Stopped"
       // status pill and no duration badge (reference-behavior-matrix.md §7).
-      const at = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      const at = clockTime();
       setTranscript((prev) => [...prev, { role: "assistant", content: streaming.text, at, cancelled: true, stepCount: toolEntries.length + 1, steps: toolEntries }]);
       setActiveRunId(undefined);
     } else if (streaming.status === "failed") {
@@ -5784,7 +5747,7 @@ function AppShell() {
   activeSessionIdRef.current = activeSessionId;
   const handOffAssignment = useCallback(({ sessionId, runId, instruction }: { readonly sessionId: string; readonly runId: string; readonly instruction: string }) => {
     if (activeSessionIdRef.current !== sessionId) return;
-    setTranscript((prev) => [...prev, { role: "user", content: instruction, at: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) }]);
+    setTranscript((prev) => [...prev, { role: "user", content: instruction, at: clockTime() }]);
     runStartedAtRef.current = Date.now();
     setActiveRunId(runId);
   }, []);

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { approvalNeedsDisclosure, summarizeApproval } from "../approvalSummary.ts";
-import type { ToolEntry } from "./App.tsx";
+import type { ToolEntry } from "../toolTimeline.ts";
 import { SharedSurface } from "./SharedSurface.tsx";
 
 const text = (v: unknown): string => (typeof v === "string" ? v : "");
