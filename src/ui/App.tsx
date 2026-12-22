@@ -6577,7 +6577,7 @@ function AppShell() {
       </InspectorTab>
       <ChangesTab
         invoke={invokeChanges}
-        workspaceId={currentWorkspace ? currentWorkspaceId : undefined}
+        workspaceId={currentSession?.workspaceId ?? (currentWorkspace ? currentWorkspaceId : undefined)}
         taskId={activeTaskId}
         runSignal={activeRunId ?? ""}
         agentEdits={transcript.flatMap((message, index) =>
@@ -6585,7 +6585,7 @@ function AppShell() {
         openRequest={openReview}
         onCloseAgentEdit={closeReview}
         onSelectEdit={({ summary, turn }) => setOpenReview({ summary, turnNumber: turn })}
-        onAsk={discussSource}
+        onAsk={(text) => { setView("conversation"); discussSource(text); }}
         renderAgentEdit={() => openReview && (
           <ReviewPanel
             initialTab={reviewTabKey(openReview.summary, openReview.turnNumber)}

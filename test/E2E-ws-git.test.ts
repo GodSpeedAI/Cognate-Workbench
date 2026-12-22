@@ -65,9 +65,24 @@ describe("E2E workspace git", () => {
         await inspector.getByRole("status").getByText(/Committed .*Greet someone else/).waitFor();
         await inspector.getByText("1 ahead, 0 behind origin/main").waitFor();
         await inspector.getByRole("button", { name: "Push" }).click();
-        await inspector.getByRole("status").getByText("Pushed to origin/main.").waitFor();
+        await inspector.getByRole("status").getByText(/Pushed [0-9a-f]{7} to origin\/main\./).waitFor();
         await inspector.getByText("0 ahead, 0 behind origin/main").waitFor();
         expect((await gitIn(bare, ["log", "-1", "--format=%s", "main"])).trim()).toBe("Greet someone else");
+
+        // With another center view open, asking for a change brings the conversation back.
+        await writeFile(join(repo, "greeting.txt"), "hello\nagain\n");
+        await inspector.getByRole("button", { name: "Refresh" }).click();
+        await page.getByRole("button", { name: "Workbench", exact: true }).first().click();
+        await composer.waitFor({ state: "hidden" });
+        await diff.getByText("again", { exact: true }).waitFor();
+        await diff.getByRole("button", { name: "Ask for a change" }).click();
+        await diff.getByRole("textbox", { name: "What should change" }).fill("Once more.");
+        await diff.getByRole("button", { name: "Add to message" }).click();
+        await composer.waitFor();
+        await waitUntil("the draft keeps both requests", async () => {
+          const text = await composer.inputValue().catch(async () => (await composer.textContent()) ?? "");
+          return (text.includes("Say world again.") && text.includes("Once more.")) || undefined;
+        });
 
         // Discard and undo.
         await writeFile(join(repo, "scratch.txt"), "draft\n");
