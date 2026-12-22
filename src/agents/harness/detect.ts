@@ -8,7 +8,7 @@ import { discoverModels, modelId } from "./models.ts";
 // With `execute: false` (SEA-Forge governance) it runs nothing at all: a CLI is untrusted until it is
 // inside an approved sandbox.
 import { constants, existsSync, readFileSync, writeFileSync } from "node:fs";
-import { access, realpath, stat } from "node:fs/promises";
+import { access, open, realpath, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { HARNESS_CATALOG, PERMISSION_MODE_LABELS, type HarnessCatalogEntry, type HarnessPermissionMode, type HarnessProtocol } from "./catalog.ts";
@@ -161,6 +161,19 @@ async function probe(launch: ResolvedLaunch, args: readonly string[], env: Recor
   return { out, ok: finished };
 }
 
+const MANIFEST_LIMIT = 1024 * 1024;
+/** A regular file of sensible size, read without waiting for one that never delivers (a FIFO). */
+async function readManifest(path: string): Promise<string> {
+  const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    const info = await file.stat();
+    if (!info.isFile() || info.size > MANIFEST_LIMIT) throw new Error("not a package manifest");
+    const buffer = Buffer.alloc(info.size);
+    const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
+    return buffer.toString("utf8", 0, bytesRead);
+  } finally { await file.close(); }
+}
+
 /** The version the installed package declares, without running anything; undefined when it declares none. */
 async function packageVersion(binary: string): Promise<string | undefined> {
   try {
@@ -168,7 +181,7 @@ async function packageVersion(binary: string): Promise<string | undefined> {
     for (let up = 0; up < 4 && dir.includes("node_modules"); up++, dir = dirname(dir)) {
       const manifest = join(dir, "package.json");
       if (!existsSync(manifest)) continue;
-      const { version } = JSON.parse(readFileSync(manifest, "utf8")) as { version?: unknown };
+      const { version } = JSON.parse(await readManifest(manifest)) as { version?: unknown };
       return typeof version === "string" && /^[\w.+-]{1,60}$/.test(version) ? version : undefined;
     }
   } catch { /* unreadable: unknown */ }
