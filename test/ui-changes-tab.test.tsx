@@ -42,6 +42,12 @@ let invoke: (capability: string, input?: unknown) => Promise<unknown> = async (c
   throw new Error(`invocation failed: ${JSON.stringify({ message: "nope" })}`);
 };
 
+/** The real client refuses a value that JSON cannot carry. */
+const checked = (capability: string, input: unknown) => {
+  for (const [name, value] of Object.entries(input as object)) if (value === undefined) throw new Error(`${name} is undefined`);
+  return invoke(capability, input);
+};
+
 function mount(openPath?: string, onAsk: (text: string) => void = () => undefined) {
   const openRequest = openPath ? { summary: { file_path: openPath, additions: 1, deletions: 0, diffLines: ["+x"] }, turnNumber: 1 } : undefined;
   function Host() {
@@ -55,7 +61,7 @@ function mount(openPath?: string, onAsk: (text: string) => void = () => undefine
         <button type="button" onClick={() => openInspector("changes")}>changes tab</button>
         <button type="button" onClick={() => setWorkspace(workspace === "w1" ? "w2" : "w1")}>other workspace</button>
         <InspectorTab id="context" label="Context" order={1}><p>context</p></InspectorTab>
-        <ChangesTab invoke={invoke} workspaceId={workspace} taskId={undefined} runSignal="" agentEdits={[]} openRequest={request}
+        <ChangesTab invoke={checked} workspaceId={workspace} taskId={undefined} runSignal="" agentEdits={[]} openRequest={request}
           onCloseAgentEdit={close} onSelectEdit={() => undefined} onAsk={onAsk} renderAgentEdit={() => <p>recorded edit</p>} />
       </>
     );

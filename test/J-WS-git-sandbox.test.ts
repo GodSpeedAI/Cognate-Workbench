@@ -255,6 +255,20 @@ describe("J-WS-git-deliver where the sandbox cannot see the repository", () => {
             expect(await call("workspace.git.commit", { workspaceId, files, message: "m" }).then(() => "", (error: Error) => error.message)).toContain("shares its Git settings with");
           }
           expect(existsSync(marker)).toBe(false);
+          // Git reads its pointer only up to a zero byte.
+          await writeFile(join(sibling, ".git"), `${(await readFile(join(sibling, ".git"), "utf8")).trim()}\0suffix\n`);
+          const cut = await call<{ workspaceId: string }>("workspace.select", { path: sibling });
+          await app.runtime.idle();
+          expect(await call("workspace.git.status", cut)).toMatchObject({ repository: false });
+          expect(await call("workspace.git.commit", { ...cut, files: [{ path: "a.txt", fingerprint: "x" }], message: "m" }).then(() => "", (error: Error) => error.message)).not.toBe("");
+          expect(existsSync(marker)).toBe(false);
+          // A repository of its own inside that worktree shares nothing with it.
+          const own = join(sibling, "own");
+          await mkdir(own);
+          await gitIn(own, ["init", "--quiet", "--initial-branch=main"]);
+          const alone = await call<{ workspaceId: string }>("workspace.select", { path: own });
+          await app.runtime.idle();
+          expect(await call("workspace.git.status", { workspaceId: alone.workspaceId })).toMatchObject({ repository: true });
         } finally {
           await client.close();
           await app.stop();

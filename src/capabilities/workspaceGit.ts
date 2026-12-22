@@ -13,7 +13,7 @@
 import type { ExecutionWorldProvider, ExecutionWorldRegistry } from "@godspeedai/cognate-execution";
 import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
-import { lstat, open, realpath, stat } from "node:fs/promises";
+import { lstat, open, realpath } from "node:fs/promises";
 import { constants } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, sep, resolve } from "node:path";
@@ -65,7 +65,7 @@ interface Input {
 const MAX_IGNORE_BYTES = 64 * 1024;
 
 /** A file of the person's own, whole lines up to the limit; "" when it is not there. */
-async function ignoreRules(path: string, wholeLines = true): Promise<string> {
+async function ignoreRules(path: string): Promise<string> {
   try {
     const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
     try {
@@ -73,7 +73,7 @@ async function ignoreRules(path: string, wholeLines = true): Promise<string> {
       const buffer = Buffer.alloc(MAX_IGNORE_BYTES);
       const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
       const text = buffer.toString("utf8", 0, bytesRead).replaceAll("\0", "");
-      return bytesRead < buffer.length || !wholeLines ? text : text.slice(0, text.lastIndexOf("\n") + 1);
+      return bytesRead < buffer.length ? text : text.slice(0, text.lastIndexOf("\n") + 1);
     } finally {
       await file.close();
     }
@@ -93,28 +93,12 @@ async function unreachable(root: string): Promise<string | undefined> {
   return undefined;
 }
 
-/** The path a small file of Git's names after `prefix`, from `base`. Like Git, only the line breaks
- *  at the very end are not part of it. */
-async function pointer(path: string, prefix: string, base: string): Promise<string | undefined> {
-  const text = (await ignoreRules(path, false)).replace(/[\r\n]+$/, "");
-  return text.startsWith(prefix) && text.length > prefix.length ? resolve(base, text.slice(prefix.length)) : undefined;
-}
-
-/** Every folder whose settings and hooks Git might use for `directory`. A linked worktree or a
- *  submodule keeps them elsewhere. Read by hand: no Git runs before they are known to be safe. Git
- *  passes over a `.git` it cannot use, so all of them on the way up count, not only the nearest. */
-async function gitStorage(directory: string): Promise<readonly string[]> {
-  const found: string[] = [];
-  for (let at = directory; ; at = dirname(at)) {
-    const entry = join(at, ".git");
-    const info = await stat(entry).catch(() => undefined);
-    if (info) {
-      const own = info.isDirectory() ? entry : await pointer(entry, "gitdir: ", at);
-      found.push(entry);
-      if (own) found.push(own, await pointer(join(own, "commondir"), "", own) ?? own);
-    }
-    if (at === dirname(at)) return found;
-  }
+/** The folders whose settings and hooks Git uses for `directory`: a linked worktree or a submodule
+ *  keeps them elsewhere. Git itself is asked, as it would then look: this question runs no hook,
+ *  filter or other program a repository can name. Empty where Git finds no repository. */
+async function gitStorage(host: ExecutionWorldProvider, directory: string): Promise<readonly string[]> {
+  const answers = await Promise.all(["--git-dir", "--git-common-dir"].map(what => runGit(host, directory, ["rev-parse", what], { env: { LC_ALL: "C" } })));
+  return answers.filter(answer => answer.ok).map(answer => resolve(directory, answer.stdout.replace(/\n$/, "")));
 }
 
 interface Location {
@@ -193,7 +177,7 @@ export function workspaceGitComponent(options: {
         if (!world) throw new UnavailableError("agents have worked here in a sandbox, so Git runs only inside one: open this folder as sandboxed again");
         return sandboxAt(options.registry.get(world.worldId), world.root, directory);
       }
-      const storage = await Promise.all((await gitStorage(target)).map(real));
+      const storage = await Promise.all((await gitStorage(provider, target)).map(real));
       const shared = (await rows("sandboxed-roots")).map(row => row.value as unknown as SandboxedRootRow)
         .find(row => storage.some(path => within(row.root, path) || within(path, row.root)));
       if (shared) throw new UnavailableError(`this folder shares its Git settings with ${shared.root}, where agents have worked in a sandbox, so Git does not run here: review and commit there`);

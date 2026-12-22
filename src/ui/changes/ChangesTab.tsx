@@ -59,9 +59,9 @@ export function ChangesTab({ invoke, workspaceId, taskId, runSignal, agentEdits,
   // The repository's own programs the person agreed to run, until the app is closed. They run only
   // for what the person starts: a program can change while its command stays the same.
   const agreed = useRef(new Map<string, string>());
-  const call = useCallback(<T,>(capability: string, input: Record<string, unknown> = {}): Promise<T> => {
+  const call = useCallback(<T,>(capability: string, input: Record<string, unknown> = {}, automatic = false): Promise<T> => {
     const { workspaceId: id, taskId: task, scope: at } = target.current;
-    const programs = agreed.current.get(at);
+    const programs = automatic ? undefined : agreed.current.get(at);
     return invoke(capability, { workspaceId: id, ...(task ? { taskId: task } : {}), ...(programs ? { programs } : {}), ...input }) as Promise<T>;
   }, [invoke]);
 
@@ -73,7 +73,7 @@ export function ChangesTab({ invoke, workspaceId, taskId, runSignal, agentEdits,
     const mine = ++sequence.current;
     const automatic = by !== asked;
     try {
-      const status = await call<Status>("workspace.git.status", automatic ? { programs: undefined } : {});
+      const status = await call<Status>("workspace.git.status", {}, automatic);
       // What was read with the person's agreement stays on screen, marked as not read again.
       if (mine === sequence.current) setLoaded(now => automatic && status.programs && now.scope === asked && now.status?.repository ? { ...now, stale: true } : { scope: asked, status });
       // A newer read may have overtaken this one; whoever asked still gets their answer.
