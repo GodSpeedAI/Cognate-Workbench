@@ -95,6 +95,13 @@ describe("J-WS-git-deliver in a sandbox", () => {
           const { workspaceId } = await call<{ workspaceId: string }>("workspace.contained.select", { path: workspace });
           await app.runtime.idle();
           const at = { workspaceId };
+          type Listed = { head: string; files: { path: string; fingerprint: string }[] };
+          const pick = async (paths: string[], where: { workspaceId: string } = at) => {
+            const s = await call<Listed>("workspace.git.status", where);
+            return paths.map(path => ({ path, fingerprint: s.files.find(file => file.path === path)?.fingerprint ?? "unknown" }));
+          };
+          /** A push of the commit the tab shows. */
+          const shownHead = async (where: { workspaceId: string } = at) => ({ ...where, head: (await call<Listed>("workspace.git.status", where)).head });
           const noMarkers = async () => expect(await readdir(markers)).toEqual([]);
 
           await writeFile(join(workspace, "a.txt"), "two\n");
@@ -102,19 +109,19 @@ describe("J-WS-git-deliver in a sandbox", () => {
           // Ignored by the person's own global rules: neither listed nor committable.
           await writeFile(join(workspace, "notes.local"), "mine\n");
           await writeFile(join(workspace, ".env"), "TOKEN=1\n");
-          expect(await refusal("workspace.git.commit", { ...at, paths: [".env"], message: "m" })).toMatch(/no changes/);
-          expect(await refusal("workspace.git.discard", { ...at, paths: ["notes.local"] })).toMatch(/no changes/);
+          expect(await refusal("workspace.git.commit", { ...at, files: await pick([".env"]), message: "m" })).toMatch(/no changes/);
+          expect(await refusal("workspace.git.discard", { ...at, files: await pick(["notes.local"]) })).toMatch(/no changes/);
           const status = await call<{ branch: string; files: { path: string; state: string; additions: number }[] }>("workspace.git.status", at);
           expect(status.branch).toBe("main");
           expect(status.files.map(file => [file.path, file.state, file.additions])).toEqual([["a.txt", "modified", 1], ["new.txt", "untracked", 2]]);
           expect((await call<{ patch: string }>("workspace.git.diff", { ...at, path: "a.txt" })).patch).toContain("+two");
           await noMarkers();
 
-          const committed = await call("workspace.git.commit", { ...at, paths: ["a.txt"], message: "Sandboxed" });
+          const committed = await call("workspace.git.commit", { ...at, files: await pick(["a.txt"]), message: "Sandboxed" });
           expect(committed).toMatchObject({ ok: true, subject: "Sandboxed", unsigned: true });
           await noMarkers();
 
-          const { ref } = await call<{ ref: string }>("workspace.git.discard", { ...at, paths: ["new.txt"] });
+          const { ref } = await call<{ ref: string }>("workspace.git.discard", { ...at, files: await pick(["new.txt"]) });
           expect(existsSync(join(workspace, "new.txt"))).toBe(false);
           await call("workspace.git.discard", { ...at, undo: ref });
           expect(await readFile(join(workspace, "new.txt"), "utf8")).toBe("n\nm\n");
@@ -122,19 +129,19 @@ describe("J-WS-git-deliver in a sandbox", () => {
 
           // First push: the exact destination, nothing sent until it is confirmed.
           type Push = { ok: boolean; reason: string; message: string; confirm?: { host: string; repository: string; branch: string; url: string; key: string } };
-          const asked = await call<Push>("workspace.git.push", at);
+          const asked = await call<Push>("workspace.git.push", await shownHead());
           expect(asked.confirm).toMatchObject({ host: "git.test", repository: "acme/widgets", branch: "main", url: "git@git.test:acme/widgets.git" });
-          expect((await call<Push>("workspace.git.push", { ...at, confirm: "0".repeat(32) })).confirm).toBeDefined();
+          expect((await call<Push>("workspace.git.push", { ...await shownHead(), confirm: "0".repeat(32) })).confirm).toBeDefined();
           expect(existsSync(join(person, "ssh.log"))).toBe(false);
           expect(await call("workspace.git.pullRequest", { ...at, title: "T" })).toMatchObject({ ok: false, reason: "Push the branch first." });
-          const pushed = await call<Push>("workspace.git.push", { ...at, confirm: asked.confirm!.key });
+          const pushed = await call<Push>("workspace.git.push", { ...await shownHead(), confirm: asked.confirm!.key });
           expect(pushed).toMatchObject({ ok: true, remote: "origin", branch: "main", notes: ["The repository's pre-push hook did not run."] });
           expect((await gitIn(bare, ["log", "-1", "--format=%s by %an <%ae>", "main"])).trim()).toBe("Sandboxed by Real Person <real@example.invalid>");
           expect(await readFile(join(person, "ssh.log"), "utf8")).toContain("git.test");
           expect((await readdir(workspace)).filter(name => name.endsWith(".bundle"))).toEqual([]);
           await noMarkers();
           // Confirmed once: a second push does not ask.
-          expect(await call<Push>("workspace.git.push", at)).toMatchObject({ ok: true });
+          expect(await call<Push>("workspace.git.push", await shownHead())).toMatchObject({ ok: true });
 
           expect(await call("workspace.git.pullRequest", { ...at, title: "Widgets" })).toMatchObject({ ok: true, url: "https://git.test/acme/widgets/pull/1" });
           const gh = await readFile(join(person, "gh.log"), "utf8");
@@ -143,12 +150,12 @@ describe("J-WS-git-deliver in a sandbox", () => {
 
           // The agent points the remote elsewhere: the person is asked again.
           await config("remote.origin.url", "https://other.test/thief/loot.git");
-          const again = await call<Push>("workspace.git.push", at);
+          const again = await call<Push>("workspace.git.push", await shownHead());
           expect(again.reason).toMatch(/destination changed/);
           expect(again.confirm).toMatchObject({ host: "other.test", repository: "thief/loot" });
           for (const url of ["ext::sh -c .git/evil.sh% ext", "/etc/somewhere", "file:///tmp/x", "-oProxyCommand=x:y", "https://user:token@other.test/r.git", "ssh://-oProxyCommand=x/y"]) {
             await config("remote.origin.url", url);
-            const message = await refusal("workspace.git.push", at);
+            const message = await refusal("workspace.git.push", await shownHead());
             expect(message).toMatch(/not an https or ssh remote/);
             expect(message).not.toContain("token@");
           }
@@ -165,7 +172,7 @@ describe("J-WS-git-deliver in a sandbox", () => {
           await writeFile(join(workspace, ".git", "objects", "info", "alternates"), `${secret}/.git/objects\n`);
           const before = (await readFile(join(workspace, ".git", "refs", "heads", "main"), "utf8")).trim();
           await writeFile(join(workspace, ".git", "refs", "heads", "main"), `${stolen}\n`);
-          expect(await refusal("workspace.git.push", at)).not.toBe("");
+          expect(await refusal("workspace.git.push", { ...at, head: stolen })).not.toBe("");
           expect((await gitIn(bare, ["cat-file", "--batch-check", "--batch-all-objects"]))).not.toContain(stolen);
           await rm(join(workspace, ".git", "objects", "info", "alternates"));
           await writeFile(join(workspace, ".git", "refs", "heads", "main"), `${before}\n`);
@@ -177,7 +184,7 @@ describe("J-WS-git-deliver in a sandbox", () => {
           await writeFile(join(workspace, "a.txt"), "three\n");
           await call("workspace.git.status", { workspaceId: local.workspaceId });
           await call("workspace.git.diff", { workspaceId: local.workspaceId, path: "a.txt" });
-          expect((await call<Push>("workspace.git.push", { workspaceId: local.workspaceId })).ok).toBe(true);
+          expect((await call<Push>("workspace.git.push", await shownHead({ workspaceId: local.workspaceId }))).ok).toBe(true);
           await noMarkers();
 
           const agent = { actor: { id: "agent:coding", kind: "agent" }, tenant: LOCAL_OPERATOR.tenant };
@@ -229,7 +236,7 @@ describe("J-WS-git-deliver where the sandbox cannot see the repository", () => {
             const status = await call<{ repository: boolean; reason: string }>("workspace.git.status", { workspaceId });
             expect(status.repository).toBe(false);
             expect(status.reason).toMatch(words);
-            for (const [capability, input] of [["diff", { path: "key.txt" }], ["commit", { paths: ["key.txt"], message: "m" }], ["push", {}]] as const) {
+            for (const [capability, input] of [["diff", { path: "key.txt" }], ["commit", { files: [{ path: "key.txt", fingerprint: "x" }], message: "m" }], ["push", { head: "0".repeat(40) }]] as const) {
               const message = await call(`workspace.git.${capability}`, { workspaceId, ...input }).then(() => "", (error: Error) => error.message);
               expect(message).toMatch(/not a Git repository|no branch/);
             }

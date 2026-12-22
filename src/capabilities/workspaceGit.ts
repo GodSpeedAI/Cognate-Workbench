@@ -43,7 +43,10 @@ interface Input {
   readonly workspaceId?: unknown;
   readonly taskId?: unknown;
   readonly path?: unknown;
-  readonly paths?: unknown;
+  /** `[{ path, fingerprint }]`: the files, at the version the person was shown. */
+  readonly files?: unknown;
+  /** The commit the person was shown. */
+  readonly head?: unknown;
   readonly message?: unknown;
   readonly undo?: unknown;
   readonly title?: unknown;
@@ -203,17 +206,17 @@ export function workspaceGitComponent(options: {
     "workspace.git.commit": async (input) => {
       const at = await locate(input);
       if (at.sandbox && !at.sandbox.identity) return { ok: false, reason: "Set user.name and user.email in your global Git settings, then commit.", output: "" };
-      return serially(at.directory, () => gitCommit(at.provider, at.directory, input.paths, input.message, at.sandbox));
+      return serially(at.directory, () => gitCommit(at.provider, at.directory, input.files, input.message, at.sandbox));
     },
     "workspace.git.discard": async (input) => {
       const at = await locate(input);
       return serially(at.directory, () => input.undo !== undefined
         ? gitRestore(at.provider, at.directory, input.undo)
-        : gitDiscard(at.provider, at.directory, input.paths));
+        : gitDiscard(at.provider, at.directory, input.files));
     },
     "workspace.git.push": async (input) => {
       const at = await locate(input);
-      return serially(at.directory, () => at.sandbox ? publishPush(publisher(at), input.confirm) : gitPush(at.provider, at.directory));
+      return serially(at.directory, () => at.sandbox ? publishPush(publisher(at), input.head, input.confirm) : gitPush(at.provider, at.directory, input.head));
     },
     "workspace.git.pullRequest": async (input) => {
       const at = await locate(input);

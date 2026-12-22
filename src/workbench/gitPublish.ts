@@ -8,9 +8,9 @@ import type { ExecutionWorldProvider } from "@godspeedai/cognate-execution";
 import { createHash, randomBytes } from "node:crypto";
 import { constants } from "node:fs";
 import { mkdir, open, readFile, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { mustGit, runGit, type GitOutput } from "./gitOps.ts";
-import { compareUrl, ghPullRequest, redact, type PullRequestInput, type PullRequestResult, type PushResult } from "./gitReview.ts";
+import { compareUrl, ghPullRequest, moved, redact, shownCommit, type PullRequestInput, type PullRequestResult, type PushResult } from "./gitReview.ts";
 
 const MAX_BUNDLE_BYTES = 2 * 1024 * 1024 * 1024;
 
@@ -19,7 +19,9 @@ export interface Destination {
   readonly repository: string;
   readonly branch: string;
   readonly url: string;
-  /** What `confirm` must repeat: it names this URL and branch and nothing else. */
+  /** The commit that would be sent. */
+  readonly commit: string;
+  /** What `confirm` must repeat: it names this URL, branch and commit and nothing else. */
   readonly key: string;
 }
 
@@ -39,14 +41,14 @@ const USER = "[A-Za-z0-9_][A-Za-z0-9._-]*";
 const URL_FORMS = [
   new RegExp(`^https://(${HOST})(?::\\d+)?/(.+)$`),
   new RegExp(`^ssh://(?:${USER}@)?(${HOST})(?::\\d+)?/(.+)$`),
-  // scp style: [user@]host:path, where "::" (a transport helper such as ext::) never matches.
+  // scp style: [user@]host:path. A transport helper such as ext:: is refused before this.
   new RegExp(`^(?:${USER}@)?(${HOST}):(?!:|//)(.+)$`),
 ];
 
 /** Only https and ssh remotes without embedded credentials; everything else is refused. */
 export function parseRemoteUrl(url: string): { readonly host: string; readonly repository: string } {
   const refused = () => new Error(`'${redact(url).slice(0, 200)}' is not an https or ssh remote without credentials: push from a terminal if it is meant`);
-  if (!url || url.startsWith("-") || /[\s\x00-\x1f\x7f]/.test(url) || url.includes("::")) throw refused();
+  if (!url || url.startsWith("-") || /[\s\x00-\x1f\x7f]/.test(url) || /^[A-Za-z0-9+.-]*::/.test(url)) throw refused();
   for (const form of URL_FORMS) {
     const match = form.exec(url);
     if (!match) continue;
@@ -87,15 +89,22 @@ async function target(publisher: Publisher): Promise<Target> {
   return { branch, remote, remoteBranch, url, sha };
 }
 
-/** What an ordinary push would also have done, and a push from the host's copy does not. */
-async function skipped(publisher: Publisher): Promise<readonly string[]> {
+const LFS_POINTER = "^oid sha256:[0-9a-f]{64}$";
+const LFS_LEFT = "Git LFS file contents were not uploaded: run git lfs push from a terminal.";
+
+/** What an ordinary push would also have done, and a push from the host's copy does not.
+ *  `published` names the commits just sent, as `git log` arguments. */
+async function skipped(publisher: Publisher, published: readonly string[] | undefined): Promise<string[]> {
   const notes: string[] = [];
   const hook = (await inSandbox(publisher, ["rev-parse", "--git-path", "hooks/pre-push"])).stdout.replace(/\n$/, "");
   if (hook && (await publisher.sandbox.process.exec({ argv: ["test", "-x", hook], cwd: publisher.directory, timeoutMs: 10_000 })).exitCode === 0) {
     notes.push("The repository's pre-push hook did not run.");
   }
-  if ((await inSandbox(publisher, ["ls-files", "-z", "--", ":(top,attr:filter=lfs)"])).stdout !== "") {
-    notes.push("Git LFS file contents were not uploaded: run git lfs push from a terminal.");
+  if (published) {
+    // Pointer files added by those commits, whatever the index or attributes say now.
+    const found = await inSandbox(publisher, ["log", "--format=%H", "--no-textconv", "--no-ext-diff", "--no-show-signature", "--text", "--diff-filter=AM", `-G${LFS_POINTER}`, ...published, "--"]);
+    if (!found.ok) notes.push("Whether these commits use Git LFS could not be checked: if they do, run git lfs push from a terminal.");
+    else if (found.stdout.trim()) notes.push(LFS_LEFT);
   }
   return notes;
 }
@@ -109,7 +118,7 @@ async function bareRepository(publisher: Publisher): Promise<string> {
 }
 
 /** The target as the person's own Git would use it (their `insteadOf` settings apply). */
-async function destination(publisher: Publisher, to: Target): Promise<Destination> {
+async function destination(publisher: Publisher, to: Target): Promise<Omit<Destination, "commit">> {
   const bare = await bareRepository(publisher);
   mustGit(await runGit(publisher.host, bare, ["config", "remote.publish.url", to.url]), "preparing the push");
   const url = mustGit(await runGit(publisher.host, bare, ["remote", "get-url", "--push", "publish"]), "preparing the push").stdout.trim();
@@ -139,7 +148,8 @@ async function fetchBranch(publisher: Publisher, bare: string, branch: string): 
   const written = join(publisher.root, name);
   const copy = join(publisher.store, name);
   try {
-    mustGit(await inSandbox(publisher, ["bundle", "create", name, `refs/heads/${branch}`], publisher.root), "packing the branch");
+    // Packed from the chosen repository, which may be nested inside the sandbox's folder.
+    mustGit(await inSandbox(publisher, ["bundle", "create", posix.relative(publisher.directory, posix.join(publisher.root, name)), `refs/heads/${branch}`]), "packing the branch");
     // The sandbox controls what is at this name: no link is followed, and only a plain file is read.
     const source = await open(written, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
@@ -170,38 +180,51 @@ async function fetchBranch(publisher: Publisher, bare: string, branch: string): 
   }
 }
 
-export async function publishPush(publisher: Publisher, confirm: unknown): Promise<PushResult> {
+export async function publishPush(publisher: Publisher, head: unknown, confirm: unknown): Promise<PushResult> {
+  const shown = shownCommit(head);
   await mkdir(publisher.store, { recursive: true, mode: 0o700 });
   const to = await target(publisher);
+  if (to.sha !== shown) return moved();
   const where = await destination(publisher, to);
   const before = await confirmed(publisher);
-  if (before?.key !== where.key && confirm !== where.key) {
+  // A confirmation is for one commit; a destination already confirmed is not asked again.
+  const key = createHash("sha256").update(`${where.key}\0${shown}`).digest("hex").slice(0, 32);
+  if (before?.key !== where.key && confirm !== key) {
     return {
       ok: false,
       reason: before ? "The push destination changed. Check it before pushing." : "Check where this will be pushed.",
       message: "",
-      confirm: where,
+      confirm: { ...where, commit: shown, key },
     };
   }
   const bare = join(publisher.store, "repo.git");
   await fetchBranch(publisher, bare, to.branch);
   const sha = mustGit(await runGit(publisher.host, bare, ["rev-parse", "--verify", `refs/heads/${to.branch}`]), "reading the branch").stdout.trim();
+  if (sha !== shown) return moved();
   // The person's own settings supply credentials; no hooks, and no transport but https and ssh.
   const output = await runGit(publisher.host, bare, [
-    "-c", "core.hooksPath=/dev/null", "push", "--porcelain", "--no-recurse-submodules", "--", to.url, `refs/heads/${to.branch}:refs/heads/${to.remoteBranch}`,
+    "-c", "core.hooksPath=/dev/null", "push", "--porcelain", "--no-recurse-submodules", "--", to.url, `${shown}:refs/heads/${to.remoteBranch}`,
   ], { timeoutMs: 300_000, limitBytes: 64 * 1024, env: { GIT_TERMINAL_PROMPT: "0", GIT_ALLOW_PROTOCOL: "https:ssh", LC_ALL: "C" } });
   const message = said(output);
   if (!output.ok) {
     const behind = /non-fast-forward|fetch first|\[rejected\]/.test(message);
     return { ok: false, reason: behind ? "The remote has commits this branch does not. Pull them first, then push." : "The push failed.", message };
   }
-  await writeFile(join(publisher.store, "destination.json"), JSON.stringify({ key: where.key, sha } satisfies Confirmed), { mode: 0o600 });
+  await writeFile(join(publisher.store, "destination.json"), JSON.stringify({ key: where.key, sha: shown } satisfies Confirmed), { mode: 0o600 });
+  // The remote's answer says where it was: "old..new", or a new branch.
+  const summary = /^[ *+=!-]\t[^\t]+\t(.*)$/m.exec(output.stdout)?.[1] ?? "";
+  const old = /^([0-9a-f]{4,64})\.\./.exec(summary)?.[1];
+  const published = old ? [`${old}..${shown}`] : summary.startsWith("[up to date]") ? undefined : [shown, "--not", `--remotes=${to.remote}`];
+  const notes = await skipped(publisher, published);
   // Tell the workspace what happened, inside the sandbox, so ahead/behind reads right.
-  await inSandbox(publisher, ["config", `branch.${to.branch}.remote`, to.remote]);
-  await inSandbox(publisher, ["config", `branch.${to.branch}.merge`, `refs/heads/${to.remoteBranch}`]);
-  await inSandbox(publisher, ["update-ref", `refs/remotes/${to.remote}/${to.remoteBranch}`, sha]);
-  const notes = await skipped(publisher);
-  return { ok: true, remote: to.remote, branch: to.remoteBranch, upstreamSet: before === undefined, message, ...(notes.length ? { notes } : {}) };
+  let recorded = true;
+  for (const args of [
+    ["config", `branch.${to.branch}.remote`, to.remote],
+    ["config", `branch.${to.branch}.merge`, `refs/heads/${to.remoteBranch}`],
+    ["update-ref", `refs/remotes/${to.remote}/${to.remoteBranch}`, shown],
+  ]) recorded = (await inSandbox(publisher, args)).ok && recorded;
+  if (!recorded) notes.push("The push succeeded, but the workspace's record of it could not be updated: ahead and behind may read wrong.");
+  return { ok: true, remote: to.remote, branch: to.remoteBranch, sha: shown, upstreamSet: before === undefined, message, ...(notes.length ? { notes } : {}) };
 }
 
 export async function publishPullRequest(publisher: Publisher, input: PullRequestInput): Promise<PullRequestResult> {

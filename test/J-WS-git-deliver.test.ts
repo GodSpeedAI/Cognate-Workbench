@@ -5,7 +5,8 @@ import { chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { compareUrl, parseStatus, redact } from "../src/workbench/gitReview.ts";
+import { localExecutionWorld, type ExecutionWorldProvider } from "@godspeedai/cognate-execution";
+import { compareUrl, gitCommit, gitDiff, gitDiscard, gitPush, gitRestore, gitStatus, parseStatus, redact } from "../src/workbench/gitReview.ts";
 import type { ChangedFile, GitStatus } from "../src/workbench/gitReview.ts";
 import { LOCAL_OPERATOR, SYSTEM, bootApp, createTask, gitIn, inv, seedWorkspaceOnly, withTempHome } from "./wb-helpers.ts";
 
@@ -78,7 +79,12 @@ async function repo(): Promise<{ readonly dir: string; readonly bare: string; re
 
 const status = (workspaceId: string) => call<Status>("workspace.git.status", { workspaceId });
 const file = (s: Status, path: string): ChangedFile | undefined => s.files.find(entry => entry.path === path);
-const committed = async (dir: string) => (await gitIn(dir, ["show", "--name-only", "--format=", "HEAD"])).trim().split("\n").sort();
+/** The files as the person's tab would name them: with the version it showed. */
+const shown = async (workspaceId: string, paths: readonly string[], taskId?: string) => {
+  const s = await call<Status>("workspace.git.status", { workspaceId, ...(taskId ? { taskId } : {}) });
+  return paths.map(path => ({ path, fingerprint: file(s, path)?.fingerprint ?? "unknown" }));
+};
+const headOf = async (dir: string) => (await gitIn(dir, ["rev-parse", "HEAD"])).trim();
 
 describe("J-WS-git-deliver: status and diff", () => {
   test("reports branch, upstream, ahead, last commit and each kind of change with counts", async () => {
@@ -145,8 +151,8 @@ describe("J-WS-git-deliver: status and diff", () => {
       [".git/config", /\.git/], ["way-out/secret.txt", /no changes/], ["*", /no changes/],
     ] as const) {
       expect(await refusal("workspace.git.diff", { workspaceId, path })).toMatch(reason);
-      expect(await refusal("workspace.git.discard", { workspaceId, paths: [path] })).toMatch(reason);
-      expect(await refusal("workspace.git.commit", { workspaceId, paths: [path], message: "m" })).toMatch(reason);
+      expect(await refusal("workspace.git.discard", { workspaceId, files: await shown(workspaceId, [path]) })).toMatch(reason);
+      expect(await refusal("workspace.git.commit", { workspaceId, files: await shown(workspaceId, [path]), message: "m" })).toMatch(reason);
     }
     expect(await readFile(join(outside, "secret.txt"), "utf8")).toBe("keep\n");
   }, 90_000);
@@ -160,7 +166,7 @@ describe("J-WS-git-deliver: commit", () => {
     await writeFile(join(dir, "a.txt"), "changed\n");
     await writeFile(join(dir, "new file ü.txt"), "new\n");
     await writeFile(join(dir, "left.txt"), "left out\n");
-    const result = await call<{ ok: boolean; subject: string }>("workspace.git.commit", { workspaceId, paths: ["a.txt", "new file ü.txt"], message: "Two of them" });
+    const result = await call<{ ok: boolean; subject: string }>("workspace.git.commit", { workspaceId, files: await shown(workspaceId, ["a.txt", "new file ü.txt"]), message: "Two of them" });
     expect(result).toMatchObject({ ok: true, subject: "Two of them" });
     expect(await gitIn(dir, ["-c", "core.quotepath=false", "show", "--name-only", "--format=", "HEAD"])).toBe("a.txt\nnew file ü.txt\n");
     expect((await gitIn(dir, ["diff", "--cached", "--name-only"])).trim()).toBe("b.txt");
@@ -171,7 +177,7 @@ describe("J-WS-git-deliver: commit", () => {
     const { dir, workspaceId } = await repo();
     await gitIn(dir, ["mv", "a.txt", "moved.txt"]);
     await rm(join(dir, "b.txt"));
-    expect(await call("workspace.git.commit", { workspaceId, paths: ["moved.txt", "b.txt"], message: "Move" })).toMatchObject({ ok: true });
+    expect(await call("workspace.git.commit", { workspaceId, files: await shown(workspaceId, ["moved.txt", "b.txt"]), message: "Move" })).toMatchObject({ ok: true });
     expect((await status(workspaceId)).files).toEqual([]);
     expect((await gitIn(dir, ["ls-files"])).trim()).toBe("moved.txt");
   }, 90_000);
@@ -179,16 +185,16 @@ describe("J-WS-git-deliver: commit", () => {
   test("refuses an empty message, no paths and a conflicted file", async () => {
     const { dir, workspaceId } = await repo();
     await writeFile(join(dir, "a.txt"), "changed\n");
-    expect(await refusal("workspace.git.commit", { workspaceId, paths: ["a.txt"], message: "  " })).toMatch(/commit message/);
-    expect(await refusal("workspace.git.commit", { workspaceId, paths: [], message: "m" })).toMatch(/at least one file/);
+    expect(await refusal("workspace.git.commit", { workspaceId, files: await shown(workspaceId, ["a.txt"]), message: "  " })).toMatch(/commit message/);
+    expect(await refusal("workspace.git.commit", { workspaceId, files: await shown(workspaceId, []), message: "m" })).toMatch(/at least one file/);
     await gitIn(dir, ["commit", "-am", "ours"]);
     await gitIn(dir, ["switch", "-c", "other", "HEAD~1"]);
     await writeFile(join(dir, "a.txt"), "theirs\n");
     await gitIn(dir, ["commit", "-am", "theirs"]);
     await gitIn(dir, ["merge", "main"]).catch(() => undefined);
     expect(file(await status(workspaceId), "a.txt")?.state).toBe("conflicted");
-    expect(await refusal("workspace.git.commit", { workspaceId, paths: ["a.txt"], message: "m" })).toMatch(/unresolved conflict/);
-    expect(await refusal("workspace.git.discard", { workspaceId, paths: ["a.txt"] })).toMatch(/unresolved conflict/);
+    expect(await refusal("workspace.git.commit", { workspaceId, files: await shown(workspaceId, ["a.txt"]), message: "m" })).toMatch(/unresolved conflict/);
+    expect(await refusal("workspace.git.discard", { workspaceId, files: await shown(workspaceId, ["a.txt"]) })).toMatch(/unresolved conflict/);
   }, 90_000);
 
   test("a failing hook returns its output and leaves the files as they were", async () => {
@@ -196,7 +202,7 @@ describe("J-WS-git-deliver: commit", () => {
     await writeFile(join(dir, ".git", "hooks", "pre-commit"), "#!/bin/sh\necho 'lint: tabs are not allowed' >&2\nexit 1\n");
     await chmod(join(dir, ".git", "hooks", "pre-commit"), 0o755);
     await writeFile(join(dir, "new.txt"), "n\n");
-    const result = await call<{ ok: boolean; output: string }>("workspace.git.commit", { workspaceId, paths: ["new.txt"], message: "m" });
+    const result = await call<{ ok: boolean; output: string }>("workspace.git.commit", { workspaceId, files: await shown(workspaceId, ["new.txt"]), message: "m" });
     expect(result.ok).toBe(false);
     expect(result.output).toContain("lint: tabs are not allowed");
     expect(file(await status(workspaceId), "new.txt")?.state).toBe("untracked");
@@ -219,7 +225,7 @@ describe("J-WS-git-deliver: commit", () => {
     const s = await call<Status>("workspace.git.status", { workspaceId, taskId });
     expect(s).toMatchObject({ checkout: true, directory: root, branch: "workbench/iso" });
     expect(s.files.map(entry => entry.path)).toEqual(["a.txt"]);
-    expect(await call("workspace.git.commit", { workspaceId, taskId, paths: ["a.txt"], message: "In checkout" })).toMatchObject({ ok: true });
+    expect(await call("workspace.git.commit", { workspaceId, taskId, files: await shown(workspaceId, ["a.txt"], taskId), message: "In checkout" })).toMatchObject({ ok: true });
     expect((await gitIn(dir, ["log", "-1", "--format=%s"])).trim()).toBe("Start");
   }, 120_000);
 });
@@ -236,7 +242,7 @@ describe("J-WS-git-deliver: discard and undo", () => {
     const porcelain = await gitIn(dir, ["status", "--porcelain", "--untracked-files=all"]);
 
     const paths = ["a.txt", "c.txt", "docs/draft é.md"];
-    const discarded = await call<{ ref: string }>("workspace.git.discard", { workspaceId, paths });
+    const discarded = await call<{ ref: string }>("workspace.git.discard", { workspaceId, files: await shown(workspaceId, paths) });
     expect(discarded.ref).toStartWith("refs/workbench/discarded/");
     expect((await status(workspaceId)).files).toEqual([]);
     expect(await readFile(join(dir, "a.txt"), "utf8")).toBe("one\ntwo\n");
@@ -253,7 +259,7 @@ describe("J-WS-git-deliver: discard and undo", () => {
   test("brings back a deletion, and will not undo over newer work", async () => {
     const { dir, workspaceId } = await repo();
     await rm(join(dir, "b.txt"));
-    const { ref } = await call<{ ref: string }>("workspace.git.discard", { workspaceId, paths: ["b.txt"] });
+    const { ref } = await call<{ ref: string }>("workspace.git.discard", { workspaceId, files: await shown(workspaceId, ["b.txt"]) });
     await writeFile(join(dir, "b.txt"), "newer work\n");
     expect(await refusal("workspace.git.discard", { workspaceId, undo: ref })).toMatch(/changed since you discarded it/);
     expect(await readFile(join(dir, "b.txt"), "utf8")).toBe("newer work\n");
@@ -270,7 +276,7 @@ describe("J-WS-git-deliver: nothing unsaved is destroyed", () => {
     await rm(join(dir, "a.txt"));
     await mkdir(join(dir, "a.txt"));
     await writeFile(join(dir, "a.txt", "inside"), "only copy\n");
-    expect(await refusal("workspace.git.discard", { workspaceId, paths: ["a.txt"] })).toMatch(/file and a folder/);
+    expect(await refusal("workspace.git.discard", { workspaceId, files: await shown(workspaceId, ["a.txt"]) })).toMatch(/file and a folder/);
     expect(await readFile(join(dir, "a.txt", "inside"), "utf8")).toBe("only copy\n");
   }, 90_000);
 
@@ -278,8 +284,8 @@ describe("J-WS-git-deliver: nothing unsaved is destroyed", () => {
     const { dir, workspaceId } = await repo();
     await writeFile(join(dir, "a.txt"), "old idea\n");
     await writeFile(join(dir, "note.txt"), "old note\n");
-    const first = await call<{ ref: string }>("workspace.git.discard", { workspaceId, paths: ["a.txt"] });
-    const second = await call<{ ref: string }>("workspace.git.discard", { workspaceId, paths: ["note.txt"] });
+    const first = await call<{ ref: string }>("workspace.git.discard", { workspaceId, files: await shown(workspaceId, ["a.txt"]) });
+    const second = await call<{ ref: string }>("workspace.git.discard", { workspaceId, files: await shown(workspaceId, ["note.txt"]) });
     await writeFile(join(dir, "a.txt"), "committed since\n");
     await gitIn(dir, ["commit", "-am", "Newer"]);
     expect(await refusal("workspace.git.discard", { workspaceId, undo: first.ref })).toMatch(/changed since/);
@@ -294,8 +300,8 @@ describe("J-WS-git-deliver: nothing unsaved is destroyed", () => {
     const { dir, workspaceId } = await repo();
     await gitIn(dir, ["mv", "a.txt", "moved.txt"]);
     await writeFile(join(dir, "a.txt"), "unrelated new file\n");
-    expect(await refusal("workspace.git.commit", { workspaceId, paths: ["moved.txt"], message: "m" })).toMatch(/choose it together/);
-    expect(await call("workspace.git.commit", { workspaceId, paths: ["moved.txt", "a.txt"], message: "m" })).toMatchObject({ ok: true });
+    expect(await refusal("workspace.git.commit", { workspaceId, files: await shown(workspaceId, ["moved.txt"]), message: "m" })).toMatch(/choose it together/);
+    expect(await call("workspace.git.commit", { workspaceId, files: await shown(workspaceId, ["moved.txt", "a.txt"]), message: "m" })).toMatchObject({ ok: true });
   }, 90_000);
 });
 
@@ -303,12 +309,12 @@ describe("J-WS-git-deliver: push and pull request", () => {
   test("pushes to the upstream, sets one for a new branch, and never forces", async () => {
     const { dir, bare, workspaceId } = await repo();
     await writeFile(join(dir, "a.txt"), "mine\n");
-    await call("workspace.git.commit", { workspaceId, paths: ["a.txt"], message: "Mine" });
-    expect(await call("workspace.git.push", { workspaceId })).toMatchObject({ ok: true, remote: "origin", branch: "main", upstreamSet: false });
+    await call("workspace.git.commit", { workspaceId, files: await shown(workspaceId, ["a.txt"]), message: "Mine" });
+    expect(await call("workspace.git.push", { workspaceId, head: await headOf(dir) })).toMatchObject({ ok: true, remote: "origin", branch: "main", upstreamSet: false });
     expect((await gitIn(bare, ["log", "-1", "--format=%s", "main"])).trim()).toBe("Mine");
 
     await gitIn(dir, ["switch", "-c", "feature/x"]);
-    expect(await call("workspace.git.push", { workspaceId })).toMatchObject({ ok: true, upstreamSet: true });
+    expect(await call("workspace.git.push", { workspaceId, head: await headOf(dir) })).toMatchObject({ ok: true, upstreamSet: true });
     expect((await status(workspaceId)).upstream).toBe("origin/feature/x");
 
     // Someone else moves the remote on.
@@ -321,8 +327,8 @@ describe("J-WS-git-deliver: push and pull request", () => {
     await gitIn(other, ["commit", "-m", "Theirs"]);
     await gitIn(other, ["push"]);
     await writeFile(join(dir, "b.txt"), "diverged\n");
-    await call("workspace.git.commit", { workspaceId, paths: ["b.txt"], message: "Diverged" });
-    const rejected = await call<{ ok: boolean; reason: string; message: string }>("workspace.git.push", { workspaceId });
+    await call("workspace.git.commit", { workspaceId, files: await shown(workspaceId, ["b.txt"]), message: "Diverged" });
+    const rejected = await call<{ ok: boolean; reason: string; message: string }>("workspace.git.push", { workspaceId, head: await headOf(dir) });
     expect(rejected.ok).toBe(false);
     expect(rejected.reason).toMatch(/Pull them first/);
     expect(rejected.message).toMatch(/rejected/);
@@ -333,7 +339,7 @@ describe("J-WS-git-deliver: push and pull request", () => {
     const { dir, workspaceId } = await repo();
     await gitIn(dir, ["switch", "-c", "topic"]);
     expect(await call("workspace.git.pullRequest", { workspaceId, title: "T" })).toMatchObject({ ok: false, reason: "Push the branch first." });
-    await call("workspace.git.push", { workspaceId });
+    await call("workspace.git.push", { workspaceId, head: await headOf(dir) });
     // Pushes go to the bare repository; the fetch URL says where it lives on GitHub.
     const bare = (await gitIn(dir, ["remote", "get-url", "origin"])).trim();
     await gitIn(dir, ["remote", "set-url", "--push", "origin", bare]);
@@ -385,8 +391,8 @@ describe("J-WS-git-deliver: only the person", () => {
     const inputs: Record<string, unknown> = {
       "workspace.git.status": { workspaceId },
       "workspace.git.diff": { workspaceId, path: "a.txt" },
-      "workspace.git.commit": { workspaceId, paths: ["a.txt"], message: "agent" },
-      "workspace.git.discard": { workspaceId, paths: ["a.txt"] },
+      "workspace.git.commit": { workspaceId, files: await shown(workspaceId, ["a.txt"]), message: "agent" },
+      "workspace.git.discard": { workspaceId, files: await shown(workspaceId, ["a.txt"]) },
       "workspace.git.push": { workspaceId },
       "workspace.git.pullRequest": { workspaceId, title: "T" },
     };
@@ -398,6 +404,230 @@ describe("J-WS-git-deliver: only the person", () => {
     }
     expect(await readFile(join(dir, "a.txt"), "utf8")).toBe("changed\n");
     expect((await gitIn(dir, ["log", "-1", "--format=%s"])).trim()).toBe("Start");
+  }, 90_000);
+});
+
+/** A local world that lets something else happen right before or after one spawned command. */
+function interleaved(when: (argv: string) => boolean, act: () => Promise<unknown>, after = false): ExecutionWorldProvider {
+  const local = localExecutionWorld();
+  let done = false;
+  return {
+    ...local,
+    process: {
+      exec: async (spec, options) => {
+        const hit = !done && when(spec.argv.join(" "));
+        if (hit) done = true;
+        if (hit && !after) await act();
+        const result = await local.process.exec(spec, options);
+        if (hit && after) await act();
+        return result;
+      },
+    },
+  };
+}
+
+const listed = async (dir: string, paths: readonly string[]) => {
+  const s = await gitStatus(localExecutionWorld(), dir);
+  if (!s.repository) throw new Error("not a repository");
+  return paths.map(path => ({ path, fingerprint: s.files.find(f => f.path === path)?.fingerprint ?? "unknown" }));
+};
+const read = (path: string) => readFile(path, "utf8").catch(() => undefined);
+const messageOf = (run: Promise<unknown>) => run.then(result => JSON.stringify(result), (error: Error) => error.message);
+
+describe("J-WS-git-deliver: what changed since it was shown is not acted on", () => {
+  const isStaging = (argv: string) => argv.includes("update-index") && argv.includes("--add") && !argv.includes("--info-only");
+
+  for (const [name, prepare] of Object.entries({
+    "an edited file": async (dir: string) => writeFile(join(dir, "a.txt"), "shown\n"),
+    "a new file": async (dir: string) => writeFile(join(dir, "n.txt"), "shown\n"),
+    "a deleted file": async (dir: string) => rm(join(dir, "a.txt")),
+  })) {
+    test(`commit refuses ${name} written again before it is staged`, async () => {
+      const { dir } = await repo();
+      await prepare(dir);
+      const path = name === "a new file" ? "n.txt" : "a.txt";
+      const files = await listed(dir, [path]);
+      const world = interleaved(isStaging, () => writeFile(join(dir, path), "later\n"));
+      expect(await messageOf(gitCommit(world, dir, files, "m"))).toContain(`'${path}' changed since you looked at it: check it again`);
+      expect((await gitIn(dir, ["log", "-1", "--format=%s"])).trim()).toBe("Start");
+      expect(await read(join(dir, path))).toBe("later\n");
+      expect((await gitIn(dir, ["diff", "--cached", "--name-only"])).trim()).toBe("");
+    }, 90_000);
+  }
+
+  test("commit holds the version shown when the file is written after staging", async () => {
+    const { dir } = await repo();
+    await writeFile(join(dir, "a.txt"), "shown\n");
+    const files = await listed(dir, ["a.txt"]);
+    const world = interleaved(isStaging, () => writeFile(join(dir, "a.txt"), "later\n"), true);
+    expect(await gitCommit(world, dir, files, "m")).toMatchObject({ ok: true });
+    expect(await gitIn(dir, ["show", "HEAD:a.txt"])).toBe("shown\n");
+    expect(await read(join(dir, "a.txt"))).toBe("later\n");
+  }, 90_000);
+
+  test("commit is taken back when the branch moved underneath it", async () => {
+    const { dir } = await repo();
+    await writeFile(join(dir, "a.txt"), "mine\n");
+    const files = await listed(dir, ["a.txt"]);
+    const world = interleaved(argv => argv.includes("commit -m"), async () => {
+      await writeFile(join(dir, "b.txt"), "theirs\n");
+      await gitIn(dir, ["commit", "-m", "Theirs", "--", "b.txt"]);
+    });
+    expect(await messageOf(gitCommit(world, dir, files, "Mine"))).toContain("The branch moved");
+    expect((await gitIn(dir, ["log", "-1", "--format=%s"])).trim()).toBe("Theirs");
+    expect(await gitIn(dir, ["show", "HEAD:b.txt"])).toBe("theirs\n");
+  }, 90_000);
+
+  test("commit keeps a hook's rewrite, and works with CRLF conversion", async () => {
+    const { dir } = await repo();
+    await writeFile(join(dir, ".git", "hooks", "pre-commit"), "#!/bin/sh\necho formatted > a.txt\ngit add a.txt\n");
+    await chmod(join(dir, ".git", "hooks", "pre-commit"), 0o755);
+    await gitIn(dir, ["config", "core.autocrlf", "true"]);
+    await writeFile(join(dir, "a.txt"), "x\r\ny\r\n");
+    expect(await gitCommit(localExecutionWorld(), dir, await listed(dir, ["a.txt"]), "m")).toMatchObject({ ok: true });
+    expect(await gitIn(dir, ["show", "HEAD:a.txt"])).toBe("formatted\n");
+    expect((await gitIn(dir, ["diff", "--cached", "--name-only"])).trim()).toBe("");
+  }, 90_000);
+
+  for (const [name, when, after] of [
+    ["before it is saved", (argv: string) => isStaging(argv), false],
+    ["after it is saved", (argv: string) => argv.includes("update-ref refs/workbench/discarded/"), true],
+  ] as const) {
+    for (const path of ["a.txt", "n.txt"]) {
+      test(`discard refuses ${path} written ${name}`, async () => {
+        const { dir } = await repo();
+        await writeFile(join(dir, path), "shown\n");
+        const files = await listed(dir, [path]);
+        const world = interleaved(when, () => writeFile(join(dir, path), "later\n"), after);
+        expect(await messageOf(gitDiscard(world, dir, files))).toContain(`'${path}' changed since you looked at it`);
+        expect(await read(join(dir, path))).toBe("later\n");
+        expect((await gitIn(dir, ["status", "--porcelain"])).trim().split("\n")).toHaveLength(1);
+      }, 90_000);
+    }
+  }
+
+  test("discard does not overwrite a file written while it restores", async () => {
+    const { dir } = await repo();
+    await writeFile(join(dir, "a.txt"), "shown\n");
+    const files = await listed(dir, ["a.txt"]);
+    const world = interleaved(argv => argv.includes("checkout-index"), () => writeFile(join(dir, "a.txt"), "later\n"));
+    const result = await gitDiscard(world, dir, files);
+    expect(result.notes?.join(" ")).toContain("a.txt");
+    expect(await read(join(dir, "a.txt"))).toBe("later\n");
+    expect(await gitIn(dir, ["show", `${result.ref}:a.txt`])).toBe("shown\n");
+  }, 90_000);
+
+  for (const [name, when, refused] of [
+    ["before the old version is moved", (argv: string) => argv.startsWith("mv "), true],
+    ["while the saved version is written", (argv: string) => argv.includes("checkout-index"), false],
+  ] as const) {
+    for (const path of ["a.txt", "n.txt"]) {
+      // A new file has nothing on disk to move: only the write can meet one.
+      if (refused && path === "n.txt") continue;
+      test(`undo leaves ${path} alone when it is written ${name}`, async () => {
+        const { dir } = await repo();
+        await writeFile(join(dir, path), "discarded\n");
+        const { ref } = await gitDiscard(localExecutionWorld(), dir, await listed(dir, [path]));
+        const world = interleaved(when, () => writeFile(join(dir, path), "later\n"));
+        const message = await messageOf(gitRestore(world, dir, ref));
+        expect(message).toContain(path);
+        expect(await read(join(dir, path))).toBe("later\n");
+        expect(await gitIn(dir, ["show", `${ref}:${path}`])).toBe("discarded\n");
+      }, 90_000);
+    }
+  }
+
+  test("push sends the commit shown, never the branch's newer tip", async () => {
+    const { dir, bare } = await repo();
+    await writeFile(join(dir, "a.txt"), "reviewed\n");
+    await gitIn(dir, ["commit", "-am", "Reviewed"]);
+    const head = await headOf(dir);
+    const newer = async () => {
+      await writeFile(join(dir, "a.txt"), "unreviewed\n");
+      await gitIn(dir, ["commit", "-am", "Unreviewed"]);
+    };
+    const during = interleaved(argv => argv.includes(" push "), newer);
+    expect(await gitPush(during, dir, head)).toMatchObject({ ok: true, sha: head });
+    expect((await gitIn(bare, ["log", "-1", "--format=%s", "main"])).trim()).toBe("Reviewed");
+    expect(await gitPush(localExecutionWorld(), dir, head)).toMatchObject({ ok: false, reason: expect.stringMatching(/changed since you looked/) });
+    expect((await gitIn(bare, ["log", "-1", "--format=%s", "main"])).trim()).toBe("Reviewed");
+  }, 90_000);
+
+  test("the fingerprint follows the committed content, a link's target and the diff shown", async () => {
+    const { dir } = await repo();
+    await writeFile(join(dir, "a.txt"), "staged\n");
+    await gitIn(dir, ["add", "a.txt"]);
+    await writeFile(join(dir, "a.txt"), "working\n");
+    const [before] = await listed(dir, ["a.txt"]);
+    await gitIn(dir, ["commit", "-m", "Part"]);
+    const [after] = await listed(dir, ["a.txt"]);
+    expect(after!.fingerprint).not.toBe(before!.fingerprint);
+    expect((await gitDiff(localExecutionWorld(), dir, "a.txt")).fingerprint).toBe(after!.fingerprint);
+    await symlink("a.txt", join(dir, "link"));
+    const [link] = await listed(dir, ["link"]);
+    expect(await gitCommit(localExecutionWorld(), dir, [link!], "Link")).toMatchObject({ ok: true });
+    expect(await gitIn(dir, ["ls-files", "-s", "link"])).toStartWith("120000");
+  }, 90_000);
+
+  test("a file written while discard is refused keeps both versions", async () => {
+    const { dir } = await repo();
+    await writeFile(join(dir, "a.txt"), "shown\n");
+    const files = await listed(dir, ["a.txt"]);
+    // Changed just before the move, and a new file appears right after it.
+    const first = interleaved(argv => argv.startsWith("mv "), () => writeFile(join(dir, "a.txt"), "moved away\n"));
+    const world: ExecutionWorldProvider = {
+      ...first,
+      process: {
+        exec: async (spec, options) => {
+          const result = await first.process.exec(spec, options);
+          if (spec.argv[0] === "mv" && spec.argv.at(-2) === "a.txt") await writeFile(join(dir, "a.txt"), "newest\n");
+          return result;
+        },
+      },
+    };
+    const message = await messageOf(gitDiscard(world, dir, files));
+    const aside = /kept as '([^']+)'/.exec(message)?.[1] ?? "missing";
+    expect(await read(join(dir, "a.txt"))).toBe("newest\n");
+    expect(await read(join(dir, aside))).toBe("moved away\n");
+  }, 90_000);
+
+  test("commits a folder that became a link without following it", async () => {
+    const { dir } = await repo();
+    const outside = await temp();
+    await writeFile(join(outside, "f"), "not ours\n");
+    await mkdir(join(dir, "d"));
+    await writeFile(join(dir, "d", "f"), "ours\n");
+    await gitIn(dir, ["add", "-A"]);
+    await gitIn(dir, ["commit", "-m", "Folder"]);
+    await rm(join(dir, "d"), { recursive: true });
+    await symlink(outside, join(dir, "d"));
+    expect(await gitCommit(localExecutionWorld(), dir, await listed(dir, ["d", "d/f"]), "Link")).toMatchObject({ ok: true });
+    expect((await gitIn(dir, ["ls-tree", "-r", "HEAD", "d"])).trim()).toStartWith("120000");
+  }, 90_000);
+
+  test("a staged version under a name with a tab comes back", async () => {
+    const { dir } = await repo();
+    const path = "a\tb.txt";
+    await writeFile(join(dir, path), "staged\n");
+    await gitIn(dir, ["add", path]);
+    await writeFile(join(dir, path), "working\n");
+    const { ref } = await gitDiscard(localExecutionWorld(), dir, await listed(dir, [path]));
+    await gitRestore(localExecutionWorld(), dir, ref);
+    expect(await gitIn(dir, ["show", `:${path}`])).toBe("staged\n");
+    expect(await read(join(dir, path))).toBe("working\n");
+  }, 90_000);
+
+  test("opening the tab starts no program the repository names", async () => {
+    const { dir } = await repo();
+    const marker = join(await temp(), "ran");
+    await writeFile(join(dir, ".git", "monitor.sh"), `#!/bin/sh\necho x >> ${marker}\n`);
+    await chmod(join(dir, ".git", "monitor.sh"), 0o755);
+    await gitIn(dir, ["config", "core.fsmonitor", ".git/monitor.sh"]);
+    await writeFile(join(dir, "n.txt"), "n\n");
+    await rm(marker, { force: true });
+    await listed(dir, ["n.txt"]);
+    await gitDiff(localExecutionWorld(), dir, "n.txt");
+    expect(existsSync(marker)).toBe(false);
   }, 90_000);
 });
 

@@ -1074,7 +1074,7 @@ settlement, variants). Capabilities are bound explicitly in `domain/index.ts` an
 
 - **Actor**: User (operator).
 - **Preconditions/affordance**: A workspace is selected in a local, sandboxed, WSL or SSH world; a Task bound to a checkout works on that checkout. Capabilities: `workspace.git.status, workspace.git.diff, workspace.git.commit, workspace.git.discard, workspace.git.push, workspace.git.pullRequest`.
-- **Settlement**: A commit holds exactly the chosen paths; hooks run; discarded work is saved under a private ref and can be restored; a push never forces; a sandboxed repository is never read by host Git and is published to a confirmed destination; agent runs are refused.
+- **Settlement**: A commit, discard or push acts only on the file versions and commit the operator was shown and is refused when they changed; a commit holds exactly the chosen paths; hooks run; discarded work is saved under a private ref and can be restored; a push never forces; a sandboxed repository is never read by host Git and is published to a confirmed destination and commit; undo never overwrites a newer file; LFS contents left to upload are reported; agent runs are refused.
 - **Executable evidence**: `test/J-WS-git-deliver.test.ts`, `test/J-WS-git-sandbox.test.ts` (real bubblewrap, `COGNATE_BWRAP_TESTS=1`), `test/E2E-ws-git.test.ts`.
 
 ### J-PLG-install (`j_plg_install`)

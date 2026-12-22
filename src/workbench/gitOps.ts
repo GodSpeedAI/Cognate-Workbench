@@ -43,7 +43,9 @@ export async function runGit(
   const out = clip(result.stdout);
   const err = clip(result.stderr);
   if (result.timedOut) throw new Error(`git ${args[0] ?? ""} timed out in ${cwd}`);
-  return { ok: result.exitCode === 0, exitCode: result.exitCode, stdout: out.text, stderr: err.text, truncated: out.truncated || err.truncated };
+  // A wrapped world (the sandbox) may have cut the output before it got here.
+  const cut = (result as { readonly truncated?: boolean }).truncated === true;
+  return { ok: result.exitCode === 0, exitCode: result.exitCode, stdout: out.text, stderr: err.text, truncated: cut || out.truncated || err.truncated };
 }
 
 /** Fail on a Git command that must succeed, with the first meaningful stderr line as the reason. */

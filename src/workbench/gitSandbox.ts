@@ -10,7 +10,7 @@ const OUTPUT_CAP = 768 * 1024;
 /** The sandbox's own /tmp, new for every command. */
 const IGNORES = "/tmp/person-ignore";
 // A fixed script: the command arrives as positional arguments, never as script text.
-const BOUNDED = `printf %s "$1" > ${IGNORES}; shift; "$@" | head -c ${OUTPUT_CAP}; status=\${PIPESTATUS[0]}; [ "$status" = 141 ] && status=0; exit "$status"`;
+const BOUNDED = `printf %s "$1" > ${IGNORES}; shift; "$@" | head -c ${OUTPUT_CAP + 1}; status=\${PIPESTATUS[0]}; [ "$status" = 141 ] && status=0; exit "$status"`;
 
 export interface Identity { readonly name: string; readonly email: string }
 
@@ -34,10 +34,12 @@ export function sandboxedGitProvider(provider: ExecutionWorldProvider, identity:
     metadata: provider.metadata,
     fileSystem: provider.fileSystem,
     process: {
-      exec: (spec, options) => {
+      exec: async (spec, options) => {
         const { env, ...rest } = spec;
         const variables = Object.entries({ ...env, ...fixed }).map(([key, value]) => `${key}=${value}`);
-        return provider.process.exec({ ...rest, argv: ["/usr/bin/bash", "-c", BOUNDED, "bounded", ignores, "/usr/bin/env", ...variables, ...spec.argv] }, options);
+        const result = await provider.process.exec({ ...rest, argv: ["/usr/bin/bash", "-c", BOUNDED, "bounded", ignores, "/usr/bin/env", ...variables, ...spec.argv] }, options);
+        // The byte over the cap says the output was cut: whoever reads it must know.
+        return Buffer.byteLength(result.stdout) > OUTPUT_CAP ? { ...result, truncated: true } : result;
       },
     },
     dispose: () => provider.dispose(),

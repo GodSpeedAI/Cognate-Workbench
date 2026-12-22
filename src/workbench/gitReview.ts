@@ -1,7 +1,10 @@
 // Git reads and acts behind the Changes tab (`capabilities/workspaceGit.ts`), built on gitOps'
 // single spawner. Every path the caller names is checked against what `git status` reports inside
 // the directory, so a path cannot leave it (through `..`, a symlinked folder or an option).
+// Every act names what the person was shown (a file's fingerprint, the branch's commit) and is
+// refused when that is no longer what is there.
 import type { ExecutionWorldProvider } from "@godspeedai/cognate-execution";
+import { createHash } from "node:crypto";
 import { posix } from "node:path";
 import { SANDBOX_KIND } from "./gitSandbox.ts";
 import { mustGit, runGit, type GitOutput } from "./gitOps.ts";
@@ -17,7 +20,8 @@ export interface ChangedFile {
   readonly additions: number;
   readonly deletions: number;
   readonly binary: boolean;
-  /** Changes when the file's content does: what "Reviewed" is tied to. */
+  /** Changes when the committed or the working content does: what "Reviewed" and every act on
+   *  the file are tied to. */
   readonly fingerprint: string;
   /** A folder holding its own repository (or a submodule): shown, never discarded. */
   readonly folder?: boolean;
@@ -28,6 +32,8 @@ export type GitStatus =
   | {
       readonly repository: true;
       readonly branch: string;
+      /** The commit of the branch, "" before the first one: what Push sends. */
+      readonly head: string;
       readonly upstream?: string;
       readonly ahead: number;
       readonly behind: number;
@@ -42,7 +48,7 @@ const MAX_STATUS_BYTES = 4 * 1024 * 1024;
 
 const BASE_ENV: Readonly<Record<string, string>> = { GIT_TERMINAL_PROMPT: "0", GIT_EDITOR: "true", LC_ALL: "C" };
 /** Reads run by themselves (opening a tab), so they must not start programs a repository names. */
-const READ_CONFIG = ["-c", "core.fsmonitor=false", "-c", "core.quotepath=false", "--no-optional-locks", "--literal-pathspecs"];
+const READ_CONFIG = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.quotepath=false", "--no-optional-locks", "--literal-pathspecs"];
 const DIFF_FLAGS = ["--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/"];
 
 interface RunOptions { readonly limitBytes?: number; readonly timeoutMs?: number; readonly env?: Readonly<Record<string, string>> }
@@ -80,6 +86,16 @@ async function openRepository(provider: ExecutionWorldProvider, directory: strin
   const base = head.ok ? "HEAD" : mustGit(await git(["hash-object", "-t", "tree", "/dev/null"]), "reading the repository").stdout.trim();
   return { git, prefix, base, born: head.ok, gitDir };
 }
+
+/** A command whose whole output is needed: a failed or cut one stops the act. */
+function complete(output: GitOutput, what: string): GitOutput {
+  mustGit(output, what);
+  if (output.truncated) throw new Error(`${what}: there is too much to read at once; choose fewer files`);
+  return output;
+}
+
+const batches = <T>(items: readonly T[], size = 200): T[][] =>
+  Array.from({ length: Math.ceil(items.length / size) }, (_, index) => items.slice(index * size, (index + 1) * size));
 
 async function repository(provider: ExecutionWorldProvider, directory: string): Promise<Repository> {
   const opened = await openRepository(provider, directory);
@@ -126,7 +142,9 @@ async function scan(repo: Repository): Promise<Scan & { readonly truncated: bool
   const output = mustGit(await repo.git([
     ...READ_CONFIG, "status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all", "--renames", "--", ".",
   ], { limitBytes: MAX_STATUS_BYTES }), "reading the status");
-  return { ...parseStatus(output.stdout, repo.prefix), truncated: output.truncated };
+  // A cut list ends in half a record.
+  const text = output.truncated ? output.stdout.slice(0, output.stdout.lastIndexOf("\0") + 1) : output.stdout;
+  return { ...parseStatus(text, repo.prefix), truncated: output.truncated };
 }
 
 /** +/- per tracked path against HEAD. */
@@ -180,11 +198,72 @@ async function statMany(provider: ExecutionWorldProvider, directory: string, pat
 async function withIndex<T>(provider: ExecutionWorldProvider, directory: string, repo: Repository, use: (git: Git) => Promise<T>): Promise<T> {
   const env = { GIT_INDEX_FILE: `${repo.gitDir}/workbench-index-${Math.random().toString(36).slice(2, 10)}` };
   try {
-    return await use((args, options = {}) => repo.git(args, { ...options, env }));
+    return await use((args, options = {}) => repo.git(args, { ...options, env: { ...options.env, ...env } }));
   } finally {
     await provider.process.exec({ argv: ["rm", "-f", "--", env.GIT_INDEX_FILE], cwd: directory, timeoutMs: 10_000 }).catch(() => undefined);
   }
 }
+
+/** path -> "mode sha". */
+type Versions = ReadonlyMap<string, string>;
+interface Staged { readonly head: Versions; readonly work: Versions }
+
+/** `ls-files -s` or `ls-tree` records, the name being everything after the first tab. */
+function parseVersions(text: string, into: Map<string, string>): void {
+  for (const record of text.split("\0")) {
+    const tab = record.indexOf("\t");
+    if (tab < 0) continue;
+    const fields = record.slice(0, tab).split(" ");
+    // `ls-tree` puts the object's type before its name; `ls-files` puts the stage after.
+    into.set(record.slice(tab + 1), `${fields[0]} ${fields[1] === "blob" || fields[1] === "commit" ? fields[2] : fields[1]}`);
+  }
+}
+
+async function indexVersions(git: Git, paths: readonly string[]): Promise<Map<string, string>> {
+  const versions = new Map<string, string>();
+  for (const batch of batches(paths)) {
+    parseVersions(complete(await git([...READ_CONFIG, "ls-files", "-s", "-z", "--", ...batch], { limitBytes: MAX_STATUS_BYTES }), "reading the files").stdout, versions);
+  }
+  return versions;
+}
+
+/** Stage the working content of `paths` over the last commit, in the index `git` points at: the
+ *  one way a version is read, so what is shown, committed and saved compare exactly (filters and
+ *  line endings applied, links not followed). Without `store` no object is written. */
+async function stage(git: Git, base: string, paths: readonly string[], store: boolean): Promise<Staged> {
+  const names = paths.map(path => path.replace(/\/$/, ""));
+  mustGit(await git([...READ_CONFIG, "read-tree", base]), "reading the last commit");
+  const head = await indexVersions(git, names);
+  const unreadable: string[] = [];
+  const add = (batch: readonly string[]) => git([...READ_CONFIG, "update-index", "--add", "--remove", "--replace", ...(store ? [] : ["--info-only"]), "--", ...batch], { timeoutMs: 300_000 });
+  for (const batch of batches(names)) {
+    if ((await add(batch)).ok) continue;
+    // One at a time: a nested repository with no commit, say, must not hide the others.
+    for (const path of batch) {
+      let output = await add([path]);
+      // A folder replaced by a link: what was in it is gone, and the link is not followed.
+      if (!output.ok && output.stderr.includes("beyond a symbolic link")) output = await git([...READ_CONFIG, "update-index", "--force-remove", "--", path]);
+      if (output.ok) continue;
+      if (store) mustGit(output, "reading the files");
+      unreadable.push(path);
+    }
+  }
+  const work = await indexVersions(git, names);
+  for (const path of unreadable) work.set(path, "unreadable");
+  return { head, work };
+}
+
+/** What identifies the version of an entry the person was shown. */
+function fingerprintOf(entry: Entry, staged: Staged): string {
+  const paths = [...(entry.orig ? [entry.orig] : []), entry.path].map(path => path.replace(/\/$/, ""));
+  const versions = paths.map(path => [staged.head.get(path) ?? "-", staged.work.get(path) ?? "-"]);
+  return createHash("sha256").update(JSON.stringify(versions)).digest("hex").slice(0, 32);
+}
+
+const observe = (provider: ExecutionWorldProvider, directory: string, repo: Repository, entries: readonly Entry[]): Promise<Staged> =>
+  withIndex(provider, directory, repo, git => stage(git, repo.base, bothSides(entries), false));
+
+const changedSince = (path: string) => new Error(`'${path}' changed since you looked at it: check it again`);
 
 export async function gitStatus(provider: ExecutionWorldProvider, directory: string): Promise<GitStatus> {
   const repo = await openRepository(provider, directory);
@@ -192,31 +271,22 @@ export async function gitStatus(provider: ExecutionWorldProvider, directory: str
   const { entries, headers, truncated } = await scan(repo);
   const listed = entries.slice(0, MAX_FILES);
   const counts = await numstat(repo);
-
-  const stats = await statMany(provider, directory, listed.map(entry => entry.folder ? "." : entry.path));
-  const present = listed.filter((entry, index) => !entry.folder && stats[index]?.kind === "file");
-  const hashes = new Map<string, string>();
-  for (let start = 0; start < present.length; start += 200) {
-    const batch = present.slice(start, start + 200);
-    const output = await repo.git(["hash-object", "--no-filters", "--", ...batch.map(entry => entry.path)], { limitBytes: 64 * 1024 });
-    if (output.ok) output.stdout.trim().split("\n").forEach((hash, index) => hashes.set(batch[index]!.path, hash));
-  }
+  const staged = await observe(provider, directory, repo, listed);
 
   // Untracked files are counted by one diff against a scratch index that only intends to add them.
   const untracked = listed.filter(entry => entry.state === "untracked" && !entry.folder).map(entry => entry.path);
   if (untracked.length) {
     await withIndex(provider, directory, repo, async git => {
-      for (let start = 0; start < untracked.length; start += 200) {
-        await git(["--literal-pathspecs", "add", "--intent-to-add", "--force", "--", ...untracked.slice(start, start + 200)]);
+      for (const batch of batches(untracked)) {
+        await git([...READ_CONFIG, "add", "--intent-to-add", "--force", "--", ...batch]);
       }
       const output = await git([...READ_CONFIG, "diff", ...DIFF_FLAGS, "--numstat", "-z", "--no-renames", "--relative"], { limitBytes: MAX_STATUS_BYTES });
       for (const [path, count] of parseNumstat(output.stdout)) counts.set(path, count);
     });
   }
 
-  const files: ChangedFile[] = listed.map((entry, index) => {
+  const files: ChangedFile[] = listed.map(entry => {
     const count = counts.get(entry.path);
-    const stat = entry.folder ? undefined : stats[index];
     return {
       path: entry.path,
       ...(entry.orig ? { orig: entry.orig } : {}),
@@ -224,18 +294,20 @@ export async function gitStatus(provider: ExecutionWorldProvider, directory: str
       additions: count?.additions ?? 0,
       deletions: count?.deletions ?? 0,
       binary: count?.binary ?? false,
-      fingerprint: `${entry.state}:${hashes.get(entry.path) ?? (stat ? `${stat.kind}:${stat.size}` : "gone")}`,
+      fingerprint: fingerprintOf(entry, staged),
       ...(entry.folder ? { folder: true } : {}),
     };
   });
 
   const head = headers.get("branch.head") ?? "";
+  const oid = headers.get("branch.oid") ?? "";
   const [ahead = "+0", behind = "-0"] = (headers.get("branch.ab") ?? "").split(" ").filter(Boolean);
   const upstream = headers.get("branch.upstream");
   const subject = repo.born ? await repo.git(["log", "-1", "--no-show-signature", "--format=%s"], { limitBytes: 4096 }) : undefined;
   return {
     repository: true,
     branch: head === "(detached)" ? "" : head,
+    head: oid === "(initial)" ? "" : oid,
     ...(upstream ? { upstream } : {}),
     ahead: Math.abs(Number(ahead)) || 0,
     behind: Math.abs(Number(behind)) || 0,
@@ -268,6 +340,23 @@ async function chosen(repo: Repository, paths: unknown): Promise<readonly Entry[
   });
 }
 
+/** The chosen entries, and the version of each that the person was shown. */
+async function chosenAsShown(repo: Repository, files: unknown): Promise<{ readonly entries: readonly Entry[]; readonly shown: ReadonlyMap<string, string> }> {
+  if (!Array.isArray(files) || files.length === 0) throw new Error("choose at least one file");
+  const shown = new Map<string, string>();
+  for (const item of files as readonly ({ readonly path?: unknown; readonly fingerprint?: unknown } | null)[]) {
+    const path = checkPath(item?.path);
+    if (typeof item!.fingerprint !== "string") throw changedSince(path);
+    shown.set(path, item!.fingerprint);
+  }
+  return { entries: await chosen(repo, [...shown.keys()]), shown };
+}
+
+function refuseUnshown(entries: readonly Entry[], shown: ReadonlyMap<string, string>, staged: Staged): void {
+  const other = entries.find(entry => fingerprintOf(entry, staged) !== shown.get(entry.path));
+  if (other) throw changedSince(other.path);
+}
+
 /** A rename's old name may since have been taken by another file, which was not chosen. */
 async function refuseReusedNames(repo: Repository, entries: readonly Entry[]): Promise<void> {
   const chosenPaths = new Set(entries.map(entry => entry.path));
@@ -289,65 +378,81 @@ async function refuseSwaps(provider: ExecutionWorldProvider, directory: string, 
 
 const bothSides = (entries: readonly Entry[]): string[] => [...new Set(entries.flatMap(entry => entry.orig ? [entry.orig, entry.path] : [entry.path]))];
 
-export async function gitDiff(provider: ExecutionWorldProvider, directory: string, path: unknown): Promise<{ readonly path: string; readonly patch: string; readonly truncated: boolean; readonly binary: boolean }> {
+export async function gitDiff(provider: ExecutionWorldProvider, directory: string, path: unknown): Promise<{ readonly path: string; readonly fingerprint: string; readonly patch: string; readonly truncated: boolean; readonly binary: boolean }> {
   const repo = await repository(provider, directory);
   const [entry] = await chosen(repo, [path]);
   const file = entry!;
-  if (file.folder) return { path: file.path, patch: "", truncated: false, binary: false };
+  const version = async () => fingerprintOf(file, await observe(provider, directory, repo, [file]));
+  const before = await version();
+  if (file.folder) return { path: file.path, fingerprint: before, patch: "", truncated: false, binary: false };
   const args = file.state === "untracked"
     ? [...READ_CONFIG, "diff", ...DIFF_FLAGS, "--no-index", "--", "/dev/null", file.path]
     : [...READ_CONFIG, "diff", ...DIFF_FLAGS, "-M", "--relative", repo.base, "--", ...bothSides([file])];
   const output = await repo.git(args, { limitBytes: MAX_PATCH_BYTES });
   // `--no-index` exits 1 when the files differ, which is the point.
   if (!output.ok && !(file.state === "untracked" && output.exitCode === 1)) throw new Error(`reading the diff: ${firstLine(output)}`);
-  return { path: file.path, patch: output.stdout, truncated: output.truncated, binary: /^(Binary files |GIT binary patch)/m.test(output.stdout) };
+  // A file written while it was read has no version to name: "" matches none.
+  const fingerprint = await version() === before ? before : "";
+  return { path: file.path, fingerprint, patch: output.stdout, truncated: output.truncated, binary: /^(Binary files |GIT binary patch)/m.test(output.stdout) };
 }
 
 export type CommitResult =
-  | { readonly ok: true; readonly commit: string; readonly subject: string; readonly output: string; readonly unsigned?: boolean }
+  | { readonly ok: true; readonly commit: string; readonly subject: string; readonly output: string; readonly unsigned?: boolean; readonly notes?: readonly string[] }
   | { readonly ok: false; readonly reason: string; readonly output: string };
 
-/** Commit the working content of exactly the chosen paths (`git commit -- paths`), leaving
- *  whatever else is staged where it is. Hooks run. */
+/** Commit the working content of exactly the chosen files, leaving whatever else is staged where
+ *  it is. The commit is built in its own index, which is checked against what was shown before Git
+ *  (and its hooks) sees it, so a later write cannot slip in. Hooks run and may rewrite it. */
 export async function gitCommit(
   provider: ExecutionWorldProvider,
   directory: string,
-  paths: unknown,
+  files: unknown,
   message: unknown,
   /** Set where no signing key can be reached: the commit is made unsigned, and says so if one was asked for. */
   sandbox?: { readonly signingWanted: boolean },
 ): Promise<CommitResult> {
   if (typeof message !== "string" || !message.trim()) throw new Error("write a commit message");
   const repo = await repository(provider, directory);
-  const entries = await chosen(repo, paths);
+  const { entries, shown } = await chosenAsShown(repo, files);
   await refuseReusedNames(repo, entries);
   const conflicted = entries.find(entry => entry.state === "conflicted");
   if (conflicted) throw new Error(`'${conflicted.path}' has an unresolved conflict: resolve it first`);
-  // A path-limited commit needs new files known to the index; undone if the commit does not happen.
-  const added = entries.filter(entry => entry.state === "untracked").map(entry => entry.path);
-  if (added.length) mustGit(await repo.git(["--literal-pathspecs", "add", "--", ...added]), "adding the new files");
-  const unstage = async () => {
-    if (added.length) await repo.git(["--literal-pathspecs", "rm", "--cached", "--force", "--quiet", "-r", "--", ...added]);
-  };
-  let output: GitOutput;
-  try {
-    output = await repo.git([...(sandbox ? ["-c", "commit.gpgsign=false"] : []), "--literal-pathspecs", "commit", "-m", message, "--", ...bothSides(entries)], { timeoutMs: 600_000, limitBytes: 64 * 1024 });
-  } catch (error) {
-    await unstage();
-    throw error;
+  // A commit from another index would drop the rest of a merge.
+  for (const [ref, what] of [["MERGE_HEAD", "merge"], ["CHERRY_PICK_HEAD", "cherry-pick"]] as const) {
+    if ((await repo.git(["rev-parse", "--verify", "--quiet", ref])).ok) {
+      return { ok: false, reason: `A ${what} is in progress: finish it in the terminal, then commit here.`, output: "" };
+    }
   }
+  const expected = repo.born ? mustGit(await repo.git(["rev-parse", "--verify", "HEAD"]), "reading HEAD").stdout.trim() : "";
+  const output = await withIndex(provider, directory, repo, async git => {
+    refuseUnshown(entries, shown, await stage(git, expected || repo.base, bothSides(entries), true));
+    return git([...(sandbox ? ["-c", "commit.gpgsign=false"] : []), "commit", "-m", message], { timeoutMs: 600_000, limitBytes: 64 * 1024 });
+  });
   if (!output.ok) {
-    await unstage();
-    const merging = /partial commit during a (merge|cherry-pick|rebase)/i.exec(output.stderr);
-    return {
-      ok: false,
-      reason: merging ? `A ${merging[1]!.toLowerCase()} is in progress: finish it in the terminal, then commit here.` : "Git did not make the commit. A repository hook or setting refused it; its output is below.",
-      output: said(output),
-    };
+    return { ok: false, reason: "Git did not make the commit. A repository hook or setting refused it; its output is below.", output: said(output) };
+  }
+  // Git names the commit it made; a hook may have moved HEAD on since.
+  const made = /^\[[^\n]*? ([0-9a-f]{4,64})\] /m.exec(output.stdout)?.[1] ?? "HEAD";
+  const [commit = "", parent = ""] = mustGit(await repo.git(["rev-list", "--parents", "-n", "1", made]), "reading the commit").stdout.trim().split(" ");
+  if (parent !== expected) {
+    // The branch moved between reading it and committing: this tree would undo what arrived.
+    // The update names our commit as the old value, so nothing newer is ever removed.
+    mustGit(await repo.git(parent ? ["update-ref", "HEAD", parent, commit] : ["update-ref", "-d", "HEAD", commit]), "taking the commit back");
+    throw new Error("The branch moved while committing, so nothing was committed: check the changes again");
+  }
+  const notes: string[] = [];
+  // The person's index follows what was committed (hooks may have added files).
+  const names = complete(await repo.git(["diff-tree", "-r", "-z", "--root", "--no-commit-id", "--name-only", "--no-renames", commit], { limitBytes: MAX_STATUS_BYTES }), "reading the commit").stdout.split("\0").filter(Boolean);
+  const done = [...new Set([...bothSides(entries), ...names.map(name => posix.relative(`/${repo.prefix}`, `/${name}`))])];
+  for (const batch of batches(done)) {
+    if (!(await repo.git(["--literal-pathspecs", "reset", "--quiet", commit, "--", ...batch])).ok) {
+      notes.push("The commit was made, but the staged list could not be updated.");
+      break;
+    }
   }
   const unsigned = sandbox !== undefined && (sandbox.signingWanted || (await repo.git(["config", "--bool", "--get", "commit.gpgsign"])).stdout.trim() === "true");
-  const commit = mustGit(await repo.git(["log", "-1", "--no-show-signature", "--format=%h%n%s"]), "reading the commit").stdout.split("\n");
-  return { ok: true, commit: commit[0] ?? "", subject: commit[1] ?? "", output: said(output), ...(unsigned ? { unsigned } : {}) };
+  const [short = "", subject = ""] = mustGit(await repo.git(["log", "-1", "--no-show-signature", "--format=%h%n%s", commit]), "reading the commit").stdout.split("\n");
+  return { ok: true, commit: short, subject, output: said(output), ...(unsigned ? { unsigned } : {}), ...(notes.length ? { notes } : {}) };
 }
 
 // Discarded work is kept as a commit under a private ref, shaped like a stash: its tree is the
@@ -355,72 +460,153 @@ export async function gitCommit(
 const DISCARDED = "refs/workbench/discarded/";
 const SNAPSHOT_IDENTITY = ["-c", "user.name=Workbench", "-c", "user.email=workbench@localhost", "-c", "commit.gpgsign=false"];
 
-async function snapshot(provider: ExecutionWorldProvider, directory: string, repo: Repository, entries: readonly Entry[]): Promise<string> {
+interface Snapshot {
+  readonly ref: string;
+  /** What the saved copy holds for each path, and what was staged for it. */
+  readonly work: Versions;
+  readonly index: Versions;
+}
+
+async function snapshot(provider: ExecutionWorldProvider, directory: string, repo: Repository, entries: readonly Entry[], shown: ReadonlyMap<string, string>): Promise<Snapshot> {
   const paths = bothSides(entries);
   const stamp = `${new Date().toISOString().replace(/[-:.]/g, "")}-${Math.random().toString(36).slice(2, 6)}`;
-  const env = { GIT_INDEX_FILE: `${repo.gitDir}/workbench-discard-${stamp}` };
-  const temp: Git = (args, options = {}) => repo.git(args, { ...options, env });
-  const must = async (output: Promise<GitOutput>) => mustGit(await output, "saving what would be discarded").stdout.trim();
+  const must = async (output: Promise<GitOutput>) => complete(await output, "saving what would be discarded").stdout.trim();
   const commit = async (tree: string, parents: readonly string[], message: string) =>
     must(repo.git([...SNAPSHOT_IDENTITY, "commit-tree", tree, ...parents.flatMap(parent => ["-p", parent]), "-m", message]));
-  try {
-    await must(temp(["read-tree", repo.base]));
-    const staged = new Map<string, string>();
-    for (const record of (await must(repo.git(["--literal-pathspecs", "ls-files", "-s", "-z", "--full-name", "--", ...paths]))).split("\0")) {
-      const [meta, full] = record.split("\t");
-      if (!meta || full === undefined) continue;
-      const [mode, sha] = meta.split(" ");
-      staged.set(full, `${mode},${sha},${full}`);
-    }
+  const head = repo.born ? [await must(repo.git(["rev-parse", "HEAD"]))] : [];
+  const staged = await indexVersions(repo.git, paths);
+  const index = await withIndex(provider, directory, repo, async git => {
+    mustGit(await git(["read-tree", repo.base]), "saving what would be discarded");
+    const full = new Map<string, string>();
+    for (const [path, version] of staged) full.set(path, `${version.replace(" ", ",")},${repo.prefix}${path}`);
     for (const path of paths) {
-      const info = staged.get(repo.prefix + path);
-      await must(temp(info ? ["update-index", "--add", "--cacheinfo", info] : ["update-index", "--force-remove", "--", path]));
+      const info = full.get(path);
+      await must(git(info ? ["update-index", "--add", "--cacheinfo", info] : ["update-index", "--force-remove", "--", path]));
     }
-    const head = repo.born ? [await must(repo.git(["rev-parse", "HEAD"]))] : [];
-    const index = await commit(await must(temp(["write-tree"])), head, "Staged changes discarded in Workbench");
-    for (const path of paths) {
-      const added = await temp(["--literal-pathspecs", "add", "-A", "-f", "--", path]);
-      // Only "there is no such file" is expected (added then deleted); anything else must stop the
-      // discard before it removes what could not be saved.
-      if (!added.ok && !/did not match any files/.test(added.stderr)) mustGit(added, "saving what would be discarded");
-      if (!added.ok) await must(temp(["update-index", "--force-remove", "--", path]));
-    }
-    const work = await commit(await must(temp(["write-tree"])), [...head, index], `Discarded in Workbench: ${paths.join(", ").slice(0, 200)}`);
+    return commit(await must(git(["write-tree"])), head, "Staged changes discarded in Workbench");
+  });
+  return withIndex(provider, directory, repo, async git => {
+    const saved = await stage(git, repo.base, paths, true);
+    // The saved copy must be the version the person asked to discard.
+    refuseUnshown(entries, shown, saved);
+    const work = await commit(await must(git(["write-tree"])), [...head, index], `Discarded in Workbench: ${paths.join(", ").slice(0, 200)}`);
     const ref = `${DISCARDED}${stamp}`;
     await must(repo.git(["update-ref", ref, work, ""]));
-    return ref;
-  } finally {
-    await provider.process.exec({ argv: ["rm", "-f", "--", env.GIT_INDEX_FILE], cwd: directory, timeoutMs: 10_000 }).catch(() => undefined);
+    return { ref, work: saved.work, index: staged };
+  });
+}
+
+/** Whether what was moved to `aside` is the version `expected` of `path`. */
+async function holds(provider: ExecutionWorldProvider, directory: string, repo: Repository, aside: string, path: string, expected: string | undefined): Promise<boolean> {
+  if (!expected) return false;
+  const [mode, sha] = expected.split(" ");
+  const run = (argv: readonly string[]) => provider.process.exec({ argv: [...argv], cwd: directory, timeoutMs: 30_000 });
+  const link = (await run(["test", "-L", aside])).exitCode === 0;
+  if (link || mode === "120000") {
+    if (!link || mode !== "120000") return false;
+    const target = await run(["readlink", "--", aside]);
+    return target.exitCode === 0 && target.stdout.replace(/\n$/, "") === (await repo.git(["cat-file", "blob", sha!])).stdout;
+  }
+  for (const how of [[`--path=${path}`], ["--no-filters"]]) {
+    const output = await repo.git(["-c", "core.hooksPath=/dev/null", "hash-object", ...how, "--", aside]);
+    if (output.ok && output.stdout.trim() === sha) return true;
+  }
+  return false;
+}
+
+/** Put other content where `paths` are without ever destroying bytes that are not saved. Each file
+ *  is first moved aside (one rename) and compared with the saved version `expected`; when all
+ *  match, `write` puts the new content in, creating files only where none is. Otherwise every
+ *  file goes back and nothing is changed.
+ *  What remains open: a program that already holds a file open can still write into the moved
+ *  file between its comparison and its removal. */
+async function replace<T>(
+  provider: ExecutionWorldProvider,
+  directory: string,
+  repo: Repository,
+  paths: readonly string[],
+  expected: Versions,
+  refusal: (path: string) => Error,
+  write: () => Promise<T>,
+): Promise<T> {
+  const run = async (argv: readonly string[]) => (await provider.process.exec({ argv: [...argv], cwd: directory, timeoutMs: 30_000 })).exitCode === 0;
+  const exists = async (path: string) => await run(["test", "-e", path]) || await run(["test", "-L", path]);
+  const tag = `.workbench-aside-${Math.random().toString(36).slice(2, 8)}`;
+  const moved: [path: string, aside: string][] = [];
+  try {
+    for (const path of paths) {
+      if (!await exists(path)) {
+        if (expected.has(path)) throw refusal(path);
+        continue;
+      }
+      const aside = `${path}${tag}`;
+      if (!await run(["mv", "--", path, aside])) throw refusal(path);
+      moved.push([path, aside]);
+      if (!await holds(provider, directory, repo, aside, path, expected.get(path))) throw refusal(path);
+    }
+    const result = await write();
+    // Each moved file equals its saved copy.
+    for (const [, aside] of moved) await run(["rm", "-f", "--", aside]);
+    return result;
+  } catch (error) {
+    // Back where it was, unless something new is there: then both are kept and named.
+    const kept: string[] = [];
+    for (const [path, aside] of moved) {
+      if (!await exists(path)) await run(["mv", "-n", "--", aside, path]);
+      if (await exists(aside)) kept.push(`The earlier '${path}' is kept as '${aside}'.`);
+    }
+    if (!kept.length) throw error;
+    throw new Error([(error as Error).message, ...kept].join(" "));
   }
 }
 
-/** Restore the chosen paths to HEAD, after saving them under a ref that `gitRestore` takes back. */
-export async function gitDiscard(provider: ExecutionWorldProvider, directory: string, paths: unknown): Promise<{ readonly ref: string; readonly paths: readonly string[] }> {
+/** Create the files from the index `git` points at, only where nothing is. */
+async function createFiles(git: Git, paths: readonly string[]): Promise<string[]> {
+  const notes: string[] = [];
+  for (const batch of batches(paths)) {
+    const output = await git(["--literal-pathspecs", "checkout-index", "--", ...batch], { timeoutMs: 300_000 });
+    if (output.ok) continue;
+    const taken = batch.filter(path => output.stderr.includes(`${path} already exists`));
+    if (!taken.length) mustGit(output, "writing the files");
+    notes.push(...taken.map(path => `'${path}' was written again meanwhile and was left as it is.`));
+  }
+  return notes;
+}
+
+export interface Discarded { readonly ref: string; readonly paths: readonly string[]; readonly notes?: readonly string[] }
+
+/** Restore the chosen files to HEAD, after saving them under a ref that `gitRestore` takes back. */
+export async function gitDiscard(provider: ExecutionWorldProvider, directory: string, files: unknown): Promise<Discarded> {
   const repo = await repository(provider, directory);
-  const entries = await chosen(repo, paths);
+  const { entries, shown } = await chosenAsShown(repo, files);
   for (const entry of entries) {
     if (entry.state === "conflicted") throw new Error(`'${entry.path}' has an unresolved conflict: resolve it instead of discarding it`);
     if (entry.folder) throw new Error(`'${entry.path}' holds its own repository: discard inside it`);
   }
   await refuseReusedNames(repo, entries);
   await refuseSwaps(provider, directory, bothSides(entries));
-  const ref = await snapshot(provider, directory, repo, entries);
+  const saved = await snapshot(provider, directory, repo, entries, shown);
   const all = bothSides(entries);
   const tracked = new Set(repo.born
-    ? mustGit(await repo.git(["--literal-pathspecs", "ls-tree", "-r", "-z", "--name-only", "HEAD", "--", ...all]), "reading HEAD").stdout.split("\0").filter(Boolean)
+    ? complete(await repo.git(["--literal-pathspecs", "ls-tree", "-r", "-z", "--name-only", "HEAD", "--", ...all], { limitBytes: MAX_STATUS_BYTES }), "reading HEAD").stdout.split("\0").filter(Boolean)
     : []);
   const restore = all.filter(path => tracked.has(path));
   const remove = all.filter(path => !tracked.has(path));
-  if (remove.length) {
-    mustGit(await repo.git(["--literal-pathspecs", "rm", "--cached", "--force", "--quiet", "-r", "--ignore-unmatch", "--", ...remove]), "discarding");
-    mustGit(await repo.git(["--literal-pathspecs", "clean", "-f", "-x", "--quiet", "--", ...remove]), "discarding");
-  }
-  if (restore.length) mustGit(await repo.git(["--literal-pathspecs", "restore", "--source=HEAD", "--staged", "--worktree", "--", ...restore]), "discarding");
-  return { ref, paths: entries.map(entry => entry.path) };
+  const notes = await replace(provider, directory, repo, all, saved.work, changedSince, async () => {
+    // Staged again meanwhile? (A `git add` between this look and the reset is not caught.)
+    const staged = await indexVersions(repo.git, all);
+    const restaged = all.find(path => staged.get(path) !== saved.index.get(path));
+    if (restaged) throw changedSince(restaged);
+    if (remove.length) mustGit(await repo.git(["--literal-pathspecs", "rm", "--cached", "--force", "--quiet", "-r", "--ignore-unmatch", "--", ...remove]), "discarding");
+    if (!restore.length) return [];
+    mustGit(await repo.git(["--literal-pathspecs", "reset", "--quiet", "HEAD", "--", ...restore]), "discarding");
+    return createFiles(repo.git, restore);
+  });
+  return { ref: saved.ref, paths: entries.map(entry => entry.path), ...(notes.length ? { notes } : {}) };
 }
 
 /** Bring discarded work back. Refused when any of those files changed again meanwhile. */
-export async function gitRestore(provider: ExecutionWorldProvider, directory: string, ref: unknown): Promise<{ readonly ref: string; readonly paths: readonly string[] }> {
+export async function gitRestore(provider: ExecutionWorldProvider, directory: string, ref: unknown): Promise<Discarded> {
   if (typeof ref !== "string" || !ref.startsWith(DISCARDED) || !/^[A-Za-z0-9-]+$/.test(ref.slice(DISCARDED.length))) {
     throw new Error("that is not a discarded change");
   }
@@ -445,23 +631,40 @@ export async function gitRestore(provider: ExecutionWorldProvider, directory: st
   const there = await statMany(provider, directory, loose);
   const inTheWay = loose.find((_, index) => there[index] !== undefined);
   const clash = touched.find(path => changed.has(path)) ?? committedSince[0] ?? inTheWay;
-  if (clash) throw new Error(`'${clash}' has changed since you discarded it: undo would overwrite it (your discarded work is still saved as ${ref})`);
+  const refusal = (path: string) => new Error(`'${path}' has changed since you discarded it: undo would overwrite it (your discarded work is still saved as ${ref})`);
+  if (clash) throw refusal(clash);
 
   const inTree = async (tree: string) => new Set(await names(["--literal-pathspecs", "ls-tree", "-r", "-z", "--name-only", tree, "--", ...touched]));
   const inIndex = async () => new Set(await names(["--literal-pathspecs", "ls-files", "-z", "--", ...touched]));
   const work = await inTree(ref);
   const now = await inIndex();
   const files = touched.filter(path => work.has(path) || now.has(path));
-  if (files.length) mustGit(await repo.git(["--literal-pathspecs", "restore", `--source=${ref}`, "--worktree", "--", ...files]), "restoring");
+  const current = new Map<string, string>();
+  if (files.length) parseVersions(complete(await repo.git(["--literal-pathspecs", "ls-tree", "-r", "-z", from, "--", ...files], { limitBytes: MAX_STATUS_BYTES }), "reading the discarded change").stdout, current);
   const then = await inTree(staged);
   const index = touched.filter(path => then.has(path) || now.has(path));
-  if (index.length) mustGit(await repo.git(["--literal-pathspecs", "restore", `--source=${staged}`, "--staged", "--", ...index]), "restoring");
-  return { ref, paths: touched };
+  const notes = await replace(provider, directory, repo, files, current, refusal, async () => {
+    const written = await withIndex(provider, directory, repo, async git => {
+      mustGit(await git(["read-tree", ref]), "restoring");
+      return createFiles(git, files.filter(path => work.has(path)));
+    });
+    if (index.length) mustGit(await repo.git(["--literal-pathspecs", "reset", "--quiet", staged, "--", ...index]), "restoring");
+    return written;
+  });
+  return { ref, paths: touched, ...(notes.length ? { notes } : {}) };
 }
 
 export type PushResult =
-  | { readonly ok: true; readonly remote: string; readonly branch: string; readonly upstreamSet: boolean; readonly message: string; readonly notes?: readonly string[] }
-  | { readonly ok: false; readonly reason: string; readonly message: string; readonly confirm?: { readonly host: string; readonly repository: string; readonly branch: string; readonly url: string; readonly key: string } };
+  | { readonly ok: true; readonly remote: string; readonly branch: string; readonly sha: string; readonly upstreamSet: boolean; readonly message: string; readonly notes?: readonly string[] }
+  | { readonly ok: false; readonly reason: string; readonly message: string; readonly confirm?: { readonly host: string; readonly repository: string; readonly branch: string; readonly url: string; readonly commit: string; readonly key: string } };
+
+/** The commit the person was shown, as named by their request. */
+export function shownCommit(head: unknown): string {
+  if (typeof head !== "string" || !/^[0-9a-f]{40,64}$/.test(head)) throw new Error("name the commit to push");
+  return head;
+}
+
+export const moved = (): PushResult => ({ ok: false, reason: "The branch changed since you looked at it: check it again.", message: "" });
 
 /** Where the current branch is published: its upstream, else a same-named branch on origin. */
 async function publishTarget(repo: Repository): Promise<{ readonly branch: string; readonly remote: string; readonly remoteBranch: string; readonly upstream: boolean }> {
@@ -477,23 +680,28 @@ async function publishTarget(repo: Repository): Promise<{ readonly branch: strin
   return { branch, remote: "origin", remoteBranch: branch, upstream: false };
 }
 
-export async function gitPush(provider: ExecutionWorldProvider, directory: string): Promise<PushResult> {
+export async function gitPush(provider: ExecutionWorldProvider, directory: string, head: unknown): Promise<PushResult> {
   const repo = await repository(provider, directory);
+  const sha = shownCommit(head);
   if (!repo.born) throw new Error("there is nothing to push: make a commit first");
   const target = await publishTarget(repo);
   if (!target.upstream && !(await repo.git(["remote", "get-url", target.remote])).ok) {
     return { ok: false, reason: "This repository has no remote named origin and the branch has no upstream.", message: "" };
   }
-  // An explicit refspec without "+": git refuses anything but a fast-forward.
+  const tip = await repo.git(["rev-parse", "--verify", `refs/heads/${target.branch}`]);
+  if (tip.stdout.trim() !== sha) return moved();
+  // The commit itself, not the branch name, which may move; without "+" only a fast-forward.
   const output = await repo.git([
-    "push", "--porcelain", ...(target.upstream ? [] : ["--set-upstream"]), "--", target.remote, `refs/heads/${target.branch}:refs/heads/${target.remoteBranch}`,
+    "push", "--porcelain", "--", target.remote, `${sha}:refs/heads/${target.remoteBranch}`,
   ], { timeoutMs: 300_000, limitBytes: 64 * 1024 });
   const message = said(output);
   if (!output.ok) {
     const behind = /non-fast-forward|fetch first|\[rejected\]/.test(message);
     return { ok: false, reason: behind ? "The remote has commits this branch does not. Pull them first, then push." : "The push failed.", message };
   }
-  return { ok: true, remote: target.remote, branch: target.remoteBranch, upstreamSet: !target.upstream, message };
+  const tracked = target.upstream || (await repo.git(["branch", `--set-upstream-to=${target.remote}/${target.remoteBranch}`, target.branch])).ok;
+  const notes = tracked ? [] : ["The push succeeded, but the branch could not be set to follow it."];
+  return { ok: true, remote: target.remote, branch: target.remoteBranch, sha, upstreamSet: !target.upstream && tracked, message, ...(notes.length ? { notes } : {}) };
 }
 
 export type PullRequestResult =
