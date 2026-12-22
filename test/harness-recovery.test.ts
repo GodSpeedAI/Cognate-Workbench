@@ -10,6 +10,7 @@ import { applyPatch } from "../src/agents/harness/governed/apply.ts";
 import { Dir, Slice } from "../src/agents/harness/governed/beneath.ts";
 import { maskFolders } from "../src/agents/harness/governed/copy.ts";
 import { GovernedHarness } from "../src/agents/harness/governed/host.ts";
+import { applyToolEvent, editsOf } from "../src/toolTimeline.ts";
 import { writeJournal } from "../src/agents/harness/governed/patch.ts";
 import { listRecovery, removeRecovery } from "../src/agents/harness/governed/recovery.ts";
 import { bootHarnessApp, makeFakeHost } from "./harness-helpers.ts";
@@ -177,4 +178,28 @@ describe("the earlier versions kept", () => {
       } finally { await app.stop(); }
     });
   }, 30_000);
+});
+
+describe("the files a governed turn says it changed", () => {
+  for (const [posture, expected] of [["governed-sandbox", ["src/a.ts"]], ["harness-bridged-approvals", ["/workspace/src/a.ts", "src/a.ts"]]] as const) {
+    test(`with ${posture}: ${expected.length === 1 ? "only what reached the files" : "the agent's own edits too"}`, async () => {
+      const steps = new Map();
+      const emit = async (eventType: string, payload: unknown) => { applyToolEvent(steps, { eventType, payload } as never); };
+      const diff = "--- a\n+++ /workspace/src/a.ts\n@@\n-x\n+y";
+      const ctx = {
+        invoke: async (id: string) => id === "session.harness.resolve"
+          ? { harnessId: "opencode", posture }
+          : { stop: "completed", events: [
+            { kind: "tool.started", id: "t", name: "edit", category: "edit", args: { filePath: "/workspace/src/a.ts" } },
+            { kind: "tool.completed", id: "t", name: "edit", result: "ok", diff },
+          ] },
+        emit,
+      };
+      await agentHarnessAgent.run({ sessionId: "s", workspaceId: "w", message: "m" } as never, ctx as never);
+      // What the change set reports once it is applied.
+      await emit("tool.call.started", { toolCallId: "p", tool: "edit", args: { file_path: "src/a.ts" } });
+      await emit("tool.call.completed", { toolCallId: "p", result: { file_path: "src/a.ts", diffLines: ["-x", "+y"] } });
+      expect(editsOf<{ file_path: string }>(steps.values()).map((e) => e.file_path).sort()).toEqual([...expected]);
+    });
+  }
 });

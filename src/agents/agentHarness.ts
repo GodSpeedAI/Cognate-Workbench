@@ -23,6 +23,7 @@ import { InvocationFailedError, type AgentDefinition, type RunContext } from "@g
 import type { AdvanceResult } from "./harness/sessions.ts";
 import type { HarnessEvent, ToolCategory } from "./harness/types.ts";
 import type { HarnessResolved } from "../capabilities/harness.ts";
+import { GOVERNED_POSTURE } from "../capabilities/harness.ts";
 import { settlePatch } from "./governedPatch.ts";
 
 export const AGENT_HARNESS = "agent.harness";
@@ -119,7 +120,9 @@ export const agentHarnessAgent: AgentDefinition = {
           }
           case "tool.completed": {
             const info = started.get(ev.id);
-            await ctx.emit("tool.call.completed", { sessionId, toolCallId: ev.id, tool: info?.category ?? ev.name, result: nativeResult(info?.category, info?.args ?? {}, ev) } as unknown as Json);
+            await ctx.emit("tool.call.completed", { sessionId, toolCallId: ev.id, tool: info?.category ?? ev.name, // An edit inside the sandbox changed only the copy: no diff, so it is not counted among the files
+            // changed. What reaches the files is reported by the change set.
+            result: binding.posture === GOVERNED_POSTURE && info?.category === "edit" ? { file_path: info.args.file_path ?? "", summary: ev.result } : nativeResult(info?.category, info?.args ?? {}, ev) } as unknown as Json);
             break;
           }
           case "tool.failed": {
