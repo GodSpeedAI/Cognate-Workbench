@@ -13,6 +13,7 @@
 //   filesystem, one at the workspace root; both can be restored from. Nothing is ever copied.
 // - SSH and WSL workspaces stay read-only.
 import { createHash, randomUUID } from "node:crypto";
+import { keyedQueue } from "../serialised.ts";
 import { constants, createReadStream } from "node:fs";
 import { chmod, lstat, mkdir, open, readFile, readlink, realpath, rm, unlink, writeFile, type FileHandle, rename } from "node:fs/promises";
 import * as path from "node:path";
@@ -44,14 +45,7 @@ interface Input {
 }
 
 /** Changes to one file are serialised so two saves of the same version cannot both win. */
-const queues = new Map<string, Promise<unknown>>();
-function serialised<T>(key: string, work: () => Promise<T>): Promise<T> {
-  const run = (queues.get(key) ?? Promise.resolve()).then(work, work);
-  const settled = run.then(() => undefined, () => undefined);
-  queues.set(key, settled);
-  void settled.then(() => { if (queues.get(key) === settled) queues.delete(key); });
-  return run;
-}
+const serialised = keyedQueue();
 
 export function workspaceFileEditsComponent(options: ScopeOptions & {
   readonly trashDir: string;
@@ -292,12 +286,17 @@ export function workspaceFileEditsComponent(options: ScopeOptions & {
     const scope = await hostScope(capability, input.workspaceId);
     if (typeof input.trashId !== "string" || !/^[0-9a-f-]{36}$/.test(input.trashId)) throw new Error(`${capability}: unknown trash entry`);
     const trashId = input.trashId;
+    // One at a time: the next one reads the record this one leaves.
+    return serialised(`trash:${trashId}`, () => restoreEntry(capability, scope, trashId, input.workspaceId));
+  }
+
+  async function restoreEntry(capability: string, scope: Scope, trashId: string, workspaceId: unknown) {
     const bin = path.join(options.trashDir, trashId);
     const meta = await readFile(path.join(bin, "meta.json"), "utf8").then(
       (raw) => JSON.parse(raw) as { workspaceId: string; path: string; inWorkspace?: string | false; item?: string; next?: string },
       () => undefined,
     );
-    if (!meta || meta.workspaceId !== input.workspaceId) throw new Error(`${capability}: unknown trash entry`);
+    if (!meta || meta.workspaceId !== workspaceId) throw new Error(`${capability}: unknown trash entry`);
     const rel = cleanTarget(capability, meta.path);
     if (!isItemName(meta.item) || (meta.next !== undefined && !isItemName(meta.next))) throw new Error(`${capability}: unknown trash entry`);
     const name = meta.item;

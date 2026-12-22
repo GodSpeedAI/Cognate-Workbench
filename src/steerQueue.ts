@@ -35,6 +35,8 @@ export interface SteerAttempt {
   readonly text: string;
   readonly runId: string;
   readonly sessionId: string;
+  /** The agent it was written for, carried along if it goes back to the queue. */
+  readonly agent?: string | null | undefined;
   readonly status: SteerStatus;
 }
 

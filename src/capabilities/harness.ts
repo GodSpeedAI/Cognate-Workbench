@@ -16,6 +16,7 @@ import type { CapabilityContract, Component, SemanticRef } from "@godspeedai/cog
 import { operatorOnly, requireOperator } from "../workbench/operatorGuard.ts";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { AGENT_CONFIG } from "../agents/agentConfig.ts";
+import { inSessionTurn } from "./sessionAgentGate.ts";
 import { findHarness, isPermissionMode, postureFor, type HarnessPermissionMode } from "../agents/harness/catalog.ts";
 import type { HarnessDetector } from "../agents/harness/detect.ts";
 import type { HarnessSessionHost, AdvanceInput } from "../agents/harness/sessions.ts";
@@ -93,6 +94,14 @@ export function harnessComponent(options: {
     return runs.some((r) => r.status === "running" || r.status === "waiting");
   };
 
+  const finished = async (runId: string): Promise<void> => {
+    for (const deadline = Date.now() + 10_000; ; await Bun.sleep(5)) {
+      const run = await options.getService().getRun(options.systemCaller, { runId });
+      if (run.status === "completed") return;
+      if (run.status !== "running" || Date.now() > deadline) throw new Error("session.harness.bind: the change of agent could not be recorded. Try again.");
+    }
+  };
+
   return {
     id: "harness",
     provides: contracts,
@@ -131,35 +140,40 @@ export function harnessComponent(options: {
         });
         const input = raw as HarnessBindInput;
         if (typeof input.sessionId !== "string" || !input.sessionId.trim()) throw new Error("session.harness.bind: a sessionId is required");
-        const session = await sessionRow(input.sessionId);
-        if (!session) throw new Error(`session.harness.bind: unknown session ${input.sessionId}`);
-        if (await activeRun(input.sessionId)) throw new Error("session.harness.bind: a run is active in this session — stop it or wait for it to finish before changing the agent");
-        const record = async (payload: Record<string, Json>): Promise<void> => {
-          await options.getService().startRun(options.systemCaller, {
-            agent: AGENT_CONFIG,
-            input: { kind: "session.recorded", events: [{ type: "session.harness.bound", payload: { sessionId: input.sessionId, workspaceId: session.workspaceId, ...payload } }] },
-            idempotencyKey: randomUUID(),
-            correlationId: `session:${input.sessionId}`,
-            scopeId: input.sessionId,
-          });
-        };
-        if (input.harnessId === null || input.harnessId === undefined) {
-          await record({ harnessId: null });
-          return { sessionId: input.sessionId, workspaceId: session.workspaceId, harnessId: null };
-        }
-        const entry = typeof input.harnessId === "string" ? findHarness(input.harnessId) : undefined;
-        if (!entry) throw new Error(`session.harness.bind: unknown harness ${String(input.harnessId)}`);
-        assertGovernanceOff();
-        const mode = (input.permissionMode ?? "ask") as string;
-        if (!isPermissionMode(entry, mode)) throw new Error(`session.harness.bind: ${entry.label} does not offer the "${mode}" permission mode (offers: ${entry.permissionModes.join(", ")})`);
-        const model = typeof input.model === "string" ? input.model.trim() : undefined;
-        if (model !== undefined && model !== "" && (model.length > 200 || /^-|[\u0000-\u001f\s]/.test(model))) throw new Error("session.harness.bind: the model must be a plain identifier (no spaces, control characters or a leading dash)");
-        assertLocalWorld(await workspaceOf(session.workspaceId));
-        const launch = await options.detector.launchFor(entry.id);
-        if (!launch) throw new Error(`session.harness.bind: ${entry.label} is not installed on this machine. Install it (${entry.installHint.command ?? entry.installHint.url}), then refresh the list. ${entry.signInHint}`);
-        const posture = postureFor(entry, mode as HarnessPermissionMode);
-        await record({ harnessId: entry.id, permissionMode: mode, ...(model ? { model } : {}), posture });
-        return { sessionId: input.sessionId, workspaceId: session.workspaceId, harnessId: entry.id, label: entry.label, permissionMode: mode, ...(model ? { model } : {}), posture };
+        // A turn that is starting and this change take turns, see sessionAgentGate.
+        return inSessionTurn(input.sessionId, async () => {
+          const session = await sessionRow(input.sessionId);
+          if (!session) throw new Error(`session.harness.bind: unknown session ${input.sessionId}`);
+          if (await activeRun(input.sessionId)) throw new Error("session.harness.bind: a run is active in this session — stop it or wait for it to finish before changing the agent");
+          const record = async (payload: Record<string, Json>): Promise<void> => {
+            const { runId } = await options.getService().startRun(options.systemCaller, {
+              agent: AGENT_CONFIG,
+              input: { kind: "session.recorded", events: [{ type: "session.harness.bound", payload: { sessionId: input.sessionId, workspaceId: session.workspaceId, ...payload } }] },
+              idempotencyKey: randomUUID(),
+              correlationId: `session:${input.sessionId}`,
+              scopeId: input.sessionId,
+            });
+            // In the record before this turn ends, so the next start reads it.
+            await finished(runId);
+          };
+          if (input.harnessId === null || input.harnessId === undefined) {
+            await record({ harnessId: null });
+            return { sessionId: input.sessionId, workspaceId: session.workspaceId, harnessId: null };
+          }
+          const entry = typeof input.harnessId === "string" ? findHarness(input.harnessId) : undefined;
+          if (!entry) throw new Error(`session.harness.bind: unknown harness ${String(input.harnessId)}`);
+          assertGovernanceOff();
+          const mode = (input.permissionMode ?? "ask") as string;
+          if (!isPermissionMode(entry, mode)) throw new Error(`session.harness.bind: ${entry.label} does not offer the "${mode}" permission mode (offers: ${entry.permissionModes.join(", ")})`);
+          const model = typeof input.model === "string" ? input.model.trim() : undefined;
+          if (model !== undefined && model !== "" && (model.length > 200 || /^-|[\u0000-\u001f\s]/.test(model))) throw new Error("session.harness.bind: the model must be a plain identifier (no spaces, control characters or a leading dash)");
+          assertLocalWorld(await workspaceOf(session.workspaceId));
+          const launch = await options.detector.launchFor(entry.id);
+          if (!launch) throw new Error(`session.harness.bind: ${entry.label} is not installed on this machine. Install it (${entry.installHint.command ?? entry.installHint.url}), then refresh the list. ${entry.signInHint}`);
+          const posture = postureFor(entry, mode as HarnessPermissionMode);
+          await record({ harnessId: entry.id, permissionMode: mode, ...(model ? { model } : {}), posture });
+          return { sessionId: input.sessionId, workspaceId: session.workspaceId, harnessId: entry.id, label: entry.label, permissionMode: mode, ...(model ? { model } : {}), posture };
+        });
       });
 
       fiber.provide(contract("harness.turn.advance"), async (raw, ctx) => {

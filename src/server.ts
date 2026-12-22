@@ -76,6 +76,7 @@ import { expertGovernedService } from "./experts/governance.ts";
 import { agentConfigAgent, AGENT_CONFIG } from "./agents/agentConfig.ts";
 import { AGENT_CODING, createAgentCodingAgent } from "./agents/agentCoding.ts";
 import { agentHarnessAgent } from "./agents/agentHarness.ts";
+import { withSessionAgent } from "./capabilities/sessionAgentGate.ts";
 import { harnessComponent } from "./capabilities/harness.ts";
 import { terminalComponent } from "./capabilities/terminal.ts";
 import { TerminalService } from "./terminal/service.ts";
@@ -1816,7 +1817,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   const expertService = expertGovernedService(runtime.service, SYSTEM_CALLER);
   // WP-23 (#120, PR #70): externally authenticated agent principals (durable agent-kind delegate
   // sessions) may start only SEA-assigned runs; see withAssignedStartScope.
-  const governedService: RuntimeService = withAssignedStartScope({
+  const governedService: RuntimeService = withAssignedStartScope(withSessionAgent({
     ...expertService,
     async invoke(caller, request) {
       try {
@@ -1828,7 +1829,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
         throw error;
       }
     },
-  });
+  }, SYSTEM_CALLER));
   serviceRef.current = governedService;
   pollApprovals = () => runtime.pollApprovals();
   finishServiceBoot(governedService);

@@ -183,4 +183,71 @@ describe("J-HARNESS-session E2E a message waiting for a new session keeps to its
       }
     });
   }, 120_000);
+
+  test("a change of agent that arrives before the turn does is refused and the words go back", async () => {
+    await withHarnessPage(async (page, ctx) => {
+      const { model, received } = await nativeModel(ctx);
+      try {
+        await pickAgent(page, "Claude Code", "Standard");
+        await send(page, "hello there");
+        await page.getByText(/^Took /).first().waitFor({ timeout: 20_000 });
+        const before = await launches(ctx.host);
+        let creating: Route | undefined;
+        let turn: Route | undefined;
+        await page.route("**/*", async (route) => {
+          const body = route.request().postData() ?? "";
+          if (!creating && body.includes("session.create")) creating = route;
+          else if (!turn && route.request().url().includes("StartRun") && body.includes("agent.harness")) turn = route;
+          else await route.fallback();
+        });
+        await send(page, "/new");
+        await waitUntil("creating", async () => creating !== undefined || undefined);
+        await send(page, "for claude only");
+        await creating!.continue();
+        await waitUntil("turn", async () => turn !== undefined || undefined);
+        const sessionId = /session:([0-9a-zA-Z_-]+)/.exec(turn!.request().postData()!)![1]!;
+        await ctx.client.invoke("session.harness.bind", { sessionId, harnessId: "codex" } as never);
+        await turn!.continue();
+        await page.getByText(/Your message was not sent/).first().waitFor({ timeout: 20_000 });
+        await waitUntil("back", async () => (await composerOf(page).inputValue()) === "for claude only" || undefined);
+        expect(await page.locator(".messages").getByText("for claude only").count()).toBe(0);
+        expect(await received("for claude only")).toBe(0);
+        expect(await launches(ctx.host)).toBe(before);
+      } finally {
+        await model.stop();
+      }
+    });
+  }, 120_000);
+
+  test("a waiting message that fails to start does not hold up the one behind it", async () => {
+    await withHarnessPage(async (page, ctx) => {
+      const { model } = await nativeModel(ctx);
+      try {
+        await pickAgent(page, "Claude Code", "Standard");
+        await send(page, "hello there");
+        await page.getByText(/^Took /).first().waitFor({ timeout: 20_000 });
+        let creating: Route | undefined;
+        let failed = false;
+        await page.route("**/*", async (route) => {
+          const body = route.request().postData() ?? "";
+          if (!creating && body.includes("session.create")) creating = route;
+          else if (!failed && route.request().url().includes("StartRun") && body.includes("agent.harness")) {
+            failed = true;
+            await route.abort();
+          } else await route.fallback();
+        });
+        await send(page, "/new");
+        await waitUntil("creating", async () => creating !== undefined || undefined);
+        await send(page, "waits first");
+        await send(page, "waits second");
+        await creating!.continue();
+        await waitUntil("first back", async () => (await composerOf(page).inputValue()) === "waits first" || undefined);
+        await page.getByText("Looking at it.").first().waitFor({ timeout: 20_000 });
+        expect(await page.locator(".messages").getByText("waits second").count()).toBe(1);
+        expect(await page.locator(".messages").getByText("waits first").count()).toBe(0);
+      } finally {
+        await model.stop();
+      }
+    });
+  }, 120_000);
 });

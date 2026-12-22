@@ -2,7 +2,7 @@
 // is told once, and the conversation stays at its end unless the person scrolls up.
 import { rm } from "node:fs/promises";
 import { expect, test } from "bun:test";
-import { chromium } from "playwright-core";
+import { chromium, type Route } from "playwright-core";
 import { bootHarnessApp, makeFakeHost } from "./harness-helpers.ts";
 import { withTempHome } from "./helpers.ts";
 
@@ -74,6 +74,21 @@ test("agent change, failure and scrolling", async () => {
       await page.waitForFunction(() => ![...document.querySelectorAll("textarea")].some((t) => t.value === "half a thought"));
       await page.getByRole("tree", { name: "Sessions" }).getByText(/^line 0/).first().click();
       await page.waitForFunction(() => [...document.querySelectorAll("textarea")].some((t) => t.value === "half a thought"));
+
+      // A session whose history is still coming keeps its composer: an open menu stays open.
+      await page.getByRole("button", { name: /new session/i }).first().click();
+      await page.getByText("Looking at it.").first().waitFor({ state: "detached" });
+      const slow = async (route: Route) => {
+        if (route.request().postData()?.includes("session.history")) await Bun.sleep(1500);
+        await route.fallback();
+      };
+      await page.route("**/*", slow);
+      await page.getByRole("tree", { name: "Sessions" }).getByText(/^line 0/).first().click();
+      await page.getByRole("button", { name: /^Agent: / }).click();
+      await page.getByText("Looking at it.").first().waitFor({ timeout: 20_000 });
+      expect(await page.getByRole("menu", { name: "Agent" }).count()).toBe(1);
+      await page.keyboard.press("Escape");
+      await page.unroute("**/*", slow);
 
       let held = 0;
       await page.route("**/*", async (route) => {

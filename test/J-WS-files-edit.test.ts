@@ -328,6 +328,35 @@ describe("J-WS-files-edit", () => {
       }));
   }, 60_000);
 
+  test("a second Undo of the same delete waits for the first, then reads what it left", async () => {
+    // Without swapping or no-replace renames a file goes back by linking, which can be held here.
+    await withoutNoReplace(() =>
+      withWorkspace(async ({ dir, call, read }) => {
+        const file = join(dir, "src", "a.txt");
+        const gone = await call<{ trashId: string }>("workspace.file.delete", { path: "src/a.txt", expectedVersion: (await read("src/a.txt")).version });
+        const link = systemIo.link;
+        let stop: ((error: Error) => void) | undefined;
+        try {
+          Object.assign(systemIo, {
+            link: (from: string, to: string) => (stop ? link(from, to) : new Promise<void>((_, reject) => { stop = reject; })),
+          });
+          const first = call("workspace.file.restore", { trashId: gone.trashId }).then(() => "restored", () => "stopped");
+          while (!stop) await Bun.sleep(5);
+          let settled = false;
+          const second = call("workspace.file.restore", { trashId: gone.trashId }).finally(() => { settled = true; });
+          await Bun.sleep(300);
+          expect(settled).toBe(false);
+          stop(Object.assign(new Error("stopped here"), { code: "EIO" }));
+          expect(await first).toBe("stopped");
+          await second;
+          expect(await readFile(file, "utf8")).toBe("one\ntwo\n");
+        } finally {
+          Object.assign(systemIo, { link });
+        }
+      }),
+    );
+  }, 60_000);
+
   test("an agent and the system actor are refused every change", async () => {
     await withWorkspace(async ({ app, dir, workspaceId }) => {
       const agent = { actor: { id: "agent:expert", kind: "agent" as const }, tenant: LOCAL_OPERATOR.tenant };
