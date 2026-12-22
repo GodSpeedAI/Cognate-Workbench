@@ -8,7 +8,7 @@ import { discoverModels, modelId } from "./models.ts";
 import { constants, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { access, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { HARNESS_CATALOG, PERMISSION_MODE_LABELS, type HarnessCatalogEntry, type HarnessPermissionMode, type HarnessProtocol } from "./catalog.ts";
 import { HostProcess } from "./hostProcess.ts";
 
@@ -220,9 +220,12 @@ export class HarnessDetector {
     return { harnesses: this.cache!.infos, host: { platform: this.host.platform, arch: process.arch, detectedOn: "server-host", cached: Boolean(hit) } };
   }
 
-  /** The launch for a detected, installed harness (detects if the cache is cold). */
+  /** The launch for a detected, installed harness. A known program that is still there is used at once;
+   *  checking every installed CLI again would delay each message by seconds. */
   async launchFor(id: string): Promise<ResolvedLaunch | undefined> {
-    await this.list();
+    const known = this.cache?.launches.get(id);
+    if (known && [known.path, ...known.prefix].every((part) => !isAbsolute(part) || existsSync(part))) return known;
+    await this.list({ refresh: known !== undefined }); // a known program that moved: the recent answer is wrong
     return this.cache!.launches.get(id);
   }
 

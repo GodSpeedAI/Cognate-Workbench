@@ -3,6 +3,8 @@
 // native coding agent emits (tool.call.*, message.completed, workbench.usage.recorded, ...).
 import type { HarnessCatalogEntry, HarnessPermissionMode } from "./catalog.ts";
 
+import { lineDiff } from "../../lineDiff.ts";
+
 /** The native tool families the transcript already knows how to label and render. */
 export type ToolCategory = "read" | "edit" | "bash";
 
@@ -21,10 +23,12 @@ export type HarnessEvent =
   | { readonly kind: "session"; readonly id: string }
   | { readonly kind: "text"; readonly text: string }
   | { readonly kind: "tool.started"; readonly id: string; readonly name: string; readonly args: Record<string, unknown>; readonly category?: ToolCategory }
-  | { readonly kind: "tool.completed"; readonly id: string; readonly name: string; readonly result: string; readonly diff?: string }
+  | { readonly kind: "tool.completed"; readonly id: string; readonly name: string; readonly result: string; readonly diff?: string; /** Reported by the agent; absent when it did not say. */ readonly exitCode?: number }
   | { readonly kind: "tool.failed"; readonly id: string; readonly name: string; readonly error: string }
-  | { readonly kind: "approval"; readonly requestId: string; readonly toolCallId: string; readonly tool: string; readonly args: Record<string, unknown>; readonly permission: string; readonly justification: string; readonly category?: ToolCategory }
+  | { readonly kind: "approval"; readonly requestId: string; readonly toolCallId: string; readonly tool: string; readonly args: Record<string, unknown>; readonly permission: string; readonly justification: string; /** The change the agent proposes, when it sent one. */ readonly diff?: string; readonly category?: ToolCategory }
   | { readonly kind: "usage"; readonly inputTokens: number; readonly outputTokens: number }
+  /** How full the agent's context window is, as the agent itself reports it. */
+  | { readonly kind: "context"; readonly used: number; readonly size: number }
   | { readonly kind: "status"; readonly text: string };
 
 export interface TurnConfig {
@@ -74,16 +78,19 @@ export function boundedArgs(input: unknown): Record<string, unknown> {
   if (!input || typeof input !== "object" || Array.isArray(input)) return input === undefined ? {} : { value: preview(input) };
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(input as Record<string, unknown>)) {
-    out[k] = typeof v === "string" ? clip(v, 2000) : typeof v === "number" || typeof v === "boolean" || v === null ? v : preview(v, 1000);
+    // A person approves this command, so it is kept whole far beyond the general limit.
+    out[k] = typeof v === "string" ? clip(v, k === "command" ? 16_000 : 2000) : typeof v === "number" || typeof v === "boolean" || v === null ? v : preview(v, 1000);
   }
   return out;
 }
 
-/** A readable unified-style diff for an old/new string pair (single hunk, bounded). */
-export function simpleDiff(path: string, oldText: string, newText: string): string {
-  const minus = oldText ? oldText.split("\n").map((l) => `-${l}`) : [];
-  const plus = newText ? newText.split("\n").map((l) => `+${l}`) : [];
-  return clip([`--- ${path}`, `+++ ${path}`, "@@", ...minus, ...plus].join("\n"), TOOL_OUTPUT_LIMIT);
+/** A readable unified-style diff for an old/new string pair (single hunk, bounded). A finished edit keeps
+ *  every line, because the review panel shows the file from it; `context` shortens one a person must
+ *  read to decide. Text too long to keep whole is shortened rather than cut off. */
+export function simpleDiff(path: string, oldText: string, newText: string, context?: number): string {
+  const text = (around?: number): string => [`--- ${path}`, `+++ ${path}`, "@@", ...lineDiff(oldText, newText, around).diffLines].join("\n");
+  const whole = text(context);
+  return clip(whole.length > TOOL_OUTPUT_LIMIT ? text(3) : whole, TOOL_OUTPUT_LIMIT);
 }
 
 /** Stringifies assorted CLI content shapes (string | [{type:text,text}] | {content}) for a tool result. */

@@ -27,7 +27,7 @@ function sessionIdFromCorrelation(correlationId: string): string | undefined {
 
 export const sessionsProjection: Projection = {
   name: "sessions",
-  version: "1.1.0",
+  version: "1.2.0",
   apply(event, state) {
     // T11 (J-SESSION-archive): archiving is recorded by an `agent.config` run, so this event is NOT
     // "session:"-correlated and would fall through the guard below. Handle it first. The fold only
@@ -167,7 +167,15 @@ export const sessionsProjection: Projection = {
       // The waiting continuation type (`run.waiting` payload.type) lets the sidebar name what the run
       // needs; "ambiguous-invocation" is an operator reconciliation, not an approval.
       const waitingType = typeof (event.payload as { readonly type?: unknown } | null)?.type === "string" ? (event.payload as { readonly type: string }).type : null;
-      return [{ key, value: { ...existing, lastStatus: "waiting", runId: event.runId, waitingType } }];
+      return [{ key, value: { ...existing, lastStatus: "waiting", runId: event.runId, waitingType, waitId: event.eventId } }];
+    }
+    // Answered: the run works again. Without this a second question in the same turn looks like no change.
+    if (event.eventType === "run.resumed") {
+      const sessionId = sessionIdFromCorrelation(event.correlationId);
+      const key = `${event.tenant}/${sessionId}`;
+      const existing = sessionId ? (state.get(key) as Record<string, Json> | undefined) : undefined;
+      if (existing?.lastStatus !== "waiting" || existing.runId !== event.runId) return [];
+      return [{ key, value: { ...existing, lastStatus: "running", waitingType: null } }];
     }
     // Header mode badge ("Standard mode" / "PTC mode" — reference-behavior-matrix.md, round-2 critic
     // batch B P1): the reference's badge reads "PTC mode" for sessions that have ever needed a

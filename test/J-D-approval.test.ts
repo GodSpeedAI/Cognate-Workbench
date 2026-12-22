@@ -166,6 +166,7 @@ describe("J-D-approval", () => {
             await new Promise((r2) => setTimeout(r2, 25));
           }
           const finished = await restarted.runtime.service.getRun(LOCAL_OPERATOR, { runId: run.runId });
+          if (finished.status !== "completed") console.error("run after restart:", JSON.stringify(finished));
           expect(finished.status).toBe("completed");
         } finally {
           await restarted.stop();

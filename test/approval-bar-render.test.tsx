@@ -7,11 +7,16 @@
 // enabled at rest — the disabled state only appears once a decision is in flight.
 import { describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import { ApprovalBar } from "../src/ui/App.tsx";
+import { ApprovalBar, describeApproval } from "../src/ui/ApprovalBar.tsx";
 import { APPROVAL_SUMMARY_LIMIT } from "../src/approvalSummary.ts";
-import type { ToolEntry } from "../src/ui/App.tsx";
+import type { ToolEntry } from "../src/toolTimeline.ts";
 
 const noop = () => {};
+
+test("a code run that may write files shows its code", () => {
+  const code = "await Bun.write('a', 'b')";
+  expect(describeApproval({ tool: "run_code", args: { code }, approval: { status: "pending", permission: "workspace-write" } } as never)).toMatchObject({ question: "Allow run_code?", subject: code, unknown: false });
+});
 
 function entry(justification: string, surface?: unknown): ToolEntry {
   return {
@@ -26,6 +31,25 @@ function entry(justification: string, surface?: unknown): ToolEntry {
 }
 
 describe("ApprovalBar", () => {
+  test("a command approval shows the exact command and where it runs", () => {
+    const html = renderToStaticMarkup(<ApprovalBar entry={{ toolCallId: "c", tool: "bash", args: { command: "rm -rf build", cwd: "/repo", harnessTool: "shell" }, status: "running", approval: { status: "pending", permission: "shell", justification: "" } }} onDecide={noop} />);
+    expect(html).toContain("Run this command?");
+    expect(html).toContain("rm -rf build");
+    expect(html).toContain("/repo");
+    expect(html).not.toContain("did not say");
+  });
+
+  test("an edit approval shows the file and the proposed change", () => {
+    const html = renderToStaticMarkup(<ApprovalBar entry={{ toolCallId: "c", tool: "edit", args: { file_path: "src/a.ts" }, status: "running", approval: { status: "pending", permission: "workspace-write", diffLines: ["-old", "+new"] } }} onDecide={noop} />);
+    expect(html).toContain("src/a.ts");
+    expect(html).toContain("+new");
+  });
+
+  test("an approval with no stated effect says so instead of looking routine", () => {
+    const html = renderToStaticMarkup(<ApprovalBar entry={{ toolCallId: "c", tool: "bash", args: { cwd: "/repo", harnessTool: "shell" }, status: "running", approval: { status: "pending", permission: "shell", justification: "" } }} onDecide={noop} />);
+    expect(html).toContain("did not say what this call will do");
+  });
+
   test("a short justification renders inline with no disclosure", () => {
     const html = renderToStaticMarkup(<ApprovalBar entry={entry("write one file")} onDecide={noop} />);
     expect(html).toContain("write one file");
@@ -47,7 +71,7 @@ describe("ApprovalBar", () => {
     // ...while the full request stays reachable: on hover via `title` (the donor does the same at
     // approval-bar.ts:24) and on click via the disclosure. Reachability is the requirement; painting
     // 500 characters into the collapsed card is not.
-    expect(html).toContain(`title="Allow this operation with workspace-write permissions: ${long}."`);
+    expect(html).toContain(`title="${long}"`);
   });
 
   test("TEETH: a structured surface is rendered in full and never wrapped in a disclosure", () => {
@@ -79,7 +103,7 @@ describe("ApprovalBar", () => {
   test("the summary limit is the documented one, not an accidental shorter clip", () => {
     // Boundary: a justification just over the limit must still produce a summary of at most the
     // limit plus the single ellipsis character.
-    const justOver = "q".repeat(APPROVAL_SUMMARY_LIMIT);
+    const justOver = "q".repeat(APPROVAL_SUMMARY_LIMIT + 1);
     const html = renderToStaticMarkup(<ApprovalBar entry={entry(` ${justOver}`)} onDecide={noop} />);
     const match = /<span class="approval-summary-line"[^>]*>([^<]*)</.exec(html);
     expect(match).not.toBeNull();

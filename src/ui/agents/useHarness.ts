@@ -72,3 +72,21 @@ export function postureNotice(info: HarnessInfo | undefined, label: string, perm
 export function defaultModeFor(info: HarnessInfo): string | undefined {
   return info.permissionModes.find((m) => m.id === "ask")?.id ?? info.permissionModes[0]?.id;
 }
+
+/** The agent and model of the workspace's most recent started session, for the next one. A mode that
+ *  skips approvals is never carried over: it is chosen for one session at a time. */
+export function lastAgentChoice(
+  sessions: readonly { readonly id: string; readonly workspaceId: string; readonly updatedAt?: string; readonly lastStatus?: string }[],
+  bindings: ReadonlyMap<string, SessionHarnessBindingRow>,
+  workspaceId: string | undefined,
+  harnesses: readonly HarnessInfo[] | undefined,
+): HarnessChoice {
+  const last = sessions
+    .filter((s) => s.workspaceId === workspaceId && s.lastStatus !== "draft")
+    .reduce<{ readonly id: string; readonly updatedAt?: string } | undefined>((a, b) => (!a || (b.updatedAt ?? "") > (a.updatedAt ?? "") ? b : a), undefined);
+  const row = last ? bindings.get(last.id) : undefined;
+  const harness = row?.harnessId ? harnesses?.find((h) => h.id === row.harnessId && h.installed) : undefined;
+  if (!row?.harnessId || !harness) return { harnessId: null };
+  const mode = row.permissionMode && row.permissionMode !== "full" && row.permissionMode !== "auto" ? row.permissionMode : defaultModeFor(harness);
+  return { harnessId: row.harnessId, ...(mode ? { permissionMode: mode } : {}), ...(row.model ? { model: row.model } : {}) };
+}

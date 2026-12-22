@@ -39,21 +39,26 @@ function nativeArgs(category: ToolCategory | undefined, args: Record<string, unk
     const path = s(args.file_path) || s(args.path) || s(args.notebook_path);
     if (path) out.file_path = path;
   }
-  if (category === "bash" && !s(args.command)) out.command = s(args.cmd) || s(args.description) || harnessTool;
+  if (category === "bash" && !s(args.command)) out.command = s(args.cmd) || s(args.value);
   return out;
 }
 
-function diffLines(diff: string): string[] {
-  return diff.split("\n").filter((l) => !l.startsWith("--- ") && !l.startsWith("+++ ") && !l.startsWith("@@")).map((l) => (/^[+-]/.test(l) ? l : ` ${l}`));
+export function diffLines(diff: string): string[] {
+  // A file header is `---`, `+++`, `@@` in a row. "-- x" changed to "++ y" looks the same without the `@@`.
+  const lines = diff.split("\n");
+  const headerAt = (i: number): boolean => Boolean(lines[i]?.startsWith("--- ") && lines[i + 1]?.startsWith("+++ ") && lines[i + 2]?.startsWith("@@"));
+  return lines
+    .filter((l, i) => !l.startsWith("@@") && !headerAt(i) && !headerAt(i - 1))
+    .map((l) => (/^[+\- ]/.test(l) ? l : ` ${l}`));
 }
 
 function nativeResult(category: ToolCategory | undefined, args: Record<string, unknown>, ev: Extract<HarnessEvent, { kind: "tool.completed" }>): Json {
-  const file = typeof args.file_path === "string" ? args.file_path : "";
+  const file = typeof args.file_path === "string" && args.file_path ? args.file_path : (/^\+\+\+ (.+)$/m.exec(ev.diff ?? "")?.[1] ?? "");
   if (category === "edit") {
     const lines = ev.diff ? diffLines(ev.diff) : [];
     return { file_path: file, replacements: 1, diffLines: lines, additions: lines.filter((l) => l.startsWith("+")).length, deletions: lines.filter((l) => l.startsWith("-")).length, summary: ev.result } as unknown as Json;
   }
-  if (category === "bash") return { command: String(args.command ?? ""), exitCode: 0, stdout: ev.result, stderr: "", timedOut: false } as unknown as Json;
+  if (category === "bash") return { command: String(args.command ?? ""), exitCode: ev.exitCode ?? null, stdout: ev.result, stderr: "", timedOut: false } as unknown as Json;
   if (category === "read") return { file_path: file, content: ev.result } as unknown as Json;
   return { summary: ev.result } as unknown as Json;
 }
@@ -121,6 +126,9 @@ export const agentHarnessAgent: AgentDefinition = {
           case "approval":
             approvals.push(ev);
             break;
+          case "context":
+            await ctx.emit("harness.context.reported", { sessionId, harnessId: binding.harnessId, used: ev.used, size: ev.size } as unknown as Json);
+            break;
           case "status":
             break;
         }
@@ -133,7 +141,7 @@ export const agentHarnessAgent: AgentDefinition = {
             started.set(a.toolCallId, { category: a.category, args: nativeArgs(a.category, a.args, a.tool), name: a.tool });
             await ctx.emit("tool.call.started", { sessionId, toolCallId: a.toolCallId, tool: a.category ?? a.tool, args: started.get(a.toolCallId)!.args } as unknown as Json);
           }
-          await ctx.emit("tool.approval.requested", { sessionId, toolCallId: a.toolCallId, tool: a.category ?? a.tool, permission: a.permission, justification: a.justification } as unknown as Json);
+          await ctx.emit("tool.approval.requested", { sessionId, toolCallId: a.toolCallId, tool: a.category ?? a.tool, permission: a.permission, justification: a.justification, args: nativeArgs(a.category, a.args, a.tool), ...(a.diff ? { diffLines: diffLines(a.diff) } : {}) } as unknown as Json);
           const decision = (await ctx.waitFor(`approve:${a.requestId}`, {
             type: "tool-approval",
             condition: { kind: "human_approval" },
@@ -143,6 +151,11 @@ export const agentHarnessAgent: AgentDefinition = {
           responses.push({ requestId: a.requestId, approved: decision.approved });
         }
         result = await call({ op: "respond", sessionId, workspaceId, responses });
+        if (result.error?.code === "SESSION_LOST") {
+          // The agent was waiting for these answers and never got them, so none of the steps ran.
+          for (const a of approvals) await ctx.emit("tool.call.failed", { sessionId, toolCallId: a.toolCallId, tool: a.category ?? a.tool, error: "Not run: the agent stopped before it got your answer." } as unknown as Json);
+          return fail("SESSION_LOST", `${binding.label ?? "The agent"} stopped before it got your answer, so the step you were asked about did not run. Earlier changes are still in your files.`);
+        }
         continue;
       }
       if (result.stop === "yield") {

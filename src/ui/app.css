@@ -814,6 +814,7 @@ input:focus-visible {
 }
 
 .approval-full-text {
+  display: block;
   margin: 6px 0 0;
   max-height: 40vh;
   overflow: auto;
@@ -873,7 +874,9 @@ input:focus-visible {
  * every docked-at-the-composer-position element (`.composer-card`, `.approval-card`,
  * `.plan-review-card`, `.todo-widget`) so the whole column stays visually aligned. */
 .messages {
+  position: relative; /* keeps its hidden labels inside the scrolling area */
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   padding: 20px 24px;
   display: flex;
@@ -886,6 +889,14 @@ input:focus-visible {
    * inherit this; chrome (meta lines, tool labels, composer) keeps its own fixed sizes. */
   font-size: var(--cg-content-font-size, 14px);
 }
+
+.messages-frame { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.messages-latest {
+  position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%);
+  padding: 6px 14px; border: 1px solid var(--cg-border); border-radius: 999px;
+  background: var(--cg-surface); color: inherit; font: inherit; font-size: 13px; cursor: pointer;
+}
+.messages-latest:hover { background: var(--cg-surface-hover, var(--cg-surface)); }
 
 /* Usage pass U2 General-pane additions. */
 .settings-switch {
@@ -1399,6 +1410,11 @@ input:focus-visible {
   max-width: calc(var(--cg-chat-column-max-width) - 48px);
   margin: 0 auto 20px;
   overflow: hidden;
+  /* Never taller than its window: the details scroll, the buttons stay. */
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  max-height: min(70vh, calc(100vh - 160px));
 }
 
 .approval-header {
@@ -1425,9 +1441,30 @@ input:focus-visible {
 }
 
 .approval-details {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
   font-size: 13px;
   color: var(--cg-text);
   padding: 14px 16px 0;
+}
+
+.approval-details p { margin: 0 0 8px; }
+.approval-question { font-weight: 600; }
+.approval-where { color: var(--cg-text-muted); font-size: 12px; overflow-wrap: anywhere; }
+.approval-unknown { color: var(--cg-danger); font-weight: 600; }
+.approval-subject {
+  margin: 0 0 8px;
+  padding: 10px 12px;
+  max-height: 32vh;
+  overflow: auto;
+  border: 1px solid var(--cg-border);
+  border-radius: 8px;
+  background: var(--cg-surface-sunken);
+  font-family: var(--cg-font-mono, monospace);
+  font-size: 12.5px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .approval-actions {
