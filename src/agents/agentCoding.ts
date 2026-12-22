@@ -76,8 +76,8 @@ export interface AgentCodingInput {
   /** Session access mode for `approvalGate`'s comparison; defaults to `"read-only"`. The composer
    *  supplies its per-session selection. */
   readonly mode?: string;
-  /** The id of the session's access choice the client had seen when it submitted this turn. */
-  readonly accessSince?: string | null;
+  /** The session's recorded access choice this turn was submitted under; `mode` is then not read. */
+  readonly accessChoice?: string;
   /** Usage pass U4 (§15): the session's agent preset — scopes the turn's tool catalog (see
    *  `PRESET_TOOLS`); the composer sends the per-session choice, defaulting to the Settings →
    *  Agent presets "new task default". Absent (direct API runs) keeps the full catalog. */
@@ -534,7 +534,7 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
   id: AGENT_CODING,
   version: "1.0.0",
   async run(input, ctx) {
-    const { sessionId, workspaceId, message, mode: submittedMode, accessSince, preset, caseId, taskId, expertExecution } = input as unknown as AgentCodingInput;
+    const { sessionId, workspaceId, message, mode: requestedMode, accessChoice, preset, caseId, taskId, expertExecution } = input as unknown as AgentCodingInput;
     // Usage pass U4 (§15): the preset scopes this turn's tool catalog; an absent preset (direct API
     // runs) keeps the full TOOL_DEFS list.
     // Capability runtime (§3.2): every run source resolves its harness configuration at run start
@@ -561,21 +561,24 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
     }
     const host = expertExecution ? undefined : deps.host;
     const recorded = <T>(id: string, read: () => Promise<T>): Promise<T> => ctx.step(id, async () => (await read()) as unknown as Json) as unknown as Promise<T>;
-    // What this run may do now, asked before every effect: what the client submitted (else the person's
-    // saved setting), tightened by their choices since. Read through a recorded invocation, so a replay
-    // sees what the first run saw. An Expert turn is governed by its Assignment (its side effects stop
-    // for a person's approval below).
-    const accessNow = sessionAccess({
-      submitted: submittedMode ?? (host ? await recorded("access-default", () => host.defaultAccess()) : undefined),
-      known: accessSince,
-      chosen: async () => ((await ctx.invoke("session.access.chosen", { sessionId } as unknown as Json)) as unknown as { readonly access: AccessChoice | null }).access,
+    // What this run may do now, asked before every effect and never kept (see `sessionAccess`). Read through
+    // a recorded invocation, so a replay sees what the first run saw. An Expert turn is governed by its
+    // Assignment (its side effects stop for a person's approval below).
+    const access = sessionAccess({
+      choice: accessChoice,
+      mode: requestedMode ?? (host && accessChoice === undefined ? await recorded("access-default", () => host.defaultAccess()) : undefined),
+      chosen: async () => ((await ctx.invoke("session.access.chosen", { sessionId } as unknown as Json)) as unknown as { readonly choices: readonly AccessChoice[] }).choices,
     });
-    const atStart = expertExecution ? undefined : await accessNow();
+    // Also where the choices that bind this run start. Used only for what the model is offered and told.
+    const atStart = await access.now();
+    /** The mode the turn was submitted with: the named record's, else what the input said. */
+    const submittedMode = accessChoice === undefined ? requestedMode : await access.submitted();
+    const mayRun = async () => expertExecution !== undefined || (await access.now()) !== "read-only";
     const inTurn = expertExecution
       ? [...toolsForExpert(expertExecution)]
       : [...toolsForPreset(preset, TOOL_DEFS, resolvedHarness?.toolset ?? undefined), ...(caseId ? UI_TOOL_DEFS : [])];
     // Effect tools are not offered under Read Only. One asked for anyway is still refused below.
-    const turnTools = atStart === undefined ? inTurn : inTurn.filter((t) => allowedUnder(atStart, t.name));
+    const turnTools = expertExecution ? inTurn : inTurn.filter((t) => allowedUnder(atStart, t.name));
     const withheld = new Set(inTurn.filter((t) => !turnTools.includes(t)).map((t) => t.name));
     // J-RUN-task-attribution: the effective task association is resolved once, here — the run
     // input's explicit `taskId`, else the task the (server-validated) Expert Assignment serves.
@@ -649,6 +652,15 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
     // is allowed — the same execution world executes, and `authority.check` / `risk.assess` scope
     // to the turn's effective root exactly as they scoped to the workspace root before.
     const effectiveRoot = checkout ? checkout.root : workspace.root;
+    /** The only way a tool of this turn starts: what is allowed is asked here, as it starts. */
+    const runTool = async (call: ToolCall, effectToolCallId: string): Promise<string> => {
+      if (!expertExecution && !allowedUnder(await access.now(), call.name)) {
+        const refused = refusedByAccess(call.name);
+        await ctx.emit("tool.call.failed", { sessionId, toolCallId: call.id, tool: call.name, error: refused });
+        return refused;
+      }
+      return invokeTool(ctx, sessionId, { root: effectiveRoot, executionWorldId: workspace.executionWorldId }, call, readFiles, effectiveTaskId, expertExecution, effectToolCallId);
+    };
     const history: readonly ContextMessage[] = expertExecution
       ? expertExecution.context
       : (await ctx.invoke("session.history", { sessionId, excludeRunId: ctx.runId, forModel: true })) as unknown as ContextMessage[];
@@ -664,11 +676,10 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
     let system = resolvedHarness?.instructions || undefined;
     if (host && !compactCommand) {
       const place = { root: effectiveRoot, executionWorldId: workspace.executionWorldId };
-      const mayRun = (await accessNow()) !== "read-only";
       const environment = await recorded("coding-environment", () => host.environment(place, mayRun));
       instructionFiles = await recorded("coding-instructions", () => host.instructions(place));
       await ctx.emit("agent.instructions.loaded", { sessionId, reset: true, files: instructionFiles.map(({ path, digest, size, truncated }) => ({ path, digest, size, truncated })) } as unknown as Json);
-      system = [codingPrompt({ root: effectiveRoot, environment, ...(atStart === undefined ? (submittedMode ? { mode: submittedMode } : {}) : { mode: atStart }), tools: turnTools.map((t) => t.name), instructions: instructionFiles }), resolvedHarness?.instructions].filter(Boolean).join("\n\n");
+      system = [codingPrompt({ root: effectiveRoot, environment, ...(expertExecution ? (submittedMode ? { mode: submittedMode } : {}) : { mode: atStart }), tools: turnTools.map((t) => t.name), instructions: instructionFiles }), resolvedHarness?.instructions].filter(Boolean).join("\n\n");
     }
 
     // Context accounting: the provider's own count of the last request where it gave one, plus an estimate
@@ -890,8 +901,7 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
           messages.push({ role: "tool", content: unknownTool, toolCallId: call.id });
           continue;
         }
-        const access = expertExecution ? undefined : await accessNow();
-        if (access !== undefined && !allowedUnder(access, call.name)) {
+        if (!expertExecution && !allowedUnder(await access.now(), call.name)) {
           const refused = refusedByAccess(call.name);
           await ctx.emit("tool.call.failed", { sessionId, toolCallId: call.id, tool: call.name, error: refused });
           messages.push({ role: "tool", content: refused, toolCallId: call.id });
@@ -920,7 +930,7 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
           }
           taskApproval = verdict.outcome === "approval";
         }
-        let approvalDecision = approvalGate({ tool: call.name, args, mode: expertExecution ? submittedMode : submittedMode === undefined ? undefined : access });
+        let approvalDecision = approvalGate({ tool: call.name, args, mode: expertExecution ? submittedMode : submittedMode === undefined ? undefined : await access.now() });
         // A read-only Expert (including a scheduled Expert) may reason and inspect, but a side
         // effect cannot inherit the workspace's broad native tool grants. Stop at Cognate's
         // durable approval continuation before dispatching any mutating native tool.
@@ -1074,7 +1084,7 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
           const childPrompt = String(args.prompt ?? "");
           const { runId: childRunId } = (await ctx.invoke("subagent.start", {
             agent: AGENT_CODING,
-            input: { sessionId: `${sessionId}:sub:${call.id}`, workspaceId, message: childPrompt, ...(access ? { mode: access, ...(accessSince !== undefined ? { accessSince } : {}) } : {}) },
+            input: { sessionId: `${sessionId}:sub:${call.id}`, workspaceId, message: childPrompt, ...(expertExecution ? {} : accessChoice !== undefined ? { accessChoice } : { mode: await access.now() }) },
             key: `${ctx.runId}:${call.id}`,
           } as unknown as Json)) as unknown as { readonly runId: string };
           await ctx.emit("subagent.spawned", { sessionId, toolCallId: call.id, description, prompt: childPrompt, childRunId });
@@ -1100,17 +1110,13 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
           if (!approval.approved) {
             resultText = approvalDeniedToolResult(permission);
             await ctx.emit("tool.call.failed", { sessionId, toolCallId: call.id, tool: call.name, error: resultText });
-          } else if (!expertExecution && !allowedUnder(await accessNow(), call.name)) {
-            // The person chose Read Only while this was waiting for them.
-            resultText = refusedByAccess(call.name);
-            await ctx.emit("tool.call.failed", { sessionId, toolCallId: call.id, tool: call.name, error: resultText });
           } else {
             // J-CHECKOUT-EXECUTION: tools receive the turn's effective root (the bound checkout
             // when one exists, else the workspace root) with the workspace's execution world.
-            resultText = await invokeTool(ctx, sessionId, { root: effectiveRoot, executionWorldId: workspace.executionWorldId }, call, readFiles, effectiveTaskId, expertExecution, effectToolCallId);
+            resultText = await runTool(call, effectToolCallId);
           }
         } else {
-          resultText = await invokeTool(ctx, sessionId, { root: effectiveRoot, executionWorldId: workspace.executionWorldId }, call, readFiles, effectiveTaskId, expertExecution, effectToolCallId);
+          resultText = await runTool(call, effectToolCallId);
         }
         messages.push({ role: "tool", content: resultText, toolCallId: call.id });
         if (!expertExecution) {
@@ -1131,7 +1137,7 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
       // LiveVerify: one observation per consequential batch (the debounce), only inside a Case that
       // declared checks. Healthy runs add facts but no chat; the Case/frame update from the events.
       // Checks are commands, so none run once the person has chosen Read Only.
-      if (caseId && changedThisStep && (expertExecution || (await accessNow()) !== "read-only")) {
+      if (caseId && changedThisStep && (await mayRun())) {
         const observed = (await ctx.invoke("case.observe", { caseId, worldId: workspace.executionWorldId, root: effectiveRoot } as unknown as Json)) as unknown as { readonly facts?: readonly { readonly eventType: string; readonly payload: Json }[] };
         for (const fact of observed.facts ?? []) await ctx.emit(fact.eventType, fact.payload);
       }

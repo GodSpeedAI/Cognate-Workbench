@@ -87,7 +87,7 @@ export function agentPortsComponent(options: {
           { ...options.systemCaller, tenant: ctx.tenant ?? options.systemCaller.tenant },
           { threadId: `session:${rootSessionOf(sessionId)}` },
         );
-        return { access: (state as { readonly access?: AccessChoice } | null)?.access ?? null };
+        return { choices: (state as { readonly accessChoices?: readonly AccessChoice[] } | null)?.accessChoices ?? [] };
       });
     },
   };

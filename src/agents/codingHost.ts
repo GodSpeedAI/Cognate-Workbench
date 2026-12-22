@@ -1,8 +1,9 @@
 // What the coding agent reads from the host at the start of a turn. The agent calls each of these inside a
 // recorded step, so a replay sees the answer the first run saw.
-import { readFile, realpath, stat } from "node:fs/promises";
+import { realpath } from "node:fs/promises";
 import { join, sep } from "node:path";
 import type { ExecutionWorldProvider, ExecutionWorldRegistry } from "@godspeedai/cognate-execution";
+import { FileTooLargeError, readFileBounded } from "../boundedRead.ts";
 import { MAX_READ_FILE_BYTES } from "../capabilities/tools.ts";
 import type { CodingEnvironment } from "./codingPrompt.ts";
 import { folderInstructions, instructionFile, nestedInstructions, type InstructionFile, type ReadInside } from "./projectInstructions.ts";
@@ -20,8 +21,8 @@ export interface CodingModel {
 }
 
 export interface CodingHost {
-  /** `mayRun` is false under Read Only: then no command is run, not even to read status. */
-  environment(workspace: CodingWorkspace, mayRun: boolean): Promise<CodingEnvironment>;
+  /** `mayRun` is asked as a command is about to start; under Read Only none is, not even to read status. */
+  environment(workspace: CodingWorkspace, mayRun: () => Promise<boolean>): Promise<CodingEnvironment>;
   instructions(workspace: CodingWorkspace): Promise<readonly InstructionFile[]>;
   nested(workspace: CodingWorkspace, touched: string, loaded: readonly string[]): Promise<readonly InstructionFile[]>;
   model(): Promise<CodingModel>;
@@ -52,13 +53,13 @@ function readerFor(provider: ExecutionWorldProvider, root: string): ReadInside {
           dir = `${dir}/${parts[i]}`;
         }
       }
-      const stat = await fs.stat(path);
-      if (stat?.kind !== "file") return undefined;
-      // The same bound as the read tool, applied before anything is loaded.
-      if ((stat.size ?? 0) > MAX_READ_FILE_BYTES) return TOO_LARGE;
-      return await fs.readText(path);
-    } catch {
-      return undefined;
+      // Another machine's file cannot be read in pieces through this port, so there its size is asked first.
+      if (provider.kind !== "local" && ((await fs.stat(path))?.size ?? 0) > MAX_READ_FILE_BYTES) return TOO_LARGE;
+      // The local port stops at its own bound; the lower one of the read tool is applied to what came back.
+      const text = await fs.readText(path);
+      return Buffer.byteLength(text) > MAX_READ_FILE_BYTES ? TOO_LARGE : text;
+    } catch (error) {
+      return (error as Error).name === "FileTooLargeError" ? TOO_LARGE : undefined;
     }
   };
 }
@@ -90,7 +91,7 @@ export function createCodingHost(options: {
       let branch = head?.startsWith("ref: refs/heads/") ? head.slice("ref: refs/heads/".length).trim() : undefined;
       let status: string | undefined;
       // A contained command spends the person's execution quota, so status is read only where it is free.
-      if (mayRun && !effectsRefused && (provider.kind === "local" || provider.kind === "ssh" || provider.kind === "wsl")) {
+      if (!effectsRefused && (provider.kind === "local" || provider.kind === "ssh" || provider.kind === "wsl") && (await mayRun())) {
         try {
           // A repository's own configuration must not get to run a program just because a turn started.
           const out = await provider.process.exec({ argv: ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "status", "--short", "--branch"], cwd: workspace.root, timeoutMs: 5_000 });
@@ -108,8 +109,10 @@ export function createCodingHost(options: {
     async instructions(workspace) {
       const files: InstructionFile[] = [];
       try {
-        const file = join(options.home, "AGENTS.md");
-        const own = (await stat(file)).size > MAX_READ_FILE_BYTES ? TOO_LARGE : await readFile(file, "utf8");
+        const own = await readFileBounded(join(options.home, "AGENTS.md"), MAX_READ_FILE_BYTES).catch((error) => {
+          if (error instanceof FileTooLargeError) return TOO_LARGE;
+          throw error;
+        });
         files.push(instructionFile("(yours) AGENTS.md", own));
       } catch {
         // The person has none.

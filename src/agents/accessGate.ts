@@ -12,21 +12,36 @@ const EFFECT_FREE = new Set(["read", "grep", "glob", "todo_write", "exit_plan_mo
 const known = (mode: unknown): PermissionMode => (isPermissionMode(mode) ? mode : "read-only");
 
 /**
- * The one answer to "what may this run do now": the access it was submitted with, tightened by what
- * the person has chosen for the session since. `known` is the id of the choice the client had seen
- * when it submitted; without one, whatever is recorded applies. A run never gets more than it was
- * submitted with. The submitted value is held here so nothing can act on it alone.
+ * The one answer to "what may this run do now". The session's choices are kept in the order they were
+ * made. A turn that names one (`choice`) was submitted with that record's mode, and nothing the client
+ * says beside it counts. A turn that names none was submitted with `mode`, and the choice standing when
+ * it starts applies. Either way a run is never above that record, nor above any choice made after it.
  */
 export function sessionAccess(options: {
-  readonly submitted: unknown;
-  readonly known: string | null | undefined;
-  readonly chosen: () => Promise<AccessChoice | null>;
-}): () => Promise<PermissionMode> {
-  const turn = known(options.submitted);
-  return async () => {
-    const choice = await options.chosen();
-    if (!choice || choice.id === options.known) return turn;
-    return PERMISSION_MODES[Math.min(PERMISSION_MODES.indexOf(turn), PERMISSION_MODES.indexOf(known(choice.mode)))]!;
+  readonly choice: string | undefined;
+  readonly mode: unknown;
+  readonly chosen: () => Promise<readonly AccessChoice[]>;
+}): { readonly submitted: () => Promise<PermissionMode>; readonly now: () => Promise<PermissionMode> } {
+  const { choice } = options;
+  const lowest = (modes: readonly PermissionMode[]): PermissionMode => PERMISSION_MODES[Math.min(...modes.map((m) => PERMISSION_MODES.indexOf(m)))]!;
+  /** Where the choices that bind this run start. */
+  let from: number | undefined;
+  const now = async (): Promise<PermissionMode> => {
+    const choices = await options.chosen();
+    if (choice !== undefined) {
+      const at = choices.findIndex((c) => c.id === choice);
+      // A record that is not there says nothing about what was allowed.
+      return at < 0 ? "read-only" : lowest(choices.slice(at).map((c) => known(c.mode)));
+    }
+    from ??= Math.max(0, choices.length - 1);
+    return lowest([known(options.mode), ...choices.slice(from).map((c) => known(c.mode))]);
+  };
+  return {
+    now,
+    async submitted() {
+      if (choice === undefined) return known(options.mode);
+      return known((await options.chosen()).find((c) => c.id === choice)?.mode);
+    },
   };
 }
 

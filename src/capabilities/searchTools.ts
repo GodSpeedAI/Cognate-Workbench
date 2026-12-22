@@ -159,6 +159,8 @@ export async function grep(io: SearchIo, input: GrepInput, limits: SearchLimits 
       if ((stat.size ?? 0) > MAX_FILE_BYTES) { skippedLarge++; return true; }
       let text: string;
       try { text = await io.read(file.abs); } catch { return true; }
+      // It can have grown since its size was asked.
+      if (Buffer.byteLength(text) > MAX_FILE_BYTES) { skippedLarge++; return true; }
       if (text.includes("\0")) return true;
       for (const [i, line] of text.split("\n").entries()) {
         lines.push(line);

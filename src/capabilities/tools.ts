@@ -203,12 +203,21 @@ export function toolCapabilitiesComponent(semanticRef?: SemanticRef): Component 
         return out.path;
       };
 
+      /** Files are read whole. A huge one is refused from its size, and again from what was actually read, since it
+       *  can change in between; the world that reads it stops at its own bound. */
+      const readWhole = async (worldId: string, path: string, ctx: HandlerContext): Promise<{ readonly content: string } | { readonly large: string }> => {
+        const refused = (size: number) => ({ large: `the file is ${(size / 1024 / 1024).toFixed(1)} MB, over the ${MAX_READ_FILE_BYTES / 1024 / 1024} MB limit; if commands are available, print the lines you need with bash (sed -n)` });
+        const size = (await delegate<{ worldId: string; path: string }, { stat: { size?: number } | null }>(dep.stat!, { worldId, path }, ctx)).stat?.size ?? 0;
+        if (size > MAX_READ_FILE_BYTES) return refused(size);
+        const { content } = await delegate<ReadInput, ReadResult>(dep.read!, { worldId, path }, ctx);
+        return Buffer.byteLength(content) > MAX_READ_FILE_BYTES ? refused(Buffer.byteLength(content)) : { content };
+      };
+
       fiber.provide(contract("read"), async (rawInput, ctx): Promise<ToolReadResult> => {
         const input = rawInput as ToolReadInput;
         const path = await resolvePath(input, ctx);
-        const large = await tooLarge(world(input), path, ctx);
-        if (large) return { file_path: input.file_path, content: `[not read: ${large}]`, truncated: true };
-        const out = await delegate<ReadInput, ReadResult>(dep.read!, { worldId: world(input), path }, ctx);
+        const out = await readWhole(world(input), path, ctx);
+        if ("large" in out) return { file_path: input.file_path, content: `[not read: ${out.large}]`, truncated: true };
         return { file_path: input.file_path, ...sliceLines(out.content, input.offset, input.limit) };
       });
 
@@ -236,20 +245,14 @@ export function toolCapabilitiesComponent(semanticRef?: SemanticRef): Component 
         return { file_path: input.file_path, replacements: 0, ...lineDiff("", input.new_string) };
       };
 
-      /** Files are read whole, so a huge one is refused before it is loaded. */
-      const tooLarge = async (worldId: string, path: string, ctx: HandlerContext): Promise<string | undefined> => {
-        const size = (await delegate<{ worldId: string; path: string }, { stat: { size?: number } | null }>(dep.stat!, { worldId, path }, ctx)).stat?.size ?? 0;
-        return size > MAX_READ_FILE_BYTES ? `the file is ${(size / 1024 / 1024).toFixed(1)} MB, over the ${MAX_READ_FILE_BYTES / 1024 / 1024} MB limit; if commands are available, print the lines you need with bash (sed -n)` : undefined;
-      };
-
       fiber.provide(contract("edit"), async (rawInput, ctx): Promise<ToolEditResult> => {
         const input = rawInput as ToolEditInput;
         const path = await resolvePath(input, ctx);
         const worldId = world(input);
         if (input.old_string === "") return createFile(input, worldId, path, ctx);
-        const large = await tooLarge(worldId, path, ctx);
-        if (large) throw new Error(`tool.edit: not edited, ${large}`);
-        const current = (await delegate<ReadInput, ReadResult>(dep.read!, { worldId, path }, ctx)).content;
+        const found = await readWhole(worldId, path, ctx);
+        if ("large" in found) throw new Error(`tool.edit: not edited, ${found.large}`);
+        const current = found.content;
         const occurrences = countOccurrences(current, input.old_string);
         if (occurrences === 0) throw new Error(`tool.edit: old_string not found in ${input.file_path} — read the file again and copy the text exactly, including whitespace`);
         if (occurrences > 1 && !input.replace_all) {

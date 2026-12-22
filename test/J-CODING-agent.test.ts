@@ -451,7 +451,7 @@ const effects: Answer = { calls: [
 ] };
 
 const chooseReadOnly = (booted: Booted, sessionId: string) =>
-  booted.client.updateThreadSharedState(`session:${sessionId}`, { patch: [{ op: "add", path: "/access", value: { mode: "read-only", id: randomUUID() } }] } as never);
+  booted.client.updateThreadSharedState(`session:${sessionId}`, { patch: [{ op: "add", path: "/accessChoices", value: [{ mode: "read-only", id: randomUUID() }] }] } as never);
 
 describe("read only", () => {
   test("Read Only chosen for a session reaches a subagent's subagent", async () => {
@@ -476,18 +476,42 @@ describe("read only", () => {
     );
   }, 90_000);
 
-  test("a choice the client had not seen when it submitted applies; one it had seen does not", async () => {
+  const record = async (booted: Booted, sessionId: string, mode: string, first = false) => {
+    const id = randomUUID();
+    const patch = first ? { op: "add", path: "/accessChoices", value: [{ mode, id }] } : { op: "add", path: "/accessChoices/-", value: { mode, id } };
+    await booted.client.updateThreadSharedState(`session:${sessionId}`, { patch: [patch] } as never);
+    return id;
+  };
+
+  test("a turn takes its mode from the record it names, not from what is sent beside it", async () => {
     await withAgent(
       // Each turn asks again, whatever earlier turns did.
       (r) => (r.messages.at(-1)!.role === "user" ? effects : { content: "done" }),
       { "a.txt": "one\n" },
       async ({ booted, at }) => {
-        const id = randomUUID();
-        await booted.client.updateThreadSharedState(`session:${at.sessionId}`, { patch: [{ op: "add", path: "/access", value: { mode: "read-only", id } }] } as never);
-        await settled(booted.app, (await start(booted, at, "go", { mode: "workspace-write" })).runId);
-        expect(await read(at.root, "made.txt")).toBeUndefined();
-        await settled(booted.app, (await start(booted, at, "go", { mode: "workspace-write", accessSince: id })).runId);
+        const readOnly = await record(booted, at.sessionId, "read-only", true);
+        // A client with a stale writable mode and a fresh id, one with a choice it never saw, and one naming no record.
+        for (const extra of [{ mode: "workspace-write", accessChoice: readOnly }, { mode: "workspace-write" }, { mode: "full-access", accessChoice: randomUUID() }]) {
+          await settled(booted.app, (await start(booted, at, "go", extra)).runId);
+          expect(await read(at.root, "made.txt")).toBeUndefined();
+        }
+        const write = await record(booted, at.sessionId, "workspace-write");
+        await settled(booted.app, (await start(booted, at, "go", { accessChoice: write })).runId);
         expect(await read(at.root, "made.txt")).toBeDefined();
+      },
+    );
+  }, 60_000);
+
+  test("a run is not above a choice made after the one it names", async () => {
+    await withAgent(
+      (r) => (r.messages.at(-1)!.role === "user" ? effects : { content: "done" }),
+      { "a.txt": "one\n" },
+      async ({ booted, at }) => {
+        const write = await record(booted, at.sessionId, "workspace-write", true);
+        await record(booted, at.sessionId, "read-only");
+        await record(booted, at.sessionId, "full-access");
+        await settled(booted.app, (await start(booted, at, "go", { accessChoice: write })).runId);
+        expect(await read(at.root, "made.txt")).toBeUndefined();
       },
     );
   }, 60_000);
@@ -535,7 +559,7 @@ describe("read only", () => {
       { "UNTRACKED-MARKER.txt": "x" },
       async ({ booted, at, model }) => {
         expect(Bun.spawnSync(["git", "init", "-q"], { cwd: at.root }).exitCode).toBe(0);
-        await booted.client.updateThreadSharedState(`session:${at.sessionId}`, { patch: [{ op: "add", path: "/access", value: { mode: "read-only", id: randomUUID() } }] } as never);
+        await booted.client.updateThreadSharedState(`session:${at.sessionId}`, { patch: [{ op: "add", path: "/accessChoices", value: [{ mode: "read-only", id: randomUUID() }] }] } as never);
         await settled(booted.app, (await start(booted, at, "hi", { mode: "workspace-write" })).runId);
         expect(model.requests.at(-1)!.messages[0]!.content).not.toContain("UNTRACKED-MARKER");
         expect(await Bun.file(join(at.root, ".git/index")).exists()).toBe(false);

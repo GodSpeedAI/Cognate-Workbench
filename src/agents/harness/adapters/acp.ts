@@ -8,7 +8,7 @@
 // ACP has no portable approval *mode*, so plan mode is enforced here by declining state-changing
 // requests (read/search/fetch/think are allowed); any harness that never asks for permission is
 // governed only by its own configuration, which the posture label states.
-import { readFileSync, statSync } from "node:fs";
+import { readFileBoundedSync } from "../../../boundedRead.ts";
 import { resolve } from "node:path";
 import { BaseDriver, rec, str } from "./base.ts";
 import { boundedArgs, categoryOf, clip, contentText, simpleDiff, TOOL_OUTPUT_LIMIT, type HarnessDriver } from "../types.ts";
@@ -249,8 +249,7 @@ export class AcpDriver extends BaseDriver implements HarnessDriver {
     const full = resolve(this.config.cwd, path);
     let before = "";
     try {
-      if (statSync(full).size > 1_000_000) return undefined;
-      before = readFileSync(full, "utf8");
+      before = readFileBoundedSync(full, 1_000_000);
     } catch (error) {
       if ((error as { code?: string }).code !== "ENOENT") return undefined;
     }

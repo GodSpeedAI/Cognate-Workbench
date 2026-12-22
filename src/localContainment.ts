@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { localExecutionWorld, PathEscapeError, type ExecutionWorldProvider, type LocalExecutionWorldOptions } from "@godspeedai/cognate-execution";
 import { FileExistsError, type CreatingFileSystem } from "./capabilities/agentPorts.ts";
+import { readBounded, readFileBounded } from "./boundedRead.ts";
 
 const LINUX = process.platform === "linux";
 const DIRECTORY = constants.O_DIRECTORY ?? 0;
@@ -148,12 +149,9 @@ export function containedLocalWorld(options?: LocalExecutionWorldOptions): Execu
       version: async (path) => base.version(await checked(path)),
       async readText(path) {
         const root = rootOf(resolve(path));
-        if (root === undefined) return base.readText(path);
+        if (root === undefined) return readFileBounded(path);
         const handle = await openInside(root, path, constants.O_RDONLY | NONBLOCK);
-        return using(handle, async (file) => {
-          if ((await file.stat()).isFIFO()) throw new Error(`not a regular file: ${path}`);
-          return file.readFile("utf8");
-        });
+        return using(handle, (file) => readBounded(file));
       },
       async list(path) {
         const root = rootOf(resolve(path));
