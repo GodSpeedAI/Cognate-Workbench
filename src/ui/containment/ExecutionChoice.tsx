@@ -1,14 +1,14 @@
 // How agents may use a folder being added: sandboxed editing when the computer is ready for it, else read only.
 import { useCallback, useEffect, useId, useState } from "react";
 import { SetupDialog, type Invoke } from "./SetupDialog.tsx";
-import { sandboxReady, useContainmentInspection, type ContainmentInspection } from "./access.tsx";
+import { sandboxReady, useContainmentInspection, useServerConnection, type ContainmentInspection } from "./access.tsx";
 
 const limitsText = (inspection: ContainmentInspection | undefined): string => inspection?.limits
   ? ` A command is stopped after ${Math.ceil(inspection.limits.timeoutMs / 1000)} seconds or ${(inspection.limits.maxOutputBytes / (1024 * 1024)).toFixed(1)} MiB of output.`
   : "";
 
 export function useExecutionChoice(invoke: Invoke) {
-  const { inspection, error, refresh } = useContainmentInspection(invoke);
+  const { inspection, error, refresh } = useContainmentInspection(invoke, useServerConnection());
   const [chosen, setChosen] = useState<"local" | "contained">();
   const uncontained = inspection?.executionPosture === "uncontained-local";
   const ready = sandboxReady(inspection);
@@ -48,6 +48,7 @@ export function ExecutionChoice({ invoke, choice }: { readonly invoke: Invoke; r
           : reason}
       </p>
       {inspection && !ready && <button type="button" className="access-set-up" onClick={() => setSettingUp(true)}>Let agents edit safely</button>}
+      {error !== undefined && <button type="button" className="access-set-up" onClick={refresh}>Check again</button>}
       {settingUp && <SetupDialog invoke={invoke} onClose={() => setSettingUp(false)} />}
     </fieldset>
   );

@@ -70,7 +70,7 @@ describe("contained workspace picker", () => {
     const local = ui.getByLabelText("Local · uncontained — agents run commands and write files on this computer as you") as HTMLInputElement;
     expect(local.checked).toBe(true);
 
-    await selectWorkspaceForExecution(invoke, "/work/project", "local", { configured: true, platformSupported: true });
+    await selectWorkspaceForExecution(invoke, "/work/project", "local", { executionPosture: "uncontained-local", configured: true, platformSupported: true });
     expect(calls).toContainEqual(["workspace.select", { path: "/work/project" }]);
     expect(calls.some(([capability]) => capability === "workspace.contained.select")).toBe(false);
   });
@@ -153,6 +153,31 @@ describe("contained workspace picker", () => {
     expect(readOnlyState({ ...base, inspection: ready, worldId: "contained-1" })).toBeUndefined();
     expect(readOnlyState({ ...base, inspection: { ...ready, unavailableWorlds: ["contained-1"] }, worldId: "contained-1" })?.kind).toBe("unavailable");
     expect(readOnlyState({ ...base, inspection: { ...ready, executionPosture: "uncontained-local", configured: false, unavailableWorlds: ["contained-1"] }, worldId: "contained-1" })?.kind).toBe("unavailable");
+  });
+
+
+  test("a refresh that fails drops the earlier answer", async () => {
+    let offline = false;
+    const invoke = async (capability: string) => {
+      if (capability !== "execution.containment.inspect") return new Promise<unknown>(() => {});
+      if (!offline) return { executionPosture: "contained", configured: false, platformSupported: true };
+      throw new Error("offline");
+    };
+    const ui = render(<LocalWorkspaceForm invoke={invoke} onClose={() => {}} />);
+    await waitFor(() => expect(ui.getByLabelText("Read only for agents")).toBeTruthy());
+    // Closing the setup dialog asks again.
+    offline = true;
+    await act(async () => { fireEvent.click(ui.getByRole("button", { name: "Let agents edit safely" })); });
+    await act(async () => { fireEvent.click(ui.getByRole("button", { name: "Close sandbox setup" })); });
+    await waitFor(() => expect(ui.queryByLabelText("Read only for agents") === null).toBe(true));
+    expect((ui.getByRole("button", { name: "Open" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  test("a folder opened as read only says so to the server", async () => {
+    const calls: Array<[string, unknown]> = [];
+    const invoke = async (capability: string, input: unknown) => { calls.push([capability, input]); return {}; };
+    await selectWorkspaceForExecution(invoke, "/work/p", "local", { executionPosture: "contained", configured: false, platformSupported: true });
+    expect(calls).toEqual([["workspace.select", { path: "/work/p", agents: "read-only" }]]);
   });
 
 });

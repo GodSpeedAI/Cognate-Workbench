@@ -3003,6 +3003,15 @@ function MessageBubble({
  *  this pass — docs/known-gaps.md.) */
 type WorkspaceInvoke = (capability: string, input: unknown) => Promise<unknown>;
 
+/** How often the event stream has been lost. Counted from the stream itself: it is "reconnecting" too briefly for a
+ *  render to see. */
+function useConnectionCount(): number {
+  const client = useCognate();
+  const [lost, setLost] = useState(0);
+  useEffect(() => client.status.subscribe(() => { if (client.status.get() === "reconnecting") setLost((n) => n + 1); }), [client]);
+  return lost;
+}
+
 export async function selectWorkspaceForExecution(
   invoke: WorkspaceInvoke,
   path: string,
@@ -3016,7 +3025,9 @@ export async function selectWorkspaceForExecution(
     await invoke("workspace.contained.select", { path });
     return;
   }
-  await invoke("workspace.select", { path });
+  // "Read only for agents" is what the form said; the server refuses it if that is no longer so.
+  const readOnly = inspection !== undefined && inspection.executionPosture !== "uncontained-local";
+  await invoke("workspace.select", { path, ...(readOnly ? { agents: "read-only" } : {}) });
 }
 
 /** The local workspace picker. A folder is opened sandboxed once this computer is ready for it, and read only until
@@ -5569,7 +5580,8 @@ function AppShell() {
     crumbs.push(viewLabel[currentView]);
   }
   const appInvoke = useWorkspaceInvoke();
-  const { inspection: containment, error: containmentError, refresh: refreshContainment } = useContainmentInspection(appInvoke);
+  const connection = useConnectionCount();
+  const { inspection: containment, error: containmentError, refresh: refreshContainment } = useContainmentInspection(appInvoke, connection);
   const containmentFailed = containmentError !== undefined;
   useEffect(() => { refreshContainment(); }, [currentWorkspaceId, currentWorkspace?.executionWorldId, addWorkspaceOpen, refreshContainment]);
   const readOnly = currentWorkspace
@@ -5742,7 +5754,7 @@ function AppShell() {
   const conversationComposer = (
     <Composer
       textDraft={textDraft}
-      disabled={composerDisabled}
+      disabled={composerDisabled || readOnly?.kind === "unknown"}
       sending={streaming.status === "streaming"}
       modelLabel={modelLabel}
       {...(modelPicker ? { modelControl: modelPicker } : {})}
@@ -5768,7 +5780,7 @@ function AppShell() {
   );
 
   return (
-    <AccessProvider state={readOnly} invoke={appInvoke} onProtect={(folder) => appInvoke("workspace.contained.select", { path: folder }).then(() => undefined)} onChanged={refreshContainment}>
+    <AccessProvider state={readOnly} connection={connection} invoke={appInvoke} onProtect={(folder) => appInvoke("workspace.contained.select", { path: folder }).then(() => undefined)} onChanged={refreshContainment}>
     <div className="app-shell" data-theme={theme}>
       {isMobile && !collapsed && <div className="drawer-scrim" onClick={() => setCollapsed(true)} aria-hidden="true" />}
       <aside
@@ -6317,7 +6329,7 @@ function AppShell() {
             textDraft={textDraft}
             workspaceLabel={currentWorkspace?.title || currentWorkspace?.id || ""}
             modeLabel={AGENT_PRESET_LABELS[settings.preset]}
-            composerDisabled={composerDisabled}
+            composerDisabled={composerDisabled || readOnly?.kind === "unknown"}
             modelLabel={modelLabel}
             {...(modelPicker ? { modelControl: modelPicker } : {})}
             noModelNotice={modelConfig || selectedCli ? undefined : hasCli ? <p className="cli-hint">Choose a model below to browse installed agents or connect a provider.</p> : <ConnectModelNotice onConnect={() => openSettings("models", { edit: false })} />}

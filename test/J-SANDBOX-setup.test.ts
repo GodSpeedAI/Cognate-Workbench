@@ -1,7 +1,7 @@
 // Setting up the sandbox from the app: what is measured, who may trust it, what gets written, and what stops working
 // when the trusted program changes. A shell script stands in for bubblewrap; the real one is E2E-sandbox-first-run.
 import { afterEach, expect, test } from "bun:test";
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createClient } from "@godspeedai/cognate-client";
@@ -283,3 +283,66 @@ test("after the trusted program changes, every place says the sandbox is not rea
   for (let i = 0; i < 100 && (await second("execution.containment.inspect")).unavailableWorlds.length; i++) await Bun.sleep(20);
   expect((await second("execution.containment.inspect")).unavailableWorlds).toEqual([]);
 }, 90_000);
+
+test("measure: the program that runs is the one that was checked, even when the path is swapped meanwhile", async () => {
+  const root = await scratch();
+  const bwrap = await fakeBwrap(join(root, "bin"));
+  const trustedSha256 = (await measureContainment(options(bwrap))).binarySha256!;
+  const swapped = async () => {
+    const other = join(root, "other");
+    await writeFile(other, `#!/bin/sh\ntouch ${join(root, "swapped-ran")}\necho bubblewrap 0.12.0\n`, { mode: 0o755 });
+    await rename(other, bwrap);
+    return undefined;
+  };
+  const found = await measureContainment({ candidates: [bwrap], probe: starts, packageInfo: swapped, trustedSha256 });
+  expect(await exists(join(root, "swapped-ran"))).toBe(false);
+  expect(found).toMatchObject({ usable: false, binarySha256: trustedSha256, reason: expect.stringContaining("changed while") });
+});
+
+test("measure: an oversized or non-executable file is not read through or offered", async () => {
+  const root = await scratch();
+  const bwrap = await fakeBwrap(join(root, "bin"));
+  await chmod(bwrap, 0o644);
+  expect(await measureContainment(options(bwrap))).toMatchObject({ usable: false, reason: expect.stringContaining("not executable") });
+  await chmod(bwrap, 0o755);
+  await truncate(bwrap, 200 * 1024 * 1024);
+  const large = await measureContainment({ candidates: [bwrap], packageInfo: noPackage });
+  expect(large).toMatchObject({ usable: false, reason: expect.stringContaining("too large") });
+  expect(large.binarySha256).toBeUndefined();
+});
+
+test("patch status: only a plain statement from the closed list counts", () => {
+  const state = (line: string) => cveState("0.11.1", `  * ${line}\n`);
+  for (const line of ["CVE-2026-87766: fix postponed", "Fix CVE-2026-87766 postponed", "Fix for CVE-2026-87766 deferred to the next upload", "CVE-2026-87766: ignored-upstream", "Fixes CVE-2026-87766 on amd64 only", "CVE-2026-87766: triaged"]) {
+    expect([line, state(line)]).toEqual([line, "unconfirmed"]);
+  }
+  for (const line of ["Fix CVE-2026-87766", "Fix CVE-2026-87766.", "Backport the fix for CVE-2026-87766", "CVE-2026-87766: fixed", "Fix CVE-2026-87766 (Closes: #112233)"]) {
+    expect([line, state(line)]).toEqual([line, "patched-by-distro"]);
+  }
+});
+
+test("removing execute permission from the trusted program ends readiness everywhere", async () => {
+  const root = await scratch();
+  const home = join(root, "data");
+  const bwrap = await fakeBwrap(join(root, "bin"));
+  const app = await boot(home, bwrap);
+  const operator = as(app);
+  await operator("containment.attest", shown(await operator("containment.measure")));
+  await chmod(bwrap, 0o644);
+  expect((await (await fetch(`${app.url}/health`)).json()).execution.linuxContainmentConfigured).toBe(false);
+  expect(await operator("execution.containment.inspect")).toMatchObject({ configured: false, problem: expect.stringContaining("not executable") });
+  expect(await operator("containment.measure")).toMatchObject({ configured: false });
+}, 60_000);
+
+test("a folder asked for as read only is refused by a server that runs agents without a sandbox", async () => {
+  const root = await scratch();
+  const project = join(root, "project");
+  await mkdir(project);
+  const app = await startServer({ devAuth: true, port: 0, home: join(root, "data"), executionPosture: "uncontained-local" });
+  apps.push(app);
+  const operator = as(app);
+  await expect(operator("workspace.select", { path: project, agents: "read-only" })).rejects.toThrow("without a sandbox");
+  const rows = (await app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "workspaces" })).rows;
+  expect(rows.filter((row) => row.key.includes("record/"))).toEqual([]);
+  await operator("workspace.select", { path: project });
+}, 60_000);

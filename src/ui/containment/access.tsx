@@ -16,22 +16,26 @@ export type ContainmentInspection = {
 export const sandboxReady = (inspection: ContainmentInspection | undefined): boolean =>
   inspection?.configured === true && inspection.platformSupported === true;
 
-export function useContainmentInspection(invoke: Invoke): { readonly inspection: ContainmentInspection | undefined; readonly error: string | undefined; readonly refresh: () => void } {
-  const [inspection, setInspection] = useState<ContainmentInspection>();
-  const [error, setError] = useState<string>();
+/** Which connection to the server the page is on; it changes when the stream is lost. Forms below the provider read it. */
+const ConnectionContext = createContext(0);
+export const useServerConnection = (): number => useContext(ConnectionContext);
+
+/** The server's latest answer, or none: a failed refresh or a new connection leaves nothing known, because the server
+ *  that answers next may not be the one that answered before. */
+export function useContainmentInspection(invoke: Invoke, connection = 0): { readonly inspection: ContainmentInspection | undefined; readonly error: string | undefined; readonly refresh: () => void } {
+  const [answer, setAnswer] = useState<{ readonly connection: number; readonly inspection?: ContainmentInspection; readonly error?: string }>({ connection });
   const [asked, setAsked] = useState(0);
   useEffect(() => {
     let active = true;
     void invoke("execution.containment.inspect", {}).then((result) => {
-      if (!active) return;
-      setInspection(result as ContainmentInspection);
-      setError(undefined);
+      if (active) setAnswer({ connection, inspection: result as ContainmentInspection });
     }).catch((err: unknown) => {
-      if (active) setError(err instanceof Error ? err.message : String(err));
+      if (active) setAnswer({ connection, error: err instanceof Error ? err.message : String(err) });
     });
     return () => { active = false; };
-  }, [invoke, asked]);
-  return { inspection, error, refresh: useCallback(() => setAsked((n) => n + 1), []) };
+  }, [invoke, asked, connection]);
+  const current = answer.connection === connection ? answer : undefined;
+  return { inspection: current?.inspection, error: current?.error, refresh: useCallback(() => setAsked((n) => n + 1), []) };
 }
 
 export interface ReadOnlyState {
@@ -78,8 +82,9 @@ interface AccessValue {
 }
 const AccessContext = createContext<AccessValue>({ state: undefined, setUp: () => undefined, checkAgain: () => undefined });
 
-export function AccessProvider({ state, invoke, onProtect, onChanged, children }: {
+export function AccessProvider({ state, connection = 0, invoke, onProtect, onChanged, children }: {
   readonly state: ReadOnlyState | undefined;
+  readonly connection?: number;
   readonly invoke: Invoke;
   readonly onProtect: (folder: string) => Promise<void>;
   readonly onChanged: () => void;
@@ -89,7 +94,7 @@ export function AccessProvider({ state, invoke, onProtect, onChanged, children }
   const setUp = useCallback(() => setSettingUp(state?.folder ? { folder: state.folder } : {}), [state?.folder]);
   return (
     <AccessContext.Provider value={{ state, setUp, checkAgain: onChanged }}>
-      {children}
+      <ConnectionContext.Provider value={connection}>{children}</ConnectionContext.Provider>
       {settingUp && (
         <SetupDialog invoke={invoke} {...settingUp} onProtect={onProtect} onClose={() => { setSettingUp(undefined); onChanged(); }} />
       )}

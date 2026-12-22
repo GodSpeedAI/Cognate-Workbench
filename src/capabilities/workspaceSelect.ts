@@ -16,6 +16,8 @@ export interface WorkspaceSelectInput {
   readonly path: string;
   /** Which execution world owns this root. Defaults to `local` (existing behaviour). */
   readonly worldId?: string;
+  /** Says the person was told agents are read only here. Refused where that would not be true. */
+  readonly agents?: "read-only";
 }
 
 /** Stable workspace identity: the same root in two different worlds is two different workspaces. */
@@ -82,6 +84,9 @@ export function workspaceSelectComponent(options: {
         const input = rawInput as WorkspaceSelectInput;
         if (!input.path) throw new Error("workspace.select: path is required");
         const worldId = input.worldId ?? "local";
+        if (input.agents !== undefined && (input.agents !== "read-only" || worldId !== "local" || options.localIsReadOnly !== true)) {
+          throw new Error("workspace.select: this server runs agents without a sandbox, so the folder was not opened as read only");
+        }
         // Unknown world -> WorldUnavailableError. There is no local fallback.
         const provider = options.registry.get(worldId);
         const root = provider.fileSystem.resolve(input.path, ".");

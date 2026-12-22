@@ -1,7 +1,7 @@
 // Measures the Bubblewrap on this computer: what it is, whether it carries the CVE-2026-87766 fix, and whether it can
 // actually start a sandbox here. It never vouches for a binary: only a person's attestation does that, and a program
 // the person's account could have changed is not run until they give it.
-import { createHash } from "node:crypto";
+import type { Stats } from "node:fs";
 import { mkdtemp, readFile, realpath, rm, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
@@ -9,6 +9,7 @@ import { promisify } from "node:util";
 import { gunzip } from "node:zlib";
 import { bubblewrapExecutionWorld } from "@godspeedai/cognate-execution";
 import type { ContainmentConfig } from "../capabilities/containedWorkspace.ts";
+import { openProgram, type OpenProgram } from "./program.ts";
 
 export const CVE = "CVE-2026-87766";
 const FIXED_UPSTREAM: readonly number[] = [0, 12, 0];
@@ -65,8 +66,6 @@ export interface MeasureOptions {
 
 export const defaultCandidates = (home = homedir()): readonly string[] => ["/usr/bin/bwrap", "/usr/local/bin/bwrap", join(home, ".local", "bin", "bwrap")];
 
-export const sha256File = async (path: string): Promise<string> => createHash("sha256").update(await readFile(path)).digest("hex");
-
 const inside = (root: string, path: string): boolean => {
   const rel = relative(root, path);
   return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
@@ -95,9 +94,9 @@ async function run(argv: readonly string[], timeoutMs = DEFAULT_TIMEOUT_MS): Pro
 }
 
 /** True only for a file no one but root could have changed: root's, and so is every folder above it. */
-export async function systemProtected(path: string): Promise<boolean> {
+export async function systemProtected(path: string, file?: Stats): Promise<boolean> {
   for (let at = path; ; at = dirname(at)) {
-    const info = await stat(at);
+    const info = at === path && file ? file : await stat(at);
     if (info.uid !== 0 || (info.mode & 0o022) !== 0) return false;
     if (at === dirname(at)) return true;
   }
@@ -122,14 +121,21 @@ export function atLeast(version: string, minimum: readonly number[]): boolean {
   return true;
 }
 
-/** The newest changelog line naming the CVE decides, and only a plain statement that it was fixed counts as fixed. */
+/** The whole of a changelog line that says the CVE was fixed, in the few forms that can mean nothing else. */
+const SAYS_FIXED = [
+  /^(?:fix|fixes|fixed|apply|applied|backport|backported)(?: the)?(?: upstream)?(?: (?:fix|patch|patches))?(?: for)? CVE$/i,
+  /^CVE: (?:fixed|patched|resolved)$/i,
+];
+
+/** The newest changelog line naming the CVE decides. A version counts by comparison with the fixed one, a package by a
+ *  line from the closed list above; any other wording is not a fix. */
 export function cveState(version: string, changelog: string): CveState {
   if (atLeast(version, FIXED_UPSTREAM)) return "fixed-upstream";
   const line = changelog.split("\n").find((l) => l.includes(CVE));
   if (!line) return "unpatched";
   if (/\b(drop|dropped|revert|reverted)\b/i.test(line)) return "dropped-by-distro";
-  const doubt = /\b(no|not|never|unfixed|unpatched|remains?|remaining|incomplete|partial(ly)?|without|pending|todo|disabled?|ignored?|open|vulnerable|affected)\b|n't\b/i;
-  return !doubt.test(line) && /\b(fix(es|ed)?|apply|applied|backport(s|ed)?)\b/i.test(line) ? "patched-by-distro" : "unconfirmed";
+  const statement = line.replace(/^\s*[*+-]\s*/, "").replace(/\s*\((?:Closes|LP): #[0-9#, ]+\)/gi, "").replace(/\.?\s*$/, "").replace(CVE, "CVE");
+  return SAYS_FIXED.some((form) => form.test(statement)) ? "patched-by-distro" : "unconfirmed";
 }
 
 const BUILD_FROM_SOURCE = [
@@ -196,15 +202,29 @@ async function startOnce(config: ContainmentConfig, workspaceRoot: string): Prom
 
 /** A candidate as far as it can be known without running it, or, when it may be run, the whole measurement. */
 async function measureOne(path: string, options: MeasureOptions, platform: string): Promise<Measurement> {
+  const program = await openProgram(path);
+  if (typeof program === "string") {
+    const reason = program === "not-executable" ? `${path} is not executable.` : program === "too-large" ? `${path} is too large to be bubblewrap, so it was not read.` : `${path} cannot be read.`;
+    return { platform, usable: false, executablePath: path, reason };
+  }
+  try {
+    return await measureProgram(path, program, options, platform);
+  } finally {
+    await program.close();
+  }
+}
+
+async function measureProgram(path: string, program: OpenProgram, options: MeasureOptions, platform: string): Promise<Measurement> {
   const osRelease = options.osRelease ?? await readOsRelease();
-  const binarySha256 = await sha256File(path);
+  const binarySha256 = program.sha256;
   const pkg = await (options.packageInfo ?? dpkgInfo)(path);
   const source = options.source ?? (pkg ? `distro package ${pkg.name} ${pkg.version}` : `installed on this computer at ${path}`);
   const known = { platform, executablePath: path, binarySha256, source };
-  if (binarySha256 !== options.trustedSha256 && !(await (options.systemProtected ?? systemProtected)(path))) {
+  const rootOwned = options.systemProtected ?? ((at: string) => systemProtected(at, program.info));
+  if (binarySha256 !== options.trustedSha256 && !(await rootOwned(path))) {
     return { ...known, usable: false, unverified: true, reason: "This program is in a folder your account can change, so it has not been run." };
   }
-  const answer = await run([path, "--version"], options.timeoutMs);
+  const answer = await run([program.runPath, "--version"], options.timeoutMs);
   if (answer.late) return { ...known, usable: false, reason: `${path} did not answer in time.` };
   const version = answer.out ?? "";
   const numeric = /^bubblewrap\s+(\S+)/.exec(version)?.[1];
@@ -215,6 +235,8 @@ async function measureOne(path: string, options: MeasureOptions, platform: strin
   if (cve === "unconfirmed") return { ...found, usable: false, reason: `Nothing confirms that this package fixed a known sandbox escape (${CVE}). Version 0.12.0 or newer is needed.`, install: installHelp(osRelease, "old") };
   if (cve === "unpatched") return { ...found, usable: false, reason: `${numeric} is too old: it has a known sandbox escape (${CVE}). Version 0.12.0 or newer is needed.`, install: installHelp(osRelease, "old") };
   const usable: Measurement = { ...found, usable: true };
+  // The sandbox is started by path, so the path must still hold the file that was just checked.
+  if (!(await program.stillAt(path))) return { ...found, usable: false, reason: `${path} changed while it was being checked. Check again.` };
   const scratch = await mkdtemp(join(tmpdir(), "containment-measure-"));
   try {
     await (options.probe ?? startOnce)(await configFor(usable), scratch);

@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { chmod, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { validateContainmentConfig, type ContainmentConfig } from "../capabilities/containedWorkspace.ts";
-import { sha256File } from "./measure.ts";
+import { openProgram } from "./program.ts";
 
 export const CONTAINMENT_FILE = "containment.json";
 export const CONTAINMENT_ENV = "COGNATE_LINUX_CONTAINMENT_CONFIG";
@@ -24,10 +24,15 @@ export interface ContainmentHost {
 
 const changed = (path: string) => `The sandbox program at ${path} changed since you trusted it. Agents cannot run or edit anything until you restart Workbench and trust it again.`;
 
+/** The same checks a measurement makes, on the same open file: missing, not runnable, oversized or other bytes. */
 async function mismatch(config: ContainmentConfig): Promise<string | undefined> {
-  const digest = await sha256File(config.executablePath).catch(() => undefined);
-  if (digest === config.provenance.binarySha256) return undefined;
-  return digest === undefined ? `The sandbox program at ${config.executablePath} is missing.` : changed(config.executablePath);
+  const path = config.executablePath;
+  const program = await openProgram(path);
+  if (program === "missing" || program === "not-a-file") return `The sandbox program at ${path} is missing.`;
+  if (program === "not-executable") return `The sandbox program at ${path} is not executable.`;
+  if (program === "too-large") return changed(path);
+  await program.close();
+  return program.sha256 === config.provenance.binarySha256 ? undefined : changed(path);
 }
 
 export async function loadContainmentHost(options: { readonly home: string; readonly environmentPath?: string; readonly injected?: ContainmentConfig }): Promise<ContainmentHost> {

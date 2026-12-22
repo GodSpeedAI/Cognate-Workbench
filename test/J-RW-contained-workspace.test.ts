@@ -342,7 +342,7 @@ integrationTest("J-RW-contained-workspace: a mismatched host binary digest fails
       },
     });
     client = clientFor(app);
-    await expect(client.invoke("workspace.contained.select", { path: workspace })).rejects.toThrow(/changed since operator verification/i);
+    await expect(client.invoke("workspace.contained.select", { path: workspace })).rejects.toThrow(/changed since you trusted it/i);
     const worldRows = (await app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "execution-worlds" })).rows;
     const workspaceRows = (await app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "workspaces" })).rows;
     expect(worldRows).toEqual([]);
