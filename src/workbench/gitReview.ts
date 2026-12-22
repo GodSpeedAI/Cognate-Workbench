@@ -478,10 +478,9 @@ export async function gitCommit(
   // The person's index follows what was committed (hooks may have added files).
   const names = complete(await repo.git(["diff-tree", "-r", "-z", "--root", "--no-commit-id", "--name-only", "--no-renames", commit], { limitBytes: MAX_STATUS_BYTES }), "reading the commit").stdout.split("\0").filter(Boolean);
   const done = [...new Set([...bothSides(entries), ...names.map(name => posix.relative(`/${repo.prefix}`, `/${name}`))])];
-  const restaged = () => new Error("something was staged meanwhile and was left as it is");
-  await withLockedIndex(provider, directory, repo, bothSides(entries), before, restaged, async git => {
-    for (const batch of batches(done)) mustGit(await git(["--literal-pathspecs", "reset", "--quiet", commit, "--", ...batch]), "updating the staged list");
-  }).catch((error: Error) => { notes.push(`The commit was made, but the staged list was not updated: ${error.message}.`); });
+  await resetCommitted(provider, directory, repo, commit, expected, done, bothSides(entries), before)
+    .then(left => { if (left.length) notes.push(`These were staged separately and left as they are: ${left.join(", ")}.`); })
+    .catch((error: Error) => { notes.push(`The commit was made, but the staged list was not updated: ${error.message}.`); });
   const unsigned = sandbox !== undefined && (sandbox.signingWanted || (await repo.git(["config", "--bool", "--get", "commit.gpgsign"])).stdout.trim() === "true");
   const [short = "", subject = ""] = mustGit(await repo.git(["log", "-1", "--no-show-signature", "--format=%h%n%s", commit]), "reading the commit").stdout.split("\n");
   return { ok: true, commit: short, subject, output: said(output), ...(unsigned ? { unsigned } : {}), ...(notes.length ? { notes } : {}) };
@@ -523,6 +522,40 @@ async function withLockedIndex<T>(
   } finally {
     if (!done) await run(["rm", "-f", "--", lock]);
   }
+}
+
+/** Point the staged version of each committed path at `commit`, under the index lock, and only
+ *  where it is still what the commit started from: what was staged when it began for a chosen
+ *  path, the previous commit's version for one a hook added. Returns the paths left alone. */
+async function resetCommitted(
+  provider: ExecutionWorldProvider,
+  directory: string,
+  repo: Repository,
+  commit: string,
+  parent: string,
+  done: readonly string[],
+  chosen: readonly string[],
+  before: Versions,
+): Promise<string[]> {
+  // A staged file where a folder of a committed path goes would be removed with it.
+  const folders = done.flatMap(path => path.split("/").slice(1).map((_, index) => path.split("/").slice(0, index + 1).join("/"))).filter(name => name !== "..");
+  const paths = [...new Set([...done, ...folders])];
+  return withLockedIndex(provider, directory, repo, [], new Map(), changedSince, async git => {
+    const staged = await indexVersions(git, paths);
+    const started = new Map<string, string>();
+    for (const batch of parent ? batches(paths) : []) {
+      parseVersions(complete(await repo.git(["--literal-pathspecs", "ls-tree", "-r", "-z", parent, "--", ...batch], { limitBytes: MAX_STATUS_BYTES }), "reading the last commit").stdout, started);
+    }
+    const own = (name: string) => chosen.some(path => name === path || name.startsWith(`${path}/`));
+    for (const name of [...started.keys()]) if (own(name)) started.delete(name);
+    for (const [name, version] of before) started.set(name, version);
+    const changed = [...new Set([...staged.keys(), ...started.keys()])].filter(name => staged.get(name) !== started.get(name));
+    const left = done.filter(path => changed.some(name => name === path || name.startsWith(`${path}/`) || path.startsWith(`${name}/`)));
+    for (const batch of batches(done.filter(path => !left.includes(path)))) {
+      mustGit(await git(["--literal-pathspecs", "reset", "--quiet", commit, "--", ...batch]), "updating the staged list");
+    }
+    return left;
+  });
 }
 
 interface Snapshot {
@@ -679,20 +712,54 @@ async function createFiles(git: Git, paths: readonly string[]): Promise<string[]
   return notes;
 }
 
-/** A fixed script: create the file exclusively, through no link, with the blob's exact bytes. */
-const WRITE_EXACT = `set -C
-folder=$(dirname -- "$2")
-while [ "$folder" != . ]; do [ -L "$folder" ] && exit 4; folder=$(dirname -- "$folder"); done
-mkdir -p -- "$(dirname -- "$2")" || exit 4
-{ [ ! -e "$2" ] && [ ! -L "$2" ] && : > "$2"; } || exit 3
-git cat-file blob "$1" >> "$2" || { rm -f -- "$2"; exit 4; }
-[ "$3" != 100755 ] || chmod +x -- "$2"`;
+/** Where open descriptors are named, which lets a file be created beneath a folder held open. */
+const PROC_FD = "/proc/self/fd";
+
+/** A fixed script: create the file exclusively, write the blob's exact bytes and set the mode
+ *  through the descriptor that created it; the name is never opened again. Where /proc is
+ *  available each folder on the way is opened and then checked to be where it should be, and the
+ *  next is made and opened beneath it, so a folder swapped for a link is not followed. Without it
+ *  (macOS) the folders are only checked before the file is created, and the executable bit is not
+ *  set, as that would take the name again.
+ *  $1 blob, $2 path, $3 mode, $4 PROC_FD. Exit 3: something is there. Exit 5: not made executable. */
+const WRITE_EXACT = `set -C -f
+if [ -d "$4" ]; then
+  exec 9< . || exit 4
+  here=$(pwd -P); here=\${here%/}
+  [ "$(readlink -- "$4/9")" = "\${here:-/}" ] || exit 4
+  case $2 in */*) folders=\${2%/*};; *) folders=;; esac
+  IFS=/
+  for part in $folders; do
+    mkdir -- "$4/9/$part" 2>/dev/null
+    [ -d "$4/9/$part" ] || exit 4
+    exec 9< "$4/9/$part" || exit 4
+    here="$here/$part"
+    [ "$(readlink -- "$4/9")" = "$here" ] || exit 4
+  done
+  unset IFS
+  file="$4/9/\${2##*/}"
+  open=$4/3
+else
+  folder=$(dirname -- "$2")
+  while [ "$folder" != . ]; do [ -L "$folder" ] && exit 4; folder=$(dirname -- "$folder"); done
+  mkdir -p -- "$(dirname -- "$2")" || exit 4
+  file=$2
+  open=
+fi
+{ [ ! -e "$file" ] && [ ! -L "$file" ]; } || exit 3
+exec 3> "$file" || exit 3
+[ -f "\${open:-/dev/fd/3}" ] || exit 3
+git cat-file blob "$1" >&3 || exit 4
+[ "$3" = 100755 ] || exit 0
+[ -n "$open" ] || exit 5
+chmod +x -- "$open" || exit 5`;
 
 async function writeExact(provider: ExecutionWorldProvider, directory: string, path: string, version: string): Promise<string[]> {
   const [mode, sha] = version.split(" ");
-  const output = await provider.process.exec({ argv: ["bash", "-c", WRITE_EXACT, "bash", sha!, path, mode!], cwd: directory, timeoutMs: 300_000 });
+  const output = await provider.process.exec({ argv: ["bash", "-c", WRITE_EXACT, "bash", sha!, path, mode!, PROC_FD], cwd: directory, timeoutMs: 300_000 });
   if (output.exitCode === 3) return [writtenAgain(path)];
-  if (output.exitCode !== 0) throw new Error(`'${path}' could not be written`);
+  if (output.exitCode === 5) return [`'${path}' was restored but could not be made executable: run chmod +x on it.`];
+  if (output.exitCode !== 0) throw new Error(`'${path}' could not be written in full: check it`);
   return [];
 }
 
@@ -734,7 +801,7 @@ export async function gitRestore(provider: ExecutionWorldProvider, directory: st
   }
   const repo = await repository(provider, directory);
   if (!(await repo.git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`])).ok) throw new Error("that discarded change no longer exists");
-  const names = async (args: readonly string[]) => mustGit(await repo.git(args, { limitBytes: MAX_STATUS_BYTES }), "reading the discarded change").stdout.split("\0").filter(Boolean);
+  const names = async (args: readonly string[]) => complete(await repo.git(args, { limitBytes: MAX_STATUS_BYTES }), "reading the discarded change").stdout.split("\0").filter(Boolean);
   // The saved commit's parents: HEAD (none before the first commit), what was staged, the exact files.
   const parented = (await repo.git(["rev-parse", "--verify", "--quiet", `${ref}^3`])).ok;
   const staged = `${ref}^${parented ? 2 : 1}`;
@@ -851,7 +918,8 @@ export type PullRequestResult =
 
 /** The GitHub compare page for a branch, when the remote is on github.com. */
 export function compareUrl(remoteUrl: string, branch: string): string | undefined {
-  const match = /^(?:git@github\.com:|(?:ssh:\/\/|https?:\/\/)(?:[^@/]+@)?github\.com(?::\d+)?\/)([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/.exec(redact(remoteUrl.trim()));
+  // Only the owner and repository are taken; a query or fragment is matched and dropped.
+  const match = /^(?:(?:git@)?github\.com:|(?:ssh:\/\/|https?:\/\/)(?:[^@/]+@)?github\.com(?::\d+)?\/)([^/\s?#]+)\/([^/\s?#]+?)(?:\.git)?\/?(?:[?#]\S*)?$/.exec(remoteUrl.trim());
   if (!match) return undefined;
   return `https://github.com/${match[1]}/${match[2]}/compare/${branch.split("/").map(encodeURIComponent).join("/")}?expand=1`;
 }

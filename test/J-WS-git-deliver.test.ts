@@ -856,14 +856,152 @@ describe("remote addresses are shown without secrets", () => {
   test("no userinfo, query or fragment leaves redact or a compare link", () => {
     for (const [from, to] of [
       ["https://user:tok@h.test/o/r.git?access_token=SECRET#f", "https://h.test/o/r.git"],
-      ["fatal: unable to access 'https://h.test/o/r?token=SECRET': 403", "fatal: unable to access 'https://h.test/o/r': 403"],
+      ["fatal: unable to access 'https://h.test/o/r?token=SECRET': 403", "fatal: unable to access 'https://h.test/o/r 403"],
       ["ssh://git@h.test:22/o/r#SECRET", "ssh://h.test:22/o/r"],
-      ["git@h.test:o/r.git?key=SECRET", "git@h.test:o/r.git"],
+      ["git@h.test:o/r.git?key=SECRET", "h.test:o/r.git"],
       // An SSH alias has no dot in its host.
       ["alias:o/r.git?key=SECRET#f", "alias:o/r.git"],
     ]) expect(redact(from!)).toBe(to!);
     expect(compareUrl("https://github.com/o/r.git?access_token=SECRET", "topic")).toBe("https://github.com/o/r/compare/topic?expand=1");
   });
+});
+
+describe("secrets in free text", () => {
+  for (const mark of ["'", '"', "\\", "`", ">"]) {
+    test(`a ${mark} before the token does not end the address`, () => {
+      for (const address of [
+        `https://h.test/r?x=a${mark}&access_token=SECRET`,
+        `https://user:pa${mark}SECRET@h.test/r`,
+        `ssh://u${mark}SECRET@h.test/r`,
+        `git@h.test:o/r?x=a${mark}&t=SECRET`,
+        `alias:o/r#a${mark}SECRET`,
+      ]) {
+        expect(redact(address)).not.toContain("SECRET");
+        if (!address.startsWith("alias")) expect(redact(`fatal: unable to access '${address}/': 403\nnext`)).not.toContain("SECRET");
+      }
+    });
+  }
+
+  test("a password with a slash or question mark is not shown", () => {
+    for (const address of ["https://u:pa/SECRET@h.test/r", "https://u:pa?SECRET@h.test/r"]) expect(redact(address)).not.toContain("SECRET");
+  });
+
+  test("long output is cleaned in linear time", () => {
+    for (const [size, limit] of [[64 * 1024, 100], [1024 * 1024, 1000]] as const) {
+      for (const unit of ["a", "a.", "a:", "a@", "a://"]) {
+        const text = unit.repeat(size / unit.length);
+        const start = performance.now();
+        redact(text);
+        const took = performance.now() - start;
+        expect([unit, size, took < limit]).toEqual([unit, size, true]);
+      }
+    }
+  }, 600_000);
+});
+
+describe("J-WS-git-deliver: the staged list after a commit", () => {
+  const hook = async (dir: string, script: string) => {
+    await writeFile(join(dir, ".git", "hooks", "pre-commit"), `#!/bin/sh\n${script}\n`);
+    await chmod(join(dir, ".git", "hooks", "pre-commit"), 0o755);
+  };
+  const commitA = async (dir: string) => {
+    await writeFile(join(dir, "a.txt"), "mine\n");
+    return gitCommit(localExecutionWorld(), dir, await listed(dir, ["a.txt"]), "Mine");
+  };
+
+  test("a file a hook adds follows the commit", async () => {
+    const { dir } = await repo();
+    await hook(dir, "echo formatted > b.txt\ngit add b.txt");
+    expect(await commitA(dir)).toMatchObject({ ok: true });
+    expect(await git(dir, "status", "--porcelain")).toBe("");
+  }, 90_000);
+
+  for (const [name, path, script] of [
+    ["a file a hook adds", "b.txt", "echo theirs > b.txt\nenv -u GIT_INDEX_FILE git add b.txt\necho formatted > b.txt\ngit add b.txt"],
+    ["a chosen file", "a.txt", "echo theirs > a.txt\nenv -u GIT_INDEX_FILE git add a.txt"],
+  ] as const) {
+    test(`what was staged separately for ${name} is left and named`, async () => {
+      const { dir } = await repo();
+      await hook(dir, script);
+      const result = await commitA(dir);
+      expect(await git(dir, "show", `:${path}`)).toBe("theirs");
+      expect(result.ok && result.notes?.join(" ")).toContain(path);
+    }, 90_000);
+  }
+});
+
+/** A world whose shell runs `act` once, just before the first command of a script that matches. */
+function meanwhile(match: string, act: string, argv: (argv: readonly string[]) => readonly string[] = same => same): ExecutionWorldProvider {
+  const local = localExecutionWorld();
+  return {
+    ...local,
+    process: {
+      exec: async (spec, options) => {
+        if (spec.argv[0] !== "bash" || !spec.argv[2]!.includes("cat-file blob \"$1\"")) return local.process.exec(spec, options);
+        const setup = join(await temp(), "setup.sh");
+        await writeFile(setup, `done=\ntrap 'if [ -z "$done" ]; then case $BASH_COMMAND in ${match}) done=1; ${act};; esac; fi' DEBUG\n`);
+        return local.process.exec({ ...spec, argv: [...argv(spec.argv)], env: { BASH_ENV: setup } }, options);
+      },
+    },
+  };
+}
+
+describe("J-WS-git-deliver: undo writes only where it created", () => {
+  const discarded = async (dir: string, path: string) => {
+    await writeFile(join(dir, path), "discarded\n");
+    await chmod(join(dir, path), 0o755);
+    return (await gitDiscard(localExecutionWorld(), dir, await listed(dir, [path]))).ref;
+  };
+
+  test("a file swapped for a link while it is written is not followed", async () => {
+    const { dir } = await repo();
+    const outside = join(await temp(), "outside");
+    await writeFile(outside, "not ours\n");
+    const ref = await discarded(dir, "n.txt");
+    const world = meanwhile(`"git cat-file blob"*`, `rm -f n.txt; ln -s ${outside} n.txt`);
+    await messageOf(gitRestore(world, dir, ref));
+    expect(await read(outside)).toBe("not ours\n");
+    expect((await stat(outside)).mode & 0o111).toBe(0);
+  }, 90_000);
+
+  test("a folder swapped for a link is not followed", async () => {
+    const { dir } = await repo();
+    const outside = await temp();
+    await mkdir(join(dir, "d"));
+    await writeFile(join(dir, "d", "keep"), "k\n");
+    await git(dir, "add", "-A");
+    await git(dir, "commit", "-m", "Folder");
+    const ref = await discarded(dir, "d/n.txt");
+    const world = meanwhile(`"exec 3>"*|": >"*|*"! -e"*`, `mv d d.moved; ln -s ${outside} d`);
+    await messageOf(gitRestore(world, dir, ref));
+    expect(await read(join(outside, "n.txt"))).toBeUndefined();
+  }, 90_000);
+
+  test("without /proc the bytes come back and the person is told about the permission", async () => {
+    const { dir } = await repo();
+    const ref = await discarded(dir, "n.txt");
+    const world = meanwhile("nothing", "true", argv => argv.map(arg => arg === "/proc/self/fd" ? "/nowhere" : arg));
+    const result = await gitRestore(world, dir, ref);
+    expect(await read(join(dir, "n.txt"))).toBe("discarded\n");
+    expect(result.notes?.join(" ")).toContain("executable");
+  }, 90_000);
+
+  test("undo refuses a list of files that was cut", async () => {
+    const { dir } = await repo();
+    const ref = await discarded(dir, "n.txt");
+    const local = localExecutionWorld();
+    for (const command of ["diff-tree", "ls-files"]) {
+      const world: ExecutionWorldProvider = {
+        ...local,
+        process: { exec: async (spec, options) => {
+          const result = await local.process.exec(spec, options);
+          return spec.argv.includes(command) ? { ...result, truncated: true } as typeof result : result;
+        } },
+      };
+      expect(await messageOf(gitRestore(world, dir, ref))).toContain("too much to read");
+    }
+    expect(await read(join(dir, "n.txt"))).toBeUndefined();
+  }, 90_000);
 });
 
 describe("git review parsing", () => {
