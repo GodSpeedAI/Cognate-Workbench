@@ -14,6 +14,7 @@ import { LOCAL_OPERATOR, startServer, type AppServer } from "../src/server.ts";
 import type { ContainmentConfig } from "../src/capabilities/containedWorkspace.ts";
 import { bootAimock } from "./helpers.ts";
 import { gatedTest } from "./support/bwrapGate.ts";
+import { shotsDir } from "./support/shots.ts";
 
 const integrationTest = gatedTest({ attestation: true });
 const clientFor = (app: AppServer) => createClient({
@@ -42,7 +43,7 @@ async function stop(app: AppServer | undefined): Promise<void> {
 
 integrationTest("Add Workspace explains unavailable containment, then opens and codes in an explicitly contained workspace", async () => {
   const fixtureRoot = await mkdtemp(join(tmpdir(), "workbench-contained-ui-"));
-  const screenshotDir = join(process.cwd(), "screenshots", "containment");
+  const screenshotDir = shotsDir("screenshots/containment");
   const workspace = join(fixtureRoot, "workspace");
   const mock = await bootAimock();
   let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;

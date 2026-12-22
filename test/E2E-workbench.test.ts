@@ -8,8 +8,9 @@ import { describe, expect, test } from "bun:test";
 import { chromium, type Page } from "playwright-core";
 import type { BindingRecord, TaskRecord, WorkflowInstanceRecord } from "../src/workbench/state.ts";
 import { LOCAL_OPERATOR, bootApp, bootAimock, createTask, fullContract, inv, seed, waitForRow, waitUntil, wbRows, withTempHome, allEvents } from "./wb-helpers.ts";
+import { shotsDir } from "./support/shots.ts";
 
-const SHOTS = join(import.meta.dir, "..", "screenshots", "workbench");
+const SHOTS = shotsDir("screenshots/workbench");
 const shot = (page: Page, name: string) => page.screenshot({ path: join(SHOTS, `${name}.png`) });
 const notice = (page: Page) => page.locator(".wb-cockpit-notice");
 const chip = (page: Page, label: string) => page.locator(".wb-contract-chips button").filter({ hasText: new RegExp(`^${label}`, "i") });

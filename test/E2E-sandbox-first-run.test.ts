@@ -12,6 +12,7 @@ import { createRemoteRuntimeService } from "@godspeedai/cognate-protocol-connect
 import { LOCAL_OPERATOR, startServer, type AppServer } from "../src/server.ts";
 import { gatedTest } from "./support/bwrapGate.ts";
 import { scriptedModel } from "./support/scriptedModel.ts";
+import { shotsDir } from "./support/shots.ts";
 
 const SECRET = "outside-the-sandbox-8317";
 
@@ -36,7 +37,7 @@ gatedTest()("first run: read only, then the person trusts the sandbox and the ag
   const root = await mkdtemp(join(parent, "wb-first-run-"));
   const home = join(root, "data");
   const project = join(root, "project");
-  const shots = join(process.cwd(), "screenshots", "containment");
+  const shots = shotsDir("screenshots/containment");
   let hits = 0;
   const canary = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => { hits++; return new Response(SECRET); } });
   const reach = `bun -e 'console.log(await (await fetch("http://127.0.0.1:${canary.port}/")).text())'`;

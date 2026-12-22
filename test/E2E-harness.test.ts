@@ -8,6 +8,7 @@ import { describe, expect, test } from "bun:test";
 import { chromium, type Page } from "playwright-core";
 import { bootHarnessApp, makeFakeHost, type FakeHost } from "./harness-helpers.ts";
 import { withTempHome } from "./helpers.ts";
+import { shotsDir } from "./support/shots.ts";
 
 type Booted = Awaited<ReturnType<typeof bootHarnessApp>>;
 
@@ -99,7 +100,7 @@ describe("J-HARNESS-approval E2E approvals bridged into the ApprovalBar", () => 
         await send(page, "please ask then edit hello.txt");
         await page.getByText("Looking at it.").first().waitFor({ timeout: 20_000 });
         await page.getByRole("button", { name: "Allow once" }).waitFor({ timeout: 20_000 });
-        await page.screenshot({ path: join(import.meta.dir, "..", ".agents/reports/ui-production-readiness/evidence/after/u5/e2e-harness-approval.png") }).catch(() => undefined);
+        await page.screenshot({ path: join(shotsDir(".agents/reports/ui-production-readiness/evidence/after/u5"), "e2e-harness-approval.png") }).catch(() => undefined);
         await page.getByRole("button", { name: approve ? "Allow once" : "Reject" }).click();
         await page.getByText(approve ? "Done." : "Understood, not editing.").first().waitFor({ timeout: 20_000 });
         await page.getByRole("button", { name: "Allow once" }).waitFor({ state: "detached" });

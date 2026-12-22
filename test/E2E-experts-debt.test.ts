@@ -7,6 +7,7 @@ import { ExpertsService } from "../src/experts/service.ts";
 import { SchedulesService } from "../src/schedules/service.ts";
 import { ScheduleEvaluator } from "../src/schedules/evaluator.ts";
 import { LOCAL_OPERATOR } from "../src/server.ts";
+import { shotsDir } from "./support/shots.ts";
 const SYSTEM_CALLER={tenant:LOCAL_OPERATOR.tenant,actor:{id:"system",kind:"system" as const}};
 
 test("native schedule controls and evidence usage work on desktop and mobile",async()=>{
@@ -41,7 +42,7 @@ test("native schedule controls and evidence usage work on desktop and mobile",as
       await waitForAssignment(app,occurrence.assignmentId!,assignment=>!!assignment.handoff);
       await evaluator.evaluate();
       await page.getByRole("button",{name:"Inspect occurrence",exact:true}).waitFor();
-      const shots=join(import.meta.dir,"..","screenshots","experts-debt");await mkdir(shots,{recursive:true});
+      const shots=shotsDir("screenshots/experts-debt");await mkdir(shots,{recursive:true});
       await page.screenshot({path:join(shots,"schedule-receipt-desktop.png")});
       await page.getByRole("button",{name:"Inspect occurrence",exact:true}).click();
       await page.getByText("Scheduled evidence receipt.",{exact:true}).first().waitFor();
@@ -94,7 +95,7 @@ test("a human live update is pending during inference and incorporated into the 
       expect(saw).toBe(true);
       expect((await page.locator(".experts-transcript").innerText())).toContain("incorporated");
       await page.getByRole("button",{name:/^Conversation history: .*3 messages/}).waitFor();
-      await page.screenshot({path:join(import.meta.dir,"..","screenshots","experts-debt","live-inbox-desktop.png")});
+      await page.screenshot({path:join(shotsDir("screenshots/experts-debt"), "live-inbox-desktop.png")});
     }finally{release();await browser.close();}
   });
 },60000);
@@ -154,7 +155,7 @@ test("spending and billing inspection shows durable reservations, booked cost an
       await spending.getByText("Ceilings: global USD 25, per session USD not set.").waitFor();
       await spending.getByText(/usage 80 in \/ 20 out, provider/).waitFor();
       await spending.getByText("Booked cost: USD 0.000240.").waitFor();
-      const shots=join(import.meta.dir,"..","screenshots","experts-debt");await mkdir(shots,{recursive:true});
+      const shots=shotsDir("screenshots/experts-debt");await mkdir(shots,{recursive:true});
       await page.screenshot({path:join(shots,"spending-status-desktop.png")});
       expect(errors).toEqual([]);
     }finally{await browser.close();}
