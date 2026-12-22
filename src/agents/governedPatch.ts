@@ -1,0 +1,54 @@
+// The part of an `agent.harness` turn that exists only under governance: show what the sandbox changed,
+// ask SEA-Forge (by invoking the apply capability), and report what happened in plain words.
+import type { Json } from "@godspeedai/cognate-events";
+import { ContinuationClosedError, InvocationFailedError, type RunContext } from "@godspeedai/cognate-runtime-api";
+import type { ApplyResult } from "./harness/governed/host.ts";
+import type { HarnessEvent } from "./harness/types.ts";
+
+type PatchEvent = Extract<HarnessEvent, { kind: "patch" }>;
+const SHOWN = 50;
+
+export async function settlePatch(ctx: RunContext, turn: { readonly sessionId: string; readonly workspaceId: string }, patch: PatchEvent): Promise<string> {
+  const { sessionId, workspaceId } = turn;
+  const leftOut = patch.leftOut.length ? `\n\nNot applied: ${patch.leftOut.slice(0, 10).map((l) => `${l.path} (${l.reason})`).join("; ")}.` : "";
+  if (patch.files.length === 0) return leftOut;
+  const rows = patch.files.slice(0, SHOWN).map((file, i) => ({ id: `patch:${patch.patchId}:${i}`, file }));
+  for (const { id, file } of rows) await ctx.emit("tool.call.started", { sessionId, toolCallId: id, tool: "edit", args: { file_path: file.path, harnessTool: "sandbox change" } } as unknown as Json);
+  const failed = async (error: string): Promise<void> => {
+    for (const { id } of rows) await ctx.emit("tool.call.failed", { sessionId, toolCallId: id, tool: "edit", error } as unknown as Json);
+  };
+  let result: ApplyResult;
+  try {
+    result = (await ctx.invoke(
+      "harness.patch.apply",
+      { sessionId, workspaceId, patchId: patch.patchId, patchDigest: patch.patchDigest, baseDigest: patch.baseDigest } as unknown as Json,
+      { authorityClaims: { patch_digest: patch.patchDigest, base_digest: patch.baseDigest, workspace_id: workspaceId } },
+    )) as unknown as ApplyResult;
+  } catch (error) {
+    // A rejected or expired approval closes the wait; a denial fails the call. Both mean "not applied".
+    if (!(error instanceof InvocationFailedError) && !(error instanceof ContinuationClosedError)) throw error;
+    const failure = (error as unknown as { failure?: { kind?: string; message?: string; decision?: { reason?: string } } }).failure;
+    const reason = error instanceof ContinuationClosedError ? "the approval was rejected or expired" : (failure?.decision?.reason ?? failure?.message ?? failure?.kind ?? "not allowed");
+    await ctx.invoke("harness.turn.advance", { op: "patch-refused", sessionId, workspaceId, patchId: patch.patchId, reason } as unknown as Json);
+    await failed(`Not applied: ${reason}`);
+    return `\n\nSEA-Forge did not allow these changes (${reason}). Your files are unchanged.${leftOut}`;
+  }
+  if (result.outcome === "applied" || (result.outcome === "interrupted" && result.state === "applied")) {
+    for (const { id, file } of rows) {
+      const lines = file.diff ? diffOnly(file.diff) : [];
+      await ctx.emit("tool.call.completed", { sessionId, toolCallId: id, tool: "edit", result: { file_path: file.path, replacements: 1, diffLines: lines, additions: lines.filter((l) => l.startsWith("+")).length, deletions: lines.filter((l) => l.startsWith("-")).length, summary: file.op === "delete" ? "deleted" : file.binary ? "binary file" : file.op === "create" ? "created" : "changed" } } as unknown as Json);
+    }
+    return `\n\nApplied ${patch.files.length} change${patch.files.length === 1 ? "" : "s"} to your files.${leftOut}`;
+  }
+  const text = result.outcome === "conflict"
+    ? `Not applied: ${result.detail ?? "your files changed since the agent saw them"}. Nothing was overwritten.`
+    : result.outcome === "refused"
+      ? `Not applied: ${result.detail ?? "refused"}.`
+      : `Workbench stopped while applying these changes. The files show them ${result.state ?? "partly applied"}; they will not be applied again. Check the files listed.`;
+  await failed(text);
+  return `\n\n${text}${leftOut}`;
+}
+
+function diffOnly(diff: string): string[] {
+  return diff.split("\n").filter((l) => !/^(--- |\+\+\+ |@@)/.test(l)).map((l) => (/^[+\- ]/.test(l) ? l : ` ${l}`));
+}

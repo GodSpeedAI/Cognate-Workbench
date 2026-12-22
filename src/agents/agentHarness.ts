@@ -15,12 +15,15 @@
 //   error / limit / exit-> turn.failed {code, message} and a failed run
 //
 // NOT provided for an external CLI (stated, not hidden): per-tool `authority.check`, containment of
-// the CLI's tool effects, protected-evidence blocking, and settlement as `agent.coding`.
+// the CLI's tool effects, protected-evidence blocking, and settlement as `agent.coding`. Under
+// SEA-Forge governance the CLI runs in a sandbox instead, and only its patch is decided and applied
+// (governedPatch.ts).
 import type { Json } from "@godspeedai/cognate-events";
 import { InvocationFailedError, type AgentDefinition, type RunContext } from "@godspeedai/cognate-runtime-api";
 import type { AdvanceResult } from "./harness/sessions.ts";
 import type { HarnessEvent, ToolCategory } from "./harness/types.ts";
 import type { HarnessResolved } from "../capabilities/harness.ts";
+import { settlePatch } from "./governedPatch.ts";
 
 export const AGENT_HARNESS = "agent.harness";
 const MAX_ADVANCES = 5000;
@@ -82,6 +85,7 @@ export const agentHarnessAgent: AgentDefinition = {
 
     const started = new Map<string, { category: ToolCategory | undefined; args: Record<string, unknown>; name: string }>();
     let text = "";
+    let patch: Extract<HarnessEvent, { kind: "patch" }> | undefined;
     const call = async (payload: Record<string, unknown>): Promise<AdvanceResult> => {
       try {
         return (await ctx.invoke("harness.turn.advance", payload as unknown as Json)) as unknown as AdvanceResult;
@@ -131,6 +135,12 @@ export const agentHarnessAgent: AgentDefinition = {
             break;
           case "status":
             break;
+          case "patch":
+            patch = ev;
+            break;
+          case "patch.refused":
+            text += `\n\n${ev.reason}`;
+            break;
         }
       }
 
@@ -163,11 +173,17 @@ export const agentHarnessAgent: AgentDefinition = {
         continue;
       }
       if (result.stop === "failed") {
+        // What the sandbox did before it stopped is still offered for a decision.
+        if (patch) {
+          text += await settlePatch(ctx, { sessionId, workspaceId }, patch);
+          await ctx.emit("message.completed", { sessionId, workspaceId, text } as unknown as Json);
+        }
         return fail(result.error?.code ?? "FAILED", result.error?.message ?? "The external CLI failed.");
       }
       // completed or cancelled: the run ends with what was streamed.
       break;
     }
+    if (patch) text += await settlePatch(ctx, { sessionId, workspaceId }, patch);
     await ctx.emit("message.completed", { sessionId, workspaceId, text } as unknown as Json);
     return { text };
   },

@@ -36,6 +36,8 @@ export interface HarnessInfo {
   readonly signInHint: string;
   readonly reasonUnavailable?: string;
   readonly verification: "verified" | "unverified";
+  /** Set while SEA-Forge governance is on. */
+  readonly governed?: "sandbox" | "refused";
 }
 
 export interface HarnessListResult {

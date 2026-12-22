@@ -29,7 +29,18 @@ export type HarnessEvent =
   | { readonly kind: "usage"; readonly inputTokens: number; readonly outputTokens: number }
   /** How full the agent's context window is, as the agent itself reports it. */
   | { readonly kind: "context"; readonly used: number; readonly size: number }
-  | { readonly kind: "status"; readonly text: string };
+  | { readonly kind: "status"; readonly text: string }
+  /** What a sandboxed turn changed, held by the host until SEA-Forge decides it. */
+  | { readonly kind: "patch"; readonly patchId: string; readonly patchDigest: string; readonly baseDigest: string; readonly files: readonly PatchFile[]; readonly leftOut: readonly { readonly path: string; readonly reason: string }[] }
+  /** The sandboxed turn's changes could not be offered at all. */
+  | { readonly kind: "patch.refused"; readonly reason: string };
+
+export interface PatchFile {
+  readonly path: string;
+  readonly op: "create" | "modify" | "delete";
+  readonly binary: boolean;
+  readonly diff?: string;
+}
 
 export interface TurnConfig {
   readonly entry: HarnessCatalogEntry;
@@ -39,6 +50,9 @@ export interface TurnConfig {
   readonly model?: string;
   readonly resumeId?: string;
   readonly instructions?: string;
+  /** The CLI runs in a sandbox on a private copy: its permission requests are answered by the host, and
+   *  nothing it names is read from this machine. */
+  readonly contained?: boolean;
 }
 
 /** What a driver may do to the outside world. */

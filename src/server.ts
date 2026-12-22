@@ -77,6 +77,8 @@ import { agentConfigAgent, AGENT_CONFIG } from "./agents/agentConfig.ts";
 import { AGENT_CODING, createAgentCodingAgent } from "./agents/agentCoding.ts";
 import { agentHarnessAgent } from "./agents/agentHarness.ts";
 import { harnessComponent } from "./capabilities/harness.ts";
+import { harnessPatchComponent } from "./capabilities/harnessPatch.ts";
+import { governedHarnessFor, type GovernedHarnessLimits } from "./capabilities/harnessGoverned.ts";
 import { terminalComponent } from "./capabilities/terminal.ts";
 import { TerminalService } from "./terminal/service.ts";
 import { localTerminalPort, wslTerminalPort } from "./terminal/local.ts";
@@ -414,6 +416,8 @@ export interface ServerOptions {
   /** Host environment used to detect harness CLIs and to build their minimal child environment
    *  (default process.env / os.homedir()). Tests point it at fake binaries on a temp PATH. */
   readonly harnessHost?: HarnessHostEnv;
+  /** Tighter limits for governed agent CLIs (tests). */
+  readonly governedHarness?: GovernedHarnessLimits;
   /** WP-23: where the host offers approved case assignments for Hand off (Horizon's case keeper
    *  is the production source). `null` or absent means the host offers none: the Assignment
    *  control is unavailable and a hand-off is refused. Trusted host configuration only — a
@@ -524,6 +528,8 @@ const GRANTED_CAPABILITIES = [
   "session.harness.bind",
   "session.harness.resolve",
   "harness.turn.advance",
+  "harness.patch.apply",
+  "harness.patch.show",
   // J-TERMINAL / J-BROWSER / J-PREVIEW: desktop collaboration surfaces. The mutating members
   // (terminal.open/close, browser.input, browser.close, preview.stop) are operator-only inside
   // the component; agent-invocable browser reads are added deliberately in the browser phase.
@@ -602,6 +608,7 @@ export function buildPolicy(): Policy {
     ...SETTING_FIELDS.map((f) => f.capability), "settings.changeShortcuts",
   ]);
   const OPERATOR_ONLY_POLICY_IDS: ReadonlySet<string> = new Set([
+    "harness.patch.show",
     "governance.approval.resolve", "governance.approvals.list",
     "identity.session.issue", "identity.session.revoke", "identity.inspect",
     "task.review.decide", "task.criterion.human-close", "authority.elevate",
@@ -1371,7 +1378,11 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   // the shared browser, dev-server previews); see SURFACES_CAPABILITY_ANCHORS in domain/index.ts.
   const surfaceRefs = bindSurfaceCapabilities(domain);
   const harnessDetector = new HarnessDetector({ modelLists: join(home, "cli-models.json"), ...options.harnessHost });
-  const harnessHost = new HarnessSessionHost(harnessDetector);
+  // Governed agent CLIs: sandboxed, on a private copy. Needs the operator's bubblewrap pin.
+  const governedHarness = externalAuthority && containmentConfig
+    ? governedHarnessFor({ authority: externalAuthority, containment: containmentConfig, home, protected: [home, join(dirname(home), "secrets")], getService: () => getService(), systemCaller: SYSTEM_CALLER, secrets, ...(options.governedHarness ? { limits: options.governedHarness } : {}) })
+    : undefined;
+  const harnessHost = new HarnessSessionHost(harnessDetector, governedHarness);
 
   const serviceRef: { current: RuntimeService | undefined } = { current: undefined };
   const getService = () => {
@@ -1677,7 +1688,8 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       sessionHistoryComponent(getService, bindings.sessionHistory.semanticRef),
       sessionCreateComponent({ getService, systemCaller: SYSTEM_CALLER, getKnownWorkspaceIds: () => knownWorkspaceIds, semanticRef: redRefs["session.create"] }),
       sessionTaskBindComponent({ getService, systemCaller: SYSTEM_CALLER, semanticRef: redRefs["session.task.bind"] }),
-      harnessComponent({ getService, systemCaller: SYSTEM_CALLER, registry: executionWorlds, detector: harnessDetector, host: harnessHost, governanceActive: Boolean(externalAuthority), semanticRefs: harnessRefs }),
+      harnessComponent({ getService, systemCaller: SYSTEM_CALLER, registry: executionWorlds, detector: harnessDetector, host: harnessHost, governanceActive: Boolean(externalAuthority), governed: governedHarness, semanticRefs: harnessRefs }),
+      harnessPatchComponent({ getService, systemCaller: SYSTEM_CALLER, governed: governedHarness, semanticRefs: harnessRefs }),
       taskCheckoutComponent({ getService, systemCaller: SYSTEM_CALLER, registry: executionWorlds, semanticRefs: checkoutRefs }),
       workspaceFilesComponent({ registry: executionWorlds, getService, systemCaller: SYSTEM_CALLER, protectedHome: home, listSemanticRef: redRefs["workspace.files.list"], readSemanticRef: redRefs["workspace.file.read"] }),
       workspaceDirectorySuggestComponent({ registry: executionWorlds, protectedHome: home, semanticRef: redRefs["workspace.directory.suggest"] }),

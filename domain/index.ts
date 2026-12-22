@@ -608,6 +608,8 @@ export const HARNESS_CAPABILITY_ANCHORS: Readonly<Record<string, string>> = {
   "session.harness.bind": "HarnessBinding",
   "session.harness.resolve": "HarnessBinding",
   "harness.turn.advance": "HarnessBinding",
+  "harness.patch.apply": "HarnessBinding",
+  "harness.patch.show": "HarnessBinding",
 };
 
 export function bindHarnessCapabilities(domain: Domain): Readonly<Record<string, CapabilityContract["semanticRef"]>> {
