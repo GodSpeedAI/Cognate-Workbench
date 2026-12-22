@@ -86,12 +86,17 @@ export interface TrashEntry {
   readonly close: () => Promise<void>;
 }
 
-async function entry(name: string, top: Folder, id: string, check: CheckFolder): Promise<TrashEntry> {
+/** What a deleted thing is called inside its entry: made up, or the name a failed move left it under. */
+const ITEM = /^(item-|\.wb-moving-)[0-9a-f-]{36}$/;
+export const newItemName = (): string => `item-${randomUUID()}`;
+export const isItemName = (name: unknown): name is string => typeof name === "string" && ITEM.test(name);
+
+async function entry(name: string, top: Folder, id: string, item: string, check: CheckFolder): Promise<TrashEntry> {
   try {
     const inner = await child(top, id, check);
     return {
       folder: name,
-      item: inner.at("item"),
+      item: inner.at(item),
       discard: () => removeIfEmpty(top.at(id)),
       close: async () => {
         await inner.close();
@@ -110,10 +115,10 @@ export async function newTrashEntry(root: Folder, id: string, check: CheckFolder
     await folder.close();
     throw error;
   });
-  return entry(name, folder, id, check);
+  return entry(name, folder, id, newItemName(), check);
 }
 
-export async function openTrashEntry(root: Folder, name: string, id: string, check: CheckFolder): Promise<TrashEntry> {
-  if (!isWorkspaceTrash(name)) throw new Error("unknown trash folder");
-  return entry(name, await child(root, name, check), id, check);
+export async function openTrashEntry(root: Folder, name: string, id: string, item: string, check: CheckFolder): Promise<TrashEntry> {
+  if (!isWorkspaceTrash(name) || !isItemName(item)) throw new Error("unknown trash folder");
+  return entry(name, await child(root, name, check), id, item, check);
 }

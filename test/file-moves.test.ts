@@ -9,7 +9,7 @@ import { readInside, walkTree } from "../src/capabilities/workspaceWalk.ts";
 import { newTrashEntry } from "../src/capabilities/workspaceTrash.ts";
 import { replaceIfUnchanged } from "../src/capabilities/fileReplace.ts";
 import { contentVersion } from "../src/capabilities/workspaceFiles.ts";
-import { keepIfSeen, moveWithin, placeExclusive, systemIo, takeIntoTrash, type MoveIo, type TrashPlace, readBounded, upTo } from "../src/capabilities/fileMoves.ts";
+import { keepIfSeen, moveWithin, movesFolders, placeExclusive, renameToFresh, systemIo, takeIntoTrash, type MoveIo, type TrashPlace, readBounded, upTo } from "../src/capabilities/fileMoves.ts";
 
 async function withFolder(fn: (dir: string) => Promise<void>) {
   const dir = await mkdtemp(join(tmpdir(), "cognate-moves-"));
@@ -30,11 +30,13 @@ const failure = (code: string) => () => Promise.reject(Object.assign(new Error(c
 const without = (io: Partial<MoveIo> = {}): MoveIo => ({ noReplace: () => 22, exchange: () => 22, link, rename, identify: lstat, ...io });
 
 describe("moving without a no-replace rename", () => {
-  test("moves a file and a folder, leaving nothing behind", async () => {
+  test("moves a file, leaving nothing behind, and refuses a folder", async () => {
     await withFolder(async (dir) => {
       await placeExclusive(join(dir, "a.txt"), join(dir, "b.txt"), without());
-      await placeExclusive(join(dir, "folder"), join(dir, "moved"), without());
-      expect(await names(dir)).toEqual(["b.txt", "moved"]);
+      await expect(placeExclusive(join(dir, "folder"), join(dir, "moved"), without())).rejects.toThrow(/folders on this drive cannot be renamed/);
+      expect(await names(dir)).toEqual(["b.txt", "folder"]);
+      expect(await movesFolders(dir, without())).toBe(false);
+      expect(await names(dir)).toEqual(["b.txt", "folder"]);
       expect(await read(dir, "b.txt")).toBe("mine\n");
     });
   });
@@ -84,35 +86,13 @@ describe("moving without a no-replace rename", () => {
       expect(await names(dir)).toEqual(["a.txt", "folder"]);
     });
   });
-
-  test("a folder never replaces a file, or a folder with something in it", async () => {
-    await withFolder(async (dir) => {
-      for (const target of ["taken-file", "taken-folder"]) {
-        // The name is taken after it was found free.
-        const io = without({
-          rename: async (from, to) => {
-            if (target === "taken-file") await writeFile(to, "theirs\n");
-            else {
-              await mkdir(to);
-              await writeFile(join(to, "theirs.txt"), "theirs\n");
-            }
-            await rename(from, to);
-          },
-        });
-        await expect(placeExclusive(join(dir, "folder"), join(dir, target), io)).rejects.toThrow();
-        expect(await read(dir, "folder", "inner.txt")).toBe("inner\n");
-      }
-      expect(await read(dir, "taken-file")).toBe("theirs\n");
-      expect(await names(join(dir, "taken-folder"))).toEqual(["theirs.txt"]);
-    });
-  });
 });
 
 describe("a rename that only changes case", () => {
   /** As on a volume that does not tell the two apart: the other spelling leads to the same file. */
   const folding = (noReplace: MoveIo["noReplace"]): MoveIo => without({ noReplace, identify: (file) => lstat(join(dirname(file), basename(file).toLowerCase())) });
 
-  for (const [name, noReplace] of [["where the kernel says the name is taken", () => 17], ["without a no-replace rename", () => 22]] as const) {
+  for (const [name, noReplace] of [["where the kernel says the name is taken", (from: string, to: string) => (from.endsWith("/a.txt") && to.endsWith("/A.txt") ? 17 : 22)], ["without a no-replace rename", () => 22]] as const) {
     test(`is allowed ${name}`, async () => {
       await withFolder(async (dir) => {
         await placeExclusive(join(dir, "a.txt"), join(dir, "A.txt"), folding(noReplace));
@@ -186,6 +166,115 @@ describe("reading what was taken", () => {
       expect(await upTo(growing as never, 200_000)).toBeUndefined();
       expect(reads).toBeLessThan(6);
     });
+  });
+});
+
+describe("another writer takes every name at every step", () => {
+  /** Every file under `dir`, by content: whatever it is called now. */
+  async function contents(dir: string): Promise<string[]> {
+    const found = await readdir(dir, { recursive: true, withFileTypes: true });
+    return Promise.all(found.filter((e) => e.isFile()).map((e) => readFile(join(e.parentPath, e.name), "utf8")));
+  }
+  /** Before each step from `first` on, the writer creates a file of its own at every name that is free. */
+  function writer(watched: readonly string[], first: number, io: Partial<MoveIo> = {}) {
+    const wrote: string[] = [];
+    let step = 0;
+    const strike = () => {
+      if (++step < first) return;
+      for (const file of watched) {
+        const text = `theirs ${wrote.length}\n`;
+        try { writeFileSync(file, text, { flag: "wx" }); wrote.push(text); } catch { /* taken */ }
+      }
+    };
+    const inner = without(io);
+    return {
+      wrote,
+      io: {
+        ...inner,
+        noReplace: (a: string, b: string) => { strike(); return inner.noReplace!(a, b); },
+        link: async (a: string, b: string) => { strike(); await inner.link(a, b); },
+        rename: async (a: string, b: string) => { strike(); await inner.rename(a, b); },
+      } satisfies MoveIo,
+    };
+  }
+  const folding = { identify: (file: string) => lstat(join(dirname(file), basename(file).toLowerCase())) };
+  const survives = async (dir: string, wrote: readonly string[], ...ours: string[]) => {
+    const have = await contents(dir);
+    for (const text of [...ours, ...wrote, "inner\n"]) expect(have).toContain(text);
+  };
+
+  for (let first = 1; first <= 8; first++) {
+    test(`from step ${first}: moving, changing case, deleting and saving lose nothing`, async () => {
+      await withFolder(async (dir) => {
+        const from = join(dir, "a.txt");
+        const other = writer([from, join(dir, "b.txt")], first);
+        await placeExclusive(from, join(dir, "b.txt"), other.io).catch(() => {});
+        await survives(dir, other.wrote, "mine\n");
+      });
+      await withFolder(async (dir) => {
+        const from = join(dir, "a.txt");
+        const other = writer([from, join(dir, "A.txt")], first, folding);
+        await placeExclusive(from, join(dir, "A.txt"), other.io).catch(() => {});
+        await survives(dir, other.wrote, "mine\n");
+      });
+      await withFolder(async (dir) => {
+        const from = join(dir, "a.txt");
+        await mkdir(join(dir, "bin"));
+        const item = join(dir, "bin", "item-made-up");
+        const place = async (): Promise<TrashPlace> => ({ item, discard: async () => {} });
+        // Its name in the trash is made up for this deletion, so the writer learns it only afterwards.
+        await takeIntoTrash(from, [place], (a, b) => renameToFresh(a, b, without()));
+        const other = writer([from, item], first);
+        // Put back after all: what is answered is where the deleted file is.
+        const back = await keepIfSeen(item, from, async () => false, other.io);
+        if (back.outcome === "kept") expect(await read(back.item)).toBe("mine\n");
+        await survives(dir, other.wrote, "mine\n");
+      });
+      await withFolder(async (dir) => {
+        const file = join(dir, "a.txt");
+        const other = writer([file], first);
+        const outcome = await replaceIfUnchanged(file, Buffer.from("edited\n"), 0o644, contentVersion(Buffer.from("mine\n")), other.io).then((r) => r.saved, () => false);
+        await survives(dir, other.wrote, outcome ? "edited\n" : "mine\n");
+      });
+    });
+  }
+});
+
+describe("cleaning up after a save that failed", () => {
+  test("does not hide where the old file was kept", async () => {
+    await withFolder(async (dir) => {
+      const file = join(dir, "a.txt");
+      const io = without({
+        link: async (source, target) => {
+          // Placing the new file fails once the old one is aside, and so does removing our copy of the
+          // new one afterwards: by then something else is at its name.
+          const gone = !(await lstat(file).catch(() => undefined));
+          if (gone && target === file) throw Object.assign(new Error("no space"), { code: "ENOSPC" });
+          if (gone && (await readFile(source, "utf8")) === "edited\n") await mkdir(target);
+          await link(source, target);
+        },
+      });
+      const outcome = await replaceIfUnchanged(file, Buffer.from("edited\n"), 0o644, contentVersion(Buffer.from("mine\n")), io);
+      expect(await read(dir, outcome.kept!)).toBe("mine\n");
+    });
+  });
+});
+
+describe("the host-files code", () => {
+  test("makes no plain rename but the one to a new name", async () => {
+    const found: string[] = [];
+    for (const module of ["fileMoves", "fileReplace", "workspaceFileEdits", "workspaceFiles", "workspaceScope", "workspaceSearch", "workspaceTrash", "workspaceWalk"]) {
+      const source = await readFile(new URL(`../src/capabilities/${module}.ts`, import.meta.url), "utf8");
+      const code = source.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, "").replace(/"(?:[^"\\\n]|\\.)*"|`(?:[^`\\]|\\.)*`/g, '""');
+      for (const line of code.split("\n")) if (/\brename(Sync)?\b/.test(line)) found.push(`${module}: ${line.trim()}`);
+    }
+    // None of these modules has temporary files of Workbench's own that it renames over.
+    expect(found).toEqual([
+      expect.stringContaining("fileMoves: import { link,"),
+      "fileMoves: readonly rename: (from: string, to: string) => Promise<void>;",
+      expect.stringContaining("fileMoves: export const systemIo: MoveIo"),
+      "fileMoves: await io.rename(from, fresh);",
+    ]);
   });
 });
 
@@ -327,7 +416,7 @@ describe("the trash at a workspace root", () => {
       await rename(join(dir, "a.txt"), entry.item);
       await entry.close();
       expect(await names(outside)).toEqual([]);
-      expect(await read(dir, "moved-away", "one", "item")).toBe("mine\n");
+      expect(await read(dir, "moved-away", "one", basename(entry.item))).toBe("mine\n");
     });
   });
 });
@@ -337,10 +426,10 @@ describe("a deletion of something that changed", () => {
     await withFolder(async (dir) => {
       const item = join(dir, "item");
       await rename(join(dir, "a.txt"), item);
-      expect(await keepIfSeen(item, join(dir, "a.txt"), async () => false)).toBe("put-back");
+      expect(await keepIfSeen(item, join(dir, "a.txt"), async () => false)).toMatchObject({ outcome: "put-back" });
       await rename(join(dir, "a.txt"), item);
       await writeFile(join(dir, "a.txt"), "theirs\n");
-      expect(await keepIfSeen(item, join(dir, "a.txt"), async () => false)).toBe("kept");
+      expect(await keepIfSeen(item, join(dir, "a.txt"), async () => false)).toMatchObject({ outcome: "kept", item });
       expect(await read(item)).toBe("mine\n");
       expect(await read(dir, "a.txt")).toBe("theirs\n");
     });

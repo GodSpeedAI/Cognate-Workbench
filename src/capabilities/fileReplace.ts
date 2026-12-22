@@ -3,7 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { open, rm, unlink } from "node:fs/promises";
 import * as path from "node:path";
-import { exchange, keptAt, placeExclusive, readBounded, systemIo, type MoveIo } from "./fileMoves.ts";
+import { exchange, keptAt, placeExclusive, readBounded, systemIo, takeAside, type MoveIo } from "./fileMoves.ts";
 import { contentVersion } from "./workspaceFiles.ts";
 
 export interface Replaced {
@@ -12,6 +12,9 @@ export interface Replaced {
   /** Something that could not be put where it was; it is kept under this name in the same folder. */
   readonly kept?: string;
 }
+
+/** Cleanup of our own file: failing to is litter, and must not hide what happened to the person's. */
+const discard = (file: string): Promise<void> => rm(file, { force: true }).catch(() => {});
 
 /** The largest file a replacement will read to see what it took. */
 const MAX_REPLACED_BYTES = 16 * 1024 * 1024;
@@ -30,7 +33,7 @@ export async function replaceIfUnchanged(file: string, bytes: Buffer, mode: numb
     await handle.chmod(mode);
     await handle.sync();
   } catch (error) {
-    await unlink(temp);
+    await unlink(temp).catch(() => {});
     throw error;
   } finally {
     await handle.close();
@@ -41,7 +44,7 @@ export async function replaceIfUnchanged(file: string, bytes: Buffer, mode: numb
   try {
     swapped = exchange(temp, file, io);
   } catch (error) {
-    await rm(temp, { force: true }); // Ours: nothing was swapped.
+    await discard(temp); // Ours: nothing was swapped.
     throw error;
   }
   if (swapped) {
@@ -67,15 +70,15 @@ export async function replaceIfUnchanged(file: string, bytes: Buffer, mode: numb
   }
 
   // No swap here: take the old file aside, check it, then place the new one on the freed name.
-  const aside = beside();
+  let aside: string;
   try {
     // Also shows that this filesystem can move without replacing, before the person's file is touched.
     const staged = beside();
     await placeExclusive(temp, staged, io);
     temp = staged;
-    await io.rename(file, aside);
+    aside = await takeAside(file, ".wb-save-", io);
   } catch (error) {
-    await rm(temp, { force: true }); // Ours: the person's file has not moved.
+    await discard(temp); // Ours: the person's file has not moved.
     throw error;
   }
   let failure: unknown;
@@ -95,7 +98,7 @@ export async function replaceIfUnchanged(file: string, bytes: Buffer, mode: numb
   // The old file goes back, without replacing; where it cannot, it stays and is named.
   let kept: string | undefined;
   await placeExclusive(aside, file, io).catch((error: unknown) => { kept = path.basename(keptAt(error) ?? aside); });
-  await rm(temp, { force: true }); // Ours: the new content, which the person still has in the editor.
+  await discard(temp); // Ours: the new content, which the person still has in the editor.
   if (kept) return { saved: false, kept };
   if (failure && (failure as NodeJS.ErrnoException).code !== "EEXIST") throw failure;
   return { saved: false };

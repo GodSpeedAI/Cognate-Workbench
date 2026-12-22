@@ -182,7 +182,8 @@ describe("J-WS-files-edit", () => {
       await gitIn(dir, ["init", "-q"]);
       const version = (await read("src/a.txt")).version;
       const file = await call<{ trashId: string }>("workspace.file.delete", { path: "src/a.txt", expectedVersion: version });
-      expect(await readFile(join(dir, ".wb-trash", file.trashId, "item"), "utf8")).toBe("one\ntwo\n");
+      const [item] = await readdir(join(dir, ".wb-trash", file.trashId));
+      expect(await readFile(join(dir, ".wb-trash", file.trashId, item!), "utf8")).toBe("one\ntwo\n");
       const list = await call<{ entries: { name: string }[] }>("workspace.files.list");
       expect(list.entries.map((e) => e.name)).not.toContain(".wb-trash");
       for (const [mode, query] of [["name", "item"], ["content", "two"]]) {
@@ -190,7 +191,7 @@ describe("J-WS-files-edit", () => {
         expect(found.files ?? found.matches).toEqual([]);
       }
       expect(String(await gitIn(dir, ["status", "--porcelain", "--untracked-files=all"]))).not.toContain(".wb-trash");
-      await refused("workspace.file.read", { path: `.wb-trash/${file.trashId}/item` }, /restored with Undo/);
+      await refused("workspace.file.read", { path: `.wb-trash/${file.trashId}/${item}` }, /restored with Undo/);
       await call("workspace.file.restore", { trashId: file.trashId });
       expect((await read("src/a.txt")).text).toBe("one\ntwo\n");
 

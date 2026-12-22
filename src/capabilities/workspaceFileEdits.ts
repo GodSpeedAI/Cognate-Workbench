@@ -18,9 +18,9 @@ import { chmod, lstat, mkdir, open, readFile, readlink, realpath, rm, unlink, wr
 import * as path from "node:path";
 import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import { operatorOnly } from "../workbench/operatorGuard.ts";
-import { keepIfSeen, moveWithin, placeFromTrash, removeIfEmpty, takeIntoTrash, type TrashPlace, readBounded } from "./fileMoves.ts";
+import { keepIfSeen, keptAt, moveWithin, movesFolders, removeIfEmpty, takeIntoTrash, type TrashPlace, readBounded } from "./fileMoves.ts";
 import { replaceIfUnchanged } from "./fileReplace.ts";
-import { newTrashEntry, openTrashEntry, type Folder, type TrashEntry } from "./workspaceTrash.ts";
+import { newTrashEntry, isItemName, newItemName, openTrashEntry, type Folder, type TrashEntry } from "./workspaceTrash.ts";
 import { MAX_READ_BYTES, contentVersion } from "./workspaceFiles.ts";
 import { absolute, cleanRelative, readable, scopeFor, underOrEqual, type Scope, type ScopeOptions } from "./workspaceScope.ts";
 
@@ -213,8 +213,9 @@ export function workspaceFileEditsComponent(options: ScopeOptions & {
     const trashId = randomUUID();
     const bin = path.join(options.trashDir, trashId);
     const meta = path.join(bin, "meta.json");
-    const record = (inWorkspace: string | false) =>
-      writeFile(meta, JSON.stringify({ workspaceId: input.workspaceId, path: rel, inWorkspace, deletedAt: new Date().toISOString() }), { mode: 0o600 });
+    let where: string | false = false;
+    const record = (inWorkspace: string | false, item: string) =>
+      writeFile(meta, JSON.stringify({ workspaceId: input.workspaceId, path: rel, inWorkspace: (where = inWorkspace), item: path.basename(item), deletedAt: new Date().toISOString() }), { mode: 0o600 });
     const forget = async () => {
       await rm(meta, { force: true });
       await removeIfEmpty(bin);
@@ -225,16 +226,20 @@ export function workspaceFileEditsComponent(options: ScopeOptions & {
     const check = (real: string) => assertInside(capability, scope, real);
     try {
     await inFolder(capability, scope, absolute(scope, rel), async (file) => {
-      await lstat(file);
+      // A folder that could not be put back is not taken away.
+      if ((await lstat(file)).isDirectory() && !(await movesFolders(path.dirname(file)))) {
+        throw new Error(`${capability}: folders on this drive cannot be restored safely, so ${rel} was not deleted`);
+      }
       await mkdir(bin, { recursive: true, mode: 0o700 });
       await chmod(options.trashDir, 0o700);
       const home = async (): Promise<TrashPlace> => {
-        await record(false);
-        return { item: path.join(bin, "item"), discard: async () => {} };
+        const item = path.join(bin, newItemName());
+        await record(false, item);
+        return { item, discard: async () => {} };
       };
       const beside = async (): Promise<TrashPlace> => {
         const made = (entry = await newTrashEntry(root, trashId, check));
-        await record(made.folder);
+        await record(made.folder, made.item);
         return { item: made.item, discard: made.discard };
       };
       let place: TrashPlace | undefined;
@@ -244,7 +249,9 @@ export function workspaceFileEditsComponent(options: ScopeOptions & {
         // Checked on what was taken, not on whatever held the name a moment earlier.
         const version = input.expectedVersion;
         if (typeof version !== "string") return;
-        const outcome = await keepIfSeen(place.item, file, () => isSeen(place!.item, version));
+        const { outcome, item } = await keepIfSeen(place.item, file, () => isSeen(place!.item, version));
+        // It could not go back and could not stay under its name: the record follows it.
+        if (item !== place.item) await record(where, (place = { ...place, item }).item);
         if (outcome === "put-back") {
           await place.discard();
           throw new Error(`${capability}: ${rel} changed on disk since you opened it, so it was not deleted`);
@@ -269,13 +276,21 @@ export function workspaceFileEditsComponent(options: ScopeOptions & {
     const trashId = input.trashId;
     const bin = path.join(options.trashDir, trashId);
     const meta = await readFile(path.join(bin, "meta.json"), "utf8").then(
-      (raw) => JSON.parse(raw) as { workspaceId: string; path: string; inWorkspace?: string | false },
+      (raw) => JSON.parse(raw) as { workspaceId: string; path: string; inWorkspace?: string | false; item?: string },
       () => undefined,
     );
     if (!meta || meta.workspaceId !== input.workspaceId) throw new Error(`${capability}: unknown trash entry`);
     const rel = cleanTarget(capability, meta.path);
+    if (!isItemName(meta.item)) throw new Error(`${capability}: unknown trash entry`);
+    const name = meta.item;
     const putBack = (item: string) => inFolder(capability, scope, absolute(scope, rel), async (file) => {
-      await moveWithin(item, file, { from: "the deleted copy", to: rel }, undefined, placeFromTrash).catch((error: NodeJS.ErrnoException) => {
+      await moveWithin(item, file, { from: "the deleted copy", to: rel }).catch(async (error: NodeJS.ErrnoException) => {
+        const left = keptAt(error);
+        if (left) {
+          // Still in the trash under another name: Undo can be tried again.
+          await writeFile(path.join(bin, "meta.json"), JSON.stringify({ ...meta, item: path.basename(left) }), { mode: 0o600 });
+          throw new Error(`${capability}: ${rel} could not be put back. It is still in the trash, and Undo can be tried again.`);
+        }
         if (error.code === "EEXIST" || error.code === "ENOTEMPTY") throw new Error(`${capability}: ${rel} exists again, so the deleted copy was not put back over it`);
         throw error;
       });
@@ -283,7 +298,7 @@ export function workspaceFileEditsComponent(options: ScopeOptions & {
     if (meta.inWorkspace) {
       const root = await openFolder(capability, scope, scope.root);
       try {
-        const entry = await openTrashEntry(root, meta.inWorkspace, trashId, (real) => assertInside(capability, scope, real));
+        const entry = await openTrashEntry(root, meta.inWorkspace, trashId, name, (real) => assertInside(capability, scope, real));
         try {
           await putBack(entry.item);
           await entry.discard();
@@ -293,7 +308,7 @@ export function workspaceFileEditsComponent(options: ScopeOptions & {
       } finally {
         await root.close();
       }
-    } else await putBack(path.join(bin, "item"));
+    } else await putBack(path.join(bin, name));
     await rm(path.join(bin, "meta.json"), { force: true }); // Our record of what is now back.
     await removeIfEmpty(bin);
     return { path: rel };
