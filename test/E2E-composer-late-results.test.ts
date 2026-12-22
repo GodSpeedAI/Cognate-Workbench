@@ -3,6 +3,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PROJECT_COMMAND_DIRS } from "../src/ui/composer/text.ts";
 import { describe, expect, test } from "bun:test";
 import { chromium, type Page, type Route } from "playwright-core";
 import { bootHarnessApp, makeFakeHost } from "./harness-helpers.ts";
@@ -98,9 +99,11 @@ describe("E2E late results", () => {
         await page.keyboard.press("Enter");
         await making.arrived();
         await composer.pressSequentially("for the next one");
-        const read = page.waitForResponse((response) => response.request().postData()?.includes("workspace.file.read") ?? false);
+        // The last request of the command load: once the page has its answer, the text has been written.
+        const read = page.waitForResponse((response) => response.request().postData()?.includes(PROJECT_COMMAND_DIRS.at(-1)!) ?? false);
         await reading.release();
-        await read;
+        await (await read).finished();
+        await page.evaluate(() => new Promise((done) => setTimeout(done)));
         await making.release();
         await page.getByText("Start a session").first().waitFor();
         await becomes("only what was typed since", "for the next one");
