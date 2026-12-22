@@ -98,10 +98,10 @@ export class GovernedHarness {
 
   /** Runs once for a crashed apply: the journal then says it is finished. */
   private async settleInterrupted(dir: string, patch: Patch): Promise<ApplyResult> {
-    const { restored, kept, recovery } = await recover(dir, patch);
+    const { restored, kept, unsafe, recovery } = await recover(dir, patch);
     const state = await reconcile(patch);
     const list = (label: string, paths: readonly string[]): string => paths.length ? `${label}: ${paths.slice(0, 20).join(", ")}` : "";
-    const detail = [list("put back", restored), list("earlier versions kept at", kept)].filter(Boolean).join("; ");
+    const detail = [list("put back", restored), list("earlier versions kept at", kept), list("links that led outside the workspace were taken out", unsafe)].filter(Boolean).join("; ");
     writeJournal(dir, state === "applied" ? "applied" : "interrupted", detail || undefined);
     return { outcome: "interrupted", state, files: patch.changes.map((c) => c.path), ...(detail ? { detail } : {}), ...(recovery.length ? { recovery } : {}) };
   }
@@ -258,9 +258,10 @@ export class GovernedHarness {
     try { done = await applyPatch(dir, patch); }
     catch { return this.settleInterrupted(dir, patch); }
     if (done.conflict) {
-      const { path, kept } = done.conflict;
+      const { path, kept, why } = done.conflict;
       const before = done.applied.length;
-      const detail = `${path} changed while the changes were being applied${kept ? ` (the other version is kept at ${kept})` : ""}${before ? `; ${before} other file${before === 1 ? " was" : "s were"} already applied` : ""}${done.recovery ? `; replaced originals are in ${done.recovery}` : ""}`;
+      const links = done.unsafe ? `; links that led outside the workspace were taken out: ${done.unsafe.slice(0, 20).join(", ")}` : "";
+      const detail = `${why ? `${path}: ${why}` : `${path} changed while the changes were being applied`}${links}${kept ? ` (the other version is kept at ${kept})` : ""}${before ? `; ${before} other file${before === 1 ? " was" : "s were"} already applied` : ""}${done.recovery ? `; replaced originals are in ${done.recovery}` : ""}`;
       writeJournal(dir, "conflict", detail);
       return { outcome: "conflict", files: [path], detail, applied: before };
     }

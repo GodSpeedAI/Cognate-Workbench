@@ -4,13 +4,13 @@
 // found to be what was recorded when it was set aside.
 import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, mkdirSync, realpathSync } from "node:fs";
-import { lstat, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, readdir, readFile, rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { keepIfSeen, placeExclusive, removeIfEmpty, takeIntoTrash, type TrashPlace } from "../../../capabilities/fileMoves.ts";
+import { keepIfSeen, placeExclusive, removeIfEmpty, systemIo, takeIntoTrash, type MoveIo, type TrashPlace } from "../../../capabilities/fileMoves.ts";
 import { Dir, Slice } from "./beneath.ts";
 import { hashAt } from "./copy.ts";
 import { RECOVERY_IN_TREE } from "./names.ts";
-import { loadPatch, readJournal } from "./patch.ts";
+import { loadPatch, readJournal, writeDurably } from "./patch.ts";
 
 /** One journal line. `original` is where a file is being set aside to (`leftover`: where new content is
  *  written before it moves into place), `was` its content, `folder` the recovery folder. `held` is the
@@ -52,7 +52,7 @@ export async function heldFiles(dir: string): Promise<Held[]> {
   const removed = new Set(lines.map((l) => l.removed));
   const held = new Map<string, Held>();
   for (const line of lines) {
-    const path = line.original ?? line.leftover;
+    const path = line.original ?? line.leftover ?? line.held;
     if (!path || !line.folder || removed.has(path)) continue;
     try {
       const info = await lstat(path);
@@ -64,7 +64,11 @@ export async function heldFiles(dir: string): Promise<Held[]> {
 
 export const foldersOf = (held: readonly Held[]): string[] => [...new Set(held.map((h) => h.folder))];
 
+/** A kept file as the person was shown it; a removal deletes exactly these. */
+export interface Item { readonly path: string; readonly digest: string | undefined }
+
 export interface RecoveryEntry {
+  readonly items: readonly Item[];
   readonly id: string;
   /** The project the files came from. */
   readonly workspace: string;
@@ -96,26 +100,31 @@ export async function listRecovery(store: string): Promise<RecoveryEntry[]> {
       const id = `${session}/${patch}`;
       try {
         const dir = patchDir(store, id);
+        // One still being applied is not offered for removal.
+        if (readJournal(dir).state === "applying") continue;
         const held = await heldFiles(dir);
         if (!held.length) continue;
-        found.push({ id, workspace: loadPatch(dir).root, folders: foldersOf(held), files: held.length, bytes: held.reduce((sum, h) => sum + h.bytes, 0), at: (await lstat(join(dir, "apply.log"))).mtime.toISOString() });
+        found.push({ id, items: held.map((h) => ({ path: h.path, digest: h.was })), workspace: loadPatch(dir).root, folders: foldersOf(held), files: held.length, bytes: held.reduce((sum, h) => sum + h.bytes, 0), at: (await lstat(join(dir, "apply.log"))).mtime.toISOString() });
       } catch { /* not a change set, or unreadable: nothing is offered for removal */ }
     }
   }
   return found.sort((a, b) => b.at.localeCompare(a.at));
 }
 
-/** Delete the files one change set set aside, then whatever folders that left empty. */
-export async function removeRecovery(store: string, id: string): Promise<Removed> {
+/** Delete the listed files of one change set, then whatever folders that left empty. What was set aside
+ *  since they were listed stays. */
+export async function removeRecovery(store: string, id: string, items: readonly Item[], io: MoveIo = systemIo): Promise<Removed> {
   const dir = patchDir(store, id);
   if (readJournal(dir).state === "applying") throw new Error("These changes are still being applied.");
   const gone: Held[] = [];
   const kept: string[] = [];
+  const confirmed = new Map(items.map((item) => [item.path, item.digest]));
   for (const file of await heldFiles(dir)) {
+    if (!confirmed.has(file.path) || confirmed.get(file.path) !== file.was) continue;
     try {
       const holder = Dir.root(dirname(file.path));
       try {
-        const left = await deleteIfSame(holder, dirname(file.path), basename(file.path), file.was, dir);
+        const left = await deleteIfSame(holder, dirname(file.path), basename(file.path), file.was, dir, io);
         if (left) kept.push(left);
         else {
           appendFileSync(join(dir, "apply.log"), `${JSON.stringify({ i: file.i, removed: file.path })}\n`);
@@ -132,18 +141,52 @@ export async function removeRecovery(store: string, id: string): Promise<Removed
 const removingDir = (patch: string): string => join(patch, "..", "..", "..", ".removing");
 const active = new Set<string>();
 
+/** What is known of a file a removal is moving: its names, each written down before the file gets it,
+ *  and its content, as it was set aside (`was`) and as it was found (`is`). */
+interface Removal { readonly from: string; readonly names: string[]; readonly was?: string | undefined; is?: string | undefined }
+
+/** A name a move gives a file in between, beside `source`, as a path that outlives this process. */
+const besideOf = (source: string, held: string): string => join(dirname(source), basename(held));
+
+const privateFolder = (id: string, name: string): boolean => [id, `.wb-removing-${id}`].includes(basename(dirname(name)));
+
+/** Drop the record of a file that is settled, and the folders made for it if they are empty. */
+async function forget(records: string, id: string, names: readonly string[]): Promise<void> {
+  for (const name of names) if (privateFolder(id, name)) await removeIfEmpty(dirname(name));
+  await rm(join(records, `${id}.json`), { force: true });
+}
+
+/** What a file is recognised by: its content, or for what has none (a pipe) which one it is. */
+async function markAt(dir: Dir, name: string): Promise<string | undefined> {
+  const info = dir.lstat(name);
+  return info ? await contentAt(dir, name) ?? `o:${info.dev}:${info.ino}` : undefined;
+}
+
+/** Whether `from` holds the file: seen there with a digest it is known by. */
+async function seenAt(from: string, digests: readonly (string | undefined)[]): Promise<boolean> {
+  try {
+    const dir = Dir.root(dirname(from));
+    try {
+      const now = await markAt(dir, basename(from));
+      return now !== undefined && digests.includes(now);
+    } finally { dir.close(); }
+  } catch { return false; }
+}
+
 /** Take `name` into a folder nobody else knows, and delete it there if it holds `was`. Otherwise it goes
  *  back to its name, which is never replaced; returns where it is then. `folder` is `holder`'s path and
- *  `patch` the change set's directory. */
-export async function deleteIfSame(holder: Dir, folder: string, name: string, was: string | undefined, patch: string): Promise<string | undefined> {
+ *  `patch` the change set's directory; `io` is for tests. */
+export async function deleteIfSame(holder: Dir, folder: string, name: string, was: string | undefined, patch: string, io: MoveIo = systemIo): Promise<string | undefined> {
   const records = removingDir(patch);
   mkdirSync(records, { recursive: true, mode: 0o700 });
   const id = randomUUID();
   const record = join(records, `${id}.json`);
+  const known: Removal = { from: join(folder, name), names: [], was, is: await markAt(holder, name) };
+  const note = (path: string): void => { known.names.push(path); writeDurably(record, known); };
   /** A private folder for this one file: in the application's own storage, else on the file's drive. */
   const place = (dir: string, access: string) => async (): Promise<TrashPlace> => {
     mkdirSync(access, { mode: 0o700 });
-    await writeFile(record, JSON.stringify({ from: join(folder, name), item: join(dir, name) }), { mode: 0o600 });
+    note(join(dir, name));
     return { item: join(access, name), discard: () => removeIfEmpty(access) };
   };
   const local = `.wb-removing-${id}`;
@@ -151,78 +194,139 @@ export async function deleteIfSame(holder: Dir, folder: string, name: string, wa
   try {
     let taken: TrashPlace | undefined;
     const own = join(realpathSync(records), id);
-    try { taken = await takeIntoTrash(holder.at(name), [place(own, own), place(join(folder, local), holder.at(local))]); }
-    catch (error) {
-      await rm(record, { force: true });
+    try {
+      taken = await takeIntoTrash(holder.at(name), [place(own, own), place(join(folder, local), holder.at(local))]);
+      if (!taken) throw new Error(`${name} cannot be taken aside on its own drive.`);
+    } catch (error) {
+      // The one move that was tried is a single step: with the name still here, nothing was taken.
+      if (holder.lstat(name)) await forget(records, id, known.names);
       throw error;
     }
-    if (!taken) throw new Error(`${name} cannot be taken aside on its own drive.`);
-    const where = (JSON.parse(await readFile(record, "utf8")) as { item: string }).item;
-    const private_ = Dir.root(dirname(where));
+    const item = known.names.at(-1)!;
+    const private_ = Dir.root(dirname(item));
     try {
-      const outcome = await keepIfSeen(taken.item, holder.at(name), async () => was !== undefined && await contentAt(private_, name) === was);
-      // The only removal of a file: by a name that was made up a moment ago and nothing else knows.
-      if (outcome.outcome === "taken") private_.unlink(name);
-      if (outcome.outcome === "kept") return where;
+      const outcome = await keepIfSeen(taken.item, holder.at(name), async () => {
+        known.is = await markAt(private_, name);
+        writeDurably(record, known);
+        return was !== undefined && known.is === was;
+      }, io, async (held) => note(besideOf(item, held)));
+      if (outcome.outcome === "taken") {
+        // The only removal of a file: by a name that was made up a moment ago and nothing else knows.
+        private_.unlink(name);
+        await forget(records, id, known.names);
+        return undefined;
+      }
+      if (outcome.outcome === "kept") return join(dirname(item), basename(outcome.item));
       await taken.discard();
-      await rm(record, { force: true });
-      return outcome.outcome === "taken" ? undefined : join(folder, name);
+      if (await seenAt(known.from, [known.is])) await forget(records, id, known.names);
+      return known.from;
     } finally { private_.close(); }
   } finally { active.delete(id); }
 }
 
-/** A file a removal took aside and did not finish with, because Workbench stopped or could not put it back. */
-export interface Stranded { readonly id: string; readonly from: string; readonly item: string; readonly bytes: number }
+/** A file a removal moved and did not finish with. Without `item` it cannot be found now. */
+export interface Stranded {
+  readonly id: string;
+  readonly from: string;
+  /** Every name it may have, as recorded. */
+  readonly names: readonly string[];
+  readonly item?: string;
+  readonly bytes?: number;
+  readonly digest?: string | undefined;
+}
 
 const RECORD_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
-async function readRecord(store: string, id: string): Promise<{ from: string; item: string }> {
+async function readRecord(store: string, id: string): Promise<Removal> {
   if (!RECORD_ID.test(id)) throw new Error("unknown file");
-  return JSON.parse(await readFile(join(store, ".removing", `${id}.json`), "utf8")) as { from: string; item: string };
+  return JSON.parse(await readFile(join(store, ".removing", `${id}.json`), "utf8")) as Removal;
+}
+
+/** The first recorded name that holds something now. Not finding one proves nothing. */
+async function locate(names: readonly string[]): Promise<{ item: string; bytes: number } | undefined> {
+  for (const item of names) {
+    try {
+      const info = await lstat(item);
+      if (!info.isDirectory()) return { item, bytes: info.size };
+    } catch { /* not there, or its drive is away */ }
+  }
+  return undefined;
 }
 
 export async function listStranded(store: string): Promise<Stranded[]> {
   const found: Stranded[] = [];
-  for (const file of await readdir(join(store, ".removing")).catch(() => [] as string[])) {
+  const records = join(store, ".removing");
+  for (const file of await readdir(records).catch(() => [] as string[])) {
     const id = file.replace(/\.json$/, "");
-    if (id === file || active.has(id)) continue;
+    if (id === file || !RECORD_ID.test(id) || active.has(id)) continue;
     try {
-      const { from, item } = await readRecord(store, id);
-      const info = await lstat(item).catch((error: NodeJS.ErrnoException) => {
-        if (error.code === "ENOENT") return undefined;
-        throw error;
-      });
-      if (info) found.push({ id, from, item, bytes: info.size });
-      // Nothing was taken, or it is gone: there is nothing to decide. An empty folder of ours goes too.
-      else await forget(store, id, item);
-    } catch { /* unreadable, or its drive is away: stays */ }
+      const known = await readRecord(store, id);
+      const at = await locate(known.names);
+      if (!at && await seenAt(known.from, [known.was, known.is])) { await forget(records, id, known.names); continue; }
+      let digest: string | undefined;
+      if (at) {
+        const holder = Dir.root(dirname(at.item));
+        try { digest = await markAt(holder, basename(at.item)); }
+        finally { holder.close(); }
+      }
+      found.push({ id, from: known.from, names: known.names, ...at, ...(at ? { digest } : {}) });
+    } catch { /* an unreadable record stays as it is */ }
   }
   return found;
 }
 
-async function forget(store: string, id: string, item: string): Promise<void> {
-  await removeIfEmpty(dirname(item));
-  await rm(join(store, ".removing", `${id}.json`), { force: true });
-}
+export type Decision =
+  | { readonly action: "put-back" }
+  /** The file as it was shown: only that is deleted. */
+  | { readonly action: "delete"; readonly item: string; readonly digest: string | undefined }
+  /** Stop listing a file that cannot be found. Nothing is touched. */
+  | { readonly action: "dismiss" };
 
-/** The person's decision about such a file. Putting it back never replaces anything. */
-export async function settleStranded(store: string, id: string, action: "put-back" | "delete"): Promise<void> {
+/** The person's decision about such a file. Putting it back never replaces anything. `io` is for tests. */
+export async function settleStranded(store: string, id: string, decision: Decision, io: MoveIo = systemIo): Promise<void> {
   if (active.has(id)) throw new Error("This file is being removed.");
-  const { from, item } = await readRecord(store, id);
-  const holder = Dir.root(dirname(item));
+  const known = await readRecord(store, id);
+  const records = join(store, ".removing");
+  const at = await locate(known.names);
+  active.add(id);
   try {
-    if (action === "delete") holder.unlink(basename(item));
-    else {
-      const to = Dir.root(dirname(from));
+    if (decision.action === "dismiss") {
+      if (at) throw new Error("It can be found again. Put it back or delete it.");
+      return await forget(records, id, known.names);
+    }
+    const item = decision.action === "delete" ? decision.item : at?.item;
+    if (!item || !known.names.includes(item)) throw new Error("It cannot be found now, perhaps its drive is not connected.");
+    const holder = Dir.root(dirname(item));
+    try {
+      const name = basename(item);
+      const now = await markAt(holder, name);
+      if (decision.action === "delete") {
+        if (now === undefined || now !== decision.digest) throw new Error("It is not as it was shown. Look again before deleting it.");
+        holder.unlink(name);
+        // Other names it may have been copied or linked to stay listed.
+        if (!await locate(known.names)) await forget(records, id, known.names);
+        return;
+      }
+      known.is = now;
+      writeDurably(join(records, `${id}.json`), known);
+      const to = Dir.root(dirname(known.from));
       try {
-        await placeExclusive(holder.at(basename(item)), to.at(basename(from))).catch((error: NodeJS.ErrnoException) => {
+        const there = to.lstat(basename(known.from));
+        const here = holder.lstat(name);
+        // Linked into place already, and only the name Workbench made up is left over.
+        if (there && here && there.dev === here.dev && there.ino === here.ino && privateFolder(id, item)) holder.unlink(name);
+        else await placeExclusive(holder.at(name), to.at(basename(known.from)), io, async (held) => {
+          known.names.push(besideOf(item, held));
+          writeDurably(join(records, `${id}.json`), known);
+        }).catch((error: NodeJS.ErrnoException) => {
           throw new Error(error.code === "EEXIST" ? "Something else has that name now. Move it away, then put this back."
             : error.code === "EXDEV" ? `It is on another drive than where it was. Copy it yourself from ${item}.` : error.message);
         });
       } finally { to.close(); }
-    }
-  } finally { holder.close(); }
-  await forget(store, id, item);
+      if (!await seenAt(known.from, [now])) throw new Error("It was moved back but cannot be seen there as it was. It stays listed.");
+      await forget(records, id, known.names);
+    } finally { holder.close(); }
+  } finally { active.delete(id); }
 }
 
 const removeEmpty = async (path: string): Promise<boolean> => {
@@ -242,7 +346,7 @@ export async function pruneRecovery(from: string, folder: string, patch: string)
   try {
     const holder = Dir.root(top);
     try {
-      const { names, odd } = holder.entries();
+      const { names, odd } = await holder.entries(new Slice(), { left: 2 });
       if (odd.length === 0 && names.length === 1 && names[0] === ".gitignore") await deleteIfSame(holder, top, ".gitignore", `f:${createHash("sha256").update(IGNORE_ALL).digest("hex")}`, patch);
     } finally { holder.close(); }
     await removeEmpty(top);

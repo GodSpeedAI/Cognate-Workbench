@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { closeSync, fchmodSync, fstatSync, read, readSync, write, writeSync, type BigIntStats } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { Dir, Parents, Slice, segments, textOf, walk } from "./beneath.ts";
+import { Dir, Parents, Slice, segments, textOf, TooMany, walk } from "./beneath.ts";
 import { RECOVERY_IN_TREE } from "./names.ts";
 
 export const HEAVY_DIRECTORIES = new Set(["node_modules", "target", ".venv", "venv", "vendor", "__pycache__", ".next", ".gradle"]);
@@ -124,6 +124,7 @@ export async function listWorkspace(rootPath: string, root: Dir, slice: Slice, l
   else {
     const nested: string[] = [];
     await walk(root, slice, {
+      limit: limits.scanned,
       file: ({ path }) => add(path),
       odd: (path) => void unnamed.add(path),
       enter: ({ path, name, parent }) => {
@@ -152,6 +153,7 @@ export async function maskFolders(folders: readonly { readonly path: string; rea
     const found: Mask[] = [];
     try {
       await walk(dir, slice, {
+        limit: limits.scanned,
         file: ({ path: rel, name, info }) => {
           scanned++;
           // A link needs no mask: what it points to is masked where it is, or is not in the sandbox.
@@ -260,13 +262,21 @@ export async function syncCopy(rootPath: string, copyPath: string, previous: Sna
       for (let i = 1; path && i <= parts.length; i++) keep.add(parts.slice(0, i).join("/"));
     }
     // First remove what the workspace does not have, including anything the sandbox created.
-    await walk(copy, slice, {
-      repair: true,
-      file: ({ path, name, parent }) => { if (!wanted.has(path)) parent.unlink(name); },
-      left: ({ path, name, parent }) => { if (!keep.has(path)) parent.rmdir(name); },
-      // Only the sandbox can have made such a name in the copy.
-      odd: (_path, parent, raw) => parent.removeRaw(raw),
-    });
+    try {
+      await walk(copy, slice, {
+        repair: true,
+        limit: limits.scanned,
+        file: ({ path, name, parent }) => { if (!wanted.has(path)) parent.unlink(name); },
+        left: ({ path, name, parent }) => { if (!keep.has(path)) parent.rmdir(name); },
+        // Only the sandbox can have made such a name in the copy.
+        odd: (_path, parent, raw) => parent.removeRaw(raw, slice),
+      });
+    } catch (error) {
+      // More than a workspace can have: the sandbox filled it, and it is made again from nothing.
+      if (!(error instanceof TooMany)) throw error;
+      await copy.empty(slice);
+      previous = {};
+    }
 
     const snapshot: Snapshot = {};
     let bytes = 0;

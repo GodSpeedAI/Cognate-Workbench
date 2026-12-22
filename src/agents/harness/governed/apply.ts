@@ -16,11 +16,13 @@ import { contentAt, deleteIfSame, foldersOf, heldFiles, IGNORE_ALL, pruneRecover
 export interface Applied {
   readonly applied: readonly string[];
   /** Set when the apply stopped: the file that was not what the decision saw, and where its other version is. */
-  readonly conflict?: { readonly path: string; readonly kept?: string | undefined };
+  readonly conflict?: { readonly path: string; readonly kept?: string | undefined; /** Said instead of "changed meanwhile". */ readonly why?: string };
+  /** Links that led outside the workspace once published, and were taken out again. */
+  readonly unsafe?: readonly string[] | undefined;
   /** The folders that hold replaced and deleted originals now. */
   readonly recovery?: readonly string[] | undefined;
 }
-export interface Recovered { readonly restored: readonly string[]; readonly kept: readonly string[]; readonly recovery: readonly string[] }
+export interface Recovered { readonly restored: readonly string[]; readonly kept: readonly string[]; readonly recovery: readonly string[]; readonly unsafe: readonly string[] }
 
 const code = (error: unknown): string | undefined => (error as NodeJS.ErrnoException).code;
 
@@ -88,7 +90,7 @@ export async function reconcile(patch: Patch): Promise<"applied" | "not applied"
 const log = (dir: string, line: Line): void => appendFileSync(join(dir, "apply.log"), `${JSON.stringify(line)}\n`, { mode: 0o600 });
 
 /** A file set aside or staged: a held recovery folder and a name in it. */
-interface Kept { readonly dir: Dir; readonly name: string; readonly path: string }
+interface Kept { readonly dir: Dir; readonly name: string; readonly path: string; readonly folder: string; readonly was: string | undefined }
 /** A place for a change's recovery files on some file system: `folder` is the recovery folder itself. */
 interface Candidate { readonly base: string; readonly dirs: readonly string[]; readonly folder: string; readonly inTree: boolean; /** Beside the file itself, so its path need not be repeated. */ readonly beside?: boolean }
 
@@ -142,8 +144,8 @@ async function moveAside(store: string, patch: Patch, i: number, parent: Dir, pa
     const path = join(candidate.folder, ...below, as);
     try {
       log(store, { i, [staged ? "leftover" : "original"]: path, was, folder: candidate.folder });
-      await placeExclusive(parent.at(name), dir.at(as), io, async (held) => log(store, { i, held: join(patch.root, ...parts, basename(held)) }));
-      return { dir, name: as, path };
+      await placeExclusive(parent.at(name), dir.at(as), io, async (held) => log(store, { i, [staged ? "leftover" : "held"]: join(patch.root, ...parts, basename(held)), was, folder: candidate.folder }));
+      return { dir, name: as, path, folder: candidate.folder, was };
     } catch (error) {
       dir.close();
       if (code(error) === "ENOENT") return undefined;
@@ -154,9 +156,9 @@ async function moveAside(store: string, patch: Patch, i: number, parent: Dir, pa
 }
 
 /** Give a file set aside its name back; says where it stays when something else has the name. */
-async function putBack(kept: Kept, parent: Dir, name: string, io: MoveIo): Promise<string | undefined> {
+async function putBack(store: string, i: number, kept: Kept, parent: Dir, name: string, io: MoveIo): Promise<string | undefined> {
   try {
-    await placeExclusive(kept.dir.at(kept.name), parent.at(name), io);
+    await placeExclusive(kept.dir.at(kept.name), parent.at(name), io, async (held) => log(store, { i, held: join(dirname(kept.path), basename(held)), was: kept.was, folder: kept.folder }));
     return undefined;
   } catch (error) {
     const held = keptAt(error);
@@ -220,6 +222,39 @@ function stillAt(root: Dir, parts: readonly string[], held: Dir): boolean {
   } finally { now.close(); }
 }
 
+/** A link is only safe for where it points in the tree that exists now. Every link of the set that leads
+ *  out is taken out again, and what it replaced goes back. Undoing one can change where another leads, so
+ *  this is repeated until none does. */
+async function takeOutLinks(store: string, patch: Patch, root: Dir, io: MoveIo): Promise<string[]> {
+  const out: string[] = [];
+  const slice = new Slice();
+  const published = (change: Change): boolean => change.after?.type === "link"
+    && root.within(change.path, (parent, name) => parent.lstat(name)?.isSymbolicLink() === true && parent.readlink(name) === (change.after as { target: string }).target, false);
+  for (;;) {
+    const bad = [...patch.changes.entries()].filter(([, change]) => !out.includes(change.path) && published(change) && !linkStaysInside(root, change.path));
+    if (!bad.length) return out;
+    const lines = await readLog(store);
+    for (const [i, change] of bad) {
+      await slice.pause();
+      const parts = segments(change.path);
+      const name = parts.pop()!;
+      const parent = root.down(parts);
+      if (!parent) continue;
+      try {
+        (await moveAside(store, patch, i, parent, parts, name, io, true))?.dir.close();
+        out.push(change.path);
+        for (const line of lines) {
+          if (line.i !== i || !line.original || !line.folder || parent.lstat(name)) continue;
+          let dir: Dir;
+          try { dir = Dir.root(dirname(line.original)); } catch { continue; }
+          try { if (dir.lstat(basename(line.original))) await putBack(store, i, { dir, name: basename(line.original), path: line.original, folder: line.folder, was: line.was }, parent, name, io); }
+          finally { dir.close(); }
+        }
+      } finally { parent.close(); }
+    }
+  }
+}
+
 export type ApplyStep = "planned" | "aside" | "compared" | "staged" | "placed";
 
 /** Apply a patch whose conflicts were checked. `onStep` and `io` are for tests: the first runs between the
@@ -242,6 +277,12 @@ export async function applyPatch(dir: string, patch: Patch, onStep?: (step: Appl
       if (change.after?.type === "file" && (await hashAt(blobs, change.after.sha, slice)).sha !== change.after.sha) throw new PatchRefused("The stored content no longer matches its digest.");
     }
     root = Dir.root(patch.root);
+    // Decided before anything is published, against the real folder with the other changes in place.
+    const planned = new Map(patch.changes.map((change) => [change.path, change.after]));
+    const escaping = patch.changes.find((change) => change.after?.type === "link" && !linkStaysInside(root!, change.path, planned));
+    if (escaping) return result({ applied: [], conflict: { path: escaping.path, why: `its link to ${JSON.stringify((escaping.after as { target: string }).target)} would lead outside the workspace, so none of these changes were applied` } });
+    const top = root;
+    const publishAll = async (): Promise<Omit<Applied, "recovery">> => {
     const order = patch.changes.map((change, i) => ({ change, i }));
     const deletes = order.filter((o) => !o.change.after).sort((a, b) => b.change.path.length - a.change.path.length);
     const applied: string[] = [];
@@ -249,9 +290,9 @@ export async function applyPatch(dir: string, patch: Patch, onStep?: (step: Appl
       await slice.pause();
       const parts = segments(change.path);
       const name = parts.pop()!;
-      const stop = (kept?: string): Promise<Applied> => result({ applied, conflict: { path: change.path, ...(kept ? { kept } : {}) } });
+      const stop = (kept?: string): Omit<Applied, "recovery"> => ({ applied, conflict: { path: change.path, ...(kept ? { kept } : {}) } });
       let parent: Dir | undefined;
-      try { parent = root.down(parts, change.after !== null); }
+      try { parent = top.down(parts, change.after !== null); }
       catch { return stop(); }
       if (!parent) return stop();
       let original: Kept | undefined;
@@ -260,12 +301,12 @@ export async function applyPatch(dir: string, patch: Patch, onStep?: (step: Appl
         await onStep?.("planned", change.path);
         const unchanged = async (): Promise<boolean> => equals(await entryAt(original!.dir, original!.name, slice), before);
         /** Undo the move, or say where the other version is. */
-        const give = (): Promise<string | undefined> => putBack(original!, parent!, name, io);
+        const give = (): Promise<string | undefined> => putBack(dir, i, original!, parent!, name, io);
         if (before) {
           original = await moveAside(dir, patch, i, parent, parts, name, io);
           if (!original) return stop();
           await onStep?.("aside", change.path);
-          if (!await unchanged() || !stillAt(root, parts, parent)) return stop(await give());
+          if (!await unchanged() || !stillAt(top, parts, parent)) return stop(await give());
           await onStep?.("compared", change.path);
         }
         if (after) {
@@ -275,12 +316,12 @@ export async function applyPatch(dir: string, patch: Patch, onStep?: (step: Appl
           if (!await publish(dir, patch, i, parent, parts, name, after, blobs, slice, io, () => onStep?.("staged", change.path))) return stop(original?.path);
           await onStep?.("placed", change.path);
         }
-        if (!stillAt(root, parts, parent)) {
+        if (!stillAt(top, parts, parent)) {
           // The folder was moved away meanwhile: take the new file back out, and restore what it replaced.
           if (after) {
             const taken = await moveAside(dir, patch, i, parent, parts, name, io, true);
             // Someone else's by now: it goes back where it was.
-            if (taken && !equals(await entryAt(taken.dir, taken.name, slice), after)) await putBack(taken, parent, name, io);
+            if (taken && !equals(await entryAt(taken.dir, taken.name, slice), after)) await putBack(dir, i, taken, parent, name, io);
             taken?.dir.close();
           }
           return stop(before ? await give() : undefined);
@@ -295,7 +336,7 @@ export async function applyPatch(dir: string, patch: Patch, onStep?: (step: Appl
       }
       if (!change.after) {
         for (let n = parts.length; n > 0; n--) {
-          const above = root.down(parts.slice(0, n - 1));
+          const above = top.down(parts.slice(0, n - 1));
           if (!above) break;
           try {
             await removeIfEmpty(above.at(parts[n - 1]!));
@@ -304,17 +345,17 @@ export async function applyPatch(dir: string, patch: Patch, onStep?: (step: Appl
         }
       }
     }
-    // A link is only safe for where it points in the tree that now exists; one that leads out is taken out.
-    for (const [i, change] of patch.changes.entries()) {
-      if (change.after?.type !== "link" || linkStaysInside(root, change.path)) continue;
-      const parts = segments(change.path);
-      const name = parts.pop()!;
-      const parent = root.down(parts);
-      try { if (parent) (await moveAside(dir, patch, i, parent, parts, name, io, true))?.dir.close(); }
-      finally { parent?.close(); }
-      return result({ applied: applied.filter((p) => p !== change.path), conflict: { path: change.path } });
+      return { applied };
+    };
+    let done: Omit<Applied, "recovery">;
+    let unsafe: string[] = [];
+    try { done = await publishAll(); }
+    finally { unsafe = await takeOutLinks(dir, patch, top, io); }
+    if (unsafe.length) {
+      const why = "its link led outside the workspace once it was in place, so it was taken out";
+      done = { applied: done.applied.filter((path) => !unsafe.includes(path)), conflict: done.conflict ?? { path: unsafe[0]!, why }, unsafe };
     }
-    return result({ applied });
+    return result(done);
   } finally {
     blobs.close();
     root?.close();
@@ -338,18 +379,21 @@ export async function recover(dir: string, patch: Patch): Promise<Recovered> {
       const parent = root.down(parts);
       try {
         // `held` is the name a file has in the middle of a move on a drive without a single-step one.
-        for (const path of lines.filter((l) => l.i === i).flatMap((l) => l.original ?? l.held ?? [])) {
+        for (const line of lines.filter((l) => l.i === i)) {
+          const path = line.original ?? line.held;
+          if (!path || !line.folder) continue;
           let holder: Dir;
           try { holder = Dir.root(dirname(path)); } catch { continue; }
           try {
             if (!holder.lstat(basename(path))) continue;
-            if (parent && !parent.lstat(name) && !await putBack({ dir: holder, name: basename(path), path }, parent, name, systemIo)) restored.push(change.path);
+            if (parent && !parent.lstat(name) && !await putBack(dir, i, { dir: holder, name: basename(path), path, folder: line.folder, was: line.was }, parent, name, systemIo)) restored.push(change.path);
             // The change is complete and only its closing line is missing: the original stays in recovery.
             else if (!(parent && equals(await entryAt(parent, name, slice), change.after))) kept.push(path);
           } finally { holder.close(); }
         }
       } finally { parent?.close(); }
     }
-    return { restored, kept, recovery: foldersOf(await heldFiles(dir)) };
+    const unsafe = await takeOutLinks(dir, patch, root, systemIo);
+    return { restored, kept, unsafe, recovery: foldersOf(await heldFiles(dir)) };
   } finally { root.close(); }
 }

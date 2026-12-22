@@ -6,7 +6,7 @@
 //   harness.recovery.settle  operator-only: put back or delete a file an interrupted removal left
 import type { Json } from "@godspeedai/cognate-events";
 import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
-import { listRecovery, listStranded, removeRecovery, settleStranded } from "../agents/harness/governed/recovery.ts";
+import { listRecovery, listStranded, removeRecovery, settleStranded, type Decision, type Item } from "../agents/harness/governed/recovery.ts";
 import { operatorOnly } from "../workbench/operatorGuard.ts";
 
 export const RECOVERY_LIST = "harness.recovery.list";
@@ -28,15 +28,15 @@ export function harnessRecoveryComponent(options: { readonly directory: string; 
       });
       fiber.provide(remove, async (raw, ctx) => {
         await operatorOnly(ctx, RECOVERY_REMOVE);
-        const { id } = raw as { readonly id?: unknown };
-        if (typeof id !== "string") throw new Error(`${RECOVERY_REMOVE}: an id is required`);
-        return (await removeRecovery(options.directory, id)) as unknown as Json;
+        const { id, items } = raw as { readonly id?: unknown; readonly items?: unknown };
+        if (typeof id !== "string" || !Array.isArray(items)) throw new Error(`${RECOVERY_REMOVE}: an id and the listed files are required`);
+        return (await removeRecovery(options.directory, id, items as Item[])) as unknown as Json;
       });
       fiber.provide(settle, async (raw, ctx) => {
         await operatorOnly(ctx, RECOVERY_SETTLE);
-        const { id, action } = raw as { readonly id?: unknown; readonly action?: unknown };
-        if (typeof id !== "string" || (action !== "put-back" && action !== "delete")) throw new Error(`${RECOVERY_SETTLE}: an id and an action are required`);
-        await settleStranded(options.directory, id, action);
+        const { id, ...decision } = raw as { readonly id?: unknown; readonly action?: unknown; readonly item?: unknown; readonly digest?: unknown };
+        if (typeof id !== "string" || !["put-back", "delete", "dismiss"].includes(decision.action as string)) throw new Error(`${RECOVERY_SETTLE}: an id and an action are required`);
+        await settleStranded(options.directory, id, decision as Decision);
         return { id } as unknown as Json;
       });
     },

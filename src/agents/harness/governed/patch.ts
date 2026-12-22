@@ -6,7 +6,7 @@ import { closeSync, constants, fsyncSync, mkdirSync, openSync, readFileSync, rea
 import { isAbsolute, join, posix } from "node:path";
 import { canonicalJson } from "../../../capabilities/containedLaunch.ts";
 import { simpleDiff, type HarnessEvent } from "../types.ts";
-import { Dir, Slice, segments, walk } from "./beneath.ts";
+import { Dir, Slice, segments, TooMany, walk } from "./beneath.ts";
 import { RECOVERY_IN_TREE } from "./names.ts";
 import { git, HEAVY_DIRECTORIES, hashAt, readAt, snapshotDigest, stamp, type Entry, type Snapshot } from "./copy.ts";
 
@@ -54,8 +54,9 @@ export function pathRefusal(path: string): string | undefined {
   return undefined;
 }
 
-/** Follow a link below `root`, one component at a time. It may not leave the tree by any route. */
-export function linkStaysInside(root: Dir, path: string): boolean {
+/** Follow a link below `root`, one component at a time. It may not leave the tree by any route. `with`
+ *  is what some paths are about to become: what they will be counts, not what they are. */
+export function linkStaysInside(root: Dir, path: string, changes?: ReadonlyMap<string, Entry | null>): boolean {
   const pending = segments(path);
   const at: string[] = [];
   for (let hops = 0; pending.length; ) {
@@ -63,8 +64,9 @@ export function linkStaysInside(root: Dir, path: string): boolean {
     if (part === "" || part === ".") continue;
     if (part === "..") { if (!at.pop()) return false; continue; }
     const next = [...at, part].join("/");
-    if (root.info(next)?.isSymbolicLink()) {
-      const target = root.within(next, (parent, name) => parent.readlink(name), "");
+    const planned = changes?.get(next);
+    if (planned !== undefined ? planned?.type === "link" : root.info(next)?.isSymbolicLink()) {
+      const target = planned?.type === "link" ? planned.target : root.within(next, (parent, name) => parent.readlink(name), "");
       if (!target || isAbsolute(target) || ++hops > 40) return false;
       pending.unshift(...segments(target));
     } else at.push(part);
@@ -121,19 +123,17 @@ export async function computePatch(input: ComputeInput): Promise<{ patch: Patch;
   const found: { path: string; after: Entry }[] = [];
   const leftOut: { path: string; reason: string }[] = [];
   let total = 0;
-  let scanned = 0;
   const tooLarge = (what: string): never => { throw new PatchRefused(`The agent's changes are too large to review (${what}). None of them were applied.`); };
-  const count = (): void => { if (++scanned > limits.scanned) tooLarge(`more than ${limits.scanned} files`); };
 
   const copy = Dir.root(input.copy);
   const real = Dir.root(root);
   try {
     await walk(copy, slice, {
       repair: true,
-      enter: ({ path }) => { count(); return !mounted.has(path); },
-      odd: (path) => { count(); leftOut.push({ path, reason: "its name is not valid text, so it is never changed" }); },
+      limit: limits.scanned,
+      enter: ({ path }) => !mounted.has(path),
+      odd: (path) => { leftOut.push({ path, reason: "its name is not valid text, so it is never changed" }); },
       file: async ({ path, name, info, parent }) => {
-        count();
         present.add(path);
         const known = snapshot[path];
         if (known && known.copy === stamp(info)) return;
@@ -153,7 +153,7 @@ export async function computePatch(input: ComputeInput): Promise<{ patch: Patch;
         found.push({ path, after });
         if (found.length > limits.changes) tooLarge(`more than ${limits.changes} files`);
       },
-    });
+    }).catch((error: unknown) => { if (error instanceof TooMany) tooLarge(`more than ${limits.scanned} files`); throw error; });
 
     const ignored = await ignoredPaths(root, found.filter((f) => !snapshot[f.path]).map((f) => f.path), input.repositories, input.signal);
     const changes: Change[] = [];

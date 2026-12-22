@@ -2,12 +2,48 @@
 // held open and its children are named through that descriptor, one component at a time, never following a
 // link (O_NOFOLLOW): a path whose parent is, or has become, a link does not exist here. So nothing is read,
 // written or removed outside the tree, whatever changes underneath.
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readlinkSync, rmdirSync, symlinkSync, unlinkSync, chmodSync, type BigIntStats } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readlinkSync, rmdirSync, symlinkSync, unlinkSync, chmodSync, type BigIntStats } from "node:fs";
+import { dlopen, FFIType, read, toArrayBuffer } from "bun:ffi";
 
 const DIRECTORY = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
 const code = (error: unknown): string | undefined => (error as NodeJS.ErrnoException).code;
 /** "There is no such directory here", including "that name is a link or a file". */
 const ABSENT = new Set(["ENOENT", "ENOTDIR", "ELOOP"]);
+
+export class TooMany extends Error {}
+
+/** Linux's own directory reading: the runtime's reads the whole list before it gives the first name. */
+const openLibc = () => dlopen("libc.so.6", {
+  fdopendir: { args: [FFIType.i32], returns: FFIType.ptr },
+  readdir64: { args: [FFIType.ptr], returns: FFIType.ptr },
+  closedir: { args: [FFIType.ptr], returns: FFIType.i32 },
+  __errno_location: { args: [], returns: FFIType.ptr },
+}).symbols;
+let libc: ReturnType<typeof openLibc> | undefined;
+
+function* rawNames(directory: number): Generator<Buffer> {
+  libc ??= openLibc();
+  // A handle of its own, so that every read starts at the beginning.
+  const fd = openSync(`/proc/self/fd/${directory}`, constants.O_RDONLY | constants.O_DIRECTORY);
+  const stream = libc.fdopendir(fd);
+  if (!stream) { closeSync(fd); throw new Error("a directory could not be read"); }
+  try {
+    // A failed read and the end look alike but for this.
+    const errno = new Int32Array(toArrayBuffer(libc.__errno_location()!, 0, 4));
+    for (;;) {
+      errno[0] = 0;
+      const entry = libc.readdir64(stream);
+      if (!entry) {
+        if (errno[0]) throw new Error(`a directory could not be read (errno ${errno[0]})`);
+        return;
+      }
+      // struct dirent64: the record's length at 16, the name from 19.
+      const bytes = Buffer.from(toArrayBuffer(entry, 19, read.u16(entry, 16) - 19));
+      const name = Buffer.from(bytes.subarray(0, bytes.indexOf(0)));
+      if (name.toString("latin1") !== "." && name.toString("latin1") !== "..") yield name;
+    }
+  } finally { libc.closedir(stream); }
+}
 
 /** The name as text, or undefined when decoding and encoding it again would name something else. */
 export const textOf = (raw: Uint8Array): string | undefined => {
@@ -48,12 +84,15 @@ export class Dir {
   get descriptor(): number { return this.fd; }
   stat(): BigIntStats { return fstatSync(this.fd, { bigint: true }); }
 
-  /** The names here. One that is not valid text cannot be addressed as a string, so it comes as bytes in
+  /** The names here, read one at a time: `budget` is what is left of the caller's limit, so that a
+   *  directory of any size is given up on without its list being built. One that is not valid text cannot be addressed as a string, so it comes as bytes in
    *  `odd` and the caller has to decide what that means. */
-  entries(): { names: string[]; odd: Buffer[] } {
+  async entries(slice: Slice, budget: { left: number }): Promise<{ names: string[]; odd: Buffer[] }> {
     const names: string[] = [];
     const odd: Buffer[] = [];
-    for (const raw of readdirSync(`/proc/self/fd/${this.fd}`, { encoding: "buffer" })) {
+    for (const raw of rawNames(this.fd)) {
+      if (--budget.left < 0) throw new TooMany("too many files and folders");
+      await slice.pause();
       const name = textOf(raw);
       if (name === undefined) odd.push(raw);
       else names.push(name);
@@ -62,15 +101,28 @@ export class Dir {
   }
 
   /** Remove a name given as bytes, with everything under it. For the private copy only. */
-  removeRaw(raw: Buffer): void {
+  async removeRaw(raw: Buffer, slice: Slice): Promise<void> {
     const at = Buffer.concat([Buffer.from(`/proc/self/fd/${this.fd}/`), raw]);
     const info = lstatSync(at);
     if (!info.isDirectory()) return unlinkSync(at);
     if ((info.mode & 0o700) !== 0o700) chmodSync(at, (info.mode & 0o777) | 0o700);
     const inner = new Dir(openSync(at, DIRECTORY));
-    try { for (const child of readdirSync(`/proc/self/fd/${inner.fd}`, { encoding: "buffer" })) inner.removeRaw(child); }
+    try { await inner.empty(slice); }
     finally { inner.close(); }
     rmdirSync(at);
+  }
+
+  /** Remove everything here, a batch of names at a time. For the private copy only. */
+  async empty(slice: Slice): Promise<void> {
+    for (;;) {
+      const batch: Buffer[] = [];
+      for (const raw of rawNames(this.fd)) if (batch.push(raw) === 1_000) break;
+      if (!batch.length) return;
+      for (const raw of batch) {
+        await slice.pause();
+        await this.removeRaw(raw, slice);
+      }
+    }
   }
 
   lstat(name: string): BigIntStats | null {
@@ -182,13 +234,15 @@ export async function walk(dir: Dir, slice: Slice, visitor: {
   readonly enter?: (entry: Visit) => boolean;
   readonly left?: (entry: Visit) => void;
   /** A name that is not valid text; `path` is only for showing it. Never entered. */
-  readonly odd: (path: string, parent: Dir, raw: Buffer) => void;
+  readonly odd: (path: string, parent: Dir, raw: Buffer) => void | Promise<void>;
   readonly repair?: boolean;
-}, prefix = ""): Promise<void> {
-  const { names, odd } = dir.entries();
+  /** Names in the whole tree before it is given up on. */
+  readonly limit: number;
+}, prefix = "", budget = { left: visitor.limit }): Promise<void> {
+  const { names, odd } = await dir.entries(slice, budget);
   for (const raw of odd) {
     await slice.pause();
-    visitor.odd(prefix ? `${prefix}/${raw.toString("utf8")}` : raw.toString("utf8"), dir, raw);
+    await visitor.odd(prefix ? `${prefix}/${raw.toString("utf8")}` : raw.toString("utf8"), dir, raw);
   }
   for (const name of names) {
     await slice.pause();
@@ -199,7 +253,7 @@ export async function walk(dir: Dir, slice: Slice, visitor: {
     if (visitor.enter && !visitor.enter(entry)) continue;
     const child = dir.dir(name, visitor.repair);
     if (!child) continue;
-    try { await walk(child, slice, visitor, entry.path); }
+    try { await walk(child, slice, visitor, entry.path, budget); }
     finally { child.close(); }
     visitor.left?.(entry);
   }

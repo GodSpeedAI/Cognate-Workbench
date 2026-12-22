@@ -132,13 +132,13 @@ describe("the earlier versions kept", () => {
       expect(entry).toMatchObject({ workspace: box.root, files: 2, bytes: 10, folders: [join(change.dir, "recovery")] });
       expect(await listRecovery(box.directory)).toHaveLength(1);
       await writeFile(join(change.dir, "recovery/d/mine.txt"), "the person's");
-      expect(await removeRecovery(box.directory, entry!.id)).toEqual({ files: 2, bytes: 10, kept: [] });
+      expect(await removeRecovery(box.directory, entry!.id, entry!.items)).toEqual({ files: 2, bytes: 10, kept: [] });
       expect(await readdir(join(change.dir, "recovery/d"))).toEqual(["mine.txt"]);
       expect(await listRecovery(box.directory)).toEqual([]);
       // Gone for good: the same content at the same name later is not Workbench's to offer.
       await writeFile(join(change.dir, "recovery/d/f"), "base\n");
       expect(await listRecovery(box.directory)).toEqual([]);
-      await expect(removeRecovery(box.directory, "../..")).rejects.toThrow(/unknown recovery folder/);
+      await expect(removeRecovery(box.directory, "../..", [])).rejects.toThrow(/unknown recovery folder/);
     } finally { await box.done(); }
   });
 
@@ -149,7 +149,7 @@ describe("the earlier versions kept", () => {
       const changed = join(change.dir, "recovery/d/f");
       // Written in place: same file, same number as the one Workbench moved there.
       await writeFile(changed, "someone's own file");
-      const done = await removeRecovery(box.directory, entry!.id);
+      const done = await removeRecovery(box.directory, entry!.id, entry!.items);
       expect(done).toEqual({ files: 1, bytes: 5, kept: [changed] });
       expect(read(changed)).toBe("someone's own file");
       expect((await listRecovery(box.directory))[0]).toMatchObject({ files: 1 });
@@ -187,7 +187,7 @@ describe("the earlier versions kept", () => {
       Bun.spawnSync(["mkfifo", ignore]);
       const script = `import { listRecovery, removeRecovery } from ${JSON.stringify(join(import.meta.dir, "../src/agents/harness/governed/recovery.ts"))};
         const [entry] = await listRecovery(${JSON.stringify(store)});
-        console.log(JSON.stringify(await removeRecovery(${JSON.stringify(store)}, entry.id)));
+        console.log(JSON.stringify(await removeRecovery(${JSON.stringify(store)}, entry.id, entry.items)));
         process.exit(0);`;
       const child = Bun.spawnSync([process.execPath, "-e", script], { timeout: 20_000 });
       expect(child.stdout.toString().trim() || child.stderr.toString()).toBe(JSON.stringify({ files: 1, bytes: 5, kept: [] }));
@@ -207,7 +207,7 @@ describe("the earlier versions kept", () => {
     try {
       const [entry] = await listRecovery(box.directory);
       writeJournal(change.dir, "applying");
-      await expect(removeRecovery(box.directory, entry!.id)).rejects.toThrow(/still being applied/);
+      await expect(removeRecovery(box.directory, entry!.id, entry!.items)).rejects.toThrow(/still being applied/);
     } finally { await box.done(); }
   });
 

@@ -4872,6 +4872,7 @@ body.is-col-resizing {
 .agent-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .agent-toolbar .settings-subtitle { margin: 0; max-width: 60ch; }
 .agent-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.agent-list + .agent-list { margin-top: 8px; }
 .agent-card { border: 1px solid var(--cg-border); border-radius: var(--cg-radius-lg); background: var(--cg-surface); padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
 .agent-card:not(.is-installed):not(.is-native) { background: var(--cg-surface-sunken); }
 .agent-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }

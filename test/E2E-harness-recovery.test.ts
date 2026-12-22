@@ -28,12 +28,15 @@ async function seed(store: string, root: string) {
   const id = "11111111-2222-3333-4444-555555555555";
   await mkdir(join(store, ".removing", id), { recursive: true });
   await writeFile(join(store, ".removing", id, "left.txt"), "left behind\n");
-  await writeFile(join(store, ".removing", `${id}.json`), JSON.stringify({ from: join(root, "left.txt"), item: join(store, ".removing", id, "left.txt") }));
-  return { changed, original: join(dir, "recovery/kept-one.txt"), left: join(root, "left.txt") };
+  await writeFile(join(store, ".removing", `${id}.json`), JSON.stringify({ from: join(root, "left.txt"), names: [join(store, ".removing", id, "left.txt")] }));
+  // And one on a drive that is not there.
+  const away = "22222222-2222-3333-4444-555555555555";
+  await writeFile(join(store, ".removing", `${away}.json`), JSON.stringify({ from: join(root, "away.txt"), names: [join(root, `.wb-removing-${away}`, "away.txt")] }));
+  return { record: join(store, ".removing", `${away}.json`), changed, original: join(dir, "recovery/kept-one.txt"), left: join(root, "left.txt") };
 }
 
 describe("E2E earlier file versions", () => {
-  test("a removal names what it did not delete, and a stranded file goes back", async () => {
+  test("a removal names what it did not delete, a stranded file goes back, a missing one is dismissed", async () => {
     const host = await makeFakeHost();
     await withTempHome(async (home) => {
       const { app, client } = await bootHarnessApp(home, host);
@@ -60,6 +63,11 @@ describe("E2E earlier file versions", () => {
         await section.getByRole("button", { name: "Put back" }).click();
         await section.getByRole("button", { name: "Put back" }).waitFor({ state: "detached" });
         expect(readFileSync(seeded.left, "utf8")).toBe("left behind\n");
+        await section.getByText("cannot be found now").waitFor();
+        await section.getByRole("button", { name: "Dismiss…" }).click();
+        await section.getByRole("button", { name: "Stop listing this file" }).click();
+        await section.getByText("cannot be found now").waitFor({ state: "detached" });
+        expect(existsSync(seeded.record)).toBe(false);
       } finally {
         await browser.close();
         await client.close();
