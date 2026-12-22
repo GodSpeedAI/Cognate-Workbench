@@ -41,6 +41,9 @@ export async function scopeFor(options: ScopeOptions, capability: string, worksp
   return { provider, root: record.root, api, local: provider.kind === "local", host };
 }
 
+/** Where deleted files go when the Workbench's own trash is on another filesystem. */
+export const WORKSPACE_TRASH = ".wb-trash";
+
 /** Validate a relative path and return its normalised "/"-separated form ("" = root). */
 export function cleanRelative(capability: string, raw: unknown, allowEmpty: boolean): string {
   const value = raw === undefined || raw === null ? "" : raw;
@@ -61,6 +64,7 @@ export function cleanRelative(capability: string, raw: unknown, allowEmpty: bool
     parts.push(part);
   }
   if (parts[0] === ".git") throw new Error(`${capability}: the .git folder is not browseable`);
+  if (parts[0] === WORKSPACE_TRASH) throw new Error(`${capability}: deleted files are restored with Undo, not opened here`);
   if (parts.length === 0 && !allowEmpty) throw new Error(`${capability}: a file path is required`);
   return parts.join("/");
 }

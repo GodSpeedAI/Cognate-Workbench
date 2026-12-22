@@ -1,24 +1,24 @@
-// Moving files and folders so that nothing is ever replaced and nothing is removed unless it is the
-// thing that was meant. A plain rename replaces whatever holds the target name, so checking first and
-// renaming after loses a file when two moves race.
-import { dlopen, FFIType, ptr, read } from "bun:ffi";
+// Moving files and folders without replacing or losing anything. Nothing is ever copied and then
+// removed: a move is a rename, and what cannot be renamed is refused. A plain rename replaces whatever
+// holds the target name, so checking first and renaming after loses a file when two moves race.
+import { dlopen, FFIType, read } from "bun:ffi";
 import { randomUUID } from "node:crypto";
-import { cp, link, lstat, readdir, readFile, readlink, rename, rm, unlink } from "node:fs/promises";
+import { link, lstat, rename, rmdir, unlink, writeFile } from "node:fs/promises";
 import * as path from "node:path";
-
-export interface MoveIo {
-  /** Move on one filesystem, failing with EEXIST when the target name is taken and EXDEV across filesystems. */
-  readonly place: (from: string, to: string) => Promise<void>;
-  readonly copy: (from: string, to: string) => Promise<void>;
-}
 
 const failed = (code: string, message = code): NodeJS.ErrnoException => Object.assign(new Error(message), { code });
 
-type NoReplace = (from: string, to: string) => number;
+type Rename2 = (from: string, to: string) => number;
 
-/** The kernel's own no-replace rename, as an errno (0 on success). Undefined when it cannot be reached. */
-const noReplace: NoReplace | undefined = (() => {
-  const text = (value: string) => ptr(Buffer.from(`${value}\0`));
+/**
+ * The kernel's own renames that a plain one cannot do, as an errno (0 on success): to a name that must
+ * be free, and swapping two names. Undefined when they cannot be reached.
+ */
+const kernel: { readonly noReplace: Rename2; readonly exchange: Rename2 } | undefined = (() => {
+  // Passed as buffers, not as addresses: an address alone does not keep its bytes alive for the call.
+  const text = (value: string) => Buffer.from(`${value}\0`);
+  // A failed call is never reported as 0, which means success here.
+  const reason = (errno: number) => (errno === 0 ? -1 : errno);
   try {
     if (process.platform === "linux") {
       const lib = dlopen("libc.so.6", {
@@ -26,96 +26,137 @@ const noReplace: NoReplace | undefined = (() => {
         __errno_location: { args: [], returns: FFIType.ptr },
       });
       const AT_FDCWD = -100;
-      const RENAME_NOREPLACE = 1;
-      return (from, to) => (lib.symbols.renameat2(AT_FDCWD, text(from), AT_FDCWD, text(to), RENAME_NOREPLACE) === 0 ? 0 : read.i32(lib.symbols.__errno_location()!));
+      const flagged = (flag: number): Rename2 => (from, to) =>
+        (lib.symbols.renameat2(AT_FDCWD, text(from), AT_FDCWD, text(to), flag) === 0 ? 0 : reason(read.i32(lib.symbols.__errno_location()!)));
+      return { noReplace: flagged(1), exchange: flagged(2) };
     }
     if (process.platform === "darwin") {
       const lib = dlopen("libSystem.B.dylib", {
         renamex_np: { args: [FFIType.ptr, FFIType.ptr, FFIType.u32], returns: FFIType.i32 },
         __error: { args: [], returns: FFIType.ptr },
       });
-      const RENAME_EXCL = 4;
-      return (from, to) => (lib.symbols.renamex_np(text(from), text(to), RENAME_EXCL) === 0 ? 0 : read.i32(lib.symbols.__error()!));
+      const flagged = (flag: number): Rename2 => (from, to) =>
+        (lib.symbols.renamex_np(text(from), text(to), flag) === 0 ? 0 : reason(read.i32(lib.symbols.__error()!)));
+      return { noReplace: flagged(4), exchange: flagged(2) };
     }
   } catch {
-    // Another C library: files fall back to link and unlink, folders are refused.
+    // Another C library: the fallback below does without it.
   }
   return undefined;
 })();
 
-const ERRNO: Readonly<Record<number, string>> = { 1: "EPERM", 2: "ENOENT", 13: "EACCES", 17: "EEXIST", 18: "EXDEV", 20: "ENOTDIR", 21: "EISDIR", 39: "ENOTEMPTY" };
+const ERRNO: Readonly<Record<number, string>> = { 2: "ENOENT", 13: "EACCES", 16: "EBUSY", 17: "EEXIST", 18: "EXDEV", 20: "ENOTDIR", 21: "EISDIR", 30: "EROFS", 39: "ENOTEMPTY", 66: "ENOTEMPTY" };
+/** What a kernel or filesystem answers when it has no no-replace rename (drvfs answers EINVAL). */
+const UNSUPPORTED = new Set([1, 22, 38, 45, 78, 95]);
 
-export async function placeExclusive(from: string, to: string): Promise<void> {
-  const errno = noReplace?.(from, to);
+export interface MoveIo {
+  readonly noReplace: Rename2 | undefined;
+  readonly exchange: Rename2 | undefined;
+  readonly link: (from: string, to: string) => Promise<void>;
+  readonly rename: (from: string, to: string) => Promise<void>;
+}
+
+export const systemIo: MoveIo = { noReplace: kernel?.noReplace, exchange: kernel?.exchange, link, rename };
+
+const exists = (file: string): Promise<boolean> => lstat(file).then(() => true, (error: NodeJS.ErrnoException) => {
+  if (error.code === "ENOENT") return false;
+  throw error;
+});
+
+/** Fails, having touched nothing of the person's, where a file cannot be given a second name. */
+async function requireLinks(folder: string, io: MoveIo): Promise<void> {
+  const probe = path.join(folder, `.wb-probe-${randomUUID()}`);
+  const second = `${probe}-link`;
+  await writeFile(probe, "", { flag: "wx" });
+  try {
+    await io.link(probe, second);
+    await unlink(second);
+  } catch {
+    throw failed("EUNSAFE", "files on this drive cannot be renamed without risking another one");
+  } finally {
+    await unlink(probe);
+  }
+}
+
+/** Move to a name that must be free. EEXIST when it is taken, EXDEV across filesystems. */
+export async function placeExclusive(from: string, to: string, io: MoveIo = systemIo): Promise<void> {
+  const errno = io.noReplace?.(from, to);
   if (errno === 0) return;
-  const code = errno === undefined ? undefined : ERRNO[errno];
-  if (code !== undefined && code !== "EPERM") throw failed(code);
+  if (errno !== undefined && !UNSUPPORTED.has(errno)) throw failed(ERRNO[errno] ?? `errno ${errno}`);
   const source = await lstat(from);
-  if (source.isDirectory()) {
-    // Windows refuses to move a folder onto an existing name by itself.
-    if (process.platform === "win32") return rename(from, to);
-    throw failed("EUNSAFE", "this folder cannot be moved here without risking another one");
+  if (await exists(to)) throw failed("EEXIST");
+  // A rename onto a folder that appears now replaces it only when it is empty.
+  if (source.isDirectory()) return io.rename(from, to);
+
+  await requireLinks(path.dirname(to), io);
+  // Out of reach of its name first: an editor saving there meanwhile keeps what it wrote.
+  const aside = path.join(path.dirname(from), `.wb-moving-${randomUUID()}`);
+  await io.rename(from, aside);
+  try {
+    if ((await lstat(aside)).isDirectory()) throw failed("ECHANGED", "it changed while being moved");
+    await io.link(aside, to);
+  } catch (error) {
+    await io.link(aside, from).then(() => unlink(aside), () => {
+      throw failed("EKEPT", `it could not be moved, and is kept next to where it was as ${path.basename(aside)}`);
+    });
+    throw error;
   }
-  await link(from, to);
-  const [now, linked] = await Promise.all([lstat(from), lstat(to)]);
-  if (now.ino !== linked.ino || now.dev !== linked.dev) {
-    await unlink(to);
-    throw failed("ECHANGED", "it changed while being moved");
-  }
-  await unlink(from).catch(async (error) => {
-    await unlink(to);
+  await unlink(aside);
+}
+
+/**
+ * Swap what two names hold, in one step. False, with nothing changed, where the filesystem cannot.
+ */
+export function exchange(one: string, other: string, io: MoveIo = systemIo): boolean {
+  const errno = io.exchange?.(one, other);
+  if (errno === 0) return true;
+  if (errno === undefined || UNSUPPORTED.has(errno)) return false;
+  throw failed(ERRNO[errno] ?? `errno ${errno}`);
+}
+
+const described = (from: string, to: string) => `"${from}" is on a different drive or mount than "${to}", so it cannot be moved there from here. Nothing was changed.`;
+
+/** `placeExclusive`, saying in plain words when the two places are on different filesystems. */
+export async function moveWithin(from: string, to: string, names: { readonly from: string; readonly to: string }, io: MoveIo = systemIo): Promise<void> {
+  await placeExclusive(from, to, io).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "EXDEV") throw new Error(described(names.from, names.to));
     throw error;
   });
 }
 
-const io: MoveIo = {
-  place: placeExclusive,
-  copy: (from, to) => cp(from, to, { recursive: true, preserveTimestamps: true, verbatimSymlinks: true, errorOnExist: true, force: false }),
-};
-
-async function same(a: string, b: string): Promise<boolean> {
-  const [left, right] = await Promise.all([lstat(a), lstat(b)]);
-  if (left.isSymbolicLink()) return right.isSymbolicLink() && (await readlink(a)) === (await readlink(b));
-  if (left.isFile()) return right.isFile() && left.size === right.size && (await readFile(a)).equals(await readFile(b));
-  if (!left.isDirectory() || !right.isDirectory()) return false;
-  const [names, copied] = await Promise.all([readdir(a), readdir(b)]);
-  if (names.sort().join("\0") !== copied.sort().join("\0")) return false;
-  for (const name of names) {
-    if (!(await same(path.join(a, name), path.join(b, name)))) return false;
-  }
-  return true;
+/** A place in a trash: `item` is a name nothing else has, so a plain rename to it replaces nothing. */
+export interface TrashPlace {
+  readonly item: string;
+  /** Remove the still empty place. */
+  readonly discard: () => Promise<void>;
 }
 
 /**
- * Move `from` to the free name `to`. `check` sees what was actually taken, out of reach of its old
- * name, and throwing from it puts it back. Across filesystems the original is set aside, copied,
- * compared and only then removed.
+ * Move `from` into the first of the trash places that is on its filesystem. Undefined, with nothing
+ * changed, when none is.
  */
-export async function moveExclusive(from: string, to: string, moves: MoveIo = io, check?: (taken: string) => Promise<void>): Promise<void> {
-  const putBack = async (taken: string, error: unknown): Promise<never> => {
-    await moves.place(taken, from).catch(() => {
-      throw new Error(`the name was taken again while moving, so the original is kept at ${taken}`);
-    });
-    throw error;
-  };
-  try {
-    await moves.place(from, to);
-    await check?.(to).catch((error) => putBack(to, error));
-    return;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
+export async function takeIntoTrash(from: string, places: readonly (() => Promise<TrashPlace>)[], move: MoveIo["rename"] = rename): Promise<TrashPlace | undefined> {
+  for (const open of places) {
+    const place = await open();
+    try {
+      await move(from, place.item);
+      return place;
+    } catch (error) {
+      await place.discard();
+      if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
+    }
   }
-  const aside = path.join(path.dirname(from), `.wb-moving-${randomUUID()}`);
-  const staging = path.join(path.dirname(to), `.wb-copying-${randomUUID()}`);
-  await moves.place(from, aside);
-  try {
-    await check?.(aside);
-    await moves.copy(aside, staging);
-    if (!(await same(aside, staging))) throw failed("ECHANGED", "it changed while being moved, so it was left where it was");
-    await moves.place(staging, to);
-  } catch (error) {
-    await rm(staging, { recursive: true, force: true });
-    await putBack(aside, error);
-  }
-  await rm(aside, { recursive: true, force: true });
+  return undefined;
 }
+
+/**
+ * After `item` was taken from `from` into the trash: if it is not what the person saw it goes back,
+ * or, when its name is taken again, stays in the trash.
+ */
+export async function keepIfSeen(item: string, from: string, seen: () => Promise<boolean>, io: MoveIo = systemIo): Promise<"taken" | "put-back" | "kept"> {
+  if (await seen()) return "taken";
+  return placeExclusive(item, from, io).then(() => "put-back" as const, () => "kept" as const);
+}
+
+/** Remove a trash folder that has been emptied; anything still in it stays. */
+export const removeIfEmpty = (folder: string): Promise<void> => rmdir(folder).catch(() => {});

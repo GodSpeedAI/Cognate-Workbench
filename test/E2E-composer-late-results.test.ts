@@ -38,6 +38,7 @@ describe("E2E late results", () => {
         await mkdir(join(dir, ".claude", "commands"), { recursive: true });
         await writeFile(join(dir, ".claude", "commands", "review.md"), "Please review $ARGUMENTS.\n");
         await writeFile(join(dir, "notes.txt"), "n\n");
+        await writeFile(join(dir, ".claude", "commands", "plain.md"), "Do the plain thing.\n");
         await inv(client, "workspace.select", { path: dir });
         await inv(client, "onboarding.dismiss", { step: "notice" });
         await inv(client, "onboarding.dismiss", { step: "apikey" });
@@ -56,7 +57,8 @@ describe("E2E late results", () => {
         // Words typed while the new session is being made arrive in it.
         const creating = await hold(page, "session.create");
         await composer.fill("/new");
-        await page.keyboard.press("Enter");
+        // The Send button and the keyboard must treat the command alike.
+        await page.getByRole("button", { name: "Send message" }).click();
         await creating.arrived();
         await composer.pressSequentially("typed meanwhile @note");
         await creating.release();
@@ -80,6 +82,47 @@ describe("E2E late results", () => {
         await loading.release();
         await waitUntil("command handled", async () => (await value()).includes("/review notes") || (await value()).includes("Please review") || undefined);
         expect(await value()).toBe("Please review notes.\nsomething else");
+
+        // A command that arrives while the next session is still being made stays where it was given.
+        await composer.fill("/review later");
+        const reading = await hold(page, "workspace.files.list");
+        await composer.press("Enter");
+        await reading.arrived();
+        const making = await hold(page, "session.create");
+        await composer.pressSequentially("/new");
+        await page.keyboard.press("Enter");
+        await making.arrived();
+        await composer.pressSequentially("for the next one");
+        const read = page.waitForResponse((response) => response.request().postData()?.includes("workspace.file.read") ?? false);
+        await reading.release();
+        await read;
+        await making.release();
+        await page.getByText("Start a session").first().waitFor();
+        await becomes("only what was typed since", "for the next one");
+        const left = page.getByRole("complementary", { name: "Sidebar" });
+        await left.getByText("[[scenario:plain]] second").click();
+        await becomes("the command stayed", "Please review later.");
+
+        // Choosing a command keeps what already follows it.
+        await composer.fill("/plain retain this");
+        await composer.press("Home");
+        for (let i = 0; i < "/plain".length; i++) await composer.press("ArrowRight");
+        await page.getByRole("option", { name: /\/plain/ }).waitFor();
+        await composer.press("Enter");
+        await becomes("suffix kept", "Do the plain thing.\n\nretain this");
+
+        // Files found for an earlier query are not offered for a later one.
+        await composer.fill("");
+        await composer.pressSequentially("@note");
+        const note = page.getByRole("option", { name: "notes.txt" });
+        await note.waitFor();
+        const searching = await hold(page, "workspace.files.search");
+        await composer.pressSequentially("zz");
+        await searching.arrived();
+        expect(await note.count()).toBe(0);
+        await searching.release();
+        await composer.fill("");
+        await left.getByText("[[scenario:plain]] second").click();
 
         // A session quote that arrives after moving on goes to the session it was written in.
         await composer.fill("");

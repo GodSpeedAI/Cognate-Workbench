@@ -2,7 +2,7 @@
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { bootApp, gitIn, inv, withTempHome } from "./wb-helpers.ts";
 
 interface Name { files: { path: string }[]; truncated: boolean }
@@ -100,6 +100,55 @@ describe("J-WS-files-find", () => {
       await search;
     });
   }, 120_000);
+
+  // Lines are held until their batch is matched; ripgrep's input is what one batch holds.
+  test.skipIf(!Bun.which("rg"))("a content search outside Git holds only a few megabytes at a time", async () => {
+    await withRepo(false, async ({ dir, grep }) => {
+      await mkdir(join(dir, "big"));
+      for (let i = 0; i < 80; i++) await writeFile(join(dir, "big", `${i}.txt`), "x".repeat(500 * 1024));
+      const spawn = Bun.spawn;
+      const inputs: number[] = [];
+      const spy = spyOn(Bun, "spawn").mockImplementation(((command: string[], options: { stdin?: unknown }) => {
+        if (options?.stdin instanceof Uint8Array) inputs.push(options.stdin.byteLength);
+        return spawn(command, options as never);
+      }) as never);
+      try {
+        await grep("nee+dle", { regex: true });
+      } finally {
+        spy.mockRestore();
+      }
+      expect(inputs.reduce((a, b) => a + b, 0)).toBeGreaterThan(30 * 1024 * 1024);
+      expect(Math.max(...inputs)).toBeLessThan(10 * 1024 * 1024);
+    });
+  }, 90_000);
+
+  test("a newer search ends the one still matching", async () => {
+    await withRepo(false, async ({ dir, grep }) => {
+      await writeFile(join(dir, "slow.txt"), `${"a".repeat(40)}!\n`.repeat(30)); // past the time limit if left running
+      const slow = grep("^(a+)+\\1$", { regex: true }).then(() => "answered", (error: Error) => error.message);
+      await Bun.sleep(300);
+      const asked = Date.now();
+      await grep("needle");
+      expect(await slow).toContain("replaced by a newer search");
+      expect(Date.now() - asked).toBeLessThan(4000);
+    });
+  }, 90_000);
+
+  test("a listed file that has become a link out of the workspace is not read", async () => {
+    await withRepo(false, async ({ dir, grep }) => {
+      const outside = `${dir}-outside`;
+      await writeFile(outside, "the secret\n");
+      try {
+        await writeFile(join(dir, "plain.txt"), "nothing\n");
+        expect((await grep("secret")).matches).toEqual([]);
+        await rm(join(dir, "plain.txt"));
+        await symlink(outside, join(dir, "plain.txt"));
+        expect((await grep("secret")).matches).toEqual([]);
+      } finally {
+        await rm(outside, { force: true });
+      }
+    });
+  }, 60_000);
 
   test("answers a name search in a 5,000 file repository quickly", async () => {
     await withRepo(true, async ({ dir, find }) => {

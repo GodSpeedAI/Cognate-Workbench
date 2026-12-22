@@ -5,13 +5,14 @@
 // files of this machine it is the operator's own process (as the operator terminal is), with the
 // repository's hooks and file monitor switched off so that searching never runs repository code.
 // Other worlds run it through their execution-world provider.
-import { readdir, readFile, stat } from "node:fs/promises";
+import { constants } from "node:fs";
+import { open, readdir, readlink, realpath } from "node:fs/promises";
 import * as nodePath from "node:path";
 import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import { fuzzyScore } from "../fuzzy.ts";
 import { operatorOnly } from "../workbench/operatorGuard.ts";
 import { MatchTimeout, lineMatcher } from "./lineMatcher.ts";
-import { absolute, readable, scopeFor, underOrEqual, type Scope, type ScopeOptions } from "./workspaceScope.ts";
+import { WORKSPACE_TRASH, absolute, readable, scopeFor, underOrEqual, type Scope, type ScopeOptions } from "./workspaceScope.ts";
 
 const CAPABILITY = "workspace.files.search";
 export const MAX_FILES = 20_000;
@@ -24,6 +25,8 @@ const MAX_QUERY = 500;
 const MAX_WALK_FILE = 512 * 1024;
 const MAX_OUTPUT = 4 * 1024 * 1024;
 const MATCH_BATCH_LINES = 5_000;
+// Lines wait in memory until their batch is matched.
+const MATCH_BATCH_BYTES = 8 * 1024 * 1024;
 const TIME_LIMIT_MS = 10_000;
 /** A file list younger than this is used as it is; an older one is rebuilt first. */
 const LIST_TTL_MS = 30_000;
@@ -130,8 +133,30 @@ export function workspaceSearchComponent(options: ScopeOptions & { readonly sema
 
   function hidden(scope: Scope, rel: string): boolean {
     const parts = rel.split("/");
-    if (parts.includes("..") || parts.includes(".git")) return true;
+    if (parts[0] === WORKSPACE_TRASH || parts.includes("..") || parts.includes(".git")) return true;
     return scope.host && options.protectedHome !== undefined && underOrEqual(nodePath, absolute(scope, rel), options.protectedHome);
+  }
+
+  /**
+   * A file's content, or undefined when it is too large. A listed path may have become a link out of the
+   * workspace since, so what was actually opened is what gets checked.
+   */
+  async function readContained(scope: Scope, abs: string): Promise<string | undefined> {
+    if (!scope.host) {
+      const size = (await scope.provider.fileSystem.stat(abs))?.size;
+      return size === undefined || size > MAX_WALK_FILE ? undefined : scope.provider.fileSystem.readText(abs);
+    }
+    const handle = await open(abs, constants.O_RDONLY | constants.O_NONBLOCK);
+    try {
+      const real = process.platform === "linux" ? await readlink(`/proc/self/fd/${handle.fd}`) : await realpath(abs);
+      const inside = underOrEqual(nodePath, real, await realpath(scope.root))
+        && !(options.protectedHome && underOrEqual(nodePath, real, await realpath(options.protectedHome).catch(() => options.protectedHome!)));
+      const stat = await handle.stat();
+      if (!inside || !stat.isFile()) throw new Error("not a file of this workspace");
+      return stat.size > MAX_WALK_FILE ? undefined : await handle.readFile("utf8");
+    } finally {
+      await handle.close();
+    }
   }
 
   async function walk(scope: Scope, deadline: number): Promise<{ paths: string[]; truncated: boolean }> {
@@ -214,11 +239,17 @@ export function workspaceSearchComponent(options: ScopeOptions & { readonly sema
     const matcher = regex ? lineMatcher(query, !caseSensitive) : undefined;
     let lines: string[] = [];
     let origins: { path: string; line: number }[] = [];
+    let held = 0;
+    // A newer search ends this one's matcher at once instead of leaving it to its time limit.
+    const stop = () => matcher?.close();
+    signal.addEventListener("abort", stop);
+    const replaced = new Promise<readonly number[]>((resolve) => signal.addEventListener("abort", () => resolve([]), { once: true }));
+    const unlessReplaced = (found: Promise<readonly number[]>) => Promise.race([found, replaced]);
     /** Match the lines gathered so far; false when there is no room or time for more. */
     const flush = async (): Promise<boolean> => {
       let found: readonly number[];
       try {
-        found = matcher ? await matcher.match(lines, deadline) : lines.flatMap((line, index) => (pattern.test(line) ? [index] : []));
+        found = matcher ? await unlessReplaced(matcher.match(lines, deadline)) : lines.flatMap((line, index) => (pattern.test(line) ? [index] : []));
       } catch (error) {
         if (!(error instanceof MatchTimeout)) throw error;
         truncated = true;
@@ -233,6 +264,7 @@ export function workspaceSearchComponent(options: ScopeOptions & { readonly sema
       }
       lines = [];
       origins = [];
+      held = 0;
       return true;
     };
     try {
@@ -240,24 +272,25 @@ export function workspaceSearchComponent(options: ScopeOptions & { readonly sema
         if (signal.aborted) break;
         if (Date.now() > deadline) return { matches, truncated: true };
         const abs = absolute(scope, path);
-        let content: string;
+        let content: string | undefined;
         try {
-          const size = scope.host ? (await stat(abs)).size : (await scope.provider.fileSystem.stat(abs))?.size;
-          if (size === undefined || size > MAX_WALK_FILE) { truncated = true; continue; }
-          content = scope.host ? await readFile(abs, "utf8") : await scope.provider.fileSystem.readText(abs);
+          content = await readContained(scope, abs);
         } catch {
           continue;
         }
+        if (content === undefined) { truncated = true; continue; }
         if (content.includes("\0")) continue;
         content.split("\n").forEach((text, index) => {
           lines.push(text);
           origins.push({ path, line: index + 1 });
         });
-        if (lines.length >= MATCH_BATCH_LINES && !(await flush())) return { matches, truncated };
+        held += Buffer.byteLength(content);
+        if ((lines.length >= MATCH_BATCH_LINES || held >= MATCH_BATCH_BYTES) && !(await flush())) return { matches, truncated };
       }
       if (!signal.aborted) await flush();
       return { matches, truncated };
     } finally {
+      signal.removeEventListener("abort", stop);
       matcher?.close();
     }
   }

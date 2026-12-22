@@ -94,8 +94,9 @@ export function useComposerAssist({
   const setCaret = useCallback((at: number) => setCaretAt({ draft, at }), [draft]);
   const [dismissed, setDismissed] = useState<number | undefined>(undefined);
   const [help, setHelp] = useState(false);
-  const [files, setFiles] = useState<{ readonly query: string; readonly paths: readonly string[] }>();
-  const [commands, setCommands] = useState<readonly ProjectCommand[]>([]);
+  // Results carry what they were asked for, and are offered only while that is still what is being asked.
+  const [fileHits, setFiles] = useState<{ readonly workspaceId: string; readonly query: string; readonly paths: readonly string[] }>();
+  const [loaded, setCommands] = useState<{ readonly workspaceId: string; readonly list: readonly ProjectCommand[] }>();
   const [active, setActive] = useState(0);
   const expanded = useRef<string | undefined>(undefined);
 
@@ -105,6 +106,8 @@ export function useComposerAssist({
   const kind = trigger?.kind;
   const query = trigger?.query ?? "";
   const workspaceId = assist?.workspaceId;
+  const files = fileHits && fileHits.workspaceId === workspaceId && fileHits.query === query ? fileHits : undefined;
+  const commands = loaded && loaded.workspaceId === workspaceId ? loaded.list : [];
 
   useEffect(() => {
     if (!found && dismissed !== undefined) setDismissed(undefined);
@@ -125,16 +128,16 @@ export function useComposerAssist({
     const refresh = fresh.current;
     fresh.current = false;
     void latest.current!.invoke("workspace.files.search", { workspaceId, mode: "name", query, limit: 8, refresh }).then(
-      (result) => { if (!stale) setFiles({ query, paths: (result as { files: { path: string }[] }).files.map((f) => f.path) }); },
-      () => { if (!stale) setFiles({ query, paths: [] }); },
+      (result) => { if (!stale) setFiles({ workspaceId, query, paths: (result as { files: { path: string }[] }).files.map((f) => f.path) }); },
+      () => { if (!stale) setFiles({ workspaceId, query, paths: [] }); },
     );
     return () => { stale = true; };
   }, [kind, query, workspaceId]);
 
   useEffect(() => {
-    if (kind !== "/") return;
+    if (kind !== "/" || !workspaceId) return;
     let stale = false;
-    void loadProjectCommands(latest.current!).then((list) => { if (!stale) setCommands(list); });
+    void loadProjectCommands(latest.current!).then((list) => { if (!stale) setCommands({ workspaceId, list }); });
     return () => { stale = true; };
   }, [kind, workspaceId]);
 
@@ -188,7 +191,8 @@ export function useComposerAssist({
         choose: () => {
           if (command.insert) insert(trigger, command.insert);
           else {
-            place("", 0);
+            const rest = value.slice(Math.min(caret, value.length)).trimStart();
+            place(rest, rest.length);
             runCommand(command);
           }
         },
@@ -199,7 +203,8 @@ export function useComposerAssist({
         key: `project:${command.name}`, group: "Project commands", label: `/${command.name}`, detail: command.description,
         choose: () => {
           if (command.body.includes("$ARGUMENTS")) return insert(trigger, `/${command.name} `);
-          fill(command, expandProjectCommand(command, ""));
+          // Words already after the command stay, as its arguments.
+          fill(command, expandProjectCommand(command, value.slice(Math.min(caret, value.length))));
         },
       });
     }
@@ -214,7 +219,7 @@ export function useComposerAssist({
   }
   const open = trigger !== undefined;
   // Still looking: Enter must not send a half-typed mention.
-  const pending = trigger?.kind === "@" && files?.query !== trigger.query;
+  const pending = trigger?.kind === "@" && files === undefined;
   const index = Math.min(active, Math.max(suggestions.length - 1, 0));
 
   /** True when the key belonged to the list. */

@@ -1,9 +1,10 @@
 // Journey J-WS-files-edit: a person saving, creating, renaming, deleting and restoring files.
+import { existsSync, statSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readdir, readFile, readlink, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
-import { bootApp, inv, SYSTEM, withTempHome } from "./wb-helpers.ts";
+import { bootApp, gitIn, inv, SYSTEM, withTempHome } from "./wb-helpers.ts";
 import { LOCAL_OPERATOR } from "../src/server.ts";
 
 type App = Awaited<ReturnType<typeof bootApp>>["app"];
@@ -18,10 +19,10 @@ type Ctx = {
   read: (path: string) => Promise<{ text?: string; version: string; readOnly: boolean; binary: boolean }>;
 };
 
-async function withWorkspace(fn: (ctx: Ctx) => Promise<void>) {
+async function withWorkspace(fn: (ctx: Ctx) => Promise<void>, parent = tmpdir(), extra: Parameters<typeof bootApp>[1] = {}) {
   await withTempHome(async (home) => {
-    const { app, client } = await bootApp(home);
-    const base = await mkdtemp(join(tmpdir(), "cognate-edit-"));
+    const { app, client } = await bootApp(home, extra);
+    const base = await mkdtemp(join(parent, "cognate-edit-"));
     try {
       const dir = join(base, "ws");
       const outside = join(base, "outside");
@@ -67,7 +68,7 @@ describe("J-WS-files-edit", () => {
       expect(await readlink(join(dir, "link.sh"))).toBe(file);
       expect((await read("src/win dows ü.sh")).version).toBe(saved.version);
       expect((await readdir(join(dir, "src"))).filter((n) => n.startsWith(".wb-"))).toEqual([]);
-    });
+    }, tmpdir(), { executionPosture: "contained" });
   }, 60_000);
 
   test("a file changed since it was read is a conflict and stays as the other writer left it", async () => {
@@ -170,6 +171,64 @@ describe("J-WS-files-edit", () => {
       await call("workspace.file.delete", { path: "flat\\b.txt" });
       expect(await readFile(join(dir, "src", "a.txt"), "utf8")).toBe("one\ntwo\n");
       expect(await readdir(dir)).not.toContain("src\\a.txt");
+    });
+  }, 60_000);
+
+  // Shared memory is another filesystem than the temporary folder the application home is in.
+  const otherDrive = existsSync("/dev/shm") && statSync("/dev/shm").dev !== statSync(tmpdir()).dev;
+  test.skipIf(!otherDrive)("on another drive than the trash, deleted files wait at the workspace root and nothing else shows them", async () => {
+    await withWorkspace(async ({ dir, call, refused, read }) => {
+      await rm(join(dir, ".git"), { recursive: true });
+      await gitIn(dir, ["init", "-q"]);
+      const version = (await read("src/a.txt")).version;
+      const file = await call<{ trashId: string }>("workspace.file.delete", { path: "src/a.txt", expectedVersion: version });
+      expect(await readFile(join(dir, ".wb-trash", file.trashId, "item"), "utf8")).toBe("one\ntwo\n");
+      const list = await call<{ entries: { name: string }[] }>("workspace.files.list");
+      expect(list.entries.map((e) => e.name)).not.toContain(".wb-trash");
+      for (const [mode, query] of [["name", "item"], ["content", "two"]]) {
+        const found = await call<{ files?: unknown[]; matches?: unknown[] }>("workspace.files.search", { mode, query, refresh: true });
+        expect(found.files ?? found.matches).toEqual([]);
+      }
+      expect(String(await gitIn(dir, ["status", "--porcelain", "--untracked-files=all"]))).not.toContain(".wb-trash");
+      await refused("workspace.file.read", { path: `.wb-trash/${file.trashId}/item` }, /restored with Undo/);
+      await call("workspace.file.restore", { trashId: file.trashId });
+      expect((await read("src/a.txt")).text).toBe("one\ntwo\n");
+
+      const folder = await call<{ trashId: string }>("workspace.file.delete", { path: "src" });
+      await call("workspace.file.restore", { trashId: folder.trashId });
+      expect((await read("src/a.txt")).text).toBe("one\ntwo\n");
+      expect(await readdir(dir)).not.toContain(".wb-trash");
+
+      await writeFile(join(dir, "src", "a.txt"), "newer\n");
+      await refused("workspace.file.delete", { path: "src/a.txt", expectedVersion: version }, /was not deleted/);
+      expect((await read("src/a.txt")).text).toBe("newer\n");
+      expect(await readdir(dir)).not.toContain(".wb-trash");
+    }, "/dev/shm");
+  }, 90_000);
+
+  test.skipIf(!otherDrive)("a link in place of the workspace trash takes nothing out of the workspace", async () => {
+    await withWorkspace(async ({ dir, outside, refused }) => {
+      await symlink(outside, join(dir, ".wb-trash"));
+      await refused("workspace.file.delete", { path: "src/a.txt" }, /not a folder/);
+      expect(await readFile(join(dir, "src", "a.txt"), "utf8")).toBe("one\ntwo\n");
+      expect(await readdir(outside)).toEqual(["secret.txt"]);
+    }, "/dev/shm");
+  }, 60_000);
+
+  test("a file that became a folder since it was read is not deleted", async () => {
+    await withWorkspace(async ({ dir, read, refused }) => {
+      const { version } = await read("src/a.txt");
+      await rm(join(dir, "src", "a.txt"));
+      await mkdir(join(dir, "src", "a.txt"));
+      await refused("workspace.file.delete", { path: "src/a.txt", expectedVersion: version }, /was not deleted/);
+      expect(await readdir(join(dir, "src"))).toEqual(["a.txt"]);
+    });
+  }, 60_000);
+
+  test("bytes that are not UTF-8 open read-only even when decoding keeps their length", async () => {
+    await withWorkspace(async ({ dir, call }) => {
+      await writeFile(join(dir, "cut.txt"), Buffer.from([0xf0, 0x90, 0x80]));
+      expect((await call<{ readOnly: boolean }>("workspace.file.read", { path: "cut.txt" })).readOnly).toBe(true);
     });
   }, 60_000);
 

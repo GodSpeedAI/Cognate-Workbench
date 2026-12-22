@@ -12,13 +12,14 @@
 // - Read-only here; saving, creating, renaming and deleting live in workspaceFileEdits.ts.
 //   `.git` is hidden from listings and refused on read.
 // - Bounded: 500 entries per listing, 512 KiB of text per read (truncate + flag).
+import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
-import { lstat } from "node:fs/promises";
+import { lstat, readFile } from "node:fs/promises";
 import type { ExecutionWorldRegistry } from "@godspeedai/cognate-execution";
 import type { Component, HandlerContext, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { operatorOnly } from "../workbench/operatorGuard.ts";
-import { absolute, assertRealContained, cleanRelative, readable, scopeFor } from "./workspaceScope.ts";
+import { WORKSPACE_TRASH, absolute, assertRealContained, cleanRelative, readable, scopeFor } from "./workspaceScope.ts";
 
 export const MAX_LIST_ENTRIES = 500;
 export const MAX_READ_BYTES = 512 * 1024;
@@ -116,7 +117,7 @@ export function workspaceFilesComponent(options: {
           if (error instanceof Error && error.message.startsWith(capability)) throw error;
           throw readable(capability, error);
         }
-        const visible = raw.filter((e) => !(rel === "" && e.name === ".git"));
+        const visible = raw.filter((e) => !(rel === "" && (e.name === ".git" || e.name === WORKSPACE_TRASH)));
         const entries = await Promise.all(visible.map(async (e): Promise<WorkspaceFileEntry> => {
           const entryRel = rel === "" ? e.name : `${rel}/${e.name}`;
           const entryAbs = scope.api.join(abs, e.name);
@@ -156,6 +157,7 @@ export function workspaceFilesComponent(options: {
         const language = languageFor(rel.slice(rel.lastIndexOf("/") + 1));
         let size: number;
         let content: string;
+        let bytes: Buffer;
         try {
           const stat = await scope.provider.fileSystem.stat(abs);
           if (!stat) throw Object.assign(new Error("missing"), { code: "ENOENT" });
@@ -164,12 +166,13 @@ export function workspaceFilesComponent(options: {
           if (size > MAX_LOAD_BYTES) {
             return { workspaceId: input.workspaceId, path: rel, size, binary: false, truncated: true, ...(language ? { language } : {}) };
           }
-          content = await scope.provider.fileSystem.readText(abs);
+          // The version and the check for UTF-8 are about the file's own bytes, not about decoded text.
+          bytes = scope.host ? await readFile(abs) : Buffer.from(await scope.provider.fileSystem.readText(abs), "utf8");
+          content = bytes.toString("utf8");
         } catch (error) {
           if (error instanceof Error && error.message.startsWith(capability)) throw error;
           throw readable(capability, error);
         }
-        const bytes = Buffer.from(content, "utf8");
         if (bytes.subarray(0, BINARY_SNIFF_BYTES).includes(0)) {
           return { workspaceId: input.workspaceId, path: rel, size, binary: true, truncated: false, ...(language ? { language } : {}) };
         }
@@ -177,8 +180,8 @@ export function workspaceFilesComponent(options: {
         // Cut on a UTF-8 boundary: decoding a chopped tail yields a replacement char we drop.
         let text = truncated ? new TextDecoder("utf-8").decode(bytes.subarray(0, MAX_READ_BYTES)).replace(/�$/, "") : content;
         if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
-        // Decoding replaced bytes that are not UTF-8: saving that text would destroy them.
-        const lossy = content.includes("\ufffd") && bytes.length !== size;
+        // Decoding replaces bytes that are not UTF-8: saving that text would destroy them.
+        const lossy = !truncated && !isUtf8(bytes);
         return {
           workspaceId: input.workspaceId, path: rel, size, text, binary: false, truncated,
           version: contentVersion(bytes),

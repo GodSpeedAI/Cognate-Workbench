@@ -103,7 +103,7 @@ export function FilesTab({
   }, [workspaceId, workspaceName, envId, envLabel, workspaceRoot, writable]);
 
   const container = useRef<HTMLDivElement>(null);
-  const [deleted, setDeleted] = useState<{ workspaceId: string; path: string; trashId: string }>();
+  const [deleted, setDeleted] = useState<{ workspaceId: string; path: string; trashId: string; changed?: boolean | undefined }>();
   const [undoError, setUndoError] = useState<string>();
   const pendingLine = useRef<{ path: string; line: number }>(undefined);
 
@@ -140,9 +140,9 @@ export function FilesTab({
           await call("workspace.file.rename", { workspaceId: root.id, path, to });
         },
         async delete(root, path, _kind, expectedVersion) {
-          const res = (await call("workspace.file.delete", { workspaceId: root.id, path, ...(expectedVersion ? { expectedVersion } : {}) })) as { trashId: string };
+          const res = (await call("workspace.file.delete", { workspaceId: root.id, path, ...(expectedVersion ? { expectedVersion } : {}) })) as { trashId: string; changed?: boolean };
           setUndoError(undefined);
-          setDeleted({ workspaceId: root.id, path, trashId: res.trashId });
+          setDeleted({ workspaceId: root.id, path, trashId: res.trashId, changed: res.changed });
         },
       };
     },
@@ -153,7 +153,8 @@ export function FilesTab({
     if (!deleted) return;
     try {
       await invoke("workspace.file.restore", { workspaceId: deleted.workspaceId, trashId: deleted.trashId });
-      setDeleted(undefined);
+      // A later deletion may have taken this one's place while it was being put back.
+      setDeleted((current) => (current?.trashId === deleted.trashId ? undefined : current));
       // The shared Explorer re-lists only on request.
       container.current?.querySelector<HTMLButtonElement>('[aria-label="Refresh Explorer"]')?.click();
     } catch (error) {
@@ -174,6 +175,7 @@ export function FilesTab({
       passage: fileRequest.passage,
     };
     requests.current.set(fileRequest, request);
+    // Replaces any line still waiting from an earlier request.
     pendingLine.current = fileRequest.line ? { path: fileRequest.path, line: fileRequest.line } : undefined;
     return request;
   }, [fileRequest, workspaceId, envId]);
@@ -183,7 +185,7 @@ export function FilesTab({
       <div className="wb-files" ref={container}>
       {deleted && deleted.workspaceId === workspaceId && (
         <div className="wb-files-undo" role="status">
-          <span>{undoError ?? `Moved ${deleted.path} to the trash.`}</span>
+          <span>{undoError ?? (deleted.changed ? `${deleted.path} had changed and a new file took its name. The changed one is in the trash.` : `Moved ${deleted.path} to the trash.`)}</span>
           <button type="button" onClick={() => void undoDelete()}>Undo delete</button>
           <button type="button" aria-label="Dismiss" onClick={() => setDeleted(undefined)}>×</button>
         </div>

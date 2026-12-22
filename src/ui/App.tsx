@@ -179,7 +179,7 @@ import { ResizeHandle, clampWidth } from "./shell/ResizeHandle.tsx";
 import { MenuSelect } from "./shell/MenuSelect.tsx";
 import { MainHeader, type CenterView } from "./shell/MainHeader.tsx";
 import { ComposerAssistContext, useComposerAssist, type ComposerAssistValue, type Prepared } from "./composer/ComposerAssist.tsx";
-import { carryTyped } from "./composer/drafts.ts";
+import { useArrivingDraft } from "./composer/drafts.ts";
 import { FileSearch } from "./composer/FileSearch.tsx";
 import { CommandPalette, type PaletteItem } from "./shell/CommandPalette.tsx";
 import { Kbd, chordLabel, isApplePlatform } from "./shell/Kbd.tsx";
@@ -2677,13 +2677,10 @@ export function Composer({
       setPasteNotice(undefined);
       send(prepared.text, prepared.type === "steer");
     };
-    const prepared = assist.prepare(trimmed);
-    if (!(prepared instanceof Promise)) {
-      // A command that ran, or a message on its way: either way the words are used up.
-      setMessage("");
-      return finish(prepared);
-    }
+    // Used up before anything runs: a command such as /new must not find itself still in the box.
     setMessage("");
+    const prepared = assist.prepare(trimmed);
+    if (!(prepared instanceof Promise)) return finish(prepared);
     // A "handled" result here is a project command, which has filled the composer again.
     void prepared.then(
       finish,
@@ -5049,6 +5046,7 @@ function AppShell() {
   // mints a fresh idempotency identity, so each click is one new conversation; the invoke waits
   // for its recording run to settle, so the row exists by the time the sidebar selects it.
   const [newSessionPending, setNewSessionPending] = useState(false);
+  const arriving = useArrivingDraft(composerText);
   const [newSessionError, setNewSessionError] = useState<string | undefined>(undefined);
   // Bumped whenever a fresh draft should take composer focus (J-SESSION-draft: "the composer is
   // focused and ready when prerequisites are satisfied" — a model must be configured).
@@ -5078,19 +5076,19 @@ function AppShell() {
         const agent = lastAgentChoice(sessions, harnessBindings, workspaceId, installed);
         if (agent.harnessId) await client.invoke("session.harness.bind", { sessionId, ...agent } as never).catch((e) => setAgentBindError(capabilityErrorMessage(e)));
       };
-      // Words typed from here on are meant for the new session; words already unsent stay where they are.
-      const origin = textDraftRef.current;
-      const originSession = activeSessionIdRef.current;
-      const wasEmpty = origin.get() === "";
-      const carry = (sessionId: string) => {
-        if (wasEmpty && activeSessionIdRef.current === originSession) carryTyped(origin, draftFor(sessionId));
-      };
+      // Words typed from here on are meant for the new session.
+      const arrive = arriving.begin(textDraftRef.current);
+      if (!arrive) return;
       const emptyDraft = sessions.find((row) => row.workspaceId === workspaceId && row.lastStatus === "draft" && row.archived !== true && row.id !== activeSessionId);
       if (emptyDraft) {
         setNewSessionError(undefined);
-        if (!harnessBindings.has(emptyDraft.id)) await bindLastAgent(emptyDraft.id);
-        carry(emptyDraft.id);
-        await openSession(emptyDraft.id);
+        try {
+          if (!harnessBindings.has(emptyDraft.id)) await bindLastAgent(emptyDraft.id);
+          arrive(draftFor(emptyDraft.id));
+          await openSession(emptyDraft.id);
+        } finally {
+          arrive();
+        }
         return;
       }
       setNewSessionPending(true);
@@ -5100,7 +5098,7 @@ function AppShell() {
         await bindLastAgent(result.sessionId);
         // No state may leak from a previous session: transcript, review, trace, plan tab and the
         // explicit focus selection all reset; the task binding is per-session by construction.
-        carry(result.sessionId);
+        arrive(draftFor(result.sessionId));
         setActiveSessionId(result.sessionId);
         setActiveRunId(undefined);
         setTranscript([]);
@@ -5118,6 +5116,7 @@ function AppShell() {
         // Visible, actionable failure (never console-only); the + button retries.
         setNewSessionError(errorText(e));
       } finally {
+        arrive();
         setNewSessionPending(false);
       }
     },
@@ -5700,7 +5699,7 @@ function AppShell() {
     if (!draft) textDrafts.current.set(key, (draft = composerText()));
     return draft;
   };
-  const textDraft = draftFor(activeSessionId ?? `new:${currentWorkspaceId ?? ""}`);
+  const textDraft = arriving.shown(draftFor(activeSessionId ?? `new:${currentWorkspaceId ?? ""}`));
   const textDraftRef = useRef(textDraft);
   textDraftRef.current = textDraft;
   const discussSource = (text: string) => {

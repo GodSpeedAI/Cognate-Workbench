@@ -7,18 +7,21 @@
 // - Every change goes through an open handle of the verified parent folder, so swapping a folder for
 //   a symlink while a change is in flight cannot redirect it (Linux).
 // - Saving names the version that was read; a newer file on disk is a conflict, never overwritten.
-// - Saving replaces the file atomically and keeps its mode, BOM and line endings.
-// - Deleting moves into a private trash folder in the application home, from where it can be restored.
+// - Saving swaps the new file in atomically, keeps its mode, BOM and line endings, and checks what came
+//   out: nothing is removed until it is known to be what the person saw.
+// - Deleting renames into a private trash folder in the application home, or, for files on another
+//   filesystem, one at the workspace root; both can be restored from. Nothing is ever copied.
 // - SSH and WSL workspaces stay read-only.
 import { createHash, randomUUID } from "node:crypto";
 import { constants, createReadStream } from "node:fs";
-import { chmod, lstat, mkdir, open, readFile, readlink, realpath, rename, rm, unlink, writeFile, type FileHandle } from "node:fs/promises";
+import { chmod, lstat, mkdir, open, readdir, readFile, readlink, realpath, rm, unlink, writeFile, type FileHandle } from "node:fs/promises";
 import * as path from "node:path";
 import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import { operatorOnly } from "../workbench/operatorGuard.ts";
-import { moveExclusive } from "./fileMoves.ts";
+import { keepIfSeen, moveWithin, removeIfEmpty, takeIntoTrash, type TrashPlace } from "./fileMoves.ts";
+import { replaceIfUnchanged } from "./fileReplace.ts";
 import { MAX_READ_BYTES, contentVersion } from "./workspaceFiles.ts";
-import { absolute, cleanRelative, readable, scopeFor, underOrEqual, type Scope, type ScopeOptions } from "./workspaceScope.ts";
+import { WORKSPACE_TRASH, absolute, cleanRelative, readable, scopeFor, underOrEqual, type Scope, type ScopeOptions } from "./workspaceScope.ts";
 
 export const MAX_WRITE_BYTES = MAX_READ_BYTES;
 export const FILE_EDIT_CAPABILITIES = [
@@ -112,6 +115,8 @@ export function workspaceFileEditsComponent(options: ScopeOptions & {
     }
   }
 
+  const exists = (file: string): Promise<boolean> => lstat(file).then(() => true, () => false);
+
   function textInput(capability: string, raw: unknown): string {
     if (typeof raw !== "string") throw new Error(`${capability}: text is required`);
     if (raw.includes("\0")) throw new Error(`${capability}: binary content cannot be saved`);
@@ -143,39 +148,27 @@ export function workspaceFileEditsComponent(options: ScopeOptions & {
     });
     await assertInside(capability, scope, real);
     return serialised(real, () => inFolder(capability, scope, real, async (file) => {
-      const read = async (): Promise<Buffer> => {
+      const read = async (): Promise<{ bytes: Buffer; mode: number }> => {
         const stat = await lstat(file);
         if (!stat.isFile()) throw new Error(`${capability}: ${rel} is not a file`);
         if (stat.size > MAX_WRITE_BYTES) throw new Error(`${capability}: ${rel} is too large to edit here`);
-        return readFile(file);
+        return { bytes: await readFile(file), mode: stat.mode & 0o7777 };
       };
       const before = await read();
-      if (contentVersion(before) !== input.expectedVersion) throw conflict(capability, rel);
+      if (contentVersion(before.bytes) !== input.expectedVersion) throw conflict(capability, rel);
       let old: string;
       try {
-        if (before.includes(0)) throw new Error("nul");
-        old = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(before);
+        if (before.bytes.includes(0)) throw new Error("nul");
+        old = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(before.bytes);
       } catch {
         throw new Error(`${capability}: ${rel} is not a UTF-8 text file and will not be overwritten`);
       }
       const bytes = Buffer.from(encodeLike(old, text), "utf8");
       if (bytes.length > MAX_WRITE_BYTES) throw new Error(`${capability}: the file would be larger than ${MAX_WRITE_BYTES / 1024} KiB`);
-      const mode = (await lstat(file)).mode & 0o7777;
-      const temp = path.join(path.dirname(file), `.wb-save-${randomUUID()}`);
-      try {
-        const handle = await open(temp, "wx", 0o600);
-        try {
-          await handle.writeFile(bytes);
-          await handle.chmod(mode);
-          await handle.sync();
-        } finally {
-          await handle.close();
-        }
-        if (contentVersion(await read()) !== input.expectedVersion) throw conflict(capability, rel);
-        await rename(temp, file);
-      } finally {
-        await rm(temp, { force: true });
-      }
+      const mode = before.mode;
+      const replaced = await replaceIfUnchanged(file, bytes, mode, input.expectedVersion as string);
+      if (replaced.kept) throw new Error(`${capability}: ${rel} changed on disk while it was being saved. Your text is still here. A version of the file is kept next to it as ${replaced.kept}`);
+      if (!replaced.saved) throw conflict(capability, rel);
       return { version: contentVersion(bytes), size: bytes.length };
     }));
   }
@@ -198,7 +191,7 @@ export function workspaceFileEditsComponent(options: ScopeOptions & {
     const to = cleanTarget(capability, input.to);
     await inFolder(capability, scope, absolute(scope, from), (source) =>
       inFolder(capability, scope, absolute(scope, to), async (target) => {
-        await moveExclusive(source, target);
+        await moveWithin(source, target, { from, to });
       }));
     return { path: to };
   }
@@ -210,46 +203,109 @@ export function workspaceFileEditsComponent(options: ScopeOptions & {
     return hash.digest("hex");
   }
 
+  /** The folder of one entry in the workspace's own trash, which must be a real folder in the root. */
+  async function workspaceBin(capability: string, scope: Scope, trashId: string, make: boolean): Promise<string> {
+    const top = path.join(scope.root, WORKSPACE_TRASH);
+    const present = (e: NodeJS.ErrnoException) => {
+      if (e.code !== "EEXIST") throw e;
+    };
+    if (make) await mkdir(top, { mode: 0o700 }).catch(present);
+    const stat = await lstat(top);
+    if (!stat.isDirectory()) throw new Error(`${capability}: ${WORKSPACE_TRASH} in this workspace is not a folder, so nothing was changed`);
+    if (make) {
+      // Keeps what is in it out of Git.
+      await writeFile(path.join(top, ".gitignore"), "*\n", { flag: "wx" }).catch(present);
+      await mkdir(path.join(top, trashId), { mode: 0o700 });
+    }
+    return path.join(top, trashId);
+  }
+
+  /** Is this still what the person read: a link to delete, or a file with those bytes? */
+  async function isSeen(item: string, version: string): Promise<boolean> {
+    const stat = await lstat(item);
+    if (stat.isSymbolicLink()) return true;
+    return stat.isFile() && (await versionOf(item)) === version;
+  }
+
+  async function dropWorkspaceBin(bin: string): Promise<void> {
+    await removeIfEmpty(bin);
+    const top = path.dirname(bin);
+    if ((await readdir(top)).join() !== ".gitignore") return;
+    await unlink(path.join(top, ".gitignore"));
+    await removeIfEmpty(top);
+  }
+
   async function remove(capability: string, input: Input) {
     const scope = await hostScope(capability, input.workspaceId);
     const rel = cleanTarget(capability, input.path);
     const trashId = randomUUID();
     const bin = path.join(options.trashDir, trashId);
+    const meta = path.join(bin, "meta.json");
+    const record = (inWorkspace: boolean) =>
+      writeFile(meta, JSON.stringify({ workspaceId: input.workspaceId, path: rel, inWorkspace, deletedAt: new Date().toISOString() }), { mode: 0o600 });
+    const forget = async () => {
+      await rm(meta, { force: true });
+      await removeIfEmpty(bin);
+    };
+    let changed = false;
     await inFolder(capability, scope, absolute(scope, rel), async (file) => {
+      await lstat(file);
       await mkdir(bin, { recursive: true, mode: 0o700 });
       await chmod(options.trashDir, 0o700);
-      await writeFile(path.join(bin, "meta.json"), JSON.stringify({ workspaceId: input.workspaceId, path: rel, deletedAt: new Date().toISOString() }), { mode: 0o600 });
+      const home = async (): Promise<TrashPlace> => {
+        await record(false);
+        return { item: path.join(bin, "item"), discard: async () => {} };
+      };
+      const beside = async (): Promise<TrashPlace> => {
+        const folder = await workspaceBin(capability, scope, trashId, true);
+        await record(true);
+        return { item: path.join(folder, "item"), discard: () => dropWorkspaceBin(folder) };
+      };
+      let place: TrashPlace | undefined;
       try {
+        place = await takeIntoTrash(file, [home, beside]);
+        if (!place) throw new Error(`${capability}: ${rel} is on a drive the trash cannot take it from, so it was not deleted`);
         // Checked on what was taken, not on whatever held the name a moment earlier.
-        await moveExclusive(file, path.join(bin, "item"), undefined, async (taken) => {
-          if (typeof input.expectedVersion !== "string" || !(await lstat(taken)).isFile()) return;
-          if ((await versionOf(taken)) !== input.expectedVersion) throw new Error(`${capability}: ${rel} changed on disk since you opened it, so it was not deleted`);
-        });
+        const version = input.expectedVersion;
+        if (typeof version !== "string") return;
+        const outcome = await keepIfSeen(place.item, file, () => isSeen(place!.item, version));
+        if (outcome === "put-back") {
+          await place.discard();
+          throw new Error(`${capability}: ${rel} changed on disk since you opened it, so it was not deleted`);
+        }
+        changed = outcome === "kept";
       } catch (error) {
-        await unlink(path.join(bin, "meta.json"));
+        // The record stays while the trash still holds something under it.
+        if (!place || !(await exists(place.item))) await forget();
         throw error;
       }
     });
-    return { path: rel, trashId };
+    return { path: rel, trashId, ...(changed ? { changed } : {}) };
   }
 
   async function restore(capability: string, input: Input) {
     const scope = await hostScope(capability, input.workspaceId);
     if (typeof input.trashId !== "string" || !/^[0-9a-f-]{36}$/.test(input.trashId)) throw new Error(`${capability}: unknown trash entry`);
-    const bin = path.join(options.trashDir, input.trashId);
+    const trashId = input.trashId;
+    const bin = path.join(options.trashDir, trashId);
     const meta = await readFile(path.join(bin, "meta.json"), "utf8").then(
-      (raw) => JSON.parse(raw) as { workspaceId: string; path: string },
+      (raw) => JSON.parse(raw) as { workspaceId: string; path: string; inWorkspace?: boolean },
       () => undefined,
     );
     if (!meta || meta.workspaceId !== input.workspaceId) throw new Error(`${capability}: unknown trash entry`);
     const rel = cleanTarget(capability, meta.path);
-    await inFolder(capability, scope, absolute(scope, rel), async (file) => {
-      await moveExclusive(path.join(bin, "item"), file).catch((error: NodeJS.ErrnoException) => {
+    const held = meta.inWorkspace ? await workspaceBin(capability, scope, trashId, false) : bin;
+    const putBack = (item: string) => inFolder(capability, scope, absolute(scope, rel), async (file) => {
+      await moveWithin(item, file, { from: "the deleted copy", to: rel }).catch((error: NodeJS.ErrnoException) => {
         if (error.code === "EEXIST" || error.code === "ENOTEMPTY") throw new Error(`${capability}: ${rel} exists again, so the deleted copy was not put back over it`);
         throw error;
       });
     });
-    await rm(bin, { recursive: true, force: true });
+    if (meta.inWorkspace) await inFolder(capability, scope, path.join(held, "item"), putBack);
+    else await putBack(path.join(held, "item"));
+    await rm(path.join(bin, "meta.json"), { force: true });
+    await removeIfEmpty(bin);
+    if (meta.inWorkspace) await dropWorkspaceBin(held);
     return { path: rel };
   }
 
