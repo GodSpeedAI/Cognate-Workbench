@@ -484,7 +484,8 @@ describe("J-WS-git-deliver: what changed since it was shown is not acted on", ()
     await chmod(join(dir, ".git", "hooks", "pre-commit"), 0o755);
     await gitIn(dir, ["config", "core.autocrlf", "true"]);
     await writeFile(join(dir, "a.txt"), "x\r\ny\r\n");
-    expect(await gitCommit(localExecutionWorld(), dir, await listed(dir, ["a.txt"]), "m")).toMatchObject({ ok: true });
+    const result = await gitCommit(localExecutionWorld(), dir, await listed(dir, ["a.txt"]), "m");
+    expect(result.ok && result.notes?.join(" ")).toContain("changed what you selected in a.txt");
     expect(await gitIn(dir, ["show", "HEAD:a.txt"])).toBe("formatted\n");
     expect((await gitIn(dir, ["diff", "--cached", "--name-only"])).trim()).toBe("");
   }, 90_000);
@@ -1060,6 +1061,25 @@ describe("J-WS-git-deliver: programs a repository's own settings name", () => {
     expect(listed.files.map(entry => entry.path)).toEqual(["a.txt"]);
     await call("workspace.git.diff", { workspaceId, path: "a.txt" });
     expect(existsSync(marker)).toBe(false);
+  }, 90_000);
+
+  test("a workspace folder with a line break in its name works, and an unanswered question about its settings stops Git", async () => {
+    const { dir } = await repo();
+    const odd = join(dir, "a\nb");
+    await mkdir(odd);
+    await writeFile(join(odd, "x.txt"), "one\n");
+    await gitIn(dir, ["add", "-A"]);
+    await gitIn(dir, ["commit", "-m", "Odd"]);
+    await writeFile(join(odd, "x.txt"), "two\n");
+    const { workspaceId } = await call<{ workspaceId: string }>("workspace.select", { path: odd });
+    await booted.app.runtime.idle();
+    const { ref } = await call<{ ref: string }>("workspace.git.discard", { workspaceId, files: await shown(workspaceId, ["x.txt"]) });
+    expect(await readFile(join(odd, "x.txt"), "utf8")).toBe("one\n");
+    await call("workspace.git.discard", { workspaceId, undo: ref });
+    expect(await readFile(join(odd, "x.txt"), "utf8")).toBe("two\n");
+
+    await writeFile(join(dir, ".git", "config"), "[broken\n");
+    expect(await status(workspaceId)).toMatchObject({ repository: false, reason: expect.stringContaining("could not say where") });
   }, 90_000);
 
   test("undo reports a file Git could not write beside one that was written again", async () => {

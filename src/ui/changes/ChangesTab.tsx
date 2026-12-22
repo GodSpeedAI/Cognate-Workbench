@@ -59,6 +59,8 @@ export function ChangesTab({ invoke, workspaceId, taskId, runSignal, agentEdits,
   // The repository's own programs the person agreed to run, until the app is closed. They run only
   // for what the person starts: a program can change while its command stays the same.
   const agreed = useRef(new Map<string, string>());
+  // The diff last read. Coming back to the tab shows it again instead of reading it again.
+  const kept = useRef<KeptDiff>(undefined);
   const call = useCallback(<T,>(capability: string, input: Record<string, unknown> = {}, automatic = false): Promise<T> => {
     const { workspaceId: id, taskId: task, scope: at } = target.current;
     const programs = automatic ? undefined : agreed.current.get(at);
@@ -162,6 +164,7 @@ export function ChangesTab({ invoke, workspaceId, taskId, runSignal, agentEdits,
           onSelect={setSelected}
           call={call}
           refresh={refreshHere}
+          kept={kept}
           onAsk={onAsk}
         />
       ) : (
@@ -187,7 +190,7 @@ export function ChangesTab({ invoke, workspaceId, taskId, runSignal, agentEdits,
   );
 }
 
-function Repository({ scope, draft, update, status, checkout, selected, onSelect, call, refresh, onAsk }: {
+function Repository({ scope, draft, update, status, checkout, selected, onSelect, call, refresh, kept, onAsk }: {
   /** The workspace, Task and folder: what is marked as reviewed belongs to all three. */
   readonly scope: string;
   readonly draft: Draft;
@@ -198,6 +201,7 @@ function Repository({ scope, draft, update, status, checkout, selected, onSelect
   readonly onSelect: (path: string | undefined) => void;
   readonly call: <T>(capability: string, input?: Record<string, unknown>) => Promise<T>;
   readonly refresh: () => Promise<unknown>;
+  readonly kept: { current: KeptDiff };
   readonly onAsk: (text: string) => void;
 }) {
   const { ticks, message, pull, note, undo, busy } = draft;
@@ -335,6 +339,8 @@ function Repository({ scope, draft, update, status, checkout, selected, onSelect
           <Diff
             key={open.path}
             file={open}
+            scope={scope}
+            kept={kept}
             call={call}
             reviewed={reviewed[open.path] === open.fingerprint}
             onReviewed={on => mark(open, on)}
@@ -428,10 +434,13 @@ function Repository({ scope, draft, update, status, checkout, selected, onSelect
   );
 }
 
+type KeptDiff = { readonly key: string; readonly diff: Loadable } | undefined;
 type Loadable = { readonly fingerprint?: string; readonly rows?: readonly PatchRow[]; readonly truncated?: boolean; readonly binary?: boolean; readonly error?: string };
 
-function Diff({ file, call, reviewed, onReviewed, onDiscard, onShown, refresh, onAsk, busy }: {
+function Diff({ file, scope, kept, call, reviewed, onReviewed, onDiscard, onShown, refresh, onAsk, busy }: {
   readonly file: ChangedFile;
+  readonly scope: string;
+  readonly kept: { current: KeptDiff };
   readonly call: <T>(capability: string, input?: Record<string, unknown>) => Promise<T>;
   readonly reviewed: boolean;
   readonly onReviewed: (on: boolean) => void;
@@ -453,16 +462,25 @@ function Diff({ file, call, reviewed, onReviewed, onDiscard, onShown, refresh, o
   useEffect(() => {
     let live = true;
     setRange(undefined);
+    const key = JSON.stringify([scope, file.path, file.fingerprint]);
+    if (attempt === 0 && kept.current?.key === key) {
+      setDiff(kept.current.diff);
+      onShown({ path: file.path, fingerprint: file.fingerprint });
+      return;
+    }
+    const show = (next: Loadable) => { kept.current = { key, diff: next }; setDiff(next); };
     call<{ fingerprint: string; patch: string; truncated: boolean; binary: boolean }>("workspace.git.diff", { path: file.path }).then(
       result => {
         if (!live) return;
-        setDiff({ fingerprint: result.fingerprint, rows: patchRows(result.patch), truncated: result.truncated, binary: result.binary });
+        const read = { fingerprint: result.fingerprint, rows: patchRows(result.patch), truncated: result.truncated, binary: result.binary };
+        if (result.fingerprint === file.fingerprint) show(read);
+        else setDiff(read);
         onShown({ path: file.path, fingerprint: result.fingerprint });
         if (result.fingerprint !== file.fingerprint && attempt < 3) void refresh().then(() => { if (live) setAttempt(attempt + 1); });
       },
       error => {
         if (!live) return;
-        setDiff({ error: reasonOf(error) });
+        show({ error: reasonOf(error) });
         onShown({ path: file.path, fingerprint: file.fingerprint });
       },
     );

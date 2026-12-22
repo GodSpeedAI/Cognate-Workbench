@@ -21,7 +21,7 @@ import { createHash } from "node:crypto";
 import type { SandboxedRootRow } from "../projections/sandboxedRoots.ts";
 import type { TaskCheckoutBindingRow } from "../projections/taskCheckoutBindings.ts";
 import { operatorOnly } from "../workbench/operatorGuard.ts";
-import { runGit, worktreeExists, WORKTREE_CAPABLE_WORLD_KINDS } from "../workbench/gitOps.ts";
+import { redact, runGit, worktreeExists, WORKTREE_CAPABLE_WORLD_KINDS } from "../workbench/gitOps.ts";
 import { publishPullRequest, publishPush, type Publisher } from "../workbench/gitPublish.ts";
 import { sandboxedGitProvider, SANDBOX_KIND, type Identity } from "../workbench/gitSandbox.ts";
 import { gitCommit, gitDiff, gitDiscard, gitPullRequest, gitPush, gitRestore, gitStatus, repositoryPrograms } from "../workbench/gitReview.ts";
@@ -95,10 +95,17 @@ async function unreachable(root: string): Promise<string | undefined> {
 
 /** The folders whose settings and hooks Git uses for `directory`: a linked worktree or a submodule
  *  keeps them elsewhere. Git itself is asked, as it would then look: this question runs no hook,
- *  filter or other program a repository can name. Empty where Git finds no repository. */
+ *  filter or other program a repository can name. Empty where Git finds no repository; without an
+ *  answer nothing else may run. */
 async function gitStorage(host: ExecutionWorldProvider, directory: string): Promise<readonly string[]> {
   const answers = await Promise.all(["--git-dir", "--git-common-dir"].map(what => runGit(host, directory, ["rev-parse", what], { env: { LC_ALL: "C" } })));
-  return answers.filter(answer => answer.ok).map(answer => resolve(directory, answer.stdout.replace(/\n$/, "")));
+  const failed = answers.find(answer => !answer.ok);
+  if (failed) {
+    const reason = failed.stderr.trim().split("\n")[0]!;
+    if (/not a git repository/i.test(reason)) return [];
+    throw new UnavailableError(`Git could not say where this repository keeps its settings: ${redact(reason) || `exit ${failed.exitCode}`}`);
+  }
+  return answers.map(answer => resolve(directory, answer.stdout.replace(/\n$/, "")));
 }
 
 interface Location {

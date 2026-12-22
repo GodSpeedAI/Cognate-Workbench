@@ -90,9 +90,10 @@ interface Repository {
 
 async function openRepository(provider: ExecutionWorldProvider, directory: string): Promise<Repository | { readonly reason: string }> {
   const git = gitIn(provider, directory);
-  const inside = await git(["rev-parse", "--is-inside-work-tree", "--show-prefix", "--absolute-git-dir"], { limitBytes: 16 * 1024 });
-  const [isInside, prefix = "", gitDir = ""] = inside.stdout.split("\n");
-  if (!inside.ok || isInside !== "true") {
+  // One question each: a folder's name may contain a line break.
+  const [inside, prefixed, absolute] = await Promise.all((["--is-inside-work-tree", "--show-prefix", "--absolute-git-dir"] as const).map(what => git(["rev-parse", what], { limitBytes: 16 * 1024 }))) as [GitOutput, GitOutput, GitOutput];
+  const [prefix, gitDir] = [prefixed, absolute].map(answer => answer.stdout.replace(/\n$/, "")) as [string, string];
+  if (!inside.ok || !prefixed.ok || !absolute.ok || inside.stdout.trim() !== "true") {
     const detail = inside.stderr.trim();
     return { reason: !detail || /not a git repository/i.test(detail) ? "This folder is not a Git repository." : redact(detail.split("\n")[0]!) };
   }
@@ -455,8 +456,10 @@ export async function gitCommit(
   // The branch the commit is for, "" with a detached HEAD: no other one is ever moved.
   const branch = (await repo.git(["symbolic-ref", "--quiet", "HEAD"])).stdout.trim();
   const before = await indexVersions(repo.git, bothSides(entries));
+  let approved: Versions = new Map();
   const output = await withIndex(provider, directory, repo, async git => {
     const staged = await stage(git, expected || repo.base, bothSides(entries), true);
+    approved = staged.work;
     refuseUnshown(entries, shown, staged);
     await refuseOthers(git, repo, expected || repo.base, bothSides(entries), staged);
     return git([...(sandbox ? ["-c", "commit.gpgsign=false"] : []), "commit", "-m", message], { timeoutMs: 600_000, limitBytes: 64 * 1024 });
@@ -499,6 +502,12 @@ export async function gitCommit(
   const meant = new Set(bothSides(entries).map(fileName));
   const added = done.filter(path => !meant.has(fileName(path)));
   if (added.length) notes.push(`A repository hook also put ${added.length === 1 ? "a file" : `${added.length} files`} you did not select into this commit: ${added.slice(0, 10).join(", ")}${added.length > 10 ? ", …" : ""}. Check before you push.`);
+  const inCommit = new Map<string, string>();
+  for (const batch of batches([...meant])) {
+    parseVersions(complete(await repo.git(["--literal-pathspecs", "ls-tree", "-r", "-z", commit, "--", ...batch], { limitBytes: MAX_STATUS_BYTES }), "reading the commit").stdout, inCommit);
+  }
+  const rewritten = [...meant].filter(path => inCommit.get(path) !== approved.get(path));
+  if (rewritten.length) notes.push(`A repository hook changed what you selected in ${rewritten.slice(0, 10).join(", ")}${rewritten.length > 10 ? ", …" : ""}: the commit differs from what you reviewed. Check before you push.`);
   const unsigned = sandbox !== undefined && (sandbox.signingWanted || (await repo.git(["config", "--bool", "--get", "commit.gpgsign"])).stdout.trim() === "true");
   const [short = "", subject = ""] = mustGit(await repo.git(["log", "-1", "--no-show-signature", "--format=%h%n%s", commit]), "reading the commit").stdout.split("\n");
   return { ok: true, commit: short, subject, output: said(output), ...(unsigned ? { unsigned } : {}), ...(notes.length ? { notes } : {}) };

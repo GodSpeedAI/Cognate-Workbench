@@ -161,6 +161,16 @@ describe("Changes tab", () => {
       await flush();
       expect(sent.at(-1)).toBe("id1");
       expect(ui.queryByText(/may be out of date/)).toBeNull();
+      // Coming back to the tab shows the open diff again without reading it again.
+      await act(async () => { fireEvent.click(ui.getByText("src/a.ts")); });
+      await flush();
+      sent.length = 0;
+      await act(async () => { fireEvent.click(ui.getByText("other tab")); });
+      await flush();
+      await act(async () => { fireEvent.click(ui.getByText("changes tab")); });
+      await flush();
+      expect(ui.getByText("new")).toBeTruthy();
+      expect(sent.every(id => id === undefined)).toBe(true);
     } finally { invoke = usual; }
   });
 
