@@ -1,22 +1,23 @@
 # Current status
 
-**Status revision:** 134
+**Status revision:** 135
 
-**Stage:** OpenCode under SEA-Forge governance on branch dd/governed-cli (issue #97); eight review findings fixed, not re-reviewed or merged
+**Stage:** OpenCode under SEA-Forge governance on branch dd/governed-cli (issue #97); two rounds of review findings fixed, not re-reviewed or merged
 
 **Summary:** With governance on, OpenCode runs in a sandbox on a private copy of the workspace; model calls go through a host relay and each turn's changes are applied only after SEA-Forge allows them.
 
 **Verified:**
 
-- test/J-HARNESS-governed.test.ts: real bubblewrap, sea-forge-server and OpenCode with a scripted model.
-- test/harness-tree.test.ts, harness-patch.test.ts, J-HARNESS-governed-detect.test.ts: links, nested repositories, saves during an apply, killed applies, copy latency, counts, no CLI execution.
-- Typecheck passed.
+- test/J-HARNESS-governed.test.ts and harness-sandbox-start.test.ts: real bubblewrap (and sea-forge-server, OpenCode, a scripted model for the first).
+- test/harness-tree, harness-patch, harness-guard, J-HARNESS-governed-detect: links, secrets, saves during an apply, killed applies, recovery, manifests, counts.
+- Typecheck passed; a compiled binary ran the file worker.
 
 **Limits:**
 
-- The live test needs OpenCode, bubblewrap and sea-forge-server on the host; CI does not run it.
-- A program that keeps writing into an already replaced file after its last check can lose that write; dependency files added while the sandbox runs are not masked.
-- Long file work is time-sliced on the server thread, not on a separate thread.
+- The live tests need OpenCode, bubblewrap and sea-forge-server on the host; CI does not run them.
+- Originals an apply replaces or deletes are kept until the person deletes them; nothing limits their size.
+- Dependency folders are mounted live: a secret added while the sandbox runs is visible to it.
+- Secrets are recognised by file name only.
 - Memory and disk limits are watchdogs, not quotas. The sandbox has no .git and no ignored files.
 - A SEA-Forge policy needs a boundary rule for workbench.harness.contained-spawn and, to ask a person, a requires_approval rule for harness.patch.apply ahead of broad allows.
 
@@ -25,7 +26,8 @@
 **Evidence:**
 
 - test/J-HARNESS-governed.test.ts
-- test/harness-tree.test.ts
+- test/harness-guard.test.ts
+- test/harness-sandbox-start.test.ts
 - src/agents/harness/governed/
 
 **Spec:** Cognate surface/2 and existing host contracts, no normative revision
