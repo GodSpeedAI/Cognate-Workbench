@@ -1,6 +1,6 @@
 // Capability mutation boundary for native Experts & Teams. Every command commits a typed,
 // version-checked state.changed snapshot through Cognate; no second database or event emitter.
-import { currentDefinition, DEFINITION_CHANGED, frozenDefinition, instructionsOf } from "./definition.ts";
+import { currentDefinition, DEFINITION_CHANGED, DEFINITION_REQUIRED, frozenDefinition, instructionsOf } from "./definition.ts";
 import { writeArrival } from "../assignments/handoffArrival.ts";
 import { caseStepOf, stepTakenBy, STEP_ALREADY_STARTED } from "../assignments/caseStep.ts";
 import { handoffOrigin } from "../assignments/handoffOrigin.ts";
@@ -167,17 +167,31 @@ export class ExpertsService {
       if(!t.members.some(m=>m.expertId===a.expertId))throw new Error("Expert membership no longer authorizes this run");
     }
     if (a.runId && a.runId !== ctx.runId) throw new Error("Run does not own this Assignment");
-    // startRun kicks execution before returning. The trusted run may atomically bind itself first.
-    if (!a.runId) await this.mutate(ctx.tenant,`bind:${a.id}:${a.attempt}`,{runId:ctx.runId},s => {
-      const current = s.assignments[a.id]!;
-      if (current.runId && current.runId !== ctx.runId) throw new Error("Assignment already bound");
-      current.runId = ctx.runId!; current.status = "running";
-      current.execution.context=this.context(s,s.experts[current.expertId]!,s.conversations[current.conversationId]!,s.assignments[current.reviews ?? ""]);
-      for(const mid of s.conversations[current.conversationId]!.messageIds){const m=s.messages[mid]!;if(m.recipientId===current.expertId && m.delivery==="queued" && !m.targetAssignmentId){m.targetAssignmentId=current.id;m.targetRunId=ctx.runId!;m.inboxStatus="incorporated";m.delivery="delivered";m.incorporatedAtBoundary="assignment-start";}}
-      return {ok:true};
-    });
+    // startRun kicks execution before returning. The trusted run may bind itself first.
+    if (!a.runId && !await this.bindRun(ctx.tenant,a.id,a.attempt,ctx.runId)) throw new Error("Assignment is not authorized to execute");
     const reloaded = await this.records(ctx.tenant,"assignments",[a.id]);
-    return reloaded?.get(a.id) as Assignment ?? (await this.state(ctx.tenant)).assignments[a.id]!;
+    const bound = reloaded?.get(a.id) as Assignment | undefined ?? (await this.state(ctx.tenant)).assignments[a.id]!;
+    if (!isUnfinished(bound) || bound.runId !== ctx.runId) throw new Error("Assignment is not authorized to execute");
+    return bound;
+  }
+  /**
+   * The one write that gives an attempt its run, for the run itself and for the bridge. It succeeds only while that
+   * attempt is still queued. Cancelled is final: a run that arrives late is recorded on the cancelled attempt, and
+   * false tells the caller to stop it.
+   */
+  async bindRun(tenant: string, assignmentId: string, attempt: number, runId: string): Promise<boolean> {
+    const result = await this.mutate(tenant,`bind:${assignmentId}:${attempt}:${runId}`,{runId},s => {
+      const current = s.assignments[assignmentId]!;
+      if (current.attempt !== attempt) return {bound:false};
+      if (current.runId === runId) return {bound:isUnfinished(current)};
+      if (current.status === "cancelled") { current.runId ??= runId; return {bound:false}; }
+      if (current.status !== "queued" || current.runId) return {bound:false};
+      current.runId = runId; current.status = "running";
+      current.execution.context=this.context(s,s.experts[current.expertId]!,s.conversations[current.conversationId]!,s.assignments[current.reviews ?? ""]);
+      for(const mid of s.conversations[current.conversationId]!.messageIds){const m=s.messages[mid]!;if(m.recipientId===current.expertId && m.delivery==="queued" && !m.targetAssignmentId){m.targetAssignmentId=current.id;m.targetRunId=runId;m.inboxStatus="incorporated";m.delivery="delivered";m.incorporatedAtBoundary="assignment-start";}}
+      return {bound:true};
+    });
+    return result.bound;
   }
   async authorizeModel(ctx: HandlerContext, requested: ModelConfig): Promise<ExpertModelBudget|undefined> {
     const a = await this.invocation(ctx);
@@ -586,6 +600,7 @@ export class ExpertsService {
           const purpose=text(input.message,"message");
           const a=this.makeAssignment(state,{id,e,conversation:c,purpose,acceptance:["Answer the human's objective with attributable evidence and disclose unresolved conditions"],model:selectedRoute!,mode:input.mode === "workspace-write" ? "workspace-write" : "read-only",authorityTools:t?.tools ?? [...EXPERT_TOOLS],...(namedTaskId?{taskId:namedTaskId}:{}),...(handoffContext?{caseContext:handoffContext}:{}),...(handoffAssertedBy!==undefined?{assertedBy:handoffAssertedBy}:{}),...(handoffCorroboration?{worldCorroboration:handoffCorroboration}:{}),...(handoffTraceparent?{traceparent:handoffTraceparent}:{}),...(input.reviews!==undefined&&input.reviews!==null?{reviews:text(input.reviews,"reviews",200)}:{}),...(selectedRlm?{rlm:selectedRlm}:{}),...(origin ? {origin:{...origin}} : {})});
           // What the person was shown is checked in the write that admits it; a replay was answered from its receipt above.
+          if(input.origin!==undefined && input.expectedDefinition===undefined)throw new Error(DEFINITION_REQUIRED);
           if(input.expectedDefinition!==undefined && input.expectedDefinition!==frozenDefinition(a).digest)throw new Error(DEFINITION_CHANGED);
           const messageId=`message:${id}`;
           state.messages[messageId]={id:messageId,conversationId:c.id,assignmentId:a.id,sender:{kind:"human",id:ctx.actor.id},recipientId:e.id,text:purpose,correlationId:`expert:${a.id}:1`,causationId:ctx.causationId ?? null,delivery:"queued",replyTo:null};c.messageIds.push(messageId);

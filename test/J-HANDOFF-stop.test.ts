@@ -111,6 +111,31 @@ describe("Stop acts first", () => {
     }, 90_000);
   }
 
+  test("a Stop that lands after the queued step was read, and before its run is bound, stays final", async () => {
+    const seen = watch();
+    await withExpertApp(hang, async (app) => {
+      await configureDefaultRoutes(app);
+      let stopped = false, release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      await until("the service is seen", () => seen.service !== undefined);
+      // The start answers only after the Stop, so the first to bind is the run itself, from the queued step it read.
+      const start = seen.service.startRun.bind(seen.service);
+      seen.service.startRun = async (caller: never, request: { agent: string }) => { const run = await start(caller, request); if (request.agent === "agent.expert") await gate; return run; };
+      seen.before = async (id) => {
+        if (!id.startsWith("bind:") || stopped) return;
+        stopped = true;
+        await stop(app, "stop");
+        release();
+      };
+      await handOff(app);
+      await until("the run has ended", async () => { const runs = await runsOf(app); return stopped && runs.length === 1 && ["cancelled", "failed"].includes(runs[0]!.status); });
+      await Bun.sleep(500);
+      const step = (await app.state()).assignments[STEP]!;
+      expect({ status: step.status, runId: step.runId }).toEqual({ status: "cancelled", runId: (await runsOf(app))[0]!.runId });
+      expect((await status(app)).state).toBe("cancelled");
+    });
+  }, 90_000);
+
   test("two Stops at once both answer, and the run is cancelled once", async () => {
     await withExpertApp(hang, async (app) => {
       const runId = await running(app);

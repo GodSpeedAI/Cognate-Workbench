@@ -73,7 +73,9 @@ const failOnRequest = async (route: ModelConfig, request: ModelRequest) => {
   return collaborationResponder(route, request);
 };
 
-const handOff = (app: ExpertTestApp, stepId: string, message: string) => invoke(app, "expert.converse", {
+const shownBuilder = async (app: ExpertTestApp) => ((await invoke(app, "case.handoff.status", { handoffs: [], agent: { expertId: "builder", workspaceId: app.workspaceId } })) as { agent: { digest: string } }).agent.digest;
+const handOff = async (app: ExpertTestApp, stepId: string, message: string) => invoke(app, "expert.converse", {
+  expectedDefinition: await shownBuilder(app),
   id: `assign:case-1:${stepId}`, requestId: `assign:case-1:${stepId}`, expertId: "builder", workspaceId: app.workspaceId, message,
   origin: { caseTitle: "Totals", stepTitle: "Report totals", returnUrl: "http://127.0.0.1:4419/desk" },
 }) as Promise<{ assignmentId: string }>;
@@ -131,6 +133,8 @@ describe("one execution per case step", () => {
         id: `assign:case-1:${stepId}`, requestId: `assign:case-1:${stepId}`, expertId: "builder", workspaceId: app.workspaceId, message: "Add it.", expectedDefinition,
       });
       const before = await shown();
+      // Another product's request says what the person was shown, or nothing starts.
+      await expect(invoke(app, "expert.converse", { id: "assign:case-1:unsaid", requestId: "assign:case-1:unsaid", expertId: "builder", workspaceId: app.workspaceId, message: "Add it.", origin: { caseTitle: "Totals", stepTitle: "Report" } })).rejects.toThrow(/must say which agent definition/);
       // The person looked; then the Expert was rewritten under the same id and model.
       const builder = (await app.state()).experts.builder!;
       await invoke(app, "expert.save", { expertId: "builder", name: builder.name, specialization: builder.definition.specialization, instructions: "Do something else entirely.", route: builder.definition.route, tools: builder.definition.tools });

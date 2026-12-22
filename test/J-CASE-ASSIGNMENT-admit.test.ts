@@ -411,9 +411,9 @@ describe("#226 delegate-first run.started fold: upgrades the admitted row, hando
       // Handoff-shaped start with no prior admitted row: creates its row exactly as before.
       handOffStarted("s-hand", "assign-c", "run-hand-1"),
     ];
-    const expected = [
-      { key: "local/s-fold", value: { sessionId: "s-fold", assignmentId: "assign-a", runId: "run-fold-1" } },
-      { key: "local/s-fold2", value: { sessionId: "s-fold2", assignmentId: "assign-b", runId: "run-fold-2" } },
+    const expected: { key: string; value: Json }[] = [
+      { key: "local/s-fold", value: { sessionId: "s-fold", assignmentId: "assign-a", runId: "run-fold-1", workspaceId: "w1" } },
+      { key: "local/s-fold2", value: { sessionId: "s-fold2", assignmentId: "assign-b", runId: "run-fold-2", workspaceId: "w1" } },
       { key: "local/s-hand", value: { sessionId: "s-hand", assignmentId: "assign-c", runId: "run-hand-1" } },
     ];
 
@@ -480,10 +480,10 @@ describe("#226 WB L2: delegate-first end-to-end over the real server", () => {
         // Before establishment the delegate-first start fails closed: no admitted turn state.
         await expect(remote.startRun(DELEGATE_CALLER, { agent: "agent.coding", input: {} as Json, idempotencyKey: "226-pre-admit", assignmentRef: REF })).rejects.toThrow(/assignment admission denied/);
 
-        // The delegate's run uses the current default model: admission and the start refuse one the person was not shown.
+        // Admission refuses an agent the person was not shown, and freezes the model for the run.
         const chosen = (await app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "model-config" })).rows.find((r) => r.key.endsWith("current"))!.value as unknown as { providerId: string; baseURL: string; protocol: string; model: string };
         const expectedRoute = { providerId: chosen.providerId, baseURL: chosen.baseURL, model: chosen.model };
-        const { agent } = (await inv(operatorClient, "case.handoff.status", { handoffs: [], agent: { sessionId } })) as unknown as { agent: { digest: string; model: typeof expectedRoute } };
+        const { agent } = (await inv(operatorClient, "case.handoff.status", { handoffs: [], agent: { sessionId, delegateId: "delegate-1", taskId } })) as unknown as { agent: { digest: string; model: typeof expectedRoute } };
         expect(agent.model).toEqual(expectedRoute);
         await expect(inv(delegateClient, "session.caseAssignment.admit", { assignmentRef: REF, sessionId, taskId, expectedDefinition: "shown-before-a-change" }))
           .rejects.toThrow(/not the one you were shown/);
@@ -505,9 +505,6 @@ describe("#226 WB L2: delegate-first end-to-end over the real server", () => {
         await expect(inv(otherClient, "session.caseAssignment.admit", { assignmentRef: REF, sessionId: unknownSession })).rejects.toThrow();
         expect((await app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "session-assignment-bindings" })).rows.map((r) => r.value)).toEqual(rowsBefore);
 
-        await inv(operatorClient, "model.configure", { ...chosen, model: "changed-after" });
-        await expect(remote.startRun(DELEGATE_CALLER, { agent: "agent.coding", input: {} as Json, idempotencyKey: "226-changed", assignmentRef: REF })).rejects.toThrow(/admission denied/);
-        await inv(operatorClient, "model.configure", chosen);
         const { runId } = await remote.startRun(DELEGATE_CALLER, { agent: "agent.coding", input: {} as Json, idempotencyKey: "226-admit-e2e-1", assignmentRef: REF });
         const run = await waitUntil(`assigned run ${runId} to settle`, async () => {
           const current = await app.runtime.service.getRun(LOCAL_OPERATOR, { runId });
@@ -548,6 +545,80 @@ describe("#226 WB L2: delegate-first end-to-end over the real server", () => {
         expect(replay.runId).toBe(runId);
       } finally {
         await aimock.stop();
+      }
+    });
+  }, 120_000);
+});
+
+/** An OpenAI-compatible endpoint that counts what it is sent. It can fail its first request, which the run retries. */
+function countingModel(afterFailing?: () => void) {
+  const got: unknown[] = [];
+  const server = Bun.serve({ port: 0, async fetch(request) {
+    got.push(await request.json().catch(() => null));
+    if (afterFailing && got.length === 1) { afterFailing(); return Response.json({ error: { message: "try again" } }, { status: 503 }); }
+    return Response.json({ id: "r", object: "chat.completion", created: 0, model: "counted", choices: [{ index: 0, message: { role: "assistant", content: "Done." }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } });
+  } });
+  return { got, baseURL: `http://127.0.0.1:${server.port}/v1`, stop: () => void server.stop(true) };
+}
+
+describe("what was admitted is what runs", () => {
+  test("a session given another task, and another provider made current mid-run, change nothing for the admitted run", async () => {
+    await withTempHome(async (home) => {
+      const aimock = await bootAimock();
+      const app = await startServer({ executionPosture: "uncontained-local", port: 0, home, seaAssignmentAdmission: fakeAdmission() });
+      apps.push(app);
+      let switchProvider = () => {};
+      const backoff = process.env.MODEL_RETRY_BACKOFF_MS;
+      process.env.MODEL_RETRY_BACKOFF_MS = "3000";
+      // Made current while the run waits to try its failed request again.
+      const admittedModel = countingModel(() => switchProvider());
+      const otherModel = countingModel();
+      try {
+        const operatorClient = createClient({ service: createRemoteRuntimeService(connectTransport(app.url), () => app.operatorSessionToken), caller: LOCAL_OPERATOR });
+        const { workspaceId } = await seed(operatorClient, home, aimock.port);
+        const current = (await app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "model-config" })).rows.find((r) => r.key.endsWith("current"))!.value as unknown as { providerId: string; protocol: string; model: string };
+        const route = { providerId: current.providerId, protocol: current.protocol, model: current.model };
+        await inv(operatorClient, "model.configure", { ...route, baseURL: admittedModel.baseURL });
+        let switched: Promise<unknown> | undefined;
+        switchProvider = () => { switched = inv(operatorClient, "model.configure", { ...route, baseURL: otherModel.baseURL }).catch((error) => error); };
+        const governedTask = async (title: string) => {
+          const taskId = await createTask(app, operatorClient, workspaceId, title, { acceptance: ACCEPTANCE });
+          await inv(operatorClient, "task.criterion.approve", { taskId, requirementSource: "issue:test#frozen", instrument: { identity: "instrument:json-check", revision: "rev-1", executable: "bun", controlledInputs: ["test"], materialUnderTest: { identity: "material:config", revision: "rev-1" } } });
+          await waitUntil("criterion approved", async () => ((await wbRows(app)).get(`task/${taskId}`) as { approvedCriterion?: { criterionId?: string } } | undefined)?.approvedCriterion?.criterionId || undefined);
+          return taskId;
+        };
+        const confirmed = await governedTask("The task that was confirmed");
+        const later = await governedTask("Another task");
+        const { sessionId } = (await inv(operatorClient, "session.create", { workspaceId, requestId: randomUUID() })) as unknown as { sessionId: string };
+        await waitUntil("session row folded", async () => ((await app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "sessions" })).rows.some((r) => r.key === sessionId) || undefined));
+        const bind = async (taskId: string) => {
+          await inv(operatorClient, "session.task.bind", { sessionId, taskId });
+          await waitUntil("session bound", async () => ((await app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "session-task-bindings" })).rows.some((r) => (r.value as { sessionId?: string; taskId?: string }).sessionId === sessionId && (r.value as { taskId?: string }).taskId === taskId) || undefined));
+        };
+        await bind(confirmed);
+        const issued = (await inv(operatorClient, "identity.session.issue", { tenant: "local", actorId: "delegate-1", kind: "agent", cause: "frozen test" })) as unknown as { token: string };
+        const remote = createRemoteRuntimeService(connectTransport(app.url), () => issued.token);
+        const delegateClient = createClient({ service: remote, caller: DELEGATE_CALLER });
+
+        // Another product's request without what the person was shown admits nothing.
+        const origin = { caseTitle: "Case", stepTitle: "Step" };
+        await expect(inv(delegateClient, "session.caseAssignment.admit", { assignmentRef: REF, sessionId, taskId: confirmed, origin })).rejects.toThrow(/must say which agent definition/);
+        const { agent } = (await inv(operatorClient, "case.handoff.status", { handoffs: [], agent: { sessionId, delegateId: "delegate-1", taskId: confirmed } })) as unknown as { agent: { digest: string } };
+        await inv(delegateClient, "session.caseAssignment.admit", { assignmentRef: REF, sessionId, taskId: confirmed, origin, expectedDefinition: agent.digest });
+        await bind(later);
+
+        const { runId } = await remote.startRun(DELEGATE_CALLER, { agent: "agent.coding", input: {} as Json, idempotencyKey: "frozen-1", assignmentRef: REF });
+        const run = await waitUntil("the run settles", async () => {
+          const now = await app.runtime.service.getRun(LOCAL_OPERATOR, { runId });
+          return now.status === "running" ? undefined : now;
+        }, 60_000);
+        await switched;
+        expect({ status: run.status, task: (run.input as { taskId?: string }).taskId, admitted: admittedModel.got.length, other: otherModel.got.length })
+          .toEqual({ status: "completed", task: confirmed, admitted: 2, other: 0 });
+      } finally {
+        admittedModel.stop(); otherModel.stop();
+        if (backoff === undefined) delete process.env.MODEL_RETRY_BACKOFF_MS; else process.env.MODEL_RETRY_BACKOFF_MS = backoff;
+        await aimock.stop?.();
       }
     });
   }, 120_000);

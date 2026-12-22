@@ -78,7 +78,7 @@ export function expertModelGenerateComponent(options: ExpertModelGenerateOptions
         const caller: Caller = { actor: ctx.actor, tenant: ctx.tenant ?? "local" };
         const service = options.getService();
         const run = await service.getRun(caller, { runId: ctx.runId });
-        if (run.agent !== "agent.expert") {
+        if (run.agent !== "agent.expert" && run.agent !== "agent.coding") {
           throw new Error("expert.model.generate: only a registered Expert run may select an Expert route");
         }
         // Assignment ownership and the frozen route live in ExpertsService's durable registry,
@@ -137,7 +137,7 @@ export function expertModelGenerateComponent(options: ExpertModelGenerateOptions
           const prices: BillingPrices | null = budget?.prices ?? null;
           reservation = await reserveModelCall(service, caller, {
             id: reservationId, kind: "expert-model", runId: expertRunId, assignmentId, attempt,
-            sessionId: null, model: input.route.model,
+            sessionId: (run.input as { sessionId?: string }).sessionId ?? null, model: input.route.model,
             inputTokens, reservedOutputTokens, prices,
           }, await readSpendingCeilings(service, caller));
         };

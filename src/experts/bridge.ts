@@ -63,24 +63,13 @@ export class ExpertCompletionBridge {
           continue;
         }
         startedThisPass.set(groupKey,(startedThisPass.get(groupKey) ?? 0)+1);
-        const bound=await this.experts.mutate(this.tenant,`bind:${a.id}:${a.attempt}`,{runId:run.runId},s=>{
-          const current=s.assignments[a.id]!;
-          // Stopped or replaced while the run was starting: that run must not be left going.
-          if(current.attempt!==a.attempt)return {stop:true};
-          if(current.status==="cancelled"){current.runId ??=run.runId;return {stop:true};}
-          if(!isUnfinished(current))return {ok:true};
-          if(current.runId && current.runId!==run.runId)throw new Error("Assignment run identity conflict");
-          current.runId=run.runId;current.status="running";
-          current.execution.context=this.experts.context(s,s.experts[current.expertId]!,s.conversations[current.conversationId]!,s.assignments[current.reviews ?? ""]);
-          for(const mid of s.conversations[current.conversationId]!.messageIds){const m=s.messages[mid]!;if(m.recipientId===current.expertId && m.delivery==="queued" && !m.targetAssignmentId){m.targetAssignmentId=current.id;m.targetRunId=run.runId;m.inboxStatus="incorporated";m.delivery="delivered";m.incorporatedAtBoundary="assignment-start";}}
-          return {ok:true};
-        });
-        if("stop" in bound){await stopAssignmentRun(service,caller,{id:a.id,attempt:a.attempt,runId:run.runId});continue;}
+        // Stopped or replaced while the run was starting: that run must not be left going.
+        if(!await this.experts.bindRun(this.tenant,a.id,a.attempt,run.runId)){await stopAssignmentRun(service,caller,{id:a.id,attempt:a.attempt,runId:run.runId});continue;}
         a.runId=run.runId;a.status="running";
       }
       if(!a.runId || !isUnfinished(a))continue;
       const run=await service.getRun(caller,{runId:a.runId});
-      if(run.status==="waiting" && a.status!=="waiting")await this.experts.mutate(this.tenant,`waiting:${a.id}:${a.attempt}:${run.waitingOn.join(",")}`,{runId:run.runId},s=>{if(isUnfinished(s.assignments[a.id]!))s.assignments[a.id]!.status="waiting";return {ok:true};});
+      if(run.status==="waiting" && a.status!=="waiting")await this.experts.mutate(this.tenant,`waiting:${a.id}:${a.attempt}:${run.waitingOn.join(",")}`,{runId:run.runId},s=>{if(s.assignments[a.id]!.attempt===a.attempt && isUnfinished(s.assignments[a.id]!))s.assignments[a.id]!.status="waiting";return {ok:true};});
       if(!["completed","failed","cancelled"].includes(run.status))continue;
       const result=run.output as {output?:{text?:string};receipt?:string}|null;
       const observedFailures:string[]=[];

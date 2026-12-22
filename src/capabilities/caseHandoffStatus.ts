@@ -5,7 +5,7 @@ import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RunView, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { readArrival } from "../assignments/handoffArrival.ts";
 import { accessOf, currentDefinition, delegateDefinition, frozenDefinition, type ShownDefinition, type ShownModel } from "../experts/definition.ts";
-import { expectedRouteOf } from "../assignments/expectedRoute.ts";
+import { currentRouteOf } from "../assignments/frozenRoute.ts";
 import { deriveHandoff, plainReason, type HandoffFacts, type HandoffState } from "../assignments/handoffState.ts";
 import { bookedCostUsd, readBillingState, type BillingReservation } from "../experts/billing.ts";
 import type { ExpertState } from "../experts/types.ts";
@@ -56,26 +56,29 @@ export const handoffLink = (caseId: string, planItemId: string): string =>
   `#handoffs/${encodeURIComponent(caseId)}/${encodeURIComponent(planItemId)}`;
 
 /** Who would take a new hand-off: an Expert in a folder, or the person's delegate in its session's folder. */
-export type AgentRef = { readonly expertId: string; readonly workspaceId: string } | { readonly sessionId: string };
+export type AgentRef = { readonly expertId: string; readonly workspaceId: string } | { readonly sessionId: string; readonly delegateId: string; readonly taskId?: string };
 
 function agentRef(raw: unknown): AgentRef | undefined {
-  const agent = (raw as { readonly agent?: unknown } | null)?.agent as { expertId?: unknown; workspaceId?: unknown; sessionId?: unknown } | null | undefined;
+  const agent = (raw as { readonly agent?: unknown } | null)?.agent as { expertId?: unknown; workspaceId?: unknown; sessionId?: unknown; delegateId?: unknown; taskId?: unknown } | null | undefined;
   if (agent === undefined || agent === null) return undefined;
   const id = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= ID_LIMIT;
-  if (id(agent.sessionId)) return { sessionId: agent.sessionId };
+  if (id(agent.sessionId) && id(agent.delegateId)) return { sessionId: agent.sessionId, delegateId: agent.delegateId, ...(id(agent.taskId) ? { taskId: agent.taskId } : {}) };
   if (id(agent.expertId) && id(agent.workspaceId)) return { expertId: agent.expertId, workspaceId: agent.workspaceId };
-  throw new Error(`${HANDOFF_STATUS_CAPABILITY}: agent must be { expertId, workspaceId } or { sessionId }`);
+  throw new Error(`${HANDOFF_STATUS_CAPABILITY}: agent must be { expertId, workspaceId } or { sessionId, delegateId, taskId? }`);
 }
 
 /** Undefined when Workbench cannot say what would run. */
 export async function agentDefinition(options: CaseHandoffStatusOptions, tenant: string, wanted: AgentRef): Promise<ShownDefinition | undefined> {
   const service = options.getService();
   const rowsOf = async (name: string) => (await service.readProjection({ ...options.systemCaller, tenant }, { name })).rows;
-  const fallback = async (): Promise<ShownModel | undefined> => expectedRouteOf((await rowsOf("model-config")).find((row) => row.key.endsWith("current"))?.value);
+  const fallback = async (): Promise<ShownModel | undefined> => currentRouteOf(await rowsOf("model-config"));
   if ("sessionId" in wanted) {
     const workspaceId = ((await rowsOf("sessions")).find((row) => row.key === wanted.sessionId || row.key.endsWith(`/${wanted.sessionId}`))?.value as { readonly workspaceId?: string } | undefined)?.workspaceId;
     const model = await fallback();
-    return workspaceId && model ? delegateDefinition(model, workspaceId) : undefined;
+    const held = ((await rowsOf("session-task-bindings")).map((row) => row.value as { readonly sessionId?: string; readonly workspaceId?: string; readonly taskId?: string | null })
+      .find((v) => v?.sessionId === wanted.sessionId && v.workspaceId === workspaceId))?.taskId;
+    const taskId = wanted.taskId ?? (typeof held === "string" && held ? held : undefined);
+    return workspaceId && model ? delegateDefinition({ delegateId: wanted.delegateId, sessionId: wanted.sessionId, workspaceId, model, taskId }) : undefined;
   }
   const expert = (await options.getExperts(tenant)).experts[wanted.expertId];
   const model = expert?.definition.route ?? await fallback();

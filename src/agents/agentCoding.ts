@@ -10,6 +10,7 @@ import type { ModelMessage, ModelResponse, ToolCall, ToolDefinition } from "@god
 import type { Json } from "@godspeedai/cognate-events";
 import { InvocationFailedError, type AgentDefinition, type RunContext } from "@godspeedai/cognate-runtime-api";
 import type { ModelConfig } from "../components/providerRegistry.ts";
+import { MAX_TOOL_STEPS } from "../experts/definition.ts";
 import { approvalDeniedToolResult, approvalGate } from "../domain/approvalGate.ts";
 import {
   EXIT_PLAN_MODE_NOT_IN_PLAN_MODE,
@@ -74,6 +75,9 @@ export interface AgentCodingInput {
   /** Workbench: the task this turn serves. Scopes the authority plane (`authority.check`) and
    *  attributes usage; absent keeps the app-wide protected-evidence rules only. */
   readonly taskId?: string;
+  /** A delegate's step: the assignment it was admitted under, and the route frozen then. Every model request uses it. */
+  readonly assignmentId?: string;
+  readonly route?: ModelConfig;
   /** Trusted wrapper-supplied snapshot for standalone Experts and Team assignments. */
   readonly expertExecution?: {
     readonly expertId: string;
@@ -103,7 +107,6 @@ interface AuthorityVerdict {
   readonly taskId?: string;
 }
 
-const MAX_TOOL_STEPS = 20;
 
 // T11 (J-H-provider-error / J-H-cancellation): 1 initial attempt + 5 retries, matching the
 // reference's "automatic retry budget of 5 attempts" (reference-behavior-matrix.md §8). Backoff is
@@ -181,6 +184,7 @@ async function invokeModelGenerate(
   expertExecution?: AgentCodingInput["expertExecution"],
   /** Capability-runtime instruction sections + discovery (§3.2), composed at run start. */
   harnessInstructions?: string,
+  frozenRoute?: ModelConfig,
 ): Promise<ModelResponse> {
   for (let attempt = 1; attempt <= MAX_MODEL_RETRIES + 1; attempt++) {
     try {
@@ -192,8 +196,9 @@ async function invokeModelGenerate(
         tools,
         ...(expertExecution ? { instructions: [expertExecution.instructions, harnessInstructions].filter((part): part is string => Boolean(part)).join("\n\n") } : {}),
       };
-      const capability = expertExecution ? "expert.model.generate" : "model.generate";
-      const input = expertExecution ? { route: expertExecution.route, request } : request;
+      const route = expertExecution?.route ?? frozenRoute;
+      const capability = route ? "expert.model.generate" : "model.generate";
+      const input = route ? { route, request } : request;
       return (await ctx.invoke(capability, input as unknown as Json)) as unknown as ModelResponse;
     } catch (error) {
       // A cancelled run must stop retrying immediately, not spend its remaining backoff/attempts —
@@ -516,7 +521,7 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
   id: AGENT_CODING,
   version: "1.0.0",
   async run(input, ctx) {
-    const { sessionId, workspaceId, message, mode, preset, caseId, taskId, expertExecution } = input as unknown as AgentCodingInput;
+    const { sessionId, workspaceId, message, mode, preset, caseId, taskId, expertExecution, route: frozenRoute } = input as unknown as AgentCodingInput;
     // Usage pass U4 (§15): the preset scopes this turn's tool catalog; an absent preset (direct API
     // runs) keeps the full TOOL_DEFS list.
     // Capability runtime (§3.2): every run source resolves its harness configuration at run start
@@ -690,7 +695,7 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
       if (step > 0) await drainSteering();
       if (step > 0 && resolvedHarness) await refreshDiscovery();
       await consumeExpertInbox(`before-decision:${step}`);
-      const response = await invokeModelGenerate(ctx, step, messages, turnTools, expertExecution, resolvedHarness?.instructions || undefined);
+      const response = await invokeModelGenerate(ctx, step, messages, turnTools, expertExecution, resolvedHarness?.instructions || undefined, frozenRoute);
       if (response.usage) {
         await ctx.emit("workbench.usage.recorded", {
           sessionId,

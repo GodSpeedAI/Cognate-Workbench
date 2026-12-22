@@ -2,7 +2,9 @@ import { serveNotebooks } from "@godspeedai/cognate-ui-astryx/notebooks";
 // Single Bun process: runtime + Connect RuntimeService + bundled React UI + CSS.
 // See docs/explanation/why-single-bun-process.md for why this is a hand-composed
 // `createRuntime` rather than `createHarness`.
-import { DELEGATE_MODEL_CHANGED, expectedRouteOf, sameAsCurrent, type ExpectedRoute } from "./assignments/expectedRoute.ts";
+import { fingerprint } from "./experts/state.ts";
+import type { SessionAssignmentBindingRow } from "./projections/sessionAssignmentBindings.ts";
+import type { FrozenRoute } from "./assignments/frozenRoute.ts";
 import { FONT_CSS, FONT_FILES } from "./ui/fonts.ts";
 import { bundleBrowser } from "./ui/bundle.ts";
 import { createHash, randomUUID } from "node:crypto";
@@ -220,29 +222,14 @@ async function admittedCodingTurn(
   readers: CriterionBindingReaders,
   caller: Caller,
   assignmentId: string,
-): Promise<{ readonly sessionId: string; readonly workspaceId: string; readonly taskId?: string; readonly expectedRoute?: ExpectedRoute } | undefined> {
-  const rowsOf = async (name: string): Promise<readonly { readonly key: string; readonly value: unknown }[]> => {
-    try { return await readers.readProjection(caller, name); } catch { return []; }
-  };
-  const text = (value: unknown): value is string => typeof value === "string" && value.length > 0;
-  const assignmentRows = await rowsOf("session-assignment-bindings");
-  const sessionIds = new Set<string>();
-  for (const row of assignmentRows) {
-    const value = row.value as { readonly sessionId?: unknown; readonly assignmentId?: unknown } | null;
-    if (value?.assignmentId === assignmentId && text(value.sessionId)) sessionIds.add(value.sessionId);
-  }
-  if (sessionIds.size !== 1) return undefined;
-  const [sessionId] = [...sessionIds];
-  const sessionRows = await rowsOf("sessions");
-  const sessionRow = sessionRows.find((r) => r.key.slice(r.key.indexOf("/") + 1) === sessionId)?.value as { readonly workspaceId?: unknown } | undefined;
-  const taskRows = await rowsOf("session-task-bindings");
-  const taskRow = taskRows.map((r) => r.value as { readonly sessionId?: unknown; readonly workspaceId?: unknown; readonly taskId?: unknown } | null)
-    .find((v) => v?.sessionId === sessionId);
-  const workspaceId = text(sessionRow?.workspaceId) ? sessionRow.workspaceId : text(taskRow?.workspaceId) ? taskRow.workspaceId : undefined;
-  if (!workspaceId) return undefined;
-  const expectedRoute = expectedRouteOf(assignmentRows.map((r) => r.value as { readonly sessionId?: unknown; readonly expectedRoute?: unknown } | null)
-    .find((v) => v?.sessionId === sessionId)?.expectedRoute);
-  return { sessionId: sessionId!, workspaceId, ...(text(taskRow?.taskId) ? { taskId: taskRow.taskId } : {}), ...(expectedRoute ? { expectedRoute } : {}) };
+): Promise<{ readonly sessionId: string; readonly workspaceId: string; readonly taskId?: string; readonly route: FrozenRoute } | "unfrozen" | undefined> {
+  let rows: readonly { readonly value: unknown }[];
+  try { rows = await readers.readProjection(caller, "session-assignment-bindings"); } catch { return undefined; }
+  const bound = rows.map((row) => row.value as Partial<SessionAssignmentBindingRow> | null).filter((v): v is SessionAssignmentBindingRow => v?.assignmentId === assignmentId && typeof v.sessionId === "string" && v.sessionId.length > 0);
+  if (new Set(bound.map((row) => row.sessionId)).size !== 1) return undefined;
+  const [row] = bound;
+  if (!row!.workspaceId || !row!.route) return "unfrozen";
+  return { sessionId: row!.sessionId, workspaceId: row!.workspaceId, ...(row!.taskId ? { taskId: row!.taskId } : {}), route: row!.route };
 }
 
 /** WP-23 production seam (#120, PR #70): adapt a SEA provider's `{brief}` input into the turn the
@@ -262,17 +249,17 @@ export function withWorkbenchTurnInput(inner: AssignmentAdmission, readers: Crit
       const resolved = await inner.lookup(caller, ref);
       if (!resolved || resolved.agent !== AGENT_CODING) return resolved;
       const input = resolved.input as { readonly sessionId?: unknown; readonly workspaceId?: unknown; readonly message?: unknown } | null;
-      if (typeof input?.sessionId === "string" && input.sessionId.length > 0
+      const complete = typeof input?.sessionId === "string" && input.sessionId.length > 0
         && typeof input?.workspaceId === "string" && input.workspaceId.length > 0
-        && typeof input?.message === "string" && input.message.trim().length > 0) return resolved;
-      const instruction = resolved.assignment.brief.instruction;
-      if (!instruction?.trim()) return undefined;
+        && typeof input?.message === "string" && input.message.trim().length > 0;
       const turn = await admittedCodingTurn(readers, caller, ref.assignmentId);
-      if (!turn) return undefined;
-      if (turn.expectedRoute && !sameAsCurrent(turn.expectedRoute, await readers.readProjection(caller, "model-config"))) {
-        throw new ServiceError("failed_precondition", DELEGATE_MODEL_CHANGED);
-      }
-      return { ...resolved, input: { sessionId: turn.sessionId, workspaceId: turn.workspaceId, message: instruction, ...(turn.taskId ? { taskId: turn.taskId } : {}) } as unknown as typeof resolved.input };
+      // Never admitted here: a provider's own complete turn is all there is.
+      if (complete && turn === undefined) return resolved;
+      const message = complete ? input.message as string : resolved.assignment.brief.instruction;
+      if (!message?.trim() || !turn) return undefined;
+      if (turn === "unfrozen") throw new ServiceError("failed_precondition", "this step was admitted without a frozen workspace and model, so it cannot start. Configure a model and hand it off again.");
+      // Only what was frozen at admission: never the session's task or the provider as they are now.
+      return { ...resolved, input: { sessionId: turn.sessionId, workspaceId: turn.workspaceId, message, ...(turn.taskId ? { taskId: turn.taskId } : {}), assignmentId: ref.assignmentId, route: turn.route } as unknown as typeof resolved.input };
     },
   };
 }
@@ -1674,7 +1661,16 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
         base: createRlmComponent({ registry: rlmRegistry, getService, getStore: () => getRuntime().store, getStartChild: () => getRuntime().startRlmChild, getAdmitAndStart: () => getRuntime().admitAndStartRlmChild, semanticRef: rlmRefs["rlm.invoke"] }),
         registry: rlmRegistry, containedPort: rlmSpawnPort !== undefined, ...(rlmGuard ? { onAdmit: rlmGuard.admit } : {}), getExperts: () => experts, operator: LOCAL_OPERATOR.actor, operatorTenant: LOCAL_OPERATOR.tenant, system: SYSTEM_CALLER.actor,
       }),
-      expertModelGenerateComponent({secrets,getService,authorize:(ctx,route)=>experts.authorizeModel(ctx,route),semanticRef:expertRefs["expert.model.generate"],providerFactory:options.expertProviderFactory}),
+      expertModelGenerateComponent({secrets,getService,authorize:async(ctx,route)=>{
+        const run=await getService().getRun({actor:ctx.actor!,tenant:ctx.tenant ?? "local"},{runId:ctx.runId!});
+        if(run.agent!==AGENT_CODING)return experts.authorizeModel(ctx,route);
+        // A delegate's run names only the route frozen on its own admitted assignment.
+        const input=run.input as {readonly assignmentId?:string;readonly sessionId?:string};
+        const admitted=(await getService().readProjection(SYSTEM_CALLER,{name:"session-assignment-bindings"})).rows.map(row=>row.value as unknown as SessionAssignmentBindingRow)
+          .find(row=>row.assignmentId===input.assignmentId && row.sessionId===input.sessionId);
+        if(!admitted?.route || fingerprint(admitted.route)!==fingerprint(route))throw new Error("The model route is not the one frozen when this step was admitted");
+        return undefined;
+      },semanticRef:expertRefs["expert.model.generate"],providerFactory:options.expertProviderFactory}),
       expertEffectComponent({getRuntime:()=>runtime,getExperts:()=>experts,semanticRef:expertRefs["expert.tool.invoke"],resolveSemanticRef:expertRefs["expert.effect.resolve"]}),
       ambiguousStepComponent({ getService, semanticRef: ambiguousRefs["run.invocation.reconcile"] }),
       governanceComponent({ authority: externalAuthority, pollApprovals: () => pollApprovals?.() ?? Promise.resolve(0), semanticRefs: governanceRefs }),

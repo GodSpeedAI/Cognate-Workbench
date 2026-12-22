@@ -25,8 +25,8 @@
 // delegate == caller); the local operator may admit for a delegate principal. No `HandoffSource`
 // is involved: that deferral stands. Establishment creates no session and no task binding —
 // those stay the operator's existing acts, exactly as for a hand-off.
-import { expectedRouteOf } from "../assignments/expectedRoute.ts";
-import { DEFINITION_CHANGED, delegateDefinition } from "../experts/definition.ts";
+import { currentRouteOf } from "../assignments/frozenRoute.ts";
+import { DEFINITION_CHANGED, DEFINITION_REQUIRED, delegateDefinition } from "../experts/definition.ts";
 import { caseStepOf, stepTakenBy, STEP_ALREADY_STARTED } from "../assignments/caseStep.ts";
 import { handoffOrigin } from "../assignments/handoffOrigin.ts";
 import type { Component, HandlerContext, SemanticRef } from "@godspeedai/cognate-kernel-api";
@@ -298,12 +298,18 @@ export function sessionCaseAssignmentComponent(options: {
           const existing = admitted.find((r) => r.sessionId === sessionId && r.assignmentId === ref.assignmentId);
           if (existing) return result(true, existing.runId ?? null);
           await stepIsFree(ctx.tenant, ref.assignmentId, admitted.map((r) => r.assignmentId!));
-          // What the person was shown is checked here, inside the mutex that admits. The model is kept for the start,
-          // which refuses when the default has moved by then.
-          let expectedRoute: ReturnType<typeof expectedRouteOf>;
-          if (input.expectedDefinition !== undefined) {
-            expectedRoute = expectedRouteOf((await service.readProjection(options.systemCaller, { name: "model-config" })).rows.find((row) => row.key.endsWith("current"))?.value);
-            if (!expectedRoute || delegateDefinition(expectedRoute, workspaceId).digest !== input.expectedDefinition) throw new Error(DEFINITION_CHANGED);
+          // Everything the run will use is decided here, inside the mutex that admits, and written on the binding:
+          // the workspace, the task (named, or the one the session holds now) and the model route.
+          // A host with no model configured admits nothing that could run: the start says so.
+          const route = currentRouteOf((await service.readProjection(options.systemCaller, { name: "model-config" }).catch(() => ({ rows: [] }))).rows);
+          const heldTask = ((await service.readProjection(options.systemCaller, { name: "session-task-bindings" })).rows
+            .map((r) => r.value as { readonly sessionId?: string; readonly workspaceId?: string; readonly taskId?: string | null })
+            .find((v) => v?.sessionId === sessionId && v.workspaceId === workspaceId))?.taskId;
+          const frozenTask = taskId ?? (typeof heldTask === "string" && heldTask ? heldTask : undefined);
+          if (origin && input.expectedDefinition === undefined) throw new Error(DEFINITION_REQUIRED);
+          if (input.expectedDefinition !== undefined
+            && (!route || delegateDefinition({ delegateId, sessionId, workspaceId, model: route, taskId: frozenTask }).digest !== input.expectedDefinition)) {
+            throw new Error(DEFINITION_CHANGED);
           }
 
           // Establish through the recording seam (`session.recorded`), deterministically keyed so
@@ -316,7 +322,7 @@ export function sessionCaseAssignmentComponent(options: {
             agent: AGENT_CONFIG,
             input: {
               kind: "session.recorded",
-              events: [{ type: "session.assignment.bound", payload: { sessionId, assignmentId: ref.assignmentId, workspaceId, ...(taskId ? { taskId } : {}), ...(expectedRoute ? { expectedRoute: { ...expectedRoute } } : {}), admittedBy: ctx.actor.id, ...(origin ? { origin } : {}) } }],
+              events: [{ type: "session.assignment.bound", payload: { sessionId, assignmentId: ref.assignmentId, workspaceId, ...(frozenTask ? { taskId: frozenTask } : {}), ...(route ? { route: { ...route } } : {}), admittedBy: ctx.actor.id, ...(origin ? { origin } : {}) } }],
             } as unknown as Json,
             idempotencyKey: `session-assignment-admit:${ref.assignmentId}:${sessionId}`,
             correlationId: `session:${sessionId}`,
