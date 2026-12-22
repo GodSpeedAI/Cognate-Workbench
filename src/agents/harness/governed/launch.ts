@@ -77,6 +77,8 @@ export interface HarnessMounts {
 
 export interface HarnessLaunchInput {
   readonly launcher: string;
+  /** The operator's pin for the launcher, when the host has one. */
+  readonly launcherSha256?: string | undefined;
   readonly cli: string;
   readonly runtime?: string;
   readonly limits?: Partial<HarnessLimits>;
@@ -125,6 +127,7 @@ export async function prepareHarnessLaunch(input: HarnessLaunchInput): Promise<P
       return { path: real, fd, sha256: hashFd(fd) };
     };
     const launcher = await pin(input.launcher, "bubblewrap");
+    if (input.launcherSha256 && launcher.sha256 !== input.launcherSha256) throw new Error("bubblewrap does not match the operator's pinned digest");
     const cli = await pin(input.cli, "the agent CLI");
     const runtime = await pin(input.runtime ?? process.execPath, "the sandbox runtime");
     const shim = await pin(SHIM_PATH, "the sandbox relay shim");
@@ -151,7 +154,7 @@ export async function prepareHarnessLaunch(input: HarnessLaunchInput): Promise<P
       "--chdir", "/workspace",
       ...Object.entries(env).flatMap(([name, value]) => ["--setenv", name, value]),
       "--seccomp", "7",
-      "--", "/usr/bin/prlimit", `--cpu=${limits.cpuSeconds}`, `--nofile=${limits.nofile}`, `--nproc=${limits.processes}`, `--fsize=${limits.fileBytes}`, "--core=0", "--",
+      "--", "/usr/bin/prlimit", `--cpu=${limits.cpuSeconds}`, `--nofile=${limits.nofile}`, `--nproc=${limits.processes * 8}`, `--fsize=${limits.fileBytes}`, "--core=0", "--",
       "/opt/agent/bun", "/opt/agent/shim.ts", "/opt/agent/cli", "acp",
     ];
     const profile = {

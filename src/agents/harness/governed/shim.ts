@@ -64,3 +64,4 @@ Bun.serve({
 
 const child = Bun.spawn(process.argv.slice(2), { stdin: "inherit", stdout: "inherit", stderr: "inherit" });
 process.exit(await child.exited);
+export {};
