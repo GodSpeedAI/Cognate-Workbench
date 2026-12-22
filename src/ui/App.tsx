@@ -5069,22 +5069,17 @@ function AppShell() {
       composing(false);
       // An empty draft (no prompt yet) elsewhere in the list already is "a new session": take the person to it
       // instead of stacking identical untitled rows. (Pressing + while already on one still starts a fresh one.)
-      const bindLastAgent = async (sessionId: string): Promise<void> => {
+      // Answers the agent the session is meant to have, whether or not binding it worked.
+      const bindLastAgent = async (sessionId: string): Promise<string | null | undefined> => {
         // Right after the page opens the installed agents may still be looked up.
         const installed = harnessList.harnesses ?? (await client.invoke("agent.harness.list", {} as never).then((r) => (r as unknown as { harnesses: typeof harnessList.harnesses }).harnesses, () => undefined));
-        if (!installed) return setAgentBindError("The installed agents could not be looked up, so your last agent was not selected. Choose one below, or start another session to try again.");
-        const agent = lastAgentChoice(sessions, harnessBindings, workspaceId, installed);
-        if (!agent.harnessId) return;
-        try {
-          await client.invoke("session.harness.bind", { sessionId, ...agent } as never);
-        } catch (e) {
-          return setAgentBindError(capabilityErrorMessage(e));
+        if (!installed) {
+          setAgentBindError("The installed agents could not be looked up, so your last agent was not selected. Choose one below, or start another session to try again.");
+          return undefined;
         }
-        // A message can be waiting for this session: it must not run before the binding reaches this page.
-        const change = { sessionId, choice: agent, done: Promise.resolve(true) };
-        agentChangeRef.current = change;
-        setAgentChange(change);
-        window.setTimeout(() => setAgentChange((c) => (c === change ? undefined : c)), 1000);
+        const agent = lastAgentChoice(sessions, harnessBindings, workspaceId, installed);
+        if (agent.harnessId) await client.invoke("session.harness.bind", { sessionId, ...agent } as never).catch((e) => setAgentBindError(capabilityErrorMessage(e)));
+        return agent.harnessId;
       };
       // Words typed from here on are meant for the new session.
       const arrive = arriving.begin(textDraftRef.current);
@@ -5093,10 +5088,11 @@ function AppShell() {
       if (emptyDraft) {
         setNewSessionError(undefined);
         try {
-          if (!harnessBindings.has(emptyDraft.id)) await bindLastAgent(emptyDraft.id);
+          const has = harnessBindings.get(emptyDraft.id);
+          const meant = has ? has.harnessId : await bindLastAgent(emptyDraft.id);
           arrive(draftFor(emptyDraft.id));
           await openSession(emptyDraft.id);
-          arrive.opened(emptyDraft.id);
+          arrive.opened({ sessionId: emptyDraft.id, agent: meant });
         } finally {
           arrive();
           arrive.opened();
@@ -5107,7 +5103,7 @@ function AppShell() {
       setNewSessionError(undefined);
       try {
         const result = (await client.invoke("session.create", { workspaceId, requestId: crypto.randomUUID() } as never)) as { sessionId: string };
-        await bindLastAgent(result.sessionId);
+        const meant = await bindLastAgent(result.sessionId);
         // No state may leak from a previous session: transcript, review, trace, plan tab and the
         // explicit focus selection all reset; the task binding is per-session by construction.
         arrive(draftFor(result.sessionId));
@@ -5124,7 +5120,7 @@ function AppShell() {
         setFocusSelection(undefined);
         rememberSession(workspaceId, result.sessionId);
         setComposerFocusToken((token) => token + 1);
-        arrive.opened(result.sessionId);
+        arrive.opened({ sessionId: result.sessionId, agent: meant });
       } catch (e) {
         // Visible, actionable failure (never console-only); the + button retries.
         setNewSessionError(errorText(e));
@@ -5367,7 +5363,7 @@ function AppShell() {
   }, [viewOptionsOpen, chooseWsOpen, wsMenuFor]);
 
   const send = useCallback(
-    async (message: string) => {
+    async (message: string, writtenFor?: string | null) => {
       // J-SESSION-draft / J-RUN-task-attribution: submit into the *session's own* workspace (its
       // durable row), never the asynchronously-updated global "current" pointer, so a workspace
       // switch can never land a turn in the wrong workspace.
@@ -5385,6 +5381,16 @@ function AppShell() {
       // The draft it was written in: this may run late, when the person is in another session.
       const ownDraft = draftFor(activeSessionId ?? `new:${currentWorkspaceId ?? ""}`);
       const putBack = () => ownDraft.set([message, ownDraft.get()].filter(Boolean).join("\n"));
+      // The page may not have heard of a binding made a moment ago: the session's own record says.
+      if (activeSessionId && (writtenFor !== undefined || !harnessBindings.has(activeSessionId))) {
+        try {
+          runHarnessId = ((await client.invoke("session.harness.resolve", { sessionId: activeSessionId })) as unknown as { harnessId: string | null }).harnessId;
+        } catch (e) {
+          putBack(); // never run on an agent other than the session's
+          setAgentBindError(capabilityErrorMessage(e));
+          return;
+        }
+      }
       const changing = agentChangeRef.current;
       if (changing && changing.sessionId === activeSessionId) {
         if (!(await changing.done)) {
@@ -5392,6 +5398,11 @@ function AppShell() {
           return;
         }
         runHarnessId = changing.choice.harnessId;
+      }
+      if (writtenFor !== undefined && runHarnessId !== writtenFor) {
+        putBack();
+        setAgentBindError((earlier) => `Your message was not sent: this session does not have the agent it was written for. Choose an agent, then send it again.${earlier ? ` ${earlier}` : ""}`);
+        return;
       }
       if (!sessionId) {
         // The hero composer's first send creates the conversation's durable identity first
@@ -5539,10 +5550,10 @@ function AppShell() {
   );
   /** Send from the draft of a session still being made: it waits for that session, and goes nowhere else. */
   const sendWhenOpen = useCallback((draft: ReturnType<typeof composerText>, message: string) => {
-    void draft.destination?.then((sessionId) => {
-      // No session came of it: the words go back in the box, unsent.
-      if (sessionId === undefined) return draft.set([message, draft.get()].filter(Boolean).join("\n"));
-      queuedRef.current = enqueue(queuedRef.current, { id: crypto.randomUUID(), text: message, createdAt: Date.now(), sessionId });
+    void draft.destination?.then((to) => {
+      // No session came of it, or which agent it was to have is unknown: back in the box, unsent.
+      if (to?.agent === undefined) return draft.set([message, draft.get()].filter(Boolean).join("\n"));
+      queuedRef.current = enqueue(queuedRef.current, { id: crypto.randomUUID(), text: message, createdAt: Date.now(), sessionId: to.sessionId, agent: to.agent });
       setQueuedMessages(queuedRef.current);
     });
   }, []);
@@ -5584,7 +5595,7 @@ function AppShell() {
     dispatchedForIdleRef.current.add(sessionId);
     queuedRef.current = rest;
     setQueuedMessages(rest);
-    void send(next.text);
+    void send(next.text, next.agent);
     // `queuedMessages.length` is a dependency so text *returned* to the queue by the steering settle
     // effect below is picked up: that can happen while already idle (the run it was steered into has
     // ended), so a status transition alone would never fire again and the text would sit parked with
@@ -5728,7 +5739,8 @@ function AppShell() {
   const textDraftRef = useRef(textDraft);
   textDraftRef.current = textDraft;
   // Bound at the time of sending, so a message that takes a moment to prepare keeps the same destination.
-  const composerSend = textDraft.destination ? (message: string) => sendWhenOpen(textDraft, message) : send;
+  // The composer passes more than the text, which `send` would take for the agent the message was written for.
+  const composerSend = textDraft.destination ? (message: string) => sendWhenOpen(textDraft, message) : (message: string) => void send(message);
   const composerBusySubmit = textDraft.destination ? (message: string) => sendWhenOpen(textDraft, message) : busySubmit;
   const discussSource = (text: string) => {
     textDraft.set([textDraft.get(), text].filter(Boolean).join("\n"));

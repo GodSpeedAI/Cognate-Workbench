@@ -225,7 +225,8 @@ describe("E2E late results", () => {
         expect((await carrying("] bee")).every((row) => row.split("] bee").length === 2)).toBe(true);
         expect(await page.getByText("[[scenario:plain]] bee", { exact: true }).locator("visible=true").count()).toBeGreaterThan(0);
         await sidebar.getByText("[[scenario:plain]] aye").click();
-        await answered();
+        // aye's own words, not an answer left on screen from bee.
+        await page.locator(".messages").getByText("[[scenario:plain]] aye").waitFor();
         expect(await page.locator(".messages").getByText("[[scenario:plain]] bee").count()).toBe(0);
 
         // Where no session comes of it, the words are not sent anywhere.

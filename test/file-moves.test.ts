@@ -9,7 +9,7 @@ import { readInside, walkTree } from "../src/capabilities/workspaceWalk.ts";
 import { newTrashEntry } from "../src/capabilities/workspaceTrash.ts";
 import { replaceIfUnchanged } from "../src/capabilities/fileReplace.ts";
 import { contentVersion } from "../src/capabilities/workspaceFiles.ts";
-import { keepIfSeen, moveWithin, movesFolders, placeExclusive, renameToFresh, systemIo, takeIntoTrash, type MoveIo, type TrashPlace, readBounded, upTo } from "../src/capabilities/fileMoves.ts";
+import { keepIfSeen, moveWithin, movesFolders, placeExclusive, renameFolder, renameToFresh, systemIo, takeIntoTrash, type MoveIo, type TrashPlace, readBounded, upTo } from "../src/capabilities/fileMoves.ts";
 
 async function withFolder(fn: (dir: string) => Promise<void>) {
   const dir = await mkdtemp(join(tmpdir(), "cognate-moves-"));
@@ -27,17 +27,61 @@ const read = (...parts: string[]) => readFile(join(...parts), "utf8");
 const names = async (dir: string) => (await readdir(dir)).sort();
 const failure = (code: string) => () => Promise.reject(Object.assign(new Error(code), { code }));
 /** As on drvfs: the no-replace rename answers EINVAL. */
-const without = (io: Partial<MoveIo> = {}): MoveIo => ({ noReplace: () => 22, exchange: () => 22, link, rename, identify: lstat, ...io });
+const without = (io: Partial<MoveIo> = {}): MoveIo => ({ noReplace: () => 22, exchange: () => 22, link, rename, renamesFolders: true, identify: lstat, ...io });
 
 describe("moving without a no-replace rename", () => {
-  test("moves a file, leaving nothing behind, and refuses a folder", async () => {
+  test("moves a file and a folder, leaving nothing behind", async () => {
     await withFolder(async (dir) => {
       await placeExclusive(join(dir, "a.txt"), join(dir, "b.txt"), without());
-      await expect(placeExclusive(join(dir, "folder"), join(dir, "moved"), without())).rejects.toThrow(/folders on this drive cannot be renamed/);
-      expect(await names(dir)).toEqual(["b.txt", "folder"]);
-      expect(await movesFolders(dir, without())).toBe(false);
-      expect(await names(dir)).toEqual(["b.txt", "folder"]);
-      expect(await read(dir, "b.txt")).toBe("mine\n");
+      await placeExclusive(join(dir, "folder"), join(dir, "moved"), without());
+      expect(await names(dir)).toEqual(["b.txt", "moved"]);
+      expect(await read(dir, "moved", "inner.txt")).toBe("inner\n");
+    });
+  });
+
+  test("where a folder's rename may replace more than an empty folder, a folder is refused", async () => {
+    await withFolder(async (dir) => {
+      const elsewhere = without({ renamesFolders: false });
+      await expect(placeExclusive(join(dir, "folder"), join(dir, "moved"), elsewhere)).rejects.toThrow(/folders on this drive cannot be renamed/);
+      expect(await movesFolders(dir, elsewhere)).toBe(false);
+      expect(await movesFolders(dir, without())).toBe(true);
+      expect(await names(dir)).toEqual(["a.txt", "folder"]);
+    });
+  });
+
+  test("the rule it rests on: a folder's rename replaces no file and no folder with contents", async () => {
+    if (process.platform !== "linux") return;
+    await withFolder(async (dir) => {
+      const folder = join(dir, "folder");
+      await mkdir(join(dir, "full"));
+      await writeFile(join(dir, "full", "theirs.txt"), "theirs\n");
+      await expect(rename(folder, join(dir, "a.txt"))).rejects.toMatchObject({ code: "ENOTDIR" });
+      await expect(rename(folder, join(dir, "full"))).rejects.toMatchObject({ code: expect.stringMatching(/^(ENOTEMPTY|EEXIST)$/) });
+      expect(await read(dir, "a.txt")).toBe("mine\n");
+      await mkdir(join(dir, "empty"));
+      await rename(folder, join(dir, "empty")); // The limit: an empty folder is replaced.
+      expect(await read(dir, "empty", "inner.txt")).toBe("inner\n");
+    });
+  });
+
+  test("a file never takes the folder's way, also when the name is swapped after it was looked at", async () => {
+    await withFolder(async (dir) => {
+      await writeFile(join(dir, "taken"), "theirs\n");
+      const io = without({
+        rename: async (from, to) => {
+          // As the folder is taken, a file is what is at its name.
+          if (from === join(dir, "folder")) {
+            await rename(from, join(dir, "elsewhere"));
+            await writeFile(from, "swapped\n");
+          }
+          await rename(from, to);
+        },
+      });
+      await expect(placeExclusive(join(dir, "folder"), join(dir, "moved"), io)).rejects.toThrow(/changed while being moved/);
+      expect(await read(dir, "folder")).toBe("swapped\n");
+      expect(await read(dir, "taken")).toBe("theirs\n");
+      await expect(renameFolder(join(dir, "a.txt"), join(dir, "taken"), io)).rejects.toThrow(/changed while being moved/);
+      expect(await read(dir, "taken")).toBe("theirs\n");
     });
   });
 
@@ -268,13 +312,80 @@ describe("the host-files code", () => {
       const code = source.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, "").replace(/"(?:[^"\\\n]|\\.)*"|`(?:[^`\\]|\\.)*`/g, '""');
       for (const line of code.split("\n")) if (/\brename(Sync)?\b/.test(line)) found.push(`${module}: ${line.trim()}`);
     }
-    // None of these modules has temporary files of Workbench's own that it renames over.
-    expect(found).toEqual([
+        expect(found).toEqual([
       expect.stringContaining("fileMoves: import { link,"),
       "fileMoves: readonly rename: (from: string, to: string) => Promise<void>;",
       expect.stringContaining("fileMoves: export const systemIo: MoveIo"),
       "fileMoves: await io.rename(from, fresh);",
+      "fileMoves: await io.rename(held, to);",
+      // Workbench's own: the trash record, written beside itself and renamed into place.
+      expect.stringContaining("workspaceFileEdits: import {"),
+      "workspaceFileEdits: await rename(temp, path.join(bin, \"\"));",
     ]);
+  });
+});
+
+describe("a move cut short after any step", () => {
+  /** Stops for good at step `at`: nothing runs from then on, not even putting back. */
+  const stopping = (at: number, io: Partial<MoveIo> = {}) => {
+    let step = 0;
+    const inner = without(io);
+    const go = () => { if (++step >= at) throw Object.assign(new Error("stopped"), { code: "EIO" }); };
+    return {
+      steps: () => step,
+      io: {
+        ...inner,
+        noReplace: (a: string, b: string) => { go(); return inner.noReplace!(a, b); },
+        link: async (a: string, b: string) => { go(); await inner.link(a, b); },
+        rename: async (a: string, b: string) => { go(); await inner.rename(a, b); },
+      } satisfies MoveIo,
+    };
+  };
+  const cases = [
+    ["a file", "a.txt", "b.txt", {}, (dir: string) => read(dir, "a.txt")],
+    ["a folder", "folder", "moved", {}, undefined],
+    ["a case-only rename", "a.txt", "A.txt", { identify: (file: string) => lstat(join(dirname(file), basename(file).toLowerCase())) }, undefined],
+  ] as const;
+
+  for (const [name, from, to, io] of cases) {
+    test(`leaves ${name} at its old name, its new one, or a visible one that says what it was`, async () => {
+      for (let at = 1; at <= 12; at++) {
+        await withFolder(async (dir) => {
+          const noted: string[] = [];
+          await placeExclusive(join(dir, from), join(dir, to), stopping(at, io).io, async (held) => { noted.push(basename(held)); }).catch(() => {});
+          const there = (await names(dir)).filter((n) => n === from || n === to || n.startsWith(`${from} (being moved `));
+          expect({ at, there: there.length > 0 }).toEqual({ at, there: true });
+          // Whatever it is called in between was told beforehand.
+          for (const held of there.filter((n) => n !== from && n !== to)) expect(noted).toContain(held);
+          const found = join(dir, there[0]!);
+          expect(await read(from === "folder" ? join(found, "inner.txt") : found)).toBe(from === "folder" ? "inner\n" : "mine\n");
+        });
+      }
+    });
+  }
+
+  test("does not start where the name in between cannot be written down", async () => {
+    await withFolder(async (dir) => {
+      const full = async () => { throw Object.assign(new Error("no space"), { code: "ENOSPC" }); };
+      await expect(placeExclusive(join(dir, "a.txt"), join(dir, "b.txt"), without(), full)).rejects.toThrow("no space");
+      expect(await names(dir)).toEqual(["a.txt", "folder"]);
+    });
+  });
+
+  test("does not start where the second step cannot work", async () => {
+    await withFolder(async (dir) => {
+      const moved: string[] = [];
+      // A case-only rename on a drive with neither a no-replace rename nor second names for a file.
+      const io = without({
+        noReplace: (_from: string, to: string) => (to.endsWith("/A.txt") ? 17 : 22),
+        identify: (file) => lstat(join(dirname(file), basename(file).toLowerCase())),
+        link: failure("EPERM"),
+        rename: async (a, b) => { moved.push(a); await rename(a, b); },
+      });
+      await expect(placeExclusive(join(dir, "a.txt"), join(dir, "A.txt"), io)).rejects.toThrow(/cannot be renamed/);
+      expect(moved).toEqual([]);
+      expect(await names(dir)).toEqual(["a.txt", "folder"]);
+    });
   });
 });
 

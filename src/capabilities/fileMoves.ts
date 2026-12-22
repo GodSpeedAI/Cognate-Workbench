@@ -1,11 +1,12 @@
 // Moving files and folders without replacing or losing anything. Nothing is ever copied and then
 // removed. A plain rename replaces whatever holds the target name, so none is made onto a name anyone
-// else could hold: a move takes a free name with the kernel's no-replace rename or with a second link,
-// and the only plain rename, `renameToFresh`, goes to a name made up that instant.
+// else could hold: a move takes a free name with the kernel's no-replace rename or with a second link.
+// The two plain renames are `renameToFresh`, to a name made up that instant, and `renameFolder`,
+// which by the kernel's own rules can replace nothing but an empty folder.
 import { dlopen, FFIType, read } from "bun:ffi";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { link, lstat, open, readdir, rename, rmdir, stat, unlink, writeFile, type FileHandle } from "node:fs/promises";
+import { link, lstat, mkdir, open, readdir, rename, rmdir, stat, unlink, writeFile, type FileHandle } from "node:fs/promises";
 import * as path from "node:path";
 
 const failed = (code: string, message = code): NodeJS.ErrnoException => Object.assign(new Error(message), { code });
@@ -56,11 +57,13 @@ export interface MoveIo {
   readonly exchange: Rename2 | undefined;
   readonly link: (from: string, to: string) => Promise<void>;
   readonly rename: (from: string, to: string) => Promise<void>;
+  /** A plain rename of a folder cannot replace a file or a folder with anything in it (Linux's rename). */
+  readonly renamesFolders: boolean;
   /** What a path leads to. */
   readonly identify: (file: string) => Promise<{ readonly dev: number; readonly ino: number }>;
 }
 
-export const systemIo: MoveIo = { noReplace: kernel?.noReplace, exchange: kernel?.exchange, link, rename, identify: lstat };
+export const systemIo: MoveIo = { noReplace: kernel?.noReplace, exchange: kernel?.exchange, link, rename, renamesFolders: process.platform === "linux", identify: lstat };
 
 const exists = (file: string, look: (file: string) => Promise<unknown> = lstat): Promise<boolean> => look(file).then(() => true, (error: NodeJS.ErrnoException) => {
   if (error.code === "ENOENT") return false;
@@ -117,43 +120,81 @@ export async function takeAside(from: string, prefix: string, io: MoveIo = syste
 }
 
 /**
- * After `held`, taken from `from`, could not be placed: put it back without replacing anything, and
- * throw why. Where it cannot go back it stays under its new name, which the error reports.
+ * A folder to a name that is free, where there is no no-replace rename. Linux's rename of a folder
+ * fails on a file (ENOTDIR) and on a folder with contents (ENOTEMPTY), so the one thing it can replace
+ * is an empty folder made at that name after it was found free: that is the limit that remains.
+ *
+ * `held` must be a name made up for this move. Nobody else knows it, so what is checked there is what
+ * is moved: under a shared name a file could be swapped in and renamed over another file.
  */
-async function giveBack(held: string, from: string, io: MoveIo, why: unknown): Promise<never> {
-  const errno = io.noReplace?.(held, from);
-  if (errno !== 0) {
-    await io.link(held, from).then(() => unlink(held).catch(() => {}), () => {
-      throw Object.assign(failed("EKEPT", `it could not be moved, and is kept next to where it was as ${path.basename(held)}`), { keptAt: held });
-    });
-  }
-  throw why;
+export async function renameFolder(held: string, to: string, io: MoveIo = systemIo): Promise<void> {
+  if (!(await lstat(held)).isDirectory()) throw failed("ECHANGED", "it changed while being moved");
+  if (await exists(to, io.identify)) throw failed("EEXIST");
+  await io.rename(held, to);
 }
 
-/** Fails, having touched nothing of the person's, where a file cannot be given a second name. */
-async function requireLinks(folder: string, io: MoveIo): Promise<void> {
-  const probe = path.join(folder, `.wb-probe-${randomUUID()}`);
-  const second = `${probe}-link`;
-  await writeFile(probe, "", { flag: "wx" });
+/** The name something has while it is being moved: visible, and saying what it was. */
+export function movingName(from: string): string {
+  let was = path.basename(from).replace(/ \(being moved [0-9a-f-]{36}\)$/, "");
+  while (Buffer.byteLength(was) > 180) was = was.slice(0, -1);
+  return path.join(path.dirname(from), `${was} (being moved ${randomUUID()})`);
+}
+
+/** The second step of a move: a held file or folder to a name that must be free. */
+async function settle(held: string, to: string, io: MoveIo): Promise<void> {
+  const errno = io.noReplace?.(held, to);
+  if (errno === 0) return;
+  if (errno !== undefined && !UNSUPPORTED.has(errno)) throw failed(ERRNO[errno] ?? `errno ${errno}`);
+  if (io.renamesFolders && (await lstat(held)).isDirectory()) return renameFolder(held, to, io);
+  await io.link(held, to);
+  // It is at its new name: a second name left behind is litter, not a failed move.
+  await unlink(held).catch(() => {});
+}
+
+/** Fails, having touched nothing of the person's, where `settle` cannot work: tried on a throwaway of our own. */
+async function requireSettle(from: string, to: string, folder: boolean, io: MoveIo): Promise<void> {
+  const [here, there] = await Promise.all([stat(path.dirname(from)), stat(path.dirname(to))]);
+  if (here.dev !== there.dev) throw failed("EXDEV");
+  const probe = path.join(path.dirname(to), `.wb-probe-${randomUUID()}`);
+  const second = `${probe}-moved`;
+  if (folder) await mkdir(probe);
+  else await writeFile(probe, "", { flag: "wx" });
   try {
-    await io.link(probe, second);
-    await unlink(second);
+    await settle(probe, second, io);
   } catch {
-    throw failed("EUNSAFE", "files on this drive cannot be renamed without risking another one");
+    throw failed("EUNSAFE", `${folder ? "folders" : "files"} on this drive cannot be renamed without risking another one`);
   } finally {
-    await unlink(probe).catch(() => {});
+    for (const left of [probe, second]) await (folder ? rmdir(left) : unlink(left)).catch(() => {});
   }
 }
 
 /** Whether a folder here can be moved to a name that must be free, and so put back after deleting. */
-export async function movesFolders(folder: string, io: MoveIo = systemIo): Promise<boolean> {
-  if (!io.noReplace) return false;
-  const probe = path.join(folder, `.wb-probe-${randomUUID()}`);
-  const moved = `${probe}-moved`;
-  await writeFile(probe, "", { flag: "wx" });
-  const errno = io.noReplace(probe, moved);
-  await unlink(errno === 0 ? moved : probe).catch(() => {});
-  return errno === 0;
+export const movesFolders = (folder: string, io: MoveIo = systemIo): Promise<boolean> =>
+  requireSettle(path.join(folder, "from"), path.join(folder, "to"), true, io).then(() => true, () => false);
+
+/** Told the name in between before anything takes it, so that whoever recovers knows where to look. */
+export type NoteHeld = (held: string) => Promise<void>;
+
+/**
+ * A move in two steps: out of reach of its name, then to the free one, so that what is checked and moved
+ * is what was taken. Nothing leaves its name unless the second step works here and `record` has the
+ * name in between. Where the second step fails it goes back, or stays under that name.
+ */
+async function viaHeld(from: string, to: string, io: MoveIo, record: NoteHeld | undefined): Promise<void> {
+  const folder = (await lstat(from)).isDirectory();
+  await requireSettle(from, to, folder, io);
+  const held = movingName(from);
+  await record?.(held);
+  await renameToFresh(from, held, io);
+  try {
+    if ((await lstat(held)).isDirectory() !== folder) throw failed("ECHANGED", "it changed while being moved");
+    await settle(held, to, io);
+  } catch (error) {
+    await settle(held, from, io).catch(() => {
+      throw Object.assign(failed("EKEPT", `it could not be moved, and is kept next to where it was as ${path.basename(held)}`), { keptAt: held });
+    });
+    throw error;
+  }
 }
 
 /**
@@ -168,35 +209,15 @@ async function sameEntry(from: string, to: string, io: MoveIo): Promise<boolean>
     && !(await readdir(path.dirname(to))).includes(name);
 }
 
-/** Give a file its other spelling, by way of a new name: were the two names not one after all, nothing is replaced. */
-async function respell(from: string, to: string, io: MoveIo): Promise<void> {
-  const aside = await takeAside(from, ".wb-moving-", io);
-  await placeExclusive(aside, to, io).catch((error: unknown) => giveBack(keptAt(error) ?? aside, from, io, error));
-}
-
 /** Move to a name that must be free. EEXIST when it is taken, EXDEV across filesystems. */
-export async function placeExclusive(from: string, to: string, io: MoveIo = systemIo): Promise<void> {
+export async function placeExclusive(from: string, to: string, io: MoveIo = systemIo, record?: NoteHeld): Promise<void> {
   const errno = io.noReplace?.(from, to);
   if (errno === 0) return;
-  if (errno === 17 && (await sameEntry(from, to, io))) return respell(from, to, io);
+  // Another spelling of the same entry: by way of a new name, so nothing is replaced if it was not.
+  if (errno === 17 && (await sameEntry(from, to, io))) return viaHeld(from, to, io, record);
   if (errno !== undefined && !UNSUPPORTED.has(errno)) throw failed(ERRNO[errno] ?? `errno ${errno}`);
-  const source = await lstat(from);
-  if (!source.isDirectory() && (await sameEntry(from, to, io).catch(() => false))) return respell(from, to, io);
-  if (await exists(to, io.identify)) throw failed("EEXIST");
-  // A folder cannot be given a second name, and a plain rename would replace one made meanwhile.
-  if (source.isDirectory()) throw failed("EUNSAFE", "folders on this drive cannot be renamed without risking another one");
-
-  await requireLinks(path.dirname(to), io);
-  // Out of reach of its name first: an editor saving there meanwhile keeps what it wrote.
-  const aside = await takeAside(from, ".wb-moving-", io);
-  try {
-    if ((await lstat(aside)).isDirectory()) throw failed("ECHANGED", "it changed while being moved");
-    await io.link(aside, to);
-  } catch (error) {
-    await giveBack(aside, from, io, error);
-  }
-  // It is at its new name: a second name left behind is litter, not a failed move.
-  await unlink(aside).catch(() => {});
+  if (!(await sameEntry(from, to, io).catch(() => false)) && (await exists(to, io.identify))) throw failed("EEXIST");
+  return viaHeld(from, to, io, record);
 }
 
 /**
@@ -215,8 +236,8 @@ export const keptAt = (error: unknown): string | undefined => (error as { keptAt
 const described = (from: string, to: string) => `"${from}" is on a different drive or mount than "${to}", so it cannot be moved there from here. Nothing was changed.`;
 
 /** `placeExclusive`, saying in plain words when the two places are on different filesystems. */
-export async function moveWithin(from: string, to: string, names: { readonly from: string; readonly to: string }, io: MoveIo = systemIo): Promise<void> {
-  await placeExclusive(from, to, io).catch((error: NodeJS.ErrnoException) => {
+export async function moveWithin(from: string, to: string, names: { readonly from: string; readonly to: string }, io: MoveIo = systemIo, record?: NoteHeld): Promise<void> {
+  await placeExclusive(from, to, io, record).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "EXDEV") throw new Error(described(names.from, names.to));
     throw error;
   });
@@ -251,10 +272,10 @@ export async function takeIntoTrash(from: string, places: readonly (() => Promis
  * After `item` was taken from `from` into the trash: if it is not what the person saw it goes back,
  * or, when its name is taken again, stays in the trash, under the name `item` in the answer.
  */
-export async function keepIfSeen(item: string, from: string, seen: () => Promise<boolean>, io: MoveIo = systemIo): Promise<{ readonly outcome: "taken" | "put-back" | "kept"; readonly item: string }> {
+export async function keepIfSeen(item: string, from: string, seen: () => Promise<boolean>, io: MoveIo = systemIo, record?: NoteHeld): Promise<{ readonly outcome: "taken" | "put-back" | "kept"; readonly item: string }> {
   // What cannot be checked was not seen.
   if (await seen().catch(() => false)) return { outcome: "taken", item };
-  return placeExclusive(item, from, io).then(
+  return placeExclusive(item, from, io, record).then(
     () => ({ outcome: "put-back" as const, item }),
     (error: unknown) => ({ outcome: "kept" as const, item: keptAt(error) ?? item }),
   );

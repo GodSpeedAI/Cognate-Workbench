@@ -21,6 +21,8 @@ export interface QueuedMessage {
   readonly createdAt: number;
   /** The session it was written in; it is sent there and nowhere else. */
   readonly sessionId: string;
+  /** For one written before its session existed: the agent it was meant for (null, the native one). */
+  readonly agent?: string | null;
 }
 
 /** How a steering message stands, as far as the durable log actually confirms. */

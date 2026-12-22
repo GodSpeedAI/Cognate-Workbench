@@ -86,8 +86,8 @@ export interface TrashEntry {
   readonly close: () => Promise<void>;
 }
 
-/** What a deleted thing is called inside its entry: made up, or the name a failed move left it under. */
-const ITEM = /^(item-|\.wb-moving-)[0-9a-f-]{36}$/;
+/** What a deleted thing is called inside its entry: made up, with a suffix while it is being moved. */
+const ITEM = /^item-[0-9a-f-]{36}( \(being moved [0-9a-f-]{36}\))?$/;
 export const newItemName = (): string => `item-${randomUUID()}`;
 export const isItemName = (name: unknown): name is string => typeof name === "string" && ITEM.test(name);
 

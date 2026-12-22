@@ -1,8 +1,9 @@
 // Journey J-WS-files-edit: a person saving, creating, renaming, deleting and restoring files.
 import { existsSync, statSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readdir, readFile, readlink, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, readlink, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { systemIo } from "../src/capabilities/fileMoves.ts";
 import { describe, expect, test } from "bun:test";
 import { bootApp, gitIn, inv, SYSTEM, withTempHome } from "./wb-helpers.ts";
 import { LOCAL_OPERATOR } from "../src/server.ts";
@@ -275,6 +276,56 @@ describe("J-WS-files-edit", () => {
         await app.stop();
       }
     });
+  }, 60_000);
+
+  /** As on a Windows drive under WSL: the kernel's no-replace rename and swap answer EINVAL. */
+  const withoutNoReplace = async (fn: () => Promise<void>) => {
+    const real = { ...systemIo };
+    Object.assign(systemIo, { noReplace: () => 22, exchange: () => 22 });
+    try {
+      await fn();
+    } finally {
+      Object.assign(systemIo, real);
+    }
+  };
+
+  test.skipIf(process.platform !== "linux")("without a no-replace rename, a folder is renamed, deleted and brought back", async () => {
+    await withoutNoReplace(() =>
+      withWorkspace(async ({ dir, call, refused }) => {
+        await mkdir(join(dir, "taken"));
+        await writeFile(join(dir, "taken", "theirs.txt"), "theirs\n");
+        await refused("workspace.file.rename", { path: "src", to: "taken" }, /already exists/);
+        await call("workspace.file.rename", { path: "src", to: "lib" });
+        expect(await readFile(join(dir, "lib", "a.txt"), "utf8")).toBe("one\ntwo\n");
+        const gone = await call<{ trashId: string }>("workspace.file.delete", { path: "lib" });
+        expect(await readdir(dir)).not.toContain("lib");
+        await call("workspace.file.restore", { trashId: gone.trashId });
+        expect(await readFile(join(dir, "lib", "a.txt"), "utf8")).toBe("one\ntwo\n");
+        expect(await readFile(join(dir, "taken", "theirs.txt"), "utf8")).toBe("theirs\n");
+      }));
+  }, 60_000);
+
+  test.skipIf(process.platform !== "linux")("Undo finds a deleted file left under its name in between, and moves nothing it cannot write down", async () => {
+    await withoutNoReplace(() =>
+      withWorkspace(async ({ dir, home, call, refused }) => {
+        const gone = await call<{ trashId: string }>("workspace.file.delete", { path: "src/a.txt" });
+        const bin = dirname((await readdir(home, { recursive: true })).map((f) => join(home, f)).find((f) => f.endsWith(join(gone.trashId, "meta.json")))!);
+        const meta = JSON.parse(await readFile(join(bin, "meta.json"), "utf8")) as { item: string };
+
+        // Nothing can be written beside the record (as on a full disk): nothing may move.
+        await chmod(bin, 0o500);
+        await refused("workspace.file.restore", { trashId: gone.trashId }, /./);
+        await chmod(bin, 0o700);
+        expect((await readdir(bin)).sort()).toEqual([meta.item, "meta.json"].sort());
+        expect(await readdir(join(dir, "src"))).toEqual([]);
+
+        // Stopped between the two steps: the record names both, and only the second exists.
+        const next = `${meta.item} (being moved ${crypto.randomUUID()})`;
+        await writeFile(join(bin, "meta.json"), JSON.stringify({ ...meta, next }));
+        await rename(join(bin, meta.item), join(bin, next));
+        await call("workspace.file.restore", { trashId: gone.trashId });
+        expect(await readFile(join(dir, "src", "a.txt"), "utf8")).toBe("one\ntwo\n");
+      }));
   }, 60_000);
 
   test("an agent and the system actor are refused every change", async () => {

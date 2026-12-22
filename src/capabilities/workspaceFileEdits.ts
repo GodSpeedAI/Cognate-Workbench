@@ -14,7 +14,7 @@
 // - SSH and WSL workspaces stay read-only.
 import { createHash, randomUUID } from "node:crypto";
 import { constants, createReadStream } from "node:fs";
-import { chmod, lstat, mkdir, open, readFile, readlink, realpath, rm, unlink, writeFile, type FileHandle } from "node:fs/promises";
+import { chmod, lstat, mkdir, open, readFile, readlink, realpath, rm, unlink, writeFile, type FileHandle, rename } from "node:fs/promises";
 import * as path from "node:path";
 import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import { operatorOnly } from "../workbench/operatorGuard.ts";
@@ -107,6 +107,24 @@ export function workspaceFileEditsComponent(options: ScopeOptions & {
       return await work(folder.at(path.basename(abs)));
     } finally {
       await folder.close();
+    }
+  }
+
+  /** Write what a trash entry holds: whole or not at all, and on disk before anything is moved. */
+  async function writeRecord(bin: string, value: object): Promise<void> {
+    const temp = path.join(bin, `meta.json.${randomUUID()}`);
+    try {
+      const handle = await open(temp, "wx", 0o600);
+      try {
+        await handle.writeFile(JSON.stringify(value));
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
+      await rename(temp, path.join(bin, "meta.json"));
+    } catch (error) {
+      await rm(temp, { force: true }).catch(() => {});
+      throw error;
     }
   }
 
@@ -214,8 +232,8 @@ export function workspaceFileEditsComponent(options: ScopeOptions & {
     const bin = path.join(options.trashDir, trashId);
     const meta = path.join(bin, "meta.json");
     let where: string | false = false;
-    const record = (inWorkspace: string | false, item: string) =>
-      writeFile(meta, JSON.stringify({ workspaceId: input.workspaceId, path: rel, inWorkspace: (where = inWorkspace), item: path.basename(item), deletedAt: new Date().toISOString() }), { mode: 0o600 });
+    const record = (inWorkspace: string | false, item: string, next?: string) =>
+      writeRecord(bin, { workspaceId: input.workspaceId, path: rel, inWorkspace: (where = inWorkspace), item: path.basename(item), ...(next ? { next: path.basename(next) } : {}), deletedAt: new Date().toISOString() });
     const forget = async () => {
       await rm(meta, { force: true });
       await removeIfEmpty(bin);
@@ -249,9 +267,9 @@ export function workspaceFileEditsComponent(options: ScopeOptions & {
         // Checked on what was taken, not on whatever held the name a moment earlier.
         const version = input.expectedVersion;
         if (typeof version !== "string") return;
-        const { outcome, item } = await keepIfSeen(place.item, file, () => isSeen(place!.item, version));
-        // It could not go back and could not stay under its name: the record follows it.
-        if (item !== place.item) await record(where, (place = { ...place, item }).item);
+        const { outcome, item } = await keepIfSeen(place.item, file, () => isSeen(place!.item, version), undefined, (held) => record(where, place!.item, held));
+        // It could not go back and could not stay under its name: already recorded.
+        place = { ...place, item: outcome === "kept" ? item : place.item };
         if (outcome === "put-back") {
           await place.discard();
           throw new Error(`${capability}: ${rel} changed on disk since you opened it, so it was not deleted`);
@@ -276,25 +294,26 @@ export function workspaceFileEditsComponent(options: ScopeOptions & {
     const trashId = input.trashId;
     const bin = path.join(options.trashDir, trashId);
     const meta = await readFile(path.join(bin, "meta.json"), "utf8").then(
-      (raw) => JSON.parse(raw) as { workspaceId: string; path: string; inWorkspace?: string | false; item?: string },
+      (raw) => JSON.parse(raw) as { workspaceId: string; path: string; inWorkspace?: string | false; item?: string; next?: string },
       () => undefined,
     );
     if (!meta || meta.workspaceId !== input.workspaceId) throw new Error(`${capability}: unknown trash entry`);
     const rel = cleanTarget(capability, meta.path);
-    if (!isItemName(meta.item)) throw new Error(`${capability}: unknown trash entry`);
+    if (!isItemName(meta.item) || (meta.next !== undefined && !isItemName(meta.next))) throw new Error(`${capability}: unknown trash entry`);
     const name = meta.item;
-    const putBack = (item: string) => inFolder(capability, scope, absolute(scope, rel), async (file) => {
-      await moveWithin(item, file, { from: "the deleted copy", to: rel }).catch(async (error: NodeJS.ErrnoException) => {
-        const left = keptAt(error);
-        if (left) {
-          // Still in the trash under another name: Undo can be tried again.
-          await writeFile(path.join(bin, "meta.json"), JSON.stringify({ ...meta, item: path.basename(left) }), { mode: 0o600 });
-          throw new Error(`${capability}: ${rel} could not be put back. It is still in the trash, and Undo can be tried again.`);
-        }
-        if (error.code === "EEXIST" || error.code === "ENOTEMPTY") throw new Error(`${capability}: ${rel} exists again, so the deleted copy was not put back over it`);
-        throw error;
+    const putBack = async (recorded: string) => {
+      // A move that was cut short left it under the next name; that one is only ever ours.
+      const next = meta.next && path.join(path.dirname(recorded), meta.next);
+      const item = next && (await exists(next)) ? next : recorded;
+      const note = (held: string) => writeRecord(bin, { ...meta, item: path.basename(item), next: path.basename(held) });
+      await inFolder(capability, scope, absolute(scope, rel), async (file) => {
+        await moveWithin(item, file, { from: "the deleted copy", to: rel }, undefined, note).catch((error: NodeJS.ErrnoException) => {
+          if (keptAt(error)) throw new Error(`${capability}: ${rel} could not be put back. It is still in the trash, and Undo can be tried again.`);
+          if (error.code === "EEXIST" || error.code === "ENOTEMPTY") throw new Error(`${capability}: ${rel} exists again, so the deleted copy was not put back over it`);
+          throw error;
+        });
       });
-    });
+    };
     if (meta.inWorkspace) {
       const root = await openFolder(capability, scope, scope.root);
       try {

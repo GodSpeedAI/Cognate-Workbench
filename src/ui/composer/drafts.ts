@@ -3,14 +3,21 @@
 // including anything that was still on its way to it.
 import { useRef, useState } from "react";
 
+/** A session that was being made, once it is open. */
+export interface Destination {
+  readonly sessionId: string;
+  /** The agent the session was to have (null, the native one); undefined when that is not known. */
+  readonly agent: string | null | undefined;
+}
+
 export interface Draft {
   readonly get: () => string;
   readonly set: (next: string) => void;
   /**
-   * Only on the draft of a session still being made: that session's id once it is open, or undefined
+   * Only on the draft of a session still being made: that session once it is open, or undefined
    * when there is none. What is sent from this draft goes there, never to the session left behind.
    */
-  readonly destination?: Promise<string | undefined>;
+  readonly destination?: Promise<Destination | undefined>;
 }
 
 /** Move what was typed into `from` to `to`, after anything already waiting there. */
@@ -45,11 +52,11 @@ export function useArrivingDraft<D extends Draft>(make: () => D) {
      * Its `opened` says which session messages sent meanwhile go to, once that one is on screen.
      * Undefined when one is already on its way.
      */
-    begin(from: D): (((to?: D) => void) & { readonly opened: (sessionId?: string) => void }) | undefined {
+    begin(from: D): (((to?: D) => void) & { readonly opened: (destination?: Destination) => void }) | undefined {
       if (busy.current) return undefined;
       busy.current = true;
-      let opened!: (sessionId?: string) => void;
-      const destination = new Promise<string | undefined>((resolve) => (opened = resolve));
+      let opened!: (destination?: Destination) => void;
+      const destination = new Promise<Destination | undefined>((resolve) => (opened = resolve));
       const { draft, handOver } = handingOver(make(), destination);
       // Words still unsent stay in view until the new session is there.
       if (!from.get()) setArriving({ from, draft });
