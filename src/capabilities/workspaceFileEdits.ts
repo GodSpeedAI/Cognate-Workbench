@@ -10,12 +10,13 @@
 // - Saving replaces the file atomically and keeps its mode, BOM and line endings.
 // - Deleting moves into a private trash folder in the application home, from where it can be restored.
 // - SSH and WSL workspaces stay read-only.
-import { randomUUID } from "node:crypto";
-import { constants } from "node:fs";
-import { chmod, cp, lstat, mkdir, open, readFile, readlink, realpath, rename, rm, unlink, writeFile, type FileHandle } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { constants, createReadStream } from "node:fs";
+import { chmod, lstat, mkdir, open, readFile, readlink, realpath, rename, rm, unlink, writeFile, type FileHandle } from "node:fs/promises";
 import * as path from "node:path";
 import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import { operatorOnly } from "../workbench/operatorGuard.ts";
+import { moveExclusive } from "./fileMoves.ts";
 import { MAX_READ_BYTES, contentVersion } from "./workspaceFiles.ts";
 import { absolute, cleanRelative, readable, scopeFor, underOrEqual, type Scope, type ScopeOptions } from "./workspaceScope.ts";
 
@@ -111,11 +112,6 @@ export function workspaceFileEditsComponent(options: ScopeOptions & {
     }
   }
 
-  const exists = (file: string): Promise<boolean> => lstat(file).then(() => true, (e: NodeJS.ErrnoException) => {
-    if (e.code === "ENOENT") return false;
-    throw e;
-  });
-
   function textInput(capability: string, raw: unknown): string {
     if (typeof raw !== "string") throw new Error(`${capability}: text is required`);
     if (raw.includes("\0")) throw new Error(`${capability}: binary content cannot be saved`);
@@ -202,22 +198,16 @@ export function workspaceFileEditsComponent(options: ScopeOptions & {
     const to = cleanTarget(capability, input.to);
     await inFolder(capability, scope, absolute(scope, from), (source) =>
       inFolder(capability, scope, absolute(scope, to), async (target) => {
-        if (!(await exists(source))) throw new Error(`${capability}: no such file or folder in the workspace`);
-        if (await exists(target)) throw new Error(`${capability}: ${to} already exists`);
-        await rename(source, target);
+        await moveExclusive(source, target);
       }));
     return { path: to };
   }
 
-  /** Rename, or copy and remove when the trash folder is on another filesystem. */
-  async function relocate(source: string, target: string): Promise<void> {
-    try {
-      await rename(source, target);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
-      await cp(source, target, { recursive: true, preserveTimestamps: true, verbatimSymlinks: true, errorOnExist: true, force: false });
-      await rm(source, { recursive: true, force: true });
-    }
+  /** The version of a file of any size, so that no deletion skips the check. */
+  async function versionOf(file: string): Promise<string> {
+    const hash = createHash("sha256");
+    for await (const chunk of createReadStream(file)) hash.update(chunk as Buffer);
+    return hash.digest("hex");
   }
 
   async function remove(capability: string, input: Input) {
@@ -226,16 +216,15 @@ export function workspaceFileEditsComponent(options: ScopeOptions & {
     const trashId = randomUUID();
     const bin = path.join(options.trashDir, trashId);
     await inFolder(capability, scope, absolute(scope, rel), async (file) => {
-      const stat = await lstat(file);
-      if (stat.isFile() && typeof input.expectedVersion === "string" && stat.size <= MAX_WRITE_BYTES
-        && contentVersion(await readFile(file)) !== input.expectedVersion) {
-        throw new Error(`${capability}: ${rel} changed on disk since you opened it, so it was not deleted`);
-      }
       await mkdir(bin, { recursive: true, mode: 0o700 });
       await chmod(options.trashDir, 0o700);
       await writeFile(path.join(bin, "meta.json"), JSON.stringify({ workspaceId: input.workspaceId, path: rel, deletedAt: new Date().toISOString() }), { mode: 0o600 });
       try {
-        await relocate(file, path.join(bin, "item"));
+        // Checked on what was taken, not on whatever held the name a moment earlier.
+        await moveExclusive(file, path.join(bin, "item"), undefined, async (taken) => {
+          if (typeof input.expectedVersion !== "string" || !(await lstat(taken)).isFile()) return;
+          if ((await versionOf(taken)) !== input.expectedVersion) throw new Error(`${capability}: ${rel} changed on disk since you opened it, so it was not deleted`);
+        });
       } catch (error) {
         await unlink(path.join(bin, "meta.json"));
         throw error;
@@ -255,8 +244,10 @@ export function workspaceFileEditsComponent(options: ScopeOptions & {
     if (!meta || meta.workspaceId !== input.workspaceId) throw new Error(`${capability}: unknown trash entry`);
     const rel = cleanTarget(capability, meta.path);
     await inFolder(capability, scope, absolute(scope, rel), async (file) => {
-      if (await exists(file)) throw new Error(`${capability}: ${rel} exists again, so the deleted copy was not put back over it`);
-      await relocate(path.join(bin, "item"), file);
+      await moveExclusive(path.join(bin, "item"), file).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "EEXIST" || error.code === "ENOTEMPTY") throw new Error(`${capability}: ${rel} exists again, so the deleted copy was not put back over it`);
+        throw error;
+      });
     });
     await rm(bin, { recursive: true, force: true });
     return { path: rel };

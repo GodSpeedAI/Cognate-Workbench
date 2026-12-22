@@ -134,6 +134,45 @@ describe("J-WS-files-edit", () => {
     });
   }, 60_000);
 
+  test("two renames onto one name: one wins and neither file is lost", async () => {
+    await withWorkspace(async ({ dir, call }) => {
+      for (let round = 0; round < 5; round++) {
+        await writeFile(join(dir, `one${round}`), "one");
+        await writeFile(join(dir, `two${round}`), "two");
+        await mkdir(join(dir, `left${round}`));
+        await mkdir(join(dir, `right${round}`));
+        for (const [a, b, to] of [[`one${round}`, `two${round}`, `file${round}`], [`left${round}`, `right${round}`, `folder${round}`]]) {
+          const results = await Promise.allSettled([a, b].map((path) => call("workspace.file.rename", { path, to })));
+          expect(results.filter((r) => r.status === "fulfilled").length).toBe(1);
+        }
+        const names = await readdir(dir);
+        expect(names.filter((n) => n === `one${round}` || n === `two${round}`).length).toBe(1);
+        expect(names.filter((n) => n === `left${round}` || n === `right${round}`).length).toBe(1);
+        expect(names.filter((n) => n.startsWith(".wb-"))).toEqual([]);
+      }
+    });
+  }, 60_000);
+
+  test("a delete checks the version of a file that has grown past the editing limit", async () => {
+    await withWorkspace(async ({ dir, read, refused }) => {
+      const before = await read("src/a.txt");
+      await writeFile(join(dir, "src", "a.txt"), "x".repeat(700 * 1024));
+      await refused("workspace.file.delete", { path: "src/a.txt", expectedVersion: before.version }, /was not deleted/);
+      expect((await readdir(join(dir, "src")))).toEqual(["a.txt"]);
+    });
+  }, 60_000);
+
+  test.skipIf(process.platform === "win32")("a backslash is part of a name, not a folder separator", async () => {
+    await withWorkspace(async ({ dir, call, read }) => {
+      await writeFile(join(dir, "src\\a.txt"), "flat\n");
+      expect((await read("src\\a.txt")).text).toBe("flat\n");
+      await call("workspace.file.rename", { path: "src\\a.txt", to: "flat\\b.txt" });
+      await call("workspace.file.delete", { path: "flat\\b.txt" });
+      expect(await readFile(join(dir, "src", "a.txt"), "utf8")).toBe("one\ntwo\n");
+      expect(await readdir(dir)).not.toContain("src\\a.txt");
+    });
+  }, 60_000);
+
   test("delete goes to a private trash folder and can be undone, but not over a new file", async () => {
     await withWorkspace(async ({ dir, home, call, refused, read }) => {
       const before = await read("src/a.txt");

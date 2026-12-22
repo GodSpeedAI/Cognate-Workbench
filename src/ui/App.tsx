@@ -2,7 +2,7 @@ import {CliModelPicker} from "./agents/CliModels.tsx";
 import { bootToken } from "./bootToken.ts";
 import { prefixedPath } from "./publicBasePath.ts";
 import { CompositionWorkspace } from "@godspeedai/cognate-ui-astryx";
-import { Fragment, lazy, Suspense, useSyncExternalStore, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, lazy, Suspense, useSyncExternalStore, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ClipboardEvent, ReactNode } from "react";
 import type { Json } from "@godspeedai/cognate-events";
 import { useCognate, useContinuations, useProjection } from "@godspeedai/cognate-react";
@@ -179,6 +179,7 @@ import { ResizeHandle, clampWidth } from "./shell/ResizeHandle.tsx";
 import { MenuSelect } from "./shell/MenuSelect.tsx";
 import { MainHeader, type CenterView } from "./shell/MainHeader.tsx";
 import { ComposerAssistContext, useComposerAssist, type ComposerAssistValue, type Prepared } from "./composer/ComposerAssist.tsx";
+import { carryTyped } from "./composer/drafts.ts";
 import { FileSearch } from "./composer/FileSearch.tsx";
 import { CommandPalette, type PaletteItem } from "./shell/CommandPalette.tsx";
 import { Kbd, chordLabel, isApplePlatform } from "./shell/Kbd.tsx";
@@ -2603,9 +2604,12 @@ export function Composer({
   const [attachments, setAttachments] = useState<readonly PastedImage[]>([]);
   const [pasteNotice, setPasteNotice] = useState<string | undefined>(undefined);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => {
-    if (focusToken === undefined || focusToken === 0 || disabled) return;
-    textareaRef.current?.focus();
+  // Before the next keystroke, and at the end of words that came along.
+  useLayoutEffect(() => {
+    const field = textareaRef.current;
+    if (focusToken === undefined || focusToken === 0 || disabled || !field) return;
+    field.focus();
+    field.setSelectionRange(field.value.length, field.value.length);
   }, [focusToken, disabled]);
   // A leaked object URL is invisible in the UI but pins the image bytes for the document's life, so
   // revoke on unmount as well as on removal (plan T02 step 2).
@@ -2621,7 +2625,7 @@ export function Composer({
     setAttachments((current) => removeAttachment(current, id, (url) => URL.revokeObjectURL(url)));
     setPasteNotice(undefined);
   }, []);
-  const assist = useComposerAssist({ value: message, setValue: setMessage, textarea: textareaRef, notify: setPasteNotice });
+  const assist = useComposerAssist({ draft: store, value: message, setValue: setMessage, textarea: textareaRef, notify: setPasteNotice });
   /** Preview-only paste handler (plan T02 step 3). Declines to `preventDefault` when the clipboard
    *  holds no image, so an ordinary text paste is never swallowed. */
   const handlePaste = useCallback(
@@ -5074,10 +5078,18 @@ function AppShell() {
         const agent = lastAgentChoice(sessions, harnessBindings, workspaceId, installed);
         if (agent.harnessId) await client.invoke("session.harness.bind", { sessionId, ...agent } as never).catch((e) => setAgentBindError(capabilityErrorMessage(e)));
       };
+      // Words typed from here on are meant for the new session; words already unsent stay where they are.
+      const origin = textDraftRef.current;
+      const originSession = activeSessionIdRef.current;
+      const wasEmpty = origin.get() === "";
+      const carry = (sessionId: string) => {
+        if (wasEmpty && activeSessionIdRef.current === originSession) carryTyped(origin, draftFor(sessionId));
+      };
       const emptyDraft = sessions.find((row) => row.workspaceId === workspaceId && row.lastStatus === "draft" && row.archived !== true && row.id !== activeSessionId);
       if (emptyDraft) {
         setNewSessionError(undefined);
         if (!harnessBindings.has(emptyDraft.id)) await bindLastAgent(emptyDraft.id);
+        carry(emptyDraft.id);
         await openSession(emptyDraft.id);
         return;
       }
@@ -5088,6 +5100,7 @@ function AppShell() {
         await bindLastAgent(result.sessionId);
         // No state may leak from a previous session: transcript, review, trace, plan tab and the
         // explicit focus selection all reset; the task binding is per-session by construction.
+        carry(result.sessionId);
         setActiveSessionId(result.sessionId);
         setActiveRunId(undefined);
         setTranscript([]);
@@ -5356,7 +5369,8 @@ function AppShell() {
       // creating first send — the parked choice, bound durably below before the run freezes it.
       let runTaskId = activeTaskId;
       let runHarnessId: string | null = activeSessionId ? (harnessBindings.get(activeSessionId)?.harnessId ?? null) : null;
-      const ownDraft = textDraftRef.current; // the person may be in another session when this fails
+      // The draft it was written in: this may run late, when the person is in another session.
+      const ownDraft = draftFor(activeSessionId ?? `new:${currentWorkspaceId ?? ""}`);
       const putBack = () => ownDraft.set([message, ownDraft.get()].filter(Boolean).join("\n"));
       const changing = agentChangeRef.current;
       if (changing && changing.sessionId === activeSessionId) {
@@ -5470,6 +5484,12 @@ function AppShell() {
   // usual "Stopped" partial).
   const busySubmit = useCallback(
     (message: string, behavior: SendBehavior) => {
+      // The queue drains into whatever is open, so words that resolve after a move go back to their box.
+      if (activeSessionIdRef.current !== activeSessionId && activeSessionId) {
+        const draft = draftFor(activeSessionId);
+        draft.set([message, draft.get()].filter(Boolean).join("\n"));
+        return;
+      }
       if (behavior === "steer") {
         if (activeRunId && activeSessionId) {
           // Steer now (V-004): the message joins the ACTIVE trajectory at the agent's next step

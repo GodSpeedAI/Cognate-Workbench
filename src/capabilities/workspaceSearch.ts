@@ -10,6 +10,7 @@ import * as nodePath from "node:path";
 import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import { fuzzyScore } from "../fuzzy.ts";
 import { operatorOnly } from "../workbench/operatorGuard.ts";
+import { MatchTimeout, lineMatcher } from "./lineMatcher.ts";
 import { absolute, readable, scopeFor, underOrEqual, type Scope, type ScopeOptions } from "./workspaceScope.ts";
 
 const CAPABILITY = "workspace.files.search";
@@ -22,6 +23,7 @@ const MAX_LINE = 300;
 const MAX_QUERY = 500;
 const MAX_WALK_FILE = 512 * 1024;
 const MAX_OUTPUT = 4 * 1024 * 1024;
+const MATCH_BATCH_LINES = 5_000;
 const TIME_LIMIT_MS = 10_000;
 /** A file list younger than this is used as it is; an older one is rebuilt first. */
 const LIST_TTL_MS = 30_000;
@@ -208,28 +210,56 @@ export function workspaceSearchComponent(options: ScopeOptions & { readonly sema
     const deadline = Date.now() + TIME_LIMIT_MS;
     const matches: ContentMatch[] = [];
     let truncated = list.truncated;
-    for (const path of list.paths) {
-      if (signal.aborted) break;
-      if (Date.now() > deadline) return { matches, truncated: true };
-      const abs = absolute(scope, path);
-      let content: string;
+    // A person's regular expression can backtrack for minutes, so it never runs on this thread.
+    const matcher = regex ? lineMatcher(query, !caseSensitive) : undefined;
+    let lines: string[] = [];
+    let origins: { path: string; line: number }[] = [];
+    /** Match the lines gathered so far; false when there is no room or time for more. */
+    const flush = async (): Promise<boolean> => {
+      let found: readonly number[];
       try {
-        const size = scope.host ? (await stat(abs)).size : (await scope.provider.fileSystem.stat(abs))?.size;
-        if (size === undefined || size > MAX_WALK_FILE) { truncated = true; continue; }
-        content = scope.host ? await readFile(abs, "utf8") : await scope.provider.fileSystem.readText(abs);
-      } catch {
-        continue;
+        found = matcher ? await matcher.match(lines, deadline) : lines.flatMap((line, index) => (pattern.test(line) ? [index] : []));
+      } catch (error) {
+        if (!(error instanceof MatchTimeout)) throw error;
+        truncated = true;
+        return false;
       }
-      if (content.includes("\0")) continue;
-      const lines = content.split("\n");
-      for (let index = 0; index < lines.length; index++) {
-        const found = pattern.exec(lines[index]!);
-        if (!found) continue;
-        if (matches.length >= limit) return { matches, truncated: true };
-        matches.push({ path, line: index + 1, column: found.index + 1, text: excerpt(lines[index]!, found.index + 1) });
+      for (const index of found) {
+        if (matches.length >= limit) { truncated = true; return false; }
+        const text = lines[index]!;
+        // Where in the line a regular expression matched is not known without running it here.
+        const column = matcher ? 1 : pattern.exec(text)!.index + 1;
+        matches.push({ ...origins[index]!, column, text: excerpt(text, column) });
       }
+      lines = [];
+      origins = [];
+      return true;
+    };
+    try {
+      for (const path of list.paths) {
+        if (signal.aborted) break;
+        if (Date.now() > deadline) return { matches, truncated: true };
+        const abs = absolute(scope, path);
+        let content: string;
+        try {
+          const size = scope.host ? (await stat(abs)).size : (await scope.provider.fileSystem.stat(abs))?.size;
+          if (size === undefined || size > MAX_WALK_FILE) { truncated = true; continue; }
+          content = scope.host ? await readFile(abs, "utf8") : await scope.provider.fileSystem.readText(abs);
+        } catch {
+          continue;
+        }
+        if (content.includes("\0")) continue;
+        content.split("\n").forEach((text, index) => {
+          lines.push(text);
+          origins.push({ path, line: index + 1 });
+        });
+        if (lines.length >= MATCH_BATCH_LINES && !(await flush())) return { matches, truncated };
+      }
+      if (!signal.aborted) await flush();
+      return { matches, truncated };
+    } finally {
+      matcher?.close();
     }
-    return { matches, truncated };
   }
 
   return {

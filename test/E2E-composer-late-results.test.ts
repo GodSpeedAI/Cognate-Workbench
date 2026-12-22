@@ -1,0 +1,171 @@
+// Something that was asked for earlier and arrives late belongs where it was asked for, and never
+// replaces what the person has typed since. Each request is held until the person has moved on.
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, test } from "bun:test";
+import { chromium, type Page, type Route } from "playwright-core";
+import { bootHarnessApp, makeFakeHost } from "./harness-helpers.ts";
+import { aimockChatRequests, bootAimock, bootApp, inv, seed, waitUntil, withTempHome } from "./wb-helpers.ts";
+
+/** Hold the next request that carries `capability` until `release` is called. */
+async function hold(page: Page, capability: string) {
+  let held: Route | undefined;
+  const handler = async (route: Route) => {
+    if (!held && route.request().postData()?.includes(capability)) held = route;
+    else await route.fallback();
+  };
+  await page.route("**/*", handler);
+  return {
+    arrived: () => waitUntil(`${capability} requested`, async () => held !== undefined || undefined),
+    release: async () => {
+      await held!.continue();
+      await page.unroute("**/*", handler);
+    },
+  };
+}
+
+describe("E2E late results", () => {
+  test("a new session, a session quote and a project command keep to their own draft", async () => {
+    await withTempHome(async (home) => {
+      const model = await bootAimock();
+      const { app, client } = await bootApp(home);
+      const browser = await chromium.launch();
+      let dir = "";
+      try {
+        await seed(client, home, model.port);
+        dir = await mkdtemp(join(tmpdir(), "cognate-late-"));
+        await mkdir(join(dir, ".claude", "commands"), { recursive: true });
+        await writeFile(join(dir, ".claude", "commands", "review.md"), "Please review $ARGUMENTS.\n");
+        await writeFile(join(dir, "notes.txt"), "n\n");
+        await inv(client, "workspace.select", { path: dir });
+        await inv(client, "onboarding.dismiss", { step: "notice" });
+        await inv(client, "onboarding.dismiss", { step: "apikey" });
+
+        const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+        await page.goto(app.url);
+        const composer = page.getByRole("textbox", { name: /Message or run a task/i });
+        await composer.waitFor();
+        await waitUntil("composer usable", async () => (await composer.isEnabled()) || undefined);
+        const value = () => composer.inputValue();
+        const becomes = (what: string, text: string) => waitUntil(what, async () => (await value()) === text || undefined);
+        await composer.fill("[[scenario:plain]]");
+        await composer.press("Enter");
+        await page.getByText("Here is what I found").first().waitFor();
+
+        // Words typed while the new session is being made arrive in it.
+        const creating = await hold(page, "session.create");
+        await composer.fill("/new");
+        await page.keyboard.press("Enter");
+        await creating.arrived();
+        await composer.pressSequentially("typed meanwhile @note");
+        await creating.release();
+        await page.getByText("Start a session").first().waitFor();
+        await becomes("words carried", "typed meanwhile @note");
+        // And they are live there: the mention they end in is still being offered.
+        await page.getByRole("option", { name: "notes.txt" }).waitFor();
+        await composer.pressSequentially(" and after");
+        expect(await value()).toBe("typed meanwhile @note and after");
+        await composer.fill("[[scenario:plain]] second");
+        await composer.press("Enter");
+        await page.getByText("Here is what I found").first().waitFor();
+        const sent = (await aimockChatRequests(model.port)).length;
+
+        // A project command that loads late does not replace a newer draft.
+        await composer.fill("/review notes");
+        const loading = await hold(page, "workspace.files.list");
+        await composer.press("Enter");
+        await loading.arrived();
+        await composer.pressSequentially("something else");
+        await loading.release();
+        await waitUntil("command handled", async () => (await value()).includes("/review notes") || (await value()).includes("Please review") || undefined);
+        expect(await value()).toBe("Please review notes.\nsomething else");
+
+        // A session quote that arrives after moving on goes to the session it was written in.
+        await composer.fill("");
+        await composer.pressSequentially("compare @scen");
+        await page.getByRole("option", { name: /scenario:plain/ }).first().waitFor();
+        await page.keyboard.press("Enter");
+        const quoting = await hold(page, "session.history");
+        await composer.press("Enter");
+        await quoting.arrived();
+        const sidebar = page.getByRole("complementary", { name: "Sidebar" });
+        await sidebar.getByText("[[scenario:plain]]", { exact: true }).click();
+        await page.getByText("Here is what I found").first().waitFor();
+        await composer.pressSequentially("other draft");
+        await quoting.release();
+        await waitUntil("sent", async () => (await aimockChatRequests(model.port)).length > sent || undefined);
+        expect(await value()).toBe("other draft");
+        await sidebar.getByText("[[scenario:plain]] second").click();
+        await becomes("nothing left behind", "");
+      } finally {
+        if (dir) await rm(dir, { recursive: true, force: true });
+        await browser.close();
+        await client.close();
+        await app.stop();
+        await model.stop();
+      }
+    });
+  }, 120_000);
+
+  // The message cannot be sent at all: its words go back to the new-session box, not to the one now open.
+  test("a first message that fails late leaves the open session's draft alone", async () => {
+    const host = await makeFakeHost();
+    await withTempHome(async (home) => {
+      const { app, client } = await bootHarnessApp(home, host);
+      const browser = await chromium.launch();
+      try {
+        await client.invoke("workspace.select", { path: host.workspace } as never);
+        for (const step of ["notice", "apikey"]) await client.invoke("onboarding.dismiss", { step } as never);
+        const open = async () => {
+          const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+          await page.goto(app.url);
+          const composer = page.getByRole("textbox", { name: /Message or run a task/i });
+          await composer.waitFor();
+          const pick = async (name: string) => {
+            await page.getByRole("button", { name: /^Agent: / }).click();
+            await page.getByRole("menuitemradio", { name: new RegExp(`^${name}`) }).click();
+            await page.keyboard.press("Escape");
+          };
+          await page.getByRole("button", { name: /^Agent: / }).waitFor();
+          return { page, composer, pick };
+        };
+        const first = await open();
+        await first.pick("OpenCode");
+        await first.composer.fill("alpha words");
+        await first.composer.press("Enter");
+        await first.page.getByText("Looking at it.").first().waitFor();
+        await first.page.close();
+
+        const { page, composer, pick } = await open();
+        await pick("Codex");
+        await composer.pressSequentially("compare @alpha");
+        await page.getByRole("option", { name: /alpha words/ }).waitFor();
+        await page.keyboard.press("Enter");
+        const quoting = await hold(page, "session.history");
+        await composer.press("Enter");
+        await quoting.arrived();
+        await page.getByRole("tree", { name: "Sessions" }).getByText("alpha words").first().click();
+        await page.getByText("Looking at it.").first().waitFor();
+        await composer.pressSequentially("other draft");
+        let refused = 0;
+        await page.route("**/*", async (route) => {
+          if (route.request().postData()?.includes("session.harness.bind")) {
+            refused += 1;
+            await route.abort();
+          } else await route.fallback();
+        });
+        await quoting.release();
+        await waitUntil("bind refused", async () => refused > 0 || undefined);
+        await page.unroute("**/*");
+        await page.getByRole("alert").first().waitFor(); // the failure has been handled
+        expect(await composer.inputValue()).toBe("other draft");
+      } finally {
+        await browser.close();
+        await client.close();
+        await app.stop();
+      }
+    });
+    await rm(host.dir, { recursive: true, force: true });
+  }, 120_000);
+});

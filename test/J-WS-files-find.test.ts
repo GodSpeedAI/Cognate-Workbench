@@ -85,6 +85,22 @@ describe("J-WS-files-find", () => {
     });
   }
 
+  // The pattern backtracks for seconds and ripgrep does not take it, so it runs in JavaScript.
+  test("a slow regular expression does not stop the server answering", async () => {
+    await withRepo(false, async ({ dir, grep, find }) => {
+      await writeFile(join(dir, "slow.txt"), `${"a".repeat(36)}!\n`);
+      // A second request must be answered while the first is still searching.
+      await find("payment");
+      let searched = false;
+      const search = grep("^(a+)+\\1$", { regex: true }).then(() => (searched = true));
+      await Bun.sleep(300);
+      const asked = Date.now();
+      await find("payment");
+      expect({ waited: Date.now() - asked < 1000, searched }).toEqual({ waited: true, searched: false });
+      await search;
+    });
+  }, 120_000);
+
   test("answers a name search in a 5,000 file repository quickly", async () => {
     await withRepo(true, async ({ dir, find }) => {
       for (let folder = 0; folder < 50; folder++) {

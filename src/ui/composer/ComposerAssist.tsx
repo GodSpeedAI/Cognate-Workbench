@@ -74,18 +74,24 @@ async function loadProjectCommands(assist: ComposerAssistValue): Promise<readonl
 }
 
 export function useComposerAssist({
+  draft,
   value,
   setValue,
   textarea,
   notify,
 }: {
+  /** The store behind `value`: what a result that arrives late is written to. */
+  readonly draft: { readonly get: () => string; readonly set: (next: string) => void };
   readonly value: string;
   readonly setValue: (next: string) => void;
   readonly textarea: RefObject<HTMLTextAreaElement | null>;
   readonly notify: (message: string | undefined) => void;
 }) {
   const assist = useContext(ComposerAssistContext);
-  const [caret, setCaret] = useState(0);
+  // The caret belongs to the draft it was read from; in one just shown it is at the end.
+  const [caretAt, setCaretAt] = useState<{ readonly draft: typeof draft; readonly at: number }>();
+  const caret = caretAt?.draft === draft ? caretAt.at : value.length;
+  const setCaret = useCallback((at: number) => setCaretAt({ draft, at }), [draft]);
   const [dismissed, setDismissed] = useState<number | undefined>(undefined);
   const [help, setHelp] = useState(false);
   const [files, setFiles] = useState<{ readonly query: string; readonly paths: readonly string[] }>();
@@ -145,7 +151,7 @@ export function useComposerAssist({
     wantedCaret.current = at;
     setValue(next);
     setCaret(at);
-  }, [setValue]);
+  }, [setValue, setCaret]);
 
   const insert = (current: Trigger, text: string) => {
     const next = applyChoice(value, current, Math.min(caret, value.length), text);
@@ -154,11 +160,19 @@ export function useComposerAssist({
 
   const runCommand = (command: SlashCommand) => command.run?.(assist!.actions, () => setHelp(true));
 
-  const expandInto = (command: ProjectCommand, args: string) => {
-    const text = expandProjectCommand(command, args);
+  const shown = useRef(draft);
+  shown.current = draft;
+  const fill = (command: ProjectCommand, text: string) => {
     expanded.current = text.trim();
     place(text, text.length);
     notify(`/${command.name} was filled in. Read it, then press Enter to send.`);
+  };
+  /** Fill `draft` with a command's text, above anything typed into it since the command was given. */
+  const expandInto = (command: ProjectCommand, args: string) => {
+    const text = [expandProjectCommand(command, args), draft.get()].filter(Boolean).join("\n");
+    if (shown.current === draft) return fill(command, text);
+    expanded.current = text.trim();
+    draft.set(text);
   };
 
   const suggestions: Suggestion[] = [];
@@ -183,7 +197,10 @@ export function useComposerAssist({
     for (const command of matching(commands)) {
       suggestions.push({
         key: `project:${command.name}`, group: "Project commands", label: `/${command.name}`, detail: command.description,
-        choose: () => (command.body.includes("$ARGUMENTS") ? insert(trigger, `/${command.name} `) : expandInto(command, "")),
+        choose: () => {
+          if (command.body.includes("$ARGUMENTS")) return insert(trigger, `/${command.name} `);
+          fill(command, expandProjectCommand(command, ""));
+        },
       });
     }
   } else if (trigger?.kind === "@") {

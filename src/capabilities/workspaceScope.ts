@@ -46,11 +46,12 @@ export function cleanRelative(capability: string, raw: unknown, allowEmpty: bool
   const value = raw === undefined || raw === null ? "" : raw;
   if (typeof value !== "string") throw new Error(`${capability}: path must be a string relative to the workspace root`);
   if (value.includes("\0")) throw new Error(`${capability}: the path is not valid`);
-  if (value.startsWith("/") || value.startsWith("\\") || /^[A-Za-z]:/.test(value) || value.startsWith("~")) {
+  const windows = process.platform === "win32"; // elsewhere "\\" and ":" are ordinary characters of a name
+  if (value.startsWith("/") || value.startsWith("~") || (windows && /^(\\|[A-Za-z]:)/.test(value))) {
     throw new Error(`${capability}: absolute paths are not allowed - give a path relative to the workspace root`);
   }
   const parts: string[] = [];
-  for (const part of value.split(/[\\/]+/)) {
+  for (const part of value.split(windows ? /[\\/]+/ : /\/+/)) {
     if (part === "" || part === ".") continue;
     if (part === "..") {
       if (parts.length === 0) throw new Error(`${capability}: the path leaves the workspace root and is refused`);
