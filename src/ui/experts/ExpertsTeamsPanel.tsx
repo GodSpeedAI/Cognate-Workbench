@@ -378,6 +378,15 @@ export function ExpertsTeamsPanel({ workspaceId, onOpenSettings, openConversatio
   );
 }
 
+/** The open conversation is listed by its title even when the loaded history does not reach it, never by its id. */
+export function historyOptions(open: { readonly id: string; readonly title: string } | undefined, history: readonly { readonly id: string; readonly title: string; readonly messageCount: number }[]): { value: string; label: string }[] {
+  return [
+    { value: "", label: "New conversation" },
+    ...(open && !history.some((item) => item.id === open.id) ? [{ value: open.id, label: open.title }] : []),
+    ...history.map((item) => ({ value: item.id, label: `${item.title} · ${item.messageCount} messages` })),
+  ];
+}
+
 function ConversationPane({ scope, conversation, history, historyBusy, historyCursor, onLoadMoreHistory, onSelectConversation, messages, messageCursor, messageBusy, onLoadOlderMessages, assignments, experts, specialists, value, busy, workspaceAvailable, activeWorkspaceId, onChange, onMention, onSubmit, onLiveInbox, onCancelInbox, onCancel, onRetry, onReview, onSettle, onResolveEffect }: {
   readonly scope: "solo" | "team" | "private-team";
   readonly conversation: Conversation | undefined;
@@ -419,7 +428,7 @@ function ConversationPane({ scope, conversation, history, historyBusy, historyCu
     <div className="experts-section-head"><div><p className="experts-eyebrow">{scope === "solo" ? "Solo Expert" : scope === "private-team" ? "Private Expert-in-Team" : "Team conversation"}</p><h2 id="experts-conversation-heading">{conversation?.title ?? "New conversation"}</h2><p>{conversation ? `Conversation ${conversation.id}` : "Your first message starts a durable, scoped conversation."}</p></div></div>
     {conversation && activeWorkspaceId !== conversation.workspaceId && <p className="experts-muted">Continuing in the original workspace ({conversation.workspaceId}).</p>}
     <HandoffOriginBanner origin={assignments.find((item) => item.execution.origin)?.execution.origin} />
-    <label className="experts-history">Conversation history <MenuSelect ariaLabel="Conversation history" value={conversation?.id ?? ""} disabled={historyBusy} variant="field" placement="down" options={[{ value: "", label: "New conversation" }, ...history.map((item) => ({ value: item.id, label: `${item.title} · ${item.messageCount} messages` }))]} onPick={(id) => onSelectConversation(id || undefined)} /></label>
+    <label className="experts-history">Conversation history <MenuSelect ariaLabel="Conversation history" value={conversation?.id ?? ""} disabled={historyBusy} variant="field" placement="down" options={historyOptions(conversation, history)} onPick={(id) => onSelectConversation(id || undefined)} /></label>
     {historyCursor && <button type="button" className="global-panel-btn" disabled={historyBusy} onClick={onLoadMoreHistory}>Load more conversations</button>}
     {messageCursor && <button type="button" className="global-panel-btn" disabled={messageBusy} onClick={onLoadOlderMessages}>Load older messages</button>}
     {messageBusy && <p role="status" className="experts-muted">Loading conversation history…</p>}
