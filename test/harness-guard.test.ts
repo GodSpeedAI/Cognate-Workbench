@@ -2,13 +2,14 @@
 // prove are its own, and a manifest that would hang detection.
 import { describe, expect, test } from "bun:test";
 import { closeSync, existsSync, openSync, readFileSync, writeSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { agentHarnessAgent } from "../src/agents/agentHarness.ts";
 import { applyPatch } from "../src/agents/harness/governed/apply.ts";
 import { GovernedHarness } from "../src/agents/harness/governed/host.ts";
 import { loadPatch, readJournal, writeJournal } from "../src/agents/harness/governed/patch.ts";
+import { listRecovery } from "../src/agents/harness/governed/recovery.ts";
 import { HarnessSessionHost } from "../src/agents/harness/sessions.ts";
 import { gitInit, sandbox, writeTree } from "./support/sandboxPatch.ts";
 
@@ -54,8 +55,9 @@ describe("the originals an apply replaces or deletes", () => {
             await writeTree(root, { "d/f": "base\n" });
             patch = { ...patch, root };
           }
-          const store = disk ? await mkdtemp("/dev/shm/gov-store-") : change.dir;
-          if (disk) await Bun.$`cp -r ${change.dir}/. ${store}`.quiet();
+          const memory = disk ? await mkdtemp("/dev/shm/gov-store-") : undefined;
+          const store = memory ? join(memory, "session/patches", change.patch.id) : change.dir;
+          if (disk) await cp(change.dir, store, { recursive: true });
           const editor = openSync(join(root, "d/f"), "r+");
           const done = await applyPatch(store, patch);
           writeSync(editor, "late edit\n", 0);
@@ -67,7 +69,7 @@ describe("the originals an apply replaces or deletes", () => {
           if (disk) {
             expect(done.recovery![0]!.startsWith(join(root, ".wb-recovery"))).toBe(true);
             expect(read(join(root, ".wb-recovery/.gitignore"))).toBe("*\n");
-            await rm(store, { recursive: true });
+            await rm(memory!, { recursive: true });
           }
         } finally {
           if (disk) await rm(disk, { recursive: true, force: true });
@@ -79,17 +81,19 @@ describe("the originals an apply replaces or deletes", () => {
 });
 
 describe("recovery after a crash", () => {
-  test("leaves a file under a planned name that it cannot show it made, and says so", async () => {
+  test("leaves nothing of Workbench's in the workspace; the new content it had written is kept", async () => {
     const box = await sandbox({ "d/f": "base\n" });
     try {
       const change = await box.propose(async (copy) => { await writeFile(join(copy, "d/f"), "agent\n"); });
       writeJournal(change.dir, "applying");
-      await applyPatch(change.dir, change.patch, (step) => { if (step === "planned") throw new Error("crash"); }).catch(() => {});
-      const name = `.wb-new-${change.patch.id.slice(0, 8)}-0`;
-      await writeFile(join(box.root, "d", name), "someone's own file");
+      await applyPatch(change.dir, change.patch, (step) => { if (step === "staged") throw new Error("crash"); }).catch(() => {});
       await new GovernedHarness({ directory: box.directory } as never).recovered;
-      expect(read(join(box.root, "d", name))).toBe("someone's own file");
-      expect(readJournal(change.dir).detail).toContain(name);
+      expect(await readdir(join(box.root, "d"))).toEqual(["f"]);
+      expect(read(join(box.root, "d/f"))).toBe("base\n");
+      const staging = join(change.dir, "recovery/.wb-new-staging");
+      const [staged] = await readdir(staging);
+      expect(read(join(staging, staged!))).toBe("agent\n");
+      expect((await listRecovery(box.directory))[0]).toMatchObject({ files: 1 });
     } finally { await box.done(); }
   });
 

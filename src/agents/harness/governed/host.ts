@@ -98,10 +98,10 @@ export class GovernedHarness {
 
   /** Runs once for a crashed apply: the journal then says it is finished. */
   private async settleInterrupted(dir: string, patch: Patch): Promise<ApplyResult> {
-    const { restored, kept, left, recovery } = await recover(dir, patch);
+    const { restored, kept, recovery } = await recover(dir, patch);
     const state = await reconcile(patch);
     const list = (label: string, paths: readonly string[]): string => paths.length ? `${label}: ${paths.slice(0, 20).join(", ")}` : "";
-    const detail = [list("put back", restored), list("earlier versions kept at", kept), list("left alone because Workbench cannot show it made them", left)].filter(Boolean).join("; ");
+    const detail = [list("put back", restored), list("earlier versions kept at", kept)].filter(Boolean).join("; ");
     writeJournal(dir, state === "applied" ? "applied" : "interrupted", detail || undefined);
     return { outcome: "interrupted", state, files: patch.changes.map((c) => c.path), ...(detail ? { detail } : {}), ...(recovery.length ? { recovery } : {}) };
   }

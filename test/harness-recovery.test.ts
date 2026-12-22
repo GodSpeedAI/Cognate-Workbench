@@ -60,24 +60,6 @@ describe("a name that is not valid text", () => {
   });
 });
 
-describe("a file a recovery finds under its temporary name", () => {
-  test("is set aside, not deleted, even when it carries the number of the file Workbench made", async () => {
-    const box = await sandbox({ "d/f": "base\n" });
-    try {
-      const change = await box.propose(async (copy) => { await writeFile(join(copy, "d/f"), "agent\n"); });
-      writeJournal(change.dir, "applying");
-      await applyPatch(change.dir, change.patch, (step) => { if (step === "compared") throw new Error("crash"); }).catch(() => {});
-      const name = `.wb-new-${change.patch.id.slice(0, 8)}-0`;
-      // Our file is there by now; writing into it keeps its number, as reuse of the number would.
-      await writeFile(join(box.root, "d", name), "someone's own file");
-      await new GovernedHarness({ directory: box.directory } as never).recovered;
-      expect(existsSync(join(box.root, "d", name))).toBe(false);
-      expect(read(join(change.dir, "recovery/d", name))).toBe("someone's own file");
-      expect(read(join(box.root, "d/f"))).toBe("base\n");
-    } finally { await box.done(); }
-  });
-});
-
 const settle = async (result: Record<string, unknown>): Promise<string> => {
   const ctx = { emit: async () => {}, invoke: async () => result };
   return settlePatch(ctx as never, { sessionId: "s", workspaceId: "w" }, { kind: "patch", patchId: "p", patchDigest: "d", baseDigest: "b", files: [{ path: "f", op: "modify", binary: false }], total: 1, leftOut: [] } as never);
@@ -99,8 +81,8 @@ describe("where the earlier versions are", () => {
         writeFileSync(root + "/mounted-project-files/f", "base\\n");
         const synced = await syncCopy(root, top + "/copy", {});
         writeFileSync(top + "/copy/mounted-project-files/f", "agent\\n");
-        const { patch } = await computePatch({ root, copy: top + "/copy", snapshot: synced.snapshot, readOnly: [], repositories: [], store: top + "/patches", identity: { runId: "r", sessionId: "s", workspaceId: "w" } });
-        const done = await applyPatch(top + "/patches/" + patch.id, patch);
+        const { patch } = await computePatch({ root, copy: top + "/copy", snapshot: synced.snapshot, readOnly: [], repositories: [], store: top + "/s/patches", identity: { runId: "r", sessionId: "s", workspaceId: "w" } });
+        const done = await applyPatch(top + "/s/patches/" + patch.id, patch);
         console.log(JSON.stringify({ recovery: done.recovery, id: patch.id.slice(0, 8), held: readFileSync(root + "/mounted-project-files/.wb-recovery/" + patch.id.slice(0, 8) + "/f", "utf8") }));
         (await import("node:fs")).rmSync(top, { recursive: true, force: true });
         process.exit(0);
@@ -176,8 +158,10 @@ describe("the earlier versions kept", () => {
   });
 
   test("are listed without holding the server", async () => {
-    const { box } = await applied();
+    const { box, change } = await applied();
     try {
+      // Enough change sets that a listing which did not let go could not finish in one turn.
+      for (let i = 0; i < 200; i++) await mkdir(join(change.dir, "..", `00000000-0000-0000-0000-${String(i).padStart(12, "0")}`));
       let ran = false;
       setImmediate(() => { ran = true; });
       await listRecovery(box.directory);
@@ -232,9 +216,9 @@ describe("the earlier versions kept", () => {
     await withTempHome(async (home) => {
       const { app, client } = await bootHarnessApp(home, host);
       try {
-        expect(await client.invoke("harness.recovery.list", {} as never)).toEqual({ entries: [] } as never);
+        expect(await client.invoke("harness.recovery.list", {} as never)).toEqual({ entries: [], stranded: [] } as never);
         const agent = { actor: { id: "wb-agent:coding", kind: "agent" }, tenant: LOCAL_OPERATOR.tenant } as never;
-        for (const capability of ["harness.recovery.list", "harness.recovery.remove"]) {
+        for (const capability of ["harness.recovery.list", "harness.recovery.remove", "harness.recovery.settle"]) {
           await expect(app.runtime.service.invoke(agent, { capability, input: { id: "x" } as never })).rejects.toThrow(/operator|not allowed|denied/i);
         }
       } finally { await app.stop(); }

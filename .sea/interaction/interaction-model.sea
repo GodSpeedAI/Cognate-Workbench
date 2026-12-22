@@ -1984,7 +1984,7 @@ Instance j_harness_session of "CanonicalJourney" {
 
 Instance j_harness_governed of "CanonicalJourney" {
     actor: "User",
-    capabilities: "session.harness.bind, harness.patch.apply, harness.patch.show, harness.recovery.list, harness.recovery.remove",
+    capabilities: "session.harness.bind, harness.patch.apply, harness.patch.show, harness.recovery.list, harness.recovery.remove, harness.recovery.settle",
     evidence_class: "proposed",
     initiating_condition: "With SEA-Forge governance on, the operator binds a Session to OpenCode and sends a turn",
     journey_id: "J-HARNESS-governed",

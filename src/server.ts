@@ -533,6 +533,7 @@ const GRANTED_CAPABILITIES = [
   "harness.patch.show",
   "harness.recovery.list",
   "harness.recovery.remove",
+  "harness.recovery.settle",
   // J-TERMINAL / J-BROWSER / J-PREVIEW: desktop collaboration surfaces. The mutating members
   // (terminal.open/close, browser.input, browser.close, preview.stop) are operator-only inside
   // the component; agent-invocable browser reads are added deliberately in the browser phase.
@@ -611,7 +612,7 @@ export function buildPolicy(): Policy {
     ...SETTING_FIELDS.map((f) => f.capability), "settings.changeShortcuts",
   ]);
   const OPERATOR_ONLY_POLICY_IDS: ReadonlySet<string> = new Set([
-    "harness.patch.show", "harness.recovery.list", "harness.recovery.remove",
+    "harness.patch.show", "harness.recovery.list", "harness.recovery.remove", "harness.recovery.settle",
     "governance.approval.resolve", "governance.approvals.list",
     "identity.session.issue", "identity.session.revoke", "identity.inspect",
     "task.review.decide", "task.criterion.human-close", "authority.elevate",

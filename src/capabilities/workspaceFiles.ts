@@ -11,6 +11,7 @@
 // - Protected application home: a workspace root inside the Workbench home is not browseable.
 // - Read-only: no write capability exists here. `.git` is hidden from listings and refused on read.
 // - Bounded: 500 entries per listing, 512 KiB of text per read (truncate + flag).
+import { createHash } from "node:crypto";
 import { lstat, realpath } from "node:fs/promises";
 import * as nodePath from "node:path";
 import type { ExecutionWorldProvider, ExecutionWorldRegistry } from "@godspeedai/cognate-execution";
@@ -20,6 +21,8 @@ import { operatorOnly } from "../workbench/operatorGuard.ts";
 
 export const MAX_LIST_ENTRIES = 500;
 export const MAX_READ_BYTES = 512 * 1024;
+export const contentVersion = (bytes: Uint8Array): string => createHash("sha256").update(bytes).digest("hex");
+
 const BINARY_SNIFF_BYTES = 8 * 1024;
 /** Files larger than this are not loaded at all (the world port reads whole files). */
 const MAX_LOAD_BYTES = 16 * 1024 * 1024;

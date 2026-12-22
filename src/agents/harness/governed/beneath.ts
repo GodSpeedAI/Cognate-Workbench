@@ -2,7 +2,7 @@
 // held open and its children are named through that descriptor, one component at a time, never following a
 // link (O_NOFOLLOW): a path whose parent is, or has become, a link does not exist here. So nothing is read,
 // written or removed outside the tree, whatever changes underneath.
-import { closeSync, constants, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readlinkSync, renameSync, rmdirSync, symlinkSync, unlinkSync, chmodSync, type BigIntStats } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readlinkSync, rmdirSync, symlinkSync, unlinkSync, chmodSync, type BigIntStats } from "node:fs";
 
 const DIRECTORY = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
 const code = (error: unknown): string | undefined => (error as NodeJS.ErrnoException).code;
@@ -131,9 +131,6 @@ export class Dir {
   mkdir(name: string, mode?: number): void { mkdirSync(this.at(name), mode); }
   unlink(name: string): void { unlinkSync(this.at(name)); }
   rmdir(name: string): void { rmdirSync(this.at(name)); }
-  rename(name: string, to: Dir, as: string): void { renameSync(this.at(name), to.at(as)); }
-  /** Give a file a second name; fails when the name is taken, so it never replaces anything. */
-  link(name: string, to: Dir, as: string): void { linkSync(this.at(name), to.at(as)); }
 }
 
 /** The last directory looked up under one root, kept open: the files of a folder come one after another,
