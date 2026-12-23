@@ -2673,6 +2673,8 @@ export function Composer({
     },
     [attachments, message, onBusySubmit, assist.prepare],
   );
+  /** The last message still being prepared, and its draft: what is written there after it goes after it. */
+  const preparing = useRef<{ readonly draft: unknown; readonly done: Promise<void> } | undefined>(undefined);
   /** Send what the composer's commands and mentions make of the message; keep the words if that fails. */
   function deliver(trimmed: string, typed: string, send: (text: string, steer: boolean) => void) {
     const finish = (prepared: Prepared) => {
@@ -2683,15 +2685,17 @@ export function Composer({
     // Used up before anything runs: a command such as /new must not find itself still in the box.
     setMessage("");
     const prepared = assist.prepare(trimmed);
-    if (!(prepared instanceof Promise)) return finish(prepared);
+    const before = preparing.current?.draft === store ? preparing.current.done : undefined;
+    if (!(prepared instanceof Promise) && (prepared.type === "handled" || !before)) return finish(prepared);
     // A "handled" result here is a project command, which has filled the composer again.
-    void prepared.then(
+    const done: Promise<void> = (before ?? Promise.resolve()).then(() => prepared).then(
       finish,
       (error: unknown) => {
         setMessage([typed, store.get()].filter(Boolean).join("\n"));
         setPasteNotice(`Not sent: ${capabilityErrorMessage(error)}`);
       },
-    );
+    ).finally(() => { if (preparing.current?.done === done) preparing.current = undefined; });
+    preparing.current = { draft: store, done };
   }
   return (
     <div className="composer-card">
@@ -4500,7 +4504,15 @@ function AppShell() {
   // hero-composer choice into the session send() creates). The `sessions` projection folds each
   // run's mode back from durable events, so a reload restores the last-used value.
   const [accessModeOverrides, setAccessModeOverrides] = useState<Record<string, PermissionMode>>({});
-  const [pendingAccessMode, setPendingAccessMode] = useState<PermissionMode | undefined>(undefined);
+  const pages = usePages(composerText, currentWorkspaceId ?? "");
+  // Both belong to the page they were chosen on, like its draft: a page left behind keeps its own.
+  const [chosenOn, setChosenOn] = useState<Readonly<Record<string, { readonly mode?: PermissionMode | undefined; readonly taskId?: string | undefined }>>>({});
+  const chosenOnRef = useRef(chosenOn);
+  const chooseOn = useCallback((pageId: string, choice: { readonly mode?: PermissionMode | undefined; readonly taskId?: string | undefined }) => {
+    chosenOnRef.current = { ...chosenOnRef.current, [pageId]: { ...chosenOnRef.current[pageId], ...choice } };
+    setChosenOn(chosenOnRef.current);
+  }, []);
+  const { mode: pendingAccessMode, taskId: pendingTaskId } = chosenOn[pages.shown().id] ?? {};
   // Send behavior while busy (§11): a Queue-parked message waits (ref-mirrored so the settle
   // effect reads it without a dependency loop); Steer cancels + sends immediately.
   const [queuedMessages, setQueuedMessages] = useState<readonly QueuedMessage[]>([]);
@@ -4737,7 +4749,6 @@ function AppShell() {
     [inspector],
   );
   const [optimisticBind, setOptimisticBind] = useState<{ readonly sessionId: string; readonly taskId: string | null } | undefined>(undefined);
-  const [pendingTaskId, setPendingTaskId] = useState<string | undefined>(undefined);
   const [taskBindError, setTaskBindError] = useState<string | undefined>(undefined);
   const activeTaskId = useMemo(() => {
     if (!activeSessionId) return pendingTaskId;
@@ -4752,7 +4763,7 @@ function AppShell() {
       setTaskBindError(undefined);
       if (!activeSessionId) {
         // No conversation yet: park the choice for the session the next send creates.
-        setPendingTaskId(taskId ?? undefined);
+        chooseOn(pages.shown().id, { taskId: taskId ?? undefined });
         return;
       }
       setOptimisticBind({ sessionId: activeSessionId, taskId });
@@ -4895,7 +4906,6 @@ function AppShell() {
     return () => mq.removeEventListener("change", apply);
   }, []);
 
-  const pages = usePages(composerText, currentWorkspaceId ?? "");
   /** The page on screen while it has no session; `newPage` when New session put it up. */
   const page = activeSessionId ? undefined : pages.shown();
   const newPage = activeSessionId ? undefined : pages.opened();
@@ -4915,7 +4925,7 @@ function AppShell() {
   const changeAccessMode = useCallback(
     (mode: PermissionMode) => {
       if (activeSessionId) setAccessModeOverrides((prev) => ({ ...prev, [activeSessionId]: mode }));
-      else setPendingAccessMode(mode);
+      else chooseOn(pages.shown().id, { mode });
     },
     [activeSessionId],
   );
@@ -5095,8 +5105,6 @@ function AppShell() {
 
   /** Sessions whose agent is still being bound: what is written for one waits to learn which. */
   const settlingRef = useRef(new Map<string, Promise<unknown>>());
-    const parkedRef = useRef<{ readonly mode?: PermissionMode | undefined; readonly taskId?: string | undefined }>({});
-  parkedRef.current = { mode: pendingAccessMode, taskId: pendingTaskId };
   const startNewSession = useCallback(
     async (workspaceId: string, show = true, choose?: () => Promise<boolean>) => {
       if (show) showConversation();
@@ -5156,13 +5164,13 @@ function AppShell() {
         const has = emptyDraft && harnessBindings.get(emptyDraft.id);
         const meant = has ? has.harnessId : await bindLastAgent(result.sessionId, made);
         // What was chosen on the new page goes with its session, before anything written there is sent to it.
-        const { mode, taskId } = parkedRef.current;
+        const { mode, taskId } = chosenOnRef.current[made.id] ?? {};
         if (mode !== undefined) {
           setAccessModeOverrides((prev) => ({ ...prev, [result.sessionId]: mode }));
-          setPendingAccessMode(undefined);
+          chooseOn(made.id, { mode: undefined });
         }
         if (taskId !== undefined) {
-          setPendingTaskId(undefined);
+          chooseOn(made.id, { taskId: undefined });
           setOptimisticBind({ sessionId: result.sessionId, taskId });
           await client.invoke("session.task.bind", { sessionId: result.sessionId, taskId } as never).catch((e) => {
             setOptimisticBind(undefined);
@@ -5488,7 +5496,7 @@ function AppShell() {
         }
         if (pendingTaskId) {
           const taskId = pendingTaskId;
-          setPendingTaskId(undefined);
+          if (on) chooseOn(on.id, { taskId: undefined });
           setOptimisticBind({ sessionId, taskId });
           runTaskId = taskId;
           try {
@@ -5507,7 +5515,7 @@ function AppShell() {
       if (!activeSessionId) {
         if (pendingAccessMode !== undefined) {
           setAccessModeOverrides((prev) => ({ ...prev, [sessionId]: pendingAccessMode }));
-          setPendingAccessMode(undefined);
+          if (on) chooseOn(on.id, { mode: undefined });
         }
       }
       const at = clockTime();
@@ -5549,7 +5557,8 @@ function AppShell() {
           startingRef.current.delete(sessionId);
           // No run, so nothing was sent: the row goes and the words go back to their session's box.
           setTranscript((prev) => prev.filter((m) => !rows.includes(m)));
-          returnedRef.current.keep({ ...outgoing, sessionId });
+          // After a lost answer the server was told to forget that id, so the words go again under a new one.
+          returnedRef.current.keep({ ...outgoing, sessionId, ...(isRefusal(e) ? {} : { id: crypto.randomUUID() }) });
           const draft = draftFor(sessionId);
           draft.set([message, draft.get()].filter(Boolean).join("\n"));
           const why = capabilityErrorMessage(e);

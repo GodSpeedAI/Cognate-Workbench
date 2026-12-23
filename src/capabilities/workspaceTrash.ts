@@ -65,7 +65,13 @@ async function trashFolder(root: Folder, check: CheckFolder): Promise<{ readonly
     await folder.close();
   }
   const name = names.includes(WORKSPACE_TRASH) ? `${WORKSPACE_TRASH}-${randomUUID()}` : WORKSPACE_TRASH;
-  await mkdir(root.at(name), { mode: 0o700 });
+  try {
+    await mkdir(root.at(name), { mode: 0o700 });
+  } catch (error) {
+    // Another deletion made it first: look again, and use it only if it is one of ours.
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") return trashFolder(root, check);
+    throw error;
+  }
   const folder = await child(root, name, check);
   try {
     await writeFile(folder.at(".gitignore"), IGNORE, { flag: "wx" });

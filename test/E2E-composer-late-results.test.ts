@@ -374,4 +374,58 @@ describe("E2E late results", () => {
     });
     await rm(host.dir, { recursive: true, force: true });
   }, 120_000);
+
+  test("what is written after a message that is still being prepared goes after it", async () => {
+    const host = await makeFakeHost();
+    await withTempHome(async (home) => {
+      const { app, client } = await bootHarnessApp(home, host);
+      const browser = await chromium.launch();
+      try {
+        await client.invoke("workspace.select", { path: host.workspace } as never);
+        for (const step of ["notice", "apikey"]) await client.invoke("onboarding.dismiss", { step } as never);
+        const open = async () => {
+          const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+          await page.goto(app.url);
+          const composer = page.getByRole("textbox", { name: /Message or run a task/i });
+          await composer.waitFor();
+          const pick = async (name: string) => {
+            await page.getByRole("button", { name: /^Agent: / }).click();
+            await page.getByRole("menuitemradio", { name: new RegExp(`^${name}`) }).click();
+            await page.keyboard.press("Escape");
+          };
+          await page.getByRole("button", { name: /^Agent: / }).waitFor();
+          return { page, composer, pick };
+        };
+        const first = await open();
+        await first.pick("OpenCode");
+        await first.composer.fill("alpha words");
+        await first.composer.press("Enter");
+        await first.page.getByText("Looking at it.").first().waitFor();
+        await first.page.close();
+
+        const { page, composer, pick } = await open();
+        await pick("Codex");
+        await composer.pressSequentially("compare @alpha");
+        await page.getByRole("option", { name: /alpha words/ }).waitFor();
+        await page.keyboard.press("Enter");
+        const quoting = await hold(page, "session.history");
+        await composer.press("Enter");
+        await quoting.arrived();
+        await composer.fill("the second message");
+        await composer.press("Enter");
+        await Bun.sleep(1000);
+        expect(await page.getByText("the second message", { exact: true }).count()).toBe(0);
+        await quoting.release();
+        const second = page.getByText("the second message", { exact: true }).last();
+        await second.waitFor();
+        const firstAt = await page.getByText(/^compare /).last().boundingBox();
+        expect((await second.boundingBox())!.y).toBeGreaterThan(firstAt!.y);
+      } finally {
+        await browser.close();
+        await client.close();
+        await app.stop();
+      }
+    });
+    await rm(host.dir, { recursive: true, force: true });
+  }, 120_000);
 });
