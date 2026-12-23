@@ -38,7 +38,7 @@ import type { ContextMessage } from "./contextCompaction.ts";
 import { createLoopGuard, LOOP_WARNING } from "./loopGuard.ts";
 import { renderInstructions, type InstructionFile } from "./projectInstructions.ts";
 import { formatToolResult, missingInput, plainToolError } from "./toolResults.ts";
-import { insideWorkspace } from "../workbench/workspacePath.ts";
+import { insideWorkspace, type WorkspaceRoot } from "../workbench/workspacePath.ts";
 
 export const AGENT_CODING = "agent.coding";
 
@@ -433,9 +433,11 @@ export const RLM_TOOL_DEF: ToolDefinition = {
 };
 
 /** What the model asked for. Some models send a list as its JSON text ("[]"); where the tool takes a list, that text is
- *  read as the list it spells. Anything else reaches the tool as sent, to be checked there. */
-export function toolArguments(call: Pick<ToolCall, "name" | "arguments">): Record<string, unknown> {
+ *  read as the list it spells. A file of the workspace is named by its path in it, however the model spelled it, so it is
+ *  one file to everything that follows. Anything else reaches the tool as sent, to be checked there. */
+export function toolArguments(call: Pick<ToolCall, "name" | "arguments">, workspace?: WorkspaceRoot): Record<string, unknown> {
   const args = { ...((call.arguments ?? {}) as Record<string, unknown>) };
+  if (typeof args.file_path === "string") args.file_path = insideWorkspace(workspace, args.file_path);
   const schema = [...TOOL_DEFS, ...EXPERT_TOOL_DEFS, RLM_TOOL_DEF].find((tool) => tool.name === call.name)?.inputSchema as
     | { readonly properties?: Readonly<Record<string, { readonly type?: string }>> }
     | undefined;
@@ -482,9 +484,7 @@ async function invokeTool(
   expertExecution?: AgentCodingInput["expertExecution"],
   effectToolCallId?: string,
 ): Promise<string> {
-  const args = toolArguments(call);
-  /** One name per file, however the model spelled its path. */
-  const seenAs = (path: unknown) => posix.normalize(insideWorkspace(workspace, String(path ?? "")));
+  const args = toolArguments(call, workspace);
 
   // Read-before-edit guard (journey J-C-tool-execution: "edit tool (gated by prior read of the
   // unchanged file: fs_not_observed ... if violated)"). A file that does not exist yet (a new file)
@@ -503,7 +503,7 @@ async function invokeTool(
         return false;
       }
     });
-    if (existed && !readFiles.has(seenAs(filePath))) {
+    if (existed && !readFiles.has(posix.normalize(filePath))) {
       const error = `fs_not_observed: read ${filePath} before editing it`;
       await ctx.emit("tool.call.failed", { sessionId, toolCallId: call.id, tool: call.name, error });
       return `Error: ${error}`;
@@ -521,7 +521,7 @@ async function invokeTool(
         : toolInput,
     )) as unknown as Json;
     // The model wrote every line of a file it created, so it need not read it before changing it.
-    if (call.name === "read" || (call.name === "edit" && args.old_string === "")) readFiles.add(seenAs(args.file_path));
+    if (call.name === "read" || (call.name === "edit" && args.old_string === "")) readFiles.add(posix.normalize(String(args.file_path ?? "")));
     if (taskId && (call.name === "edit" || call.name === "bash")) {
       await ctx.emit("workbench.task.activity", { taskId, ...(call.name === "edit" ? { changed: String(args.file_path ?? "") } : { command: String(args.command ?? "").slice(0, 300) }) } as unknown as Json);
     }
@@ -914,7 +914,7 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
       const followUps: ContextMessage[] = [];
       for (const call of response.toolCalls) {
         const effectToolCallId = `expert:${step}:${toolCallPosition++}`;
-        const args = toolArguments(call);
+        const args = toolArguments(call, { root: effectiveRoot, executionWorldId: workspace.executionWorldId });
         // Emitted once, up front, regardless of whether this call needs approval — so the UI (and
         // any other observer of durable events) always has a `tool.call.*` entry to hang an
         // approval's pending/decided state off of. Emitting it only after approval would leave a

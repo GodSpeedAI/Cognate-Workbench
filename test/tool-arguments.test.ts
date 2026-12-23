@@ -15,3 +15,9 @@ test("a list with something in it that is not a todo is refused whole", () => {
   expect(todos("not a list")).toEqual([]);
   for (const bad of ["[null]", '["Walk"]', '[{"content":"Walk"}]']) expect(todos(bad)).toBeUndefined();
 });
+
+test("a file is named by its path in the workspace", () => {
+  const workspace = { root: "/home/p/repo", executionWorldId: "contained-1" };
+  for (const file_path of ["/workspace/src/a.ts", "/home/p/repo/src/a.ts", "src/a.ts"]) expect(toolArguments({ name: "read", arguments: { file_path } }, workspace)).toEqual({ file_path: "src/a.ts" });
+  expect(toolArguments({ name: "read", arguments: { file_path: "/etc/passwd" } }, workspace)).toEqual({ file_path: "/etc/passwd" });
+});

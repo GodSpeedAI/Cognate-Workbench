@@ -21,10 +21,10 @@ export function formatToolResult(name: string, result: Json): string {
   return JSON.stringify(result);
 }
 
-/** What a call leaves out that its tool needs, in words the model can act on. */
+/** What a call leaves out that its tool needs, in words the model can act on. What was given wrong the tool answers itself. */
 export function missingInput(tool: string, schema: unknown, args: Readonly<Record<string, unknown>>): string | undefined {
   const { required = [], properties = {} } = (schema ?? {}) as { readonly required?: readonly string[]; readonly properties?: Readonly<Record<string, unknown>> };
-  const missing = required.filter((name) => args[name] === undefined || args[name] === null);
+  const missing = required.filter((name) => args[name] === undefined);
   if (missing.length === 0) return undefined;
   const quoted = (names: readonly string[]) => names.map((name) => `"${name}"`).join(", ");
   const given = Object.keys(args);

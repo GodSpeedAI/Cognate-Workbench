@@ -142,6 +142,13 @@ function RecordLine({ record, resolvedApprovals }: { readonly record: Conversati
   );
 }
 
+/** Why nothing was measured for an action. Such records say the same thing once per action, so they share one line;
+ *  whatever was measured, refused or failed keeps its own panel. */
+function uncheckedReason(item: ConversationItem): string | undefined {
+  const record = item.kind === "operation-surface" ? item.record : undefined;
+  return record?.status === "not-attempted" && record.exitCode === undefined ? record.reason || "no reason was recorded" : undefined;
+}
+
 export function ConversationTimeline({ records, items: presetItems, taskRow, boundTaskId, loadDetail, onAskWhy, onOpenWhyDetail, includeCommunication = false }: ConversationTimelineProps) {
   const [openByGroup, setOpenByGroup] = useState<Readonly<Record<string, boolean>>>({});
   const items = presetItems ?? conversationSurfaceItems(records ?? [], { ...(taskRow ? { taskRow } : {}), ...(boundTaskId ? { boundTaskId } : {}) });
@@ -170,12 +177,22 @@ export function ConversationTimeline({ records, items: presetItems, taskRow, bou
       nodes.push(<OperationGroup key={`group:${groupId}:${item.record.eventId}`} groupId={groupId} records={group} open={openByGroup[groupId] ?? false} onToggle={toggle} resolvedApprovals={resolvedApprovals} {...(onOpenWhyDetail ? { onOpenWhyDetail } : {})} />);
       i = j;
     } else if (item.kind === "criterion-surface" || item.kind === "operation-surface") {
-      nodes.push(
-        <div key={`surface:${item.envelope.surfaceId}:${item.record?.eventId ?? "appended"}`} className="conversation-surface-entry">
-          <SharedSurface surface={item.envelope} projection={item.projection} {...(loadDetail ? { loadDetail } : {})} {...(onAskWhy ? { onWhy: onAskWhy } : {})} />
-        </div>,
-      );
-      i += 1;
+      const unchecked = uncheckedReason(item);
+      let j = i + 1;
+      while (unchecked !== undefined && j < visible.length && uncheckedReason(visible[j]!) === unchecked) j += 1;
+      const group = visible.slice(i, j) as (typeof item)[];
+      const surfaces = group.map((entry) => (
+        <div key={`surface:${entry.envelope.surfaceId}:${entry.record?.eventId ?? "appended"}`} className="conversation-surface-entry">
+          <SharedSurface surface={entry.envelope} projection={entry.projection} {...(loadDetail ? { loadDetail } : {})} {...(onAskWhy ? { onWhy: onAskWhy } : {})} />
+        </div>
+      ));
+      nodes.push(...(unchecked === undefined ? surfaces : [
+        <details key={`unchecked:${item.record!.eventId}`} className="conversation-unchecked">
+          <summary>{group.length === 1 ? "1 action was" : `${group.length} actions were`} not checked against a proof: {unchecked}</summary>
+          {surfaces}
+        </details>,
+      ]));
+      i = j;
     } else if (item.kind === "record") {
       nodes.push(<RecordLine key={item.record.eventId} record={item.record} resolvedApprovals={resolvedApprovals} />);
       i += 1;
