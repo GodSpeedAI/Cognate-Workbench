@@ -100,6 +100,7 @@ import { aggregateContainedRegistry, CONTAINMENT_THREAD, reconcileContainmentAtB
 import { ageExpiredSessions, createSessionAuthenticator, ensureIdentity, issueSession, OPERATOR_SESSION_TTL_MS, supersedeBootSessions, BOOT_SESSION_CAUSE, IDENTITY_THREAD } from "./auth/identity.ts";
 import { sessionHistoryComponent } from "./capabilities/sessionHistory.ts";
 import { sessionCreateComponent } from "./capabilities/sessionCreate.ts";
+import { STEER_OPERATOR_IDS, STEER_RECORD_CAPABILITY_IDS, steerRecordsComponent } from "./capabilities/steerRecords.ts";
 import { sessionTaskBindComponent } from "./capabilities/sessionTaskBind.ts";
 import { taskCheckoutComponent } from "./capabilities/taskCheckout.ts";
 import { sessionTaskBindingsProjection } from "./projections/sessionTaskBindings.ts";
@@ -513,6 +514,7 @@ const GRANTED_CAPABILITIES = [
   "session.rename",
   "session.setPinned",
   "session.create",
+  ...STEER_RECORD_CAPABILITY_IDS,
   "session.task.bind",
   "session.caseAssignment.candidates",
   "session.caseAssignment.handoff",
@@ -614,7 +616,7 @@ export function buildPolicy(): Policy {
     "world.settle", "method.accept",
     "execution.world.connect", "execution.world.disconnect", "containment.measure", "containment.attest",
     "onboarding.dismiss", "model.configure", "provider.delete", "secret.put",
-    "session.setArchived", "session.rename", "session.setPinned",
+    "session.setArchived", "session.rename", "session.setPinned", ...STEER_OPERATOR_IDS,
     // SLP (default 8): an agent run must not change the Task or the binding its own execution is evaluated against.
     // Binding is how a session's governing context is chosen, and a move rewrites which Task a run answers to, so a
     // run that could invoke either could widen its own scope. `session.harness.bind` is guarded for the same reason,
@@ -1063,6 +1065,7 @@ export const PROJECTION_REGISTRY: readonly { readonly projection: Projection; re
     "workbench.review.requested",
     "workbench.safemode.boot_attempted",
     "workbench.safemode.cleared",
+    "workbench.steer.changed",
     "workbench.steer.consumed",
     "workbench.steer.enqueued",
     "workbench.task.activity",
@@ -1678,6 +1681,12 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       connectHorizonComponent({ getService, systemCaller: SYSTEM_CALLER, operatorTenant: LOCAL_OPERATOR.tenant, operatorActorId: LOCAL_OPERATOR.actor.id, secretsDir: join(dirname(home), "secrets"), semanticRef: t8.identity.connectHorizon }),
       sessionHistoryComponent(getService, bindings.sessionHistory.semanticRef),
       sessionCreateComponent({ getService, systemCaller: SYSTEM_CALLER, getKnownWorkspaceIds: () => knownWorkspaceIds, semanticRef: redRefs["session.create"] }),
+      steerRecordsComponent({
+        getStore: () => runtime.store,
+        tenant: LOCAL_OPERATOR.tenant,
+        runStatus: (runId) => getService().getRun(LOCAL_OPERATOR, { runId }).then((run) => run.status, () => undefined),
+        refs: redRefs,
+      }),
       sessionTaskBindComponent({ getService, systemCaller: SYSTEM_CALLER, semanticRef: redRefs["session.task.bind"] }),
       harnessComponent({ getService, systemCaller: SYSTEM_CALLER, registry: executionWorlds, detector: harnessDetector, host: harnessHost, governanceActive: Boolean(externalAuthority), semanticRefs: harnessRefs }),
       taskCheckoutComponent({ getService, systemCaller: SYSTEM_CALLER, registry: executionWorlds, semanticRefs: checkoutRefs }),

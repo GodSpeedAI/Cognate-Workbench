@@ -798,8 +798,7 @@ export function workbenchComponent(options: {
 
       provide("steer.pending", async (input: { sessionId: string }) => {
         const inbox = (await readOne<Inbox>(`inbox/${input.sessionId}`)) ?? emptyInbox();
-        const taken = (await readOne<string[]>(`steer-taken/${input.sessionId}`)) ?? [];
-        return { steer: inbox.nextStep, queued: inbox.nextTurn, taken } as unknown as Json;
+        return { steer: inbox.nextStep, queued: inbox.nextTurn } as unknown as Json;
       });
 
       provide("feedback.record", async (input: { feedback: GroundedFeedback; taskId?: string }) => {

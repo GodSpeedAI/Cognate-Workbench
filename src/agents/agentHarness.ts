@@ -74,6 +74,15 @@ export const agentHarnessAgent: AgentDefinition = {
     };
     if (!binding.harnessId) return fail("HARNESS_NOT_BOUND", "This session is not bound to an external harness. Choose one, or send the message to the native agent.");
 
+    const { steerId } = input as unknown as { readonly steerId?: string };
+    if (typeof steerId === "string") {
+      const { won } = (await ctx.invoke("steer.claim", { sessionId, boundary: "turn", offered: [{ id: steerId, text: message, writtenFor: binding.harnessId }] } as unknown as Json)) as unknown as { readonly won: readonly unknown[] };
+      if (won.length === 0) {
+        const text = "The agent already has this message, so it was not given again.";
+        await ctx.emit("message.completed", { sessionId, workspaceId, text });
+        return { text };
+      }
+    }
     await ctx.emit("session.turn.started", {
       sessionId, workspaceId, message,
       harness: { id: binding.harnessId, label: binding.label ?? binding.harnessId, permissionMode: binding.permissionMode ?? "ask", posture: binding.posture ?? "harness-bridged-approvals" },

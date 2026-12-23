@@ -247,12 +247,9 @@ export function reduceWorkbench(eventType: string, payload: unknown, recordedAt:
     case "workbench.steer.consumed": {
       const key = `inbox/${String(p.sessionId)}`;
       const prev = get(key) as Inbox | undefined;
+      if (!prev) return [];
       const ids = new Set((p.ids as readonly string[]) ?? []);
-      // The ids a session has been given, so the same instruction is not given to it again as a turn of its own.
-      const takenKey = `steer-taken/${String(p.sessionId)}`;
-      const taken = { key: takenKey, value: j([...new Set([...((get(takenKey) as string[] | undefined) ?? []), ...ids])]) };
-      if (!prev) return [taken];
-      return [taken, { key, value: j({ nextTurn: prev.nextTurn.filter((m) => !ids.has(m.id)), nextStep: prev.nextStep.filter((m) => !ids.has(m.id)) }) }];
+      return [{ key, value: j({ nextTurn: prev.nextTurn.filter((m) => !ids.has(m.id)), nextStep: prev.nextStep.filter((m) => !ids.has(m.id)) }) }];
     }
     case "workbench.feedback.recorded": {
       const rec: FeedbackRecord = { id: String(p.id), feedback: p.feedback as FeedbackRecord["feedback"], ...(typeof p.taskId === "string" ? { taskId: p.taskId } : {}) };

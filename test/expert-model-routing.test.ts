@@ -169,6 +169,7 @@ describe("J-EXPERT-SOLO and J-TEAM-DELEGATE model routing", () => {
         if (capability === "workspace.path") return { root: "/workspace", executionWorldId: "local" };
         if (capability === "expert.model.generate") return response("critic-model");
         if (capability === "steer.pending") return { steer: [] };
+        if (capability === "steer.claim") return { won: [] };
         throw new Error(`unexpected capability ${capability}`);
       },
       async state() { return null; },
@@ -216,6 +217,7 @@ describe("J-EXPERT-SOLO and J-TEAM-DELEGATE model routing", () => {
           model: "model-a",
         };
         if (capability === "steer.pending") return { steer: [] };
+        if (capability === "steer.claim") return { won: [] };
         return {};
       },
       async state() { return null; },
@@ -266,6 +268,7 @@ describe("J-EXPERT-SOLO and J-TEAM-DELEGATE model routing", () => {
         if (capability === "filesystem.stat") return { stat: null };
         if (capability === "expert.tool.invoke") return { file_path: "NewFile.md", replacements: 1, diffLines: ["-old", "+new"], additions: 1, deletions: 1 };
         if (capability === "steer.pending") return { steer: [] };
+        if (capability === "steer.claim") return { won: [] };
         throw new Error(`unexpected capability ${capability}`);
       },
       async state() { return null; },
@@ -309,6 +312,7 @@ describe("J-EXPERT-SOLO and J-TEAM-DELEGATE model routing", () => {
         }
         if (capability === "team.delegate") return { assignmentId: "child-assignment", status: "queued" };
         if (capability === "steer.pending") return { steer: [] };
+        if (capability === "steer.claim") return { won: [] };
         throw new Error(`unexpected capability ${capability}`);
       },
       async state() { return null; },
@@ -362,6 +366,7 @@ describe("J-EXPERT-SOLO and J-TEAM-DELEGATE model routing", () => {
         }
         if (capability === "team.handoff") return { ok: true };
         if (capability === "steer.pending") return { steer: [] };
+        if (capability === "steer.claim") return { won: [] };
         throw new Error(`unexpected capability ${capability}`);
       },
       async state() { return null; },

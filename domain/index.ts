@@ -537,6 +537,11 @@ export function bindAmbiguousCapabilities(domain: Domain): Readonly<Record<strin
  */
 export const RED_JOURNEY_ANCHORS: Readonly<Record<string, string>> = {
   "session.create": "Session",
+  "steer.put": "SteeringInbox",
+  "steer.list": "SteeringInbox",
+  "steer.resend": "SteeringInbox",
+  "steer.withdraw": "SteeringInbox",
+  "steer.claim": "SteeringInbox",
   "session.task.bind": "Session",
   "workspace.directory.suggest": "ExecutionWorld",
   "workspace.files.list": "WorkspaceRecord",
