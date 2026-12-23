@@ -4,7 +4,7 @@ import { link, mkdir, mkdtemp, readdir, readFile, lstat, realpath, rename, rm, s
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { describe, expect, test } from "bun:test";
-import { writeFileSync, renameSync } from "node:fs";
+import { existsSync, writeFileSync, renameSync } from "node:fs";
 import { readInside, walkTree } from "../src/capabilities/workspaceWalk.ts";
 import { newTrashEntry } from "../src/capabilities/workspaceTrash.ts";
 import { replaceIfUnchanged } from "../src/capabilities/fileReplace.ts";
@@ -147,6 +147,7 @@ describe("a rename that only changes case", () => {
 
   test("is still refused when both spellings are real names", async () => {
     await withFolder(async (dir) => {
+      if (existsSync(join(dir, "A.txt"))) return; // this folder folds case, so it cannot hold both
       await link(join(dir, "a.txt"), join(dir, "A.txt"));
       await expect(placeExclusive(join(dir, "a.txt"), join(dir, "A.txt"), folding(() => 17))).rejects.toThrow("EEXIST");
       expect(await names(dir)).toEqual(["A.txt", "a.txt", "folder"]);

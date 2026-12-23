@@ -26,6 +26,29 @@ describe("session agent gate", () => {
     expect(events.map((e) => e.type)).toEqual(["turn.failed"]);
   });
 
+  test("a start that arrives after its page was told that nothing started is refused", async () => {
+    const host = await makeFakeHost();
+    await withTempHome(async (home) => {
+      const { app, client } = await bootHarnessApp(home, host);
+      try {
+        const { sessionId, workspaceId } = await newSession(app, client, host.workspace);
+        await client.invoke("session.harness.bind", { sessionId, harnessId: "claude" } as never);
+        const find = (messageId: string) => client.invoke("session.turn.find", { sessionId, messageId } as never) as Promise<unknown>;
+        const start = (messageId: string) =>
+          client.startRun("agent.harness", { sessionId, workspaceId, message: "hello there", writtenFor: "claude", messageId } as never, { idempotencyKey: messageId, correlationId: `session:${sessionId}` });
+        const [late, again] = [randomUUID(), randomUUID()];
+        expect(await find(late)).toEqual({ runId: null });
+        await expect(start(late)).rejects.toThrow(/Your message was not sent/);
+        const { runId } = await start(again);
+        expect(await find(again)).toEqual({ runId });
+        await waitRun(app, runId);
+      } finally {
+        await app.stop();
+        await rm(host.dir, { recursive: true, force: true });
+      }
+    });
+  });
+
   test("refuses a turn written for another agent, also one racing the change", async () => {
     const host = await makeFakeHost();
     await withTempHome(async (home) => {

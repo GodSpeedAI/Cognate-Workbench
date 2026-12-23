@@ -16,6 +16,13 @@ for (const [name, engine] of engines) {
           { index: 3, column: 404 },
         ]);
         expect(await matcher.match(["none"], later())).toEqual([]);
+        const empty = lineMatcher("^$", false, engine);
+        try {
+          expect(await empty.match(["a", ""], later())).toEqual([{ index: 1, column: 1 }]);
+          expect(await empty.match(["a"], later())).toEqual([]);
+        } finally {
+          empty.close();
+        }
       } finally {
         matcher.close();
       }
