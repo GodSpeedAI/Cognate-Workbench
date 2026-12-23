@@ -19,6 +19,7 @@
 - A drive that can neither link nor rename without replacing gets no changes: the apply is refused.
 - A folder moved away after the last check of a file takes that file with it.
 - Workbench does not apply new or retargeted symbolic links: a change set with one is refused as a whole.
+- Of file permissions only the executable bit is applied; a replaced file loses set-user-id and set-group-id when its content changes, and is a new file (owner, hard links and extended attributes are not carried over).
 - The live tests need OpenCode, bubblewrap and sea-forge-server on the host; CI does not run them.
 - Originals an apply replaces or deletes are kept until the person removes them in Settings, Agents; nothing limits their size.
 - Dependency folders are mounted live: a secret added while the sandbox runs is visible to it.
