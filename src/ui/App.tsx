@@ -5501,6 +5501,7 @@ function AppShell() {
   const returnedRef = useRef(returnedMessages());
   /** Sessions with a turn asked for and no answer yet; what is written meanwhile waits behind it. */
   const startingRef = useRef(new Set<string>());
+  const [released, setReleased] = useState(0);
   const beginTurn = useCallback(
     async (outgoing: Outgoing, on?: Page<ReturnType<typeof composerText>>) => {
       const { text: message, writtenFor, steerId, version } = outgoing;
@@ -5614,6 +5615,8 @@ function AppShell() {
       // mode shown is sent instead; the server only ever narrows it by what it has recorded.
       let access: { readonly accessChoice: string } | { readonly mode: PermissionMode };
       startingRef.current.add(sessionId); // before anything is awaited: the next message waits behind this one
+      // Given up without a run, whose end would have let the queue go on.
+      const unreserve = () => { startingRef.current.delete(sessionId); setReleased((n) => n + 1); };
       {
         const own = accessWrite.current[sessionId];
         if (own) {
@@ -5621,7 +5624,7 @@ function AppShell() {
             await own.done.catch(() => recordAccess(client, sessionId, own.mode));
           } catch (e) {
             console.error("recording the access choice failed", e);
-            startingRef.current.delete(sessionId);
+            unreserve();
             putBack(); // never run under an access they did not choose
             return false;
           }
@@ -5653,7 +5656,7 @@ function AppShell() {
       } catch (e) {
         if (steerId && (e as { code?: string }).code === "already_exists") {
           // Another tab already sent it, worded for what that tab had in front of it. The words are on its record.
-          startingRef.current.delete(sessionId);
+          unreserve();
           setTranscript((prev) => prev.filter((m) => !rows.includes(m)));
           return true;
         }
@@ -5666,7 +5669,7 @@ function AppShell() {
           setAgentBindError(undefined);
         }
         if (found === null) {
-          startingRef.current.delete(sessionId);
+          unreserve();
           // No run, so nothing was sent: the row goes and the words go back to their session's box.
           setTranscript((prev) => prev.filter((m) => !rows.includes(m)));
           const why = capabilityErrorMessage(e);
@@ -5705,7 +5708,6 @@ function AppShell() {
   );
   // What was on its way when the page went: the server says whether it started a turn, and after "none" it never
   // will under that id. Then the words go back to their box. Until it answers, nothing passes them.
-  const [released, setReleased] = useState(0);
   const recovered = useRef(false);
   useEffect(() => {
     if (recovered.current) return;
@@ -5981,41 +5983,10 @@ function AppShell() {
   // The composer passes more than the text, which `send` would take for the agent the message was written for.
   // A conversation that could not be loaded takes nothing: the words stay in the box, under the error that says why.
   const held = (message: string) => textDraft.set([message, textDraft.get()].filter(Boolean).join("\n"));
-  // While it is still loading, what is sent waits for it, for the agent it was written for. Then it goes, in order; if
-  // the conversation does not come, or the person went elsewhere, the words are back in its box.
-  const [early, setEarly] = useState<ReadonlyArray<{ readonly key: string; readonly sessionId: string; readonly text: string; readonly behavior?: SendBehavior; readonly written?: { readonly outgoing: Outgoing; readonly handedOver: () => void } }>>([]);
-  const sendEarly = (text: string, behavior?: SendBehavior) => {
-    const key = crypto.randomUUID();
-    const draft = textDraft;
-    const sessionId = activeSessionId!;
-    setEarly((now) => [...now, { key, sessionId, text, behavior }]);
-    void write(text, sessionId).then((outgoing) => {
-      const written = outgoing && { outgoing, handedOver: draft.handOver(text) };
-      setEarly((now) => now.flatMap((m) => (m.key !== key ? [m] : written ? [{ ...m, written }] : [])));
-    });
-  };
-  useEffect(() => {
-    const loading = unknownHistory !== undefined && unknownHistory.failed === undefined;
-    // All of a conversation's messages together: put back one at a time, the first would end up behind the second.
-    const unready = new Set(early.filter((m) => !m.written).map((m) => m.sessionId));
-    const ready = early.flatMap((m) => (m.written && !unready.has(m.sessionId) && !(loading && m.sessionId === activeSessionId) ? [{ ...m, ...m.written }] : []));
-    if (ready.length === 0) return;
-    setEarly((now) => now.filter((m) => !ready.some((r) => r.key === m.key)));
-    const goes = (m: { readonly sessionId: string }) => m.sessionId === activeSessionId && !unknownHistory;
-    for (const { outgoing, behavior } of ready.filter(goes)) {
-      if (activeRunId) deliverBusy(outgoing, behavior ?? settings.sendBehavior);
-      else startTurn(outgoing);
-    }
-    // Each goes in front of what is there, so the last one first.
-    for (const { outgoing, sessionId } of ready.filter((m) => !goes(m)).reverse()) {
-      returnedRef.current.keep(outgoing);
-      const draft = draftFor(sessionId);
-      draft.set([outgoing.text, draft.get()].filter(Boolean).join("\n"));
-    }
-    for (const { handedOver } of ready) handedOver();
-  });
-  const composerSend = textDraft.destination ? (message: string) => sendWhenOpen(textDraft, message, awaitedChoice) : unknownHistory ? (unknownHistory.failed === undefined ? (message: string) => sendEarly(message) : held) : sendNow;
-  const composerBusySubmit = textDraft.destination ? (message: string) => sendWhenOpen(textDraft, message, awaitedChoice) : unknownHistory ? (unknownHistory.failed === undefined ? sendEarly : held) : busySubmit;
+  // While it is still loading, what is sent joins the queue, which waits for the conversation to be on screen.
+  const queueNow = (message: string) => void write(message, activeSessionId!).then((outgoing) => outgoing && park(outgoing));
+  const composerSend = textDraft.destination ? (message: string) => sendWhenOpen(textDraft, message, awaitedChoice) : unknownHistory ? (unknownHistory.failed === undefined ? queueNow : held) : sendNow;
+  const composerBusySubmit = textDraft.destination ? (message: string) => sendWhenOpen(textDraft, message, awaitedChoice) : unknownHistory ? (unknownHistory.failed === undefined ? queueNow : held) : busySubmit;
   const discussSource = (text: string) => {
     textDraft.set([textDraft.get(), text].filter(Boolean).join("\n"));
     setComposerFocusToken(n => n + 1);
@@ -6961,7 +6932,6 @@ function AppShell() {
                   <button type="button" className="composer-queue-action" onClick={() => void openSession(unknownHistory.sessionId).catch(() => {})}>Try again</button>
                 </p>
               )}
-              {early.filter((m) => m.sessionId === activeSessionId).map((m) => <p key={m.key} role="status" className="continuation-waiting">Sent once this conversation has loaded: {m.text}</p>)}
               {transcript.length === 0 && streaming.status === "idle" && !unknownHistory && <p className="empty-state">Start the conversation below.</p>}
               <ContextSummaryLine sessionId={activeSessionId ?? undefined} />
               {transcript.map((message, index) => (

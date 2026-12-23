@@ -312,7 +312,7 @@ test("a turn cannot be retried into another conversation that is still opening, 
   });
 }, 150_000);
 
-test("a message sent while the conversation is still loading goes once it is there, or is back in its box", async () => {
+test("a message sent while the conversation is still loading goes once it is there, in order, also after a failed load", async () => {
   await withApp({}, async ({ page, model, stall }) => {
     await type(page, "bravo turn");
     await page.getByText("Done.").first().waitFor();
@@ -320,7 +320,7 @@ test("a message sent while the conversation is still loading goes once it is the
     await page.getByText("Done.").first().waitFor({ state: "detached" });
     await type(page, "charlie turn");
     await page.getByText("Done.").first().waitFor();
-    const waiting = page.getByText(/^Sent once this conversation has loaded: /);
+    const waiting = queuedRows(page);
 
     const arrives = stall("session.history");
     await conversation(page, "bravo turn").click();
@@ -338,17 +338,22 @@ test("a message sent while the conversation is still loading goes once it is the
     await Bun.sleep(1000);
     expect(await page.getByText("Done.").count()).toBe(3);
 
-    // It does not load: the words are back in the box, under the reason.
+    // It does not load: they stay in the queue, and go when it does.
     const fails = stall("session.history");
     await conversation(page, "charlie turn").click();
     await type(page, "early-three");
     await type(page, "early-four");
     await until("both to wait", async () => (await waiting.count()) === 2);
     await fails("fail");
-    await until("the words to be back", async () => (await composerOf(page).inputValue()) === "early-three\nearly-four");
     await page.getByRole("button", { name: "Try again" }).waitFor();
-    expect(model.sentContaining("early-three")).toBe(0);
-    expect(model.sentContaining("early-four")).toBe(0);
+    expect(await waiting.count()).toBe(2);
+    expect(model.sentContaining("early-three") + model.sentContaining("early-four")).toBe(0);
+    await page.getByRole("button", { name: "Try again" }).click();
+    await until("both to be sent", async () => model.sentContaining("early-four") === 1);
+    expect(model.sentContaining("early-three")).toBe(1);
+    const said = (await page.locator(".message-user").allInnerTexts()).join();
+    expect(said.indexOf("early-three")).toBeGreaterThan(-1);
+    expect(said.indexOf("early-four")).toBeGreaterThan(said.indexOf("early-three"));
   });
 }, 150_000);
 
