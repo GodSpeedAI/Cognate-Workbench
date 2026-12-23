@@ -182,6 +182,8 @@ export class GovernedHarness {
       const { mounted, masks } = await runJob("masks", { folders: folders.map(({ path, folder }) => ({ path, descriptor: folder.descriptor })) }, input.signal);
       // Mounted by descriptor, so bubblewrap does not look the paths up again.
       const readOnly = folders.filter((f) => mounted.includes(f.path)).map((f) => ({ fd: f.folder.descriptor, path: f.path }));
+      // Preparing the copy and the decision take long enough for the conversation to have become Read Only.
+      await assertMayAct("agent");
       proc = SandboxProcess.spawn(launch, { copy: join(dir, "copy"), state, readOnly, masks });
       const sandbox = proc;
       const relay = await serveRelay({

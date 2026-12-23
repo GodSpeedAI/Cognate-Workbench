@@ -1,5 +1,6 @@
 // What must never be lost or shown: secret files, the originals an apply replaces, files a recovery cannot
 // prove are its own, and a manifest that would hang detection.
+import { maySecret } from "../src/agents/harness/governed/copy.ts";
 import { describe, expect, test } from "bun:test";
 import { closeSync, existsSync, openSync, readFileSync, writeSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
@@ -176,6 +177,10 @@ describe("a session's next turn", () => {
 });
 
 describe("files withheld from the agent", () => {
+  test("include the files package managers and clouds keep tokens in", () => {
+    for (const name of [".env", ".npmrc", ".yarnrc", ".yarnrc.yml", ".netrc", "credentials", "credentials.toml", "credentials.json"]) expect([name, maySecret(name)]).toEqual([name, true]);
+    for (const name of ["package.json", "yarn.lock", "credentials.ts", ".env.example"]) expect([name, maySecret(name)]).toEqual([name, false]);
+  });
   test("are named in the reply the person reads", async () => {
     const emitted: { type: string; payload: { text?: string } }[] = [];
     const ctx = {

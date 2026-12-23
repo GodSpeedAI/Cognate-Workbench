@@ -158,6 +158,24 @@ describe("J-WB-steer-record", () => {
     });
   }, 60_000);
 
+  test("a steer that arrives while the last step answers in words goes back to the person", async () => {
+    await withRecords(async (context) => {
+      const { client, model, app } = context;
+      const sessionId = randomUUID();
+      await inv(client, "settings.changeToolBudget", { maxToolSteps: 2 });
+      model.script((call) => (call === 1 ? "tool" : "answer"));
+      const run = await turn(context, sessionId, "two steps");
+      await until(() => model.requests.length === 1);
+      model.hold();
+      await until(() => model.requests.length === 2);
+      await inv(client, "steer.put", { sessionId, id: randomUUID(), text: "last moment", into: run.runId });
+      model.release();
+      await waitForCompletion(app, run.runId);
+      expect(model.carrying("last moment")).toBe(0);
+      expect(await states(context, sessionId)).toEqual([["last moment", "returned"]]);
+    });
+  }, 60_000);
+
   test("a steer read at the last step stays with the person, and a later turn gives it once", async () => {
     await withRecords(async (context) => {
       const { client, model, app } = context;

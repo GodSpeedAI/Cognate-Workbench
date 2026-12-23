@@ -42,7 +42,7 @@ export interface Listing {
 
 export const stamp = (s: BigIntStats): string => `${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}:${s.mode}`;
 
-const SECRET_NAMES = [/^\.env(\..*)?$/, /\.(pem|key|p12|pfx)$/, /^id_(rsa|ed25519)/, /^credentials.*\.json$/, /^\.(npmrc|netrc|pypirc|git-credentials)$/];
+const SECRET_NAMES = [/^\.env(\..*)?$/, /\.(pem|key|p12|pfx)$/, /^id_(rsa|ed25519)/, /^credentials(.*\.(json|toml))?$/, /^\.(npmrc|yarnrc|yarnrc\.yml|netrc|pypirc|git-credentials)$/];
 /** The Changes tab's rule for a name that suggests a secret, plus the package-manager credential files. */
 export const maySecret = (name: string): boolean => {
   const lower = name.toLowerCase();

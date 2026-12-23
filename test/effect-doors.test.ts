@@ -369,6 +369,8 @@ test("a governed CLI agent is started, and its change set written, only after th
   expect(sessions.match(/this\.governed\.start\(/g)).toHaveLength(1);
   expect(sessions).toMatch(/await assertMayStart\(\);\n\s*const sandbox = await this\.governed\.start\(/);
   const host = await code("governed/host.ts");
+  expect(host.match(/SandboxProcess\.spawn\(/g)).toHaveLength(1);
+  expect(host).toMatch(/await assertMayAct\("agent"\);\n\s*proc = SandboxProcess\.spawn\(/);
   expect(host.match(/applyPatch\(/g)).toHaveLength(1);
   expect(host).toMatch(/await assertMayAct\("file"\);\n[^\n]*\n\s*let done;\n\s*try \{ done = await applyPatch\(/);
 });

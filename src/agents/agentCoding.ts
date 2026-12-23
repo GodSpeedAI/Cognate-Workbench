@@ -893,7 +893,8 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
         // A steer that arrived while the final answer was generating still redirects this run.
         messages.push({ role: "assistant", content: response.message.content ?? "" });
         const inboxArrived = await consumeExpertInbox(`after-decision:${step}`, step + 1 >= maxSteps);
-        if (await drainSteering()) continue;
+        // With no step left to answer it, it is not taken: it goes back to the person when the run ends.
+        if (step + 1 < maxSteps && await drainSteering()) continue;
         if (inboxArrived) continue;
         messages.pop();
         // J-TASK-expert-provenance: an Expert Assignment's completion is its own settlement path

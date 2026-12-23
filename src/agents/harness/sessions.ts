@@ -9,7 +9,7 @@
 // after the server restarted mid-turn there is no live process to continue: the next advance fails
 // with a readable "session lost" error and the turn fails (an interrupted `start` is additionally
 // held for operator reconciliation by the runtime's `ambiguousSteps: "wait"`).
-import { turnQuestion, type MayAct } from "../../effectGate.ts";
+import { EffectRefusedError, turnQuestion, type MayAct } from "../../effectGate.ts";
 import { findHarness, type HarnessCatalogEntry, type HarnessPermissionMode } from "./catalog.ts";
 import { buildHarnessEnv, type HarnessDetector } from "./detect.ts";
 import { HostProcess } from "./hostProcess.ts";
@@ -177,6 +177,7 @@ export class HarnessSessionHost {
         live = await this.spawn(input, ask, hooks.signal);
       } catch (error) {
         if (error instanceof TurnRefusedError) return { events: [], stop: "failed", error: readOnlyRefusal(error.label) };
+        if (error instanceof EffectRefusedError) return { events: [], stop: "failed", error: readOnlyRefusal(findHarness(input.harnessId)?.label ?? input.harnessId) };
         throw error;
       }
     } else {
