@@ -79,7 +79,8 @@ export function sessionCreateComponent(options: {
         // duplicate request replays the same run — polling returns the same settled result.
         for (let i = 0; i < 400; i++) {
           const run = await service.getRun(options.systemCaller, { runId });
-          if (run.status === "completed") break;
+          // What is done with the session next looks it up in the list of sessions, which follows the record.
+          if (run.status === "completed" && (await service.readProjection(options.systemCaller, { name: "sessions" })).rows.some((row) => (row.value as { readonly id?: unknown }).id === sessionId)) break;
           if (run.status === "failed" || run.status === "cancelled") throw new Error(`session.create: recording failed (${run.status})`);
           await new Promise((resolve) => setTimeout(resolve, 15));
         }

@@ -911,6 +911,10 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
 
       let changedThisStep = false;
       let looping: "ok" | "warn" | "stop" = "ok";
+      const watchForLoop = (tool: string, input: Readonly<Record<string, unknown>>, result: string) => {
+        const verdict = loopGuard(tool, input, result);
+        if (verdict === "stop" || (verdict === "warn" && looping === "ok")) looping = verdict;
+      };
       const followUps: ContextMessage[] = [];
       for (const call of response.toolCalls) {
         const effectToolCallId = `expert:${step}:${toolCallPosition++}`;
@@ -934,12 +938,14 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
           const unknownTool = `Error: unknown tool "${call.name}"`;
           await ctx.emit("tool.call.failed", { sessionId, toolCallId: call.id, tool: call.name, error: unknownTool });
           messages.push({ role: "tool", content: unknownTool, toolCallId: call.id });
+          if (!expertExecution) watchForLoop(call.name, args, unknownTool);
           continue;
         }
         const incomplete = missingInput(call.name, turnTools.find((t) => t.name === call.name)?.inputSchema, args);
         if (incomplete) {
           await ctx.emit("tool.call.failed", { sessionId, toolCallId: call.id, tool: call.name, error: incomplete });
           messages.push({ role: "tool", content: `Error: ${incomplete}`, toolCallId: call.id });
+          if (!expertExecution) watchForLoop(call.name, args, `Error: ${incomplete}`);
           continue;
         }
         if (!expertExecution && !allowedUnder(await access.now(), call.name)) {
@@ -1160,10 +1166,7 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
           resultText = await runTool(call, effectToolCallId);
         }
         messages.push({ role: "tool", content: resultText, toolCallId: call.id });
-        if (!expertExecution) {
-          const verdict = loopGuard(call.name, args, resultText);
-          if (verdict === "stop" || (verdict === "warn" && looping === "ok")) looping = verdict;
-        }
+        if (!expertExecution) watchForLoop(call.name, args, resultText);
         const touched = ["read", "edit", "grep", "glob"].includes(call.name) ? args.file_path ?? args.path : undefined;
         if (host && typeof touched === "string" && !resultText.startsWith("Error:")) {
           const found = await recorded(`nested-instructions:${toolCallPosition}`, () => host.nested({ root: effectiveRoot, executionWorldId: workspace.executionWorldId }, touched, [...loadedInstructions]));
@@ -1184,8 +1187,9 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
       }
       // Added after every result of this step, so no call is separated from its result.
       messages.push(...followUps);
-      if (looping === "stop") return pause("repeated-call");
-      if (looping === "warn") messages.push({ role: "user", content: LOOP_WARNING });
+      const loop = looping as "ok" | "warn" | "stop"; // set by the calls above
+      if (loop === "stop") return pause("repeated-call");
+      if (loop === "warn") messages.push({ role: "user", content: LOOP_WARNING });
       if (step + 1 >= maxSteps) await consumeExpertInbox(`terminal-after-tools:${step}`, true);
     }
 
