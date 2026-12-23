@@ -310,6 +310,41 @@ test("a turn cannot be retried into another conversation that is still opening, 
   });
 }, 150_000);
 
+test("a message sent while the conversation is still loading goes once it is there, or is back in its box", async () => {
+  await withApp({}, async ({ page, model, stall }) => {
+    await type(page, "bravo turn");
+    await page.getByText("Done.").first().waitFor();
+    await page.getByRole("button", { name: "New Session" }).first().click();
+    await page.getByText("Done.").first().waitFor({ state: "detached" });
+    await type(page, "charlie turn");
+    await page.getByText("Done.").first().waitFor();
+    const waiting = page.getByText(/^Sent once this conversation has loaded: /);
+
+    const arrives = stall("session.history");
+    await conversation(page, "bravo turn").click();
+    await type(page, "early-one");
+    await type(page, "early-two");
+    await until("both to wait", async () => (await waiting.count()) === 2);
+    expect(await composerOf(page).inputValue()).toBe("");
+    expect(model.sentContaining("early-")).toBe(0);
+    await arrives("pass");
+    await until("both to be answered", async () => (await page.getByText("Done.").count()) >= 3 && model.sentContaining("early-two") >= 1);
+    expect(await waiting.count()).toBe(0);
+    expect(await page.locator(".messages").getByText("early-one", { exact: true }).count()).toBe(1);
+    expect(await page.locator(".messages").getByText("early-two", { exact: true }).count()).toBe(1);
+
+    // It does not load: the words are back in the box, under the reason.
+    const fails = stall("session.history");
+    await conversation(page, "charlie turn").click();
+    await type(page, "early-three");
+    await waiting.first().waitFor();
+    await fails("fail");
+    await until("the words to be back", async () => (await composerOf(page).inputValue()) === "early-three");
+    await page.getByRole("button", { name: "Try again" }).waitFor();
+    expect(model.sentContaining("early-three")).toBe(0);
+  });
+}, 150_000);
+
 const steer = async (page: Page, text: string, line = /steering · sent to the running agent/) => {
   await composerOf(page).fill(text);
   await composerOf(page).press("Control+Enter");

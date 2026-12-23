@@ -208,7 +208,7 @@ export const createAgentHarness = (deps: AgentHarnessDeps = {}): AgentDefinition
           const decision = (await ctx.waitFor(`approve:${a.requestId}`, {
             type: "tool-approval",
             condition: { kind: "human_approval" },
-            payload: { tool: a.category ?? a.tool, args: started.get(a.toolCallId)!.args, permission: a.permission, justification: a.justification } as unknown as Json,
+            payload: { toolCallId: a.toolCallId, tool: a.category ?? a.tool, args: started.get(a.toolCallId)!.args, permission: a.permission, justification: a.justification } as unknown as Json,
           })) as unknown as { readonly approved: boolean };
           await ctx.emit("tool.approval.decided", { sessionId, toolCallId: a.toolCallId, approved: decision.approved } as unknown as Json);
           responses.push({ requestId: a.requestId, approved: decision.approved });

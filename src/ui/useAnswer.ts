@@ -23,10 +23,11 @@ export function useAnswer(send: SendAnswer | undefined) {
       setError(errorText(failure));
     });
   }, [answer, send]);
-  /** Enter allows, Escape refuses. A focused button keeps its own Enter: the card must not answer for "Reject". */
+  /** Enter allows, Escape refuses. Enter counts only on the card itself: a button or a link in it keeps its own. A key
+   *  that is still held down from the last card is not an answer to this one. */
   const onKeyDown = useCallback((e: KeyboardEvent) => {
     if (e.key !== "Enter" && e.key !== "Escape") return;
-    if (e.key === "Enter" && e.target instanceof HTMLButtonElement) return;
+    if (e.repeat || (e.key === "Enter" && e.target !== e.currentTarget)) return;
     e.preventDefault();
     decide(e.key === "Enter");
   }, [decide]);

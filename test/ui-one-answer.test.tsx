@@ -56,10 +56,13 @@ test("an answer that did not arrive is said, and can be given again", async () =
   expect(view.queryByRole("alert")).toBeNull();
 });
 
-test("Enter on a button of the plan card does not approve the plan; Enter on the card does", async () => {
+test("Enter on a button or a link of the plan card, or held down, does not approve the plan; Enter on the card does", async () => {
   const { answers, send } = recorder();
-  const view = dom.render(<PlanReviewCard heading="Plan" markdown="Do it" send={send} />);
+  const view = dom.render(<PlanReviewCard heading="Plan" markdown={"Do it, see [the guide](https://example.invalid)"} send={send} />);
   for (const name of ["View full plan", "Request changes"]) await dom.act(async () => { dom.fireEvent.keyDown(view.getByText(name), { key: "Enter" }); });
+  await dom.act(async () => { dom.fireEvent.click(view.getByText("View full plan")); });
+  await dom.act(async () => { dom.fireEvent.keyDown(view.getByText("the guide"), { key: "Enter" }); });
+  await dom.act(async () => { dom.fireEvent.keyDown(view.getByRole("region"), { key: "Enter", repeat: true }); });
   expect(answers).toEqual([]);
   await dom.act(async () => { dom.fireEvent.keyDown(view.getByRole("region"), { key: "Enter" }); });
   expect(answers).toEqual([true]);

@@ -5,6 +5,7 @@ import { expect, test } from "bun:test";
 import { chromium } from "playwright-core";
 import { LOCAL_OPERATOR } from "../src/server.ts";
 import { bootApp, withTempHome } from "./helpers.ts";
+import { turnShown } from "./support/turn-shown.ts";
 import { scriptedModel } from "./scripted-model.ts";
 
 test("choosing Read Only during a turn stops the next command", async () => {
@@ -115,7 +116,7 @@ test("a Read Only choice from before the upgrade is what the composer shows and 
       await page.getByText("writable turn").first().click();
       await page.getByRole("button", { name: "Access mode, current: Read Only" }).waitFor({ timeout: 90_000 });
       await say("again");
-      await page.getByText("All finished.").nth(1).waitFor({ timeout: 90_000 });
+      await turnShown(app, page, "All finished.", 1, 60_000);
       expect(await readFile(join(root, "made.txt"), "utf8")).toBe("x\n");
     } finally {
       await browser.close();
