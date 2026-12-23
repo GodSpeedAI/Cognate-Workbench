@@ -1629,6 +1629,7 @@ interface TurnFailure {
   readonly message: string;
 }
 
+const NO_TURN: { readonly text: string; readonly status: "idle" | "streaming" | "completed" | "failed" | "cancelled"; readonly retries: readonly RetryInfo[]; readonly failure: TurnFailure | undefined } = { text: "", status: "idle", retries: [], failure: undefined };
 function useStreamingTurn(runId: string | undefined) {
   const client = useCognate();
   const [text, setText] = useState("");
@@ -1639,15 +1640,11 @@ function useStreamingTurn(runId: string | undefined) {
   const [retries, setRetries] = useState<readonly RetryInfo[]>([]);
   const [failure, setFailure] = useState<TurnFailure | undefined>(undefined);
   const attemptRef = useRef<number | undefined>(undefined);
+  const [of, setOf] = useState<string>(); // the run all of this is about
 
   useEffect(() => {
-    if (!runId) {
-      setText("");
-      setStatus("idle");
-      setRetries([]);
-      setFailure(undefined);
-      return;
-    }
+    if (!runId) return;
+    setOf(runId);
     setText("");
     setStatus("streaming");
     setRetries([]);
@@ -1697,7 +1694,9 @@ function useStreamingTurn(runId: string | undefined) {
     return unsubscribe;
   }, [client, runId]);
 
-  return { text, status, retries, failure };
+  // Never the last run's state under this one, not even for the render before the effect runs: what ends a turn reads
+  // this and the run's tool calls together, and would end it twice.
+  return runId !== undefined && of === runId ? { text, status, retries, failure } : NO_TURN;
 }
 
 /** Ticks once a second while `active`, purely to re-render "Deep diving for Ns" / "Retried model
@@ -5614,6 +5613,7 @@ function AppShell() {
       // A turn is submitted under the session's recorded choice, named by id. Where nothing is recorded the
       // mode shown is sent instead; the server only ever narrows it by what it has recorded.
       let access: { readonly accessChoice: string } | { readonly mode: PermissionMode };
+      startingRef.current.add(sessionId); // before anything is awaited: the next message waits behind this one
       {
         const own = accessWrite.current[sessionId];
         if (own) {
@@ -5621,6 +5621,7 @@ function AppShell() {
             await own.done.catch(() => recordAccess(client, sessionId, own.mode));
           } catch (e) {
             console.error("recording the access choice failed", e);
+            startingRef.current.delete(sessionId);
             putBack(); // never run under an access they did not choose
             return false;
           }
@@ -5633,7 +5634,6 @@ function AppShell() {
       // One steer may be tried as a turn more than once: its record sees to it that it is given once. Each try has its own id.
       const messageId = steerId ? crypto.randomUUID() : outgoing.id;
       const turn = { sessionId, workspaceId: sendWorkspaceId, message: messageWithFocus(message), writtenFor, messageId, ...(steerId ? { steerId } : {}) };
-      startingRef.current.add(sessionId);
       sentTo.current.add(sessionId);
       if (usedAgents.current.get(sendWorkspaceId)?.sessionId !== sessionId) {
         const { permissionMode, model } = harnessBindings.get(sessionId) ?? {};
@@ -5983,29 +5983,34 @@ function AppShell() {
   const held = (message: string) => textDraft.set([message, textDraft.get()].filter(Boolean).join("\n"));
   // While it is still loading, what is sent waits for it, for the agent it was written for. Then it goes, in order; if
   // the conversation does not come, or the person went elsewhere, the words are back in its box.
-  const [early, setEarly] = useState<ReadonlyArray<{ readonly outgoing: Outgoing; readonly behavior?: SendBehavior; readonly handedOver: () => void }>>([]);
+  const [early, setEarly] = useState<ReadonlyArray<{ readonly key: string; readonly sessionId: string; readonly text: string; readonly behavior?: SendBehavior; readonly written?: { readonly outgoing: Outgoing; readonly handedOver: () => void } }>>([]);
   const sendEarly = (text: string, behavior?: SendBehavior) => {
+    const key = crypto.randomUUID();
     const draft = textDraft;
-    void write(text, activeSessionId!).then((outgoing) => {
-      if (!outgoing) return;
-      const handedOver = draft.handOver(text);
-      setEarly((now) => [...now, { outgoing, behavior, handedOver }]);
+    const sessionId = activeSessionId!;
+    setEarly((now) => [...now, { key, sessionId, text, behavior }]);
+    void write(text, sessionId).then((outgoing) => {
+      const written = outgoing && { outgoing, handedOver: draft.handOver(text) };
+      setEarly((now) => now.flatMap((m) => (m.key !== key ? [m] : written ? [{ ...m, written }] : [])));
     });
   };
   useEffect(() => {
     const loading = unknownHistory !== undefined && unknownHistory.failed === undefined;
-    const ready = early.filter((m) => !(loading && m.outgoing.sessionId === activeSessionId));
+    const ready = early.flatMap((m) => (m.written && !(loading && m.sessionId === activeSessionId) ? [{ ...m, ...m.written }] : []));
     if (ready.length === 0) return;
-    setEarly((now) => now.filter((m) => !ready.includes(m)));
-    for (const { outgoing, behavior, handedOver } of ready) {
-      if (outgoing.sessionId !== activeSessionId || unknownHistory) {
-        returnedRef.current.keep(outgoing);
-        const draft = draftFor(outgoing.sessionId);
-        draft.set([outgoing.text, draft.get()].filter(Boolean).join("\n"));
-      } else if (activeRunId) deliverBusy(outgoing, behavior ?? settings.sendBehavior);
+    setEarly((now) => now.filter((m) => !ready.some((r) => r.key === m.key)));
+    const goes = (m: { readonly sessionId: string }) => m.sessionId === activeSessionId && !unknownHistory;
+    for (const { outgoing, behavior } of ready.filter(goes)) {
+      if (activeRunId) deliverBusy(outgoing, behavior ?? settings.sendBehavior);
       else startTurn(outgoing);
-      handedOver();
     }
+    // Each goes in front of what is there, so the last one first.
+    for (const { outgoing, sessionId } of ready.filter((m) => !goes(m)).reverse()) {
+      returnedRef.current.keep(outgoing);
+      const draft = draftFor(sessionId);
+      draft.set([outgoing.text, draft.get()].filter(Boolean).join("\n"));
+    }
+    for (const { handedOver } of ready) handedOver();
   });
   const composerSend = textDraft.destination ? (message: string) => sendWhenOpen(textDraft, message, awaitedChoice) : unknownHistory ? (unknownHistory.failed === undefined ? (message: string) => sendEarly(message) : held) : sendNow;
   const composerBusySubmit = textDraft.destination ? (message: string) => sendWhenOpen(textDraft, message, awaitedChoice) : unknownHistory ? (unknownHistory.failed === undefined ? sendEarly : held) : busySubmit;
@@ -6954,7 +6959,7 @@ function AppShell() {
                   <button type="button" className="composer-queue-action" onClick={() => void openSession(unknownHistory.sessionId).catch(() => {})}>Try again</button>
                 </p>
               )}
-              {early.filter((m) => m.outgoing.sessionId === activeSessionId).map(({ outgoing }) => <p key={outgoing.id} role="status" className="continuation-waiting">Sent once this conversation has loaded: {outgoing.text}</p>)}
+              {early.filter((m) => m.sessionId === activeSessionId).map((m) => <p key={m.key} role="status" className="continuation-waiting">Sent once this conversation has loaded: {m.text}</p>)}
               {transcript.length === 0 && streaming.status === "idle" && !unknownHistory && <p className="empty-state">Start the conversation below.</p>}
               <ContextSummaryLine sessionId={activeSessionId ?? undefined} />
               {transcript.map((message, index) => (

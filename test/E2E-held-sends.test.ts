@@ -332,16 +332,21 @@ test("a message sent while the conversation is still loading goes once it is the
     expect(await waiting.count()).toBe(0);
     expect(await page.locator(".messages").getByText("early-one", { exact: true }).count()).toBe(1);
     expect(await page.locator(".messages").getByText("early-two", { exact: true }).count()).toBe(1);
+    // Each turn ended once on the page, one after the other.
+    await Bun.sleep(1000);
+    expect(await page.getByText("Done.").count()).toBe(3);
 
     // It does not load: the words are back in the box, under the reason.
     const fails = stall("session.history");
     await conversation(page, "charlie turn").click();
     await type(page, "early-three");
-    await waiting.first().waitFor();
+    await type(page, "early-four");
+    await until("both to wait", async () => (await waiting.count()) === 2);
     await fails("fail");
-    await until("the words to be back", async () => (await composerOf(page).inputValue()) === "early-three");
+    await until("the words to be back", async () => (await composerOf(page).inputValue()) === "early-three\nearly-four");
     await page.getByRole("button", { name: "Try again" }).waitFor();
     expect(model.sentContaining("early-three")).toBe(0);
+    expect(model.sentContaining("early-four")).toBe(0);
   });
 }, 150_000);
 
