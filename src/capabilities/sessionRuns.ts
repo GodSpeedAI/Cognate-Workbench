@@ -1,7 +1,8 @@
 // The runs a conversation is made of: its own, after those it was forked with.
 import type { Caller, RunView, RuntimeService } from "@godspeedai/cognate-runtime-api";
 
-/** What a fork took over: the finished turns of `sessionId` up to where it left that conversation. Fixed when it is made. */
+/** What a fork took over: the finished turns of `sessionId` up to where it left that conversation. Fixed when it is made.
+ *  Work such a turn left running in the background still reports to the fork as well: its answer belongs to the turn. */
 export interface ForkedFrom {
   readonly sessionId: string;
   readonly runIds: readonly string[];

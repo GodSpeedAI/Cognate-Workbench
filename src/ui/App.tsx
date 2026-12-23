@@ -4967,6 +4967,8 @@ function AppShell() {
   const hasCli = harnessList.harnesses?.some(h=>h.installed);
   const composerDisabled = !currentWorkspaceId || (selectedCli ? !cliInfo : !modelConfig);
   const currentSession = sessions.find((s) => s.id === activeSessionId);
+  /** The workspace of each fork made here: what is sent to it before its row arrives belongs there too. */
+  const forkedIn = useRef(new Map<string, string>());
   const currentWorkspace = workspaces.find((w) => w.id === currentWorkspaceId) ?? chosenWorkspace;
   // Usage pass U2: the composer dropdown's effective value — the per-session override, else the
   // `sessions` projection's folded access mode (last run's `mode`), else the settings default
@@ -5516,7 +5518,7 @@ function AppShell() {
       // J-SESSION-draft / J-RUN-task-attribution: submit into the *session's own* workspace (its
       // durable row), never the asynchronously-updated global "current" pointer, so a workspace
       // switch can never land a turn in the wrong workspace.
-      const sendWorkspaceId = on?.workspaceId ?? currentSession?.workspaceId ?? currentWorkspaceId;
+      const sendWorkspaceId = on?.workspaceId ?? sessions.find((s) => s.id === outgoing.sessionId)?.workspaceId ?? forkedIn.current.get(outgoing.sessionId ?? "") ?? currentSession?.workspaceId ?? currentWorkspaceId;
       if (!sendWorkspaceId) return false;
       // Nothing goes to an agent while something holds it: it waits, or without a conversation goes back to its box.
       if (heldRef.current(outgoing.sessionId)) {
@@ -5958,15 +5960,17 @@ function AppShell() {
 
   /** The words of the message it leaves out go back in the box, to be put differently. */
   const forkSession = async (from: { readonly sessionId: string; readonly beforeRunId?: string }, workspaceId: string, words?: string) => {
+    let sessionId: string;
     try {
-      const { sessionId } = (await client.invoke("session.create", { workspaceId, requestId: crypto.randomUUID(), from } as never)) as { sessionId: string };
-      if (words) draftFor(sessionId).set(words);
-      rememberSession(workspaceId, sessionId); // its row may not be here yet, and a reload is to open it
-      await openSession(sessionId);
-      toast.show("Forked. The conversation is copied; files stay as they are now.");
+      ({ sessionId } = (await client.invoke("session.create", { workspaceId, requestId: crypto.randomUUID(), from } as never)) as { sessionId: string });
     } catch (e) {
-      toast.show(`Could not fork: ${capabilityErrorMessage(e)}`);
+      return toast.show(`Could not fork: ${capabilityErrorMessage(e)}`);
     }
+    forkedIn.current.set(sessionId, workspaceId);
+    if (words) draftFor(sessionId).set(words);
+    rememberSession(workspaceId, sessionId); // its row may not be here yet, and a reload is to open it
+    toast.show("Forked. The conversation is copied; files stay as they are now.");
+    await openSession(sessionId).catch(() => {}); // the page says so itself, and offers to load it again
   };
 
   /** A message can be left out only with its whole turn, so it is offered on the one that started the turn. */
