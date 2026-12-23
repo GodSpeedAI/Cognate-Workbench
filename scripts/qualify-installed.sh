@@ -19,8 +19,7 @@ echo "version: $VERSION"
 
 "$BIN" doctor > "$WORK/doctor-before.txt" 2>&1 || true
 cat "$WORK/doctor-before.txt"
-NAME="$(sed -n 's/.*bundled pg0 (instance "\([^"]*\)").*/\1/p' "$WORK/doctor-before.txt" | head -1)"
-[ -n "$NAME" ] || { echo "FAIL: doctor does not report the bundled database"; exit 1; }
+grep -q 'database mode .*SQLite' "$WORK/doctor-before.txt" || { echo "FAIL: doctor does not report the default database"; exit 1; }
 
 PORT="$PORT" "$BIN" start > "$WORK/server.log" 2>&1 &
 SERVER=$!
@@ -44,8 +43,6 @@ curl -fsS "http://127.0.0.1:$PORT/app.js" | grep -q '__COGNATE_BOOT_TOKEN__' && 
 kill -TERM "$SERVER"
 wait "$SERVER" || true
 "$BIN" doctor > "$WORK/doctor-after.txt" 2>&1 || true
-grep -q 'bundled pg0' "$WORK/doctor-after.txt" || { echo "FAIL: doctor lost the database mode after shutdown"; exit 1; }
-if grep -q "database instance  *running," "$WORK/doctor-after.txt"; then
-  echo "FAIL: the bundled database still runs after a clean shutdown"; exit 1
-fi
-echo "PASS: installed executable serves the UI and stops its bundled database on SIGTERM"
+grep -q 'database mode .*SQLite' "$WORK/doctor-after.txt" || { echo "FAIL: doctor lost the database mode after shutdown"; exit 1; }
+if kill -0 "$SERVER" 2>/dev/null; then echo "FAIL: the server still runs after SIGTERM"; exit 1; fi
+echo "PASS: installed executable serves the UI and stops on SIGTERM"

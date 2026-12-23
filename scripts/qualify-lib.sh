@@ -113,7 +113,9 @@ await_setting() {
   echo "$value"; return 1
 }
 
+# The bundled PostgreSQL, when a journey opted in to it (COGNATE_PG0_OPT_IN=1); the default is SQLite and has no record.
 db_name() {
+  [ -f "$DATA_HOME/database/bundled.json" ] || return 0
   sed -n 's/.*"name": *"\([^"]*\)".*/\1/p' "$DATA_HOME/database/bundled.json" 2>/dev/null | head -1
 }
 

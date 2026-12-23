@@ -131,10 +131,12 @@ export async function stageShareTree(repo: string, share: string, bunTarget: str
   return { pg0Asset: platform.pg0, pg0Digest };
 }
 
-/** Manifest: every staged file with its sha256, plus the provenance needed to audit the package. */
+/** Manifest: every staged file with its sha256, plus the provenance needed to audit the package. Paths are relative to
+ *  `root`; the file goes to `resources`, where the server looks for it (`resourcePath("MANIFEST.json")`). */
 export async function writeManifest(
   root: string,
   meta: { version: string; tag: string; bunTarget: string; commit: string; pg0Asset: string; pg0Digest: string; binding: string },
+  resources = root,
 ): Promise<void> {
   const files: Array<{ path: string; sha256: string; bytes: number }> = [];
   async function walk(dir: string): Promise<void> {
@@ -158,7 +160,7 @@ export async function writeManifest(
     domainforgeBinding: meta.binding,
     files: files.sort((a, b) => a.path.localeCompare(b.path)),
   };
-  await writeFile(join(root, "MANIFEST.json"), JSON.stringify(manifest, null, 2) + "\n");
+  await writeFile(join(resources, "MANIFEST.json"), JSON.stringify(manifest, null, 2) + "\n");
 }
 
 async function main(bunTarget: string, tag: string) {
@@ -217,7 +219,7 @@ async function main(bunTarget: string, tag: string) {
     pg0Asset: pg0.pg0Asset,
     pg0Digest: pg0.pg0Digest,
     binding: platform.binding,
-  });
+  }, join(prefix, "share/cognate-workbench"));
 
   // 7. Archive and checksums.
   const archive = win ? `${folder}.zip` : `${folder}.tar.gz`;
