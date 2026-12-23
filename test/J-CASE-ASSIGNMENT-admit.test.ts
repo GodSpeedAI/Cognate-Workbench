@@ -670,3 +670,104 @@ describe("what was admitted is what runs", () => {
     });
   }, 120_000);
 });
+
+type Sent = { readonly messages: readonly { readonly role: string; readonly content: unknown }[] };
+/** A counting endpoint whose first reply asks for a subagent when told to. */
+function delegatingModel(delegate: boolean) {
+  const got: Sent[] = [];
+  const server = Bun.serve({ port: 0, async fetch(request) {
+    const body = await request.json() as Sent & { readonly stream?: boolean };
+    got.push(body);
+    const calls = delegate && got.length === 1
+      ? [{ index: 0, id: "call-1", type: "function", function: { name: "subagent", arguments: JSON.stringify({ description: "part", prompt: "Do the child part." }) } }] : undefined;
+    const message = { role: "assistant", content: calls ? "" : "Done.", ...(calls ? { tool_calls: calls } : {}) };
+    const finish = calls ? "tool_calls" : "stop";
+    const usage = { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 };
+    if (!body.stream) return Response.json({ id: "r", object: "chat.completion", created: 0, model: "counted", choices: [{ index: 0, message, finish_reason: finish }], usage });
+    const chunk = (choice: unknown, extra: object = {}) => `data: ${JSON.stringify({ id: "r", object: "chat.completion.chunk", created: 0, model: "counted", choices: [choice], ...extra })}\n\n`;
+    return new Response(chunk({ index: 0, delta: message }) + chunk({ index: 0, delta: {}, finish_reason: finish }, { usage }) + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
+  } });
+  return { got, baseURL: `http://127.0.0.1:${server.port}/v1`, stop: () => void server.stop(true) };
+}
+
+/** A delegate step admitted on `admitted`, with `other` made the current provider before the run starts. */
+async function onAdmittedRoute(options: { readonly delegate?: boolean; readonly prices?: { inputUsdPerMillion: number; outputUsdPerMillion: number }; readonly spending?: { globalUsd: number } }) {
+  let out!: { status: string; admitted: Sent[]; other: Sent[]; said: string; children: { status: string; input: Record<string, unknown> }[] };
+  await withTempHome(async (home) => {
+    const aimock = await bootAimock();
+    const app = await startServer({ executionPosture: "uncontained-local", port: 0, home, seaAssignmentAdmission: fakeAdmission() });
+    apps.push(app);
+    const admitted = delegatingModel(options.delegate === true);
+    const other = delegatingModel(false);
+    try {
+      const operatorClient = createClient({ service: createRemoteRuntimeService(connectTransport(app.url), () => app.operatorSessionToken), caller: LOCAL_OPERATOR });
+      const { workspaceId } = await seed(operatorClient, home, aimock.port);
+      const current = (await app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "model-config" })).rows.find((r) => r.key.endsWith("current"))!.value as unknown as { providerId: string; protocol: string; model: string };
+      const route = { providerId: current.providerId, protocol: current.protocol, model: current.model };
+      await inv(operatorClient, "model.configure", { ...route, baseURL: admitted.baseURL, ...(options.prices ? { prices: options.prices } : {}) });
+      if (options.spending) await inv(operatorClient, "settings.changeSpending", { spending: options.spending });
+      const taskId = await createTask(app, operatorClient, workspaceId, "The task that was confirmed", { acceptance: ACCEPTANCE });
+      await inv(operatorClient, "task.criterion.approve", { taskId, requirementSource: "issue:test#route", instrument: { identity: "instrument:json-check", revision: "rev-1", executable: "bun", controlledInputs: ["test"], materialUnderTest: { identity: "material:config", revision: "rev-1" } } });
+      await waitUntil("criterion approved", async () => ((await wbRows(app)).get(`task/${taskId}`) as { approvedCriterion?: { criterionId?: string } } | undefined)?.approvedCriterion?.criterionId || undefined);
+      const { sessionId } = (await inv(operatorClient, "session.create", { workspaceId, requestId: randomUUID() })) as unknown as { sessionId: string };
+      await waitUntil("session row folded", async () => ((await app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "sessions" })).rows.some((r) => r.key === sessionId) || undefined));
+      await inv(operatorClient, "session.task.bind", { sessionId, taskId });
+      await waitUntil("session bound", async () => ((await app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "session-task-bindings" })).rows.some((r) => (r.value as { sessionId?: string }).sessionId === sessionId) || undefined));
+      const issued = (await inv(operatorClient, "identity.session.issue", { tenant: "local", actorId: "delegate-1", kind: "agent", cause: "route test" })) as unknown as { token: string };
+      const remote = createRemoteRuntimeService(connectTransport(app.url), () => issued.token);
+      await inv(createClient({ service: remote, caller: DELEGATE_CALLER }), "session.caseAssignment.admit", { assignmentRef: REF, sessionId, taskId });
+      await inv(operatorClient, "model.configure", { ...route, baseURL: other.baseURL });
+
+      const { runId } = await remote.startRun(DELEGATE_CALLER, { agent: "agent.coding", input: {} as Json, idempotencyKey: "route-1", assignmentRef: REF });
+      const settled = (id: string) => waitUntil("the run settles", async () => {
+        const now = await app.runtime.service.getRun(LOCAL_OPERATOR, { runId: id });
+        return now.status === "running" ? undefined : now;
+      }, 60_000);
+      const run = await settled(runId);
+      const children = [];
+      for (const view of await app.runtime.service.listRuns(LOCAL_OPERATOR, { agent: "agent.coding" })) if (view.runId !== runId) {
+        const child = await settled(view.runId);
+        children.push({ status: child.status, input: child.input as Record<string, unknown> });
+      }
+      out = { status: run.status, admitted: admitted.got, other: other.got, said: String(run.error ?? ""), children };
+    } finally {
+      admitted.stop(); other.stop();
+      await aimock.stop?.();
+    }
+  });
+  return out;
+}
+
+describe("everything the admitted run asks of a model goes where it was admitted", () => {
+  test("a subagent keeps the admitted provider and task", async () => {
+    const run = await onAdmittedRoute({ delegate: true });
+    expect({ status: run.status, children: run.children.map((c) => c.status), other: run.other.length }).toEqual({ status: "completed", children: ["completed"], other: 0 });
+    expect(run.admitted.some((r) => JSON.stringify(r.messages).includes("Do the child part."))).toBe(true);
+    expect(run.children[0]!.input.taskId).toEqual(expect.stringMatching(/^task-/));
+  }, 120_000);
+
+  test("a priced delegate under a spending ceiling runs, reserved at the frozen prices", async () => {
+    const run = await onAdmittedRoute({ prices: { inputUsdPerMillion: 1, outputUsdPerMillion: 2 }, spending: { globalUsd: 100 } });
+    expect({ status: run.status, said: run.said, asked: run.admitted.length }).toEqual({ status: "completed", said: "", asked: 1 });
+  }, 120_000);
+
+  test("a priced delegate over the ceiling that applies is refused before the provider is asked", async () => {
+    const run = await onAdmittedRoute({ prices: { inputUsdPerMillion: 1, outputUsdPerMillion: 2 }, spending: { globalUsd: 0.000001 } });
+    expect({ status: run.status, asked: run.admitted.length + run.other.length }).toEqual({ status: "failed", asked: 0 });
+    expect(run.said).toContain("Global spending ceiling exceeded");
+  }, 120_000);
+
+  test("only the one helper asks a run's model", async () => {
+    // Registries, observers and the two providers name the capabilities; only modelCallFor may choose one to call.
+    const allowed = new Set(["assignments/frozenRoute.ts", "server.ts", "observations.ts", "capabilities/ambiguousStep.ts", "capabilities/expertModel.ts", "components/modelProvider.ts", "experts/economics.ts", "experts/service.ts", "experts/billing.ts",
+      "ui/App.tsx", "ui/experts/AssignmentUsage.tsx", "capabilities/modelConfigure.ts", "projections/sessionTrace.ts"]);
+    const naming: string[] = [];
+    const calling: string[] = [];
+    for (const file of new Bun.Glob("**/*.{ts,tsx}").scanSync({ cwd: new URL("../src", import.meta.url).pathname })) {
+      const text = (await Bun.file(new URL(`../src/${file}`, import.meta.url)).text()).split("\n").filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line)).join("\n");
+      if (/["'`](expert\.)?model\.generate["'`]/.test(text) && !allowed.has(file)) naming.push(file);
+      if (/invoke\(\s*["'`](expert\.)?model\.generate|capability:\s*["'`](expert\.)?model\.generate["'`],\s*input/.test(text) && file !== "assignments/frozenRoute.ts") calling.push(file);
+    }
+    expect({ naming, calling }).toEqual({ naming: [], calling: [] });
+  });
+});

@@ -14,6 +14,7 @@ import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { buildProvider, type ModelConfig } from "../components/providerRegistry.ts";
 import type { SecretStore } from "../secrets.ts";
 import { enforceExpertBudget, estimateRequestTokens, modelAccounting, priorModelConsumption, type ExpertModelBudget, type ModelAccounting } from "../experts/economics.ts";
+import type { FrozenRoute } from "../assignments/frozenRoute.ts";
 import { bookedCostUsd, gauntletBookedForAssignment, readBillingState, readSpendingCeilings, reservationBookedTokens, reserveModelCall, settleModelCall, type BillingPrices } from "../experts/billing.ts";
 import { parentAdmissionKey, withAdmissionFence } from "./admissionFence.ts";
 import { tokenizerForRoute } from "../experts/tokenizer.ts";
@@ -134,7 +135,8 @@ export function expertModelGenerateComponent(options: ExpertModelGenerateOptions
           }
           inputTokens = estimateRequestTokens(request, tokenizer);
           reservedOutputTokens = request.maxTokens ?? budget?.maxOutputTokens ?? DEFAULT_RESERVED_OUTPUT_TOKENS;
-          const prices: BillingPrices | null = budget?.prices ?? null;
+          // An admitted step has no Expert budget: its spend is reserved at the prices frozen with its route.
+          const prices: BillingPrices | null = budget?.prices ?? (input.route as FrozenRoute).prices ?? null;
           reservation = await reserveModelCall(service, caller, {
             id: reservationId, kind: "expert-model", runId: expertRunId, assignmentId, attempt,
             sessionId: (run.input as { sessionId?: string }).sessionId ?? null, model: input.route.model,

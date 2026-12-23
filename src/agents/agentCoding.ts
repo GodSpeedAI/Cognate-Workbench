@@ -22,6 +22,7 @@ import {
 } from "../domain/planGate.ts";
 import { PathEscapeError } from "../capabilities/tools.ts";
 import type { ToolBashResult, ToolEditResult, ToolReadResult, ToolRunCodeResult } from "../capabilities/tools.ts";
+import { modelCallFor } from "../assignments/frozenRoute.ts";
 import type { PlanState, TodoItem } from "../projections/plans.ts";
 import { steeringReflection } from "../workbench/steering.ts";
 import type { InboxMessage } from "../workbench/types.ts";
@@ -197,10 +198,8 @@ async function invokeModelGenerate(
         tools,
         ...(expertExecution ? { instructions: [expertExecution.instructions, harnessInstructions].filter((part): part is string => Boolean(part)).join("\n\n") } : {}),
       };
-      const route = expertExecution?.route ?? frozenRoute;
-      const capability = route ? "expert.model.generate" : "model.generate";
-      const input = route ? { route, request } : request;
-      return (await ctx.invoke(capability, input as unknown as Json)) as unknown as ModelResponse;
+      const call = modelCallFor(expertExecution?.route ?? frozenRoute, request);
+      return (await ctx.invoke(call.capability, call.input as Json)) as unknown as ModelResponse;
     } catch (error) {
       // A cancelled run must stop retrying immediately, not spend its remaining backoff/attempts —
       // `ctx.emit`/`ctx.step` would throw the runtime's internal halt sentinel anyway (via `guard()`),

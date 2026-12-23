@@ -1665,9 +1665,9 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
         const run=await getService().getRun({actor:ctx.actor!,tenant:ctx.tenant ?? "local"},{runId:ctx.runId!});
         if(run.agent!==AGENT_CODING)return experts.authorizeModel(ctx,route);
         // A delegate's run names only the route frozen on its own admitted assignment.
-        const input=run.input as {readonly assignmentId?:string;readonly sessionId?:string};
+        const input=run.input as {readonly assignmentId?:string};
         const admitted=(await getService().readProjection(SYSTEM_CALLER,{name:"session-assignment-bindings"})).rows.map(row=>row.value as unknown as SessionAssignmentBindingRow)
-          .find(row=>row.assignmentId===input.assignmentId && row.sessionId===input.sessionId);
+          .find(row=>row.assignmentId===input.assignmentId);
         if(!admitted?.route || fingerprint(admitted.route)!==fingerprint(route))throw new Error("The model route is not the one frozen when this step was admitted");
         return undefined;
       },semanticRef:expertRefs["expert.model.generate"],providerFactory:options.expertProviderFactory}),

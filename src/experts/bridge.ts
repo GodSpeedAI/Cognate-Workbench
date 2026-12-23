@@ -4,10 +4,11 @@
 import type { RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { stopAssignmentRun } from "./stopRun.ts";
 import { RLM_AGENT_ID } from "@godspeedai/cognate-runtime-api";
-import { EXPERT_AGENT, EXPERTS_THREAD, isUnfinished, type Assignment, type Handoff, type RlmChildOutcome } from "./types.ts";
+import { EXPERT_AGENT, EXPERTS_THREAD, isUnfinished, type Assignment, type ExpertState, type Handoff, type RlmChildOutcome } from "./types.ts";
 import { ExpertsService } from "./service.ts";
 
 /** The answers that mean "this start is not admitted", as opposed to a service that could not answer. */
+const NO_ANSWER:ReadonlySet<string>=new Set(["unavailable","deadline_exceeded","cancelled","aborted","resource_exhausted"]);
 const REFUSED_START:ReadonlySet<string>=new Set(["failed_precondition","permission_denied","invalid_argument","not_found"]);
 
 export class ExpertCompletionBridge {
@@ -24,18 +25,46 @@ export class ExpertCompletionBridge {
     const startedThisPass=new Map<string,number>();
     for(const a of Object.values(state.assignments)){
       if(this.controller.signal.aborted)return;
+      // One Assignment that cannot be advanced never stops the others, or the server's start.
+      try{await this.advance(state,a,startedThisPass);}
+      catch(error){
+        const reason=error instanceof Error ? error.message:String(error);
+        console.error("[experts] assignment could not be advanced",a.id,reason);
+        // A store or service that did not answer says nothing about this Assignment: it is left for the next pass.
+        if(NO_ANSWER.has((error as {code?:string}).code ?? "") || reason.startsWith("Experts are busy"))continue;
+        await this.failAssignment(a,reason).catch(failure=>console.error("[experts] the failure could not be recorded",a.id,failure instanceof Error ? failure.message:failure));
+      }
+    }
+    state=await this.experts.state(this.tenant);
+    const waits=await service.listContinuations(caller,{status:"OPEN"});
+    await this.reconcileRlmChildren(waits);
+    for(const wait of waits){
+      if(wait.type!=="expert-assignment")continue;
+      const condition=wait.condition as {assignmentId?:string};
+      const a=state.assignments[condition.assignmentId ?? ""];
+      if(!a || isUnfinished(a))continue;
+      const parent=state.assignments[a.parentId ?? ""];
+      if(!parent || parent.runId!==wait.runId || !isUnfinished(parent))continue;
+      const result=a.handoff ?? {assignmentId:a.id,status:a.status,disposition:"failed",failures:["Assignment cancelled"],output:"Assignment cancelled"};
+      await service.resolveContinuation(caller,{continuationId:wait.id,action:"resume",input:JSON.parse(JSON.stringify(result)),idempotencyKey:`expert-return:${a.id}:${a.attempt}`});
+      await this.experts.mutate(this.tenant,`reconciled:${a.id}:${a.attempt}`,{parentId:parent.id},s=>{s.assignments[a.id]!.reconciled=true;return {ok:true};});
+    }
+  }
+  private async advance(state:ExpertState,a:Assignment,startedThisPass:Map<string,number>):Promise<void>{
+    const service:RuntimeService=this.experts.service;
+    const caller=this.experts.caller(this.tenant);
       if(a.status==="cancelled"){
         if(a.runId){
           const run=await service.getRun(caller,{runId:a.runId});
           await this.cancelRlmChildren(a).catch(error=>console.error("[experts] cancelling RLM children failed",error instanceof Error ? error.message:error));
           await stopAssignmentRun(service,caller,a);
         }
-        continue;
+        return;
       }
       if(a.status==="queued" && !a.runId){
         if(a.parentId){
           // Children are admitted while their parent waits; they never consume root batch slots.
-          if(!isUnfinished(state.assignments[a.parentId]!))continue;
+          if(!isUnfinished(state.assignments[a.parentId]!))return;
         }else{
           // T2 batching policy: a Team's queued roots dispatch in batches of its authoritative
           // `admissionBatch` (solo conversations keep one-at-a-time); concurrency is separately
@@ -45,7 +74,7 @@ export class ExpertCompletionBridge {
           const boundedBatch=Number.isSafeInteger(batch) && (batch as number)>=1 && (batch as number)<=8 ? batch as number : 1;
           const activeRoots=Object.values(state.assignments).filter(other=>other.id!==a.id && !other.parentId && other.runId && isUnfinished(other) && (a.teamId ? other.teamId===a.teamId : other.conversationId===a.conversationId)).length;
           const dispatchedThisPass=startedThisPass.get(groupKey) ?? 0;
-          if(activeRoots+dispatchedThisPass>=boundedBatch)continue;
+          if(activeRoots+dispatchedThisPass>=boundedBatch)return;
         }
         const groupKey=a.teamId ? `team:${a.teamId}` : `conversation:${a.conversationId}`;
         // Capability-bundles tranche P (§1.1): expert runs execute under the responsible agent
@@ -60,17 +89,17 @@ export class ExpertCompletionBridge {
           // refusal never holds up the others. Anything else (a store or service that did not answer) is still thrown and retried.
           if(!REFUSED_START.has((error as {code?:string}).code ?? ""))throw error;
           await this.refuseStart(a,error instanceof Error ? error.message:String(error));
-          continue;
+          return;
         }
         startedThisPass.set(groupKey,(startedThisPass.get(groupKey) ?? 0)+1);
         // Stopped or replaced while the run was starting: that run must not be left going.
-        if(!await this.experts.bindRun(this.tenant,a.id,a.attempt,run.runId)){await stopAssignmentRun(service,caller,{id:a.id,attempt:a.attempt,runId:run.runId});continue;}
+        if(!await this.experts.bindRun(this.tenant,a.id,a.attempt,run.runId)){await stopAssignmentRun(service,caller,{id:a.id,attempt:a.attempt,runId:run.runId});return;}
         a.runId=run.runId;a.status="running";
       }
-      if(!a.runId || !isUnfinished(a))continue;
+      if(!a.runId || !isUnfinished(a))return;
       const run=await service.getRun(caller,{runId:a.runId});
       if(run.status==="waiting" && a.status!=="waiting")await this.experts.mutate(this.tenant,`waiting:${a.id}:${a.attempt}:${run.waitingOn.join(",")}`,{runId:run.runId},s=>{if(s.assignments[a.id]!.attempt===a.attempt && isUnfinished(s.assignments[a.id]!))s.assignments[a.id]!.status="waiting";return {ok:true};});
-      if(!["completed","failed","cancelled"].includes(run.status))continue;
+      if(!["completed","failed","cancelled"].includes(run.status))return;
       const result=run.output as {output?:{text?:string};receipt?:string}|null;
       const observedFailures:string[]=[];
       const rlmChildren:RlmChildOutcome[]=[];
@@ -113,32 +142,24 @@ export class ExpertCompletionBridge {
         s.messages[id]={id,conversationId:c.id,assignmentId:a.id,sender:{kind:"expert",id:a.expertId},recipientId:a.parentId ? s.assignments[a.parentId]!.expertId:"human",text:finalHandoff.output,correlationId:run.correlationId,causationId:terminalEventId,delivery:"delivered",replyTo:a.parentId};
         if(!c.messageIds.includes(id))c.messageIds.push(id);return {ok:true};
       });
-    }
-    state=await this.experts.state(this.tenant);
-    const waits=await service.listContinuations(caller,{status:"OPEN"});
-    await this.reconcileRlmChildren(waits);
-    for(const wait of waits){
-      if(wait.type!=="expert-assignment")continue;
-      const condition=wait.condition as {assignmentId?:string};
-      const a=state.assignments[condition.assignmentId ?? ""];
-      if(!a || isUnfinished(a))continue;
-      const parent=state.assignments[a.parentId ?? ""];
-      if(!parent || parent.runId!==wait.runId || !isUnfinished(parent))continue;
-      const result=a.handoff ?? {assignmentId:a.id,status:a.status,disposition:"failed",failures:["Assignment cancelled"],output:"Assignment cancelled"};
-      await service.resolveContinuation(caller,{continuationId:wait.id,action:"resume",input:JSON.parse(JSON.stringify(result)),idempotencyKey:`expert-return:${a.id}:${a.attempt}`});
-      await this.experts.mutate(this.tenant,`reconciled:${a.id}:${a.attempt}`,{parentId:parent.id},s=>{s.assignments[a.id]!.reconciled=true;return {ok:true};});
-    }
+  }
+  /** Records an Assignment that cannot go on as failed, with the reason, and stops a run it may have. */
+  private async failAssignment(a:Assignment,reason:string):Promise<void>{
+    if(!isUnfinished(a))return;
+    await stopAssignmentRun(this.experts.service,this.experts.caller(this.tenant),a).catch(error=>console.error("[experts] stopping its run failed",error instanceof Error ? error.message:error));
+    await this.refuseStart(a,reason,`This step could not be continued: ${reason}`);
   }
   /** Returns an Assignment whose start was refused: failed, with the refusal as its handoff, and no run. */
-  async refuseStart(a:Assignment,reason:string):Promise<void>{
+  async refuseStart(a:Assignment,reason:string,said=`The start was refused: ${reason}`):Promise<void>{
     await this.experts.mutate(this.tenant,`refused:${a.id}:${a.attempt}`,{reason},s=>{
-      const current=s.assignments[a.id]!;if(!isUnfinished(current) || current.runId || current.attempt!==a.attempt)return {ok:true};
-      const text=`The start was refused: ${reason}`;
-      current.handoff={assignmentId:a.id,expertId:a.expertId,runId:"",disposition:"failed",output:text,artifacts:[],evidence:[],uncertainties:[],failures:[reason],followUp:[]};
+      const current=s.assignments[a.id]!;if(!isUnfinished(current) || current.runId && current.runId!==a.runId || current.attempt!==a.attempt)return {ok:true};
+      const text=said;
+      current.handoff={assignmentId:a.id,expertId:a.expertId,runId:current.runId ?? "",disposition:"failed",output:text,artifacts:[],evidence:[],uncertainties:[],failures:[reason],followUp:[]};
       current.status="failed";
       for(const m of Object.values(s.messages))if(m.assignmentId===a.id && m.delivery==="queued" && !m.targetAssignmentId)m.delivery=m.inboxStatus="cancelled";
-      const c=s.conversations[current.conversationId]!;const id=`return:${a.id}:${a.attempt}`;
-      s.messages[id]={id,conversationId:c.id,assignmentId:a.id,sender:{kind:"expert",id:a.expertId},recipientId:a.parentId ? s.assignments[a.parentId]!.expertId:"human",text,correlationId:`expert:${a.id}:${a.attempt}`,causationId:null,delivery:"delivered",replyTo:a.parentId};
+      const c=s.conversations[current.conversationId];const id=`return:${a.id}:${a.attempt}`;
+      if(!c)return {ok:true};
+      s.messages[id]={id,conversationId:c.id,assignmentId:a.id,sender:{kind:"expert",id:a.expertId},recipientId:(a.parentId ? s.assignments[a.parentId]?.expertId:undefined) ?? "human",text,correlationId:`expert:${a.id}:${a.attempt}`,causationId:null,delivery:"delivered",replyTo:a.parentId};
       if(!c.messageIds.includes(id))c.messageIds.push(id);return {ok:true};
     });
   }

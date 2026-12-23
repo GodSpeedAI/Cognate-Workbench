@@ -3,6 +3,9 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { LOCAL_OPERATOR } from "../src/server.ts";
 import { ExpertsService } from "../src/experts/service.ts";
+import { ExpertCompletionBridge } from "../src/experts/bridge.ts";
+import { mutateExperts } from "../src/experts/state.ts";
+import type { ExpertState } from "../src/experts/types.ts";
 import { deriveHandoff } from "../src/assignments/handoffState.ts";
 import { configureDefaultRoutes, invoke, waitForAssignment, withExpertApp, type ExpertTestApp } from "./expert-helpers.ts";
 
@@ -211,4 +214,60 @@ describe("Stop acts first", () => {
     expect(deriveHandoff({ assignment: { status: "cancelled" } }).state).toBe("cancelled");
     expect(deriveHandoff({ assignment: { status: "running" }, run: { status: "cancelled", error: null } }).state).toBe("cancelled");
   });
+});
+
+describe("what was admitted is complete, and one bad step stops nothing else", () => {
+  /** Keeps the bridge from starting anything while a test arranges the queued state. */
+  const heldBridge = () => spyOn(ExpertCompletionBridge.prototype, "reconcile").mockImplementation(async () => {});
+  const converse = (app: ExpertTestApp, id: string, message: string) => invoke(app, "expert.converse", { id, requestId: id, expertId: "builder", workspaceId: app.workspaceId, message });
+  const corrupt = (app: ExpertTestApp, name: string, change: (state: ExpertState) => void) =>
+    mutateExperts(app.app.runtime.service, { actor: { id: "system", kind: "system" }, tenant: LOCAL_OPERATOR.tenant }, `test:${name}`, {}, (state) => { change(state); return {}; });
+
+  test("a budget lowered after admission changes nothing for the admitted step", async () => {
+    await withExpertApp(hang, async (app) => {
+      await configureDefaultRoutes(app);
+      const held = heldBridge();
+      const objective = `Add the report. ${"x".repeat(3_000)}`;
+      await converse(app, STEP, objective);
+      await corrupt(app, "budget", (s) => { s.experts.builder!.definition.contextBudget = 2_000; });
+      held.mockRestore();
+      await app.restart();
+      const a = await waitForAssignment(app, STEP, (now) => now.runId !== null);
+      expect(a.status).toBe("running");
+      expect(JSON.stringify(a.execution.context)).toContain("Add the report.");
+      await stop(app, "stop");
+    });
+  }, 90_000);
+
+  test("the server starts with a step that cannot be bound: it fails with its reason and the rest goes on", async () => {
+    await withExpertApp(hang, async (app) => {
+      await configureDefaultRoutes(app);
+      const held = heldBridge();
+      await converse(app, STEP, "Add the report.");
+      await converse(app, "assign:c:t", "Add the other report.");
+      await corrupt(app, "gone", (s) => { s.assignments[STEP]!.conversationId = "conversation:gone"; });
+      held.mockRestore();
+      await app.restart();
+      const bad = await waitForAssignment(app, STEP, (now) => now.status === "failed");
+      expect(bad.handoff?.failures.join(" ")).toContain("undefined is not an object");
+      const good = await waitForAssignment(app, "assign:c:t", (now) => now.status === "running");
+      for (const run of await runsOf(app)) if (run.runId !== good.runId) expect(["cancelled", "failed", "completed"]).toContain(run.status);
+      await invoke(app, "team.cancel", { assignmentId: "assign:c:t", attempt: 1, requestId: "stop" });
+    });
+  }, 90_000);
+
+  test("another product's retry must say what the person was shown; Workbench's own page may leave it out", async () => {
+    await withExpertApp(hang, async (app) => {
+      await configureDefaultRoutes(app);
+      const { agent } = (await invoke(app, "case.handoff.status", { handoffs: [], agent: { expertId: "builder", workspaceId: app.workspaceId } })) as { agent: { digest: string } };
+      await invoke(app, "expert.converse", { id: STEP, requestId: STEP, expertId: "builder", workspaceId: app.workspaceId, message: "Add the report.", origin: { caseTitle: "Case", stepTitle: "Step" }, expectedDefinition: agent.digest });
+      await waitForAssignment(app, STEP, (now) => now.status === "running");
+      await stop(app, "stop");
+      await expect(invoke(app, "team.retry", { assignmentId: STEP, attempt: 1, requestId: "no-digest" })).rejects.toThrow(/must say which agent definition/);
+      expect((await app.state()).assignments[STEP]!.attempt).toBe(1);
+      await invoke(app, "team.retry", { assignmentId: STEP, attempt: 1, requestId: "page", surface: "workbench" });
+      await waitForAssignment(app, STEP, (now) => now.status === "running" && now.attempt === 2);
+      await stop(app, "stop-2", 2);
+    });
+  }, 90_000);
 });

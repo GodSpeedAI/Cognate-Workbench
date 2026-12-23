@@ -73,6 +73,8 @@ export interface ExpertExecution {
   /** Only shared Team conversations opt into live messages; private Expert-in-Team remains isolated. */
   liveInbox?: boolean; liveInboxClosed?: boolean;
   instructions: string; route: ModelConfig; tools: string[]; maxSteps: number; context: ModelMessage[];
+  /** How many of the conversation's messages the context covered at admission, and the room it left. */
+  contextThrough?: number; contextRoom?: number;
   budget?: ExpertModelBudget;
   /** The Expert's name and instructions as they were when this was admitted, for showing what a retry runs. */
   definition?: { name: string; instructions: string };
