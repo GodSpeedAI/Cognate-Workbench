@@ -56,6 +56,19 @@ export async function assertMayAct(door: Door): Promise<void> {
   if (!(await mayActNow())) throw new EffectRefusedError(door);
 }
 
+/** `writeText` as providers take it; the released port does not name the third argument, and ignores it. */
+interface Sending {
+  writeText(path: string, content: string, options: { readonly beforeSend: () => Promise<void> }): Promise<void>;
+}
+
+/** For a provider that waits before it sends (SSH connecting): it asks again once it has. */
+function askAgain(door: Door): () => Promise<void> {
+  const ask = turnQuestion();
+  return async () => {
+    if (ask && !(await ask())) throw new EffectRefusedError(door);
+  };
+}
+
 /** Every world the registry hands out asks before it starts anything. */
 export function gatedRegistry<R extends ExecutionWorldRegistry>(registry: R): R {
   const gated = new WeakMap<ExecutionWorldProvider, ExecutionWorldProvider>();
@@ -67,10 +80,12 @@ export function gatedRegistry<R extends ExecutionWorldRegistry>(registry: R): R 
       process: {
         async exec(spec, options) {
           await assertMayAct("process");
-          // For a provider that waits before it sends (SSH connecting): it asks again once it has.
-          const ask = turnQuestion();
-          const asking = { ...options, beforeSend: async () => { if (ask && !(await ask())) throw new EffectRefusedError("process"); } };
-          return world.process.exec(spec, asking);
+          const asking = { ...options, beforeSend: askAgain("process") };
+          const result = await world.process.exec(spec, asking);
+          // Stopped, perhaps before anything was sent, a provider can answer with no exit status. That is
+          // no outcome of the command, so no caller gets to read it as one.
+          if (result.exitCode === -1) options?.signal?.throwIfAborted();
+          return result;
         },
       },
       // This machine's files ask where the write is committed (`localContainment.ts`). A sandbox or another
@@ -79,7 +94,7 @@ export function gatedRegistry<R extends ExecutionWorldRegistry>(registry: R): R 
         ...fileSystem,
         async writeText(path, content) {
           await assertMayAct("file");
-          return fileSystem.writeText(path, content);
+          return (fileSystem as Sending).writeText(path, content, { beforeSend: askAgain("file") });
         },
         ...(createText ? {
           async createText(path: string, content: string) {

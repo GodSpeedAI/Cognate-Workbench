@@ -87,3 +87,47 @@ test("a world that waits before it sends a command is told not to, once Read Onl
   });
   expect(sent).toEqual([]);
 });
+
+/** A remote world whose connection takes long enough for the person to choose Read Only. */
+function slowWorld(over: Partial<ExecutionWorldProvider>): ExecutionWorldProvider {
+  return { ...containedLocalWorld(), worldId: "slow", kind: "ssh", ...over };
+}
+
+test("Read Only chosen while a write is being connected leaves the remote file unchanged", async () => {
+  const root = await mkdtemp(join(tmpdir(), "remote-write-"));
+  const file = join(root, "kept.txt");
+  await writeFile(file, "theirs\n");
+  let allowed = true;
+  const world = slowWorld({
+    fileSystem: {
+      ...containedLocalWorld().fileSystem,
+      async writeText(path: string, content: string, options?: { beforeSend?: () => Promise<void> }) {
+        allowed = false;
+        await options?.beforeSend?.();
+        await writeFile(path, content);
+      },
+    },
+  });
+  try {
+    await withinTurn(async (decide) => {
+      decide(async () => allowed);
+      await expect(gatedRegistry(createExecutionWorldRegistry([world])).get("slow").fileSystem.writeText(file, "mine\n")).rejects.toThrow("no file is changed");
+    });
+    expect(await readFile(file, "utf8")).toBe("theirs\n");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a command stopped before it was sent is stopped, not one that ran and failed", async () => {
+  const stop = new AbortController();
+  const world = slowWorld({
+    process: {
+      async exec() {
+        stop.abort(new Error("the run was cancelled"));
+        return { stdout: "", stderr: "", exitCode: -1, timedOut: false };
+      },
+    },
+  });
+  await expect(gatedRegistry(createExecutionWorldRegistry([world])).get("slow").process.exec({ argv: ["true"], cwd: "/" }, { signal: stop.signal })).rejects.toThrow("the run was cancelled");
+});

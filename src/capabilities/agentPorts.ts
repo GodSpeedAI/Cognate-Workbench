@@ -54,7 +54,8 @@ async function createByCommand(provider: ExecutionWorldProvider, root: string, p
   const parts = path.slice(top.length).split(/[\\/]+/).filter(Boolean);
   const name = parts.pop()!;
   const made = await provider.process.exec({ argv: ["sh", "-c", CREATE, "sh", top, String(parts.length), ...parts, name, ...pieces(content)], cwd: root });
-  if (made.exitCode === 0 && !made.timedOut) return;
+  if (made.timedOut || made.exitCode === -1) throw new Error(`creating ${path} was stopped before it finished, so whether it was created is not known. Look before trying again.`);
+  if (made.exitCode === 0) return;
   if (made.exitCode === 74) throw new Error(`${path} goes through a symbolic link or special file, so nothing is created there`);
   if (made.exitCode === 73 || (await fs.stat(path))) throw new FileExistsError(path);
   throw new Error(`could not create ${path}: ${made.stderr.trim() || `exit ${made.exitCode}`}`);
@@ -90,7 +91,7 @@ async function replaceByCommand(provider: ExecutionWorldProvider, root: string, 
   const cut = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
   const want = createHash("sha256").update(read, "utf8").digest("hex");
   const done = await provider.process.exec({ argv: ["sh", "-c", REPLACE, "sh", top, path.slice(0, cut) || "/", path.slice(cut + 1), want, ...pieces(content)], cwd: root });
-  if (done.timedOut) throw new Error(`replacing ${path} did not finish in time, so whether it changed is not known. Read it again.`);
+  if (done.timedOut || done.exitCode === -1) throw new Error(`replacing ${path} was stopped before it finished, so whether it changed is not known. Read it again.`);
   if (done.exitCode === 0) return;
   const why: Readonly<Record<number, string>> = {
     72: "it is no longer there as a file",
