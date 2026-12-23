@@ -8,7 +8,7 @@
 
 **Verified:**
 
-- test/harness-host-files.test.ts (21): moved folder, drive without hard links, stops mid-move, removal records, confirmed removal, outward links, directory limits.
+- test/harness-host-files.test.ts: link change sets refused, recovery, moved folder, drive without hard links, stops mid-move, removal records, directory limits.
 - test/J-HARNESS-governed.test.ts (7 cases) and harness-sandbox-start.test.ts: real bubblewrap (and sea-forge-server, OpenCode, a scripted model for the first).
 - test/harness-tree, harness-patch, harness-guard, harness-recovery: links, secrets, names that are not text, saves during an apply, killed applies, recovery, listing and removing kept versions.
 - test/E2E-harness.test.ts and E2E-harness-recovery.test.ts 6/6.
@@ -18,7 +18,7 @@
 
 - A drive that can neither link nor rename without replacing gets no changes: the apply is refused.
 - A folder moved away after the last check of a file takes that file with it.
-- Links already in the workspace and not part of a change set are not rechecked after an apply.
+- Workbench does not apply new or retargeted symbolic links: a change set with one is refused as a whole.
 - The live tests need OpenCode, bubblewrap and sea-forge-server on the host; CI does not run them.
 - Originals an apply replaces or deletes are kept until the person removes them in Settings, Agents; nothing limits their size.
 - Dependency folders are mounted live: a secret added while the sandbox runs is visible to it.
