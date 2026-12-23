@@ -16,8 +16,8 @@ import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { isKeylessRoute, type ModelAuthKind, type ModelWireProtocol, type ProviderRegistry } from "../components/providerRegistry.ts";
 import type { SecretStore } from "../secrets.ts";
-import { deleteProviderKeys, readProviderKey } from "../components/providerKey.ts";
-import { catalogRequest, requestModelList, storedKeyTarget } from "../modelCatalog.ts";
+import { changeProviders, deleteProviderKeys, keyIsElsewhere, readProviderKey } from "../components/providerKey.ts";
+import { catalogRequest, requestModelList } from "../modelCatalog.ts";
 import { readStoredRoutes, recordProviderFact } from "./providerSwitch.ts";
 
 export interface ProviderDeleteInput {
@@ -56,38 +56,37 @@ export function providerManageComponent(options: {
         if (typeof input.providerId !== "string" || input.providerId.trim().length === 0) {
           throw new Error("provider.delete: a non-empty providerId is required");
         }
-        const stored = await readStoredRoutes(options.getService(), options.systemCaller);
-        const isActive = options.registry.current?.providerId === input.providerId;
-        if (stored.length === 0 && !options.registry.current) throw new Error("provider.delete: no provider is configured");
-        if (!stored.some((r) => r.providerId === input.providerId) && !isActive) {
-          throw new Error(`provider.delete: ${input.providerId} is not a stored provider`);
-        }
-        // Secret first: a throw here leaves the configuration intact and the key still present, so
-        // the operator can simply retry. The reverse order cannot be undone from the UI.
-        await deleteProviderKeys(options.secrets, input.providerId);
-        // Dismount the live provider only when it is the one being deleted, so no later generate call
-        // can resolve to a deleted route; another stored provider's deletion leaves the active one.
-        if (isActive) await options.registry.clear(`provider.delete: ${input.providerId}`);
-        await recordProviderFact(options.getService(), options.systemCaller, { kind: "provider.deleted", providerId: input.providerId });
-        return { ok: true, providerId: input.providerId };
+        return changeProviders(async () => {
+          const stored = await readStoredRoutes(options.getService(), options.systemCaller);
+          const isActive = options.registry.current?.providerId === input.providerId;
+          if (stored.length === 0 && !options.registry.current) throw new Error("provider.delete: no provider is configured");
+          if (!stored.some((r) => r.providerId === input.providerId) && !isActive) {
+            throw new Error(`provider.delete: ${input.providerId} is not a stored provider`);
+          }
+          // Secret first: a throw here leaves the configuration intact and the key still present, so
+          // the operator can simply retry. The reverse order cannot be undone from the UI.
+          await deleteProviderKeys(options.secrets, input.providerId);
+          // Dismount the live provider only when it is the one being deleted, so no later generate call
+          // can resolve to a deleted route; another stored provider's deletion leaves the active one.
+          if (isActive) await options.registry.clear(`provider.delete: ${input.providerId}`);
+          await recordProviderFact(options.getService(), options.systemCaller, { kind: "provider.deleted", providerId: input.providerId });
+          return { ok: true, providerId: input.providerId };
+        });
       });
 
       fiber.provide(catalogContract, async (rawInput) => {
         const input = rawInput as ModelCatalogInput;
         const plan = catalogRequest(input.protocol, input.baseURL, { ...(input.auth ? { auth: input.auth } : {}), ...(input.apiVersion ? { apiVersion: input.apiVersion } : {}) });
         if (!plan.ok) return { ok: false as const, reason: plan.reason, models: [] as readonly string[] };
-        // Resolve the key server-side. A typed key goes where the caller says; the saved key goes only to
-        // the saved provider, so a caller cannot redirect it to a URL of their choosing.
+        // Resolve the key server-side. A typed key goes where the caller says; a saved key only to the address
+        // it was entered for, so a caller cannot redirect it to a URL of their choosing.
         const typed = typeof input.apiKey === "string" && input.apiKey.trim().length > 0;
-        let key = typed ? input.apiKey! : "";
-        if (!typed) {
-          const saved = typeof input.providerId === "string" && input.providerId
-            ? (await readStoredRoutes(options.getService(), options.systemCaller)).find((r) => r.providerId === input.providerId)
-            : options.registry.current;
-          // A route that can run keyless (local server, auth none) needs no saved key to be listed.
-          const target = storedKeyTarget(saved, { baseURL: input.baseURL, protocol: input.protocol });
-          if (target.ok && saved) key = await readProviderKey(options.secrets, saved);
-          else if (!isKeylessRoute({ auth: input.auth, baseURL: input.baseURL })) return { ok: false as const, reason: target.ok ? "No provider is saved yet. Enter an API key to fetch models." : target.reason, models: [] as readonly string[] };
+        const providerId = input.providerId || options.registry.current?.providerId;
+        const key = typed ? input.apiKey! : providerId ? await readProviderKey(options.secrets, { providerId, baseURL: input.baseURL }) : "";
+        // A route that can run keyless (local server, auth none) needs no saved key to be listed.
+        if (!key && !isKeylessRoute({ auth: input.auth, baseURL: input.baseURL })) {
+          const elsewhere = providerId ? await keyIsElsewhere(options.secrets, { providerId, baseURL: input.baseURL }) : undefined;
+          return { ok: false as const, reason: elsewhere ?? "No API key is saved yet. Enter an API key to fetch models.", models: [] as readonly string[] };
         }
         const outcome = await requestModelList(plan, input.auth === "none" ? "" : key);
         if (!outcome.ok) return { ok: false as const, reason: outcome.reason, models: [] as readonly string[] };

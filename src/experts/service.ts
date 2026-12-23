@@ -62,6 +62,7 @@ function route(raw: unknown): ModelConfig | null {
   const url = new URL(text(r.baseURL,"baseURL",2000));
   if (!["http:","https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error("Use an HTTP model URL without embedded credentials or query parameters");
   if (!["openai-compatible","openai-completions","openai-responses","anthropic-messages"].includes(String(r.protocol))) throw new Error("Unsupported model protocol");
+  if (r.auth === "api-key" && !(["openai-compatible","openai-completions"].includes(String(r.protocol)) && r.apiVersion)) throw new Error("This provider signs in with an Azure API key, which needs the chat completions protocol and an API version");
   return {providerId:text(r.providerId,"providerId",200),model:text(r.model,"model",300),baseURL:url.toString().replace(/\/$/,""),protocol:r.protocol as ModelConfig["protocol"],
     ...(r.auth === undefined ? {} : {auth:authKind(r.auth)}),...(r.apiVersion === undefined ? {} : {apiVersion:text(r.apiVersion,"apiVersion",100)})};
 }

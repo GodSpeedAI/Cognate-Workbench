@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { buildProvider, isKeylessRoute, type ModelConfig } from "../src/components/providerRegistry.ts";
 import { modelConfigureComponent } from "../src/capabilities/modelConfigure.ts";
-import { fetchWithoutRedirect, readProviderKey, writeProviderKey } from "../src/components/providerKey.ts";
+import { changeProviders, fetchWithoutRedirect, readProviderKey, writeProviderKey } from "../src/components/providerKey.ts";
 import type { SecretStore } from "../src/secrets.ts";
 
 const boundKey = (baseURL: string, key: string) => `wb-keys-v1 ${JSON.stringify({ [new URL(baseURL).origin]: key })}`;
@@ -98,16 +98,22 @@ describe("J-CFG-model-provider keyless routes", () => {
     await expect(configure({ ...working, model: "other", apiKey: "sk-typo" }, operator)).rejects.toThrow(/recording failed/);
     expect(await readProviderKey(secrets, working)).toBe("sk-works");
     expect(current).toBe(working);
+    // Slow, and finished just before it could be cancelled: it is recorded, so nothing is undone. No view can be read.
+    let cancelled = false;
+    Object.assign(service, { getRun: async () => ({ status: cancelled ? "completed" : "running" }), cancelRun: async () => { cancelled = true; }, readProjection: async () => { throw new Error("busy"); } });
+    await configure({ ...working, model: "other", apiKey: "sk-second" }, operator);
+    expect(await readProviderKey(secrets, working)).toBe("sk-second");
+    expect(current).toMatchObject({ model: "other" });
     for (const baseURL of ["https:///user:hidden@a.invalid/v1", "https://user@a.invalid", "file:///etc/passwd", "nonsense"]) {
       await expect(configure({ ...working, baseURL }, operator)).rejects.toThrow(/base ?URL/);
     }
   });
 
-  test("two keys saved at the same time are both kept", async () => {
+  test("two providers changed at the same time are changed one after the other: both keys are kept", async () => {
     const m = store();
     const slow: SecretStore = { ...m, get: async (k) => { const v = await m.get(k); await Bun.sleep(5); return v; } };
     const at = (baseURL: string) => ({ providerId: "p", baseURL });
-    await Promise.all(["a", "b", "c"].map((n) => writeProviderKey(slow, at(`https://${n}.invalid`), `sk-${n}`)));
+    await Promise.all(["a", "b", "c"].map((n) => changeProviders(() => writeProviderKey(slow, at(`https://${n}.invalid`), `sk-${n}`))));
     expect(await Promise.all(["a", "b", "c"].map((n) => readProviderKey(slow, at(`https://${n}.invalid`))))).toEqual(["sk-a", "sk-b", "sk-c"]);
   });
 

@@ -41,6 +41,8 @@ test("J-EXPERT-PROVIDER-KEY: an Expert's own route never carries the key to anot
       await invoke("model.configure", { ...at(first.baseURL), auth: "none" });
       await ask(first.baseURL, first.seen, { auth: "bearer" });
       expect(first.seen.at(-1)?.authorization).toBeUndefined();
+      // An Azure sign in that could never work is refused when the Expert is saved, not when it is used.
+      await expect(ask(first.baseURL, first.seen, { auth: "api-key" })).rejects.toThrow(/API version/);
       await expect(invoke("model.configure", { ...at("http://someone:hidden@127.0.0.1:1/v1"), auth: "none" })).rejects.toThrow(/leave the name and password out/);
     } finally { await app.stop(); await first.stop(); await second.stop(); }
   });

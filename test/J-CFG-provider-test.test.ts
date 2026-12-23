@@ -78,7 +78,7 @@ describe("J-CFG-provider-test", () => {
         // The stored key is only sent to the stored base URL.
         const redirected = (await client.invoke("provider.test", { providerId: "p", baseURL: other.baseURL, protocol: "openai-compatible" })) as unknown as TestResult;
         expect(redirected.ok).toBe(false);
-        expect(redirected.message).toMatch(/only sent to the saved provider/);
+        expect(redirected.message).toMatch(/only sent to http/);
         expect(other.seen.length).toBe(0);
       } finally { await app.stop(); await fake.stop(); await other.stop(); }
     });

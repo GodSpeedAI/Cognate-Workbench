@@ -25,9 +25,12 @@ export function addressOf(baseURL: string): string | undefined {
   } catch { return undefined; }
 }
 
-/** Keys of one provider share a secret, so changes to it are made one after the other. */
+/**
+ * Saving, switching and deleting a provider each change its key, the live provider and the record. They run
+ * one after the other, so that undoing one that failed cannot undo another.
+ */
 let lastChange: Promise<unknown> = Promise.resolve();
-const oneAtATime = <T>(change: () => Promise<T>): Promise<T> => {
+export const changeProviders = <T>(change: () => Promise<T>): Promise<T> => {
   const done = lastChange.then(change);
   lastChange = done.catch(() => {});
   return done;
@@ -54,18 +57,20 @@ export async function readProviderKey(secrets: Reader, route: Route): Promise<st
 export async function writeProviderKey(secrets: SecretStore, route: Route, key: string | undefined): Promise<void> {
   const address = addressOf(route.baseURL);
   if (!address) throw new Error("model.configure: baseURL must be an HTTP address");
-  await oneAtATime(async () => {
-    const { [address]: _replaced, ...others } = await load(secrets, route.providerId);
-    const keys = key ? { ...others, [address]: key } : others;
-    if (Object.keys(keys).length === 0) await secrets.delete(providerKeyName(route.providerId));
-    else await secrets.put(providerKeyName(route.providerId), FORMAT + JSON.stringify(keys));
-  });
+  const { [address]: _replaced, ...others } = await load(secrets, route.providerId);
+  const keys = key ? { ...others, [address]: key } : others;
+  if (Object.keys(keys).length === 0) await secrets.delete(providerKeyName(route.providerId));
+  else await secrets.put(providerKeyName(route.providerId), FORMAT + JSON.stringify(keys));
 }
 
-export const deleteProviderKeys = (secrets: SecretStore, providerId: string): Promise<void> => oneAtATime(() => secrets.delete(providerKeyName(providerId)));
+export const deleteProviderKeys = (secrets: SecretStore, providerId: string): Promise<void> => secrets.delete(providerKeyName(providerId));
 
-/** The addresses that have a key, so a person can be told why none is used here. */
-export const addressesWithKey = async (secrets: Reader, providerId: string): Promise<string[]> => Object.keys(await load(secrets, providerId));
+/** For a route without a key whose provider has one for another address: what to tell the person. */
+export async function keyIsElsewhere(secrets: Reader, route: Route): Promise<string | undefined> {
+  const others = Object.keys(await load(secrets, route.providerId));
+  if (others.length === 0) return undefined;
+  return `The saved API key is only sent to ${others.join(" and ")}, the address it was entered for. Enter the key for ${addressOf(route.baseURL) ?? route.baseURL}.`;
+}
 
 /** Requests that may carry a key never follow a redirect: fetch would repeat x-api-key and api-key headers at the new address. */
 export async function fetchWithoutRedirect(input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]): Promise<Response> {
