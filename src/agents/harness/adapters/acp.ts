@@ -8,6 +8,8 @@
 // ACP has no portable approval *mode*, so plan mode is enforced here by declining state-changing
 // requests (read/search/fetch/think are allowed); any harness that never asks for permission is
 // governed only by its own configuration, which the posture label states.
+import { readFileSync, statSync } from "node:fs";
+import { resolve } from "node:path";
 import { BaseDriver, rec, str } from "./base.ts";
 import { boundedArgs, categoryOf, clip, contentText, simpleDiff, TOOL_OUTPUT_LIMIT, type HarnessDriver } from "../types.ts";
 
@@ -20,7 +22,7 @@ function permissionFor(kind: string): string {
 }
 
 function acpArgs(update: Record<string, unknown>): Record<string, unknown> {
-  const raw = rec(update.rawInput);
+  const raw = boundedArgs(update.rawInput ?? {});
   const location = Array.isArray(update.locations) ? str(rec(update.locations[0]).path) : "";
   const kind = str(update.kind);
   const isFile = kind === "read" || kind === "edit" || kind === "delete" || kind === "move";
@@ -30,13 +32,13 @@ function acpArgs(update: Record<string, unknown>): Record<string, unknown> {
 /** Whether these arguments say what the call will do. Agents open a call with a placeholder
  *  (`{}` or only a working directory) and send the real arguments in a later update. */
 function argsSettled(kind: string, args: Record<string, unknown>): boolean {
-  if (kind === "execute") return str(args.command) !== "" || str(args.cmd) !== "";
+  if (kind === "execute") return str(args.command) !== "" || str(args.cmd) !== "" || str(args.value) !== "";
   return Object.keys(args).some((k) => k !== "kind" && k !== "cwd");
 }
 
-function diffOf(content: unknown): { diff: string; count: number } {
+function diffOf(content: unknown, context?: number): { diff: string; count: number } {
   const diffs = (Array.isArray(content) ? content.map(rec) : []).filter((c) => c.type === "diff");
-  return { diff: clip(diffs.map((c) => simpleDiff(str(c.path), str(c.oldText), str(c.newText))).join("\n"), TOOL_OUTPUT_LIMIT), count: diffs.length };
+  return { diff: clip(diffs.map((c) => simpleDiff(str(c.path), str(c.oldText), str(c.newText), context)).join("\n"), TOOL_OUTPUT_LIMIT), count: diffs.length };
 }
 
 /** The exit code, when the agent reports one. Never inferred from a "completed" status. */
@@ -49,7 +51,7 @@ function exitCodeOf(update: Record<string, unknown>): number | undefined {
 export class AcpDriver extends BaseDriver implements HarnessDriver {
   private sessionId = "";
   private live = false;
-  private readonly tools = new Map<string, { name: string; kind: string; args: Record<string, unknown>; started: boolean; done: boolean }>();
+  private readonly tools = new Map<string, { name: string; kind: string; args: Record<string, unknown>; started: boolean; done: boolean; exitCode?: number | undefined; content?: string; diff?: string }>();
   private readonly pending = new Map<string, Record<string, unknown>>();
 
   begin(): void {
@@ -181,7 +183,10 @@ export class AcpDriver extends BaseDriver implements HarnessDriver {
     const toolCallId = str(call.toolCallId) || requestId;
     const known = this.track(toolCallId, call);
     this.announce(toolCallId, known);
-    const proposed = diffOf(call.content);
+    const given = diffOf(call.content, 3);
+    const written = given.count ? undefined : this.wholeFileDiff(known);
+    const proposed = written ? { diff: written.short, count: 1 } : given;
+    if (written) known.diff = written.full;
     this.io.push({
       kind: "approval",
       requestId,
@@ -216,9 +221,10 @@ export class AcpDriver extends BaseDriver implements HarnessDriver {
     if (known.done || !ended) return;
     known.done = true;
     const items = Array.isArray(update.content) ? (update.content as unknown[]).map(rec) : [];
-    const change = diffOf(update.content);
+    const reported = diffOf(update.content);
+    const change = reported.count || !known.diff ? reported : { diff: known.diff, count: 1 };
     const text = clip(items.filter((c) => c.type !== "diff").map((c) => contentText(c.content ?? c)).filter(Boolean).join("\n") || (change.count ? `${change.count} file change${change.count === 1 ? "" : "s"}` : ""), TOOL_OUTPUT_LIMIT);
-    const exitCode = exitCodeOf(update);
+    const { exitCode } = known;
     if (status === "failed") this.io.push({ kind: "tool.failed", id, name: known.name, error: text || "tool failed" });
     else this.io.push({ kind: "tool.completed", id, name: known.name, result: text, ...(change.count ? { diff: change.diff } : {}), ...(exitCode !== undefined ? { exitCode } : {}) });
   }
@@ -230,7 +236,25 @@ export class AcpDriver extends BaseDriver implements HarnessDriver {
     known.kind = str(update.kind) || known.kind;
     if (!known.started) known.name = str(update.title) || known.name || known.kind || "tool";
     known.args = { ...known.args, ...acpArgs({ ...update, kind: known.kind }) };
+    known.exitCode = exitCodeOf(update) ?? known.exitCode;
+    const { content } = rec(update.rawInput);
+    if (typeof content === "string") known.content = content;
     return known;
+  }
+
+  /** Some agents ask to write a file by its whole new content. Compare it with the file as it is now. */
+  private wholeFileDiff(known: { kind: string; args: Record<string, unknown>; content?: string }): { short: string; full: string } | undefined {
+    const path = str(known.args.file_path) || str(known.args.path) || str(known.args.filePath);
+    if (known.kind !== "edit" || known.content === undefined || !path) return undefined;
+    const full = resolve(this.config.cwd, path);
+    let before = "";
+    try {
+      if (statSync(full).size > 1_000_000) return undefined;
+      before = readFileSync(full, "utf8");
+    } catch (error) {
+      if ((error as { code?: string }).code !== "ENOENT") return undefined;
+    }
+    return { short: simpleDiff(path, before, known.content, 3), full: simpleDiff(path, before, known.content) };
   }
 
   /** Report the call once, when its arguments are known or it can no longer change. */

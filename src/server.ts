@@ -735,6 +735,7 @@ export const ESTABLISHING_PRODUCERS: Readonly<Record<string, readonly string[]>>
   "subagent.spawned": ["agent.coding", "agent.expert"],
   "run.invocation": ["agent.config", "agent.coding", "agent.harness", "agent.cognitive", "agent.expert", "agent.rlm"],
   "run.waiting": ["agent.config", "agent.coding", "agent.harness", "agent.cognitive", "agent.expert", "agent.rlm"],
+  "run.resumed": ["agent.config", "agent.coding", "agent.harness", "agent.cognitive", "agent.expert", "agent.rlm"],
   "case.opened": ["agent.cognitive"],
   // SEA-Forge#145: gauntlet escalation accept/outcome facts (evidence only, never a verdict).
   "case.escalation.accepted": ["agent.cognitive"],

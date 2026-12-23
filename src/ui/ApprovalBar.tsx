@@ -8,19 +8,18 @@ const text = (v: unknown): string => (typeof v === "string" ? v : "");
 /** What a pending call will do, in the person's words: the question, then the exact subject. */
 export function describeApproval(entry: Pick<ToolEntry, "tool" | "args" | "approval">): { readonly question: string; readonly subject: string; readonly where: string; readonly unknown: boolean } {
   const { args } = entry;
-  const permission = entry.approval?.permission ?? "";
   const command = text(args.command) || text(args.cmd);
   const path = text(args.file_path) || text(args.path);
   const where = text(args.cwd) || text(args.workdir);
   if (command) return { question: "Run this command?", subject: command, where, unknown: false };
-  if (permission === "workspace-write" || entry.tool === "edit" || entry.tool === "write") {
+  if (entry.tool === "edit" || entry.tool === "write") {
     const files = typeof args.files === "string" ? args.files : "";
     return { question: path ? "Change this file?" : "Change files?", subject: path || files, where, unknown: !path && !files && !entry.approval?.diffLines?.length };
   }
   const shown = Object.fromEntries(Object.entries(args).filter(([k]) => !["harnessTool", "kind", "cwd", "workdir"].includes(k)));
   const only = Object.values(shown);
   const subject = only.length === 0 ? "" : only.length === 1 && typeof only[0] === "string" ? only[0] : JSON.stringify(shown, null, 2);
-  return { question: `Allow ${text(args.harnessTool) || entry.tool}?`, subject, where, unknown: subject === "" };
+  return { question: `Allow ${text(args.harnessTool) || entry.tool}?`, subject, where, unknown: subject === "" && !entry.approval?.diffLines?.length };
 }
 
 /** Docked where the composer sits. Enter allows once, Escape rejects. */

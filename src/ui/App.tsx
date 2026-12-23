@@ -22,7 +22,9 @@ import { interruptedCapability, isModelGeneration } from "../capabilities/ambigu
 import { CognitiveFrame } from "./CognitiveFrame.tsx";
 import type { TurnRecord } from "../capabilities/sessionHistory.ts";
 import { ApprovalBar } from "./ApprovalBar.tsx";
-import { applyToolEvent, editsOf, type ToolEntry } from "../toolTimeline.ts";
+import { MessagesPane } from "./MessagesPane.tsx";
+import { desktopNotices, NOTICE_NOTES, setDesktopNotices, useNotices } from "./notices.ts";
+import { applyToolEvent, editsOf, runFailureMessage, settledSteps, type ToolEntry } from "../toolTimeline.ts";
 import { SharedSurface } from "./SharedSurface.tsx";
 import { ConversationTimeline, conversationGovernedItems, conversationHighlights, messageAnchorPosition, resolvedApprovalKeys, segmentConversationItems } from "./ConversationTimeline.tsx";
 import { useOutcomeRow } from "./workbench/data.ts";
@@ -1263,6 +1265,23 @@ function useSettingsChange() {
   );
 }
 
+function DesktopNoticesRow() {
+  const [deskNotices, setDeskNotices] = useState(desktopNotices);
+  return (
+    <SettingRow label="Desktop notifications" description={NOTICE_NOTES[deskNotices]}>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={deskNotices === "on"}
+        aria-label="Desktop notifications"
+        disabled={deskNotices === "blocked" || deskNotices === "unsupported"}
+        className="settings-switch"
+        onClick={() => void setDesktopNotices(deskNotices !== "on").then(setDeskNotices)}
+      />
+    </SettingRow>
+  );
+}
+
 function GeneralPane({
   settings,
   fullAccessConfirm,
@@ -1323,6 +1342,7 @@ function GeneralPane({
           onClick={() => void change("settings.changeCodingTools", "codingTools", !settings.codingTools)}
         />
       </SettingRow>
+      <DesktopNoticesRow />
       <SettingRow label="Send behavior while busy" description="What Enter and the Send button do while the agent is running; Cmd/Ctrl+Enter uses the other behavior">
         <SettingMenu
           ariaLabel="Send behavior while busy"
@@ -1626,6 +1646,7 @@ function useStreamingTurn(runId: string | undefined) {
       } else if (event.eventType === "run.cancelled") {
         setStatus("cancelled");
       } else if (event.eventType === "run.failed") {
+        setFailure((told) => told ?? { code: "", message: runFailureMessage(event.payload) });
         setStatus("failed");
       }
     });
@@ -1795,6 +1816,9 @@ function HarnessFailureHint({ code, message }: { readonly code: string; readonly
   );
 }
 
+/** Sent into the agent's own resumed session. Repeating the request could redo finished steps. */
+const CONTINUE_AFTER_LOSS = "You were stopped before you finished my last request, and the step you were waiting to run did not run. Check what is already done in the files, then finish the rest. Do not repeat finished steps.";
+
 /** T11 (J-H-provider-error): the terminal failure block — exactly "This turn failed" / message /
  *  a `code` badge (reference-behavior-matrix.md §8). No manual "Retry"/"Dismiss" button; the composer
  *  stays available underneath to start a new message. */
@@ -1810,7 +1834,7 @@ function FailureBlock({ code, message: rawMessage, onRetry }: { readonly code: s
       {(code === "AUTH_REQUIRED" || code === "HARNESS_UNAVAILABLE") && <HarnessFailureHint code={code} message={message} />}
       <div className="retry-card-actions">
         {code && <span className="failure-code">{code}</span>}
-        {onRetry && <button type="button" className="failure-retry" onClick={onRetry}>Retry</button>}
+        {onRetry && <button type="button" className="failure-retry" onClick={onRetry}>{code === "SESSION_LOST" ? "Continue" : "Retry"}</button>}
       </div>
     </div>
   );
@@ -4352,6 +4376,10 @@ function AppShell() {
   const harnessBindings = useHarnessBindings();
   // The agent chosen before a session exists (hero composer); bound when the first send creates it.
   const [agentBindError, setAgentBindError] = useState<string | undefined>(undefined);
+  // A change of agent or model takes a moment. The new choice shows at once, and a message waits for it.
+  const [agentChange, setAgentChange] = useState<{ readonly sessionId: string; readonly choice: HarnessChoice; readonly done: Promise<boolean> } | undefined>(undefined);
+  const agentChangeRef = useRef(agentChange);
+  agentChangeRef.current = agentChange;
   const firstSend = useRef<{ workspaceId: string; requestId: string } | undefined>(undefined);
   const recordedWorkspaceId = useCurrentWorkspaceId();
   const chosenWorkspace = useChosenWorkspace();
@@ -5004,7 +5032,10 @@ function AppShell() {
       // An empty draft (no prompt yet) elsewhere in the list already is "a new session": take the person to it
       // instead of stacking identical untitled rows. (Pressing + while already on one still starts a fresh one.)
       const bindLastAgent = async (sessionId: string): Promise<void> => {
-        const agent = lastAgentChoice(sessions, harnessBindings, workspaceId, harnessList.harnesses);
+        // Right after the page opens the installed agents may still be looked up.
+        const installed = harnessList.harnesses ?? (await client.invoke("agent.harness.list", {} as never).then((r) => (r as unknown as { harnesses: typeof harnessList.harnesses }).harnesses, () => undefined));
+        if (!installed) return setAgentBindError("The installed agents could not be looked up, so your last agent was not selected. Choose one below, or start another session to try again.");
+        const agent = lastAgentChoice(sessions, harnessBindings, workspaceId, installed);
         if (agent.harnessId) await client.invoke("session.harness.bind", { sessionId, ...agent } as never).catch((e) => setAgentBindError(capabilityErrorMessage(e)));
       };
       const emptyDraft = sessions.find((row) => row.workspaceId === workspaceId && row.lastStatus === "draft" && row.archived !== true && row.id !== activeSessionId);
@@ -5293,6 +5324,16 @@ function AppShell() {
       // creating first send — the parked choice, bound durably below before the run freezes it.
       let runTaskId = activeTaskId;
       let runHarnessId: string | null = activeSessionId ? (harnessBindings.get(activeSessionId)?.harnessId ?? null) : null;
+      const ownDraft = textDraftRef.current; // the person may be in another session when this fails
+      const putBack = () => ownDraft.set([message, ownDraft.get()].filter(Boolean).join("\n"));
+      const changing = agentChangeRef.current;
+      if (changing && changing.sessionId === activeSessionId) {
+        if (!(await changing.done)) {
+          putBack(); // never run on the agent or model they moved away from
+          return;
+        }
+        runHarnessId = changing.choice.harnessId;
+      }
       if (!sessionId) {
         // The hero composer's first send creates the conversation's durable identity first
         // (idempotent `session.create`), binds the parked task choice if any, and only then
@@ -5318,7 +5359,7 @@ function AppShell() {
             setPendingHarness(undefined);
           } catch (e) {
             setAgentBindError(capabilityErrorMessage(e));
-            draft.set([message, draft.get()].filter(Boolean).join("\n")); // nothing was sent, so the words go back
+            putBack(); // nothing was sent, so the words go back
             // Never fall through to a native model when CLI binding failed. The session is not opened either, so the
             // chosen CLI, access mode and task are still there for the next send.
             return;
@@ -5460,7 +5501,7 @@ function AppShell() {
       // T11 (J-H-cancellation): the partial streamed text is kept, not discarded, with a "Stopped"
       // status pill and no duration badge (reference-behavior-matrix.md §7).
       const at = clockTime();
-      setTranscript((prev) => [...prev, { role: "assistant", content: streaming.text, at, cancelled: true, stepCount: toolEntries.length + 1, steps: toolEntries }]);
+      setTranscript((prev) => [...prev, { role: "assistant", content: streaming.text, at, cancelled: true, stepCount: toolEntries.length + 1, steps: settledSteps(toolEntries) }]);
       setActiveRunId(undefined);
     } else if (streaming.status === "failed") {
       // T11 (J-H-provider-error): "This turn failed" / message / CODE, plus the settled retry
@@ -5478,7 +5519,7 @@ function AppShell() {
           failureCode: streaming.failure?.code,
           failureMessage: streaming.failure?.message,
           stepCount: toolEntries.length + 1,
-          steps: toolEntries,
+          steps: settledSteps(toolEntries),
         },
       ]);
       setActiveRunId(undefined);
@@ -5519,7 +5560,14 @@ function AppShell() {
   const [compose, composing] = useState(false)
   const [excerpt,showExcerpt] = useState<import("./inspector/FilesTab.tsx").FileSelection & {workspaceId:string;consume:()=>void}>();
   const [fileRequest, requestFile] = useState<{workspaceId:string,path:string,resource?:import("@godspeedai/cognate-ui-astryx/composition").ViewerRequest["resource"],passage?:import("@godspeedai/cognate-ui-astryx/composition").Passage|undefined}>()
-  const textDraft = useMemo(composerText, [currentWorkspaceId, activeSessionId]);
+  // One per session, kept while the page is open: unsent words wait there when the person looks at another session.
+  const textDrafts = useRef(new Map<string, ReturnType<typeof composerText>>());
+  const draftFor = (key: string) => {
+    let draft = textDrafts.current.get(key);
+    if (!draft) textDrafts.current.set(key, (draft = composerText()));
+    return draft;
+  };
+  const textDraft = draftFor(activeSessionId ?? `new:${currentWorkspaceId ?? ""}`);
   const textDraftRef = useRef(textDraft);
   textDraftRef.current = textDraft;
   const discussSource = (text: string) => {
@@ -5702,7 +5750,7 @@ function AppShell() {
 
   const boundRow = activeSessionId ? harnessBindings.get(activeSessionId) : undefined;
   const agentChoice: HarnessChoice = activeSessionId
-    ? { harnessId: boundRow?.harnessId ?? null, ...(boundRow?.permissionMode ? { permissionMode: boundRow.permissionMode } : {}), ...(boundRow?.model ? { model: boundRow.model } : {}) }
+    ? agentChange?.sessionId === activeSessionId ? agentChange.choice : { harnessId: boundRow?.harnessId ?? null, ...(boundRow?.permissionMode ? { permissionMode: boundRow.permissionMode } : {}), ...(boundRow?.model ? { model: boundRow.model } : {}) }
     : pendingHarness;
   const changeAgent = useCallback(
     (next: HarnessChoice) => {
@@ -5711,9 +5759,22 @@ function AppShell() {
         setPendingHarness(next);
         return;
       }
-      void client
-        .invoke("session.harness.bind", { sessionId: activeSessionId, harnessId: next.harnessId, ...(next.permissionMode ? { permissionMode: next.permissionMode } : {}), ...(next.model ? { model: next.model } : {}) } as never)
-        .catch((e) => setAgentBindError(capabilityErrorMessage(e)));
+      const before = agentChangeRef.current?.done;
+      const done = (async () => {
+        await before; // changes land in the order they were made
+        try {
+          await client.invoke("session.harness.bind", { sessionId: activeSessionId, harnessId: next.harnessId, ...(next.permissionMode ? { permissionMode: next.permissionMode } : {}), ...(next.model ? { model: next.model } : {}) } as never);
+          return true;
+        } catch (e) {
+          setAgentBindError(capabilityErrorMessage(e));
+          return false;
+        }
+      })();
+      const change = { sessionId: activeSessionId, choice: next, done };
+      agentChangeRef.current = change;
+      setAgentChange(change);
+      // The stored choice reaches this page just after the call returns.
+      void done.then((ok) => setTimeout(() => setAgentChange((c) => (c === change ? undefined : c)), ok ? 1000 : 0));
     },
     [client, activeSessionId],
   );
@@ -5736,16 +5797,18 @@ function AppShell() {
   const modelPicker = cliInfo
     ? <CliModelPicker requested={pickerRequest === true || pickerRequest?.agent === cliInfo.id} ack={clearPickerRequest} manage={()=>openSettings("models")} key={cliInfo.id} choice={agentChoice} info={cliInfo} change={changeAgent} locked={agentLocked} />
     : nativePicker;
+  useNotices(sessions, activeSessionId, (id) => { showConversation(); void openSession(id); });
+  const waitingElsewhere = sessions.filter((s) => s.lastStatus === "waiting" && s.archived !== true && s.id !== activeSessionId).length;
   // The window title is the shell's one sanctioned web→shell cue (desktop-native-completion
   // B3): states and counts only, never session content. Precedence (approval →
   // reconciliation → waiting → running) is titleStatus's documented contract, and the format
   // is a two-sided, test-pinned grammar the shell parses strictly.
   useEffect(() => {
     const states: TitleState[] = showHero
-      ? [{ kind: "idle" }]
+      ? [waitingElsewhere > 0 ? { kind: "approval", count: waitingElsewhere } : { kind: "idle" }]
       : [
           streaming.status === "streaming" ? { kind: "running" } : { kind: "idle" },
-          ...(pendingApproval ? [{ kind: "approval", count: 1 } satisfies TitleState] : []),
+          ...(pendingApproval || waitingElsewhere > 0 ? [{ kind: "approval", count: waitingElsewhere + (pendingApproval ? 1 : 0) } satisfies TitleState] : []),
           ...(planReviewContinuation || governanceContinuation ? [{ kind: "waiting" } satisfies TitleState] : []),
           ...(ambiguousContinuation ? [{ kind: "reconciliation" } satisfies TitleState] : []),
         ];
@@ -5753,7 +5816,7 @@ function AppShell() {
     // The Chromium --app fallback's beforeunload guard (B4) consults this flag; the entry
     // template installs that listener only when the boot's shell kind is "chromium-app".
     (window as unknown as { __wbInFlight?: boolean }).__wbInFlight = !showHero && states.some((s) => s.kind !== "idle");
-  }, [showHero, pendingApproval, planReviewContinuation, governanceContinuation, ambiguousContinuation, streaming.status]);
+  }, [waitingElsewhere, showHero, pendingApproval, planReviewContinuation, governanceContinuation, ambiguousContinuation, streaming.status]);
   // WP-23 (J-CASE-ASSIGNMENT-handoff): a handed-off assignment opens this conversation's run
   // through the capability, so the conversation follows it like any sent turn; its message is the
   // approved Brief's instruction.
@@ -6398,13 +6461,7 @@ function AppShell() {
             {sessionTab === "trajectory" ? (
               <TrajectoryView trace={trace} onSelect={selectTrace} />
             ) : (
-            <div
-              className="messages"
-              aria-live="polite"
-              aria-atomic="false"
-              aria-relevant="additions text"
-              style={{ "--cg-content-font-size": `${settings.fontSize}px` } as React.CSSProperties}
-            >
+            <MessagesPane sessionId={activeSessionId} sent={transcript.reduce((n, m) => n + (m.role === "user" ? 1 : 0), 0)} fontSize={settings.fontSize}>
               {transcript.length === 0 && streaming.status === "idle" && <p className="empty-state">Start the conversation below.</p>}
               {transcript.map((message, index) => (
                 <Fragment key={index}>
@@ -6415,7 +6472,7 @@ function AppShell() {
                     onOpenReview={openReviewPanel}
                     workDetails={workDetails}
                     {...(message.failed && index === transcript.length - 1 && streaming.status !== "streaming"
-                      ? { onRetry: () => { const prior = transcript.slice(0, index).reverse().find((m) => m.role === "user"); if (prior) void send({ text: prior.content, sessionId: prior.sessionId }); } }
+                      ? { onRetry: () => { const prior = transcript.slice(0, index).reverse().find((m) => m.role === "user"); if (message.failureCode === "SESSION_LOST") void send({ text: CONTINUE_AFTER_LOSS, sessionId: activeSessionId ?? "" }); else if (prior) void send({ text: prior.content, sessionId: prior.sessionId }); } }
                       : {})}
                   />
                 </Fragment>
@@ -6442,7 +6499,7 @@ function AppShell() {
                   <ToolActivity entries={toolEntries} elapsedSeconds={elapsedSeconds} workDetails={workDetails} />
                 </>
               )}
-            </div>
+            </MessagesPane>
             )}
             {(() => {
               const current = workspaces.find((w) => w.id === currentWorkspaceId);

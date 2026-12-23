@@ -2,7 +2,7 @@ import { describe, test, expect } from "bun:test";
 import { AcpDriver } from "../src/agents/harness/adapters/acp.ts";
 import type { DriverIo, TurnConfig } from "../src/agents/harness/types.ts";
 import { HarnessDetector } from "../src/agents/harness/detect.ts";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { modelId } from "../src/agents/harness/models.ts";
@@ -51,6 +51,15 @@ describe.skipIf(process.platform === "win32")("listing the models of a CLI", () 
       rmSync(dir, { recursive: true, force: true });
     }
   };
+
+  test("a program that moved is found again at once", () =>
+    withCli("exit 0", async (detector) => {
+      const before = (await detector.launchFor("opencode"))!.path;
+      const moved = join(detector.hostEnv.homeDir!, ".local", "bin", "opencode");
+      mkdirSync(join(moved, ".."), { recursive: true });
+      renameSync(before, moved);
+      expect((await detector.launchFor("opencode"))?.path).toBe(moved);
+    }));
 
   test("an empty list is asked for again, and a list that came is kept", () =>
     withCli(`[ $n -gt 1 ] && echo p/m-$n; exit 0`, async (detector, listings) => {

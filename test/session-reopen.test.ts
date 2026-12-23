@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { lastAgentChoice } from "../src/ui/agents/useHarness.ts";
 import { conversationHighlights } from "../src/ui/ConversationTimeline.tsx";
-import { applyToolEvent, editsOf, type ToolEntry } from "../src/toolTimeline.ts";
+import { applyToolEvent, settledSteps, editsOf, type ToolEntry } from "../src/toolTimeline.ts";
 import { bootHarnessApp, makeFakeHost, newSession, startTurn, waitRun } from "./harness-helpers.ts";
 import { withTempHome } from "./helpers.ts";
 
@@ -42,9 +42,15 @@ test("an approval's arguments replace the placeholder ones", () => {
   expect(applyToolEvent(steps, { eventType: "tool.call.completed", payload: { toolCallId: "other" } })).toBe(false);
 });
 
+test("a step cut short by the end of its run is not still running", () => {
+  const steps = [{ toolCallId: "a", tool: "bash", args: {}, status: "success" }, { toolCallId: "b", tool: "edit", args: {}, status: "running" }] as const;
+  expect(settledSteps(steps).map((s) => s.status)).toEqual(["success", "failed"]);
+  expect(settledSteps(steps)[1]!.error).toContain("Stopped");
+});
+
 test("the conversation leaves out routine records and keeps refusals", () => {
   const rec = (eventId: string, eventType: string, salience: string[], cls = "operation") => ({ kind: "record", record: { eventId, eventType, cls, salience, summary: eventId } });
-  const items = [rec("start", "run.started", []), rec("wait", "tool.approval.requested", ["pending-approval"]), rec("bad", "tool.call.failed", ["failed"]), rec("no", "authority.decision.recorded", ["refused"]), rec("verdict", "x", [], "decision")];
+  const items = [rec("start", "run.started", []), rec("wait", "tool.approval.requested", ["pending-approval"]), rec("bad", "tool.call.failed", ["failed"]), rec("turn", "turn.failed", ["failed"]), rec("run", "run.failed", ["failed"]), rec("no", "authority.decision.recorded", ["refused"]), rec("verdict", "x", [], "decision")];
   expect(conversationHighlights(items as never, new Set()).map((i) => i.record!.eventId)).toEqual(["no", "verdict"]);
 });
 

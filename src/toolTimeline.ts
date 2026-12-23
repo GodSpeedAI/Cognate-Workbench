@@ -19,6 +19,18 @@ export interface ToolEntry {
 type Steps = Map<string, ToolEntry>;
 interface ToolEvent { readonly eventType: string; readonly payload: unknown }
 
+/** Why a run failed, for a run that ended without its own explanation. */
+export function runFailureMessage(payload: unknown): string {
+  const error = (payload as { readonly error?: unknown } | undefined)?.error;
+  const text = typeof error === "string" ? error : (error as { readonly message?: unknown } | undefined)?.message;
+  return typeof text === "string" && text ? text : "The run stopped unexpectedly.";
+}
+
+/** The steps of a run that has ended: one that never finished was cut short, not still running. */
+export function settledSteps(steps: readonly ToolEntry[]): ToolEntry[] {
+  return steps.map((s) => (s.status === "running" ? { ...s, status: "failed", error: "Stopped before it finished." } : s));
+}
+
 /** Folds one event into `steps`. Returns whether anything changed. */
 export function applyToolEvent(steps: Steps, event: ToolEvent): boolean {
   const p = event.payload as {
