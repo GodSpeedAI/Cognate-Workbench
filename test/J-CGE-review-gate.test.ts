@@ -475,7 +475,9 @@ describe("#218 review gate (live app)", () => {
           // The decision reads the outcome as it was before that approval.
           return request.name === "task-outcomes" && approving && !shown++ ? settled : read(caller, request);
         };
-        await expect(inv(client, "task.review.decide", { taskId: third, decision: "accept", decisionId: "dec-mid" })).rejects.toThrow(/changed while this was being decided/);
+        await expect(inv(client, "task.review.decide", { taskId: third, decision: "accept", decisionId: "dec-mid" }))
+          // Refused either way: before it is recorded when the approval is already seen, or after.
+          .rejects.toThrow(/changed while this was being decided|not for rev-2, which was approved last/);
         await approving;
         (service as { readProjection: typeof read }).readProjection = read;
         expect((await outcomeOf(app, third))?.dispositions).toHaveLength(0);
