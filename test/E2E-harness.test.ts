@@ -26,7 +26,12 @@ async function withHarnessPage(fn: (page: Page, ctx: Booted & { host: FakeHost }
     try {
       const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
       await page.goto(app.url);
-      await fn(page, { ...booted, host });
+      try {
+        await fn(page, { ...booted, host });
+      } catch (error) {
+        console.error("The page when it failed:", (await page.locator("body").innerText().catch(() => "gone")).slice(-1500));
+        throw error;
+      }
     } finally {
       await browser.close();
       await client.close();

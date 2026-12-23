@@ -160,9 +160,8 @@ test("while the answer is unknown, a queued message is neither sent nor steered,
     expect(await handOff.isDisabled()).toBe(true);
     await page.keyboard.press("Escape");
 
-    // Once the answer is back the message goes, once.
+    // Once the server answers again the message goes, once, without the person asking.
     answers(true);
-    await page.getByRole("button", { name: "Check again" }).click();
     await until("the queued message", () => model.sentContaining("queued-words") === 1);
   });
 }, 150_000);

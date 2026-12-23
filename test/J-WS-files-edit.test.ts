@@ -42,7 +42,8 @@ async function withWorkspace(fn: (ctx: Ctx) => Promise<void>, parent = tmpdir(),
         app, dir, outside, home, workspaceId, call,
         refused: async (capability, input, why) => {
           const error = await call(capability, input).then(() => undefined, (e: unknown) => e as Error);
-          expect(error?.message ?? `${capability} was allowed`).toMatch(why);
+          if (!error) throw new Error(`${capability} was allowed`);
+          expect(error.message).toMatch(why);
         },
         read: (path) => call("workspace.file.read", { path }),
       });
