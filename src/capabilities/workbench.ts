@@ -155,7 +155,7 @@ export function workbenchComponent(options: {
       if (run.status === "failed" || run.status === "cancelled") throw new Error(`workbench: recording failed (${run.status})`);
       await new Promise((resolve) => setTimeout(resolve, 15));
     }
-    throw new Error("workbench: recording timed out");
+    throw new Error("workbench: it is not known yet whether this was recorded. Reload before you try again.");
   };
   // J-TASK-scope/link: session-surface events (task bindings, binding invalidations) recorded by
   // validated workbench mutations, through the same deterministic `agent.config` seam. Correlated
@@ -427,7 +427,11 @@ export function workbenchComponent(options: {
           const view = toApprovedCriterionView(approved);
           // Answered only once it is recorded: a decision right after it must find it.
           await recordAndWait([{ type: "workbench.task.criterion.approved", payload: { taskId: task.id, ...view } as unknown as Json }]);
-          return view;
+          // The board follows the record. A run started before it does would be held to the earlier approval.
+          for (const deadline = Date.now() + 10_000; ; await Bun.sleep(15)) {
+            if ((await getTask(task.id)).approvedCriterion?.approvalRef === view.approvalRef) return view;
+            if (Date.now() > deadline) throw new Error("task.criterion.approve: the approval is recorded, but the board does not show it yet. Reload the task before you approve again.");
+          }
         },
       );
 

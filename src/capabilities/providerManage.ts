@@ -12,6 +12,7 @@
 // and records no event. It never fabricates a list: an empty base URL, an unsupported protocol, a
 // transport failure or an unparseable body each return a specific reason the UI shows verbatim.
 // The API key is read server-side only and is never echoed, logged, or placed in an event.
+import { operatorOnly } from "../workbench/operatorGuard.ts";
 import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { isKeylessRoute, type ModelAuthKind, type ModelWireProtocol, type ProviderRegistry } from "../components/providerRegistry.ts";
@@ -74,7 +75,9 @@ export function providerManageComponent(options: {
         });
       });
 
-      fiber.provide(catalogContract, async (rawInput) => {
+      fiber.provide(catalogContract, async (rawInput, ctx) => {
+        // It may send a saved key to an address path the caller chooses: that is for a person, never for an agent.
+        await operatorOnly(ctx, "model.catalog");
         const input = rawInput as ModelCatalogInput;
         const plan = catalogRequest(input.protocol, input.baseURL, { ...(input.auth ? { auth: input.auth } : {}), ...(input.apiVersion ? { apiVersion: input.apiVersion } : {}) });
         if (!plan.ok) return { ok: false as const, reason: plan.reason, models: [] as readonly string[] };

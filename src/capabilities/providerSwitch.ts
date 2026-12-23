@@ -7,6 +7,7 @@
 // `isCurrent` server-side. Keys live only in the SecretStore: none of these capabilities returns,
 // logs or records one. Activation re-mounts a stored route and records `model.configured` again, so
 // `model-config` `current` follows and the choice survives a restart.
+import { operatorOnly } from "../workbench/operatorGuard.ts";
 import { randomUUID } from "node:crypto";
 import type { Json } from "@godspeedai/cognate-events";
 import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
@@ -177,7 +178,9 @@ export function providerSwitchComponent(options: {
         });
       });
 
-      fiber.provide(testContract, async (rawInput): Promise<ProviderTestResult> => {
+      fiber.provide(testContract, async (rawInput, ctx): Promise<ProviderTestResult> => {
+        // It may send a saved key to an address path the caller chooses: that is for a person, never for an agent.
+        await operatorOnly(ctx, "provider.test");
         const input = (rawInput ?? {}) as ProviderTestInput;
         const fail = (message: string, latencyMs = 0): ProviderTestResult => ({ ok: false, latencyMs, message });
         const routes = await readStoredRoutes(options.getService(), options.systemCaller);
