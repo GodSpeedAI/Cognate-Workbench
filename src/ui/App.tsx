@@ -171,6 +171,7 @@ import { OPEN_MODAL_STACK, useModalFocus } from "./shell/useModalFocus.ts";
 import { ToastProvider, useToast } from "./shell/Toast.tsx";
 import { Inspector, InspectorEmpty, InspectorProvider, InspectorTab, useInspector } from "./shell/Inspector.tsx";
 import { InspectorExtraTabs } from "./inspector/InspectorExtraTabs.tsx";
+import { ChangesTab } from "./changes/ChangesTab.tsx";
 // J-TERMINAL/J-BROWSER: the dock surfaces load on first open (React.lazy). Their module graph
 // includes the xterm renderer and the browser panel; keeping them out of the initial chunk keeps
 // every non-dock page load light — measurable in the UI E2Es under parallel load.
@@ -4827,6 +4828,8 @@ function AppShell() {
     },
     [inspector.openInspector],
   );
+  const closeReview = useCallback(() => setOpenReview(undefined), []);
+  const invokeChanges = useCallback((capability: string, input: unknown) => client.invoke(capability as never, input as never) as unknown as Promise<unknown>, [client]);
   const planReviewContinuation = openContinuations.find((c) => c.type === "plan-review");
   const decidePlanReview = useCallback(
     async (approved: boolean) => {
@@ -6829,35 +6832,26 @@ function AppShell() {
       <InspectorTab id="context" label="Context" icon={<InfoIcon />} order={10}>
         <CognitiveFrame awaitingDecision={Boolean(pendingApproval)} />
       </InspectorTab>
-      <InspectorTab id="changes" label="Changes" icon={<BranchIcon />} order={20} {...(availableReviewTabs.length > 0 ? { badge: String(availableReviewTabs.length) } : {})}>
-        {openReview ? (
+      <ChangesTab
+        invoke={invokeChanges}
+        workspaceId={currentSession?.workspaceId ?? (currentWorkspace ? currentWorkspaceId : undefined)}
+        taskId={activeTaskId}
+        runSignal={activeRunId ?? ""}
+        agentEdits={transcript.flatMap((message, index) =>
+          (message.editSummaries ?? (message.editSummary ? [message.editSummary] : [])).map((summary) => ({ summary, turn: turnOrdinals.get(index) ?? 1 })))}
+        openRequest={openReview}
+        onCloseAgentEdit={closeReview}
+        onSelectEdit={({ summary, turn }) => setOpenReview({ summary, turnNumber: turn })}
+        onAsk={(text) => { setView("conversation"); discussSource(text); }}
+        renderAgentEdit={() => openReview && (
           <ReviewPanel
             initialTab={reviewTabKey(openReview.summary, openReview.turnNumber)}
             availableTabs={availableReviewTabs}
             workspaceRoot={currentWorkspace?.root}
-            onClose={() => setOpenReview(undefined)}
+            onClose={closeReview}
           />
-        ) : availableReviewTabs.length > 0 ? (
-          <div className="inspector-pane">
-            <p className="cf-h">File changes in this session</p>
-            <ul className="inspector-list">
-              {transcript.flatMap((message, index) =>
-                (message.editSummaries ?? (message.editSummary ? [message.editSummary] : [])).map((summary) => ({ summary, turn: turnOrdinals.get(index) ?? 1 })),
-              ).map(({ summary, turn }) => (
-                <li key={`${turn}-${summary.file_path}`}>
-                  <button type="button" className="inspector-list-row" onClick={() => setOpenReview({ summary, turnNumber: turn })}>
-                    <FileIcon aria-hidden="true" />
-                    <span className="inspector-list-main">{summary.file_path}</span>
-                    <span className="review-panel-stat">+{summary.additions} -{summary.deletions}</span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </div>
-        ) : (
-          <InspectorEmpty title="No changes yet" hint="When the agent edits files in this session, each change opens here as a diff you can review." />
         )}
-      </InspectorTab>
+      />
       <InspectorTab id="details" label="Details" icon={<ListViewIcon />} order={30}>
         {scopedWhyDetail ? (
           <WhyDetailPanel detail={scopedWhyDetail} record={whyDetailRecord} fact={whyDetailFact} onClose={() => setWhyDetail(undefined)} />

@@ -607,6 +607,16 @@ export function bindCheckoutCapabilities(domain: Domain): Readonly<Record<string
   >;
 }
 
+/** J-WS-git-deliver: the person's review and delivery of a workspace's changes. */
+export function bindWorkspaceGitCapabilities(domain: Domain, ids: readonly string[]): Readonly<Record<string, CapabilityContract["semanticRef"]>> {
+  const bindings = ids.map((id) => ({ semanticId: domain.semanticId("WorkspaceRecord"), capability: { id, version: "1.0.0" } }));
+  const contracts = bindCapabilities(domain.projection, bindings);
+  if (contracts.length !== bindings.length || contracts.some((contract) => !contract.semanticRef)) {
+    throw new Error("domain: a workspace git capability has no SemanticRef");
+  }
+  return Object.fromEntries(contracts.map((contract) => [contract.id, contract.semanticRef!]));
+}
+
 /**
  * J-HARNESS-*: external agent-harness CLIs. Detection anchors on `HarnessCli`; the durable per-
  * session binding, its resolution and the recorded turn-advance step anchor on `HarnessBinding`.
