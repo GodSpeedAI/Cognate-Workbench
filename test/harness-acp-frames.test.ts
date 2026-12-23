@@ -102,3 +102,14 @@ test("Codex reports a command's exit code", () => {
 test("a diff keeps changed lines that look like file headers", () => {
   expect(diffLines(simpleDiff("q.sql", "-- old", "++ new"))).toEqual(["--- old", "+++ new"]);
 });
+
+test("an approval shows the lines around a change, the finished edit keeps the whole file", () => {
+  const { events, driver, update } = drive();
+  const oldText = Array.from({ length: 50 }, (_, i) => `l${i + 1}`).join("\n");
+  const content = [{ type: "diff", path: "a.txt", oldText, newText: oldText.replace("l21", "new") }];
+  driver.onFrame({ id: 9, method: "session/request_permission", params: { sessionId: "s", toolCall: { toolCallId: "t", kind: "edit", title: "edit", content }, options: [{ kind: "allow_once", optionId: "y" }] } });
+  update({ sessionUpdate: "tool_call_update", toolCallId: "t", status: "completed", content });
+  const rows = (kind: string) => diffLines((events.find((e) => e.kind === kind) as { diff: string }).diff);
+  expect(rows("approval").length).toBeLessThan(12);
+  expect(rows("tool.completed")).toHaveLength(51);
+});

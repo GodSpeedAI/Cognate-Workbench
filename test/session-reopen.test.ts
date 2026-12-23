@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { lastAgentChoice } from "../src/ui/agents/useHarness.ts";
 import { conversationHighlights } from "../src/ui/ConversationTimeline.tsx";
-import { applyToolEvent, editsOf, type ToolEntry } from "../src/toolTimeline.ts";
+import { applyToolEvent, settledSteps, editsOf, type ToolEntry } from "../src/toolTimeline.ts";
 import { bootHarnessApp, makeFakeHost, newSession, startTurn, waitRun } from "./harness-helpers.ts";
 import { withTempHome } from "./helpers.ts";
 
@@ -40,6 +40,12 @@ test("an approval's arguments replace the placeholder ones", () => {
   applyToolEvent(steps, { eventType: "tool.approval.requested", payload: { toolCallId: "a", permission: "shell", args: { command: "ls" } } });
   expect(steps.get("a")).toMatchObject({ args: { command: "ls" }, approval: { status: "pending" } });
   expect(applyToolEvent(steps, { eventType: "tool.call.completed", payload: { toolCallId: "other" } })).toBe(false);
+});
+
+test("a step cut short by the end of its run is not still running", () => {
+  const steps = [{ toolCallId: "a", tool: "bash", args: {}, status: "success" }, { toolCallId: "b", tool: "edit", args: {}, status: "running" }] as const;
+  expect(settledSteps(steps).map((s) => s.status)).toEqual(["success", "failed"]);
+  expect(settledSteps(steps)[1]!.error).toContain("Stopped");
 });
 
 test("the conversation leaves out routine records and keeps refusals", () => {

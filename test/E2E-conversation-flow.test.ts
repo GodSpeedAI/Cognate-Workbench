@@ -37,6 +37,26 @@ test("agent change, failure and scrolling", async () => {
       await page.getByRole("button", { name: "Jump to latest" }).click();
       expect(await fromEnd()).toBeLessThan(5);
 
+      // An approval in a short window: the details scroll and the buttons stay in view.
+      await page.setViewportSize({ width: 1200, height: 420 });
+      await send("please ask then edit hello.txt");
+      const allow = page.getByRole("button", { name: "Allow once" });
+      await allow.waitFor({ timeout: 20_000 });
+      const box = (await allow.boundingBox())!;
+      expect(box.y).toBeGreaterThan(0);
+      expect(box.y + box.height).toBeLessThanOrEqual(420);
+      await allow.click();
+      await page.getByText("Done.").first().waitFor({ timeout: 20_000 });
+      await page.setViewportSize({ width: 1200, height: 640 });
+
+      // Unsent words wait in their own session.
+      const box2 = page.getByRole("textbox", { name: /Message or run a task|describe your task/i });
+      await box2.fill("half a thought");
+      await page.getByRole("button", { name: /new session/i }).first().click();
+      await page.waitForFunction(() => ![...document.querySelectorAll("textarea")].some((t) => t.value === "half a thought"));
+      await page.getByRole("tree", { name: "Sessions" }).getByText(/^line 0/).first().click();
+      await page.waitForFunction(() => [...document.querySelectorAll("textarea")].some((t) => t.value === "half a thought"));
+
       let held = 0;
       await page.route("**/*", async (route) => {
         if (route.request().postDataBuffer()?.includes("session.harness.bind")) { held += 1; await Bun.sleep(1500); }

@@ -36,9 +36,9 @@ function argsSettled(kind: string, args: Record<string, unknown>): boolean {
   return Object.keys(args).some((k) => k !== "kind" && k !== "cwd");
 }
 
-function diffOf(content: unknown): { diff: string; count: number } {
+function diffOf(content: unknown, context?: number): { diff: string; count: number } {
   const diffs = (Array.isArray(content) ? content.map(rec) : []).filter((c) => c.type === "diff");
-  return { diff: clip(diffs.map((c) => simpleDiff(str(c.path), str(c.oldText), str(c.newText))).join("\n"), TOOL_OUTPUT_LIMIT), count: diffs.length };
+  return { diff: clip(diffs.map((c) => simpleDiff(str(c.path), str(c.oldText), str(c.newText), context)).join("\n"), TOOL_OUTPUT_LIMIT), count: diffs.length };
 }
 
 /** The exit code, when the agent reports one. Never inferred from a "completed" status. */
@@ -189,9 +189,10 @@ export class AcpDriver extends BaseDriver implements HarnessDriver {
     const toolCallId = str(call.toolCallId) || requestId;
     const known = this.track(toolCallId, call);
     this.announce(toolCallId, known);
-    const given = diffOf(call.content);
-    const proposed = given.count ? given : this.wholeFileDiff(known);
-    if (proposed.count) known.diff = proposed.diff;
+    const given = diffOf(call.content, 3);
+    const written = given.count ? undefined : this.wholeFileDiff(known);
+    const proposed = written ? { diff: written.short, count: 1 } : given;
+    if (written) known.diff = written.full;
     this.io.push({
       kind: "approval",
       requestId,
@@ -248,18 +249,18 @@ export class AcpDriver extends BaseDriver implements HarnessDriver {
   }
 
   /** Some agents ask to write a file by its whole new content. Compare it with the file as it is now. */
-  private wholeFileDiff(known: { kind: string; args: Record<string, unknown>; content?: string }): { diff: string; count: number } {
+  private wholeFileDiff(known: { kind: string; args: Record<string, unknown>; content?: string }): { short: string; full: string } | undefined {
     const path = str(known.args.file_path) || str(known.args.path) || str(known.args.filePath);
-    if (known.kind !== "edit" || known.content === undefined || !path) return { diff: "", count: 0 };
+    if (known.kind !== "edit" || known.content === undefined || !path) return undefined;
     const full = resolve(this.config.cwd, path);
     let before = "";
     try {
-      if (statSync(full).size > 1_000_000) return { diff: "", count: 0 };
+      if (statSync(full).size > 1_000_000) return undefined;
       before = readFileSync(full, "utf8");
     } catch (error) {
-      if ((error as { code?: string }).code !== "ENOENT") return { diff: "", count: 0 };
+      if ((error as { code?: string }).code !== "ENOENT") return undefined;
     }
-    return { diff: simpleDiff(path, before, known.content), count: 1 };
+    return { short: simpleDiff(path, before, known.content, 3), full: simpleDiff(path, before, known.content) };
   }
 
   /** Report the call once, when its arguments are known or it can no longer change. */

@@ -12,7 +12,7 @@
 import type { ModelMessage } from "@godspeedai/cognate-capabilities";
 import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { RuntimeService } from "@godspeedai/cognate-runtime-api";
-import { applyToolEvent, runFailureMessage, type ToolEntry } from "../toolTimeline.ts";
+import { applyToolEvent, runFailureMessage, settledSteps, type ToolEntry } from "../toolTimeline.ts";
 import type { SubagentRow } from "../projections/subagents.ts";
 
 export interface SessionHistoryInput {
@@ -105,7 +105,7 @@ export function sessionHistoryComponent(getService: () => RuntimeService, semant
           if (typeof runInput?.message === "string") messages.push({ role: "user", content: runInput.message, ...ids, ...(startedAt ? { at: startedAt } : {}), ...(withIds && (turnPosition ?? firstPosition) !== undefined ? { anchorPosition: turnPosition ?? firstPosition } : {}) });
           const ended = run.status === "failed" || run.status === "cancelled";
           const turn: TurnRecord = withIds && startedAt && endedAt
-            ? { at: endedAt, tookMs: Math.max(0, Date.parse(endedAt) - Date.parse(startedAt)), status: ended ? run.status as "failed" | "cancelled" : "completed", ...(error ? { error } : {}), steps: [...steps.values()].map(clipStep) }
+            ? { at: endedAt, tookMs: Math.max(0, Date.parse(endedAt) - Date.parse(startedAt)), status: ended ? run.status as "failed" | "cancelled" : "completed", ...(error ? { error } : {}), steps: (ended ? settledSteps([...steps.values()]) : [...steps.values()]).map(clipStep) }
             : {};
           // Shown to the person only: the model's history is built from completed turns.
           if (withIds && ended) messages.push({ role: "assistant", content: spoken, stepCount: toolCallCount + 1, ...ids, ...turn, ...(lastPosition !== undefined ? { anchorPosition: lastPosition } : {}) });
