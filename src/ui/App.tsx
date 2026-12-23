@@ -23,6 +23,7 @@ import { interruptedCapability, isModelGeneration } from "../capabilities/ambigu
 import { CognitiveFrame } from "./CognitiveFrame.tsx";
 import type { TurnRecord } from "../capabilities/sessionHistory.ts";
 import { ApprovalBar } from "./ApprovalBar.tsx";
+import { useAnswer, type SendAnswer } from "./useAnswer.ts";
 import { MessagesPane } from "./MessagesPane.tsx";
 import { desktopNotices, NOTICE_NOTES, setDesktopNotices, useNotices } from "./notices.ts";
 import { applyToolEvent, editsOf, runFailureMessage, settledSteps, type ToolEntry } from "../toolTimeline.ts";
@@ -1976,16 +1977,17 @@ function RightPanel({ row, onClose }: { readonly row: SubagentRowView; readonly 
  *  §6.3, `13b-plan-review-prompt`). The reference also auto-opens the plan in a right-sidebar tab;
  *  this tranche has no right sidebar (`docs/known-gaps.md` — "Open right sidebar" is already inert), so
  *  the full plan is shown inline via "View full plan" instead. */
-function PlanReviewCard({
+export function PlanReviewCard({
   heading,
   markdown,
-  onDecide,
+  send,
 }: {
   readonly heading: string;
   readonly markdown: string;
-  readonly onDecide: (approved: boolean) => void;
+  readonly send: SendAnswer | undefined;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const { decide, deciding, error, onKeyDown } = useAnswer(send);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     ref.current?.focus();
@@ -2002,17 +2004,7 @@ function PlanReviewCard({
       aria-label="Approve this plan and leave plan mode?"
       tabIndex={-1}
       ref={ref}
-      onKeyDown={(e) => {
-        // Same contract as ApprovalBar (DESIGN.md § Interaction conventions): both cards mean "the
-        // agent is blocked on your decision" and should feel identical from the keyboard.
-        if (e.key === "Enter") {
-          e.preventDefault();
-          onDecide(true);
-        } else if (e.key === "Escape") {
-          e.preventDefault();
-          onDecide(false);
-        }
-      }}
+      onKeyDown={onKeyDown}
     >
       <div className="plan-review-header">
         <span className="plan-review-dot" aria-hidden="true" />
@@ -2027,11 +2019,12 @@ function PlanReviewCard({
       ) : (
         firstLine && <p className="plan-review-preview">{firstLine}</p>
       )}
+      {error && <p role="alert">Your answer did not arrive: {error}</p>}
       <div className="plan-review-actions">
-        <button type="button" className="plan-review-btn plan-review-changes" onClick={() => onDecide(false)}>
+        <button type="button" className="plan-review-btn plan-review-changes" disabled={deciding} onClick={() => decide(false)}>
           Request changes
         </button>
-        <button type="button" className="plan-review-btn plan-review-approve" onClick={() => onDecide(true)}>
+        <button type="button" className="plan-review-btn plan-review-approve" disabled={deciding} onClick={() => decide(true)}>
           Approve
         </button>
       </div>
@@ -4857,16 +4850,12 @@ function AppShell() {
   const toolEntries = useToolTimeline(activeRunId);
   const { open: openContinuations, resolve: resolveContinuation } = useContinuations(activeRunId);
 
-  // The tool loop is sequential (one call in flight at a time), so at most one `tool-approval`
-  // continuation is ever open for a run — match it to the tool entry currently waiting.
-  const decideApproval = useCallback(
-    async (_toolCallId: string, approved: boolean) => {
-      const continuation = openContinuations.find((c) => c.type === "tool-approval");
-      if (!continuation) return;
-      await resolveContinuation(continuation.id, "resume", { approved });
-    },
-    [openContinuations, resolveContinuation],
-  );
+  // The tool loop is sequential (one call in flight at a time), so at most one wait of a type is open for a run: it is
+  // the one the card asks about. The card can be there a moment before its wait is.
+  const answerFor = (type: "tool-approval" | "plan-review"): SendAnswer | undefined => {
+    const wait = openContinuations.find((c) => c.type === type);
+    return wait && ((approved) => resolveContinuation(wait.id, "resume", { approved }));
+  };
   const pendingApproval = toolEntries.find((e) => e.approval?.status === "pending");
 
   // J-E-plan: the active session's plan state (`plans` projection) — used for the To-dos widget,
@@ -4905,13 +4894,6 @@ function AppShell() {
   const closeReview = useCallback(() => setOpenReview(undefined), []);
   const invokeChanges = useCallback((capability: string, input: unknown) => client.invoke(capability as never, input as never) as unknown as Promise<unknown>, [client]);
   const planReviewContinuation = openContinuations.find((c) => c.type === "plan-review");
-  const decidePlanReview = useCallback(
-    async (approved: boolean) => {
-      if (!planReviewContinuation) return;
-      await resolveContinuation(planReviewContinuation.id, "resume", { approved });
-    },
-    [planReviewContinuation, resolveContinuation],
-  );
   // An interrupted agent step (`run.invocation.reconcile`): the run waits, unrepeated, until the
   // operator records what actually happened. Only a direct operator call can resolve it.
   const ambiguousContinuation = openContinuations.find((c) => c.type === "ambiguous-invocation");
@@ -7002,7 +6984,7 @@ function AppShell() {
             )}
             {(pendingApproval || governanceApproval || ambiguousContinuation || planReviewContinuation) && contextBar && <div className="context-bar-standalone">{contextBar}</div>}
             {pendingApproval ? (
-              <ApprovalBar entry={pendingApproval} onDecide={(approved) => decideApproval(pendingApproval.toolCallId, approved)} />
+              <ApprovalBar key={pendingApproval.toolCallId} entry={pendingApproval} send={answerFor("tool-approval")} />
             ) : governanceApproval ? (
               <GovernanceApprovalCard
                 approvalId={governanceApproval.approvalId}
@@ -7024,9 +7006,10 @@ function AppShell() {
               />
             ) : planReviewContinuation ? (
               <PlanReviewCard
+                key={planReviewContinuation.id}
                 heading={String((planReviewContinuation.payload as { readonly heading?: string }).heading ?? "")}
                 markdown={String((planReviewContinuation.payload as { readonly markdown?: string }).markdown ?? "")}
-                onDecide={decidePlanReview}
+                send={answerFor("plan-review")}
               />
             ) : (
               conversationComposer
