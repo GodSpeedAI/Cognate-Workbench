@@ -167,6 +167,7 @@ describe("J-D-approval", () => {
           }
           const finished = await restarted.runtime.service.getRun(LOCAL_OPERATOR, { runId: run.runId });
           if (finished.status !== "completed") console.error("run after restart:", JSON.stringify(finished));
+          if (finished.status !== "completed") console.error("run after restart:", JSON.stringify(finished));
           expect(finished.status).toBe("completed");
         } finally {
           await restarted.stop();
@@ -215,6 +216,7 @@ describe("J-D-approval", () => {
             await new Promise((r2) => setTimeout(r2, 25));
           }
           const finished = await restarted.runtime.service.getRun(LOCAL_OPERATOR, { runId: run.runId });
+          if (finished.status !== "completed") console.error("run after restart:", JSON.stringify(finished));
           expect(finished.status).toBe("completed");
           // `[[scenario:edit]]` reads src/greet.ts (not present in this bare workspace) then edits
           // it — the read fails (no such file), so the edit's read-before-edit guard denies it. What
