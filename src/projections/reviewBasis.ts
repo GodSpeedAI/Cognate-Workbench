@@ -25,9 +25,10 @@ export function withReviewBasis(view: Projection): Projection {
     }
     const writes = inner(event, state, standing);
     if (!taskId || !RESTS_ON.has(event.eventType)) return writes;
-    // Every record counts here, also a repeated one that the view itself leaves out: all views must agree.
+    // Every one that is applied counts, also a repeated one the view itself leaves out: all views must agree.
+    // A claim (`record`) settles nothing, so it does not count in any of them.
     const latest = { key, value: { position: event.position } };
     return writes instanceof Promise ? writes.then((all) => [...all, latest]) : [...writes, latest];
   };
-  return { ...view, apply: checked(view.apply.bind(view)), ...(view.record ? { record: checked(view.record.bind(view)) } : {}) };
+  return { ...view, apply: checked(view.apply.bind(view)) };
 }

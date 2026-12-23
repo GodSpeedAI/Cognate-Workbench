@@ -467,8 +467,10 @@ describe("#218 review gate (live app)", () => {
         let approving: Promise<unknown> | undefined;
         (service as { readProjection: typeof read }).readProjection = async (caller, request) => {
           if (request.name === "workbench" && ++workbenchReads === 2) {
+            const before = await read(caller, request);
             approving = approveForTest(client, third, "ac-1", { approvalRef: "approval:E", materialRevision: "rev-2", criterionRevision: "rev-2" });
             await Bun.sleep(1500);
+            return before;
           }
           // The decision reads the outcome as it was before that approval.
           return request.name === "task-outcomes" && approving && !shown++ ? settled : read(caller, request);
@@ -482,6 +484,16 @@ describe("#218 review gate (live app)", () => {
         // Nothing is kept of it: the same decision, sent again with a reason, is taken.
         await waitForRow<TaskRecord>(app, `task/${third}`, (t) => t.status === "READY_FOR_REVIEW");
         expect(await inv(client, "task.review.decide", { taskId: third, decision: "accept", decisionId: "dec-mid", override: { reason: "reviewed by hand" } })).toMatchObject({ status: "ACCEPTED" });
+
+        // An earlier approval sent again is not accepted on the results of the later one.
+        const fourth = await readyTwoCriteria(app, client, workspaceId, "Back again");
+        const older = { approvalRef: "approval:F", materialRevision: "rev-1", criterionRevision: "rev-1" };
+        await approveForTest(client, fourth, "ac-1", older);
+        const later = await approveForTest(client, fourth, "ac-1", { approvalRef: "approval:G", materialRevision: "rev-2", criterionRevision: "rev-2" });
+        await injectSettlement(app, fourth, { criterionId: "ac-1", criterionRevision: "rev-2", approvalRef: "approval:G", material: later.materialUnderTest, tag: "back" });
+        await inv(client, "task.criterion.human-close", { taskId: fourth, criterionId: "ac-3", note: "reviewed" });
+        await approveForTest(client, fourth, "ac-1", older);
+        await expect(inv(client, "task.review.decide", { taskId: fourth, decision: "accept" })).rejects.toThrow(/results shown are for version rev-2, not for rev-1/);
       } finally {
         await app.stop();
       }

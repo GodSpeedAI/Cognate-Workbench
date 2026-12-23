@@ -578,6 +578,11 @@ export function workbenchComponent(options: {
                 `task.review.decide: cannot accept — ${readiness.blockers.join("; ")}; accept by explicit override with a reason, or settle and close the unsettled criteria first`,
               );
             }
+            // An earlier approval that was sent again is the task's current one, but its outcome is still that of the later one.
+            const [onTask, onOutcome] = [task.approvedCriterion, row!.approvedCriterion];
+            if (readiness.ready && onTask && onOutcome && (onTask.digest !== onOutcome.digest || onTask.criterionRevision !== onOutcome.criterionRevision)) {
+              throw new Error(`task.review.decide: the results shown are for version ${onOutcome.criterionRevision}, not for ${onTask.criterionRevision}, which was approved last. Approve the version you want to accept again.`);
+            }
             const override = readiness.ready ? undefined : { reason: overrideReason, unsettledCriteria: readiness.unsettledCriteria };
             const approved = task.approvedCriterion ?? row!.approvedCriterion;
             const approvedNormId = approved ? normCriterionId(approved.criterionId) ?? approved.criterionId : undefined;
