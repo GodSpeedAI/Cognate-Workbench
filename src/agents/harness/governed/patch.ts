@@ -181,13 +181,17 @@ export async function computePatch(input: ComputeInput): Promise<{ patch: Patch;
     };
     /** The base text, read from the real workspace only while it still equals the base. */
     const baseText = (path: string, before: Entry | null): string => {
-      if (before?.type !== "file" || before.size > 200_000) return "";
+      if (!before) return "";
+      if (before.type === "link") return linkText(before.bytes); // a link that becomes a file is shown as what it was
+      // What cannot be shown must not look like an empty file: it counts as too large to show.
+      const notShown = " ".repeat(200_001);
+      if (before.size > 200_000) return notShown;
       return real.within(path, (parent, name) => {
         try {
           const text = readAt(parent, name, 200_000);
-          return text && createHash("sha256").update(text).digest("hex") === before.sha ? text.toString("utf8") : "";
-        } catch { return ""; }
-      }, "");
+          return text && createHash("sha256").update(text).digest("hex") === before.sha ? text.toString("utf8") : before.size === 0 ? "" : notShown;
+        } catch { return notShown; }
+      }, notShown);
     };
     const entryOf = (path: string): Entry | null => {
       const known = snapshot[path];

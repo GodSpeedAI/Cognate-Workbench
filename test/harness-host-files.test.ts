@@ -446,7 +446,7 @@ describe("applying never lets anyone read, run or gain more than before", () => 
       const fd = dir.createFile("new", 0o600);
       try { grant(fd, { type: "file", executable: false, sha: "", size: 0 }, dir, { access: { mode: 0o664, uid: process.getuid!(), gid: 0 }, executable: false }); }
       finally { closeSync(fd); dir.close(); }
-      expect([statSync(join(box.root, "new")).gid, mode(join(box.root, "new"))]).toEqual([process.getgid!(), 0o604]);
+      expect([statSync(join(box.root, "new")).gid, mode(join(box.root, "new"))]).toEqual([process.getgid!(), 0o600]);
     } finally { await box.done(); }
   });
 
@@ -485,6 +485,26 @@ describe("applying never lets anyone read, run or gain more than before", () => 
       });
       expect(await change.apply()).toMatchObject({ outcome: "applied" });
       expect([mode(join(box.root, "moved")), mode(join(box.root, "d"))]).toEqual([0o600, 0o700]);
+    } finally { await box.done(); }
+  });
+
+  test("a file moved out of a folder others cannot enter is not opened to them", async () => {
+    const box = await sandbox({ "closed/f": "s\n", "open/g": "g\n" });
+    try {
+      chmodSync(join(box.root, "closed/f"), 0o644);
+      chmodSync(join(box.root, "closed"), 0o700);
+      const change = await box.propose(async (copy) => { await rename(join(copy, "closed/f"), join(copy, "open/f")); });
+      expect(await change.apply()).toMatchObject({ outcome: "applied" });
+      expect(mode(join(box.root, "open/f"))).toBe(0o600);
+    } finally { await box.done(); }
+  });
+
+  test("a large file that is replaced is not shown as a new one", async () => {
+    const box = await sandbox({ "big": "line\n".repeat(60_000) });
+    try {
+      const change = await box.propose(async (copy) => { await writeFile(join(copy, "big"), "short\n"); });
+      expect(read(join(change.dir, "diffs.json"))).toContain("too large to show");
+      expect(read(join(change.dir, "diffs.json"))).not.toContain("+short");
     } finally { await box.done(); }
   });
 });

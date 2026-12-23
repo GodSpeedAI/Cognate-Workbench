@@ -210,6 +210,21 @@ const accessOf = (dir: Dir, name: string): Access | undefined => {
 };
 const sameAccess = (a: Access | undefined, b: Access | undefined): boolean => a?.mode === b?.mode && a?.uid === b?.uid && a?.gid === b?.gid;
 
+/** The permission bits that mean anything below these folders: who cannot enter one of them could not read the file either. */
+function reach(root: Dir, folders: readonly string[]): number {
+  let bits = 0o777;
+  for (let n = 1; n <= folders.length; n++) {
+    const dir = root.down(folders.slice(0, n));
+    if (!dir) return 0o700;
+    try {
+      const mode = Number(dir.stat().mode);
+      if (!(mode & 0o010)) bits &= ~0o070;
+      if (!(mode & 0o001)) bits &= ~0o007;
+    } finally { dir.close(); }
+  }
+  return bits;
+}
+
 /** The one place that sets the permissions and group of a file Workbench wrote, still private in staging.
  *  Writing never lets anyone read, run or gain more than before, but for the executable bit the review
  *  showed. `own` is the file being replaced; `like` a file this change set deletes with the same content,
@@ -229,8 +244,8 @@ export function grant(fd: number, after: FileEntry, parent: Dir, own?: { readonl
     gid = like ? like.gid : folder.mode & 0o2000n ? Number(folder.gid) : process.getgid!();
   }
   if (after.executable) mode |= 0o100;
-  // A group this account is not in cannot be given: then no group gets what that one had.
-  if (now.gid !== gid) try { fchownSync(fd, -1, gid); } catch { mode &= ~0o070; }
+  // A group this account is not in cannot be given: its members would then count as everyone else, so only the owner is left.
+  if (now.gid !== gid) try { fchownSync(fd, -1, gid); } catch { mode &= ~0o077; }
   fchmodSync(fd, mode);
 }
 
@@ -340,7 +355,7 @@ export async function applyPatch(dir: string, patch: Patch, onStep?: (step: Appl
         }
         // Looked at once more: what a program wrote into the old file meanwhile is reported, not replaced.
         if (changed) return stop(after ? original!.path : await give());
-        if (!after && before?.type === "file" && own) deleted.set(before.sha, own);
+        if (!after && before?.type === "file" && own) deleted.set(before.sha, { ...own, mode: own.mode & reach(root, change.path.split("/").slice(0, -1)) });
         log(dir, { i, done: true });
         applied.push(change.path);
       } finally {
