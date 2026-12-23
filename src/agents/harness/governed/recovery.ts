@@ -33,7 +33,8 @@ export interface Held { readonly i: number; readonly path: string; readonly fold
 /** What `name` holds, as recorded and compared: a file's digest or a link's target. */
 export async function contentAt(dir: Dir, name: string): Promise<string | undefined> {
   const info = dir.lstat(name);
-  if (info?.isSymbolicLink()) return `l:${dir.readlink(name)}`;
+  // The target as bytes: two that read the same as text need not be the same.
+  if (info?.isSymbolicLink()) return `l:${dir.readlinkBytes(name).toString("base64")}`;
   return info?.isFile() ? `f:${(await hashAt(dir, name, new Slice())).sha}` : undefined;
 }
 

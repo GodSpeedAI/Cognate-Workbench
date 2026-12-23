@@ -54,24 +54,17 @@ export function pathRefusal(path: string): string | undefined {
   return undefined;
 }
 
-/** Follow a link below `root`, one component at a time. It may not leave the tree by any route. `with`
- *  is what some paths are about to become: what they will be counts, not what they are. */
-export function linkStaysInside(root: Dir, path: string, changes?: ReadonlyMap<string, Entry | null>): boolean {
-  const pending = segments(path);
-  const at: string[] = [];
-  for (let hops = 0; pending.length; ) {
-    const part = pending.shift()!;
-    if (part === "" || part === ".") continue;
-    if (part === "..") { if (!at.pop()) return false; continue; }
-    const next = [...at, part].join("/");
-    const planned = changes?.get(next);
-    if (planned !== undefined ? planned?.type === "link" : root.info(next)?.isSymbolicLink()) {
-      const target = planned?.type === "link" ? planned.target : root.within(next, (parent, name) => parent.readlink(name), "");
-      if (!target || isAbsolute(target) || ++hops > 40) return false;
-      pending.unshift(...segments(target));
-    } else at.push(part);
-  }
-  return at[0]?.toLowerCase() !== ".git";
+export interface NewLink { readonly path: string; readonly target: string; readonly created: boolean }
+
+/** The links a change set would create or point elsewhere. Where a link leads depends on everything it
+ *  passes through, now and later, so none is published: a set that has one is refused as a whole. */
+export const newLinks = (changes: readonly Change[]): NewLink[] =>
+  changes.flatMap((c) => c.after?.type === "link" ? [{ path: c.path, target: c.after.target, created: c.before?.type !== "link" }] : []);
+
+export function linkRefusal(agent: string, links: readonly NewLink[]): string {
+  const wanted = links.slice(0, 10).map((l) => l.created ? `create the link \`${l.path} -> ${l.target}\`` : `change the link \`${l.path}\` to \`${l.path} -> ${l.target}\``);
+  const more = links.length > 10 ? `, and ${links.length - 10} more links` : "";
+  return `${agent} wants to ${wanted.join(" and ")}${more}. Workbench does not apply links; ${links.length === 1 ? "create it" : "create them"} yourself if you want ${links.length === 1 ? "it" : "them"}, then ask again.`;
 }
 
 /** Which of these (new) paths the ignore rules of the repository holding them would hide. */
@@ -190,8 +183,7 @@ export async function computePatch(input: ComputeInput): Promise<{ patch: Patch;
         const before = entryOf(path);
         const reason = pathRefusal(path)
           ?? (withheld.has(path) ? "not shown to the agent because its name suggests a secret, so it is never changed" : undefined)
-          ?? (ignored.has(path) ? "ignored by the workspace's ignore rules" : undefined)
-          ?? (after.type === "link" && (isAbsolute(after.target) || !linkStaysInside(copy, path)) ? "a link that leads out of the workspace" : undefined);
+          ?? (ignored.has(path) ? "ignored by the workspace's ignore rules" : undefined);
         if (reason) { leftOut.push({ path, reason }); continue; }
         let binary = false;
         if (after.type === "file") {
@@ -228,7 +220,9 @@ export async function computePatch(input: ComputeInput): Promise<{ patch: Patch;
     const patch: Patch = { version: 1, id, ...input.identity, ...body, patchDigest: patchDigest(body), leftOut: leftOut.slice(0, 100) };
     writeFileSync(join(dir, "patch.json"), JSON.stringify(patch), { mode: 0o600 });
     writeFileSync(join(dir, "diffs.json"), JSON.stringify(Object.fromEntries(diffs)), { mode: 0o600 });
-    writeJournal(dir, "proposed");
+    const links = newLinks(changes);
+    if (links.length) writeJournal(dir, "refused", linkRefusal("The agent", links));
+    else writeJournal(dir, "proposed");
     return { patch, diffs };
   } finally {
     copy.close();
@@ -267,6 +261,7 @@ export function patchEvent(patch: Patch, diffs: ReadonlyMap<string, string>): Ha
     // The event is recorded, so it carries what a person reads, not every byte.
     files: patch.changes.slice(0, 200).map((c) => ({ path: c.path, op: c.op, binary: c.binary, ...(diffs.has(c.path) ? { diff: diffs.get(c.path)!.slice(0, 20_000) } : {}) })),
     leftOut: patch.leftOut,
+    ...(newLinks(patch.changes).length ? { links: newLinks(patch.changes) } : {}),
   };
 }
 

@@ -229,7 +229,7 @@ describe("the reported count", () => {
   test("is the number of files applied, not the number shown", async () => {
     const files = Array.from({ length: 200 }, (_, i) => ({ path: `f${i}`, op: "create", binary: true }));
     const ctx = { emit: async () => {}, invoke: async () => ({ outcome: "applied", files: [] }) };
-    const text = await settlePatch(ctx as never, { sessionId: "s", workspaceId: "w" }, { kind: "patch", patchId: "p", patchDigest: "d", baseDigest: "b", files, total: 201, leftOut: [] } as never);
+    const text = await settlePatch(ctx as never, { sessionId: "s", workspaceId: "w", agent: "OpenCode" }, { kind: "patch", patchId: "p", patchDigest: "d", baseDigest: "b", files, total: 201, leftOut: [] } as never);
     expect(text).toContain("Applied 201 changes");
   });
 });

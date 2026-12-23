@@ -185,7 +185,7 @@ export const agentHarnessAgent: AgentDefinition = {
       if (result.stop === "failed") {
         // What the sandbox did before it stopped is still offered for a decision.
         if (patch) {
-          text += await settlePatch(ctx, { sessionId, workspaceId }, patch);
+          text += await settlePatch(ctx, { sessionId, workspaceId, agent: binding.label ?? binding.harnessId }, patch);
           await ctx.emit("message.completed", { sessionId, workspaceId, text } as unknown as Json);
         }
         return fail(result.error?.code ?? "FAILED", result.error?.message ?? "The external CLI failed.");
@@ -193,7 +193,7 @@ export const agentHarnessAgent: AgentDefinition = {
       // completed or cancelled: the run ends with what was streamed.
       break;
     }
-    if (patch) text += await settlePatch(ctx, { sessionId, workspaceId }, patch);
+    if (patch) text += await settlePatch(ctx, { sessionId, workspaceId, agent: binding.label ?? binding.harnessId }, patch);
     await ctx.emit("message.completed", { sessionId, workspaceId, text } as unknown as Json);
     return { text };
   },

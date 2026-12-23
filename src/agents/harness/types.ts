@@ -33,7 +33,7 @@ export type HarnessEvent =
   /** From Workbench itself, and shown to the person in the reply. */
   | { readonly kind: "notice"; readonly text: string }
   /** What a sandboxed turn changed, held by the host until SEA-Forge decides it. */
-  | { readonly kind: "patch"; readonly patchId: string; readonly patchDigest: string; readonly baseDigest: string; readonly files: readonly PatchFile[]; readonly total: number; readonly leftOut: readonly { readonly path: string; readonly reason: string }[] }
+  | { readonly kind: "patch"; readonly patchId: string; readonly patchDigest: string; readonly baseDigest: string; readonly files: readonly PatchFile[]; readonly total: number; readonly links?: readonly { readonly path: string; readonly target: string; readonly created: boolean }[]; readonly leftOut: readonly { readonly path: string; readonly reason: string }[] }
   /** The sandboxed turn's changes could not be offered at all. */
   | { readonly kind: "patch.refused"; readonly reason: string };
 

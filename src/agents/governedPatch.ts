@@ -3,12 +3,13 @@
 import type { Json } from "@godspeedai/cognate-events";
 import { ContinuationClosedError, InvocationFailedError, type RunContext } from "@godspeedai/cognate-runtime-api";
 import type { ApplyResult } from "./harness/governed/host.ts";
+import { linkRefusal } from "./harness/governed/patch.ts";
 import type { HarnessEvent } from "./harness/types.ts";
 
 type PatchEvent = Extract<HarnessEvent, { kind: "patch" }>;
 const SHOWN = 50;
 
-export async function settlePatch(ctx: RunContext, turn: { readonly sessionId: string; readonly workspaceId: string }, patch: PatchEvent): Promise<string> {
+export async function settlePatch(ctx: RunContext, turn: { readonly sessionId: string; readonly workspaceId: string; readonly agent: string }, patch: PatchEvent): Promise<string> {
   const { sessionId, workspaceId } = turn;
   const leftOut = patch.leftOut.length ? `\n\nNot applied: ${patch.leftOut.slice(0, 10).map((l) => `${l.path} (${l.reason})`).join("; ")}.` : "";
   if (patch.files.length === 0) return leftOut;
@@ -17,6 +18,12 @@ export async function settlePatch(ctx: RunContext, turn: { readonly sessionId: s
   const failed = async (error: string): Promise<void> => {
     for (const { id } of rows) await ctx.emit("tool.call.failed", { sessionId, toolCallId: id, tool: "edit", error } as unknown as Json);
   };
+  // Nothing to approve: a set with a new or retargeted link is never applied.
+  if (patch.links?.length) {
+    const why = linkRefusal(turn.agent, patch.links);
+    await failed(`Not applied: ${why}`);
+    return `\n\nNot applied. ${why}${leftOut}`;
+  }
   let result: ApplyResult;
   try {
     result = (await ctx.invoke(
@@ -49,10 +56,10 @@ export async function settlePatch(ctx: RunContext, turn: { readonly sessionId: s
   return `\n\n${text}${earlier(result)}${leftOut}`;
 }
 
-/** Where the earlier versions are, and who removes them. */
+/** That the earlier versions are kept, and where to see and remove them. */
 function earlier(result: ApplyResult): string {
   if (!result.recovery?.length) return "";
-  return ` Earlier versions of replaced and deleted files are kept in ${result.recovery.join(" and ")}. Nothing removes them by itself; Settings, Agents shows their size and can remove them.`;
+  return " Earlier versions are kept; see [Settings, Agents](#earlier-versions).";
 }
 
 function diffOnly(diff: string): string[] {

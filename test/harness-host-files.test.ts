@@ -2,15 +2,16 @@
 // apply, a drive without hard links, a removal that was interrupted, and the code itself.
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
-import { link, mkdir, readdir, readFile, rename, symlink, writeFile } from "node:fs/promises";
+import { existsSync, readFileSync, readlinkSync, symlinkSync } from "node:fs";
+import { link, mkdir, readdir, readFile, readlink, rename, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { systemIo, type MoveIo } from "../src/capabilities/fileMoves.ts";
 import { applyPatch, recover } from "../src/agents/harness/governed/apply.ts";
 import { Dir, Slice, TooMany, walk } from "../src/agents/harness/governed/beneath.ts";
 import { COPY_LIMITS, syncCopy } from "../src/agents/harness/governed/copy.ts";
-import { writeJournal } from "../src/agents/harness/governed/patch.ts";
+import { patchEvent, writeJournal } from "../src/agents/harness/governed/patch.ts";
+import { settlePatch } from "../src/agents/governedPatch.ts";
 import { heldFiles, listRecovery, listStranded, removeRecovery, settleStranded } from "../src/agents/harness/governed/recovery.ts";
 import { sandbox } from "./support/sandboxPatch.ts";
 
@@ -239,57 +240,118 @@ describe("a removal deletes what was confirmed", () => {
   });
 });
 
-describe("links that would lead outside", () => {
-  const two = async (copy: string): Promise<void> => {
-    await symlink("external/file", join(copy, "a"));
-    await symlink("external/file", join(copy, "b"));
-    await writeFile(join(copy, "z"), "agent\n");
-  };
+const NOTE = "Workbench does not apply links; create it yourself if you want it, then ask again.";
 
-  test("through a link only the real folder has: nothing is published, and it says which and why", async () => {
-    const box = await sandbox({ "z": "base\n" });
-    try {
-      const change = await box.propose(two);
-      expect(change.patch.changes.map((c) => c.path)).toEqual(["a", "b", "z"]);
-      await symlink(tmpdir(), join(box.root, "external"));
-      const done = await applyPatch(change.dir, change.patch);
-      expect(done.applied).toEqual([]);
-      expect(done.conflict?.path).toBe("a");
-      expect(done.conflict?.why).toContain("outside the workspace");
-      expect((await readdir(box.root)).sort()).toEqual(["external", "z"]);
-      expect(read(join(box.root, "z"))).toBe("base\n");
-    } finally { await box.done(); }
-  });
-
-  for (const how of ["a later conflict", "an error"] as const) {
-    test(`both are taken out again after ${how}`, async () => {
-      const box = await sandbox({ "z": "base\n" });
+describe("a change set that makes or retargets a link", () => {
+  const cases = [
+    { name: "a new link", files: { "z": "base\n" }, edit: (copy: string) => symlink("z", join(copy, "x")), says: "wants to create the link `x -> z`." },
+    { name: "another target", files: { "z": "base\n" }, links: { "x": "z" }, edit: async (copy: string) => { await unlink(join(copy, "x")); await symlink("y", join(copy, "x")); }, says: "wants to change the link `x` to `x -> y`." },
+    { name: "a file become a link", files: { "z": "base\n", "x": "mine\n" }, edit: async (copy: string) => { await unlink(join(copy, "x")); await symlink("z", join(copy, "x")); }, says: "wants to create the link `x -> z`." },
+  ] as const;
+  for (const c of cases) {
+    test(`${c.name}: refused as a whole, naming it, with nothing to approve`, async () => {
+      const box = await sandbox(c.files);
       try {
-        const change = await box.propose(two);
-        writeJournal(change.dir, "applying");
-        const done = await applyPatch(change.dir, change.patch, async (step, path) => {
-          if (step !== "aside" || path !== "z") return;
-          await symlink(tmpdir(), join(box.root, "external"));
-          if (how === "an error") throw new Error("stopped");
-          await writeFile(join(change.dir, "recovery/z"), "late edit\n");
-        }).catch(() => undefined);
-        // The error stops the apply with z still set aside.
-        expect((await readdir(box.root)).sort()).toEqual(done ? ["external", "z"] : ["external"]);
-        if (done) expect(done).toMatchObject({ applied: [], unsafe: ["a", "b"], conflict: { path: "z" } });
+        for (const [name, target] of Object.entries("links" in c ? c.links : {})) await symlink(target, join(box.root, name));
+        const change = await box.propose(async (copy) => { await c.edit(copy); await writeFile(join(copy, "z"), "agent\n"); });
+        const before = await readdir(box.root);
+        const invoked: string[] = [];
+        const ctx = { emit: async () => {}, invoke: async (id: string) => { invoked.push(id); return { outcome: "applied", files: [] }; } };
+        const text = await settlePatch(ctx as never, { sessionId: "s1", workspaceId: "w1", agent: "OpenCode" }, patchEvent(change.patch, new Map()) as never);
+        expect(invoked).toEqual([]);
+        expect(text).toContain(`OpenCode ${c.says} ${NOTE}`);
+        // Asked directly, it is refused as well.
+        const result = await change.apply();
+        expect(result).toMatchObject({ outcome: "refused" });
+        expect(result.detail).toContain(c.says);
+        expect((await applyPatch(change.dir, change.patch)).conflict?.why).toContain(c.says);
+        expect(await readdir(box.root)).toEqual(before);
+        expect(read(join(box.root, "z"))).toBe("base\n");
       } finally { await box.done(); }
     });
   }
 
-  test("a crash between publishing and checking is put right at the next start", async () => {
-    const box = await sandbox({ "z": "base\n" });
+  test("deleting a link and replacing one by a file are applied to the link, never to what it leads to", async () => {
+    const box = await sandbox({ "keep": "1" });
     try {
-      const change = await box.propose(two);
-      await applyPatch(change.dir, change.patch);
-      await symlink(tmpdir(), join(box.root, "external"));
-      expect((await recover(change.dir, change.patch)).unsafe).toEqual(["a", "b"]);
-      expect((await readdir(box.root)).sort()).toEqual(["external", "z"]);
+      const outside = join(box.top, "theirs");
+      await writeFile(outside, "theirs\n");
+      await symlink(outside, join(box.root, "gone"));
+      await symlink("keep", join(box.root, "became"));
+      const change = await box.propose(async (copy) => {
+        await unlink(join(copy, "gone"));
+        await unlink(join(copy, "became"));
+        await writeFile(join(copy, "became"), "a file now\n");
+      });
+      expect(await change.apply()).toMatchObject({ outcome: "applied" });
+      expect((await readdir(box.root)).sort()).toEqual(["became", "keep"]);
+      expect(read(join(box.root, "became"))).toBe("a file now\n");
+      expect(read(outside)).toBe("theirs\n");
+      expect(await readlink(join(change.dir, "recovery/became"))).toBe("keep");
+      expect(await readlink(join(change.dir, "recovery/gone"))).toBe(outside);
     } finally { await box.done(); }
   });
+
+  test("a file is not written through a link put where its folder was", async () => {
+    const box = await sandbox({ "d/f": "base\n" });
+    try {
+      const change = await box.propose(async (copy) => { await writeFile(join(copy, "d/new"), "agent\n"); });
+      const outside = join(box.top, "outside");
+      await rename(join(box.root, "d"), outside);
+      await symlink(outside, join(box.root, "d"));
+      expect((await applyPatch(change.dir, change.patch)).applied).toEqual([]);
+      expect(await readdir(outside)).toEqual(["f"]);
+    } finally { await box.done(); }
+  });
+
+  // Two targets that read the same as text: bytes FF and FE are both shown as the replacement character.
+  const bytes = (last: number) => Buffer.from([0x74, last]);
+
+  test("a deleted link put back after a stop has exactly the bytes it had", async () => {
+    const box = await sandbox({ "keep": "1" });
+    try {
+      symlinkSync(bytes(0xff), join(box.root, "odd"));
+      const change = await box.propose(async (copy) => { await unlink(join(copy, "odd")); });
+      writeJournal(change.dir, "applying");
+      await applyPatch(change.dir, change.patch, (step) => { if (step === "aside") throw new Error("stopped"); }).catch(() => {});
+      await recover(change.dir, change.patch);
+      expect(readlinkSync(join(box.root, "odd"), { encoding: "buffer" })).toEqual(bytes(0xff));
+    } finally { await box.done(); }
+  });
+
+  test("a kept link whose target changed only in bytes that are not text is not deleted", async () => {
+    const box = await sandbox({ "keep": "1" });
+    try {
+      symlinkSync(bytes(0xff), join(box.root, "odd"));
+      const change = await box.propose(async (copy) => { await unlink(join(copy, "odd")); });
+      await applyPatch(change.dir, change.patch);
+      const kept = join(change.dir, "recovery/odd");
+      await unlink(kept);
+      symlinkSync(bytes(0xfe), kept);
+      const [entry] = await listRecovery(box.directory);
+      expect((await removeRecovery(box.directory, entry!.id, entry!.items)).kept).toEqual([kept]);
+      expect(readlinkSync(kept, { encoding: "buffer" })).toEqual(bytes(0xfe));
+    } finally { await box.done(); }
+  });
+});
+
+describe("recovery after a stop removes nothing it did not publish", () => {
+  for (const kind of ["link", "file"] as const) {
+    test(`a ${kind} the person made with the same content stays`, async () => {
+      const box = await sandbox({ "z": "base\n" });
+      try {
+        const change = await box.propose(async (copy) => { if (kind === "link") await symlink("b", join(copy, "a")); else await writeFile(join(copy, "a"), "b"); });
+        // Stopped before anything was published; then the person makes the same thing.
+        writeJournal(change.dir, "applying");
+        if (kind === "link") {
+          await symlink(tmpdir(), join(box.root, "b"));
+          await symlink("b", join(box.root, "a"));
+        } else await writeFile(join(box.root, "a"), "b");
+        await recover(change.dir, change.patch);
+        expect((await readdir(box.root)).sort()).toEqual(kind === "link" ? ["a", "b", "z"] : ["a", "z"]);
+      } finally { await box.done(); }
+    });
+  }
 });
 
 describe("a directory an agent filled", () => {

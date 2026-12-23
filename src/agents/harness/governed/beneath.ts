@@ -179,6 +179,7 @@ export class Dir {
     return openSync(this.at(name), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, mode);
   }
   readlink(name: string): string { return readlinkSync(this.at(name)); }
+  readlinkBytes(name: string): Buffer { return readlinkSync(this.at(name), { encoding: "buffer" }); }
   symlink(target: string, name: string): void { symlinkSync(target, this.at(name)); }
   mkdir(name: string, mode?: number): void { mkdirSync(this.at(name), mode); }
   unlink(name: string): void { unlinkSync(this.at(name)); }

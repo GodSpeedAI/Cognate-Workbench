@@ -67,6 +67,9 @@ const within = (parent: string, child: string): boolean => {
 const real = (path: string): string => { try { return realpathSync(path); } catch { return path; } };
 const readJson = <T>(path: string): T | undefined => { try { return JSON.parse(readFileSync(path, "utf8")) as T; } catch { return undefined; } };
 
+/** What the agent has to know about its copy; sent ahead of every message. */
+export const STANDING_NOTE = "[Workbench: you are working on a copy of the workspace. Workbench does not apply symbolic links. Do not create one or change where one points, or none of your changes can be applied; ask the person to create it instead.]";
+
 export class GovernedHarness {
   /** One sandbox or apply at a time per session: they share the copy. */
   private readonly busy = new Map<string, { readonly released: Promise<void>; readonly release: () => void }>();
@@ -98,10 +101,10 @@ export class GovernedHarness {
 
   /** Runs once for a crashed apply: the journal then says it is finished. */
   private async settleInterrupted(dir: string, patch: Patch): Promise<ApplyResult> {
-    const { restored, kept, unsafe, recovery } = await recover(dir, patch);
+    const { restored, kept, recovery } = await recover(dir, patch);
     const state = await reconcile(patch);
     const list = (label: string, paths: readonly string[]): string => paths.length ? `${label}: ${paths.slice(0, 20).join(", ")}` : "";
-    const detail = [list("put back", restored), list("earlier versions kept at", kept), list("links that led outside the workspace were taken out", unsafe)].filter(Boolean).join("; ");
+    const detail = [list("put back", restored), list("earlier versions not put back for", kept.length ? patch.changes.map((c) => c.path) : [])].filter(Boolean).join("; ");
     writeJournal(dir, state === "applied" ? "applied" : "interrupted", detail || undefined);
     return { outcome: "interrupted", state, files: patch.changes.map((c) => c.path), ...(detail ? { detail } : {}), ...(recovery.length ? { recovery } : {}) };
   }
@@ -204,7 +207,7 @@ export class GovernedHarness {
           this.release(input.sessionId);
         }
       })();
-      return { proc: sandbox, withheld: copyInfo.withheld, unnamed: copyInfo.unnamed, unmounted: folders.map((f) => f.path).filter((path) => !mounted.includes(path)), message: note ? `${note}\n\n${input.message}` : input.message, finish };
+      return { proc: sandbox, withheld: copyInfo.withheld, unnamed: copyInfo.unnamed, unmounted: folders.map((f) => f.path).filter((path) => !mounted.includes(path)), message: [STANDING_NOTE, note, input.message].filter(Boolean).join("\n\n"), finish };
     } catch (error) {
       await proc?.terminate();
       this.release(input.sessionId);
@@ -260,10 +263,9 @@ export class GovernedHarness {
     if (done.conflict) {
       const { path, kept, why } = done.conflict;
       const before = done.applied.length;
-      const links = done.unsafe ? `; links that led outside the workspace were taken out: ${done.unsafe.slice(0, 20).join(", ")}` : "";
-      const detail = `${why ? `${path}: ${why}` : `${path} changed while the changes were being applied`}${links}${kept ? ` (the other version is kept at ${kept})` : ""}${before ? `; ${before} other file${before === 1 ? " was" : "s were"} already applied` : ""}${done.recovery ? `; replaced originals are in ${done.recovery}` : ""}`;
+      const detail = why ?? `${path} changed while the changes were being applied${kept ? " (the other version is kept)" : ""}${before ? `; ${before} other file${before === 1 ? " was" : "s were"} already applied` : ""}`;
       writeJournal(dir, "conflict", detail);
-      return { outcome: "conflict", files: [path], detail, applied: before };
+      return { outcome: "conflict", files: [path], detail, applied: before, ...(done.recovery ? { recovery: done.recovery } : {}) };
     }
     writeJournal(dir, "applied");
     return { outcome: "applied", files, ...(done.recovery ? { recovery: done.recovery } : {}) };

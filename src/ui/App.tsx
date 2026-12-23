@@ -4453,6 +4453,14 @@ function AppShell() {
     setSettingsWizard(wizard);
     setSettingsSection(section);
   }, []);
+  // A reply's link to the kept versions opens the section that lists them.
+  useEffect(() => {
+    const open = (event: MouseEvent): void => {
+      if (event.target instanceof Element && event.target.closest('a[href="#earlier-versions"]')) openSettings("agents");
+    };
+    document.addEventListener("click", open);
+    return () => document.removeEventListener("click", open);
+  }, [openSettings]);
   const closeSettings = useCallback(() => {
     setSettingsSection(undefined);
     setSettingsWizard(undefined);

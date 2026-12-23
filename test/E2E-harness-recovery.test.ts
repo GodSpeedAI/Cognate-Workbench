@@ -48,8 +48,11 @@ describe("E2E earlier file versions", () => {
         const seeded = await seed(`${home}-agent-sandboxes`, host.workspace);
         const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
         await page.goto(app.url);
-        await page.getByRole("button", { name: "Settings" }).first().click();
-        await page.getByRole("tab", { name: "Agents" }).click();
+        // The link a reply carries (test/harness-recovery.test.ts renders it).
+        await page.evaluate(() => document.body.insertAdjacentHTML("afterbegin", '<a href="#earlier-versions" style="position:fixed;z-index:9999;top:0;left:0">kept versions</a>'));
+        await page.getByRole("link", { name: "kept versions" }).click();
+        await page.getByRole("region", { name: "Earlier file versions" }).getByRole("heading").waitFor({ timeout: 20_000 });
+        await page.waitForFunction(() => location.hash === "" && document.querySelector('[aria-label="Earlier file versions"]')!.getBoundingClientRect().top < innerHeight);
         const section = page.getByRole("region", { name: "Earlier file versions" });
         await section.getByRole("button", { name: /^Remove earlier versions/ }).click();
         await section.getByRole("button", { name: /for good$/ }).click();

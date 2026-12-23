@@ -14,6 +14,7 @@ import { GovernedHarness } from "../src/agents/harness/governed/host.ts";
 import { applyToolEvent, editsOf } from "../src/toolTimeline.ts";
 import { patchDigest, writeJournal } from "../src/agents/harness/governed/patch.ts";
 import { listRecovery, removeRecovery } from "../src/agents/harness/governed/recovery.ts";
+import { renderMarkdown } from "../src/ui/markdown.ts";
 import { bootHarnessApp, makeFakeHost } from "./harness-helpers.ts";
 import { LOCAL_OPERATOR } from "../src/server.ts";
 import { withTempHome } from "./helpers.ts";
@@ -62,7 +63,7 @@ describe("a name that is not valid text", () => {
 
 const settle = async (result: Record<string, unknown>): Promise<string> => {
   const ctx = { emit: async () => {}, invoke: async () => result };
-  return settlePatch(ctx as never, { sessionId: "s", workspaceId: "w" }, { kind: "patch", patchId: "p", patchDigest: "d", baseDigest: "b", files: [{ path: "f", op: "modify", binary: false }], total: 1, leftOut: [] } as never);
+  return settlePatch(ctx as never, { sessionId: "s", workspaceId: "w", agent: "OpenCode" }, { kind: "patch", patchId: "p", patchDigest: "d", baseDigest: "b", files: [{ path: "f", op: "modify", binary: false }], total: 1, leftOut: [] } as never);
 };
 
 describe("where the earlier versions are", () => {
@@ -94,11 +95,11 @@ describe("where the earlier versions are", () => {
     } finally { await box.done(); }
   }, 30_000);
 
-  test("is named in the reply, with no instruction to delete a folder", async () => {
+  test("is said in the reply as a link to Settings, with no internal path", async () => {
     const text = await settle({ outcome: "applied", files: ["f"], recovery: ["/a/recovery", "/b/.wb-recovery/0000"] });
-    expect(text).toContain("/a/recovery and /b/.wb-recovery/0000");
-    expect(text).toContain("Nothing removes them by itself");
-    expect(text).not.toMatch(/delete that folder/);
+    expect(text).toContain("Earlier versions are kept; see [Settings, Agents](#earlier-versions).");
+    expect(text).not.toMatch(/recovery|\/a\/|\/b\//);
+    expect(renderMarkdown(text)).toContain('<a href="#earlier-versions" rel="noopener">Settings, Agents</a>');
   });
 });
 

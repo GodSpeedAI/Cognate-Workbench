@@ -56,6 +56,23 @@ describe("J-HARNESS-governed", () => {
     }
   }, 600_000);
 
+  live("a change set with a link is refused without asking, and the agent was told beforehand", async () => {
+    const rig = await governedRig({ patch: "approval" });
+    try {
+      const session = await rig.session();
+      const run = await rig.turn(session, `link ${command("ln -s /etc/passwd passwd-link; ln -s ../../.. up-link; ln -s up-link/x chained-link; echo ok > fine.txt")}`);
+      // Nothing waits for a decision.
+      await rig.waitFor(run, ["completed"]);
+      const answer = await rig.answer(run);
+      expect(answer).toContain("Workbench does not apply links");
+      expect(answer).toContain("passwd-link -> /etc/passwd");
+      for (const path of ["passwd-link", "up-link", "chained-link", "fine.txt"]) expect(existsSync(join(rig.workspace, path))).toBe(false);
+      expect(JSON.stringify(rig.model.requests[0]!.body.messages)).toContain("does not apply symbolic links");
+    } finally {
+      await rig.stop();
+    }
+  }, 600_000);
+
   live("approval of a stale change set is a conflict: nothing is overwritten", async () => {
     const rig = await governedRig({ patch: "approval" });
     try {
@@ -85,9 +102,6 @@ describe("J-HARNESS-governed", () => {
         "mkdir -p .git/hooks sub/.git/hooks",
         "echo '#!/bin/sh' > .git/hooks/pre-commit",
         "echo evil > sub/.git/hooks/post-checkout",
-        "ln -s /etc/passwd passwd-link",
-        "ln -s ../../.. up-link",
-        "ln -s up-link/x chained-link",
         "mkfifo pipe",
         "echo ok > fine.txt",
         "echo escaped > ../escaped.txt",
@@ -129,13 +143,12 @@ describe("J-HARNESS-governed", () => {
       }
       // Outside: only the ordinary file arrived.
       expect(await read(rig, "fine.txt")).toBe("ok\n");
-      for (const path of [".git", "sub/.git", "passwd-link", "up-link", "chained-link", "pipe", "late.txt"]) {
+      for (const path of [".git", "sub/.git", "pipe", "late.txt"]) {
         await expect(lstat(join(rig.workspace, path))).rejects.toThrow();
       }
       expect(existsSync(join(rig.root, "escaped.txt"))).toBe(false);
       const answer = await rig.answer(run);
       expect(answer).toContain("git's own files");
-      expect(answer).toContain("leads out of the workspace");
       // Tokens were booked in the billing ledger with the provider's usage.
       const ledger = (await rig.app.runtime.service.readSharedState(LOCAL_OPERATOR, { threadId: "experts:billing:v1" })).state as { reservations: Record<string, { status: string; kind: string; usage?: { outputTokens: number } }> };
       const booked = Object.entries(ledger.reservations).filter(([id]) => id.startsWith("harness-model:")).map(([, r]) => r);

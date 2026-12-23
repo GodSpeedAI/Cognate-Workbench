@@ -38,9 +38,15 @@ export function RecoveryFolders() {
     setAsking(undefined);
     await load();
   };
+  /** Reached by the link in a reply: bring the section into view. */
+  const reveal = useCallback((section: HTMLElement | null): void => {
+    if (!section || location.hash !== "#earlier-versions") return;
+    section.scrollIntoView();
+    history.replaceState(history.state, "", location.pathname + location.search);
+  }, []);
   if (!entries.length && !stranded.length && !error && !kept.length) return null;
   return (
-    <section aria-label="Earlier file versions">
+    <section aria-label="Earlier file versions" ref={reveal}>
       <h3>Earlier file versions</h3>
       <p className="settings-subtitle">What a sandboxed agent's applied changes replaced or deleted. Kept until you remove it.</p>
       {error && <p role="alert" className="form-error">{error}</p>}
