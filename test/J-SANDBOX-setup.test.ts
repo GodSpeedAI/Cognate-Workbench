@@ -62,7 +62,7 @@ test("measure: says plainly why a program cannot be used", async () => {
   expect(await measureContainment(options(old))).toMatchObject({ usable: false, cve: "unpatched", reason: expect.stringContaining("too old") });
   const dropped = await measureContainment({ ...options(old), packageInfo: () => ({ name: "bubblewrap", version: "0.11.1-1ubuntu0.3", changelog: "  * Drop the patch for CVE-2026-87766\n  * Fix CVE-2026-87766\n" }) });
   expect(dropped).toMatchObject({ usable: false, cve: "dropped-by-distro" });
-  expect(cveState("0.11.1", "  * Fix CVE-2026-87766\n")).toBe("patched-by-distro");
+  expect(cveState("0.11.1", "- Fix CVE-2026-87766\n")).toBe("patched-by-distro");
 
   const good = await fakeBwrap(join(root, "good"));
   const blocked = await measureContainment({ ...options(good), probe: async () => { throw new Error("bwrap: setting up uid map: Permission denied"); } });
@@ -237,7 +237,7 @@ test("patch status needs a positive statement", () => {
   for (const line of ["CVE-2026-87766 remains unfixed", "CVE-2026-87766: not fixed in this upload", "- CVE-2026-87766", "See CVE-2026-87766 upstream", "Revert the fix for CVE-2026-87766"]) {
     expect([line, cveState("0.11.1", `  * ${line}\n`)]).not.toEqual([line, "patched-by-distro"]);
   }
-  expect(cveState("0.11.1", "  * Backport the fix for CVE-2026-87766\n")).toBe("patched-by-distro");
+  expect(cveState("0.11.1", "- Backport the fix for CVE-2026-87766\n")).toBe("patched-by-distro");
 });
 
 test("measure: a slow program neither stalls the server nor holds it past a limit", async () => {
@@ -312,7 +312,7 @@ test("measure: an oversized or non-executable file is not read through or offere
 });
 
 test("patch status: only a plain statement from the closed list counts", () => {
-  const state = (line: string) => cveState("0.11.1", `  * ${line}\n`);
+  const state = (line: string) => cveState("0.11.1", `- ${line}\n`);
   for (const line of ["CVE-2026-87766: fix postponed", "Fix CVE-2026-87766 postponed", "Fix for CVE-2026-87766 deferred to the next upload", "CVE-2026-87766: ignored-upstream", "Fixes CVE-2026-87766 on amd64 only", "CVE-2026-87766: triaged"]) {
     expect([line, state(line)]).toEqual([line, "unconfirmed"]);
   }
@@ -347,58 +347,24 @@ test("a folder asked for as read only is refused by a server that runs agents wi
   await operator("workspace.select", { path: project });
 }, 60_000);
 
-test("patch status: the whole changelog entry is judged, not its first line", () => {
-  const state = (entry: string) => cveState("0.11.1", `bubblewrap (0.11.1-2) unstable; urgency=medium\n\n${entry}\n\n -- Someone <s@example.org>  Mon, 01 Jan 2026 00:00:00 +0000\n`);
-  expect(state("  * Fix CVE-2026-87766\n    only partially; full fix postponed")).toBe("unconfirmed");
-  expect(state("  * Fix CVE-2026-87766\n\n    Not yet complete.")).toBe("unconfirmed");
-  expect(state("  * Fix CVE-2026-87766\n    - reverted again")).toBe("dropped-by-distro");
-  expect(state("  * SECURITY UPDATE: sandbox escape\n    - CVE-2026-87766")).toBe("unconfirmed");
-  expect(state("  * Backport the fix for\n    CVE-2026-87766 (Closes: #112233)")).toBe("unconfirmed");
-  expect(state("  * Fix CVE-2026-87766.\n  * Refresh patches.")).toBe("patched-by-distro");
-});
-
-test("patch status: nothing between the bullet and the next one or the signature is left unread", () => {
-  const signature = " -- Someone <s@example.org>  Mon, 01 Jan 2026 00:00:00 +0000";
-  const state = (entry: string) => cveState("0.11.1", `bubblewrap (0.11.1-2) unstable; urgency=medium\n\n${entry}\n\n${signature}\n\nbubblewrap (0.11.1-1) unstable; urgency=medium\n\n  * Initial.\n\n${signature}\n`);
-  const fix = "  * Fix CVE-2026-87766";
-  for (const rest of [
-    "\n    [only partially; full fix postponed]", // the reviewed example
-    "\n  [only partially; full fix postponed]",
-    "\n[only partially]",
-    "\n\n  [ Another Person ]",
-    "\n\n    only partially",
-    "\nonly partially",
-    "\n  only partially",
-    "\n\tonly partially",
-    "\n -- not a signature: full fix postponed",
-    "\n    * only partially",
-    "\n    - only partially",
-    "\n  .\n  only partially",
-    " (Closes: #1) only partially",
-    " (only partially)",
-  ]) expect([rest, state(fix + rest)]).toEqual([rest, "unconfirmed"]);
-  for (const entry of [fix, `${fix}.`, `${fix}\n`, `${fix} (Closes: #112233).`, `${fix}\n  * Refresh patches.`, `  * Refresh patches.\n    [only partially]\n${fix}`]) {
-    expect([entry, state(entry)]).toEqual([entry, "patched-by-distro"]);
-  }
-});
-
-test("patch status: text that is not under a bullet never counts", () => {
+test("patch status: only an unindented dash entry with nothing under it and no parent counts", () => {
   const state = (changelog: string) => cveState("0.11.1", changelog);
+  const fix = "- Fix CVE-2026-87766";
+  for (const changelog of [fix, `${fix}.`, `${fix}\n`, `${fix} (Closes: #112233).`, `${fix}\n- Refresh patches.`, `* Mon Jan 01 2026 A <a@b.c> - 0.11.1-2\n${fix}\n\n* Sun Jan 01 2026 A <a@b.c> - 0.11.1-1\n- Initial.\n`]) {
+    expect([changelog, state(changelog)]).toEqual([changelog, "patched-by-distro"]);
+  }
   for (const changelog of [
-    "  Fix CVE-2026-87766\n    only partially; full fix postponed\n",
-    "  Fix CVE-2026-87766\n",
-    "Fix CVE-2026-87766\n",
-    "CVE-2026-87766: fixed\n",
+    // nested under another entry
+    "  - Deferred until next upload:\n    * Fix CVE-2026-87766",
+    "- Deferred until next upload:\n  - Fix CVE-2026-87766",
+    // indented, or another bullet
+    "  * Fix CVE-2026-87766\n",
     "  - Fix CVE-2026-87766\n",
-    "  *Fix CVE-2026-87766\n",
-    "  Fix CVE-2026-87766\n  * Fix CVE-2026-87766\n",
+    "\t- Fix CVE-2026-87766\n",
+    "* Fix CVE-2026-87766\n",
+    "Fix CVE-2026-87766\n",
+    // something hangs under it
+    ...["\n  only partially", "\n\tonly partially", "\n\n    Not yet complete.", "\n  - only partially", "\nonly partially"].map((rest) => fix + rest),
   ]) expect([changelog, state(changelog)]).toEqual([changelog, "unconfirmed"]);
-});
-
-test("patch status: nothing under an entry is read past, however it is indented", () => {
-  const fix = "  * Fix CVE-2026-87766";
-  for (const rest of ["\n\t* only partially", "\n\t  only partially", "\n  only partially", "\n\n    * only partially", "\n* only partially", "\n   * only partially"])
-    expect([rest, cveState("0.11.1", fix + rest)]).toEqual([rest, "unconfirmed"]);
-  expect(cveState("0.11.1", "\t* Fix CVE-2026-87766")).toBe("unconfirmed");
-  expect(cveState("0.11.1", `${fix}\n\n -- A <a@b.c>  Mon, 1 Jan 2026 00:00:00 +0000`)).toBe("patched-by-distro");
+  expect(state(`${fix}\n  - reverted again`)).toBe("dropped-by-distro");
 });

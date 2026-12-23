@@ -127,45 +127,21 @@ const SAYS_FIXED = [
   /^CVE: (?:fixed|patched|resolved)$/i,
 ];
 
-/** The signature that closes a version's entries: ` -- Name <address>  date`. */
-const SIGNATURE = /^ -- [^<>]*<[^<>]*>  \S/;
-
-/** The newest changelog entry naming the CVE, on one line. An entry is its `*` line and every line after it, whatever it
- *  looks like, up to the next `*` at the same level or the signature. `alone` says nothing hangs under it: only such an
- *  entry can be credited, because how further lines relate to it cannot be told from their indentation. */
-function entryNaming(changelog: string): { readonly text: string; readonly alone: boolean } | undefined {
-  const lines = changelog.split("\n");
-  const entries: { readonly start: number; readonly lines: string[] }[] = [];
-  let open: { readonly level: number; readonly lines: string[] } | undefined;
-  lines.forEach((line, start) => {
-    const bullet = /^(\s*)\*\s/.exec(line);
-    if (SIGNATURE.test(line)) open = undefined;
-    else if (bullet && (!open || bullet[1]!.length <= open.level)) {
-      open = { level: bullet[1]!.length, lines: [line] };
-      entries.push({ start, lines: open.lines });
-    } else if (open) open.lines.push(line);
-    else if (line.includes(CVE)) entries.push({ start, lines: [line] });
-  });
-  const join = (entry: { readonly lines: string[] }) => entry.lines.join(" ").replace(/\s+/g, " ").trim();
-  const found = entries.find((entry) => join(entry).includes(CVE));
-  if (!found) return undefined;
-  // A top-level bullet: spaces only, in the column of the changelog's first one.
-  const column = /^( *)\*\s/.exec(lines.find((line) => /^\s*\*\s/.test(line)) ?? "")?.[1];
-  const topBullet = (line: string) => column !== undefined && /^( *)\*\s/.exec(line)?.[1] === column;
-  const next = lines.slice(found.start + 1).find((line) => line.trim() !== "");
-  return { text: join(found), alone: topBullet(lines[found.start]!) && (next === undefined || SIGNATURE.test(next) || topBullet(next)) };
-}
-
-/** The newest changelog entry naming the CVE decides. A version counts by comparison with the fixed one, a package by an
- *  entry that is nothing but a statement from the closed list above; any other wording is not a fix. */
+/** The first changelog line naming the CVE decides. A version counts by comparison with the fixed one, a package only
+ *  by an unindented `- ` entry that is nothing but a statement from the closed list above, with nothing nested under it.
+ *  Every other layout or wording is not a fix. */
 export function cveState(version: string, changelog: string): CveState {
   if (atLeast(version, FIXED_UPSTREAM)) return "fixed-upstream";
-  const entry = entryNaming(changelog);
-  if (entry === undefined) return "unpatched";
-  if (/\b(drop|dropped|revert|reverted)\b/i.test(entry.text)) return "dropped-by-distro";
-  // Only a bulleted entry with nothing under it can be credited.
-  if (!entry.alone) return "unconfirmed";
-  const statement = entry.text.slice(2).replace(/\.$/, "").replace(/(?: \((?:Closes|LP): #\d+(?:, #\d+)*\))+$/i, "").replace(/\.$/, "").replace(CVE, "CVE");
+  const lines = changelog.split("\n");
+  const at = lines.findIndex((line) => line.includes(CVE));
+  if (at < 0) return "unpatched";
+  const entry = lines[at]!;
+  const indent = (line: string) => line.length - line.trimStart().length;
+  const after = lines.slice(at + 1).filter((line) => line.trim() !== "");
+  const under = after.findIndex((line) => indent(line) <= indent(entry));
+  if (/\b(drop|dropped|revert|reverted)\b/i.test([entry, ...after.slice(0, under < 0 ? after.length : under)].join(" "))) return "dropped-by-distro";
+  if (!entry.startsWith("- ") || (after[0] !== undefined && !/^[-*] /.test(after[0]))) return "unconfirmed";
+  const statement = entry.slice(2).trim().replace(/\.$/, "").replace(/(?: \((?:Closes|LP): #\d+(?:, #\d+)*\))+$/i, "").replace(/\.$/, "").replace(CVE, "CVE");
   return SAYS_FIXED.some((form) => form.test(statement)) ? "patched-by-distro" : "unconfirmed";
 }
 

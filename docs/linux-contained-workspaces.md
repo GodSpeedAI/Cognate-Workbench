@@ -19,7 +19,7 @@ contained workspace below.
 
 ## Set it up in the app
 
-1. Install bubblewrap 0.12.0 or newer (or a distro build that applies the CVE-2026-87766 fix).
+1. Install bubblewrap 0.12.0 or newer.
 2. Open a folder. While nothing is set up it is **Read only**; choose **Let agents edit safely**
    next to the message box.
 3. The dialog shows the program Workbench found (path, version, source, SHA-256). Confirm
@@ -30,8 +30,9 @@ Workbench looks only in `/usr/bin`, `/usr/local/bin` and `~/.local/bin` (never `
 trust it, it runs only a program that is root's, in folders only root can change. Any other (such as
 one in `~/.local/bin`) is shown by path and digest, and is run and checked after you trust it. A
 program inside a folder agents can use is never offered. A distro package older than 0.12.0 counts
-as fixed only when its newest changelog entry about the CVE, continuation lines included, is nothing but a statement of the fix, such as
-"Fix CVE-2026-87766" or "Backport the fix for CVE-2026-87766". Any other wording counts as not fixed. When the program is missing, too old, had
+as fixed only when the changelog line naming the CVE is an unindented `- ` entry with nothing nested under it that is
+nothing but a statement of the fix, such as "- Fix CVE-2026-87766". Anything else counts as not confirmed. Debian and
+Ubuntu changelogs indent their entries, so on those distributions use 0.12.0 or newer. When the program is missing, too old, had
 its fix dropped, or user namespaces are blocked, the dialog shows the commands for this Linux
 distribution; run them yourself and choose **Check again**. See
 [the fixture provenance record](bubblewrap-fixture-provenance.md) for a source build.
