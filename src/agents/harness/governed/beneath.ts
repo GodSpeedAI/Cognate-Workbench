@@ -2,7 +2,7 @@
 // held open and its children are named through that descriptor, one component at a time, never following a
 // link (O_NOFOLLOW): a path whose parent is, or has become, a link does not exist here. So nothing is read,
 // written or removed outside the tree, whatever changes underneath.
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readlinkSync, rmdirSync, symlinkSync, unlinkSync, chmodSync, type BigIntStats } from "node:fs";
+import { closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readlinkSync, rmdirSync, symlinkSync, unlinkSync, chmodSync, type BigIntStats } from "node:fs";
 import { dlopen, FFIType, read, toArrayBuffer } from "bun:ffi";
 
 const DIRECTORY = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
@@ -150,6 +150,29 @@ export class Dir {
         next = at.dir(part);
       } finally { at.close(); }
       if (!next) return undefined;
+      at = next;
+    }
+    return at;
+  }
+
+  /** `down`, creating, for folders that hold the person's earlier files: each is made for them alone, and
+   *  one that exists is closed to others, or `refuse` says it cannot be. */
+  private(parts: readonly string[], refuse: (part: string) => Error): Dir | undefined {
+    let at = this.down([])!;
+    for (const part of parts) {
+      let next: Dir | undefined;
+      try {
+        try { mkdirSync(at.at(part), 0o700); } catch (error) { if (code(error) !== "EEXIST") throw error; }
+        next = at.dir(part, false);
+      } finally { at.close(); }
+      if (!next) return undefined;
+      let info = next.stat();
+      // Also after making it: the umask may have taken the owner's bits, a setgid parent adds its own.
+      if (info.uid === BigInt(process.getuid!()) && (info.mode & 0o777n) !== 0o700n) {
+        try { fchmodSync(next.descriptor, 0o700); } catch { /* checked below */ }
+        info = next.stat();
+      }
+      if (info.uid !== BigInt(process.getuid!()) || (info.mode & 0o077n) !== 0n) { next.close(); throw refuse(part); }
       at = next;
     }
     return at;

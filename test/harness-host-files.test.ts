@@ -2,15 +2,15 @@
 // apply, a drive without hard links, a removal that was interrupted, and the code itself.
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, readFileSync, readlinkSync, statSync, symlinkSync } from "node:fs";
-import { link, mkdir, readdir, readFile, readlink, rename, symlink, unlink, writeFile } from "node:fs/promises";
+import { chmodSync, chownSync, closeSync, existsSync, readFileSync, readlinkSync, statSync, symlinkSync } from "node:fs";
+import { cp, link, mkdir, mkdtemp, readdir, readFile, readlink, rename, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ChangedFiles } from "../src/ui/HarnessPatchReview.tsx";
 import { systemIo, type MoveIo } from "../src/capabilities/fileMoves.ts";
-import { applyPatch, recover } from "../src/agents/harness/governed/apply.ts";
+import { applyPatch, grant, recover } from "../src/agents/harness/governed/apply.ts";
 import { Dir, Slice, TooMany, walk } from "../src/agents/harness/governed/beneath.ts";
 import { COPY_LIMITS, syncCopy } from "../src/agents/harness/governed/copy.ts";
 import { patchEvent, writeJournal } from "../src/agents/harness/governed/patch.ts";
@@ -381,6 +381,110 @@ describe("of permissions, only whether a file is executable is changed", () => {
       expect(await change.apply()).toMatchObject({ outcome: "applied" });
       const mask = process.umask();
       expect(["plain", "tool", "suid"].map((f) => mode(join(box.root, f)))).toEqual([0o666 & ~mask, 0o777 & ~mask, 0o755]);
+    } finally { await box.done(); }
+  });
+});
+
+describe("applying never lets anyone read, run or gain more than before", () => {
+  const mode = (path: string): number => statSync(path).mode & 0o7777;
+  const note = (change: { patch: Parameters<typeof patchEvent>[0] }) => (patchEvent(change.patch, new Map()) as unknown as { files: { note?: string }[] }).files[0]?.note;
+  const masked = async (mask: number, run: () => Promise<void>): Promise<void> => {
+    const before = process.umask(mask);
+    try { await run(); } finally { process.umask(before); }
+  };
+
+  test("originals go into folders nobody else can enter, also one that stood open", () => masked(0o022, async () => {
+    const box = await sandbox({ "d/f": "base\n" });
+    const store = await mkdtemp("/dev/shm/gov-priv-");
+    try {
+      const near = await box.propose(async (copy) => { await writeFile(join(copy, "d/f"), "agent\n"); });
+      expect(await near.apply()).toMatchObject({ outcome: "applied" });
+      for (const folder of ["recovery", "recovery/d"]) expect(mode(join(near.dir, folder)) & 0o077).toBe(0);
+      // The change set on another file system: the original stays in the project, beside an open folder.
+      await mkdir(join(box.root, ".wb-recovery"), { mode: 0o755 });
+      const far = await box.propose(async (copy) => { await writeFile(join(copy, "d/f"), "again\n"); });
+      const at = join(store, "session/patches", far.patch.id);
+      await cp(far.dir, at, { recursive: true });
+      const done = await applyPatch(at, far.patch);
+      const folder = join(box.root, ".wb-recovery", far.patch.id.slice(0, 8));
+      expect(done.recovery).toEqual([folder]);
+      for (const path of [join(box.root, ".wb-recovery"), folder, join(folder, "d")]) expect(mode(path)).toBe(0o700);
+    } finally {
+      await box.done();
+      await rm(store, { recursive: true, force: true });
+    }
+  }));
+
+  test("an executable-only change does not keep set-user-id, and the review says so", async () => {
+    const box = await sandbox({ "tool": "#!/bin/sh\n" });
+    try {
+      chmodSync(join(box.root, "tool"), 0o4644);
+      const change = await box.propose(async (copy) => { chmodSync(join(copy, "tool"), 0o755); });
+      expect(note(change)).toBe("becomes executable, loses set-user-id");
+      expect(await change.apply()).toMatchObject({ outcome: "applied" });
+      expect(mode(join(box.root, "tool"))).toBe(0o755);
+    } finally { await box.done(); }
+  });
+
+  const other = process.getgroups!().find((gid) => gid !== process.getgid!());
+  test.skipIf(other === undefined)("a replaced file keeps its group", async () => {
+    const box = await sandbox({ "f": "base\n" });
+    try {
+      chownSync(join(box.root, "f"), process.getuid!(), other!);
+      chmodSync(join(box.root, "f"), 0o640);
+      const change = await box.propose(async (copy) => { await writeFile(join(copy, "f"), "agent\n"); });
+      expect(await change.apply()).toMatchObject({ outcome: "applied" });
+      expect([statSync(join(box.root, "f")).gid, mode(join(box.root, "f"))]).toEqual([other!, 0o640]);
+    } finally { await box.done(); }
+  });
+
+  test("a group that cannot be given takes its permissions with it", async () => {
+    const box = await sandbox({ "f": "base\n" });
+    try {
+      // The root group: this account is not in it.
+      const dir = Dir.root(box.root);
+      const fd = dir.createFile("new", 0o600);
+      try { grant(fd, { type: "file", executable: false, sha: "", size: 0 }, dir, { access: { mode: 0o664, uid: process.getuid!(), gid: 0 }, executable: false }); }
+      finally { closeSync(fd); dir.close(); }
+      expect([statSync(join(box.root, "new")).gid, mode(join(box.root, "new"))]).toEqual([process.getgid!(), 0o604]);
+    } finally { await box.done(); }
+  });
+
+  for (const step of ["staged", "placed"] as const) {
+    test(`a permission the person takes away at "${step}" makes it a conflict and stays taken away`, async () => {
+      const box = await sandbox({ "f": "base\n" });
+      try {
+        chmodSync(join(box.root, "f"), 0o644);
+        const change = await box.propose(async (copy) => { await writeFile(join(copy, "f"), "agent\n"); });
+        const done = await applyPatch(change.dir, change.patch, (at) => { if (at === step) chmodSync(join(change.dir, "recovery/f"), 0o600); });
+        expect(done.applied).toEqual([]);
+        expect(done.conflict?.path).toBe("f");
+        expect([read(join(box.root, "f")), mode(join(box.root, "f"))]).toEqual(["base\n", 0o600]);
+      } finally { await box.done(); }
+    });
+  }
+
+  test("a umask does not take back an approved executable bit", async () => {
+    const box = await sandbox({ "keep": "1" });
+    try {
+      const change = await box.propose(async (copy) => { await writeFile(join(copy, "tool"), "t"); chmodSync(join(copy, "tool"), 0o755); });
+      await masked(0o122, async () => { expect(await change.apply()).toMatchObject({ outcome: "applied" }); });
+      expect(mode(join(box.root, "tool"))).toBe(0o755);
+    } finally { await box.done(); }
+  });
+
+  test("a renamed private file stays private, and a refilled private folder stays closed", async () => {
+    const box = await sandbox({ "secret": "s\n", "d/a": "a\n" });
+    try {
+      chmodSync(join(box.root, "secret"), 0o600);
+      chmodSync(join(box.root, "d"), 0o700);
+      const change = await box.propose(async (copy) => {
+        await rename(join(copy, "secret"), join(copy, "moved"));
+        await unlink(join(copy, "d/a"));
+        await writeFile(join(copy, "d/b"), "b\n");
+      });
+      expect(await change.apply()).toMatchObject({ outcome: "applied" });
+      expect([mode(join(box.root, "moved")), mode(join(box.root, "d"))]).toEqual([0o600, 0o700]);
     } finally { await box.done(); }
   });
 });

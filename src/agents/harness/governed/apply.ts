@@ -4,7 +4,7 @@
 // written in the recovery folder first, so nothing here removes or renames over a name in the workspace.
 // What is about to happen is written to a journal first, so a crash leaves nothing unknown.
 import { randomUUID } from "node:crypto";
-import { appendFileSync, closeSync, fchmodSync, writeSync } from "node:fs";
+import { appendFileSync, closeSync, fchmodSync, fchownSync, fstatSync, writeSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { keptAt, placeExclusive, removeIfEmpty, systemIo, type MoveIo } from "../../../capabilities/fileMoves.ts";
 import { Dir, Slice, segments } from "./beneath.ts";
@@ -106,7 +106,12 @@ function candidates(store: string, patch: Patch, parts: readonly string[]): Cand
 function open(candidate: Candidate, below: readonly string[]): Dir | undefined {
   const base = Dir.root(candidate.base);
   try {
-    const dir = base.down([...candidate.dirs, ...below], true);
+    // What is above the recovery folder is the person's and stays as it is; from there down it is theirs alone.
+    const at = candidate.dirs.findIndex((part) => part === RECOVERY_IN_TREE || part === "recovery");
+    const above = base.down(candidate.dirs.slice(0, at), true);
+    let dir: Dir | undefined;
+    try { dir = above?.private([...candidate.dirs.slice(at), ...below], (part) => new PatchRefused(`${part} holds earlier versions of your files and others can read it, so nothing was moved into it.`)); }
+    finally { above?.close(); }
     if (dir && candidate.inTree) ignoreInTree(base, candidate.dirs.slice(0, candidate.dirs.indexOf(RECOVERY_IN_TREE) + 1));
     return dir;
   } finally { base.close(); }
@@ -166,7 +171,7 @@ async function putBack(store: string, i: number, kept: Kept, parent: Dir, name: 
 
 /** Write the decided content into a recovery folder's staging directory and move it to `name`, which must
  *  be free. False when it is taken; what was staged is removed again. */
-async function publish(store: string, patch: Patch, i: number, parent: Dir, parts: readonly string[], name: string, after: FileEntry, mode: number | undefined, blobs: Dir, slice: Slice, io: MoveIo, written: () => void | Promise<void>): Promise<boolean> {
+async function publish(store: string, patch: Patch, i: number, parent: Dir, parts: readonly string[], name: string, after: FileEntry, permit: (fd: number) => void, blobs: Dir, slice: Slice, io: MoveIo, written: () => void | Promise<void>): Promise<boolean> {
   for (const candidate of candidates(store, patch, parts)) {
     const dir = open(candidate, [STAGING]);
     if (!dir) continue;
@@ -178,7 +183,7 @@ async function publish(store: string, patch: Patch, i: number, parent: Dir, part
     try {
       // Recorded first: a crash leaves it where the person can see and remove it.
       log(store, { i, leftover: path, was, folder: candidate.folder });
-      await write(dir, staged, after, mode, blobs, slice);
+      await write(dir, staged, after, permit, blobs, slice);
       await written();
       try {
         await placeExclusive(dir.at(staged), parent.at(name), io, async (held) => log(store, { i, leftover: join(dirname(path), basename(held)), was, folder: candidate.folder }));
@@ -196,23 +201,49 @@ async function publish(store: string, patch: Patch, i: number, parent: Dir, part
 const STAGING = ".wb-new-staging";
 type FileEntry = Extract<Entry, { type: "file" }>;
 
-/** The permissions for new content of a file that has `own`: the person's, but for whether it can be run
- *  when the change set says so. New content never takes over a set-user-id or set-group-id bit. */
-function modeFor(own: number, before: FileEntry, after: FileEntry): number {
-  const mode = before.sha === after.sha ? own : own & ~0o6000;
-  if (before.executable === after.executable) return mode;
-  return after.executable ? mode | 0o100 | ((mode & 0o444) >> 2) : mode & ~0o111;
+/** Who may do what with a file, as far as a change can touch that. */
+export interface Access { readonly mode: number; readonly uid: number; readonly gid: number }
+
+const accessOf = (dir: Dir, name: string): Access | undefined => {
+  const info = dir.lstat(name);
+  return info ? { mode: Number(info.mode) & 0o7777, uid: Number(info.uid), gid: Number(info.gid) } : undefined;
+};
+const sameAccess = (a: Access | undefined, b: Access | undefined): boolean => a?.mode === b?.mode && a?.uid === b?.uid && a?.gid === b?.gid;
+
+/** The one place that sets the permissions and group of a file Workbench wrote, still private in staging.
+ *  Writing never lets anyone read, run or gain more than before, but for the executable bit the review
+ *  showed. `own` is the file being replaced; `like` a file this change set deletes with the same content,
+ *  so that a rename does not open it up. Without either the file is new: it gets the default, which the
+ *  umask has already narrowed, and the group a file made in `parent` gets. */
+export function grant(fd: number, after: FileEntry, parent: Dir, own?: { readonly access: Access; readonly executable: boolean }, like?: Access): void {
+  const now = fstatSync(fd);
+  let mode: number;
+  let gid: number;
+  if (own) {
+    mode = own.access.mode & 0o777;
+    if (own.executable !== after.executable) mode = after.executable ? mode | ((mode & 0o444) >> 2) : mode & ~0o111;
+    gid = own.access.gid;
+  } else {
+    mode = now.mode & 0o777 & (like ? like.mode : 0o777);
+    const folder = parent.stat();
+    gid = like ? like.gid : folder.mode & 0o2000n ? Number(folder.gid) : process.getgid!();
+  }
+  if (after.executable) mode |= 0o100;
+  // A group this account is not in cannot be given: then no group gets what that one had.
+  if (now.gid !== gid) try { fchownSync(fd, -1, gid); } catch { mode &= ~0o070; }
+  fchmodSync(fd, mode);
 }
 
-/** Without `mode` the file is new: it gets what any new file gets here, which the umask narrows. */
-async function write(dir: Dir, name: string, after: FileEntry, mode: number | undefined, blobs: Dir, slice: Slice): Promise<void> {
+/** Write the content, private until `grant` has said who else may have it. */
+async function write(dir: Dir, name: string, after: FileEntry, permit: (fd: number) => void, blobs: Dir, slice: Slice): Promise<void> {
   const from = blobs.openFile(after.sha);
   try {
-    const to = dir.createFile(name, mode === undefined ? (after.executable ? 0o777 : 0o666) : 0o600);
+    // A new file starts from what any new file gets here; the folder it is in is private.
+    const to = dir.createFile(name, after.executable ? 0o777 : 0o666);
     try {
       const read = await digestFile(from, slice, to);
       if (read.sha !== after.sha) throw new PatchRefused("The stored content no longer matches its digest.");
-      if (mode !== undefined) fchmodSync(to, mode);
+      permit(to);
     } finally { closeSync(to); }
   } finally { closeSync(from); }
 }
@@ -257,6 +288,8 @@ export async function applyPatch(dir: string, patch: Patch, onStep?: (step: Appl
     const order = patch.changes.map((change, i) => ({ change, i }));
     const deletes = order.filter((o) => !o.change.after).sort((a, b) => b.change.path.length - a.change.path.length);
     const applied: string[] = [];
+    /** Who had access to what this set deletes, by content: a renamed file gets no more. */
+    const deleted = new Map<string, Access>();
     for (const { change, i } of [...deletes, ...order.filter((o) => o.change.after)]) {
       await slice.pause();
       const parts = segments(change.path);
@@ -267,15 +300,19 @@ export async function applyPatch(dir: string, patch: Patch, onStep?: (step: Appl
       catch { return stop(); }
       if (!parent) return stop();
       let original: Kept | undefined;
+      let own: Access | undefined;
       try {
         const { after, before } = change;
         await onStep?.("planned", change.path);
-        const unchanged = async (): Promise<boolean> => equals(await entryAt(original!.dir, original!.name, slice), before);
+        const unchanged = async (): Promise<boolean> => equals(await entryAt(original!.dir, original!.name, slice), before) && allowed();
+        /** Whether a file's original still lets the same people do the same things. */
+        const allowed = (): boolean => before?.type !== "file" || sameAccess(accessOf(original!.dir, original!.name), own);
         /** Undo the move, or say where the other version is. */
         const give = (): Promise<string | undefined> => putBack(dir, i, original!, parent!, name, io);
         if (before) {
           original = await moveAside(dir, patch, i, parent, parts, name, io);
           if (!original) return stop();
+          own = before.type === "file" ? accessOf(original.dir, original.name) : undefined;
           await onStep?.("aside", change.path);
           if (!await unchanged() || !stillAt(root, parts, parent)) return stop(await give());
           await onStep?.("compared", change.path);
@@ -284,13 +321,15 @@ export async function applyPatch(dir: string, patch: Patch, onStep?: (step: Appl
           // An emptied directory may still be where a file goes now; one that is not empty stays.
           if (!before && parent.lstat(name)?.isDirectory()) await removeIfEmpty(parent.at(name));
           // Someone made this file while we worked: theirs stays, the original stays in recovery.
-          const own = before?.type === "file" ? Number(original!.dir.lstat(original!.name)!.mode) & 0o7777 : undefined;
-          const mode = own === undefined ? undefined : modeFor(own, before as FileEntry, after as FileEntry);
-          if (!await publish(dir, patch, i, parent, parts, name, after as FileEntry, mode, blobs, slice, io, () => onStep?.("staged", change.path))) return stop(original?.path);
+          const replaced = own && { access: own, executable: (before as FileEntry).executable };
+          const permit = (fd: number): void => grant(fd, after as FileEntry, parent!, replaced, deleted.get((after as FileEntry).sha));
+          if (!await publish(dir, patch, i, parent, parts, name, after as FileEntry, permit, blobs, slice, io, () => onStep?.("staged", change.path))) return stop(original?.path);
           await onStep?.("placed", change.path);
         }
-        if (!stillAt(root, parts, parent)) {
-          // The folder was moved away meanwhile: take the new file back out, and restore what it replaced.
+        const changed = before !== null && !await unchanged();
+        if (!stillAt(root, parts, parent) || (before && !allowed())) {
+          // The folder was moved away, or the person changed who may read the file: take the new one back
+          // out, and restore what it replaced.
           if (after) {
             const taken = await moveAside(dir, patch, i, parent, parts, name, io, true);
             // Someone else's by now: it goes back where it was.
@@ -300,7 +339,8 @@ export async function applyPatch(dir: string, patch: Patch, onStep?: (step: Appl
           return stop(before ? await give() : undefined);
         }
         // Looked at once more: what a program wrote into the old file meanwhile is reported, not replaced.
-        if (before && !await unchanged()) return stop(after ? original!.path : await give());
+        if (changed) return stop(after ? original!.path : await give());
+        if (!after && before?.type === "file" && own) deleted.set(before.sha, own);
         log(dir, { i, done: true });
         applied.push(change.path);
       } finally {
@@ -308,7 +348,8 @@ export async function applyPatch(dir: string, patch: Patch, onStep?: (step: Appl
         parent.close();
       }
       if (!change.after) {
-        for (let n = parts.length; n > 0; n--) {
+        // A folder this set fills again stays, so that it keeps who may look into it.
+        for (let n = parts.length; n > 0 && !patch.changes.some((c) => c.after && c.path.startsWith(`${parts.slice(0, n).join("/")}/`)); n--) {
           const above = root.down(parts.slice(0, n - 1));
           if (!above) break;
           try {

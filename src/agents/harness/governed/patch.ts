@@ -20,6 +20,8 @@ export interface Change {
   readonly before: Entry | null;
   readonly after: Entry | null;
   readonly binary: boolean;
+  /** The special bits the file in the workspace has and a written one does not get. */
+  readonly drops?: string | undefined;
 }
 
 export interface Patch {
@@ -57,12 +59,17 @@ export function pathRefusal(path: string): string | undefined {
 /** A link's target as text, for showing it. Never for comparing. */
 const linkText = (bytes: string): string => Buffer.from(bytes, "base64").toString("utf8");
 
-/** What a change does to whether a file can be run, said in words; nothing when it does not change that. */
-export function executableNote(change: Pick<Change, "before" | "after">): string | undefined {
+/** What a change does to a file's permissions, said in words; nothing when it changes none. */
+export function modeNote(change: Pick<Change, "before" | "after" | "drops">): string | undefined {
   if (change.after?.type !== "file") return undefined;
   const was = change.before?.type === "file" && change.before.executable;
-  return was === change.after.executable ? undefined : change.after.executable ? "becomes executable" : "no longer executable";
+  const run = was === change.after.executable ? undefined : change.after.executable ? "becomes executable" : "no longer executable";
+  return [run, change.drops ? `loses ${change.drops}` : undefined].filter(Boolean).join(", ") || undefined;
 }
+
+/** The special bits of a file, by name: no written file keeps them. */
+const specialBits = (mode: number): string | undefined =>
+  [[0o4000, "set-user-id"], [0o2000, "set-group-id"], [0o1000, "sticky"]].flatMap(([bit, name]) => mode & (bit as number) ? [name] : []).join(" and ") || undefined;
 
 export interface NewLink { readonly path: string; readonly target: string; readonly created: boolean }
 
@@ -211,7 +218,8 @@ export async function computePatch(input: ComputeInput): Promise<{ patch: Patch;
             if (!binary) describe(path, baseText(path, before), after.size > 200_000 ? " ".repeat(200_001) : readFileSync(fd, "utf8"));
           } finally { closeSync(fd); }
         } else describe(path, before?.type === "link" ? linkText(before.bytes) : "", linkText(after.bytes));
-        changes.push({ path, op: before ? "modify" : "create", before, after, binary });
+        const drops = before?.type === "file" && after.type === "file" ? real.within(path, (parent, name) => specialBits(Number(parent.lstat(name)?.mode ?? 0n)), undefined) : undefined;
+        changes.push({ path, op: before ? "modify" : "create", before, after, binary, ...(drops ? { drops } : {}) });
       }
     } finally { blobs.close(); }
     for (const path of Object.keys(snapshot)) {
@@ -269,7 +277,7 @@ export function patchEvent(patch: Patch, diffs: ReadonlyMap<string, string>): Ha
   return {
     kind: "patch", total: patch.changes.length, patchId: patch.id, patchDigest: patch.patchDigest, baseDigest: patch.baseDigest,
     // The event is recorded, so it carries what a person reads, not every byte.
-    files: patch.changes.slice(0, 200).map((c) => ({ path: c.path, op: c.op, binary: c.binary, ...(executableNote(c) ? { note: executableNote(c)! } : {}), ...(diffs.has(c.path) ? { diff: diffs.get(c.path)!.slice(0, 20_000) } : {}) })),
+    files: patch.changes.slice(0, 200).map((c) => ({ path: c.path, op: c.op, binary: c.binary, ...(modeNote(c) ? { note: modeNote(c)! } : {}), ...(diffs.has(c.path) ? { diff: diffs.get(c.path)!.slice(0, 20_000) } : {}) })),
     leftOut: patch.leftOut,
     ...(newLinks(patch.changes).length ? { links: newLinks(patch.changes) } : {}),
   };

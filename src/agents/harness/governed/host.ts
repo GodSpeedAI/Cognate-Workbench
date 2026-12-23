@@ -10,7 +10,7 @@ import { applyPatch, conflicts, reconcile, recover } from "./apply.ts";
 import { Dir, segments } from "./beneath.ts";
 import { runJob } from "./jobsClient.ts";
 import { prepareHarnessLaunch, type HarnessLimits, type PreparedLaunch } from "./launch.ts";
-import { executableNote, loadPatch, PatchRefused, readJournal, writeJournal, type Patch, type PatchLimits } from "./patch.ts";
+import { modeNote, loadPatch, PatchRefused, readJournal, writeJournal, type Patch, type PatchLimits } from "./patch.ts";
 import { serveRelay, type RelayBilling, type RelayLimits, type RelayRoute } from "./relay.ts";
 import { SandboxProcess } from "./sandbox.ts";
 
@@ -100,11 +100,11 @@ export class GovernedHarness {
   }
 
   /** Runs once for a crashed apply: the journal then says it is finished. */
-  private async settleInterrupted(dir: string, patch: Patch): Promise<ApplyResult> {
+  private async settleInterrupted(dir: string, patch: Patch, why?: string): Promise<ApplyResult> {
     const { restored, kept, recovery } = await recover(dir, patch);
     const state = await reconcile(patch);
     const list = (label: string, paths: readonly string[]): string => paths.length ? `${label}: ${paths.slice(0, 20).join(", ")}` : "";
-    const detail = [list("put back", restored), list("earlier versions not put back for", kept.length ? patch.changes.map((c) => c.path) : [])].filter(Boolean).join("; ");
+    const detail = [why ?? "", list("put back", restored), list("earlier versions not put back for", kept.length ? patch.changes.map((c) => c.path) : [])].filter(Boolean).join("; ");
     writeJournal(dir, state === "applied" ? "applied" : "interrupted", detail || undefined);
     return { outcome: "interrupted", state, files: patch.changes.map((c) => c.path), ...(detail ? { detail } : {}), ...(recovery.length ? { recovery } : {}) };
   }
@@ -259,7 +259,7 @@ export class GovernedHarness {
     writeJournal(dir, "applying", "the apply did not finish");
     let done;
     try { done = await applyPatch(dir, patch); }
-    catch { return this.settleInterrupted(dir, patch); }
+    catch (error) { return this.settleInterrupted(dir, patch, error instanceof PatchRefused ? error.message : undefined); }
     if (done.conflict) {
       const { path, kept, why } = done.conflict;
       const before = done.applied.length;
@@ -286,6 +286,6 @@ export class GovernedHarness {
     const patch = loadPatch(patchDir);
     const diffs = readJson<Record<string, string>>(join(patchDir, "diffs.json")) ?? {};
     const journal = readJournal(patchDir);
-    return { patchId: patch.id, state: journal.state, ...(journal.detail ? { detail: journal.detail } : {}), files: patch.changes.map((c) => ({ path: c.path, op: c.op, binary: c.binary, ...(executableNote(c) ? { note: executableNote(c)! } : {}), ...(diffs[c.path] ? { diff: diffs[c.path]! } : {}) })) };
+    return { patchId: patch.id, state: journal.state, ...(journal.detail ? { detail: journal.detail } : {}), files: patch.changes.map((c) => ({ path: c.path, op: c.op, binary: c.binary, ...(modeNote(c) ? { note: modeNote(c)! } : {}), ...(diffs[c.path] ? { diff: diffs[c.path]! } : {}) })) };
   }
 }
