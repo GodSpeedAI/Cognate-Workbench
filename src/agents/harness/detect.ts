@@ -5,8 +5,10 @@ import { discoverModels, modelId } from "./models.ts";
 // directories), never in a workspace's execution world: an SSH or WSL workspace does not change
 // what is detected here. It only reads the file system and runs `<bin> --version` / `<bin> --help`
 // with a 2 s timeout. It starts no model and performs no login. Results are cached for 60 s.
+// With `execute: false` (SEA-Forge governance) it runs nothing at all: a CLI is untrusted until it is
+// inside an approved sandbox.
 import { constants, existsSync, readFileSync, writeFileSync } from "node:fs";
-import { access, stat } from "node:fs/promises";
+import { access, open, realpath, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { HARNESS_CATALOG, PERMISSION_MODE_LABELS, type HarnessCatalogEntry, type HarnessPermissionMode, type HarnessProtocol } from "./catalog.ts";
@@ -19,6 +21,8 @@ export interface HarnessHostEnv {
   readonly platform?: NodeJS.Platform;
   /** Where the last model list of each CLI is kept, so that the picker opens while a CLI is slow or fails to start. */
   readonly modelLists?: string;
+  /** False: never run a detected program, neither for its version nor for its models. */
+  readonly execute?: boolean;
 }
 
 export interface HarnessInfo {
@@ -36,6 +40,8 @@ export interface HarnessInfo {
   readonly signInHint: string;
   readonly reasonUnavailable?: string;
   readonly verification: "verified" | "unverified";
+  /** Set while SEA-Forge governance is on. */
+  readonly governed?: "sandbox" | "refused";
 }
 
 export interface HarnessListResult {
@@ -141,7 +147,11 @@ export function buildHarnessEnv(
   return out;
 }
 
-async function probe(launch: ResolvedLaunch, args: readonly string[], env: Record<string, string>, cwd: string): Promise<{ readonly out: string; readonly ok: boolean }> {
+/** Awaited before each program detection starts; a rejection stops there. */
+export type BeforeProbe = () => Promise<void>;
+
+async function probe(launch: ResolvedLaunch, args: readonly string[], env: Record<string, string>, cwd: string, before?: BeforeProbe): Promise<{ readonly out: string; readonly ok: boolean }> {
+  await before?.();
   let proc: HostProcess;
   try { proc = HostProcess.spawn({ argv: [...launch.prefix, ...args], cwd, env }); } catch { return { out: "", ok: false }; }
   let out = "";
@@ -155,16 +165,45 @@ async function probe(launch: ResolvedLaunch, args: readonly string[], env: Recor
   return { out, ok: finished };
 }
 
+const MANIFEST_LIMIT = 1024 * 1024;
+/** A regular file of sensible size, read without waiting for one that never delivers (a FIFO). */
+async function readManifest(path: string): Promise<string> {
+  const file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    const info = await file.stat();
+    if (!info.isFile() || info.size > MANIFEST_LIMIT) throw new Error("not a package manifest");
+    const buffer = Buffer.alloc(info.size);
+    const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
+    return buffer.toString("utf8", 0, bytesRead);
+  } finally { await file.close(); }
+}
+
+/** The version the installed package declares, without running anything; undefined when it declares none. */
+async function packageVersion(binary: string): Promise<string | undefined> {
+  try {
+    let dir = dirname(await realpath(binary));
+    for (let up = 0; up < 4 && dir.includes("node_modules"); up++, dir = dirname(dir)) {
+      const manifest = join(dir, "package.json");
+      if (!existsSync(manifest)) continue;
+      const { version } = JSON.parse(await readManifest(manifest)) as { version?: unknown };
+      return typeof version === "string" && /^[\w.+-]{1,60}$/.test(version) ? version : undefined;
+    }
+  } catch { /* unreadable: unknown */ }
+  return undefined;
+}
+
 export class HarnessDetector {
   private cache: { readonly at: number; readonly infos: readonly HarnessInfo[]; readonly launches: ReadonlyMap<string, ResolvedLaunch> } | undefined;
   private readonly host: Required<Pick<HarnessHostEnv, "env" | "homeDir" | "platform">>;
 
   constructor(host: HarnessHostEnv = {}) {
     this.modelLists = host.modelLists;
+    this.execute = host.execute !== false;
     this.host = { env: host.env ?? process.env, homeDir: host.homeDir ?? homedir(), platform: host.platform ?? process.platform };
   }
 
   private readonly modelLists: string | undefined;
+  private readonly execute: boolean;
   private kept: Record<string, string[]> | undefined;
   /** The last list of each CLI. A file that cannot be read or written only costs the wait for a new list. */
   private keptLists(): Record<string, string[]> {
@@ -187,7 +226,7 @@ export class HarnessDetector {
   /** The models a CLI lists. The last list is given at once while a new one is fetched; `refresh` waits for the new one. */
   async models(id:string, refresh=false):Promise<string[]> {
     const entry = HARNESS_CATALOG.find(h=>h.id===id);
-    if (!entry) return [];
+    if (!entry || !this.execute) return [];
     const launch=await this.launchFor(id);
     if(!launch) return [];
     const cached=this.catalog.get(id);
@@ -203,11 +242,11 @@ export class HarnessDetector {
 
   get hostEnv(): HarnessHostEnv { return this.host; }
 
-  async list(options: { readonly refresh?: boolean } = {}): Promise<HarnessListResult> {
+  async list(options: { readonly refresh?: boolean; readonly before?: BeforeProbe } = {}): Promise<HarnessListResult> {
     const now = Date.now();
     const hit = this.cache && !options.refresh && now - this.cache.at < CACHE_MS;
     if (!hit) {
-      const results = await Promise.all(HARNESS_CATALOG.map((entry) => this.detectOne(entry)));
+      const results = await Promise.all(HARNESS_CATALOG.map((entry) => this.detectOne(entry, options.before)));
       const launches = new Map<string, ResolvedLaunch>();
       const infos: HarnessInfo[] = [];
       for (const r of results) {
@@ -222,14 +261,14 @@ export class HarnessDetector {
 
   /** The launch for a detected, installed harness. A known program that is still there is used at once;
    *  checking every installed CLI again would delay each message by seconds. */
-  async launchFor(id: string): Promise<ResolvedLaunch | undefined> {
+  async launchFor(id: string, before?: BeforeProbe): Promise<ResolvedLaunch | undefined> {
     const known = this.cache?.launches.get(id);
     if (known && [known.path, ...known.prefix].every((part) => !isAbsolute(part) || existsSync(part))) return known;
-    await this.list({ refresh: known !== undefined }); // a known program that moved: the recent answer is wrong
+    await this.list({ refresh: known !== undefined, ...(before ? { before } : {}) }); // a known program that moved: the recent answer is wrong
     return this.cache!.launches.get(id);
   }
 
-  private async detectOne(entry: HarnessCatalogEntry): Promise<{ readonly info: HarnessInfo; readonly launch?: ResolvedLaunch } | undefined> {
+  private async detectOne(entry: HarnessCatalogEntry, before?: BeforeProbe): Promise<{ readonly info: HarnessInfo; readonly launch?: ResolvedLaunch } | undefined> {
     const base = {
       id: entry.id,
       label: entry.label,
@@ -247,16 +286,22 @@ export class HarnessDetector {
       if (entry.verification === "unverified") return undefined;
       return { info: { ...base, installed: false, reasonUnavailable: `\`${entry.binaries[this.host.platform === "win32" ? "win32" : "posix"]}\` was not found on this machine's PATH or in its usual install folders.` } };
     }
+    if (!this.execute) {
+      // An unverified CLI is only known to work once its help has been read, which would mean running it.
+      if (entry.verification === "unverified") return undefined;
+      const version = await packageVersion(resolved.path);
+      return { info: { ...base, installed: true, path: resolved.path, ...(version ? { version } : {}) }, launch: resolved };
+    }
     const env = buildHarnessEnv(entry, this.host);
     const cwd = existsSync(this.host.homeDir) ? this.host.homeDir : tmpdir();
     let launch: ResolvedLaunch = resolved;
     if (entry.verification === "unverified") {
-      const help = await probe(resolved, ["--help"], env, cwd);
+      const help = await probe(resolved, ["--help"], env, cwd, before);
       const flag = entry.acpHelpFlags?.find((f) => new RegExp(`(^|[\\s,|])${f.replace(/-/g, "\\-")}(\\b|=|\\s|$)`, "m").test(help.out));
       if (!flag) return undefined;
       launch = { ...resolved, acpFlag: flag };
     }
-    const v = await probe(resolved, entry.versionArgs, env, cwd);
+    const v = await probe(resolved, entry.versionArgs, env, cwd, before);
     const version = v.ok ? v.out.split("\n").map((l) => l.trim()).find(Boolean)?.slice(0, 150) : undefined;
     return { info: { ...base, installed: true, path: resolved.path, ...(version ? { version } : {}) }, launch };
   }

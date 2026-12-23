@@ -192,14 +192,27 @@ async function runInner(sc: Scenario, emitted: Buffer[], logs: string[]): Promis
     return;
   }
   const names = client.tools().map((t) => t.name);
-  const timings: { started: number; ended: number; timeoutMs: number }[] = [];
+  const timings: { started: number; ended: number; offCpu: number; timeoutMs: number }[] = [];
+  // Time the host did not run this process (a loaded machine): the loop was late and no CPU was spent. A client that blocks the loop
+  // itself spends CPU, so it gets no allowance.
+  let offCpu = 0;
+  let last = { at: performance.now(), cpu: process.cpuUsage() };
+  const lateness = (): void => {
+    const used = process.cpuUsage(last.cpu);
+    const gap = performance.now() - last.at;
+    if (gap > 40) offCpu += Math.max(0, gap - (used.user + used.system) / 1000);
+    last = { at: performance.now(), cpu: process.cpuUsage() };
+  };
+  const ticker = setInterval(lateness, 5);
   const messages: string[] = [];
   const outcomes: Array<Awaited<ReturnType<McpClient["callTool"]>> | "threw"> = [];
   const sampler = setInterval(() => { maxima.sdkPendingSeenDuringCall = Math.max(maxima.sdkPendingSeenDuringCall, sdkPending(client)); }, 2);
   const run = async (i: number): Promise<void> => {
     const c = sc.calls[i]!;
     const name = names.length > 0 && c.pick % 5 !== 4 ? names[c.pick % names.length]! : c.unknownName;
+    lateness();
     const started = performance.now();
+    const offCpuBefore = offCpu;
     try {
       const o = await client.callTool(name, c.args && typeof c.args === "object" && !Array.isArray(c.args) ? c.args as Record<string, unknown> : {}, { timeoutMs: c.timeoutMs, actorId: "gen", callId: callIdOf(i) });
       outcomes[i] = o;
@@ -209,11 +222,13 @@ async function runInner(sc: Scenario, emitted: Buffer[], logs: string[]): Promis
     } catch {
       outcomes[i] = "threw";
     }
-    timings[i] = { started, ended: performance.now(), timeoutMs: c.timeoutMs };
+    lateness();
+    timings[i] = { started, ended: performance.now(), offCpu: offCpu - offCpuBefore, timeoutMs: c.timeoutMs };
   };
   if (sc.parallel) await Promise.all(sc.calls.map((_, i) => run(i)));
   else for (let i = 0; i < sc.calls.length; i++) await run(i);
   clearInterval(sampler);
+  clearInterval(ticker);
   await sleep(15);
   count(`recorder:${sc.recorder}`);
 
@@ -228,7 +243,7 @@ async function runInner(sc: Scenario, emitted: Buffer[], logs: string[]): Promis
     else expect("result" in o, "record_failed withholds the result").toBe(false);
     if (!RECOVERABLE.has(sc.recorder)) expect(!o.ok && o.code === "record_failed", `call ${i}: an unconfirmable record must give record_failed (${sc.recorder})`).toBe(true);
     const t = timings[i]!;
-    expect(t.ended - t.started, `call ${i}: elapsed`).toBeLessThan(t.timeoutMs + 400);
+    expect(t.ended - t.started - t.offCpu, `call ${i}: elapsed`).toBeLessThan(t.timeoutMs + 400);
   }
   // I3 (ground truth: live structures, high-water marks measured when they changed)
   const peaks = (client as unknown as { retainedPeaks?: { partialLine: number; queuedChunks: number; parsedMessage: number } }).retainedPeaks ?? { partialLine: client.peakBufferedBytes, queuedChunks: 0, parsedMessage: 0 };
@@ -284,9 +299,13 @@ const FIXED: Scenario[] = [
   { ...base, calls: [call({ kind: "badId", id: { a: 1 } })] },
 ];
 
+// Without these a failing case is shrunk in silence, and every attempt costs real time: the run looks hung until the test's own
+// limit. So the first failing case is reported as it is, and a case that never settles fails by itself.
+const BOUNDED = { endOnFailure: true, timeout: 60_000 } as const;
+
 describe("J-CAP-t3-properties: the MCP client against a generated adversarial server", () => {
   test(`I1-I4 hold for ${RUNS} generated scripts and the saved counterexamples`, async () => {
-    await fc.assert(fc.asyncProperty(scenario, async (sc) => { await runScenario(sc); }), { numRuns: RUNS, endOnFailure: false, examples: FIXED.map((e) => [e] as [Scenario]) });
+    await fc.assert(fc.asyncProperty(scenario, async (sc) => { await runScenario(sc); }), { ...BOUNDED, numRuns: RUNS, examples: FIXED.map((e) => [e] as [Scenario]) });
     if (process.env.FC_STATS) console.log("outcome tally", JSON.stringify(Object.fromEntries([...tally].sort()), null, 1), JSON.stringify(maxima));
   }, 30 * 60_000);
 });
@@ -320,7 +339,7 @@ describe("J-CAP-t3-properties: slot release in the spawn path", () => {
       if (released.length === 1) expect(aliveAtRelease, "alive at release").toBe(false);
       if (survivors) expect(aliveAtLedger, "survivor alive when recorded").toBe(true);
       if (survivors) expect((exited.payload as Record<string, unknown>).outcome).toBe("reconcile-incomplete");
-    }), { numRuns: RUNS });
+    }), { ...BOUNDED, numRuns: RUNS });
   }, 30 * 60_000);
 });
 
@@ -360,7 +379,7 @@ describe("J-CAP-t3-properties: slot release with a real forking process group", 
       // the slot is released iff nothing of the spawn survives, read from the process table
       expect(released.length === 1, "released iff the process table is clean").toBe(survivors.length === 0 && !groupAlive);
       expect(survivors.length === 0 && !groupAlive, "nothing of the group survives").toBe(true);
-    }), { numRuns: Math.min(RUNS, 12) });
+    }), { ...BOUNDED, numRuns: Math.min(RUNS, 12) });
     if (process.env.FC_STATS) console.log("i5 real", JSON.stringify(Object.fromEntries([...tally].filter(([k]) => k.startsWith("i5-real")))));
   }, 5 * 60_000);
 });

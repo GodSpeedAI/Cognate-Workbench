@@ -676,6 +676,7 @@ type Sent = { readonly messages: readonly { readonly role: string; readonly cont
 function delegatingModel(delegate: boolean) {
   const got: Sent[] = [];
   const server = Bun.serve({ port: 0, async fetch(request) {
+    if (request.method !== "POST") return new Response(null, { status: 404 }); // the model list
     const body = await request.json() as Sent & { readonly stream?: boolean };
     got.push(body);
     const calls = delegate && got.length === 1
@@ -759,7 +760,7 @@ describe("everything the admitted run asks of a model goes where it was admitted
 
   test("only the one helper asks a run's model", async () => {
     // Registries, observers and the two providers name the capabilities; only modelCallFor may choose one to call.
-    const allowed = new Set(["assignments/frozenRoute.ts", "server.ts", "observations.ts", "workbench/steerRecords.ts", "capabilities/ambiguousStep.ts", "capabilities/expertModel.ts", "components/modelProvider.ts", "experts/economics.ts", "experts/service.ts", "experts/billing.ts",
+    const allowed = new Set(["assignments/frozenRoute.ts", "server.ts", "observations.ts", "workbench/steerRecords.ts", "capabilities/ambiguousStep.ts", "capabilities/modelHistory.ts", "capabilities/expertModel.ts", "components/modelProvider.ts", "experts/economics.ts", "experts/service.ts", "experts/billing.ts",
       "ui/App.tsx", "ui/experts/AssignmentUsage.tsx", "capabilities/modelConfigure.ts", "projections/sessionTrace.ts"]);
     const naming: string[] = [];
     const calling: string[] = [];

@@ -64,6 +64,7 @@ Some features record intent but do not act on it yet.
 | --- | --- |
 | Capability substitution | Recorded. Does not rebind a running tool. |
 | Parallelism plans | Recorded. Do not start workers. |
+| Read Only chosen while an SSH world is being reached | A command, edit or file write already waiting for the connection is still sent. It is asked for again once connected only with a provider release that supports it. |
 | Legacy automation records | Stored workflow intent; native Expert/Team schedules now execute due work through Cognate. See [schedules](docs/schedules.md). |
 | Budget information | Workbench planning economics remain informational. Expert Assignment attempts enforce configured model limits before invocation, and session and global spending ceilings fail closed. |
 

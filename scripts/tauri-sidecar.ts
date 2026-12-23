@@ -67,7 +67,7 @@ const exe = join(binaries, `cognate-workbench-${rustTriple}${exeSuffix}`);
 // The binding is optional at runtime (ssh2 try/catches its absence; this host has never had it),
 // so the compile externalizes the whole package instead of statically resolving it.
 const compile = Bun.spawn(
-  [process.execPath, "build", "--compile", "--external", "cpu-features", "--target", bunTarget, join(repo, "src/cli.ts"), "--outfile", exe],
+  [process.execPath, "build", "--compile", "--external", "cpu-features", "--target", bunTarget, join(repo, "src/cli.ts"), join(repo, "src/agents/harness/governed/jobsWorker.ts"), "--outfile", exe],
   { cwd: repo, stdout: "inherit", stderr: "inherit" },
 );
 if ((await compile.exited) !== 0) throw new Error(`tauri-sidecar: bun build --compile failed for ${bunTarget}`);

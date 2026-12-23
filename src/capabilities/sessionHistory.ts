@@ -14,6 +14,7 @@ import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { applyToolEvent, runFailureMessage, settledSteps, type ToolEntry } from "../toolTimeline.ts";
 import type { SubagentRow } from "../projections/subagents.ts";
+import { modelHistory } from "./modelHistory.ts";
 
 export interface SessionHistoryInput {
   readonly sessionId: string;
@@ -21,6 +22,8 @@ export interface SessionHistoryInput {
   readonly excludeRunId?: string;
   /** UI only: tag each message with its run's durable event ids (for deep links). Never set for model context. */
   readonly includeEventIds?: boolean;
+  /** The agent's own view: earlier turns with their tool calls and results (`modelHistory.ts`). */
+  readonly forModel?: boolean;
 }
 
 /** Text kept per tool result when a session is reopened; the full record stays in the event log. */
@@ -50,6 +53,7 @@ export function sessionHistoryComponent(getService: () => RuntimeService, semant
         const input = rawInput as SessionHistoryInput;
         const service = getService();
         const caller = { actor: ctx.actor, tenant: ctx.tenant ?? "local" };
+        if (input.forModel) return modelHistory(service, caller, input);
         const runs = await service.listRuns(caller, { correlationId: `session:${input.sessionId}` });
         const subagentRows = (await service.readProjection(caller, { name: "subagents" })).rows;
         // Critic round-4 P1-3: the UI's "N turns M steps" footer counter (`App.tsx`'s `sessionSteps`)

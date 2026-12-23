@@ -33,7 +33,7 @@ export type StripClass = "strip.reference" | "strip.pattern" | "strip.format" | 
 /** How a tool call can end. */
 export type CallCode =
   | "ok" | "server_not_running" | "unknown_tool" | "arguments_too_large" | "schema_invalid" | "record_failed"
-  | "result_too_large" | "output_invalid" | "deadline_exceeded" | "cancelled" | "server_error" | "internal_error";
+  | "result_too_large" | "output_invalid" | "deadline_exceeded" | "cancelled" | "server_error" | "internal_error" | "read_only";
 
 export type RecordField = RecordCode | number | boolean | null | Sha256 | MintedId | Trusted | readonly RecordField[] | { readonly [key: string]: RecordField | undefined };
 export type TypedPayload = { readonly [key: string]: RecordField | undefined };
@@ -49,7 +49,7 @@ export const mintId = (): MintedId => randomUUID() as MintedId;
 /** Adopt an id that comes from our own runtime (manifest, registry, dispatcher). A value of the wrong shape is replaced by a digest, never recorded. */
 export const adoptId = (value: string): MintedId => (ID_SHAPE.test(value) ? value : `sha256:${sha256Of(value).slice(0, 32)}`) as MintedId;
 /** A refusal code from our own host boundary, narrowed to the recorded set (anything else is `internal_error`). */
-const CALL_CODES: ReadonlySet<string> = new Set(["server_not_running", "unknown_tool", "arguments_too_large", "schema_invalid", "record_failed", "result_too_large", "output_invalid", "deadline_exceeded", "cancelled", "server_error", "internal_error"]);
+const CALL_CODES: ReadonlySet<string> = new Set(["server_not_running", "unknown_tool", "arguments_too_large", "schema_invalid", "record_failed", "result_too_large", "output_invalid", "deadline_exceeded", "cancelled", "server_error", "internal_error", "read_only"]);
 export const callCode = (value: string): CallCode => (CALL_CODES.has(value) ? (value as CallCode) : "internal_error");
 /** A digest of a possibly hostile name, in the shape of an id: the only way a tool or other server-chosen name appears in a record. */
 export const digestId = (value: string): MintedId => `sha256:${sha256Of(value).slice(0, 32)}` as MintedId;

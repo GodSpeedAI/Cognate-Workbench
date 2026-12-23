@@ -55,12 +55,14 @@ export { createShowingSink };
 /** Agent capabilities whose effects settlement must account for. `rlm.invoke` (a governed recursive Child Run, SEA-Forge#118) settles
  *  under the same gates as the tool effects: only an invocation that SEA-Forge committed an allow for (it carries the committed
  *  decision's operation id) is settled, and only on RealityTrace evidence through the same corroborated, receipt-verified path. */
-export const CONSEQUENTIAL_CAPABILITIES: ReadonlySet<string> = new Set(["tool.edit", "tool.bash", "tool.run_code", "rlm.invoke"]);
+export const CONSEQUENTIAL_CAPABILITIES: ReadonlySet<string> = new Set(["tool.edit", "tool.bash", "tool.run_code", "rlm.invoke", "harness.patch.apply"]);
 /** Which of those a settled agent's run accounts for. A coding run settles every one; an Expert run is the production caller of
  *  `rlm.invoke` (its `rlm_delegate` tool) and settles that alone, so no Expert tool effect newly becomes settlement-bearing. */
 export const SETTLED_AGENTS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ["agent.coding", CONSEQUENTIAL_CAPABILITIES],
   ["agent.expert", new Set(["rlm.invoke"])],
+  // A sandboxed CLI's only effect on the workspace is the patch.
+  ["agent.harness", new Set(["harness.patch.apply"])],
 ]);
 export const PROOF_DECLARED = "workbench.proof.declared";
 export const SETTLEMENT_EVIDENCE = "workbench.settlement.evidence";

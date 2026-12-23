@@ -114,6 +114,8 @@ describe("E2E late results", () => {
 
         // The session made just now is empty and would be reused, so it gets a message of its own.
         await composer.fill("");
+        // Listed, it is the one opened here; otherwise another is made and the later /new finds this one empty.
+        await left.getByRole("treeitem", { name: /New Session/ }).first().waitFor();
         await page.getByRole("button", { name: "New session", exact: true }).first().click();
         await page.getByText("Start a session").first().waitFor();
         await composer.fill("[[scenario:plain]] third");

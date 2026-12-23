@@ -2,8 +2,8 @@
 // inventory is durable event-log state and the Permission setting actually gates approval behavior.
 // Covers: every `settings.change*` capability persists through a full runtime restart against the
 // same SQLite store (the §11 durability contract); invalid values are rejected per capability;
-// the permission DEFAULT changes whether the `[[scenario:approval]]` `run_code` escalation asks
-// (read-only ⇒ ask, workspace-write ⇒ no ask); and a per-session `AgentCodingInput.mode` overrides
+// Read Only refuses the `[[scenario:approval]]` `run_code` call outright; Workspace Write runs it;
+// and a per-session `AgentCodingInput.mode` overrides
 // the default (the composer dropdown's contract), folded back onto the `sessions` row.
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
@@ -108,7 +108,7 @@ describe("J-SET-settings", () => {
     });
   });
 
-  test("permission mode gates the approval ask: read-only asks, workspace-write does not; the sessions row folds the mode", async () => {
+  test("permission mode gates a run: read-only refuses it without asking, workspace-write runs it; the sessions row folds the mode", async () => {
     await withTempHome(async (home) => {
       const aimock = await bootAimock();
       const { app, client } = await bootApp(home);
@@ -128,8 +128,8 @@ describe("J-SET-settings", () => {
         // The durable permission default is consumed by the composer, which seeds NEW sessions'
         // access-mode dropdown and sends its value as `AgentCodingInput.mode` on every turn — so
         // these runs pass `mode` explicitly, mirroring what the UI sends with the settings default
-        // set to each value. (A run with NO mode fails closed to read-only — that contract is
-        // J-D-approval's; the Full-access-confirm dialog is UI-level and not asserted here.)
+        // set to each value. (The Full-access-confirm dialog is
+        // UI-level and not asserted here.)
         await client.invoke("settings.changePermission", { permission: "read-only" });
         const sessionIdAsk = randomUUID();
         const askRun = await client.startRun(
@@ -137,20 +137,9 @@ describe("J-SET-settings", () => {
           { sessionId: sessionIdAsk, workspaceId, message, mode: "read-only" } as never,
           { idempotencyKey: randomUUID(), correlationId: `session:${sessionIdAsk}` },
         );
-        await waitForCondition(async () => {
-          const continuations = await app.runtime.service.listContinuations(LOCAL_OPERATOR, { runId: askRun.runId });
-          return continuations.some((c) => c.status === "OPEN");
-        });
-        // The continuation record and the run's `run.waiting` marker commit in separate decisions;
-        // poll for the run view to fold the waiting status.
-        await waitForCondition(async () => (await app.runtime.service.getRun(LOCAL_OPERATOR, { runId: askRun.runId })).status === "waiting");
-        const waiting = await app.runtime.service.getRun(LOCAL_OPERATOR, { runId: askRun.runId });
-        expect(waiting.status).toBe("waiting");
-        // Resolve (deny is enough — the branch is covered by J-D) so the run settles.
-        const open = (await app.runtime.service.listContinuations(LOCAL_OPERATOR, { runId: askRun.runId })).find((c) => c.status === "OPEN");
-        await client.resolveContinuation(open!.id, "resume", { approved: false });
         const askFinal = await waitForCompletion(app, askRun.runId);
         expect(askFinal.status).toBe("completed");
+        expect(await app.runtime.service.listContinuations(LOCAL_OPERATOR, { runId: askRun.runId })).toHaveLength(0);
 
         // Workspace-write (the §11 reference default, sent by the composer with the settings
         // default at its default value): the same request is no longer an escalation — the run
@@ -168,22 +157,15 @@ describe("J-SET-settings", () => {
         expect(noAskContinuations).toHaveLength(0);
 
         // The per-session dropdown overrides the default (default workspace-write, user picks
-        // Read Only): the ask happens again.
+        // Read Only): the run is refused again.
         const sessionIdOverride = randomUUID();
         const overrideRun = await client.startRun(
           "agent.coding",
           { sessionId: sessionIdOverride, workspaceId, message, mode: "read-only" } as never,
           { idempotencyKey: randomUUID(), correlationId: `session:${sessionIdOverride}` },
         );
-        await waitForCondition(async () => {
-          const continuations = await app.runtime.service.listContinuations(LOCAL_OPERATOR, { runId: overrideRun.runId });
-          return continuations.some((c) => c.status === "OPEN");
-        });
-        const openOverride = (await app.runtime.service.listContinuations(LOCAL_OPERATOR, { runId: overrideRun.runId })).find(
-          (c) => c.status === "OPEN",
-        );
-        await client.resolveContinuation(openOverride!.id, "resume", { approved: false });
         await waitForCompletion(app, overrideRun.runId);
+        expect(await app.runtime.service.listContinuations(LOCAL_OPERATOR, { runId: overrideRun.runId })).toHaveLength(0);
 
         // The `sessions` projection folds each session's current access mode from its run inputs.
         const sessionRows = (await app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "sessions" })).rows;

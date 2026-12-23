@@ -1,3 +1,4 @@
+import { recordedChoices } from "../accessRecords.ts";
 import {CliModelPicker} from "./agents/CliModels.tsx";
 import { useSteers, type SteerView } from "./steers.ts";
 import { AccessProvider, AccessSlot, folderState, readOnlyState, useContainmentInspection, type ContainmentInspection } from "./containment/access.tsx";
@@ -173,6 +174,7 @@ import { OPEN_MODAL_STACK, useModalFocus } from "./shell/useModalFocus.ts";
 import { ToastProvider, useToast } from "./shell/Toast.tsx";
 import { Inspector, InspectorEmpty, InspectorProvider, InspectorTab, useInspector } from "./shell/Inspector.tsx";
 import { InspectorExtraTabs } from "./inspector/InspectorExtraTabs.tsx";
+import { CompactNow, ContextSummaryLine, ContinueTurn, InstructionsInUse, ToolBudgetInput, useSessionContext } from "./workbench/SessionContext.tsx";
 import { ChangesTab } from "./changes/ChangesTab.tsx";
 // J-TERMINAL/J-BROWSER: the dock surfaces load on first open (React.lazy). Their module graph
 // includes the xterm renderer and the browser panel; keeping them out of the initial chunk keeps
@@ -341,6 +343,24 @@ export interface SubagentRowView {
   readonly prompt: string;
   readonly status: "running" | "completed" | "failed";
   readonly output?: string;
+}
+
+/** The access choices recorded for a session, as this client has seen them. */
+const accessState = (client: ReturnType<typeof useCognate>, sessionId: string) => client.threadSharedState(`session:${sessionId}`).get().state;
+
+/** One write at a time, so that the second of two first choices adds to the list rather than replacing it. */
+let recording: Promise<unknown> = Promise.resolve();
+
+/** Records a choice for the session and answers its id. */
+function recordAccess(client: ReturnType<typeof useCognate>, sessionId: string, mode: PermissionMode): Promise<string> {
+  const id = crypto.randomUUID();
+  const written = recording.catch(() => undefined).then(async () => {
+    const patch = (accessState(client, sessionId) as { readonly accessChoices?: unknown } | null)?.accessChoices ? { op: "add", path: "/accessChoices/-", value: { mode, id } } : { op: "add", path: "/accessChoices", value: [{ mode, id }] };
+    await client.updateThreadSharedState(`session:${sessionId}`, { patch: [patch] } as never);
+    return id;
+  });
+  recording = written;
+  return written;
 }
 
 /** J-F-delegation: this session's subagent rows (keyed `${parentRunId}/${toolCallId}` in
@@ -1354,6 +1374,9 @@ function GeneralPane({
           options={SEND_BEHAVIORS.map((b) => ({ value: b, label: SEND_BEHAVIOR_LABELS[b] }))}
           onPick={(b) => void change("settings.changeSendBehavior", "sendBehavior", b)}
         />
+      </SettingRow>
+      <SettingRow label="Tool steps per turn" description="The coding agent stops and reports what is left when a turn reaches this many steps">
+        <ToolBudgetInput value={settings.maxToolSteps} onSave={(n) => void change("settings.changeToolBudget", "maxToolSteps", n)} />
       </SettingRow>
     </div>
   );
@@ -4484,6 +4507,14 @@ function AppShell() {
     setSettingsWizard(wizard);
     setSettingsSection(section);
   }, []);
+  // A reply's link to the kept versions opens the section that lists them.
+  useEffect(() => {
+    const open = (event: MouseEvent): void => {
+      if (event.target instanceof Element && event.target.closest('a[href="#earlier-versions"]')) openSettings("agents");
+    };
+    document.addEventListener("click", open);
+    return () => document.removeEventListener("click", open);
+  }, [openSettings]);
   const closeSettings = useCallback(() => {
     setSettingsSection(undefined);
     setSettingsWizard(undefined);
@@ -4916,14 +4947,36 @@ function AppShell() {
   // (hero composer: a pending choice made before the session exists, else the settings default).
   const effectiveAccessMode: PermissionMode =
     (activeSessionId ? accessModeOverrides[activeSessionId] : undefined) ??
-    (currentSession && isPermissionMode(currentSession.accessMode) ? currentSession.accessMode : undefined) ??
+    // Never what an earlier turn ran with: that is not a choice, and may be more than the person now allows.
     (activeSessionId ? settings.permission : (pendingAccessMode ?? settings.permission));
+  // The last choice made here for each session, so a send waits for it to be recorded.
+  const accessWrite = useRef<Record<string, { readonly mode: PermissionMode; readonly done: Promise<unknown> }>>({});
+  const chooseAccess = useCallback((sessionId: string, mode: PermissionMode) => {
+    const done = recordAccess(client, sessionId, mode);
+    done.catch(() => undefined); // the next send records it again
+    accessWrite.current[sessionId] = { mode, done };
+  }, [client]);
+  // A choice recorded for this session (before a reload, or elsewhere) is what the composer shows.
+  useEffect(() => {
+    if (!activeSessionId) return;
+    const show = () => {
+      const chosen = recordedChoices(accessState(client, activeSessionId)).at(-1)?.mode;
+      if (!isPermissionMode(chosen)) return;
+      setAccessModeOverrides((prev) => (prev[activeSessionId] === chosen ? prev : { ...prev, [activeSessionId]: chosen }));
+    };
+    const stop = client.threadSharedState(`session:${activeSessionId}`).subscribe(show);
+    show();
+    return stop;
+  }, [client, activeSessionId]);
   const changeAccessMode = useCallback(
     (mode: PermissionMode) => {
       if (activeSessionId) setAccessModeOverrides((prev) => ({ ...prev, [activeSessionId]: mode }));
       else chooseOn(pages.shown().id, { mode });
+      // Recorded for the session, so work already running and everything it starts hears of it. A run
+      // already going is only ever tightened.
+      if (activeSessionId) chooseAccess(activeSessionId, mode);
     },
-    [activeSessionId],
+    [activeSessionId, chooseAccess],
   );
 
   // Remembers the last-open session per workspace (`localStorage`, per-browser only — see Artifact
@@ -5518,15 +5571,13 @@ function AppShell() {
           }
         }
       }
-      // Usage pass U2: the access mode this run runs under — the per-session override, else the
-      // pending hero-composer choice (consumed by the session-creating send), else the settings
-      // default. `agent.coding` feeds it to `approvalGate`; the `sessions` projection folds it.
-      const mode = accessModeOverrides[sessionId] ?? (activeSessionId ? undefined : pendingAccessMode) ?? settings.permission;
       const preset = activeSessionId ? (presetOverrides[sessionId] ?? settings.preset) : settings.preset;
       if (!activeSessionId) {
-        if (pendingAccessMode !== undefined) {
-          setAccessModeOverrides((prev) => ({ ...prev, [sessionId]: pendingAccessMode }));
-          if (on) chooseOn(on.id, { mode: undefined });
+        const pending = on ? chosenOnRef.current[on.id]?.mode : undefined;
+        if (pending !== undefined) {
+          setAccessModeOverrides((prev) => ({ ...prev, [sessionId]: pending }));
+          chooseAccess(sessionId, pending);
+          chooseOn(on!.id, { mode: undefined });
         }
       }
       const at = clockTime();
@@ -5541,6 +5592,23 @@ function AppShell() {
       ];
       if (stillHere()) setTranscript((prev) => [...prev, ...rows]);
       if (stillHere()) runStartedAtRef.current = Date.now();
+      // A turn is submitted under the session's recorded choice, named by id. Where nothing is recorded the
+      // mode shown is sent instead; the server only ever narrows it by what it has recorded.
+      let access: { readonly accessChoice: string } | { readonly mode: PermissionMode };
+      {
+        const own = accessWrite.current[sessionId];
+        if (own) {
+          try {
+            await own.done.catch(() => recordAccess(client, sessionId, own.mode));
+          } catch (e) {
+            console.error("recording the access choice failed", e);
+            putBack(); // never run under an access they did not choose
+            return false;
+          }
+        }
+        const latest = recordedChoices(accessState(client, sessionId)).at(-1);
+        access = latest ? { accessChoice: latest.id } : { mode: activeSessionId ? effectiveAccessMode : settings.permission };
+      }
       // A session bound to an external agent CLI runs `agent.harness` (same input shape); every other
       // session runs the native `agent.coding`.
       // One steer may be tried as a turn more than once: its record sees to it that it is given once. Each try has its own id.
@@ -5557,8 +5625,8 @@ function AppShell() {
         runId = (await client.startRun(
           runHarnessId ? "agent.harness" : "agent.coding",
           runHarnessId
-            ? (turn as unknown as Json)
-            : { ...turn, mode, preset, ...(activeCaseId ? { caseId: activeCaseId } : {}), ...(runTaskId ? { taskId: runTaskId } : {}) } as unknown as Json,
+            ? ({ ...turn, ...access } as unknown as Json)
+            : { ...turn, ...access, preset, ...(activeCaseId ? { caseId: activeCaseId } : {}), ...(runTaskId ? { taskId: runTaskId } : {}) } as unknown as Json,
           // Tabs that send the same steer on get one run; whether it is given at all is decided by its record.
           { idempotencyKey: steerId ? `steer:${sessionId}:${steerId}:${version}` : outgoing.id, correlationId: `session:${sessionId}` },
         )).runId;
@@ -5601,7 +5669,7 @@ function AppShell() {
       if (stillHere()) setActiveRunId(runId);
       return true;
     },
-    [client, harnessBindings, pendingHarness, currentWorkspaceId, currentSession, activeSessionId, activeTaskId, rememberSession, pendingTaskId, planState?.on, accessModeOverrides, pendingAccessMode, settings.permission, presetOverrides, settings.preset, activeCaseId, messageWithFocus],
+    [client, harnessBindings, pendingHarness, currentWorkspaceId, currentSession, activeSessionId, activeTaskId, rememberSession, pendingTaskId, planState?.on, effectiveAccessMode, chooseAccess, settings.permission, presetOverrides, settings.preset, activeCaseId, messageWithFocus],
   );
 
   const stop = useCallback(async () => {
@@ -6021,6 +6089,7 @@ function AppShell() {
   }, [isMobile, activeSessionId, currentView, settingsSection]);
 
   const boundRow = activeSessionId ? harnessBindings.get(activeSessionId) : undefined;
+  const sessionContext = useSessionContext(activeSessionId ?? undefined);
   const agentChoice: HarnessChoice = activeSessionId
     ? agentChange?.sessionId === activeSessionId ? agentChange.choice : { harnessId: boundRow?.harnessId ?? null, ...(boundRow?.permissionMode ? { permissionMode: boundRow.permissionMode } : {}), ...(boundRow?.model ? { model: boundRow.model } : {}) }
     : newPage?.choice ?? pendingHarness;
@@ -6046,11 +6115,19 @@ function AppShell() {
       const change = { sessionId: activeSessionId, choice: next, done };
       agentChangeRef.current = change;
       setAgentChange(change);
-      // The stored choice reaches this page just after the call returns.
-      void done.then((ok) => setTimeout(() => setAgentChange((c) => (c === change ? undefined : c)), ok ? 1000 : 0));
+      // Stored, it stands until the server's list shows it (below), or for a while if something else was chosen elsewhere since.
+      void done.then((ok) => setTimeout(() => setAgentChange((c) => (c === change ? undefined : c)), ok ? 15_000 : 0));
     },
     [client, activeSessionId, newPage],
   );
+  useEffect(() => {
+    if (!agentChange) return;
+    const { sessionId, choice, done } = agentChange;
+    const row = harnessBindings.get(sessionId);
+    const listed = row && row.harnessId === choice.harnessId
+      && (!choice.permissionMode || row.permissionMode === choice.permissionMode) && (!choice.model || row.model === choice.model);
+    if (listed) void done.then(() => setAgentChange((c) => (c === agentChange ? undefined : c)));
+  }, [agentChange, harnessBindings]);
   const agentLocked = Boolean(activeRunId) || streaming.status === "streaming" || Boolean(pendingApproval);
   const nativePicker = (
     <ModelPicker
@@ -6120,7 +6197,7 @@ function AppShell() {
       steps={showHero ? 0 : toolEntries.length + 1}
       elapsedSeconds={showHero ? 0 : elapsedSeconds}
       approvalsPending={!showHero && pendingApproval ? 1 : 0}
-      {...(!showHero && boundRow?.context ? { context: boundRow.context } : {})}
+      {...(!showHero && (boundRow?.harnessId ? boundRow.context : sessionContext?.context) ? { context: (boundRow?.harnessId ? boundRow.context : sessionContext?.context)! } : {})}
       {...(showHero ? {} : { workspaceTitle: currentWorkspace?.title || currentWorkspace?.id || "" })}
       {...(!showHero && currentWorkspace?.root ? { workspaceRoot: currentWorkspace.root } : {})}
       {...(readOnly ? {} : { posture: postureOfCurrent })}
@@ -6768,6 +6845,7 @@ function AppShell() {
                 </p>
               )}
               {transcript.length === 0 && streaming.status === "idle" && !unknownHistory && <p className="empty-state">Start the conversation below.</p>}
+              <ContextSummaryLine sessionId={activeSessionId ?? undefined} />
               {transcript.map((message, index) => (
                 <Fragment key={index}>
                   {(governedSegments.before[index]?.length ?? 0) > 0 && <ConversationTimeline items={governedSegments.before[index]} loadDetail={loadSurfaceDetail} onAskWhy={askWhy} onOpenWhyDetail={openWhyDetail} />}
@@ -6783,6 +6861,7 @@ function AppShell() {
                 </Fragment>
               ))}
               {governedSegments.after.length > 0 && <ConversationTimeline items={governedSegments.after} loadDetail={loadSurfaceDetail} onAskWhy={askWhy} onOpenWhyDetail={openWhyDetail} />}
+              <ContinueTurn sessionId={activeSessionId ?? undefined} busy={streaming.status === "streaming"} onContinue={() => sendNow("Continue")} />
               {streaming.status === "streaming" && (
                 <>
                   <MessageBubble
@@ -6823,6 +6902,7 @@ function AppShell() {
               <GovernanceApprovalCard
                 approvalId={governanceApproval.approvalId}
                 capability={governanceApproval.capability}
+                sessionId={activeSessionId}
                 busy={governanceBusy}
                 error={governanceError}
                 onDecide={(resolution) => void decideGovernance(resolution)}
@@ -6897,6 +6977,8 @@ function AppShell() {
       <Inspector sidebarWidth={isMobile || collapsed ? 0 : sidebarWidth} />
       <InspectorTab id="context" label="Context" icon={<InfoIcon />} order={10}>
         <CognitiveFrame awaitingDecision={Boolean(pendingApproval)} />
+        <InstructionsInUse sessionId={activeSessionId ?? undefined} />
+        <CompactNow sessionId={activeSessionId ?? undefined} busy={streaming.status === "streaming"} />
       </InspectorTab>
       <ChangesTab
         invoke={invokeChanges}

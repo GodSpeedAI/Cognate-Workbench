@@ -84,7 +84,7 @@ export async function stageShareTree(repo: string, share: string, bunTarget: str
   for (const [name, source] of FONT_FILES) await copyInto(join(repo, "node_modules", source), join(web, "fonts", name));
   const cssFiles = [
     "src/ui/app.css", "src/ui/experts/experts.css", "src/ui/inspector/inspector.css", "src/ui/composer/composer.css", "src/ui/changes/changes.css",
-    ...["base", "contract", "tasks", "review", "skills", "workflow", "automation", "cockpit"].map((n) => `src/ui/workbench/${n}.css`),
+    ...["base", "contract", "tasks", "review", "skills", "workflow", "automation", "cockpit", "sessionContext"].map((n) => `src/ui/workbench/${n}.css`),
   ];
   for (const f of cssFiles) await copyInto(join(repo, f), join(share, f));
   // xterm.js's stylesheet for the terminal dock (the server concat reads it from dist/web when packaged).
@@ -169,7 +169,7 @@ async function main(bunTarget: string, tag: string) {
   const exe = join(prefix, "bin", `cognate-workbench${platform.exeSuffix}`);
   // Without the DomainForge binding the exe compiles but crashes at startup, so stop here.
   domainforgeBinding(repo, platform.binding, "package");
-  const compile = Bun.spawn([process.execPath, "build", "--compile", "--target", bunTarget, join(repo, "src/cli.ts"), "--outfile", exe], { cwd: repo, stdout: "inherit", stderr: "inherit" });
+  const compile = Bun.spawn([process.execPath, "build", "--compile", "--target", bunTarget, join(repo, "src/cli.ts"), join(repo, "src/agents/harness/governed/jobsWorker.ts"), "--outfile", exe], { cwd: repo, stdout: "inherit", stderr: "inherit" });
   if ((await compile.exited) !== 0) throw new Error(`package: bun build --compile failed for ${bunTarget}`);
 
   // 4b. Desktop integration. Windows: a second, windowed (GUI-subsystem, icon-bearing) executable whose only job is

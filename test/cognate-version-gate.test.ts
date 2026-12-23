@@ -34,7 +34,10 @@ const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as
 // that closes an unsatisfiable stream instead of blocking).
 // SEA-Forge#111 (2026-12-13): line raised 0.24.0 -> 0.25.0 (read-only SeaForgeAuthority.previewAuthority
 // and assignmentBudgetRemaining, Cognate PR #141).
-const EXPECTED_PIN = "0.28.6";
+// Workbench #100 (2026-12-23): line raised 0.28.6 -> 0.28.9; all 35 unique names verified individually on npm at
+// 0.28.9 (a timed-out request cannot end the server, Cognate PR #174; a failed first read is tried again, PR #172;
+// SSH and WSL ask `beforeSend` right before they send, PR #170).
+const EXPECTED_PIN = "0.28.9";
 
 const cognateDeps = Object.entries(manifest.dependencies).filter(([name]) =>
   name.startsWith("@godspeedai/cognate-"),

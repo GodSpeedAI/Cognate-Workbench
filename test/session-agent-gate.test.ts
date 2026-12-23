@@ -2,7 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { describe, expect, test } from "bun:test";
-import { agentHarnessAgent } from "../src/agents/agentHarness.ts";
+import { createAgentHarness } from "../src/agents/agentHarness.ts";
 import { LOCAL_OPERATOR } from "../src/server.ts";
 import { bootHarnessApp, makeFakeHost, newSession, waitRun } from "./harness-helpers.ts";
 import { withTempHome } from "./helpers.ts";
@@ -15,14 +15,16 @@ describe("session agent gate", () => {
     const ctx = {
       invoke: async (capability: string) => {
         asked.push(capability);
+        if (capability === "session.access.chosen") return { choices: [] };
         if (capability === "session.harness.resolve") return { harnessId: "codex", label: "Codex" };
         return { events: [{ kind: "completed" }], done: true };
       },
+      step: async (_name: string, f: () => Promise<unknown>) => f(),
       emit: async (type: string, payload: unknown) => void events.push({ type, payload }),
     };
     const input = { sessionId: "s", workspaceId: "w", message: "for claude", writtenFor: "claude" };
-    await expect(agentHarnessAgent.run(input as never, ctx as never)).rejects.toThrow(/this session now uses Codex/);
-    expect(asked).toEqual(["session.harness.resolve"]);
+    await expect(createAgentHarness({ defaultAccess: async () => "ask", accessChoices: async () => [] }).run(input as never, ctx as never)).rejects.toThrow(/this session now uses Codex/);
+    expect(asked).toEqual(["session.access.chosen", "session.harness.resolve"]);
     expect(events.map((e) => e.type)).toEqual(["turn.failed"]);
   });
 

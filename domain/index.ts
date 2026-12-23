@@ -539,6 +539,9 @@ export function bindAmbiguousCapabilities(domain: Domain): Readonly<Record<strin
  *   `WorkspaceRecord` - a person finding and changing their own files (J-WS-files-find, -edit).
  */
 export const RED_JOURNEY_ANCHORS: Readonly<Record<string, string>> = {
+  // J-SESSION-compact: the person summarises earlier context by hand; the step budget is a preference.
+  "session.compact": "Session",
+  "settings.changeToolBudget": "UserPreferences",
   "session.create": "Session",
   "steer.put": "SteeringInbox",
   "steer.list": "SteeringInbox",
@@ -634,6 +637,11 @@ export const HARNESS_CAPABILITY_ANCHORS: Readonly<Record<string, string>> = {
   "session.harness.bind": "HarnessBinding",
   "session.harness.resolve": "HarnessBinding",
   "harness.turn.advance": "HarnessBinding",
+  "harness.patch.apply": "HarnessBinding",
+  "harness.patch.show": "HarnessBinding",
+  "harness.recovery.list": "HarnessBinding",
+  "harness.recovery.remove": "HarnessBinding",
+  "harness.recovery.settle": "HarnessBinding",
 };
 
 export function bindHarnessCapabilities(domain: Domain): Readonly<Record<string, CapabilityContract["semanticRef"]>> {

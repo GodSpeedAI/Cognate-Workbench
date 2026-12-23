@@ -639,6 +639,26 @@ describe("J-RLM-CHILD-RUN", () => {
     expect(resolved[1]!.input).toMatchObject({ status: "completed", evidence: ["e1"] });
   });
 
+  test("a child the runtime had already cancelled is still cancelled through rlm.cancel and recorded", async () => {
+    const invoked: string[] = [];
+    const audit: { capability: string }[] = [];
+    const status: Record<string, string> = { "c-cancelled": "cancelled", "c-running": "running", "c-done": "completed", "c-failed": "failed" };
+    const service = {
+      getRun: async (_caller: unknown, r: { runId: string }) => ({ status: status[r.runId] }),
+      events: async function* () { for (const id of Object.keys(status)) yield { eventType: "rlm.child.started", payload: { invocationId: `inv-${id}`, childRunId: id } }; },
+      invoke: async (_caller: unknown, r: { input: { invocationId: string } }) => { invoked.push(r.input.invocationId); return {}; },
+    };
+    const experts = {
+      service,
+      caller: () => ({ actor: { id: "system", kind: "system" }, tenant: "t" }),
+      mutate: async (_tenant: string, _key: string, _input: unknown, change: (state: { audit: typeof audit }) => unknown) => change({ audit }),
+    };
+    await new ExpertCompletionBridge(experts as never, "t").cancelRlmChildren({ id: "a1", attempt: 1, runId: "p1" } as never);
+    // A child that finished by itself was not stopped, so there is nothing to record for it.
+    expect(invoked).toEqual(["inv-c-cancelled", "inv-c-running"]);
+    expect(audit.map((entry) => entry.capability)).toEqual(["rlm.cancel", "rlm.cancel"]);
+  });
+
   test("the wrapper requires a tenant and surfaces infrastructure errors as themselves", async () => {
     const contracts: CapabilityContract[] = Object.values(RLM_CAPABILITIES).map((id) => ({ id, version: "1.0.0" }) as CapabilityContract);
     const base: Component = { id: "rlm", provides: contracts, activate(fiber) { for (const c of contracts) fiber.provide(c, async () => ({ status: "admitted" })); } };

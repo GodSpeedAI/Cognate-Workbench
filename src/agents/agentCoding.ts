@@ -12,6 +12,9 @@ import { InvocationFailedError, type AgentDefinition, type RunContext } from "@g
 import type { ModelConfig } from "../components/providerRegistry.ts";
 import { MAX_TOOL_STEPS } from "../experts/definition.ts";
 import { approvalDeniedToolResult, approvalGate } from "../domain/approvalGate.ts";
+import { allowedUnder, mayActUnder, refusedByAccess, sessionAccess } from "./accessGate.ts";
+import { withinTurn } from "../effectGate.ts";
+import type { AccessChoice } from "../accessRecords.ts";
 import {
   EXIT_PLAN_MODE_NOT_IN_PLAN_MODE,
   PLAN_APPROVED_TOOL_RESULT,
@@ -21,11 +24,20 @@ import {
   splitPlanPrefix,
 } from "../domain/planGate.ts";
 import { PathEscapeError } from "../capabilities/tools.ts";
-import type { ToolBashResult, ToolEditResult, ToolReadResult, ToolRunCodeResult } from "../capabilities/tools.ts";
 import { modelCallFor } from "../assignments/frozenRoute.ts";
 import type { PlanState, TodoItem } from "../projections/plans.ts";
 import { steeringReflection } from "../workbench/steering.ts";
 import type { InboxMessage } from "../workbench/types.ts";
+import { CLOSING_MARKER, COMPACT_COMMAND } from "../capabilities/modelHistory.ts";
+import { DEFAULT_TOOL_STEPS } from "../settings.ts";
+import { tokenizerForRoute } from "../experts/tokenizer.ts";
+import type { CodingHost, CodingModel } from "./codingHost.ts";
+import { codingPrompt } from "./codingPrompt.ts";
+import * as compaction from "./contextCompaction.ts";
+import type { ContextMessage } from "./contextCompaction.ts";
+import { createLoopGuard, LOOP_WARNING } from "./loopGuard.ts";
+import { renderInstructions, type InstructionFile } from "./projectInstructions.ts";
+import { formatToolResult } from "./toolResults.ts";
 
 export const AGENT_CODING = "agent.coding";
 
@@ -37,8 +49,8 @@ export const AGENT_CODING = "agent.coding";
 export type AgentPreset = "standard" | "ptc" | "minimal";
 
 export const PRESET_TOOLS: Readonly<Record<AgentPreset, readonly string[]>> = {
-  standard: ["read", "edit", "bash", "todo_write", "exit_plan_mode", "subagent", "capability_invoke", "skill_load"],
-  ptc: ["read", "edit", "bash", "todo_write", "exit_plan_mode", "subagent", "run_code", "capability_invoke", "skill_load"],
+  standard: ["read", "grep", "glob", "edit", "bash", "todo_write", "exit_plan_mode", "subagent", "capability_invoke", "skill_load"],
+  ptc: ["read", "grep", "glob", "edit", "bash", "todo_write", "exit_plan_mode", "subagent", "run_code", "capability_invoke", "skill_load"],
   minimal: ["bash", "capability_invoke", "skill_load"],
 };
 
@@ -69,6 +81,8 @@ export interface AgentCodingInput {
   /** Session access mode for `approvalGate`'s comparison; defaults to `"read-only"`. The composer
    *  supplies its per-session selection. */
   readonly mode?: string;
+  /** The session's recorded access choice this turn was submitted under; `mode` is then not read. */
+  readonly accessChoice?: string;
   /** Usage pass U4 (§15): the session's agent preset — scopes the turn's tool catalog (see
    *  `PRESET_TOOLS`); the composer sends the per-session choice, defaulting to the Settings →
    *  Agent presets "new task default". Absent (direct API runs) keeps the full catalog. */
@@ -124,7 +138,7 @@ const DEFAULT_RETRY_BACKOFF_MS = 300;
 const NETWORK_CODES = new Set(["CONNECTION_REFUSED", "DNS_FAILED", "NETWORK_ERROR"]);
 
 /** Host (with port) the failed call went to: the run's frozen route, else the mounted provider. "" when unknown. */
-async function providerHost(ctx: RunContext, callIndex: number, attempt: number, route?: { readonly baseURL: string }): Promise<string> {
+async function providerHost(ctx: RunContext, callIndex: number | string, attempt: number, route?: { readonly baseURL: string }): Promise<string> {
   if (route) return URL.canParse(route.baseURL) ? new URL(route.baseURL).host : "";
   return ctx.step(`provider-host:${callIndex}:${attempt}`, async () => {
     try {
@@ -177,6 +191,8 @@ function classifyModelFailure(error: InvocationFailedError): { readonly code: st
   return { code: "HTTP_500", message: "Internal server error" };
 }
 
+class ContextOverflowError extends Error {}
+
 /**
  * `ctx.invoke("model.generate", ...)` with explicit, durably recorded retries. Each attempt is its
  * own `ctx.invoke` call (a distinct step id), so replay never re-runs a completed attempt — it just
@@ -185,23 +201,25 @@ function classifyModelFailure(error: InvocationFailedError): { readonly code: st
  */
 async function invokeModelGenerate(
   ctx: RunContext,
-  callIndex: number,
-  messages: ModelMessage[],
+  callIndex: number | string,
+  messages: readonly ModelMessage[],
   tools: readonly ToolDefinition[],
   expertExecution?: AgentCodingInput["expertExecution"],
-  /** Capability-runtime instruction sections + discovery (§3.2), composed at run start. */
-  harnessInstructions?: string,
+  /** The system prompt: the coding prompt, project instructions and capability-runtime sections.
+   *  On an Expert run it is appended to the Assignment's own instructions. */
+  system?: string,
+  /** A request that does not fit is handed back to the caller to compact, instead of being retried. */
+  onOverflow: "retry" | "throw" | "fail" = "retry",
   frozenRoute?: ModelConfig,
 ): Promise<ModelResponse> {
   for (let attempt = 1; attempt <= MAX_MODEL_RETRIES + 1; attempt++) {
     try {
-      // Harness instructions (§3.2) ride a leading system message on the standard path — chat
-      // protocols drop a bare `instructions` field — and the Expert request's own `instructions`
-      // channel on the Expert path, appended to the Assignment's instructions.
+      // The system prompt rides a leading system message on the standard path — chat protocols drop a
+      // bare `instructions` field — and the Expert request's own `instructions` channel on the Expert path.
       const request = {
-        messages: harnessInstructions && !expertExecution ? [{ role: "system" as const, content: harnessInstructions }, ...messages] : messages,
+        messages: system && !expertExecution ? [{ role: "system" as const, content: system }, ...messages] : messages,
         tools,
-        ...(expertExecution ? { instructions: [expertExecution.instructions, harnessInstructions].filter((part): part is string => Boolean(part)).join("\n\n") } : {}),
+        ...(expertExecution ? { instructions: [expertExecution.instructions, system].filter((part): part is string => Boolean(part)).join("\n\n") } : {}),
       };
       const call = modelCallFor(expertExecution?.route ?? frozenRoute, request);
       return (await ctx.invoke(call.capability, call.input as Json)) as unknown as ModelResponse;
@@ -213,6 +231,12 @@ async function invokeModelGenerate(
       if (ctx.signal.aborted) throw error;
       if (!(error instanceof InvocationFailedError)) throw error;
 
+      if (onOverflow !== "retry" && compaction.isContextOverflow(error.failure)) {
+        if (onOverflow === "throw") throw new ContextOverflowError();
+        const tooLong = { code: "CONTEXT_TOO_LONG", message: "The conversation does not fit the model's context window, even after summarising it." };
+        await ctx.emit("turn.failed", tooLong as unknown as Json);
+        throw new Error(tooLong.message);
+      }
       let classified = classifyModelFailure(error);
       let baseURLHost = "";
       if (NETWORK_CODES.has(classified.code) || classified.code === "TIMEOUT") {
@@ -263,12 +287,22 @@ export const UI_TOOL_DEFS: ToolDefinition[] = [
 export const TOOL_DEFS: ToolDefinition[] = [
   {
     name: "read",
-    description: "Read a file's contents from the workspace.",
-    inputSchema: { type: "object", properties: { file_path: { type: "string" } }, required: ["file_path"] },
+    description: "Read a file from the workspace. A long file is cut with a note; use offset (first line, from 1) and limit to read the rest.",
+    inputSchema: { type: "object", properties: { file_path: { type: "string" }, offset: { type: "integer" }, limit: { type: "integer" } }, required: ["file_path"] },
+  },
+  {
+    name: "grep",
+    description: "Search file contents with a regular expression. Returns path:line: text. path narrows to a folder or file, glob to file names (for example *.ts).",
+    inputSchema: { type: "object", properties: { pattern: { type: "string" }, path: { type: "string" }, glob: { type: "string" }, case_insensitive: { type: "boolean" }, limit: { type: "integer" } }, required: ["pattern"] },
+  },
+  {
+    name: "glob",
+    description: "List files whose name or path matches a glob (for example *.ts or src/**/*.test.ts).",
+    inputSchema: { type: "object", properties: { pattern: { type: "string" }, path: { type: "string" } }, required: ["pattern"] },
   },
   {
     name: "edit",
-    description: "Replace an exact string in a file (old_string must match uniquely unless replace_all is set).",
+    description: "Replace an exact string in a file (old_string must match uniquely unless replace_all is set). To create a new file, give an empty old_string and the whole content as new_string; folders are made as needed, and an existing file is refused.",
     inputSchema: {
       type: "object",
       properties: {
@@ -437,26 +471,6 @@ function summarizeArgs(args: Readonly<Record<string, unknown>>): Json {
   return args as Json;
 }
 
-/** Formats a tool's success result as the plain-text `ModelMessage` content the model sees. */
-function formatToolResult(name: string, result: Json): string {
-  if (name === "read") return (result as unknown as ToolReadResult).content;
-  if (name === "edit") {
-    const r = result as unknown as ToolEditResult;
-    return `Edited ${r.file_path} (${r.replacements} replacement${r.replacements === 1 ? "" : "s"}).`;
-  }
-  if (name === "bash") {
-    const r = result as unknown as ToolBashResult;
-    const parts = [r.stdout, r.stderr].map((s) => s.trim()).filter(Boolean);
-    return parts.length > 0 ? parts.join("\n") : `(command exited ${r.exitCode} with no output)`;
-  }
-  if (name === "run_code") {
-    const r = result as unknown as ToolRunCodeResult;
-    const parts = [r.stdout, r.stderr].map((s) => s.trim()).filter(Boolean);
-    return parts.length > 0 ? parts.join("\n") : "(run_code completed with no output)";
-  }
-  return JSON.stringify(result);
-}
-
 async function invokeTool(
   ctx: RunContext,
   sessionId: string,
@@ -503,7 +517,8 @@ async function invokeTool(
         ? { assignmentId: expertExecution.assignmentId, toolCallId: effectToolCallId, tool: call.name, input: toolInput } as unknown as Json
         : toolInput,
     )) as unknown as Json;
-    if (call.name === "read") readFiles.add(String(args.file_path ?? ""));
+    // The model wrote every line of a file it created, so it need not read it before changing it.
+    if (call.name === "read" || (call.name === "edit" && args.old_string === "")) readFiles.add(String(args.file_path ?? ""));
     if (taskId && (call.name === "edit" || call.name === "bash")) {
       await ctx.emit("workbench.task.activity", { taskId, ...(call.name === "edit" ? { changed: String(args.file_path ?? "") } : { command: String(args.command ?? "").slice(0, 300) }) } as unknown as Json);
     }
@@ -520,13 +535,20 @@ async function invokeTool(
 export interface AgentCodingDeps {
   /** Durable runtime-enablement read (§1.7). Absent = the capability runtime is off for this agent. */
   readonly isCapabilityRuntimeEnabled?: () => Promise<boolean>;
+  /** The workspace, model and settings behind a coding turn. Absent = no coding prompt, the default budget
+   *  and window. */
+  readonly host?: CodingHost;
+  /** The session's access choices as they are now, read outside the run's record: asked as a process starts.
+   *  Absent, an ordinary turn starts none. */
+  readonly accessChoices?: (tenant: string, sessionId: string) => Promise<readonly AccessChoice[]>;
 }
 
 export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinition => ({
   id: AGENT_CODING,
   version: "1.0.0",
   async run(input, ctx) {
-    const { sessionId, workspaceId, message, steerId, mode, preset, caseId, taskId, expertExecution, route: frozenRoute } = input as unknown as AgentCodingInput;
+    return withinTurn(async (decide) => {
+    const { sessionId, workspaceId, message, steerId, mode: requestedMode, accessChoice, preset, caseId, taskId, expertExecution, route: frozenRoute } = input as unknown as AgentCodingInput;
     // Usage pass U4 (§15): the preset scopes this turn's tool catalog; an absent preset (direct API
     // runs) keeps the full TOOL_DEFS list.
     // Capability runtime (§3.2): every run source resolves its harness configuration at run start
@@ -551,9 +573,30 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
     for (const decision of (resolvedHarness as { decisions?: readonly { type: string; payload: Record<string, unknown> }[] } | undefined)?.decisions ?? []) {
       await ctx.emit(decision.type, decision.payload as unknown as Json);
     }
-    const turnTools = expertExecution
+    const host = expertExecution ? undefined : deps.host;
+    const recorded = <T>(id: string, read: () => Promise<T>): Promise<T> => ctx.step(id, async () => (await read()) as unknown as Json) as unknown as Promise<T>;
+    // What this run may do now, asked before every effect and never kept (see `sessionAccess`). Read through
+    // a recorded invocation, so a replay sees what the first run saw. An Expert turn is governed by its
+    // Assignment (its side effects stop for a person's approval below).
+    const access = sessionAccess({
+      choice: accessChoice,
+      mode: requestedMode,
+      fallback: host && accessChoice === undefined && requestedMode === undefined ? await recorded("access-default", () => host.defaultAccess()) : undefined,
+      chosen: async () => ((await ctx.invoke("session.access.chosen", { sessionId } as unknown as Json)) as unknown as { readonly choices: readonly AccessChoice[] }).choices,
+    });
+    // Also where the choices that bind this run start. Used only for what the model is offered and told.
+    const atStart = expertExecution ? undefined : await access.now();
+    // Asked again at every door this turn's effects go through.
+    decide(expertExecution !== undefined ? async () => true : mayActUnder(access, deps.accessChoices, ctx.tenant, sessionId));
+    /** The mode the turn was submitted with: the named record's, else what the input said. */
+    const submittedMode = accessChoice === undefined ? requestedMode : await access.submitted();
+    const mayRun = async () => expertExecution !== undefined || (await access.now()) !== "read-only";
+    const inTurn = expertExecution
       ? [...toolsForExpert(expertExecution)]
       : [...toolsForPreset(preset, TOOL_DEFS, resolvedHarness?.toolset ?? undefined), ...(caseId ? UI_TOOL_DEFS : [])];
+    // Effect tools are not offered under Read Only. One asked for anyway is still refused below.
+    const turnTools = atStart === undefined ? inTurn : inTurn.filter((t) => allowedUnder(atStart, t.name));
+    const withheld = new Set(inTurn.filter((t) => !turnTools.includes(t)).map((t) => t.name));
     // J-RUN-task-attribution: the effective task association is resolved once, here — the run
     // input's explicit `taskId`, else the task the (server-validated) Expert Assignment serves.
     // It is validated against the session's available tasks and frozen into the turn's evidence;
@@ -589,7 +632,7 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
     // becomes this input's source); absent (direct API runs) keeps whatever the projection already
     // folded, and `approvalGate` independently defaults an absent mode to "read-only".
     const turnPayload: Record<string, string> = { sessionId, workspaceId, message };
-    if (typeof mode === "string") turnPayload.mode = mode;
+    if (typeof submittedMode === "string") turnPayload.mode = submittedMode;
     if (isAgentPreset(preset)) turnPayload.preset = preset;
     // The frozen association itself: present only when a task is genuinely in scope, so an
     // unbound turn's evidence carries no taskId at all (J-RUN-task-attribution).
@@ -634,10 +677,109 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
     // is allowed — the same execution world executes, and `authority.check` / `risk.assess` scope
     // to the turn's effective root exactly as they scoped to the workspace root before.
     const effectiveRoot = checkout ? checkout.root : workspace.root;
-    const history = expertExecution
+    /** The only way a tool of this turn starts: what is allowed is asked here, as it starts. */
+    const runTool = async (call: ToolCall, effectToolCallId: string): Promise<string> => {
+      if (!expertExecution && !allowedUnder(await access.now(), call.name)) {
+        const refused = refusedByAccess(call.name);
+        await ctx.emit("tool.call.failed", { sessionId, toolCallId: call.id, tool: call.name, error: refused });
+        return refused;
+      }
+      return invokeTool(ctx, sessionId, { root: effectiveRoot, executionWorldId: workspace.executionWorldId }, call, readFiles, effectiveTaskId, expertExecution, effectToolCallId);
+    };
+    const history: readonly ContextMessage[] = expertExecution
       ? expertExecution.context
-      : (await ctx.invoke("session.history", { sessionId, excludeRunId: ctx.runId })) as unknown as ModelMessage[];
-    const messages: ModelMessage[] = [...history, { role: "user", content: message }];
+      : (await ctx.invoke("session.history", { sessionId, excludeRunId: ctx.runId, forModel: true })) as unknown as ContextMessage[];
+    const compactCommand = expertExecution ? null : COMPACT_COMMAND.exec(message.trim());
+    // The subagent results the history holds, so a summary can record what it covers.
+    const heard = history.flatMap((m) => (m.subagentRun ? [m.subagentRun] : []));
+    let messages: ContextMessage[] = compactCommand ? [...history] : [...history, { role: "user", content: message, person: true }];
+
+    // What the model is told about where it is. Read once per turn, as recorded steps.
+    const model: CodingModel = host ? await recorded("coding-model", () => host.model(frozenRoute)) : { model: "", window: compaction.DEFAULT_CONTEXT_WINDOW };
+    let contextWindow = model.window;
+    let instructionFiles: readonly InstructionFile[] = [];
+    let system = resolvedHarness?.instructions || undefined;
+    if (host && !compactCommand) {
+      const place = { root: effectiveRoot, executionWorldId: workspace.executionWorldId };
+      const environment = await recorded("coding-environment", () => host.environment(place));
+      instructionFiles = await recorded("coding-instructions", () => host.instructions(place));
+      await ctx.emit("agent.instructions.loaded", { sessionId, reset: true, files: instructionFiles.map(({ path, digest, size, truncated }) => ({ path, digest, size, truncated })) } as unknown as Json);
+      system = [codingPrompt({ root: effectiveRoot, environment, ...(atStart === undefined ? (submittedMode ? { mode: submittedMode } : {}) : { mode: atStart }), tools: turnTools.map((t) => t.name), instructions: instructionFiles }), resolvedHarness?.instructions].filter(Boolean).join("\n\n");
+    }
+
+    // Context accounting: the provider's own count of the last request where it gave one, plus an estimate
+    // of what was added since.
+    const tokenizer = await tokenizerForRoute(model.model, model.protocol);
+    const count = tokenizer?.count ?? ((text: string) => Math.ceil(text.length / 4));
+    const overhead = count(system ?? "") + count(JSON.stringify(turnTools));
+    let reported: { readonly tokens: number; readonly after: number } | undefined;
+    const contextUsed = () =>
+      reported && reported.after <= messages.length
+        ? reported.tokens + compaction.tokens(count, messages.slice(reported.after))
+        : overhead + compaction.tokens(count, messages);
+    const measure = () => ctx.emit("agent.context.measured", { sessionId, used: contextUsed(), size: contextWindow } as unknown as Json);
+    let compactions = 0;
+
+    /** Every request of this turn goes to the model it was given: a step handed over with a model keeps to that one. */
+    const askModel = (request: Parameters<typeof modelCallFor>[1]) => {
+      const call = modelCallFor(frozenRoute, request);
+      return ctx.invoke(call.capability, call.input as Json);
+    };
+
+    /** Old large results go first; if that is not enough, the model summarises the older part. */
+    const compact = async (reason: "auto" | "manual" | "overflow", focus?: string): Promise<"summarised" | "failed" | "unchanged"> => {
+      const n = ++compactions;
+      reported = undefined;
+      // A provider that refused the request has shown the window is smaller than assumed.
+      if (reason === "overflow") contextWindow = Math.max(1_000, Math.min(contextWindow, Math.floor(contextUsed() * 0.6)));
+      const trimmed = compaction.trimToolResults(messages);
+      messages = trimmed.messages;
+      if (reason === "auto" && contextUsed() < contextWindow * compaction.COMPACT_AT) {
+        await measure();
+        return "unchanged";
+      }
+      const tailBudget = reason === "manual" ? Math.min(contextWindow * 0.3, compaction.tokens(count, messages) / 3) : contextWindow * 0.3;
+      const parts = compaction.split(count, messages, tailBudget);
+      let summary = "";
+      let problem = "";
+      // When the prompt and the latest exchange are what fill the window, another summary would not help.
+      if (parts.older.length > 0 && (reason !== "auto" || compaction.tokens(count, parts.older) > contextWindow * 0.1)) {
+        try {
+          const request = { messages: compaction.summaryRequest(parts.older, focus, Math.floor(contextWindow * 1.8)), stream: false };
+          const response = (await askModel(request)) as unknown as ModelResponse;
+          if (response.usage) await recordUsage(response);
+          summary = response.message.content?.trim() ?? "";
+          if (!summary) problem = "the model returned nothing";
+        } catch (error) {
+          if (ctx.signal.aborted || !(error instanceof InvocationFailedError)) throw error;
+          problem = classifyModelFailure(error).message;
+        }
+      }
+      if (summary) {
+        messages = compaction.withSummary(count, parts, summary, contextWindow);
+        await ctx.emit("agent.context.compacted", { sessionId, id: `${ctx.runId}:${n}`, summary, messages, subagents: heard } as unknown as Json);
+      } else {
+        if (reason !== "manual") messages = compaction.dropOldest(count, messages, contextWindow * 0.7);
+        if (problem) {
+          const note = reason === "manual" ? `The summary failed (${problem}). Old tool results were removed; nothing else changed.` : `The summary failed (${problem}), so only older material was removed.`;
+          await ctx.emit("agent.context.compacted", { sessionId, id: `${ctx.runId}:${n}`, note, messages, subagents: heard } as unknown as Json);
+        }
+      }
+      await measure();
+      return summary ? "summarised" : problem ? "failed" : "unchanged";
+    };
+    const recordUsage = (response: ModelResponse) =>
+      ctx.emit("workbench.usage.recorded", {
+        sessionId,
+        record: { taskId: effectiveTaskId ?? "", kind: "model", executor: `model:${response.model}`, ...(expertExecution ? {provider:expertExecution.route.providerId}:{}), inputTokens: response.usage!.inputTokens, outputTokens: response.usage!.outputTokens },
+      } as unknown as Json);
+
+    if (compactCommand) {
+      const outcome = await compact("manual", compactCommand[1]?.trim() || undefined);
+      const text = outcome === "summarised" ? "Earlier context summarised." : outcome === "failed" ? "The summary could not be written; only old tool results were removed." : "There is no earlier context to summarise.";
+      await ctx.emit("message.completed", { sessionId, workspaceId, text });
+      return { text };
+    }
     const readFiles = new Set<string>();
 
     // Steering (V-004): a `steer-now` message changes the ACTIVE trajectory at the next step
@@ -653,8 +795,12 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
       const pending = (await ctx.invoke("steer.pending", { sessionId } as unknown as Json)) as unknown as { readonly steer: readonly InboxMessage[] };
       const fresh = await claim(`step:${boundaries++}`, pending.steer.map((m) => ({ id: m.id, text: m.text })));
       if (fresh.length === 0) return false;
-      carried.push(...fresh.map((m) => m.id));
-      messages.push({ role: "user", content: steeringReflection(fresh.map((m) => ({ ...m, mode: "steer-now" as const }))) });
+      const ids = fresh.map((m) => m.id);
+      carried.push(...ids);
+      const reflection = steeringReflection(fresh.map((m) => ({ ...m, mode: "steer-now" as const })));
+      // Where it stands in the conversation; it counts as part of it once the model has answered it.
+      await ctx.emit("agent.steer.given", { sessionId, ids, message: reflection } as unknown as Json);
+      messages.push({ role: "user", content: reflection, person: true });
       return true;
     };
 
@@ -695,28 +841,60 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
 
     const maxSteps = expertExecution
       ? Math.max(1, Math.min(MAX_TOOL_STEPS, Math.floor(expertExecution.maxSteps) || 1))
-      : MAX_TOOL_STEPS;
+      : host ? await recorded("coding-step-budget", () => host.maxToolSteps()) : DEFAULT_TOOL_STEPS;
     let toolCallPosition = 0;
+    const loopGuard = createLoopGuard();
+    const loadedInstructions = new Set(instructionFiles.map((f) => f.path));
+
+    /** Ends a turn that is not finished: says what is done and left, and never claims completion. */
+    const pause = async (reason: "step-budget" | "repeated-call"): Promise<{ text: string }> => {
+      const why = reason === "step-budget" ? `this turn reached its limit of ${maxSteps} tool steps` : "the agent kept repeating the same call with the same result";
+      let report = "";
+      try {
+        const ask: ContextMessage = { role: "user", content: `${CLOSING_MARKER} because ${why}. Without calling any tool, say briefly what is done, what has been checked, and what is left. Do not say the task is complete.` };
+        const closing = compaction.stripMarks([...messages, ask]);
+        // Tools stay declared (some providers require it once calls are in the conversation); none is run.
+        const response = (await askModel({ messages: system ? [{ role: "system", content: system }, ...closing] : closing, tools: turnTools })) as unknown as ModelResponse;
+        if (response.usage) await recordUsage(response);
+        report = response.message.content?.trim() ?? "";
+      } catch (error) {
+        if (ctx.signal.aborted || !(error instanceof InvocationFailedError)) throw error;
+      }
+      const text = [`Stopped, not finished: ${why}.`, report || "No report could be produced. The steps above show what was done; treat the rest as not done.", "Send \"Continue\" to carry on."].join("\n\n");
+      await ctx.emit("agent.turn.paused", { sessionId, reason } as unknown as Json);
+      await ctx.emit("message.completed", { sessionId, workspaceId, text });
+      return { text };
+    };
     for (let step = 0; step < maxSteps; step++) {
       if (step > 0) await drainSteering();
       if (step > 0 && resolvedHarness) await refreshDiscovery();
       await consumeExpertInbox(`before-decision:${step}`);
-      const response = await invokeModelGenerate(ctx, step, messages, turnTools, expertExecution, resolvedHarness?.instructions || undefined, frozenRoute);
+      if (!expertExecution && contextUsed() >= contextWindow * compaction.COMPACT_AT) await compact("auto");
+      const ask = (callIndex: number | string, onOverflow: "retry" | "throw" | "fail") =>
+        invokeModelGenerate(ctx, callIndex, compaction.stripMarks(messages), turnTools, expertExecution, system, onOverflow, frozenRoute);
+      let response: ModelResponse;
+      try {
+        response = await ask(step, expertExecution ? "retry" : "throw");
+      } catch (error) {
+        if (!(error instanceof ContextOverflowError)) throw error;
+        await compact("overflow");
+        response = await ask(`${step}:compacted`, "fail");
+      }
       if (carried.length > 0) {
         await ctx.emit("workbench.steer.consumed", { sessionId, ids: carried } as unknown as Json);
         carried = [];
       }
-      if (response.usage) {
-        await ctx.emit("workbench.usage.recorded", {
-          sessionId,
-          record: { taskId: effectiveTaskId ?? "", kind: "model", executor: `model:${response.model}`, ...(expertExecution ? {provider:expertExecution.route.providerId}:{}), inputTokens: response.usage.inputTokens, outputTokens: response.usage.outputTokens },
-        } as unknown as Json);
+      if (response.usage) await recordUsage(response);
+      if (!expertExecution) {
+        reported = response.usage && response.usage.inputTokens > 0 ? { tokens: response.usage.inputTokens + response.usage.outputTokens, after: messages.length + 1 } : undefined;
+        await measure();
       }
       if (response.toolCalls.length === 0) {
         // A steer that arrived while the final answer was generating still redirects this run.
         messages.push({ role: "assistant", content: response.message.content ?? "" });
         const inboxArrived = await consumeExpertInbox(`after-decision:${step}`, step + 1 >= maxSteps);
-        if (await drainSteering()) continue;
+        // With no step left to answer it, it is not taken: it goes back to the person when the run ends.
+        if (step + 1 < maxSteps && await drainSteering()) continue;
         if (inboxArrived) continue;
         messages.pop();
         // J-TASK-expert-provenance: an Expert Assignment's completion is its own settlement path
@@ -729,6 +907,8 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
       messages.push({ role: "assistant", content: response.message.content ?? "", toolCalls: response.toolCalls });
 
       let changedThisStep = false;
+      let looping: "ok" | "warn" | "stop" = "ok";
+      const followUps: ContextMessage[] = [];
       for (const call of response.toolCalls) {
         const effectToolCallId = `expert:${step}:${toolCallPosition++}`;
         const args = toolArguments(call);
@@ -741,10 +921,22 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
         // Usage pass U4 (SS15): a preset scopes the catalog the model was given - a call for a tool
         // outside it fails closed with the reference's own observed wording (`Error: unknown tool
         // "run_code"` under Standard mode, reference-behavior-matrix.md SS6.2 precondition 1).
+        if (withheld.has(call.name)) {
+          const refused = refusedByAccess(call.name);
+          await ctx.emit("tool.call.failed", { sessionId, toolCallId: call.id, tool: call.name, error: refused });
+          messages.push({ role: "tool", content: refused, toolCallId: call.id });
+          continue;
+        }
         if (!turnTools.some((t) => t.name === call.name)) {
           const unknownTool = `Error: unknown tool "${call.name}"`;
           await ctx.emit("tool.call.failed", { sessionId, toolCallId: call.id, tool: call.name, error: unknownTool });
           messages.push({ role: "tool", content: unknownTool, toolCallId: call.id });
+          continue;
+        }
+        if (!expertExecution && !allowedUnder(await access.now(), call.name)) {
+          const refused = refusedByAccess(call.name);
+          await ctx.emit("tool.call.failed", { sessionId, toolCallId: call.id, tool: call.name, error: refused });
+          messages.push({ role: "tool", content: refused, toolCallId: call.id });
           continue;
         }
         // Authority plane (V-003): protected evidence is enforced structurally here, before the tool
@@ -770,11 +962,11 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
           }
           taskApproval = verdict.outcome === "approval";
         }
-        let approvalDecision = approvalGate({ tool: call.name, args, mode });
+        let approvalDecision = approvalGate({ tool: call.name, args, mode: expertExecution ? submittedMode : submittedMode === undefined ? undefined : await access.now() });
         // A read-only Expert (including a scheduled Expert) may reason and inspect, but a side
         // effect cannot inherit the workspace's broad native tool grants. Stop at Cognate's
         // durable approval continuation before dispatching any mutating native tool.
-        if (expertExecution && mode === "read-only" && ["edit", "bash", "run_code"].includes(call.name) && !approvalDecision.required) {
+        if (expertExecution && submittedMode === "read-only" && ["edit", "bash", "run_code"].includes(call.name) && !approvalDecision.required) {
           approvalDecision = { required: true, permission: "workspace-write", justification: "read-only Expert execution requires human approval before a side effect" };
         }
         if (taskApproval && !approvalDecision.required) {
@@ -924,7 +1116,7 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
           const childPrompt = String(args.prompt ?? "");
           const { runId: childRunId } = (await ctx.invoke("subagent.start", {
             agent: AGENT_CODING,
-            input: { sessionId: `${sessionId}:sub:${call.id}`, workspaceId, message: childPrompt },
+            input: { sessionId: `${sessionId}:sub:${call.id}`, workspaceId, message: childPrompt, ...(expertExecution ? {} : accessChoice !== undefined ? { accessChoice } : { mode: await access.now() }) },
             key: `${ctx.runId}:${call.id}`,
           } as unknown as Json)) as unknown as { readonly runId: string };
           await ctx.emit("subagent.spawned", { sessionId, toolCallId: call.id, description, prompt: childPrompt, childRunId });
@@ -953,26 +1145,46 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
           } else {
             // J-CHECKOUT-EXECUTION: tools receive the turn's effective root (the bound checkout
             // when one exists, else the workspace root) with the workspace's execution world.
-            resultText = await invokeTool(ctx, sessionId, { root: effectiveRoot, executionWorldId: workspace.executionWorldId }, call, readFiles, effectiveTaskId, expertExecution, effectToolCallId);
+            resultText = await runTool(call, effectToolCallId);
           }
         } else {
-          resultText = await invokeTool(ctx, sessionId, { root: effectiveRoot, executionWorldId: workspace.executionWorldId }, call, readFiles, effectiveTaskId, expertExecution, effectToolCallId);
+          resultText = await runTool(call, effectToolCallId);
         }
         messages.push({ role: "tool", content: resultText, toolCallId: call.id });
+        if (!expertExecution) {
+          const verdict = loopGuard(call.name, args, resultText);
+          if (verdict === "stop" || (verdict === "warn" && looping === "ok")) looping = verdict;
+        }
+        const touched = ["read", "edit", "grep", "glob"].includes(call.name) ? args.file_path ?? args.path : undefined;
+        if (host && typeof touched === "string" && !resultText.startsWith("Error:")) {
+          const found = await recorded(`nested-instructions:${toolCallPosition}`, () => host.nested({ root: effectiveRoot, executionWorldId: workspace.executionWorldId }, touched, [...loadedInstructions]));
+          if (found.length > 0) {
+            for (const file of found) loadedInstructions.add(file.path);
+            await ctx.emit("agent.instructions.loaded", { sessionId, files: found.map(({ path, digest, size, truncated }) => ({ path, digest, size, truncated })) } as unknown as Json);
+            followUps.push({ role: "user", content: renderInstructions(found) });
+          }
+        }
         if (caseId && ["edit", "bash", "run_code"].includes(call.name) && !resultText.startsWith("Error:")) changedThisStep = true;
       }
       // LiveVerify: one observation per consequential batch (the debounce), only inside a Case that
       // declared checks. Healthy runs add facts but no chat; the Case/frame update from the events.
-      if (caseId && changedThisStep) {
+      // Checks are commands, so none run once the person has chosen Read Only.
+      if (caseId && changedThisStep && (await mayRun())) {
         const observed = (await ctx.invoke("case.observe", { caseId, worldId: workspace.executionWorldId, root: effectiveRoot } as unknown as Json)) as unknown as { readonly facts?: readonly { readonly eventType: string; readonly payload: Json }[] };
         for (const fact of observed.facts ?? []) await ctx.emit(fact.eventType, fact.payload);
       }
+      // Added after every result of this step, so no call is separated from its result.
+      messages.push(...followUps);
+      if (looping === "stop") return pause("repeated-call");
+      if (looping === "warn") messages.push({ role: "user", content: LOOP_WARNING });
       if (step + 1 >= maxSteps) await consumeExpertInbox(`terminal-after-tools:${step}`, true);
     }
 
+    if (!expertExecution) return pause("step-budget");
     const text = "Reached the tool-call step limit for this turn.";
     await ctx.emit("message.completed", { sessionId, workspaceId, text });
     return { text };
+    });
   },
 });
 

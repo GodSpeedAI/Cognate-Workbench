@@ -15,13 +15,20 @@
 //   error / limit / exit-> turn.failed {code, message} and a failed run
 //
 // NOT provided for an external CLI (stated, not hidden): per-tool `authority.check`, containment of
-// the CLI's tool effects, protected-evidence blocking, and settlement as `agent.coding`.
+// the CLI's tool effects, protected-evidence blocking, and settlement as `agent.coding`. Under
+// SEA-Forge governance the CLI runs in a sandbox instead, and only its patch is decided and applied
+// (governedPatch.ts).
+import type { AccessChoice } from "../accessRecords.ts";
+import { withinTurn } from "../effectGate.ts";
+import { mayActUnder, sessionAccess } from "./accessGate.ts";
 import type { Json } from "@godspeedai/cognate-events";
 import { nowUses } from "../capabilities/sessionAgentGate.ts";
 import { InvocationFailedError, type AgentDefinition, type RunContext } from "@godspeedai/cognate-runtime-api";
 import type { AdvanceResult } from "./harness/sessions.ts";
 import type { HarnessEvent, ToolCategory } from "./harness/types.ts";
 import type { HarnessResolved } from "../capabilities/harness.ts";
+import { GOVERNED_POSTURE } from "../capabilities/harness.ts";
+import { settlePatch } from "./governedPatch.ts";
 
 export const AGENT_HARNESS = "agent.harness";
 const MAX_ADVANCES = 5000;
@@ -32,6 +39,16 @@ export interface AgentHarnessInput {
   readonly message: string;
   /** The agent the person wrote the message for; a start without it is not a person's turn. */
   readonly writtenFor?: string;
+  /** What the turn was submitted under, as `agent.coding` takes it. */
+  readonly mode?: string;
+  readonly accessChoice?: string;
+}
+
+export interface AgentHarnessDeps {
+  /** The session's access choices as they are now. Absent, no CLI is started or sent anything. */
+  readonly accessChoices?: (tenant: string, sessionId: string) => Promise<readonly AccessChoice[]>;
+  /** What a new session gets. */
+  readonly defaultAccess?: () => Promise<string>;
 }
 
 /** Native-looking args so the existing tool labels (`Reading files · path`) work. */
@@ -50,9 +67,13 @@ export function diffLines(diff: string): string[] {
   // A file header is `---`, `+++`, `@@` in a row. "-- x" changed to "++ y" looks the same without the `@@`.
   const lines = diff.split("\n");
   const headerAt = (i: number): boolean => Boolean(lines[i]?.startsWith("--- ") && lines[i + 1]?.startsWith("+++ ") && lines[i + 2]?.startsWith("@@"));
-  return lines
-    .filter((l, i) => !l.startsWith("@@") && !headerAt(i) && !headerAt(i - 1))
-    .map((l) => (/^[+\- ]/.test(l) ? l : ` ${l}`));
+  // With one file the header says nothing the card does not; with more, each part has to be named.
+  const several = new Set(lines.filter((_, i) => headerAt(i))).size > 1;
+  return lines.flatMap((l, i) => {
+    if (headerAt(i)) return several ? [` === ${l.slice(4)}`] : [];
+    if (l.startsWith("@@") || headerAt(i - 1)) return [];
+    return [/^[+\- ]/.test(l) ? l : ` ${l}`];
+  });
 }
 
 function nativeResult(category: ToolCategory | undefined, args: Record<string, unknown>, ev: Extract<HarnessEvent, { kind: "tool.completed" }>): Json {
@@ -66,13 +87,27 @@ function nativeResult(category: ToolCategory | undefined, args: Record<string, u
   return { summary: ev.result } as unknown as Json;
 }
 
-export const agentHarnessAgent: AgentDefinition = {
+export const createAgentHarness = (deps: AgentHarnessDeps = {}): AgentDefinition => ({
   id: AGENT_HARNESS,
   version: "1.0.0",
   async run(input, ctx: RunContext) {
-    const { sessionId, workspaceId, message, writtenFor } = input as unknown as AgentHarnessInput;
+    return withinTurn(async (decide) => {
+    const { sessionId, workspaceId, message, mode, accessChoice, writtenFor } = input as unknown as AgentHarnessInput;
+    const defaultAccess = accessChoice === undefined && mode === undefined ? deps.defaultAccess : undefined;
+    const access = sessionAccess({
+      choice: accessChoice,
+      mode,
+      fallback: defaultAccess ? ((await ctx.step("access-default", async () => (await defaultAccess()) as Json)) as string) : undefined,
+      chosen: async () => ((await ctx.invoke("session.access.chosen", { sessionId } as unknown as Json)) as unknown as { readonly choices: readonly AccessChoice[] }).choices,
+    });
+    // Fixes where the choices that bind this run start.
+    await access.now();
+    decide(mayActUnder(access, deps.accessChoices, ctx.tenant, sessionId));
     const binding = (await ctx.invoke("session.harness.resolve", { sessionId } as unknown as Json)) as unknown as HarnessResolved;
-    const fail = async (code: string, text: string): Promise<never> => {
+    // What Workbench has to tell the person about this turn; a turn that fails still says it.
+    let notices = "";
+    const fail = async (code: string, reason: string): Promise<never> => {
+      const text = notices ? `${reason}\n\n${notices.trim()}` : reason;
       await ctx.emit("turn.failed", { code, message: text } as unknown as Json);
       throw new Error(text);
     };
@@ -97,6 +132,7 @@ export const agentHarnessAgent: AgentDefinition = {
 
     const started = new Map<string, { category: ToolCategory | undefined; args: Record<string, unknown>; name: string }>();
     let text = "";
+    let patch: Extract<HarnessEvent, { kind: "patch" }> | undefined;
     const call = async (payload: Record<string, unknown>): Promise<AdvanceResult> => {
       try {
         return (await ctx.invoke("harness.turn.advance", payload as unknown as Json)) as unknown as AdvanceResult;
@@ -127,7 +163,9 @@ export const agentHarnessAgent: AgentDefinition = {
           }
           case "tool.completed": {
             const info = started.get(ev.id);
-            await ctx.emit("tool.call.completed", { sessionId, toolCallId: ev.id, tool: info?.category ?? ev.name, result: nativeResult(info?.category, info?.args ?? {}, ev) } as unknown as Json);
+            await ctx.emit("tool.call.completed", { sessionId, toolCallId: ev.id, tool: info?.category ?? ev.name, // An edit inside the sandbox changed only the copy: no diff, so it is not counted among the files
+            // changed. What reaches the files is reported by the change set.
+            result: binding.posture === GOVERNED_POSTURE && info?.category === "edit" ? { file_path: info.args.file_path ?? "", summary: ev.result } : nativeResult(info?.category, info?.args ?? {}, ev) } as unknown as Json);
             break;
           }
           case "tool.failed": {
@@ -145,6 +183,16 @@ export const agentHarnessAgent: AgentDefinition = {
             await ctx.emit("harness.context.reported", { sessionId, harnessId: binding.harnessId, used: ev.used, size: ev.size } as unknown as Json);
             break;
           case "status":
+            break;
+          case "notice":
+            notices += `${ev.text}\n\n`;
+            text += `${ev.text}\n\n`;
+            break;
+          case "patch":
+            patch = ev;
+            break;
+          case "patch.refused":
+            text += `\n\n${ev.reason}`;
             break;
         }
       }
@@ -178,12 +226,19 @@ export const agentHarnessAgent: AgentDefinition = {
         continue;
       }
       if (result.stop === "failed") {
+        // What the sandbox did before it stopped is still offered for a decision.
+        if (patch) {
+          text += await settlePatch(ctx, { sessionId, workspaceId, agent: binding.label ?? binding.harnessId }, patch);
+          await ctx.emit("message.completed", { sessionId, workspaceId, text } as unknown as Json);
+        }
         return fail(result.error?.code ?? "FAILED", result.error?.message ?? "The external CLI failed.");
       }
       // completed or cancelled: the run ends with what was streamed.
       break;
     }
+    if (patch) text += await settlePatch(ctx, { sessionId, workspaceId, agent: binding.label ?? binding.harnessId }, patch);
     await ctx.emit("message.completed", { sessionId, workspaceId, text } as unknown as Json);
     return { text };
+    });
   },
-};
+});

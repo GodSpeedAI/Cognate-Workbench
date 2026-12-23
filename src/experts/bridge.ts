@@ -220,8 +220,9 @@ export class ExpertCompletionBridge {
     for(const [invocationId,childRunId] of children){
       const child=await service.getRun(caller,{runId:childRunId});
       if(["completed","failed"].includes(child.status))continue;
-      // The parent's own stop, which goes first, may already have ended the child: it is recorded either way.
-      if(child.status!=="cancelled")await service.invoke(caller,{capability:"rlm.cancel",input:{invocationId,parentRunId:a.runId,reason:"Parent Assignment cancelled"},idempotencyKey:`rlm-parent-cancel:${invocationId}`});
+      // The parent's own stop, which goes first, may already have ended the child. It is still stopped through rlm.cancel
+      // and recorded; only one that finished on its own has nothing to stop.
+      await service.invoke(caller,{capability:"rlm.cancel",input:{invocationId,parentRunId:a.runId,reason:"Parent Assignment cancelled"},idempotencyKey:`rlm-parent-cancel:${invocationId}`});
       await this.experts.mutate(this.tenant,`rlm-cancel:${invocationId}`,{invocationId,childRunId},s=>{
         s.audit??=[];
         s.audit.push({id:`rlm-cancel:${invocationId}`,capability:"rlm.cancel",by:"system",actorKind:"system",runId:a.runId,causationId:null});

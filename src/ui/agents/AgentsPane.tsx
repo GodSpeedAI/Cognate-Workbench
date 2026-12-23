@@ -4,6 +4,7 @@ import { useState } from "react";
 import { BotIcon, CheckIcon, CopyIcon, ExternalLinkIcon, TerminalIcon } from "../icons.tsx";
 import { useToast } from "../shell/Toast.tsx";
 import { useHarnessList, type HarnessInfo } from "./useHarness.ts";
+import { RecoveryFolders } from "./RecoveryFolders.tsx";
 
 function CopyCommand({ command }: { readonly command: string }) {
   const toast = useToast();
@@ -47,7 +48,7 @@ function HarnessRow({ h }: { readonly h: HarnessInfo }) {
         <span className={`agent-pill ${h.verification === "verified" ? "is-verified" : "is-unverified"}`} title={h.verification === "verified" ? "Workbench's integration with this CLI has been exercised." : "Workbench's integration with this CLI follows its documented interface but has not been verified against a real install."}>
           {h.verification === "verified" ? "Verified" : "Unverified"}
         </span>
-        {h.version && <span className="agent-version">{h.version}</span>}
+        {h.version ? <span className="agent-version">{h.version}</span> : h.installed && h.governed && <span className="agent-version">version unknown</span>}
       </div>
       {h.installed ? (
         <dl className="agent-facts">
@@ -62,7 +63,7 @@ function HarnessRow({ h }: { readonly h: HarnessInfo }) {
           <dt>Protocol</dt>
           <dd>{protocolLabel(h.protocol)}</dd>
           <dt>Approvals</dt>
-          <dd>{h.supportsApprovals ? "Tool calls ask you in Workbench" : "Uses the CLI's own permission rules"}</dd>
+          <dd>{h.governed === "sandbox" ? "Works in a sandboxed copy; SEA-Forge decides its changes" : h.governed === "refused" ? "Off while SEA-Forge governance is on" : h.supportsApprovals ? "Tool calls ask you in Workbench" : "Uses the CLI's own permission rules"}</dd>
           <dt>Sign-in</dt>
           <dd>{h.signInHint}</dd>
         </dl>
@@ -121,6 +122,7 @@ export function AgentsPane() {
           <HarnessRow key={h.id} h={h} />
         ))}
       </ul>
+      <RecoveryFolders />
     </>
   );
 }
