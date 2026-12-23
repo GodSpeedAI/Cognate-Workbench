@@ -1588,6 +1588,15 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   // SEA-Forge#145 thread 20: held by reference so the boot sweep can run after the service is
   // published (component activation happens before `serviceRef.current` exists).
   const caseEscalateComponentRef = caseEscalateComponent({ getService, systemCaller: SYSTEM_CALLER, operatorCaller: LOCAL_OPERATOR, getAssignments: () => getRuntime().assignments, getExperts: () => experts, runner: gauntletRunner, ...(options.gauntletPollMs !== undefined ? { pollMs: options.gauntletPollMs } : {}), ...(options.gauntletTrackTimeoutMs !== undefined ? { trackTimeoutMs: options.gauntletTrackTimeoutMs } : {}) });
+  // Runs of an earlier process resume while this one is still booting. Their steps read through the service, so they
+  // wait for it: a step refused because Workbench was not up yet would fail the run for good.
+  const onceServing = <A extends { run(input: never, ctx: never): Promise<unknown> }>(agent: A): A => ({
+    ...agent,
+    async run(input: never, ctx: never) {
+      await awaitService((ctx as { signal?: AbortSignal }).signal);
+      return agent.run(input, ctx);
+    },
+  });
   const runtime: Runtime = await createRuntime({
     store,
     // SLP: producer authority over events. Every agent-origin append is decided by the policy above before it is
@@ -1623,7 +1632,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     outboxFor: observationOutboxFor,
     policy: buildPolicy(),
     actions: buildActionPolicy(),
-    agents: [agentConfigAgent, capabilityAwareCoding, agentHarnessAgent, agentCognitiveAgent, createAgentExpert(capabilityAwareCoding), (() => {
+    agents: [agentConfigAgent, onceServing(capabilityAwareCoding), onceServing(agentHarnessAgent), onceServing(agentCognitiveAgent), onceServing(createAgentExpert(capabilityAwareCoding)), (() => {
       const agent = createRlmAgent({ registry: rlmRegistry, getService, getStore: () => getRuntime().store, ...(rlmSpawnPort ? { spawnPort: rlmSpawnPort } : {}) });
       if (!rlmSpawnPort || !rlmGuard) return agent;
       // M9: the admitted child runs inside a context that carries ITS run id and the reach the OPERATOR declared for its provider
