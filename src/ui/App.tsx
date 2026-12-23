@@ -23,6 +23,7 @@ import { interruptedCapability, isModelGeneration } from "../capabilities/ambigu
 import { CognitiveFrame } from "./CognitiveFrame.tsx";
 import type { TurnRecord } from "../capabilities/sessionHistory.ts";
 import { ApprovalBar } from "./ApprovalBar.tsx";
+import { useAnswer, type SendAnswer } from "./useAnswer.ts";
 import { MessagesPane } from "./MessagesPane.tsx";
 import { desktopNotices, NOTICE_NOTES, setDesktopNotices, useNotices } from "./notices.ts";
 import { applyToolEvent, editsOf, runFailureMessage, settledSteps, type ToolEntry } from "../toolTimeline.ts";
@@ -1628,6 +1629,7 @@ interface TurnFailure {
   readonly message: string;
 }
 
+const NO_TURN: { readonly text: string; readonly status: "idle" | "streaming" | "completed" | "failed" | "cancelled"; readonly retries: readonly RetryInfo[]; readonly failure: TurnFailure | undefined } = { text: "", status: "idle", retries: [], failure: undefined };
 function useStreamingTurn(runId: string | undefined) {
   const client = useCognate();
   const [text, setText] = useState("");
@@ -1638,15 +1640,11 @@ function useStreamingTurn(runId: string | undefined) {
   const [retries, setRetries] = useState<readonly RetryInfo[]>([]);
   const [failure, setFailure] = useState<TurnFailure | undefined>(undefined);
   const attemptRef = useRef<number | undefined>(undefined);
+  const [of, setOf] = useState<string>(); // the run all of this is about
 
   useEffect(() => {
-    if (!runId) {
-      setText("");
-      setStatus("idle");
-      setRetries([]);
-      setFailure(undefined);
-      return;
-    }
+    if (!runId) return;
+    setOf(runId);
     setText("");
     setStatus("streaming");
     setRetries([]);
@@ -1696,7 +1694,9 @@ function useStreamingTurn(runId: string | undefined) {
     return unsubscribe;
   }, [client, runId]);
 
-  return { text, status, retries, failure };
+  // Never the last run's state under this one, not even for the render before the effect runs: what ends a turn reads
+  // this and the run's tool calls together, and would end it twice.
+  return runId !== undefined && of === runId ? { text, status, retries, failure } : NO_TURN;
 }
 
 /** Ticks once a second while `active`, purely to re-render "Deep diving for Ns" / "Retried model
@@ -1716,20 +1716,21 @@ function useElapsedSeconds(active: boolean, startedAtMs: number): number {
  *  time — matching the reference's single "current tool" indicator, e.g. `08-tool-running`). */
 const clockTime = (iso?: string): string => (iso ? new Date(iso) : new Date()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
+const NO_ENTRIES: readonly ToolEntry[] = [];
 function useToolTimeline(runId: string | undefined): readonly ToolEntry[] {
   const client = useCognate();
-  const [entries, setEntries] = useState<readonly ToolEntry[]>([]);
+  const [timeline, setTimeline] = useState<{ readonly runId: string; readonly entries: readonly ToolEntry[] }>();
 
   useEffect(() => {
-    setEntries([]);
     if (!runId) return;
     const byId = new Map<string, ToolEntry>();
-    const flush = () => setEntries([...byId.values()]);
+    const flush = () => setTimeline({ runId, entries: [...byId.values()] });
     const unsubscribe = client.subscribe({ runId }, (event) => { if (applyToolEvent(byId, event)) flush(); });
     return unsubscribe;
   }, [client, runId]);
 
-  return entries;
+  // Never the last run's entries under this one, not even for the render before the effect runs.
+  return timeline !== undefined && timeline.runId === runId ? timeline.entries : NO_ENTRIES;
 }
 
 /** The current/latest tool action's accessible label, matching the reference's single running-tool
@@ -1976,16 +1977,17 @@ function RightPanel({ row, onClose }: { readonly row: SubagentRowView; readonly 
  *  §6.3, `13b-plan-review-prompt`). The reference also auto-opens the plan in a right-sidebar tab;
  *  this tranche has no right sidebar (`docs/known-gaps.md` — "Open right sidebar" is already inert), so
  *  the full plan is shown inline via "View full plan" instead. */
-function PlanReviewCard({
+export function PlanReviewCard({
   heading,
   markdown,
-  onDecide,
+  send,
 }: {
   readonly heading: string;
   readonly markdown: string;
-  readonly onDecide: (approved: boolean) => void;
+  readonly send: SendAnswer | undefined;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const { decide, deciding, error, onKeyDown } = useAnswer(send);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     ref.current?.focus();
@@ -2002,17 +2004,7 @@ function PlanReviewCard({
       aria-label="Approve this plan and leave plan mode?"
       tabIndex={-1}
       ref={ref}
-      onKeyDown={(e) => {
-        // Same contract as ApprovalBar (DESIGN.md § Interaction conventions): both cards mean "the
-        // agent is blocked on your decision" and should feel identical from the keyboard.
-        if (e.key === "Enter") {
-          e.preventDefault();
-          onDecide(true);
-        } else if (e.key === "Escape") {
-          e.preventDefault();
-          onDecide(false);
-        }
-      }}
+      onKeyDown={onKeyDown}
     >
       <div className="plan-review-header">
         <span className="plan-review-dot" aria-hidden="true" />
@@ -2027,11 +2019,12 @@ function PlanReviewCard({
       ) : (
         firstLine && <p className="plan-review-preview">{firstLine}</p>
       )}
+      {error && <p role="alert">Your answer did not arrive: {error}</p>}
       <div className="plan-review-actions">
-        <button type="button" className="plan-review-btn plan-review-changes" onClick={() => onDecide(false)}>
+        <button type="button" className="plan-review-btn plan-review-changes" disabled={deciding} onClick={() => decide(false)}>
           Request changes
         </button>
-        <button type="button" className="plan-review-btn plan-review-approve" onClick={() => onDecide(true)}>
+        <button type="button" className="plan-review-btn plan-review-approve" disabled={deciding} onClick={() => decide(true)}>
           Approve
         </button>
       </div>
@@ -4857,16 +4850,9 @@ function AppShell() {
   const toolEntries = useToolTimeline(activeRunId);
   const { open: openContinuations, resolve: resolveContinuation } = useContinuations(activeRunId);
 
-  // The tool loop is sequential (one call in flight at a time), so at most one `tool-approval`
-  // continuation is ever open for a run — match it to the tool entry currently waiting.
-  const decideApproval = useCallback(
-    async (_toolCallId: string, approved: boolean) => {
-      const continuation = openContinuations.find((c) => c.type === "tool-approval");
-      if (!continuation) return;
-      await resolveContinuation(continuation.id, "resume", { approved });
-    },
-    [openContinuations, resolveContinuation],
-  );
+  // The card can be there a moment before the wait it answers: it answers only the wait that names its own tool call.
+  // Both are of the active run (`useToolTimeline`, `useContinuations`); an id is only unique within its run.
+  const answerTo = (wait: (typeof openContinuations)[number] | undefined): SendAnswer | undefined => wait && ((approved) => resolveContinuation(wait.id, "resume", { approved }));
   const pendingApproval = toolEntries.find((e) => e.approval?.status === "pending");
 
   // J-E-plan: the active session's plan state (`plans` projection) — used for the To-dos widget,
@@ -4905,13 +4891,6 @@ function AppShell() {
   const closeReview = useCallback(() => setOpenReview(undefined), []);
   const invokeChanges = useCallback((capability: string, input: unknown) => client.invoke(capability as never, input as never) as unknown as Promise<unknown>, [client]);
   const planReviewContinuation = openContinuations.find((c) => c.type === "plan-review");
-  const decidePlanReview = useCallback(
-    async (approved: boolean) => {
-      if (!planReviewContinuation) return;
-      await resolveContinuation(planReviewContinuation.id, "resume", { approved });
-    },
-    [planReviewContinuation, resolveContinuation],
-  );
   // An interrupted agent step (`run.invocation.reconcile`): the run waits, unrepeated, until the
   // operator records what actually happened. Only a direct operator call can resolve it.
   const ambiguousContinuation = openContinuations.find((c) => c.type === "ambiguous-invocation");
@@ -5522,6 +5501,7 @@ function AppShell() {
   const returnedRef = useRef(returnedMessages());
   /** Sessions with a turn asked for and no answer yet; what is written meanwhile waits behind it. */
   const startingRef = useRef(new Set<string>());
+  const [released, setReleased] = useState(0);
   const beginTurn = useCallback(
     async (outgoing: Outgoing, on?: Page<ReturnType<typeof composerText>>) => {
       const { text: message, writtenFor, steerId, version } = outgoing;
@@ -5634,6 +5614,9 @@ function AppShell() {
       // A turn is submitted under the session's recorded choice, named by id. Where nothing is recorded the
       // mode shown is sent instead; the server only ever narrows it by what it has recorded.
       let access: { readonly accessChoice: string } | { readonly mode: PermissionMode };
+      startingRef.current.add(sessionId); // before anything is awaited: the next message waits behind this one
+      // Given up without a run, whose end would have let the queue go on.
+      const unreserve = () => { startingRef.current.delete(sessionId); setReleased((n) => n + 1); };
       {
         const own = accessWrite.current[sessionId];
         if (own) {
@@ -5641,6 +5624,7 @@ function AppShell() {
             await own.done.catch(() => recordAccess(client, sessionId, own.mode));
           } catch (e) {
             console.error("recording the access choice failed", e);
+            unreserve();
             putBack(); // never run under an access they did not choose
             return false;
           }
@@ -5653,7 +5637,6 @@ function AppShell() {
       // One steer may be tried as a turn more than once: its record sees to it that it is given once. Each try has its own id.
       const messageId = steerId ? crypto.randomUUID() : outgoing.id;
       const turn = { sessionId, workspaceId: sendWorkspaceId, message: messageWithFocus(message), writtenFor, messageId, ...(steerId ? { steerId } : {}) };
-      startingRef.current.add(sessionId);
       sentTo.current.add(sessionId);
       if (usedAgents.current.get(sendWorkspaceId)?.sessionId !== sessionId) {
         const { permissionMode, model } = harnessBindings.get(sessionId) ?? {};
@@ -5673,7 +5656,7 @@ function AppShell() {
       } catch (e) {
         if (steerId && (e as { code?: string }).code === "already_exists") {
           // Another tab already sent it, worded for what that tab had in front of it. The words are on its record.
-          startingRef.current.delete(sessionId);
+          unreserve();
           setTranscript((prev) => prev.filter((m) => !rows.includes(m)));
           return true;
         }
@@ -5686,7 +5669,7 @@ function AppShell() {
           setAgentBindError(undefined);
         }
         if (found === null) {
-          startingRef.current.delete(sessionId);
+          unreserve();
           // No run, so nothing was sent: the row goes and the words go back to their session's box.
           setTranscript((prev) => prev.filter((m) => !rows.includes(m)));
           const why = capabilityErrorMessage(e);
@@ -5725,7 +5708,6 @@ function AppShell() {
   );
   // What was on its way when the page went: the server says whether it started a turn, and after "none" it never
   // will under that id. Then the words go back to their box. Until it answers, nothing passes them.
-  const [released, setReleased] = useState(0);
   const recovered = useRef(false);
   useEffect(() => {
     if (recovered.current) return;
@@ -5999,10 +5981,12 @@ function AppShell() {
   const textDraft = activeSessionId ? draftFor(activeSessionId) : page!.draft;
   // Bound at the time of sending, so a message that takes a moment to prepare keeps the same destination.
   // The composer passes more than the text, which `send` would take for the agent the message was written for.
-  // A conversation whose history is not known takes nothing: the words stay in the box.
+  // A conversation that could not be loaded takes nothing: the words stay in the box, under the error that says why.
   const held = (message: string) => textDraft.set([message, textDraft.get()].filter(Boolean).join("\n"));
-  const composerSend = textDraft.destination ? (message: string) => sendWhenOpen(textDraft, message, awaitedChoice) : unknownHistory ? held : sendNow;
-  const composerBusySubmit = textDraft.destination ? (message: string) => sendWhenOpen(textDraft, message, awaitedChoice) : unknownHistory ? held : busySubmit;
+  // While it is still loading, what is sent joins the queue, which waits for the conversation to be on screen.
+  const queueNow = (message: string) => void write(message, activeSessionId!).then((outgoing) => outgoing && park(outgoing));
+  const composerSend = textDraft.destination ? (message: string) => sendWhenOpen(textDraft, message, awaitedChoice) : unknownHistory ? (unknownHistory.failed === undefined ? queueNow : held) : sendNow;
+  const composerBusySubmit = textDraft.destination ? (message: string) => sendWhenOpen(textDraft, message, awaitedChoice) : unknownHistory ? (unknownHistory.failed === undefined ? queueNow : held) : busySubmit;
   const discussSource = (text: string) => {
     textDraft.set([textDraft.get(), text].filter(Boolean).join("\n"));
     setComposerFocusToken(n => n + 1);
@@ -7002,7 +6986,7 @@ function AppShell() {
             )}
             {(pendingApproval || governanceApproval || ambiguousContinuation || planReviewContinuation) && contextBar && <div className="context-bar-standalone">{contextBar}</div>}
             {pendingApproval ? (
-              <ApprovalBar entry={pendingApproval} onDecide={(approved) => decideApproval(pendingApproval.toolCallId, approved)} />
+              <ApprovalBar key={`${activeRunId} ${pendingApproval.toolCallId}`} entry={pendingApproval} send={answerTo(openContinuations.find((c) => c.type === "tool-approval" && (c.payload as { toolCallId?: string }).toolCallId === pendingApproval.toolCallId))} />
             ) : governanceApproval ? (
               <GovernanceApprovalCard
                 approvalId={governanceApproval.approvalId}
@@ -7024,9 +7008,10 @@ function AppShell() {
               />
             ) : planReviewContinuation ? (
               <PlanReviewCard
+                key={planReviewContinuation.id}
                 heading={String((planReviewContinuation.payload as { readonly heading?: string }).heading ?? "")}
                 markdown={String((planReviewContinuation.payload as { readonly markdown?: string }).markdown ?? "")}
-                onDecide={decidePlanReview}
+                send={answerTo(planReviewContinuation)}
               />
             ) : (
               conversationComposer

@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useAnswer, type SendAnswer } from "./useAnswer.ts";
 import { approvalNeedsDisclosure, summarizeApproval } from "../approvalSummary.ts";
 import type { ToolEntry } from "../toolTimeline.ts";
 import { SharedSurface } from "./SharedSurface.tsx";
@@ -24,17 +25,11 @@ export function describeApproval(entry: Pick<ToolEntry, "tool" | "args" | "appro
 }
 
 /** Docked where the composer sits. Enter allows once, Escape rejects. */
-export function ApprovalBar({ entry, onDecide }: { readonly entry: ToolEntry; readonly onDecide: (approved: boolean) => void }) {
+export function ApprovalBar({ entry, send }: { readonly entry: ToolEntry; readonly send: SendAnswer | undefined }) {
   const ref = useRef<HTMLDivElement>(null);
-  // Stays true until the bar unmounts, so a double activation cannot resolve one request twice.
-  const [deciding, setDeciding] = useState(false);
+  const { decide, deciding, error, onKeyDown } = useAnswer(send);
   const [expanded, setExpanded] = useState(false);
   useEffect(() => { ref.current?.focus(); }, []);
-  const decide = useCallback((approved: boolean) => {
-    if (deciding) return;
-    setDeciding(true);
-    onDecide(approved);
-  }, [deciding, onDecide]);
   const surface = entry.approval?.surface;
   const { question, subject, where, unknown } = describeApproval(entry);
   const why = text(entry.approval?.justification).trim();
@@ -47,13 +42,7 @@ export function ApprovalBar({ entry, onDecide }: { readonly entry: ToolEntry; re
       data-approval-panel
       tabIndex={-1}
       ref={ref}
-      onKeyDown={(e) => {
-        // A focused button handles its own Enter; the card must not answer for "Reject".
-        if (deciding || (e.key === "Enter" && e.target instanceof HTMLButtonElement)) return;
-        if (e.key !== "Enter" && e.key !== "Escape") return;
-        e.preventDefault();
-        decide(e.key === "Enter");
-      }}
+      onKeyDown={onKeyDown}
     >
       <div className="approval-header">
         <span className="approval-dot" aria-hidden="true" />
@@ -80,6 +69,7 @@ export function ApprovalBar({ entry, onDecide }: { readonly entry: ToolEntry; re
           </>
         )}
       </div>
+      {error && <p role="alert">Your answer did not arrive: {error}</p>}
       <div className="approval-actions">
         <button type="button" className="approval-btn approval-reject" disabled={deciding} onClick={() => decide(false)}>Reject</button>
         <button type="button" className="approval-btn approval-allow" disabled={deciding} onClick={() => decide(true)}>Allow once</button>

@@ -5,6 +5,7 @@ import { expect, test } from "bun:test";
 import { chromium, type Route } from "playwright-core";
 import { bootHarnessApp, makeFakeHost } from "./harness-helpers.ts";
 import { withTempHome } from "./helpers.ts";
+import { turnShown } from "./support/turn-shown.ts";
 
 test("agent change, failure and scrolling", async () => {
   const host = await makeFakeHost();
@@ -64,7 +65,7 @@ test("agent change, failure and scrolling", async () => {
       expect(box.y).toBeGreaterThan(0);
       expect(box.y + box.height).toBeLessThanOrEqual(420);
       await allow.click();
-      await page.getByText("Done.").first().waitFor({ timeout: 20_000 });
+      await turnShown(app, page, "Done.");
       await page.setViewportSize({ width: 1200, height: 640 });
 
       // Unsent words wait in their own session.

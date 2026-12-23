@@ -1151,7 +1151,7 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
           const approval = (await ctx.waitFor(`approve:${call.id}`, {
             type: "tool-approval",
             condition: { kind: "human_approval" },
-            payload: { tool: call.name, args: summarizeArgs(args), permission, justification, ...(preflight?.surface ? { surface: preflight.surface } : {}) } as unknown as Json,
+            payload: { toolCallId: call.id, tool: call.name, args: summarizeArgs(args), permission, justification, ...(preflight?.surface ? { surface: preflight.surface } : {}) } as unknown as Json,
           })) as unknown as { readonly approved: boolean };
           await ctx.emit("tool.approval.decided", { sessionId, toolCallId: call.id, approved: approval.approved });
           if (!approval.approved) {

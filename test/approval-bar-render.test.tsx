@@ -32,7 +32,7 @@ function entry(justification: string, surface?: unknown): ToolEntry {
 
 describe("ApprovalBar", () => {
   test("a command approval shows the exact command and where it runs", () => {
-    const html = renderToStaticMarkup(<ApprovalBar entry={{ toolCallId: "c", tool: "bash", args: { command: "rm -rf build", cwd: "/repo", harnessTool: "shell" }, status: "running", approval: { status: "pending", permission: "shell", justification: "" } }} onDecide={noop} />);
+    const html = renderToStaticMarkup(<ApprovalBar entry={{ toolCallId: "c", tool: "bash", args: { command: "rm -rf build", cwd: "/repo", harnessTool: "shell" }, status: "running", approval: { status: "pending", permission: "shell", justification: "" } }} send={undefined} />);
     expect(html).toContain("Run this command?");
     expect(html).toContain("rm -rf build");
     expect(html).toContain("/repo");
@@ -40,18 +40,18 @@ describe("ApprovalBar", () => {
   });
 
   test("an edit approval shows the file and the proposed change", () => {
-    const html = renderToStaticMarkup(<ApprovalBar entry={{ toolCallId: "c", tool: "edit", args: { file_path: "src/a.ts" }, status: "running", approval: { status: "pending", permission: "workspace-write", diffLines: ["-old", "+new"] } }} onDecide={noop} />);
+    const html = renderToStaticMarkup(<ApprovalBar entry={{ toolCallId: "c", tool: "edit", args: { file_path: "src/a.ts" }, status: "running", approval: { status: "pending", permission: "workspace-write", diffLines: ["-old", "+new"] } }} send={undefined} />);
     expect(html).toContain("src/a.ts");
     expect(html).toContain("+new");
   });
 
   test("an approval with no stated effect says so instead of looking routine", () => {
-    const html = renderToStaticMarkup(<ApprovalBar entry={{ toolCallId: "c", tool: "bash", args: { cwd: "/repo", harnessTool: "shell" }, status: "running", approval: { status: "pending", permission: "shell", justification: "" } }} onDecide={noop} />);
+    const html = renderToStaticMarkup(<ApprovalBar entry={{ toolCallId: "c", tool: "bash", args: { cwd: "/repo", harnessTool: "shell" }, status: "running", approval: { status: "pending", permission: "shell", justification: "" } }} send={undefined} />);
     expect(html).toContain("did not say what this call will do");
   });
 
   test("a short justification renders inline with no disclosure", () => {
-    const html = renderToStaticMarkup(<ApprovalBar entry={entry("write one file")} onDecide={noop} />);
+    const html = renderToStaticMarkup(<ApprovalBar entry={entry("write one file")} send={undefined} />);
     expect(html).toContain("write one file");
     expect(html).not.toContain("approval-disclosure");
     expect(html).not.toContain("Show full request");
@@ -59,7 +59,7 @@ describe("ApprovalBar", () => {
 
   test("TEETH: a long justification is summarised, with the full text behind a disclosure", () => {
     const long = "z".repeat(500);
-    const html = renderToStaticMarkup(<ApprovalBar entry={entry(long)} onDecide={noop} />);
+    const html = renderToStaticMarkup(<ApprovalBar entry={entry(long)} send={undefined} />);
     expect(html).toContain("Show full request");
     expect(html).toContain('aria-expanded="false"');
     // The *visible* summary is bounded and ellipsised...
@@ -78,14 +78,14 @@ describe("ApprovalBar", () => {
     const long = "y".repeat(500);
     // A surface stands in for rich diff content; `SurfaceView` decides what it paints. The assertion
     // that matters is the absence of the disclosure wrappers.
-    const html = renderToStaticMarkup(<ApprovalBar entry={entry(long, { kind: "diff" })} onDecide={noop} />);
+    const html = renderToStaticMarkup(<ApprovalBar entry={entry(long, { kind: "diff" })} send={undefined} />);
     expect(html).not.toContain("Show full request");
     expect(html).not.toContain("approval-disclosure");
     expect(html).not.toContain("approval-summary-line");
   });
 
   test("both decisions are present and enabled at rest", () => {
-    const html = renderToStaticMarkup(<ApprovalBar entry={entry("short")} onDecide={noop} />);
+    const html = renderToStaticMarkup(<ApprovalBar entry={entry("short")} send={undefined} />);
     expect(html).toContain("Allow once");
     expect(html).toContain("Reject");
     // At rest the guard has not engaged, so neither button may be disabled.
@@ -94,7 +94,7 @@ describe("ApprovalBar", () => {
   });
 
   test("the approval panel keeps its identifying hooks", () => {
-    const html = renderToStaticMarkup(<ApprovalBar entry={entry("short")} onDecide={noop} />);
+    const html = renderToStaticMarkup(<ApprovalBar entry={entry("short")} send={undefined} />);
     // E2E and parity tests locate this panel by these attributes; dropping them breaks them silently.
     expect(html).toContain("data-approval-panel");
     expect(html).toContain("surface-consequential");
@@ -104,7 +104,7 @@ describe("ApprovalBar", () => {
     // Boundary: a justification just over the limit must still produce a summary of at most the
     // limit plus the single ellipsis character.
     const justOver = "q".repeat(APPROVAL_SUMMARY_LIMIT + 1);
-    const html = renderToStaticMarkup(<ApprovalBar entry={entry(` ${justOver}`)} onDecide={noop} />);
+    const html = renderToStaticMarkup(<ApprovalBar entry={entry(` ${justOver}`)} send={undefined} />);
     const match = /<span class="approval-summary-line"[^>]*>([^<]*)</.exec(html);
     expect(match).not.toBeNull();
     expect((match?.[1] ?? "").length).toBeLessThanOrEqual(APPROVAL_SUMMARY_LIMIT + 1);

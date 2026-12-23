@@ -25,6 +25,8 @@ function controlledModel() {
     idleTimeout: 0,
     async fetch(request) {
       if (request.method !== "POST") return Response.json({ data: [{ id: "scripted" }] });
+      // A page of an earlier test can still be calling the port this server was given.
+      if (!new URL(request.url).pathname.endsWith("/chat/completions")) return new Response("not the model", { status: 404 });
       const messages = ((await request.json()) as { messages: Array<{ role: string; content: unknown }> }).messages;
       whole.push(JSON.stringify(messages));
       sent.push(JSON.stringify(messages.filter((m) => m.role === "user").at(-1)?.content));
@@ -307,6 +309,51 @@ test("a turn cannot be retried into another conversation that is still opening, 
     await retry.click();
     await until("the retry to go, in A", () => model.sentContaining("alpha turn") === before + 1);
     onlyInA(model, "alpha turn");
+  });
+}, 150_000);
+
+test("a message sent while the conversation is still loading goes once it is there, in order, also after a failed load", async () => {
+  await withApp({}, async ({ page, model, stall }) => {
+    await type(page, "bravo turn");
+    await page.getByText("Done.").first().waitFor();
+    await page.getByRole("button", { name: "New Session" }).first().click();
+    await page.getByText("Done.").first().waitFor({ state: "detached" });
+    await type(page, "charlie turn");
+    await page.getByText("Done.").first().waitFor();
+    const waiting = queuedRows(page);
+
+    const arrives = stall("session.history");
+    await conversation(page, "bravo turn").click();
+    await type(page, "early-one");
+    await type(page, "early-two");
+    await until("both to wait", async () => (await waiting.count()) === 2);
+    expect(await composerOf(page).inputValue()).toBe("");
+    expect(model.sentContaining("early-")).toBe(0);
+    await arrives("pass");
+    await until("both to be answered", async () => (await page.getByText("Done.").count()) >= 3 && model.sentContaining("early-two") >= 1);
+    expect(await waiting.count()).toBe(0);
+    expect(await page.locator(".messages").getByText("early-one", { exact: true }).count()).toBe(1);
+    expect(await page.locator(".messages").getByText("early-two", { exact: true }).count()).toBe(1);
+    // Each turn ended once on the page, one after the other.
+    await Bun.sleep(1000);
+    expect(await page.getByText("Done.").count()).toBe(3);
+
+    // It does not load: they stay in the queue, and go when it does.
+    const fails = stall("session.history");
+    await conversation(page, "charlie turn").click();
+    await type(page, "early-three");
+    await type(page, "early-four");
+    await until("both to wait", async () => (await waiting.count()) === 2);
+    await fails("fail");
+    await page.getByRole("button", { name: "Try again" }).waitFor();
+    expect(await waiting.count()).toBe(2);
+    expect(model.sentContaining("early-three") + model.sentContaining("early-four")).toBe(0);
+    await page.getByRole("button", { name: "Try again" }).click();
+    await until("both to be sent", async () => model.sentContaining("early-four") === 1);
+    expect(model.sentContaining("early-three")).toBe(1);
+    const said = (await page.locator(".message-user").allInnerTexts()).join();
+    expect(said.indexOf("early-three")).toBeGreaterThan(-1);
+    expect(said.indexOf("early-four")).toBeGreaterThan(said.indexOf("early-three"));
   });
 }, 150_000);
 
@@ -643,8 +690,10 @@ test("a fork from before a message has its words back in the box, goes on from t
     await until("the first answer", async () => (await page.getByText("Done.").count()) === 1);
     await type(page, "second turn");
     await until("the second answer", async () => (await page.getByText("Done.").count()) === 2);
-    await page.locator(".message-user", { hasText: "second turn" }).hover();
-    await page.getByRole("button", { name: "Fork from before this message" }).last().click();
+    // Its own button: it is there once the turn has ended, and until then the last one on the page is the first message's.
+    const second = page.locator(".message-user", { hasText: "second turn" });
+    await second.hover();
+    await second.getByRole("button", { name: "Fork from before this message" }).click();
     await until("the words", async () => (await composerOf(page).inputValue()) === "second turn");
     await until("one turn", async () => (await page.locator(".message-user").count()) === 1);
     await composerOf(page).fill("");
