@@ -42,6 +42,7 @@ function harness(t: TaskRecord) {
       for (const e of req.input.events) log.push({ type: e.type, payload: e.payload });
       return { runId: `r${log.length}` };
     },
+    getRun: async () => ({ status: "completed" }),
   };
   const handlers = new Map<string, (input: unknown, ctx: unknown) => Promise<any>>();
   workbenchComponent({ getService: () => service as never, systemCaller: USER as never, semanticRefs: {} }).activate({
