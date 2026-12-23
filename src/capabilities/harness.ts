@@ -95,6 +95,16 @@ export function harnessComponent(options: {
     return runs.some((r) => r.status === "running" || r.status === "waiting");
   };
 
+  /** The bindings follow the record. The next start reads them, so the change is over only once they show it. */
+  const shows = async (sessionId: string, harnessId: string | null): Promise<void> => {
+    for (const deadline = Date.now() + 10_000; ; await Bun.sleep(5)) {
+      const { rows } = await options.getService().readProjection(options.systemCaller, { name: "session-harness-bindings" });
+      const row = rows.find((r) => r.key === sessionId || r.key.endsWith(`/${sessionId}`))?.value as { readonly harnessId?: string | null } | null | undefined;
+      if ((row?.harnessId ?? null) === harnessId) return;
+      if (Date.now() > deadline) throw new Error("session.harness.bind: the change of agent is recorded but not shown yet. Look at the session's agent before you send.");
+    }
+  };
+
   const finished = async (runId: string): Promise<void> => {
     for (const deadline = Date.now() + 10_000; ; await Bun.sleep(5)) {
       const run = await options.getService().getRun(options.systemCaller, { runId });
@@ -170,6 +180,7 @@ export function harnessComponent(options: {
             });
             // In the record before this turn ends, so the next start reads it.
             await finished(runId);
+            await shows(input.sessionId, (payload.harnessId as string | null | undefined) ?? null);
           };
           if (input.harnessId === null || input.harnessId === undefined) {
             await record({ harnessId: null });
