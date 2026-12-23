@@ -148,6 +148,7 @@ import { CUTOVER_EVENT, PAUSED_EVENT, createWorkspaceFence, writerEventEstablish
 import { workbenchComponent, WORKBENCH_CAPABILITY_IDS } from "./capabilities/workbench.ts";
 import { workbenchProjection } from "./projections/workbench.ts";
 import { ProviderRegistry } from "./components/providerRegistry.ts";
+import { isProviderKeyName, readProviderKey } from "./components/providerKey.ts";
 import { modelConfigProjection } from "./projections/modelConfig.ts";
 import { cognitiveProjection } from "./projections/cognitive.ts";
 import { workspacesProjection } from "./projections/workspaces.ts";
@@ -1345,7 +1346,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     ? profileAuthority
       ? { ...(({ authorize: _ignored, prepareEgress: _ignoredEgress, ...rest }) => rest)(options.rlmContainedPort as ContainedStdioPortConfig),
           authorize: profileAuthorize({ authority: profileAuthority.authority, worldRef: profileAuthority.worldRef, actor: SYSTEM_CALLER.actor, tenant: SYSTEM_CALLER.tenant, record: (a) => { profileAuthorizations.push(a); if (profileAuthorizations.length > 256) profileAuthorizations.shift(); } }),
-          prepareEgress: (policy, admission, run) => prepareHostEgress({ policy, admission, runId: run.runId, active: () => run.active, signal: run.signal, service: getService(), caller: SYSTEM_CALLER, credential: providerId => secrets.get(`model-provider:${providerId}`) }),
+          prepareEgress: (policy, admission, run) => prepareHostEgress({ policy, admission, runId: run.runId, active: () => run.active, signal: run.signal, service: getService(), caller: SYSTEM_CALLER, credential: route => readProviderKey(secrets, route) }),
         }
       : (() => { throw new Error("rlmContainedPort needs SEA-Forge governance (COGNATE_GOVERNANCE=sea-forge) or an rlmProfileAuthority: a contained spawn is never launched without an authority decision"); })()
     : undefined;
@@ -1554,7 +1555,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       await capabilityRuntimeRecorder.commitBatch(`decisions:${String(event.payload.capability ?? "runtime")}`, [event]);
     },
     registry: () => executionWorlds,
-    resolveSecret: (key) => secrets.get(key),
+    resolveSecret: async (key) => isProviderKeyName(key) ? undefined : secrets.get(key),
     slots: {
       acquire: (worldId) => acquireLongLeaseSlot(governedService, SYSTEM_CALLER, { worldId }),
       release: (slotId, wallMs) => releaseLongLeaseSlot(governedService, SYSTEM_CALLER, slotId, "completed", wallMs),
@@ -1587,6 +1588,15 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   // SEA-Forge#145 thread 20: held by reference so the boot sweep can run after the service is
   // published (component activation happens before `serviceRef.current` exists).
   const caseEscalateComponentRef = caseEscalateComponent({ getService, systemCaller: SYSTEM_CALLER, operatorCaller: LOCAL_OPERATOR, getAssignments: () => getRuntime().assignments, getExperts: () => experts, runner: gauntletRunner, ...(options.gauntletPollMs !== undefined ? { pollMs: options.gauntletPollMs } : {}), ...(options.gauntletTrackTimeoutMs !== undefined ? { trackTimeoutMs: options.gauntletTrackTimeoutMs } : {}) });
+  // Runs of an earlier process resume while this one is still booting. Their steps read through the service, so they
+  // wait for it: a step refused because Workbench was not up yet would fail the run for good.
+  const onceServing = <A extends { run(input: never, ctx: never): Promise<unknown> }>(agent: A): A => ({
+    ...agent,
+    async run(input: never, ctx: never) {
+      await awaitService((ctx as { signal?: AbortSignal }).signal);
+      return agent.run(input, ctx);
+    },
+  });
   const runtime: Runtime = await createRuntime({
     store,
     // SLP: producer authority over events. Every agent-origin append is decided by the policy above before it is
@@ -1622,7 +1632,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     outboxFor: observationOutboxFor,
     policy: buildPolicy(),
     actions: buildActionPolicy(),
-    agents: [agentConfigAgent, capabilityAwareCoding, agentHarnessAgent, agentCognitiveAgent, createAgentExpert(capabilityAwareCoding), (() => {
+    agents: [agentConfigAgent, onceServing(capabilityAwareCoding), onceServing(agentHarnessAgent), onceServing(agentCognitiveAgent), onceServing(createAgentExpert(capabilityAwareCoding)), (() => {
       const agent = createRlmAgent({ registry: rlmRegistry, getService, getStore: () => getRuntime().store, ...(rlmSpawnPort ? { spawnPort: rlmSpawnPort } : {}) });
       if (!rlmSpawnPort || !rlmGuard) return agent;
       // M9: the admitted child runs inside a context that carries ITS run id and the reach the OPERATOR declared for its provider
