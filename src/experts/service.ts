@@ -19,9 +19,10 @@ import { ServiceError } from "@godspeedai/cognate-runtime-api";
 import { assertTeamInvariant, fingerprint, integer, json, mutateExperts, readExperts, readExpertsScope, readExpertRoot, restoreExperts, seedExperts, text, tools } from "./state.ts";
 import { stopAssignmentRun, stopAssignmentRuns } from "./stopRun.ts";
 import { readExpertRecords } from "./persistence.ts";
+import { addressOf } from "../components/providerKey.ts";
+import { readStoredRoutes } from "../capabilities/providerSwitch.ts";
 import { currentTraceparent } from "../workbench/requestTrace.ts";
 import { readApprovedCriterionView } from "../workbench/criterion.ts";
-import { routeOf } from "../assignments/frozenRoute.ts";
 
 type Command = Record<string, unknown>;
 function record(raw: unknown): Command {
@@ -65,14 +66,20 @@ const seenBy = (m: ExpertState["messages"][string], expertId: string): boolean =
   !["cancelled","superseded"].includes(m.inboxStatus ?? "") && (m.visibility!=="addressed" || m.recipientId===expertId || m.sender.id===expertId);
 const asModelMessage = (m: ExpertState["messages"][string]): ModelMessage =>
   ({role:m.sender.kind === "human" ? "user" : "assistant",content:`[${m.sender.id} → ${m.recipientId}] ${m.text}`});
+function authKind(value: unknown): NonNullable<ModelConfig["auth"]> {
+  if (value !== "bearer" && value !== "none" && value !== "api-key") throw new Error("Unsupported model auth kind");
+  return value;
+}
 function route(raw: unknown): ModelConfig | null {
   if (raw === null || raw === undefined) return null;
   const r = record(raw);
-  if (Object.keys(r).some(k => !["providerId","model","baseURL","protocol"].includes(k))) throw new Error("Model routes contain configuration only; store credentials through provider settings");
+  if (Object.keys(r).some(k => !["providerId","model","baseURL","protocol","auth","apiVersion"].includes(k))) throw new Error("Model routes contain configuration only; store credentials through provider settings");
   const url = new URL(text(r.baseURL,"baseURL",2000));
   if (!["http:","https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error("Use an HTTP model URL without embedded credentials or query parameters");
   if (!["openai-compatible","openai-completions","openai-responses","anthropic-messages"].includes(String(r.protocol))) throw new Error("Unsupported model protocol");
-  return routeOf({providerId:text(r.providerId,"providerId",200),model:text(r.model,"model",300),baseURL:url.toString().replace(/\/$/,""),protocol:r.protocol})!;
+  if (r.auth === "api-key" && !(["openai-compatible","openai-completions"].includes(String(r.protocol)) && r.apiVersion)) throw new Error("This provider signs in with an Azure API key, which needs the chat completions protocol and an API version");
+  return {providerId:text(r.providerId,"providerId",200),model:text(r.model,"model",300),baseURL:url.toString().replace(/\/$/,""),protocol:r.protocol as ModelConfig["protocol"],
+    ...(r.auth === undefined ? {} : {auth:authKind(r.auth)}),...(r.apiVersion === undefined ? {} : {apiVersion:text(r.apiVersion,"apiVersion",100)})};
 }
 /** J-HANDOFF-case-context: the published `CaseContext` shape, validated at the mutation boundary with
  * the vendored `caseContextIssues` so a malformed context is refused before any state is written. */
@@ -205,12 +212,17 @@ export class ExpertsService {
     if (fingerprint(a.execution.route) !== fingerprint(requested)) throw new Error("Model route differs from the Assignment snapshot");
     return a.execution.budget;
   }
+  /** An Expert's own route names a provider and address; how that provider signs in comes from Settings. */
+  private async withSavedAuth(tenant: string, named: ModelConfig): Promise<ModelConfig> {
+    const saved = (await readStoredRoutes(this.service,this.caller(tenant))).find(r => r.providerId === named.providerId && addressOf(r.baseURL) === addressOf(named.baseURL));
+    return saved ? route({providerId:named.providerId,model:named.model,baseURL:named.baseURL,protocol:named.protocol,auth:saved.auth,apiVersion:saved.apiVersion})! : named;
+  }
   async defaultRoute(tenant: string): Promise<ModelConfig> {
     const rows = (await this.service.readProjection(this.caller(tenant),{name:"model-config"})).rows;
     const config = rows.find(r => r.key === "current" || r.key.endsWith("/current"))?.value;
     if (!config) throw new Error("Configure a model in Settings or select a model route for this Expert");
     const r = config as unknown as ModelConfig;
-    return route({providerId:r.providerId,model:r.model,baseURL:r.baseURL,protocol:r.protocol})!;
+    return route({providerId:r.providerId,model:r.model,baseURL:r.baseURL,protocol:r.protocol,auth:r.auth,apiVersion:r.apiVersion})!;
   }
   context(state: ExpertState, e: Expert, conversation: Conversation, reviewing?: Assignment): ModelMessage[] {
     // A review step starts without the reviewed author's memory, so the reviewer does not inherit the author's blind spots.
@@ -477,7 +489,8 @@ export class ExpertsService {
     if (["expert.converse","team.converse","team.delegate"].includes(capability)) {
       const state = (await readExpertsScope(this.service,this.caller(ctx.tenant),["experts","teams"])).state as ExpertState;
       const eId = capability === "team.converse" ? team(state,input.teamId,true).members.find(m => m.role === "orchestrator")!.expertId : input.expertId;
-      selectedRoute = expert(state,eId).definition.route ?? await this.defaultRoute(ctx.tenant);
+      const named = expert(state,eId).definition.route;
+      selectedRoute = named ? await this.withSavedAuth(ctx.tenant,named) : await this.defaultRoute(ctx.tenant);
     }
     if(capability==="team.handoff" && invoking){
       const artifacts=strings(input.artifacts,"artifacts",false);const evidence=strings(input.evidence,"evidence",false);

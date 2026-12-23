@@ -13,7 +13,9 @@ import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import type { ModelAuthKind, ModelConfig, ModelWireProtocol, ProviderRegistry } from "../components/providerRegistry.ts";
 import type { SecretStore } from "../secrets.ts";
-import { recordProviderFact } from "./providerSwitch.ts";
+import { addressOf, changeProviders, keyIsElsewhere, readProviderKey, writeProviderKey } from "../components/providerKey.ts";
+import { isKeylessRoute } from "../components/providerRegistry.ts";
+import { useProvider } from "./providerSwitch.ts";
 import { requireOperator } from "../workbench/operatorGuard.ts";
 import { AGENT_CONFIG } from "../agents/agentConfig.ts";
 import { randomUUID } from "node:crypto";
@@ -59,6 +61,10 @@ export function modelConfigureComponent(options: {
         });
         const input = rawInput as ModelConfigureInput;
         if (!input.providerId || !input.baseURL || !input.model) throw new Error("model.configure: providerId, baseURL, and model are required");
+        const address = addressOf(input.baseURL);
+        if (!address) throw new Error("model.configure: baseURL must be an HTTP address");
+        const { username, password } = new URL(input.baseURL.trim());
+        if (username || password) throw new Error("model.configure: leave the name and password out of the base URL and enter the key in its own field");
         if (!["openai-compatible","openai-completions","openai-responses","anthropic-messages"].includes(input.protocol)) throw new Error("model.configure: unsupported wire protocol");
         if (input.auth !== undefined && !["bearer", "none", "api-key"].includes(input.auth)) throw new Error("model.configure: unsupported auth kind");
         if (input.auth === "api-key") {
@@ -73,29 +79,24 @@ export function modelConfigureComponent(options: {
           ...(input.auth === "api-key" ? { apiVersion: input.apiVersion!.trim() } : {}),
           ...(typeof input.displayName === "string" && input.displayName.trim() ? { displayName: input.displayName.trim().slice(0, 120) } : {}),
         };
-        const secretName = `model-provider:${input.providerId}`;
-        const typed = typeof input.apiKey === "string" && input.apiKey.trim().length > 0;
-        // Never clear: a blank key leaves whatever is stored. A previous value is remembered so a
-        // failed hot-swap can restore it (the new key must not survive a configure that failed).
-        const previousKey = typed ? await options.secrets.get(secretName) : undefined;
-        if (typed) await options.secrets.put(secretName, input.apiKey!);
-        try {
-          await options.registry.swap(config, options.secrets);
-        } catch (error) {
-          if (typed) {
-            if (previousKey === undefined) await options.secrets.delete(secretName).catch(() => {});
-            else await options.secrets.put(secretName, previousKey).catch(() => {});
+        return changeProviders(async () => {
+          const typed = typeof input.apiKey === "string" && input.apiKey.trim().length > 0;
+          // A blank key leaves what is stored. The key this address had is remembered, so that a failed
+          // configure can restore it (neither the new key nor the new provider survives a configure that failed).
+          const previousKey = await readProviderKey(options.secrets, config);
+          if (typed) await writeProviderKey(options.secrets, config, input.apiKey!);
+          else if (!previousKey && !isKeylessRoute(config)) {
+            const elsewhere = await keyIsElsewhere(options.secrets, config);
+            if (elsewhere) throw new Error(`model.configure: ${elsewhere}`);
           }
-          throw error;
-        }
-        const service = options.getService();
-        const configured: Record<string, unknown> = { kind: "model.configured", providerId: config.providerId, baseURL: config.baseURL, protocol: config.protocol, model: config.model };
-        if (prices) configured.prices = prices;
-        if (config.auth) configured.auth = config.auth;
-        if (config.apiVersion) configured.apiVersion = config.apiVersion;
-        if (config.displayName) configured.displayName = config.displayName;
-        await recordProviderFact(service, options.systemCaller, configured);
-        return { ok: true, providerId: config.providerId };
+          try {
+            await useProvider(options, config);
+          } catch (error) {
+            if (typed) await writeProviderKey(options.secrets, config, previousKey).catch(() => {});
+            throw error;
+          }
+          return { ok: true, providerId: config.providerId };
+        });
       });
     },
   };

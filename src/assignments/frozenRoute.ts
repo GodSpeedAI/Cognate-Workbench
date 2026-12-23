@@ -3,6 +3,8 @@ import type { ModelConfig } from "../components/providerRegistry.ts";
 
 export type FrozenRoute = {
   readonly providerId: string; readonly baseURL: string; readonly model: string; readonly protocol: ModelConfig["protocol"];
+  /** How the provider is signed in to, as it was frozen: without it an Azure route would be asked with the wrong header. */
+  readonly auth?: ModelConfig["auth"]; readonly apiVersion?: string;
   /** The prices in force when the route was frozen: spend under it is reserved at these. */
   readonly prices?: { readonly inputUsdPerMillion: number; readonly outputUsdPerMillion: number };
 };
@@ -12,7 +14,7 @@ export const routeOf = (value: unknown): FrozenRoute | undefined => {
   if (typeof r?.providerId !== "string" || typeof r.baseURL !== "string" || typeof r.model !== "string" || typeof r.protocol !== "string") return undefined;
   const prices = typeof r.prices?.inputUsdPerMillion === "number" && typeof r.prices.outputUsdPerMillion === "number"
     ? { inputUsdPerMillion: r.prices.inputUsdPerMillion, outputUsdPerMillion: r.prices.outputUsdPerMillion } : undefined;
-  return { providerId: r.providerId, baseURL: r.baseURL, model: r.model, protocol: r.protocol, ...(prices ? { prices } : {}) };
+  return { providerId: r.providerId, baseURL: r.baseURL, model: r.model, protocol: r.protocol, ...(r.auth ? { auth: r.auth } : {}), ...(typeof r.apiVersion === "string" ? { apiVersion: r.apiVersion } : {}), ...(prices ? { prices } : {}) };
 };
 
 /**
