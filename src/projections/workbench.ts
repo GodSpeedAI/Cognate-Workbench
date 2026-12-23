@@ -12,7 +12,7 @@ export const workbenchProjection: Projection = {
   apply(event, state) {
     if (!event.eventType.startsWith("workbench.") && !event.eventType.startsWith("authority.") && !event.eventType.startsWith("capability.")) return [];
     const prefix = `${event.tenant}/`;
-    return reduceWorkbench(event.eventType, event.payload, event.recordedAt, event.eventId, (key) => state.get(`${prefix}${key}`)).map((w) => ({
+    return reduceWorkbench(event.eventType, event.payload, event.recordedAt, event.eventId, (key) => state.get(`${prefix}${key}`), event.position).map((w) => ({
       key: `${prefix}${w.key}`,
       value: w.value,
     }));

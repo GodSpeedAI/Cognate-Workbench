@@ -176,12 +176,11 @@ export function workbenchComponent(options: {
     requireOperator(ctx, what, (event) => record([event as unknown as RecordedEvent]));
   // #218 (R6): one in-process lock serialises review decides — with `recordAndWait` below, a
   // concurrent duplicate (same decisionId) observes the first decision's folded disposition
-  // and returns it instead of recording a second one. What a decision rests on (the contract, the
-  // approved criterion, a human close) is recorded under the same lock, so it cannot change midway.
-  let reviewChain: Promise<void> = Promise.resolve();
-  const withReviewLock = async <T>(fn: () => Promise<T>): Promise<T> => {
-    const run = reviewChain.then(fn);
-    reviewChain = run.then(
+  // and returns it instead of recording a second one.
+  let decideChain: Promise<void> = Promise.resolve();
+  const withDecideLock = async <T>(fn: () => Promise<T>): Promise<T> => {
+    const run = decideChain.then(fn);
+    decideChain = run.then(
       () => undefined,
       () => undefined,
     );
@@ -191,20 +190,19 @@ export function workbenchComponent(options: {
     readOne<TaskOutcomeRow>(`outcome/task/${taskId}`, "task-outcomes");
   // The views run behind the event log. A review is decided on them only once they include everything
   // recorded before the decision came in: an older row can still show a superseded approval as settled, or
-  // a criterion the person just closed as open.
-  const viewsCaughtUp = async (names: readonly string[], deadline: number): Promise<boolean> => {
+  // a criterion the person just closed as open. Returns the position they have reached.
+  const reviewViewsCaughtUp = async (deadline: number): Promise<number> => {
     const service = options.getService();
     const head = await service.headPosition(options.systemCaller);
-    for (const name of names) {
-      for (;;) {
-        const { checkpoint } = await service.readProjection(options.systemCaller, { name });
-        if ((checkpoint?.position ?? 0) >= head) break;
-        // A view that stopped on an error does not catch up by waiting.
-        if (checkpoint?.status === "error" || Date.now() >= deadline) return false;
-        await new Promise((resolve) => setTimeout(resolve, 15));
+    for (;;) {
+      const views = await Promise.all(["workbench", "task-outcomes"].map(async (name) => (await service.readProjection(options.systemCaller, { name })).checkpoint));
+      if (views.every((view) => (view?.position ?? 0) >= head)) return head;
+      // A view that stopped on an error does not catch up by waiting.
+      if (views.some((view) => view?.status === "error") || Date.now() >= deadline) {
+        throw new Error("task.review.decide: Workbench is still catching up with what was just recorded. Try again in a moment.");
       }
+      await new Promise((resolve) => setTimeout(resolve, 15));
     }
-    return true;
   };
   const getTask = async (taskId: string): Promise<ScopedTaskRecord> => {
     const task = await readOne<ScopedTaskRecord>(`task/${taskId}`);
@@ -361,7 +359,7 @@ export function workbenchComponent(options: {
         // The workspace binding is fixed at creation (workspace existence is not task scope).
         const ctxPatch = patch.context as TaskContract["context"] | undefined;
         if (ctxPatch) patch.context = { ...ctxPatch, workspaceId: task.workspaceId };
-        await withReviewLock(() => recordAndWait([{ type: "workbench.task.contract.updated", payload: { taskId: task.id, contract: patch } as unknown as Json }]));
+        await record([{ type: "workbench.task.contract.updated", payload: { taskId: task.id, contract: patch } as unknown as Json }]);
         const merged = { ...task.contract, ...patch } as Partial<TaskContract>;
         return { taskId: task.id, missing: contractMissing(merged) };
       });
@@ -427,7 +425,7 @@ export function workbenchComponent(options: {
             { id: ctx.actor.id, kind: ctx.actor.kind, ...(ctx.runId ? { runId: ctx.runId } : {}) },
           );
           const view = toApprovedCriterionView(approved);
-          await withReviewLock(() => recordAndWait([{ type: "workbench.task.criterion.approved", payload: { taskId: task.id, ...view } as unknown as Json }]));
+          await record([{ type: "workbench.task.criterion.approved", payload: { taskId: task.id, ...view } as unknown as Json }]);
           return view;
         },
       );
@@ -499,7 +497,7 @@ export function workbenchComponent(options: {
           criterionId: criterion.id,
           source: `user:${ctx.actor.id}`,
         };
-        await withReviewLock(() => recordAndWait([{ type: "workbench.evidence.recorded", payload: { entry } as unknown as Json }]));
+        await recordAndWait([{ type: "workbench.evidence.recorded", payload: { entry } as unknown as Json }]);
         return { taskId: task.id, criterionId: criterion.id, humanClosed: true };
       });
 
@@ -539,10 +537,9 @@ export function workbenchComponent(options: {
           await requireUser(ctx, "task.review.decide");
           // Counted from here, so that decisions queued behind a view that is stuck do not each wait in turn.
           const deadline = Date.now() + 5000;
-          return withReviewLock(async () => {
-            if (!(await viewsCaughtUp(["workbench", "task-outcomes"], deadline))) {
-              throw new Error("task.review.decide: Workbench is still catching up with what was just recorded, so nothing was decided. Try again in a moment.");
-            }
+          return withDecideLock(async () => {
+            // An acceptance only counts if nothing it rests on was recorded after this position (REVIEW_BASIS_EVENTS).
+            const basis = await reviewViewsCaughtUp(deadline);
             const task = await getTask(input.taskId);
             if (input.decision !== "accept" && input.decision !== "rework") throw new Error("task.review.decide: decision must be accept or rework");
             const accept = input.decision === "accept";
@@ -594,6 +591,7 @@ export function workbenchComponent(options: {
                   taskId: task.id,
                   decisionId,
                   decision: "accept",
+                  basis,
                   ...(input.note ? { note: input.note } : {}),
                   ...(approved ? { materialUnderTest: approved.materialUnderTest } : {}),
                   ...(measuredMaterial ? { measuredMaterial } : {}),
@@ -602,6 +600,10 @@ export function workbenchComponent(options: {
                 } as unknown as Json,
               },
             ]);
+            await reviewViewsCaughtUp(Date.now() + 5000);
+            if (!(await getTask(task.id)).reviewDispositions?.some((d) => d.decisionId === decisionId)) {
+              throw new Error("task.review.decide: the contract, the approved criterion or a result changed while this was being decided, so the task is not accepted. Look at it again.");
+            }
             return { taskId: task.id, status: "ACCEPTED", decisionId, ...(override ? { override: true } : {}) };
           });
         },
