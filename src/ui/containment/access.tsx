@@ -27,12 +27,16 @@ export function useContainmentInspection(invoke: Invoke, connection = 0): { read
   const [asked, setAsked] = useState(0);
   useEffect(() => {
     let active = true;
+    let again: ReturnType<typeof setTimeout> | undefined;
     void invoke("execution.containment.inspect", {}).then((result) => {
       if (active) setAnswer({ connection, inspection: result as ContainmentInspection });
     }).catch((err: unknown) => {
-      if (active) setAnswer({ connection, error: err instanceof Error ? err.message : String(err) });
+      if (!active) return;
+      setAnswer({ connection, error: err instanceof Error ? err.message : String(err) });
+      // Messages are held until this is known, so one lost answer must not hold them for good.
+      again = setTimeout(() => setAsked((n) => n + 1), 2000);
     });
-    return () => { active = false; };
+    return () => { active = false; clearTimeout(again); };
   }, [invoke, asked, connection]);
   const current = answer.connection === connection ? answer : undefined;
   return { inspection: current?.inspection, error: current?.error, refresh: useCallback(() => setAsked((n) => n + 1), []) };
