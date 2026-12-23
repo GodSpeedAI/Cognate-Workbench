@@ -47,6 +47,8 @@ async function readStatuses(client: { invoke: Invoke }, handoffs: readonly Hando
   return ((await client.invoke("case.handoff.status", { handoffs } as never)) as { handoffs: HandoffStatus[] }).handoffs;
 }
 
+const ENDED: ReadonlySet<HandoffState> = new Set(["answered", "failed", "cancelled"]);
+
 /** Steps an expert was given. A step given to a session is already in the session list, under its own name. */
 export function HandoffList({ onOpen }: { readonly onOpen: (conversationId: string) => void }) {
   const client = useCognate();
@@ -76,19 +78,25 @@ export function HandoffList({ onOpen }: { readonly onOpen: (conversationId: stri
     return () => { live = false; };
   }, [client, seen]);
   if (steps.length === 0) return null;
+  // What has ended needs nothing here: it folds away, so the sessions below stay in view.
+  const ended = steps.filter((step) => ENDED.has(states[step.id]!));
+  const list = (some: typeof steps) => (
+    <ul>
+      {some.map((step) => (
+        <li key={step.id}>
+          <button type="button" onClick={() => onOpen(step.conversationId)}>
+            <span className="handoff-list-title">{step.origin.stepTitle}</span>
+            <span className="handoff-list-state">{states[step.id] ? HANDOFF_STATE_WORDS[states[step.id]!] : ""}</span>
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
   return (
     <section className="handoff-list" aria-label="Steps from Horizon">
       <h2>Steps from Horizon</h2>
-      <ul>
-        {steps.map((step) => (
-          <li key={step.id}>
-            <button type="button" onClick={() => onOpen(step.conversationId)}>
-              <span className="handoff-list-title">{step.origin.stepTitle}</span>
-              <span className="handoff-list-state">{states[step.id] ? HANDOFF_STATE_WORDS[states[step.id]!] : ""}</span>
-            </button>
-          </li>
-        ))}
-      </ul>
+      {ended.length < steps.length && list(steps.filter((step) => !ended.includes(step)))}
+      {ended.length > 0 && <details><summary>{ended.length} ended</summary>{list(ended)}</details>}
     </section>
   );
 }

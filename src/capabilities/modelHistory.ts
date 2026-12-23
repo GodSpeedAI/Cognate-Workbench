@@ -5,6 +5,7 @@ import type { Caller, RunView, RuntimeService } from "@godspeedai/cognate-runtim
 import type { Json, StoredEvent } from "@godspeedai/cognate-events";
 import type { ContextMessage } from "../agents/contextCompaction.ts";
 import { formatToolResult } from "../agents/toolResults.ts";
+import { sessionRuns } from "./sessionRuns.ts";
 import type { SubagentRow } from "../projections/subagents.ts";
 
 export const CLOSING_MARKER = "Note from Workbench: the turn is being stopped";
@@ -133,7 +134,7 @@ function turnMessages(out: ContextMessage[], run: RunView, events: readonly Stor
 }
 
 export async function modelHistory(service: RuntimeService, caller: Caller, input: { readonly sessionId: string; readonly excludeRunId?: string }): Promise<ContextMessage[]> {
-  const runs = await service.listRuns(caller, { correlationId: `session:${input.sessionId}` });
+  const runs = await sessionRuns(service, caller, input.sessionId);
   const subagents = (await service.readProjection(caller, { name: "subagents" })).rows;
   const out: ContextMessage[] = [];
   const used = new Set<string>();

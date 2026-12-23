@@ -3,6 +3,7 @@
 // this run is started (those handlers call `RuntimeService.startRun`, which is not recorded as an
 // event itself, then this run durably records the resulting domain event). The run body only emits
 // — no I/O, no randomness, replay-safe by construction.
+import type { ForkedFrom } from "../capabilities/sessionRuns.ts";
 import type { AgentDefinition } from "@godspeedai/cognate-runtime-api";
 import type { Json } from "@godspeedai/cognate-events";
 import type { SettingsPatch } from "../settings.ts";
@@ -83,7 +84,7 @@ export type AgentConfigInput =
   /** J-SESSION-draft: durable creation of a conversation identity *before* any prompt. The
    *  capability layer already validated the workspace and derived the deterministic session id;
    *  this run only records the fact. `title` is the literal pre-turn sidebar label. */
-  | { readonly kind: "session.created"; readonly sessionId: string; readonly workspaceId: string; readonly title: string }
+  | { readonly kind: "session.created"; readonly sessionId: string; readonly workspaceId: string; readonly title: string; readonly forkedFrom?: ForkedFrom }
   /** J-TASK-scope/link: an ordered batch of session-scoped events a validated capability decided to
    *  record (task bindings and binding invalidations). Same shape as `workbench.recorded`: the
    *  run body only emits, so it is replay-safe by construction. */
@@ -221,7 +222,7 @@ export const agentConfigAgent: AgentDefinition = {
       }
       case "session.created": {
         const { kind: _kind, ...payload } = command;
-        await ctx.emit("session.created", payload);
+        await ctx.emit("session.created", payload as unknown as Json);
         return { ok: true };
       }
       case "session.recorded": {
