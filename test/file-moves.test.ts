@@ -546,3 +546,31 @@ describe("a deletion of something that changed", () => {
     });
   });
 });
+
+describe("replaceIfUnchanged: a last check before the person's file is touched", () => {
+  const paths = [["with a swap", systemIo], ["without a swap", without()]] as const;
+  for (const [name, io] of paths) {
+    test(`${name}, a refusal leaves the file as it was and nothing beside it`, async () => {
+      await withFolder(async (dir) => {
+        const file = join(dir, "a.txt");
+        await writeFile(file, "mine\n");
+        const before = await lstat(file);
+        const there = await names(dir);
+        await expect(replaceIfUnchanged(file, Buffer.from("edited\n"), 0o644, contentVersion(Buffer.from("mine\n")), io, async () => {
+          expect(await read(file)).toBe("mine\n"); // not touched yet
+          throw new Error("no longer allowed");
+        })).rejects.toThrow("no longer allowed");
+        expect(await read(file)).toBe("mine\n");
+        expect((await lstat(file)).ino).toBe(before.ino);
+        expect(await names(dir)).toEqual(there);
+        // Allowed, it saves.
+        let asked = 0;
+        const done = await replaceIfUnchanged(file, Buffer.from("edited\n"), 0o644, contentVersion(Buffer.from("mine\n")), io, async () => void (asked += 1));
+        expect(done.saved).toBe(true);
+        expect(asked).toBeGreaterThan(0);
+        expect(await read(file)).toBe("edited\n");
+        expect(await names(dir)).toEqual(there);
+      });
+    });
+  }
+});
