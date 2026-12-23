@@ -8,17 +8,11 @@
 // 2. The *honesty* rule for steering: the transcript claims a steer was applied only when its record on the server says
 //    a run's model has answered a request that carried it (`workbench/steerRecords.ts`).
 
+import type { Outgoing } from "./ui/outgoing.ts";
+
 /** A follow-up typed while an agent works, parked until the run settles. */
-export interface QueuedMessage {
-  readonly id: string;
-  readonly text: string;
+export interface QueuedMessage extends Outgoing {
   readonly createdAt: number;
-  /** The session it was written in; it is sent there and nowhere else. */
-  readonly sessionId: string;
-  /** Set on a message that was steered first: its identity wherever it goes next. */
-  readonly steerId?: string;
-  /** The version of that instruction's record when it was queued. */
-  readonly version?: number;
 }
 
 /** How a steering message stands, as far as the durable log actually confirms. */

@@ -130,10 +130,8 @@ describe("J-WS-files-browse", () => {
     });
   }, 60_000);
 
-  test("is read-only and operator-only: no write capability, system actor refused", async () => {
-    await withWorkspace(async ({ app, client, workspaceId }) => {
-      const err = await inv(client, "workspace.file.write", { workspaceId, path: "x", text: "y" }).then(() => undefined, (e: unknown) => e as Error);
-      expect(err).toBeDefined();
+  test("operator-only: the system actor is refused", async () => {
+    await withWorkspace(async ({ app, workspaceId }) => {
       const sys = await app.runtime.service.invoke(SYSTEM, { capability: "workspace.file.read", input: { workspaceId, path: "README.md" } } as never)
         .then(() => undefined, (e: unknown) => e as Error);
       expect(sys?.message ?? "").toMatch(/only a direct human operator/);

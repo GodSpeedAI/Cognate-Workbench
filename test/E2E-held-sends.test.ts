@@ -284,7 +284,7 @@ test("a message queued in one conversation does not drain into another when the 
   });
 }, 150_000);
 
-test("retrying a turn still on screen while another conversation is opening sends it where it was written", async () => {
+test("a turn cannot be retried into another conversation that is still opening, and is retried where it was written", async () => {
   await withApp({}, async ({ page, model, stall }) => {
     await type(page, "bravo turn");
     await page.getByText("Done.").first().waitFor();
@@ -296,16 +296,16 @@ test("retrying a turn still on screen while another conversation is opening send
     await retry.waitFor();
     const before = model.sentContaining("alpha turn");
     model.refuse(false);
-    // B's history has not arrived, so A's failed turn and its Retry are still shown.
+    // B's history has not arrived: A's failed turn and its Retry are not shown in its place.
     const end = stall("session.history");
     await conversation(page, "bravo turn").click();
-    await retry.click();
-    await Bun.sleep(1500);
+    await retry.waitFor({ state: "detached" });
     await end("pass");
     await page.getByText("Done.").first().waitFor();
     expect(model.sentContaining("alpha turn")).toBe(before);
     expect(await queuedRows(page).count()).toBe(0);
     await conversation(page, "alpha turn").click();
+    await retry.click();
     await until("the retry to go, in A", () => model.sentContaining("alpha turn") === before + 1);
     onlyInA(model, "alpha turn");
   });

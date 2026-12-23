@@ -11,6 +11,7 @@
 //
 // With `taskId` of a Task bound to a checkout of this workspace, everything works on that checkout.
 import type { ExecutionWorldProvider, ExecutionWorldRegistry } from "@godspeedai/cognate-execution";
+import { keyedQueue } from "../serialised.ts";
 import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { lstat, open, realpath } from "node:fs/promises";
@@ -209,12 +210,7 @@ export function workspaceGitComponent(options: {
   };
 
   // One act at a time per directory, so a double click cannot interleave two writes.
-  const queues = new Map<string, Promise<unknown>>();
-  const serially = <T>(key: string, act: () => Promise<T>): Promise<T> => {
-    const next = (queues.get(key) ?? Promise.resolve()).then(act, act);
-    queues.set(key, next.catch(() => undefined));
-    return next;
-  };
+  const serially = keyedQueue();
 
   const handlers: Readonly<Record<CapabilityId, (input: Input) => Promise<unknown>>> = {
     "workspace.git.status": async (input) => {

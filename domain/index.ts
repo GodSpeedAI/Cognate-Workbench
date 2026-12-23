@@ -535,6 +535,8 @@ export function bindAmbiguousCapabilities(domain: Domain): Readonly<Record<strin
  *   selected execution world (J-WS-directory-discovery).
  * - `workspace.files.list` and `workspace.file.read` on `WorkspaceRecord` - read-only file
  *   browsing of a workspace for the inspector's Files tab (J-WS-files-browse).
+ * - `workspace.files.search` and `workspace.file.write|create|rename|delete|restore` on
+ *   `WorkspaceRecord` - a person finding and changing their own files (J-WS-files-find, -edit).
  */
 export const RED_JOURNEY_ANCHORS: Readonly<Record<string, string>> = {
   "session.create": "Session",
@@ -547,6 +549,12 @@ export const RED_JOURNEY_ANCHORS: Readonly<Record<string, string>> = {
   "workspace.directory.suggest": "ExecutionWorld",
   "workspace.files.list": "WorkspaceRecord",
   "workspace.file.read": "WorkspaceRecord",
+  "workspace.files.search": "WorkspaceRecord",
+  "workspace.file.write": "WorkspaceRecord",
+  "workspace.file.create": "WorkspaceRecord",
+  "workspace.file.rename": "WorkspaceRecord",
+  "workspace.file.delete": "WorkspaceRecord",
+  "workspace.file.restore": "WorkspaceRecord",
 };
 
 export function redJourneyBindings(domain: Domain): readonly CapabilityBinding[] {

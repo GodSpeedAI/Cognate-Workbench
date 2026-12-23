@@ -30,6 +30,7 @@ export interface SteerView {
   readonly version: number;
   readonly status: "sending" | "pending" | "applied" | "returned" | "unknown";
   readonly mine: boolean;
+  readonly writtenFor: string;
 }
 
 function stored<T>(storage: () => Storage, key: string): T[] {
@@ -119,11 +120,11 @@ export function useSteers(client: CognateClient, sessionId: string) {
     // Once a turn of its own carries it, it is part of the conversation like any message.
     if (r.state === "withdrawn" || (r.boundary === "turn" && r.state !== "unknown")) continue;
     const status = r.state === "waiting" || r.state === "claimed" ? "pending" : r.state === "taken" ? "applied" : r.state;
-    views.push({ id: r.id, sessionId: r.sessionId, text: r.text, version: r.version, status, mine: mine.has(r.id) });
+    views.push({ id: r.id, sessionId: r.sessionId, text: r.text, version: r.version, status, mine: mine.has(r.id), writtenFor: r.writtenFor ?? "native" });
   }
   for (const u of unsent) {
     if (u.sessionId !== sessionId || records.some((r) => r.id === u.id)) continue;
-    views.push({ id: u.id, sessionId: u.sessionId, text: u.text, version: 0, status: now - u.at < UNKNOWN_AFTER_MS ? "sending" : "unknown", mine: true });
+    views.push({ id: u.id, sessionId: u.sessionId, text: u.text, version: 0, writtenFor: u.writtenFor, status: now - u.at < UNKNOWN_AFTER_MS ? "sending" : "unknown", mine: true });
   }
 
   return {

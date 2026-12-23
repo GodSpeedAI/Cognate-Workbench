@@ -454,7 +454,7 @@ export async function gitCommit(
   }
   const expected = repo.born ? mustGit(await repo.git(["rev-parse", "--verify", "HEAD"]), "reading HEAD").stdout.trim() : "";
   // The branch the commit is for, "" with a detached HEAD: no other one is ever moved.
-  const branch = (await repo.git(["symbolic-ref", "--quiet", "HEAD"])).stdout.trim();
+  const branch = nameLine((await repo.git(["symbolic-ref", "--quiet", "HEAD"])).stdout);
   const before = await indexVersions(repo.git, bothSides(entries));
   let approved: Versions = new Map();
   const output = await withIndex(provider, directory, repo, async git => {
@@ -927,9 +927,12 @@ export function shownCommit(head: unknown): string {
 
 export const moved = (): PushResult => ({ ok: false, reason: "The branch changed since you looked at it: check it again.", message: "" });
 
+/** A ref name as Git printed it. It may end in a space of another kind, so only the line break goes. */
+const nameLine = (printed: string): string => printed.replace(/\r?\n$/, "");
+
 /** The checked-out branch, which must be the one the person was shown: a terminal may switch. */
 export function shownBranch(head: GitOutput, shown: unknown): string {
-  const branch = head.stdout.trim().replace(/^refs\/heads\//, "");
+  const branch = nameLine(head.stdout).replace(/^refs\/heads\//, "");
   if (!head.ok || !branch) throw new Error("no branch is checked out (detached HEAD)");
   if (typeof shown !== "string" || !shown) throw new Error("name the branch to publish");
   if (branch !== shown) throw new Error(`'${branch}' is checked out now, not '${shown}': look at it before you publish`);
@@ -939,7 +942,7 @@ export function shownBranch(head: GitOutput, shown: unknown): string {
 /** Where the current branch is published: its upstream, else a same-named branch on origin. */
 async function publishTarget(repo: Repository, shown: unknown): Promise<{ readonly branch: string; readonly remote: string; readonly remoteBranch: string; readonly upstream: boolean }> {
   const branch = shownBranch(await repo.git(["symbolic-ref", "--quiet", "HEAD"]), shown);
-  const config = async (key: string) => (await repo.git(["config", "--get", `branch.${branch}.${key}`])).stdout.trim();
+  const config = async (key: string) => nameLine((await repo.git(["config", "--get", `branch.${branch}.${key}`])).stdout);
   const remote = await config("remote");
   const merge = await config("merge");
   if (remote && merge.startsWith("refs/heads/") && !remote.startsWith("-")) {

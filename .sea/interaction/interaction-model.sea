@@ -1685,11 +1685,37 @@ Instance j_ws_files_browse of "CanonicalJourney" {
     evidence_class: "declared",
     initiating_condition: "The operator opens the Files tab of the inspector for the current workspace",
     journey_id: "J-WS-files-browse",
-    precondition: "A workspace is selected and its execution world is connected; browsing is read-only",
+    precondition: "A workspace is selected and its execution world is connected; this journey only reads",
     purpose: "Let the operator browse the workspace file tree and read a file without leaving the app",
-    settlement: "Listings and reads come from the workspace's own execution world, are relative to and contained in the workspace root, bounded (500 entries, 512 KiB of text), hide .git, flag binary and truncated content, and refuse parent traversal, absolute paths, symbolic links that leave the root, the protected application home and unknown workspaces with a readable reason; nothing is ever written and agent runs cannot use these capabilities",
-    steps: "operator opens the Files tab -> the root is listed directories first -> operator expands a folder -> the folder is listed -> operator selects a file -> the file is read and shown read-only with its language",
+    settlement: "Listings and reads come from the workspace's own execution world, are relative to and contained in the workspace root, bounded (500 entries, 512 KiB of text), hide .git, flag binary and truncated content, and refuse parent traversal, absolute paths, symbolic links that leave the root, the protected application home and unknown workspaces with a readable reason; nothing is written by these two capabilities (J-WS-files-edit writes) and agent runs cannot use them",
+    steps: "operator opens the Files tab -> the root is listed directories first -> operator expands a folder -> the folder is listed -> operator selects a file -> the file is read and shown with its language",
     variants: "binary file shows no text; large file shows the first 512 KiB flagged truncated; symlink entries are listed but not followed outside the root; an unreadable path explains itself"
+}
+
+Instance j_ws_files_edit of "CanonicalJourney" {
+    actor: "User",
+    capabilities: "workspace.file.write, workspace.file.create, workspace.file.rename, workspace.file.delete, workspace.file.restore",
+    evidence_class: "declared",
+    initiating_condition: "The operator edits, creates, renames or deletes a file in the Files tab",
+    journey_id: "J-WS-files-edit",
+    precondition: "A workspace whose files are on this machine is selected; SSH and WSL workspaces are read-only",
+    purpose: "Let a person change their own files without leaving the app, without ever silently losing content",
+    settlement: "A save names the version that was read and a newer file is a conflict that keeps the person's text; a save replaces the file atomically keeping mode, BOM and line endings; size is bounded and binary files are never overwritten; paths stay inside the workspace root and outside .git, symbolic links included; a delete moves into a private trash folder in the application home and can be restored; agent runs and the system actor are refused",
+    steps: "operator opens a file -> chooses Edit -> changes the text -> saves -> the file on disk holds the new text; or operator deletes a file -> it moves to the trash -> Undo puts it back",
+    variants: "file changed on disk; symlink leaving the root; binary or oversized content; a name that already exists; restore over a re-created file is refused"
+}
+
+Instance j_ws_files_find of "CanonicalJourney" {
+    actor: "User",
+    capabilities: "workspace.files.search",
+    evidence_class: "declared",
+    initiating_condition: "The operator presses the go-to-file or search-in-files chord, types @ in the composer, or runs /files or /search",
+    journey_id: "J-WS-files-find",
+    precondition: "A workspace is selected and its execution world is connected",
+    purpose: "Let a person find a file by name or a line by its text",
+    settlement: "In a Git repository tracked and unignored untracked files are searched, elsewhere a bounded walk skips dependency folders; results are bounded with an explicit truncated flag; an invalid regular expression says why; a newer text search cancels the running one; searching runs no repository code; agent runs cannot use it",
+    steps: "operator types a query -> matching files or lines are listed -> operator chooses one with the keyboard -> the Files tab opens that file at that line",
+    variants: "no matches; truncated results; invalid regular expression; workspace outside Git"
 }
 
 Instance j_ws_git_deliver of "CanonicalJourney" {
