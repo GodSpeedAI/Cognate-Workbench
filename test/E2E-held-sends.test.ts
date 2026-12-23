@@ -186,6 +186,7 @@ test("retrying in a conversation that was read only sends nothing to a server wi
     await retry.click();
     await page.getByText(/Held: this conversation was read only/).waitFor();
     await type(page, "typed-words");
+    await until("both messages held", async () => (await queuedRows(page).count()) === 2);
     await Bun.sleep(1500);
     expect(model.sentContaining("retry-words")).toBe(before);
     expect(model.sentContaining("typed-words")).toBe(0);
