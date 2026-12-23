@@ -38,7 +38,7 @@ import { capabilityErrorMessage } from "./models/providerCatalog.ts";
 import { ProvidersPane } from "./models/ProvidersPane.tsx";
 import { AgentsPane } from "./agents/AgentsPane.tsx";
 import { AgentChip, AgentNotice, agentLabel } from "./agents/AgentChip.tsx";
-import { defaultModeFor, lastAgentChoice, useHarnessBindings, useHarnessList, type HarnessChoice, type HarnessInfo } from "./agents/useHarness.ts";
+import { type UsedAgent, defaultModeFor, lastAgentChoice, useHarnessBindings, useHarnessList, type HarnessChoice, type HarnessInfo } from "./agents/useHarness.ts";
 import { ModelPicker } from "./models/ModelPicker.tsx";
 import { errorText } from "./workbench/data.ts";
 import type { TraceRow, TraceRequest, TraceTool, TraceTurn } from "../projections/sessionTrace.ts";
@@ -4421,7 +4421,10 @@ function AppShell() {
   const currentWorkspaceId = chosenWorkspace?.id ?? recordedWorkspaceId;
   const [chosenHarness, setPendingHarness] = useState<HarnessChoice | undefined>();
   /** The agent for a session that has not started: the person's pick, else the one last used here. */
-  const lastHarness = useMemo(() => lastAgentChoice(sessions, harnessBindings, currentWorkspaceId, harnessList.harnesses), [sessions, harnessBindings, currentWorkspaceId, harnessList.harnesses]);
+  const usedAgents = useRef(new Map<string, UsedAgent>());
+  /** Sessions this page has sent something to. The server's list may call them empty a moment longer. */
+  const sentTo = useRef(new Set<string>());
+  const lastHarness = useMemo(() => lastAgentChoice(sessions, harnessBindings, currentWorkspaceId, harnessList.harnesses, usedAgents.current.get(currentWorkspaceId ?? "")), [sessions, harnessBindings, currentWorkspaceId, harnessList.harnesses]);
   const pendingHarness = chosenHarness ?? lastHarness;
   const workspacesKnown = useProjection("workspaces") !== undefined;
   // The open Case (if any) rides on each run so the agent gets the Case-scoped tools and mediation context.
@@ -5111,13 +5114,13 @@ function AppShell() {
           setAgentBindError("The installed agents could not be looked up, so your last agent was not selected. Choose one below, or start another session to try again.");
           return undefined;
         }
-        const agent = chosen ?? lastAgentChoice(sessions, harnessBindings, workspaceId, installed!);
+        const agent = chosen ?? lastAgentChoice(sessions, harnessBindings, workspaceId, installed!, usedAgents.current.get(workspaceId));
         if (agent.harnessId) await client.invoke("session.harness.bind", { sessionId, ...agent } as never).catch((e) => setAgentBindError(capabilityErrorMessage(e)));
         return agent.harnessId;
       };
       // An empty draft (no prompt yet) elsewhere in the list already is "a new session": take the person to it
       // instead of stacking identical untitled rows. (Pressing + while already on one still starts a fresh one.)
-      const emptyDraft = pages.of(workspaceId).asked || pages.of(workspaceId).sending ? undefined : sessions.find((row) => row.workspaceId === workspaceId && row.lastStatus === "draft" && row.archived !== true && row.id !== activeSessionId);
+      const emptyDraft = pages.of(workspaceId).asked || pages.of(workspaceId).sending ? undefined : sessions.find((row) => row.workspaceId === workspaceId && !sentTo.current.has(row.id) && row.lastStatus === "draft" && row.archived !== true && row.id !== activeSessionId);
       // With a workspace still to select, its page is up at once all the same and waits like a new one.
       if (emptyDraft && !choose) {
         setNewSessionError(undefined);
@@ -5129,7 +5132,7 @@ function AppShell() {
       }
       // The page is the new session's from here: nothing of the one left behind stays, or is sent to.
       const made = pages.open(workspaceId);
-      if (harnessList.harnesses) made.choice ??= lastAgentChoice(sessions, harnessBindings, workspaceId, harnessList.harnesses);
+      if (harnessList.harnesses) made.choice ??= lastAgentChoice(sessions, harnessBindings, workspaceId, harnessList.harnesses, usedAgents.current.get(workspaceId));
       const arrive = made.begin("press");
       openingSessionRef.current = undefined;
       activeSessionIdRef.current = undefined;
@@ -5493,6 +5496,7 @@ function AppShell() {
             return false;
           }
         }
+        usedAgents.current.set(sendWorkspaceId, { sessionId, choice: pendingHarness.harnessId ? pendingHarness : { harnessId: null } });
         startingRef.current.add(sessionId); // nothing written for it from here on passes this one
         const still = stillHere();
         arrive.arrive(draftFor(sessionId), { sessionId, agent: runHarnessId });
@@ -5543,6 +5547,11 @@ function AppShell() {
       const messageId = steerId ? crypto.randomUUID() : outgoing.id;
       const turn = { sessionId, workspaceId: sendWorkspaceId, message: messageWithFocus(message), writtenFor, messageId, ...(steerId ? { steerId } : {}) };
       startingRef.current.add(sessionId);
+      sentTo.current.add(sessionId);
+      if (usedAgents.current.get(sendWorkspaceId)?.sessionId !== sessionId) {
+        const { permissionMode, model } = harnessBindings.get(sessionId) ?? {};
+        usedAgents.current.set(sendWorkspaceId, { sessionId, choice: { harnessId: runHarnessId, ...(permissionMode ? { permissionMode } : {}), ...(model ? { model } : {}) } });
+      }
       let runId: string;
       try {
         runId = (await client.startRun(

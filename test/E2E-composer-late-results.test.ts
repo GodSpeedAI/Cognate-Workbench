@@ -22,7 +22,8 @@ async function hold(page: Page, capability: string) {
       await held!.abort();
       await page.unroute("**/*", handler);
     },
-    arrived: () => waitUntil(`${capability} requested`, async () => held !== undefined || undefined),
+    arrived: () => waitUntil(`${capability} requested`, async () => held !== undefined || undefined)
+      .catch(async (error: Error) => { throw new Error(`${error.message}; the box has ${JSON.stringify(await page.locator("textarea").first().inputValue())}, the page ${JSON.stringify((await page.locator("body").innerText()).slice(-600))}`); }),
     release: async () => {
       await held!.continue();
       await page.unroute("**/*", handler);
@@ -55,7 +56,7 @@ describe("E2E late results", () => {
         await waitUntil("composer usable", async () => (await composer.isEnabled()) || undefined);
         const value = () => composer.inputValue();
         const becomes = (what: string, text: string) => waitUntil(what, async () => (await value()) === text || undefined)
-          .catch(async (error: Error) => { throw new Error(`${error.message}; the box has ${JSON.stringify(await value())}`); });
+          .catch(async (error: Error) => { throw new Error(`${error.message}; the box has ${JSON.stringify(await value())}, the page ${JSON.stringify((await page.locator("body").innerText()).slice(-600))}`); });
         await composer.fill("[[scenario:plain]]");
         await composer.press("Enter");
         await page.getByText("Here is what I found").first().waitFor();
@@ -155,6 +156,8 @@ describe("E2E late results", () => {
         await searching.release();
         await composer.fill("");
         await left.getByText("[[scenario:plain]] second").click();
+        // Until its history is here a conversation takes nothing, and the next request held is to be the quote's.
+        await page.locator(".messages").getByText("[[scenario:plain]] second").first().waitFor();
 
         // A session quote that arrives after moving on goes to the session it was written in.
         await composer.fill("");
@@ -420,8 +423,12 @@ describe("E2E late results", () => {
         await quoting.release();
         const second = page.getByText("the second message", { exact: true }).last();
         await second.waitFor();
-        const firstAt = await page.getByText(/^compare /).last().boundingBox();
-        expect((await second.boundingBox())!.y).toBeGreaterThan(firstAt!.y);
+        // A row is replaced when it moves from the queue into the conversation, so it may be gone when it is measured.
+        const [firstAt, secondAt] = await waitUntil("both messages in place", async () => {
+          const boxes = await Promise.all([page.getByText(/^compare /).last(), second].map((row) => row.boundingBox({ timeout: 1000 }).catch(() => null)));
+          return boxes[0] && boxes[1] ? [boxes[0].y, boxes[1].y] as const : undefined;
+        });
+        expect(secondAt).toBeGreaterThan(firstAt);
       } finally {
         await browser.close();
         await client.close();
