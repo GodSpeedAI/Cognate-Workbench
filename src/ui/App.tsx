@@ -6224,7 +6224,7 @@ function AppShell() {
       queued={queuedHere}
       doubtful={steers.filter((a) => a.sessionId === activeSessionId && (a.status === "unknown" || (a.status === "returned" && !a.mine)))}
       // While a run is going it goes to that run; otherwise it becomes a turn. The same instruction either way.
-      onSendAgain={(steer) => resendSteer(steer.id, activeRunId && streaming.status !== "idle" ? activeRunId : "")}
+      onSendAgain={(steer) => !heldRef.current(steer.sessionId) && resendSteer(steer.id, activeRunId && streaming.status !== "idle" ? activeRunId : "")}
       onDiscard={(steer) => withdrawSteer(steer.id, steer.text)}
       {...(queueHeld ? { held: queueHeld } : {})}
       {...(readOnly?.kind === "unknown" ? { disabledReason: readOnly.reason } : {})}

@@ -1,5 +1,6 @@
 // One record per steered instruction decides whether it is given: claimed by one run, taken up once that run's model has
 // answered, whatever tab, run or route offers it again.
+import { LOCAL_OPERATOR } from "../src/server.ts";
 import { randomUUID } from "node:crypto";
 import { describe, expect, test } from "bun:test";
 import { allEvents, bootApp, bootAimock, inv, seed, waitForCompletion, withTempHome } from "./wb-helpers.ts";
@@ -140,6 +141,20 @@ describe("J-WB-steer-record", () => {
       await waitForCompletion(app, later.runId);
       expect(model.requests.filter((r) => r.includes("[user steering]"))).toEqual([]);
       expect(model.carrying("carried words")).toBe(1);
+    });
+  }, 60_000);
+
+  test("a workspace is not removed while an agent works in it", async () => {
+    await withRecords(async (context) => {
+      const { client, model, app } = context;
+      model.hold();
+      const run = await turn(context, randomUUID(), "work on");
+      await until(() => model.requests.length === 1);
+      const { workspaceId } = (await app.runtime.service.getRun(LOCAL_OPERATOR, { runId: run.runId })).input as { workspaceId: string };
+      await expect(inv(client, "workspace.delete", { workspaceId })).rejects.toThrow("still working or waiting");
+      model.release();
+      await waitForCompletion(app, run.runId);
+      await inv(client, "workspace.delete", { workspaceId });
     });
   }, 60_000);
 

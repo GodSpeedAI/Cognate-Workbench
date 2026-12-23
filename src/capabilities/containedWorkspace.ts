@@ -294,7 +294,7 @@ export async function placesOnTheWay(file: string): Promise<readonly string[]> {
 }
 
 /** Runs that are not over and work in this folder, or may: an Expert's run does not name one. A run keeps the place it started in. */
-async function liveRunsIn(service: RuntimeService, caller: Caller, workspaceId: string): Promise<readonly string[]> {
+export async function liveRunsIn(service: RuntimeService, caller: Caller, workspaceId: string): Promise<readonly string[]> {
   const live: string[] = [];
   for (const agent of [AGENT_CODING, AGENT_HARNESS, EXPERT_AGENT]) {
     for (const run of await service.listRuns(caller, { agent })) {

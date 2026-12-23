@@ -101,6 +101,9 @@ test("one instruction, every order of steer, Stop, end of run, lost answer, relo
 test("a steer that came back goes to no other agent than the one it was written for", async () => {
   const records = new SteerRecords(createMemoryStore(), "local", async () => "completed");
   await records.put("s", { id: "x", text: "for codex", writtenFor: "codex" }, "run-0");
+  // Sent on into a run of the native agent: a step of that run does not take it either.
+  await records.resend("s", "x", "run-9");
+  expect(await records.claim("s", "run-9", "step:0", [])).toEqual([]);
   expect(await records.claim("s", "run-1", "turn", [{ id: "x", text: "for codex" }])).toEqual([]);
   expect(await records.claim("s", "run-2", "turn", [{ id: "x", text: "for codex", writtenFor: "codex" }])).toHaveLength(1);
 });
