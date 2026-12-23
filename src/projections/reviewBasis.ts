@@ -7,6 +7,7 @@ import { normTaskId } from "../workbench/outcomeProjection.ts";
 
 const RESTS_ON: ReadonlySet<string> = new Set([
   "workbench.evidence.recorded",
+  "workbench.settlement.evidence",
   "workbench.settlement.recorded",
   "workbench.task.contract.updated",
   "workbench.task.criterion.approved",
@@ -16,7 +17,7 @@ type Apply = Projection["apply"];
 
 export function withReviewBasis(view: Projection): Projection {
   const checked = (inner: Apply): Apply => (event, state, standing) => {
-    const payload = (event.payload ?? {}) as { readonly taskId?: unknown; readonly entry?: { readonly taskId?: unknown }; readonly basis?: unknown };
+    const payload = (event.payload ?? {}) as { readonly taskId?: unknown; readonly entry?: { readonly taskId?: unknown; readonly assertion?: unknown }; readonly basis?: unknown };
     const taskId = normTaskId(payload.taskId) ?? normTaskId(payload.entry?.taskId);
     const key = `${event.tenant}/review-basis/${taskId}`;
     if (taskId && event.eventType === "workbench.review.decided" && typeof payload.basis === "number") {
@@ -24,7 +25,8 @@ export function withReviewBasis(view: Projection): Projection {
       if (changed && changed.position > payload.basis) return [];
     }
     const writes = inner(event, state, standing);
-    if (!taskId || !RESTS_ON.has(event.eventType)) return writes;
+    // What an agent only asserts closes no criterion, so it cannot take a person's acceptance away either.
+    if (!taskId || !RESTS_ON.has(event.eventType) || payload.entry?.assertion === true) return writes;
     // Every one that is applied counts, also a repeated one the view itself leaves out: all views must agree.
     // A claim (`record`) settles nothing, so it does not count in any of them.
     const latest = { key, value: { position: event.position } };

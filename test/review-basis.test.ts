@@ -25,6 +25,7 @@ test("only what was recorded for the task after the decision's position voids it
     ["workbench.task.contract.updated", { taskId: "t" }],
     ["workbench.task.criterion.approved", { taskId: "task:t" }],
     ["workbench.settlement.recorded", { taskId: "t" }],
+    ["workbench.settlement.evidence", { taskId: "t" }],
     ["workbench.evidence.recorded", { entry: { taskId: "t" } }],
   ] as const) {
     expect(await counts([[type, payload], decided(1)])).toBe(true);
@@ -32,6 +33,7 @@ test("only what was recorded for the task after the decision's position voids it
     expect(await counts([[type, payload], decided()])).toBe(true);
   }
   expect(await counts([["workbench.settlement.recorded", { taskId: "other" }], decided(0)])).toBe(true);
+  expect(await counts([["workbench.evidence.recorded", { entry: { taskId: "t", assertion: true } }], decided(0)])).toBe(true);
   expect(await counts([["workbench.usage.recorded", { taskId: "t" }], decided(0)])).toBe(true);
 });
 

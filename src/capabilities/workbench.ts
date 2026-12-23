@@ -190,13 +190,13 @@ export function workbenchComponent(options: {
     readOne<TaskOutcomeRow>(`outcome/task/${taskId}`, "task-outcomes");
   // The views run behind the event log. A review is decided on them only once they include everything
   // recorded before the decision came in: an older row can still show a superseded approval as settled, or
-  // a criterion the person just closed as open. Returns the position they have reached.
-  const reviewViewsCaughtUp = async (deadline: number): Promise<number> => {
+  // a criterion the person just closed as open.
+  const reviewViewsCaughtUp = async (deadline: number): Promise<void> => {
     const service = options.getService();
     const head = await service.headPosition(options.systemCaller);
     for (;;) {
       const views = await Promise.all(["workbench", "task-outcomes"].map(async (name) => (await service.readProjection(options.systemCaller, { name })).checkpoint));
-      if (views.every((view) => (view?.position ?? 0) >= head)) return head;
+      if (views.every((view) => (view?.position ?? 0) >= head)) return;
       // A view that stopped on an error does not catch up by waiting.
       if (views.some((view) => view?.status === "error") || Date.now() >= deadline) {
         throw new Error("task.review.decide: Workbench is still catching up with what was just recorded. Try again in a moment.");
@@ -537,9 +537,11 @@ export function workbenchComponent(options: {
           await requireUser(ctx, "task.review.decide");
           // Counted from here, so that decisions queued behind a view that is stuck do not each wait in turn.
           const deadline = Date.now() + 5000;
+          // An acceptance only counts if nothing it rests on was recorded after this position, also while it was
+          // waiting for another decision (projections/reviewBasis.ts).
+          const basis = await options.getService().headPosition(options.systemCaller);
           return withDecideLock(async () => {
-            // An acceptance only counts if nothing it rests on was recorded after this position (projections/reviewBasis.ts).
-            const basis = await reviewViewsCaughtUp(deadline);
+            await reviewViewsCaughtUp(deadline);
             const task = await getTask(input.taskId);
             if (input.decision !== "accept" && input.decision !== "rework") throw new Error("task.review.decide: decision must be accept or rework");
             const accept = input.decision === "accept";
