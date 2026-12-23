@@ -2,7 +2,8 @@
 // adapters (global fetch stubbed because the adapters resolve `fetch` when they are built).
 import { afterEach, describe, expect, test } from "bun:test";
 import { buildProvider, isKeylessRoute, type ModelConfig } from "../src/components/providerRegistry.ts";
-import { bindSavedKeys, fetchWithoutRedirect, readProviderKey, writeProviderKey } from "../src/components/providerKey.ts";
+import { modelConfigureComponent } from "../src/capabilities/modelConfigure.ts";
+import { fetchWithoutRedirect, readProviderKey, writeProviderKey } from "../src/components/providerKey.ts";
 import type { SecretStore } from "../src/secrets.ts";
 
 const boundKey = (baseURL: string, key: string) => `wb-keys-v1 ${JSON.stringify({ [new URL(baseURL).origin]: key })}`;
@@ -75,17 +76,39 @@ describe("J-CFG-model-provider keyless routes", () => {
     });
   }
 
-  test("a key saved before addresses were stored goes to its saved provider only, and to none that uses no key", async () => {
-    const secrets = store({ "model-provider:old": "sk-old", "model-provider:open": "sk-open", "model-provider:gone": "sk-gone" });
-    expect(await readProviderKey(secrets, { providerId: "old", baseURL: "https://a.invalid/v1" })).toBe("");
-    const saved = [{ providerId: "old", baseURL: "https://a.invalid/v1" }, { providerId: "open", baseURL: "https://b.invalid", auth: "none" }];
-    await bindSavedKeys(secrets, saved);
-    await bindSavedKeys(secrets, [{ providerId: "old", baseURL: "https://moved.invalid" }]);
-    expect(await readProviderKey(secrets, { providerId: "old", baseURL: "https://a.invalid/v2" })).toBe("sk-old");
-    expect(await readProviderKey(secrets, { providerId: "old", baseURL: "https://moved.invalid" })).toBe("");
-    // Nobody knows for which address this one was entered: it is dropped, also for a later start at another address.
-    expect(await secrets.get("model-provider:open")).toBeUndefined();
-    expect(await readProviderKey(secrets, { providerId: "gone", baseURL: "https://a.invalid" })).toBe("");
+  test("a key saved before addresses were stored is used for no address, and the next one entered replaces it", async () => {
+    const secrets = store({ "model-provider:old": "sk-old" });
+    const route = { providerId: "old", baseURL: "https://a.invalid/v1" };
+    expect(await readProviderKey(secrets, route)).toBe("");
+    await writeProviderKey(secrets, route, "sk-new");
+    expect(await secrets.get("model-provider:old")).toBe(boundKey(route.baseURL, "sk-new"));
+  });
+
+  test("a configure that cannot be recorded leaves the key and the provider that worked", async () => {
+    const secrets = store();
+    const working = { providerId: "p", baseURL: "https://a.invalid/v1", protocol: "openai-compatible" as const, model: "m" };
+    await writeProviderKey(secrets, working, "sk-works");
+    let current: ModelConfig | undefined = working;
+    const registry = { get current() { return current; }, swap: async (c: ModelConfig) => { current = c; }, clear: async () => { current = undefined; } };
+    let configure!: (input: unknown, ctx: unknown) => Promise<unknown>;
+    const service = { startRun: async () => ({ runId: "r" }), getRun: async () => ({ status: "failed" }) };
+    modelConfigureComponent({ registry: registry as never, secrets, getService: () => service as never, systemCaller: { actor: { id: "system", kind: "system" }, tenant: "local" } as never })
+      .activate({ provide: (_: unknown, handler: typeof configure) => { configure = handler; }, effects: { register() {} } } as never);
+    const operator = { actor: { id: "operator", kind: "user" }, tenant: "local" };
+    await expect(configure({ ...working, model: "other", apiKey: "sk-typo" }, operator)).rejects.toThrow(/recording failed/);
+    expect(await readProviderKey(secrets, working)).toBe("sk-works");
+    expect(current).toBe(working);
+    for (const baseURL of ["https:///user:hidden@a.invalid/v1", "https://user@a.invalid", "file:///etc/passwd", "nonsense"]) {
+      await expect(configure({ ...working, baseURL }, operator)).rejects.toThrow(/base ?URL/);
+    }
+  });
+
+  test("two keys saved at the same time are both kept", async () => {
+    const m = store();
+    const slow: SecretStore = { ...m, get: async (k) => { const v = await m.get(k); await Bun.sleep(5); return v; } };
+    const at = (baseURL: string) => ({ providerId: "p", baseURL });
+    await Promise.all(["a", "b", "c"].map((n) => writeProviderKey(slow, at(`https://${n}.invalid`), `sk-${n}`)));
+    expect(await Promise.all(["a", "b", "c"].map((n) => readProviderKey(slow, at(`https://${n}.invalid`))))).toEqual(["sk-a", "sk-b", "sk-c"]);
   });
 
   test("a key for a new address leaves the key of the one in use alone; removing one leaves the other", async () => {

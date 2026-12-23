@@ -61,7 +61,10 @@ export function modelConfigureComponent(options: {
         });
         const input = rawInput as ModelConfigureInput;
         if (!input.providerId || !input.baseURL || !input.model) throw new Error("model.configure: providerId, baseURL, and model are required");
-        if (/^[a-z]+:\/\/[^/?#]*@/i.test(input.baseURL.trim())) throw new Error("model.configure: leave the name and password out of the base URL and enter the key in its own field");
+        const address = addressOf(input.baseURL);
+        if (!address) throw new Error("model.configure: baseURL must be an HTTP address");
+        const { username, password } = new URL(input.baseURL.trim());
+        if (username || password) throw new Error("model.configure: leave the name and password out of the base URL and enter the key in its own field");
         if (!["openai-compatible","openai-completions","openai-responses","anthropic-messages"].includes(input.protocol)) throw new Error("model.configure: unsupported wire protocol");
         if (input.auth !== undefined && !["bearer", "none", "api-key"].includes(input.auth)) throw new Error("model.configure: unsupported auth kind");
         if (input.auth === "api-key") {
@@ -76,21 +79,14 @@ export function modelConfigureComponent(options: {
           ...(input.auth === "api-key" ? { apiVersion: input.apiVersion!.trim() } : {}),
           ...(typeof input.displayName === "string" && input.displayName.trim() ? { displayName: input.displayName.trim().slice(0, 120) } : {}),
         };
-        const address = addressOf(input.baseURL);
         const typed = typeof input.apiKey === "string" && input.apiKey.trim().length > 0;
         // A blank key leaves what is stored. The key this address had is remembered, so that a failed
-        // hot-swap can restore it (the new key must not survive a configure that failed).
+        // configure can restore it (neither the new key nor the new provider survives a configure that failed).
         const previousKey = await readProviderKey(options.secrets, config);
         if (typed) await writeProviderKey(options.secrets, config, input.apiKey!);
         else if (!previousKey && !isKeylessRoute(config)) {
           const others = await addressesWithKey(options.secrets, input.providerId);
-          if (others.length > 0) throw new Error(`model.configure: the saved API key was entered for ${others.join(" and ")}. Enter the key for ${address ?? input.baseURL}.`);
-        }
-        try {
-          await options.registry.swap(config, options.secrets);
-        } catch (error) {
-          if (typed) await writeProviderKey(options.secrets, config, previousKey).catch(() => {});
-          throw error;
+          if (others.length > 0) throw new Error(`model.configure: the saved API key was entered for ${others.join(" and ")}. Enter the key for ${address}.`);
         }
         const service = options.getService();
         const configured: Record<string, unknown> = { kind: "model.configured", providerId: config.providerId, baseURL: config.baseURL, protocol: config.protocol, model: config.model };
@@ -98,7 +94,17 @@ export function modelConfigureComponent(options: {
         if (config.auth) configured.auth = config.auth;
         if (config.apiVersion) configured.apiVersion = config.apiVersion;
         if (config.displayName) configured.displayName = config.displayName;
-        await recordProviderFact(service, options.systemCaller, configured);
+        const before = options.registry.current;
+        try {
+          await options.registry.swap(config, options.secrets);
+          await recordProviderFact(service, options.systemCaller, configured);
+        } catch (error) {
+          if (typed) await writeProviderKey(options.secrets, config, previousKey).catch(() => {});
+          if (options.registry.current === config) {
+            await (before ? options.registry.swap(before, options.secrets) : options.registry.clear("configure failed")).catch(() => {});
+          }
+          throw error;
+        }
         return { ok: true, providerId: config.providerId };
       });
     },
