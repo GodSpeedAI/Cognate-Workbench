@@ -683,8 +683,10 @@ test("a fork from before a message has its words back in the box, goes on from t
     await until("the first answer", async () => (await page.getByText("Done.").count()) === 1);
     await type(page, "second turn");
     await until("the second answer", async () => (await page.getByText("Done.").count()) === 2);
-    await page.locator(".message-user", { hasText: "second turn" }).hover();
-    await page.getByRole("button", { name: "Fork from before this message" }).last().click();
+    // Its own button: it is there once the turn has ended, and until then the last one on the page is the first message's.
+    const second = page.locator(".message-user", { hasText: "second turn" });
+    await second.hover();
+    await second.getByRole("button", { name: "Fork from before this message" }).click();
     await until("the words", async () => (await composerOf(page).inputValue()) === "second turn");
     await until("one turn", async () => (await page.locator(".message-user").count()) === 1);
     await composerOf(page).fill("");
