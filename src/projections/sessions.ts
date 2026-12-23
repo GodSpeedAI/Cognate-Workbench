@@ -80,7 +80,7 @@ export const sessionsProjection: Projection = {
     // The fold is a no-op for a row that already exists (the idempotency key guarantees one
     // `session.created` event; the guard keeps a replayed or legacy row's progress intact).
     if (event.eventType === "session.created") {
-      const payload = event.payload as { readonly sessionId: string; readonly workspaceId: string; readonly title?: string };
+      const payload = event.payload as { readonly sessionId: string; readonly workspaceId: string; readonly title?: string; readonly forkedFrom?: unknown };
       const key = `${event.tenant}/${payload.sessionId}`;
       if (state.get(key) !== undefined) return [];
       return [
@@ -90,7 +90,8 @@ export const sessionsProjection: Projection = {
             id: payload.sessionId,
             workspaceId: payload.workspaceId,
             title: typeof payload.title === "string" && payload.title.trim() ? payload.title : "New Session",
-            lastStatus: "draft",
+            // A fork has turns already: it is not an empty one to be used up by "New session".
+            lastStatus: payload.forkedFrom ? "completed" : "draft",
             updatedAt: event.recordedAt,
           },
         },

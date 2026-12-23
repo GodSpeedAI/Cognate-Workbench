@@ -636,3 +636,29 @@ for (const outcome of ["fail", "lost"] as const) {
     });
   }, 150_000);
 }
+
+test("a fork from before a message has its words back in the box, goes on from the turns before it, and leaves the first conversation alone", async () => {
+  await withApp({}, async ({ page, model }) => {
+    await type(page, "first turn");
+    await until("the first answer", async () => (await page.getByText("Done.").count()) === 1);
+    await type(page, "second turn");
+    await until("the second answer", async () => (await page.getByText("Done.").count()) === 2);
+    await page.locator(".message-user", { hasText: "second turn" }).hover();
+    await page.getByRole("button", { name: "Fork from before this message" }).last().click();
+    await until("the words", async () => (await composerOf(page).inputValue()) === "second turn");
+    await until("one turn", async () => (await page.locator(".message-user").count()) === 1);
+    await composerOf(page).fill("");
+    await type(page, "another way");
+    await until("the fork's answer", async () => (await page.getByText("Done.").count()) === 2);
+    const [asked] = model.conversationsWith("another way");
+    expect(asked).toContain("first turn");
+    expect(asked).not.toContain("second turn");
+    // A reload reads the same fork from the server.
+    await page.reload();
+    await until("the fork again", async () => (await page.locator(".message-user").allInnerTexts()).join().includes("another way"));
+    expect(await page.locator(".message-user").count()).toBe(2);
+    await page.getByRole("button", { name: /^first turn(?!.*fork)/ }).first().click();
+    await until("the first conversation", async () => (await page.locator(".message-user").allInnerTexts()).join().includes("second turn"));
+    expect((await page.locator(".message-user").allInnerTexts()).join()).not.toContain("another way");
+  });
+}, 90_000);

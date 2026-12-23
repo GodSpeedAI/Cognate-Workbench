@@ -498,6 +498,7 @@ export function SessionRowButton({
   onToggleArchive,
   onRename,
   onCopyPath,
+  onFork,
   onTogglePin,
 }: {
   readonly session: SessionRow;
@@ -511,6 +512,7 @@ export function SessionRowButton({
   readonly onRename?: () => void;
   /** Copies the workspace folder path (client-only). Omitted: no Copy workspace path item. */
   readonly onCopyPath?: () => void;
+  readonly onFork?: () => void;
   /** Toggles the durable pin (F1, J-SESSION-pin). Omitted: no Pin item. */
   readonly onTogglePin?: () => void;
 }) {
@@ -617,6 +619,19 @@ export function SessionRowButton({
               >
                 <EditIcon />
                 Rename
+              </button>
+            )}
+            {onFork && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onFork();
+                }}
+              >
+                <BranchIcon />
+                Fork
               </button>
             )}
             {onCopyPath && (
@@ -2996,12 +3011,15 @@ function MessageBubble({
   workDetails,
   currentAction,
   onRetry,
+  onFork,
 }: {
   readonly message: ChatMessage;
   readonly elapsedSeconds?: number;
   readonly turnNumber?: number;
   /** Offered on the latest failed turn: resend the preceding user message. */
   readonly onRetry?: () => void;
+  /** Go on from before this message in a new conversation. */
+  readonly onFork?: () => void;
   readonly onOpenReview?: (summary: EditSummary, turnNumber: number) => void;
   readonly workDetails?: WorkDetailsMode;
   /** D-22: the running tool's action label (trace projection), so the streaming status names
@@ -3028,6 +3046,11 @@ function MessageBubble({
           <button type="button" className="meta-action" aria-label="Copy" title="Copy">
             <CopyIcon />
           </button>
+          {onFork && (
+            <button type="button" className="meta-action" aria-label="Fork from before this message" title="Fork from before this message" onClick={onFork}>
+              <BranchIcon />
+            </button>
+          )}
           {message.at && <span className="meta-time">{message.at}</span>}
         </div>
       </div>
@@ -5062,6 +5085,7 @@ function AppShell() {
           // .length + 1`), not the unset/`0` default that regressed `15-completed-session`.
           stepCount: m.role === "assistant" ? (m.stepCount ?? 1) : undefined,
           ...(m.eventIds ? { eventIds: m.eventIds } : {}),
+          ...(m.runId ? { runId: m.runId } : {}),
           ...(m.anchorPosition !== undefined ? { position: m.anchorPosition } : {}),
         })),
       );
@@ -5931,6 +5955,28 @@ function AppShell() {
     if (!draft) textDrafts.current.set(key, (draft = composerText(key)));
     return draft;
   };
+
+  /** The words of the message it leaves out go back in the box, to be put differently. */
+  const forkSession = async (from: { readonly sessionId: string; readonly beforeRunId?: string }, workspaceId: string, words?: string) => {
+    try {
+      const { sessionId } = (await client.invoke("session.create", { workspaceId, requestId: crypto.randomUUID(), from } as never)) as { sessionId: string };
+      if (words) draftFor(sessionId).set(words);
+      rememberSession(workspaceId, sessionId); // its row may not be here yet, and a reload is to open it
+      await openSession(sessionId);
+      toast.show("Forked. The conversation is copied; files stay as they are now.");
+    } catch (e) {
+      toast.show(`Could not fork: ${capabilityErrorMessage(e)}`);
+    }
+  };
+
+  /** A message can be left out only with its whole turn, so it is offered on the one that started the turn. */
+  const forkBefore = (message: ChatMessage, index: number): { readonly onFork?: () => void } => {
+    const next = transcript[index + 1];
+    const runId = message.runId ?? (next?.role === "assistant" && transcript[index - 1]?.role !== "user" ? next.runId : undefined);
+    const workspaceId = sessions.find((s) => s.id === activeSessionId)?.workspaceId;
+    if (message.role !== "user" || !runId || !workspaceId) return {};
+    return { onFork: () => void forkSession({ sessionId: message.sessionId, beforeRunId: runId }, workspaceId, message.content) };
+  };
   const textDraft = activeSessionId ? draftFor(activeSessionId) : page!.draft;
   // Bound at the time of sending, so a message that takes a moment to prepare keeps the same destination.
   // The composer passes more than the text, which `send` would take for the agent the message was written for.
@@ -6543,6 +6589,7 @@ function AppShell() {
                     {...(harnessBindings.get(session.id)?.harnessId ? { harnessLabel: agentLabel(harnessList.harnesses, harnessBindings.get(session.id)!.harnessId) } : {})}
                     onOpen={() => openSession(session.id).catch(() => {})}
                     onRename={() => setRenameSessionFor({ id: session.id, title: session.title })}
+                    {...(session.lastStatus === "draft" ? {} : { onFork: () => void forkSession({ sessionId: session.id }, session.workspaceId) })}
                     onTogglePin={() => {
                       const pinned = session.pinned === true;
                       void client
@@ -6892,6 +6939,7 @@ function AppShell() {
                     turnNumber={turnOrdinals.get(index) ?? 1}
                     onOpenReview={openReviewPanel}
                     workDetails={workDetails}
+                    {...forkBefore(message, index)}
                     {...(message.failed && index === transcript.length - 1 && streaming.status !== "streaming"
                       ? { onRetry: () => { const prior = transcript.slice(0, index).reverse().find((m) => m.role === "user"); if (message.failureCode === "SESSION_LOST") sendNow(CONTINUE_AFTER_LOSS); else if (prior?.role === "user" && prior.sessionId === activeSessionId) sendNow(prior.content); } }
                       : {})}

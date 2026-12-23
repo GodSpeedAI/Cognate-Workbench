@@ -9,10 +9,12 @@
 // that same identity) guarantees the recording run executes exactly once — one `session.created`
 // event per request identity, never a duplicate row. No inference, model or credential is needed
 // to create a draft; the first submitted turn simply reuses the identity.
+import type { Json } from "@godspeedai/cognate-events";
 import { createHash } from "node:crypto";
 import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { AGENT_CONFIG } from "../agents/agentConfig.ts";
+import { turnsToFork } from "./sessionRuns.ts";
 
 export interface SessionCreateInput {
   /** The workspace this session belongs to, by stable id — never the global "current" pointer,
@@ -20,6 +22,9 @@ export interface SessionCreateInput {
   readonly workspaceId: string;
   /** The caller's idempotency identity for this create request (the + click's request id). */
   readonly requestId: string;
+  /** Go on from another conversation of the workspace, which stays as it is: from all of it, or from before one turn.
+   *  Only the conversation is taken over; files are as they are now. */
+  readonly from?: { readonly sessionId: string; readonly beforeRunId?: string };
 }
 
 export const DRAFT_SESSION_TITLE = "New Session";
@@ -54,9 +59,17 @@ export function sessionCreateComponent(options: {
           throw new Error(`session.create: unknown workspace ${input.workspaceId} — a session must live in an existing workspace`);
         }
         const sessionId = sessionIdFor(input.workspaceId, requestId);
+        let fork: { readonly title: string; readonly forkedFrom: Awaited<ReturnType<typeof turnsToFork>> } | undefined;
+        if (input.from) {
+          const origin = (await service.readProjection(options.systemCaller, { name: "sessions" })).rows
+            .map((row) => row.value as unknown as { readonly id: string; readonly workspaceId: string; readonly title: string })
+            .find((row) => row.id === input.from!.sessionId);
+          if (origin?.workspaceId !== input.workspaceId) throw new Error("session.create: the conversation to fork is not in this workspace");
+          fork = { title: `${origin.title.replace(/ \(fork\)$/, "")} (fork)`, forkedFrom: await turnsToFork(service, options.systemCaller, origin.id, input.from.beforeRunId) };
+        }
         const { runId } = await service.startRun(options.systemCaller, {
           agent: AGENT_CONFIG,
-          input: { kind: "session.created", sessionId, workspaceId: input.workspaceId, title: DRAFT_SESSION_TITLE },
+          input: { kind: "session.created", sessionId, workspaceId: input.workspaceId, title: DRAFT_SESSION_TITLE, ...fork } as unknown as Json,
           idempotencyKey: `session-create:${sessionId}`,
           correlationId: `session:${sessionId}`,
           scopeId: sessionId,

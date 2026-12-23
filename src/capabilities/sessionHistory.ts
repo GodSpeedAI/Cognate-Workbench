@@ -9,6 +9,7 @@
 // has since completed (the `subagents` projection, keyed `${parentRunId}/${toolCallId}`) is folded
 // in as a synthetic `user`-role context message right after that run's own turn, so the *next* turn's
 // model call sees the completed child's answer.
+import { sessionRuns } from "./sessionRuns.ts";
 import type { ModelMessage } from "@godspeedai/cognate-capabilities";
 import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { RuntimeService } from "@godspeedai/cognate-runtime-api";
@@ -31,6 +32,8 @@ const STEP_TEXT_LIMIT = 8_192;
 
 /** What a reopened turn shows beyond its words. Only returned with `includeEventIds`. */
 export interface TurnRecord {
+  /** The turn a person's message started: where a fork can leave the conversation. */
+  readonly runId?: string;
   readonly at?: string;
   readonly tookMs?: number;
   readonly status?: "completed" | "failed" | "cancelled";
@@ -54,7 +57,7 @@ export function sessionHistoryComponent(getService: () => RuntimeService, semant
         const service = getService();
         const caller = { actor: ctx.actor, tenant: ctx.tenant ?? "local" };
         if (input.forModel) return modelHistory(service, caller, input);
-        const runs = await service.listRuns(caller, { correlationId: `session:${input.sessionId}` });
+        const runs = await sessionRuns(service, caller, input.sessionId);
         const subagentRows = (await service.readProjection(caller, { name: "subagents" })).rows;
         // Critic round-4 P1-3: the UI's "N turns M steps" footer counter (`App.tsx`'s `sessionSteps`)
         // must read the same for a session reopened from history (`openSession` -> this capability)
@@ -106,7 +109,7 @@ export function sessionHistoryComponent(getService: () => RuntimeService, semant
           }
           const ids = withIds ? { eventIds } : {};
           const runInput = run.input as { readonly message?: string };
-          if (typeof runInput?.message === "string") messages.push({ role: "user", content: runInput.message, ...ids, ...(startedAt ? { at: startedAt } : {}), ...(withIds && (turnPosition ?? firstPosition) !== undefined ? { anchorPosition: turnPosition ?? firstPosition } : {}) });
+          if (typeof runInput?.message === "string") messages.push({ role: "user", content: runInput.message, ...ids, ...(withIds ? { runId: run.runId } : {}), ...(startedAt ? { at: startedAt } : {}), ...(withIds && (turnPosition ?? firstPosition) !== undefined ? { anchorPosition: turnPosition ?? firstPosition } : {}) });
           const ended = run.status === "failed" || run.status === "cancelled";
           const turn: TurnRecord = withIds && startedAt && endedAt
             ? { at: endedAt, tookMs: Math.max(0, Date.parse(endedAt) - Date.parse(startedAt)), status: ended ? run.status as "failed" | "cancelled" : "completed", ...(error ? { error } : {}), steps: (ended ? settledSteps([...steps.values()]) : [...steps.values()]).map(clipStep) }
