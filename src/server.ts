@@ -2233,9 +2233,12 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   } else {
     const generatedDir = resourcePath(".generated");
     await mkdir(generatedDir, { recursive: true });
-    const entryPath = join(generatedDir, "entry.tsx");
+    // It carries this server's own session: a name of its own, so that two servers started from one checkout never
+    // build each other's page, and gone once the page is built.
+    const entryPath = join(generatedDir, `entry-${randomUUID()}.tsx`);
     await writeFile(entryPath, BROWSER_ENTRY_TEMPLATE({ tenant: LOCAL_OPERATOR.tenant, actorId: LOCAL_OPERATOR.actor.id }, operatorSession.token, shellKindForEnv(), publicBasePath));
-    bundleJs = await bundleBrowser(entryPath);
+    try { bundleJs = await bundleBrowser(entryPath); }
+    finally { await rm(entryPath, { force: true }); }
   }
   // A packaged build serves the Astryx stylesheets from its share directory, copied there at build time.
   const cssPaths = packaged ? [resourcePath("dist", "web", "astryx.css"), resourcePath("dist", "web", "theme.css")] : stylesheetPaths();
