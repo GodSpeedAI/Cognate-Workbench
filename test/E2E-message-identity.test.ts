@@ -1,7 +1,8 @@
 // A message keeps the identity it got when the person wrote it, in a real browser: a lost answer does not
 // send it twice or call it unsent, a queued message keeps the agent it was written for, and a conversation
 // whose history cannot be read shows nothing of another one and takes nothing.
-import { readFile, rm } from "node:fs/promises";
+import { mkdir, readFile, rm } from "node:fs/promises";
+import { basename, join } from "node:path";
 import { describe, expect, test } from "bun:test";
 import { chromium, type Page, type Route } from "playwright-core";
 import { LOCAL_OPERATOR } from "../src/server.ts";
@@ -209,6 +210,78 @@ describe("E2E a message keeps its identity", () => {
       expect(await sessionsGiven(ctx.app, "words of the old one")).toEqual([old!]);
     });
   }, 120_000);
+
+  test("a new session that could not be made in one workspace leaves nothing on the next one's page", async () => {
+    await withPage(async (page, ctx) => {
+      const other = join(ctx.host.dir, "other-project");
+      await mkdir(other);
+      await ctx.client.invoke("workspace.select", { path: other } as never);
+      await ctx.client.invoke("workspace.select", { path: ctx.host.workspace } as never);
+      await page.reload();
+      await composerOf(page).waitFor();
+      let failing = true;
+      await page.route("**/*", (route) => (failing && route.request().postData()?.includes("session.create") ? route.abort() : route.fallback()));
+      await page.getByRole("button", { name: "New session", exact: true }).first().click();
+      await page.getByRole("button", { name: "Try again" }).waitFor({ timeout: 20_000 });
+      await composerOf(page).fill("confidential words of the first");
+      failing = false;
+      await page.getByRole("button", { name: "New session in other-project" }).dispatchEvent("click"); // shown on hover only
+      await page.getByRole("button", { name: "Try again" }).waitFor({ state: "detached", timeout: 20_000 });
+      await Bun.sleep(1_000);
+      expect(await composerOf(page).inputValue()).toBe("");
+      await page.getByRole("button", { name: `New session in ${basename(ctx.host.workspace)}` }).dispatchEvent("click");
+      await waitUntil("its own page again", async () => (await composerOf(page).inputValue()) === "confidential words of the first" || undefined);
+    });
+  }, 120_000);
+
+  test("a first message still creating its session does not take the page of a session asked for after it", async () => {
+    await withPage(async (page, ctx) => {
+      const held: Route[] = [];
+      await page.route("**/*", async (route) => {
+        if (held.length < 2 && route.request().postData()?.includes("session.create")) held.push(route);
+        else await route.fallback();
+      });
+      await send(page, "the first hero message");
+      await waitUntil("creating", async () => held.length === 1 || undefined);
+      await page.getByRole("button", { name: "New session", exact: true }).first().click();
+      await waitUntil("creating another", async () => held.length === 2 || undefined, 10_000);
+      await composerOf(page).fill("typed on the new page");
+      await held[0]!.continue();
+      await waitUntil("the first one sent", async () => (await sessionsGiven(ctx.app, "the first hero message")).length === 1 || undefined, 30_000);
+      await Bun.sleep(1_000);
+      expect(await composerOf(page).inputValue()).toBe("typed on the new page");
+      expect(await page.locator(".messages").getByText("the first hero message").count()).toBe(0);
+      await held[1]!.continue();
+      await Bun.sleep(1_000);
+      expect(await composerOf(page).inputValue()).toBe("typed on the new page");
+      await composerOf(page).press("Enter");
+      await waitUntil("sent", async () => (await sessionsGiven(ctx.app, "typed on the new page")).length === 1 || undefined, 30_000);
+      expect((await sessionsGiven(ctx.app, "typed on the new page"))[0]).not.toBe((await sessionsGiven(ctx.app, "the first hero message"))[0]);
+    });
+  }, 120_000);
+
+  test("a second message sent while the first one's session is being made waits for its turn", async () => {
+    await withPage(async (page, ctx) => {
+      let held: Route | undefined;
+      await page.route("**/*", async (route) => {
+        if (!held && route.request().postData()?.includes("session.create")) held = route;
+        else await route.fallback();
+      });
+      await send(page, "[[scenario:interrupt]]");
+      await waitUntil("creating", async () => held !== undefined || undefined);
+      await send(page, "the second one");
+      await Bun.sleep(1_000);
+      expect(await sessionsGiven(ctx.app, "the second one")).toEqual([]);
+      await held!.continue();
+      await page.getByText("Working on a long task").waitFor({ timeout: 20_000 });
+      await Bun.sleep(1_000);
+      expect(await sessionsGiven(ctx.app, "the second one")).toEqual([]);
+      await waitUntil("sent", async () => (await sessionsGiven(ctx.app, "the second one")).length === 1 || undefined, 60_000);
+      expect(await sessionsGiven(ctx.app, "the second one")).toEqual(await sessionsGiven(ctx.app, "[[scenario:interrupt]]"));
+      const runs = await ctx.app.runtime.service.listRuns(LOCAL_OPERATOR, { agent: "agent.coding" });
+      expect(runs.length).toBe(2);
+    });
+  }, 150_000);
 
   test("a conversation whose history cannot be read shows nothing of another one and takes nothing", async () => {
     await withPage(async (page, ctx) => {

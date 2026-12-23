@@ -181,7 +181,7 @@ import { ResizeHandle, clampWidth } from "./shell/ResizeHandle.tsx";
 import { MenuSelect } from "./shell/MenuSelect.tsx";
 import { MainHeader, type CenterView } from "./shell/MainHeader.tsx";
 import { ComposerAssistContext, useComposerAssist, type ComposerAssistValue, type Prepared } from "./composer/ComposerAssist.tsx";
-import { useArrivingDraft, type Draft } from "./composer/drafts.ts";
+import { usePages, type Draft, type Page } from "./composer/drafts.ts";
 import { FileSearch } from "./composer/FileSearch.tsx";
 import { CommandPalette, type PaletteItem } from "./shell/CommandPalette.tsx";
 import { Kbd, chordLabel, isApplePlatform } from "./shell/Kbd.tsx";
@@ -4420,7 +4420,6 @@ function AppShell() {
   const [agentChange, setAgentChange] = useState<{ readonly sessionId: string; readonly choice: HarnessChoice; readonly done: Promise<boolean> } | undefined>(undefined);
   const agentChangeRef = useRef(agentChange);
   agentChangeRef.current = agentChange;
-  const firstSend = useRef<{ workspaceId: string; requestId: string } | undefined>(undefined);
   const recordedWorkspaceId = useCurrentWorkspaceId();
   const chosenWorkspace = useChosenWorkspace();
   const currentWorkspaceId = chosenWorkspace?.id ?? recordedWorkspaceId;
@@ -4895,10 +4894,11 @@ function AppShell() {
     return () => mq.removeEventListener("change", apply);
   }, []);
 
-  const arriving = useArrivingDraft(composerText);
-  /** The session being made: its page is up from the press on. */
-  const makingRef = useRef<{ readonly workspaceId: string; readonly requestId: string; choice?: HarnessChoice }>(undefined);
-  const selectedCli = activeSessionId ? harnessBindings.get(activeSessionId)?.harnessId : ((arriving.shown ? makingRef.current?.choice : undefined) ?? pendingHarness).harnessId;
+  const pages = usePages(composerText, currentWorkspaceId ?? "");
+  /** The page on screen while it has no session; `newPage` when New session put it up. */
+  const page = activeSessionId ? undefined : pages.shown();
+  const newPage = activeSessionId ? undefined : pages.opened();
+  const selectedCli = activeSessionId ? harnessBindings.get(activeSessionId)?.harnessId : (newPage?.choice ?? pendingHarness).harnessId;
   const cliInfo = harnessList.harnesses?.find(h=>h.installed && h.id===selectedCli);
   const hasCli = harnessList.harnesses?.some(h=>h.installed);
   const composerDisabled = !currentWorkspaceId || (selectedCli ? !cliInfo : !modelConfig);
@@ -4939,7 +4939,7 @@ function AppShell() {
   const openSession = useCallback(
     async (sessionId: string) => {
       openingSessionRef.current = sessionId;
-      arriving.leave();
+      pages.leave();
       setHistory({ sessionId });
       // The conversation left behind goes at once: nothing of it may stand under this one.
       if (activeSessionIdRef.current !== sessionId) setTranscript([]);
@@ -5011,7 +5011,7 @@ function AppShell() {
   // durable state, so this is what makes `17-restored-after-reload`/`11b-approval-pending-after-
   // reload` show the same session instead of the empty shell.
   useEffect(() => {
-    if (!currentWorkspaceId || activeSessionId || arriving.shown) return;
+    if (!currentWorkspaceId || activeSessionId || newPage || page?.sending) return;
     // A pending session link wins over the remembered session.
     if (window.location.hash.startsWith("#sessions/")) return;
     let remembered: string | null = null;
@@ -5088,10 +5088,10 @@ function AppShell() {
       if (show) showConversation();
       composing(false);
       // Answers the agent the session is meant to have, whether or not binding it worked.
-      const bindLastAgent = async (sessionId: string): Promise<string | null | undefined> => {
+      const bindLastAgent = async (sessionId: string, asked?: Page<ReturnType<typeof composerText>>): Promise<string | null | undefined> => {
         // Right after the page opens the installed agents may still be looked up.
         const installed = harnessList.harnesses ?? (await client.invoke("agent.harness.list", {} as never).then((r) => (r as unknown as { harnesses: typeof harnessList.harnesses }).harnesses, () => undefined));
-        const chosen = makingRef.current?.choice;
+        const chosen = asked?.choice;
         if (!installed && !chosen) {
           setAgentBindError("The installed agents could not be looked up, so your last agent was not selected. Choose one below, or start another session to try again.");
           return undefined;
@@ -5102,7 +5102,7 @@ function AppShell() {
       };
       // An empty draft (no prompt yet) elsewhere in the list already is "a new session": take the person to it
       // instead of stacking identical untitled rows. (Pressing + while already on one still starts a fresh one.)
-      const emptyDraft = makingRef.current ? undefined : sessions.find((row) => row.workspaceId === workspaceId && row.lastStatus === "draft" && row.archived !== true && row.id !== activeSessionId);
+      const emptyDraft = pages.of(workspaceId).asked || pages.of(workspaceId).sending ? undefined : sessions.find((row) => row.workspaceId === workspaceId && row.lastStatus === "draft" && row.archived !== true && row.id !== activeSessionId);
       // With a workspace still to select, its page is up at once all the same and waits like a new one.
       if (emptyDraft && !choose) {
         setNewSessionError(undefined);
@@ -5112,11 +5112,10 @@ function AppShell() {
         await openSession(emptyDraft.id);
         return;
       }
-      const arrive = arriving.begin();
-      if (!arrive) return;
       // The page is the new session's from here: nothing of the one left behind stays, or is sent to.
-      const making = makingRef.current?.workspaceId === workspaceId ? makingRef.current : { workspaceId, requestId: crypto.randomUUID(), ...(harnessList.harnesses ? { choice: lastAgentChoice(sessions, harnessBindings, workspaceId, harnessList.harnesses) } : {}) };
-      makingRef.current = making;
+      const made = pages.open(workspaceId);
+      if (harnessList.harnesses) made.choice ??= lastAgentChoice(sessions, harnessBindings, workspaceId, harnessList.harnesses);
+      const arrive = made.begin("press");
       openingSessionRef.current = undefined;
       activeSessionIdRef.current = undefined;
       setActiveSessionId(undefined);
@@ -5134,14 +5133,14 @@ function AppShell() {
       setSessionTab("chat");
       setFocusSelection(undefined);
       setComposerFocusToken((token) => token + 1);
-      setNewSessionPending(true);
       setNewSessionError(undefined);
+      if (!arrive) return; // its session is on its way already
+      setNewSessionPending(true);
       try {
         if (choose && !(await choose())) return arrive.fail();
-        const result = emptyDraft ? { sessionId: emptyDraft.id } : (await client.invoke("session.create", { workspaceId, requestId: making.requestId } as never)) as { sessionId: string };
+        const result = emptyDraft ? { sessionId: emptyDraft.id } : (await client.invoke("session.create", { workspaceId, requestId: made.id } as never)) as { sessionId: string };
         const has = emptyDraft && harnessBindings.get(emptyDraft.id);
-        const meant = has ? has.harnessId : await bindLastAgent(result.sessionId);
-        makingRef.current = undefined;
+        const meant = has ? has.harnessId : await bindLastAgent(result.sessionId, made);
         // What was chosen on the new page goes with its session, before anything written there is sent to it.
         const { mode, taskId } = parkedRef.current;
         if (mode !== undefined) {
@@ -5156,9 +5155,10 @@ function AppShell() {
             setTaskBindError(errorText(e));
           });
         }
+        // Only when the person is still on its page: they are not pulled back from where they went.
+        const still = activeSessionIdRef.current === undefined && pages.shown() === made;
         arrive.arrive(draftFor(result.sessionId), { sessionId: result.sessionId, agent: meant });
-        // Only when the person is still on the new page: they are not pulled back from where they went.
-        if (activeSessionIdRef.current === undefined) {
+        if (still) {
           activeSessionIdRef.current = result.sessionId;
           setActiveSessionId(result.sessionId);
           rememberSession(workspaceId, result.sessionId);
@@ -5409,24 +5409,25 @@ function AppShell() {
   /** Sessions with a turn asked for and no answer yet; what is written meanwhile waits behind it. */
   const startingRef = useRef(new Set<string>());
   const send = useCallback(
-    async (outgoing: Outgoing) => {
+    async (outgoing: Outgoing, on?: Page<ReturnType<typeof composerText>>) => {
       const { text: message, writtenFor } = outgoing;
       // J-SESSION-draft / J-RUN-task-attribution: submit into the *session's own* workspace (its
       // durable row), never the asynchronously-updated global "current" pointer, so a workspace
       // switch can never land a turn in the wrong workspace.
-      const sendWorkspaceId = currentSession?.workspaceId ?? currentWorkspaceId;
+      const sendWorkspaceId = on?.workspaceId ?? currentSession?.workspaceId ?? currentWorkspaceId;
       if (!sendWorkspaceId) return false;
       let sessionId = activeSessionId ?? "";
       // The operator may open another session while this one is made and bound. The turn still runs, and the view stays
       // where they went.
       let shown = activeSessionId;
-      const stillHere = () => activeSessionIdRef.current === shown || (sessionId !== "" && activeSessionIdRef.current === sessionId);
+      // A page without a session is here only while it is the one on screen.
+      const stillHere = () => (sessionId !== "" && activeSessionIdRef.current === sessionId) || (activeSessionIdRef.current === shown && (!on || pages.shown() === on));
       // The task this turn serves: the active session's durable binding, or — on the session-
       // creating first send — the parked choice, bound durably below before the run freezes it.
       let runTaskId = activeTaskId;
       const runHarnessId = writtenFor === NATIVE ? null : writtenFor;
       // The draft it was written in: this may run late, when the person is in another session.
-      const ownDraft = draftFor(activeSessionId ?? `new:${currentWorkspaceId ?? ""}`);
+      const ownDraft = on?.draft ?? draftFor(outgoing.sessionId);
       const putBack = () => {
         returnedRef.current.keep(outgoing);
         ownDraft.set([message, ownDraft.get()].filter(Boolean).join("\n"));
@@ -5437,9 +5438,10 @@ function AppShell() {
         // starts the run — the same session.create the + button uses, so every conversation has
         // exactly one durable row and never a duplicate.
         // Sending again after the chosen CLI could not be bound asks for the same session, not a second one.
-        if (firstSend.current?.workspaceId !== sendWorkspaceId) firstSend.current = { workspaceId: sendWorkspaceId, requestId: crypto.randomUUID() };
+        // The page takes this as its one making, before anything is awaited: what is sent meanwhile waits for it.
+        const arrive = on!.begin("message")!;
         try {
-          const created = (await client.invoke("session.create", firstSend.current as never)) as { sessionId: string };
+          const created = (await client.invoke("session.create", { workspaceId: sendWorkspaceId, requestId: on!.id } as never)) as { sessionId: string };
           sessionId = created.sessionId;
         } catch (e) {
           // The turn still runs (the run itself records the session row); the visible draft-
@@ -5456,13 +5458,16 @@ function AppShell() {
           } catch (e) {
             setAgentBindError(capabilityErrorMessage(e));
             putBack(); // nothing was sent, so the words go back
+            arrive.fail();
             // Never fall through to a native model when CLI binding failed. The session is not opened either, so the
             // chosen CLI, access mode and task are still there for the next send.
             return false;
           }
         }
-        firstSend.current = undefined;
-        if (stillHere()) {
+        startingRef.current.add(sessionId); // nothing written for it from here on passes this one
+        const still = stillHere();
+        arrive.arrive(draftFor(sessionId), { sessionId, agent: runHarnessId });
+        if (still) {
           setActiveSessionId(sessionId);
           activeSessionIdRef.current = shown = sessionId;
           rememberSession(sendWorkspaceId, sessionId);
@@ -5582,7 +5587,7 @@ function AppShell() {
       writingRef.current = written;
       return written.then((outgoing) => {
         if (!outgoing) {
-          const draft = draftFor(sessionId || `new:${currentWorkspaceId ?? ""}`);
+          const draft = sessionId ? draftFor(sessionId) : pages.shown().draft;
           draft.set([text, draft.get()].filter(Boolean).join("\n"));
         }
         return outgoing;
@@ -5594,31 +5599,40 @@ function AppShell() {
     queuedRef.current = enqueue(queuedRef.current, { ...outgoing, createdAt: Date.now() });
     setQueuedMessages(queuedRef.current);
   }, []);
-  /** Start a turn with it, or park it behind the one that is being started. */
+  /** Start a turn with it, or park it behind the one that is being started. `on` is the page it was written on. */
   const startTurn = useCallback(
-    (outgoing: Outgoing) => {
-      if (startingRef.current.has(outgoing.sessionId)) park(outgoing);
+    (outgoing: Outgoing, on?: Page<ReturnType<typeof composerText>>) => {
+      if (!outgoing.sessionId) {
+        const made = on!.draft.destination;
+        if (!made) return void send(outgoing, on);
+        void made.then((to) => {
+          if (to) return park({ ...outgoing, sessionId: to.sessionId });
+          returnedRef.current.keep(outgoing);
+          on!.draft.set([on!.draft.get(), outgoing.text].filter(Boolean).join("\n"));
+        });
+      } else if (startingRef.current.has(outgoing.sessionId)) park(outgoing);
       else void send(outgoing);
     },
     [send, park],
   );
   /** Send from the draft of a session still being made: it waits for that session, and goes nowhere else. */
-  const sendWhenOpen = useCallback((draft: ReturnType<typeof composerText>, message: string) => {
+  const sendWhenOpen = useCallback((draft: ReturnType<typeof composerText>, message: string, choice: HarnessChoice | undefined) => {
     const id = crypto.randomUUID();
-    const choice = makingRef.current?.choice; // the agent shown when it was written
     void draft.destination?.then((to) => {
       // No session came of it, or which agent it was to have is unknown: back in the box, unsent.
       if (to?.agent === undefined) return draft.set([message, draft.get()].filter(Boolean).join("\n"));
       park({ id, text: message, sessionId: to.sessionId, writtenFor: (choice ? choice.harnessId : to.agent) ?? NATIVE });
     });
   }, [park]);
+  // The agent shown while such a session is being made, which is what a message written then is for.
+  const awaitedChoice = page?.sending ? pendingHarness : page?.choice;
   /** A message not written in the composer: a button, the browser panel. */
   const sendNow = useCallback(
     (text: string) => {
-      if (arriving.shown) return sendWhenOpen(arriving.shown, text);
-      void write(text, activeSessionId ?? "").then((outgoing) => outgoing && startTurn(outgoing));
+      if (page?.draft.destination) return sendWhenOpen(page.draft, text, awaitedChoice);
+      void write(text, activeSessionId ?? "").then((outgoing) => outgoing && startTurn(outgoing, page));
     },
-    [write, activeSessionId, startTurn, arriving.shown],
+    [write, activeSessionId, startTurn, sendWhenOpen, page, awaitedChoice],
   );
 
   // "Plan mode on, press to turn off" (composer toggle) — equivalent to typing "/plan off" and
@@ -5629,7 +5643,7 @@ function AppShell() {
   // settles; Steer cancels the run and sends immediately (the interrupted turn renders as the
   // usual "Stopped" partial).
   const deliverBusy = useCallback(
-    (outgoing: Outgoing, behavior: SendBehavior) => {
+    (outgoing: Outgoing, behavior: SendBehavior, on?: Page<ReturnType<typeof composerText>>) => {
       // Words that resolve after a move go back to their box: the run they were meant for is out of view.
       if (activeSessionIdRef.current !== activeSessionId && activeSessionId) {
         returnedRef.current.keep(outgoing);
@@ -5638,7 +5652,7 @@ function AppShell() {
         return;
       }
       if (behavior !== "steer") return park(outgoing);
-      if (!activeRunId || !activeSessionId) return startTurn(outgoing);
+      if (!activeRunId || !activeSessionId) return startTurn(outgoing, on);
       // Steer now (V-004): the message joins the ACTIVE trajectory at the agent's next step
       // boundary through the run's shared state. It does not cancel and restart the run.
       //
@@ -5665,8 +5679,8 @@ function AppShell() {
     [activeRunId, activeSessionId, client, messageWithFocus, park, startTurn],
   );
   const busySubmit = useCallback(
-    (text: string, behavior: SendBehavior) => void write(text, activeSessionId ?? "").then((outgoing) => outgoing && deliverBusy(outgoing, behavior)),
-    [write, activeSessionId, deliverBusy],
+    (text: string, behavior: SendBehavior) => void write(text, activeSessionId ?? "").then((outgoing) => outgoing && deliverBusy(outgoing, behavior, page)),
+    [write, activeSessionId, deliverBusy, page],
   );
   const cancelQueued = useCallback((id: string) => {
     queuedRef.current = remove(queuedRef.current, id);
@@ -5858,13 +5872,13 @@ function AppShell() {
     if (!draft) textDrafts.current.set(key, (draft = composerText()));
     return draft;
   };
-  const textDraft = arriving.shown ?? draftFor(activeSessionId ?? `new:${currentWorkspaceId ?? ""}`);
+  const textDraft = activeSessionId ? draftFor(activeSessionId) : page!.draft;
   // Bound at the time of sending, so a message that takes a moment to prepare keeps the same destination.
   // The composer passes more than the text, which `send` would take for the agent the message was written for.
   // A conversation whose history is not known takes nothing: the words stay in the box.
   const held = (message: string) => textDraft.set([message, textDraft.get()].filter(Boolean).join("\n"));
-  const composerSend = textDraft.destination ? (message: string) => sendWhenOpen(textDraft, message) : unknownHistory ? held : sendNow;
-  const composerBusySubmit = textDraft.destination ? (message: string) => sendWhenOpen(textDraft, message) : unknownHistory ? held : busySubmit;
+  const composerSend = textDraft.destination ? (message: string) => sendWhenOpen(textDraft, message, awaitedChoice) : unknownHistory ? held : sendNow;
+  const composerBusySubmit = textDraft.destination ? (message: string) => sendWhenOpen(textDraft, message, awaitedChoice) : unknownHistory ? held : busySubmit;
   const discussSource = (text: string) => {
     textDraft.set([textDraft.get(), text].filter(Boolean).join("\n"));
     setComposerFocusToken(n => n + 1);
@@ -5964,16 +5978,13 @@ function AppShell() {
   const boundRow = activeSessionId ? harnessBindings.get(activeSessionId) : undefined;
   const agentChoice: HarnessChoice = activeSessionId
     ? agentChange?.sessionId === activeSessionId ? agentChange.choice : { harnessId: boundRow?.harnessId ?? null, ...(boundRow?.permissionMode ? { permissionMode: boundRow.permissionMode } : {}), ...(boundRow?.model ? { model: boundRow.model } : {}) }
-    : (arriving.shown ? makingRef.current?.choice : undefined) ?? pendingHarness;
-  const [, setMakingChoices] = useState(0);
+    : newPage?.choice ?? pendingHarness;
   const changeAgent = useCallback(
     (next: HarnessChoice) => {
       setAgentBindError(undefined);
       if (!activeSessionId) {
-        if (arriving.shown && makingRef.current) {
-          makingRef.current.choice = next;
-          setMakingChoices((n) => n + 1);
-        } else setPendingHarness(next);
+        if (newPage) pages.choose(newPage, next);
+        else setPendingHarness(next);
         return;
       }
       const before = agentChangeRef.current?.done;
@@ -5993,7 +6004,7 @@ function AppShell() {
       // The stored choice reaches this page just after the call returns.
       void done.then((ok) => setTimeout(() => setAgentChange((c) => (c === change ? undefined : c)), ok ? 1000 : 0));
     },
-    [client, activeSessionId, arriving.shown],
+    [client, activeSessionId, newPage],
   );
   const agentLocked = Boolean(activeRunId) || streaming.status === "streaming" || Boolean(pendingApproval);
   const nativePicker = (
