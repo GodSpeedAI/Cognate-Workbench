@@ -47,8 +47,6 @@ export interface TaskRecord {
   readonly reviewDecisionId?: string;
   /** #218: every review disposition in order, preserved across rework and revision-B cycles. */
   readonly reviewDispositions?: readonly TaskDispositionRecord[];
-  /** Log position of the last event an acceptance rests on (REVIEW_BASIS_EVENTS). */
-  readonly reviewBasisAt?: number;
   /** What the agent actually did for this task (from tool events), used to prefill the return contract. */
   readonly activity?: { readonly changed: readonly string[]; readonly commands: readonly string[] };
   readonly createdAt: string;

@@ -17,7 +17,7 @@ import type {
   WorkflowInstanceRecord,
 } from "./state.ts";
 import { readApprovedCriterionView } from "./criterion.ts";
-import { REVIEW_BASIS_EVENTS, type ReviewOverride, type TaskDispositionRecord } from "./outcomeProjection.ts";
+import type { ReviewOverride, TaskDispositionRecord } from "./outcomeProjection.ts";
 import type { EvidenceEntry, EvidenceKind, InboxMessage, NodeStatus, TaskStatus, WorkerReturn, WorkflowDefinition } from "./types.ts";
 
 export interface Write {
@@ -33,16 +33,7 @@ export function usageScope(taskId: string | undefined, sessionId: string | undef
 }
 
 /** Fold one event. Returns nothing for event types this projection does not own. */
-export function reduceWorkbench(eventType: string, payload: unknown, recordedAt: string, eventId: string, get: Get, position = 0): Write[] {
-  const writes = reduceEvent(eventType, payload, recordedAt, eventId, get);
-  if (!REVIEW_BASIS_EVENTS.has(eventType)) return writes;
-  // Kept on the task, so that an acceptance decided before this event can be told from one that saw it.
-  const key = `task/${String((payload as { taskId?: unknown } | null)?.taskId).replace(/^task:/, "")}`;
-  const task = (writes.find((w) => w.key === key)?.value ?? get(key)) as TaskRecord | undefined;
-  return task ? [...writes.filter((w) => w.key !== key), { key, value: j({ ...task, reviewBasisAt: position }) }] : writes;
-}
-
-function reduceEvent(eventType: string, payload: unknown, recordedAt: string, eventId: string, get: Get): Write[] {
+export function reduceWorkbench(eventType: string, payload: unknown, recordedAt: string, eventId: string, get: Get): Write[] {
   const p = (payload ?? {}) as Record<string, unknown>;
   switch (eventType) {
     case "workbench.task.created": {
@@ -180,7 +171,6 @@ function reduceEvent(eventType: string, payload: unknown, recordedAt: string, ev
     case "workbench.review.decided": {
       const prev = get(`task/${String(p.taskId)}`) as TaskRecord | undefined;
       if (!prev) return [];
-      if (typeof p.basis === "number" && (prev.reviewBasisAt ?? 0) > p.basis) return [];
       const accepted = p.decision === "accept";
       // #218: the override freezes on this disposition. Only a PLAIN acceptance sets
       // humanApproved — an override acceptance must never operationalize or seed automation.

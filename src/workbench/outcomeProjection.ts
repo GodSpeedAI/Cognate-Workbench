@@ -32,15 +32,6 @@ export interface OutcomeExit {
 }
 
 /** The event types the outcome fold consumes authoritatively (producer rows in `src/server.ts`). */
-/** What an acceptance rests on. One that names the log position it was decided at (`basis`) is void in both
- *  views when any of these was recorded for its task after that position: whoever wrote it, the acceptance did
- *  not see it. Nothing is kept of a void acceptance, so the same decision can be sent again. */
-export const REVIEW_BASIS_EVENTS: ReadonlySet<string> = new Set([
-  "workbench.settlement.recorded",
-  "workbench.task.contract.updated",
-  "workbench.task.criterion.approved",
-]);
-
 export const OUTCOME_AUTHORITATIVE_EVENT_TYPES = [
   "authority.decision.recorded",
   "run.completed",
@@ -1240,8 +1231,6 @@ export function reduceOutcome(
       const taskId = normTaskId(p.taskId);
       const decision = p.decision === "accept" || p.decision === "rework" ? p.decision : undefined;
       if (!taskId || !decision) break;
-      const basis = typeof p.basis === "number" ? p.basis : undefined;
-      if (basis !== undefined && taskAcc(taskId).facts.some((f) => f.cls === "authoritative" && REVIEW_BASIS_EVENTS.has(f.eventType) && (f.position ?? 0) > basis)) break;
       const material = materialOf(p.materialUnderTest, p.measuredMaterial, p.material, obj(p.materialUnderTest));
       // #218: the override block freezes acceptedNotSettled for this disposition; the unsettled
       // set is recorded data (server-derived at decide time), parsed defensively here.

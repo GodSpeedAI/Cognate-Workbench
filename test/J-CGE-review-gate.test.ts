@@ -477,6 +477,8 @@ describe("#218 review gate (live app)", () => {
         await approving;
         (service as { readProjection: typeof read }).readProjection = read;
         expect((await outcomeOf(app, third))?.dispositions).toHaveLength(0);
+        const shownDecisions = async () => JSON.stringify((await read(LOCAL_OPERATOR, { name: "conversation" })).rows).split('"dec-mid"').length - 1;
+        expect(await shownDecisions()).toBe(0);
         // Nothing is kept of it: the same decision, sent again with a reason, is taken.
         await waitForRow<TaskRecord>(app, `task/${third}`, (t) => t.status === "READY_FOR_REVIEW");
         expect(await inv(client, "task.review.decide", { taskId: third, decision: "accept", decisionId: "dec-mid", override: { reason: "reviewed by hand" } })).toMatchObject({ status: "ACCEPTED" });

@@ -538,7 +538,7 @@ export function workbenchComponent(options: {
           // Counted from here, so that decisions queued behind a view that is stuck do not each wait in turn.
           const deadline = Date.now() + 5000;
           return withDecideLock(async () => {
-            // An acceptance only counts if nothing it rests on was recorded after this position (REVIEW_BASIS_EVENTS).
+            // An acceptance only counts if nothing it rests on was recorded after this position (projections/reviewBasis.ts).
             const basis = await reviewViewsCaughtUp(deadline);
             const task = await getTask(input.taskId);
             if (input.decision !== "accept" && input.decision !== "rework") throw new Error("task.review.decide: decision must be accept or rework");
@@ -602,7 +602,7 @@ export function workbenchComponent(options: {
             ]);
             await reviewViewsCaughtUp(Date.now() + 5000);
             if (!(await getTask(task.id)).reviewDispositions?.some((d) => d.decisionId === decisionId)) {
-              throw new Error("task.review.decide: the contract, the approved criterion or a result changed while this was being decided, so the task is not accepted. Look at it again.");
+              throw new Error("task.review.decide: the contract, the approved criterion, evidence or a result changed while this was being decided, so the task is not accepted. Look at it again.");
             }
             return { taskId: task.id, status: "ACCEPTED", decisionId, ...(override ? { override: true } : {}) };
           });
