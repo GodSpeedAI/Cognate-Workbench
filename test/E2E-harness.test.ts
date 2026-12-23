@@ -26,7 +26,13 @@ async function withHarnessPage(fn: (page: Page, ctx: Booted & { host: FakeHost }
     try {
       const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
       await page.goto(app.url);
-      await fn(page, { ...booted, host });
+      try {
+        await fn(page, { ...booted, host });
+      } catch (error) {
+        console.error("The box when it failed:", await page.locator("textarea").first().inputValue().catch(() => "gone"));
+        console.error("The page when it failed:", (await page.locator("body").innerText().catch(() => "gone")).slice(-1500));
+        throw error;
+      }
     } finally {
       await browser.close();
       await client.close();
@@ -179,6 +185,28 @@ describe("J-HARNESS-session E2E a message waiting for a new session keeps to its
         await page.getByText("Looking at it.").first().waitFor({ timeout: 20_000 });
         expect(await received("hello there")).toBe(0);
         expect(await launches(ctx.host)).toBeGreaterThan(0);
+      } finally {
+        await model.stop();
+      }
+    });
+  }, 120_000);
+
+  test("a new session keeps the agent just used, though the page has not heard of its binding", async () => {
+    await withHarnessPage(async (page, ctx) => {
+      const { model, received } = await nativeModel(ctx);
+      try {
+        await page.route("**/*", (route) => (route.request().postData()?.includes("session-harness-bindings") ? route.abort() : route.fallback()));
+        await page.reload();
+        await composerOf(page).waitFor();
+        await pickAgent(page, "Claude Code", "Standard");
+        await send(page, "hello there");
+        await page.getByText(/^Took /).first().waitFor({ timeout: 20_000 });
+        const before = await launches(ctx.host);
+        await send(page, "/new");
+        await send(page, "for the new one");
+        await page.locator(".messages").getByText("for the new one").first().waitFor({ timeout: 20_000 });
+        await waitUntil("the CLI to start", async () => (await launches(ctx.host)) > before || undefined, 20_000);
+        expect(await received("for the new one")).toBe(0);
       } finally {
         await model.stop();
       }

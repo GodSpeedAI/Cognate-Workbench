@@ -514,7 +514,8 @@ describe("a save without a swap, failing part way", () => {
 });
 
 describe("the trash at a workspace root", () => {
-  test("stays in the folder it opened when that folder is swapped for a link", async () => {
+  // Only Linux names an open folder by its descriptor.
+  test.skipIf(process.platform !== "linux")("stays in the folder it opened when that folder is swapped for a link", async () => {
     await withFolder(async (dir) => {
       const outside = join(dir, "outside");
       await mkdir(outside);
