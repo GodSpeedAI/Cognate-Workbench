@@ -188,18 +188,21 @@ export function workbenchComponent(options: {
   };
   const readOutcomeRow = async (taskId: string): Promise<TaskOutcomeRow | undefined> =>
     readOne<TaskOutcomeRow>(`outcome/task/${taskId}`, "task-outcomes");
-  // #218 (R5): the acceptance gate derives readiness from the task-outcomes fold, which lags
-  // the event log. Poll briefly (≤3s, the resolver precedent) for the task's row; still absent
-  // ⇒ the accept path (plain AND override) refuses with a retryable message rather than trusting
-  // client-supplied unsettled sets. Accepted risk, documented: a STALE-but-present row is taken
-  // at face value (a just-superseded approval may still read settled until the fold catches up).
-  const pollOutcomeRow = async (taskId: string): Promise<TaskOutcomeRow | undefined> => {
-    for (let i = 0; i < 200; i++) {
-      const row = await readOutcomeRow(taskId);
-      if (row) return row;
+  // The views run behind the event log. A review is decided on them only once they include everything
+  // recorded before the decision came in: an older row can still show a superseded approval as settled, or
+  // a criterion the person just closed as open.
+  const reviewViewsCaughtUp = async (deadline: number): Promise<void> => {
+    const service = options.getService();
+    const head = await service.headPosition(options.systemCaller);
+    for (;;) {
+      const views = await Promise.all(["workbench", "task-outcomes"].map(async (name) => (await service.readProjection(options.systemCaller, { name })).checkpoint));
+      if (views.every((view) => (view?.position ?? 0) >= head)) return;
+      // A view that stopped on an error does not catch up by waiting.
+      if (views.some((view) => view?.status === "error") || Date.now() >= deadline) {
+        throw new Error("task.review.decide: Workbench is still catching up with what was just recorded. Try again in a moment.");
+      }
       await new Promise((resolve) => setTimeout(resolve, 15));
     }
-    return undefined;
   };
   const getTask = async (taskId: string): Promise<ScopedTaskRecord> => {
     const task = await readOne<ScopedTaskRecord>(`task/${taskId}`);
@@ -532,14 +535,20 @@ export function workbenchComponent(options: {
           ctx,
         ) => {
           await requireUser(ctx, "task.review.decide");
+          // Counted from here, so that decisions queued behind a view that is stuck do not each wait in turn.
+          const deadline = Date.now() + 5000;
+          // An acceptance only counts if nothing it rests on was recorded after this position, also while it was
+          // waiting for another decision (projections/reviewBasis.ts).
+          const basis = await options.getService().headPosition(options.systemCaller);
           return withDecideLock(async () => {
+            await reviewViewsCaughtUp(deadline);
             const task = await getTask(input.taskId);
             if (input.decision !== "accept" && input.decision !== "rework") throw new Error("task.review.decide: decision must be accept or rework");
             const accept = input.decision === "accept";
             // R6: the caller mints one decisionId per intent (stable across retries of that
             // intent); a duplicate returns the existing disposition and records nothing.
             const decisionId = input.decisionId?.trim() || randomUUID();
-            const row = accept ? await pollOutcomeRow(task.id) : await readOutcomeRow(task.id);
+            const row = await readOutcomeRow(task.id);
             const existing =
               row?.dispositions?.find((d) => d.decisionId === decisionId) ?? task.reviewDispositions?.find((d) => d.decisionId === decisionId);
             if (existing) {
@@ -571,6 +580,11 @@ export function workbenchComponent(options: {
                 `task.review.decide: cannot accept — ${readiness.blockers.join("; ")}; accept by explicit override with a reason, or settle and close the unsettled criteria first`,
               );
             }
+            // An earlier approval that was sent again is the task's current one, but its outcome is still that of the later one.
+            const [onTask, onOutcome] = [task.approvedCriterion, row!.approvedCriterion];
+            if (readiness.ready && onTask && onOutcome && (onTask.digest !== onOutcome.digest || onTask.criterionRevision !== onOutcome.criterionRevision)) {
+              throw new Error(`task.review.decide: the results shown are for version ${onOutcome.criterionRevision}, not for ${onTask.criterionRevision}, which was approved last. Approve the version you want to accept again.`);
+            }
             const override = readiness.ready ? undefined : { reason: overrideReason, unsettledCriteria: readiness.unsettledCriteria };
             const approved = task.approvedCriterion ?? row!.approvedCriterion;
             const approvedNormId = approved ? normCriterionId(approved.criterionId) ?? approved.criterionId : undefined;
@@ -584,6 +598,7 @@ export function workbenchComponent(options: {
                   taskId: task.id,
                   decisionId,
                   decision: "accept",
+                  basis,
                   ...(input.note ? { note: input.note } : {}),
                   ...(approved ? { materialUnderTest: approved.materialUnderTest } : {}),
                   ...(measuredMaterial ? { measuredMaterial } : {}),
@@ -592,6 +607,10 @@ export function workbenchComponent(options: {
                 } as unknown as Json,
               },
             ]);
+            await reviewViewsCaughtUp(Date.now() + 5000);
+            if (!(await getTask(task.id)).reviewDispositions?.some((d) => d.decisionId === decisionId)) {
+              throw new Error("task.review.decide: the contract, the approved criterion, evidence or a result changed while this was being decided, so the task is not accepted. Look at it again.");
+            }
             return { taskId: task.id, status: "ACCEPTED", decisionId, ...(override ? { override: true } : {}) };
           });
         },
