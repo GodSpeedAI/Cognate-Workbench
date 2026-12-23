@@ -454,6 +454,28 @@ describe("#218 review gate (live app)", () => {
         await inv(client, "task.criterion.human-close", { taskId: second, criterionId: "ac-3", note: "reviewed" });
         holdBack(open, 6);
         expect(await inv(client, "task.review.decide", { taskId: second, decision: "accept", decisionId: "dec-now" })).toMatchObject({ status: "ACCEPTED" });
+
+        // Another version is approved while the decision is being made: what is accepted is still the version that was settled.
+        const third = await readyTwoCriteria(app, client, workspaceId, "Midway");
+        const first = await approveForTest(client, third, "ac-1", { approvalRef: "approval:D", materialRevision: "rev-1", criterionRevision: "rev-1" });
+        await injectSettlement(app, third, { criterionId: "ac-1", criterionRevision: "rev-1", approvalRef: "approval:D", material: first.materialUnderTest, tag: "midway" });
+        await inv(client, "task.criterion.human-close", { taskId: third, criterionId: "ac-3", note: "reviewed" });
+        await waitUntil("ready", async () => settledAcceptanceReady((await outcomeOf(app, third))!).ready);
+        const settled = (await now()).get("task-outcomes")!;
+        let workbenchReads = 0;
+        let approving: Promise<unknown> | undefined;
+        (service as { readProjection: typeof read }).readProjection = async (caller, request) => {
+          if (request.name === "workbench" && ++workbenchReads === 2) {
+            approving = approveForTest(client, third, "ac-1", { approvalRef: "approval:E", materialRevision: "rev-2", criterionRevision: "rev-2" });
+            await Bun.sleep(1500);
+          }
+          return request.name === "task-outcomes" && approving ? settled : read(caller, request);
+        };
+        await inv(client, "task.review.decide", { taskId: third, decision: "accept", decisionId: "dec-mid" });
+        await approving;
+        const mid = (await decidedPayloads(app)).find((d) => d.decisionId === "dec-mid");
+        expect(mid?.criterionRevision).toBe("rev-1");
+        await waitForRow<TaskRecord>(app, `task/${third}`, (t) => t.status === "READY_FOR_REVIEW");
       } finally {
         await app.stop();
       }
