@@ -178,8 +178,8 @@ describe("J-HARNESS-session E2E a message waiting for a new session keeps to its
         const { workspaceId } = (await ctx.client.invoke("workspace.select", { path: ctx.host.workspace } as never)) as unknown as { workspaceId: string };
         const { sessionId } = (await ctx.client.invoke("session.create", { workspaceId, requestId: crypto.randomUUID() } as never)) as unknown as { sessionId: string };
         await ctx.client.invoke("session.harness.bind", { sessionId, harnessId: "claude" } as never);
-        // The empty session just made is the one "New session" opens.
-        await page.getByRole("tree", { name: "Sessions" }).getByRole("treeitem").first().waitFor();
+        // The empty session just made is the one "New session" opens, once the page lists it. The first row is the workspace.
+        await page.getByRole("tree", { name: "Sessions" }).getByRole("treeitem", { name: /New Session/ }).first().waitFor();
         await page.getByRole("button", { name: "New session", exact: true }).first().click();
         await send(page, "hello there");
         await page.getByText("Looking at it.").first().waitFor({ timeout: 20_000 });
