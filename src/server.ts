@@ -76,6 +76,7 @@ import { expertGovernedService } from "./experts/governance.ts";
 import { agentConfigAgent, AGENT_CONFIG } from "./agents/agentConfig.ts";
 import { AGENT_CODING, createAgentCodingAgent } from "./agents/agentCoding.ts";
 import { agentHarnessAgent } from "./agents/agentHarness.ts";
+import { withSessionAgent } from "./capabilities/sessionAgentGate.ts";
 import { harnessComponent } from "./capabilities/harness.ts";
 import { harnessPatchComponent } from "./capabilities/harnessPatch.ts";
 import { governedHarnessFor, sandboxDirectory, type GovernedHarnessLimits } from "./capabilities/harnessGoverned.ts";
@@ -124,6 +125,8 @@ import { agentCognitiveAgent } from "./agents/agentCognitive.ts";
 import type { MediatorSpec } from "./cognitive/mediation.ts";
 import { workspaceSelectComponent } from "./capabilities/workspaceSelect.ts";
 import { workspaceFilesComponent } from "./capabilities/workspaceFiles.ts";
+import { FILE_EDIT_CAPABILITIES, workspaceFileEditsComponent } from "./capabilities/workspaceFileEdits.ts";
+import { workspaceSearchComponent } from "./capabilities/workspaceSearch.ts";
 import { workspaceDirectorySuggestComponent } from "./capabilities/workspaceDirectorySuggest.ts";
 import { workspacePathComponent } from "./capabilities/workspacePath.ts";
 import { toolCapabilitiesComponent } from "./capabilities/tools.ts";
@@ -151,6 +154,7 @@ import { CUTOVER_EVENT, PAUSED_EVENT, createWorkspaceFence, writerEventEstablish
 import { workbenchComponent, WORKBENCH_CAPABILITY_IDS } from "./capabilities/workbench.ts";
 import { workbenchProjection } from "./projections/workbench.ts";
 import { ProviderRegistry } from "./components/providerRegistry.ts";
+import { isProviderKeyName, readProviderKey } from "./components/providerKey.ts";
 import { modelConfigProjection } from "./projections/modelConfig.ts";
 import { cognitiveProjection } from "./projections/cognitive.ts";
 import { workspacesProjection } from "./projections/workspaces.ts";
@@ -530,6 +534,7 @@ const GRANTED_CAPABILITIES = [
   "agent.harness.list",
   "session.harness.bind",
   "session.harness.resolve",
+  "session.turn.find",
   "harness.turn.advance",
   "harness.patch.apply",
   "harness.patch.show",
@@ -543,6 +548,8 @@ const GRANTED_CAPABILITIES = [
   "workspace.directory.suggest",
   "workspace.files.list",
   "workspace.file.read",
+  "workspace.files.search",
+  ...FILE_EDIT_CAPABILITIES,
   ...WORKSPACE_GIT_CAPABILITY_IDS,
   // J-CHECKOUT (PandaCode worktree affordance): task-scoped Git checkouts. The mutating
   // capabilities are operator-only inside the component; `task.checkout.resolve` is the read the
@@ -634,6 +641,7 @@ export function buildPolicy(): Policy {
     "assignment.view", "assignment.interrupt", "assignment.resume", "assignment.spend",
     "plugin.install", "plugin.uninstall", "config.file.apply",
     "workspace.rename", "workspace.delete",
+    "workspace.files.search", ...FILE_EDIT_CAPABILITIES,
     "workspace.settlement.current", "workspace.settlement.preflight", "workspace.settlement.cutover", "workspace.settlement.pause",
     "git.checkout.attach", "git.checkout.merge", "git.checkout.remove", "git.checkout.recreate",
     ...WORKSPACE_GIT_CAPABILITY_IDS,
@@ -1356,7 +1364,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     ? profileAuthority
       ? { ...(({ authorize: _ignored, prepareEgress: _ignoredEgress, ...rest }) => rest)(options.rlmContainedPort as ContainedStdioPortConfig),
           authorize: profileAuthorize({ authority: profileAuthority.authority, worldRef: profileAuthority.worldRef, actor: SYSTEM_CALLER.actor, tenant: SYSTEM_CALLER.tenant, record: (a) => { profileAuthorizations.push(a); if (profileAuthorizations.length > 256) profileAuthorizations.shift(); } }),
-          prepareEgress: (policy, admission, run) => prepareHostEgress({ policy, admission, runId: run.runId, active: () => run.active, signal: run.signal, service: getService(), caller: SYSTEM_CALLER, credential: providerId => secrets.get(`model-provider:${providerId}`) }),
+          prepareEgress: (policy, admission, run) => prepareHostEgress({ policy, admission, runId: run.runId, active: () => run.active, signal: run.signal, service: getService(), caller: SYSTEM_CALLER, credential: route => readProviderKey(secrets, route) }),
         }
       : (() => { throw new Error("rlmContainedPort needs SEA-Forge governance (COGNATE_GOVERNANCE=sea-forge) or an rlmProfileAuthority: a contained spawn is never launched without an authority decision"); })()
     : undefined;
@@ -1465,6 +1473,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   // operator terminal runs outside it; everything an agent reaches goes through `executionWorlds`.
   const operatorWorlds = createExecutionWorldRegistry([localExecutionWorld()]);
   const executionWorlds = aggregateContainedRegistry(postureRegistry(operatorWorlds, executionPosture), { getService, systemCaller: SYSTEM_CALLER });
+  const workspaceSearch = workspaceSearchComponent({ registry: executionWorlds, getService, systemCaller: SYSTEM_CALLER, protectedHome: home, semanticRef: redRefs["workspace.files.search"] });
   // #215: host capture for contained providers' showings, threaded into both bubblewrap
   // provider constructions below as a host option (never config JSON).
   const showingSink = createShowingSink();
@@ -1569,7 +1578,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       await capabilityRuntimeRecorder.commitBatch(`decisions:${String(event.payload.capability ?? "runtime")}`, [event]);
     },
     registry: () => executionWorlds,
-    resolveSecret: (key) => secrets.get(key),
+    resolveSecret: async (key) => isProviderKeyName(key) ? undefined : secrets.get(key),
     slots: {
       acquire: (worldId) => acquireLongLeaseSlot(governedService, SYSTEM_CALLER, { worldId }),
       release: (slotId, wallMs) => releaseLongLeaseSlot(governedService, SYSTEM_CALLER, slotId, "completed", wallMs),
@@ -1602,6 +1611,15 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   // SEA-Forge#145 thread 20: held by reference so the boot sweep can run after the service is
   // published (component activation happens before `serviceRef.current` exists).
   const caseEscalateComponentRef = caseEscalateComponent({ getService, systemCaller: SYSTEM_CALLER, operatorCaller: LOCAL_OPERATOR, getAssignments: () => getRuntime().assignments, getExperts: () => experts, runner: gauntletRunner, ...(options.gauntletPollMs !== undefined ? { pollMs: options.gauntletPollMs } : {}), ...(options.gauntletTrackTimeoutMs !== undefined ? { trackTimeoutMs: options.gauntletTrackTimeoutMs } : {}) });
+  // Runs of an earlier process resume while this one is still booting. Their steps read through the service, so they
+  // wait for it: a step refused because Workbench was not up yet would fail the run for good.
+  const onceServing = <A extends { run(input: never, ctx: never): Promise<unknown> }>(agent: A): A => ({
+    ...agent,
+    async run(input: never, ctx: never) {
+      await awaitService((ctx as { signal?: AbortSignal }).signal);
+      return agent.run(input, ctx);
+    },
+  });
   const runtime: Runtime = await createRuntime({
     store,
     // SLP: producer authority over events. Every agent-origin append is decided by the policy above before it is
@@ -1637,7 +1655,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     outboxFor: observationOutboxFor,
     policy: buildPolicy(),
     actions: buildActionPolicy(),
-    agents: [agentConfigAgent, capabilityAwareCoding, agentHarnessAgent, agentCognitiveAgent, createAgentExpert(capabilityAwareCoding), (() => {
+    agents: [agentConfigAgent, onceServing(capabilityAwareCoding), onceServing(agentHarnessAgent), onceServing(agentCognitiveAgent), onceServing(createAgentExpert(capabilityAwareCoding)), (() => {
       const agent = createRlmAgent({ registry: rlmRegistry, getService, getStore: () => getRuntime().store, ...(rlmSpawnPort ? { spawnPort: rlmSpawnPort } : {}) });
       if (!rlmSpawnPort || !rlmGuard) return agent;
       // M9: the admitted child runs inside a context that carries ITS run id and the reach the OPERATOR declared for its provider
@@ -1707,6 +1725,8 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       taskCheckoutComponent({ getService, systemCaller: SYSTEM_CALLER, registry: executionWorlds, semanticRefs: checkoutRefs }),
       workspaceGitComponent({ registry: operatorWorlds, getService, systemCaller: SYSTEM_CALLER, protectedHome: home, semanticRefs: bindWorkspaceGitCapabilities(domain, WORKSPACE_GIT_CAPABILITY_IDS) }),
       workspaceFilesComponent({ registry: executionWorlds, getService, systemCaller: SYSTEM_CALLER, protectedHome: home, listSemanticRef: redRefs["workspace.files.list"], readSemanticRef: redRefs["workspace.file.read"] }),
+      workspaceSearch,
+      workspaceFileEditsComponent({ registry: executionWorlds, getService, systemCaller: SYSTEM_CALLER, protectedHome: home, trashDir: join(home, "trash"), semanticRefs: redRefs, onChange: workspaceSearch.invalidate }),
       workspaceDirectorySuggestComponent({ registry: executionWorlds, protectedHome: home, semanticRef: redRefs["workspace.directory.suggest"] }),
       workspacePathComponent(getService, toolBindings.workspacePath.semanticRef),
       toolCapabilitiesComponent(toolBindings.toolRead.semanticRef),
@@ -1834,7 +1854,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   const expertService = expertGovernedService(runtime.service, SYSTEM_CALLER);
   // WP-23 (#120, PR #70): externally authenticated agent principals (durable agent-kind delegate
   // sessions) may start only SEA-assigned runs; see withAssignedStartScope.
-  const governedService: RuntimeService = withAssignedStartScope({
+  const governedService: RuntimeService = withAssignedStartScope(withSessionAgent({
     ...expertService,
     async invoke(caller, request) {
       try {
@@ -1846,7 +1866,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
         throw error;
       }
     },
-  });
+  }, SYSTEM_CALLER));
   serviceRef.current = governedService;
   pollApprovals = () => runtime.pollApprovals();
   finishServiceBoot(governedService);
@@ -2244,7 +2264,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   // component's layout-only sheet (the server concatenates; components never import CSS).
   const WORKBENCH_CSS = ["base", "contract", "tasks", "review", "skills", "workflow", "automation", "cockpit"];
   const cssParts: string[] = [];
-  for (const file of [appCssPath, xtermCssPath, ...WORKBENCH_CSS.map((n) => resourcePath("src", "ui", "workbench", `${n}.css`)), resourcePath("src", "ui", "experts", "experts.css"), resourcePath("src", "ui", "inspector", "inspector.css"), resourcePath("src", "ui", "changes", "changes.css")]) {
+  for (const file of [appCssPath, xtermCssPath, ...WORKBENCH_CSS.map((n) => resourcePath("src", "ui", "workbench", `${n}.css`)), resourcePath("src", "ui", "experts", "experts.css"), resourcePath("src", "ui", "inspector", "inspector.css"), resourcePath("src", "ui", "composer", "composer.css"), resourcePath("src", "ui", "changes", "changes.css")]) {
     if (existsSync(file)) cssParts.push(await Bun.file(file).text());
   }
   const appCss = FONT_CSS + cobaltCss + compositionCss + explorerCss + cssParts.join("\n");

@@ -97,7 +97,7 @@ export async function prepareHostEgress(input: {
   readonly signal?: AbortSignal;
   readonly service: RuntimeService;
   readonly caller: Caller;
-  readonly credential: (providerId: string) => Promise<string | null | undefined>;
+  readonly credential: (route: { readonly providerId: string; readonly baseURL: string }) => Promise<string | null | undefined>;
   readonly fetch?: typeof fetch;
 }): Promise<PreparedEgress> {
   const policy = structuredClone(input.policy);
@@ -113,7 +113,7 @@ export async function prepareHostEgress(input: {
   if (!["openai-compatible", "openai-completions"].includes(route.protocol) || ![undefined, "bearer", "none"].includes(route.auth) || expected !== policy.destination || route.model !== policy.model || input.admission.prices.inputUsdPerMillion !== policy.prices.inputUsdPerMillion || input.admission.prices.outputUsdPerMillion !== policy.prices.outputUsdPerMillion || !Number.isSafeInteger(input.admission.contextTokens) || !Number.isSafeInteger(input.admission.maxOutputTokens) || input.admission.maxOutputTokens! < policy.maxOutputTokens || input.admission.contextTokens! - policy.maxOutputTokens < policy.maxInputTokens) throw new Error("Egress policy differs from the frozen admission");
   if (!input.admission.root || !/^sha256:[a-f0-9]{64}$/.test(input.admission.root.key) || !input.admission.root.lineage || !Number.isFinite(input.admission.root.limitUsd) || input.admission.root.limitUsd <= 0 || !Number.isFinite(input.admission.limitUsd) || input.admission.limitUsd <= 0 || !input.admission.operation || !input.active()) throw new Error("Egress admission is unavailable");
   const localKeyless = route.auth === undefined && destination.protocol === "http:" && ["127.0.0.1", "[::1]"].includes(destination.hostname);
-  const credential = route.auth === "none" || localKeyless ? "" : await input.credential(route.providerId);
+  const credential = route.auth === "none" || localKeyless ? "" : await input.credential(route);
   if (route.auth !== "none" && !localKeyless && !credential) throw new Error("Egress credential unavailable");
   if (credential && (credential.length > 8192 || /[\r\n]/.test(credential))) throw new Error("Egress credential is unusable");
   if (credential) { try { validateHeaderValue("authorization", `Bearer ${credential}`); } catch { throw new Error("Egress credential is unusable"); } }

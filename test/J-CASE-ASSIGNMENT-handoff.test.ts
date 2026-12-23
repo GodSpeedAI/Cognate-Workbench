@@ -9,6 +9,7 @@
 //  H5 with no source the control is unavailable and a hand-off is refused
 //  H6 only the operator hands off and drives an assignment; an agent can do neither
 //  H7 interrupt keeps the assignment id, and resume continues the same run
+import { rm } from "node:fs/promises";
 import { describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { createClient } from "@godspeedai/cognate-client";
@@ -18,6 +19,7 @@ import type { Json } from "@godspeedai/cognate-events";
 import type { AssignmentView, Caller } from "@godspeedai/cognate-runtime-api";
 import { LOCAL_OPERATOR, startServer, type AppServer } from "../src/server.ts";
 import { approvedGateG3, approvedSlowGate, modelCallInFlight, GATE_G3_ASSIGNMENT_ID, SLOW_GATE_ASSIGNMENT_ID, standInHandoffSource } from "./handoff-fixture.ts";
+import { makeFakeHost } from "./harness-helpers.ts";
 import { bootAimock, withTempHome } from "./helpers.ts";
 import { ACCEPTANCE, createTask, inv, seed, seedWorkspaceOnly, waitUntil, wbRows } from "./wb-helpers.ts";
 
@@ -54,6 +56,28 @@ const terminal = (app: AppServer, runId: string) =>
   }, 30_000);
 
 describe("J-CASE-ASSIGNMENT-handoff", () => {
+  test("a hand-off runs on the native agent only, so a session that uses a CLI refuses it and nothing starts", async () => {
+    const host = await makeFakeHost();
+    await withTempHome(async (home) => {
+      const approved = approvedGateG3();
+      const app = await startServer({ executionPosture: "uncontained-local", port: 0, home, handoffSource: standInHandoffSource([approved]), harnessHost: { env: host.env, homeDir: host.env.HOME! } });
+      const client = sessionClient(app);
+      try {
+        const { workspaceId } = (await inv(client, "workspace.select", { path: host.workspace })) as unknown as { workspaceId: string };
+        const { sessionId } = (await inv(client, "session.create", { workspaceId, requestId: randomUUID() })) as unknown as { sessionId: string };
+        await app.runtime.idle();
+        await inv(client, "session.harness.bind", { sessionId, harnessId: "claude" });
+        await expect(inv(client, "session.caseAssignment.handoff", { sessionId, candidateId: approved.id })).rejects.toThrow(/this session now uses Claude Code/);
+        const runs = await app.runtime.service.listRuns(LOCAL_OPERATOR, {});
+        expect(runs.filter((r) => r.agent === "agent.coding" || r.agent === "agent.harness")).toEqual([]);
+      } finally {
+        await client.close();
+        await app.stop();
+      }
+    });
+    await rm(host.dir, { recursive: true, force: true });
+  }, 60_000);
+
   test("H1 H2 H3 H4 H6 H7: one bound run per approved assignment, a folded session binding, and controls only the operator holds", async () => {
     await withTempHome(async (home) => {
       const aimock = await bootAimock();

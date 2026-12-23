@@ -1,5 +1,6 @@
 // Host composition of governed agent CLIs: the same SEA-Forge client, containment pin, model route,
 // secret store and billing ledger the rest of the host uses.
+import { readProviderKey } from "../components/providerKey.ts";
 import { join } from "node:path";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { GovernedHarness, type GovernedHarnessOptions } from "../agents/harness/governed/host.ts";
@@ -23,7 +24,7 @@ export function governedHarnessFor(options: {
   readonly protected: readonly string[];
   readonly getService: () => RuntimeService;
   readonly systemCaller: Caller;
-  readonly secrets: { get(name: string): Promise<string | null | undefined> };
+  readonly secrets: { get(name: string): Promise<string | undefined> };
   readonly limits?: GovernedHarnessLimits;
 }): GovernedHarness {
   const { authority, containment, getService, systemCaller } = options;
@@ -41,7 +42,7 @@ export function governedHarnessFor(options: {
       const rows = (await getService().readProjection(systemCaller, { name: "model-config" })).rows;
       return rows.find((r) => r.key === "current" || r.key === `${systemCaller.tenant}/current`)?.value as unknown as RelayRoute | undefined;
     },
-    credential: (providerId) => options.secrets.get(`model-provider:${providerId}`),
+    credential: (route) => readProviderKey(options.secrets, route),
     billing: (identity, route) => ledgerBilling(getService(), systemCaller, identity, route),
     ...(options.limits ? { limits: options.limits } : {}),
   });

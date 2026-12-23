@@ -9,19 +9,20 @@
 //   `..` that leaves the root after normalisation are refused. On the local world a symlink whose
 //   real target is outside the real root is refused (listed as a `symlink` entry, never followed).
 // - Protected application home: a workspace root inside the Workbench home is not browseable.
-// - Read-only: no write capability exists here. `.git` is hidden from listings and refused on read.
+// - Read-only here; saving, creating, renaming and deleting live in workspaceFileEdits.ts.
+//   `.git` is hidden from listings and refused on read.
 // - Bounded: 500 entries per listing, 512 KiB of text per read (truncate + flag).
+import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
-import { lstat, realpath } from "node:fs/promises";
-import * as nodePath from "node:path";
-import type { ExecutionWorldProvider, ExecutionWorldRegistry } from "@godspeedai/cognate-execution";
+import { lstat, readFile } from "node:fs/promises";
+import type { ExecutionWorldRegistry } from "@godspeedai/cognate-execution";
 import type { Component, HandlerContext, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { operatorOnly } from "../workbench/operatorGuard.ts";
+import { absolute, isWorkspaceTrash, assertRealContained, cleanRelative, readable, scopeFor } from "./workspaceScope.ts";
 
 export const MAX_LIST_ENTRIES = 500;
 export const MAX_READ_BYTES = 512 * 1024;
-export const contentVersion = (bytes: Uint8Array): string => createHash("sha256").update(bytes).digest("hex");
 
 const BINARY_SNIFF_BYTES = 8 * 1024;
 /** Files larger than this are not loaded at all (the world port reads whole files). */
@@ -58,7 +59,12 @@ export interface WorkspaceFileReadResult {
   readonly binary: boolean;
   readonly truncated: boolean;
   readonly language?: string;
+  /** Identifies the content read; a save or delete names it so a later change is not overwritten. */
+  readonly version?: string;
+  readonly readOnly?: boolean;
 }
+
+export const contentVersion = (bytes: Uint8Array): string => createHash("sha256").update(bytes).digest("hex");
 
 const LANGUAGES: Readonly<Record<string, string>> = {
   ts: "typescript", mts: "typescript", cts: "typescript", tsx: "tsx", js: "javascript", mjs: "javascript", cjs: "javascript", jsx: "jsx",
@@ -90,81 +96,6 @@ export function workspaceFilesComponent(options: {
   const listContract = { id: "workspace.files.list", version: "1.0.0", semanticRef: options.listSemanticRef };
   const readContract = { id: "workspace.file.read", version: "1.0.0", semanticRef: options.readSemanticRef };
 
-  interface Scope {
-    readonly provider: ExecutionWorldProvider;
-    readonly root: string;
-    readonly api: typeof nodePath.posix;
-    readonly local: boolean;
-  }
-
-  async function scopeFor(capability: string, workspaceId: unknown): Promise<Scope> {
-    if (typeof workspaceId !== "string" || workspaceId === "") throw new Error(`${capability}: workspaceId is required`);
-    const rows = (await options.getService().readProjection(options.systemCaller, { name: "workspaces" })).rows;
-    const record = rows.find((r) => r.key === `record/${workspaceId}` || r.key.endsWith(`/record/${workspaceId}`))?.value as
-      | { readonly root: string; readonly executionWorldId: string }
-      | undefined;
-    if (!record) throw new Error(`${capability}: unknown workspace ${workspaceId} - select the workspace first`);
-    if (!options.registry.has(record.executionWorldId)) throw new Error(`${capability}: the workspace's execution world (${record.executionWorldId}) is not connected`);
-    const provider = options.registry.get(record.executionWorldId);
-    const local = provider.kind === "local";
-    const api: typeof nodePath.posix = local ? nodePath : nodePath.posix;
-    if (local && options.protectedHome && underOrEqual(nodePath, record.root, options.protectedHome)) {
-      throw new Error(`${capability}: the Workbench's own application folder is protected and cannot be browsed`);
-    }
-    return { provider, root: record.root, api, local };
-  }
-
-  /** Validate a relative path and return its normalised "/"-separated form ("" = root). */
-  function cleanRelative(capability: string, raw: unknown, allowEmpty: boolean): string {
-    const value = raw === undefined || raw === null ? "" : raw;
-    if (typeof value !== "string") throw new Error(`${capability}: path must be a string relative to the workspace root`);
-    if (value.includes("\0")) throw new Error(`${capability}: the path is not valid`);
-    if (value.startsWith("/") || value.startsWith("\\") || /^[A-Za-z]:/.test(value) || value.startsWith("~")) {
-      throw new Error(`${capability}: absolute paths are not allowed - give a path relative to the workspace root`);
-    }
-    const parts: string[] = [];
-    for (const part of value.split(/[\\/]+/)) {
-      if (part === "" || part === ".") continue;
-      if (part === "..") {
-        if (parts.length === 0) throw new Error(`${capability}: the path leaves the workspace root and is refused`);
-        parts.pop();
-        continue;
-      }
-      parts.push(part);
-    }
-    if (parts[0] === ".git") throw new Error(`${capability}: the .git folder is not browseable`);
-    if (parts.length === 0 && !allowEmpty) throw new Error(`${capability}: a file path is required`);
-    return parts.join("/");
-  }
-
-  const absolute = (scope: Scope, rel: string): string => (rel === "" ? scope.root : scope.api.join(scope.root, ...rel.split("/")));
-
-  /** Local worlds only: refuse a path whose real location is outside the real root. */
-  async function assertRealContained(capability: string, scope: Scope, abs: string): Promise<void> {
-    if (!scope.local) return;
-    let realRoot: string;
-    let real: string;
-    try {
-      realRoot = await realpath(scope.root);
-      real = await realpath(abs);
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code === "ENOENT" || code === "ENOTDIR") throw new Error(`${capability}: no such file or folder in the workspace`);
-      throw readable(capability, error);
-    }
-    if (!underOrEqual(nodePath, real, realRoot)) throw new Error(`${capability}: the path resolves outside the workspace root (symbolic link) and is refused`);
-    if (options.protectedHome && underOrEqual(nodePath, real, options.protectedHome)) {
-      throw new Error(`${capability}: the Workbench's own application folder is protected and cannot be browsed`);
-    }
-  }
-
-  function readable(capability: string, error: unknown): Error {
-    const code = (error as NodeJS.ErrnoException | undefined)?.code;
-    if (code === "ENOENT" || code === "ENOTDIR") return new Error(`${capability}: no such file or folder in the workspace`);
-    if (code === "EACCES" || code === "EPERM") return new Error(`${capability}: the operator account lacks permission to read that path`);
-    return new Error(`${capability}: could not read the path - ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`);
-  }
-
   return {
     id: "workspace:files",
     provides: [listContract, readContract],
@@ -173,10 +104,10 @@ export function workspaceFilesComponent(options: {
         const capability = "workspace.files.list";
         await operatorOnly(ctx, capability);
         const input = (rawInput ?? {}) as WorkspaceFilesListInput;
-        const scope = await scopeFor(capability, input.workspaceId);
+        const scope = await scopeFor(options, capability, input.workspaceId);
         const rel = cleanRelative(capability, input.path, true);
         const abs = absolute(scope, rel);
-        await assertRealContained(capability, scope, abs);
+        await assertRealContained(options, capability, scope, abs);
         let raw;
         try {
           const stat = await scope.provider.fileSystem.stat(abs);
@@ -187,12 +118,12 @@ export function workspaceFilesComponent(options: {
           if (error instanceof Error && error.message.startsWith(capability)) throw error;
           throw readable(capability, error);
         }
-        const visible = raw.filter((e) => !(rel === "" && e.name === ".git"));
+        const visible = raw.filter((e) => !(rel === "" && (e.name === ".git" || isWorkspaceTrash(e.name))));
         const entries = await Promise.all(visible.map(async (e): Promise<WorkspaceFileEntry> => {
           const entryRel = rel === "" ? e.name : `${rel}/${e.name}`;
           const entryAbs = scope.api.join(abs, e.name);
           let symlink = false;
-          if (scope.local) symlink = await lstat(entryAbs).then((s) => s.isSymbolicLink(), () => false);
+          if (scope.host) symlink = await lstat(entryAbs).then((s) => s.isSymbolicLink(), () => false);
           else symlink = e.kind === "other";
           if (symlink) return { name: e.name, path: entryRel, kind: "symlink" };
           if (e.kind === "directory") return { name: e.name, path: entryRel, kind: "directory" };
@@ -220,13 +151,14 @@ export function workspaceFilesComponent(options: {
         const capability = "workspace.file.read";
         await operatorOnly(ctx, capability);
         const input = (rawInput ?? {}) as WorkspaceFileReadInput;
-        const scope = await scopeFor(capability, input.workspaceId);
+        const scope = await scopeFor(options, capability, input.workspaceId);
         const rel = cleanRelative(capability, input.path, false);
         const abs = absolute(scope, rel);
-        await assertRealContained(capability, scope, abs);
+        await assertRealContained(options, capability, scope, abs);
         const language = languageFor(rel.slice(rel.lastIndexOf("/") + 1));
         let size: number;
         let content: string;
+        let bytes: Buffer;
         try {
           const stat = await scope.provider.fileSystem.stat(abs);
           if (!stat) throw Object.assign(new Error("missing"), { code: "ENOENT" });
@@ -235,12 +167,13 @@ export function workspaceFilesComponent(options: {
           if (size > MAX_LOAD_BYTES) {
             return { workspaceId: input.workspaceId, path: rel, size, binary: false, truncated: true, ...(language ? { language } : {}) };
           }
-          content = await scope.provider.fileSystem.readText(abs);
+          // The version and the check for UTF-8 are about the file's own bytes, not about decoded text.
+          bytes = scope.host ? await readFile(abs) : Buffer.from(await scope.provider.fileSystem.readText(abs), "utf8");
+          content = bytes.toString("utf8");
         } catch (error) {
           if (error instanceof Error && error.message.startsWith(capability)) throw error;
           throw readable(capability, error);
         }
-        const bytes = Buffer.from(content, "utf8");
         if (bytes.subarray(0, BINARY_SNIFF_BYTES).includes(0)) {
           return { workspaceId: input.workspaceId, path: rel, size, binary: true, truncated: false, ...(language ? { language } : {}) };
         }
@@ -248,13 +181,15 @@ export function workspaceFilesComponent(options: {
         // Cut on a UTF-8 boundary: decoding a chopped tail yields a replacement char we drop.
         let text = truncated ? new TextDecoder("utf-8").decode(bytes.subarray(0, MAX_READ_BYTES)).replace(/�$/, "") : content;
         if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
-        return { workspaceId: input.workspaceId, path: rel, size, text, binary: false, truncated, ...(language ? { language } : {}) };
+        // Decoding replaces bytes that are not UTF-8: saving that text would destroy them.
+        const lossy = !truncated && !isUtf8(bytes);
+        return {
+          workspaceId: input.workspaceId, path: rel, size, text, binary: false, truncated,
+          version: contentVersion(bytes),
+          readOnly: truncated || lossy || !scope.host,
+          ...(language ? { language } : {}),
+        };
       });
     },
   };
-}
-
-function underOrEqual(api: typeof nodePath.posix, path: string, parent: string): boolean {
-  const rel = api.relative(api.resolve(parent), api.resolve(path));
-  return rel === "" || (!rel.startsWith("..") && !api.isAbsolute(rel));
 }

@@ -14,10 +14,10 @@
 // The donor (`.tmp/donor/pandacode/src/message-queue.ts`) models the queue itself but not the
 // applied/pending distinction; that half is specific to this repo's durable event log.
 
+import type { Outgoing } from "./ui/outgoing.ts";
+
 /** A follow-up typed while an agent works, parked until the run settles. */
-export interface QueuedMessage {
-  readonly id: string;
-  readonly text: string;
+export interface QueuedMessage extends Outgoing {
   readonly createdAt: number;
 }
 
@@ -25,10 +25,8 @@ export interface QueuedMessage {
 export type SteerStatus = "pending" | "applied" | "not-applied" | "rejected";
 
 /** One `updateState` write into a live run's `/steer`, tracked until the log settles it. */
-export interface SteerAttempt {
-  /** The id written into `/steer/-`; the only key a later `steer.consumed` can match. */
-  readonly id: string;
-  readonly text: string;
+export interface SteerAttempt extends Outgoing {
+  /** `id` is written into `/steer/-` too; it is the only key a later `steer.consumed` can match. */
   readonly runId: string;
   readonly status: SteerStatus;
 }
@@ -44,11 +42,10 @@ export function remove(list: readonly QueuedMessage[], id: string): readonly Que
   return list.filter((m) => m.id !== id);
 }
 
-/** Take the oldest parked message (FIFO). */
-export function shift(list: readonly QueuedMessage[]): { readonly next: QueuedMessage | undefined; readonly rest: readonly QueuedMessage[] } {
-  const [next, ...rest] = list;
-  if (next === undefined) return { next: undefined, rest: list };
-  return { next, rest };
+/** Take the oldest message parked for `sessionId` (FIFO); others stay where they are. */
+export function shift(list: readonly QueuedMessage[], sessionId: string): { readonly next: QueuedMessage | undefined; readonly rest: readonly QueuedMessage[] } {
+  const next = list.find((m) => m.sessionId === sessionId);
+  return next === undefined ? { next, rest: list } : { next, rest: list.filter((m) => m !== next) };
 }
 
 /**

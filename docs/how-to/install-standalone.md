@@ -121,6 +121,11 @@ history. `doctor` prints the URL with the password masked.
   secret-provisioning interface, so this is a limit of the bundled manager. For a shared machine, use an
   external server with its own credentials.
 - The bundled database listens on `127.0.0.1` only, on a port `pg0` chooses.
+- Renaming or deleting a folder on a filesystem without a no-replace rename (a Windows drive under WSL) takes
+  two steps. A crash between them leaves the folder under its own name followed by `(being moved …)`; this
+  also applies to a rename that only changes letter case. Rename it back by hand.
+- Such a folder move assumes no hostile process of the same user is watching the directory: one could swap
+  what is moved. Such a process can already overwrite the files directly.
 - Installers are unsigned. Verify checksums against `SHA256SUMS` from the release.
 - Agent execution stays contained by default (`COGNATE_EXECUTION_POSTURE=contained`). `doctor` reports whether
   bubblewrap is available for contained execution.
