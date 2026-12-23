@@ -34,7 +34,7 @@ function task(overrides: Partial<TaskRecord> = {}): TaskRecord {
   };
 }
 
-function harness(t: TaskRecord) {
+function harness(t: TaskRecord, recorded: "completed" | "failed" = "completed") {
   const log: { type: string; payload: any }[] = [];
   const service = {
     readProjection: async () => ({ rows: [{ key: `task/${t.id}`, value: t }] }),
@@ -42,6 +42,7 @@ function harness(t: TaskRecord) {
       for (const e of req.input.events) log.push({ type: e.type, payload: e.payload });
       return { runId: `r${log.length}` };
     },
+    getRun: async () => ({ status: recorded }),
   };
   const handlers = new Map<string, (input: unknown, ctx: unknown) => Promise<any>>();
   workbenchComponent({ getService: () => service as never, systemCaller: USER as never, semanticRefs: {} }).activate({
@@ -60,6 +61,11 @@ const INSTRUMENT = {
 };
 
 describe("task.criterion.approve", () => {
+  test("an approval that could not be recorded is not reported as given", async () => {
+    const h = harness(task(), "failed");
+    await expect(h.call("task.criterion.approve", { taskId: "T1", requirementSource: "issue:211", instrument: INSTRUMENT }, USER)).rejects.toThrow(/recording failed/);
+  });
+
   test("the operator adopts the first required criterion and the recorded snapshot carries its digest and approver", async () => {
     const h = harness(task());
     const view = await h.call(

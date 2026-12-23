@@ -425,7 +425,8 @@ export function workbenchComponent(options: {
             { id: ctx.actor.id, kind: ctx.actor.kind, ...(ctx.runId ? { runId: ctx.runId } : {}) },
           );
           const view = toApprovedCriterionView(approved);
-          await record([{ type: "workbench.task.criterion.approved", payload: { taskId: task.id, ...view } as unknown as Json }]);
+          // Answered only once it is recorded: a decision right after it must find it.
+          await recordAndWait([{ type: "workbench.task.criterion.approved", payload: { taskId: task.id, ...view } as unknown as Json }]);
           return view;
         },
       );
