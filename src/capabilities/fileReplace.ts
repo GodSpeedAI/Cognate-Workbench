@@ -24,7 +24,8 @@ const holds = async (file: string, version: string): Promise<boolean> => {
   return found !== undefined && contentVersion(found.bytes) === version;
 };
 
-export async function replaceIfUnchanged(file: string, bytes: Buffer, mode: number, expectedVersion: string, io: MoveIo = systemIo): Promise<Replaced> {
+/** `beforeCommit` runs right before the person's file is touched; throwing leaves it as it is, with nothing behind. */
+export async function replaceIfUnchanged(file: string, bytes: Buffer, mode: number, expectedVersion: string, io: MoveIo = systemIo, beforeCommit?: () => Promise<void>): Promise<Replaced> {
   const beside = () => path.join(path.dirname(file), `.wb-save-${randomUUID()}`);
   let temp = beside();
   const handle = await open(temp, "wx", 0o600);
@@ -42,6 +43,7 @@ export async function replaceIfUnchanged(file: string, bytes: Buffer, mode: numb
 
   let swapped: boolean;
   try {
+    await beforeCommit?.();
     swapped = exchange(temp, file, io);
   } catch (error) {
     await discard(temp); // Ours: nothing was swapped.
@@ -76,6 +78,7 @@ export async function replaceIfUnchanged(file: string, bytes: Buffer, mode: numb
     const staged = beside();
     await placeExclusive(temp, staged, io);
     temp = staged;
+    await beforeCommit?.();
     aside = await takeAside(file, ".wb-save-", io);
   } catch (error) {
     await discard(temp); // Ours: the person's file has not moved.

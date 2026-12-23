@@ -15,14 +15,26 @@ export function MessagesPane({ sessionId, sent, fontSize, children }: {
   const pane = useRef<HTMLDivElement>(null);
   const following = useRef(true);
   const [away, setAway] = useState(false);
-  const toEnd = useCallback(() => { if (pane.current) pane.current.scrollTop = pane.current.scrollHeight; }, []);
+  const top = useRef(0);
+  const toEnd = useCallback(() => {
+    const el = pane.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+    top.current = el.scrollTop;
+  }, []);
 
   const measure = useCallback(() => {
     const el = pane.current;
     if (!el) return;
-    following.current = el.scrollHeight - el.scrollTop - el.clientHeight < NEAR;
+    const up = el.scrollTop < top.current - 1;
+    top.current = el.scrollTop;
+    // Only moving up leaves the end: when the text grew or the pane shrank meanwhile, the end is
+    // far away although nobody scrolled.
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < NEAR) following.current = true;
+    else if (up) following.current = false;
+    else if (following.current) toEnd();
     setAway(!following.current);
-  }, []);
+  }, [toEnd]);
 
   useLayoutEffect(() => { following.current = true; setAway(false); toEnd(); }, [sessionId, sent, toEnd]);
   useEffect(() => {
@@ -30,8 +42,11 @@ export function MessagesPane({ sessionId, sent, fontSize, children }: {
     if (!el || typeof ResizeObserver === "undefined") return;
     const follow = () => { if (following.current) toEnd(); };
     const size = new ResizeObserver(follow);
-    const content = new MutationObserver(follow);
+    // The parts are watched too: one can grow without anything being added to it.
+    const parts = () => { for (const part of el.children) size.observe(part, { box: "border-box" }); };
+    const content = new MutationObserver(() => { parts(); follow(); });
     size.observe(el);
+    parts();
     content.observe(el, { childList: true, characterData: true, subtree: true });
     return () => { size.disconnect(); content.disconnect(); };
   }, [toEnd]);

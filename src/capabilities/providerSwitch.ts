@@ -7,16 +7,17 @@
 // `isCurrent` server-side. Keys live only in the SecretStore: none of these capabilities returns,
 // logs or records one. Activation re-mounts a stored route and records `model.configured` again, so
 // `model-config` `current` follows and the choice survives a restart.
+import { operatorOnly } from "../workbench/operatorGuard.ts";
 import { randomUUID } from "node:crypto";
 import type { Json } from "@godspeedai/cognate-events";
 import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { isKeylessRoute, type ModelAuthKind, type ModelConfig, type ModelWireProtocol, type ProviderRegistry } from "../components/providerRegistry.ts";
 import type { SecretStore } from "../secrets.ts";
+import { addressOf, changeProviders, keyIsElsewhere, readProviderKey } from "../components/providerKey.ts";
 import { AGENT_CONFIG } from "../agents/agentConfig.ts";
-import { catalogRequest, requestModelList, storedKeyTarget } from "../modelCatalog.ts";
+import { catalogRequest, requestModelList } from "../modelCatalog.ts";
 
-export const PROVIDER_SECRET_PREFIX = "model-provider:";
 
 /** Row of `provider.list`. `baseURL` carries no credentials (the app refuses URLs with userinfo). */
 export interface StoredProviderRow {
@@ -60,16 +61,40 @@ export interface ProviderTestResult {
  *  capability returns (a following activate/delete/list must not race the projection). */
 export async function recordProviderFact(service: RuntimeService, caller: Caller, input: Record<string, unknown>): Promise<void> {
   const { runId } = await service.startRun(caller, { agent: AGENT_CONFIG, input: input as unknown as Json, idempotencyKey: randomUUID() });
-  for (let i = 0; i < 400; i++) {
-    const run = await service.getRun(caller, { runId });
-    if (run.status === "completed") {
-      await awaitRoutesReflect(service, caller, input);
-      return;
-    }
-    if (run.status === "failed" || run.status === "cancelled") throw new Error(`provider: recording failed (${run.status})`);
+  // Whether it was recorded has to be certain: the caller undoes what it did when it was not. A run that takes
+  // too long is therefore cancelled first, and counts as recorded if it finished before that.
+  const statusOf = async () => (await service.getRun(caller, { runId }).catch(() => undefined))?.status;
+  let status = await statusOf();
+  for (let i = 0; i < 400 && status !== "completed" && status !== "failed" && status !== "cancelled"; i++) {
     await new Promise((r) => setTimeout(r, 10));
+    status = await statusOf();
   }
-  throw new Error("provider: recording timed out");
+  if (status !== "completed" && status !== "failed" && status !== "cancelled") {
+    await service.cancelRun(caller, { runId, reason: "recording took too long", idempotencyKey: randomUUID() }).catch(() => {});
+    status = await statusOf();
+  }
+  if (status !== "completed") throw new Error(`provider: recording failed (${status ?? "no answer"})`);
+  // It is recorded; a view that cannot be read right now does not change that.
+  await awaitRoutesReflect(service, caller, input).catch(() => {});
+}
+
+/** Makes a provider the live one and records it. When it cannot be recorded, the one before stays live. */
+export async function useProvider(
+  options: { readonly registry: ProviderRegistry; readonly secrets: SecretStore; readonly getService: () => RuntimeService; readonly systemCaller: Caller },
+  config: ModelConfig,
+): Promise<void> {
+  const before = options.registry.current;
+  await options.registry.swap(config, options.secrets);
+  try {
+    const { providerId, baseURL, protocol, model, prices, auth, apiVersion, displayName } = config;
+    await recordProviderFact(options.getService(), options.systemCaller, {
+      kind: "model.configured", providerId, baseURL, protocol, model,
+      ...(prices ? { prices } : {}), ...(auth ? { auth } : {}), ...(apiVersion ? { apiVersion } : {}), ...(displayName ? { displayName } : {}),
+    });
+  } catch (error) {
+    await (before ? options.registry.swap(before, options.secrets) : options.registry.clear("the provider could not be recorded")).catch(() => {});
+    throw error;
+  }
 }
 
 /** A completed run is not yet a folded projection. Wait until `provider-routes` shows the fact, so the
@@ -80,7 +105,7 @@ async function awaitRoutesReflect(service: RuntimeService, caller: Caller, fact:
   const reflected = (routes: readonly ModelConfig[]): boolean => {
     const row = routes.find((r) => r.providerId === providerId);
     if (fact.kind === "provider.deleted") return row === undefined;
-    if (fact.kind === "model.configured") return row !== undefined && row.baseURL === fact.baseURL && row.model === fact.model && row.protocol === fact.protocol;
+    if (fact.kind === "model.configured") return row !== undefined && row.baseURL === fact.baseURL && row.model === fact.model && row.protocol === fact.protocol && row.auth === fact.auth && row.apiVersion === fact.apiVersion;
     return true;
   };
   const deadline = Date.now() + 5000;
@@ -96,10 +121,6 @@ export async function readStoredRoutes(service: RuntimeService, caller: Caller):
   return rows
     .filter((r) => (r.key.startsWith("provider:") || r.key.includes("/provider:")) && r.value && typeof r.value === "object")
     .map((r) => r.value as unknown as ModelConfig);
-}
-
-async function hasStoredKey(secrets: SecretStore, providerId: string): Promise<boolean> {
-  return ((await secrets.get(`${PROVIDER_SECRET_PREFIX}${providerId}`)) ?? "").length > 0;
 }
 
 export function providerSwitchComponent(options: {
@@ -129,7 +150,7 @@ export function providerSwitchComponent(options: {
             protocol: r.protocol,
             baseURL: r.baseURL,
             model: r.model,
-            hasKey: await hasStoredKey(options.secrets, r.providerId),
+            hasKey: (await readProviderKey(options.secrets, r)).length > 0,
             isCurrent: r.providerId === currentId,
             keyless: isKeylessRoute(r),
             ...(r.auth ? { auth: r.auth } : {}),
@@ -144,24 +165,22 @@ export function providerSwitchComponent(options: {
         const input = rawInput as ProviderActivateInput;
         if (typeof input?.providerId !== "string" || input.providerId.trim().length === 0) throw new Error("provider.activate: a non-empty providerId is required");
         if (input.model !== undefined && (typeof input.model !== "string" || input.model.trim().length === 0)) throw new Error("provider.activate: model must be a non-empty string when given");
-        const routes = await readStoredRoutes(options.getService(), options.systemCaller);
-        const stored = routes.find((r) => r.providerId === input.providerId);
-        if (!stored) throw new Error(`provider.activate: ${input.providerId} is not a stored provider`);
-        if (!isKeylessRoute(stored) && !(await hasStoredKey(options.secrets, stored.providerId))) {
-          throw new Error(`provider.activate: no API key is stored for ${stored.providerId}; save it with its key first`);
-        }
-        const config: ModelConfig = { ...stored, model: input.model?.trim() || stored.model };
-        await options.registry.swap(config, options.secrets);
-        const configured: Record<string, unknown> = { kind: "model.configured", providerId: config.providerId, baseURL: config.baseURL, protocol: config.protocol, model: config.model };
-        if (config.prices) configured.prices = config.prices;
-        if (config.auth) configured.auth = config.auth;
-        if (config.apiVersion) configured.apiVersion = config.apiVersion;
-        if (config.displayName) configured.displayName = config.displayName;
-        await recordProviderFact(options.getService(), options.systemCaller, configured);
-        return { ok: true, providerId: config.providerId, model: config.model };
+        return changeProviders(async () => {
+          const routes = await readStoredRoutes(options.getService(), options.systemCaller);
+          const stored = routes.find((r) => r.providerId === input.providerId);
+          if (!stored) throw new Error(`provider.activate: ${input.providerId} is not a stored provider`);
+          if (!isKeylessRoute(stored) && !(await readProviderKey(options.secrets, stored))) {
+            throw new Error(`provider.activate: no API key is stored for ${stored.providerId} at ${stored.baseURL}; save it with its key first`);
+          }
+          const config: ModelConfig = { ...stored, model: input.model?.trim() || stored.model };
+          await useProvider(options, config);
+          return { ok: true, providerId: config.providerId, model: config.model };
+        });
       });
 
-      fiber.provide(testContract, async (rawInput): Promise<ProviderTestResult> => {
+      fiber.provide(testContract, async (rawInput, ctx): Promise<ProviderTestResult> => {
+        // It may send a saved key to an address path the caller chooses: that is for a person, never for an agent.
+        await operatorOnly(ctx, "provider.test");
         const input = (rawInput ?? {}) as ProviderTestInput;
         const fail = (message: string, latencyMs = 0): ProviderTestResult => ({ ok: false, latencyMs, message });
         const routes = await readStoredRoutes(options.getService(), options.systemCaller);
@@ -179,10 +198,9 @@ export function providerSwitchComponent(options: {
         let key = "";
         if (typed) key = input.apiKey!;
         else if (stored) {
-          // The stored key goes only to the stored base URL; a draft pointing elsewhere must type its own.
-          const target = storedKeyTarget(stored, { baseURL, protocol });
-          if (!target.ok) return fail(target.reason);
-          key = (await options.secrets.get(`${PROVIDER_SECRET_PREFIX}${stored.providerId}`)) ?? "";
+          key = await readProviderKey(options.secrets, { providerId: stored.providerId, baseURL });
+          const elsewhere = key || auth === "none" || addressOf(baseURL) === addressOf(stored.baseURL) ? undefined : await keyIsElsewhere(options.secrets, { providerId: stored.providerId, baseURL });
+          if (elsewhere) return fail(elsewhere);
         }
         if (!key && auth !== "none" && !isKeylessRoute({ auth, baseURL })) return fail("No API key is stored for this provider. Enter one to test the connection.");
         const outcome = await requestModelList(plan, auth === "none" ? "" : key);

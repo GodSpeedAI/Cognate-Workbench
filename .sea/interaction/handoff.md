@@ -509,8 +509,14 @@ semantic entity and the exported table in `domain/index.ts`.
 | `workspace.contained.select` | named in (domain/index.ts:232) | J-RW-contained-workspace, J-RW-AGGREGATE-CONTAINMENT |
 | `workspace.delete` | named in (domain/index.ts:210) | J-WS-delete |
 | `workspace.directory.suggest` | ExecutionWorld (RED_JOURNEY_ANCHORS) | J-WS-directory-discovery |
+| `workspace.file.create` | WorkspaceRecord (RED_JOURNEY_ANCHORS) | J-WS-files-edit |
+| `workspace.file.delete` | WorkspaceRecord (RED_JOURNEY_ANCHORS) | J-WS-files-edit |
+| `workspace.file.rename` | WorkspaceRecord (RED_JOURNEY_ANCHORS) | J-WS-files-edit |
+| `workspace.file.restore` | WorkspaceRecord (RED_JOURNEY_ANCHORS) | J-WS-files-edit |
+| `workspace.file.write` | WorkspaceRecord (RED_JOURNEY_ANCHORS) | J-WS-files-edit |
 | `workspace.file.read` | WorkspaceRecord (RED_JOURNEY_ANCHORS) | J-WS-files-browse, J-UI-inspector |
 | `workspace.files.list` | WorkspaceRecord (RED_JOURNEY_ANCHORS) | J-WS-files-browse, J-UI-inspector |
+| `workspace.files.search` | WorkspaceRecord (RED_JOURNEY_ANCHORS) | J-WS-files-find |
 | `workspace.path` | named in (domain/index.ts:115) | J-RW-contained-workspace, J-RW-add-workspace, J-RW-coexist |
 | `workspace.rename` | named in (domain/index.ts:209) | none (support capability) |
 | `workspace.select` | named in (domain/index.ts:85) | J-A-first-use, J-WS-select, J-RW-add-workspace, J-RW-reconnect, J-RW-coexist, J-RW-switch, J-SESSION-draft, J-WS-directory-discovery, J-UI-command-palette |

@@ -34,21 +34,28 @@ function task(overrides: Partial<TaskRecord> = {}): TaskRecord {
   };
 }
 
-function harness(t: TaskRecord) {
+function harness(t: TaskRecord, recorded: "completed" | "failed" = "completed") {
   const log: { type: string; payload: any }[] = [];
+  // The board follows the record a few reads later, as the real one can.
+  let behind = 3;
+  const board = () => {
+    const approved = log.find((e) => e.type === "workbench.task.criterion.approved");
+    return approved && --behind < 0 ? { ...t, approvedCriterion: approved.payload } : t;
+  };
   const service = {
-    readProjection: async () => ({ rows: [{ key: `task/${t.id}`, value: t }] }),
+    readProjection: async () => ({ rows: [{ key: `task/${t.id}`, value: board() }] }),
     startRun: async (_caller: unknown, req: { input: { events: readonly { type: string; payload: any }[] } }) => {
       for (const e of req.input.events) log.push({ type: e.type, payload: e.payload });
       return { runId: `r${log.length}` };
     },
+    getRun: async () => ({ status: recorded }),
   };
   const handlers = new Map<string, (input: unknown, ctx: unknown) => Promise<any>>();
   workbenchComponent({ getService: () => service as never, systemCaller: USER as never, semanticRefs: {} }).activate({
     provide: (c: { id: string }, h: (input: unknown, ctx: unknown) => Promise<any>) => handlers.set(c.id, h),
   } as never);
   const call = (id: string, input: unknown, ctx: unknown) => handlers.get(id)!(input, ctx);
-  return { call, log };
+  return { call, log, shown: () => behind < 0 };
 }
 
 const INSTRUMENT = {
@@ -60,6 +67,11 @@ const INSTRUMENT = {
 };
 
 describe("task.criterion.approve", () => {
+  test("an approval that could not be recorded is not reported as given", async () => {
+    const h = harness(task(), "failed");
+    await expect(h.call("task.criterion.approve", { taskId: "T1", requirementSource: "issue:211", instrument: INSTRUMENT }, USER)).rejects.toThrow(/recording failed/);
+  });
+
   test("the operator adopts the first required criterion and the recorded snapshot carries its digest and approver", async () => {
     const h = harness(task());
     const view = await h.call(
@@ -82,6 +94,7 @@ describe("task.criterion.approve", () => {
     expect(view.requirementSource).toBe("issue:GodSpeedAI/Cognate-Workbench#211");
     expect(view.requiredStatus).toBe("required");
 
+    expect(h.shown()).toBe(true);
     const recorded = h.log.find((e) => e.type === "workbench.task.criterion.approved");
     expect(recorded?.payload).toMatchObject({ taskId: "T1", criterionId: "crit:ac-1", digest: view.digest, approver: "operator" });
 

@@ -238,6 +238,7 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
 // CLI agent. A new one fails here until it goes through a door, or is shown to be out of a session's reach.
 const GATED_REGISTRY = "through a world from the gated registry";
 const PERSON = "a person's own act, or Workbench's own files; no agent turn reaches it";
+const OPERATOR = "behind `operatorOnly`, which refuses every run; the test below holds the capabilities to it";
 const KNOWN: Record<string, readonly [Partial<Record<"process" | "file" | "server" | "agent", number>>, string]> = {
   "effectGate.ts": [{ process: 2, file: 1 }, "the registry's door"],
   "localContainment.ts": [{ file: 6 }, "the file door, asked inside each write"],
@@ -271,6 +272,12 @@ const KNOWN: Record<string, readonly [Partial<Record<"process" | "file" | "serve
   "capabilities/connectHorizon.ts": [{ file: 4 }, PERSON],
   "capabilities/modelHistory.ts": [{ file: 2 }, "a local function called rename"],
   "projections/subagents.ts": [{ file: 2 }, "a local function called truncate"],
+  "capabilities/workspaceFileEdits.ts": [{ file: 8 }, OPERATOR],
+  "capabilities/workspaceTrash.ts": [{ file: 4 }, OPERATOR],
+  "capabilities/workspaceSearch.ts": [{ process: 2 }, OPERATOR],
+  "workbench/gitPublish.ts": [{ process: 1, file: 6 }, OPERATOR],
+  "workbench/gitReview.ts": [{ process: 8 }, OPERATOR],
+  "workbench/gitSandbox.ts": [{ process: 1 }, OPERATOR],
   "workbench/conversationProjection.ts": [{ file: 9 }, "a local function called truncate"],
   "workbench/bundleSources.ts": [{ file: 4 }, PERSON],
   "workbench/outerSafeMode.ts": [{ file: 4 }, PERSON],
@@ -338,5 +345,16 @@ test("the shared file code is called only from behind the file door", async () =
   for await (const file of new Bun.Glob("**/*.{ts,tsx}").scan(src)) {
     if (/from "[./]*(?:capabilities\/)?file(?:Moves|Replace)\.ts"/.test(await Bun.file(join(src, file)).text())) callers.push(file);
   }
-  expect(callers.sort()).toEqual(["capabilities/fileReplace.ts", "localContainment.ts"]);
+  // The other three are the person's own file work, behind `operatorOnly`.
+  expect(callers.sort()).toEqual(["capabilities/fileReplace.ts", "capabilities/workspaceFileEdits.ts", "capabilities/workspaceTrash.ts", "capabilities/workspaceWalk.ts", "localContainment.ts"]);
+});
+
+test("every capability for the person's own file, search and Git work asks for the person first", async () => {
+  for (const file of ["workspaceFileEdits", "workspaceSearch", "workspaceGit"]) {
+    const code = await Bun.file(join(import.meta.dir, `../src/capabilities/${file}.ts`)).text();
+    const provided = code.match(/fiber\.provide\([^\n]*=> \{\n[^\n]*/g) ?? [];
+    expect(provided.length).toBe(code.split("fiber.provide(").length - 1);
+    expect(provided.length).toBeGreaterThan(0);
+    for (const start of provided) expect(start).toContain("await operatorOnly(ctx, ");
+  }
 });

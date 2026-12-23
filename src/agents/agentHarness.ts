@@ -20,6 +20,7 @@ import type { AccessChoice } from "../accessRecords.ts";
 import { withinTurn } from "../effectGate.ts";
 import { mayActUnder, sessionAccess } from "./accessGate.ts";
 import type { Json } from "@godspeedai/cognate-events";
+import { nowUses } from "../capabilities/sessionAgentGate.ts";
 import { InvocationFailedError, type AgentDefinition, type RunContext } from "@godspeedai/cognate-runtime-api";
 import type { AdvanceResult } from "./harness/sessions.ts";
 import type { HarnessEvent, ToolCategory } from "./harness/types.ts";
@@ -32,6 +33,8 @@ export interface AgentHarnessInput {
   readonly sessionId: string;
   readonly workspaceId: string;
   readonly message: string;
+  /** The agent the person wrote the message for; a start without it is not a person's turn. */
+  readonly writtenFor?: string;
   /** What the turn was submitted under, as `agent.coding` takes it. */
   readonly mode?: string;
   readonly accessChoice?: string;
@@ -85,7 +88,7 @@ export const createAgentHarness = (deps: AgentHarnessDeps = {}): AgentDefinition
   version: "1.0.0",
   async run(input, ctx: RunContext) {
     return withinTurn(async (decide) => {
-    const { sessionId, workspaceId, message, mode, accessChoice } = input as unknown as AgentHarnessInput;
+    const { sessionId, workspaceId, message, mode, accessChoice, writtenFor } = input as unknown as AgentHarnessInput;
     const defaultAccess = accessChoice === undefined && mode === undefined ? deps.defaultAccess : undefined;
     const access = sessionAccess({
       choice: accessChoice,
@@ -102,6 +105,9 @@ export const createAgentHarness = (deps: AgentHarnessDeps = {}): AgentDefinition
       throw new Error(text);
     };
     if (!binding.harnessId) return fail("HARNESS_NOT_BOUND", "This session is not bound to an external harness. Choose one, or send the message to the native agent.");
+
+    // The turn runs the agent it was written for or none: the binding may have changed since it was accepted.
+    if (writtenFor !== undefined && binding.harnessId !== writtenFor) return fail("AGENT_CHANGED", nowUses(binding.harnessId));
 
     await ctx.emit("session.turn.started", {
       sessionId, workspaceId, message,
@@ -122,7 +128,7 @@ export const createAgentHarness = (deps: AgentHarnessDeps = {}): AgentDefinition
       }
     };
 
-    let result = await call({ op: "start", sessionId, workspaceId, message });
+    let result = await call({ op: "start", sessionId, workspaceId, message, harnessId: binding.harnessId });
     for (let n = 0; n < MAX_ADVANCES; n++) {
       const approvals: Extract<HarnessEvent, { kind: "approval" }>[] = [];
       for (const ev of result.events) {

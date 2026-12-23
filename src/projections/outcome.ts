@@ -8,11 +8,12 @@
 // the wrapper, and claim-standing assertions surface through `record()` — evidence
 // rows only, never authoritative state.
 import type { Projection } from "@godspeedai/cognate-projections";
+import { withReviewBasis } from "./reviewBasis.ts";
 import { OUTCOME_AUTHORITATIVE_EVENT_TYPES, TASK_OUTCOMES_PROJECTION_VERSION, recordOutcome, reduceOutcome } from "../workbench/outcomeProjection.ts";
 
 const handles = new Set<string>(OUTCOME_AUTHORITATIVE_EVENT_TYPES);
 
-export const outcomeProjection: Projection = {
+export const outcomeProjection: Projection = withReviewBasis({
   name: "task-outcomes",
   version: TASK_OUTCOMES_PROJECTION_VERSION,
   apply(event, state, standing) {
@@ -45,4 +46,4 @@ export const outcomeProjection: Projection = {
       value: w.value,
     }));
   },
-};
+});

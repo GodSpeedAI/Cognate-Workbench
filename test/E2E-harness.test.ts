@@ -2,12 +2,13 @@
 // Settings -> Agents lists them, a session is bound to the fake `claude` from the composer's Agent
 // chip, a turn streams text + a tool call + an approval in the ApprovalBar, approve and deny both
 // finish, and an auth failure shows the CLI's sign-in hint.
-import { rm } from "node:fs/promises";
+import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
-import { chromium, type Page } from "playwright-core";
+import { chromium, type Page, type Route } from "playwright-core";
 import { bootHarnessApp, makeFakeHost, type FakeHost } from "./harness-helpers.ts";
-import { withTempHome } from "./helpers.ts";
+import { aimockChatRequests, bootAimock, withTempHome } from "./helpers.ts";
+import { waitUntil } from "./wb-helpers.ts";
 
 type Booted = Awaited<ReturnType<typeof bootHarnessApp>>;
 
@@ -117,4 +118,136 @@ describe("J-HARNESS-approval E2E approvals bridged into the ApprovalBar", () => 
       expect(await page.locator(".failure-code").textContent()).toBe("AUTH_REQUIRED");
     });
   }, 90_000);
+});
+
+describe("J-HARNESS-session E2E a message waiting for a new session keeps to its agent", () => {
+  const composerOf = (page: Page) => page.getByRole("textbox", { name: /Message or run a task|describe your task/i });
+  /** The native agent's model, so that what reaches it can be counted. */
+  async function nativeModel({ client }: Booted) {
+    const model = await bootAimock();
+    await client.invoke("model.configure", { providerId: "mock", baseURL: `http://127.0.0.1:${model.port}/v1`, protocol: "openai-compatible", model: "mock-model-1", apiKey: "" } as never);
+    return { model, received: async (text: string) => (await aimockChatRequests(model.port)).filter((r) => JSON.stringify(r.body.messages).includes(text)).length };
+  }
+  const launches = async (host: FakeHost) => (await readFile(host.log, "utf8").catch(() => "")).split("\n").filter(Boolean).length;
+
+  test("when the agent cannot be bound, neither agent receives it and it is back in the box", async () => {
+    await withHarnessPage(async (page, ctx) => {
+      const { model, received } = await nativeModel(ctx);
+      try {
+        await pickAgent(page, "Claude Code", "Standard");
+        await send(page, "hello there");
+        await page.getByText("Looking at it.").first().waitFor({ timeout: 20_000 });
+        await page.getByText(/^Took /).first().waitFor({ timeout: 20_000 });
+        const before = await launches(ctx.host);
+        let creating: Route | undefined;
+        await page.route("**/*", async (route) => {
+          const body = route.request().postData() ?? "";
+          if (body.includes("session.harness.bind")) return route.abort();
+          if (!creating && body.includes("session.create")) creating = route;
+          else await route.fallback();
+        });
+        await send(page, "/new");
+        await waitUntil("creating", async () => creating !== undefined || undefined);
+        await send(page, "for the new one");
+        await creating!.continue();
+        await page.getByText(/Your message was not sent/).first().waitFor({ timeout: 20_000 });
+        expect(await composerOf(page).inputValue()).toBe("for the new one");
+        expect(await received("for the new one")).toBe(0);
+        expect(await launches(ctx.host)).toBe(before);
+      } finally {
+        await model.stop();
+      }
+    });
+  }, 120_000);
+
+  test("a binding the page has not heard of is taken from the session's record", async () => {
+    await withHarnessPage(async (page, ctx) => {
+      const { model, received } = await nativeModel(ctx);
+      try {
+        // This page never gets the bindings it would normally be told of.
+        await page.route("**/*", (route) => (route.request().postData()?.includes("session-harness-bindings") ? route.abort() : route.fallback()));
+        await page.reload();
+        await composerOf(page).waitFor();
+        const { workspaceId } = (await ctx.client.invoke("workspace.select", { path: ctx.host.workspace } as never)) as unknown as { workspaceId: string };
+        const { sessionId } = (await ctx.client.invoke("session.create", { workspaceId, requestId: crypto.randomUUID() } as never)) as unknown as { sessionId: string };
+        await ctx.client.invoke("session.harness.bind", { sessionId, harnessId: "claude" } as never);
+        // The empty session just made is the one "New session" opens.
+        await page.getByRole("tree", { name: "Sessions" }).getByRole("treeitem").first().waitFor();
+        await page.getByRole("button", { name: "New session", exact: true }).first().click();
+        await send(page, "hello there");
+        await page.getByText("Looking at it.").first().waitFor({ timeout: 20_000 });
+        expect(await received("hello there")).toBe(0);
+        expect(await launches(ctx.host)).toBeGreaterThan(0);
+      } finally {
+        await model.stop();
+      }
+    });
+  }, 120_000);
+
+  test("a change of agent that arrives before the turn does is refused and the words go back", async () => {
+    await withHarnessPage(async (page, ctx) => {
+      const { model, received } = await nativeModel(ctx);
+      try {
+        await pickAgent(page, "Claude Code", "Standard");
+        await send(page, "hello there");
+        await page.getByText(/^Took /).first().waitFor({ timeout: 20_000 });
+        const before = await launches(ctx.host);
+        let creating: Route | undefined;
+        let turn: Route | undefined;
+        await page.route("**/*", async (route) => {
+          const body = route.request().postData() ?? "";
+          if (!creating && body.includes("session.create")) creating = route;
+          else if (!turn && route.request().url().includes("StartRun") && body.includes("agent.harness")) turn = route;
+          else await route.fallback();
+        });
+        await send(page, "/new");
+        await waitUntil("creating", async () => creating !== undefined || undefined);
+        await send(page, "for claude only");
+        await creating!.continue();
+        await waitUntil("turn", async () => turn !== undefined || undefined);
+        const sessionId = /session:([0-9a-zA-Z_-]+)/.exec(turn!.request().postData()!)![1]!;
+        await ctx.client.invoke("session.harness.bind", { sessionId, harnessId: "codex" } as never);
+        await turn!.continue();
+        await page.getByText(/Your message was not sent/).first().waitFor({ timeout: 20_000 });
+        await waitUntil("back", async () => (await composerOf(page).inputValue()) === "for claude only" || undefined);
+        expect(await page.locator(".messages").getByText("for claude only").count()).toBe(0);
+        expect(await received("for claude only")).toBe(0);
+        expect(await launches(ctx.host)).toBe(before);
+      } finally {
+        await model.stop();
+      }
+    });
+  }, 120_000);
+
+  test("a waiting message that fails to start does not hold up the one behind it", async () => {
+    await withHarnessPage(async (page, ctx) => {
+      const { model } = await nativeModel(ctx);
+      try {
+        await pickAgent(page, "Claude Code", "Standard");
+        await send(page, "hello there");
+        await page.getByText(/^Took /).first().waitFor({ timeout: 20_000 });
+        let creating: Route | undefined;
+        let failed = false;
+        await page.route("**/*", async (route) => {
+          const body = route.request().postData() ?? "";
+          if (!creating && body.includes("session.create")) creating = route;
+          else if (!failed && route.request().url().includes("StartRun") && body.includes("agent.harness")) {
+            failed = true;
+            await route.abort();
+          } else await route.fallback();
+        });
+        await send(page, "/new");
+        await waitUntil("creating", async () => creating !== undefined || undefined);
+        await send(page, "waits first");
+        await send(page, "waits second");
+        await creating!.continue();
+        await waitUntil("first back", async () => (await composerOf(page).inputValue()) === "waits first" || undefined);
+        await page.getByText("Looking at it.").first().waitFor({ timeout: 20_000 });
+        expect(await page.locator(".messages").getByText("waits second").count()).toBe(1);
+        expect(await page.locator(".messages").getByText("waits first").count()).toBe(0);
+      } finally {
+        await model.stop();
+      }
+    });
+  }, 120_000);
 });

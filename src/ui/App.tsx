@@ -3,7 +3,7 @@ import {CliModelPicker} from "./agents/CliModels.tsx";
 import { bootToken } from "./bootToken.ts";
 import { prefixedPath } from "./publicBasePath.ts";
 import { CompositionWorkspace } from "@godspeedai/cognate-ui-astryx";
-import { Fragment, lazy, Suspense, useSyncExternalStore, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, lazy, Suspense, useSyncExternalStore, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ClipboardEvent, ReactNode } from "react";
 import type { Json } from "@godspeedai/cognate-events";
 import { useCognate, useContinuations, useProjection } from "@godspeedai/cognate-react";
@@ -69,6 +69,7 @@ import {
   type QueuedMessage,
   type SteerAttempt,
 } from "../steerQueue.ts";
+import { isRefusal, NATIVE, returnedMessages, runOfMessage, type Outgoing } from "./outgoing.ts";
 import {
   DEFAULT_WORK_DETAILS_MODE,
   WORK_DETAILS_LABELS,
@@ -172,6 +173,7 @@ import { ToastProvider, useToast } from "./shell/Toast.tsx";
 import { Inspector, InspectorEmpty, InspectorProvider, InspectorTab, useInspector } from "./shell/Inspector.tsx";
 import { InspectorExtraTabs } from "./inspector/InspectorExtraTabs.tsx";
 import { CompactNow, ContextSummaryLine, ContinueTurn, InstructionsInUse, ToolBudgetInput, useSessionContext } from "./workbench/SessionContext.tsx";
+import { ChangesTab } from "./changes/ChangesTab.tsx";
 // J-TERMINAL/J-BROWSER: the dock surfaces load on first open (React.lazy). Their module graph
 // includes the xterm renderer and the browser panel; keeping them out of the initial chunk keeps
 // every non-dock page load light — measurable in the UI E2Es under parallel load.
@@ -180,6 +182,9 @@ const BrowserPanel = lazy(() => import("./browser/BrowserPanel.tsx").then((m) =>
 import { ResizeHandle, clampWidth } from "./shell/ResizeHandle.tsx";
 import { MenuSelect } from "./shell/MenuSelect.tsx";
 import { MainHeader, type CenterView } from "./shell/MainHeader.tsx";
+import { ComposerAssistContext, useComposerAssist, type ComposerAssistValue, type Prepared } from "./composer/ComposerAssist.tsx";
+import { usePages, type Draft, type Page } from "./composer/drafts.ts";
+import { FileSearch } from "./composer/FileSearch.tsx";
 import { CommandPalette, type PaletteItem } from "./shell/CommandPalette.tsx";
 import { Kbd, chordLabel, isApplePlatform } from "./shell/Kbd.tsx";
 
@@ -2533,7 +2538,7 @@ export function WhyDetailPanel({
 
 // Text belongs to the session across the three composer placements. Keep it in
 // memory and subscribe only the composer, so typing does not redraw the shell.
-function composerText() {
+function composerText(): Draft & { readonly subscribe: (notify: () => void) => () => void } {
   let value = "";
   const listeners = new Set<() => void>();
   return {
@@ -2624,9 +2629,12 @@ export function Composer({
   const [attachments, setAttachments] = useState<readonly PastedImage[]>([]);
   const [pasteNotice, setPasteNotice] = useState<string | undefined>(undefined);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => {
-    if (focusToken === undefined || focusToken === 0 || disabled) return;
-    textareaRef.current?.focus();
+  // Before the next keystroke, and at the end of words that came along.
+  useLayoutEffect(() => {
+    const field = textareaRef.current;
+    if (focusToken === undefined || focusToken === 0 || disabled || !field) return;
+    field.focus();
+    field.setSelectionRange(field.value.length, field.value.length);
   }, [focusToken, disabled]);
   // A leaked object URL is invisible in the UI but pins the image bytes for the document's life, so
   // revoke on unmount as well as on removal (plan T02 step 2).
@@ -2642,6 +2650,7 @@ export function Composer({
     setAttachments((current) => removeAttachment(current, id, (url) => URL.revokeObjectURL(url)));
     setPasteNotice(undefined);
   }, []);
+  const assist = useComposerAssist({ draft: store, value: message, setValue: setMessage, textarea: textareaRef, notify: setPasteNotice });
   /** Preview-only paste handler (plan T02 step 3). Declines to `preventDefault` when the clipboard
    *  holds no image, so an ordinary text paste is never swallowed. */
   const handlePaste = useCallback(
@@ -2672,9 +2681,8 @@ export function Composer({
     }
     const trimmed = message.trim();
     if (!trimmed) return;
-    onSend(trimmed);
-    setMessage("");
-  }, [attachments, message, onSend]);
+    deliver(trimmed, message, onSend);
+  }, [attachments, message, onSend, assist.prepare]);
   const busySubmit = useCallback(
     (behavior: SendBehavior) => {
       if (attachmentsBlockSend(attachments)) {
@@ -2683,14 +2691,34 @@ export function Composer({
       }
       const trimmed = message.trim();
       if (!trimmed) return;
-      onBusySubmit(trimmed, behavior);
-      setMessage("");
+      deliver(trimmed, message, (text, steer) => onBusySubmit(text, steer ? "steer" : behavior));
     },
-    [attachments, message, onBusySubmit],
+    [attachments, message, onBusySubmit, assist.prepare],
   );
+  /** Send what the composer's commands and mentions make of the message; keep the words if that fails. */
+  function deliver(trimmed: string, typed: string, send: (text: string, steer: boolean) => void) {
+    const finish = (prepared: Prepared) => {
+      if (prepared.type === "handled") return;
+      setPasteNotice(undefined);
+      send(prepared.text, prepared.type === "steer");
+    };
+    // Used up before anything runs: a command such as /new must not find itself still in the box.
+    setMessage("");
+    const prepared = assist.prepare(trimmed);
+    if (!(prepared instanceof Promise)) return finish(prepared);
+    // A "handled" result here is a project command, which has filled the composer again.
+    void prepared.then(
+      finish,
+      (error: unknown) => {
+        setMessage([typed, store.get()].filter(Boolean).join("\n"));
+        setPasteNotice(`Not sent: ${capabilityErrorMessage(error)}`);
+      },
+    );
+  }
   return (
     <div className="composer-card">
       {contextBar}
+      {assist.popup}
       <textarea
         ref={textareaRef}
         aria-label={planMode ? "describe your task to generate plan" : "Message or run a task, / commands, @ files or sessions"}
@@ -2703,9 +2731,14 @@ export function Composer({
               : "Message or run a task, / commands, @ files or sessions"
         }
         value={message}
-        onChange={(e) => setMessage(e.currentTarget.value)}
+        {...assist.inputProps}
+        onChange={(e) => { setMessage(e.currentTarget.value); assist.onCaret(e.currentTarget.selectionStart); }}
+        onSelect={(e) => assist.onCaret(e.currentTarget.selectionStart)}
         onPaste={handlePaste}
         onKeyDown={(e) => {
+          // Keys that compose a character (IME) neither choose nor send.
+          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+          if (assist.onKeyDown(e)) return;
           if (e.key === "Enter" && !e.shiftKey) {
             e.preventDefault();
             if (sending) {
@@ -4410,7 +4443,6 @@ function AppShell() {
   const [agentChange, setAgentChange] = useState<{ readonly sessionId: string; readonly choice: HarnessChoice; readonly done: Promise<boolean> } | undefined>(undefined);
   const agentChangeRef = useRef(agentChange);
   agentChangeRef.current = agentChange;
-  const firstSend = useRef<{ workspaceId: string; requestId: string } | undefined>(undefined);
   const recordedWorkspaceId = useCurrentWorkspaceId();
   const chosenWorkspace = useChosenWorkspace();
   const currentWorkspaceId = chosenWorkspace?.id ?? recordedWorkspaceId;
@@ -4484,6 +4516,7 @@ function AppShell() {
   const [pickerRequest, setPickerRequest] = useState<true | { readonly agent: string } | undefined>(undefined);
   const clearPickerRequest = useCallback(() => setPickerRequest(undefined), []);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [fileSearch, setFileSearch] = useState<"name" | "content">();
   // Usage pass U2: per-session access mode (the composer dropdown) — an override map keyed by
   // session id, seeded from the settings default for new sessions (`pendingAccessMode` carries a
   // hero-composer choice into the session send() creates). The `sessions` projection folds each
@@ -4817,6 +4850,8 @@ function AppShell() {
     },
     [inspector.openInspector],
   );
+  const closeReview = useCallback(() => setOpenReview(undefined), []);
+  const invokeChanges = useCallback((capability: string, input: unknown) => client.invoke(capability as never, input as never) as unknown as Promise<unknown>, [client]);
   const planReviewContinuation = openContinuations.find((c) => c.type === "plan-review");
   const decidePlanReview = useCallback(
     async (approved: boolean) => {
@@ -4882,7 +4917,11 @@ function AppShell() {
     return () => mq.removeEventListener("change", apply);
   }, []);
 
-  const selectedCli = activeSessionId ? harnessBindings.get(activeSessionId)?.harnessId : pendingHarness.harnessId;
+  const pages = usePages(composerText, currentWorkspaceId ?? "");
+  /** The page on screen while it has no session; `newPage` when New session put it up. */
+  const page = activeSessionId ? undefined : pages.shown();
+  const newPage = activeSessionId ? undefined : pages.opened();
+  const selectedCli = activeSessionId ? harnessBindings.get(activeSessionId)?.harnessId : (newPage?.choice ?? pendingHarness).harnessId;
   const cliInfo = harnessList.harnesses?.find(h=>h.installed && h.id===selectedCli);
   const hasCli = harnessList.harnesses?.some(h=>h.installed);
   const composerDisabled = !currentWorkspaceId || (selectedCli ? !cliInfo : !modelConfig);
@@ -4944,9 +4983,16 @@ function AppShell() {
 
   // The session most recently asked to open; a history response for any other session is stale and dropped.
   const openingSessionRef = useRef<string | undefined>(undefined);
+  /** The session whose history is not known: still coming, or `failed` with why. */
+  const [history, setHistory] = useState<{ readonly sessionId: string; readonly failed?: string }>();
   const openSession = useCallback(
     async (sessionId: string) => {
       openingSessionRef.current = sessionId;
+      pages.leave();
+      setHistory({ sessionId });
+      // The conversation left behind goes at once: nothing of it may stand under this one.
+      if (activeSessionIdRef.current !== sessionId) setTranscript([]);
+      activeSessionIdRef.current = sessionId;
       setActiveSessionId(sessionId);
       composing(false);
       // PR69: Why lookup state is scoped to its originating session — never leak across sessions.
@@ -4972,7 +5018,10 @@ function AppShell() {
       // duration (`Date.now() - 0`) once the reattached run completes.
       if (stillInFlight) runStartedAtRef.current = Date.now();
       if (row) rememberSession(row.workspaceId, sessionId);
-      const history = (await client.invoke("session.history", { sessionId, includeEventIds: true })) as unknown as ({
+      const turns = (await client.invoke("session.history", { sessionId, includeEventIds: true }).catch((e: unknown) => {
+        if (openingSessionRef.current === sessionId) setHistory({ sessionId, failed: capabilityErrorMessage(e) });
+        throw e;
+      })) as unknown as ({
         role: string;
         content: string;
         stepCount?: number;
@@ -4980,10 +5029,11 @@ function AppShell() {
         anchorPosition?: number;
       } & TurnRecord)[];
       if (openingSessionRef.current !== sessionId) return;
-      const running = stillInFlight ? history.findLast((m) => m.role === "user")?.at : undefined;
+      setHistory(undefined);
+      const running = stillInFlight ? turns.findLast((m) => m.role === "user")?.at : undefined;
       if (running) runStartedAtRef.current = Date.parse(running);
       setTranscript(
-        history.map((m) => ({
+        turns.map((m) => ({
           role: m.role === "assistant" ? "assistant" : "user",
           content: m.content,
           ...(m.at ? { at: clockTime(m.at) } : {}),
@@ -5010,7 +5060,7 @@ function AppShell() {
   // durable state, so this is what makes `17-restored-after-reload`/`11b-approval-pending-after-
   // reload` show the same session instead of the empty shell.
   useEffect(() => {
-    if (!currentWorkspaceId || activeSessionId) return;
+    if (!currentWorkspaceId || activeSessionId || newPage || page?.sending) return;
     // A pending session link wins over the remembered session.
     if (window.location.hash.startsWith("#sessions/")) return;
     let remembered: string | null = null;
@@ -5019,7 +5069,7 @@ function AppShell() {
     } catch {
       remembered = null;
     }
-    if (remembered && sessions.some((s) => s.id === remembered)) void openSession(remembered);
+    if (remembered && sessions.some((s) => s.id === remembered)) void openSession(remembered).catch(() => {});
   }, [currentWorkspaceId, sessions, activeSessionId, openSession]);
 
   // Horizon deep link: `#sessions/<sessionId>[/<eventId>]` opens that session. The hash is the source of
@@ -5078,55 +5128,100 @@ function AppShell() {
     setWorkbenchOpen(false);
   }, []);
 
+  /** Sessions whose agent is still being bound: what is written for one waits to learn which. */
+  const settlingRef = useRef(new Map<string, Promise<unknown>>());
+    const parkedRef = useRef<{ readonly mode?: PermissionMode | undefined; readonly taskId?: string | undefined }>({});
+  parkedRef.current = { mode: pendingAccessMode, taskId: pendingTaskId };
   const startNewSession = useCallback(
-    async (workspaceId: string, show = true) => {
-      if (newSessionPending) return;
+    async (workspaceId: string, show = true, choose?: () => Promise<boolean>) => {
       if (show) showConversation();
       composing(false);
-      // An empty draft (no prompt yet) elsewhere in the list already is "a new session": take the person to it
-      // instead of stacking identical untitled rows. (Pressing + while already on one still starts a fresh one.)
-      const bindLastAgent = async (sessionId: string): Promise<void> => {
+      // Answers the agent the session is meant to have, whether or not binding it worked.
+      const bindLastAgent = async (sessionId: string, asked?: Page<ReturnType<typeof composerText>>): Promise<string | null | undefined> => {
         // Right after the page opens the installed agents may still be looked up.
         const installed = harnessList.harnesses ?? (await client.invoke("agent.harness.list", {} as never).then((r) => (r as unknown as { harnesses: typeof harnessList.harnesses }).harnesses, () => undefined));
-        if (!installed) return setAgentBindError("The installed agents could not be looked up, so your last agent was not selected. Choose one below, or start another session to try again.");
-        const agent = lastAgentChoice(sessions, harnessBindings, workspaceId, installed);
+        const chosen = asked?.choice;
+        if (!installed && !chosen) {
+          setAgentBindError("The installed agents could not be looked up, so your last agent was not selected. Choose one below, or start another session to try again.");
+          return undefined;
+        }
+        const agent = chosen ?? lastAgentChoice(sessions, harnessBindings, workspaceId, installed!);
         if (agent.harnessId) await client.invoke("session.harness.bind", { sessionId, ...agent } as never).catch((e) => setAgentBindError(capabilityErrorMessage(e)));
+        return agent.harnessId;
       };
-      const emptyDraft = sessions.find((row) => row.workspaceId === workspaceId && row.lastStatus === "draft" && row.archived !== true && row.id !== activeSessionId);
-      if (emptyDraft) {
+      // An empty draft (no prompt yet) elsewhere in the list already is "a new session": take the person to it
+      // instead of stacking identical untitled rows. (Pressing + while already on one still starts a fresh one.)
+      const emptyDraft = pages.of(workspaceId).asked || pages.of(workspaceId).sending ? undefined : sessions.find((row) => row.workspaceId === workspaceId && row.lastStatus === "draft" && row.archived !== true && row.id !== activeSessionId);
+      // With a workspace still to select, its page is up at once all the same and waits like a new one.
+      if (emptyDraft && !choose) {
         setNewSessionError(undefined);
-        if (!harnessBindings.has(emptyDraft.id)) await bindLastAgent(emptyDraft.id);
+        if (!harnessBindings.has(emptyDraft.id)) {
+          settlingRef.current.set(emptyDraft.id, bindLastAgent(emptyDraft.id).finally(() => settlingRef.current.delete(emptyDraft.id)));
+        }
         await openSession(emptyDraft.id);
         return;
       }
-      setNewSessionPending(true);
+      // The page is the new session's from here: nothing of the one left behind stays, or is sent to.
+      const made = pages.open(workspaceId);
+      if (harnessList.harnesses) made.choice ??= lastAgentChoice(sessions, harnessBindings, workspaceId, harnessList.harnesses);
+      const arrive = made.begin("press");
+      openingSessionRef.current = undefined;
+      activeSessionIdRef.current = undefined;
+      setActiveSessionId(undefined);
+      setActiveRunId(undefined);
+      setTranscript([]);
+      setHistory(undefined);
+      // No state may leak from a previous session: review, trace, plan tab and the explicit focus
+      // selection all reset; the task binding is per-session by construction.
+      pinnedLookupRef.current = undefined;
+      setPinnedEvidence(undefined);
+      setWhyAlert(undefined);
+      setWhyDetail(undefined);
+      setOpenReview(undefined);
+      setTraceDetail(undefined);
+      setSessionTab("chat");
+      setFocusSelection(undefined);
+      setComposerFocusToken((token) => token + 1);
       setNewSessionError(undefined);
+      if (!arrive) return; // its session is on its way already
+      setNewSessionPending(true);
       try {
-        const result = (await client.invoke("session.create", { workspaceId, requestId: crypto.randomUUID() } as never)) as { sessionId: string };
-        await bindLastAgent(result.sessionId);
-        // No state may leak from a previous session: transcript, review, trace, plan tab and the
-        // explicit focus selection all reset; the task binding is per-session by construction.
-        setActiveSessionId(result.sessionId);
-        setActiveRunId(undefined);
-        setTranscript([]);
-        pinnedLookupRef.current = undefined;
-        setPinnedEvidence(undefined);
-        setWhyAlert(undefined);
-        setWhyDetail(undefined);
-        setOpenReview(undefined);
-        setTraceDetail(undefined);
-        setSessionTab("chat");
-        setFocusSelection(undefined);
-        rememberSession(workspaceId, result.sessionId);
-        setComposerFocusToken((token) => token + 1);
+        if (choose && !(await choose())) return arrive.fail();
+        const result = emptyDraft ? { sessionId: emptyDraft.id } : (await client.invoke("session.create", { workspaceId, requestId: made.id } as never)) as { sessionId: string };
+        const has = emptyDraft && harnessBindings.get(emptyDraft.id);
+        const meant = has ? has.harnessId : await bindLastAgent(result.sessionId, made);
+        // What was chosen on the new page goes with its session, before anything written there is sent to it.
+        const { mode, taskId } = parkedRef.current;
+        if (mode !== undefined) {
+          setAccessModeOverrides((prev) => ({ ...prev, [result.sessionId]: mode }));
+          setPendingAccessMode(undefined);
+        }
+        if (taskId !== undefined) {
+          setPendingTaskId(undefined);
+          setOptimisticBind({ sessionId: result.sessionId, taskId });
+          await client.invoke("session.task.bind", { sessionId: result.sessionId, taskId } as never).catch((e) => {
+            setOptimisticBind(undefined);
+            setTaskBindError(errorText(e));
+          });
+        }
+        // Only when the person is still on its page: they are not pulled back from where they went.
+        const still = activeSessionIdRef.current === undefined && pages.shown() === made;
+        arrive.arrive(draftFor(result.sessionId), { sessionId: result.sessionId, agent: meant });
+        if (still) {
+          activeSessionIdRef.current = result.sessionId;
+          setActiveSessionId(result.sessionId);
+          rememberSession(workspaceId, result.sessionId);
+          if (emptyDraft) await openSession(emptyDraft.id);
+        }
       } catch (e) {
-        // Visible, actionable failure (never console-only); the + button retries.
+        // Visible, actionable failure (never console-only); "Try again" asks for the same session.
+        arrive.fail();
         setNewSessionError(errorText(e));
       } finally {
         setNewSessionPending(false);
       }
     },
-    [client, newSessionPending, rememberSession, sessions, openSession, activeSessionId, showConversation, harnessBindings, harnessList.harnesses],
+    [client, rememberSession, sessions, openSession, activeSessionId, showConversation, harnessBindings, harnessList.harnesses],
   );
 
   const newSession = useCallback(() => {
@@ -5139,16 +5234,17 @@ function AppShell() {
   // so the current pointer and the creation can never race.
   const newSessionIn = useCallback(
     async (ws: WorkspaceRow) => {
-      showConversation();
-      try {
-        await chooseWorkspace(client, { path: ws.root, worldId: ws.executionWorldId ?? "local" }, { known: ws });
-      } catch (error) {
-        setNewSessionError(errorText(error));
-        return;
-      }
-      await startNewSession(ws.id, false);
+      await startNewSession(ws.id, true, async () => {
+        try {
+          await chooseWorkspace(client, { path: ws.root, worldId: ws.executionWorldId ?? "local" }, { known: ws });
+          return true;
+        } catch (error) {
+          setNewSessionError(errorText(error));
+          return false;
+        }
+      });
     },
-    [client, startNewSession, showConversation],
+    [client, startNewSession],
   );
 
   // ---- Global keyboard shortcuts + command palette (T1a) -----------------------------------
@@ -5160,6 +5256,16 @@ function AppShell() {
     if (pluginsPanelOpen) closePluginsPanel();
   }, [pluginsPanelOpen, closePluginsPanel]);
 
+  const openFileSearch = useCallback((mode: "name" | "content") => {
+    setPaletteOpen(false);
+    setFileSearch(mode);
+  }, []);
+  const openFoundFile = useCallback((path: string, line?: number) => {
+    if (!currentWorkspaceId) return;
+    closeSettings();
+    inspector.openInspector("files");
+    requestFile({ workspaceId: currentWorkspaceId, path, ...(line ? { line } : {}) });
+  }, [currentWorkspaceId, closeSettings, inspector.openInspector]);
   const actionHandlers = useRef<Record<string, () => void>>({});
   actionHandlers.current = {
     "open-command-palette": () => setPaletteOpen((open) => !open),
@@ -5167,6 +5273,8 @@ function AppShell() {
     "open-shortcuts": () => openSettings("shortcuts"),
     "toggle-sidebar": () => setCollapsed((c) => !c),
     "toggle-inspector": () => inspector.toggleInspector(),
+    "go-to-file": () => openFileSearch("name"),
+    "search-files": () => openFileSearch("content"),
     "new-session": () => {
       closeSettings();
       newSession();
@@ -5226,6 +5334,8 @@ function AppShell() {
       fn();
     };
     items.push({ id: "new-session", group: "Actions", label: "New session", icon: <PlusIcon />, chord: chordFor("new-session"), keywords: "chat conversation create", run: () => actionHandlers.current["new-session"]?.() });
+    items.push({ id: "go-to-file", group: "Actions", label: "Go to file", icon: <FileIcon />, chord: chordFor("go-to-file"), keywords: "open quick find name", run: () => openFileSearch("name") });
+    items.push({ id: "search-files", group: "Actions", label: "Search in files", icon: <FileIcon />, chord: chordFor("search-files"), keywords: "grep find text content", run: () => openFileSearch("content") });
     items.push({ id: "add-workspace", group: "Actions", label: "Add workspace", icon: <FolderIcon />, keywords: "open folder project directory", run: go(() => setAddWorkspaceOpen(true)) });
     items.push({ id: "toggle-sidebar", group: "Actions", label: "Toggle sidebar", icon: <CollapseIcon />, chord: chordFor("toggle-sidebar"), keywords: "collapse expand navigation", run: () => setCollapsed((c) => !c) });
     items.push({ id: "toggle-inspector", group: "Actions", label: "Toggle inspector", icon: <PanelRightIcon />, chord: chordFor("toggle-inspector"), keywords: "right panel context changes details files config", run: () => inspector.toggleInspector() });
@@ -5312,7 +5422,7 @@ function AppShell() {
           keywords: "session conversation",
           run: go(() => {
             closeCenterPanels();
-            void openSession(session.id);
+            void openSession(session.id).catch(() => {});
           }),
         });
       });
@@ -5344,41 +5454,43 @@ function AppShell() {
     };
   }, [viewOptionsOpen, chooseWsOpen, wsMenuFor]);
 
+  const returnedRef = useRef(returnedMessages());
+  /** Sessions with a turn asked for and no answer yet; what is written meanwhile waits behind it. */
+  const startingRef = useRef(new Set<string>());
   const send = useCallback(
-    async (message: string) => {
+    async (outgoing: Outgoing, on?: Page<ReturnType<typeof composerText>>) => {
+      const { text: message, writtenFor } = outgoing;
       // J-SESSION-draft / J-RUN-task-attribution: submit into the *session's own* workspace (its
       // durable row), never the asynchronously-updated global "current" pointer, so a workspace
       // switch can never land a turn in the wrong workspace.
-      const sendWorkspaceId = currentSession?.workspaceId ?? currentWorkspaceId;
-      if (!sendWorkspaceId) return;
+      const sendWorkspaceId = on?.workspaceId ?? currentSession?.workspaceId ?? currentWorkspaceId;
+      if (!sendWorkspaceId) return false;
       let sessionId = activeSessionId ?? "";
       // The operator may open another session while this one is made and bound. The turn still runs, and the view stays
       // where they went.
       let shown = activeSessionId;
-      const stillHere = () => activeSessionIdRef.current === shown || (sessionId !== "" && activeSessionIdRef.current === sessionId);
+      // A page without a session is here only while it is the one on screen.
+      const stillHere = () => (sessionId !== "" && activeSessionIdRef.current === sessionId) || (activeSessionIdRef.current === shown && (!on || pages.shown() === on));
       // The task this turn serves: the active session's durable binding, or — on the session-
       // creating first send — the parked choice, bound durably below before the run freezes it.
       let runTaskId = activeTaskId;
-      let runHarnessId: string | null = activeSessionId ? (harnessBindings.get(activeSessionId)?.harnessId ?? null) : null;
-      const ownDraft = textDraftRef.current; // the person may be in another session when this fails
-      const putBack = () => ownDraft.set([message, ownDraft.get()].filter(Boolean).join("\n"));
-      const changing = agentChangeRef.current;
-      if (changing && changing.sessionId === activeSessionId) {
-        if (!(await changing.done)) {
-          putBack(); // never run on the agent or model they moved away from
-          return;
-        }
-        runHarnessId = changing.choice.harnessId;
-      }
+      const runHarnessId = writtenFor === NATIVE ? null : writtenFor;
+      // The draft it was written in: this may run late, when the person is in another session.
+      const ownDraft = on?.draft ?? draftFor(outgoing.sessionId);
+      const putBack = () => {
+        returnedRef.current.keep(outgoing);
+        ownDraft.set([message, ownDraft.get()].filter(Boolean).join("\n"));
+      };
       if (!sessionId) {
         // The hero composer's first send creates the conversation's durable identity first
         // (idempotent `session.create`), binds the parked task choice if any, and only then
         // starts the run — the same session.create the + button uses, so every conversation has
         // exactly one durable row and never a duplicate.
         // Sending again after the chosen CLI could not be bound asks for the same session, not a second one.
-        if (firstSend.current?.workspaceId !== sendWorkspaceId) firstSend.current = { workspaceId: sendWorkspaceId, requestId: crypto.randomUUID() };
+        // The page takes this as its one making, before anything is awaited: what is sent meanwhile waits for it.
+        const arrive = on!.begin("message")!;
         try {
-          const created = (await client.invoke("session.create", firstSend.current as never)) as { sessionId: string };
+          const created = (await client.invoke("session.create", { workspaceId: sendWorkspaceId, requestId: on!.id } as never)) as { sessionId: string };
           sessionId = created.sessionId;
         } catch (e) {
           // The turn still runs (the run itself records the session row); the visible draft-
@@ -5390,19 +5502,21 @@ function AppShell() {
           const choice = pendingHarness;
           try {
             await client.invoke("session.harness.bind", { sessionId, harnessId: choice.harnessId, ...(choice.permissionMode ? { permissionMode: choice.permissionMode } : {}), ...(choice.model ? { model: choice.model } : {}) } as never);
-            runHarnessId = choice.harnessId;
             setAgentBindError(undefined);
             setPendingHarness(undefined);
           } catch (e) {
             setAgentBindError(capabilityErrorMessage(e));
             putBack(); // nothing was sent, so the words go back
+            arrive.fail();
             // Never fall through to a native model when CLI binding failed. The session is not opened either, so the
             // chosen CLI, access mode and task are still there for the next send.
-            return;
+            return false;
           }
         }
-        firstSend.current = undefined;
-        if (stillHere()) {
+        startingRef.current.add(sessionId); // nothing written for it from here on passes this one
+        const still = stillHere();
+        arrive.arrive(draftFor(sessionId), { sessionId, agent: runHarnessId });
+        if (still) {
           setActiveSessionId(sessionId);
           activeSessionIdRef.current = shown = sessionId;
           rememberSession(sendWorkspaceId, sessionId);
@@ -5435,11 +5549,11 @@ function AppShell() {
       // mirror the reference's inline notice optimistically here so it appears with this turn
       // rather than waiting a round trip for the `plans` projection to catch up.
       const enteringPlan = /^\/plan\s+\S/i.test(message) && !planState?.on;
-      if (stillHere()) setTranscript((prev) => [
-        ...prev,
+      const rows: ChatMessage[] = [
         ...(enteringPlan ? [{ role: "system" as const, content: "plan · Plan mode on. Use /plan off to leave." }] : []),
         { role: "user", content: message, at },
-      ]);
+      ];
+      if (stillHere()) setTranscript((prev) => [...prev, ...rows]);
       if (stillHere()) runStartedAtRef.current = Date.now();
       // A turn is submitted under the session's recorded choice, named by id. Where nothing is recorded the
       // mode shown is sent instead; the server only ever narrows it by what it has recorded.
@@ -5452,7 +5566,7 @@ function AppShell() {
           } catch (e) {
             console.error("recording the access choice failed", e);
             putBack(); // never run under an access they did not choose
-            return;
+            return false;
           }
         }
         const latest = recordedChoices(accessState(client, sessionId)).at(-1);
@@ -5460,15 +5574,43 @@ function AppShell() {
       }
       // A session bound to an external agent CLI runs `agent.harness` (same input shape); every other
       // session runs the native `agent.coding`.
-      const view = await client.startRun(
-        runHarnessId ? "agent.harness" : "agent.coding",
-        runHarnessId
-          ? ({ sessionId, workspaceId: sendWorkspaceId, message: messageWithFocus(message), ...access } as unknown as Json)
-          : { sessionId, workspaceId: sendWorkspaceId, message: messageWithFocus(message), ...access, preset, ...(activeCaseId ? { caseId: activeCaseId } : {}), ...(runTaskId ? { taskId: runTaskId } : {}) } as unknown as Json,
-        // The run's shared state is seeded with an empty steering list: "Steer now" appends to it.
-        { idempotencyKey: crypto.randomUUID(), correlationId: `session:${sessionId}`, state: { steer: [] } as unknown as Json },
-      );
-      if (stillHere()) setActiveRunId(view.runId);
+      const turn = { sessionId, workspaceId: sendWorkspaceId, message: messageWithFocus(message), writtenFor, messageId: outgoing.id };
+      startingRef.current.add(sessionId);
+      let runId: string;
+      try {
+        runId = (await client.startRun(
+          runHarnessId ? "agent.harness" : "agent.coding",
+          runHarnessId
+            ? ({ ...turn, ...access } as unknown as Json)
+            : { ...turn, ...access, preset, ...(activeCaseId ? { caseId: activeCaseId } : {}), ...(runTaskId ? { taskId: runTaskId } : {}) } as unknown as Json,
+          // The run's shared state is seeded with an empty steering list: "Steer now" appends to it.
+          { idempotencyKey: outgoing.id, correlationId: `session:${sessionId}`, state: { steer: [] } as unknown as Json },
+        )).runId;
+      } catch (e) {
+        let found: string | null = null;
+        if (!isRefusal(e)) {
+          // The answer may only have been lost: nothing is said to be unsent until the server says so.
+          setAgentBindError("It is not known yet whether your message was sent. Asking the server…");
+          found = await runOfMessage((capability, input) => client.invoke(capability as never, input as never) as unknown as Promise<unknown>, { id: outgoing.id, sessionId }, () =>
+            setAgentBindError("It is not known whether your message was sent: the server does not answer. Asking again…"));
+          setAgentBindError(undefined);
+        }
+        if (found === null) {
+          startingRef.current.delete(sessionId);
+          // No run, so nothing was sent: the row goes and the words go back to their session's box.
+          setTranscript((prev) => prev.filter((m) => !rows.includes(m)));
+          returnedRef.current.keep({ ...outgoing, sessionId });
+          const draft = draftFor(sessionId);
+          draft.set([message, draft.get()].filter(Boolean).join("\n"));
+          const why = capabilityErrorMessage(e);
+          setAgentBindError(why.includes("Your message was not sent") ? why : `Your message was not sent: ${why}`);
+          return false;
+        }
+        runId = found;
+      }
+      startingRef.current.delete(sessionId);
+      if (stillHere()) setActiveRunId(runId);
+      return true;
     },
     [client, harnessBindings, pendingHarness, currentWorkspaceId, currentSession, activeSessionId, activeTaskId, rememberSession, pendingTaskId, planState?.on, effectiveAccessMode, chooseAccess, settings.permission, presetOverrides, settings.preset, activeCaseId, messageWithFocus],
   );
@@ -5480,48 +5622,129 @@ function AppShell() {
 
   // "Plan mode on, press to turn off" (composer toggle) — equivalent to typing "/plan off" and
   // sending it: a new turn that `agent.coding` handles as a pure control command (no model call).
-  const togglePlanMode = useCallback(() => {
-    void send("/plan off");
-  }, [send]);
+  /**
+   * The message as the person has just written it, with the agent it is for. A page that does not know the
+   * session's agent asks now, before it takes the message: nothing decides it later.
+   */
+  const writingRef = useRef<Promise<unknown>>(Promise.resolve());
+  const write = useCallback(
+    (text: string, sessionId: string): Promise<Outgoing | undefined> => {
+      const changing = agentChangeRef.current?.sessionId === sessionId ? agentChangeRef.current : undefined;
+      const settling = settlingRef.current.get(sessionId);
+      const row = settling ? undefined : harnessBindings.get(sessionId);
+      const agent = async (): Promise<string | null | undefined> => {
+        if (!sessionId) return pendingHarness.harnessId;
+        if (changing) return (await changing.done) ? changing.choice.harnessId : undefined; // never the agent they moved away from
+        if (row) return row.harnessId;
+        await settling;
+        return ((await client.invoke("session.harness.resolve", { sessionId })) as unknown as { harnessId: string | null }).harnessId;
+      };
+      const asked = agent().then((id) => (id === undefined ? undefined : { writtenFor: id ?? NATIVE }));
+      // In the order written, however long each takes to ask.
+      const written = writingRef.current.then(() => asked).then(
+        (known) => (known ? returnedRef.current.identify({ sessionId, text, ...known }) : undefined),
+        (e: unknown) => {
+          setAgentBindError(`Your message was not sent: ${capabilityErrorMessage(e)}`);
+          return undefined;
+        },
+      );
+      writingRef.current = written;
+      return written.then((outgoing) => {
+        if (!outgoing) {
+          const draft = sessionId ? draftFor(sessionId) : pages.shown().draft;
+          draft.set([text, draft.get()].filter(Boolean).join("\n"));
+        }
+        return outgoing;
+      });
+    },
+    [client, harnessBindings, pendingHarness, currentWorkspaceId],
+  );
+  const park = useCallback((outgoing: Outgoing) => {
+    queuedRef.current = enqueue(queuedRef.current, { ...outgoing, createdAt: Date.now() });
+    setQueuedMessages(queuedRef.current);
+  }, []);
+  /** Start a turn with it, or park it behind the one that is being started. `on` is the page it was written on. */
+  const startTurn = useCallback(
+    (outgoing: Outgoing, on?: Page<ReturnType<typeof composerText>>) => {
+      if (!outgoing.sessionId) {
+        const made = on!.draft.destination;
+        if (!made) return void send(outgoing, on);
+        void made.then((to) => {
+          if (to) return park({ ...outgoing, sessionId: to.sessionId });
+          returnedRef.current.keep(outgoing);
+          on!.draft.set([on!.draft.get(), outgoing.text].filter(Boolean).join("\n"));
+        });
+      } else if (startingRef.current.has(outgoing.sessionId)) park(outgoing);
+      else void send(outgoing);
+    },
+    [send, park],
+  );
+  /** Send from the draft of a session still being made: it waits for that session, and goes nowhere else. */
+  const sendWhenOpen = useCallback((draft: ReturnType<typeof composerText>, message: string, choice: HarnessChoice | undefined) => {
+    const id = crypto.randomUUID();
+    void draft.destination?.then((to) => {
+      // No session came of it, or which agent it was to have is unknown: back in the box, unsent.
+      if (to?.agent === undefined) return draft.set([message, draft.get()].filter(Boolean).join("\n"));
+      park({ id, text: message, sessionId: to.sessionId, writtenFor: (choice ? choice.harnessId : to.agent) ?? NATIVE });
+    });
+  }, [park]);
+  // The agent shown while such a session is being made, which is what a message written then is for.
+  const awaitedChoice = page?.sending ? pendingHarness : page?.choice;
+  /** A message not written in the composer: a button, the browser panel. */
+  const sendNow = useCallback(
+    (text: string) => {
+      if (page?.draft.destination) return sendWhenOpen(page.draft, text, awaitedChoice);
+      void write(text, activeSessionId ?? "").then((outgoing) => outgoing && startTurn(outgoing, page));
+    },
+    [write, activeSessionId, startTurn, sendWhenOpen, page, awaitedChoice],
+  );
+
+  // "Plan mode on, press to turn off" (composer toggle) — equivalent to typing "/plan off" and
+  // sending it: a new turn that `agent.coding` handles as a pure control command (no model call).
+  const togglePlanMode = useCallback(() => sendNow("/plan off"), [sendNow]);
 
   // Send behavior while busy (usage pass U2, §11): Queue parks the message until the active run
   // settles; Steer cancels the run and sends immediately (the interrupted turn renders as the
   // usual "Stopped" partial).
-  const busySubmit = useCallback(
-    (message: string, behavior: SendBehavior) => {
-      if (behavior === "steer") {
-        if (activeRunId && activeSessionId) {
-          // Steer now (V-004): the message joins the ACTIVE trajectory at the agent's next step
-          // boundary through the run's shared state. It does not cancel and restart the run.
-          //
-          // T04 honesty: the transcript states only what is known at this instant. The pre-T04 line
-          // asserted "it applies at the next step" before anything had confirmed it; now the row is
-          // appended as pending and promoted by `workbench.steer.consumed` (see the settle effect).
-          const id = crypto.randomUUID();
-          const at = clockTime();
-          const attempt: SteerAttempt = { id, text: message, runId: activeRunId, status: "pending" };
-          steerAttemptsRef.current = [...steerAttemptsRef.current, attempt];
-          setSteerAttempts(steerAttemptsRef.current);
-          setTranscript((prev) => [...prev, { role: "user", content: message, at }, { role: "system" as const, content: steerStatusLine("pending"), steerId: id }]);
-          void client
-            .updateState(activeRunId, { patch: [{ op: "add", path: "/steer/-", value: { id, text: messageWithFocus(message) } }] } as never, { idempotencyKey: crypto.randomUUID() })
-            .catch(() => {
-              // The write did not land, so the message was never handed to the run. Mark it rejected and
-              // give the text back rather than leaving a row that looks like it is on its way.
-              steerAttemptsRef.current = steerAttemptsRef.current.map((a) =>
-                a.id === id ? { ...a, status: "rejected" as const } : a,
-              );
-              setSteerAttempts(steerAttemptsRef.current);
-              queuedRef.current = enqueue(queuedRef.current, { id: crypto.randomUUID(), text: message, createdAt: Date.now() });
-              setQueuedMessages(queuedRef.current);
-            });
-        } else void send(message);
-      } else {
-        queuedRef.current = enqueue(queuedRef.current, { id: crypto.randomUUID(), text: message, createdAt: Date.now() });
-        setQueuedMessages(queuedRef.current);
+  const deliverBusy = useCallback(
+    (outgoing: Outgoing, behavior: SendBehavior, on?: Page<ReturnType<typeof composerText>>) => {
+      // Words that resolve after a move go back to their box: the run they were meant for is out of view.
+      if (activeSessionIdRef.current !== activeSessionId && activeSessionId) {
+        returnedRef.current.keep(outgoing);
+        const draft = draftFor(activeSessionId);
+        draft.set([outgoing.text, draft.get()].filter(Boolean).join("\n"));
+        return;
       }
+      if (behavior !== "steer") return park(outgoing);
+      if (!activeRunId || !activeSessionId) return startTurn(outgoing, on);
+      // Steer now (V-004): the message joins the ACTIVE trajectory at the agent's next step
+      // boundary through the run's shared state. It does not cancel and restart the run.
+      //
+      // T04 honesty: the transcript states only what is known at this instant. The pre-T04 line
+      // asserted "it applies at the next step" before anything had confirmed it; now the row is
+      // appended as pending and promoted by `workbench.steer.consumed` (see the settle effect).
+      const { id, text } = outgoing;
+      const attempt: SteerAttempt = { ...outgoing, runId: activeRunId, status: "pending" };
+      steerAttemptsRef.current = [...steerAttemptsRef.current, attempt];
+      setSteerAttempts(steerAttemptsRef.current);
+      setTranscript((prev) => [...prev, { role: "user", content: text, at: clockTime() }, { role: "system" as const, content: steerStatusLine("pending"), steerId: id }]);
+      void client
+        .updateState(activeRunId, { patch: [{ op: "add", path: "/steer/-", value: { id, text: messageWithFocus(text) } }] } as never, { idempotencyKey: crypto.randomUUID() })
+        .catch(() => {
+          // The write did not land, so the message was never handed to the run. Mark it rejected and
+          // give the text back rather than leaving a row that looks like it is on its way.
+          steerAttemptsRef.current = steerAttemptsRef.current.map((a) =>
+            a.id === id ? { ...a, status: "rejected" as const } : a,
+          );
+          setSteerAttempts(steerAttemptsRef.current);
+          park(outgoing);
+        });
     },
-    [activeRunId, activeSessionId, client, send, messageWithFocus],
+    [activeRunId, activeSessionId, client, messageWithFocus, park, startTurn],
+  );
+  const busySubmit = useCallback(
+    (text: string, behavior: SendBehavior) => void write(text, activeSessionId ?? "").then((outgoing) => outgoing && deliverBusy(outgoing, behavior, page)),
+    [write, activeSessionId, deliverBusy, page],
   );
   const cancelQueued = useCallback((id: string) => {
     queuedRef.current = remove(queuedRef.current, id);
@@ -5532,11 +5755,11 @@ function AppShell() {
   // steer cannot also be sent again when the run settles — the text is in exactly one place.
   const steerQueued = useCallback(
     (message: QueuedMessage) => {
-      queuedRef.current = remove(queuedRef.current, message.id);
-      setQueuedMessages(queuedRef.current);
-      busySubmit(message.text, "steer");
+      cancelQueued(message.id);
+      const { createdAt: _, ...outgoing } = message;
+      deliverBusy(outgoing, "steer");
     },
-    [busySubmit],
+    [cancelQueued, deliverBusy],
   );
 
   // Dispatch one Queue-parked message once the run settles (status returns to idle after the settle
@@ -5548,25 +5771,37 @@ function AppShell() {
   // changes when its own dependencies do. Without the guard, a `send` identity change arriving while
   // still idle would dispatch a second message into the same idle window — two concurrent turns from
   // a queue that promises one at a time.
-  const dispatchedForIdleRef = useRef(false);
+  const dispatchedForIdleRef = useRef(new Set<string>());
+  const [released, setReleased] = useState(0);
   useEffect(() => {
     if (streaming.status !== "idle") {
-      dispatchedForIdleRef.current = false;
+      dispatchedForIdleRef.current.clear();
       return;
     }
-    if (dispatchedForIdleRef.current) return;
-    const { next, rest } = shift(queuedRef.current);
+    const sessionId = activeSessionId ?? "";
+    // Not into a conversation that is not on screen yet, nor past a turn whose answer is still out.
+    if (activeRunId !== undefined || dispatchedForIdleRef.current.has(sessionId) || startingRef.current.has(sessionId) || history?.sessionId === sessionId) return;
+    const { next, rest } = shift(queuedRef.current, sessionId);
     if (next === undefined) return;
-    dispatchedForIdleRef.current = true;
+    dispatchedForIdleRef.current.add(sessionId);
     queuedRef.current = rest;
     setQueuedMessages(rest);
-    void send(next.text);
+    let started = false;
+    const { createdAt: _, ...outgoing } = next;
+    void send(outgoing)
+      .then((ran) => { started = ran; })
+      .finally(() => {
+        // No run came of it, so no settle will free the next one: free it here.
+        if (started) return;
+        dispatchedForIdleRef.current.delete(sessionId);
+        setReleased((n) => n + 1);
+      });
     // `queuedMessages.length` is a dependency so text *returned* to the queue by the steering settle
     // effect below is picked up: that can happen while already idle (the run it was steered into has
     // ended), so a status transition alone would never fire again and the text would sit parked with
     // no way to send it. The ref guard keeps this to one dispatch per idle window, so the remaining
     // entries still wait for the next settle.
-  }, [streaming.status, send, queuedMessages.length]);
+  }, [streaming.status, send, queuedMessages.length, activeRunId, activeSessionId, released, history]);
 
   // T04: promote steering rows only when the durable log says so. `workbench.steer.consumed` carries
   // the ids it actually took up; matching is by id (`ChatMessage.steerId`), so one message's
@@ -5596,15 +5831,16 @@ function AppShell() {
   // never consumed them, so the transcript must not keep implying they are on their way.
   useEffect(() => {
     if (streaming.status !== "idle" || activeRunId !== undefined) return;
-    const pending = steerAttemptsRef.current.filter((a) => a.status === "pending");
+    // Only this session's: another session's run being out of view does not mean it has ended.
+    const pending = steerAttemptsRef.current.filter((a) => a.status === "pending" && a.sessionId === activeSessionId);
     if (pending.length === 0) return;
     // Settle every pending attempt: the run they were written into is over.
     let settled = steerAttemptsRef.current;
-    const returned: string[] = [];
+    const returned: SteerAttempt[] = [];
     for (const attempt of pending) {
       const result = settleRun(settled, attempt.runId);
       settled = result.attempts;
-      returned.push(...result.unapplied.map((a) => a.text));
+      returned.push(...result.unapplied);
     }
     steerAttemptsRef.current = settled;
     setSteerAttempts(settled);
@@ -5615,11 +5851,11 @@ function AppShell() {
     // Return the text to the queue so it can be sent as a normal turn rather than vanishing.
     if (returned.length > 0) {
       let next = queuedRef.current;
-      for (const text of returned) next = enqueue(next, { id: crypto.randomUUID(), text, createdAt: Date.now() });
+      for (const { id, text, sessionId, writtenFor } of returned) next = enqueue(next, { id, text, sessionId, writtenFor, createdAt: Date.now() });
       queuedRef.current = next;
       setQueuedMessages(next);
     }
-  }, [streaming.status, activeRunId]);
+  }, [streaming.status, activeRunId, activeSessionId]);
 
   useEffect(() => {
     if (streaming.status === "completed" && streaming.text) {
@@ -5663,8 +5899,9 @@ function AppShell() {
   const breadcrumbTitle = sessionTitle.length > 64 ? `${sessionTitle.slice(0, 63)}…` : sessionTitle;
   // 04/05 hero landing (see HeroLanding's doc comment above): a workspace is chosen but no turn has
   // ever started in the active session — no transcript, nothing streaming, no run in flight.
+  const unknownHistory = history !== undefined && history.sessionId === activeSessionId ? history : undefined;
   const showHero =
-    Boolean(currentWorkspaceId) && transcript.length === 0 && streaming.status === "idle" && !activeRunId;
+    Boolean(currentWorkspaceId) && transcript.length === 0 && streaming.status === "idle" && !activeRunId && !unknownHistory;
   const sessionTurns = transcript.filter((m) => m.role === "assistant").length;
   // D-25: one turn counter. The diff header's "Review · turn N" used the raw transcript index
   // (user messages counted), so it read "turn 2" while the composer said "1 turn". Both now
@@ -5699,9 +5936,13 @@ function AppShell() {
     if (!draft) textDrafts.current.set(key, (draft = composerText()));
     return draft;
   };
-  const textDraft = draftFor(activeSessionId ?? `new:${currentWorkspaceId ?? ""}`);
-  const textDraftRef = useRef(textDraft);
-  textDraftRef.current = textDraft;
+  const textDraft = activeSessionId ? draftFor(activeSessionId) : page!.draft;
+  // Bound at the time of sending, so a message that takes a moment to prepare keeps the same destination.
+  // The composer passes more than the text, which `send` would take for the agent the message was written for.
+  // A conversation whose history is not known takes nothing: the words stay in the box.
+  const held = (message: string) => textDraft.set([message, textDraft.get()].filter(Boolean).join("\n"));
+  const composerSend = textDraft.destination ? (message: string) => sendWhenOpen(textDraft, message, awaitedChoice) : unknownHistory ? held : sendNow;
+  const composerBusySubmit = textDraft.destination ? (message: string) => sendWhenOpen(textDraft, message, awaitedChoice) : unknownHistory ? held : busySubmit;
   const discussSource = (text: string) => {
     textDraft.set([textDraft.get(), text].filter(Boolean).join("\n"));
     setComposerFocusToken(n => n + 1);
@@ -5802,12 +6043,13 @@ function AppShell() {
   const sessionContext = useSessionContext(activeSessionId ?? undefined);
   const agentChoice: HarnessChoice = activeSessionId
     ? agentChange?.sessionId === activeSessionId ? agentChange.choice : { harnessId: boundRow?.harnessId ?? null, ...(boundRow?.permissionMode ? { permissionMode: boundRow.permissionMode } : {}), ...(boundRow?.model ? { model: boundRow.model } : {}) }
-    : pendingHarness;
+    : newPage?.choice ?? pendingHarness;
   const changeAgent = useCallback(
     (next: HarnessChoice) => {
       setAgentBindError(undefined);
       if (!activeSessionId) {
-        setPendingHarness(next);
+        if (newPage) pages.choose(newPage, next);
+        else setPendingHarness(next);
         return;
       }
       const before = agentChangeRef.current?.done;
@@ -5827,7 +6069,7 @@ function AppShell() {
       // The stored choice reaches this page just after the call returns.
       void done.then((ok) => setTimeout(() => setAgentChange((c) => (c === change ? undefined : c)), ok ? 1000 : 0));
     },
-    [client, activeSessionId],
+    [client, activeSessionId, newPage],
   );
   const agentLocked = Boolean(activeRunId) || streaming.status === "streaming" || Boolean(pendingApproval);
   const nativePicker = (
@@ -5848,7 +6090,7 @@ function AppShell() {
   const modelPicker = cliInfo
     ? <CliModelPicker requested={pickerRequest === true || pickerRequest?.agent === cliInfo.id} ack={clearPickerRequest} manage={()=>openSettings("models")} key={cliInfo.id} choice={agentChoice} info={cliInfo} change={changeAgent} locked={agentLocked} />
     : nativePicker;
-  useNotices(sessions, activeSessionId, (id) => { showConversation(); void openSession(id); });
+  useNotices(sessions, activeSessionId, (id) => { showConversation(); void openSession(id).catch(() => {}); });
   const waitingElsewhere = sessions.filter((s) => s.lastStatus === "waiting" && s.archived !== true && s.id !== activeSessionId).length;
   // The window title is the shell's one sanctioned web→shell cue (desktop-native-completion
   // B3): states and counts only, never session content. Precedence (approval →
@@ -5907,6 +6149,28 @@ function AppShell() {
     />
   ) : undefined;
 
+  const assistInvoke = useCallback((capability: string, input: unknown) => client.invoke(capability as never, input as never) as unknown as Promise<unknown>, [client]);
+  const composerAssist: ComposerAssistValue = {
+    invoke: assistInvoke,
+    workspaceId: currentSession?.workspaceId ?? currentWorkspaceId,
+    sessions: sessions
+      .filter((s) => s.workspaceId === (currentSession?.workspaceId ?? currentWorkspaceId) && s.id !== activeSessionId && !s.archived)
+      .map((s) => ({ id: s.id, title: s.title })),
+    actions: {
+      newSession: () => actionHandlers.current["new-session"]?.(),
+      pickModel: () => {
+        closeCenterPanels();
+        if (currentWorkspaceId) setPickerRequest(true);
+        else openSettings("models", modelConfig ? { edit: true } : { edit: false });
+      },
+      goToFile: () => openFileSearch("name"),
+      searchFiles: () => openFileSearch("content"),
+      showTerminal: () => setSurface("terminal"),
+      showChanges: () => inspector.openInspector("changes"),
+    },
+    shortcuts: SHORTCUT_ACTIONS.map((a) => ({ label: a.label, chord: chordFor(a.id) })),
+  };
+
   /** One composer for a conversation, below its transcript or below the canvas. */
   const conversationComposer = (
     <Composer
@@ -5916,7 +6180,7 @@ function AppShell() {
       modelLabel={modelLabel}
       {...(modelPicker ? { modelControl: modelPicker } : {})}
       planMode={Boolean(planState?.on)}
-      onSend={send}
+      onSend={composerSend}
       onStop={stop}
       onTogglePlanMode={togglePlanMode}
       turns={sessionTurns}
@@ -5924,8 +6188,8 @@ function AppShell() {
       accessMode={effectiveAccessMode}
       onAccessModeChange={changeAccessMode}
       sendBehavior={settings.sendBehavior}
-      onBusySubmit={busySubmit}
-      queued={queuedMessages}
+      onBusySubmit={composerBusySubmit}
+      queued={queuedMessages.filter((m) => m.sessionId === (activeSessionId ?? ""))}
       onCancelQueued={cancelQueued}
       onSteerQueued={steerQueued}
       focusToken={composerFocusToken}
@@ -5937,6 +6201,7 @@ function AppShell() {
   );
 
   return (
+    <ComposerAssistContext.Provider value={composerAssist}>
     <div className="app-shell" data-theme={theme}>
       {isMobile && !collapsed && <div className="drawer-scrim" onClick={() => setCollapsed(true)} aria-hidden="true" />}
       <aside
@@ -6173,7 +6438,7 @@ function AppShell() {
                     active={session.id === activeSessionId}
                     planPending={planReviewPendingSessions.has(session.id)}
                     {...(harnessBindings.get(session.id)?.harnessId ? { harnessLabel: agentLabel(harnessList.harnesses, harnessBindings.get(session.id)!.harnessId) } : {})}
-                    onOpen={() => openSession(session.id)}
+                    onOpen={() => openSession(session.id).catch(() => {})}
                     onRename={() => setRenameSessionFor({ id: session.id, title: session.title })}
                     onTogglePin={() => {
                       const pinned = session.pinned === true;
@@ -6489,7 +6754,7 @@ function AppShell() {
             modelLabel={modelLabel}
             {...(modelPicker ? { modelControl: modelPicker } : {})}
             noModelNotice={modelConfig || selectedCli ? undefined : hasCli ? <p className="cli-hint">Choose a model below to browse installed agents or connect a provider.</p> : <ConnectModelNotice onConnect={() => openSettings("models", { edit: false })} />}
-            onSend={send}
+            onSend={composerSend}
             accessMode={effectiveAccessMode}
             onAccessModeChange={changeAccessMode}
             sendBehavior={settings.sendBehavior}
@@ -6506,7 +6771,13 @@ function AppShell() {
               <TrajectoryView trace={trace} onSelect={selectTrace} />
             ) : (
             <MessagesPane sessionId={activeSessionId} sent={transcript.reduce((n, m) => n + (m.role === "user" ? 1 : 0), 0)} fontSize={settings.fontSize}>
-              {transcript.length === 0 && streaming.status === "idle" && <p className="empty-state">Start the conversation below.</p>}
+              {unknownHistory?.failed !== undefined && (
+                <p className="wb-error" role="alert">
+                  This conversation could not be loaded: {unknownHistory.failed}{" "}
+                  <button type="button" className="composer-queue-action" onClick={() => void openSession(unknownHistory.sessionId).catch(() => {})}>Try again</button>
+                </p>
+              )}
+              {transcript.length === 0 && streaming.status === "idle" && !unknownHistory && <p className="empty-state">Start the conversation below.</p>}
               <ContextSummaryLine sessionId={activeSessionId ?? undefined} />
               {transcript.map((message, index) => (
                 <Fragment key={index}>
@@ -6517,13 +6788,13 @@ function AppShell() {
                     onOpenReview={openReviewPanel}
                     workDetails={workDetails}
                     {...(message.failed && index === transcript.length - 1 && streaming.status !== "streaming"
-                      ? { onRetry: () => { const prior = transcript.slice(0, index).reverse().find((m) => m.role === "user"); if (message.failureCode === "SESSION_LOST") void send(CONTINUE_AFTER_LOSS); else if (prior) void send(prior.content); } }
+                      ? { onRetry: () => { const prior = transcript.slice(0, index).reverse().find((m) => m.role === "user"); if (message.failureCode === "SESSION_LOST") sendNow(CONTINUE_AFTER_LOSS); else if (prior) sendNow(prior.content); } }
                       : {})}
                   />
                 </Fragment>
               ))}
               {governedSegments.after.length > 0 && <ConversationTimeline items={governedSegments.after} loadDetail={loadSurfaceDetail} onAskWhy={askWhy} onOpenWhyDetail={openWhyDetail} />}
-              <ContinueTurn sessionId={activeSessionId ?? undefined} busy={streaming.status === "streaming"} onContinue={() => void send("Continue")} />
+              <ContinueTurn sessionId={activeSessionId ?? undefined} busy={streaming.status === "streaming"} onContinue={() => sendNow("Continue")} />
               {streaming.status === "streaming" && (
                 <>
                   <MessageBubble
@@ -6605,7 +6876,7 @@ function AppShell() {
                 maximized={surfaceMaximized}
                 onToggleMaximize={() => setSurfaceMaximized((value) => !value)}
                 onClose={() => setSurface("none")}
-                onSendToConversation={(message) => void send(message)}
+                onSendToConversation={sendNow}
               />
             </Suspense>
           </section>
@@ -6641,35 +6912,26 @@ function AppShell() {
         <InstructionsInUse sessionId={activeSessionId ?? undefined} />
         <CompactNow sessionId={activeSessionId ?? undefined} busy={streaming.status === "streaming"} />
       </InspectorTab>
-      <InspectorTab id="changes" label="Changes" icon={<BranchIcon />} order={20} {...(availableReviewTabs.length > 0 ? { badge: String(availableReviewTabs.length) } : {})}>
-        {openReview ? (
+      <ChangesTab
+        invoke={invokeChanges}
+        workspaceId={currentSession?.workspaceId ?? (currentWorkspace ? currentWorkspaceId : undefined)}
+        taskId={activeTaskId}
+        runSignal={activeRunId ?? ""}
+        agentEdits={transcript.flatMap((message, index) =>
+          (message.editSummaries ?? (message.editSummary ? [message.editSummary] : [])).map((summary) => ({ summary, turn: turnOrdinals.get(index) ?? 1 })))}
+        openRequest={openReview}
+        onCloseAgentEdit={closeReview}
+        onSelectEdit={({ summary, turn }) => setOpenReview({ summary, turnNumber: turn })}
+        onAsk={(text) => { setView("conversation"); discussSource(text); }}
+        renderAgentEdit={() => openReview && (
           <ReviewPanel
             initialTab={reviewTabKey(openReview.summary, openReview.turnNumber)}
             availableTabs={availableReviewTabs}
             workspaceRoot={currentWorkspace?.root}
-            onClose={() => setOpenReview(undefined)}
+            onClose={closeReview}
           />
-        ) : availableReviewTabs.length > 0 ? (
-          <div className="inspector-pane">
-            <p className="cf-h">File changes in this session</p>
-            <ul className="inspector-list">
-              {transcript.flatMap((message, index) =>
-                (message.editSummaries ?? (message.editSummary ? [message.editSummary] : [])).map((summary) => ({ summary, turn: turnOrdinals.get(index) ?? 1 })),
-              ).map(({ summary, turn }) => (
-                <li key={`${turn}-${summary.file_path}`}>
-                  <button type="button" className="inspector-list-row" onClick={() => setOpenReview({ summary, turnNumber: turn })}>
-                    <FileIcon aria-hidden="true" />
-                    <span className="inspector-list-main">{summary.file_path}</span>
-                    <span className="review-panel-stat">+{summary.additions} -{summary.deletions}</span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </div>
-        ) : (
-          <InspectorEmpty title="No changes yet" hint="When the agent edits files in this session, each change opens here as a diff you can review." />
         )}
-      </InspectorTab>
+      />
       <InspectorTab id="details" label="Details" icon={<ListViewIcon />} order={30}>
         {scopedWhyDetail ? (
           <WhyDetailPanel detail={scopedWhyDetail} record={whyDetailRecord} fact={whyDetailFact} onClose={() => setWhyDetail(undefined)} />
@@ -6682,7 +6944,7 @@ function AppShell() {
         )}
       </InspectorTab>
       <InspectorExtraTabs
-        local={(currentWorkspace?.executionWorldId??"local")==="local"}
+        writable={(currentWorkspace?.executionWorldId??"local")==="local"||worlds.get(currentWorkspace?.executionWorldId??"")?.kind==="linux-bubblewrap"}
         executionWorldId={currentWorkspace?.executionWorldId}
         workspaceRoot={currentWorkspace?.root}
         discuss={compose && currentWorkspaceId ? discussSource:undefined}
@@ -6692,11 +6954,13 @@ function AppShell() {
         workspaceName={currentWorkspace?.title}
       />
       {paletteOpen && <CommandPalette items={paletteItems} onClose={() => setPaletteOpen(false)} />}
+      {fileSearch && currentWorkspaceId && <FileSearch key={fileSearch} mode={fileSearch} invoke={assistInvoke} workspaceId={currentWorkspaceId} onOpen={openFoundFile} onClose={() => setFileSearch(undefined)} />}
       {addWorkspaceOpen && <AddWorkspaceDialog onClose={() => setAddWorkspaceOpen(false)} />}
       {deleteFor && <DeleteWorkspaceDialog workspace={deleteFor} onClose={() => setDeleteFor(undefined)} />}
       {renameFor && <RenameWorkspaceDialog workspace={renameFor} onClose={() => setRenameFor(undefined)} />}
       {renameSessionFor && <RenameSessionDialog session={renameSessionFor} onClose={() => setRenameSessionFor(undefined)} />}
     </div>
+    </ComposerAssistContext.Provider>
   );
 }
 

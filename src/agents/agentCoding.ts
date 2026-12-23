@@ -106,6 +106,9 @@ export interface AgentCodingInput {
     /** J-RLM-CHILD-RUN: the operator-selected recursive-execution provider, frozen in the snapshot. */
     readonly rlm?: { readonly providerId: string };
   };
+  /** The agent the person wrote the message for, checked before the run starts. */
+  readonly writtenFor?: string;
+  readonly messageId?: string;
 }
 
 interface AuthorityVerdict {

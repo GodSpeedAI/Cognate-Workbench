@@ -19,7 +19,7 @@ export function contextWindowFrom(body: unknown, model: string): number | undefi
 export function modelInfo(options: {
   readonly current: () => ModelConfig | undefined;
   /** The saved key of the current provider; it is only ever sent to that provider. */
-  readonly apiKey: (providerId: string) => Promise<string>;
+  readonly apiKey: (route: ModelConfig) => Promise<string>;
 }): () => Promise<CodingModel> {
   const known = new Map<string, number | undefined>();
   const fromCatalog = async (config: ModelConfig): Promise<number | undefined> => {
@@ -29,7 +29,7 @@ export function modelInfo(options: {
     let size: number | undefined;
     if (plan.ok) {
       try {
-        const auth = authHeaderValue(plan, config.auth === "none" ? "" : await options.apiKey(config.providerId));
+        const auth = authHeaderValue(plan, config.auth === "none" ? "" : await options.apiKey(config));
         const response = await fetch(plan.url, { headers: { accept: "application/json", ...(auth ? { [plan.authHeader]: auth } : {}) }, redirect: "error", signal: AbortSignal.timeout(3_000) });
         if (response.ok) size = contextWindowFrom(await response.json(), config.model);
       } catch {

@@ -532,6 +532,8 @@ export function bindAmbiguousCapabilities(domain: Domain): Readonly<Record<strin
  *   selected execution world (J-WS-directory-discovery).
  * - `workspace.files.list` and `workspace.file.read` on `WorkspaceRecord` - read-only file
  *   browsing of a workspace for the inspector's Files tab (J-WS-files-browse).
+ * - `workspace.files.search` and `workspace.file.write|create|rename|delete|restore` on
+ *   `WorkspaceRecord` - a person finding and changing their own files (J-WS-files-find, -edit).
  */
 export const RED_JOURNEY_ANCHORS: Readonly<Record<string, string>> = {
   // J-SESSION-compact: the person summarises earlier context by hand; the step budget is a preference.
@@ -542,6 +544,12 @@ export const RED_JOURNEY_ANCHORS: Readonly<Record<string, string>> = {
   "workspace.directory.suggest": "ExecutionWorld",
   "workspace.files.list": "WorkspaceRecord",
   "workspace.file.read": "WorkspaceRecord",
+  "workspace.files.search": "WorkspaceRecord",
+  "workspace.file.write": "WorkspaceRecord",
+  "workspace.file.create": "WorkspaceRecord",
+  "workspace.file.rename": "WorkspaceRecord",
+  "workspace.file.delete": "WorkspaceRecord",
+  "workspace.file.restore": "WorkspaceRecord",
 };
 
 export function redJourneyBindings(domain: Domain): readonly CapabilityBinding[] {
@@ -600,6 +608,16 @@ export function bindCheckoutCapabilities(domain: Domain): Readonly<Record<string
   return Object.fromEntries(contracts.map((contract) => [contract.id, contract.semanticRef!])) as Readonly<
     Record<string, CapabilityContract["semanticRef"]>
   >;
+}
+
+/** J-WS-git-deliver: the person's review and delivery of a workspace's changes. */
+export function bindWorkspaceGitCapabilities(domain: Domain, ids: readonly string[]): Readonly<Record<string, CapabilityContract["semanticRef"]>> {
+  const bindings = ids.map((id) => ({ semanticId: domain.semanticId("WorkspaceRecord"), capability: { id, version: "1.0.0" } }));
+  const contracts = bindCapabilities(domain.projection, bindings);
+  if (contracts.length !== bindings.length || contracts.some((contract) => !contract.semanticRef)) {
+    throw new Error("domain: a workspace git capability has no SemanticRef");
+  }
+  return Object.fromEntries(contracts.map((contract) => [contract.id, contract.semanticRef!]));
 }
 
 /**
