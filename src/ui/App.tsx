@@ -186,6 +186,7 @@ import { MenuSelect } from "./shell/MenuSelect.tsx";
 import { MainHeader, type CenterView } from "./shell/MainHeader.tsx";
 import { ComposerAssistContext, useComposerAssist, type ComposerAssistValue, type Prepared } from "./composer/ComposerAssist.tsx";
 import { usePages, type Draft, type Page } from "./composer/drafts.ts";
+import { unsent } from "./composer/unsent.ts";
 import { FileSearch } from "./composer/FileSearch.tsx";
 import { CommandPalette, type PaletteItem } from "./shell/CommandPalette.tsx";
 import { Kbd, chordLabel, isApplePlatform } from "./shell/Kbd.tsx";
@@ -2544,14 +2545,15 @@ export function WhyDetailPanel({
   );
 }
 
-// Text belongs to the session across the three composer placements. Keep it in
-// memory and subscribe only the composer, so typing does not redraw the shell.
-function composerText(): Draft & { readonly subscribe: (notify: () => void) => () => void } {
-  let value = "";
+// Text belongs to the session across the three composer placements. Subscribe only the
+// composer, so typing does not redraw the shell. With a name, a reload brings it back.
+function composerText(name?: string): Draft & { readonly subscribe: (notify: () => void) => () => void } {
+  let value = name ? unsent.box(name) : "";
   const listeners = new Set<() => void>();
   return {
     get: () => value,
     set(text: string) {
+      if (name) unsent.keepBox(name, text, value);
       value = text;
       for (const notify of listeners) notify();
     },
@@ -4529,7 +4531,7 @@ function AppShell() {
   // hero-composer choice into the session send() creates). The `sessions` projection folds each
   // run's mode back from durable events, so a reload restores the last-used value.
   const [accessModeOverrides, setAccessModeOverrides] = useState<Record<string, PermissionMode>>({});
-  const pages = usePages(composerText, currentWorkspaceId ?? "");
+  const pages = usePages((workspace) => composerText(`page:${workspace}`), currentWorkspaceId ?? "");
   // Both belong to the page they were chosen on, like its draft: a page left behind keeps its own.
   const [chosenOn, setChosenOn] = useState<Readonly<Record<string, { readonly mode?: PermissionMode | undefined; readonly taskId?: string | undefined }>>>({});
   const chosenOnRef = useRef(chosenOn);
@@ -4540,8 +4542,9 @@ function AppShell() {
   const { mode: pendingAccessMode, taskId: pendingTaskId } = chosenOn[pages.shown().id] ?? {};
   // Send behavior while busy (§11): a Queue-parked message waits (ref-mirrored so the settle
   // effect reads it without a dependency loop); Steer cancels + sends immediately.
-  const [queuedMessages, setQueuedMessages] = useState<readonly QueuedMessage[]>([]);
-  const queuedRef = useRef<readonly QueuedMessage[]>([]);
+  const [queuedMessages, setQueuedMessages] = useState<readonly QueuedMessage[]>(unsent.queue);
+  const queuedRef = useRef(queuedMessages);
+  useEffect(() => unsent.keepQueue(queuedMessages), [queuedMessages]);
   // Why a message may not be sent now, or nothing. Every way of sending asks this.
   const heldRef = useRef<(writtenIn?: string) => string | undefined>(() => undefined);
   // The conversations this page has shown as read only.
@@ -5483,7 +5486,7 @@ function AppShell() {
   const returnedRef = useRef(returnedMessages());
   /** Sessions with a turn asked for and no answer yet; what is written meanwhile waits behind it. */
   const startingRef = useRef(new Set<string>());
-  const send = useCallback(
+  const beginTurn = useCallback(
     async (outgoing: Outgoing, on?: Page<ReturnType<typeof composerText>>) => {
       const { text: message, writtenFor, steerId, version } = outgoing;
       // J-SESSION-draft / J-RUN-task-attribution: submit into the *session's own* workspace (its
@@ -5621,6 +5624,7 @@ function AppShell() {
         usedAgents.current.set(sendWorkspaceId, { sessionId, choice: { harnessId: runHarnessId, ...(permissionMode ? { permissionMode } : {}), ...(model ? { model } : {}) } });
       }
       let runId: string;
+      if (!steerId) unsent.keepGoing({ id: messageId, sessionId, text: message, workspaceId: sendWorkspaceId, asked: true });
       try {
         runId = (await client.startRun(
           runHarnessId ? "agent.harness" : "agent.coding",
@@ -5671,6 +5675,38 @@ function AppShell() {
     },
     [client, harnessBindings, pendingHarness, currentWorkspaceId, currentSession, activeSessionId, activeTaskId, rememberSession, pendingTaskId, planState?.on, effectiveAccessMode, chooseAccess, settings.permission, presetOverrides, settings.preset, activeCaseId, messageWithFocus],
   );
+  const send = useCallback(
+    async (outgoing: Outgoing, on?: Page<ReturnType<typeof composerText>>) => {
+      const { id, sessionId, text, steerId } = outgoing;
+      if (!steerId) unsent.keepGoing({ id, sessionId, text, workspaceId: on?.workspaceId ?? "", asked: false });
+      try {
+        return await beginTurn(outgoing, on);
+      } finally {
+        if (!steerId) unsent.settled(id);
+      }
+    },
+    [beginTurn],
+  );
+  // What was on its way when the page went: the server says whether it started a turn, and after "none" it never
+  // will under that id. Then the words go back to their box. Until it answers, nothing passes them.
+  const [released, setReleased] = useState(0);
+  const recovered = useRef(false);
+  useEffect(() => {
+    if (recovered.current) return;
+    recovered.current = true;
+    for (const { id, sessionId, text, workspaceId, asked } of unsent.going()) {
+      if (sessionId) startingRef.current.add(sessionId);
+      void (asked ? runOfMessage((capability, input) => client.invoke(capability as never, input as never) as unknown as Promise<unknown>, { id, sessionId }, () => {}) : Promise.resolve(null)).then((runId) => {
+        if (runId === null) {
+          const draft = sessionId ? draftFor(sessionId) : pages.of(workspaceId).draft;
+          draft.set([text, draft.get()].filter(Boolean).join("\n"));
+        }
+        unsent.settled(id);
+        startingRef.current.delete(sessionId);
+        setReleased((n) => n + 1);
+      });
+    }
+  }, [client]);
 
   const stop = useCallback(async () => {
     if (!activeRunId) return;
@@ -5706,7 +5742,10 @@ function AppShell() {
         },
       );
       writingRef.current = written;
+      const writing = crypto.randomUUID();
+      unsent.keepGoing({ id: writing, sessionId, text, workspaceId: currentWorkspaceId ?? "", asked: false });
       return written.then((outgoing) => {
+        unsent.settled(writing);
         if (!outgoing) {
           const draft = sessionId ? draftFor(sessionId) : pages.shown().draft;
           draft.set([text, draft.get()].filter(Boolean).join("\n"));
@@ -5889,7 +5928,7 @@ function AppShell() {
   const textDrafts = useRef(new Map<string, ReturnType<typeof composerText>>());
   const draftFor = (key: string) => {
     let draft = textDrafts.current.get(key);
-    if (!draft) textDrafts.current.set(key, (draft = composerText()));
+    if (!draft) textDrafts.current.set(key, (draft = composerText(key)));
     return draft;
   };
   const textDraft = activeSessionId ? draftFor(activeSessionId) : page!.draft;
@@ -5989,7 +6028,6 @@ function AppShell() {
   // still idle would dispatch a second message into the same idle window — two concurrent turns from
   // a queue that promises one at a time.
   const dispatchedForIdleRef = useRef(new Set<string>());
-  const [released, setReleased] = useState(0);
   useEffect(() => {
     if (streaming.status !== "idle") {
       dispatchedForIdleRef.current.clear();

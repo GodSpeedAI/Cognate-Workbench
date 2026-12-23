@@ -30,3 +30,19 @@ test("a result that arrives after a compaction is in the next history", async ()
   expect(text.split("KEPT-RESULT")).toHaveLength(2);
   expect(text).not.toContain("EARLY-RESULT");
 });
+
+test("words sent again after a turn the model never answered stand once in the history", async () => {
+  const turn = (runId: string, message: string, status = "failed", agent = "agent.coding") => ({ runId, agent, status, input: { message }, output: status === "completed" ? { text: "ok" } : null, error: "refused" });
+  const history = async (runs: unknown[], events: Record<string, unknown[]> = {}) => {
+    const service = { listRuns: async () => runs, readProjection: async () => ({ rows: [] }), async *events(_: unknown, { runId }: { runId: string }) { yield* events[runId] ?? []; } } as unknown as RuntimeService;
+    return (await modelHistory(service, { actor: { id: "u", kind: "user" }, tenant: "local" }, { sessionId: "s", excludeRunId: "now" })).map((m) => m.content).join("\n");
+  };
+  const now = turn("now", "add a test", "running");
+  expect(await history([turn("a", "hello", "completed"), turn("b", "add a test"), turn("c", "add a test"), now])).toBe("hello\nok");
+  // Other words came after it, or it went to a CLI that may have worked: the turn stays.
+  expect(await history([turn("b", "add a test"), turn("now", "something else", "running")])).toContain("add a test");
+  expect(await history([turn("b", "add a test", "failed", "agent.harness"), now])).toContain("add a test");
+  // The model had answered it with a call: that work is told.
+  const answered = { b: [{ eventType: "run.invocation", metadata: { capability: "model.generate" }, payload: { input: { tools: [{}], messages: [] }, result: { message: { content: "" }, toolCalls: [{ id: "t", name: "bash", arguments: { command: "ls" } }] } } }] };
+  expect(await history([turn("b", "add a test"), now], answered)).toContain("add a test");
+});
