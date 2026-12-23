@@ -161,6 +161,8 @@ export class SteerRecords {
       const mine = { state: "claimed" as const, by: runId, boundary };
       const record = await this.change(sessionId, words.id, (current) => {
         if (!current) return fresh(sessionId, words, { ...mine, into: "" });
+        // Only the agent it was written for gets it; for another one the person writes it again.
+        if (current.writtenFor !== (words.writtenFor ?? "native")) return undefined;
         return current.state === "waiting" || current.state === "returned" ? { ...body(current), ...mine } : undefined;
       });
       if (record?.state === "claimed" && record.by === runId && record.boundary === boundary) won.push({ id: record.id, text: record.framed });

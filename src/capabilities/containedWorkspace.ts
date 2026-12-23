@@ -2,13 +2,16 @@
 // a caller can choose only an existing workspace directory, never the sandbox implementation.
 import type { ExecutionPosture } from "../executionPosture.ts";
 import { randomUUID } from "node:crypto";
-import { realpath, stat } from "node:fs/promises";
-import { basename, resolve, sep } from "node:path";
+import { readlink, realpath, stat } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { bubblewrapExecutionWorld, type BubblewrapExecutionWorldOptions, type ContainmentShowing, type ExecutionWorldProvider, type ExecutionWorldRegistry } from "@godspeedai/cognate-execution";
 import type { Json } from "@godspeedai/cognate-events";
 import type { Component, HandlerContext, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RunView, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { AGENT_CONFIG } from "../agents/agentConfig.ts";
+import { AGENT_CODING } from "../agents/agentCoding.ts";
+import { AGENT_HARNESS } from "../agents/agentHarness.ts";
+import { EXPERT_AGENT } from "../experts/types.ts";
 import { containedWorldId } from "./executionWorlds.ts";
 import { workspaceForRoot, workspaceIdFor } from "./workspaceSelect.ts";
 import { operatorOnly } from "../workbench/operatorGuard.ts";
@@ -270,6 +273,39 @@ export async function awaitConfigurationRun(
   }
 }
 
+/** Every path that is looked up to reach `file`, links and what they lead to included. */
+export async function placesOnTheWay(file: string): Promise<readonly string[]> {
+  const places: string[] = [];
+  let rest = resolve(file).split(sep).filter(Boolean);
+  let at: string = sep;
+  for (let links = 0; rest.length > 0;) {
+    const name = rest.shift()!;
+    if (name === ".") continue;
+    if (name === "..") { at = dirname(at); continue; }
+    const here = join(at, name);
+    places.push(here);
+    const target = await readlink(here).catch(() => undefined);
+    if (target === undefined) { at = here; continue; }
+    if (++links > 40) throw new Error("too many links lead to the sandbox settings");
+    rest = [...target.split(sep).filter(Boolean), ...rest];
+    if (isAbsolute(target)) at = sep;
+  }
+  return places;
+}
+
+/** Runs that are not over and work in this folder, or may: an Expert's run does not name one. A run keeps the place it started in. */
+async function liveRunsIn(service: RuntimeService, caller: Caller, workspaceId: string): Promise<readonly string[]> {
+  const live: string[] = [];
+  for (const agent of [AGENT_CODING, AGENT_HARNESS, EXPERT_AGENT]) {
+    for (const run of await service.listRuns(caller, { agent })) {
+      if (run.status === "completed" || run.status === "failed" || run.status === "cancelled") continue;
+      const named = (run.input as { readonly workspaceId?: unknown } | null | undefined)?.workspaceId;
+      if (named === undefined || named === workspaceId) live.push(run.runId);
+    }
+  }
+  return live;
+}
+
 export function containedWorkspaceComponent(options: ContainedWorkspaceOptions): Component {
   const inspect = { id: "execution.containment.inspect", version: "1.0.0", semanticRef: options.semanticRefs.containmentInspect };
   const contained = { id: "workspace.contained.select", version: "1.0.0", semanticRef: options.semanticRefs.contained };
@@ -303,8 +339,8 @@ export function containedWorkspaceComponent(options: ContainedWorkspaceOptions):
       if (inside(root, guarded) || inside(guarded, root)) throw new Error(`${contained.id}: workspace root must not overlap a protected secrets directory`);
     }
     for (const file of options.protectedFiles ?? []) {
-      const guarded = await realpath(file).catch(() => resolve(file));
-      if (inside(root, guarded)) throw new Error(`${contained.id}: workspace root must not contain the sandbox settings`);
+      // Every place on the way counts, not only the end: who can replace a link decides what is read.
+      if ((await placesOnTheWay(file)).some((place) => inside(root, place))) throw new Error(`${contained.id}: workspace root must not contain the sandbox settings`);
     }
     const unavailable = await options.problem?.();
     if (unavailable) throw new Error(`${contained.id}: ${unavailable}`);
@@ -321,7 +357,12 @@ export function containedWorkspaceComponent(options: ContainedWorkspaceOptions):
       // A folder already open here (read only, or contained under earlier settings) keeps its id, so its sessions stay.
       const row = await workspaceForRoot(service, options.systemCaller, root, (world) => world === worldId || world === "local" || world.startsWith("contained-"));
       const workspaceId = row?.id ?? workspaceIdFor(worldId, root);
+      // A run goes on where it started. Left alone it would act outside the sandbox while the folder is shown as contained.
+      const moves = row !== undefined && row.executionWorldId !== worldId;
       try {
+        if (moves && (await liveRunsIn(service, options.systemCaller, workspaceId)).length > 0) {
+          throw new Error(`${contained.id}: an agent is still working or waiting for your answer in this folder. Stop it or let it finish, then try again.`);
+        }
         const worldRows = (await service.readProjection(options.systemCaller, { name: "execution-worlds" })).rows;
         durableWorldAlreadyRecorded = worldRows.some(row => row.key === `record/${worldId}` || row.key.endsWith(`/record/${worldId}`));
         if (!options.registry.has(worldId)) {
@@ -356,6 +397,10 @@ export function containedWorkspaceComponent(options: ContainedWorkspaceOptions):
             executionWorldId: worldId, worldLabel: `Contained: ${basename(root)}`,
             worldMetadata: metadata, connection,
           } as unknown as Json, { correlationId });
+        }
+        // What began while the folder was moving may still have been given the old place.
+        if (moves) for (const runId of await liveRunsIn(service, options.systemCaller, workspaceId)) {
+          await service.cancelRun(options.systemCaller, { runId, reason: "The folder moved into the sandbox.", idempotencyKey: `moved:${worldId}:${runId}` });
         }
         return { workspaceId, root, executionWorldId: worldId, title, choiceId };
       } catch (error) {

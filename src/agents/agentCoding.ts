@@ -594,7 +594,7 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
     const claim = async (boundary: string, offered: readonly { readonly id: string; readonly text: string }[]) =>
       ((await ctx.invoke("steer.claim", { sessionId, boundary, offered } as unknown as Json)) as unknown as { readonly won: readonly { readonly id: string; readonly text: string }[] }).won;
     if (typeof steerId === "string" && (await claim("turn", [{ id: steerId, text: message }])).length === 0) {
-      const text = "The agent already has this message, so it was not given again.";
+      const text = "This message was not given to the agent: it already has it, or it was written for another agent.";
       await ctx.emit("message.completed", { sessionId, workspaceId, text });
       return { text };
     }

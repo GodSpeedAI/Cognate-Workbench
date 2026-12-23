@@ -5416,7 +5416,7 @@ function AppShell() {
       const start = client.startRun(
         runHarnessId ? "agent.harness" : "agent.coding",
         runHarnessId
-          ? ({ sessionId, workspaceId: sendWorkspaceId, message: messageWithFocus(message) } as unknown as Json)
+          ? ({ sessionId, workspaceId: sendWorkspaceId, message: messageWithFocus(message), ...(steerId ? { steerId } : {}) } as unknown as Json)
           : { sessionId, workspaceId: sendWorkspaceId, message: messageWithFocus(message), ...(steerId ? { steerId } : {}), mode, preset, ...(activeCaseId ? { caseId: activeCaseId } : {}), ...(runTaskId ? { taskId: runTaskId } : {}) } as unknown as Json,
         // Tabs that send the same steer on get one run; whether it is given at all is decided by its record.
         { idempotencyKey: steerId ? `steer:${sessionId}:${steerId}:${version}` : crypto.randomUUID(), correlationId: `session:${sessionId}` },

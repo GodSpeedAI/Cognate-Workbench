@@ -97,3 +97,10 @@ test("one instruction, every order of steer, Stop, end of run, lost answer, relo
   }
   expect(played).toBe(10_080);
 }, 120_000);
+
+test("a steer that came back goes to no other agent than the one it was written for", async () => {
+  const records = new SteerRecords(createMemoryStore(), "local", async () => "completed");
+  await records.put("s", { id: "x", text: "for codex", writtenFor: "codex" }, "run-0");
+  expect(await records.claim("s", "run-1", "turn", [{ id: "x", text: "for codex" }])).toEqual([]);
+  expect(await records.claim("s", "run-2", "turn", [{ id: "x", text: "for codex", writtenFor: "codex" }])).toHaveLength(1);
+});

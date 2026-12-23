@@ -79,7 +79,7 @@ export const agentHarnessAgent: AgentDefinition = {
     if (typeof steerId === "string") {
       const { won } = (await ctx.invoke("steer.claim", { sessionId, boundary: "turn", offered: [{ id: steerId, text: message, writtenFor: binding.harnessId }] } as unknown as Json)) as unknown as { readonly won: readonly unknown[] };
       if (won.length === 0) {
-        const text = "The agent already has this message, so it was not given again.";
+        const text = "This message was not given to the agent: it already has it, or it was written for another agent.";
         await ctx.emit("message.completed", { sessionId, workspaceId, text });
         return { text };
       }

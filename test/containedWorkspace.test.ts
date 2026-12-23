@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtemp, mkdir, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createExecutionWorldRegistry } from "@godspeedai/cognate-execution";
@@ -23,15 +23,16 @@ async function tempDir(): Promise<string> {
 }
 afterEach(async () => { await Promise.all(homes.splice(0).map(path => rm(path, { recursive: true, force: true }))); });
 
-function fixture(input: { configured?: boolean; protectedHome?: string } = {}) {
+function fixture(input: { configured?: boolean; protectedHome?: string; protectedFiles?: string[]; service?: object } = {}) {
   const handlers = new Map<string, (raw: unknown, ctx: unknown) => Promise<unknown>>();
   const component = containedWorkspaceComponent({
-    getService: () => ({ readProjection: async () => ({ rows: [] }), startRun: async () => ({ runId: "unused" }), getRun: async () => ({ status: "completed" }) } as never),
+    getService: () => ({ readProjection: async () => ({ rows: [] }), startRun: async () => ({ runId: "unused" }), getRun: async () => ({ status: "completed" }), ...input.service } as never),
     systemCaller: { actor: { id: "system", kind: "system" }, tenant: "local" },
     registry: createExecutionWorldRegistry(),
     getKnownWorkspaceIds: () => new Set<string>(),
     semanticRefs: {},
     protectedHome: input.protectedHome,
+    ...(input.protectedFiles ? { protectedFiles: input.protectedFiles } : {}),
     ...(input.configured ? { config: trustedConfig() } : {}),
   });
   component.activate({ provide(contract: { id: string }, handler: (raw: unknown, ctx: unknown) => Promise<unknown>) { handlers.set(contract.id, handler); } } as never);
@@ -292,4 +293,28 @@ test("J-RW-contained-workspace: typed config run records world, workspace and se
   expect(emitted[0]?.payload).toMatchObject({ worldKind: "linux-bubblewrap", connection: { kind: "linux-bubblewrap", workspaceRoot: "/srv/work" } });
   expect(JSON.stringify(emitted)).not.toContain("runtimeRoots");
   expect(JSON.stringify(emitted)).not.toContain("binarySha256");
+});
+
+test("J-RW-contained-workspace: a folder that holds a link on the way to the sandbox settings is refused", async () => {
+  const root = await realpath(await tempDir());
+  const elsewhere = await realpath(await tempDir());
+  await writeFile(join(elsewhere, "sandbox.json"), "{}");
+  await symlink(elsewhere, join(root, "settings"));
+  await symlink(join(root, "settings", "sandbox.json"), join(elsewhere, "configured.json"));
+  const handlers = fixture({ configured: true, protectedHome: await tempDir(), protectedFiles: [join(elsewhere, "configured.json")] });
+  await expect(handlers.get("workspace.contained.select")!({ path: root }, human)).rejects.toThrow("must not contain the sandbox settings");
+});
+
+test("J-RW-contained-workspace: a folder does not move while an agent works or waits for an answer in it", async () => {
+  const root = await realpath(await tempDir());
+  const started: unknown[] = [];
+  for (const run of [{ status: "waiting", input: { workspaceId: "w" } }, { status: "running", input: { assignmentId: "a" } }]) {
+    const handlers = fixture({ configured: true, protectedHome: await tempDir(), service: {
+      readProjection: async (_: unknown, { name }: { name: string }) => ({ rows: name === "workspaces" ? [{ key: "w", value: { id: "w", root, executionWorldId: "local" } }] : [] }),
+      listRuns: async (_: unknown, { agent }: { agent?: string }) => (agent === "agent.coding" ? [{ runId: "r", ...run }] : []),
+      startRun: async (...args: unknown[]) => { started.push(args); return { runId: "x" }; },
+    } });
+    await expect(handlers.get("workspace.contained.select")!({ path: root }, human)).rejects.toThrow("an agent is still working or waiting");
+  }
+  expect(started).toEqual([]);
 });

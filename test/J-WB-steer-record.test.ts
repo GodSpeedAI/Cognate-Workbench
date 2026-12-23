@@ -102,7 +102,7 @@ describe("J-WB-steer-record", () => {
       // Nothing is waited for between the run's end and these: the decision reads the record and the run, nothing folded.
       await inv(client, "steer.resend", { sessionId, id });
       const again = await turn(context, sessionId, "once only", id);
-      expect((await waitForCompletion(app, again.runId)).output).toMatchObject({ text: expect.stringContaining("already has this message") });
+      expect((await waitForCompletion(app, again.runId)).output).toMatchObject({ text: expect.stringContaining("was not given to the agent") });
       expect(model.carrying("once only")).toBe(1);
     });
   }, 60_000);

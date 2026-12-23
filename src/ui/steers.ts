@@ -55,7 +55,9 @@ export function useSteers(client: CognateClient, sessionId: string) {
   sessionRef.current = sessionId;
 
   const setWords = useCallback((change: (all: typeof unsent) => typeof unsent) => {
-    unsentRef.current = change(unsentRef.current);
+    // Other tabs keep theirs in the same place: what they added since is taken along, never written over.
+    const kept = stored<(typeof unsent)[number]>(() => localStorage, UNSENT);
+    unsentRef.current = change([...unsentRef.current, ...kept.filter((k) => !unsentRef.current.some((u) => u.id === k.id))]);
     setUnsent(unsentRef.current);
     keep(() => localStorage, UNSENT, unsentRef.current);
   }, []);
