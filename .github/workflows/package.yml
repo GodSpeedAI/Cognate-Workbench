@@ -28,7 +28,7 @@ jobs:
         include:
           - { runner: ubuntu-22.04, target: bun-linux-x64, tag: linux-x64, binding: linux-x64-gnu }
           - { runner: ubuntu-22.04-arm, target: bun-linux-arm64, tag: linux-arm64, binding: linux-arm64-gnu }
-          - { runner: macos-14, target: bun-darwin-arm64, tag: darwin-arm64, binding: darwin-arm64 }
+          - { runner: macos-15, target: bun-darwin-arm64, tag: darwin-arm64, binding: darwin-arm64 }
           - { runner: macos-15-intel, target: bun-darwin-x64, tag: darwin-x64, binding: darwin-x64 }
           - { runner: windows-2022, target: bun-windows-x64, tag: windows-x64, binding: win32-x64-msvc }
     steps:

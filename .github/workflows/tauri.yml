@@ -4,8 +4,7 @@ name: tauri
 # candidates and tags. The T1 packaged smoke and T2 sidecar journey steps land with
 # the packaged harness (desktop-native-completion B2) as gated steps in each job;
 # this file ships the compile/bundle skeleton so platform failures surface early.
-# macOS ARM64 runs on macos-15 per the owner's platform table (an upgrade from
-# package.yml's macos-14); Intel stays on macos-15-intel.
+# macOS ARM64 runs on macos-15 per the owner's platform table; Intel stays on macos-15-intel.
 on:
   workflow_dispatch:
   push:
