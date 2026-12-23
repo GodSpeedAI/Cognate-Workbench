@@ -11,12 +11,16 @@ export function heldCalls(entries: readonly ToolEntry[], capability: string | un
   return entries.filter((e) => e.status === "running" && capability === `tool.${e.tool}`);
 }
 
-const lines = (value: unknown, sign: string) => (typeof value === "string" && value ? value.replace(/\n$/, "").split("\n").map((line) => `${sign}${line}`) : []);
+const lines = (value: unknown, sign: string) => (typeof value === "string" && value ? value.split("\n").map((line) => `${sign}${line}`) : []);
 
 function HeldCall({ entry }: { readonly entry: ToolEntry }) {
-  const { question, subject, where, unknown } = describeApproval(entry);
   const { args } = entry;
-  const change = [...lines(args.old_string, "-"), ...lines(args.new_string ?? args.content, "+")];
+  // Only these are described by one argument; of any other call, and of whatever else was sent, everything is shown.
+  const plain = entry.tool === "bash" || entry.tool === "edit" || entry.tool === "write";
+  const { question, subject, where, unknown } = plain ? describeApproval(entry) : { question: `Allow ${entry.tool}?`, subject: "", where: "", unknown: Object.keys(args).length === 0 };
+  const told = plain ? (entry.tool === "bash" ? ["command", "description", "cwd", "workdir"] : ["file_path", "old_string", "new_string", "content"]) : [];
+  const rest = Object.entries(args).filter(([name, value]) => !told.includes(name) && value !== undefined && !(plain && value === false));
+  const change = !plain || entry.tool === "bash" ? [] : [...lines(args.old_string, "-"), ...lines(args.new_string ?? args.content, "+")];
   return (
     <>
       <p className="approval-question">{question}</p>
@@ -24,6 +28,11 @@ function HeldCall({ entry }: { readonly entry: ToolEntry }) {
       {change.length > 0 && (
         <pre className="approval-subject" tabIndex={0} aria-label="Proposed change">
           {change.map((line, i) => <span key={i} className={line.startsWith("+") ? "diff-add" : "diff-del"}>{`${line}\n`}</span>)}
+        </pre>
+      )}
+      {rest.length > 0 && (
+        <pre className="approval-subject" tabIndex={0} aria-label="Also sent with it">
+          {rest.map(([name, value]) => `${name}: ${typeof value === "string" ? value : JSON.stringify(value)}\n`)}
         </pre>
       )}
       {where && <p className="approval-where">in {where}</p>}

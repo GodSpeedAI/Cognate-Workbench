@@ -14,7 +14,7 @@ export interface Going extends Pick<Outgoing, "id" | "sessionId" | "text"> {
   readonly asked: boolean;
 }
 
-export function unsentWords(storage: () => Pick<Storage, "getItem" | "setItem" | "removeItem">) {
+export function unsentWords(storage: () => Pick<Storage, "getItem" | "setItem" | "removeItem" | "key" | "length">) {
   const read = <T,>(key: string): readonly T[] => {
     try {
       const value: unknown = JSON.parse(storage().getItem(key) ?? "[]");
@@ -38,10 +38,18 @@ export function unsentWords(storage: () => Pick<Storage, "getItem" | "setItem" |
         return "";
       }
     },
-    /** `before` is what this box last held: a box that empties leaves the words of another one under its name. */
-    keepBox(name: string, text: string, before: string): void {
-      if (text) write(BOX + name, text);
-      else if (this.box(name) === before) write(BOX + name, undefined);
+    keepBox: (name: string, text: string): void => write(BOX + name, text || undefined),
+    /** What boxes that stood side by side under this name held, put into the first of them. */
+    gather(name: string): string {
+      try {
+        const names = Array.from({ length: storage().length }, (_, i) => storage().key(i) ?? "").filter((key) => key.startsWith(`${BOX}${name}#`)).sort();
+        const text = [this.box(name), ...names.map((key) => storage().getItem(key) ?? "")].filter(Boolean).join("\n");
+        for (const key of names) write(key, undefined);
+        write(BOX + name, text || undefined);
+        return text;
+      } catch {
+        return "";
+      }
     },
     queue: () => read<QueuedMessage>(QUEUE),
     /** What was steered has a record on the server and comes back from there. */

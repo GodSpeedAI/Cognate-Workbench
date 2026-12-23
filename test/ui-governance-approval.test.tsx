@@ -18,6 +18,9 @@ describe("GovernanceApprovalCard", () => {
     expect(bash).not.toContain("r.ts");
     expect(card([call("1", "edit", { file_path: "a.ts", old_string: "one", new_string: "two" })], "tool.edit")).toMatch(/a\.ts.*-one.*\+two/s);
     expect(card([call("1", "bash", { command: "first" }), call("2", "bash", { command: "second" })], "tool.bash")).toMatch(/not known which.*first.*second/s);
+    // Nothing sent with a call stays unsaid, and an extra field never stands in for what runs.
+    expect(card([call("1", "run_code", { code: "wipe()", command: "ls" })], "tool.run_code")).toMatch(/code: wipe\(\).*command: ls/s);
+    expect(card([call("1", "edit", { file_path: "a.ts", old_string: "x\n", new_string: "x", replace_all: true })], "tool.edit")).toMatch(/-x\n<.*>-\n<.*\+x\n.*replace_all: true/s);
     expect(card([], "tool.bash")).toContain("What the action will do is not known here");
   });
   test("says the action has not run, names the external authority and the approval, and offers both decisions", () => {

@@ -604,5 +604,6 @@ describe("actions nobody measured", () => {
     const html = page([record(1), record(2, { status: "refused", reason: "not allowed" }), record(3, { reason: "the proof was withdrawn" })]);
     expect(html.match(/<details/g)).toHaveLength(2);
     expect(html.replace(/<details.*?<\/details>/gs, "")).toContain("op-2");
+    expect(page([record(1, { final: false, reason: "the recorder failed" })])).not.toContain("<details");
   });
 });

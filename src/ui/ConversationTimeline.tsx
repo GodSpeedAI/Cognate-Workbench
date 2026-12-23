@@ -143,10 +143,10 @@ function RecordLine({ record, resolvedApprovals }: { readonly record: Conversati
 }
 
 /** Why nothing was measured for an action. Such records say the same thing once per action, so they share one line;
- *  whatever was measured, refused or failed keeps its own panel. */
+ *  whatever was measured, refused or failed, or may still be tried again, keeps its own panel. */
 function uncheckedReason(item: ConversationItem): string | undefined {
   const record = item.kind === "operation-surface" ? item.record : undefined;
-  return record?.status === "not-attempted" && record.exitCode === undefined ? record.reason || "no reason was recorded" : undefined;
+  return record?.status === "not-attempted" && record.final === true && record.exitCode === undefined ? record.reason || "no reason was recorded" : undefined;
 }
 
 export function ConversationTimeline({ records, items: presetItems, taskRow, boundTaskId, loadDetail, onAskWhy, onOpenWhyDetail, includeCommunication = false }: ConversationTimelineProps) {

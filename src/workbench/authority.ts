@@ -27,7 +27,8 @@ const strictest = (...o: Outcome[]): Outcome => o.reduce((a, b) => (STRICTNESS[b
 export function normalizeRelative(relPath: string): { readonly path: string; readonly escapes: boolean } {
   const unified = relPath.replace(/\\/g, "/");
   if (unified.startsWith("/")) return { path: unified, escapes: true };
-  const path = posix.normalize(unified.replace(/^\.\//, ""));
+  // "file/" is the same file to whatever opens it.
+  const path = posix.normalize(unified.replace(/^\.\//, "")).replace(/(?<=.)\/+$/, "");
   return { path, escapes: path === ".." || path.startsWith("../") };
 }
 

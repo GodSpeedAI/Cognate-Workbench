@@ -115,7 +115,12 @@ function turnMessages(out: ContextMessage[], run: RunView, events: readonly Stor
   if (run.status !== "failed" && run.status !== "cancelled") return [];
   const last = out.at(-1);
   // An agent CLI may have worked without having said so; only the native agent's turns are known to have done nothing.
-  const heard = events.some((e) => e.eventType === "run.invocation" && /^(expert\.)?model\.generate$/.test(String(e.metadata?.capability)) && (e.payload as { readonly result?: unknown }).result);
+  // A summary is the Workbench's own request (it offers no tools): it answers nothing the person asked.
+  const heard = events.some((e) => {
+    const capability = e.eventType === "run.invocation" ? e.metadata?.capability : undefined;
+    const { input: request, result } = (e.payload ?? {}) as { readonly input?: { readonly tools?: readonly unknown[] }; readonly result?: unknown };
+    return result != null && (capability === "expert.model.generate" || (capability === "model.generate" && !!request?.tools?.length));
+  });
   const unread = !heard && run.agent === "agent.coding" && asked !== undefined && last?.role === "user" && last.person === true && last.content === asked;
   const what = run.status === "cancelled" ? "was interrupted by the person" : `failed because ${failure ?? run.error ?? "of an unknown error"}`;
   const notes = [`Note from Workbench: the previous turn ${what}.`];

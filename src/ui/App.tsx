@@ -2547,13 +2547,13 @@ export function WhyDetailPanel({
 
 // Text belongs to the session across the three composer placements. Subscribe only the
 // composer, so typing does not redraw the shell. With a name, a reload brings it back.
-function composerText(name?: string, restore = true): Draft & { readonly subscribe: (notify: () => void) => () => void } {
-  let value = name && restore ? unsent.box(name) : "";
+function composerText(name?: string, kept = name ? unsent.box(name) : ""): Draft & { readonly subscribe: (notify: () => void) => () => void } {
+  let value = kept;
   const listeners = new Set<() => void>();
   return {
     get: () => value,
     set(text: string) {
-      if (name) unsent.keepBox(name, text, value);
+      if (name) unsent.keepBox(name, text);
       value = text;
       for (const notify of listeners) notify();
     },
@@ -4531,7 +4531,7 @@ function AppShell() {
   // hero-composer choice into the session send() creates). The `sessions` projection folds each
   // run's mode back from durable events, so a reload restores the last-used value.
   const [accessModeOverrides, setAccessModeOverrides] = useState<Record<string, PermissionMode>>({});
-  const pages = usePages((workspace, first) => composerText(`page:${workspace}`, first), currentWorkspaceId ?? "");
+  const pages = usePages((workspace, first) => (first ? composerText(`page:${workspace}`, unsent.gather(`page:${workspace}`)) : composerText(`page:${workspace}#${crypto.randomUUID()}`, "")), currentWorkspaceId ?? "");
   // Both belong to the page they were chosen on, like its draft: a page left behind keeps its own.
   const [chosenOn, setChosenOn] = useState<Readonly<Record<string, { readonly mode?: PermissionMode | undefined; readonly taskId?: string | undefined }>>>({});
   const chosenOnRef = useRef(chosenOn);
