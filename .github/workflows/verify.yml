@@ -420,7 +420,8 @@ jobs:
         run: |
           set -euo pipefail
           sudo dpkg -i dist-package/*.deb
-          HOME="$RUNNER_TEMP/deb-home" bash scripts/qualify-installed.sh /usr/bin/cognate-workbench 3590
+          bash scripts/qualify-installed.sh /usr/bin/cognate-workbench 3590
+          COGNATE_PG0_OPT_IN=1 bash scripts/qualify-installed.sh /usr/bin/cognate-workbench 3591
 
   verify:
     name: verify

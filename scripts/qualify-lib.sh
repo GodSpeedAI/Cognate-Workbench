@@ -12,7 +12,7 @@
 #   db_name                                       the bundled pg0 instance this data home recorded (empty if none)
 #   pg0_pid [name]                                PID of a running bundled instance (empty if none)
 #   stop_pg0 [name]                               stop the bundled instance this home recorded (no-op if none)
-#   expect_refusal <label> <port> <grep-pattern>  run the server to exit; it must fail with the pattern in its log
+#   expect_refusal <label> <port> <grep-pattern>  run the server; it must refuse with the pattern in its log
 set -euo pipefail
 # A failing command must name itself: a bare non-zero exit gives no clue on the runner that failed.
 set -E
@@ -29,6 +29,7 @@ install_archive() {
   PG0="$APP/share/cognate-workbench/bin/pg0"
   export HOME="$work/home"
   export XDG_DATA_HOME="$work/home/.local/share"
+  unset COGNATE_WORKBENCH_HOME COGNATE_HARNESS_HOME
   # The data home where the app's own resolver puts it (src/resources.ts): Application Support on macOS, XDG elsewhere.
   if [ "$(uname -s)" = Darwin ]; then
     DATA_HOME="$HOME/Library/Application Support/CognateWorkbench"
@@ -79,13 +80,27 @@ kill_server() {
   wait_exit "$pid" || { echo "FAIL: server $1 survived SIGKILL"; return 1; }
 }
 
-# Runs the server with the given environment and expects it to exit non-zero with the pattern in its output.
+# Runs the server with the given environment and expects it to refuse for the reason in the pattern: either it exits
+# non-zero, or it opens no database and serves only its diagnostics page (the outer safe mode), which is then stopped.
 expect_refusal() {
-  local label="$1" port="$2" pattern="$3" code=0
-  PORT="$port" "$BIN" start > "$WORK/server-$label.log" 2>&1 < /dev/null || code=$?
-  if [ "$code" -eq 0 ]; then echo "FAIL: $label started; it must be refused"; tail -20 "$WORK/server-$label.log"; return 1; fi
-  if ! grep -q -- "$pattern" "$WORK/server-$label.log"; then echo "FAIL: $label refused, but not with '$pattern'"; tail -20 "$WORK/server-$label.log"; return 1; fi
-  echo "refused: $label (exit $code): $(grep -m1 -- "$pattern" "$WORK/server-$label.log" | cut -c1-200)"
+  local label="$1" port="$2" pattern="$3" code=0 log="$WORK/server-$1.log" how=""
+  PORT="$port" "$BIN" start > "$log" 2>&1 < /dev/null &
+  echo $! > "$WORK/$label.pid"
+  for _ in $(seq 1 240); do
+    if ! kill -0 "$(pid_of "$label")" 2>/dev/null; then how="exit"; break; fi
+    if grep -q "outer safe mode: diagnostics" "$log"; then how="diagnostics page only"; break; fi
+    if grep -q "\] listening on " "$log"; then echo "FAIL: $label started; it must be refused"; stop_server "$label"; return 1; fi
+    sleep 1
+  done
+  case "$how" in
+    exit)
+      wait "$(pid_of "$label")" || code=$?
+      if [ "$code" -eq 0 ]; then echo "FAIL: $label ended without an error; it must be refused"; tail -20 "$log"; return 1; fi ;;
+    diagnostics*) pattern="start failed (.*$pattern"; stop_server "$label" ;;
+    *) echo "FAIL: $label neither started nor refused"; tail -20 "$log"; stop_server "$label"; return 1 ;;
+  esac
+  if ! grep -q -- "$pattern" "$log"; then echo "FAIL: $label refused, but not with '$pattern'"; tail -20 "$log"; return 1; fi
+  echo "refused: $label ($how): $(grep -m1 -- "$pattern" "$log" | cut -c1-200)"
 }
 
 boot_token() {
