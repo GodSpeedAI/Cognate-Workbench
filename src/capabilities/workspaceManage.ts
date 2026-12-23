@@ -5,6 +5,7 @@
 // `workspace.renamed` / `workspace.deleted` event the projection folds — the durable event log, not
 // component memory, owns the workspace list. Deleting a workspace removes its record (and, if it was
 // current, the current pointer) and archives its sessions (J-WS-delete); their events stay in history untouched.
+import { liveRunsIn } from "./containedWorkspace.ts";
 import { randomUUID } from "node:crypto";
 import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
@@ -47,6 +48,10 @@ export function workspaceManageComponent(options: {
       fiber.provide(deleteContract, async (rawInput) => {
         const input = rawInput as WorkspaceManageInput;
         if (!(await knownWorkspaces()).has(input.workspaceId)) throw new Error(`workspace.delete: unknown workspace ${input.workspaceId}`);
+        // A run would go on in the folder with nothing left that shows or stops it, also after the folder is added again.
+        if ((await liveRunsIn(options.getService(), options.systemCaller, input.workspaceId)).length > 0) {
+          throw new Error("workspace.delete: an agent is still working or waiting for your answer in this folder. Stop it first, then remove the workspace.");
+        }
         // J-WS-delete: the workspace's live sessions are archived with it (reversible, nothing
         // removed from history), so they leave the working list instead of lingering orphaned.
         const sessions = (await options.getService().readProjection(options.systemCaller, { name: "sessions" })).rows;
