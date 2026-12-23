@@ -9,8 +9,9 @@ import { chromium, type Page } from "playwright-core";
 import { LOCAL_OPERATOR } from "../src/server.ts";
 import { bootAimock, bootApp, withTempHome } from "./helpers.ts";
 import { inv, waitUntil } from "./wb-helpers.ts";
+import { shotsDir } from "./support/shots.ts";
 
-const SHOTS = join(import.meta.dir, "..", ".agents/reports/ui-production-readiness/evidence/after/t4");
+const SHOTS = shotsDir(".agents/reports/ui-production-readiness/evidence/after/t4");
 const shot = async (page: Page, name: string) => {
   await mkdir(SHOTS, { recursive: true });
   await page.screenshot({ path: join(SHOTS, `${name}.png`) });

@@ -3,6 +3,7 @@
 import { realpath } from "node:fs/promises";
 import { join, sep } from "node:path";
 import type { ExecutionWorldProvider, ExecutionWorldRegistry } from "@godspeedai/cognate-execution";
+import type { ModelConfig } from "../components/providerRegistry.ts";
 import { FileTooLargeError, readFileBounded } from "../boundedRead.ts";
 import { MAX_READ_FILE_BYTES } from "../capabilities/tools.ts";
 import { readTextUpTo } from "../capabilities/agentPorts.ts";
@@ -26,7 +27,8 @@ export interface CodingHost {
   environment(workspace: CodingWorkspace): Promise<CodingEnvironment>;
   instructions(workspace: CodingWorkspace): Promise<readonly InstructionFile[]>;
   nested(workspace: CodingWorkspace, touched: string, loaded: readonly string[]): Promise<readonly InstructionFile[]>;
-  model(): Promise<CodingModel>;
+  /** The mounted model, or the one this turn was given. */
+  model(route?: ModelConfig): Promise<CodingModel>;
   maxToolSteps(): Promise<number>;
   /** The access the person saved, for a turn that was started without one. */
   defaultAccess(): Promise<string>;
@@ -68,7 +70,7 @@ export function createCodingHost(options: {
   readonly registry: ExecutionWorldRegistry;
   /** The Workbench data home; its AGENTS.md is the person's own instructions. */
   readonly home: string;
-  readonly model: () => Promise<CodingModel>;
+  readonly model: (route?: ModelConfig) => Promise<CodingModel>;
   readonly maxToolSteps: () => Promise<number>;
   readonly defaultAccess: () => Promise<string>;
 }): CodingHost {

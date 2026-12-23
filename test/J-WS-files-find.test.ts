@@ -53,6 +53,14 @@ async function withRepo(git: boolean, fn: (ctx: {
 }
 
 describe("J-WS-files-find", () => {
+  test("a file whose name holds a line break is found under its whole name", async () => {
+    await withRepo(true, async ({ dir, grep }) => {
+      await writeFile(join(dir, "two\nlines.txt"), "first\nlinebreak-needle\nlast linebreak-needle\n");
+      const { matches } = await grep("linebreak-needle");
+      expect(matches.map((m) => [m.path, m.line, m.column])).toEqual([["two\nlines.txt", 2, 1], ["two\nlines.txt", 3, 6]]);
+    });
+  });
+
   for (const git of [true, false]) {
     describe(git ? "in a Git repository" : "outside Git", () => {
       test("finds names fuzzily, with spaces and unicode, never dependencies", async () => {

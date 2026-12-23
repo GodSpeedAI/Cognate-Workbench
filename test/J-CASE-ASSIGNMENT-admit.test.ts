@@ -123,7 +123,7 @@ type AdmitHandler = (input: unknown, ctx: never) => Promise<unknown>;
 
 /** A minimal real runtime: the recording agent, the three session projections, and the
  *  case-assignment component's handlers captured directly (the identity-admin C2 pattern). */
-async function bootHarness(admission: ReturnType<typeof fakeAdmission> | null = fakeAdmission()) {
+async function bootHarness(admission: ReturnType<typeof fakeAdmission> | null = fakeAdmission(), expertIds: readonly string[] = []) {
   const rt = await createRuntime({
     store: ":memory:",
     agents: [agentConfigAgent],
@@ -141,6 +141,7 @@ async function bootHarness(admission: ReturnType<typeof fakeAdmission> | null = 
     getService: () => rt.service,
     systemCaller: SYSTEM_CALLER,
     handoffSource: null,
+    expertAssignmentIds: async () => expertIds,
     candidatesRef: undefined,
     handoffRef: undefined,
     admitRef: undefined,
@@ -410,9 +411,9 @@ describe("#226 delegate-first run.started fold: upgrades the admitted row, hando
       // Handoff-shaped start with no prior admitted row: creates its row exactly as before.
       handOffStarted("s-hand", "assign-c", "run-hand-1"),
     ];
-    const expected = [
-      { key: "local/s-fold", value: { sessionId: "s-fold", assignmentId: "assign-a", runId: "run-fold-1" } },
-      { key: "local/s-fold2", value: { sessionId: "s-fold2", assignmentId: "assign-b", runId: "run-fold-2" } },
+    const expected: { key: string; value: Json }[] = [
+      { key: "local/s-fold", value: { sessionId: "s-fold", assignmentId: "assign-a", runId: "run-fold-1", workspaceId: "w1" } },
+      { key: "local/s-fold2", value: { sessionId: "s-fold2", assignmentId: "assign-b", runId: "run-fold-2", workspaceId: "w1" } },
       { key: "local/s-hand", value: { sessionId: "s-hand", assignmentId: "assign-c", runId: "run-hand-1" } },
     ];
 
@@ -432,6 +433,15 @@ describe("#226 delegate-first run.started fold: upgrades the admitted row, hando
     expect((await replay.rebuild()).status).toBe("ok");
     expect(await rowsOf(fresh)).toEqual(expected);
   }, 60_000);
+});
+
+describe("one execution per case step", () => {
+  test("a session is not admitted to a step an Expert already has", async () => {
+    const h = await bootHarness(fakeAdmission(), ["assign:case-0001:item-03"]);
+    await h.seedSession("s-taken");
+    await expect(h.admit(admitInput("s-taken"), DELEGATE_CTX as never)).rejects.toThrow(/already been given to an agent/);
+    expect(await h.assignmentRow("s-taken")).toBeUndefined();
+  });
 });
 
 describe("#226 WB L2: delegate-first end-to-end over the real server", () => {
@@ -470,12 +480,23 @@ describe("#226 WB L2: delegate-first end-to-end over the real server", () => {
         // Before establishment the delegate-first start fails closed: no admitted turn state.
         await expect(remote.startRun(DELEGATE_CALLER, { agent: "agent.coding", input: {} as Json, idempotencyKey: "226-pre-admit", assignmentRef: REF })).rejects.toThrow(/assignment admission denied/);
 
-        const admitted = (await inv(delegateClient, "session.caseAssignment.admit", { assignmentRef: REF, sessionId, taskId })) as unknown as Record<string, unknown>;
+        // Admission refuses an agent the person was not shown, and freezes the model for the run.
+        const chosen = (await app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "model-config" })).rows.find((r) => r.key.endsWith("current"))!.value as unknown as { providerId: string; baseURL: string; protocol: string; model: string };
+        const expectedRoute = { providerId: chosen.providerId, baseURL: chosen.baseURL, model: chosen.model };
+        const { agent } = (await inv(operatorClient, "case.handoff.status", { handoffs: [], agent: { sessionId, delegateId: "delegate-1", taskId } })) as unknown as { agent: { digest: string; model: typeof expectedRoute } };
+        expect(agent.model).toEqual(expectedRoute);
+        await expect(inv(delegateClient, "session.caseAssignment.admit", { assignmentRef: REF, sessionId, taskId, expectedDefinition: "shown-before-a-change" }))
+          .rejects.toThrow(/not the one you were shown/);
+        const admitted = (await inv(delegateClient, "session.caseAssignment.admit", { assignmentRef: REF, sessionId, taskId, expectedDefinition: agent.digest, origin: { caseTitle: "Case", stepTitle: "Step" } })) as unknown as Record<string, unknown>;
         expect(admitted).toMatchObject({ sessionId, workspaceId, assignmentId: REF.assignmentId, taskId, delegateId: "delegate-1", alreadyAdmitted: false });
         await waitUntil("the admitted assignment binding row", async () => {
           const rows = (await app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "session-assignment-bindings" })).rows;
           return rows.find((r) => (r.value as unknown as SessionAssignmentBindingRow).sessionId === sessionId)?.value;
         });
+
+        // The step is now this session's: the Expert route cannot start it a second time.
+        await expect(inv(operatorClient, "expert.converse", { id: "assign:case-0001:item-03", requestId: "again", expertId: "product-manager", workspaceId, message: "Do it again." }))
+          .rejects.toThrow(/already been given to an agent/);
 
         // A wrong-delegate caller cannot admit (production auth + handler scope), and writes nothing.
         const other = (await inv(operatorClient, "identity.session.issue", { tenant: "local", actorId: "delegate-2", kind: "agent", cause: "226 wrong delegate" })) as unknown as { token: string };
@@ -500,6 +521,13 @@ describe("#226 WB L2: delegate-first end-to-end over the real server", () => {
         }, 30_000);
         expect(boundRow.runId).toBe(runId);
 
+        // The operator, whose delegate this is, reads the step back; another delegate is refused.
+        const ask = { handoffs: [{ caseId: REF.caseId, planItemId: "item-03" }] };
+        const read = (await inv(operatorClient, "case.handoff.status", ask)) as unknown as { handoffs: { state: string; link: string; place?: unknown }[] };
+        expect(read.handoffs[0]!.state).toBe("answered");
+        expect(read.handoffs[0]!.place).toEqual({ sessionId });
+        await expect(inv(delegateClient, "case.handoff.status", ask)).rejects.toThrow();
+
         const events = [];
         for await (const event of app.runtime.service.events(LOCAL_OPERATOR, { runId })) events.push(event);
         const started = events.find((e) => e.eventType === "run.started")!;
@@ -520,4 +548,227 @@ describe("#226 WB L2: delegate-first end-to-end over the real server", () => {
       }
     });
   }, 120_000);
+});
+
+/** An OpenAI-compatible endpoint that counts what it is sent. It can fail its first request, which the run retries. */
+function countingModel(afterFailing?: () => void) {
+  const got: unknown[] = [];
+  const server = Bun.serve({ port: 0, async fetch(request) {
+    got.push(await request.json().catch(() => null));
+    if (afterFailing && got.length === 1) { afterFailing(); return Response.json({ error: { message: "try again" } }, { status: 503 }); }
+    return Response.json({ id: "r", object: "chat.completion", created: 0, model: "counted", choices: [{ index: 0, message: { role: "assistant", content: "Done." }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } });
+  } });
+  return { got, baseURL: `http://127.0.0.1:${server.port}/v1`, stop: () => void server.stop(true) };
+}
+
+describe("what was admitted is what runs", () => {
+  test("a session given another task, and another provider made current mid-run, change nothing for the admitted run", async () => {
+    await withTempHome(async (home) => {
+      const aimock = await bootAimock();
+      const app = await startServer({ executionPosture: "uncontained-local", port: 0, home, seaAssignmentAdmission: fakeAdmission() });
+      apps.push(app);
+      let switchProvider = () => {};
+      const backoff = process.env.MODEL_RETRY_BACKOFF_MS;
+      process.env.MODEL_RETRY_BACKOFF_MS = "3000";
+      // Made current while the run waits to try its failed request again.
+      const admittedModel = countingModel(() => switchProvider());
+      const otherModel = countingModel();
+      try {
+        const operatorClient = createClient({ service: createRemoteRuntimeService(connectTransport(app.url), () => app.operatorSessionToken), caller: LOCAL_OPERATOR });
+        const { workspaceId } = await seed(operatorClient, home, aimock.port);
+        const current = (await app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "model-config" })).rows.find((r) => r.key.endsWith("current"))!.value as unknown as { providerId: string; protocol: string; model: string };
+        const route = { providerId: current.providerId, protocol: current.protocol, model: current.model };
+        await inv(operatorClient, "model.configure", { ...route, baseURL: admittedModel.baseURL });
+        let switched: Promise<unknown> | undefined;
+        switchProvider = () => { switched = inv(operatorClient, "model.configure", { ...route, baseURL: otherModel.baseURL }).catch((error) => error); };
+        const governedTask = async (title: string) => {
+          const taskId = await createTask(app, operatorClient, workspaceId, title, { acceptance: ACCEPTANCE });
+          await inv(operatorClient, "task.criterion.approve", { taskId, requirementSource: "issue:test#frozen", instrument: { identity: "instrument:json-check", revision: "rev-1", executable: "bun", controlledInputs: ["test"], materialUnderTest: { identity: "material:config", revision: "rev-1" } } });
+          await waitUntil("criterion approved", async () => ((await wbRows(app)).get(`task/${taskId}`) as { approvedCriterion?: { criterionId?: string } } | undefined)?.approvedCriterion?.criterionId || undefined);
+          return taskId;
+        };
+        const confirmed = await governedTask("The task that was confirmed");
+        const later = await governedTask("Another task");
+        const { sessionId } = (await inv(operatorClient, "session.create", { workspaceId, requestId: randomUUID() })) as unknown as { sessionId: string };
+        await waitUntil("session row folded", async () => ((await app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "sessions" })).rows.some((r) => r.key === sessionId) || undefined));
+        const bind = async (taskId: string) => {
+          await inv(operatorClient, "session.task.bind", { sessionId, taskId });
+          await waitUntil("session bound", async () => ((await app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "session-task-bindings" })).rows.some((r) => (r.value as { sessionId?: string; taskId?: string }).sessionId === sessionId && (r.value as { taskId?: string }).taskId === taskId) || undefined));
+        };
+        await bind(confirmed);
+        const issued = (await inv(operatorClient, "identity.session.issue", { tenant: "local", actorId: "delegate-1", kind: "agent", cause: "frozen test" })) as unknown as { token: string };
+        const remote = createRemoteRuntimeService(connectTransport(app.url), () => issued.token);
+        const delegateClient = createClient({ service: remote, caller: DELEGATE_CALLER });
+
+        // Another product's request without what the person was shown admits nothing.
+        const origin = { caseTitle: "Case", stepTitle: "Step" };
+        await expect(inv(delegateClient, "session.caseAssignment.admit", { assignmentRef: REF, sessionId, taskId: confirmed, origin })).rejects.toThrow(/must say which agent definition/);
+        const { agent } = (await inv(operatorClient, "case.handoff.status", { handoffs: [], agent: { sessionId, delegateId: "delegate-1", taskId: confirmed } })) as unknown as { agent: { digest: string } };
+        await inv(delegateClient, "session.caseAssignment.admit", { assignmentRef: REF, sessionId, taskId: confirmed, origin, expectedDefinition: agent.digest });
+        await bind(later);
+
+        const { runId } = await remote.startRun(DELEGATE_CALLER, { agent: "agent.coding", input: {} as Json, idempotencyKey: "frozen-1", assignmentRef: REF });
+        const run = await waitUntil("the run settles", async () => {
+          const now = await app.runtime.service.getRun(LOCAL_OPERATOR, { runId });
+          return now.status === "running" ? undefined : now;
+        }, 60_000);
+        await switched;
+        expect({ status: run.status, task: (run.input as { taskId?: string }).taskId, admitted: admittedModel.got.length, other: otherModel.got.length })
+          .toEqual({ status: "completed", task: confirmed, admitted: 2, other: 0 });
+      } finally {
+        admittedModel.stop(); otherModel.stop();
+        if (backoff === undefined) delete process.env.MODEL_RETRY_BACKOFF_MS; else process.env.MODEL_RETRY_BACKOFF_MS = backoff;
+        await aimock.stop?.();
+      }
+    });
+  }, 120_000);
+
+  test("a network failure names the provider the run used, not the one made current since", async () => {
+    await withTempHome(async (home) => {
+      const aimock = await bootAimock();
+      const app = await startServer({ executionPosture: "uncontained-local", port: 0, home, seaAssignmentAdmission: fakeAdmission() });
+      apps.push(app);
+      const backoff = process.env.MODEL_RETRY_BACKOFF_MS;
+      process.env.MODEL_RETRY_BACKOFF_MS = "10";
+      const gone = countingModel();
+      const other = countingModel();
+      try {
+        const operatorClient = createClient({ service: createRemoteRuntimeService(connectTransport(app.url), () => app.operatorSessionToken), caller: LOCAL_OPERATOR });
+        const { workspaceId } = await seed(operatorClient, home, aimock.port);
+        const current = (await app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "model-config" })).rows.find((r) => r.key.endsWith("current"))!.value as unknown as { providerId: string; protocol: string; model: string };
+        const route = { providerId: current.providerId, protocol: current.protocol, model: current.model };
+        await inv(operatorClient, "model.configure", { ...route, baseURL: gone.baseURL });
+        const taskId = await createTask(app, operatorClient, workspaceId, "The task that was confirmed", { acceptance: ACCEPTANCE });
+        await inv(operatorClient, "task.criterion.approve", { taskId, requirementSource: "issue:test#gone", instrument: { identity: "instrument:json-check", revision: "rev-1", executable: "bun", controlledInputs: ["test"], materialUnderTest: { identity: "material:config", revision: "rev-1" } } });
+        await waitUntil("criterion approved", async () => ((await wbRows(app)).get(`task/${taskId}`) as { approvedCriterion?: { criterionId?: string } } | undefined)?.approvedCriterion?.criterionId || undefined);
+        const { sessionId } = (await inv(operatorClient, "session.create", { workspaceId, requestId: randomUUID() })) as unknown as { sessionId: string };
+        await waitUntil("session row folded", async () => ((await app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "sessions" })).rows.some((r) => r.key === sessionId) || undefined));
+        await inv(operatorClient, "session.task.bind", { sessionId, taskId });
+        await waitUntil("session bound", async () => ((await app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "session-task-bindings" })).rows.some((r) => (r.value as { sessionId?: string }).sessionId === sessionId) || undefined));
+        const issued = (await inv(operatorClient, "identity.session.issue", { tenant: "local", actorId: "delegate-1", kind: "agent", cause: "network test" })) as unknown as { token: string };
+        const remote = createRemoteRuntimeService(connectTransport(app.url), () => issued.token);
+        const delegateClient = createClient({ service: remote, caller: DELEGATE_CALLER });
+        await inv(delegateClient, "session.caseAssignment.admit", { assignmentRef: REF, sessionId, taskId });
+        gone.stop();
+        await inv(operatorClient, "model.configure", { ...route, baseURL: other.baseURL });
+
+        const { runId } = await remote.startRun(DELEGATE_CALLER, { agent: "agent.coding", input: {} as Json, idempotencyKey: "gone-1", assignmentRef: REF });
+        await waitUntil("the run settles", async () => ((await app.runtime.service.getRun(LOCAL_OPERATOR, { runId })).status === "running" ? undefined : true), 60_000);
+        const said: string[] = [];
+        for await (const event of app.runtime.service.events(LOCAL_OPERATOR, { runId })) {
+          said.push(JSON.stringify(event));
+          if (["run.completed", "run.failed", "run.cancelled"].includes(event.eventType)) break;
+        }
+        expect(said.join("\n")).toContain(`(${new URL(gone.baseURL).host})`);
+        expect(said.join("\n")).not.toContain(`(${new URL(other.baseURL).host})`);
+        expect(other.got.length).toBe(0);
+      } finally {
+        gone.stop(); other.stop();
+        if (backoff === undefined) delete process.env.MODEL_RETRY_BACKOFF_MS; else process.env.MODEL_RETRY_BACKOFF_MS = backoff;
+        await aimock.stop?.();
+      }
+    });
+  }, 120_000);
+});
+
+type Sent = { readonly messages: readonly { readonly role: string; readonly content: unknown }[] };
+/** A counting endpoint whose first reply asks for a subagent when told to. */
+function delegatingModel(delegate: boolean) {
+  const got: Sent[] = [];
+  const server = Bun.serve({ port: 0, async fetch(request) {
+    if (request.method !== "POST") return new Response(null, { status: 404 }); // the model list
+    const body = await request.json() as Sent & { readonly stream?: boolean };
+    got.push(body);
+    const calls = delegate && got.length === 1
+      ? [{ index: 0, id: "call-1", type: "function", function: { name: "subagent", arguments: JSON.stringify({ description: "part", prompt: "Do the child part." }) } }] : undefined;
+    const message = { role: "assistant", content: calls ? "" : "Done.", ...(calls ? { tool_calls: calls } : {}) };
+    const finish = calls ? "tool_calls" : "stop";
+    const usage = { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 };
+    if (!body.stream) return Response.json({ id: "r", object: "chat.completion", created: 0, model: "counted", choices: [{ index: 0, message, finish_reason: finish }], usage });
+    const chunk = (choice: unknown, extra: object = {}) => `data: ${JSON.stringify({ id: "r", object: "chat.completion.chunk", created: 0, model: "counted", choices: [choice], ...extra })}\n\n`;
+    return new Response(chunk({ index: 0, delta: message }) + chunk({ index: 0, delta: {}, finish_reason: finish }, { usage }) + "data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
+  } });
+  return { got, baseURL: `http://127.0.0.1:${server.port}/v1`, stop: () => void server.stop(true) };
+}
+
+/** A delegate step admitted on `admitted`, with `other` made the current provider before the run starts. */
+async function onAdmittedRoute(options: { readonly delegate?: boolean; readonly prices?: { inputUsdPerMillion: number; outputUsdPerMillion: number }; readonly spending?: { globalUsd: number } }) {
+  let out!: { status: string; admitted: Sent[]; other: Sent[]; said: string; children: { status: string; input: Record<string, unknown> }[] };
+  await withTempHome(async (home) => {
+    const aimock = await bootAimock();
+    const app = await startServer({ executionPosture: "uncontained-local", port: 0, home, seaAssignmentAdmission: fakeAdmission() });
+    apps.push(app);
+    const admitted = delegatingModel(options.delegate === true);
+    const other = delegatingModel(false);
+    try {
+      const operatorClient = createClient({ service: createRemoteRuntimeService(connectTransport(app.url), () => app.operatorSessionToken), caller: LOCAL_OPERATOR });
+      const { workspaceId } = await seed(operatorClient, home, aimock.port);
+      const current = (await app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "model-config" })).rows.find((r) => r.key.endsWith("current"))!.value as unknown as { providerId: string; protocol: string; model: string };
+      const route = { providerId: current.providerId, protocol: current.protocol, model: current.model };
+      await inv(operatorClient, "model.configure", { ...route, baseURL: admitted.baseURL, ...(options.prices ? { prices: options.prices } : {}) });
+      if (options.spending) await inv(operatorClient, "settings.changeSpending", { spending: options.spending });
+      const taskId = await createTask(app, operatorClient, workspaceId, "The task that was confirmed", { acceptance: ACCEPTANCE });
+      await inv(operatorClient, "task.criterion.approve", { taskId, requirementSource: "issue:test#route", instrument: { identity: "instrument:json-check", revision: "rev-1", executable: "bun", controlledInputs: ["test"], materialUnderTest: { identity: "material:config", revision: "rev-1" } } });
+      await waitUntil("criterion approved", async () => ((await wbRows(app)).get(`task/${taskId}`) as { approvedCriterion?: { criterionId?: string } } | undefined)?.approvedCriterion?.criterionId || undefined);
+      const { sessionId } = (await inv(operatorClient, "session.create", { workspaceId, requestId: randomUUID() })) as unknown as { sessionId: string };
+      await waitUntil("session row folded", async () => ((await app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "sessions" })).rows.some((r) => r.key === sessionId) || undefined));
+      await inv(operatorClient, "session.task.bind", { sessionId, taskId });
+      await waitUntil("session bound", async () => ((await app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "session-task-bindings" })).rows.some((r) => (r.value as { sessionId?: string }).sessionId === sessionId) || undefined));
+      const issued = (await inv(operatorClient, "identity.session.issue", { tenant: "local", actorId: "delegate-1", kind: "agent", cause: "route test" })) as unknown as { token: string };
+      const remote = createRemoteRuntimeService(connectTransport(app.url), () => issued.token);
+      await inv(createClient({ service: remote, caller: DELEGATE_CALLER }), "session.caseAssignment.admit", { assignmentRef: REF, sessionId, taskId });
+      await inv(operatorClient, "model.configure", { ...route, baseURL: other.baseURL });
+
+      const { runId } = await remote.startRun(DELEGATE_CALLER, { agent: "agent.coding", input: {} as Json, idempotencyKey: "route-1", assignmentRef: REF });
+      const settled = (id: string) => waitUntil("the run settles", async () => {
+        const now = await app.runtime.service.getRun(LOCAL_OPERATOR, { runId: id });
+        return now.status === "running" ? undefined : now;
+      }, 60_000);
+      const run = await settled(runId);
+      const children = [];
+      for (const view of await app.runtime.service.listRuns(LOCAL_OPERATOR, { agent: "agent.coding" })) if (view.runId !== runId) {
+        const child = await settled(view.runId);
+        children.push({ status: child.status, input: child.input as Record<string, unknown> });
+      }
+      out = { status: run.status, admitted: admitted.got, other: other.got, said: String(run.error ?? ""), children };
+    } finally {
+      admitted.stop(); other.stop();
+      await aimock.stop?.();
+    }
+  });
+  return out;
+}
+
+describe("everything the admitted run asks of a model goes where it was admitted", () => {
+  test("a subagent keeps the admitted provider and task", async () => {
+    const run = await onAdmittedRoute({ delegate: true });
+    expect({ status: run.status, children: run.children.map((c) => c.status), other: run.other.length }).toEqual({ status: "completed", children: ["completed"], other: 0 });
+    expect(run.admitted.some((r) => JSON.stringify(r.messages).includes("Do the child part."))).toBe(true);
+    expect(run.children[0]!.input.taskId).toEqual(expect.stringMatching(/^task-/));
+  }, 120_000);
+
+  test("a priced delegate under a spending ceiling runs, reserved at the frozen prices", async () => {
+    const run = await onAdmittedRoute({ prices: { inputUsdPerMillion: 1, outputUsdPerMillion: 2 }, spending: { globalUsd: 100 } });
+    expect({ status: run.status, said: run.said, asked: run.admitted.length }).toEqual({ status: "completed", said: "", asked: 1 });
+  }, 120_000);
+
+  test("a priced delegate over the ceiling that applies is refused before the provider is asked", async () => {
+    const run = await onAdmittedRoute({ prices: { inputUsdPerMillion: 1, outputUsdPerMillion: 2 }, spending: { globalUsd: 0.000001 } });
+    expect({ status: run.status, asked: run.admitted.length + run.other.length }).toEqual({ status: "failed", asked: 0 });
+    expect(run.said).toContain("Global spending ceiling exceeded");
+  }, 120_000);
+
+  test("only the one helper asks a run's model", async () => {
+    // Registries, observers and the two providers name the capabilities; only modelCallFor may choose one to call.
+    const allowed = new Set(["assignments/frozenRoute.ts", "server.ts", "observations.ts", "workbench/steerRecords.ts", "capabilities/ambiguousStep.ts", "capabilities/modelHistory.ts", "capabilities/expertModel.ts", "components/modelProvider.ts", "experts/economics.ts", "experts/service.ts", "experts/billing.ts",
+      "ui/App.tsx", "ui/experts/AssignmentUsage.tsx", "capabilities/modelConfigure.ts", "projections/sessionTrace.ts"]);
+    const naming: string[] = [];
+    const calling: string[] = [];
+    for (const file of new Bun.Glob("**/*.{ts,tsx}").scanSync({ cwd: new URL("../src", import.meta.url).pathname })) {
+      const text = (await Bun.file(new URL(`../src/${file}`, import.meta.url)).text()).split("\n").filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line)).join("\n");
+      if (/["'`](expert\.)?model\.generate["'`]/.test(text) && !allowed.has(file)) naming.push(file);
+      if (/invoke\(\s*["'`](expert\.)?model\.generate|capability:\s*["'`](expert\.)?model\.generate["'`],\s*input/.test(text) && file !== "assignments/frozenRoute.ts") calling.push(file);
+    }
+    expect({ naming, calling }).toEqual({ naming: [], calling: [] });
+  });
 });

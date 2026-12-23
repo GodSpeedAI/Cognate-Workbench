@@ -63,7 +63,7 @@ test("J-TEAM-CANCEL: cancellation stops an in-flight model request and keeps the
     await started;
     const running = await waitForAssignment(testApp, assignmentId, (assignment) => !!assignment.runId);
     const runId = running.runId!;
-    await invoke(testApp, "team.cancel", { assignmentId, requestId: "J-TEAM-CANCEL-stop" });
+    await invoke(testApp, "team.cancel", { assignmentId, attempt: 1, requestId: "J-TEAM-CANCEL-stop" });
     const cancelled = await waitForAssignment(testApp, assignmentId, (assignment) => assignment.status === "cancelled");
     expect((await waitForRun(testApp, runId)).status).toBe("cancelled");
     expect(cancelled.handoff).toBeNull();

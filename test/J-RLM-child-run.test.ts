@@ -580,7 +580,7 @@ describe("J-RLM-CHILD-RUN", () => {
       for (const dispatchDeadline = Date.now() + 20_000; provider.invokes.length === 0; await Bun.sleep(20)) {
         if (Date.now() > dispatchDeadline) throw new Error("the child was never dispatched to the provider");
       }
-      await invoke(t, "team.cancel", { assignmentId: started.assignmentId, requestId: "rlm-parent-cancel" });
+      await invoke(t, "team.cancel", { assignmentId: started.assignmentId, attempt: 1, requestId: "rlm-parent-cancel" });
       let status = "";
       for (const deadline = Date.now() + 20_000; status !== "cancelled"; await Bun.sleep(25)) {
         status = (await t.app.runtime.service.getRun(LOCAL_OPERATOR, { runId: childRunId })).status;

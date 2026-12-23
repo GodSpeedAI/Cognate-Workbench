@@ -12,6 +12,7 @@
 // `agent.coding`'s `ctx.invoke`, which already records the call and its result as a
 // `run.invocation` event — a second progress channel would just duplicate that.
 export { PathEscapeError } from "@godspeedai/cognate-execution";
+import { sandboxHint } from "../containment/hints.ts";
 import { lineDiff } from "../lineDiff.ts";
 import { glob, grep, type GrepInput, type SearchIo, type SearchResult, MAX_FILE_BYTES } from "./searchTools.ts";
 import type { ExecInput, ExecResult, ReadInput, ReadResult, ResolveInput, ResolveResult, WriteInput } from "@godspeedai/cognate-execution";
@@ -181,6 +182,12 @@ ${code}
 `;
 
 /** Every `tool.<name>` capability this app publishes, mounted as one component. */
+/** A contained command that failed for lack of network or a program says so after its own output. */
+function explained(worldId: string, result: { readonly exitCode: number; readonly stdout: string; readonly stderr: string }): string {
+  const hint = worldId.startsWith("contained-") ? sandboxHint(result) : undefined;
+  return hint ? `${result.stderr}${result.stderr && !result.stderr.endsWith("\n") ? "\n" : ""}${hint}` : result.stderr;
+}
+
 export function toolCapabilitiesComponent(semanticRef?: SemanticRef): Component {
   const contract = (name: string) => ({ id: `tool.${name}`, version: "1.0.0", semanticRef });
   return {
@@ -279,7 +286,7 @@ export function toolCapabilitiesComponent(semanticRef?: SemanticRef): Component 
           { worldId: world(input), argv: ["bash", "-lc", input.command], cwd: input.workspaceRoot, ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }) },
           ctx,
         );
-        return { command: input.command, exitCode: r.exitCode, stdout: cap(r.stdout), stderr: cap(r.stderr), timedOut: r.timedOut };
+        return { command: input.command, exitCode: r.exitCode, stdout: cap(r.stdout), stderr: cap(explained(world(input), r)), timedOut: r.timedOut };
       });
 
       fiber.provide(contract("run_code"), async (rawInput, ctx): Promise<ToolRunCodeResult> => {
@@ -289,7 +296,7 @@ export function toolCapabilitiesComponent(semanticRef?: SemanticRef): Component 
           { worldId: world(input), argv: ["bun", "-e", RUN_CODE_HARNESS(input.code)], cwd: input.workspaceRoot, ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }) },
           ctx,
         );
-        return { exitCode: r.exitCode, stdout: cap(r.stdout), stderr: cap(r.stderr), timedOut: r.timedOut };
+        return { exitCode: r.exitCode, stdout: cap(r.stdout), stderr: explained(world(input), { ...r, stderr: cap(r.stderr) }), timedOut: r.timedOut };
       });
     },
   };

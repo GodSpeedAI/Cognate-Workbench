@@ -16,7 +16,7 @@ import type { CapabilityContract, Component, SemanticRef } from "@godspeedai/cog
 import { operatorOnly, requireOperator } from "../workbench/operatorGuard.ts";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { AGENT_CONFIG } from "../agents/agentConfig.ts";
-import { inSessionTurn, nowUses } from "./sessionAgentGate.ts";
+import { giveUp, inSessionTurn, nowUses } from "./sessionAgentGate.ts";
 import { findHarness, isPermissionMode, postureFor, type HarnessPermissionMode } from "../agents/harness/catalog.ts";
 import type { HarnessDetector } from "../agents/harness/detect.ts";
 import type { HarnessSessionHost, AdvanceInput } from "../agents/harness/sessions.ts";
@@ -147,6 +147,8 @@ export function harnessComponent(options: {
         return inSessionTurn(sessionId, async () => {
           const runs = await options.getService().listRuns(options.systemCaller, { correlationId: `session:${sessionId}` });
           const run = runs.find((r) => (r.input as { messageId?: unknown } | null)?.messageId === messageId);
+          // The page takes "none" as final, so it is: a start that has not got here yet is refused when it does.
+          if (!run) giveUp(messageId);
           return { runId: run?.runId ?? null } as unknown as Json;
         });
       });

@@ -95,7 +95,7 @@ async function driveJourney(spec: JourneySpec): Promise<void> {
     await page.getByRole("button", { name: "Add workspace", exact: true }).first().click();
     const dialog = page.getByRole("dialog", { name: "Add workspace" });
     await dialog.waitFor();
-    const contained = dialog.getByLabel("Linux child containment");
+    const contained = dialog.getByLabel("Run commands and edit files, inside a sandbox");
     for (let i = 0; i < 100 && !(await contained.isChecked().catch(() => false)); i++) await page.waitForTimeout(50);
     expect(await contained.isChecked()).toBe(true);
     await dialog.getByLabel("Workspace directory path").fill(dir);

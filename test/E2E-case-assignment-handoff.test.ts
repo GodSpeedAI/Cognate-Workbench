@@ -18,8 +18,9 @@ import type { HandoffCandidate } from "../src/assignments/handoffSource.ts";
 import { approvedGateG3, approvedSlowGate, modelCallInFlight, GATE_G3_ASSIGNMENT_ID, GATE_G3_INSTRUCTION, SLOW_GATE_ASSIGNMENT_ID, SLOW_GATE_INSTRUCTION, standInHandoffSource } from "./handoff-fixture.ts";
 import { bootAimock, withTempHome } from "./helpers.ts";
 import { ACCEPTANCE, createTask, inv, seed, waitForRow, waitUntil } from "./wb-helpers.ts";
+import { shotsDir } from "./support/shots.ts";
 
-const SHOTS = join(import.meta.dir, "..", "screenshots", "workbench");
+const SHOTS = shotsDir("screenshots/workbench");
 const shot = (page: Page, name: string) => page.screenshot({ path: join(SHOTS, `${name}.png`) });
 const SETTLED_LABEL = "Assignment: case-0001 · item-03 · 1:1 (completed)";
 const LIVE_LABEL = (status: string) => `Assignment: case-0001 · item-03 · 1:2 (${status})`;

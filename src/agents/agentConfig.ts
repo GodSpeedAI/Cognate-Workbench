@@ -96,6 +96,8 @@ export type AgentConfigInput =
   | { readonly kind: "onboarding.dismissed"; readonly step: "notice" | "apikey" }
   /** Workbench layer: an ordered batch of `workbench.*` events a validated capability decided to record. */
   | { readonly kind: "workbench.recorded"; readonly events: readonly { readonly type: string; readonly payload: Json }[] }
+  /** Who trusted which sandbox program, recorded by `containment.attest` before the settings are written. */
+  | { readonly kind: "containment.attested"; readonly attestation: Json }
   | ({ readonly kind: "settings.changed" } & SettingsPatch);
 
 export const AGENT_CONFIG = "agent.config";
@@ -180,6 +182,10 @@ export const agentConfigAgent: AgentDefinition = {
           if (!recordable.includes(event.type)) throw new Error(`agent.config: ${event.type} is not a recordable workbench or session event`);
           await ctx.emit(event.type, event.payload);
         }
+        return { ok: true };
+      }
+      case "containment.attested": {
+        await ctx.emit("containment.attested", command.attestation);
         return { ok: true };
       }
       case "onboarding.dismissed": {

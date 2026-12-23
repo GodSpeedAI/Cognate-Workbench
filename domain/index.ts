@@ -235,14 +235,16 @@ export function executionWorldBindings(domain: Domain): readonly CapabilityBindi
     { semanticId: domain.semanticId("WorldConnection"), capability: { id: "execution.world.probe", version: "1.0.0" } },
     { semanticId: domain.semanticId("WorldConnection"), capability: { id: "execution.world.check", version: "1.0.0" } },
     { semanticId: domain.semanticId("WorldConnection"), capability: { id: "execution.containment.inspect", version: "1.0.0" } },
+    { semanticId: domain.semanticId("WorldConnection"), capability: { id: "containment.measure", version: "1.0.0" } },
+    { semanticId: domain.semanticId("WorldConnection"), capability: { id: "containment.attest", version: "1.0.0" } },
   ];
 }
 
 export function bindExecutionWorlds(domain: Domain) {
   const contracts = bindCapabilities(domain.projection, executionWorldBindings(domain));
-  if (contracts.length !== 7) throw new Error(`domain: expected 7 bound contracts, got ${contracts.length}`);
-  const [family, connect, contained, disconnect, probe, check, containmentInspect] = contracts as [(typeof contracts)[number], (typeof contracts)[number], (typeof contracts)[number], (typeof contracts)[number], (typeof contracts)[number], (typeof contracts)[number], (typeof contracts)[number]];
-  return { family: family.semanticRef, connect: connect.semanticRef, contained: contained.semanticRef, disconnect: disconnect.semanticRef, probe: probe.semanticRef, check: check.semanticRef, containmentInspect: containmentInspect.semanticRef };
+  if (contracts.length !== 9) throw new Error(`domain: expected 9 bound contracts, got ${contracts.length}`);
+  const [family, connect, contained, disconnect, probe, check, containmentInspect, containmentMeasure, containmentAttest] = contracts as [(typeof contracts)[number], (typeof contracts)[number], (typeof contracts)[number], (typeof contracts)[number], (typeof contracts)[number], (typeof contracts)[number], (typeof contracts)[number], (typeof contracts)[number], (typeof contracts)[number]];
+  return { family: family.semanticRef, connect: connect.semanticRef, contained: contained.semanticRef, disconnect: disconnect.semanticRef, probe: probe.semanticRef, check: check.semanticRef, containmentInspect: containmentInspect.semanticRef, containmentMeasure: containmentMeasure.semanticRef, containmentAttest: containmentAttest.semanticRef };
 }
 
 /**
@@ -351,6 +353,7 @@ export const CASE_ASSIGNMENT_ANCHORS: readonly (readonly [string, string])[] = [
   ["assignment.interrupt", "CaseAssignment"],
   ["assignment.resume", "CaseAssignment"],
   ["assignment.spend", "CaseAssignment"],
+  ["case.handoff.status", "CaseAssignment"],
 ];
 
 export function bindCaseAssignment(domain: Domain) {
@@ -540,6 +543,11 @@ export const RED_JOURNEY_ANCHORS: Readonly<Record<string, string>> = {
   "session.compact": "Session",
   "settings.changeToolBudget": "UserPreferences",
   "session.create": "Session",
+  "steer.put": "SteeringInbox",
+  "steer.list": "SteeringInbox",
+  "steer.resend": "SteeringInbox",
+  "steer.withdraw": "SteeringInbox",
+  "steer.claim": "SteeringInbox",
   "session.task.bind": "Session",
   "workspace.directory.suggest": "ExecutionWorld",
   "workspace.files.list": "WorkspaceRecord",

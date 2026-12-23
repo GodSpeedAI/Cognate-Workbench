@@ -114,7 +114,7 @@ test("J-TEAM-RETRY: provider failure remains visible and the root objective can 
     expect(attempts.get("flaky-model")).toBe(6);
 
     recover = true;
-    await invoke(testApp, "team.retry", { assignmentId, requestId: "J-TEAM-RETRY-second-attempt" });
+    await invoke(testApp, "team.retry", { assignmentId, attempt: 1, requestId: "J-TEAM-RETRY-second-attempt" });
     const recovered = await waitForAssignment(testApp, assignmentId, (assignment) => assignment.attempt === 2 && assignment.status === "reconciliation-required");
     expect(recovered.runId).not.toBe(failed.runId);
     expect(recovered.handoff?.disposition).toBe("result");

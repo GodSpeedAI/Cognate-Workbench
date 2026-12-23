@@ -1,4 +1,5 @@
 import { fingerprint as nativeFingerprint, type Json } from "@godspeedai/cognate-events";
+import { createRuntimeMutex } from "../workbench/runtimeMutex.ts";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { ServiceError } from "@godspeedai/cognate-runtime-api";
 import { EXPERTS_THREAD, EXPERT_TOOLS, emptyExpertState, type Expert, type ExpertState, type Team, type ExpertTool } from "./types.ts";
@@ -159,7 +160,16 @@ export async function readExpertsScope(service: RuntimeService, caller: Caller, 
 /** Re-read AND revalidate the intent after every conflict. Logical receipts live in the aggregate,
  * so idempotency does not depend on reusing a CAS fingerprint with a different version. Unchanged
  * sections are carried forward by verified content address instead of being re-serialized. */
-export async function mutateExperts<T>(service: RuntimeService, caller: Caller, commandId: string, command: unknown, mutate: (state: ExpertState) => T): Promise<T> {
+/** One writer at a time in this process: racing each other, a new request could lose every retry to a busy run and never be recorded. */
+const writers = new WeakMap<RuntimeService, ReturnType<typeof createRuntimeMutex>>();
+
+export function mutateExperts<T>(service: RuntimeService, caller: Caller, commandId: string, command: unknown, mutate: (state: ExpertState) => T): Promise<T> {
+  const queue = writers.get(service) ?? createRuntimeMutex();
+  writers.set(service, queue);
+  return queue.run(() => commitExperts(service, caller, commandId, command, mutate));
+}
+
+async function commitExperts<T>(service: RuntimeService, caller: Caller, commandId: string, command: unknown, mutate: (state: ExpertState) => T): Promise<T> {
   const digest = fingerprint(command);
   for (let attempt = 0; attempt < 30; attempt++) {
     const root = await readExpertRoot(service,caller);

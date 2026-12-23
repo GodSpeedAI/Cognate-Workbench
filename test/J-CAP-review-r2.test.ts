@@ -81,6 +81,7 @@ describe("J-CAP-review-r2", () => {
           if (capability === "workspace.path") return { root: "/w", executionWorldId: "local" };
           if (capability === "expert.model.generate") return { message: { role: "assistant", content: "done" }, toolCalls: [], finishReason: "stop", model: "m" };
           if (capability === "steer.pending") return { steer: [] };
+          if (capability === "steer.claim") return { won: [] };
           throw new Error(`unexpected capability ${capability}`);
         },
         async state() { return null; }, async step(_id: string, fn: () => Promise<unknown>) { return fn(); }, async waitFor() { throw new Error("no wait"); },

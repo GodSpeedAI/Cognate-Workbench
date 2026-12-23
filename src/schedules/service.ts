@@ -189,7 +189,7 @@ export class SchedulesService {
       for (const occurrence of Object.values(state.occurrences).filter((item) => item.scheduleId === schedule.id && !["completed", "failed", "skipped", "cancelled"].includes(item.status))) {
         const assignment = occurrence.assignmentId ? expertState.assignments[occurrence.assignmentId] : undefined;
         if (assignment && ["queued", "running", "waiting"].includes(assignment.status)) {
-          await this.experts.service.invoke(caller, { capability: "team.cancel", idempotencyKey: "schedule-cancel:" + occurrence.id, input: { assignmentId: assignment.id, requestId: "schedule-cancel:" + occurrence.id } });
+          await this.experts.service.invoke(caller, { capability: "team.cancel", idempotencyKey: "schedule-cancel:" + occurrence.id, input: { assignmentId: assignment.id, attempt: assignment.attempt, requestId: "schedule-cancel:" + occurrence.id } });
         }
         await this.updateOccurrence(caller, occurrence.id, "cancelled", assignment?.runId ?? occurrence.runId, null);
       }

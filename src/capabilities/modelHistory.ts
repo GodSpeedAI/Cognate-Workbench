@@ -33,6 +33,9 @@ function turnMessages(out: ContextMessage[], run: RunView, events: readonly Stor
   const unknown: string[] = [];
   let failure: string | undefined;
   let answered: string | undefined;
+  /** Instructions given while the run went on, and the ids of those its model has answered. */
+  const steers = new Map<ContextMessage, readonly string[]>();
+  const taken = new Set<string>();
   // Results follow their assistant message, one per call, so a pair is never half written.
   const flush = () => {
     for (const p of pending.values()) {
@@ -82,9 +85,13 @@ function turnMessages(out: ContextMessage[], run: RunView, events: readonly Stor
         const error = String(p.error ?? "failed");
         entry.text = error.startsWith("Error:") ? error : `Error: ${error}`;
       }
-    } else if (event.eventType === "workbench.steer.consumed" && typeof p.message === "string") {
+    } else if (event.eventType === "agent.steer.given" && typeof p.message === "string") {
       flush();
-      out.push({ role: "user", content: p.message, person: true });
+      const given: ContextMessage = { role: "user", content: p.message, person: true };
+      steers.set(given, p.ids as readonly string[]);
+      out.push(given);
+    } else if (event.eventType === "workbench.steer.consumed") {
+      for (const id of (p.ids as readonly string[] | undefined) ?? []) taken.add(id);
     } else if (event.eventType === "agent.context.compacted" && Array.isArray(p.messages)) {
       // The run had already replaced everything so far with these.
       for (const entry of pending.values()) if (entry.state === "done") finished.push(describe(entry.call));
@@ -96,6 +103,8 @@ function turnMessages(out: ContextMessage[], run: RunView, events: readonly Stor
     }
   }
   flush();
+  // What the model never answered goes to it again, as its own message or in a later turn: not twice.
+  for (const [given, ids] of steers) if (!ids.every((id) => taken.has(id)) && out.includes(given)) out.splice(out.indexOf(given), 1);
 
   const text = (run.output as { readonly text?: unknown } | null)?.text;
   if (run.status === "completed") {

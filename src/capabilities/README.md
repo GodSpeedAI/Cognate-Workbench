@@ -41,6 +41,8 @@ returning a Cognate `Component`; many also export their input/result types and c
   `filesystem.list`/`process.exec`.
 - [configPath.ts:configPathComponent] — mounts `config.path`: resolves the configuration file
   location, current durable settings, redacted environment description, and a downloadable export.
+- [containmentAdmin.ts:containmentAdminComponent] — `containment.measure` and `containment.attest`, the
+  operator-only setup of the sandbox from the app.
 - [containedWorkspace.ts:containedWorkspaceComponent] — mounts `execution.containment.inspect` and
   `workspace.contained.select` (bubblewrap namespace containment; Linux only).
 - [executionWorlds.ts:executionWorldsManageComponent] — mounts `execution.world.probe`,

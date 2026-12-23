@@ -38,7 +38,10 @@ use a PostgreSQL server you already run, skip both and set `COGNATE_POSTGRES_URL
    and an API key. The key is written to `secrets.json` under your home directory; the event log
    never sees it.
 3. Select or add a workspace. A workspace is a directory on a machine the app can reach.
-4. Send a message. The agent will call `read`, `edit`, and `bash` against that workspace, and the
+4. A folder on this computer starts **Read only**. To let the agent run commands and edit files,
+   choose **Let agents edit safely** next to the message box and trust the sandbox program it shows
+   (Linux only; see [Linux contained workspaces](linux-contained-workspaces.md)).
+5. Send a message. The agent will call `read`, `edit`, and `bash` against that workspace, and the
    transcript shows each tool call and its output.
 
 You now have the loop described in [Send a turn](workflows/send-a-turn.md).

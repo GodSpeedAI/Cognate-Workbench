@@ -20,7 +20,7 @@ export function modelInfo(options: {
   readonly current: () => ModelConfig | undefined;
   /** The saved key of the current provider; it is only ever sent to that provider. */
   readonly apiKey: (route: ModelConfig) => Promise<string>;
-}): () => Promise<CodingModel> {
+}): (route?: ModelConfig) => Promise<CodingModel> {
   const known = new Map<string, number | undefined>();
   const fromCatalog = async (config: ModelConfig): Promise<number | undefined> => {
     const cacheKey = `${config.baseURL}\n${config.model}`;
@@ -39,8 +39,8 @@ export function modelInfo(options: {
     known.set(cacheKey, size);
     return size;
   };
-  return async () => {
-    const config = options.current();
+  return async (route) => {
+    const config = route ?? options.current();
     const declared = Number(process.env.COGNATE_CONTEXT_WINDOW);
     if (!config) return { model: "", window: declared > 0 ? Math.floor(declared) : DEFAULT_CONTEXT_WINDOW };
     const window = declared > 0 ? Math.floor(declared) : ((await fromCatalog(config)) ?? (config.protocol === "anthropic-messages" ? ANTHROPIC_WINDOW : DEFAULT_CONTEXT_WINDOW));

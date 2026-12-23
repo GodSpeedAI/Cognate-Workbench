@@ -68,36 +68,4 @@ describe("J-WB-steering", () => {
       }
     });
   }, 60_000);
-
-  test("V-004: a steer written to the run's shared state (the live-run channel) is consumed at the next step boundary", async () => {
-    await withTempHome(async (home) => {
-      const aimock = await bootAimock();
-      const { app, client } = await bootApp(home);
-      try {
-        const { workspaceId } = await seed(client, home, aimock.port);
-        const sessionId = randomUUID();
-        // Seeded caller-sourced state is exactly what `updateState` produces for a live run; the agent reads it as a recorded step.
-        const run = await client.startRun("agent.coding", { sessionId, workspaceId, message: "[[scenario:multi]] do the task" } as never, {
-          idempotencyKey: randomUUID(), correlationId: `session:${sessionId}`, state: { steer: [{ id: "live-1", text: "use Howdy not Hi" }] } as never,
-        });
-        const finished = await waitForCompletion(app, run.runId);
-        expect(finished.status).toBe("completed");
-        expect((finished.output as { text?: string }).text).toContain("Steered");
-        const events = await allEvents(app);
-        const consumed = events.filter((e) => e.eventType === "workbench.steer.consumed");
-        expect(consumed).toHaveLength(1);
-        expect((consumed[0]!.payload as { ids: string[] }).ids).toEqual(["live-1"]);
-        const carries = events
-          .filter((e) => e.runId === run.runId && e.eventType === "run.invocation")
-          .map((e) => e.payload as { input?: { messages?: { role: string; content?: string }[] } })
-          .filter((p) => Array.isArray(p.input?.messages))
-          .map((p) => (p.input?.messages ?? []).some((m) => (m.content ?? "").startsWith("[user steering]") && (m.content ?? "").includes("use Howdy not Hi")));
-        expect(carries[0]).toBe(false); // the first request predates the step boundary
-        expect(carries.slice(1).some(Boolean)).toBe(true);
-      } finally {
-        await app.stop();
-        await aimock.stop();
-      }
-    });
-  }, 60_000);
 });

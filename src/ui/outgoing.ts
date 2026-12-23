@@ -10,6 +10,9 @@ export interface Outgoing {
   /** The agent the person wrote it for: "native" or a harness id. */
   readonly writtenFor: string;
   readonly text: string;
+  /** Set on a message that was steered first (the same as its id), with the version of its record when it was queued. */
+  readonly steerId?: string;
+  readonly version?: number;
 }
 
 /** Words that went back to their box, so that the same words for the same agent are the same message. */

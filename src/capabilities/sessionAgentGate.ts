@@ -7,6 +7,10 @@ import { keyedQueue } from "../serialised.ts";
 
 export const inSessionTurn = keyedQueue();
 
+/** Messages their page was told started nothing. A start of one that is still on its way is refused when it gets here. */
+const givenUp = new Set<string>();
+export const giveUp = (messageId: string): void => void givenUp.add(messageId);
+
 /** `agent` is a harness id or "native". Said both by the check before a turn starts and by the run itself. */
 export const nowUses = (agent: string): string =>
   `Your message was not sent: this session now uses ${findHarness(agent)?.label ?? "Cognate (native)"}, not the agent it was written for.`;
@@ -21,7 +25,7 @@ export function withSessionAgent<T extends RuntimeService>(service: T, reader: C
   return {
     ...service,
     async startRun(caller: Caller, request: Parameters<RuntimeService["startRun"]>[1]) {
-      const input = request.input as { sessionId?: unknown; writtenFor?: unknown } | null;
+      const input = request.input as { sessionId?: unknown; writtenFor?: unknown; messageId?: unknown } | null;
       const sessionId = input?.sessionId;
       const writtenFor = input?.writtenFor;
       if ((request.agent !== "agent.coding" && request.agent !== "agent.harness") || writtenFor === undefined || typeof sessionId !== "string") {
@@ -32,6 +36,9 @@ export function withSessionAgent<T extends RuntimeService>(service: T, reader: C
         // The correlation id is how a later change of agent sees that this run is active.
         if (writtenFor !== bound || (request.agent === "agent.harness") !== (bound !== "native") || request.correlationId !== `session:${sessionId}`) {
           throw new ServiceError("failed_precondition", nowUses(bound));
+        }
+        if (typeof input?.messageId === "string" && givenUp.has(input.messageId)) {
+          throw new ServiceError("failed_precondition", "Your message was not sent: its page was already told so.");
         }
         return service.startRun(caller, request);
       });
