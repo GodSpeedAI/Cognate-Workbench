@@ -622,4 +622,51 @@ describe("what was admitted is what runs", () => {
       }
     });
   }, 120_000);
+
+  test("a network failure names the provider the run used, not the one made current since", async () => {
+    await withTempHome(async (home) => {
+      const aimock = await bootAimock();
+      const app = await startServer({ executionPosture: "uncontained-local", port: 0, home, seaAssignmentAdmission: fakeAdmission() });
+      apps.push(app);
+      const backoff = process.env.MODEL_RETRY_BACKOFF_MS;
+      process.env.MODEL_RETRY_BACKOFF_MS = "10";
+      const gone = countingModel();
+      const other = countingModel();
+      try {
+        const operatorClient = createClient({ service: createRemoteRuntimeService(connectTransport(app.url), () => app.operatorSessionToken), caller: LOCAL_OPERATOR });
+        const { workspaceId } = await seed(operatorClient, home, aimock.port);
+        const current = (await app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "model-config" })).rows.find((r) => r.key.endsWith("current"))!.value as unknown as { providerId: string; protocol: string; model: string };
+        const route = { providerId: current.providerId, protocol: current.protocol, model: current.model };
+        await inv(operatorClient, "model.configure", { ...route, baseURL: gone.baseURL });
+        const taskId = await createTask(app, operatorClient, workspaceId, "The task that was confirmed", { acceptance: ACCEPTANCE });
+        await inv(operatorClient, "task.criterion.approve", { taskId, requirementSource: "issue:test#gone", instrument: { identity: "instrument:json-check", revision: "rev-1", executable: "bun", controlledInputs: ["test"], materialUnderTest: { identity: "material:config", revision: "rev-1" } } });
+        await waitUntil("criterion approved", async () => ((await wbRows(app)).get(`task/${taskId}`) as { approvedCriterion?: { criterionId?: string } } | undefined)?.approvedCriterion?.criterionId || undefined);
+        const { sessionId } = (await inv(operatorClient, "session.create", { workspaceId, requestId: randomUUID() })) as unknown as { sessionId: string };
+        await waitUntil("session row folded", async () => ((await app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "sessions" })).rows.some((r) => r.key === sessionId) || undefined));
+        await inv(operatorClient, "session.task.bind", { sessionId, taskId });
+        await waitUntil("session bound", async () => ((await app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "session-task-bindings" })).rows.some((r) => (r.value as { sessionId?: string }).sessionId === sessionId) || undefined));
+        const issued = (await inv(operatorClient, "identity.session.issue", { tenant: "local", actorId: "delegate-1", kind: "agent", cause: "network test" })) as unknown as { token: string };
+        const remote = createRemoteRuntimeService(connectTransport(app.url), () => issued.token);
+        const delegateClient = createClient({ service: remote, caller: DELEGATE_CALLER });
+        await inv(delegateClient, "session.caseAssignment.admit", { assignmentRef: REF, sessionId, taskId });
+        gone.stop();
+        await inv(operatorClient, "model.configure", { ...route, baseURL: other.baseURL });
+
+        const { runId } = await remote.startRun(DELEGATE_CALLER, { agent: "agent.coding", input: {} as Json, idempotencyKey: "gone-1", assignmentRef: REF });
+        await waitUntil("the run settles", async () => ((await app.runtime.service.getRun(LOCAL_OPERATOR, { runId })).status === "running" ? undefined : true), 60_000);
+        const said: string[] = [];
+        for await (const event of app.runtime.service.events(LOCAL_OPERATOR, { runId })) {
+          said.push(JSON.stringify(event));
+          if (["run.completed", "run.failed", "run.cancelled"].includes(event.eventType)) break;
+        }
+        expect(said.join("\n")).toContain(`(${new URL(gone.baseURL).host})`);
+        expect(said.join("\n")).not.toContain(`(${new URL(other.baseURL).host})`);
+        expect(other.got.length).toBe(0);
+      } finally {
+        gone.stop(); other.stop();
+        if (backoff === undefined) delete process.env.MODEL_RETRY_BACKOFF_MS; else process.env.MODEL_RETRY_BACKOFF_MS = backoff;
+        await aimock.stop?.();
+      }
+    });
+  }, 120_000);
 });

@@ -117,8 +117,9 @@ const DEFAULT_RETRY_BACKOFF_MS = 300;
 
 const NETWORK_CODES = new Set(["CONNECTION_REFUSED", "DNS_FAILED", "NETWORK_ERROR"]);
 
-/** Host (with port) of the mounted provider's base URL, recorded once per failed call; "" when unknown. */
-async function providerHost(ctx: RunContext, callIndex: number, attempt: number): Promise<string> {
+/** Host (with port) the failed call went to: the run's frozen route, else the mounted provider. "" when unknown. */
+async function providerHost(ctx: RunContext, callIndex: number, attempt: number, route?: { readonly baseURL: string }): Promise<string> {
+  if (route) return URL.canParse(route.baseURL) ? new URL(route.baseURL).host : "";
   return ctx.step(`provider-host:${callIndex}:${attempt}`, async () => {
     try {
       const out = (await ctx.invoke("provider.list", {} as unknown as Json)) as unknown as { readonly providers?: readonly { readonly baseURL?: string; readonly isCurrent?: boolean }[] };
@@ -211,7 +212,7 @@ async function invokeModelGenerate(
       let classified = classifyModelFailure(error);
       let baseURLHost = "";
       if (NETWORK_CODES.has(classified.code) || classified.code === "TIMEOUT") {
-        baseURLHost = await providerHost(ctx, callIndex, attempt);
+        baseURLHost = await providerHost(ctx, callIndex, attempt, expertExecution?.route ?? frozenRoute);
         if (baseURLHost && NETWORK_CODES.has(classified.code)) {
           classified = { code: classified.code, message: `${classified.message.replace(/\.$/, "")} (${baseURLHost}).` };
         }
