@@ -78,7 +78,7 @@ function fakeKernel(options: { readonly failComponentIds?: readonly string[] } =
 
 const secrets: SecretStore = {
   async get(name) {
-    return name === "model-provider:mock" ? "sk-test" : undefined;
+    return name === "model-provider:mock" ? 'wb-keys-v1 {"http://127.0.0.1:1":"sk-test"}' : undefined;
   },
   async put() {},
   async delete() {},

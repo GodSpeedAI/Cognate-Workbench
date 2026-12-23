@@ -175,7 +175,7 @@ describe("J-CFG-model-catalog", () => {
     });
   });
 
-  test("the saved key goes only to the saved provider, never to a URL the caller names", async () => {
+  test("the saved key goes only to the address it was entered for, never to another address the caller names", async () => {
     const saved = await serveModels(() => ({ status: 200, body: { data: [{ id: "m-saved" }] } }));
     const foreign = await serveModels(() => ({ status: 200, body: { data: [{ id: "m-foreign" }] } }));
     await withTempHome(async (home) => {
@@ -192,7 +192,7 @@ describe("J-CFG-model-catalog", () => {
         // keyless route (no credential at all); a remote foreign URL is refused before any request.
         const remote = (await client.invoke("model.catalog", { protocol: "openai-compatible", baseURL: "https://foreign.example.invalid/v1" })) as unknown as CatalogResult;
         expect(remote.ok).toBe(false);
-        expect(remote.reason).toContain("only sent to the saved provider");
+        expect(remote.reason).toContain("only sent to http");
         const keyless = (await client.invoke("model.catalog", {
           protocol: "openai-compatible",
           baseURL: `http://127.0.0.1:${foreign.port}/v1`,
@@ -206,15 +206,8 @@ describe("J-CFG-model-catalog", () => {
         })) as unknown as CatalogResult;
         expect(refused.ok).toBe(true);
         expect(foreign.seen.auth).toBeUndefined();
-        // Same saved URL with a different protocol never receives the saved key either.
-        const otherProtocol = (await client.invoke("model.catalog", {
-          protocol: "anthropic-messages",
-          baseURL: `http://127.0.0.1:${saved.port}/v1`,
-        })) as unknown as CatalogResult;
-        expect(saved.seen.auth).toBeUndefined();
-        void otherProtocol;
         saved.seen.path = undefined;
-        // Positive control: the saved URL (trailing slash ignored) receives the saved key.
+        // Positive control: the address the key was entered for receives it, whatever the path below it.
         const ok = (await client.invoke("model.catalog", {
           protocol: "openai-compatible",
           baseURL: `http://127.0.0.1:${saved.port}/v1/`,
