@@ -12,7 +12,7 @@ import { queueNotice, type QueuedMessage } from "../src/steerQueue.ts";
 const noop = () => {};
 
 function queued(...texts: readonly string[]): readonly QueuedMessage[] {
-  return texts.map((text, i) => ({ id: `q${i + 1}`, text, createdAt: i, sessionId: "s1" }));
+  return texts.map((text, i) => ({ id: `q${i + 1}`, text, createdAt: i, sessionId: "s1", writtenFor: "native" }));
 }
 
 function render(messages: readonly QueuedMessage[], onSteerQueued?: (m: QueuedMessage) => void): string {
@@ -85,8 +85,8 @@ describe("Composer queue", () => {
   test("rows are keyed by id, so an identical duplicate still renders twice", () => {
     // Two messages with the same text are two distinct queue entries; collapsing them would lose one.
     const html = render([
-      { id: "q1", text: "same", createdAt: 0, sessionId: "s1" },
-      { id: "q2", text: "same", createdAt: 1, sessionId: "s1" },
+      { id: "q1", text: "same", createdAt: 0, sessionId: "s1", writtenFor: "native" },
+      { id: "q2", text: "same", createdAt: 1, sessionId: "s1", writtenFor: "native" },
     ]);
     expect(html.match(/composer-queue-row/g)?.length).toBe(2);
     expect(html).toContain('aria-label="Remove queued message 2"');

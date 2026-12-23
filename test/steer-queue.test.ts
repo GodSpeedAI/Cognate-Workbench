@@ -16,11 +16,11 @@ import {
 } from "../src/steerQueue.ts";
 
 function msg(id: string, text: string): QueuedMessage {
-  return { id, text, createdAt: 0, sessionId: "s1" };
+  return { id, text, createdAt: 0, sessionId: "s1", writtenFor: "native" };
 }
 
 function attempt(id: string, runId = "run-1", status: SteerAttempt["status"] = "pending"): SteerAttempt {
-  return { id, text: `text-${id}`, runId, status, sessionId: "s1" };
+  return { id, text: `text-${id}`, runId, status, sessionId: "s1", writtenFor: "native" };
 }
 
 describe("queue", () => {
@@ -146,8 +146,8 @@ describe("steering status", () => {
 });
 
 test("a message waits for its own session, behind nobody else's", () => {
-  const theirs: QueuedMessage = { id: "1", text: "for a", createdAt: 0, sessionId: "a" };
-  const mine: QueuedMessage = { id: "2", text: "for b", createdAt: 1, sessionId: "b" };
+  const theirs: QueuedMessage = { id: "1", text: "for a", createdAt: 0, sessionId: "a", writtenFor: "native" };
+  const mine: QueuedMessage = { id: "2", text: "for b", createdAt: 1, sessionId: "b", writtenFor: "native" };
   expect(shift([theirs, mine], "b")).toEqual({ next: mine, rest: [theirs] });
   expect(shift([theirs], "b")).toEqual({ next: undefined, rest: [theirs] });
 });

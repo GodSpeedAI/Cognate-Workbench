@@ -526,6 +526,7 @@ const GRANTED_CAPABILITIES = [
   "agent.harness.list",
   "session.harness.bind",
   "session.harness.resolve",
+  "session.turn.find",
   "harness.turn.advance",
   // J-TERMINAL / J-BROWSER / J-PREVIEW: desktop collaboration surfaces. The mutating members
   // (terminal.open/close, browser.input, browser.close, preview.stop) are operator-only inside

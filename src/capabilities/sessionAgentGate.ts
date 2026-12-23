@@ -7,7 +7,9 @@ import { keyedQueue } from "../serialised.ts";
 
 export const inSessionTurn = keyedQueue();
 
-const NOT_THAT_AGENT = "Your message was not sent: this session does not have the agent it was written for. Choose an agent, then send it again.";
+/** `agent` is a harness id or "native". Said both by the check before a turn starts and by the run itself. */
+export const nowUses = (agent: string): string =>
+  `Your message was not sent: this session now uses ${findHarness(agent)?.label ?? "Cognate (native)"}, not the agent it was written for.`;
 
 /** `writtenFor` in the input of a turn is "native" or a harness id. A start without it is not a person's turn. */
 export function withSessionAgent<T extends RuntimeService>(service: T, reader: Caller): T {
@@ -29,7 +31,7 @@ export function withSessionAgent<T extends RuntimeService>(service: T, reader: C
         const bound = await boundTo(sessionId);
         // The correlation id is how a later change of agent sees that this run is active.
         if (writtenFor !== bound || (request.agent === "agent.harness") !== (bound !== "native") || request.correlationId !== `session:${sessionId}`) {
-          throw new ServiceError("failed_precondition", NOT_THAT_AGENT);
+          throw new ServiceError("failed_precondition", nowUses(bound));
         }
         return service.startRun(caller, request);
       });

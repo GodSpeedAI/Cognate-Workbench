@@ -16,7 +16,7 @@ import type { CapabilityContract, Component, SemanticRef } from "@godspeedai/cog
 import { operatorOnly, requireOperator } from "../workbench/operatorGuard.ts";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { AGENT_CONFIG } from "../agents/agentConfig.ts";
-import { inSessionTurn } from "./sessionAgentGate.ts";
+import { inSessionTurn, nowUses } from "./sessionAgentGate.ts";
 import { findHarness, isPermissionMode, postureFor, type HarnessPermissionMode } from "../agents/harness/catalog.ts";
 import type { HarnessDetector } from "../agents/harness/detect.ts";
 import type { HarnessSessionHost, AdvanceInput } from "../agents/harness/sessions.ts";
@@ -36,6 +36,7 @@ export interface HarnessAdvanceInput {
   readonly workspaceId: string;
   readonly message?: string;
   readonly responses?: readonly { readonly requestId: string; readonly approved: boolean }[];
+  readonly harnessId?: string;
 }
 
 export interface HarnessResolved {
@@ -60,7 +61,7 @@ export function harnessComponent(options: {
   readonly semanticRefs: Readonly<Record<string, SemanticRef | undefined>>;
 }): Component {
   const contract = (id: string): CapabilityContract => ({ id, version: "1.0.0", semanticRef: options.semanticRefs[id] });
-  const contracts = ["agent.harness.list", "session.harness.bind", "session.harness.resolve", "harness.turn.advance"].map(contract);
+  const contracts = ["agent.harness.list", "session.harness.bind", "session.harness.resolve", "harness.turn.advance", "session.turn.find"].map(contract);
 
   const sessionRow = async (sessionId: string): Promise<{ readonly workspaceId: string } | undefined> => {
     const rows = (await options.getService().readProjection(options.systemCaller, { name: "sessions" })).rows;
@@ -98,7 +99,9 @@ export function harnessComponent(options: {
     for (const deadline = Date.now() + 10_000; ; await Bun.sleep(5)) {
       const run = await options.getService().getRun(options.systemCaller, { runId });
       if (run.status === "completed") return;
-      if (run.status !== "running" || Date.now() > deadline) throw new Error("session.harness.bind: the change of agent could not be recorded. Try again.");
+      if (run.status !== "running") throw new Error("session.harness.bind: the change of agent could not be recorded. Try again.");
+      // It may still be recorded later. A turn checks the agent again when it runs, so it cannot reach another one.
+      if (Date.now() > deadline) throw new Error("session.harness.bind: it is not known yet whether the agent was changed. Look at the session's agent before you send.");
     }
   };
 
@@ -124,6 +127,18 @@ export function harnessComponent(options: {
           ? { harnessId: row.harnessId, label: entry.label, ...(row.permissionMode ? { permissionMode: row.permissionMode } : {}), ...(row.model ? { model: row.model } : {}), ...(row.posture ? { posture: row.posture } : {}), ...(row.resumeId ? { resumeId: row.resumeId } : {}) }
           : { harnessId: null };
         return out as unknown as Json;
+      });
+
+      // What became of a start whose answer was lost. It waits its turn, so a start still being made is seen.
+      fiber.provide(contract("session.turn.find"), async (raw, ctx) => {
+        await operatorOnly(ctx, "session.turn.find");
+        const { sessionId, messageId } = (raw ?? {}) as { readonly sessionId?: unknown; readonly messageId?: unknown };
+        if (typeof sessionId !== "string" || typeof messageId !== "string" || !messageId) throw new Error("session.turn.find: a sessionId and a messageId are required");
+        return inSessionTurn(sessionId, async () => {
+          const runs = await options.getService().listRuns(options.systemCaller, { correlationId: `session:${sessionId}` });
+          const run = runs.find((r) => (r.input as { messageId?: unknown } | null)?.messageId === messageId);
+          return { runId: run?.runId ?? null } as unknown as Json;
+        });
       });
 
       fiber.provide(contract("session.harness.bind"), async (raw, ctx) => {
@@ -185,6 +200,7 @@ export function harnessComponent(options: {
           const binding = await bindingRow(input.sessionId);
           const entry = binding?.harnessId ? findHarness(binding.harnessId) : undefined;
           if (!binding || !entry) throw new Error("harness.turn.advance: this session is not bound to a harness");
+          if (input.harnessId !== undefined && entry.id !== input.harnessId) throw new Error(nowUses(entry.id));
           if (binding.workspaceId !== input.workspaceId) throw new Error("harness.turn.advance: the session is bound in a different workspace");
           assertGovernanceOff();
           const workspace = await workspaceOf(input.workspaceId);

@@ -133,6 +133,8 @@ export function sessionCaseAssignmentComponent(options: {
           sessionId: input.sessionId,
           workspaceId: session.workspaceId,
           message: text(input.message) ? input.message : candidate.assignment.brief.instruction,
+          // A hand-off runs on the native agent, so it starts only in a session that uses it.
+          writtenFor: "native",
           ...(text(input.mode) ? { mode: input.mode } : {}),
           ...(text(input.preset) ? { preset: input.preset } : {}),
         };

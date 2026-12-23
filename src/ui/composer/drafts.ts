@@ -1,6 +1,5 @@
-// What is typed while a new session is being made belongs to that session, so it is written into a
-// draft of its own from the moment the session is asked for from an empty box. The draft left behind keeps what it had,
-// including anything that was still on its way to it.
+// From the moment a new session is asked for, the box is that session's own: what is sent from it waits for
+// the session and goes nowhere else.
 import { useRef, useState } from "react";
 
 /** A session that was being made, once it is open. */
@@ -29,10 +28,10 @@ function move(from: Draft, to: Draft): void {
 }
 
 /** A draft that can hand over: afterwards, whatever still reads or writes it uses the one that took its text. */
-function handingOver<D extends Draft>(own: D, destination: Draft["destination"]) {
+function handingOver<D extends Draft>(own: D, destination: () => Draft["destination"]) {
   let heir: D | undefined;
   return {
-    draft: { ...own, destination, get: () => (heir ?? own).get(), set: (text: string) => (heir ?? own).set(text) } as D,
+    draft: Object.defineProperty({ ...own, get: () => (heir ?? own).get(), set: (text: string) => (heir ?? own).set(text) }, "destination", { get: destination }) as D,
     handOver(to: D): void {
       move(own, to);
       heir = to;
@@ -40,35 +39,57 @@ function handingOver<D extends Draft>(own: D, destination: Draft["destination"])
   };
 }
 
+export interface Arriving<D> {
+  /** The session is there: what was typed goes to its draft, and what was sent waits no longer. */
+  arrive(to: D, destination: Destination): void;
+  /** No session came of it: what was sent goes back into the box, which stays for another try. */
+  fail(): void;
+}
+
 export function useArrivingDraft<D extends Draft>(make: () => D) {
-  const [arriving, setArriving] = useState<{ readonly from: D; readonly draft: D }>();
-  const busy = useRef(false);
+  const [shown, setShown] = useState<D>();
+  const current = useRef<{ readonly draft: D; readonly handOver: (to: D) => void; settle: (destination?: Destination) => void; renew: () => void; failed: boolean }>(undefined);
   return {
-    /** The draft to show and type into where `own` would be. */
-    shown: (own: D): D => (arriving?.from === own ? arriving.draft : own),
-    /**
-     * A new session was asked for from `from`. The returned function hands what was typed since to the
-     * new session's draft, or back to `from` when there is none; only its first call does anything.
-     * Its `opened` says which session messages sent meanwhile go to, once that one is on screen.
-     * Undefined when one is already on its way.
-     */
-    begin(from: D): (((to?: D) => void) & { readonly opened: (destination?: Destination) => void }) | undefined {
-      if (busy.current) return undefined;
-      busy.current = true;
-      let opened!: (destination?: Destination) => void;
-      const destination = new Promise<Destination | undefined>((resolve) => (opened = resolve));
-      const { draft, handOver } = handingOver(make(), destination);
-      // Words still unsent stay in view until the new session is there.
-      if (!from.get()) setArriving({ from, draft });
-      let settled = false;
-      return Object.assign((to?: D) => {
-        if (settled) return;
-        settled = true;
-        busy.current = false;
-        handOver(to ?? from);
-        setArriving(undefined);
-        if (!to) opened();
-      }, { opened });
+    /** The new session's draft while its page is up, else undefined. */
+    shown,
+    /** A new session was asked for, or asked for again. Undefined when one is already on its way. */
+    begin(): Arriving<D> | undefined {
+      let entry = current.current;
+      if (entry && !entry.failed) return undefined;
+      let settle!: (destination?: Destination) => void;
+      const promise = () => new Promise<Destination | undefined>((resolve) => (settle = resolve));
+      if (entry) {
+        entry.failed = false;
+      } else {
+        let destination: Promise<Destination | undefined>;
+        const { draft, handOver } = handingOver(make(), () => destination);
+        entry = { draft, handOver, settle: () => {}, renew: () => {}, failed: false };
+        current.current = entry;
+        entry.renew = () => {
+          destination = promise();
+          entry!.settle = settle;
+        };
+      }
+      entry.renew();
+      const mine = entry;
+      setShown(mine.draft);
+      return {
+        arrive(to, destination) {
+          mine.handOver(to);
+          mine.settle(destination);
+          if (current.current !== mine) return;
+          current.current = undefined;
+          setShown(undefined);
+        },
+        fail() {
+          mine.failed = true;
+          mine.settle();
+        },
+      };
+    },
+    /** The person opened another session: its own draft is shown from here on. */
+    leave(): void {
+      setShown(undefined);
     },
   };
 }

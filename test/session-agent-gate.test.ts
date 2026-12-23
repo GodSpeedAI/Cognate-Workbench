@@ -2,11 +2,30 @@
 import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { describe, expect, test } from "bun:test";
+import { agentHarnessAgent } from "../src/agents/agentHarness.ts";
 import { LOCAL_OPERATOR } from "../src/server.ts";
 import { bootHarnessApp, makeFakeHost, newSession, waitRun } from "./harness-helpers.ts";
 import { withTempHome } from "./helpers.ts";
 
 describe("session agent gate", () => {
+  // The binding can change after a turn was accepted, when the record of a change is slow to be written.
+  test("a turn that runs after its session changed agent reaches no CLI", async () => {
+    const asked: string[] = [];
+    const events: { type: string; payload: unknown }[] = [];
+    const ctx = {
+      invoke: async (capability: string) => {
+        asked.push(capability);
+        if (capability === "session.harness.resolve") return { harnessId: "codex", label: "Codex" };
+        return { events: [{ kind: "completed" }], done: true };
+      },
+      emit: async (type: string, payload: unknown) => void events.push({ type, payload }),
+    };
+    const input = { sessionId: "s", workspaceId: "w", message: "for claude", writtenFor: "claude" };
+    await expect(agentHarnessAgent.run(input as never, ctx as never)).rejects.toThrow(/this session now uses Codex/);
+    expect(asked).toEqual(["session.harness.resolve"]);
+    expect(events.map((e) => e.type)).toEqual(["turn.failed"]);
+  });
+
   test("refuses a turn written for another agent, also one racing the change", async () => {
     const host = await makeFakeHost();
     await withTempHome(async (home) => {
@@ -16,7 +35,7 @@ describe("session agent gate", () => {
         const bind = (harnessId: string | null) => client.invoke("session.harness.bind", { sessionId, harnessId } as never);
         const start = (writtenFor: string, agent = "agent.harness") =>
           client.startRun(agent, { sessionId, workspaceId, message: "hello there", writtenFor } as never, { idempotencyKey: randomUUID(), correlationId: `session:${sessionId}` });
-        const refused = /does not have the agent it was written for/;
+        const refused = /this session now uses /;
 
         // No pause between the change and the turn: the change is in the record when `bind` returns.
         await bind("claude");
