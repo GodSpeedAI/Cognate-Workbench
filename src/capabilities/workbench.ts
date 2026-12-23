@@ -15,6 +15,7 @@ import { advance as advanceAutomation, deliveryReceipt, newAutomation, nextFire,
 import { contractMissing, defaultAuthority } from "../workbench/contract.ts";
 import { adoptCriterion, toApprovedCriterionView, validateInstrumentArgv, type CriterionDeclaration, type CriterionInstrument } from "../workbench/criterion.ts";
 import { requireOperator } from "../workbench/operatorGuard.ts";
+import { insideWorkspace, type WorkspaceRoot } from "../workbench/workspacePath.ts";
 import { validateGroundedFeedback, type GroundedFeedback } from "../workbench/grounded.ts";
 import { reviewReadiness, settledAcceptanceReady } from "../workbench/ledger.ts";
 import { normCriterionId, type TaskOutcomeRow } from "../workbench/outcomeProjection.ts";
@@ -634,19 +635,13 @@ export function workbenchComponent(options: {
         const owner = own?.id ?? tasks.find((t) => (t.contract.authority?.protectedPaths ?? []).length > 0)?.id;
         const withTask = <T extends object>(d: T): T & { taskId?: string } => (owner ? { ...d, taskId: owner } : d);
         if (input.tool === "edit") {
-          // An absolute path inside the workspace root is the same file as its relative form:
-          // relativise it so protection cannot be sidestepped by spelling the path differently.
-          const root = (await readOne<{ root: string }>(`record/${input.workspaceId}`, "workspaces"))?.root;
-          let path = String(input.args.file_path ?? "");
-          if (root && path.startsWith(`${root.replace(/\/+$/, "")}/`)) path = path.slice(root.replace(/\/+$/, "").length + 1);
+          const path = insideWorkspace(await readOne<WorkspaceRoot>(`record/${input.workspaceId}`, "workspaces"), String(input.args.file_path ?? ""));
           return withTask({ ...decideWrite(scopes, path, { elevatedPaths: elevated }) });
         }
         if (input.tool === "read") {
           // SLP (G1): the read grant the contract declares is now applied, so a read is decided and recorded like any
           // other tool call instead of falling through as not-applicable.
-          const root = (await readOne<{ root: string }>(`record/${input.workspaceId}`, "workspaces"))?.root;
-          let path = String(input.args.file_path ?? "");
-          if (root && path.startsWith(`${root.replace(/\/+$/, "")}/`)) path = path.slice(root.replace(/\/+$/, "").length + 1);
+          const path = insideWorkspace(await readOne<WorkspaceRoot>(`record/${input.workspaceId}`, "workspaces"), String(input.args.file_path ?? ""));
           return withTask({ ...decideRead(scopes, path) });
         }
         if (input.tool === "bash") {

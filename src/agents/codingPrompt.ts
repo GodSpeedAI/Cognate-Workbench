@@ -9,6 +9,8 @@ export interface CodingEnvironment {
   readonly status?: string;
   /** The workspace refuses file writes and commands (contained posture on a local folder). */
   readonly effectsRefused: boolean;
+  /** Where commands find the workspace when that is not its folder on the host (a mounted sandbox). */
+  readonly mountedAt?: string;
 }
 
 function accessLines(mode: string | undefined, effectsRefused: boolean): string {
@@ -37,7 +39,9 @@ export function codingPrompt(input: {
   const sections = [
     [
       "You are Cognate, a coding agent working in the person's repository.",
-      `Workspace root: ${input.root} (file paths are relative to it)`,
+      env.mountedAt
+        ? `Workspace root: ${env.mountedAt}, the folder commands start in. Use paths relative to it for files and in commands. On the person's machine it is ${input.root}: that path does not exist in your commands.`
+        : `Workspace root: ${input.root} (file paths are relative to it)`,
       `Platform: ${env.platform}`,
       `Date: ${env.date}`,
       env.branch ? `Branch: ${env.branch}` : "",

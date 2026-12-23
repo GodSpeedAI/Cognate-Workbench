@@ -798,6 +798,19 @@ input:focus-visible {
   font-size: 12px;
 }
 
+/* One entry per line: the panels of a surface run their entries together otherwise. */
+.shared-surface .astryx-card .astryx-card > .astryx-text { display: block; overflow-wrap: anywhere; }
+
+.approval-also { margin: 6px 0 0; }
+.approval-also dt { color: var(--cg-text-muted, inherit); font-size: 12px; }
+.approval-also dd { margin: 0 0 6px; }
+
+.conversation-unchecked > summary {
+  color: var(--cg-text-muted, inherit);
+  cursor: pointer;
+  font-size: 12px;
+}
+
 .shared-surface-why,
 .conversation-why-detail {
   margin-left: 6px;

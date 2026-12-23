@@ -62,7 +62,7 @@ export interface Page<D> {
   readonly sending: boolean;
 }
 
-export function usePages<D extends Draft>(make: () => D, workspaceId: string) {
+export function usePages<D extends Draft>(make: (workspace: string, first: boolean) => D, workspaceId: string) {
   /** The page without a session of each workspace; one whose session is there is forgotten. */
   const pages = useRef(new Map<string, Page<D>>());
   // The page New session put up. It can be another workspace's while that one is still being chosen.
@@ -72,9 +72,12 @@ export function usePages<D extends Draft>(make: () => D, workspaceId: string) {
   const [, setChanged] = useState(0);
   const changed = () => setChanged((n) => n + 1);
 
+  /** Only the first page of a workspace takes up what an earlier load left: a later one stands beside it. */
+  const met = useRef(new Set<string>());
   const create = (workspace: string): Page<D> => {
     let making: { readonly by: "message" | "press"; readonly destination: Promise<Destination | undefined>; failed?: boolean } | undefined;
-    const { draft, handOver } = handingOver(make(), () => making?.destination);
+    const { draft, handOver } = handingOver(make(workspace, !met.current.has(workspace)), () => making?.destination);
+    met.current.add(workspace);
     const page: Page<D> = {
       id: crypto.randomUUID(),
       workspaceId: workspace,

@@ -588,3 +588,84 @@ test("a steer turn the model refuses is shown as failed and is not sent again by
     expect(await queuedRows(page).count()).toBe(0);
   });
 }, 150_000);
+
+test("a reload brings back the queue and what was typed, each in its own conversation, and sends the queue once", async () => {
+  await withApp({}, async ({ page, model }) => {
+    await twoConversations(page, model);
+    await type(page, "queued-words");
+    await queuedRows(page).first().waitFor();
+    await composerOf(page).fill("typed-in-A");
+    await openB(page);
+    await composerOf(page).fill("typed-in-B");
+    await page.reload();
+    await until("B's words", async () => (await composerOf(page).inputValue()) === "typed-in-B");
+    expect(await queuedRows(page).count()).toBe(0);
+    await conversation(page, "alpha turn").click();
+    await queuedRows(page).first().waitFor();
+    await until("A's words", async () => (await composerOf(page).inputValue()) === "typed-in-A");
+    // The turn it waits for still runs.
+    await Bun.sleep(1500);
+    expect(model.sentContaining("queued-words")).toBe(0);
+    model.release();
+    await until("the queued message to go", () => model.sentContaining("queued-words") === 1);
+    onlyInA(model, "queued-words");
+    await page.reload();
+    await Bun.sleep(3000);
+    expect(model.sentContaining("queued-words")).toBe(1);
+    expect(await queuedRows(page).count()).toBe(0);
+    expect(await composerOf(page).inputValue()).toBe("typed-in-A");
+  });
+}, 150_000);
+
+for (const outcome of ["fail", "lost"] as const) {
+  test(`a page reloaded while its message was on the way ${outcome === "fail" ? "gives the words back" : "finds the turn it started"}`, async () => {
+    await withApp({}, async ({ page, model, stall }) => {
+      await twoConversations(page, model);
+      model.release();
+      await openB(page);
+      const end = stall("on-its-way");
+      await type(page, "on-its-way");
+      await end(outcome);
+      await page.reload();
+      if (outcome === "lost") {
+        await until("the turn", () => model.sentContaining("on-its-way") === 1);
+        await Bun.sleep(3000);
+        expect(await composerOf(page).inputValue()).toBe("");
+      } else await until("the words", async () => (await composerOf(page).inputValue()) === "on-its-way");
+      expect(model.sentContaining("on-its-way")).toBe(outcome === "lost" ? 1 : 0);
+    });
+  }, 150_000);
+}
+
+/** Requests that name `capability` never get an answer, as if the connection hung. */
+const hang = (page: Page, capability: string) => page.route("**/*", async (route) => { if (!route.request().postData()?.includes(capability)) await route.fallback(); });
+
+test("words sent while their session is still being made, or while they are being prepared, are in the box after a reload", async () => {
+  await withApp({}, async ({ page, model }) => {
+    await type(page, "first turn");
+    await page.getByText("Done.").first().waitFor();
+    const id = await page.evaluate(() => Object.entries({ ...localStorage }).find(([key]) => key.startsWith("cognate.lastSession."))?.[1] as string);
+    await page.getByRole("button", { name: "New Session" }).first().click();
+    await page.getByText("Done.").first().waitFor({ state: "detached" });
+    await type(page, "second turn");
+    await page.getByText("Done.").first().waitFor();
+    await hang(page, "session.history");
+    const quoting = `see @[session: first turn (${id.slice(-8)})]`;
+    await type(page, quoting);
+    await until("the box to be used up", async () => (await composerOf(page).inputValue()) === "");
+    await page.unroute("**/*");
+    await page.reload();
+    await until("the words being prepared", async () => (await composerOf(page).inputValue()) === quoting);
+    await composerOf(page).fill("");
+    await hang(page, "session.create");
+    await page.getByRole("button", { name: "New Session" }).first().click();
+    await type(page, "early words");
+    await until("the box to be used up again", async () => (await composerOf(page).inputValue()) === "");
+    await page.unroute("**/*");
+    await page.reload();
+    await page.getByText("Done.").first().waitFor();
+    await page.getByRole("button", { name: "New Session" }).first().click();
+    await until("the early words", async () => (await composerOf(page).inputValue()) === "early words");
+    expect(model.sentContaining("early words")).toBe(0);
+  });
+}, 90_000);

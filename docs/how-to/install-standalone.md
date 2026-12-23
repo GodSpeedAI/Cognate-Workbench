@@ -22,7 +22,7 @@ The installers are **not signed or notarised**. macOS and Windows will ask you t
 
 ```bash
 bash scripts/install-cognate-workbench.sh            # latest release
-bash scripts/install-cognate-workbench.sh v0.1.0     # a named release
+bash scripts/install-cognate-workbench.sh v0.2.0     # a named release
 ```
 
 The script downloads into a temporary directory under `/tmp`, checks the checksums and the package

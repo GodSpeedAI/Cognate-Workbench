@@ -6,6 +6,7 @@
 // answer or the step budget is exhausted. All I/O goes through `ctx.invoke`/`ctx.step`/`ctx.waitFor`;
 // the only non-deterministic local state is `readFiles`, a plain `Set` rebuilt identically on every
 // replay from the same sequence of recorded `tool.read` results, so it stays deterministic.
+import { posix } from "node:path";
 import type { ModelMessage, ModelResponse, ToolCall, ToolDefinition } from "@godspeedai/cognate-capabilities";
 import type { Json } from "@godspeedai/cognate-events";
 import { InvocationFailedError, type AgentDefinition, type RunContext } from "@godspeedai/cognate-runtime-api";
@@ -23,7 +24,6 @@ import {
   planRequestChangesToolResult,
   splitPlanPrefix,
 } from "../domain/planGate.ts";
-import { PathEscapeError } from "../capabilities/tools.ts";
 import { modelCallFor } from "../assignments/frozenRoute.ts";
 import type { PlanState, TodoItem } from "../projections/plans.ts";
 import { steeringReflection } from "../workbench/steering.ts";
@@ -37,7 +37,8 @@ import * as compaction from "./contextCompaction.ts";
 import type { ContextMessage } from "./contextCompaction.ts";
 import { createLoopGuard, LOOP_WARNING } from "./loopGuard.ts";
 import { renderInstructions, type InstructionFile } from "./projectInstructions.ts";
-import { formatToolResult } from "./toolResults.ts";
+import { formatToolResult, missingInput, plainToolError } from "./toolResults.ts";
+import { insideWorkspace, type WorkspaceRoot } from "../workbench/workspacePath.ts";
 
 export const AGENT_CODING = "agent.coding";
 
@@ -432,9 +433,11 @@ export const RLM_TOOL_DEF: ToolDefinition = {
 };
 
 /** What the model asked for. Some models send a list as its JSON text ("[]"); where the tool takes a list, that text is
- *  read as the list it spells. Anything else reaches the tool as sent, to be checked there. */
-export function toolArguments(call: Pick<ToolCall, "name" | "arguments">): Record<string, unknown> {
+ *  read as the list it spells. A file of the workspace is named by its path in it, however the model spelled it, so it is
+ *  one file to everything that follows. Anything else reaches the tool as sent, to be checked there. */
+export function toolArguments(call: Pick<ToolCall, "name" | "arguments">, workspace?: WorkspaceRoot): Record<string, unknown> {
   const args = { ...((call.arguments ?? {}) as Record<string, unknown>) };
+  if (typeof args.file_path === "string") args.file_path = insideWorkspace(workspace, args.file_path);
   const schema = [...TOOL_DEFS, ...EXPERT_TOOL_DEFS, RLM_TOOL_DEF].find((tool) => tool.name === call.name)?.inputSchema as
     | { readonly properties?: Readonly<Record<string, { readonly type?: string }>> }
     | undefined;
@@ -481,7 +484,7 @@ async function invokeTool(
   expertExecution?: AgentCodingInput["expertExecution"],
   effectToolCallId?: string,
 ): Promise<string> {
-  const args = toolArguments(call);
+  const args = toolArguments(call, workspace);
 
   // Read-before-edit guard (journey J-C-tool-execution: "edit tool (gated by prior read of the
   // unchanged file: fs_not_observed ... if violated)"). A file that does not exist yet (a new file)
@@ -500,7 +503,7 @@ async function invokeTool(
         return false;
       }
     });
-    if (existed && !readFiles.has(filePath)) {
+    if (existed && !readFiles.has(posix.normalize(filePath))) {
       const error = `fs_not_observed: read ${filePath} before editing it`;
       await ctx.emit("tool.call.failed", { sessionId, toolCallId: call.id, tool: call.name, error });
       return `Error: ${error}`;
@@ -518,7 +521,7 @@ async function invokeTool(
         : toolInput,
     )) as unknown as Json;
     // The model wrote every line of a file it created, so it need not read it before changing it.
-    if (call.name === "read" || (call.name === "edit" && args.old_string === "")) readFiles.add(String(args.file_path ?? ""));
+    if (call.name === "read" || (call.name === "edit" && args.old_string === "")) readFiles.add(posix.normalize(String(args.file_path ?? "")));
     if (taskId && (call.name === "edit" || call.name === "bash")) {
       await ctx.emit("workbench.task.activity", { taskId, ...(call.name === "edit" ? { changed: String(args.file_path ?? "") } : { command: String(args.command ?? "").slice(0, 300) }) } as unknown as Json);
     }
@@ -526,7 +529,7 @@ async function invokeTool(
     await ctx.emit("tool.call.completed", { sessionId, toolCallId: call.id, tool: call.name, result });
     return text;
   } catch (error) {
-    const message = error instanceof PathEscapeError || error instanceof Error ? error.message : String(error);
+    const message = plainToolError(error instanceof Error ? error.message : String(error));
     await ctx.emit("tool.call.failed", { sessionId, toolCallId: call.id, tool: call.name, error: message });
     return `Error: ${message}`;
   }
@@ -908,10 +911,14 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
 
       let changedThisStep = false;
       let looping: "ok" | "warn" | "stop" = "ok";
+      const watchForLoop = (tool: string, input: Readonly<Record<string, unknown>>, result: string) => {
+        const verdict = loopGuard(tool, input, result);
+        if (verdict === "stop" || (verdict === "warn" && looping === "ok")) looping = verdict;
+      };
       const followUps: ContextMessage[] = [];
       for (const call of response.toolCalls) {
         const effectToolCallId = `expert:${step}:${toolCallPosition++}`;
-        const args = toolArguments(call);
+        const args = toolArguments(call, { root: effectiveRoot, executionWorldId: workspace.executionWorldId });
         // Emitted once, up front, regardless of whether this call needs approval — so the UI (and
         // any other observer of durable events) always has a `tool.call.*` entry to hang an
         // approval's pending/decided state off of. Emitting it only after approval would leave a
@@ -931,6 +938,14 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
           const unknownTool = `Error: unknown tool "${call.name}"`;
           await ctx.emit("tool.call.failed", { sessionId, toolCallId: call.id, tool: call.name, error: unknownTool });
           messages.push({ role: "tool", content: unknownTool, toolCallId: call.id });
+          if (!expertExecution) watchForLoop(call.name, args, unknownTool);
+          continue;
+        }
+        const incomplete = missingInput(call.name, turnTools.find((t) => t.name === call.name)?.inputSchema, args);
+        if (incomplete) {
+          await ctx.emit("tool.call.failed", { sessionId, toolCallId: call.id, tool: call.name, error: incomplete });
+          messages.push({ role: "tool", content: `Error: ${incomplete}`, toolCallId: call.id });
+          if (!expertExecution) watchForLoop(call.name, args, `Error: ${incomplete}`);
           continue;
         }
         if (!expertExecution && !allowedUnder(await access.now(), call.name)) {
@@ -1151,10 +1166,7 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
           resultText = await runTool(call, effectToolCallId);
         }
         messages.push({ role: "tool", content: resultText, toolCallId: call.id });
-        if (!expertExecution) {
-          const verdict = loopGuard(call.name, args, resultText);
-          if (verdict === "stop" || (verdict === "warn" && looping === "ok")) looping = verdict;
-        }
+        if (!expertExecution) watchForLoop(call.name, args, resultText);
         const touched = ["read", "edit", "grep", "glob"].includes(call.name) ? args.file_path ?? args.path : undefined;
         if (host && typeof touched === "string" && !resultText.startsWith("Error:")) {
           const found = await recorded(`nested-instructions:${toolCallPosition}`, () => host.nested({ root: effectiveRoot, executionWorldId: workspace.executionWorldId }, touched, [...loadedInstructions]));
@@ -1175,8 +1187,9 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
       }
       // Added after every result of this step, so no call is separated from its result.
       messages.push(...followUps);
-      if (looping === "stop") return pause("repeated-call");
-      if (looping === "warn") messages.push({ role: "user", content: LOOP_WARNING });
+      const loop = looping as "ok" | "warn" | "stop"; // set by the calls above
+      if (loop === "stop") return pause("repeated-call");
+      if (loop === "warn") messages.push({ role: "user", content: LOOP_WARNING });
       if (step + 1 >= maxSteps) await consumeExpertInbox(`terminal-after-tools:${step}`, true);
     }
 

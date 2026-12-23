@@ -17,7 +17,7 @@ import { ExpertsTeamsPanel } from "./experts/ExpertsTeamsPanel.tsx";
 import { captureSnapshot, resolveAttention, withReferent, type FocusRef } from "../workbench/focus.ts";
 import { renderMarkdown } from "./markdown.ts";
 import { AmbiguousStepCard } from "./AmbiguousStepCard.tsx";
-import { GovernanceApprovalCard, governanceApprovalOf } from "./GovernanceApprovalCard.tsx";
+import { GovernanceApprovalCard, governanceApprovalOf, heldCalls } from "./GovernanceApprovalCard.tsx";
 import { GovernancePane } from "./GovernancePane.tsx";
 import { interruptedCapability, isModelGeneration } from "../capabilities/ambiguousStep.ts";
 import { CognitiveFrame } from "./CognitiveFrame.tsx";
@@ -186,6 +186,7 @@ import { MenuSelect } from "./shell/MenuSelect.tsx";
 import { MainHeader, type CenterView } from "./shell/MainHeader.tsx";
 import { ComposerAssistContext, useComposerAssist, type ComposerAssistValue, type Prepared } from "./composer/ComposerAssist.tsx";
 import { usePages, type Draft, type Page } from "./composer/drafts.ts";
+import { unsent } from "./composer/unsent.ts";
 import { FileSearch } from "./composer/FileSearch.tsx";
 import { CommandPalette, type PaletteItem } from "./shell/CommandPalette.tsx";
 import { Kbd, chordLabel, isApplePlatform } from "./shell/Kbd.tsx";
@@ -2544,15 +2545,25 @@ export function WhyDetailPanel({
   );
 }
 
-// Text belongs to the session across the three composer placements. Keep it in
-// memory and subscribe only the composer, so typing does not redraw the shell.
-function composerText(): Draft & { readonly subscribe: (notify: () => void) => () => void } {
-  let value = "";
+// Text belongs to the session across the three composer placements. Subscribe only the
+// composer, so typing does not redraw the shell. With a name, a reload brings it back.
+function composerText(name?: string, kept = name ? unsent.box(name) : ""): Draft & { readonly subscribe: (notify: () => void) => () => void; readonly handOver: (text: string) => () => void } {
+  let value = kept;
   const listeners = new Set<() => void>();
+  let handingOver: readonly { readonly text: string }[] = [];
+  const keep = () => { if (name) unsent.keepBox(name, [...handingOver.map((m) => m.text), value].filter(Boolean).join("\n")); };
   return {
     get: () => value,
+    /** Words taken from here that nothing else has a record of yet: a reload finds them in the box, until `done`. */
+    handOver(text: string) {
+      const message = { text };
+      handingOver = [...handingOver, message];
+      keep();
+      return () => { handingOver = handingOver.filter((m) => m !== message); keep(); };
+    },
     set(text: string) {
       value = text;
+      keep();
       for (const notify of listeners) notify();
     },
     subscribe(notify: () => void) {
@@ -2725,11 +2736,12 @@ export function Composer({
       setPasteNotice(undefined);
       send(prepared.text, prepared.type === "steer");
     };
+    const handedOver = store.handOver(typed);
     // Used up before anything runs: a command such as /new must not find itself still in the box.
     setMessage("");
     const prepared = assist.prepare(trimmed);
     const before = preparing.current?.draft === store ? preparing.current.done : undefined;
-    if (!(prepared instanceof Promise) && (prepared.type === "handled" || !before)) return finish(prepared);
+    if (!(prepared instanceof Promise) && (prepared.type === "handled" || !before)) { finish(prepared); return handedOver(); }
     // A "handled" result here is a project command, which has filled the composer again.
     const done: Promise<void> = (before ?? Promise.resolve()).then(() => prepared).then(
       finish,
@@ -2737,7 +2749,7 @@ export function Composer({
         setMessage([typed, store.get()].filter(Boolean).join("\n"));
         setPasteNotice(`Not sent: ${capabilityErrorMessage(error)}`);
       },
-    ).finally(() => { if (preparing.current?.done === done) preparing.current = undefined; });
+    ).finally(() => { handedOver(); if (preparing.current?.done === done) preparing.current = undefined; });
     preparing.current = { draft: store, done };
   }
   return (
@@ -4529,7 +4541,7 @@ function AppShell() {
   // hero-composer choice into the session send() creates). The `sessions` projection folds each
   // run's mode back from durable events, so a reload restores the last-used value.
   const [accessModeOverrides, setAccessModeOverrides] = useState<Record<string, PermissionMode>>({});
-  const pages = usePages(composerText, currentWorkspaceId ?? "");
+  const pages = usePages((workspace, first) => (first ? composerText(`page:${workspace}`, unsent.gather(`page:${workspace}`)) : composerText(`page:${workspace}#${crypto.randomUUID()}`, "")), currentWorkspaceId ?? "");
   // Both belong to the page they were chosen on, like its draft: a page left behind keeps its own.
   const [chosenOn, setChosenOn] = useState<Readonly<Record<string, { readonly mode?: PermissionMode | undefined; readonly taskId?: string | undefined }>>>({});
   const chosenOnRef = useRef(chosenOn);
@@ -4540,8 +4552,9 @@ function AppShell() {
   const { mode: pendingAccessMode, taskId: pendingTaskId } = chosenOn[pages.shown().id] ?? {};
   // Send behavior while busy (§11): a Queue-parked message waits (ref-mirrored so the settle
   // effect reads it without a dependency loop); Steer cancels + sends immediately.
-  const [queuedMessages, setQueuedMessages] = useState<readonly QueuedMessage[]>([]);
-  const queuedRef = useRef<readonly QueuedMessage[]>([]);
+  const [queuedMessages, setQueuedMessages] = useState<readonly QueuedMessage[]>(unsent.queue);
+  const queuedRef = useRef(queuedMessages);
+  useEffect(() => unsent.keepQueue(queuedMessages), [queuedMessages]);
   // Why a message may not be sent now, or nothing. Every way of sending asks this.
   const heldRef = useRef<(writtenIn?: string) => string | undefined>(() => undefined);
   // The conversations this page has shown as read only.
@@ -5483,7 +5496,7 @@ function AppShell() {
   const returnedRef = useRef(returnedMessages());
   /** Sessions with a turn asked for and no answer yet; what is written meanwhile waits behind it. */
   const startingRef = useRef(new Set<string>());
-  const send = useCallback(
+  const beginTurn = useCallback(
     async (outgoing: Outgoing, on?: Page<ReturnType<typeof composerText>>) => {
       const { text: message, writtenFor, steerId, version } = outgoing;
       // J-SESSION-draft / J-RUN-task-attribution: submit into the *session's own* workspace (its
@@ -5621,6 +5634,7 @@ function AppShell() {
         usedAgents.current.set(sendWorkspaceId, { sessionId, choice: { harnessId: runHarnessId, ...(permissionMode ? { permissionMode } : {}), ...(model ? { model } : {}) } });
       }
       let runId: string;
+      if (!steerId) unsent.keepGoing({ id: messageId, sessionId, text: message, workspaceId: sendWorkspaceId, asked: true });
       try {
         runId = (await client.startRun(
           runHarnessId ? "agent.harness" : "agent.coding",
@@ -5671,6 +5685,41 @@ function AppShell() {
     },
     [client, harnessBindings, pendingHarness, currentWorkspaceId, currentSession, activeSessionId, activeTaskId, rememberSession, pendingTaskId, planState?.on, effectiveAccessMode, chooseAccess, settings.permission, presetOverrides, settings.preset, activeCaseId, messageWithFocus],
   );
+  const send = useCallback(
+    async (outgoing: Outgoing, on?: Page<ReturnType<typeof composerText>>) => {
+      const { id, sessionId, text, steerId } = outgoing;
+      if (!steerId) unsent.keepGoing({ id, sessionId, text, workspaceId: on?.workspaceId ?? "", asked: false });
+      try {
+        return await beginTurn(outgoing, on);
+      } finally {
+        if (!steerId) unsent.settled(id);
+      }
+    },
+    [beginTurn],
+  );
+  // What was on its way when the page went: the server says whether it started a turn, and after "none" it never
+  // will under that id. Then the words go back to their box. Until it answers, nothing passes them.
+  const [released, setReleased] = useState(0);
+  const recovered = useRef(false);
+  useEffect(() => {
+    if (recovered.current) return;
+    recovered.current = true;
+    const open = new Map<string, number>(); // messages of each conversation still to be settled: the last one opens it
+    for (const { id, sessionId, text, workspaceId, asked } of unsent.going()) {
+      open.set(sessionId, (open.get(sessionId) ?? 0) + 1);
+      if (sessionId) startingRef.current.add(sessionId);
+      void (asked ? runOfMessage((capability, input) => client.invoke(capability as never, input as never) as unknown as Promise<unknown>, { id, sessionId }, () => {}) : Promise.resolve(null)).then((runId) => {
+        if (runId === null) {
+          const draft = sessionId ? draftFor(sessionId) : pages.of(workspaceId).draft;
+          draft.set([text, draft.get()].filter(Boolean).join("\n"));
+        }
+        unsent.settled(id);
+        open.set(sessionId, open.get(sessionId)! - 1);
+        if (open.get(sessionId) === 0) startingRef.current.delete(sessionId);
+        setReleased((n) => n + 1);
+      });
+    }
+  }, [client]);
 
   const stop = useCallback(async () => {
     if (!activeRunId) return;
@@ -5706,7 +5755,10 @@ function AppShell() {
         },
       );
       writingRef.current = written;
+      const writing = crypto.randomUUID();
+      unsent.keepGoing({ id: writing, sessionId, text, workspaceId: currentWorkspaceId ?? "", asked: false });
       return written.then((outgoing) => {
+        unsent.settled(writing);
         if (!outgoing) {
           const draft = sessionId ? draftFor(sessionId) : pages.shown().draft;
           draft.set([text, draft.get()].filter(Boolean).join("\n"));
@@ -5741,10 +5793,12 @@ function AppShell() {
   /** Send from the draft of a session still being made: it waits for that session, and goes nowhere else. */
   const sendWhenOpen = useCallback((draft: ReturnType<typeof composerText>, message: string, choice: HarnessChoice | undefined) => {
     const id = crypto.randomUUID();
+    const handedOver = draft.handOver(message);
     void draft.destination?.then((to) => {
       // No session came of it, or which agent it was to have is unknown: back in the box, unsent.
-      if (to?.agent === undefined) return draft.set([message, draft.get()].filter(Boolean).join("\n"));
-      park({ id, text: message, sessionId: to.sessionId, writtenFor: (choice ? choice.harnessId : to.agent) ?? NATIVE });
+      if (to?.agent === undefined) draft.set([message, draft.get()].filter(Boolean).join("\n"));
+      else park({ id, text: message, sessionId: to.sessionId, writtenFor: (choice ? choice.harnessId : to.agent) ?? NATIVE });
+      handedOver();
     });
   }, [park]);
   // The agent shown while such a session is being made, which is what a message written then is for.
@@ -5889,7 +5943,7 @@ function AppShell() {
   const textDrafts = useRef(new Map<string, ReturnType<typeof composerText>>());
   const draftFor = (key: string) => {
     let draft = textDrafts.current.get(key);
-    if (!draft) textDrafts.current.set(key, (draft = composerText()));
+    if (!draft) textDrafts.current.set(key, (draft = composerText(key)));
     return draft;
   };
   const textDraft = activeSessionId ? draftFor(activeSessionId) : page!.draft;
@@ -5989,7 +6043,6 @@ function AppShell() {
   // still idle would dispatch a second message into the same idle window — two concurrent turns from
   // a queue that promises one at a time.
   const dispatchedForIdleRef = useRef(new Set<string>());
-  const [released, setReleased] = useState(0);
   useEffect(() => {
     if (streaming.status !== "idle") {
       dispatchedForIdleRef.current.clear();
@@ -6902,10 +6955,12 @@ function AppShell() {
               <GovernanceApprovalCard
                 approvalId={governanceApproval.approvalId}
                 capability={governanceApproval.capability}
+                calls={heldCalls(toolEntries, governanceApproval.capability)}
                 sessionId={activeSessionId}
                 busy={governanceBusy}
                 error={governanceError}
                 onDecide={(resolution) => void decideGovernance(resolution)}
+                onStop={() => void stop().catch((e: unknown) => setGovernanceError(`The turn was not stopped: ${capabilityErrorMessage(e)}`))}
               />
             ) : ambiguousContinuation ? (
               <AmbiguousStepCard

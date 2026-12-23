@@ -21,8 +21,9 @@ const describe = (call: ToolCall) => {
   return `${call.name} ${String(args.file_path ?? args.command ?? args.pattern ?? "").slice(0, 160)}`.trim();
 };
 
-/** One turn's events replayed into messages. */
-function turnMessages(out: ContextMessage[], run: RunView, events: readonly StoredEvent[], rename: (id: string) => string): void {
+/** One turn's events replayed into messages. Gives back what it left of a turn that failed
+ *  before the model had answered anything. */
+function turnMessages(out: ContextMessage[], run: RunView, events: readonly StoredEvent[], rename: (id: string) => string): readonly ContextMessage[] {
   const input = run.input as { readonly message?: unknown };
   const asked = typeof input?.message === "string" ? input.message : undefined;
   const compaction = asked !== undefined && COMPACT_COMMAND.test(asked);
@@ -109,14 +110,26 @@ function turnMessages(out: ContextMessage[], run: RunView, events: readonly Stor
   const text = (run.output as { readonly text?: unknown } | null)?.text;
   if (run.status === "completed") {
     if (!compaction && typeof text === "string" && text && text !== answered) out.push({ role: "assistant", content: text });
-    return;
+    return [];
   }
-  if (run.status !== "failed" && run.status !== "cancelled") return;
+  if (run.status !== "failed" && run.status !== "cancelled") return [];
+  const last = out.at(-1);
+  // An agent CLI may have worked without having said so; only the native agent's turns are known to have done nothing.
+  // A summary is the Workbench's own request (it offers no tools): it answers nothing the person asked.
+  const heard = events.some((e) => {
+    const capability = e.eventType === "run.invocation" ? e.metadata?.capability : undefined;
+    const { input: request, result } = (e.payload ?? {}) as { readonly input?: { readonly tools?: readonly unknown[]; readonly request?: { readonly tools?: readonly unknown[] } }; readonly result?: unknown };
+    const offered = capability === "expert.model.generate" ? request?.request?.tools : capability === "model.generate" ? request?.tools : undefined;
+    return result != null && !!offered?.length;
+  });
+  const unread = !heard && run.agent === "agent.coding" && asked !== undefined && last?.role === "user" && last.person === true && last.content === asked;
   const what = run.status === "cancelled" ? "was interrupted by the person" : `failed because ${failure ?? run.error ?? "of an unknown error"}`;
   const notes = [`Note from Workbench: the previous turn ${what}.`];
   if (finished.length) notes.push(`Calls that finished: ${finished.join("; ")}.`);
   if (unknown.length) notes.push(`Calls whose outcome is unknown (do not assume they did not happen): ${unknown.join("; ")}.`);
-  out.push({ role: "user", content: notes.join("\n") });
+  const note: ContextMessage = { role: "user", content: notes.join("\n") };
+  out.push(note);
+  return unread ? [last, note] : [];
 }
 
 export async function modelHistory(service: RuntimeService, caller: Caller, input: { readonly sessionId: string; readonly excludeRunId?: string }): Promise<ContextMessage[]> {
@@ -138,12 +151,17 @@ export async function modelHistory(service: RuntimeService, caller: Caller, inpu
   const latest = new Map<string, string>();
   const delivered: ContextMessage[] = [];
   const covered = new Set<string>();
+  /** What the last turn left, when it failed before the model had answered. */
+  let unread: readonly ContextMessage[] = [];
   for (const run of runs) {
-    if (run.runId === input.excludeRunId) continue;
     if (run.agent !== "agent.coding" && run.agent !== "agent.harness") continue;
+    // Sent again: the model reads them once, in the turn that asks now, and nothing of the turn that came to nothing.
+    if (unread.length && (run.input as { readonly message?: unknown } | null)?.message === unread[0]!.content) for (const m of unread) out.splice(out.indexOf(m), 1);
+    unread = [];
+    if (run.runId === input.excludeRunId) continue;
     const events: StoredEvent[] = [];
     for await (const event of service.events(caller, { runId: run.runId })) events.push(event);
-    turnMessages(out, run, events, rename);
+    unread = turnMessages(out, run, events, rename);
     // A compaction replaced the history with what this run had read. A result that read did not hold
     // is in neither the summary nor what was kept, so it is told again.
     const compacted = events.filter((e) => e.eventType === "agent.context.compacted");

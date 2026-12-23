@@ -4,6 +4,8 @@
 import type { ExecutionWorldProvider } from "@godspeedai/cognate-execution";
 
 export const SANDBOX_KIND = "linux-bubblewrap";
+/** Where that sandbox mounts the workspace. */
+export const SANDBOX_ROOT = "/workspace";
 
 /** Under the sandbox's default output limit; a longer output is cut instead of ending the command. */
 const OUTPUT_CAP = 768 * 1024;

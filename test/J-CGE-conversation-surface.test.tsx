@@ -26,7 +26,7 @@ import {
 } from "../src/workbench/conversationProjection.ts";
 import { conversationProjection } from "../src/projections/conversation.ts";
 import { SharedSurface } from "../src/ui/SharedSurface.tsx";
-import { ConversationTimeline, messageAnchorPosition, segmentConversationItems } from "../src/ui/ConversationTimeline.tsx";
+import { ConversationTimeline, conversationGovernedItems, messageAnchorPosition, segmentConversationItems } from "../src/ui/ConversationTimeline.tsx";
 import type { ConversationItem } from "../src/workbench/conversationProjection.ts";
 
 const dec = { standing: "decision" } as const;
@@ -588,3 +588,22 @@ describe("PR68 review: SharedSurface detail toggle/retry + CognitiveFrame live r
   });
 });
 
+
+describe("actions nobody measured", () => {
+  const record = (n: number, over: Record<string, unknown> = {}) => ({ id: `r${n}`, eventId: `e${n}`, eventType: "workbench.settlement.recorded", cls: "decision", salience: ["inconclusive"], standingClass: "decision", position: n, operationId: `op-${n}`, capability: "tool.bash", status: "not-attempted", final: true, reason: "no proof was declared", ...over }) as unknown as ConversationRecord;
+  const page = (records: ConversationRecord[]) => renderToStaticMarkup(<ConversationTimeline items={conversationGovernedItems(records)} />);
+
+  test("share one line that says so, with each record behind it", () => {
+    const html = page([record(1), record(2), record(3)]);
+    expect(html.match(/<details/g)).toHaveLength(1);
+    expect(html).not.toContain("<details open");
+    expect(html).toContain("3 actions were not checked against a proof: no proof was declared");
+    for (const id of ["op-1", "op-2", "op-3"]) expect(html).toContain(id);
+  });
+  test("never hide one that was refused, and are not mixed when the reasons differ", () => {
+    const html = page([record(1), record(2, { status: "refused", reason: "not allowed" }), record(3, { reason: "the proof was withdrawn" })]);
+    expect(html.match(/<details/g)).toHaveLength(2);
+    expect(html.replace(/<details.*?<\/details>/gs, "")).toContain("op-2");
+    expect(page([record(1, { final: false, reason: "the recorder failed" })])).not.toContain("<details");
+  });
+});
