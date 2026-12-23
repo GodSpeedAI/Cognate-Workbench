@@ -188,18 +188,20 @@ export function workbenchComponent(options: {
   };
   const readOutcomeRow = async (taskId: string): Promise<TaskOutcomeRow | undefined> =>
     readOne<TaskOutcomeRow>(`outcome/task/${taskId}`, "task-outcomes");
-  // #218 (R5): the acceptance gate derives readiness from the task-outcomes fold, which lags
-  // the event log. Poll briefly (≤3s, the resolver precedent) for the task's row; still absent
-  // ⇒ the accept path (plain AND override) refuses with a retryable message rather than trusting
-  // client-supplied unsettled sets. Accepted risk, documented: a STALE-but-present row is taken
-  // at face value (a just-superseded approval may still read settled until the fold catches up).
-  const pollOutcomeRow = async (taskId: string): Promise<TaskOutcomeRow | undefined> => {
-    for (let i = 0; i < 200; i++) {
-      const row = await readOutcomeRow(taskId);
-      if (row) return row;
-      await new Promise((resolve) => setTimeout(resolve, 15));
+  // The views run behind the event log. A review is decided on them only once they include everything
+  // recorded before the decision came in: an older row can still show a superseded approval as settled, or
+  // a criterion the person just closed as open.
+  const viewsCaughtUp = async (names: readonly string[]): Promise<boolean> => {
+    const service = options.getService();
+    const head = await service.headPosition(options.systemCaller);
+    const deadline = Date.now() + 5000;
+    for (const name of names) {
+      while (((await service.readProjection(options.systemCaller, { name })).checkpoint?.position ?? 0) < head) {
+        if (Date.now() >= deadline) return false;
+        await new Promise((resolve) => setTimeout(resolve, 15));
+      }
     }
-    return undefined;
+    return true;
   };
   const getTask = async (taskId: string): Promise<ScopedTaskRecord> => {
     const task = await readOne<ScopedTaskRecord>(`task/${taskId}`);
@@ -533,13 +535,16 @@ export function workbenchComponent(options: {
         ) => {
           await requireUser(ctx, "task.review.decide");
           return withDecideLock(async () => {
+            if (!(await viewsCaughtUp(["workbench", "task-outcomes"]))) {
+              throw new Error("task.review.decide: Workbench is still catching up with what was just recorded, so nothing was decided. Try again in a moment.");
+            }
             const task = await getTask(input.taskId);
             if (input.decision !== "accept" && input.decision !== "rework") throw new Error("task.review.decide: decision must be accept or rework");
             const accept = input.decision === "accept";
             // R6: the caller mints one decisionId per intent (stable across retries of that
             // intent); a duplicate returns the existing disposition and records nothing.
             const decisionId = input.decisionId?.trim() || randomUUID();
-            const row = accept ? await pollOutcomeRow(task.id) : await readOutcomeRow(task.id);
+            const row = await readOutcomeRow(task.id);
             const existing =
               row?.dispositions?.find((d) => d.decisionId === decisionId) ?? task.reviewDispositions?.find((d) => d.decisionId === decisionId);
             if (existing) {

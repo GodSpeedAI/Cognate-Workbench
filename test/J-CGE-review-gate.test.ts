@@ -412,4 +412,51 @@ describe("#218 review gate (live app)", () => {
       }
     });
   }, 120_000);
+
+  test("a decision waits for views that are behind, and refuses rather than accept on what they showed before", async () => {
+    await withTempHome(async (home) => {
+      const { app, client } = await bootApp(home);
+      const service = app.runtime.service;
+      const read = service.readProjection.bind(service);
+      const now = async () => new Map(await Promise.all(["workbench", "task-outcomes"].map(async (name) => [name, await read(LOCAL_OPERATOR, { name })] as const)));
+      /** Views as they were before, for the next `reads` reads of them. */
+      const holdBack = (old: Awaited<ReturnType<typeof now>>, reads: number) => {
+        (service as { readProjection: typeof read }).readProjection = async (caller, request) => {
+          const before = old.get(request.name);
+          return before && reads-- > 0 ? before : read(caller, request);
+        };
+      };
+      try {
+        const { workspaceId } = await seedWorkspaceOnly(client, home);
+        const taskId = await readyTwoCriteria(app, client, workspaceId, "Behind");
+        const view = await approveForTest(client, taskId, "ac-1", { approvalRef: "approval:A", materialRevision: "rev-1", criterionRevision: "rev-1" });
+        await injectSettlement(app, taskId, { criterionId: "ac-1", criterionRevision: "rev-1", approvalRef: "approval:A", material: view.materialUnderTest, tag: "behind" });
+        await waitUntil("measured", async () => (await outcomeOf(app, taskId))?.criteria.find((c) => c.criterionId === "ac-1")?.settled);
+
+        // Settled for rev-1 and closed by the person, then rev-2 is approved: the old view still reads as ready.
+        await inv(client, "task.criterion.human-close", { taskId, criterionId: "ac-3", note: "reviewed" });
+        await waitUntil("ready", async () => settledAcceptanceReady((await outcomeOf(app, taskId))!).ready);
+        const ready = await now();
+        await approveForTest(client, taskId, "ac-1", { approvalRef: "approval:B", materialRevision: "rev-2", criterionRevision: "rev-2" });
+        holdBack(ready, Infinity);
+        await expect(inv(client, "task.review.decide", { taskId, decision: "accept", decisionId: "dec-old" })).rejects.toThrow(/still catching up/);
+        // Once the views follow, the decision is made on rev-2, which nothing has measured.
+        holdBack(ready, 6);
+        await expect(inv(client, "task.review.decide", { taskId, decision: "accept", decisionId: "dec-old" })).rejects.toThrow(/ac-1/);
+        expect(await decidedPayloads(app)).toHaveLength(0);
+
+        // The other way round: closed a moment ago, and the view does not show it yet.
+        const second = await readyTwoCriteria(app, client, workspaceId, "Just closed");
+        const own = await approveForTest(client, second, "ac-1", { approvalRef: "approval:C", materialRevision: "rev-1", criterionRevision: "rev-1" });
+        await injectSettlement(app, second, { criterionId: "ac-1", criterionRevision: "rev-1", approvalRef: "approval:C", material: own.materialUnderTest, tag: "closed" });
+        await waitUntil("measured", async () => (await outcomeOf(app, second))?.criteria.find((c) => c.criterionId === "ac-1")?.settled);
+        const open = await now();
+        await inv(client, "task.criterion.human-close", { taskId: second, criterionId: "ac-3", note: "reviewed" });
+        holdBack(open, 6);
+        expect(await inv(client, "task.review.decide", { taskId: second, decision: "accept", decisionId: "dec-now" })).toMatchObject({ status: "ACCEPTED" });
+      } finally {
+        await app.stop();
+      }
+    });
+  }, 120_000);
 });
