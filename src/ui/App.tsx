@@ -2547,14 +2547,23 @@ export function WhyDetailPanel({
 
 // Text belongs to the session across the three composer placements. Subscribe only the
 // composer, so typing does not redraw the shell. With a name, a reload brings it back.
-function composerText(name?: string, kept = name ? unsent.box(name) : ""): Draft & { readonly subscribe: (notify: () => void) => () => void } {
+function composerText(name?: string, kept = name ? unsent.box(name) : ""): Draft & { readonly subscribe: (notify: () => void) => () => void; readonly handOver: (text: string) => () => void } {
   let value = kept;
   const listeners = new Set<() => void>();
+  let handingOver: readonly { readonly text: string }[] = [];
+  const keep = () => { if (name) unsent.keepBox(name, [...handingOver.map((m) => m.text), value].filter(Boolean).join("\n")); };
   return {
     get: () => value,
+    /** Words taken from here that nothing else has a record of yet: a reload finds them in the box, until `done`. */
+    handOver(text: string) {
+      const message = { text };
+      handingOver = [...handingOver, message];
+      keep();
+      return () => { handingOver = handingOver.filter((m) => m !== message); keep(); };
+    },
     set(text: string) {
-      if (name) unsent.keepBox(name, text);
       value = text;
+      keep();
       for (const notify of listeners) notify();
     },
     subscribe(notify: () => void) {
@@ -2727,11 +2736,12 @@ export function Composer({
       setPasteNotice(undefined);
       send(prepared.text, prepared.type === "steer");
     };
+    const handedOver = store.handOver(typed);
     // Used up before anything runs: a command such as /new must not find itself still in the box.
     setMessage("");
     const prepared = assist.prepare(trimmed);
     const before = preparing.current?.draft === store ? preparing.current.done : undefined;
-    if (!(prepared instanceof Promise) && (prepared.type === "handled" || !before)) return finish(prepared);
+    if (!(prepared instanceof Promise) && (prepared.type === "handled" || !before)) { finish(prepared); return handedOver(); }
     // A "handled" result here is a project command, which has filled the composer again.
     const done: Promise<void> = (before ?? Promise.resolve()).then(() => prepared).then(
       finish,
@@ -2739,7 +2749,7 @@ export function Composer({
         setMessage([typed, store.get()].filter(Boolean).join("\n"));
         setPasteNotice(`Not sent: ${capabilityErrorMessage(error)}`);
       },
-    ).finally(() => { if (preparing.current?.done === done) preparing.current = undefined; });
+    ).finally(() => { handedOver(); if (preparing.current?.done === done) preparing.current = undefined; });
     preparing.current = { draft: store, done };
   }
   return (
@@ -5694,7 +5704,9 @@ function AppShell() {
   useEffect(() => {
     if (recovered.current) return;
     recovered.current = true;
+    const open = new Map<string, number>(); // messages of each conversation still to be settled: the last one opens it
     for (const { id, sessionId, text, workspaceId, asked } of unsent.going()) {
+      open.set(sessionId, (open.get(sessionId) ?? 0) + 1);
       if (sessionId) startingRef.current.add(sessionId);
       void (asked ? runOfMessage((capability, input) => client.invoke(capability as never, input as never) as unknown as Promise<unknown>, { id, sessionId }, () => {}) : Promise.resolve(null)).then((runId) => {
         if (runId === null) {
@@ -5702,7 +5714,8 @@ function AppShell() {
           draft.set([text, draft.get()].filter(Boolean).join("\n"));
         }
         unsent.settled(id);
-        startingRef.current.delete(sessionId);
+        open.set(sessionId, open.get(sessionId)! - 1);
+        if (open.get(sessionId) === 0) startingRef.current.delete(sessionId);
         setReleased((n) => n + 1);
       });
     }
@@ -5780,10 +5793,12 @@ function AppShell() {
   /** Send from the draft of a session still being made: it waits for that session, and goes nowhere else. */
   const sendWhenOpen = useCallback((draft: ReturnType<typeof composerText>, message: string, choice: HarnessChoice | undefined) => {
     const id = crypto.randomUUID();
+    const handedOver = draft.handOver(message);
     void draft.destination?.then((to) => {
       // No session came of it, or which agent it was to have is unknown: back in the box, unsent.
-      if (to?.agent === undefined) return draft.set([message, draft.get()].filter(Boolean).join("\n"));
-      park({ id, text: message, sessionId: to.sessionId, writtenFor: (choice ? choice.harnessId : to.agent) ?? NATIVE });
+      if (to?.agent === undefined) draft.set([message, draft.get()].filter(Boolean).join("\n"));
+      else park({ id, text: message, sessionId: to.sessionId, writtenFor: (choice ? choice.harnessId : to.agent) ?? NATIVE });
+      handedOver();
     });
   }, [park]);
   // The agent shown while such a session is being made, which is what a message written then is for.

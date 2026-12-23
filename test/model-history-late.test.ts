@@ -47,6 +47,8 @@ test("words sent again after a turn the model never answered stand once in the h
   expect(await history([turn("b", "add a test"), now], answered)).toContain("add a test");
   const summarised = { b: [{ eventType: "run.invocation", metadata: { capability: "model.generate" }, payload: { input: { messages: [] }, result: { message: { content: "summary" }, toolCalls: [] } } }] };
   expect(await history([turn("b", "add a test"), now], summarised)).toBe("");
-  const routed = { b: [{ eventType: "run.invocation", metadata: { capability: "expert.model.generate" }, payload: { result: {} } }] };
+  const routed = { b: [{ eventType: "run.invocation", metadata: { capability: "expert.model.generate" }, payload: { input: { request: { tools: [{}] } }, result: {} } }] };
   expect(await history([turn("b", "add a test"), now], routed)).toContain("add a test");
+  const routedSummary = { b: [{ eventType: "run.invocation", metadata: { capability: "expert.model.generate" }, payload: { input: { request: { messages: [] } }, result: {} } }] };
+  expect(await history([turn("b", "add a test"), now], routedSummary)).toBe("");
 });

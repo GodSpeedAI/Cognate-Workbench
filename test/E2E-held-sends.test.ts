@@ -636,3 +636,36 @@ for (const outcome of ["fail", "lost"] as const) {
     });
   }, 150_000);
 }
+
+/** Requests that name `capability` never get an answer, as if the connection hung. */
+const hang = (page: Page, capability: string) => page.route("**/*", async (route) => { if (!route.request().postData()?.includes(capability)) await route.fallback(); });
+
+test("words sent while their session is still being made, or while they are being prepared, are in the box after a reload", async () => {
+  await withApp({}, async ({ page, model }) => {
+    await type(page, "first turn");
+    await page.getByText("Done.").first().waitFor();
+    const id = await page.evaluate(() => Object.entries({ ...localStorage }).find(([key]) => key.startsWith("cognate.lastSession."))?.[1] as string);
+    await page.getByRole("button", { name: "New Session" }).first().click();
+    await page.getByText("Done.").first().waitFor({ state: "detached" });
+    await type(page, "second turn");
+    await page.getByText("Done.").first().waitFor();
+    await hang(page, "session.history");
+    const quoting = `see @[session: first turn (${id.slice(-8)})]`;
+    await type(page, quoting);
+    await until("the box to be used up", async () => (await composerOf(page).inputValue()) === "");
+    await page.unroute("**/*");
+    await page.reload();
+    await until("the words being prepared", async () => (await composerOf(page).inputValue()) === quoting);
+    await composerOf(page).fill("");
+    await hang(page, "session.create");
+    await page.getByRole("button", { name: "New Session" }).first().click();
+    await type(page, "early words");
+    await until("the box to be used up again", async () => (await composerOf(page).inputValue()) === "");
+    await page.unroute("**/*");
+    await page.reload();
+    await page.getByText("Done.").first().waitFor();
+    await page.getByRole("button", { name: "New Session" }).first().click();
+    await until("the early words", async () => (await composerOf(page).inputValue()) === "early words");
+    expect(model.sentContaining("early words")).toBe(0);
+  });
+}, 90_000);

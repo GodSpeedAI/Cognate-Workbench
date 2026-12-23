@@ -118,8 +118,9 @@ function turnMessages(out: ContextMessage[], run: RunView, events: readonly Stor
   // A summary is the Workbench's own request (it offers no tools): it answers nothing the person asked.
   const heard = events.some((e) => {
     const capability = e.eventType === "run.invocation" ? e.metadata?.capability : undefined;
-    const { input: request, result } = (e.payload ?? {}) as { readonly input?: { readonly tools?: readonly unknown[] }; readonly result?: unknown };
-    return result != null && (capability === "expert.model.generate" || (capability === "model.generate" && !!request?.tools?.length));
+    const { input: request, result } = (e.payload ?? {}) as { readonly input?: { readonly tools?: readonly unknown[]; readonly request?: { readonly tools?: readonly unknown[] } }; readonly result?: unknown };
+    const offered = capability === "expert.model.generate" ? request?.request?.tools : capability === "model.generate" ? request?.tools : undefined;
+    return result != null && !!offered?.length;
   });
   const unread = !heard && run.agent === "agent.coding" && asked !== undefined && last?.role === "user" && last.person === true && last.content === asked;
   const what = run.status === "cancelled" ? "was interrupted by the person" : `failed because ${failure ?? run.error ?? "of an unknown error"}`;
