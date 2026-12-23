@@ -73,6 +73,9 @@ export function defaultModeFor(info: HarnessInfo): string | undefined {
   return info.permissionModes.find((m) => m.id === "ask")?.id ?? info.permissionModes[0]?.id;
 }
 
+/** The agent this page last sent a message to in a workspace, and in which session. */
+export interface UsedAgent { readonly sessionId: string; readonly choice: HarnessChoice }
+
 /** The agent and model of the workspace's most recent started session, for the next one. A mode that
  *  skips approvals is never carried over: it is chosen for one session at a time. */
 export function lastAgentChoice(
@@ -80,11 +83,14 @@ export function lastAgentChoice(
   bindings: ReadonlyMap<string, SessionHarnessBindingRow>,
   workspaceId: string | undefined,
   harnesses: readonly HarnessInfo[] | undefined,
+  used?: UsedAgent,
 ): HarnessChoice {
+  // The server's lists follow a turn a moment later. Until they show it, what this page itself used last stands.
+  const behind = used && (!sessions.some((s) => s.id === used.sessionId && s.lastStatus !== "draft") || (used.choice.harnessId !== null && !bindings.has(used.sessionId)));
   const last = sessions
     .filter((s) => s.workspaceId === workspaceId && s.lastStatus !== "draft")
     .reduce<{ readonly id: string; readonly updatedAt?: string } | undefined>((a, b) => (!a || (b.updatedAt ?? "") > (a.updatedAt ?? "") ? b : a), undefined);
-  const row = last ? bindings.get(last.id) : undefined;
+  const row = behind ? used.choice : last ? bindings.get(last.id) : undefined;
   const harness = row?.harnessId ? harnesses?.find((h) => h.id === row.harnessId && h.installed) : undefined;
   if (!row?.harnessId || !harness) return { harnessId: null };
   const mode = row.permissionMode && row.permissionMode !== "full" && row.permissionMode !== "auto" ? row.permissionMode : defaultModeFor(harness);

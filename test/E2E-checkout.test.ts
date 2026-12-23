@@ -10,8 +10,9 @@ import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 import { chromium, type Page } from "playwright-core";
 import { bootApp, createTask, inv, seedWorkspaceOnly, withTempHome } from "./wb-helpers.ts";
+import { shotsDir } from "./support/shots.ts";
 
-const SHOTS = join(import.meta.dir, "..", "screenshots", "workbench");
+const SHOTS = shotsDir("screenshots/workbench");
 const shot = (page: Page, name: string) => page.screenshot({ path: join(SHOTS, `${name}.png`) });
 
 describe("E2E task checkout", () => {

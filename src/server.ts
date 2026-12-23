@@ -60,7 +60,10 @@ import { currentEgressAdmission, rlmAdmissionGuard } from "./capabilities/rlmAdm
 import { prepareHostEgress } from "./capabilities/containedEgress.ts";
 import { runInContainedLease } from "./capabilities/containedRunContext.ts";
 import { profileAuthorize, type ProfileAuthority, type ProfileAuthorization } from "./capabilities/containedProfileAuthority.ts";
-import { containedWorkspaceComponent, validateContainmentConfig, type ContainmentConfig } from "./capabilities/containedWorkspace.ts";
+import { containedWorkspaceComponent, type ContainmentConfig } from "./capabilities/containedWorkspace.ts";
+import { containmentAdminComponent } from "./capabilities/containmentAdmin.ts";
+import { CONTAINMENT_ENV, loadContainmentHost } from "./containment/host.ts";
+import type { MeasureOptions } from "./containment/measure.ts";
 import { runtimeExecutionComponent, RUNTIME_EXECUTION_INSPECT } from "./capabilities/runtimeExecution.ts";
 import { createExpertAdmissionResourceKeys, parseExpertAdmissionCapacity } from "./experts/admission.ts";
 import { expertEffectComponent } from "./capabilities/expertEffect.ts";
@@ -79,6 +82,7 @@ import { expertGovernedService } from "./experts/governance.ts";
 import { agentConfigAgent, AGENT_CONFIG } from "./agents/agentConfig.ts";
 import { AGENT_CODING, createAgentCodingAgent } from "./agents/agentCoding.ts";
 import { agentHarnessAgent } from "./agents/agentHarness.ts";
+import { withSessionAgent } from "./capabilities/sessionAgentGate.ts";
 import { harnessComponent } from "./capabilities/harness.ts";
 import { terminalComponent } from "./capabilities/terminal.ts";
 import { TerminalService } from "./terminal/service.ts";
@@ -100,6 +104,7 @@ import { aggregateContainedRegistry, CONTAINMENT_THREAD, reconcileContainmentAtB
 import { ageExpiredSessions, createSessionAuthenticator, ensureIdentity, issueSession, OPERATOR_SESSION_TTL_MS, supersedeBootSessions, BOOT_SESSION_CAUSE, IDENTITY_THREAD } from "./auth/identity.ts";
 import { sessionHistoryComponent } from "./capabilities/sessionHistory.ts";
 import { sessionCreateComponent } from "./capabilities/sessionCreate.ts";
+import { STEER_OPERATOR_IDS, STEER_RECORD_CAPABILITY_IDS, steerRecordsComponent } from "./capabilities/steerRecords.ts";
 import { sessionTaskBindComponent } from "./capabilities/sessionTaskBind.ts";
 import { taskCheckoutComponent } from "./capabilities/taskCheckout.ts";
 import { workspaceGitComponent, WORKSPACE_GIT_CAPABILITY_IDS } from "./capabilities/workspaceGit.ts";
@@ -125,6 +130,8 @@ import { agentCognitiveAgent } from "./agents/agentCognitive.ts";
 import type { MediatorSpec } from "./cognitive/mediation.ts";
 import { workspaceSelectComponent } from "./capabilities/workspaceSelect.ts";
 import { workspaceFilesComponent } from "./capabilities/workspaceFiles.ts";
+import { FILE_EDIT_CAPABILITIES, workspaceFileEditsComponent } from "./capabilities/workspaceFileEdits.ts";
+import { workspaceSearchComponent } from "./capabilities/workspaceSearch.ts";
 import { workspaceDirectorySuggestComponent } from "./capabilities/workspaceDirectorySuggest.ts";
 import { workspacePathComponent } from "./capabilities/workspacePath.ts";
 import { toolCapabilitiesComponent } from "./capabilities/tools.ts";
@@ -385,6 +392,8 @@ export interface ServerOptions {
   readonly enableScheduleEvaluation?: boolean;
   /** Trusted host configuration only; browser and agent inputs cannot supply binary provenance. */
   readonly containmentConfig?: ContainmentConfig;
+  /** Test seam: where to look for the sandbox program and how to check it. Never request-supplied. */
+  readonly containmentMeasure?: MeasureOptions;
   /** T8: the production posture authenticates durable server-issued sessions only. This explicit
    *  dev/test opt-in re-arms the legacy client-claimed `Bearer <tenant>:<actorId>` format for the
    *  test harness; a production deployment never sets it (default COGNATE_DEV_AUTH, unset). */
@@ -475,7 +484,7 @@ const GRANTED_CAPABILITIES = [
   "session.history",
   ...EXECUTION_CAPABILITY_IDS,
   "execution.world.probe", "execution.wsl.list", "execution.world.connect", "execution.world.check", "execution.world.disconnect",
-  "workspace.contained.select", "execution.containment.inspect",
+  "workspace.contained.select", "execution.containment.inspect", "containment.measure", "containment.attest",
   "case.open", "case.escalate", "criterion.freeze", "world.freeze", "world.fork", "world.attach", "world.discard", "verification.run", "case.derive", "affordance.field", "world.settle", "risk.assess", "case.observe", "ui.focus.publish", "ui.context", "ui.request", "ui.pending", "experiment.round", "experiment.status", "method.review", "method.accept", "method.active",
   "tool.read",
   "tool.edit",
@@ -505,6 +514,7 @@ const GRANTED_CAPABILITIES = [
   "session.rename",
   "session.setPinned",
   "session.create",
+  ...STEER_RECORD_CAPABILITY_IDS,
   "session.task.bind",
   "session.caseAssignment.candidates",
   "session.caseAssignment.handoff",
@@ -521,6 +531,7 @@ const GRANTED_CAPABILITIES = [
   "agent.harness.list",
   "session.harness.bind",
   "session.harness.resolve",
+  "session.turn.find",
   "harness.turn.advance",
   // J-TERMINAL / J-BROWSER / J-PREVIEW: desktop collaboration surfaces. The mutating members
   // (terminal.open/close, browser.input, browser.close, preview.stop) are operator-only inside
@@ -529,6 +540,8 @@ const GRANTED_CAPABILITIES = [
   "workspace.directory.suggest",
   "workspace.files.list",
   "workspace.file.read",
+  "workspace.files.search",
+  ...FILE_EDIT_CAPABILITIES,
   ...WORKSPACE_GIT_CAPABILITY_IDS,
   // J-CHECKOUT (PandaCode worktree affordance): task-scoped Git checkouts. The mutating
   // capabilities are operator-only inside the component; `task.checkout.resolve` is the read the
@@ -597,7 +610,7 @@ export function buildPolicy(): Policy {
     "task.create", "task.contract.update", "workspace.select",
     // #222: the settlement-writer boundary is governing context for every later run.
     "workspace.settlement.cutover", "workspace.settlement.pause",
-    "execution.world.connect", "execution.world.disconnect",
+    "execution.world.connect", "execution.world.disconnect", "containment.attest",
     ...SETTING_FIELDS.map((f) => f.capability), "settings.changeShortcuts",
   ]);
   const OPERATOR_ONLY_POLICY_IDS: ReadonlySet<string> = new Set([
@@ -606,9 +619,9 @@ export function buildPolicy(): Policy {
     "task.review.decide", "task.criterion.human-close", "authority.elevate",
     "workspace.proof.declare", "workspace.proof.declare_contract", "settlement.status", "evidence.why",
     "world.settle", "method.accept",
-    "execution.world.connect", "execution.world.disconnect",
+    "execution.world.connect", "execution.world.disconnect", "containment.measure", "containment.attest",
     "onboarding.dismiss", "model.configure", "provider.delete", "secret.put",
-    "session.setArchived", "session.rename", "session.setPinned",
+    "session.setArchived", "session.rename", "session.setPinned", ...STEER_OPERATOR_IDS,
     // SLP (default 8): an agent run must not change the Task or the binding its own execution is evaluated against.
     // Binding is how a session's governing context is chosen, and a move rewrites which Task a run answers to, so a
     // run that could invoke either could widen its own scope. `session.harness.bind` is guarded for the same reason,
@@ -621,6 +634,7 @@ export function buildPolicy(): Policy {
     "case.handoff.status",
     "plugin.install", "plugin.uninstall", "config.file.apply",
     "workspace.rename", "workspace.delete",
+    "workspace.files.search", ...FILE_EDIT_CAPABILITIES,
     "workspace.settlement.current", "workspace.settlement.preflight", "workspace.settlement.cutover", "workspace.settlement.pause",
     "git.checkout.attach", "git.checkout.merge", "git.checkout.remove", "git.checkout.recreate",
     ...WORKSPACE_GIT_CAPABILITY_IDS,
@@ -1274,15 +1288,11 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   if (realitytrace && !externalAuthority) throw new Error("governed settlement (COGNATE_REALITYTRACE_*) requires COGNATE_GOVERNANCE=sea-forge");
   const sweSeed: SweSeedSettings = options.sweSeed === null ? { mode: "any" } : options.sweSeed ?? sweSeedFromEnv(process.env);
   if (sweSeed.mode === "swe_seed" && !realitytrace) throw new Error("COGNATE_PROOF_SOURCE=swe_seed requires governed settlement (COGNATE_REALITYTRACE_*)");
-  let containmentConfig = options.containmentConfig;
-  const containmentConfigPath = process.env.COGNATE_LINUX_CONTAINMENT_CONFIG;
-  if (!containmentConfig && containmentConfigPath) {
-    const contents = await readFile(containmentConfigPath, "utf8");
-    try { containmentConfig = JSON.parse(contents) as ContainmentConfig; }
-    catch { throw new Error("Invalid host Linux containment configuration JSON"); }
-  }
-  // Freeze this server's policy by value; caller-owned options cannot reroute an active world.
-  if (containmentConfig) containmentConfig = validateContainmentConfig(structuredClone(containmentConfig));
+  const environmentPath = options.containmentConfig ? undefined : process.env[CONTAINMENT_ENV];
+  // Frozen by value: absent may become present once, when the operator attests; a present policy never changes.
+  const containment = await loadContainmentHost({ home, ...(environmentPath ? { environmentPath } : {}), ...(options.containmentConfig ? { injected: options.containmentConfig } : {}) });
+  const containmentProblem = await containment.problem();
+  if (containmentProblem) console.warn(`[cognate-workbench] containment: ${containmentProblem}`);
   await mkdir(home, { recursive: true });
   const store = await storeConfigForHome(home, "harness");
   let legacyPg0Notice: string | undefined;
@@ -1450,6 +1460,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   // operator terminal runs outside it; everything an agent reaches goes through `executionWorlds`.
   const operatorWorlds = createExecutionWorldRegistry([localExecutionWorld()]);
   const executionWorlds = aggregateContainedRegistry(postureRegistry(operatorWorlds, executionPosture), { getService, systemCaller: SYSTEM_CALLER });
+  const workspaceSearch = workspaceSearchComponent({ registry: executionWorlds, getService, systemCaller: SYSTEM_CALLER, protectedHome: home, semanticRef: redRefs["workspace.files.search"] });
   // #215: host capture for contained providers' showings, threaded into both bubblewrap
   // provider constructions below as a host option (never config JSON).
   const showingSink = createShowingSink();
@@ -1694,8 +1705,9 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       governanceComponent({ authority: externalAuthority, pollApprovals: () => pollApprovals?.() ?? Promise.resolve(0), semanticRefs: governanceRefs }),
       settlementComponent({ getService, systemCaller: SYSTEM_CALLER, getKnownWorkspaceIds: () => knownWorkspaceIds, active: Boolean(externalAuthority && realitytrace), semanticRefs: settlementRefs, sweSeed }),
       executionWorldsComponent(executionWorlds, { semanticRef: worldBindings.family }),
-      executionWorldsManageComponent({ getService, systemCaller: SYSTEM_CALLER, registry: executionWorlds, secrets, semanticRefs: { ...worldBindings, wslList: gapRefs["execution.wsl.list"] }, containmentConfig, onShowing: showingSink.onShowing }),
-      containedWorkspaceComponent({ executionPosture, getService, systemCaller: SYSTEM_CALLER, registry: executionWorlds, getKnownWorkspaceIds: () => knownWorkspaceIds, config: containmentConfig, onShowing: showingSink.onShowing, protectedHome: home, protectedSecrets: [join(dirname(home), "secrets")], semanticRefs: worldBindings }),
+      executionWorldsManageComponent({ getService, systemCaller: SYSTEM_CALLER, registry: executionWorlds, secrets, semanticRefs: { ...worldBindings, wslList: gapRefs["execution.wsl.list"] }, get containmentConfig() { return containment.current(); }, onShowing: showingSink.onShowing }),
+      containedWorkspaceComponent({ executionPosture, getService, systemCaller: SYSTEM_CALLER, registry: executionWorlds, getKnownWorkspaceIds: () => knownWorkspaceIds, get config() { return containment.current(); }, problem: () => containment.problem(), protectedFiles: containment.configPaths, onShowing: showingSink.onShowing, protectedHome: home, protectedSecrets: [join(dirname(home), "secrets")], semanticRefs: worldBindings }),
+      containmentAdminComponent({ host: containment, home, getService, systemCaller: SYSTEM_CALLER, operator: { tenant: LOCAL_OPERATOR.tenant, actorId: LOCAL_OPERATOR.actor.id }, ...(options.containmentMeasure ? { measureOptions: options.containmentMeasure } : {}), onActivated: () => restoreWorlds(), semanticRefs: { measure: worldBindings.containmentMeasure, attest: worldBindings.containmentAttest } }),
       cognitiveComponent({ getService, systemCaller: SYSTEM_CALLER, registry: executionWorlds, extraMediators: options.extraMediators ?? [], semanticRefs: cognitiveRefs, ...(options.experimentAttemptExecutor ? { experimentAttempt: options.experimentAttemptExecutor } : {}), experimentSeaForge: options.experimentSeaForge ?? externalAuthority?.client, ...(casePreviewOptions ? { authorityPreview: casePreviewOptions } : {}), ...(options.experimentAttemptTimeoutMs !== undefined ? { experimentAttemptTimeoutMs: options.experimentAttemptTimeoutMs } : {}) }),
       caseEscalateComponentRef,
       secretPutComponent(secrets, bindings.secretPut.semanticRef),
@@ -1703,11 +1715,19 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       connectHorizonComponent({ getService, systemCaller: SYSTEM_CALLER, operatorTenant: LOCAL_OPERATOR.tenant, operatorActorId: LOCAL_OPERATOR.actor.id, secretsDir: join(dirname(home), "secrets"), semanticRef: t8.identity.connectHorizon }),
       sessionHistoryComponent(getService, bindings.sessionHistory.semanticRef),
       sessionCreateComponent({ getService, systemCaller: SYSTEM_CALLER, getKnownWorkspaceIds: () => knownWorkspaceIds, semanticRef: redRefs["session.create"] }),
+      steerRecordsComponent({
+        getStore: () => runtime.store,
+        tenant: LOCAL_OPERATOR.tenant,
+        runStatus: (runId) => getService().getRun(LOCAL_OPERATOR, { runId }).then((run) => run.status, () => undefined),
+        refs: redRefs,
+      }),
       sessionTaskBindComponent({ getService, systemCaller: SYSTEM_CALLER, semanticRef: redRefs["session.task.bind"] }),
       harnessComponent({ getService, systemCaller: SYSTEM_CALLER, registry: executionWorlds, detector: harnessDetector, host: harnessHost, governanceActive: Boolean(externalAuthority), semanticRefs: harnessRefs }),
       taskCheckoutComponent({ getService, systemCaller: SYSTEM_CALLER, registry: executionWorlds, semanticRefs: checkoutRefs }),
       workspaceGitComponent({ registry: operatorWorlds, getService, systemCaller: SYSTEM_CALLER, protectedHome: home, semanticRefs: bindWorkspaceGitCapabilities(domain, WORKSPACE_GIT_CAPABILITY_IDS) }),
       workspaceFilesComponent({ registry: executionWorlds, getService, systemCaller: SYSTEM_CALLER, protectedHome: home, listSemanticRef: redRefs["workspace.files.list"], readSemanticRef: redRefs["workspace.file.read"] }),
+      workspaceSearch,
+      workspaceFileEditsComponent({ registry: executionWorlds, getService, systemCaller: SYSTEM_CALLER, protectedHome: home, trashDir: join(home, "trash"), semanticRefs: redRefs, onChange: workspaceSearch.invalidate }),
       workspaceDirectorySuggestComponent({ registry: executionWorlds, protectedHome: home, semanticRef: redRefs["workspace.directory.suggest"] }),
       workspacePathComponent(getService, toolBindings.workspacePath.semanticRef),
       toolCapabilitiesComponent(toolBindings.toolRead.semanticRef),
@@ -1836,7 +1856,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   const expertService = expertGovernedService(runtime.service, SYSTEM_CALLER);
   // WP-23 (#120, PR #70): externally authenticated agent principals (durable agent-kind delegate
   // sessions) may start only SEA-assigned runs; see withAssignedStartScope.
-  const governedService: RuntimeService = withAssignedStartScope({
+  const governedService: RuntimeService = withAssignedStartScope(withSessionAgent({
     ...expertService,
     async invoke(caller, request) {
       try {
@@ -1848,7 +1868,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
         throw error;
       }
     },
-  });
+  }, SYSTEM_CALLER));
   serviceRef.current = governedService;
   pollApprovals = () => runtime.pollApprovals();
   finishServiceBoot(governedService);
@@ -1962,12 +1982,14 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   }
 
   // Re-register durable SSH/WSL worlds (lazy: nothing connects until a workspace uses one).
-  await restoreExecutionWorlds({ getService, systemCaller: SYSTEM_CALLER, registry: executionWorlds, secrets, containmentConfig, onShowing: showingSink.onShowing });
+  const restoreWorlds = () => restoreExecutionWorlds({ getService, systemCaller: SYSTEM_CALLER, registry: executionWorlds, secrets, containmentConfig: containment.current(), onShowing: showingSink.onShowing });
+  await restoreWorlds();
 
   // P03: settle each governed agent run when it ends, and at boot any that ended while Workbench was down.
   let settlement: ReturnType<typeof createSettlementOrchestrator> | undefined;
   if (externalAuthority && realitytrace) {
-    if (!containmentConfig) throw new Error("governed settlement requires host containment (COGNATE_LINUX_CONTAINMENT_CONFIG): the proof runs contained");
+    const containmentConfig = containment.current();
+    if (!containmentConfig) throw new Error(`governed settlement requires host containment (COGNATE_LINUX_CONTAINMENT_CONFIG): the proof runs contained${containmentProblem ? `. ${containmentProblem}` : ""}`);
     // #215: the approved-criterion path launches through the same contained registry and
     // records measurements to SXR; the host signer key (0600 file by env) is loaded once
     // here — unconfigured means unsigned ingest, never a fabricated qualification.
@@ -2029,6 +2051,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       registry: executionWorlds,
       // SLP default 22: the guard needs the path the store actually lives under, which is derived at boot.
       dataHome: home,
+      localIsReadOnly: executionPosture === "contained",
       semanticRef: bindings.workspaceSelect.semanticRef,
     }),
   );
@@ -2233,9 +2256,12 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   } else {
     const generatedDir = resourcePath(".generated");
     await mkdir(generatedDir, { recursive: true });
-    const entryPath = join(generatedDir, "entry.tsx");
+    // It carries this server's own session: a name of its own, so that two servers started from one checkout never
+    // build each other's page, and gone once the page is built.
+    const entryPath = join(generatedDir, `entry-${randomUUID()}.tsx`);
     await writeFile(entryPath, BROWSER_ENTRY_TEMPLATE({ tenant: LOCAL_OPERATOR.tenant, actorId: LOCAL_OPERATOR.actor.id }, operatorSession.token, shellKindForEnv(), publicBasePath));
-    bundleJs = await bundleBrowser(entryPath);
+    try { bundleJs = await bundleBrowser(entryPath); }
+    finally { await rm(entryPath, { force: true }); }
   }
   // A packaged build serves the Astryx stylesheets from its share directory, copied there at build time.
   const cssPaths = packaged ? [resourcePath("dist", "web", "astryx.css"), resourcePath("dist", "web", "theme.css")] : stylesheetPaths();
@@ -2247,7 +2273,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   // component's layout-only sheet (the server concatenates; components never import CSS).
   const WORKBENCH_CSS = ["base", "contract", "tasks", "review", "skills", "workflow", "automation", "cockpit"];
   const cssParts: string[] = [];
-  for (const file of [appCssPath, xtermCssPath, ...WORKBENCH_CSS.map((n) => resourcePath("src", "ui", "workbench", `${n}.css`)), resourcePath("src", "ui", "experts", "experts.css"), resourcePath("src", "ui", "inspector", "inspector.css"), resourcePath("src", "ui", "changes", "changes.css")]) {
+  for (const file of [appCssPath, xtermCssPath, ...WORKBENCH_CSS.map((n) => resourcePath("src", "ui", "workbench", `${n}.css`)), resourcePath("src", "ui", "experts", "experts.css"), resourcePath("src", "ui", "inspector", "inspector.css"), resourcePath("src", "ui", "composer", "composer.css"), resourcePath("src", "ui", "changes", "changes.css")]) {
     if (existsSync(file)) cssParts.push(await Bun.file(file).text());
   }
   const appCss = FONT_CSS + cobaltCss + compositionCss + explorerCss + cssParts.join("\n");
@@ -2322,7 +2348,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
           {
             ok: true,
             semantic: { objects: domain.projection.objects.length, digest: domain.projection.source.digest },
-            execution: { posture: executionPosture, linuxContainmentConfigured: containmentConfig !== undefined },
+            execution: { posture: executionPosture, linuxContainmentConfigured: await containment.ready() },
             ...(shell ? { shell } : {}),
             ...(runsInFlight !== undefined ? { runsInFlight } : {}),
             ...(pendingApprovals !== undefined ? { pendingApprovals } : {}),

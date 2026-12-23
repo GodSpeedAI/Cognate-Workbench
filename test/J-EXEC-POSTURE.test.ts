@@ -83,9 +83,9 @@ describe("J-EXEC-POSTURE", () => {
         unsubscribe();
 
         // The effectful tools were refused with the actionable message; reading stayed available.
-        const refused = failures.filter((f) => f.error.includes("UncontainedEffectRefused") || f.error.includes("contained workspaces"));
+        const refused = failures.filter((f) => f.error.includes("UncontainedEffectRefused") || f.error.includes("read only to agents"));
         expect(refused.map((f) => f.tool)).toContain("bash");
-        expect(refused.some((f) => f.error.includes("COGNATE_EXECUTION_POSTURE=uncontained-local"))).toBe(true);
+        expect(refused.some((f) => f.error.includes("Let agents edit safely"))).toBe(true);
         expect(completed).not.toContain("bash");
         expect(completed).not.toContain("edit");
         // Independent check of the workspace: nothing on disk changed.

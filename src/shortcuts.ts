@@ -29,6 +29,8 @@ export const SHORTCUT_ACTIONS: readonly ShortcutAction[] = [
   { id: "toggle-sidebar", label: "Toggle left sidebar", defaultChord: "Ctrl+B" },
   { id: "open-settings", label: "Open settings", defaultChord: "Ctrl+," },
   { id: "toggle-inspector", label: "Toggle right inspector", defaultChord: "Ctrl+Shift+B" },
+  { id: "go-to-file", label: "Go to file", defaultChord: "Ctrl+P" },
+  { id: "search-files", label: "Search in files", defaultChord: "Ctrl+Shift+F" },
 ];
 
 export function actionById(id: string): ShortcutAction | undefined {

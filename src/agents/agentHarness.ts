@@ -17,6 +17,7 @@
 // NOT provided for an external CLI (stated, not hidden): per-tool `authority.check`, containment of
 // the CLI's tool effects, protected-evidence blocking, and settlement as `agent.coding`.
 import type { Json } from "@godspeedai/cognate-events";
+import { nowUses } from "../capabilities/sessionAgentGate.ts";
 import { InvocationFailedError, type AgentDefinition, type RunContext } from "@godspeedai/cognate-runtime-api";
 import type { AdvanceResult } from "./harness/sessions.ts";
 import type { HarnessEvent, ToolCategory } from "./harness/types.ts";
@@ -29,6 +30,8 @@ export interface AgentHarnessInput {
   readonly sessionId: string;
   readonly workspaceId: string;
   readonly message: string;
+  /** The agent the person wrote the message for; a start without it is not a person's turn. */
+  readonly writtenFor?: string;
 }
 
 /** Native-looking args so the existing tool labels (`Reading files · path`) work. */
@@ -67,7 +70,7 @@ export const agentHarnessAgent: AgentDefinition = {
   id: AGENT_HARNESS,
   version: "1.0.0",
   async run(input, ctx: RunContext) {
-    const { sessionId, workspaceId, message } = input as unknown as AgentHarnessInput;
+    const { sessionId, workspaceId, message, writtenFor } = input as unknown as AgentHarnessInput;
     const binding = (await ctx.invoke("session.harness.resolve", { sessionId } as unknown as Json)) as unknown as HarnessResolved;
     const fail = async (code: string, text: string): Promise<never> => {
       await ctx.emit("turn.failed", { code, message: text } as unknown as Json);
@@ -75,6 +78,18 @@ export const agentHarnessAgent: AgentDefinition = {
     };
     if (!binding.harnessId) return fail("HARNESS_NOT_BOUND", "This session is not bound to an external harness. Choose one, or send the message to the native agent.");
 
+    // The turn runs the agent it was written for or none: the binding may have changed since it was accepted.
+    if (writtenFor !== undefined && binding.harnessId !== writtenFor) return fail("AGENT_CHANGED", nowUses(binding.harnessId));
+
+    const { steerId } = input as unknown as { readonly steerId?: string };
+    if (typeof steerId === "string") {
+      const { won } = (await ctx.invoke("steer.claim", { sessionId, boundary: "turn", offered: [{ id: steerId, text: message, writtenFor: binding.harnessId }] } as unknown as Json)) as unknown as { readonly won: readonly unknown[] };
+      if (won.length === 0) {
+        const text = "This message was not given to the agent: it already has it, or it was written for another agent.";
+        await ctx.emit("message.completed", { sessionId, workspaceId, text });
+        return { text };
+      }
+    }
     await ctx.emit("session.turn.started", {
       sessionId, workspaceId, message,
       harness: { id: binding.harnessId, label: binding.label ?? binding.harnessId, permissionMode: binding.permissionMode ?? "ask", posture: binding.posture ?? "harness-bridged-approvals" },
@@ -94,7 +109,7 @@ export const agentHarnessAgent: AgentDefinition = {
       }
     };
 
-    let result = await call({ op: "start", sessionId, workspaceId, message });
+    let result = await call({ op: "start", sessionId, workspaceId, message, harnessId: binding.harnessId });
     for (let n = 0; n < MAX_ADVANCES; n++) {
       const approvals: Extract<HarnessEvent, { kind: "approval" }>[] = [];
       for (const ev of result.events) {

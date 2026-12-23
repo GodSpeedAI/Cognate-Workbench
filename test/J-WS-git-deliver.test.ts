@@ -307,6 +307,22 @@ describe("J-WS-git-deliver: nothing unsaved is destroyed", () => {
 });
 
 describe("J-WS-git-deliver: push and pull request", () => {
+  test("a branch name ending in a non-breaking space is its own name, and publishing tells the two apart", async () => {
+    const { dir, bare, workspaceId } = await repo();
+    const odd = "topic\u00a0";
+    await gitIn(dir, ["switch", "-c", odd]);
+    const head = await headOf(dir);
+    expect((await call<{ branch: string }>("workspace.git.status", { workspaceId })).branch).toBe(odd);
+    expect(await refusal("workspace.git.push", { workspaceId, branch: "topic", head })).toMatch(/is checked out now/);
+    // Twice: the second time the upstream is read back from the configuration.
+    for (const upstreamSet of [true, false]) {
+      expect(await call("workspace.git.push", { workspaceId, branch: odd, head })).toMatchObject({ ok: true, branch: odd, upstreamSet });
+    }
+    expect((await gitIn(bare, ["for-each-ref", "--format=%(refname)", "refs/heads"])).split("\n").filter(Boolean).sort()).toEqual(["refs/heads/main", `refs/heads/${odd}`]);
+    await gitIn(dir, ["switch", "-c", "topic"]);
+    expect(await refusal("workspace.git.push", { workspaceId, branch: odd, head })).toMatch(/is checked out now/);
+  }, 60_000);
+
   test("pushes to the upstream, sets one for a new branch, and never forces", async () => {
     const { dir, bare, workspaceId } = await repo();
     await writeFile(join(dir, "a.txt"), "mine\n");

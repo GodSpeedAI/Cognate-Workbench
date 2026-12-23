@@ -9,6 +9,7 @@ import { describe, expect, test } from "bun:test";
 import { chromium, type Page } from "playwright-core";
 import { aimockChatRequests } from "./helpers.ts";
 import { bootAimock, bootApp, inv, waitUntil, withTempHome, type MockModel } from "./wb-helpers.ts";
+import { shotsDir } from "./support/shots.ts";
 
 async function addProvider(page: Page, opts: { preset: string | RegExp; name?: string; baseURL: string; key?: string; model: string }) {
   await page.getByRole("button", { name: "Add provider" }).click();
@@ -75,7 +76,7 @@ describe("J-CFG-provider-switch E2E add providers and switch from the model pick
           await pop.getByRole("option", { name: "local-model", selected: true }).waitFor();
           await pop.getByRole("searchbox", { name: "Search models" }).fill("beta");
           await pop.getByRole("option", { name: "alpha-model" }).waitFor({ state: "detached" });
-          await page.screenshot({ path: join(import.meta.dir, "..", ".agents/reports/ui-production-readiness/evidence/after/u5/e2e-model-picker-search.png") }).catch(() => undefined);
+          await page.screenshot({ path: join(shotsDir(".agents/reports/ui-production-readiness/evidence/after/u5"), "e2e-model-picker-search.png") }).catch(() => undefined);
           await pop.getByRole("option", { name: "beta-model" }).click();
           await pop.waitFor({ state: "detached" });
           await page.getByRole("button", { name: /^Model beta-model/ }).waitFor();
@@ -205,7 +206,7 @@ describe("J-CFG-model-provider E2E delete a non-active provider and Azure fields
           await ver.waitFor();
           expect(await ver.inputValue()).toMatch(/^\d{4}-\d{2}-\d{2}/);
           expect(await page.getByLabel("API protocol").isDisabled()).toBe(true);
-          await mkdir(join(import.meta.dir, "..", ".agents/reports/ui-production-readiness/evidence/after/u5"), { recursive: true });
+          await mkdir(shotsDir(".agents/reports/ui-production-readiness/evidence/after/u5"), { recursive: true });
         } finally {
           await browser.close();
           await client.close();

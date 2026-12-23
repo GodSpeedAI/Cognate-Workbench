@@ -647,14 +647,14 @@ Instance j_rw_select_world of "CanonicalJourney" {
 
 Instance j_rw_contained_workspace of "CanonicalJourney" {
     actor: "Human operator",
-    capabilities: "execution.containment.inspect, workspace.contained.select, workspace.path, filesystem.readText, filesystem.writeText, process.exec",
+    capabilities: "execution.containment.inspect, containment.measure, containment.attest, workspace.contained.select, workspace.path, filesystem.readText, filesystem.writeText, process.exec",
     evidence_class: "observed",
     initiating_condition: "The human wants a new workspace whose tool processes and filesystem operations use Linux namespace containment",
     journey_id: "J-RW-contained-workspace",
-    precondition: "Host-owned configuration attests a patched Bubblewrap binary, exact SHA-256 and approved runtime directories; Linux namespaces and a dedicated canonical workspace root pass real provider preflight",
+    precondition: "Host-owned configuration, or the operator attesting the measured binary in the app (recorded, and written owner-only to the data home), names a patched Bubblewrap binary, exact SHA-256 and approved runtime directories; a present policy never changes in a running server; Linux namespaces and a dedicated canonical workspace root pass real provider preflight",
     purpose: "Create an explicitly contained workspace through Cognate execution-world ports without changing existing sessions or accepting binary trust assertions from an agent or browser",
     settlement: "A durable workspace references its own contained execution world; ordinary read/edit/Bash/run_code route through that provider; host sibling paths and network access are denied; restart restores the same boundary or marks it unavailable without local fallback",
-    steps: "human inspects host containment configuration and limits -> explicitly selects a dedicated root for a new contained workspace -> mutation rejects agent invocation and canonicalizes the root -> native provider verifies binary and launches real namespace preflight -> typed configuration events record world and workspace -> existing tools use provider-owned root -> visible status and actual receipts establish the selected boundary",
+    steps: "human inspects host containment configuration and limits -> when none, sees the measured binary and attests the exact digest shown (refused to agents and to a digest that no longer matches) -> explicitly selects a dedicated root for a new contained workspace -> mutation rejects agent invocation and canonicalizes the root -> native provider verifies binary and launches real namespace preflight -> typed configuration events record world and workspace -> existing tools use provider-owned root -> visible status and actual receipts establish the selected boundary",
     variants: "missing configuration, unsupported platform, changed binary or failed namespaces leave no new selectable workspace; restart without approved configuration preserves unavailable identity and denies work; a local uncontained twin remains distinct; Linux child containment does not authenticate users or isolate the host application — aggregate CPU/process ceilings and kernel per-execution caps over contained work are their own journey (J-RW-AGGREGATE-CONTAINMENT); failed or ambiguous external effects still require native reconciliation"
 }
 
@@ -1685,11 +1685,37 @@ Instance j_ws_files_browse of "CanonicalJourney" {
     evidence_class: "declared",
     initiating_condition: "The operator opens the Files tab of the inspector for the current workspace",
     journey_id: "J-WS-files-browse",
-    precondition: "A workspace is selected and its execution world is connected; browsing is read-only",
+    precondition: "A workspace is selected and its execution world is connected; this journey only reads",
     purpose: "Let the operator browse the workspace file tree and read a file without leaving the app",
-    settlement: "Listings and reads come from the workspace's own execution world, are relative to and contained in the workspace root, bounded (500 entries, 512 KiB of text), hide .git, flag binary and truncated content, and refuse parent traversal, absolute paths, symbolic links that leave the root, the protected application home and unknown workspaces with a readable reason; nothing is ever written and agent runs cannot use these capabilities",
-    steps: "operator opens the Files tab -> the root is listed directories first -> operator expands a folder -> the folder is listed -> operator selects a file -> the file is read and shown read-only with its language",
+    settlement: "Listings and reads come from the workspace's own execution world, are relative to and contained in the workspace root, bounded (500 entries, 512 KiB of text), hide .git, flag binary and truncated content, and refuse parent traversal, absolute paths, symbolic links that leave the root, the protected application home and unknown workspaces with a readable reason; nothing is written by these two capabilities (J-WS-files-edit writes) and agent runs cannot use them",
+    steps: "operator opens the Files tab -> the root is listed directories first -> operator expands a folder -> the folder is listed -> operator selects a file -> the file is read and shown with its language",
     variants: "binary file shows no text; large file shows the first 512 KiB flagged truncated; symlink entries are listed but not followed outside the root; an unreadable path explains itself"
+}
+
+Instance j_ws_files_edit of "CanonicalJourney" {
+    actor: "User",
+    capabilities: "workspace.file.write, workspace.file.create, workspace.file.rename, workspace.file.delete, workspace.file.restore",
+    evidence_class: "declared",
+    initiating_condition: "The operator edits, creates, renames or deletes a file in the Files tab",
+    journey_id: "J-WS-files-edit",
+    precondition: "A workspace whose files are on this machine is selected; SSH and WSL workspaces are read-only",
+    purpose: "Let a person change their own files without leaving the app, without ever silently losing content",
+    settlement: "A save names the version that was read and a newer file is a conflict that keeps the person's text; a save replaces the file atomically keeping mode, BOM and line endings; size is bounded and binary files are never overwritten; paths stay inside the workspace root and outside .git, symbolic links included; a delete moves into a private trash folder in the application home and can be restored; agent runs and the system actor are refused",
+    steps: "operator opens a file -> chooses Edit -> changes the text -> saves -> the file on disk holds the new text; or operator deletes a file -> it moves to the trash -> Undo puts it back",
+    variants: "file changed on disk; symlink leaving the root; binary or oversized content; a name that already exists; restore over a re-created file is refused"
+}
+
+Instance j_ws_files_find of "CanonicalJourney" {
+    actor: "User",
+    capabilities: "workspace.files.search",
+    evidence_class: "declared",
+    initiating_condition: "The operator presses the go-to-file or search-in-files chord, types @ in the composer, or runs /files or /search",
+    journey_id: "J-WS-files-find",
+    precondition: "A workspace is selected and its execution world is connected",
+    purpose: "Let a person find a file by name or a line by its text",
+    settlement: "In a Git repository tracked and unignored untracked files are searched, elsewhere a bounded walk skips dependency folders; results are bounded with an explicit truncated flag; an invalid regular expression says why; a newer text search cancels the running one; searching runs no repository code; agent runs cannot use it",
+    steps: "operator types a query -> matching files or lines are listed -> operator chooses one with the keyboard -> the Files tab opens that file at that line",
+    variants: "no matches; truncated results; invalid regular expression; workspace outside Git"
 }
 
 Instance j_ws_git_deliver of "CanonicalJourney" {

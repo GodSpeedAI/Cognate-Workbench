@@ -2,15 +2,18 @@
 // a caller can choose only an existing workspace directory, never the sandbox implementation.
 import type { ExecutionPosture } from "../executionPosture.ts";
 import { randomUUID } from "node:crypto";
-import { realpath, stat } from "node:fs/promises";
-import { basename, resolve, sep } from "node:path";
+import { readlink, realpath, stat } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { bubblewrapExecutionWorld, type BubblewrapExecutionWorldOptions, type ContainmentShowing, type ExecutionWorldProvider, type ExecutionWorldRegistry } from "@godspeedai/cognate-execution";
 import type { Json } from "@godspeedai/cognate-events";
 import type { Component, HandlerContext, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RunView, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { AGENT_CONFIG } from "../agents/agentConfig.ts";
+import { AGENT_CODING } from "../agents/agentCoding.ts";
+import { AGENT_HARNESS } from "../agents/agentHarness.ts";
+import { EXPERT_AGENT } from "../experts/types.ts";
 import { containedWorldId } from "./executionWorlds.ts";
-import { workspaceIdFor } from "./workspaceSelect.ts";
+import { workspaceForRoot, workspaceIdFor } from "./workspaceSelect.ts";
 import { operatorOnly } from "../workbench/operatorGuard.ts";
 
 export type ContainmentConfig = Omit<BubblewrapExecutionWorldOptions, "worldId" | "workspaceRoot">;
@@ -58,7 +61,12 @@ export interface ContainedWorkspaceOptions {
   readonly systemCaller: Caller;
   readonly registry: ExecutionWorldRegistry;
   readonly getKnownWorkspaceIds: () => ReadonlySet<string>;
-  readonly config?: ContainmentConfig;
+  /** Read at each use: a server can gain its configuration once, when a person attests. */
+  readonly config?: ContainmentConfig | undefined;
+  /** Why the configured sandbox is not in force. */
+  readonly problem?: () => Promise<string | undefined>;
+  /** Files that decide the sandbox policy; a workspace may not contain them. */
+  readonly protectedFiles?: readonly string[];
   /** Host capture for this provider's showings (#215), threaded as a host option — never config JSON. */
   readonly onShowing?: (showing: ContainmentShowing) => void;
   /** The server's execution posture, reported by inspection (default "contained"). */
@@ -78,6 +86,9 @@ export interface ContainmentInspection {
   readonly configured: boolean;
   readonly platformSupported: boolean;
   readonly preflightRequired: true;
+  /** Recorded sandbox worlds this server could not bring back; their folders need protecting again. */
+  readonly unavailableWorlds?: readonly string[];
+  readonly problem?: string;
   readonly reason?: string;
   readonly limits: {
     readonly timeoutMs: number;
@@ -262,6 +273,39 @@ export async function awaitConfigurationRun(
   }
 }
 
+/** Every path that is looked up to reach `file`, links and what they lead to included. */
+export async function placesOnTheWay(file: string): Promise<readonly string[]> {
+  const places: string[] = [];
+  let rest = resolve(file).split(sep).filter(Boolean);
+  let at: string = sep;
+  for (let links = 0; rest.length > 0;) {
+    const name = rest.shift()!;
+    if (name === ".") continue;
+    if (name === "..") { at = dirname(at); continue; }
+    const here = join(at, name);
+    places.push(here);
+    const target = await readlink(here).catch(() => undefined);
+    if (target === undefined) { at = here; continue; }
+    if (++links > 40) throw new Error("too many links lead to the sandbox settings");
+    rest = [...target.split(sep).filter(Boolean), ...rest];
+    if (isAbsolute(target)) at = sep;
+  }
+  return places;
+}
+
+/** Runs that are not over and work in this folder, or may: an Expert's run does not name one. A run keeps the place it started in. */
+export async function liveRunsIn(service: RuntimeService, caller: Caller, workspaceId: string): Promise<readonly string[]> {
+  const live: string[] = [];
+  for (const agent of [AGENT_CODING, AGENT_HARNESS, EXPERT_AGENT]) {
+    for (const run of await service.listRuns(caller, { agent })) {
+      if (run.status === "completed" || run.status === "failed" || run.status === "cancelled") continue;
+      const named = (run.input as { readonly workspaceId?: unknown } | null | undefined)?.workspaceId;
+      if (named === undefined || named === workspaceId) live.push(run.runId);
+    }
+  }
+  return live;
+}
+
 export function containedWorkspaceComponent(options: ContainedWorkspaceOptions): Component {
   const inspect = { id: "execution.containment.inspect", version: "1.0.0", semanticRef: options.semanticRefs.containmentInspect };
   const contained = { id: "workspace.contained.select", version: "1.0.0", semanticRef: options.semanticRefs.contained };
@@ -294,9 +338,14 @@ export function containedWorkspaceComponent(options: ContainedWorkspaceOptions):
       const guarded = await realpath(secret).catch(() => resolve(secret));
       if (inside(root, guarded) || inside(guarded, root)) throw new Error(`${contained.id}: workspace root must not overlap a protected secrets directory`);
     }
+    for (const file of options.protectedFiles ?? []) {
+      // Every place on the way counts, not only the end: who can replace a link decides what is read.
+      if ((await placesOnTheWay(file)).some((place) => inside(root, place))) throw new Error(`${contained.id}: workspace root must not contain the sandbox settings`);
+    }
+    const unavailable = await options.problem?.();
+    if (unavailable) throw new Error(`${contained.id}: ${unavailable}`);
 
     const worldId = containedWorldId(config, root);
-    const workspaceId = workspaceIdFor(worldId, root);
     const title = titleFor(root);
     const service = options.getService();
     const existing = inFlight.get(worldId);
@@ -305,7 +354,15 @@ export function containedWorkspaceComponent(options: ContainedWorkspaceOptions):
       let provider: ExecutionWorldProvider | undefined;
       let registeredHere = false;
       let durableWorldAlreadyRecorded = false;
+      // A folder already open here (read only, or contained under earlier settings) keeps its id, so its sessions stay.
+      const row = await workspaceForRoot(service, options.systemCaller, root, (world) => world === worldId || world === "local" || world.startsWith("contained-"));
+      const workspaceId = row?.id ?? workspaceIdFor(worldId, root);
+      // A run goes on where it started. Left alone it would act outside the sandbox while the folder is shown as contained.
+      const moves = row !== undefined && row.executionWorldId !== worldId;
       try {
+        if (moves && (await liveRunsIn(service, options.systemCaller, workspaceId)).length > 0) {
+          throw new Error(`${contained.id}: an agent is still working or waiting for your answer in this folder. Stop it or let it finish, then try again.`);
+        }
         const worldRows = (await service.readProjection(options.systemCaller, { name: "execution-worlds" })).rows;
         durableWorldAlreadyRecorded = worldRows.some(row => row.key === `record/${worldId}` || row.key.endsWith(`/record/${worldId}`));
         if (!options.registry.has(worldId)) {
@@ -324,21 +381,26 @@ export function containedWorkspaceComponent(options: ContainedWorkspaceOptions):
         const connection = { kind: "linux-bubblewrap", workspaceRoot: root } as unknown as Json;
         const correlationId = `contained-config:${workspaceId}`;
         let choiceId: string;
-        if (options.getKnownWorkspaceIds().has(workspaceId) && durableWorldAlreadyRecorded) {
+        const moved = row !== undefined && row.executionWorldId !== worldId;
+        if (options.getKnownWorkspaceIds().has(workspaceId) && durableWorldAlreadyRecorded && !moved) {
           choiceId = await awaitConfigurationRun(service, options.systemCaller, {
             kind: "workspace.selected", workspaceId,
           } as unknown as Json, { correlationId });
-        } else if ((await service.readProjection(options.systemCaller, { name: "workspaces" })).rows.some(row => row.key === `deleted/${workspaceId}`)) {
+        } else if ((moved && durableWorldAlreadyRecorded) || (await service.readProjection(options.systemCaller, { name: "workspaces" })).rows.some(entry => entry.key === `deleted/${workspaceId}`)) {
           // Its world is still recorded. The receipt of the first addition would only be answered again, adding nothing.
           choiceId = await awaitConfigurationRun(service, options.systemCaller, {
             kind: "workspace.added", workspaceId, root, title, executionWorldId: worldId,
-          } as unknown as Json, { correlationId });
+          } as unknown as Json, { correlationId: `${correlationId}:${randomUUID()}` });
         } else {
           choiceId = await awaitConfigurationRun(service, options.systemCaller, {
             kind: "workspace.contained.added", requestId: worldId, workspaceId, root, title,
             executionWorldId: worldId, worldLabel: `Contained: ${basename(root)}`,
             worldMetadata: metadata, connection,
           } as unknown as Json, { correlationId });
+        }
+        // What began while the folder was moving may still have been given the old place.
+        if (moves) for (const runId of await liveRunsIn(service, options.systemCaller, workspaceId)) {
+          await service.cancelRun(options.systemCaller, { runId, reason: "The folder moved into the sandbox.", idempotencyKey: `moved:${worldId}:${runId}` });
         }
         return { workspaceId, root, executionWorldId: worldId, title, choiceId };
       } catch (error) {
@@ -358,7 +420,14 @@ export function containedWorkspaceComponent(options: ContainedWorkspaceOptions):
     activate(fiber) {
       fiber.provide(inspect, async (_raw, ctx) => {
         await operatorOnly(ctx, inspect.id, `${inspect.id}: only a direct human operator may inspect host containment`);
-        return safeInspection(options.config, options.executionPosture ?? "contained");
+        const inspection = safeInspection(options.config, options.executionPosture ?? "contained");
+        const problem = await options.problem?.();
+        const rows = (await options.getService().readProjection(options.systemCaller, { name: "workspaces" })).rows;
+        const unavailableWorlds = [...new Set(rows.flatMap((row) => {
+          const worldId = (row.value as { readonly executionWorldId?: unknown } | null)?.executionWorldId;
+          return typeof worldId === "string" && worldId.startsWith("contained-") && !options.registry.has(worldId) ? [worldId] : [];
+        }))];
+        return { ...(problem ? { ...inspection, configured: false, reason: problem, problem } : inspection), unavailableWorlds };
       });
       fiber.provide(contained, select);
     },

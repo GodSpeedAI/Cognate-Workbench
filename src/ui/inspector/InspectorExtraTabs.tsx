@@ -16,15 +16,15 @@ export function InspectorExtraTabs({
   invoke,
   fileRequest,
   onHighlight,
-  local,
+  writable,
   discuss,
 }: {
-  local?: boolean;
+  writable?: boolean;
   executionWorldId?: string | undefined;
   workspaceRoot?: string | undefined;
   discuss?: ((q: string) => void) | undefined;
   onHighlight?: ((selection: import("./FilesTab.tsx").FileSelection) => void) | undefined;
-  readonly fileRequest?: { workspaceId: string; path: string; resource?:import("@godspeedai/cognate-ui-astryx/composition").ViewerRequest["resource"]; passage?: import("@godspeedai/cognate-ui-astryx/composition").Passage | undefined };
+  readonly fileRequest?: import("./FilesTab.tsx").FileRequest;
   readonly workspaceId: string | undefined;
   readonly workspaceName?: string | undefined;
   readonly invoke?: Invoke;
@@ -35,7 +35,7 @@ export function InspectorExtraTabs({
   return (
     <>
       <FilesTab
-        local={!!local}
+        writable={!!writable}
         executionWorldId={executionWorldId}
         workspaceRoot={workspaceRoot}
         discuss={discuss}

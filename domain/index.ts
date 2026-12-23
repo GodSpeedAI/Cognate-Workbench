@@ -235,14 +235,16 @@ export function executionWorldBindings(domain: Domain): readonly CapabilityBindi
     { semanticId: domain.semanticId("WorldConnection"), capability: { id: "execution.world.probe", version: "1.0.0" } },
     { semanticId: domain.semanticId("WorldConnection"), capability: { id: "execution.world.check", version: "1.0.0" } },
     { semanticId: domain.semanticId("WorldConnection"), capability: { id: "execution.containment.inspect", version: "1.0.0" } },
+    { semanticId: domain.semanticId("WorldConnection"), capability: { id: "containment.measure", version: "1.0.0" } },
+    { semanticId: domain.semanticId("WorldConnection"), capability: { id: "containment.attest", version: "1.0.0" } },
   ];
 }
 
 export function bindExecutionWorlds(domain: Domain) {
   const contracts = bindCapabilities(domain.projection, executionWorldBindings(domain));
-  if (contracts.length !== 7) throw new Error(`domain: expected 7 bound contracts, got ${contracts.length}`);
-  const [family, connect, contained, disconnect, probe, check, containmentInspect] = contracts as [(typeof contracts)[number], (typeof contracts)[number], (typeof contracts)[number], (typeof contracts)[number], (typeof contracts)[number], (typeof contracts)[number], (typeof contracts)[number]];
-  return { family: family.semanticRef, connect: connect.semanticRef, contained: contained.semanticRef, disconnect: disconnect.semanticRef, probe: probe.semanticRef, check: check.semanticRef, containmentInspect: containmentInspect.semanticRef };
+  if (contracts.length !== 9) throw new Error(`domain: expected 9 bound contracts, got ${contracts.length}`);
+  const [family, connect, contained, disconnect, probe, check, containmentInspect, containmentMeasure, containmentAttest] = contracts as [(typeof contracts)[number], (typeof contracts)[number], (typeof contracts)[number], (typeof contracts)[number], (typeof contracts)[number], (typeof contracts)[number], (typeof contracts)[number], (typeof contracts)[number], (typeof contracts)[number]];
+  return { family: family.semanticRef, connect: connect.semanticRef, contained: contained.semanticRef, disconnect: disconnect.semanticRef, probe: probe.semanticRef, check: check.semanticRef, containmentInspect: containmentInspect.semanticRef, containmentMeasure: containmentMeasure.semanticRef, containmentAttest: containmentAttest.semanticRef };
 }
 
 /**
@@ -533,13 +535,26 @@ export function bindAmbiguousCapabilities(domain: Domain): Readonly<Record<strin
  *   selected execution world (J-WS-directory-discovery).
  * - `workspace.files.list` and `workspace.file.read` on `WorkspaceRecord` - read-only file
  *   browsing of a workspace for the inspector's Files tab (J-WS-files-browse).
+ * - `workspace.files.search` and `workspace.file.write|create|rename|delete|restore` on
+ *   `WorkspaceRecord` - a person finding and changing their own files (J-WS-files-find, -edit).
  */
 export const RED_JOURNEY_ANCHORS: Readonly<Record<string, string>> = {
   "session.create": "Session",
+  "steer.put": "SteeringInbox",
+  "steer.list": "SteeringInbox",
+  "steer.resend": "SteeringInbox",
+  "steer.withdraw": "SteeringInbox",
+  "steer.claim": "SteeringInbox",
   "session.task.bind": "Session",
   "workspace.directory.suggest": "ExecutionWorld",
   "workspace.files.list": "WorkspaceRecord",
   "workspace.file.read": "WorkspaceRecord",
+  "workspace.files.search": "WorkspaceRecord",
+  "workspace.file.write": "WorkspaceRecord",
+  "workspace.file.create": "WorkspaceRecord",
+  "workspace.file.rename": "WorkspaceRecord",
+  "workspace.file.delete": "WorkspaceRecord",
+  "workspace.file.restore": "WorkspaceRecord",
 };
 
 export function redJourneyBindings(domain: Domain): readonly CapabilityBinding[] {

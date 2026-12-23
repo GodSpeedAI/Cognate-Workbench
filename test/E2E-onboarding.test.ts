@@ -6,8 +6,9 @@ import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 import { chromium, type Page } from "playwright-core";
 import { bootAimock, bootApp, withTempHome } from "./helpers.ts";
+import { shotsDir } from "./support/shots.ts";
 
-const SHOTS = join(import.meta.dir, "..", ".agents/reports/ui-production-readiness/evidence/after/t2");
+const SHOTS = shotsDir(".agents/reports/ui-production-readiness/evidence/after/t2");
 const shot = async (page: Page, name: string) => {
   await mkdir(SHOTS, { recursive: true });
   await page.screenshot({ path: join(SHOTS, `${name}.png`) });

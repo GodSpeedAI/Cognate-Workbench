@@ -8,8 +8,9 @@ import { describe, expect, test } from "bun:test";
 import { chromium, type Page } from "playwright-core";
 import type { BindingRecord, TaskRecord, WorkflowInstanceRecord } from "../src/workbench/state.ts";
 import { LOCAL_OPERATOR, bootApp, bootAimock, createTask, fullContract, inv, seed, waitForRow, waitUntil, wbRows, withTempHome, allEvents } from "./wb-helpers.ts";
+import { shotsDir } from "./support/shots.ts";
 
-const SHOTS = join(import.meta.dir, "..", "screenshots", "workbench");
+const SHOTS = shotsDir("screenshots/workbench");
 const shot = (page: Page, name: string) => page.screenshot({ path: join(SHOTS, `${name}.png`) });
 const notice = (page: Page) => page.locator(".wb-cockpit-notice");
 const chip = (page: Page, label: string) => page.locator(".wb-contract-chips button").filter({ hasText: new RegExp(`^${label}`, "i") });
@@ -249,10 +250,9 @@ describe("E2E workbench cockpit", () => {
         await composer.fill("use the staging database instead");
         await composer.press("Control+Enter");
         await page.getByText(/steering · sent to the running agent/).waitFor();
-        // The steer is a durable write to the LIVE run's shared state (not queued behind it).
-        const steerEvent = await waitUntil("steer state write", async () =>
-          (await allEvents(app)).find((e) => e.eventType === "state.changed" && JSON.stringify(e.payload).includes("use the staging database instead")));
-        expect(JSON.stringify(steerEvent.payload)).toContain("/steer/-");
+        // The steer is a durable record waiting for the LIVE run (not queued behind it).
+        const steerEvent = await waitUntil("the steer's record", async () => (await allEvents(app)).find((e) => e.eventType === "workbench.steer.changed"));
+        expect(steerEvent.payload).toMatchObject({ state: "waiting" });
         // The run was NOT cancelled or restarted by steering: Stop is still offered and exactly one agent run exists.
         expect(await page.getByRole("button", { name: "Stop generating" }).count()).toBe(1);
         expect((await app.runtime.service.listRuns(LOCAL_OPERATOR, { agent: "agent.coding" })).length).toBe(1);

@@ -10,8 +10,9 @@ import { describe, expect, test } from "bun:test";
 import { chromium, type Page } from "playwright-core";
 import { bootApp, inv, waitUntil, withTempHome } from "./wb-helpers.ts";
 import { LOCAL_OPERATOR } from "../src/server.ts";
+import { shotsDir } from "./support/shots.ts";
 
-const SHOTS = join(import.meta.dir, "..", "screenshots", "red-journeys");
+const SHOTS = shotsDir("screenshots/red-journeys");
 const shot = (page: Page, name: string) => page.screenshot({ path: join(SHOTS, `${name}.png`) });
 
 async function startReady(home: string, repo: string) {

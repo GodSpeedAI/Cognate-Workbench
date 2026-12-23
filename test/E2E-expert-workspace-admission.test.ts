@@ -4,8 +4,9 @@ import { join } from "node:path";
 import { chromium } from "playwright-core";
 import type { ModelResponse } from "@godspeedai/cognate-capabilities";
 import { invoke, route, waitForState, withExpertApp, type FakeResponder } from "./expert-helpers.ts";
+import { shotsDir } from "./support/shots.ts";
 
-const SHOTS = join(import.meta.dir, "..", "screenshots", "concurrency");
+const SHOTS = shotsDir("screenshots/concurrency");
 
 function gatedResponder() {
   let releaseGate!: () => void;

@@ -148,7 +148,7 @@ export interface ExecutionWorldsOptions {
   readonly knownHostsPath?: string;
   readonly wslBin?: string;
   /** Host-owned configuration. It is never copied to durable world records or events. */
-  readonly containmentConfig?: ContainmentConfig;
+  readonly containmentConfig?: ContainmentConfig | undefined;
   /** Host capture for contained providers' showings (#215); never persisted or accepted from input. */
   readonly onShowing?: (showing: ContainmentShowing) => void;
   readonly semanticRefs?: { readonly connect?: SemanticRef; readonly disconnect?: SemanticRef; readonly probe?: SemanticRef; readonly check?: SemanticRef; readonly wslList?: SemanticRef };

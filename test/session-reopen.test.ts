@@ -65,6 +65,17 @@ describe("the agent for the next session", () => {
   test("never inherits a mode that skips approvals", () => {
     expect(lastAgentChoice(sessions, row("full") as never, "w", harness as never).permissionMode).toBe("ask");
   });
+  test("is the one this page just used while the server's lists are behind", () => {
+    const used = (permissionMode: string) => ({ sessionId: "now", choice: { harnessId: "opencode", permissionMode } }) as never;
+    const behind = [...sessions, { id: "now", workspaceId: "w", updatedAt: "2099", lastStatus: "draft" }];
+    expect(lastAgentChoice(behind, new Map(), "w", harness as never, used("ask")).harnessId).toBe("opencode");
+    expect(lastAgentChoice(behind, new Map(), "w", harness as never, used("full")).permissionMode).toBe("ask");
+    expect(lastAgentChoice(behind, new Map(), "w", [{ ...harness[0], installed: false }] as never, used("ask"))).toEqual({ harnessId: null });
+    // Once they show it, what they say counts again.
+    const shown = [...sessions, { id: "now", workspaceId: "w", updatedAt: "2099", lastStatus: "completed" }];
+    const changed = new Map([["now", { sessionId: "now", workspaceId: "w", harnessId: "opencode", model: "other", permissionMode: "ask" }]]);
+    expect(lastAgentChoice(shown, changed as never, "w", harness as never, used("ask")).model).toBe("other");
+  });
   test("falls back when the CLI is gone", () => {
     expect(lastAgentChoice(sessions, row("ask") as never, "w", [{ ...harness[0], installed: false }] as never)).toEqual({ harnessId: null });
   });
