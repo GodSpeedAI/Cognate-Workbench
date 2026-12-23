@@ -67,7 +67,7 @@ app needs the deltas.
 | Fact | Where |
 |---|---|
 | providerId, baseURL, protocol, model, configuredAt | `model-config` projection |
-| API key | `<home>/secrets.json`, key `model-provider:<providerId>` |
+| API key, with the address it was entered for | `<home>/secrets.json`, key `model-provider:<providerId>` |
 | The live component handle | in memory, `ProviderRegistry` |
 | The fact that a provider is configured | the durable `model.configured` event |
 

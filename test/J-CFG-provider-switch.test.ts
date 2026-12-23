@@ -129,10 +129,37 @@ describe("J-CFG-provider-switch", () => {
         await expect(generate(client, "hi")).rejects.toThrow();
         expect(fake.seen.at(-1)?.authorization).toBe("Bearer sk-second-KEY");
         const stored = JSON.parse(await readFile(join(home, "secrets.json"), "utf8").catch(() => "{}")) as Record<string, string>;
-        if (stored["model-provider:fake"] !== undefined) expect(stored["model-provider:fake"]).toBe("sk-second-KEY");
+        if (stored["model-provider:fake"] !== undefined) expect(stored["model-provider:fake"]).toBe(`wb-key-v1 ${new URL(base.baseURL).origin} sk-second-KEY`);
       } finally { await app.stop(); await fake.stop(); }
     });
   });
+
+  test("moving a provider to another address never takes the saved key along", async () => {
+    await withTempHome(async (home) => {
+      const first = fakeProvider({ acceptKey: "sk-first-KEY" });
+      const second = fakeProvider({ acceptKey: "sk-first-KEY" });
+      const { app, client } = await bootApp(home);
+      const at = (baseURL: string) => ({ providerId: "fake", baseURL, protocol: "openai-compatible" as const, model: "m" });
+      const keyOf = async () => (await listProviders(client)).find((p) => p.providerId === "fake")?.hasKey;
+      try {
+        await client.invoke("model.configure", { ...at(first.baseURL), apiKey: "sk-first-KEY" });
+        expect(await keyOf()).toBe(true);
+        // Said to need a key: refused, and the working provider stays as it was.
+        await expect(client.invoke("model.configure", { ...at(second.baseURL), auth: "bearer" })).rejects.toThrow(/Enter the key for/);
+        await generate(client, "hi");
+        // Moved with no sign in: the other server gets the request, and nothing of the key.
+        await client.invoke("model.configure", { ...at(second.baseURL), auth: "none" });
+        await generate(client, "hi").catch(() => undefined);
+        expect(second.seen.length).toBeGreaterThan(0);
+        expect(JSON.stringify(second.seen)).not.toContain("sk-first-KEY");
+        expect(await keyOf()).toBe(false);
+        // Back at its own address the key is still there.
+        await client.invoke("model.configure", at(first.baseURL));
+        await generate(client, "hi");
+        expect(first.seen.at(-1)?.authorization).toBe("Bearer sk-first-KEY");
+      } finally { await app.stop(); await first.stop(); await second.stop(); }
+    });
+  }, 60_000);
 
   test("a local server runs with no key: no Authorization header, on a route marked local or auth none", async () => {
     await withTempHome(async (home) => {

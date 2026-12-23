@@ -48,7 +48,7 @@ install implies — it never evaluates downloaded code.
 - [modelProvider.ts:streamingProviderComponent] performs network calls to the model provider (`provider.generate` / `provider.stream`) inside the kernel handler, and forwards `ctx.progress` deltas into the durable `run.invocation.progress` channel.
 - Billing path calls the RuntimeService: `service.getRun`, `service.events` (reads the run's recorded events), and the billing ledger via `reserveModelCall` / `settleModelCall` (durable reservation/settlement; from `src/experts/billing.ts`), plus `readSpendingCeilings` and `tokenizerForRoute`.
 - [providerRegistry.ts:ProviderRegistry.swap] and [providerRegistry.ts:ProviderRegistry.clear] mount/dispose kernel components (`kernel.mount`, `handle.waitFor("ACTIVE")`, `handle.dispose`).
-- [providerRegistry.ts:buildProvider] reads API keys lazily from the `SecretStore` (`secrets.get("model-provider:<providerId>")`) at call time.
+- [providerRegistry.ts:buildProvider] reads API keys lazily from the `SecretStore` (`secrets.get("model-provider:<providerId>")`) at call time, through [providerKey.ts:readProviderKey]: the key is stored with the address it was entered for and is only read for that address.
 - [pluginRegistry.ts:PluginRegistry] performs no durable side effects — catalog merge and activation verification are in-memory.
 
 ## Verification

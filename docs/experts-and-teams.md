@@ -41,7 +41,7 @@ are process-local by SDK contract — cross-process Team fairness is not claimed
 
 An Expert may inherit the current model route when an Assignment is created, select a saved provider route, or specify a provider ID, endpoint, protocol and model explicitly. Workbench retains safe provider configurations in `provider-routes`; the original `model-config/current` route continues serving ordinary coding sessions.
 
-Credentials remain in the existing restrictive-permission SecretStore, keyed by `model-provider:<providerId>`. Configure credentials through Settings. Expert definitions and run inputs contain configuration only. `expert.model.generate` authorizes the registered Assignment and uses the published provider adapters without swapping the global provider.
+Credentials remain in the existing restrictive-permission SecretStore, keyed by `model-provider:<providerId>`. A key is only sent to the address it was entered for. Configure credentials through Settings. Expert definitions and run inputs contain configuration only. `expert.model.generate` authorizes the registered Assignment and uses the published provider adapters without swapping the global provider.
 
 An Assignment freezes the applicable Expert tools, Team ceiling, membership permissions and human-authorized access mode. Delegation cannot widen that authority. Specialists do not receive the general subagent tool or Team-delegation authority. Existing read-before-edit, approval, protected-evidence and risk checks remain in the coding engine.
 

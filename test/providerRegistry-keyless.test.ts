@@ -2,6 +2,7 @@
 // adapters (global fetch stubbed because the adapters resolve `fetch` when they are built).
 import { afterEach, describe, expect, test } from "bun:test";
 import { buildProvider, isKeylessRoute, type ModelConfig } from "../src/components/providerRegistry.ts";
+import { bindSavedKeys, boundKey, readProviderKey } from "../src/components/providerKey.ts";
 import type { SecretStore } from "../src/secrets.ts";
 
 const realFetch = globalThis.fetch;
@@ -46,7 +47,7 @@ describe("J-CFG-model-provider keyless routes", () => {
     });
 
     test(`${protocol}: a stored key on a local route is still sent`, async () => {
-      const r = await wire(local(protocol), store({ "model-provider:loc": "sk-local" }));
+      const r = await wire(local(protocol), store({ "model-provider:loc": boundKey("http://127.0.0.1:9999", "sk-local") }));
       const header = protocol === "anthropic-messages" ? r.headers.get("x-api-key") : r.headers.get("authorization");
       expect(header).toBe(protocol === "anthropic-messages" ? "sk-local" : "Bearer sk-local");
     });
@@ -64,10 +65,31 @@ describe("J-CFG-model-provider keyless routes", () => {
     });
   }
 
+  for (const protocol of ["openai-compatible", "openai-responses", "anthropic-messages"] as const) {
+    test(`${protocol}: a saved key is not sent to another address, whatever the route says about signing in`, async () => {
+      for (const auth of [undefined, "bearer"] as const) {
+        const r = await wire({ ...local(protocol), baseURL: "http://localhost:9999/v1", ...(auth ? { auth } : {}) }, store({ "model-provider:loc": boundKey("http://127.0.0.1:9999/v1", "sk-local") }));
+        expect(JSON.stringify([...r.headers])).not.toContain("sk-local");
+      }
+    });
+  }
+
+  test("a key saved before addresses were stored goes to its saved provider only, and to none that uses no key", async () => {
+    const secrets = store({ "model-provider:old": "sk-old", "model-provider:open": "sk-open", "model-provider:gone": "sk-gone" });
+    expect(await readProviderKey(secrets, { providerId: "old", baseURL: "https://a.invalid/v1" })).toBe("");
+    const saved = [{ providerId: "old", baseURL: "https://a.invalid/v1" }, { providerId: "open", baseURL: "https://b.invalid", auth: "none" }];
+    await bindSavedKeys(secrets, saved);
+    await bindSavedKeys(secrets, [{ providerId: "old", baseURL: "https://moved.invalid" }]);
+    expect(await readProviderKey(secrets, { providerId: "old", baseURL: "https://a.invalid/v2" })).toBe("sk-old");
+    expect(await readProviderKey(secrets, { providerId: "old", baseURL: "https://moved.invalid" })).toBe("");
+    expect(await readProviderKey(secrets, saved[1]!)).toBe("");
+    expect(await readProviderKey(secrets, { providerId: "gone", baseURL: "https://a.invalid" })).toBe("");
+  });
+
   test("Azure OpenAI: api-key header, api-version query, no Authorization", async () => {
     const r = await wire(
       { providerId: "az", baseURL: "https://res.openai.azure.com/openai/deployments/gpt4", protocol: "openai-completions", model: "gpt4", auth: "api-key", apiVersion: "2024-10-21" },
-      store({ "model-provider:az": "azure-key" }),
+      store({ "model-provider:az": boundKey("https://res.openai.azure.com", "azure-key") }),
     );
     expect(r.url).toBe("https://res.openai.azure.com/openai/deployments/gpt4/chat/completions?api-version=2024-10-21");
     expect(r.headers.get("api-key")).toBe("azure-key");

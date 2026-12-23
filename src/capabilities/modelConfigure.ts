@@ -13,6 +13,8 @@ import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import type { ModelAuthKind, ModelConfig, ModelWireProtocol, ProviderRegistry } from "../components/providerRegistry.ts";
 import type { SecretStore } from "../secrets.ts";
+import { addressOf, boundKey, keyIsForAnotherAddress, providerKeyName } from "../components/providerKey.ts";
+import { isKeylessRoute } from "../components/providerRegistry.ts";
 import { recordProviderFact } from "./providerSwitch.ts";
 import { requireOperator } from "../workbench/operatorGuard.ts";
 import { AGENT_CONFIG } from "../agents/agentConfig.ts";
@@ -73,12 +75,16 @@ export function modelConfigureComponent(options: {
           ...(input.auth === "api-key" ? { apiVersion: input.apiVersion!.trim() } : {}),
           ...(typeof input.displayName === "string" && input.displayName.trim() ? { displayName: input.displayName.trim().slice(0, 120) } : {}),
         };
-        const secretName = `model-provider:${input.providerId}`;
+        const secretName = providerKeyName(input.providerId);
         const typed = typeof input.apiKey === "string" && input.apiKey.trim().length > 0;
         // Never clear: a blank key leaves whatever is stored. A previous value is remembered so a
         // failed hot-swap can restore it (the new key must not survive a configure that failed).
         const previousKey = typed ? await options.secrets.get(secretName) : undefined;
-        if (typed) await options.secrets.put(secretName, input.apiKey!);
+        if (typed) await options.secrets.put(secretName, boundKey(input.baseURL, input.apiKey!));
+        else if (!isKeylessRoute(config)) {
+          const other = await keyIsForAnotherAddress(options.secrets, config);
+          if (other) throw new Error(`model.configure: the saved API key was entered for ${other}. Enter the key for ${addressOf(input.baseURL) ?? input.baseURL}.`);
+        }
         try {
           await options.registry.swap(config, options.secrets);
         } catch (error) {

@@ -135,7 +135,7 @@ import { previewComponent } from "./capabilities/preview.ts";
 import { PreviewService } from "./preview/service.ts";
 import { sessionRenameComponent } from "./capabilities/sessionRename.ts";
 import { providerManageComponent } from "./capabilities/providerManage.ts";
-import { providerSwitchComponent } from "./capabilities/providerSwitch.ts";
+import { providerSwitchComponent, readStoredRoutes } from "./capabilities/providerSwitch.ts";
 import { configPathComponent } from "./capabilities/configPath.ts";
 import { configFileComponent } from "./capabilities/configFile.ts";
 import { pluginInstallComponent } from "./capabilities/pluginInstall.ts";
@@ -148,6 +148,7 @@ import { CUTOVER_EVENT, PAUSED_EVENT, createWorkspaceFence, writerEventEstablish
 import { workbenchComponent, WORKBENCH_CAPABILITY_IDS } from "./capabilities/workbench.ts";
 import { workbenchProjection } from "./projections/workbench.ts";
 import { ProviderRegistry } from "./components/providerRegistry.ts";
+import { bindSavedKeys } from "./components/providerKey.ts";
 import { modelConfigProjection } from "./projections/modelConfig.ts";
 import { cognitiveProjection } from "./projections/cognitive.ts";
 import { workspacesProjection } from "./projections/workspaces.ts";
@@ -2043,6 +2044,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   // itself durable state, only the fact `model.configured` is (via `model-config`) — a run resumed
   // after a restart (e.g. one paused on an open approval continuation) needs a live provider before
   // it can call `model.generate` again.
+  await bindSavedKeys(secrets, await readStoredRoutes(runtime.service, LOCAL_OPERATOR));
   const modelConfigRows = ((await runtime.service.readProjection(LOCAL_OPERATOR, { name: "model-config" }))).rows;
   const currentModelConfig = modelConfigRows.find((r) => r.key === "current")?.value as
     | { readonly providerId: string; readonly baseURL: string; readonly protocol: "openai-compatible"; readonly model: string; readonly prices?: { inputUsdPerMillion: number; outputUsdPerMillion: number }; readonly auth?: "bearer" | "none" | "api-key"; readonly apiVersion?: string; readonly displayName?: string }

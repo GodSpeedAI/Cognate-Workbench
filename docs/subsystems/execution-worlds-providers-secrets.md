@@ -121,7 +121,7 @@ resumed from an open approval continuation after a restart would have no provide
 
 | Fact | Location |
 |---|---|
-| API key | `<home>/secrets.json`, key `model-provider:<providerId>` |
+| API key, with the address it was entered for | `<home>/secrets.json`, key `model-provider:<providerId>` |
 | Provider id, base URL, protocol, model, timestamp | the `model-config` projection |
 | Never in the event log | the `model.configured` payload contains no secret — the capability comment says so explicitly |
 

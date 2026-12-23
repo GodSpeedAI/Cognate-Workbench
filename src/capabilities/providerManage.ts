@@ -16,6 +16,7 @@ import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { isKeylessRoute, type ModelAuthKind, type ModelWireProtocol, type ProviderRegistry } from "../components/providerRegistry.ts";
 import type { SecretStore } from "../secrets.ts";
+import { providerKeyName, readProviderKey } from "../components/providerKey.ts";
 import { catalogRequest, requestModelList, storedKeyTarget } from "../modelCatalog.ts";
 import { readStoredRoutes, recordProviderFact } from "./providerSwitch.ts";
 
@@ -35,7 +36,6 @@ export interface ModelCatalogInput {
   readonly providerId?: string;
 }
 
-const SECRET_KEY = "model-provider:";
 
 export function providerManageComponent(options: {
   readonly registry: ProviderRegistry;
@@ -64,7 +64,7 @@ export function providerManageComponent(options: {
         }
         // Secret first: a throw here leaves the configuration intact and the key still present, so
         // the operator can simply retry. The reverse order cannot be undone from the UI.
-        await options.secrets.delete(`${SECRET_KEY}${input.providerId}`);
+        await options.secrets.delete(providerKeyName(input.providerId));
         // Dismount the live provider only when it is the one being deleted, so no later generate call
         // can resolve to a deleted route; another stored provider's deletion leaves the active one.
         if (isActive) await options.registry.clear(`provider.delete: ${input.providerId}`);
@@ -86,7 +86,7 @@ export function providerManageComponent(options: {
             : options.registry.current;
           // A route that can run keyless (local server, auth none) needs no saved key to be listed.
           const target = storedKeyTarget(saved, { baseURL: input.baseURL, protocol: input.protocol });
-          if (target.ok && saved) key = (await options.secrets.get(`${SECRET_KEY}${saved.providerId}`)) ?? "";
+          if (target.ok && saved) key = await readProviderKey(options.secrets, saved);
           else if (!isKeylessRoute({ auth: input.auth, baseURL: input.baseURL })) return { ok: false as const, reason: target.ok ? "No provider is saved yet. Enter an API key to fetch models." : target.reason, models: [] as readonly string[] };
         }
         const outcome = await requestModelList(plan, input.auth === "none" ? "" : key);

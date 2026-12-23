@@ -6,6 +6,7 @@ import { anthropicCompatible } from "@godspeedai/cognate-provider-anthropic-comp
 import type { CredentialSource } from "@godspeedai/cognate-provider-auth";
 import { streamingProviderComponent, type ModelGenerateBilling } from "./modelProvider.ts";
 import type { SecretStore } from "../secrets.ts";
+import { readProviderKey } from "./providerKey.ts";
 
 /** Legacy openai-compatible remains accepted for persisted configurations. */
 export type ModelWireProtocol = "openai-compatible" | "openai-completions" | "openai-responses" | "anthropic-messages";
@@ -61,7 +62,7 @@ export function azureFetch(apiVersion: string, key: () => Promise<string>, inner
 }
 
 export function buildProvider(config: ModelConfig, secrets: SecretStore): ModelProvider {
-  const stored = async () => (await secrets.get("model-provider:" + config.providerId)) ?? "";
+  const stored = () => readProviderKey(secrets, config);
   const baseURL = config.baseURL.trim().replace(/\/+$/, "");
   const keyless = isKeylessRoute(config);
   if (config.auth === "api-key" && config.protocol !== "openai-compatible" && config.protocol !== "openai-completions") {

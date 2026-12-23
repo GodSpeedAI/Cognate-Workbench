@@ -13,10 +13,10 @@ import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { isKeylessRoute, type ModelAuthKind, type ModelConfig, type ModelWireProtocol, type ProviderRegistry } from "../components/providerRegistry.ts";
 import type { SecretStore } from "../secrets.ts";
+import { readProviderKey } from "../components/providerKey.ts";
 import { AGENT_CONFIG } from "../agents/agentConfig.ts";
 import { catalogRequest, requestModelList, storedKeyTarget } from "../modelCatalog.ts";
 
-export const PROVIDER_SECRET_PREFIX = "model-provider:";
 
 /** Row of `provider.list`. `baseURL` carries no credentials (the app refuses URLs with userinfo). */
 export interface StoredProviderRow {
@@ -98,10 +98,6 @@ export async function readStoredRoutes(service: RuntimeService, caller: Caller):
     .map((r) => r.value as unknown as ModelConfig);
 }
 
-async function hasStoredKey(secrets: SecretStore, providerId: string): Promise<boolean> {
-  return ((await secrets.get(`${PROVIDER_SECRET_PREFIX}${providerId}`)) ?? "").length > 0;
-}
-
 export function providerSwitchComponent(options: {
   readonly registry: ProviderRegistry;
   readonly secrets: SecretStore;
@@ -129,7 +125,7 @@ export function providerSwitchComponent(options: {
             protocol: r.protocol,
             baseURL: r.baseURL,
             model: r.model,
-            hasKey: await hasStoredKey(options.secrets, r.providerId),
+            hasKey: (await readProviderKey(options.secrets, r)).length > 0,
             isCurrent: r.providerId === currentId,
             keyless: isKeylessRoute(r),
             ...(r.auth ? { auth: r.auth } : {}),
@@ -147,8 +143,8 @@ export function providerSwitchComponent(options: {
         const routes = await readStoredRoutes(options.getService(), options.systemCaller);
         const stored = routes.find((r) => r.providerId === input.providerId);
         if (!stored) throw new Error(`provider.activate: ${input.providerId} is not a stored provider`);
-        if (!isKeylessRoute(stored) && !(await hasStoredKey(options.secrets, stored.providerId))) {
-          throw new Error(`provider.activate: no API key is stored for ${stored.providerId}; save it with its key first`);
+        if (!isKeylessRoute(stored) && !(await readProviderKey(options.secrets, stored))) {
+          throw new Error(`provider.activate: no API key is stored for ${stored.providerId} at ${stored.baseURL}; save it with its key first`);
         }
         const config: ModelConfig = { ...stored, model: input.model?.trim() || stored.model };
         await options.registry.swap(config, options.secrets);
@@ -182,7 +178,7 @@ export function providerSwitchComponent(options: {
           // The stored key goes only to the stored base URL; a draft pointing elsewhere must type its own.
           const target = storedKeyTarget(stored, { baseURL, protocol });
           if (!target.ok) return fail(target.reason);
-          key = (await options.secrets.get(`${PROVIDER_SECRET_PREFIX}${stored.providerId}`)) ?? "";
+          key = await readProviderKey(options.secrets, stored);
         }
         if (!key && auth !== "none" && !isKeylessRoute({ auth, baseURL })) return fail("No API key is stored for this provider. Enter one to test the connection.");
         const outcome = await requestModelList(plan, auth === "none" ? "" : key);
