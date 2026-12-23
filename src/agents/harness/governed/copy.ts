@@ -15,9 +15,12 @@ export const HEAVY_DIRECTORIES = new Set(["node_modules", "target", ".venv", "ve
 export interface CopyLimits { readonly files: number; readonly bytes: number; readonly readOnlyMounts: number; readonly scanned: number; readonly masks: number }
 export const COPY_LIMITS: CopyLimits = { files: 100_000, bytes: 4 * 1024 ** 3, readOnlyMounts: 64, scanned: 300_000, masks: 500 };
 
+/** As git sees a file: content and whether its owner may run it. A link is the bytes of its target. */
 export type Entry =
-  | { readonly type: "file"; readonly mode: number; readonly sha: string; readonly size: number }
-  | { readonly type: "link"; readonly target: string };
+  | { readonly type: "file"; readonly executable: boolean; readonly sha: string; readonly size: number }
+  | { readonly type: "link"; readonly bytes: string };
+
+export const runnable = (mode: number): boolean => (mode & 0o100) !== 0;
 
 /** An entry plus what proves neither side changed since it was copied (ctime cannot be set by a process). */
 export type Tracked = Entry & { readonly source: string; readonly copy: string };
@@ -301,13 +304,13 @@ export async function syncCopy(rootPath: string, copyPath: string, previous: Sna
       if (there) to.unlink(name);
       copied++;
       if (info.isSymbolicLink()) {
-        const target = from.readlink(name);
-        to.symlink(target, name);
-        snapshot[path] = { type: "link", target, source: stamp(info), copy: stamp(to.lstat(name)!) };
+        const bytes = from.linkBytes(name);
+        to.symlink(Buffer.from(bytes, "base64"), name);
+        snapshot[path] = { type: "link", bytes, source: stamp(info), copy: stamp(to.lstat(name)!) };
       } else {
         const mode = Number(info.mode) & 0o777;
         const { sha, size } = await hashAt(from, name, slice, { dir: to, as: name, mode });
-        snapshot[path] = { type: "file", mode, sha, size, source: stamp(info), copy: stamp(to.lstat(name)!) };
+        snapshot[path] = { type: "file", executable: runnable(mode), sha, size, source: stamp(info), copy: stamp(to.lstat(name)!) };
       }
     }
     // The mount points must exist before the sandbox starts.
@@ -325,7 +328,7 @@ export function snapshotDigest(snapshot: Snapshot): string {
   const hash = createHash("sha256");
   for (const rel of Object.keys(snapshot).sort()) {
     const e = snapshot[rel]!;
-    hash.update(e.type === "file" ? `${rel}\0f\0${e.mode}\0${e.sha}\n` : `${rel}\0l\0${e.target}\n`);
+    hash.update(e.type === "file" ? `${rel}\0f\0${e.executable ? "x" : "-"}\0${e.sha}\n` : `${rel}\0l\0${e.bytes}\n`);
   }
   return `sha256:${hash.digest("hex")}`;
 }

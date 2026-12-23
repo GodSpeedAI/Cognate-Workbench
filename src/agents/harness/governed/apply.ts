@@ -8,7 +8,7 @@ import { appendFileSync, closeSync, fchmodSync, writeSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { keptAt, placeExclusive, removeIfEmpty, systemIo, type MoveIo } from "../../../capabilities/fileMoves.ts";
 import { Dir, Slice, segments } from "./beneath.ts";
-import { digestFile, hashAt, type Entry } from "./copy.ts";
+import { digestFile, hashAt, runnable, type Entry } from "./copy.ts";
 import { RECOVERY_IN_TREE } from "./names.ts";
 import { linkRefusal, newLinks, pathRefusal, PatchRefused, sameEntry, type Change, type Patch } from "./patch.ts";
 import { contentAt, deleteIfSame, foldersOf, heldFiles, IGNORE_ALL, pruneRecovery, readLog, type Line } from "./recovery.ts";
@@ -42,10 +42,10 @@ async function current(root: Dir, path: string, slice: Slice): Promise<Entry | n
 async function entryAt(parent: Dir, name: string, slice: Slice): Promise<Entry | null | "other"> {
   const info = parent.lstat(name);
   if (!info) return null;
-  if (info.isSymbolicLink()) return { type: "link", target: parent.readlink(name) };
+  if (info.isSymbolicLink()) return { type: "link", bytes: parent.linkBytes(name) };
   if (!info.isFile()) return "other";
   const { sha, size, mode } = await hashAt(parent, name, slice);
-  return { type: "file", mode, sha, size };
+  return { type: "file", executable: runnable(mode), sha, size };
 }
 
 const equals = (now: Entry | null | "other", expected: Entry | null): boolean =>
@@ -166,7 +166,7 @@ async function putBack(store: string, i: number, kept: Kept, parent: Dir, name: 
 
 /** Write the decided content into a recovery folder's staging directory and move it to `name`, which must
  *  be free. False when it is taken; what was staged is removed again. */
-async function publish(store: string, patch: Patch, i: number, parent: Dir, parts: readonly string[], name: string, after: FileEntry, blobs: Dir, slice: Slice, io: MoveIo, written: () => void | Promise<void>): Promise<boolean> {
+async function publish(store: string, patch: Patch, i: number, parent: Dir, parts: readonly string[], name: string, after: FileEntry, mode: number | undefined, blobs: Dir, slice: Slice, io: MoveIo, written: () => void | Promise<void>): Promise<boolean> {
   for (const candidate of candidates(store, patch, parts)) {
     const dir = open(candidate, [STAGING]);
     if (!dir) continue;
@@ -178,7 +178,7 @@ async function publish(store: string, patch: Patch, i: number, parent: Dir, part
     try {
       // Recorded first: a crash leaves it where the person can see and remove it.
       log(store, { i, leftover: path, was, folder: candidate.folder });
-      await write(dir, staged, after, blobs, slice);
+      await write(dir, staged, after, mode, blobs, slice);
       await written();
       try {
         await placeExclusive(dir.at(staged), parent.at(name), io, async (held) => log(store, { i, leftover: join(dirname(path), basename(held)), was, folder: candidate.folder }));
@@ -196,14 +196,23 @@ async function publish(store: string, patch: Patch, i: number, parent: Dir, part
 const STAGING = ".wb-new-staging";
 type FileEntry = Extract<Entry, { type: "file" }>;
 
-async function write(dir: Dir, name: string, after: FileEntry, blobs: Dir, slice: Slice): Promise<void> {
+/** The permissions for new content of a file that has `own`: the person's, but for whether it can be run
+ *  when the change set says so. New content never takes over a set-user-id or set-group-id bit. */
+function modeFor(own: number, before: FileEntry, after: FileEntry): number {
+  const mode = before.sha === after.sha ? own : own & ~0o6000;
+  if (before.executable === after.executable) return mode;
+  return after.executable ? mode | 0o100 | ((mode & 0o444) >> 2) : mode & ~0o111;
+}
+
+/** Without `mode` the file is new: it gets what any new file gets here, which the umask narrows. */
+async function write(dir: Dir, name: string, after: FileEntry, mode: number | undefined, blobs: Dir, slice: Slice): Promise<void> {
   const from = blobs.openFile(after.sha);
   try {
-    const to = dir.createFile(name, after.mode);
+    const to = dir.createFile(name, mode === undefined ? (after.executable ? 0o777 : 0o666) : 0o600);
     try {
       const read = await digestFile(from, slice, to);
       if (read.sha !== after.sha) throw new PatchRefused("The stored content no longer matches its digest.");
-      fchmodSync(to, after.mode);
+      if (mode !== undefined) fchmodSync(to, mode);
     } finally { closeSync(to); }
   } finally { closeSync(from); }
 }
@@ -275,7 +284,9 @@ export async function applyPatch(dir: string, patch: Patch, onStep?: (step: Appl
           // An emptied directory may still be where a file goes now; one that is not empty stays.
           if (!before && parent.lstat(name)?.isDirectory()) await removeIfEmpty(parent.at(name));
           // Someone made this file while we worked: theirs stays, the original stays in recovery.
-          if (!await publish(dir, patch, i, parent, parts, name, after as FileEntry, blobs, slice, io, () => onStep?.("staged", change.path))) return stop(original?.path);
+          const own = before?.type === "file" ? Number(original!.dir.lstat(original!.name)!.mode) & 0o7777 : undefined;
+          const mode = own === undefined ? undefined : modeFor(own, before as FileEntry, after as FileEntry);
+          if (!await publish(dir, patch, i, parent, parts, name, after as FileEntry, mode, blobs, slice, io, () => onStep?.("staged", change.path))) return stop(original?.path);
           await onStep?.("placed", change.path);
         }
         if (!stillAt(root, parts, parent)) {

@@ -178,9 +178,9 @@ export class Dir {
   createFile(name: string, mode: number): number {
     return openSync(this.at(name), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, mode);
   }
-  readlink(name: string): string { return readlinkSync(this.at(name)); }
-  readlinkBytes(name: string): Buffer { return readlinkSync(this.at(name), { encoding: "buffer" }); }
-  symlink(target: string, name: string): void { symlinkSync(target, this.at(name)); }
+  /** A link's target exactly, in base64: two that read the same as text need not be the same. */
+  linkBytes(name: string): string { return readlinkSync(this.at(name), { encoding: "buffer" }).toString("base64"); }
+  symlink(target: string | Buffer, name: string): void { symlinkSync(target, this.at(name)); }
   mkdir(name: string, mode?: number): void { mkdirSync(this.at(name), mode); }
   unlink(name: string): void { unlinkSync(this.at(name)); }
   rmdir(name: string): void { rmdirSync(this.at(name)); }

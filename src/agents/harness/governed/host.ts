@@ -10,7 +10,7 @@ import { applyPatch, conflicts, reconcile, recover } from "./apply.ts";
 import { Dir, segments } from "./beneath.ts";
 import { runJob } from "./jobsClient.ts";
 import { prepareHarnessLaunch, type HarnessLimits, type PreparedLaunch } from "./launch.ts";
-import { loadPatch, PatchRefused, readJournal, writeJournal, type Patch, type PatchLimits } from "./patch.ts";
+import { executableNote, loadPatch, PatchRefused, readJournal, writeJournal, type Patch, type PatchLimits } from "./patch.ts";
 import { serveRelay, type RelayBilling, type RelayLimits, type RelayRoute } from "./relay.ts";
 import { SandboxProcess } from "./sandbox.ts";
 
@@ -68,7 +68,7 @@ const real = (path: string): string => { try { return realpathSync(path); } catc
 const readJson = <T>(path: string): T | undefined => { try { return JSON.parse(readFileSync(path, "utf8")) as T; } catch { return undefined; } };
 
 /** What the agent has to know about its copy; sent ahead of every message. */
-export const STANDING_NOTE = "[Workbench: you are working on a copy of the workspace. Workbench does not apply symbolic links. Do not create one or change where one points, or none of your changes can be applied; ask the person to create it instead.]";
+export const STANDING_NOTE = "[Workbench: you are working on a copy of the workspace. Workbench does not apply symbolic links: if your change set creates one or changes where one points, none of it is applied, so ask the person to create it instead. Of file permissions, only whether a file is executable is applied.]";
 
 export class GovernedHarness {
   /** One sandbox or apply at a time per session: they share the copy. */
@@ -278,7 +278,7 @@ export class GovernedHarness {
   }
 
   /** The session's latest change set, for the person deciding it. */
-  latest(sessionId: string): { readonly patchId: string; readonly state: string; readonly detail?: string; readonly files: readonly { path: string; op: string; binary: boolean; diff?: string }[] } | undefined {
+  latest(sessionId: string): { readonly patchId: string; readonly state: string; readonly detail?: string; readonly files: readonly { path: string; op: string; binary: boolean; note?: string; diff?: string }[] } | undefined {
     const dir = this.sessionDir(sessionId);
     const last = readJson<{ patchId: string }>(join(dir, "last.json"));
     if (!last || !UUID.test(last.patchId)) return undefined;
@@ -286,6 +286,6 @@ export class GovernedHarness {
     const patch = loadPatch(patchDir);
     const diffs = readJson<Record<string, string>>(join(patchDir, "diffs.json")) ?? {};
     const journal = readJournal(patchDir);
-    return { patchId: patch.id, state: journal.state, ...(journal.detail ? { detail: journal.detail } : {}), files: patch.changes.map((c) => ({ path: c.path, op: c.op, binary: c.binary, ...(diffs[c.path] ? { diff: diffs[c.path]! } : {}) })) };
+    return { patchId: patch.id, state: journal.state, ...(journal.detail ? { detail: journal.detail } : {}), files: patch.changes.map((c) => ({ path: c.path, op: c.op, binary: c.binary, ...(executableNote(c) ? { note: executableNote(c)! } : {}), ...(diffs[c.path] ? { diff: diffs[c.path]! } : {}) })) };
   }
 }

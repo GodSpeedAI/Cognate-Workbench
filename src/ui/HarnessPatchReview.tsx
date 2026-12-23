@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import { useCognate } from "@godspeedai/cognate-react";
 
-interface FileChange { readonly path: string; readonly op: "create" | "modify" | "delete"; readonly binary: boolean; readonly diff?: string }
+interface FileChange { readonly path: string; readonly op: "create" | "modify" | "delete"; readonly binary: boolean; readonly note?: string; readonly diff?: string }
 
 const OPERATION = { create: "New", modify: "Changed", delete: "Deleted" } as const;
 
@@ -19,12 +19,16 @@ export function HarnessPatchReview({ sessionId }: { readonly sessionId: string }
   }, [client, sessionId]);
   if (error) return <p role="alert">The changes could not be loaded: {error}</p>;
   if (!files) return <p role="status">Loading the changes…</p>;
+  return <ChangedFiles files={files} />;
+}
+
+export function ChangedFiles({ files }: { readonly files: readonly FileChange[] }) {
   return (
     <ul className="patch-files" aria-label="Changed files">
       {files.map((file) => (
         <li key={file.path}>
           <details open={files.length <= 5}>
-            <summary><span className="patch-op">{OPERATION[file.op]}</span> <code>{file.path}</code></summary>
+            <summary><span className="patch-op">{OPERATION[file.op]}</span> <code>{file.path}</code>{file.note && <strong> {file.note}</strong>}</summary>
             {file.diff ? (
               <pre className="approval-subject" tabIndex={0} aria-label={`Changes to ${file.path}`}>
                 {file.diff.split("\n").map((line, i) => <span key={i} className={line.startsWith("+") ? "diff-add" : line.startsWith("-") ? "diff-del" : undefined}>{`${line}\n`}</span>)}

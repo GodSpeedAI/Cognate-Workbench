@@ -41,6 +41,8 @@ export interface PatchFile {
   readonly path: string;
   readonly op: "create" | "modify" | "delete";
   readonly binary: boolean;
+  /** Said beside the file: it becomes, or stops being, executable. */
+  readonly note?: string;
   readonly diff?: string;
 }
 

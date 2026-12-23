@@ -43,9 +43,10 @@ export async function settlePatch(ctx: RunContext, turn: { readonly sessionId: s
   if (result.outcome === "applied" || (result.outcome === "interrupted" && result.state === "applied")) {
     for (const { id, file } of rows) {
       const lines = file.diff ? diffOnly(file.diff) : [];
-      await ctx.emit("tool.call.completed", { sessionId, toolCallId: id, tool: "edit", result: { file_path: file.path, replacements: 1, diffLines: lines, additions: lines.filter((l) => l.startsWith("+")).length, deletions: lines.filter((l) => l.startsWith("-")).length, summary: file.op === "delete" ? "deleted" : file.binary ? "binary file" : file.op === "create" ? "created" : "changed" } } as unknown as Json);
+      await ctx.emit("tool.call.completed", { sessionId, toolCallId: id, tool: "edit", result: { file_path: file.path, replacements: 1, diffLines: lines, additions: lines.filter((l) => l.startsWith("+")).length, deletions: lines.filter((l) => l.startsWith("-")).length, summary: [file.op === "delete" ? "deleted" : file.binary ? "binary file" : file.op === "create" ? "created" : "changed", file.note].filter(Boolean).join(", ") } } as unknown as Json);
     }
-    return `\n\nApplied ${patch.total} change${patch.total === 1 ? "" : "s"} to your files.${earlier(result)}${leftOut}`;
+    const modes = patch.files.flatMap((f) => f.note ? [`\`${f.path}\` ${f.note}`] : []);
+    return `\n\nApplied ${patch.total} change${patch.total === 1 ? "" : "s"} to your files.${modes.length ? ` ${modes.slice(0, 10).join("; ")}.` : ""}${earlier(result)}${leftOut}`;
   }
   const text = result.outcome === "conflict"
     ? `${result.applied ? "Only partly applied" : "Not applied"}: ${result.detail ?? "your files changed since the agent saw them"}. Nothing was overwritten.`

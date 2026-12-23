@@ -8,7 +8,7 @@ import { canonicalJson } from "../../../capabilities/containedLaunch.ts";
 import { simpleDiff, type HarnessEvent } from "../types.ts";
 import { Dir, Slice, segments, TooMany, walk } from "./beneath.ts";
 import { RECOVERY_IN_TREE } from "./names.ts";
-import { git, HEAVY_DIRECTORIES, hashAt, readAt, snapshotDigest, stamp, type Entry, type Snapshot } from "./copy.ts";
+import { git, HEAVY_DIRECTORIES, hashAt, readAt, runnable, snapshotDigest, stamp, type Entry, type Snapshot } from "./copy.ts";
 
 export interface PatchLimits { readonly scanned: number; readonly changes: number; readonly fileBytes: number; readonly totalBytes: number; readonly diffBytes: number }
 export const PATCH_LIMITS: PatchLimits = { scanned: 200_000, changes: 2_000, fileBytes: 10 * 1024 * 1024, totalBytes: 50 * 1024 * 1024, diffBytes: 256 * 1024 };
@@ -54,12 +54,22 @@ export function pathRefusal(path: string): string | undefined {
   return undefined;
 }
 
+/** A link's target as text, for showing it. Never for comparing. */
+const linkText = (bytes: string): string => Buffer.from(bytes, "base64").toString("utf8");
+
+/** What a change does to whether a file can be run, said in words; nothing when it does not change that. */
+export function executableNote(change: Pick<Change, "before" | "after">): string | undefined {
+  if (change.after?.type !== "file") return undefined;
+  const was = change.before?.type === "file" && change.before.executable;
+  return was === change.after.executable ? undefined : change.after.executable ? "becomes executable" : "no longer executable";
+}
+
 export interface NewLink { readonly path: string; readonly target: string; readonly created: boolean }
 
 /** The links a change set would create or point elsewhere. Where a link leads depends on everything it
  *  passes through, now and later, so none is published: a set that has one is refused as a whole. */
 export const newLinks = (changes: readonly Change[]): NewLink[] =>
-  changes.flatMap((c) => c.after?.type === "link" ? [{ path: c.path, target: c.after.target, created: c.before?.type !== "link" }] : []);
+  changes.flatMap((c) => c.after?.type === "link" ? [{ path: c.path, target: linkText(c.after.bytes), created: c.before?.type !== "link" }] : []);
 
 export function linkRefusal(agent: string, links: readonly NewLink[]): string {
   const wanted = links.slice(0, 10).map((l) => l.created ? `create the link \`${l.path} -> ${l.target}\`` : `change the link \`${l.path}\` to \`${l.path} -> ${l.target}\``);
@@ -131,7 +141,7 @@ export async function computePatch(input: ComputeInput): Promise<{ patch: Patch;
         const known = snapshot[path];
         if (known && known.copy === stamp(info)) return;
         let after: Entry;
-        if (info.isSymbolicLink()) after = { type: "link", target: parent.readlink(name) };
+        if (info.isSymbolicLink()) after = { type: "link", bytes: parent.linkBytes(name) };
         else if (!info.isFile()) return void leftOut.push({ path, reason: "not a regular file or link" });
         else {
           if (info.size > limits.fileBytes) return void leftOut.push({ path, reason: `larger than ${limits.fileBytes} bytes` });
@@ -140,7 +150,7 @@ export async function computePatch(input: ComputeInput): Promise<{ patch: Patch;
           let read: { sha: string; size: number; mode: number };
           try { read = await hashAt(parent, name, slice); }
           catch (error) { input.signal?.throwIfAborted(); void error; return void leftOut.push({ path, reason: "not readable" }); }
-          after = { type: "file", mode: Number(info.mode) & 0o777, sha: read.sha, size: read.size };
+          after = { type: "file", executable: runnable(Number(info.mode)), sha: read.sha, size: read.size };
         }
         if (known && sameEntry(known, after)) return;
         found.push({ path, after });
@@ -175,7 +185,7 @@ export async function computePatch(input: ComputeInput): Promise<{ patch: Patch;
     const entryOf = (path: string): Entry | null => {
       const known = snapshot[path];
       if (!known) return null;
-      return known.type === "file" ? { type: "file", mode: known.mode, sha: known.sha, size: known.size } : { type: "link", target: known.target };
+      return known.type === "file" ? { type: "file", executable: known.executable, sha: known.sha, size: known.size } : { type: "link", bytes: known.bytes };
     };
     try {
       for (const { path, after } of found) {
@@ -200,7 +210,7 @@ export async function computePatch(input: ComputeInput): Promise<{ patch: Patch;
             binary = looksBinary(fd);
             if (!binary) describe(path, baseText(path, before), after.size > 200_000 ? " ".repeat(200_001) : readFileSync(fd, "utf8"));
           } finally { closeSync(fd); }
-        } else describe(path, before?.type === "link" ? before.target : "", after.target);
+        } else describe(path, before?.type === "link" ? linkText(before.bytes) : "", linkText(after.bytes));
         changes.push({ path, op: before ? "modify" : "create", before, after, binary });
       }
     } finally { blobs.close(); }
@@ -231,7 +241,7 @@ export async function computePatch(input: ComputeInput): Promise<{ patch: Patch;
 }
 
 export const sameEntry = (a: Entry, b: Entry): boolean =>
-  a.type === "link" ? b.type === "link" && a.target === b.target : b.type === "file" && a.sha === b.sha && a.mode === b.mode;
+  a.type === "link" ? b.type === "link" && a.bytes === b.bytes : b.type === "file" && a.sha === b.sha && a.executable === b.executable;
 
 /** Write a file of the patch store so that it is either the old or the new one after a crash. */
 export function writeDurably(path: string, value: unknown): void {
@@ -259,7 +269,7 @@ export function patchEvent(patch: Patch, diffs: ReadonlyMap<string, string>): Ha
   return {
     kind: "patch", total: patch.changes.length, patchId: patch.id, patchDigest: patch.patchDigest, baseDigest: patch.baseDigest,
     // The event is recorded, so it carries what a person reads, not every byte.
-    files: patch.changes.slice(0, 200).map((c) => ({ path: c.path, op: c.op, binary: c.binary, ...(diffs.has(c.path) ? { diff: diffs.get(c.path)!.slice(0, 20_000) } : {}) })),
+    files: patch.changes.slice(0, 200).map((c) => ({ path: c.path, op: c.op, binary: c.binary, ...(executableNote(c) ? { note: executableNote(c)! } : {}), ...(diffs.has(c.path) ? { diff: diffs.get(c.path)!.slice(0, 20_000) } : {}) })),
     leftOut: patch.leftOut,
     ...(newLinks(patch.changes).length ? { links: newLinks(patch.changes) } : {}),
   };

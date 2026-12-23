@@ -2,10 +2,13 @@
 // apply, a drive without hard links, a removal that was interrupted, and the code itself.
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, readlinkSync, symlinkSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, readlinkSync, statSync, symlinkSync } from "node:fs";
 import { link, mkdir, readdir, readFile, readlink, rename, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { ChangedFiles } from "../src/ui/HarnessPatchReview.tsx";
 import { systemIo, type MoveIo } from "../src/capabilities/fileMoves.ts";
 import { applyPatch, recover } from "../src/agents/harness/governed/apply.ts";
 import { Dir, Slice, TooMany, walk } from "../src/agents/harness/governed/beneath.ts";
@@ -333,6 +336,71 @@ describe("a change set that makes or retargets a link", () => {
       expect(readlinkSync(kept, { encoding: "buffer" })).toEqual(bytes(0xfe));
     } finally { await box.done(); }
   });
+});
+
+describe("of permissions, only whether a file is executable is changed", () => {
+  const mode = (path: string): number => statSync(path).mode & 0o7777;
+  const shown = (change: { patch: Parameters<typeof patchEvent>[0] }) => (patchEvent(change.patch, new Map()) as unknown as { files: { path: string; note?: string }[] }).files;
+
+  test("other permission changes beside an edit are not applied", async () => {
+    const box = await sandbox({ "secret": "base\n" });
+    try {
+      chmodSync(join(box.root, "secret"), 0o600);
+      const change = await box.propose(async (copy) => { await writeFile(join(copy, "secret"), "agent\n"); chmodSync(join(copy, "secret"), 0o644); });
+      expect(shown(change)[0]?.note).toBeUndefined();
+      expect(await change.apply()).toMatchObject({ outcome: "applied" });
+      expect([read(join(box.root, "secret")), mode(join(box.root, "secret"))]).toEqual(["agent\n", 0o600]);
+    } finally { await box.done(); }
+  });
+
+  for (const [from, to, note, kept] of [[0o600, 0o755, "becomes executable", 0o700], [0o750, 0o644, "no longer executable", 0o640]] as const) {
+    test(`a change of nothing else is said in words: ${note}`, async () => {
+      const box = await sandbox({ "tool": "#!/bin/sh\n" });
+      try {
+        chmodSync(join(box.root, "tool"), from);
+        const change = await box.propose(async (copy) => { chmodSync(join(copy, "tool"), to); });
+        expect(shown(change)).toMatchObject([{ path: "tool", note }]);
+        expect(renderToStaticMarkup(createElement(ChangedFiles, { files: shown(change) as never }))).toContain(note);
+        expect(await change.apply()).toMatchObject({ outcome: "applied" });
+        expect(mode(join(box.root, "tool"))).toBe(kept);
+      } finally { await box.done(); }
+    });
+  }
+
+  test("a new file gets the default mode, and new content takes over no set-user-id bit", async () => {
+    const box = await sandbox({ "suid": "base\n" });
+    try {
+      chmodSync(join(box.root, "suid"), 0o4755);
+      const change = await box.propose(async (copy) => {
+        await writeFile(join(copy, "plain"), "p");
+        chmodSync(join(copy, "plain"), 0o666);
+        await writeFile(join(copy, "tool"), "t");
+        chmodSync(join(copy, "tool"), 0o7777);
+        await writeFile(join(copy, "suid"), "agent\n");
+      });
+      expect(await change.apply()).toMatchObject({ outcome: "applied" });
+      const mask = process.umask();
+      expect(["plain", "tool", "suid"].map((f) => mode(join(box.root, f)))).toEqual([0o666 & ~mask, 0o777 & ~mask, 0o755]);
+    } finally { await box.done(); }
+  });
+});
+
+describe("a person's link retargeted only in bytes that are not text", () => {
+  for (const op of ["deleted", "made a file"] as const) {
+    test(`stays when the agent ${op} it`, async () => {
+      const box = await sandbox({ "keep": "1" });
+      try {
+        const link = join(box.root, "odd");
+        symlinkSync(Buffer.from([0x74, 0xff]), link);
+        const change = await box.propose(async (copy) => { await unlink(join(copy, "odd")); if (op === "made a file") await writeFile(join(copy, "odd"), "agent"); });
+        await unlink(link);
+        symlinkSync(Buffer.from([0x74, 0xfe]), link);
+        expect(await change.apply()).toMatchObject({ outcome: "conflict" });
+        expect((await applyPatch(change.dir, change.patch)).applied).toEqual([]);
+        expect(readlinkSync(link, { encoding: "buffer" })).toEqual(Buffer.from([0x74, 0xfe]));
+      } finally { await box.done(); }
+    });
+  }
 });
 
 describe("recovery after a stop removes nothing it did not publish", () => {
