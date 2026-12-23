@@ -1,14 +1,18 @@
 // Compatible completion bridge for Cognate: its run_completion condition is stored but
 // not automatically resolved. Follow committed events, repair on boot, and resolve native waits.
 // Cognate's own durable run outbox remains the executor. This is not a second work scheduler.
-import type { RuntimeService } from "@godspeedai/cognate-runtime-api";
+import { ServiceError, type RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { stopAssignmentRun } from "./stopRun.ts";
 import { RLM_AGENT_ID } from "@godspeedai/cognate-runtime-api";
 import { EXPERT_AGENT, EXPERTS_THREAD, isUnfinished, type Assignment, type ExpertState, type Handoff, type RlmChildOutcome } from "./types.ts";
 import { ExpertsService } from "./service.ts";
 
+/** Whether a failure is about the Assignment's own record. A service that refused or did not answer (the authority among
+ *  them) says nothing about it, and the next pass tries again. */
+const aboutTheRecord=(error:unknown):boolean=>error instanceof ServiceError
+  ? error.code==="invalid_argument" || error.code==="not_found"
+  : !(error instanceof Error && error.message.startsWith("Experts are busy"));
 /** The answers that mean "this start is not admitted", as opposed to a service that could not answer. */
-const NO_ANSWER:ReadonlySet<string>=new Set(["unavailable","deadline_exceeded","cancelled","aborted","resource_exhausted"]);
 const REFUSED_START:ReadonlySet<string>=new Set(["failed_precondition","permission_denied","invalid_argument","not_found"]);
 
 export class ExpertCompletionBridge {
@@ -30,8 +34,7 @@ export class ExpertCompletionBridge {
       catch(error){
         const reason=error instanceof Error ? error.message:String(error);
         console.error("[experts] assignment could not be advanced",a.id,reason);
-        // A store or service that did not answer says nothing about this Assignment: it is left for the next pass.
-        if(NO_ANSWER.has((error as {code?:string}).code ?? "") || reason.startsWith("Experts are busy"))continue;
+        if(!aboutTheRecord(error))continue;
         await this.failAssignment(a,reason).catch(failure=>console.error("[experts] the failure could not be recorded",a.id,failure instanceof Error ? failure.message:failure));
       }
     }

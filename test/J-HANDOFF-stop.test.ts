@@ -2,6 +2,7 @@
 // the run's own record.
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { LOCAL_OPERATOR } from "../src/server.ts";
+import { ServiceError } from "@godspeedai/cognate-runtime-api";
 import { ExpertsService } from "../src/experts/service.ts";
 import { ExpertCompletionBridge } from "../src/experts/bridge.ts";
 import { mutateExperts } from "../src/experts/state.ts";
@@ -254,6 +255,26 @@ describe("what was admitted is complete, and one bad step stops nothing else", (
       for (const run of await runsOf(app)) if (run.runId !== good.runId) expect(["cancelled", "failed", "completed"]).toContain(run.status);
       await invoke(app, "team.cancel", { assignmentId: "assign:c:t", attempt: 1, requestId: "stop" });
     });
+  }, 90_000);
+
+  test("an authority that does not answer fails no step", async () => {
+    const real = (ExpertCompletionBridge.prototype as any).advance;
+    let thrown = false;
+    const flaky = spyOn(ExpertCompletionBridge.prototype as any, "advance").mockImplementation(async function (this: unknown, ...args: unknown[]) {
+      if (!thrown) { thrown = true; throw new ServiceError("permission_denied", "sea-forge unreachable: Failed to connect"); }
+      return real.apply(this, args);
+    });
+    try {
+      await withExpertApp(hang, async (app) => {
+        await configureDefaultRoutes(app);
+        await converse(app, STEP, "Add the report.");
+        await until("the bridge met the refusal", () => thrown);
+        await app.restart();
+        const a = await waitForAssignment(app, STEP, (now) => now.status !== "queued");
+        expect({ status: a.status, handoff: a.handoff }).toEqual({ status: "running", handoff: null });
+        await stop(app, "stop");
+      });
+    } finally { flaky.mockRestore(); }
   }, 90_000);
 
   test("another product's retry must say what the person was shown; Workbench's own page may leave it out", async () => {
