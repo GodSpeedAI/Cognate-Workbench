@@ -191,7 +191,7 @@ export class HarnessSessionHost {
     let notice: string | undefined;
     let turn: TurnConfig = { entry, cwd: input.cwd, message: input.message, mode: input.mode, ...(input.model ? { model: input.model } : {}), ...(input.resumeId ? { resumeId: input.resumeId } : {}), ...(input.instructions ? { instructions: input.instructions } : {}) };
     if (input.governed) {
-      if (!this.governed) throw new Error("This Workbench cannot run a governed agent.");
+      if (!this.governed) throw new Error("This Workbench cannot run a governed agent yet. Set up the sandbox in Settings, then restart Workbench.");
       const sandbox = await this.governed.start({ runId: input.runId, ...input.governed, root: input.cwd, cli: launch.path, message: input.message, signal });
       proc = sandbox.proc;
       finish = sandbox.finish;

@@ -1396,9 +1396,10 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   // the shared browser, dev-server previews); see SURFACES_CAPABILITY_ANCHORS in domain/index.ts.
   const surfaceRefs = bindSurfaceCapabilities(domain);
   const harnessDetector = new HarnessDetector({ modelLists: join(home, "cli-models.json"), ...options.harnessHost, execute: !externalAuthority });
-  // Governed agent CLIs: sandboxed, on a private copy. Needs the operator's bubblewrap pin.
-  const governedHarness = externalAuthority && containmentConfig
-    ? governedHarnessFor({ authority: externalAuthority, containment: containmentConfig, home, protected: [home, join(dirname(home), "secrets")], getService: () => getService(), systemCaller: SYSTEM_CALLER, secrets, ...(options.governedHarness ? { limits: options.governedHarness } : {}) })
+  // Governed agent CLIs: sandboxed, on a private copy. Needs the operator's bubblewrap pin, as it was when the server started.
+  const governedPin = externalAuthority ? containment.current() : undefined;
+  const governedHarness = externalAuthority && governedPin
+    ? governedHarnessFor({ authority: externalAuthority, containment: governedPin, home, protected: [home, join(dirname(home), "secrets"), ...containment.configPaths], getService: () => getService(), systemCaller: SYSTEM_CALLER, secrets, ...(options.governedHarness ? { limits: options.governedHarness } : {}) })
     : undefined;
   const harnessHost = new HarnessSessionHost(harnessDetector, governedHarness);
 
