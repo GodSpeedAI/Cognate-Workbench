@@ -52,5 +52,7 @@ wait "$SERVER" || true
 "$BIN" doctor > "$WORK/doctor-after.txt" 2>&1 || true
 grep -q "database mode .*$MODE" "$WORK/doctor-after.txt" || { echo "FAIL: doctor lost the database mode after shutdown"; exit 1; }
 if kill -0 "$SERVER" 2>/dev/null; then echo "FAIL: the server still runs after SIGTERM"; exit 1; fi
-if grep -q "database instance  *running," "$WORK/doctor-after.txt"; then echo "FAIL: the bundled database still runs after a clean shutdown"; exit 1; fi
+if [ "$MODE" = 'bundled pg0' ]; then
+  grep -q "database instance  *stopped," "$WORK/doctor-after.txt" || { echo "FAIL: doctor does not say that the bundled database stopped"; exit 1; }
+fi
 echo "PASS: installed executable serves the UI and stops on SIGTERM ($MODE)"
