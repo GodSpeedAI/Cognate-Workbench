@@ -17,7 +17,7 @@ import { ExpertsTeamsPanel } from "./experts/ExpertsTeamsPanel.tsx";
 import { captureSnapshot, resolveAttention, withReferent, type FocusRef } from "../workbench/focus.ts";
 import { renderMarkdown } from "./markdown.ts";
 import { AmbiguousStepCard } from "./AmbiguousStepCard.tsx";
-import { GovernanceApprovalCard, governanceApprovalOf } from "./GovernanceApprovalCard.tsx";
+import { GovernanceApprovalCard, governanceApprovalOf, heldCalls } from "./GovernanceApprovalCard.tsx";
 import { GovernancePane } from "./GovernancePane.tsx";
 import { interruptedCapability, isModelGeneration } from "../capabilities/ambiguousStep.ts";
 import { CognitiveFrame } from "./CognitiveFrame.tsx";
@@ -2547,8 +2547,8 @@ export function WhyDetailPanel({
 
 // Text belongs to the session across the three composer placements. Subscribe only the
 // composer, so typing does not redraw the shell. With a name, a reload brings it back.
-function composerText(name?: string): Draft & { readonly subscribe: (notify: () => void) => () => void } {
-  let value = name ? unsent.box(name) : "";
+function composerText(name?: string, restore = true): Draft & { readonly subscribe: (notify: () => void) => () => void } {
+  let value = name && restore ? unsent.box(name) : "";
   const listeners = new Set<() => void>();
   return {
     get: () => value,
@@ -4531,7 +4531,7 @@ function AppShell() {
   // hero-composer choice into the session send() creates). The `sessions` projection folds each
   // run's mode back from durable events, so a reload restores the last-used value.
   const [accessModeOverrides, setAccessModeOverrides] = useState<Record<string, PermissionMode>>({});
-  const pages = usePages((workspace) => composerText(`page:${workspace}`), currentWorkspaceId ?? "");
+  const pages = usePages((workspace, first) => composerText(`page:${workspace}`, first), currentWorkspaceId ?? "");
   // Both belong to the page they were chosen on, like its draft: a page left behind keeps its own.
   const [chosenOn, setChosenOn] = useState<Readonly<Record<string, { readonly mode?: PermissionMode | undefined; readonly taskId?: string | undefined }>>>({});
   const chosenOnRef = useRef(chosenOn);
@@ -6940,10 +6940,12 @@ function AppShell() {
               <GovernanceApprovalCard
                 approvalId={governanceApproval.approvalId}
                 capability={governanceApproval.capability}
+                calls={heldCalls(toolEntries, governanceApproval.capability)}
                 sessionId={activeSessionId}
                 busy={governanceBusy}
                 error={governanceError}
                 onDecide={(resolution) => void decideGovernance(resolution)}
+                onStop={() => void stop().catch((e: unknown) => setGovernanceError(`The turn was not stopped: ${capabilityErrorMessage(e)}`))}
               />
             ) : ambiguousContinuation ? (
               <AmbiguousStepCard

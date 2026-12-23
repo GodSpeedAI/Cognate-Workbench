@@ -8,6 +8,7 @@ import { FileTooLargeError, readFileBounded } from "../boundedRead.ts";
 import { MAX_READ_FILE_BYTES } from "../capabilities/tools.ts";
 import { readTextUpTo } from "../capabilities/agentPorts.ts";
 import type { CodingEnvironment } from "./codingPrompt.ts";
+import { SANDBOX_KIND, SANDBOX_ROOT } from "../workbench/gitSandbox.ts";
 import { folderInstructions, instructionFile, nestedInstructions, type InstructionFile, type ReadInside } from "./projectInstructions.ts";
 
 export interface CodingWorkspace {
@@ -106,7 +107,7 @@ export function createCodingHost(options: {
           // No git, or no commands here: the prompt simply says nothing about status.
         }
       }
-      return { platform, date, ...(branch ? { branch } : {}), ...(status === undefined ? {} : { status }), effectsRefused };
+      return { platform, date, ...(branch ? { branch } : {}), ...(status === undefined ? {} : { status }), effectsRefused, ...(provider.kind === SANDBOX_KIND ? { mountedAt: SANDBOX_ROOT } : {}) };
     },
     async instructions(workspace) {
       const files: InstructionFile[] = [];

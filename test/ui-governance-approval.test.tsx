@@ -2,11 +2,24 @@
 // and the sidebar label. Mirrors test/ui-ambiguous-step.test.tsx.
 import { describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import { GovernanceApprovalCard, governanceApprovalOf } from "../src/ui/GovernanceApprovalCard.tsx";
+import { GovernanceApprovalCard, governanceApprovalOf, heldCalls } from "../src/ui/GovernanceApprovalCard.tsx";
 import { SessionRowButton } from "../src/ui/App.tsx";
 import type { SessionRow } from "../src/sidebarView.ts";
 
 describe("GovernanceApprovalCard", () => {
+  test("shows exactly what would run, and does not guess between calls", () => {
+    const call = (toolCallId: string, tool: string, args: Record<string, unknown>, status: "running" | "success" = "running") => ({ toolCallId, tool, args, status });
+    const card = (entries: ReturnType<typeof call>[], capability: string) =>
+      renderToStaticMarkup(<GovernanceApprovalCard approvalId="a" capability={capability} calls={heldCalls(entries, capability)} busy={false} onDecide={() => {}} />);
+    const bash = card([call("1", "bash", { command: "ls old" }, "success"), call("2", "read", { file_path: "r.ts" }), call("3", "bash", { command: "rm -rf build", cwd: "/w" })], "tool.bash");
+    expect(bash).toContain("rm -rf build");
+    expect(bash).toContain("in /w");
+    expect(bash).not.toContain("ls old");
+    expect(bash).not.toContain("r.ts");
+    expect(card([call("1", "edit", { file_path: "a.ts", old_string: "one", new_string: "two" })], "tool.edit")).toMatch(/a\.ts.*-one.*\+two/s);
+    expect(card([call("1", "bash", { command: "first" }), call("2", "bash", { command: "second" })], "tool.bash")).toMatch(/not known which.*first.*second/s);
+    expect(card([], "tool.bash")).toContain("What the action will do is not known here");
+  });
   test("says the action has not run, names the external authority and the approval, and offers both decisions", () => {
     const html = renderToStaticMarkup(<GovernanceApprovalCard approvalId="apr-op-1" capability="tool.edit" busy={false} onDecide={() => {}} />);
     expect(html).toContain("Action awaiting approval");
