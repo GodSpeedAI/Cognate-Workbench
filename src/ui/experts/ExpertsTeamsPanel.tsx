@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { useCognate, useContinuations, useProjection } from "@godspeedai/cognate-react";
+import { HandoffOriginBanner } from "../handoffs/Handoffs.tsx";
 import type { ModelConfig } from "../../components/providerRegistry.ts";
 import { SharedSurface } from "../SharedSurface.tsx";
 import { type Assignment, type Conversation, type Expert, type ExpertMemory, type ExpertState, type ExpertTool, type Team } from "../../experts/types.ts";
@@ -35,7 +36,7 @@ function assignmentLabel(status: Assignment["status"]): string {
   }
 }
 
-export function ExpertsTeamsPanel({ workspaceId, onOpenSettings }: { readonly workspaceId: string | undefined; readonly onClose?: () => void; readonly onOpenNavigation?: () => void; readonly onOpenSettings: () => void }) {
+export function ExpertsTeamsPanel({ workspaceId, onOpenSettings, openConversationId, onConversationOpened }: { readonly openConversationId?: string | undefined; readonly onConversationOpened?: () => void; readonly workspaceId: string | undefined; readonly onClose?: () => void; readonly onOpenNavigation?: () => void; readonly onOpenSettings: () => void }) {
   const client = useCognate();
   const rows = useProjection("experts");
   const configRows = useProjection("model-config");
@@ -62,10 +63,22 @@ export function ExpertsTeamsPanel({ workspaceId, onOpenSettings }: { readonly wo
   const [privateRead, setPrivateRead] = useState<{ conversation: Conversation; messages: NonNullable<ExpertState["messages"][string]>[]; assignments: Assignment[] }>();
   const [messagePage, setMessagePage] = useState<{ conversationId?:string; messages: NonNullable<ExpertState["messages"][string]>[]; nextCursor?: string }>({ messages: [] });
   const [messageBusy, setMessageBusy] = useState(false);
-  const [message, setMessage] = useState("");
+  // Unsent words belong to the conversation they were typed in, never to whichever is shown next.
+  const [drafts, setDrafts] = useState<Readonly<Record<string, string>>>({});
   const [notice, setNotice] = useState<{ readonly kind: "status" | "error"; readonly text: string }>();
   const [busy, setBusy] = useState(false);
   const [showSchedules,setShowSchedules]=useState(false);
+
+  // A conversation asked for from outside the panel: a step handed over, opened by its link or from the list.
+  const asked = openConversationId ? state?.conversations[openConversationId] : undefined;
+  useEffect(() => {
+    if (!asked) return;
+    setConversationScope(asked.teamId ? "team" : "solo");
+    if (asked.teamId) { setSelectedTeamId(asked.teamId); setDetailMode("team"); }
+    else if (asked.expertId) { setSelectedExpertId(asked.expertId); setDetailMode("expert"); }
+    setConversationId(asked.id);
+    onConversationOpened?.();
+  }, [asked?.id]);
 
   const experts = useMemo(() => Object.values(state?.experts ?? {}).sort((a, b) => a.name.localeCompare(b.name)), [state]);
   const teams = useMemo(() => Object.values(state?.teams ?? {}).sort((a, b) => a.name.localeCompare(b.name)), [state]);
@@ -79,6 +92,9 @@ export function ExpertsTeamsPanel({ workspaceId, onOpenSettings }: { readonly wo
   const projectedConversation = conversationId ? state?.conversations[conversationId] : undefined;
   const privateConversation = privateRead?.conversation.id === conversationId ? privateRead : undefined;
   const conversation = privateConversation?.conversation ?? projectedConversation;
+  const draftKey = conversationId ?? `new:${conversationScope ?? ""}:${conversationScope === "team" ? selectedTeamId : selectedExpertId}`;
+  const message = drafts[draftKey] ?? "";
+  const setMessage = (next: string | ((current: string) => string)) => setDrafts((current) => ({ ...current, [draftKey]: typeof next === "function" ? next(current[draftKey] ?? "") : next }));
   const messages = messagePage.conversationId===conversationId ? messagePage.messages:[];
   const projectedAssignments = useMemo(() => Object.values(state?.assignments ?? {})
     .filter((item) => conversation ? item.conversationId === conversation.id : false)
@@ -353,13 +369,22 @@ export function ExpertsTeamsPanel({ workspaceId, onOpenSettings }: { readonly wo
             ) : <p className="experts-empty">Choose a Team or Expert to inspect its membership and work.</p>}
 
             {conversationScope && (
-              <ConversationPane scope={conversationScope} conversation={selectedConversation} history={visibleHistory} historyBusy={historyBusy} historyCursor={visibleHistoryCursor} onLoadMoreHistory={() => void refreshHistory(conversationScope, expert?.id, team?.id, visibleHistoryCursor)} onSelectConversation={(id) => { setConversationId(id); setPrivateRead(undefined); }} messages={messages} messageCursor={messagePage.conversationId===conversationId ? messagePage.nextCursor:undefined} messageBusy={messageBusy} onLoadOlderMessages={() => void loadOlderMessages()} assignments={assignments} experts={state?.experts ?? {}} specialists={team?.members.filter((member) => member.role === "specialist") ?? []} value={message} busy={busy} workspaceAvailable={Boolean(selectedConversation?.workspaceId ?? workspaceId)} activeWorkspaceId={workspaceId} onChange={setMessage} onMention={(id) => { const person = state?.experts[id]; if (person) setMessage((current) => `${current}${current && !/\s$/.test(current) ? " " : ""}@${person.name} `); }} onSubmit={startConversation} onLiveInbox={(assignmentId, text) => run(() => invoke("team.inbox.send", { assignmentId, text }), "Live update queued for the recipient's next model decision.")} onCancelInbox={(messageId) => void run(() => invoke("team.inbox.cancel", { messageId }), "Pending live update cancelled.")} onCancel={(id) => void run(() => invoke("team.cancel", { assignmentId: id }), "Cancellation requested.")} onRetry={(id) => void run(() => invoke("team.retry", { assignmentId: id }), "Retry queued.")} onReview={(assignmentId, verdict, rationale, evidence) => void run(() => invoke("team.review", { assignmentId, verdict, rationale, evidence }), "Human review recorded.")} onSettle={(assignmentId, decision, rationale) => void run(() => invoke("team.settle", { assignmentId, decision, rationale }), decision === "accepted" ? "Human acceptance recorded." : "Revision requested.")} onResolveEffect={(assignmentId, toolCallId, outcome, reason) => void run(() => invoke("expert.effect.resolve", { assignmentId, toolCallId, outcome, reason }), "Effect reconciliation recorded by the operator.")} />
+              <ConversationPane scope={conversationScope} conversation={selectedConversation} history={visibleHistory} historyBusy={historyBusy} historyCursor={visibleHistoryCursor} onLoadMoreHistory={() => void refreshHistory(conversationScope, expert?.id, team?.id, visibleHistoryCursor)} onSelectConversation={(id) => { setConversationId(id); setPrivateRead(undefined); }} messages={messages} messageCursor={messagePage.conversationId===conversationId ? messagePage.nextCursor:undefined} messageBusy={messageBusy} onLoadOlderMessages={() => void loadOlderMessages()} assignments={assignments} experts={state?.experts ?? {}} specialists={team?.members.filter((member) => member.role === "specialist") ?? []} value={message} busy={busy} workspaceAvailable={Boolean(selectedConversation?.workspaceId ?? workspaceId)} activeWorkspaceId={workspaceId} onChange={setMessage} onMention={(id) => { const person = state?.experts[id]; if (person) setMessage((current) => `${current}${current && !/\s$/.test(current) ? " " : ""}@${person.name} `); }} onSubmit={startConversation} onLiveInbox={(assignmentId, text) => run(() => invoke("team.inbox.send", { assignmentId, text }), "Live update queued for the recipient's next model decision.")} onCancelInbox={(messageId) => void run(() => invoke("team.inbox.cancel", { messageId }), "Pending live update cancelled.")} onCancel={(id, attempt) => run(() => invoke("team.cancel", { assignmentId: id, attempt }), "Cancellation requested.")} onRetry={(id, attempt) => void run(() => invoke("team.retry", { assignmentId: id, attempt, surface: "workbench" }), "Retry queued.")} onReview={(assignmentId, verdict, rationale, evidence) => void run(() => invoke("team.review", { assignmentId, verdict, rationale, evidence }), "Human review recorded.")} onSettle={(assignmentId, decision, rationale) => void run(() => invoke("team.settle", { assignmentId, decision, rationale }), decision === "accepted" ? "Human acceptance recorded." : "Revision requested.")} onResolveEffect={(assignmentId, toolCallId, outcome, reason) => void run(() => invoke("expert.effect.resolve", { assignmentId, toolCallId, outcome, reason }), "Effect reconciliation recorded by the operator.")} />
             )}
           </div>
         </div>
       )}
     </section>
   );
+}
+
+/** The open conversation is listed by its title even when the loaded history does not reach it, never by its id. */
+export function historyOptions(open: { readonly id: string; readonly title: string } | undefined, history: readonly { readonly id: string; readonly title: string; readonly messageCount: number }[]): { value: string; label: string }[] {
+  return [
+    { value: "", label: "New conversation" },
+    ...(open && !history.some((item) => item.id === open.id) ? [{ value: open.id, label: open.title }] : []),
+    ...history.map((item) => ({ value: item.id, label: `${item.title} · ${item.messageCount} messages` })),
+  ];
 }
 
 function ConversationPane({ scope, conversation, history, historyBusy, historyCursor, onLoadMoreHistory, onSelectConversation, messages, messageCursor, messageBusy, onLoadOlderMessages, assignments, experts, specialists, value, busy, workspaceAvailable, activeWorkspaceId, onChange, onMention, onSubmit, onLiveInbox, onCancelInbox, onCancel, onRetry, onReview, onSettle, onResolveEffect }: {
@@ -386,8 +411,8 @@ function ConversationPane({ scope, conversation, history, historyBusy, historyCu
   readonly onSubmit: (event: FormEvent) => void;
   readonly onLiveInbox: (assignmentId: string, text: string) => Promise<boolean>;
   readonly onCancelInbox: (messageId: string) => void;
-  readonly onCancel: (id: string) => void;
-  readonly onRetry: (id: string) => void;
+  readonly onCancel: (id: string, attempt: number) => Promise<boolean>;
+  readonly onRetry: (id: string, attempt: number) => void;
   readonly onReview: (id: string, verdict: "revision" | "accept" | "escalate", rationale: string, evidence: string[]) => void;
   readonly onSettle: (id: string, decision: "accepted" | "revision", rationale: string) => void;
   readonly onResolveEffect: (assignmentId: string, toolCallId: string, outcome: "succeeded" | "failed", reason: string) => void;
@@ -399,10 +424,19 @@ function ConversationPane({ scope, conversation, history, historyBusy, historyCu
     while (root.parentId && assignmentsById.has(root.parentId)) root = assignmentsById.get(root.parentId)!;
     return root.id === assignment.id ? undefined : root;
   };
+  // A Stop shows at the click: the run is told first, and the answer and the saved record can be seconds behind.
+  const [stops, setStops] = useState<ReadonlySet<string>>(new Set());
+  const stop = (id: string, attempt: number) => {
+    const key = `${id}:${attempt}`;
+    setStops((now) => new Set(now).add(key));
+    void onCancel(id, attempt).then((ok) => { if (!ok) setStops((now) => { const next = new Set(now); next.delete(key); return next; }); });
+  };
+  const isStopping = (a: Assignment) => stops.has(`${a.id}:${a.attempt}`) && ["queued", "running", "waiting"].includes(a.status);
   return <section className="experts-conversation" aria-labelledby="experts-conversation-heading">
     <div className="experts-section-head"><div><p className="experts-eyebrow">{scope === "solo" ? "Solo Expert" : scope === "private-team" ? "Private Expert-in-Team" : "Team conversation"}</p><h2 id="experts-conversation-heading">{conversation?.title ?? "New conversation"}</h2><p>{conversation ? `Conversation ${conversation.id}` : "Your first message starts a durable, scoped conversation."}</p></div></div>
     {conversation && activeWorkspaceId !== conversation.workspaceId && <p className="experts-muted">Continuing in the original workspace ({conversation.workspaceId}).</p>}
-    <label className="experts-history">Conversation history <MenuSelect ariaLabel="Conversation history" value={conversation?.id ?? ""} disabled={historyBusy} variant="field" placement="down" options={[{ value: "", label: "New conversation" }, ...history.map((item) => ({ value: item.id, label: `${item.title} · ${item.messageCount} messages` }))]} onPick={(id) => onSelectConversation(id || undefined)} /></label>
+    <HandoffOriginBanner origin={assignments.find((item) => item.execution.origin)?.execution.origin} />
+    <label className="experts-history">Conversation history <MenuSelect ariaLabel="Conversation history" value={conversation?.id ?? ""} disabled={historyBusy} variant="field" placement="down" options={historyOptions(conversation, history)} onPick={(id) => onSelectConversation(id || undefined)} /></label>
     {historyCursor && <button type="button" className="global-panel-btn" disabled={historyBusy} onClick={onLoadMoreHistory}>Load more conversations</button>}
     {messageCursor && <button type="button" className="global-panel-btn" disabled={messageBusy} onClick={onLoadOlderMessages}>Load older messages</button>}
     {messageBusy && <p role="status" className="experts-muted">Loading conversation history…</p>}
@@ -410,7 +444,7 @@ function ConversationPane({ scope, conversation, history, historyBusy, historyCu
       {messages.map((item) => <li key={item.id}><strong>{item.sender.kind === "human" ? "You" : experts[item.sender.id]?.name ?? item.sender.id}</strong><span className="experts-status">Message{item.sequence === undefined ? "" : ` #${item.sequence}`} · {item.inboxStatus ?? item.delivery}</span><p>{item.text}</p>{scope === "team" && item.sender.kind === "human" && ["queued","pending"].includes(item.inboxStatus ?? item.delivery) && <button type="button" className="global-panel-btn" disabled={busy} onClick={() => onCancelInbox(item.id)}>Cancel pending update</button>}</li>)}
       {messages.length === 0 && <li className="experts-empty">No messages yet. Send a task to start this conversation.</li>}
     </ol>
-    {assignments.length > 0 && <section className="experts-assignments" aria-labelledby="experts-assignments-heading"><h3 id="experts-assignments-heading">Assignments</h3><ol>{assignments.map((assignment) => <li key={assignment.id} id={`assignment-${assignment.id}`}><div><strong>{experts[assignment.expertId]?.name ?? assignment.expertId}</strong><span className="experts-status">{assignmentLabel(assignment.status)}</span><p>{assignment.purpose}</p></div>
+    {assignments.length > 0 && <section className="experts-assignments" aria-labelledby="experts-assignments-heading"><h3 id="experts-assignments-heading">Assignments</h3><ol>{assignments.map((assignment) => <li key={assignment.id} id={`assignment-${assignment.id}`}><div><strong>{experts[assignment.expertId]?.name ?? assignment.expertId}</strong><span className="experts-status">{isStopping(assignment) ? "Stopping" : assignmentLabel(assignment.status)}</span><p>{assignment.purpose}</p></div>
       {scope === "team" && ["running", "waiting"].includes(assignment.status) && assignment.execution.liveInboxClosed !== true && <LiveInboxForm assignment={assignment} busy={busy} onSend={onLiveInbox} />}
       {assignment.handoff && <details><summary>Handoff and evidence</summary><p>{assignment.handoff.output || "No output returned."}</p>{assignment.handoff.evidence.length > 0 && <ul>{assignment.handoff.evidence.map((item) => <li key={item}>{item}</li>)}</ul>}{assignment.handoff.uncertainties.length > 0 && <p>Uncertainty: {assignment.handoff.uncertainties.join("; ")}</p>}</details>}
       {assignment.handoff && <details><summary>Returned artifacts, failures and follow-up</summary><p><strong>Disposition</strong> {assignment.handoff.disposition}</p>{assignment.handoff.artifacts.length > 0 && <ul>{assignment.handoff.artifacts.map((artifact) => <li key={artifact}><ArtifactDownload artifactId={artifact} /></li>)}</ul>}{assignment.handoff.observedFailures?.length ? <p><strong>Observed tool failures</strong> {assignment.handoff.observedFailures.join("; ")} <span>These are observations; a later check may show recovery.</span></p> : null}{assignment.handoff.failures.length > 0 && <p role="alert"><strong>Unresolved failures</strong> {assignment.handoff.failures.join("; ")}</p>}{assignment.handoff.followUp.length > 0 && <p><strong>Follow-up</strong> {assignment.handoff.followUp.join("; ")}</p>}</details>}
@@ -419,7 +453,7 @@ function ConversationPane({ scope, conversation, history, historyBusy, historyCu
       <AssignmentEffectResolution assignment={assignment} busy={busy} onResolve={(toolCallId, outcome, reason) => onResolveEffect(assignment.id, toolCallId, outcome, reason)} />
       <AssignmentApproval assignment={assignment} busy={busy} />
       {assignment.handoff && <AssignmentSettlement assignment={assignment} assignments={assignments} experts={experts} traces={traces} busy={busy} onReview={(verdict, rationale, evidence) => onReview(assignment.id, verdict, rationale, evidence)} onSettle={(decision, rationale) => onSettle(assignment.id, decision, rationale)} />}
-      {["failed", "cancelled"].includes(assignment.status) ? assignment.parentId ? <><p className="experts-muted">Retry is controlled by the root objective. Reconcile this Specialist result with the Orchestrator, then retry the root if it remains failed or cancelled.</p>{rootFor(assignment) && <button type="button" className="global-panel-btn" onClick={() => document.getElementById(`assignment-${rootFor(assignment)!.id}`)?.scrollIntoView({ behavior: "smooth", block: "center" })}>Review root objective</button>}</> : <button type="button" className="global-panel-btn" disabled={busy} onClick={() => onRetry(assignment.id)}>Retry assignment</button> : null}{["queued", "running", "waiting"].includes(assignment.status) && <button type="button" className="global-panel-btn" disabled={busy} onClick={() => onCancel(assignment.id)}>Cancel assignment</button>}
+      {["failed", "cancelled"].includes(assignment.status) ? assignment.parentId ? <><p className="experts-muted">Retry is controlled by the root objective. Reconcile this Specialist result with the Orchestrator, then retry the root if it remains failed or cancelled.</p>{rootFor(assignment) && <button type="button" className="global-panel-btn" onClick={() => document.getElementById(`assignment-${rootFor(assignment)!.id}`)?.scrollIntoView({ behavior: "smooth", block: "center" })}>Review root objective</button>}</> : <button type="button" className="global-panel-btn" disabled={busy} onClick={() => onRetry(assignment.id, assignment.attempt)}>Retry assignment</button> : null}{["queued", "running", "waiting"].includes(assignment.status) && <button type="button" className="global-panel-btn" disabled={busy || isStopping(assignment)} onClick={() => stop(assignment.id, assignment.attempt)}>{isStopping(assignment) ? "Stopping…" : "Cancel assignment"}</button>}
     </li>)}</ol></section>}
     <form className="experts-composer" onSubmit={onSubmit}><label htmlFor="experts-message">Message the {scope === "team" ? "Team" : "Expert"}</label><textarea id="experts-message" value={value} onChange={(event) => onChange(event.currentTarget.value)} rows={3} placeholder="Describe the work or ask a question" />
       {scope === "team" && specialists.length > 0 && <label htmlFor="experts-mention">Mention a Specialist <MenuSelect id="experts-mention" ariaLabel="Mention a Specialist" value="" variant="field" placement="down" options={[{ value: "", label: "Add a name to your message" }, ...specialists.map((member) => ({ value: member.expertId, label: experts[member.expertId]?.name ?? member.expertId }))]} onPick={(id) => { if (id) onMention(id); }} /><small>Mentions guide the Orchestrator; it remains responsible for authorized delegation.</small></label>}

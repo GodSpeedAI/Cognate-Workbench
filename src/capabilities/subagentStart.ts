@@ -51,9 +51,18 @@ export function subagentStartComponent(options: {
         const childPrincipal = parentPrincipalId.startsWith("wb-agent:")
           ? { id: parentPrincipalId, kind: "agent" as const }
           : { id: "wb-agent:coding", kind: "agent" as const };
+        // A child of a run that was frozen at admission keeps that route and task: they are read from the parent run
+        // here, never from what the parent's model asked for.
+        const frozen = (parentView.input ?? {}) as { readonly route?: unknown; readonly taskId?: unknown; readonly assignmentId?: unknown };
+        let childInput = input.input;
+        if (frozen.route !== undefined) {
+          if (input.agent !== "agent.coding") throw new Error("subagent.start: this run has a frozen model route, which only a coding child can keep");
+          const { sessionId, workspaceId, message } = (input.input ?? {}) as { readonly sessionId?: string; readonly workspaceId?: string; readonly message?: string };
+          childInput = { sessionId, workspaceId, message, route: frozen.route, assignmentId: frozen.assignmentId, ...(frozen.taskId ? { taskId: frozen.taskId } : {}) } as unknown as Json;
+        }
         const view = await service.startRun(
           { actor: childPrincipal, tenant: ctx.tenant ?? "local" },
-          { agent: input.agent, input: input.input, idempotencyKey: input.key, correlationId: `subagent:${parentRunId}:${id}` },
+          { agent: input.agent, input: childInput, idempotencyKey: input.key, correlationId: `subagent:${parentRunId}:${id}` },
         );
         return { runId: view.runId };
       });

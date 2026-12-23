@@ -123,9 +123,10 @@ function approvedView(taskId: string) {
   ));
 }
 
+const ROUTE = { providerId: "p", baseURL: "http://m.invalid/v1", model: "model-a", protocol: "openai-compatible" };
 const readersWithState = {
   readProjection: async (_caller: Caller, name: string) => {
-    if (name === "session-assignment-bindings") return [{ key: "local/s-wp23", value: { sessionId: "s-wp23", assignmentId: ASSIGNMENT_ID, runId: "run-prev" } }];
+    if (name === "session-assignment-bindings") return [{ key: "local/s-wp23", value: { sessionId: "s-wp23", assignmentId: ASSIGNMENT_ID, runId: "run-prev", workspaceId: "w1", taskId: "t-wp23", route: ROUTE } }];
     if (name === "session-task-bindings") return [{ key: "local/s-wp23", value: { sessionId: "s-wp23", workspaceId: "w1", taskId: "t-wp23" } }];
     if (name === "workbench") return [{ key: "task/t-wp23", value: { workspaceId: "w1", approvedCriterion: approvedView("t-wp23") } }];
     return [];
@@ -302,7 +303,7 @@ describe("#120 WP-23: host SEA admission wiring", () => {
 // being denied by the agent-only SEA provider. B-cases run the production composition:
 // resolveSeaAssignmentAdmission + registerRuntimeService-path serving + durable-session auth.
 describe("#120 WP-23: production wiring — delegate mapping, turn adaptation, agent auth", () => {
-  const expectedTurn = { sessionId: "s-wp23", workspaceId: "w1", message: GATE_G3_INSTRUCTION, taskId: "t-wp23" };
+  const expectedTurn = { sessionId: "s-wp23", workspaceId: "w1", message: GATE_G3_INSTRUCTION, taskId: "t-wp23", assignmentId: ASSIGNMENT_ID, route: ROUTE };
 
   test("B1: production wiring maps the unregistered delegate id to agent.coding and adapts the approved brief into the turn from admitted state", async () => {
     const { rt, admission: prodAdmission } = await bootProd(readersWithState);
@@ -319,7 +320,8 @@ describe("#120 WP-23: production wiring — delegate mapping, turn adaptation, a
     expect(run.input).toEqual(expectedTurn);
     const events = await eventsOf(rt, runId);
     const probe = events.find((e) => e.eventType === "probe.recorded")!;
-    expect(probe.payload).toMatchObject(expectedTurn);
+    const { assignmentId: _id, route: _route, ...turnOnly } = expectedTurn;
+    expect(probe.payload).toMatchObject(turnOnly);
     const started = events.find((e) => e.eventType === "run.started")!;
     const metadata = started.metadata as { assignmentLinkId?: string; verifiedAssignment?: unknown };
     expect(metadata.assignmentLinkId).toBe(LINK_ID);

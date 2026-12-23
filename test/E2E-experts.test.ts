@@ -69,7 +69,7 @@ describe("E2E Experts and Teams", () => {
         await page.getByRole("menuitemradio", { name: "Builder", exact: true }).click();
         expect(await page.getByLabel("Message the Team").inputValue()).toContain("@Builder");
         await page.getByRole("button", { name: "Send message" }).click();
-        await page.getByText(/hello again/).waitFor({ timeout: 15_000 });
+        await page.getByText(/hello again/).first().waitFor({ timeout: 15_000 });
         await page.getByText("Needs reconciliation", { exact: true }).waitFor({ timeout: 15_000 });
         await page.getByText("Handoff and evidence", { exact: true }).waitFor();
         expect((await page.locator(".experts-transcript").innerText())).toContain("Here is what I found");
@@ -142,6 +142,14 @@ describe("E2E Experts and Teams", () => {
         await page.getByRole("heading", { name: "Solo Analyst Copy", exact: true }).waitFor();
 
         await page.getByRole("button", { name: "Open solo conversation" }).click();
+        // Words typed for one recipient stay with that conversation and are not carried to the next.
+        await page.getByLabel("Message the Expert").fill("meant only for the analyst");
+        await page.getByRole("button", { name: /^Product Manager/ }).first().click();
+        await page.getByRole("button", { name: "Open solo conversation" }).click();
+        expect(await page.getByLabel("Message the Expert").inputValue()).toBe("");
+        await page.getByRole("button", { name: /^Solo Analyst Copy/ }).first().click();
+        await page.getByRole("button", { name: "Open solo conversation" }).click();
+        expect(await page.getByLabel("Message the Expert").inputValue()).toBe("meant only for the analyst");
         await page.getByLabel("Message the Expert").fill("solo-history-marker");
         await page.getByRole("button", { name: "Send message" }).click();
         await page.locator(".experts-transcript").getByText("solo-history-marker", { exact: true }).waitFor();

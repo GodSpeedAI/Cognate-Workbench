@@ -10,6 +10,7 @@ import type { ModelMessage, ModelResponse, ToolCall, ToolDefinition } from "@god
 import type { Json } from "@godspeedai/cognate-events";
 import { InvocationFailedError, type AgentDefinition, type RunContext } from "@godspeedai/cognate-runtime-api";
 import type { ModelConfig } from "../components/providerRegistry.ts";
+import { MAX_TOOL_STEPS } from "../experts/definition.ts";
 import { approvalDeniedToolResult, approvalGate } from "../domain/approvalGate.ts";
 import {
   EXIT_PLAN_MODE_NOT_IN_PLAN_MODE,
@@ -21,6 +22,7 @@ import {
 } from "../domain/planGate.ts";
 import { PathEscapeError } from "../capabilities/tools.ts";
 import type { ToolBashResult, ToolEditResult, ToolReadResult, ToolRunCodeResult } from "../capabilities/tools.ts";
+import { modelCallFor } from "../assignments/frozenRoute.ts";
 import type { PlanState, TodoItem } from "../projections/plans.ts";
 import { steeringReflection } from "../workbench/steering.ts";
 import type { InboxMessage } from "../workbench/types.ts";
@@ -74,6 +76,9 @@ export interface AgentCodingInput {
   /** Workbench: the task this turn serves. Scopes the authority plane (`authority.check`) and
    *  attributes usage; absent keeps the app-wide protected-evidence rules only. */
   readonly taskId?: string;
+  /** A delegate's step: the assignment it was admitted under, and the route frozen then. Every model request uses it. */
+  readonly assignmentId?: string;
+  readonly route?: ModelConfig;
   /** Trusted wrapper-supplied snapshot for standalone Experts and Team assignments. */
   readonly expertExecution?: {
     readonly expertId: string;
@@ -103,7 +108,6 @@ interface AuthorityVerdict {
   readonly taskId?: string;
 }
 
-const MAX_TOOL_STEPS = 20;
 
 // T11 (J-H-provider-error / J-H-cancellation): 1 initial attempt + 5 retries, matching the
 // reference's "automatic retry budget of 5 attempts" (reference-behavior-matrix.md §8). Backoff is
@@ -114,8 +118,9 @@ const DEFAULT_RETRY_BACKOFF_MS = 300;
 
 const NETWORK_CODES = new Set(["CONNECTION_REFUSED", "DNS_FAILED", "NETWORK_ERROR"]);
 
-/** Host (with port) of the mounted provider's base URL, recorded once per failed call; "" when unknown. */
-async function providerHost(ctx: RunContext, callIndex: number, attempt: number): Promise<string> {
+/** Host (with port) the failed call went to: the run's frozen route, else the mounted provider. "" when unknown. */
+async function providerHost(ctx: RunContext, callIndex: number, attempt: number, route?: { readonly baseURL: string }): Promise<string> {
+  if (route) return URL.canParse(route.baseURL) ? new URL(route.baseURL).host : "";
   return ctx.step(`provider-host:${callIndex}:${attempt}`, async () => {
     try {
       const out = (await ctx.invoke("provider.list", {} as unknown as Json)) as unknown as { readonly providers?: readonly { readonly baseURL?: string; readonly isCurrent?: boolean }[] };
@@ -181,6 +186,7 @@ async function invokeModelGenerate(
   expertExecution?: AgentCodingInput["expertExecution"],
   /** Capability-runtime instruction sections + discovery (§3.2), composed at run start. */
   harnessInstructions?: string,
+  frozenRoute?: ModelConfig,
 ): Promise<ModelResponse> {
   for (let attempt = 1; attempt <= MAX_MODEL_RETRIES + 1; attempt++) {
     try {
@@ -192,9 +198,8 @@ async function invokeModelGenerate(
         tools,
         ...(expertExecution ? { instructions: [expertExecution.instructions, harnessInstructions].filter((part): part is string => Boolean(part)).join("\n\n") } : {}),
       };
-      const capability = expertExecution ? "expert.model.generate" : "model.generate";
-      const input = expertExecution ? { route: expertExecution.route, request } : request;
-      return (await ctx.invoke(capability, input as unknown as Json)) as unknown as ModelResponse;
+      const call = modelCallFor(expertExecution?.route ?? frozenRoute, request);
+      return (await ctx.invoke(call.capability, call.input as Json)) as unknown as ModelResponse;
     } catch (error) {
       // A cancelled run must stop retrying immediately, not spend its remaining backoff/attempts —
       // `ctx.emit`/`ctx.step` would throw the runtime's internal halt sentinel anyway (via `guard()`),
@@ -206,7 +211,7 @@ async function invokeModelGenerate(
       let classified = classifyModelFailure(error);
       let baseURLHost = "";
       if (NETWORK_CODES.has(classified.code) || classified.code === "TIMEOUT") {
-        baseURLHost = await providerHost(ctx, callIndex, attempt);
+        baseURLHost = await providerHost(ctx, callIndex, attempt, expertExecution?.route ?? frozenRoute);
         if (baseURLHost && NETWORK_CODES.has(classified.code)) {
           classified = { code: classified.code, message: `${classified.message.replace(/\.$/, "")} (${baseURLHost}).` };
         }
@@ -516,7 +521,7 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
   id: AGENT_CODING,
   version: "1.0.0",
   async run(input, ctx) {
-    const { sessionId, workspaceId, message, mode, preset, caseId, taskId, expertExecution } = input as unknown as AgentCodingInput;
+    const { sessionId, workspaceId, message, mode, preset, caseId, taskId, expertExecution, route: frozenRoute } = input as unknown as AgentCodingInput;
     // Usage pass U4 (§15): the preset scopes this turn's tool catalog; an absent preset (direct API
     // runs) keeps the full TOOL_DEFS list.
     // Capability runtime (§3.2): every run source resolves its harness configuration at run start
@@ -690,7 +695,7 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
       if (step > 0) await drainSteering();
       if (step > 0 && resolvedHarness) await refreshDiscovery();
       await consumeExpertInbox(`before-decision:${step}`);
-      const response = await invokeModelGenerate(ctx, step, messages, turnTools, expertExecution, resolvedHarness?.instructions || undefined);
+      const response = await invokeModelGenerate(ctx, step, messages, turnTools, expertExecution, resolvedHarness?.instructions || undefined, frozenRoute);
       if (response.usage) {
         await ctx.emit("workbench.usage.recorded", {
           sessionId,
