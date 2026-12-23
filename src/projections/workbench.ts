@@ -4,9 +4,10 @@
 // capability-bundles tranche P — the `authority.*` decision/grant families, via the pure reducer
 // in `src/workbench/reducer.ts`. Keys are tenant-prefixed (public projection rule).
 import type { Projection } from "@godspeedai/cognate-projections";
+import { withReviewBasis } from "./reviewBasis.ts";
 import { reduceWorkbench } from "../workbench/reducer.ts";
 
-export const workbenchProjection: Projection = {
+export const workbenchProjection: Projection = withReviewBasis({
   name: "workbench",
   version: "1.0.0",
   apply(event, state) {
@@ -17,4 +18,4 @@ export const workbenchProjection: Projection = {
       value: w.value,
     }));
   },
-};
+});
