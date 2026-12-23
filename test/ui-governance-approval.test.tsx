@@ -2,6 +2,7 @@
 // and the sidebar label. Mirrors test/ui-ambiguous-step.test.tsx.
 import { describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
+import { describeApproval } from "../src/ui/ApprovalBar.tsx";
 import { GovernanceApprovalCard, governanceApprovalOf, heldCalls } from "../src/ui/GovernanceApprovalCard.tsx";
 import { SessionRowButton } from "../src/ui/App.tsx";
 import type { SessionRow } from "../src/sidebarView.ts";
@@ -13,14 +14,18 @@ describe("GovernanceApprovalCard", () => {
       renderToStaticMarkup(<GovernanceApprovalCard approvalId="a" capability={capability} calls={heldCalls(entries, capability)} busy={false} onDecide={() => {}} />);
     const bash = card([call("1", "bash", { command: "ls old" }, "success"), call("2", "read", { file_path: "r.ts" }), call("3", "bash", { command: "rm -rf build", cwd: "/w" })], "tool.bash");
     expect(bash).toContain("rm -rf build");
-    expect(bash).toContain("in /w");
+    expect(bash).toMatch(/<dt>cwd<\/dt><dd><pre[^>]*>\/w</);
     expect(bash).not.toContain("ls old");
     expect(bash).not.toContain("r.ts");
     expect(card([call("1", "edit", { file_path: "a.ts", old_string: "one", new_string: "two" })], "tool.edit")).toMatch(/a\.ts.*-one.*\+two/s);
     expect(card([call("1", "bash", { command: "first" }), call("2", "bash", { command: "second" })], "tool.bash")).toMatch(/not known which.*first.*second/s);
     // Nothing sent with a call stays unsaid, and an extra field never stands in for what runs.
-    expect(card([call("1", "run_code", { code: "wipe()", command: "ls" })], "tool.run_code")).toMatch(/code: wipe\(\).*command: ls/s);
-    expect(card([call("1", "edit", { file_path: "a.ts", old_string: "x\n", new_string: "x", replace_all: true })], "tool.edit")).toMatch(/-x\n<.*>-\n<.*\+x\n.*replace_all: true/s);
+    expect(card([call("1", "run_code", { code: "wipe()", command: "ls" })], "tool.run_code")).toMatch(/<dt>code<\/dt><dd><pre[^>]*>wipe\(\)<.*<dt>command<\/dt><dd><pre[^>]*>ls</s);
+    const disguised = card([call("1", "run_code", { code: "a();\ndescription: b()" })], "tool.run_code");
+    expect(disguised).not.toContain("<dt>description</dt>");
+    expect(card([call("1", "edit", { file_path: "secret.ts", old_string: "a", new_string: "b", command: "ls" })], "tool.edit")).toMatch(/Change this file.*secret\.ts.*<dt>command<\/dt>/s);
+    expect(describeApproval({ tool: "edit", args: { file_path: "secret.ts", command: "ls" } })).toMatchObject({ question: "Change this file?", subject: "secret.ts" });
+    expect(card([call("1", "edit", { file_path: "a.ts", old_string: "x\n", new_string: "x", replace_all: true })], "tool.edit")).toMatch(/-x\n<.*>-\n<.*\+x\n.*<dt>replace_all<\/dt><dd><pre[^>]*>true/s);
     expect(card([], "tool.bash")).toContain("What the action will do is not known here");
   });
   test("says the action has not run, names the external authority and the approval, and offers both decisions", () => {

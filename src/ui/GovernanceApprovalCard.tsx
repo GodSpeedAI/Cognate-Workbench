@@ -2,7 +2,6 @@
 // The action has NOT run. The operator's decision goes to SEA-Forge on the operator's behalf; the run
 // resumes only if SEA-Forge records the approval.
 
-import { describeApproval } from "./ApprovalBar.tsx";
 import { HarnessPatchReview } from "./HarnessPatchReview.tsx";
 import type { ToolEntry } from "../toolTimeline.ts";
 
@@ -13,29 +12,37 @@ export function heldCalls(entries: readonly ToolEntry[], capability: string | un
 
 const lines = (value: unknown, sign: string) => (typeof value === "string" && value ? value.split("\n").map((line) => `${sign}${line}`) : []);
 
+const SUBJECTS: Readonly<Record<string, { readonly question: string; readonly subject: string; readonly told: readonly string[] }>> = {
+  bash: { question: "Run this command?", subject: "command", told: [] },
+  edit: { question: "Change this file?", subject: "file_path", told: ["old_string", "new_string"] },
+  write: { question: "Write this file?", subject: "file_path", told: ["content"] },
+};
+const shown = (value: unknown) => (typeof value === "string" ? value : JSON.stringify(value));
+
 function HeldCall({ entry }: { readonly entry: ToolEntry }) {
   const { args } = entry;
-  // Only these are described by one argument; of any other call, and of whatever else was sent, everything is shown.
-  const plain = entry.tool === "bash" || entry.tool === "edit" || entry.tool === "write";
-  const { question, subject, where, unknown } = plain ? describeApproval(entry) : { question: `Allow ${entry.tool}?`, subject: "", where: "", unknown: Object.keys(args).length === 0 };
-  const told = plain ? (entry.tool === "bash" ? ["command", "description", "cwd", "workdir"] : ["file_path", "old_string", "new_string", "content"]) : [];
-  const rest = Object.entries(args).filter(([name, value]) => !told.includes(name) && value !== undefined && !(plain && value === false));
-  const change = !plain || entry.tool === "bash" ? [] : [...lines(args.old_string, "-"), ...lines(args.new_string ?? args.content, "+")];
+  // The one argument each of these tools acts on is its subject. Whatever else was sent stands beside it under its own
+  // name, in an element of its own: words inside a value cannot pass for another argument, nor hide one.
+  const { question, subject, told } = SUBJECTS[entry.tool] ?? { question: `Allow ${entry.tool}?`, subject: undefined, told: [] };
+  const plain = subject !== undefined;
+  const target = subject === undefined ? undefined : args[subject];
+  const rest = Object.entries(args).filter(([name, value]) => name !== subject && !(told as readonly string[]).includes(name) && value !== undefined && !(plain && value === false));
+  const unknown = plain ? typeof target !== "string" || target === "" : Object.keys(args).length === 0;
+  const change = !plain || entry.tool === "bash" ? [] : [...lines(args.old_string, "-"), ...lines(entry.tool === "write" ? args.content : args.new_string, "+")];
   return (
     <>
       <p className="approval-question">{question}</p>
-      {subject && <pre className="approval-subject" tabIndex={0}>{subject}</pre>}
+      {target !== undefined && <pre className="approval-subject" tabIndex={0}>{shown(target)}</pre>}
       {change.length > 0 && (
         <pre className="approval-subject" tabIndex={0} aria-label="Proposed change">
           {change.map((line, i) => <span key={i} className={line.startsWith("+") ? "diff-add" : "diff-del"}>{`${line}\n`}</span>)}
         </pre>
       )}
       {rest.length > 0 && (
-        <pre className="approval-subject" tabIndex={0} aria-label="Also sent with it">
-          {rest.map(([name, value]) => `${name}: ${typeof value === "string" ? value : JSON.stringify(value)}\n`)}
-        </pre>
+        <dl className="approval-also" aria-label="Also sent with it">
+          {rest.map(([name, value]) => <div key={name}><dt>{name}</dt><dd><pre className="approval-subject" tabIndex={0}>{shown(value)}</pre></dd></div>)}
+        </dl>
       )}
-      {where && <p className="approval-where">in {where}</p>}
       {unknown && <p role="note">The agent did not say what this call will do. Reject it if you are not sure.</p>}
     </>
   );

@@ -11,7 +11,8 @@ export function describeApproval(entry: Pick<ToolEntry, "tool" | "args" | "appro
   const command = text(args.command) || text(args.cmd);
   const path = text(args.file_path) || text(args.path);
   const where = text(args.cwd) || text(args.workdir);
-  if (command) return { question: "Run this command?", subject: command, where, unknown: false };
+  // These act on other arguments: a "command" sent along with them runs nothing and must not stand in for them.
+  if (command && !["edit", "write", "run_code"].includes(entry.tool)) return { question: "Run this command?", subject: command, where, unknown: false };
   if (entry.tool === "edit" || entry.tool === "write") {
     const files = typeof args.files === "string" ? args.files : "";
     return { question: path ? "Change this file?" : "Change files?", subject: path || files, where, unknown: !path && !files && !entry.approval?.diffLines?.length };
