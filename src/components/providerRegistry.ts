@@ -6,7 +6,7 @@ import { anthropicCompatible } from "@godspeedai/cognate-provider-anthropic-comp
 import type { CredentialSource } from "@godspeedai/cognate-provider-auth";
 import { streamingProviderComponent, type ModelGenerateBilling } from "./modelProvider.ts";
 import type { SecretStore } from "../secrets.ts";
-import { readProviderKey } from "./providerKey.ts";
+import { fetchWithoutRedirect, readProviderKey } from "./providerKey.ts";
 
 /** Legacy openai-compatible remains accepted for persisted configurations. */
 export type ModelWireProtocol = "openai-compatible" | "openai-completions" | "openai-responses" | "anthropic-messages";
@@ -50,7 +50,7 @@ export function isKeylessRoute(config: Pick<ModelConfig, "auth" | "baseURL">): b
 
 /** Applies Azure's `api-key` header and `api-version` query, dropping the Bearer header the chat
  *  adapter always adds. Pure so it is unit-testable; the key is read per request, never retained. */
-export function azureFetch(apiVersion: string, key: () => Promise<string>, inner: typeof fetch = fetch): typeof fetch {
+export function azureFetch(apiVersion: string, key: () => Promise<string>, inner: typeof fetch = fetchWithoutRedirect as typeof fetch): typeof fetch {
   return (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : (input as Request).url);
     url.searchParams.set("api-version", apiVersion);
@@ -87,23 +87,23 @@ export function buildProvider(config: ModelConfig, secrets: SecretStore): ModelP
         if (!config.apiVersion?.trim()) throw new Error("model.configure: Azure OpenAI needs an apiVersion");
         return openAICompatible({ id: config.providerId, baseURL, model: config.model, apiKey: stored, fetch: azureFetch(config.apiVersion.trim(), stored) });
       }
-      if (config.auth === "none") return openAICompatible({ id: config.providerId, baseURL, model: config.model });
+      if (config.auth === "none") return openAICompatible({ id: config.providerId, baseURL, model: config.model, fetch: fetchWithoutRedirect as typeof fetch });
       if (keyless) {
         // Local server: send Authorization only when a key is actually stored (llama.cpp --api-key),
         // never an empty `Bearer `.
         const dropEmptyBearer: typeof fetch = (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
           const headers = new Headers(init?.headers);
           if ((headers.get("authorization") ?? "").trim() === "Bearer") headers.delete("authorization");
-          return fetch(input, { ...init, headers });
+          return fetchWithoutRedirect(input, { ...init, headers });
         }) as typeof fetch;
         return openAICompatible({ id: config.providerId, baseURL, model: config.model, apiKey: stored, fetch: dropEmptyBearer });
       }
-      return openAICompatible({ id: config.providerId, baseURL, model: config.model, apiKey: stored });
+      return openAICompatible({ id: config.providerId, baseURL, model: config.model, apiKey: stored, fetch: fetchWithoutRedirect as typeof fetch });
     }
     case "openai-responses":
-      return openAIResponses({ id: config.providerId, baseURL, model: config.model, credentials: config.auth === "none" ? { async acquire() { return { headers: {} }; } } : source("authorization") });
+      return openAIResponses({ fetch: fetchWithoutRedirect, id: config.providerId, baseURL, model: config.model, credentials: config.auth === "none" ? { async acquire() { return { headers: {} }; } } : source("authorization") });
     case "anthropic-messages":
-      return anthropicCompatible({ id: config.providerId, baseURL, model: config.model, credentials: config.auth === "none" ? { async acquire() { return { headers: {} }; } } : source("x-api-key") });
+      return anthropicCompatible({ fetch: fetchWithoutRedirect, id: config.providerId, baseURL, model: config.model, credentials: config.auth === "none" ? { async acquire() { return { headers: {} }; } } : source("x-api-key") });
     default:
       throw new Error("model.configure: unsupported wire protocol");
   }

@@ -13,7 +13,7 @@ import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import type { ModelAuthKind, ModelConfig, ModelWireProtocol, ProviderRegistry } from "../components/providerRegistry.ts";
 import type { SecretStore } from "../secrets.ts";
-import { addressOf, boundKey, keyIsForAnotherAddress, providerKeyName } from "../components/providerKey.ts";
+import { addressesWithKey, addressOf, readProviderKey, writeProviderKey } from "../components/providerKey.ts";
 import { isKeylessRoute } from "../components/providerRegistry.ts";
 import { recordProviderFact } from "./providerSwitch.ts";
 import { requireOperator } from "../workbench/operatorGuard.ts";
@@ -61,6 +61,7 @@ export function modelConfigureComponent(options: {
         });
         const input = rawInput as ModelConfigureInput;
         if (!input.providerId || !input.baseURL || !input.model) throw new Error("model.configure: providerId, baseURL, and model are required");
+        if (/^[a-z]+:\/\/[^/?#]*@/i.test(input.baseURL.trim())) throw new Error("model.configure: leave the name and password out of the base URL and enter the key in its own field");
         if (!["openai-compatible","openai-completions","openai-responses","anthropic-messages"].includes(input.protocol)) throw new Error("model.configure: unsupported wire protocol");
         if (input.auth !== undefined && !["bearer", "none", "api-key"].includes(input.auth)) throw new Error("model.configure: unsupported auth kind");
         if (input.auth === "api-key") {
@@ -75,23 +76,20 @@ export function modelConfigureComponent(options: {
           ...(input.auth === "api-key" ? { apiVersion: input.apiVersion!.trim() } : {}),
           ...(typeof input.displayName === "string" && input.displayName.trim() ? { displayName: input.displayName.trim().slice(0, 120) } : {}),
         };
-        const secretName = providerKeyName(input.providerId);
+        const address = addressOf(input.baseURL);
         const typed = typeof input.apiKey === "string" && input.apiKey.trim().length > 0;
-        // Never clear: a blank key leaves whatever is stored. A previous value is remembered so a
-        // failed hot-swap can restore it (the new key must not survive a configure that failed).
-        const previousKey = typed ? await options.secrets.get(secretName) : undefined;
-        if (typed) await options.secrets.put(secretName, boundKey(input.baseURL, input.apiKey!));
-        else if (!isKeylessRoute(config)) {
-          const other = await keyIsForAnotherAddress(options.secrets, config);
-          if (other) throw new Error(`model.configure: the saved API key was entered for ${other}. Enter the key for ${addressOf(input.baseURL) ?? input.baseURL}.`);
+        // A blank key leaves what is stored. The key this address had is remembered, so that a failed
+        // hot-swap can restore it (the new key must not survive a configure that failed).
+        const previousKey = await readProviderKey(options.secrets, config);
+        if (typed) await writeProviderKey(options.secrets, config, input.apiKey!);
+        else if (!previousKey && !isKeylessRoute(config)) {
+          const others = await addressesWithKey(options.secrets, input.providerId);
+          if (others.length > 0) throw new Error(`model.configure: the saved API key was entered for ${others.join(" and ")}. Enter the key for ${address ?? input.baseURL}.`);
         }
         try {
           await options.registry.swap(config, options.secrets);
         } catch (error) {
-          if (typed) {
-            if (previousKey === undefined) await options.secrets.delete(secretName).catch(() => {});
-            else await options.secrets.put(secretName, previousKey).catch(() => {});
-          }
+          if (typed) await writeProviderKey(options.secrets, config, previousKey).catch(() => {});
           throw error;
         }
         const service = options.getService();

@@ -129,7 +129,7 @@ describe("J-CFG-provider-switch", () => {
         await expect(generate(client, "hi")).rejects.toThrow();
         expect(fake.seen.at(-1)?.authorization).toBe("Bearer sk-second-KEY");
         const stored = JSON.parse(await readFile(join(home, "secrets.json"), "utf8").catch(() => "{}")) as Record<string, string>;
-        if (stored["model-provider:fake"] !== undefined) expect(stored["model-provider:fake"]).toBe(`wb-key-v1 ${new URL(base.baseURL).origin} sk-second-KEY`);
+        if (stored["model-provider:fake"] !== undefined) expect(stored["model-provider:fake"]).toBe(`wb-keys-v1 ${JSON.stringify({ [new URL(base.baseURL).origin]: "sk-second-KEY" })}`);
       } finally { await app.stop(); await fake.stop(); }
     });
   });

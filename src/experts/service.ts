@@ -180,9 +180,8 @@ export class ExpertsService {
   }
   /** An Expert's own route names a provider and address; how that provider signs in comes from Settings. */
   private async withSavedAuth(tenant: string, named: ModelConfig): Promise<ModelConfig> {
-    if (named.auth !== undefined) return named;
     const saved = (await readStoredRoutes(this.service,this.caller(tenant))).find(r => r.providerId === named.providerId && addressOf(r.baseURL) === addressOf(named.baseURL));
-    return saved ? route({...named,auth:saved.auth,apiVersion:saved.apiVersion})! : named;
+    return saved ? route({providerId:named.providerId,model:named.model,baseURL:named.baseURL,protocol:named.protocol,auth:saved.auth,apiVersion:saved.apiVersion})! : named;
   }
   async defaultRoute(tenant: string): Promise<ModelConfig> {
     const rows = (await this.service.readProjection(this.caller(tenant),{name:"model-config"})).rows;

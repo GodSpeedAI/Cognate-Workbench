@@ -2,9 +2,10 @@
 // adapters (global fetch stubbed because the adapters resolve `fetch` when they are built).
 import { afterEach, describe, expect, test } from "bun:test";
 import { buildProvider, isKeylessRoute, type ModelConfig } from "../src/components/providerRegistry.ts";
-import { bindSavedKeys, boundKey, readProviderKey } from "../src/components/providerKey.ts";
+import { bindSavedKeys, fetchWithoutRedirect, readProviderKey, writeProviderKey } from "../src/components/providerKey.ts";
 import type { SecretStore } from "../src/secrets.ts";
 
+const boundKey = (baseURL: string, key: string) => `wb-keys-v1 ${JSON.stringify({ [new URL(baseURL).origin]: key })}`;
 const realFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = realFetch; });
 
@@ -82,8 +83,37 @@ describe("J-CFG-model-provider keyless routes", () => {
     await bindSavedKeys(secrets, [{ providerId: "old", baseURL: "https://moved.invalid" }]);
     expect(await readProviderKey(secrets, { providerId: "old", baseURL: "https://a.invalid/v2" })).toBe("sk-old");
     expect(await readProviderKey(secrets, { providerId: "old", baseURL: "https://moved.invalid" })).toBe("");
-    expect(await readProviderKey(secrets, saved[1]!)).toBe("");
+    // Nobody knows for which address this one was entered: it is dropped, also for a later start at another address.
+    expect(await secrets.get("model-provider:open")).toBeUndefined();
     expect(await readProviderKey(secrets, { providerId: "gone", baseURL: "https://a.invalid" })).toBe("");
+  });
+
+  test("a key for a new address leaves the key of the one in use alone; removing one leaves the other", async () => {
+    const secrets = store();
+    const a = { providerId: "p", baseURL: "https://a.invalid/v1" }, b = { providerId: "p", baseURL: "https://b.invalid" };
+    await writeProviderKey(secrets, a, "sk-a");
+    await writeProviderKey(secrets, b, "sk-b");
+    expect([await readProviderKey(secrets, a), await readProviderKey(secrets, b)]).toEqual(["sk-a", "sk-b"]);
+    await writeProviderKey(secrets, b, undefined);
+    expect([await readProviderKey(secrets, a), await readProviderKey(secrets, b)]).toEqual(["sk-a", ""]);
+  });
+
+  test("a redirect is not followed with a key, and the error names both addresses but not the key", async () => {
+    const seen: string[] = [];
+    const other = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (r) => { seen.push(JSON.stringify([...r.headers])); return new Response("{}"); } });
+    const first = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response(null, { status: 307, headers: { location: `http://127.0.0.1:${other.port}/v1` } }) });
+    try {
+      const baseURL = `http://127.0.0.1:${first.port}/v1`;
+      for (const protocol of ["openai-compatible", "openai-responses", "anthropic-messages"] as const) {
+        const failed = await buildProvider({ providerId: "loc", baseURL, protocol, model: "m", auth: "bearer" }, store({ "model-provider:loc": boundKey(baseURL, "sk-local") }))
+          .generate({ messages: [{ role: "user", content: "x" }] }).then(() => "", (e: Error) => e.message);
+        expect(failed).not.toBe("");
+        expect(failed).not.toContain("sk-local");
+      }
+      const failed = await fetchWithoutRedirect(baseURL, { headers: { "x-api-key": "sk-local" } }).then(() => "", (e: Error) => e.message);
+      expect(failed).toContain(`127.0.0.1:${other.port}`);
+      expect(seen).toEqual([]);
+    } finally { await first.stop(true); await other.stop(true); }
   });
 
   test("Azure OpenAI: api-key header, api-version query, no Authorization", async () => {

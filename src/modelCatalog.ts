@@ -6,6 +6,7 @@
 // The governing rule: never invent a model list. A discovery failure or a protocol with no
 // discovery endpoint returns a specific reason the UI shows verbatim, not a guessed list.
 
+import { fetchWithoutRedirect } from "./components/providerKey.ts";
 import type { ModelWireProtocol } from "./components/providerRegistry.ts";
 
 export type CatalogPlan =
@@ -144,7 +145,7 @@ export async function requestModelList(
   if (auth) headers[plan.authHeader] = auth;
   let response: Response;
   try {
-    response = await fetch(plan.url, { method: "GET", headers, signal: AbortSignal.timeout(timeoutMs) });
+    response = await fetchWithoutRedirect(plan.url, { method: "GET", headers, signal: AbortSignal.timeout(timeoutMs) });
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     return { ok: false, reason: `Could not reach ${plan.url}: ${detail}`, latencyMs: elapsed() };

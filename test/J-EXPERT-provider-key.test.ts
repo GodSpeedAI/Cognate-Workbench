@@ -20,9 +20,9 @@ test("J-EXPERT-PROVIDER-KEY: an Expert's own route never carries the key to anot
       await mkdir(workspace, { recursive: true });
       const { workspaceId } = await invoke("workspace.select", { path: workspace }) as { workspaceId: string };
       await app.runtime.idle();
-      const ask = async (baseURL: string | undefined, seen: readonly unknown[]) => {
+      const ask = async (baseURL: string | undefined, seen: readonly unknown[], extra = {}) => {
         const before = seen.length;
-        await invoke("expert.save", { expertId: "builder", name: "Builder", specialization: "code", instructions: "Answer.", tools: [], route: baseURL ? at(baseURL) : null });
+        await invoke("expert.save", { expertId: "builder", name: "Builder", specialization: "code", instructions: "Answer.", tools: [], route: baseURL ? { ...at(baseURL), ...extra } : null });
         await invoke("expert.converse", { expertId: "builder", workspaceId, message: "hi", requestId: crypto.randomUUID() });
         for (let i = 0; i < 400 && seen.length === before; i++) await Bun.sleep(50);
       };
@@ -37,6 +37,11 @@ test("J-EXPERT-PROVIDER-KEY: an Expert's own route never carries the key to anot
       await ask(undefined, second.seen);
       expect(second.seen.length).toBeGreaterThan(moved);
       expect(JSON.stringify(second.seen)).not.toContain(KEY);
+      // Set to use no key at the key's own address: an Expert cannot ask for it anyway.
+      await invoke("model.configure", { ...at(first.baseURL), auth: "none" });
+      await ask(first.baseURL, first.seen, { auth: "bearer" });
+      expect(first.seen.at(-1)?.authorization).toBeUndefined();
+      await expect(invoke("model.configure", { ...at("http://someone:hidden@127.0.0.1:1/v1"), auth: "none" })).rejects.toThrow(/leave the name and password out/);
     } finally { await app.stop(); await first.stop(); await second.stop(); }
   });
 }, 90_000);

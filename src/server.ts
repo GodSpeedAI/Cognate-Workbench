@@ -148,7 +148,7 @@ import { CUTOVER_EVENT, PAUSED_EVENT, createWorkspaceFence, writerEventEstablish
 import { workbenchComponent, WORKBENCH_CAPABILITY_IDS } from "./capabilities/workbench.ts";
 import { workbenchProjection } from "./projections/workbench.ts";
 import { ProviderRegistry } from "./components/providerRegistry.ts";
-import { bindSavedKeys } from "./components/providerKey.ts";
+import { bindSavedKeys, isProviderKeyName, readProviderKey } from "./components/providerKey.ts";
 import { modelConfigProjection } from "./projections/modelConfig.ts";
 import { cognitiveProjection } from "./projections/cognitive.ts";
 import { workspacesProjection } from "./projections/workspaces.ts";
@@ -1346,7 +1346,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     ? profileAuthority
       ? { ...(({ authorize: _ignored, prepareEgress: _ignoredEgress, ...rest }) => rest)(options.rlmContainedPort as ContainedStdioPortConfig),
           authorize: profileAuthorize({ authority: profileAuthority.authority, worldRef: profileAuthority.worldRef, actor: SYSTEM_CALLER.actor, tenant: SYSTEM_CALLER.tenant, record: (a) => { profileAuthorizations.push(a); if (profileAuthorizations.length > 256) profileAuthorizations.shift(); } }),
-          prepareEgress: (policy, admission, run) => prepareHostEgress({ policy, admission, runId: run.runId, active: () => run.active, signal: run.signal, service: getService(), caller: SYSTEM_CALLER, credential: providerId => secrets.get(`model-provider:${providerId}`) }),
+          prepareEgress: (policy, admission, run) => prepareHostEgress({ policy, admission, runId: run.runId, active: () => run.active, signal: run.signal, service: getService(), caller: SYSTEM_CALLER, credential: route => readProviderKey(secrets, route) }),
         }
       : (() => { throw new Error("rlmContainedPort needs SEA-Forge governance (COGNATE_GOVERNANCE=sea-forge) or an rlmProfileAuthority: a contained spawn is never launched without an authority decision"); })()
     : undefined;
@@ -1555,7 +1555,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       await capabilityRuntimeRecorder.commitBatch(`decisions:${String(event.payload.capability ?? "runtime")}`, [event]);
     },
     registry: () => executionWorlds,
-    resolveSecret: (key) => secrets.get(key),
+    resolveSecret: async (key) => isProviderKeyName(key) ? undefined : secrets.get(key),
     slots: {
       acquire: (worldId) => acquireLongLeaseSlot(governedService, SYSTEM_CALLER, { worldId }),
       release: (slotId, wallMs) => releaseLongLeaseSlot(governedService, SYSTEM_CALLER, slotId, "completed", wallMs),

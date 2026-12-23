@@ -16,7 +16,7 @@ import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { isKeylessRoute, type ModelAuthKind, type ModelWireProtocol, type ProviderRegistry } from "../components/providerRegistry.ts";
 import type { SecretStore } from "../secrets.ts";
-import { providerKeyName, readProviderKey } from "../components/providerKey.ts";
+import { deleteProviderKeys, readProviderKey } from "../components/providerKey.ts";
 import { catalogRequest, requestModelList, storedKeyTarget } from "../modelCatalog.ts";
 import { readStoredRoutes, recordProviderFact } from "./providerSwitch.ts";
 
@@ -64,7 +64,7 @@ export function providerManageComponent(options: {
         }
         // Secret first: a throw here leaves the configuration intact and the key still present, so
         // the operator can simply retry. The reverse order cannot be undone from the UI.
-        await options.secrets.delete(providerKeyName(input.providerId));
+        await deleteProviderKeys(options.secrets, input.providerId);
         // Dismount the live provider only when it is the one being deleted, so no later generate call
         // can resolve to a deleted route; another stored provider's deletion leaves the active one.
         if (isActive) await options.registry.clear(`provider.delete: ${input.providerId}`);
