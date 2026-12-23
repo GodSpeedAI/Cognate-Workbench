@@ -1071,7 +1071,6 @@ export const PROJECTION_REGISTRY: readonly { readonly projection: Projection; re
     "workbench.review.requested",
     "workbench.safemode.boot_attempted",
     "workbench.safemode.cleared",
-    "workbench.steer.changed",
     "workbench.steer.consumed",
     "workbench.steer.enqueued",
     "workbench.task.activity",
