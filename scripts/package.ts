@@ -46,6 +46,17 @@ export async function copyInto(from: string, to: string): Promise<void> {
  * stylesheets, the .sea model, the pinned pg0 binary). Returns the pg0 pin recorded in the
  * manifest. Mirrors the checkout's paths so `resourcePath()` resolves the same in both modes.
  */
+/** The one compiled server, for the archive and the desktop shell alike.
+ *  `cpu-features` stays outside: it is an optional part of ssh2, which looks for it in a try/catch, and its native
+ *  binding is not there unless its build script ran, which an install does not do. */
+export async function compileServer(repo: string, bunTarget: string, exe: string): Promise<void> {
+  const compile = Bun.spawn(
+    [process.execPath, "build", "--compile", "--external", "cpu-features", "--target", bunTarget, join(repo, "src/cli.ts"), join(repo, "src/agents/harness/governed/jobsWorker.ts"), "--outfile", exe],
+    { cwd: repo, stdout: "inherit", stderr: "inherit" },
+  );
+  if ((await compile.exited) !== 0) throw new Error(`bun build --compile failed for ${bunTarget}`);
+}
+
 /** The DomainForge native binding for `binding` (e.g. `linux-x64-gnu`). From 0.22.2 the npm package
  *  ships each binding in a napi-rs platform package (`@godspeedai/domainforge-<binding>`); earlier
  *  releases, and a binding built locally for a target the registry lacks (see
@@ -120,10 +131,12 @@ export async function stageShareTree(repo: string, share: string, bunTarget: str
   return { pg0Asset: platform.pg0, pg0Digest };
 }
 
-/** Manifest: every staged file with its sha256, plus the provenance needed to audit the package. */
+/** Manifest: every staged file with its sha256, plus the provenance needed to audit the package. Paths are relative to
+ *  `root`; the file goes to `resources`, where the server looks for it (`resourcePath("MANIFEST.json")`). */
 export async function writeManifest(
   root: string,
   meta: { version: string; tag: string; bunTarget: string; commit: string; pg0Asset: string; pg0Digest: string; binding: string },
+  resources = root,
 ): Promise<void> {
   const files: Array<{ path: string; sha256: string; bytes: number }> = [];
   async function walk(dir: string): Promise<void> {
@@ -147,7 +160,7 @@ export async function writeManifest(
     domainforgeBinding: meta.binding,
     files: files.sort((a, b) => a.path.localeCompare(b.path)),
   };
-  await writeFile(join(root, "MANIFEST.json"), JSON.stringify(manifest, null, 2) + "\n");
+  await writeFile(join(resources, "MANIFEST.json"), JSON.stringify(manifest, null, 2) + "\n");
 }
 
 async function main(bunTarget: string, tag: string) {
@@ -169,8 +182,7 @@ async function main(bunTarget: string, tag: string) {
   const exe = join(prefix, "bin", `cognate-workbench${platform.exeSuffix}`);
   // Without the DomainForge binding the exe compiles but crashes at startup, so stop here.
   domainforgeBinding(repo, platform.binding, "package");
-  const compile = Bun.spawn([process.execPath, "build", "--compile", "--target", bunTarget, join(repo, "src/cli.ts"), join(repo, "src/agents/harness/governed/jobsWorker.ts"), "--outfile", exe], { cwd: repo, stdout: "inherit", stderr: "inherit" });
-  if ((await compile.exited) !== 0) throw new Error(`package: bun build --compile failed for ${bunTarget}`);
+  await compileServer(repo, bunTarget, exe);
 
   // 4b. Desktop integration. Windows: a second, windowed (GUI-subsystem, icon-bearing) executable whose only job is
   // `launch`; the console exe stays the CLI. Linux: a freedesktop launcher and icon in the archive's share/ tree.
@@ -207,7 +219,7 @@ async function main(bunTarget: string, tag: string) {
     pg0Asset: pg0.pg0Asset,
     pg0Digest: pg0.pg0Digest,
     binding: platform.binding,
-  });
+  }, join(prefix, "share/cognate-workbench"));
 
   // 7. Archive and checksums.
   const archive = win ? `${folder}.zip` : `${folder}.tar.gz`;

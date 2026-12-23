@@ -105,7 +105,8 @@ jobs:
           ARCH="$(dpkg-deb -f "$DEB" Architecture)"; echo "package architecture: $ARCH"
           sudo dpkg -i "$DEB"
           test -x /usr/bin/cognate-workbench
-          HOME="$RUNNER_TEMP/deb-home" bash scripts/qualify-installed.sh /usr/bin/cognate-workbench 3590
+          bash scripts/qualify-installed.sh /usr/bin/cognate-workbench 3590
+          COGNATE_PG0_OPT_IN=1 bash scripts/qualify-installed.sh /usr/bin/cognate-workbench 3591
           sudo dpkg -r cognate-workbench
           test ! -e /usr/bin/cognate-workbench
 
@@ -117,7 +118,8 @@ jobs:
           PKG="$(ls "$PWD"/dist-package/*.pkg)"
           sudo installer -pkg "$PKG" -target /
           test -x /usr/local/bin/cognate-workbench
-          HOME="$RUNNER_TEMP/pkg-home" bash scripts/qualify-installed.sh /usr/local/bin/cognate-workbench 3590
+          bash scripts/qualify-installed.sh /usr/local/bin/cognate-workbench 3590
+          COGNATE_PG0_OPT_IN=1 bash scripts/qualify-installed.sh /usr/local/bin/cognate-workbench 3591
           sudo rm -rf /usr/local/lib/cognate-workbench /usr/local/bin/cognate-workbench
           test ! -e /usr/local/bin/cognate-workbench
 

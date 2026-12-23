@@ -13,7 +13,7 @@ import { existsSync } from "node:fs";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { domainforgeBinding, PLATFORMS, stageShareTree, writeManifest } from "./package.ts";
+import { compileServer, domainforgeBinding, PLATFORMS, stageShareTree, writeManifest } from "./package.ts";
 
 const repo = fileURLToPath(new URL("..", import.meta.url));
 
@@ -62,15 +62,7 @@ const pg0 = await stageShareTree(repo, resources, bunTarget);
 
 // 2. Compiled server sidecar under Tauri's externalBin name.
 const exe = join(binaries, `cognate-workbench-${rustTriple}${exeSuffix}`);
-// ssh2's optional `cpu-features` dep resolves to an unbuilt .node binding when the package is
-// installed but its (untrusted) build script never ran — a fresh CI install hits exactly that.
-// The binding is optional at runtime (ssh2 try/catches its absence; this host has never had it),
-// so the compile externalizes the whole package instead of statically resolving it.
-const compile = Bun.spawn(
-  [process.execPath, "build", "--compile", "--external", "cpu-features", "--target", bunTarget, join(repo, "src/cli.ts"), join(repo, "src/agents/harness/governed/jobsWorker.ts"), "--outfile", exe],
-  { cwd: repo, stdout: "inherit", stderr: "inherit" },
-);
-if ((await compile.exited) !== 0) throw new Error(`tauri-sidecar: bun build --compile failed for ${bunTarget}`);
+await compileServer(repo, bunTarget, exe);
 if (!existsSync(exe)) throw new Error("tauri-sidecar: executable missing after compile");
 
 // 3. Manifest at the resource root: verifyPg0 refuses to start the bundled pg0 without it.

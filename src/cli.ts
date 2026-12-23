@@ -163,8 +163,9 @@ export async function start(): Promise<Running> {
       await releaseLock();
       console.log(`[cognate-workbench] ${signal}: data-home lock released; exiting`);
     })();
-    process.once("SIGTERM", () => void shellShutdown("SIGTERM"));
-    process.once("SIGINT", () => void shellShutdown("SIGINT"));
+    // The start that failed may have left a database connection that keeps trying, and with it the process.
+    process.once("SIGTERM", () => void shellShutdown("SIGTERM").finally(() => process.exit()));
+    process.once("SIGINT", () => void shellShutdown("SIGINT").finally(() => process.exit()));
     return { url: shell.url, shutdown: shellShutdown };
   }
 

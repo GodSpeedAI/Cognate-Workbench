@@ -18,7 +18,7 @@ ARCHIVE="$(cd "$(dirname "$ARCHIVE")" && pwd)/$(basename "$ARCHIVE")"
 
 FAILED=()
 index=0
-for journey in durable interrupted stale fail-closed external upgrade; do
+for journey in default durable interrupted stale fail-closed external upgrade; do
   index=$((index + 1))
   port=$((BASE + index * 10))
   if bash "$HERE/qualify-$journey.sh" "$ARCHIVE" "$ROOT/$journey" "$port" > "$ROOT/$journey.log" 2>&1; then

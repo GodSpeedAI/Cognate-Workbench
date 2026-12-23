@@ -11,7 +11,12 @@ set -euo pipefail
 BIN="${1:?usage: qualify-installed.sh <cognate-workbench> [port]}"
 PORT="${2:-3390}"
 WORK="$(mktemp -d)"
-trap 'kill "$SERVER" 2>/dev/null || true; rm -rf "$WORK"' EXIT
+trap '[ -z "$SERVER" ] || kill "$SERVER" 2>/dev/null || true; rm -rf "$WORK"' EXIT
+# A data home of its own, whatever the caller's environment says: this never runs on somebody's real data.
+export HOME="$WORK/home" XDG_DATA_HOME="$WORK/home/.local/share" XDG_STATE_HOME="$WORK/home/.local/state" XDG_CONFIG_HOME="$WORK/home/.config"
+unset COGNATE_WORKBENCH_HOME COGNATE_HARNESS_HOME COGNATE_POSTGRES_URL
+mkdir -p "$XDG_DATA_HOME"
+SERVER=""
 
 VERSION="$("$BIN" --version)"
 case "$VERSION" in "cognate-workbench "*) ;; *) echo "FAIL: unexpected version output: $VERSION"; exit 1 ;; esac
@@ -19,8 +24,9 @@ echo "version: $VERSION"
 
 "$BIN" doctor > "$WORK/doctor-before.txt" 2>&1 || true
 cat "$WORK/doctor-before.txt"
-NAME="$(sed -n 's/.*bundled pg0 (instance "\([^"]*\)").*/\1/p' "$WORK/doctor-before.txt" | head -1)"
-[ -n "$NAME" ] || { echo "FAIL: doctor does not report the bundled database"; exit 1; }
+# The database this run is about: the default, or the bundled PostgreSQL with COGNATE_PG0_OPT_IN=1.
+if [ "${COGNATE_PG0_OPT_IN:-}" = 1 ]; then MODE='bundled pg0'; else MODE='SQLite'; fi
+grep -q "database mode .*$MODE" "$WORK/doctor-before.txt" || { echo "FAIL: doctor does not report the database ($MODE)"; exit 1; }
 
 PORT="$PORT" "$BIN" start > "$WORK/server.log" 2>&1 &
 SERVER=$!
@@ -44,8 +50,9 @@ curl -fsS "http://127.0.0.1:$PORT/app.js" | grep -q '__COGNATE_BOOT_TOKEN__' && 
 kill -TERM "$SERVER"
 wait "$SERVER" || true
 "$BIN" doctor > "$WORK/doctor-after.txt" 2>&1 || true
-grep -q 'bundled pg0' "$WORK/doctor-after.txt" || { echo "FAIL: doctor lost the database mode after shutdown"; exit 1; }
-if grep -q "database instance  *running," "$WORK/doctor-after.txt"; then
-  echo "FAIL: the bundled database still runs after a clean shutdown"; exit 1
+grep -q "database mode .*$MODE" "$WORK/doctor-after.txt" || { echo "FAIL: doctor lost the database mode after shutdown"; exit 1; }
+if kill -0 "$SERVER" 2>/dev/null; then echo "FAIL: the server still runs after SIGTERM"; exit 1; fi
+if [ "$MODE" = 'bundled pg0' ]; then
+  grep -q "database instance  *stopped," "$WORK/doctor-after.txt" || { echo "FAIL: doctor does not say that the bundled database stopped"; exit 1; }
 fi
-echo "PASS: installed executable serves the UI and stops its bundled database on SIGTERM"
+echo "PASS: installed executable serves the UI and stops on SIGTERM ($MODE)"

@@ -15,6 +15,7 @@ PORT="${3:-3300}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=qualify-lib.sh
 source "$HERE/qualify-lib.sh"
+export COGNATE_PG0_OPT_IN=1 # this journey is about the bundled PostgreSQL; qualify-default.sh has the default
 
 install_archive "$ARCHIVE" "$WORK_DIR"
 trap 'stop_pg0' EXIT
