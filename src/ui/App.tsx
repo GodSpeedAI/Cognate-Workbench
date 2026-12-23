@@ -5996,7 +5996,9 @@ function AppShell() {
   };
   useEffect(() => {
     const loading = unknownHistory !== undefined && unknownHistory.failed === undefined;
-    const ready = early.flatMap((m) => (m.written && !(loading && m.sessionId === activeSessionId) ? [{ ...m, ...m.written }] : []));
+    // All of a conversation's messages together: put back one at a time, the first would end up behind the second.
+    const unready = new Set(early.filter((m) => !m.written).map((m) => m.sessionId));
+    const ready = early.flatMap((m) => (m.written && !unready.has(m.sessionId) && !(loading && m.sessionId === activeSessionId) ? [{ ...m, ...m.written }] : []));
     if (ready.length === 0) return;
     setEarly((now) => now.filter((m) => !ready.some((r) => r.key === m.key)));
     const goes = (m: { readonly sessionId: string }) => m.sessionId === activeSessionId && !unknownHistory;
