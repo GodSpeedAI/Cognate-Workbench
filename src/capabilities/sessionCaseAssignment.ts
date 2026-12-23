@@ -318,7 +318,7 @@ export function sessionCaseAssignmentComponent(options: {
           // polling, so admission must not return before the row it promises is visible. The wait
           // runs inside the mutex, so a concurrent admit cannot check conflicts against a
           // projection that has not folded this row yet.
-          await service.startRun(options.systemCaller, {
+          const recording = await service.startRun(options.systemCaller, {
             agent: AGENT_CONFIG,
             input: {
               kind: "session.recorded",
@@ -329,7 +329,8 @@ export function sessionCaseAssignmentComponent(options: {
             scopeId: sessionId,
             ...(traceparent ? { traceparent } : {}),
           });
-          const deadline = Date.now() + 5_000;
+          // The step stays held while the write is under way: let go earlier, another start could claim it and both would run.
+          let deadline: number | undefined;
           for (;;) {
             const rows = (await service.readProjection(options.systemCaller, { name: "session-assignment-bindings" })).rows;
             const folded = rows.some((r) => {
@@ -337,7 +338,10 @@ export function sessionCaseAssignmentComponent(options: {
               return v?.sessionId === sessionId && v?.assignmentId === ref.assignmentId;
             });
             if (folded) break;
-            if (Date.now() >= deadline) throw new Error(`${cap}: establishment recorded but the binding row has not folded yet; retry the admit (it is idempotent)`);
+            const { status } = await service.getRun(options.systemCaller, { runId: recording.runId });
+            if (status === "failed" || status === "cancelled") throw new Error(`${cap}: the admission could not be recorded, so nothing was admitted`);
+            if (status === "completed") deadline ??= Date.now() + 5_000;
+            if (deadline !== undefined && Date.now() >= deadline) throw new Error(`${cap}: establishment recorded but the binding row has not folded yet; retry the admit (it is idempotent)`);
             await new Promise((resolve) => setTimeout(resolve, 15));
           }
           return result(false, null);

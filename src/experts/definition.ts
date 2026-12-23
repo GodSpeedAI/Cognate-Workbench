@@ -28,7 +28,7 @@ export const accessOf = (tools: readonly string[]): string =>
   tools.some((tool) => tool === "edit" || tool === "bash" || tool === "run_code") ? "Can change files and run commands" : "Can read, not change";
 
 interface Parts {
-  readonly name: string; readonly instructions: string; readonly tools: readonly string[]; readonly model: ShownModel;
+  readonly name: string; readonly instructions: string; readonly tools: readonly string[]; readonly model: ShownModel & { readonly protocol?: unknown; readonly auth?: unknown; readonly apiVersion?: unknown };
   readonly workspaceId: string; readonly maxSteps: number; readonly budget?: ExpertModelBudget | undefined;
 }
 
@@ -39,7 +39,9 @@ const shown = ({ budget, ...given }: Parts, also: Record<string, unknown> = {}):
     model: { providerId: given.model.providerId, baseURL: given.model.baseURL, model: given.model.model },
     workspaceId: given.workspaceId, maxSteps: given.maxSteps, ...(budget ? { budget } : {}),
   };
-  return { digest: fingerprint({ ...parts, ...also }), ...parts, access: accessOf(parts.tools) };
+  // How the provider is signed in to is confirmed as well: a keyless route is not the same as one that sends a key.
+  const { protocol, auth, apiVersion } = given.model;
+  return { digest: fingerprint({ ...parts, signIn: { protocol: protocol ?? null, auth: auth ?? null, apiVersion: apiVersion ?? null }, ...also }), ...parts, access: accessOf(parts.tools) };
 };
 
 /** The tools a conversation with one Expert gets: its own, the typed return, and no Team tools. */

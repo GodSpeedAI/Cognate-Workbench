@@ -226,8 +226,8 @@ async function admittedCodingTurn(
   caller: Caller,
   assignmentId: string,
 ): Promise<{ readonly sessionId: string; readonly workspaceId: string; readonly taskId?: string; readonly route: FrozenRoute } | "unfrozen" | undefined> {
-  let rows: readonly { readonly value: unknown }[];
-  try { rows = await readers.readProjection(caller, "session-assignment-bindings"); } catch { return undefined; }
+  // A read that fails stops the start: taken for "never admitted here", what was frozen would be passed over.
+  const rows: readonly { readonly value: unknown }[] = await readers.readProjection(caller, "session-assignment-bindings");
   const bound = rows.map((row) => row.value as Partial<SessionAssignmentBindingRow> | null).filter((v): v is SessionAssignmentBindingRow => v?.assignmentId === assignmentId && typeof v.sessionId === "string" && v.sessionId.length > 0);
   if (new Set(bound.map((row) => row.sessionId)).size !== 1) return undefined;
   const [row] = bound;

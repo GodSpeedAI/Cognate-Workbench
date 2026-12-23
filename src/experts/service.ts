@@ -344,9 +344,12 @@ export class ExpertsService {
     const origin = handoffOrigin(input.origin);
     const arrival = { actorId: ctx.actor.id, at: new Date().toISOString(), ...(origin ? { origin } : {}) };
     this.#arriving.add(step);
+    let written = () => {};
+    const onRecord = new Promise<void>((resolve) => { written = resolve; });
     const admitted = (async () => {
       try {
         await writeArrival(this.service, this.caller(ctx.tenant), step, arrival);
+        written();
         return await admit();
       } catch (error) {
         await writeArrival(this.service, this.caller(ctx.tenant), step, { ...arrival, refused: error instanceof Error ? error.message : String(error) }).catch(() => {});
@@ -355,6 +358,8 @@ export class ExpertsService {
         this.#arriving.delete(step);
       }
     })();
+    // "Accepted" is said only of a step whose arrival is on record, however long that takes.
+    await Promise.race([onRecord, admitted]);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const first = await Promise.race([admitted, new Promise<"late">((resolve) => { timer = setTimeout(resolve, this.arrivalPatienceMs, "late"); })]).finally(() => clearTimeout(timer));
     if (first !== "late") return first;
