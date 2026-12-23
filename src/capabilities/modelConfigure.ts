@@ -15,7 +15,7 @@ import type { ModelAuthKind, ModelConfig, ModelWireProtocol, ProviderRegistry } 
 import type { SecretStore } from "../secrets.ts";
 import { addressOf, changeProviders, keyIsElsewhere, readProviderKey, writeProviderKey } from "../components/providerKey.ts";
 import { isKeylessRoute } from "../components/providerRegistry.ts";
-import { recordProviderFact } from "./providerSwitch.ts";
+import { useProvider } from "./providerSwitch.ts";
 import { requireOperator } from "../workbench/operatorGuard.ts";
 import { AGENT_CONFIG } from "../agents/agentConfig.ts";
 import { randomUUID } from "node:crypto";
@@ -89,21 +89,10 @@ export function modelConfigureComponent(options: {
             const elsewhere = await keyIsElsewhere(options.secrets, config);
             if (elsewhere) throw new Error(`model.configure: ${elsewhere}`);
           }
-          const service = options.getService();
-          const configured: Record<string, unknown> = { kind: "model.configured", providerId: config.providerId, baseURL: config.baseURL, protocol: config.protocol, model: config.model };
-          if (prices) configured.prices = prices;
-          if (config.auth) configured.auth = config.auth;
-          if (config.apiVersion) configured.apiVersion = config.apiVersion;
-          if (config.displayName) configured.displayName = config.displayName;
-          const before = options.registry.current;
           try {
-            await options.registry.swap(config, options.secrets);
-            await recordProviderFact(service, options.systemCaller, configured);
+            await useProvider(options, config);
           } catch (error) {
             if (typed) await writeProviderKey(options.secrets, config, previousKey).catch(() => {});
-            if (options.registry.current === config) {
-              await (before ? options.registry.swap(before, options.secrets) : options.registry.clear("configure failed")).catch(() => {});
-            }
             throw error;
           }
           return { ok: true, providerId: config.providerId };

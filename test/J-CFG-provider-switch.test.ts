@@ -153,6 +153,9 @@ describe("J-CFG-provider-switch", () => {
         expect(second.seen.length).toBeGreaterThan(0);
         expect(JSON.stringify(second.seen)).not.toContain("sk-first-KEY");
         expect(await keyOf()).toBe(false);
+        // A stored local provider that needs no key can be tested, though its other address has one.
+        await client.invoke("model.configure", at(second.baseURL));
+        expect((await client.invoke("provider.test", { providerId: "fake" }) as unknown as { message: string }).message).not.toContain("only sent to");
         // Back at its own address the key is still there.
         await client.invoke("model.configure", at(first.baseURL));
         await generate(client, "hi");

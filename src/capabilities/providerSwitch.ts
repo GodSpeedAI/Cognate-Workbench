@@ -13,7 +13,7 @@ import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { isKeylessRoute, type ModelAuthKind, type ModelConfig, type ModelWireProtocol, type ProviderRegistry } from "../components/providerRegistry.ts";
 import type { SecretStore } from "../secrets.ts";
-import { changeProviders, keyIsElsewhere, readProviderKey } from "../components/providerKey.ts";
+import { addressOf, changeProviders, keyIsElsewhere, readProviderKey } from "../components/providerKey.ts";
 import { AGENT_CONFIG } from "../agents/agentConfig.ts";
 import { catalogRequest, requestModelList } from "../modelCatalog.ts";
 
@@ -75,6 +75,25 @@ export async function recordProviderFact(service: RuntimeService, caller: Caller
   if (status !== "completed") throw new Error(`provider: recording failed (${status ?? "no answer"})`);
   // It is recorded; a view that cannot be read right now does not change that.
   await awaitRoutesReflect(service, caller, input).catch(() => {});
+}
+
+/** Makes a provider the live one and records it. When it cannot be recorded, the one before stays live. */
+export async function useProvider(
+  options: { readonly registry: ProviderRegistry; readonly secrets: SecretStore; readonly getService: () => RuntimeService; readonly systemCaller: Caller },
+  config: ModelConfig,
+): Promise<void> {
+  const before = options.registry.current;
+  await options.registry.swap(config, options.secrets);
+  try {
+    const { providerId, baseURL, protocol, model, prices, auth, apiVersion, displayName } = config;
+    await recordProviderFact(options.getService(), options.systemCaller, {
+      kind: "model.configured", providerId, baseURL, protocol, model,
+      ...(prices ? { prices } : {}), ...(auth ? { auth } : {}), ...(apiVersion ? { apiVersion } : {}), ...(displayName ? { displayName } : {}),
+    });
+  } catch (error) {
+    await (before ? options.registry.swap(before, options.secrets) : options.registry.clear("the provider could not be recorded")).catch(() => {});
+    throw error;
+  }
 }
 
 /** A completed run is not yet a folded projection. Wait until `provider-routes` shows the fact, so the
@@ -153,13 +172,7 @@ export function providerSwitchComponent(options: {
             throw new Error(`provider.activate: no API key is stored for ${stored.providerId} at ${stored.baseURL}; save it with its key first`);
           }
           const config: ModelConfig = { ...stored, model: input.model?.trim() || stored.model };
-          await options.registry.swap(config, options.secrets);
-          const configured: Record<string, unknown> = { kind: "model.configured", providerId: config.providerId, baseURL: config.baseURL, protocol: config.protocol, model: config.model };
-          if (config.prices) configured.prices = config.prices;
-          if (config.auth) configured.auth = config.auth;
-          if (config.apiVersion) configured.apiVersion = config.apiVersion;
-          if (config.displayName) configured.displayName = config.displayName;
-          await recordProviderFact(options.getService(), options.systemCaller, configured);
+          await useProvider(options, config);
           return { ok: true, providerId: config.providerId, model: config.model };
         });
       });
@@ -183,7 +196,7 @@ export function providerSwitchComponent(options: {
         if (typed) key = input.apiKey!;
         else if (stored) {
           key = await readProviderKey(options.secrets, { providerId: stored.providerId, baseURL });
-          const elsewhere = key || auth === "none" ? undefined : await keyIsElsewhere(options.secrets, { providerId: stored.providerId, baseURL });
+          const elsewhere = key || auth === "none" || addressOf(baseURL) === addressOf(stored.baseURL) ? undefined : await keyIsElsewhere(options.secrets, { providerId: stored.providerId, baseURL });
           if (elsewhere) return fail(elsewhere);
         }
         if (!key && auth !== "none" && !isKeylessRoute({ auth, baseURL })) return fail("No API key is stored for this provider. Enter one to test the connection.");

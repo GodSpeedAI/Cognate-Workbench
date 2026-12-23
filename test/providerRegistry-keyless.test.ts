@@ -3,6 +3,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { buildProvider, isKeylessRoute, type ModelConfig } from "../src/components/providerRegistry.ts";
 import { modelConfigureComponent } from "../src/capabilities/modelConfigure.ts";
+import { useProvider } from "../src/capabilities/providerSwitch.ts";
 import { changeProviders, fetchWithoutRedirect, readProviderKey, writeProviderKey } from "../src/components/providerKey.ts";
 import type { SecretStore } from "../src/secrets.ts";
 
@@ -98,6 +99,9 @@ describe("J-CFG-model-provider keyless routes", () => {
     await expect(configure({ ...working, model: "other", apiKey: "sk-typo" }, operator)).rejects.toThrow(/recording failed/);
     expect(await readProviderKey(secrets, working)).toBe("sk-works");
     expect(current).toBe(working);
+    // Switching to another stored provider that cannot be recorded leaves the one in use as well.
+    await expect(useProvider({ registry: registry as never, secrets, getService: () => service as never, systemCaller: {} as never }, { ...working, providerId: "q" })).rejects.toThrow(/recording failed/);
+    expect(current).toBe(working);
     // Slow, and finished just before it could be cancelled: it is recorded, so nothing is undone. No view can be read.
     let cancelled = false;
     Object.assign(service, { getRun: async () => ({ status: cancelled ? "completed" : "running" }), cancelRun: async () => { cancelled = true; }, readProjection: async () => { throw new Error("busy"); } });
@@ -143,6 +147,23 @@ describe("J-CFG-model-provider keyless routes", () => {
       expect(failed).toContain(`127.0.0.1:${other.port}`);
       expect(seen).toEqual([]);
     } finally { await first.stop(true); await other.stop(true); }
+  });
+
+  test("a redirect within the same address is followed, with the same request", async () => {
+    const seen: string[] = [];
+    const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: async (r) => {
+      const { pathname } = new URL(r.url);
+      if (pathname === "/v1/x") return new Response(null, { status: 307, headers: { location: "/v1/x/" } });
+      if (pathname === "/loop") return new Response(null, { status: 302, headers: { location: "/loop" } });
+      seen.push(`${r.method} ${await r.text()} ${r.headers.get("x-api-key")}`);
+      return new Response("done");
+    } });
+    try {
+      const at = `http://127.0.0.1:${server.port}`;
+      expect(await (await fetchWithoutRedirect(`${at}/v1/x`, { method: "POST", body: "hello", headers: { "x-api-key": "k" } })).text()).toBe("done");
+      expect(seen).toEqual(["POST hello k"]);
+      await expect(fetchWithoutRedirect(`${at}/loop`)).rejects.toThrow(/sends requests on/);
+    } finally { await server.stop(true); }
   });
 
   test("Azure OpenAI: api-key header, api-version query, no Authorization", async () => {

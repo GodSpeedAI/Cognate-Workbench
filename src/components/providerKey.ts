@@ -72,12 +72,20 @@ export async function keyIsElsewhere(secrets: Reader, route: Route): Promise<str
   return `The saved API key is only sent to ${others.join(" and ")}, the address it was entered for. Enter the key for ${addressOf(route.baseURL) ?? route.baseURL}.`;
 }
 
-/** Requests that may carry a key never follow a redirect: fetch would repeat x-api-key and api-key headers at the new address. */
+/**
+ * Requests that may carry a key only follow a redirect within the same address: fetch would repeat x-api-key
+ * and api-key headers anywhere.
+ */
 export async function fetchWithoutRedirect(input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]): Promise<Response> {
-  const response = await fetch(input, { ...init, redirect: "manual" });
-  if (response.status < 300 || response.status > 399 || !response.headers.has("location")) return response;
-  await response.body?.cancel().catch(() => {});
-  const from = new URL(input instanceof Request ? input.url : String(input));
-  const to = addressOf(new URL(response.headers.get("location")!, from).href) ?? "another address";
-  throw new Error(`${from.origin} sends requests on to ${to}. Workbench does not follow that with a key; enter the provider's final address.`);
+  let url = new URL(input instanceof Request ? input.url : String(input));
+  for (let hops = 0; ; hops++) {
+    const response = await fetch(input instanceof Request ? input : url, { ...init, redirect: "manual" });
+    if (response.status < 300 || response.status > 399 || !response.headers.has("location")) return response;
+    await response.body?.cancel().catch(() => {});
+    const next = new URL(response.headers.get("location")!, url);
+    // Another status than 307 and 308 turns a POST into a GET, which no provider answers.
+    const sameRequest = !(input instanceof Request) && ((init?.method ?? "GET") === "GET" || response.status === 307 || response.status === 308);
+    if (next.origin === url.origin && sameRequest && hops < 5) { url = next; continue; }
+    throw new Error(`${url.origin} sends requests on to ${addressOf(next.href) ?? "another address"}. Workbench does not follow that with a key; enter the provider's final address.`);
+  }
 }
