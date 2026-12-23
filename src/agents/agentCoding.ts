@@ -6,6 +6,7 @@
 // answer or the step budget is exhausted. All I/O goes through `ctx.invoke`/`ctx.step`/`ctx.waitFor`;
 // the only non-deterministic local state is `readFiles`, a plain `Set` rebuilt identically on every
 // replay from the same sequence of recorded `tool.read` results, so it stays deterministic.
+import { posix } from "node:path";
 import type { ModelMessage, ModelResponse, ToolCall, ToolDefinition } from "@godspeedai/cognate-capabilities";
 import type { Json } from "@godspeedai/cognate-events";
 import { InvocationFailedError, type AgentDefinition, type RunContext } from "@godspeedai/cognate-runtime-api";
@@ -23,7 +24,6 @@ import {
   planRequestChangesToolResult,
   splitPlanPrefix,
 } from "../domain/planGate.ts";
-import { PathEscapeError } from "../capabilities/tools.ts";
 import { modelCallFor } from "../assignments/frozenRoute.ts";
 import type { PlanState, TodoItem } from "../projections/plans.ts";
 import { steeringReflection } from "../workbench/steering.ts";
@@ -37,7 +37,8 @@ import * as compaction from "./contextCompaction.ts";
 import type { ContextMessage } from "./contextCompaction.ts";
 import { createLoopGuard, LOOP_WARNING } from "./loopGuard.ts";
 import { renderInstructions, type InstructionFile } from "./projectInstructions.ts";
-import { formatToolResult } from "./toolResults.ts";
+import { formatToolResult, missingInput, plainToolError } from "./toolResults.ts";
+import { insideWorkspace } from "../workbench/workspacePath.ts";
 
 export const AGENT_CODING = "agent.coding";
 
@@ -482,6 +483,8 @@ async function invokeTool(
   effectToolCallId?: string,
 ): Promise<string> {
   const args = toolArguments(call);
+  /** One name per file, however the model spelled its path. */
+  const seenAs = (path: unknown) => posix.normalize(insideWorkspace(workspace, String(path ?? "")));
 
   // Read-before-edit guard (journey J-C-tool-execution: "edit tool (gated by prior read of the
   // unchanged file: fs_not_observed ... if violated)"). A file that does not exist yet (a new file)
@@ -500,7 +503,7 @@ async function invokeTool(
         return false;
       }
     });
-    if (existed && !readFiles.has(filePath)) {
+    if (existed && !readFiles.has(seenAs(filePath))) {
       const error = `fs_not_observed: read ${filePath} before editing it`;
       await ctx.emit("tool.call.failed", { sessionId, toolCallId: call.id, tool: call.name, error });
       return `Error: ${error}`;
@@ -518,7 +521,7 @@ async function invokeTool(
         : toolInput,
     )) as unknown as Json;
     // The model wrote every line of a file it created, so it need not read it before changing it.
-    if (call.name === "read" || (call.name === "edit" && args.old_string === "")) readFiles.add(String(args.file_path ?? ""));
+    if (call.name === "read" || (call.name === "edit" && args.old_string === "")) readFiles.add(seenAs(args.file_path));
     if (taskId && (call.name === "edit" || call.name === "bash")) {
       await ctx.emit("workbench.task.activity", { taskId, ...(call.name === "edit" ? { changed: String(args.file_path ?? "") } : { command: String(args.command ?? "").slice(0, 300) }) } as unknown as Json);
     }
@@ -526,7 +529,7 @@ async function invokeTool(
     await ctx.emit("tool.call.completed", { sessionId, toolCallId: call.id, tool: call.name, result });
     return text;
   } catch (error) {
-    const message = error instanceof PathEscapeError || error instanceof Error ? error.message : String(error);
+    const message = plainToolError(error instanceof Error ? error.message : String(error));
     await ctx.emit("tool.call.failed", { sessionId, toolCallId: call.id, tool: call.name, error: message });
     return `Error: ${message}`;
   }
@@ -931,6 +934,12 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
           const unknownTool = `Error: unknown tool "${call.name}"`;
           await ctx.emit("tool.call.failed", { sessionId, toolCallId: call.id, tool: call.name, error: unknownTool });
           messages.push({ role: "tool", content: unknownTool, toolCallId: call.id });
+          continue;
+        }
+        const incomplete = missingInput(call.name, turnTools.find((t) => t.name === call.name)?.inputSchema, args);
+        if (incomplete) {
+          await ctx.emit("tool.call.failed", { sessionId, toolCallId: call.id, tool: call.name, error: incomplete });
+          messages.push({ role: "tool", content: `Error: ${incomplete}`, toolCallId: call.id });
           continue;
         }
         if (!expertExecution && !allowedUnder(await access.now(), call.name)) {

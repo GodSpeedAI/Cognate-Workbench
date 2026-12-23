@@ -20,3 +20,25 @@ export function formatToolResult(name: string, result: Json): string {
   if (name === "bash" || name === "run_code") return outputText(result as unknown as ToolBashResult & ToolRunCodeResult);
   return JSON.stringify(result);
 }
+
+/** What a call leaves out that its tool needs, in words the model can act on. */
+export function missingInput(tool: string, schema: unknown, args: Readonly<Record<string, unknown>>): string | undefined {
+  const { required = [], properties = {} } = (schema ?? {}) as { readonly required?: readonly string[]; readonly properties?: Readonly<Record<string, unknown>> };
+  const missing = required.filter((name) => args[name] === undefined || args[name] === null);
+  if (missing.length === 0) return undefined;
+  const quoted = (names: readonly string[]) => names.map((name) => `"${name}"`).join(", ");
+  const given = Object.keys(args);
+  return `${tool} needs ${quoted(missing)}. It was given ${given.length ? quoted(given) : "nothing"}. Its inputs are: ${Object.keys(properties).join(", ")}.`;
+}
+
+/** The reason alone, without the runtime's envelope around it. */
+export function plainToolError(message: string): string {
+  const body = /^Invocation of \S+ failed: (\{.*\})$/s.exec(message)?.[1];
+  if (!body) return message;
+  try {
+    const inner = (JSON.parse(body) as { readonly message?: unknown }).message;
+    return typeof inner === "string" && inner ? inner : message;
+  } catch {
+    return message;
+  }
+}

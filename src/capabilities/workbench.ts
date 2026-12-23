@@ -15,7 +15,7 @@ import { advance as advanceAutomation, deliveryReceipt, newAutomation, nextFire,
 import { contractMissing, defaultAuthority } from "../workbench/contract.ts";
 import { adoptCriterion, toApprovedCriterionView, validateInstrumentArgv, type CriterionDeclaration, type CriterionInstrument } from "../workbench/criterion.ts";
 import { requireOperator } from "../workbench/operatorGuard.ts";
-import { SANDBOX_ROOT } from "../workbench/gitSandbox.ts";
+import { insideWorkspace, type WorkspaceRoot } from "../workbench/workspacePath.ts";
 import { validateGroundedFeedback, type GroundedFeedback } from "../workbench/grounded.ts";
 import { reviewReadiness, settledAcceptanceReady } from "../workbench/ledger.ts";
 import { normCriterionId, type TaskOutcomeRow } from "../workbench/outcomeProjection.ts";
@@ -70,18 +70,6 @@ export const WORKBENCH_CAPABILITY_IDS = [
   "workbench.seed",
 ] as const;
 export type WorkbenchCapabilityId = (typeof WORKBENCH_CAPABILITY_IDS)[number];
-
-interface WorkspaceRoot { readonly root: string; readonly executionWorldId?: string }
-/** A path as it is inside the workspace, however it was spelled: whole on the host, or as the sandbox mounts it.
- *  Protection cannot be sidestepped by writing the path differently. */
-export function insideWorkspace(workspace: WorkspaceRoot | undefined, path: string): string {
-  const roots = [workspace?.root, workspace?.executionWorldId?.startsWith("contained-") ? SANDBOX_ROOT : undefined];
-  for (const root of roots) {
-    const folder = root?.replace(/\/+$/, "");
-    if (folder && path.startsWith(`${folder}/`)) return path.slice(folder.length + 1);
-  }
-  return path;
-}
 
 const TERMINAL_TASK: ReadonlySet<TaskStatus> = new Set(["ACCEPTED", "OPERATIONALIZED"]);
 // Capability-bundles tranche P (§1.6.i): the ALL_ALLOWED fallback is retired — unbound calls
