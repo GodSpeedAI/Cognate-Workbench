@@ -156,7 +156,8 @@ export class SteerRecords {
       .filter((record) => record.into === runId && (record.state === "waiting" || (record.state === "claimed" && record.by === runId && record.boundary === boundary)))
       .sort((a, b) => a.at - b.at);
     const won: { id: string; text: string }[] = [];
-    for (const words of [...steered.map((r) => ({ id: r.id, text: r.text, framed: r.framed, writtenFor: r.writtenFor })), ...offered]) {
+    // Only the native agent claims between steps, so what is steered into its run must have been written for it.
+    for (const words of [...steered.map((r) => ({ id: r.id, text: r.text, framed: r.framed, writtenFor: "native" })), ...offered]) {
       if (won.some((w) => w.id === words.id)) continue;
       const mine = { state: "claimed" as const, by: runId, boundary };
       const record = await this.change(sessionId, words.id, (current) => {
