@@ -51,6 +51,8 @@ export interface ProfileAuthorizeOptions {
   /** The identity the host speaks as when it asks (the service principal). */
   readonly actor: Principal;
   readonly tenant: string;
+  /** The launch's own policy target, so rules for one kind of launch never decide another. */
+  readonly capability?: string;
   /** Receives each authorization (digests and decision id only). */
   readonly record?: (authorization: ProfileAuthorization) => void;
 }
@@ -92,7 +94,7 @@ export function profileAuthorize(options: ProfileAuthorizeOptions): NonNullable<
       kind: "capability",
       request: {
         operation: "invoke", actor: options.actor, tenant: options.tenant, scopeId: ctx.runId,
-        capability: { id: CONTAINED_SPAWN_CAPABILITY, version: "1.0.0" }, providerId: "workbench-contained-port", correlationId: ctx.runId,
+        capability: { id: options.capability ?? CONTAINED_SPAWN_CAPABILITY, version: "1.0.0" }, providerId: "workbench-contained-port", correlationId: ctx.runId,
       },
       claims: { [EXECUTION_PROFILE_CLAIM]: executionProfileDigest },
     };

@@ -19,9 +19,18 @@ import { AGENT_CONFIG } from "../agents/agentConfig.ts";
 import { giveUp, inSessionTurn, nowUses } from "./sessionAgentGate.ts";
 import { findHarness, isPermissionMode, postureFor, type HarnessPermissionMode } from "../agents/harness/catalog.ts";
 import type { HarnessDetector } from "../agents/harness/detect.ts";
+import type { GovernedHarness } from "../agents/harness/governed/host.ts";
 import type { HarnessSessionHost, AdvanceInput } from "../agents/harness/sessions.ts";
 import type { SessionHarnessBindingRow } from "../projections/sessionHarnessBindings.ts";
 
+
+/** The CLIs with a sandboxed launch. */
+export const GOVERNED_HARNESSES: ReadonlySet<string> = new Set(["opencode"]);
+export const GOVERNED_POSTURE = "governed-sandbox";
+const governedRefusal = (governed: GovernedHarness | undefined): string =>
+  governed
+    ? "its actions cannot be governed. Choose OpenCode (it runs in a sandbox) or the native agent."
+    : "running an external CLI needs a configured Linux sandbox (COGNATE_LINUX_CONTAINMENT_CONFIG). Use the native agent.";
 
 export interface HarnessBindInput {
   readonly sessionId: string;
@@ -31,7 +40,9 @@ export interface HarnessBindInput {
 }
 
 export interface HarnessAdvanceInput {
-  readonly op: "start" | "respond" | "continue";
+  readonly op: "start" | "respond" | "continue" | "patch-refused";
+  readonly patchId?: string;
+  readonly reason?: string;
   readonly sessionId: string;
   readonly workspaceId: string;
   readonly message?: string;
@@ -56,8 +67,10 @@ export function harnessComponent(options: {
   readonly registry: ExecutionWorldRegistry;
   readonly detector: HarnessDetector;
   readonly host: HarnessSessionHost;
-  /** SEA-Forge governance on: harness sessions cannot be governed, so they are refused. */
+  /** SEA-Forge governance on: only a CLI with a sandboxed launch may run. */
   readonly governanceActive: boolean;
+  /** Present when governed launches are possible on this host. */
+  readonly governed?: GovernedHarness | undefined;
   readonly semanticRefs: Readonly<Record<string, SemanticRef | undefined>>;
 }): Component {
   const contract = (id: string): CapabilityContract => ({ id, version: "1.0.0", semanticRef: options.semanticRefs[id] });
@@ -78,17 +91,21 @@ export function harnessComponent(options: {
     return row.value as unknown as WorkspaceValue;
   };
   /** Refuses anything but a workspace in a world of kind `local`, with the reason. */
-  const assertLocalWorld = (workspace: WorkspaceValue): void => {
+  const assertWorld = (workspace: WorkspaceValue, sandboxed: boolean): void => {
     const world = options.registry.list().find((w) => w.worldId === workspace.executionWorldId);
-    if (!world || world.kind !== "local") {
+    // A sandboxed CLI copies the folder from this machine, so a contained workspace on this machine works too.
+    if (!world || !(world.kind === "local" || (sandboxed && world.kind === "linux-bubblewrap"))) {
       throw new Error(
         `harness sessions run only on workspaces in this machine's local world. "${workspace.title}" lives in ${world ? `a ${world.kind} world ("${world.worldId}")` : `an unavailable world ("${workspace.executionWorldId}")`}. ` +
           `Use the native agent here, or open the folder on the machine running the Workbench. (Remote, contained, SSH and WSL harness sessions wait for a streaming process port in the Cognate execution layer.)`,
       );
     }
   };
-  const assertGovernanceOff = (): void => {
-    if (options.governanceActive) throw new Error("harness sessions are unavailable while SEA-Forge governance is on: an external CLI's tool calls cannot be governed or settled");
+  /** Under governance a CLI runs only if it has a sandboxed launch. Returns whether this one will be sandboxed. */
+  const assertGovernable = (harnessId: string): boolean => {
+    if (!options.governanceActive) return false;
+    if (options.governed && GOVERNED_HARNESSES.has(harnessId)) return true;
+    throw new Error(`${findHarness(harnessId)?.label ?? harnessId} is unavailable while SEA-Forge governance is on: ${governedRefusal(options.governed)}`);
   };
   const activeRun = async (sessionId: string): Promise<boolean> => {
     const runs = await options.getService().listRuns(options.systemCaller, { correlationId: `session:${sessionId}` });
@@ -123,10 +140,17 @@ export function harnessComponent(options: {
         const input = (raw ?? {}) as { readonly refresh?: boolean; readonly modelsFor?: string };
         if (typeof input.modelsFor === "string") {
           await operatorOnly(ctx,"agent.harness.list");
-          assertGovernanceOff();
+          // The sandbox uses the model configured in Workbench, so there is no list to choose from.
+          if (assertGovernable(input.modelsFor)) return { models: [] };
           return {models:await options.detector.models(input.modelsFor,input.refresh===true)} as unknown as Json;
         }
-        return (await options.detector.list({ refresh: input.refresh === true })) as unknown as Json;
+        const list = await options.detector.list({ refresh: input.refresh === true });
+        if (!options.governanceActive) return list as unknown as Json;
+        // The sandbox has one behaviour: no permission mode or model to choose.
+        const harnesses = list.harnesses.map((h) => options.governed && GOVERNED_HARNESSES.has(h.id)
+          ? { ...h, governed: "sandbox" as const, permissionModes: [], modelMechanism: "none" as const }
+          : { ...h, governed: "refused" as const });
+        return { ...list, harnesses, governance: { refusal: governedRefusal(options.governed), available: options.governed ? [...GOVERNED_HARNESSES] : [] } } as unknown as Json;
       });
 
       fiber.provide(contract("session.harness.resolve"), async (raw) => {
@@ -134,7 +158,7 @@ export function harnessComponent(options: {
         const row = await bindingRow(sessionId);
         const entry = row?.harnessId ? findHarness(row.harnessId) : undefined;
         const out: HarnessResolved = row?.harnessId && entry
-          ? { harnessId: row.harnessId, label: entry.label, ...(row.permissionMode ? { permissionMode: row.permissionMode } : {}), ...(row.model ? { model: row.model } : {}), ...(row.posture ? { posture: row.posture } : {}), ...(row.resumeId ? { resumeId: row.resumeId } : {}) }
+          ? { harnessId: row.harnessId, label: entry.label, ...(row.permissionMode ? { permissionMode: row.permissionMode } : {}), ...(row.model ? { model: row.model } : {}), ...(options.governanceActive ? { posture: GOVERNED_POSTURE } : row.posture ? { posture: row.posture } : {}), ...(row.resumeId ? { resumeId: row.resumeId } : {}) }
           : { harnessId: null };
         return out as unknown as Json;
       });
@@ -190,15 +214,16 @@ export function harnessComponent(options: {
           }
           const entry = typeof input.harnessId === "string" ? findHarness(input.harnessId) : undefined;
           if (!entry) throw new Error(`session.harness.bind: unknown harness ${String(input.harnessId)}`);
-          assertGovernanceOff();
-          const mode = (input.permissionMode ?? "ask") as string;
+          const sandboxed = assertGovernable(entry.id);
+          // In the sandbox nothing is asked for; what leaves it is decided by SEA-Forge.
+          const mode = sandboxed ? "ask" : ((input.permissionMode ?? "ask") as string);
           if (!isPermissionMode(entry, mode)) throw new Error(`session.harness.bind: ${entry.label} does not offer the "${mode}" permission mode (offers: ${entry.permissionModes.join(", ")})`);
-          const model = typeof input.model === "string" ? input.model.trim() : undefined;
+          const model = !sandboxed && typeof input.model === "string" ? input.model.trim() : undefined;
           if (model !== undefined && model !== "" && (model.length > 200 || /^-|[\u0000-\u001f\s]/.test(model))) throw new Error("session.harness.bind: the model must be a plain identifier (no spaces, control characters or a leading dash)");
-          assertLocalWorld(await workspaceOf(session.workspaceId));
+          assertWorld(await workspaceOf(session.workspaceId), sandboxed);
           const launch = await options.detector.launchFor(entry.id);
           if (!launch) throw new Error(`session.harness.bind: ${entry.label} is not installed on this machine. Install it (${entry.installHint.command ?? entry.installHint.url}), then refresh the list. ${entry.signInHint}`);
-          const posture = postureFor(entry, mode as HarnessPermissionMode);
+          const posture = sandboxed ? GOVERNED_POSTURE : postureFor(entry, mode as HarnessPermissionMode);
           await record({ harnessId: entry.id, permissionMode: mode, ...(model ? { model } : {}), posture });
           return { sessionId: input.sessionId, workspaceId: session.workspaceId, harnessId: entry.id, label: entry.label, permissionMode: mode, ...(model ? { model } : {}), posture };
         });
@@ -207,6 +232,11 @@ export function harnessComponent(options: {
       fiber.provide(contract("harness.turn.advance"), async (raw, ctx) => {
         const input = raw as HarnessAdvanceInput;
         if (!ctx.runId) throw new Error("harness.turn.advance: only an agent run may drive a harness session");
+        if (input.op === "patch-refused") {
+          if (!options.governed || typeof input.patchId !== "string") throw new Error("harness.turn.advance: there is no change set to refuse");
+          options.governed.refuse(input.sessionId, input.patchId, input.reason ?? "refused");
+          return { events: [], stop: "completed" };
+        }
         let step: AdvanceInput;
         if (input.op === "start") {
           if (typeof input.message !== "string" || !input.message.trim()) throw new Error("harness.turn.advance: a message is required");
@@ -215,9 +245,9 @@ export function harnessComponent(options: {
           if (!binding || !entry) throw new Error("harness.turn.advance: this session is not bound to a harness");
           if (input.harnessId !== undefined && entry.id !== input.harnessId) throw new Error(nowUses(entry.id));
           if (binding.workspaceId !== input.workspaceId) throw new Error("harness.turn.advance: the session is bound in a different workspace");
-          assertGovernanceOff();
+          const sandboxed = assertGovernable(entry.id);
           const workspace = await workspaceOf(input.workspaceId);
-          assertLocalWorld(workspace);
+          assertWorld(workspace, sandboxed);
           step = {
             runId: ctx.runId,
             op: "start",
@@ -227,6 +257,7 @@ export function harnessComponent(options: {
             mode: (binding.permissionMode ?? "ask") as HarnessPermissionMode,
             ...(binding.model ? { model: binding.model } : {}),
             ...(binding.resumeId ? { resumeId: binding.resumeId } : {}),
+            ...(sandboxed ? { governed: { sessionId: input.sessionId, workspaceId: input.workspaceId } } : {}),
           };
         } else if (input.op === "respond") {
           step = { runId: ctx.runId, op: "respond", responses: input.responses ?? [] };

@@ -238,6 +238,7 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
 // CLI agent. A new one fails here until it goes through a door, or is shown to be out of a session's reach.
 const GATED_REGISTRY = "through a world from the gated registry";
 const PERSON = "a person's own act, or Workbench's own files; no agent turn reaches it";
+const GOVERNED = "a governed CLI agent's sandbox and private copy, prepared after the agent door has asked; the host asks at the file door before anything is written to the workspace, and recovery puts back what a crash left half done";
 const OPERATOR = "behind `operatorOnly`, which refuses every run; the test below holds the capabilities to it";
 const KNOWN: Record<string, readonly [Partial<Record<"process" | "file" | "server" | "agent", number>>, string]> = {
   "effectGate.ts": [{ process: 2, file: 1 }, "the registry's door"],
@@ -280,6 +281,17 @@ const KNOWN: Record<string, readonly [Partial<Record<"process" | "file" | "serve
   "workbench/gitSandbox.ts": [{ process: 1 }, OPERATOR],
   "containment/host.ts": [{ file: 3 }, OPERATOR],
   "containment/measure.ts": [{ process: 1, file: 1 }, OPERATOR],
+  "agents/harness/governed/apply.ts": [{ file: 1 }, GOVERNED],
+  "agents/harness/governed/beneath.ts": [{ file: 9 }, GOVERNED],
+  "agents/harness/governed/copy.ts": [{ process: 1 }, GOVERNED],
+  "agents/harness/governed/host.ts": [{ file: 2 }, GOVERNED],
+  "agents/harness/governed/jobs.ts": [{ file: 4 }, GOVERNED],
+  "agents/harness/governed/jobsClient.ts": [{ process: 1 }, GOVERNED],
+  "agents/harness/governed/launch.ts": [{ file: 2 }, GOVERNED],
+  "agents/harness/governed/patch.ts": [{ file: 5 }, GOVERNED],
+  "agents/harness/governed/recovery.ts": [{ file: 4 }, GOVERNED],
+  "agents/harness/governed/sandbox.ts": [{ process: 2 }, GOVERNED],
+  "agents/harness/governed/shim.ts": [{ process: 1 }, GOVERNED],
   "workbench/conversationProjection.ts": [{ file: 9 }, "a local function called truncate"],
   "workbench/bundleSources.ts": [{ file: 4 }, PERSON],
   "workbench/outerSafeMode.ts": [{ file: 4 }, PERSON],
@@ -347,8 +359,18 @@ test("the shared file code is called only from behind the file door", async () =
   for await (const file of new Bun.Glob("**/*.{ts,tsx}").scan(src)) {
     if (/from "[./]*(?:capabilities\/)?file(?:Moves|Replace)\.ts"/.test(await Bun.file(join(src, file)).text())) callers.push(file);
   }
-  // The other three are the person's own file work, behind `operatorOnly`.
-  expect(callers.sort()).toEqual(["capabilities/fileReplace.ts", "capabilities/workspaceFileEdits.ts", "capabilities/workspaceTrash.ts", "capabilities/workspaceWalk.ts", "localContainment.ts"]);
+  // The governed agent's two are held to the door by the test below; the rest are the person's own file work, behind `operatorOnly`.
+  expect(callers.sort()).toEqual(["agents/harness/governed/apply.ts", "agents/harness/governed/recovery.ts", "capabilities/fileReplace.ts", "capabilities/workspaceFileEdits.ts", "capabilities/workspaceTrash.ts", "capabilities/workspaceWalk.ts", "localContainment.ts"]);
+});
+
+test("a governed CLI agent is started, and its change set written, only after the turn was asked", async () => {
+  const code = (file: string) => Bun.file(join(import.meta.dir, `../src/agents/harness/${file}`)).text();
+  const sessions = await code("sessions.ts");
+  expect(sessions.match(/this\.governed\.start\(/g)).toHaveLength(1);
+  expect(sessions).toMatch(/await assertMayStart\(\);\n\s*const sandbox = await this\.governed\.start\(/);
+  const host = await code("governed/host.ts");
+  expect(host.match(/applyPatch\(/g)).toHaveLength(1);
+  expect(host).toMatch(/await assertMayAct\("file"\);\n[^\n]*\n\s*let done;\n\s*try \{ done = await applyPatch\(/);
 });
 
 test("every capability for the person's own file, search and Git work asks for the person first", async () => {

@@ -2002,7 +2002,8 @@ Instance j_ui_inspector of "CanonicalJourney" {
 // the Workbench server runs on. `HarnessCli` is a detected executable (host-side detection);
 // `HarnessBinding` is the durable operator choice that a Session runs through one. Neither widens
 // authority: the native guarantees (per-tool authority checks, containment of the tool effects,
-// protected-evidence blocking, settlement as agent.coding) do NOT apply to an external CLI.
+// protected-evidence blocking, settlement as agent.coding) do NOT apply to an external CLI. Under
+// SEA-Forge governance a CLI runs only sandboxed (J-HARNESS-governed), where its patch is what is decided.
 Entity "HarnessCli"
 
 Entity "HarnessBinding"
@@ -2031,6 +2032,19 @@ Instance j_harness_session of "CanonicalJourney" {
     settlement: "The binding is a durable explicit operator choice per Session, labelled harness-own-sandbox, harness-bridged-approvals or harness-uncontained; each turn runs the CLI process in the workspace folder with a minimal environment that carries no Workbench provider credentials; streamed text, tool calls (file edits with diffs when the CLI reports them), usage and the final message are recorded as the same domain events the native agent emits; the CLI's own session id is recorded so the next turn resumes it; a CLI failure ends the turn as a failed turn with a readable message; a binding to a remote, contained, SSH or WSL workspace is refused with the reason; binding is refused while a run is active; binding back to native is explicit and durable",
     steps: "operator binds the Session to a harness with a permission mode and optional model -> session.harness.bind validates the CLI, the world and idleness and records the binding -> the operator sends a turn to the harness agent -> the agent drives the CLI through recorded advance steps -> events fold into the transcript -> the CLI's session id is recorded",
     variants: "binding back to native; changing the permission mode or model between turns; a turn sent from the paired phone to a bound Session starts the harness agent, never the native one, a turn already in progress is refused on the phone with a readable reason rather than steered, and the phone may answer the CLI's permission request; a second turn resumes the CLI's own session; replay of a recorded turn reuses recorded outputs and never respawns the CLI; a server restart in the middle of a turn ends the turn as session-lost rather than repeating the CLI's effects. Guarantee gaps stated: per-tool authority checks, containment of the CLI's tool effects, protected-evidence blocking and settlement as agent.coding do not apply; evidence is what the CLI self-reports; cost is unknown unless the CLI reports tokens"
+}
+
+Instance j_harness_governed of "CanonicalJourney" {
+    actor: "User",
+    capabilities: "session.harness.bind, harness.patch.apply, harness.patch.show, harness.recovery.list, harness.recovery.remove, harness.recovery.settle",
+    evidence_class: "proposed",
+    initiating_condition: "With SEA-Forge governance on, the operator binds a Session to OpenCode and sends a turn",
+    journey_id: "J-HARNESS-governed",
+    precondition: "OpenCode and the operator's pinned bubblewrap are on the server host; SEA-Forge has approved the sandbox launch profile; a model route is configured; the workspace is a project folder on this machine",
+    purpose: "Use an external agent CLI without giving it the machine: it works in a sandbox on a private copy, and only model requests and one SEA-Forge-decided patch per turn leave it",
+    settlement: "No change reaches the workspace without SEA-Forge's decision for exactly that change set; a refused, rejected or stale change set leaves the files untouched and says why; an interrupted apply is reported as applied, not applied or partly applied and is never repeated; the sandbox has no network, home folder, credential or SEA-Forge socket",
+    steps: "session.harness.bind records the sandboxed posture -> the turn copies the workspace, asks SEA-Forge to approve the launch profile and starts the CLI in it -> model requests pass the host relay, which adds the credential and books tokens -> the sandbox ends and the host computes the patch -> harness.patch.apply is decided by SEA-Forge, parking the run when approval is needed -> the person reads the files and diffs with harness.patch.show -> the patch is applied, or the reason it was not is recorded",
+    variants: "a CLI without a sandboxed launch is refused with the one that works; the spending ceiling ends the turn with its reason; files changed meanwhile give a conflict and nothing is overwritten; a restart keeps the copy and the undecided patch"
 }
 
 Instance j_harness_approval of "CanonicalJourney" {

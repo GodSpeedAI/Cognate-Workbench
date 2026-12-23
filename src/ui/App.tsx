@@ -4507,6 +4507,14 @@ function AppShell() {
     setSettingsWizard(wizard);
     setSettingsSection(section);
   }, []);
+  // A reply's link to the kept versions opens the section that lists them.
+  useEffect(() => {
+    const open = (event: MouseEvent): void => {
+      if (event.target instanceof Element && event.target.closest('a[href="#earlier-versions"]')) openSettings("agents");
+    };
+    document.addEventListener("click", open);
+    return () => document.removeEventListener("click", open);
+  }, [openSettings]);
   const closeSettings = useCallback(() => {
     setSettingsSection(undefined);
     setSettingsWizard(undefined);
@@ -6107,11 +6115,19 @@ function AppShell() {
       const change = { sessionId: activeSessionId, choice: next, done };
       agentChangeRef.current = change;
       setAgentChange(change);
-      // The stored choice reaches this page just after the call returns.
-      void done.then((ok) => setTimeout(() => setAgentChange((c) => (c === change ? undefined : c)), ok ? 1000 : 0));
+      // Stored, it stands until the server's list shows it (below), or for a while if something else was chosen elsewhere since.
+      void done.then((ok) => setTimeout(() => setAgentChange((c) => (c === change ? undefined : c)), ok ? 15_000 : 0));
     },
     [client, activeSessionId, newPage],
   );
+  useEffect(() => {
+    if (!agentChange) return;
+    const { sessionId, choice, done } = agentChange;
+    const row = harnessBindings.get(sessionId);
+    const listed = row && row.harnessId === choice.harnessId
+      && (!choice.permissionMode || row.permissionMode === choice.permissionMode) && (!choice.model || row.model === choice.model);
+    if (listed) void done.then(() => setAgentChange((c) => (c === agentChange ? undefined : c)));
+  }, [agentChange, harnessBindings]);
   const agentLocked = Boolean(activeRunId) || streaming.status === "streaming" || Boolean(pendingApproval);
   const nativePicker = (
     <ModelPicker
@@ -6886,6 +6902,7 @@ function AppShell() {
               <GovernanceApprovalCard
                 approvalId={governanceApproval.approvalId}
                 capability={governanceApproval.capability}
+                sessionId={activeSessionId}
                 busy={governanceBusy}
                 error={governanceError}
                 onDecide={(resolution) => void decideGovernance(resolution)}

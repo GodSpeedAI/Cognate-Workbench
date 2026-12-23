@@ -214,6 +214,12 @@ export class AcpDriver extends BaseDriver implements HarnessDriver {
     const call = rec(params.toolCall);
     const kind = str(call.kind);
     const title = str(call.title) || kind || "tool";
+    // Inside the sandbox nothing needs asking. Answered here, before any path the agent names is looked at.
+    if (this.config.contained) {
+      this.io.push({ kind: "status", text: `Allowed inside the sandbox: ${title.slice(0, 200)}` });
+      reply(options.some((o) => o.kind === "allow_once") ? "allow_once" : "allow_always");
+      return;
+    }
     if (this.config.mode === "plan") {
       if (READ_ONLY_KINDS.has(kind)) { reply("allow_once"); return; }
       this.io.push({ kind: "status", text: `Plan mode declined: ${title}` });

@@ -23,6 +23,7 @@ import { absolute, isWorkspaceTrash, assertRealContained, cleanRelative, readabl
 
 export const MAX_LIST_ENTRIES = 500;
 export const MAX_READ_BYTES = 512 * 1024;
+
 const BINARY_SNIFF_BYTES = 8 * 1024;
 /** Files larger than this are not loaded at all (the world port reads whole files). */
 const MAX_LOAD_BYTES = 16 * 1024 * 1024;

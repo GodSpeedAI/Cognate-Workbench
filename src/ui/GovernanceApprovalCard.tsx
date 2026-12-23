@@ -2,26 +2,38 @@
 // The action has NOT run. The operator's decision goes to SEA-Forge on the operator's behalf; the run
 // resumes only if SEA-Forge records the approval.
 
+import { HarnessPatchReview } from "./HarnessPatchReview.tsx";
+
 export function GovernanceApprovalCard({
   approvalId,
   capability,
+  sessionId,
   busy,
   error,
   onDecide,
 }: {
   readonly approvalId: string;
   readonly capability?: string | undefined;
+  readonly sessionId?: string | undefined;
   readonly busy: boolean;
   readonly error?: string | undefined;
   readonly onDecide: (resolution: "approved" | "rejected") => void;
 }) {
+  const patch = capability === "harness.patch.apply" && sessionId ? sessionId : undefined;
   return (
     <section className="experts-review" aria-label="Action awaiting SEA-Forge approval">
       <h4>Action awaiting approval</h4>
-      <p>
-        {capability ? <>The agent asked to run <strong>{capability}</strong>. </> : <>The agent asked to run a consequential action. </>}
-        SEA-Forge, the external authority, requires your approval. The action has not run, and the run is waiting.
-      </p>
+      {patch ? (
+        <>
+          <p>The agent changed files in its sandboxed copy. SEA-Forge, the external authority, requires your approval before they reach your files.</p>
+          <HarnessPatchReview sessionId={patch} />
+        </>
+      ) : (
+        <p>
+          {capability ? <>The agent asked to run <strong>{capability}</strong>. </> : <>The agent asked to run a consequential action. </>}
+          SEA-Forge, the external authority, requires your approval. The action has not run, and the run is waiting.
+        </p>
+      )}
       <p className="settings-description">SEA-Forge approval <code>{approvalId}</code></p>
       <div className="modal-actions">
         <button type="button" disabled={busy} onClick={() => onDecide("rejected")}>
