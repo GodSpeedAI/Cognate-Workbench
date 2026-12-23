@@ -267,7 +267,7 @@ export function toolCapabilitiesComponent(semanticRef?: SemanticRef): Component 
         const next = input.replace_all
           ? current.split(input.old_string).join(input.new_string)
           : current.replace(input.old_string, input.new_string);
-        await delegate<WriteInput & { read: string }, unknown>(dep.replace!, { worldId, path, content: next, read: current }, ctx);
+        await delegate<WriteInput & { root: string; read: string }, unknown>(dep.replace!, { worldId, root: input.workspaceRoot, path, content: next, read: current }, ctx);
         const diff = lineDiff(current, next);
         return { file_path: input.file_path, replacements: input.replace_all ? occurrences : 1, ...diff };
       });

@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createExecutionWorldRegistry, type ExecutionWorldProvider } from "@godspeedai/cognate-execution";
 import { findHarness } from "../src/agents/harness/catalog.ts";
+import { HarnessDetector } from "../src/agents/harness/detect.ts";
 import { HarnessSessionHost } from "../src/agents/harness/sessions.ts";
 import { aggregateContainedRegistry } from "../src/capabilities/aggregateContainment.ts";
 import type { CreatingFileSystem } from "../src/capabilities/agentPorts.ts";
@@ -169,6 +170,26 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
       }
     }), 20_000);
 
+  test("detection stops at the first program it would start after the choice", () =>
+    inFolder(async (dir) => {
+      // A CLI whose ACP flag is found by running its help: detection runs it twice, help and then version.
+      const ran = join(dir, "ran");
+      await writeFile(join(dir, "gemini"), `#!/bin/sh\necho "$1" >> "${ran}"\necho "  --experimental-acp  Start in ACP mode"\n`);
+      chmodSync(join(dir, "gemini"), 0o755);
+      const host = new HarnessSessionHost(new HarnessDetector({ env: { PATH: dir }, homeDir: dir }));
+      try {
+        let outcome: unknown;
+        await withinTurn(async (decide) => {
+          decide(async () => !existsSync(ran));
+          outcome = await host.advance({ runId: "r", op: "start", harnessId: "gemini", cwd: dir, message: "change things", mode: "ask" });
+        });
+        expect(outcome).toMatchObject({ stop: "failed", error: { code: "READ_ONLY" } });
+        expect(readFileSync(ran, "utf8")).toBe("--help\n");
+      } finally {
+        await host.shutdown();
+      }
+    }), 20_000);
+
   test("in a session already Read Only no CLI is started, and the reason says what to change", async () => {
     const host = await makeFakeHost();
     await withTempHome(async (home) => {
@@ -229,7 +250,7 @@ const KNOWN: Record<string, readonly [Partial<Record<"process" | "file" | "serve
   "capabilities/capabilityRuntime.ts": [{ server: 1 }, "to the MCP host, which sends through mcp/client.ts"],
   "capabilities/mcpManage.ts": [{ server: 1 }, "sends through mcp/client.ts"],
   "agents/codingHost.ts": [{ process: 1 }, GATED_REGISTRY],
-  "capabilities/agentPorts.ts": [{ process: 1, file: 2 }, GATED_REGISTRY],
+  "capabilities/agentPorts.ts": [{ process: 2, file: 1 }, GATED_REGISTRY],
   "workbench/gitOps.ts": [{ process: 1 }, GATED_REGISTRY],
   "settlement/orchestrator.ts": [{ process: 1 }, GATED_REGISTRY],
   "server.ts": [{ process: 1, file: 3 }, "the containment probe (gated registry) and Workbench's own files"],

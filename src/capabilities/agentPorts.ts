@@ -1,5 +1,7 @@
 // Two things the agent needs that the framework's ports do not offer: creating a file without ever
 // replacing one, and reading what access the person has chosen for a session.
+import { createHash } from "node:crypto";
+import { assertMayAct } from "../effectGate.ts";
 import type { ExecutionWorldRegistry, ExecutionWorldProvider, FileSystemPort } from "@godspeedai/cognate-execution";
 import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
@@ -38,20 +40,73 @@ name=$1; shift
 if [ -e "./$name" ] || [ -L "./$name" ]; then exit 73; fi
 set -C; printf %s "$@" | base64 -d > "./$name"`;
 
+const pieces = (content: string): string[] => {
+  const encoded = Buffer.from(content, "utf8").toString("base64");
+  const out: string[] = [];
+  for (let i = 0; i < encoded.length; i += PIECE) out.push(encoded.slice(i, i + PIECE));
+  return out.length ? out : [""];
+};
+
 /** For worlds reached only by commands. */
 async function createByCommand(provider: ExecutionWorldProvider, root: string, path: string, content: string): Promise<void> {
   const fs = provider.fileSystem;
   const top = fs.resolve(root, ".");
   const parts = path.slice(top.length).split(/[\\/]+/).filter(Boolean);
   const name = parts.pop()!;
-  const encoded = Buffer.from(content, "utf8").toString("base64");
-  const pieces: string[] = [];
-  for (let i = 0; i < encoded.length; i += PIECE) pieces.push(encoded.slice(i, i + PIECE));
-  const made = await provider.process.exec({ argv: ["sh", "-c", CREATE, "sh", top, String(parts.length), ...parts, name, ...(pieces.length ? pieces : [""])], cwd: root });
+  const made = await provider.process.exec({ argv: ["sh", "-c", CREATE, "sh", top, String(parts.length), ...parts, name, ...pieces(content)], cwd: root });
   if (made.exitCode === 0 && !made.timedOut) return;
   if (made.exitCode === 74) throw new Error(`${path} goes through a symbolic link or special file, so nothing is created there`);
   if (made.exitCode === 73 || (await fs.stat(path))) throw new FileExistsError(path);
   throw new Error(`could not create ${path}: ${made.stderr.trim() || `exit ${made.exitCode}`}`);
+}
+
+// Replacing where the file lives. Arguments: the root, the file's folder, its name, the SHA-256 of what was
+// read, then the new content in pieces. As on this machine, the old file is taken out of reach of its name
+// before it is checked for the last time, and the new one is put there only if the name is still free (`ln`
+// never replaces). Signals are ignored from then on, so that nothing is left under another name.
+const REPLACE = `cd -P -- "$1" || exit 1; top=$(pwd -P); top=\${top%/}; dir=$2; name=$3; want=$4; shift 4
+cd -P -- "$dir" || exit 74
+case "$(pwd -P)/" in "$top"/*) ;; *) exit 74 ;; esac
+[ -L "./$name" ] && exit 74
+[ -f "./$name" ] || exit 72
+[ -w "./$name" ] || exit 76
+command -v sha256sum >/dev/null 2>&1 && command -v mktemp >/dev/null 2>&1 && command -v base64 >/dev/null 2>&1 || exit 75
+holds() { [ "$(sha256sum < "$1" | cut -d ' ' -f 1)" = "$want" ]; }
+new=$(mktemp ./.wb-save-XXXXXX) && old=$(mktemp ./.wb-save-XXXXXX) || exit 1
+drop() { rm -f -- "$new" "$old" "$new.link"; }
+ln "$new" "$new.link" 2>/dev/null || { drop; exit 75; }
+rm -f -- "$new.link"
+cp -p -- "./$name" "$new" && printf %s "$@" | base64 -d > "$new" || { drop; exit 1; }
+holds "./$name" || { drop; exit 73; }
+trap '' HUP INT TERM
+mv -f -- "./$name" "$old" || { drop; exit 1; }
+if holds "$old" && ln "$new" "./$name" 2>/dev/null; then drop; exit 0; fi
+if ln "$old" "./$name" 2>/dev/null; then drop; exit 73; fi
+rm -f -- "$new"; printf %s "\${old#./}"; exit 77`;
+
+/** For worlds reached only by commands. Never an unconditional write: where this cannot be done, it is refused. */
+async function replaceByCommand(provider: ExecutionWorldProvider, root: string, path: string, content: string, read: string): Promise<void> {
+  const top = provider.fileSystem.resolve(root, ".");
+  const cut = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  const want = createHash("sha256").update(read, "utf8").digest("hex");
+  const done = await provider.process.exec({ argv: ["sh", "-c", REPLACE, "sh", top, path.slice(0, cut) || "/", path.slice(cut + 1), want, ...pieces(content)], cwd: root });
+  if (done.timedOut) throw new Error(`replacing ${path} did not finish in time, so whether it changed is not known. Read it again.`);
+  if (done.exitCode === 0) return;
+  const why: Readonly<Record<number, string>> = {
+    72: "it is no longer there as a file",
+    73: "it changed after it was read. Read it again",
+    74: "it goes through a symbolic link, which is not edited in this execution environment",
+    75: "this execution environment cannot replace a file safely (it needs sha256sum, mktemp, base64 and hard links)",
+    76: "it is not writable",
+    77: `it changed while being replaced, and what was taken out is kept beside it as ${done.stdout.trim()}`,
+  };
+  throw new Error(`${path} was not edited: ${why[done.exitCode] ?? (done.stderr.trim() || `exit ${done.exitCode}`)}`);
+}
+
+export async function replaceUnchanged(provider: ExecutionWorldProvider, root: string, path: string, content: string, read: string): Promise<void> {
+  const fs = provider.fileSystem as CreatingFileSystem;
+  if (fs.replaceText) return fs.replaceText(path, content, read);
+  return replaceByCommand(provider, root, path, content, read);
 }
 
 export async function createExclusive(provider: ExecutionWorldProvider, root: string, path: string, content: string): Promise<void> {
@@ -95,10 +150,9 @@ export function agentPortsComponent(options: {
         return { ok: true };
       });
       fiber.provide(replace, async (raw) => {
-        const input = raw as { readonly worldId: string; readonly path: string; readonly content: string; readonly read: string };
-        const fileSystem = options.registry.get(input.worldId).fileSystem as CreatingFileSystem;
-        if (fileSystem.replaceText) await fileSystem.replaceText(input.path, input.content, input.read);
-        else await fileSystem.writeText(input.path, input.content);
+        const input = raw as { readonly worldId: string; readonly root: string; readonly path: string; readonly content: string; readonly read: string };
+        await assertMayAct("file");
+        await replaceUnchanged(options.registry.get(input.worldId), input.root, input.path, input.content, input.read);
         return { ok: true };
       });
       fiber.provide(read, async (raw) => {

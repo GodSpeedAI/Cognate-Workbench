@@ -23,6 +23,7 @@ These render or record faithfully and do nothing else.
 | Feature | Actual behaviour |
 |---|---|
 | Capability substitution | Recorded. Does not rebind a running tool. |
+| Read Only and SSH | **Gap.** `@godspeedai/cognate-execution-ssh` 0.28.6 waits for its connection and then sends without asking again, so a command or an agent edit that is waiting when the person chooses Read Only is still sent. Workbench passes `beforeSend` for the release that asks. |
 | Parallelism plans | Recorded. Do not start workers. |
 | Legacy automation records | Stored accepted-workflow intent still needs explicit migration. Native Expert/Team schedules now execute due work; see [schedules](schedules.md). |
 | Legacy budget information | Workbench planning economics remain informational. Expert Assignment attempts enforce configured model limits before invocation, and session/global spending ceilings now fail closed with unknown prices rendered as unknown (T5). |

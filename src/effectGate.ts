@@ -67,7 +67,10 @@ export function gatedRegistry<R extends ExecutionWorldRegistry>(registry: R): R 
       process: {
         async exec(spec, options) {
           await assertMayAct("process");
-          return world.process.exec(spec, options);
+          // For a provider that waits before it sends (SSH connecting): it asks again once it has.
+          const ask = turnQuestion();
+          const asking = { ...options, beforeSend: async () => { if (ask && !(await ask())) throw new EffectRefusedError("process"); } };
+          return world.process.exec(spec, asking);
         },
       },
       // This machine's files ask where the write is committed (`localContainment.ts`). A sandbox or another

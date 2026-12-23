@@ -141,7 +141,11 @@ export function buildHarnessEnv(
   return out;
 }
 
-async function probe(launch: ResolvedLaunch, args: readonly string[], env: Record<string, string>, cwd: string): Promise<{ readonly out: string; readonly ok: boolean }> {
+/** Awaited before each program detection starts; a rejection stops there. */
+export type BeforeProbe = () => Promise<void>;
+
+async function probe(launch: ResolvedLaunch, args: readonly string[], env: Record<string, string>, cwd: string, before?: BeforeProbe): Promise<{ readonly out: string; readonly ok: boolean }> {
+  await before?.();
   let proc: HostProcess;
   try { proc = HostProcess.spawn({ argv: [...launch.prefix, ...args], cwd, env }); } catch { return { out: "", ok: false }; }
   let out = "";
@@ -203,11 +207,11 @@ export class HarnessDetector {
 
   get hostEnv(): HarnessHostEnv { return this.host; }
 
-  async list(options: { readonly refresh?: boolean } = {}): Promise<HarnessListResult> {
+  async list(options: { readonly refresh?: boolean; readonly before?: BeforeProbe } = {}): Promise<HarnessListResult> {
     const now = Date.now();
     const hit = this.cache && !options.refresh && now - this.cache.at < CACHE_MS;
     if (!hit) {
-      const results = await Promise.all(HARNESS_CATALOG.map((entry) => this.detectOne(entry)));
+      const results = await Promise.all(HARNESS_CATALOG.map((entry) => this.detectOne(entry, options.before)));
       const launches = new Map<string, ResolvedLaunch>();
       const infos: HarnessInfo[] = [];
       for (const r of results) {
@@ -222,14 +226,14 @@ export class HarnessDetector {
 
   /** The launch for a detected, installed harness. A known program that is still there is used at once;
    *  checking every installed CLI again would delay each message by seconds. */
-  async launchFor(id: string): Promise<ResolvedLaunch | undefined> {
+  async launchFor(id: string, before?: BeforeProbe): Promise<ResolvedLaunch | undefined> {
     const known = this.cache?.launches.get(id);
     if (known && [known.path, ...known.prefix].every((part) => !isAbsolute(part) || existsSync(part))) return known;
-    await this.list({ refresh: known !== undefined }); // a known program that moved: the recent answer is wrong
+    await this.list({ refresh: known !== undefined, ...(before ? { before } : {}) }); // a known program that moved: the recent answer is wrong
     return this.cache!.launches.get(id);
   }
 
-  private async detectOne(entry: HarnessCatalogEntry): Promise<{ readonly info: HarnessInfo; readonly launch?: ResolvedLaunch } | undefined> {
+  private async detectOne(entry: HarnessCatalogEntry, before?: BeforeProbe): Promise<{ readonly info: HarnessInfo; readonly launch?: ResolvedLaunch } | undefined> {
     const base = {
       id: entry.id,
       label: entry.label,
@@ -251,12 +255,12 @@ export class HarnessDetector {
     const cwd = existsSync(this.host.homeDir) ? this.host.homeDir : tmpdir();
     let launch: ResolvedLaunch = resolved;
     if (entry.verification === "unverified") {
-      const help = await probe(resolved, ["--help"], env, cwd);
+      const help = await probe(resolved, ["--help"], env, cwd, before);
       const flag = entry.acpHelpFlags?.find((f) => new RegExp(`(^|[\\s,|])${f.replace(/-/g, "\\-")}(\\b|=|\\s|$)`, "m").test(help.out));
       if (!flag) return undefined;
       launch = { ...resolved, acpFlag: flag };
     }
-    const v = await probe(resolved, entry.versionArgs, env, cwd);
+    const v = await probe(resolved, entry.versionArgs, env, cwd, before);
     const version = v.ok ? v.out.split("\n").map((l) => l.trim()).find(Boolean)?.slice(0, 150) : undefined;
     return { info: { ...base, installed: true, path: resolved.path, ...(version ? { version } : {}) }, launch };
   }

@@ -10,7 +10,7 @@ import type { HarnessEvent } from "../src/agents/harness/types.ts";
 
 type Approval = Extract<HarnessEvent, { kind: "approval" }>;
 
-async function workspace(run: (dir: { work: string; outside: string; ask: (toolCall: Record<string, unknown>) => Promise<{ events: HarnessEvent[]; approval: Approval; replies: unknown[] }> }) => Promise<void>): Promise<void> {
+async function workspace(run: (dir: { work: string; outside: string; ask: (toolCall: Record<string, unknown>, earlier?: readonly Record<string, unknown>[]) => Promise<{ events: HarnessEvent[]; approval: Approval; replies: unknown[] }>; later: (update: Record<string, unknown>) => Promise<void> }) => Promise<void>): Promise<void> {
   const base = await mkdtemp(join(tmpdir(), "acp-proposal-"));
   const work = join(base, "work");
   const outside = join(base, "outside");
@@ -18,20 +18,24 @@ async function workspace(run: (dir: { work: string; outside: string; ask: (toolC
   await mkdir(outside);
   await writeFile(join(outside, "private.txt"), "PRIVATE-BYTES\n");
   await writeFile(join(work, "a.txt"), "one\n");
-  const ask = async (toolCall: Record<string, unknown>) => {
+  let current: AcpDriver | undefined;
+  const later = async (update: Record<string, unknown>) => { await current!.onFrame({ method: "session/update", params: { sessionId: "s", update } }); };
+  const ask = async (toolCall: Record<string, unknown>, earlier: readonly Record<string, unknown>[] = []) => {
     const events: HarnessEvent[] = [];
     const replies: unknown[] = [];
     const io = { write: (frame: unknown) => replies.push(frame), push: (e: HarnessEvent) => events.push(e), fail: (m: string) => { throw new Error(m); }, finish() {} };
     const driver = new AcpDriver({ cwd: work, mode: "ask", message: "go", entry: { label: "OpenCode" } } as never, io as never);
     await driver.onFrame({ id: 1, result: { protocolVersion: 1, agentCapabilities: {} } });
     await driver.onFrame({ id: 2, result: { sessionId: "s" } });
+    current = driver;
+    for (const update of earlier) await later(update);
     events.length = 0;
     replies.length = 0;
     await driver.onFrame({ id: 9, method: "session/request_permission", params: { sessionId: "s", toolCall: { toolCallId: "t", title: "write", kind: "edit", ...toolCall }, options: [{ kind: "allow_once", optionId: "y" }, { kind: "reject_once", optionId: "n" }] } });
     return { events, approval: events.find((e): e is Approval => e.kind === "approval")!, replies };
   };
   try {
-    await run({ work, outside, ask });
+    await run({ work, outside, ask, later });
   } finally {
     await rm(base, { recursive: true, force: true });
   }
@@ -43,11 +47,19 @@ describe("a proposed edit", () => {
       await symlink(join(outside, "private.txt"), join(work, "link.txt"));
       await symlink(outside, join(work, "linked"));
       await symlink(join(outside, "not-yet"), join(work, "dangling"));
-      for (const path of [join(outside, "private.txt"), "../outside/private.txt", "link.txt", "linked/private.txt", "linked/new.txt", "dangling"]) {
+      for (const path of [join(outside, "private.txt"), "../outside/private.txt", "link.txt", "linked/private.txt", "linked/new.txt"]) {
         const { events, approval } = await ask({ rawInput: { path, content: "new\n" } });
         expect(approval.justification).toContain("Outside the workspace");
         expect(JSON.stringify(events)).not.toContain("PRIVATE-BYTES");
       }
+    }), 30_000);
+
+  test("of a link that leads nowhere is declined, as which file it means cannot be told", () =>
+    workspace(async ({ work, outside, ask }) => {
+      await symlink(join(outside, "not-yet"), join(work, "dangling"));
+      const { events, approval } = await ask({ rawInput: { path: "dangling", content: "new\n" } });
+      expect(approval).toBeUndefined();
+      expect(JSON.stringify(events)).toContain("cannot be told for certain");
     }), 30_000);
 
   test("of a named pipe is answered without waiting for a writer", () =>
@@ -125,4 +137,32 @@ describe("a request whose paths disagree", () => {
       expect(JSON.stringify(events)).toContain("names 20000 files");
       expect(performance.now() - began).toBeLessThan(2000);
     }), 60_000);
+});
+
+describe("a call's names are all kept and read as the system reads them", () => {
+  const change = { type: "diff", path: "b.txt", oldText: "", newText: "three\n" };
+
+  test("a name announced earlier is not replaced by one worked out later", () =>
+    workspace(async ({ ask }) => {
+      const { events, approval } = await ask({ locations: [{ path: "b.txt" }], content: [change] }, [{ sessionUpdate: "tool_call", toolCallId: "t", kind: "edit", title: "write", rawInput: { file_path: "a.txt" } }]);
+      expect(approval).toBeUndefined();
+      expect(JSON.stringify(events)).toContain("names different files");
+    }));
+
+  test("a name added while the person is deciding withdraws the request", () =>
+    workspace(async ({ ask, later }) => {
+      const { approval, replies } = await ask({ locations: [{ path: "b.txt" }], content: [change] });
+      expect(approval).toBeDefined();
+      await later({ sessionUpdate: "tool_call_update", toolCallId: "t", locations: [{ path: "a.txt" }] });
+      expect(JSON.stringify(replies)).toContain('"optionId":"n"');
+    }));
+
+  test("\"..\" after a link is not taken for where it started", () =>
+    workspace(async ({ work, ask }) => {
+      await mkdir(join(work, "sub", "dir"), { recursive: true });
+      await symlink(join(work, "sub", "dir"), join(work, "link"));
+      const { events, approval } = await ask({ rawInput: { path: "link/../b.txt" }, content: [change] });
+      expect(approval).toBeUndefined();
+      expect(JSON.stringify(events)).toContain("cannot be told for certain");
+    }));
 });

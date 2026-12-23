@@ -192,7 +192,7 @@ export class HarnessSessionHost {
     const assertMayStart = async (): Promise<void> => { if (ask && !(await ask())) throw new TurnRefusedError(entry.label); };
     // Finding the CLI can run it to read its help, and takes long enough for the choice to change.
     await assertMayStart();
-    const launch = await this.detector.launchFor(entry.id);
+    const launch = await this.detector.launchFor(entry.id, assertMayStart);
     if (!launch) throw new Error(`${entry.label} is not installed on this machine. Install: ${entry.installHint.command ?? entry.installHint.url}`);
     const ctx = { mode: input.mode, ...(input.model ? { model: input.model } : {}), ...(input.resumeId ? { resumeId: input.resumeId } : {}), ...(input.instructions ? { instructions: input.instructions } : {}), ...(launch.acpFlag ? { acpFlag: launch.acpFlag } : {}) };
     const env = buildHarnessEnv(entry, this.detector.hostEnv, entry.buildEnv?.(ctx) ?? {});

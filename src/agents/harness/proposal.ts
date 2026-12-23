@@ -2,7 +2,7 @@
 // nothing is read that the agent's own read tool could not read: beneath the workspace, a regular file,
 // within a bound, without ever waiting on it.
 import { lstat, realpath } from "node:fs/promises";
-import { dirname, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { PathEscapeError } from "@godspeedai/cognate-execution";
 import { readTextUpTo } from "../../capabilities/agentPorts.ts";
 import { containedLocalWorld } from "../../localContainment.ts";
@@ -37,6 +37,33 @@ async function leadsInside(root: string, path: string): Promise<boolean> {
       return real !== undefined && inside(realRoot, real);
     }
     if (dirname(at) === at) return false;
+  }
+}
+
+/**
+ * The one file a path means to the system, links followed, whether or not it exists yet. Undefined where
+ * that is in doubt: ".." after a link or after what is not there, a link leading nowhere, a path through a file.
+ */
+export async function systemName(cwd: string, named: string): Promise<string | undefined> {
+  // Not normalised first: "link/.." is not where it started.
+  const whole = isAbsolute(named) ? named : `${cwd}${sep}${named}`;
+  let at = parse(whole).root;
+  for (const part of whole.slice(at.length).split(sep === "/" ? "/" : /[\\/]/)) {
+    if (part === "" || part === ".") continue;
+    if (part !== "..") at = join(at, part);
+    else if ((await lstat(at).catch(() => undefined))?.isDirectory()) at = dirname(at);
+    else return undefined;
+  }
+  const missing: string[] = [];
+  for (;;) {
+    const found = await lstat(at).then(() => true, (error: NodeJS.ErrnoException) => (error.code === "ENOENT" ? false : undefined));
+    if (found === undefined) return undefined;
+    if (found) {
+      const real = await realpath(at).catch(() => undefined);
+      return real === undefined ? undefined : join(real, ...missing);
+    }
+    missing.unshift(basename(at));
+    at = dirname(at);
   }
 }
 
