@@ -5,14 +5,8 @@
 // 1. The composer's parked-message queue. Today the composer holds a single `string`; this models a
 //    FIFO of individually identifiable messages so several can be parked while a run streams and each
 //    one can be cancelled or steered on its own.
-// 2. The *honesty* rule for steering. The pre-T04 UI appended "it applies at the next step" at the
-//    moment of sending — a claim nothing had confirmed. A steering message is only known to be applied
-//    once a `workbench.steer.consumed` event arrives whose `ids` contains the id written into
-//    `/steer`; matching is by id, never by "some steering happened", so one message's consumption can
-//    never be credited to another.
-//
-// The donor (`.tmp/donor/pandacode/src/message-queue.ts`) models the queue itself but not the
-// applied/pending distinction; that half is specific to this repo's durable event log.
+// 2. The *honesty* rule for steering: the transcript claims a steer was applied only when its record on the server says
+//    a run's model has answered a request that carried it (`workbench/steerRecords.ts`).
 
 /** A follow-up typed while an agent works, parked until the run settles. */
 export interface QueuedMessage {
@@ -23,22 +17,12 @@ export interface QueuedMessage {
   readonly sessionId: string;
   /** Set on a message that was steered first: its identity wherever it goes next. */
   readonly steerId?: string;
+  /** The version of that instruction's record when it was queued. */
+  readonly version?: number;
 }
 
 /** How a steering message stands, as far as the durable log actually confirms. */
 export type SteerStatus = "pending" | "applied" | "not-applied" | "rejected" | "unknown";
-
-/** One `updateState` write into a live run's `/steer`, tracked until the log settles it. */
-export interface SteerAttempt {
-  /** The id written into `/steer/-`; the only key a later `steer.consumed` can match. */
-  readonly id: string;
-  readonly text: string;
-  readonly runId: string;
-  readonly sessionId: string;
-  readonly status: SteerStatus;
-  /** The server has said it has the write. */
-  readonly accepted?: boolean;
-}
 
 /** Append to the queue. Ids are unique, so a re-enqueue of the same id is a no-op rather than a duplicate row. */
 export function enqueue(list: readonly QueuedMessage[], message: QueuedMessage): readonly QueuedMessage[] {
@@ -55,45 +39,6 @@ export function remove(list: readonly QueuedMessage[], id: string): readonly Que
 export function shift(list: readonly QueuedMessage[], sessionId: string): { readonly next: QueuedMessage | undefined; readonly rest: readonly QueuedMessage[] } {
   const next = list.find((m) => m.sessionId === sessionId);
   return next === undefined ? { next, rest: list } : { next, rest: list.filter((m) => m !== next) };
-}
-
-/**
- * Promote attempts to `applied` for the ids a `workbench.steer.consumed` event named.
- *
- * Anything not named keeps its current status — this is the whole point. A consumed event for one id
- * must not clear a sibling attempt, or the transcript would credit delivery to the wrong message.
- */
-export function markConsumed(attempts: readonly SteerAttempt[], ids: readonly string[]): readonly SteerAttempt[] {
-  if (ids.length === 0) return attempts;
-  const consumed = new Set(ids);
-  let changed = false;
-  const next = attempts.map((a) => {
-    if (a.status !== "pending" || !consumed.has(a.id)) return a;
-    changed = true;
-    return { ...a, status: "applied" as const };
-  });
-  return changed ? next : attempts;
-}
-
-/**
- * Settle attempts still pending when their run ends.
- *
- * Returns the updated attempts plus the text of every attempt that never got consumed, so the caller
- * can put it back in the composer rather than dropping what the person typed.
- */
-export function settleRun(attempts: readonly SteerAttempt[], runId: string): {
-  readonly attempts: readonly SteerAttempt[];
-  readonly unapplied: readonly SteerAttempt[];
-} {
-  const unapplied: SteerAttempt[] = [];
-  let changed = false;
-  const next = attempts.map((a) => {
-    if (a.runId !== runId || a.status !== "pending") return a;
-    changed = true;
-    unapplied.push(a);
-    return { ...a, status: "not-applied" as const };
-  });
-  return { attempts: changed ? next : attempts, unapplied };
 }
 
 /** The line while the server has not yet said it has the write. */

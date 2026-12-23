@@ -1,5 +1,5 @@
 import {CliModelPicker} from "./agents/CliModels.tsx";
-import { useSteerRecord } from "./steerRecord.ts";
+import { useSteers, type SteerView } from "./steers.ts";
 import { AccessProvider, AccessSlot, folderState, readOnlyState, useContainmentInspection, type ContainmentInspection } from "./containment/access.tsx";
 import { ExecutionChoice, useExecutionChoice } from "./containment/ExecutionChoice.tsx";
 import { bootToken } from "./bootToken.ts";
@@ -66,7 +66,6 @@ import {
   steerStatusLine,
   STEER_SENDING,
   type QueuedMessage,
-  type SteerAttempt,
 } from "../steerQueue.ts";
 import {
   DEFAULT_WORK_DETAILS_MODE,
@@ -193,7 +192,7 @@ interface WorkspaceRow {
 // `archived` flag, so the sidebar's grouping/filter/order logic is shared with its unit tests.
 
 /** Words and the conversation they were written in ("" before it exists), fixed when they are written. */
-type Outgoing = Pick<QueuedMessage, "text" | "sessionId" | "steerId">;
+type Outgoing = Pick<QueuedMessage, "text" | "sessionId" | "steerId" | "version">;
 
 /** A person's row carries the conversation it was written in: a retry sends there, whatever is on screen by then. */
 type ChatMessage = ChatRow & ({ readonly role: "user"; readonly sessionId: string } | { readonly role: "assistant" | "system" });
@@ -2575,9 +2574,9 @@ export function Composer({
   /** Why nothing can be typed, when it is not the missing workspace or model. */
   readonly disabledReason?: string;
   /** Steers that may or may not have reached the agent. Only the person sends one again. */
-  readonly doubtful?: readonly SteerAttempt[];
-  readonly onSendAgain?: (attempt: SteerAttempt) => void;
-  readonly onDiscard?: (attempt: SteerAttempt) => void;
+  readonly doubtful?: readonly SteerView[];
+  readonly onSendAgain?: (steer: SteerView) => void;
+  readonly onDiscard?: (steer: SteerView) => void;
   /** Why the first queued message is not being sent. */
   readonly held?: string;
   readonly onCancelQueued?: (id: string) => void;
@@ -2747,7 +2746,7 @@ export function Composer({
             {doubtful.map((attempt) => (
               <li key={attempt.id} className="composer-queue-row">
                 <span className="composer-queue-text" title={attempt.text}>{attempt.text.split("\n")[0]}</span>
-                <span className="composer-queued-text">It is not known whether the agent got this</span>
+                <span className="composer-queued-text">{attempt.status === "returned" ? "Not given to the agent" : "It is not known whether the agent got this"}</span>
                 <button type="button" className="composer-queue-action" onClick={() => onSendAgain?.(attempt)}>Send again</button>
                 <button type="button" className="composer-queue-action" onClick={() => onDiscard?.(attempt)}>Discard</button>
               </li>
@@ -5260,32 +5259,23 @@ function AppShell() {
     };
   }, [viewOptionsOpen, chooseWsOpen, wsMenuFor]);
 
-  const { attempts: steerAttempts, add: addSteer, drop: dropSteer, accept: acceptSteer, again: steerAgain } = useSteerRecord({
-    client,
-    isLive: (attempt) => (attempt.runId === activeRunId && streaming.status !== "idle")
-      || sessions.some((row) => row.id === attempt.sessionId && row.runId === attempt.runId && (row.lastStatus === "running" || row.lastStatus === "waiting")),
-    // What the run never took up goes back to the queue of its own conversation.
-    onUnused: (unused) => {
-      let next = queuedRef.current;
-      for (const { id, text, sessionId } of unused) next = enqueue(next, { id, steerId: id, text, sessionId, createdAt: Date.now() });
-      queuedRef.current = next;
-      setQueuedMessages(next);
-    },
-  });
-
-  const park = useCallback(({ text, sessionId, steerId }: Outgoing) => {
+  const { steers, put: putSteer, resend: resendSteer, withdraw: withdrawSteer } = useSteers(client, activeSessionId ?? "");
+  // The steer turns this page has asked for and not yet seen on record, so they are not queued a second time meanwhile.
+  const steersGoing = useRef(new Set<string>());
+  const park = useCallback(({ text, sessionId, steerId, version }: Outgoing) => {
+    steersGoing.current.delete(`${steerId}:${version}`);
     if (sessionId === "") {
       // There is no conversation to keep it for, so the words go back to the box. The composer empties itself after this.
       const draft = textDraftRef.current;
       queueMicrotask(() => draft.set([text, draft.get()].filter(Boolean).join("\n")));
       return;
     }
-    queuedRef.current = enqueue(queuedRef.current, { id: steerId ?? crypto.randomUUID(), ...(steerId ? { steerId } : {}), text, sessionId, createdAt: Date.now() });
+    queuedRef.current = enqueue(queuedRef.current, { id: steerId ?? crypto.randomUUID(), ...(steerId ? { steerId, version } : {}), text, sessionId, createdAt: Date.now() });
     setQueuedMessages(queuedRef.current);
   }, []);
 
   const send = useCallback(
-    async ({ text: message, sessionId: writtenIn, steerId }: Outgoing) => {
+    async ({ text: message, sessionId: writtenIn, steerId, version }: Outgoing) => {
       const draft = textDraftRef.current;
       // J-SESSION-draft / J-RUN-task-attribution: submit into the *session's own* workspace (its
       // durable row), never the asynchronously-updated global "current" pointer, so a workspace
@@ -5293,7 +5283,7 @@ function AppShell() {
       const sendWorkspaceId = currentSession?.workspaceId ?? currentWorkspaceId;
       if (!sendWorkspaceId) return;
       // Words go only to the conversation they were written in, and only when nothing holds them; else they wait.
-      if (writtenIn !== (activeSessionId ?? "") || heldRef.current(writtenIn)) { park({ text: message, sessionId: writtenIn, steerId }); return; }
+      if (writtenIn !== (activeSessionId ?? "") || heldRef.current(writtenIn)) { park({ text: message, sessionId: writtenIn, steerId, version }); return; }
       let sessionId = activeSessionId ?? "";
       // The operator may open another session while this one is made and bound. The turn still runs, and the view stays
       // where they went.
@@ -5384,13 +5374,15 @@ function AppShell() {
         runHarnessId
           ? ({ sessionId, workspaceId: sendWorkspaceId, message: messageWithFocus(message) } as unknown as Json)
           : { sessionId, workspaceId: sendWorkspaceId, message: messageWithFocus(message), ...(steerId ? { steerId } : {}), mode, preset, ...(activeCaseId ? { caseId: activeCaseId } : {}), ...(runTaskId ? { taskId: runTaskId } : {}) } as unknown as Json,
-        // The run's shared state is seeded with an empty steering list: "Steer now" appends to it.
-        // A steer sent on as a turn keeps its identity, so however many tabs send it the server starts one run.
-        { idempotencyKey: steerId ?? crypto.randomUUID(), correlationId: `session:${sessionId}`, state: { steer: [] } as unknown as Json },
+        // Tabs that send the same steer on get one run; whether it is given at all is decided by its record.
+        { idempotencyKey: steerId ? `steer:${sessionId}:${steerId}:${version}` : crypto.randomUUID(), correlationId: `session:${sessionId}` },
       );
       const view = await start.catch((error: unknown) => {
-        // Another tab already sent it, worded for what that tab had in front of it.
-        if (!steerId || (error as { code?: string }).code !== "already_exists") throw error;
+        // Another tab already sent it, worded for what that tab had in front of it. The words are on its record.
+        if (!steerId || (error as { code?: string }).code !== "already_exists") {
+          steersGoing.current.delete(`${steerId}:${version}`);
+          throw error;
+        }
         setTranscript((prev) => prev.filter((m) => m !== sentRow));
         return undefined;
       });
@@ -5413,17 +5405,8 @@ function AppShell() {
   // Send behavior while busy (usage pass U2, §11): Queue parks the message until the active run
   // settles; Steer cancels the run and sends immediately (the interrupted turn renders as the
   // usual "Stopped" partial).
-  const writeSteer = useCallback(
-    (runId: string, { id, text }: { readonly id: string; readonly text: string }) => {
-      // A write that fails may still have landed. The run's record says which.
-      void client
-        .updateState(runId, { patch: [{ op: "add", path: "/steer/-", value: { id, text: messageWithFocus(text) } }] } as never, { idempotencyKey: crypto.randomUUID() })
-        .then(() => acceptSteer(id), (error: unknown) => console.error("steer write failed", error));
-    },
-    [client, messageWithFocus, acceptSteer],
-  );
   const busySubmit = useCallback(
-    ({ text, sessionId, steerId }: Outgoing, behavior: SendBehavior) => {
+    ({ text, sessionId, steerId, version }: Outgoing, behavior: SendBehavior) => {
       const onScreen = sessionId !== "" && sessionId === activeSessionId;
       if (behavior === "steer" && onScreen && !heldRef.current(sessionId)) {
         if (activeRunId) {
@@ -5435,26 +5418,29 @@ function AppShell() {
           // appended as pending and promoted by `workbench.steer.consumed` (see the settle effect).
           const id = steerId ?? crypto.randomUUID();
           const at = clockTime();
-          if (steerId) dropSteer(steerId);
-          addSteer({ id, text, sessionId, runId: activeRunId, status: "pending" });
           setTranscript((prev) => [...prev.filter((m) => m.steerId !== id), { sessionId, role: "user", content: text, at }, { role: "system" as const, content: STEER_SENDING, steerId: id }]);
-          writeSteer(activeRunId, { id, text });
-        } else void send({ text, sessionId, steerId });
-      } else if (sessionId !== "") park({ text, sessionId, steerId });
-      else void send({ text, sessionId, steerId });
+          // The words go to the instruction's record; the run claims it from there.
+          if (steerId) resendSteer(id, activeRunId);
+          else putSteer({ id, sessionId, text, framed: messageWithFocus(text), writtenFor: harnessBindings.get(sessionId)?.harnessId ?? "native", into: activeRunId });
+        } else void send({ text, sessionId, steerId, version });
+      } else if (sessionId !== "") park({ text, sessionId, steerId, version });
+      else void send({ text, sessionId, steerId, version });
     },
-    [activeRunId, activeSessionId, send, park, addSteer, dropSteer, writeSteer],
+    [activeRunId, activeSessionId, send, park, putSteer, resendSteer, messageWithFocus, harnessBindings],
   );
   const cancelQueued = useCallback((id: string) => {
+    const entry = queuedRef.current.find((m) => m.id === id);
+    if (entry?.steerId) withdrawSteer(entry.steerId, entry.text);
     queuedRef.current = remove(queuedRef.current, id);
     setQueuedMessages(queuedRef.current);
-  }, []);
+  }, [withdrawSteer]);
 
   // T04: steer one parked message into the running turn. It leaves the queue first, so a successful
   // steer cannot also be sent again when the run settles — the text is in exactly one place.
   const steerQueued = useCallback(
     (message: QueuedMessage) => {
       if (message.sessionId !== activeSessionId || heldRef.current(message.sessionId)) return;
+      if (message.steerId) steersGoing.current.add(`${message.steerId}:${message.version}`);
       queuedRef.current = remove(queuedRef.current, message.id);
       setQueuedMessages(queuedRef.current);
       busySubmit(message, "steer");
@@ -5586,20 +5572,32 @@ function AppShell() {
   // look elsewhere, once this conversation's own messages are on screen; a taken-up one only once.
   const sentShown = useRef(new Set<string>());
   useEffect(() => {
-    const here = steerAttempts.filter((a) => a.sessionId === activeSessionId);
+    const here = steers.filter((a) => a.sessionId === activeSessionId);
     if (here.length === 0 || transcript.some((m) => m.role === "user" && m.sessionId !== activeSessionId) || !transcript.some((m) => m.role === "user")) return;
     let next = transcript;
-    for (const attempt of here) {
-      const line = attempt.status === "pending" && !attempt.accepted ? STEER_SENDING : steerStatusLine(attempt.status);
-      const row = next.find((m) => m.steerId === attempt.id);
+    for (const steer of here) {
+      const line = steer.status === "sending" ? STEER_SENDING : steerStatusLine(steer.status === "returned" ? "not-applied" : steer.status);
+      const row = next.find((m) => m.steerId === steer.id);
       if (row && row.content !== line) next = next.map((m) => (m === row ? { ...m, content: line } : m));
-      else if (!row && (attempt.status === "pending" || attempt.status === "unknown" || (attempt.status === "applied" && !sentShown.current.has(attempt.id)))) {
-        next = [...next, { sessionId: attempt.sessionId, role: "user", content: attempt.text }, { role: "system", content: line, steerId: attempt.id }];
+      else if (!row && steer.mine && (steer.status === "sending" || steer.status === "pending" || steer.status === "unknown" || (steer.status === "applied" && !sentShown.current.has(steer.id)))) {
+        next = [...next, { sessionId: steer.sessionId, role: "user", content: steer.text }, { role: "system", content: line, steerId: steer.id }];
       }
-      if (attempt.status === "applied") sentShown.current.add(attempt.id);
+      if (steer.status === "applied") sentShown.current.add(steer.id);
     }
     if (next !== transcript) setTranscript(next);
-  }, [steerAttempts, transcript, activeSessionId]);
+  }, [steers, transcript, activeSessionId]);
+
+  // What a run ended without waits in its conversation's queue; the queue follows the records.
+  useEffect(() => {
+    const returned = new Map(steers.filter((s) => s.status === "returned" && s.mine).map((s) => [s.id, s]));
+    let next: readonly QueuedMessage[] = queuedRef.current.filter((m) => !m.steerId || m.sessionId !== activeSessionId || returned.has(m.steerId));
+    for (const { id, sessionId, text, version } of returned.values()) {
+      if (!steersGoing.current.has(`${id}:${version}`)) next = enqueue(next, { id, steerId: id, version, text, sessionId, createdAt: Date.now() });
+    }
+    if (next.length === queuedRef.current.length && next.every((m, i) => m === queuedRef.current[i])) return;
+    queuedRef.current = next;
+    setQueuedMessages(next);
+  }, [steers, activeSessionId, queuedMessages]);
 
   const queuedHere = queuedMessages.filter((m) => m.sessionId === (activeSessionId ?? ""));
   const queueHeld = queuedHere[0] ? heldRef.current(queuedHere[0].sessionId) : undefined;
@@ -5624,6 +5622,7 @@ function AppShell() {
     const { next, rest } = shift(queuedRef.current, sessionId);
     if (next === undefined || heldRef.current(next.sessionId)) return;
     dispatchedForIdleRef.current.add(sessionId);
+    if (next.steerId) steersGoing.current.add(`${next.steerId}:${next.version}`);
     queuedRef.current = rest;
     setQueuedMessages(rest);
     void send(next);
@@ -5813,13 +5812,10 @@ function AppShell() {
       sendBehavior={settings.sendBehavior}
       onBusySubmit={(text, behavior) => busySubmit({ text, sessionId: activeSessionId ?? "" }, behavior)}
       queued={queuedHere}
-      doubtful={steerAttempts.filter((a) => a.status === "unknown" && a.sessionId === activeSessionId)}
-      onSendAgain={(attempt) => {
-        // While its run is going it goes to that run again; afterwards it becomes a turn. Both under the same id.
-        if (attempt.runId === activeRunId && streaming.status !== "idle") { steerAgain(attempt.id); writeSteer(attempt.runId, attempt); }
-        else { dropSteer(attempt.id); park({ ...attempt, steerId: attempt.id }); }
-      }}
-      onDiscard={(attempt) => dropSteer(attempt.id)}
+      doubtful={steers.filter((a) => a.sessionId === activeSessionId && (a.status === "unknown" || (a.status === "returned" && !a.mine)))}
+      // While a run is going it goes to that run; otherwise it becomes a turn. The same instruction either way.
+      onSendAgain={(steer) => resendSteer(steer.id, activeRunId && streaming.status !== "idle" ? activeRunId : "")}
+      onDiscard={(steer) => withdrawSteer(steer.id, steer.text)}
       {...(queueHeld ? { held: queueHeld } : {})}
       {...(readOnly?.kind === "unknown" ? { disabledReason: readOnly.reason } : {})}
       onCancelQueued={cancelQueued}
