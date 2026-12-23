@@ -213,6 +213,21 @@ describe("J-HARNESS-session E2E a message waiting for a new session keeps to its
     });
   }, 120_000);
 
+  test("a message after a change of agent goes to the new one, however late the page's list follows", async () => {
+    await withHarnessPage(async (page) => {
+      await pickAgent(page, "Claude Code", "Standard");
+      await send(page, "hello there");
+      await page.getByText(/^Took /).first().waitFor({ timeout: 20_000 });
+      await page.route("**/*", (route) => (route.request().postData()?.includes("session-harness-bindings") ? route.abort() : route.fallback()));
+      await pickAgent(page, "Codex");
+      await Bun.sleep(2500);
+      const turn = page.waitForRequest((request) => request.url().includes("StartRun") && (request.postData() ?? "").includes("for codex"), { timeout: 20_000 });
+      await send(page, "for codex");
+      expect((await turn).postData()).toMatch(/writtenFor[^a-z]+codex/);
+      expect(await page.getByText(/Your message was not sent/).count()).toBe(0);
+    });
+  }, 120_000);
+
   test("a change of agent that arrives before the turn does is refused and the words go back", async () => {
     await withHarnessPage(async (page, ctx) => {
       const { model, received } = await nativeModel(ctx);
