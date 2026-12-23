@@ -2,8 +2,9 @@ import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
 import { collaborationResponder, invoke, waitForState, withExpertApp } from "./expert-helpers.ts";
+import { shotsDir } from "./support/shots.ts";
 
-const SHOTS = join(import.meta.dir, "..", "screenshots", "concurrency");
+const SHOTS = shotsDir("screenshots/concurrency");
 
 test("J-TEAM-ADMISSION: browser shows the effective Team admission policy and serialized reasons", async () => {
   await withExpertApp(collaborationResponder, async (app) => {

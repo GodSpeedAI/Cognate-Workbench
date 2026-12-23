@@ -279,7 +279,7 @@ describe("E2E late results", () => {
         await composer.fill("[[scenario:plain]] parked");
         await composer.press("Enter");
         await page.locator(".composer-queued-text").waitFor({ state: "attached" });
-        const steering = await hold(page, "/steer/-");
+        const steering = await hold(page, "steer.put");
         await composer.fill("[[scenario:plain]] steered");
         await composer.press("Control+Enter");
         await steering.arrived();
@@ -297,6 +297,8 @@ describe("E2E late results", () => {
         // Back where they were written, they are sent. The runs of one folder take turns.
         await sidebar.getByText("[[scenario:wp23-handoff-slow]] aye").click();
         await stop.click();
+        // Whether the steered one got there is not known, so it is not sent on by itself: the person says so.
+        await page.getByRole("button", { name: /send again/i }).first().click();
         const carrying = async () => (await aimockChatRequests(model.port)).map((r) => JSON.stringify(r.body.messages)).filter((r) => /\] (parked|steered)/.test(r));
         await waitUntil("both sent from aye", async () => {
           const rows = (await carrying()).join();
@@ -366,6 +368,60 @@ describe("E2E late results", () => {
         await page.unroute("**/*");
         await page.getByRole("alert").first().waitFor(); // the failure has been handled
         expect(await composer.inputValue()).toBe("other draft");
+      } finally {
+        await browser.close();
+        await client.close();
+        await app.stop();
+      }
+    });
+    await rm(host.dir, { recursive: true, force: true });
+  }, 120_000);
+
+  test("what is written after a message that is still being prepared goes after it", async () => {
+    const host = await makeFakeHost();
+    await withTempHome(async (home) => {
+      const { app, client } = await bootHarnessApp(home, host);
+      const browser = await chromium.launch();
+      try {
+        await client.invoke("workspace.select", { path: host.workspace } as never);
+        for (const step of ["notice", "apikey"]) await client.invoke("onboarding.dismiss", { step } as never);
+        const open = async () => {
+          const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+          await page.goto(app.url);
+          const composer = page.getByRole("textbox", { name: /Message or run a task/i });
+          await composer.waitFor();
+          const pick = async (name: string) => {
+            await page.getByRole("button", { name: /^Agent: / }).click();
+            await page.getByRole("menuitemradio", { name: new RegExp(`^${name}`) }).click();
+            await page.keyboard.press("Escape");
+          };
+          await page.getByRole("button", { name: /^Agent: / }).waitFor();
+          return { page, composer, pick };
+        };
+        const first = await open();
+        await first.pick("OpenCode");
+        await first.composer.fill("alpha words");
+        await first.composer.press("Enter");
+        await first.page.getByText("Looking at it.").first().waitFor();
+        await first.page.close();
+
+        const { page, composer, pick } = await open();
+        await pick("Codex");
+        await composer.pressSequentially("compare @alpha");
+        await page.getByRole("option", { name: /alpha words/ }).waitFor();
+        await page.keyboard.press("Enter");
+        const quoting = await hold(page, "session.history");
+        await composer.press("Enter");
+        await quoting.arrived();
+        await composer.fill("the second message");
+        await composer.press("Enter");
+        await Bun.sleep(1000);
+        expect(await page.getByText("the second message", { exact: true }).count()).toBe(0);
+        await quoting.release();
+        const second = page.getByText("the second message", { exact: true }).last();
+        await second.waitFor();
+        const firstAt = await page.getByText(/^compare /).last().boundingBox();
+        expect((await second.boundingBox())!.y).toBeGreaterThan(firstAt!.y);
       } finally {
         await browser.close();
         await client.close();

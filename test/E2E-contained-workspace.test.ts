@@ -14,6 +14,7 @@ import { LOCAL_OPERATOR, startServer, type AppServer } from "../src/server.ts";
 import type { ContainmentConfig } from "../src/capabilities/containedWorkspace.ts";
 import { bootAimock } from "./helpers.ts";
 import { gatedTest } from "./support/bwrapGate.ts";
+import { shotsDir } from "./support/shots.ts";
 
 const integrationTest = gatedTest({ attestation: true });
 const clientFor = (app: AppServer) => createClient({
@@ -42,7 +43,7 @@ async function stop(app: AppServer | undefined): Promise<void> {
 
 integrationTest("Add Workspace explains unavailable containment, then opens and codes in an explicitly contained workspace", async () => {
   const fixtureRoot = await mkdtemp(join(tmpdir(), "workbench-contained-ui-"));
-  const screenshotDir = join(process.cwd(), "screenshots", "containment");
+  const screenshotDir = shotsDir("screenshots/containment");
   const workspace = join(fixtureRoot, "workspace");
   const mock = await bootAimock();
   let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
@@ -66,12 +67,12 @@ integrationTest("Add Workspace explains unavailable containment, then opens and 
     await page.goto(appWithoutConfig.url);
     await page.getByRole("button", { name: "Add workspace", exact: true }).first().click();
     let dialog = page.getByRole("dialog", { name: "Add workspace" });
-    const unavailable = dialog.getByLabel("Linux child containment");
+    const unavailable = dialog.getByLabel("Run commands and edit files, inside a sandbox");
     await unavailable.waitFor();
     expect(await unavailable.isDisabled()).toBe(true);
     // The form says "Checking host support…" until the host has answered.
-    await dialog.getByRole("status").filter({ hasText: /isn't set up|not configured|unavailable/i }).waitFor();
-    expect(await dialog.getByLabel("Local · read-only to agents — commands and writes need a contained workspace").isChecked()).toBe(true);
+    await dialog.getByRole("status").filter({ hasText: /isn't set up/i }).waitFor();
+    expect(await dialog.getByLabel("Read only for agents").isChecked()).toBe(true);
     await dialog.screenshot({ path: join(screenshotDir, "no-config-desktop.png") });
     await dialog.getByRole("button", { name: "Close" }).click();
     await noConfigClient.close();
@@ -100,12 +101,12 @@ integrationTest("Add Workspace explains unavailable containment, then opens and 
     await page.getByRole("button", { name: "Add workspace", exact: true }).first().click();
     dialog = page.getByRole("dialog", { name: "Add workspace" });
     const path = dialog.getByLabel("Workspace directory path");
-    const contained = dialog.getByLabel("Linux child containment");
+    const contained = dialog.getByLabel("Run commands and edit files, inside a sandbox");
     await expectEnabled(contained);
     const status = await dialog.getByRole("status").innerText();
-    expect(status).toContain("preflighted when opened");
-    expect(status).toContain("network access is denied");
-    expect(status).toContain("Workbench host application is not isolated");
+    expect(status).toContain("checked when you open the folder");
+    expect(status).toContain("no network");
+    expect(status).toContain("Workbench app itself is not sandboxed");
 
     // Contained posture (the default): containment is preselected once the host reports it. Tab
     // enters the radio group at the checked option; arrow keys still move between both options.
@@ -114,11 +115,11 @@ integrationTest("Add Workspace explains unavailable containment, then opens and 
     await path.focus();
     await page.keyboard.press("Tab");
     expect(await contained.evaluate((element) => element === document.activeElement)).toBe(true);
-    const localChoice = dialog.getByLabel("Local · read-only to agents — commands and writes need a contained workspace");
-    await page.keyboard.press("ArrowLeft");
+    const localChoice = dialog.getByLabel("Read only for agents");
+    await page.keyboard.press("ArrowRight");
     expect(await localChoice.evaluate((element) => element === document.activeElement)).toBe(true);
     expect(await localChoice.isChecked()).toBe(true);
-    await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("ArrowLeft");
     expect(await contained.evaluate((element) => element === document.activeElement)).toBe(true);
     expect(await contained.isChecked()).toBe(true);
     await path.fill(workspace);
@@ -167,5 +168,5 @@ async function expectEnabled(locator: { isEnabled(): Promise<boolean> }): Promis
     if (await locator.isEnabled()) return;
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
-  throw new Error("Linux child containment did not become enabled after host inspection");
+  throw new Error("Linux child containment did not become enabled");
 }

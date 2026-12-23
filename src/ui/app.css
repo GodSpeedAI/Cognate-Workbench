@@ -930,6 +930,7 @@ input:focus-visible {
 }
 .composer-queued {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   margin: 8px 12px 0;
@@ -945,6 +946,11 @@ input:focus-visible {
   white-space: nowrap;
   font-size: 12px;
   color: var(--cg-fg-muted, #6b7280);
+}
+.composer-queued-held {
+  flex-basis: 100%;
+  font-size: 12px;
+  color: var(--cg-fg, #111827);
 }
 /* Queued follow-ups (plan T04): one row per parked message, each with its own Steer / Remove so a
    message can be pulled out of the queue or pushed into the running turn without touching the rest.
@@ -5262,6 +5268,66 @@ body.is-col-resizing {
 .patch-op { display: inline-block; min-width: 64px; color: var(--cg-text-muted); font-size: 12px; }
 .patch-files .approval-subject { max-height: 24vh; }
 
+
+/* Sandbox setup and the read-only access state. */
+.access-readonly {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  min-width: 0;
+}
+.access-readonly .access-reason {
+  color: var(--cg-text-muted, #6b7078);
+}
+.access-set-up,
+.workspace-execution-choice button.access-set-up {
+  justify-self: start;
+  font: inherit;
+  padding: 3px 10px;
+  border: 1px solid var(--cg-border, #d7dbe0);
+  border-radius: 8px;
+  background: var(--cg-surface, #fff);
+  color: inherit;
+  cursor: pointer;
+}
+.modal.containment-dialog {
+  max-width: 560px;
+  max-height: 85vh;
+  overflow: auto;
+}
+.containment-facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 2px 12px;
+  font-size: 11px;
+  margin: 8px 0;
+}
+.containment-facts dd {
+  margin: 0;
+  font-family: var(--cg-font-mono, monospace);
+  overflow-wrap: anywhere;
+}
+.containment-commands {
+  font-size: 11px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 8px 10px;
+  border: 1px solid var(--cg-border, #d7dbe0);
+  border-radius: 8px;
+  user-select: all;
+}
+.modal .containment-trust {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+.modal .containment-trust input {
+  width: auto;
+  margin: 0;
+}
 
 /* Steps handed over from Horizon. */
 .handoff-origin { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; padding: 8px 16px; border-bottom: 1px solid var(--cg-border); font-size: 13px; }

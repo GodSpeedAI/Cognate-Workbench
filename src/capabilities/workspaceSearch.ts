@@ -93,6 +93,8 @@ function excerpt(line: string, column: number): string {
 export function workspaceSearchComponent(options: ScopeOptions & { readonly semanticRef?: SemanticRef }): Component & { invalidate(workspaceId: string): void } {
   const contract = { id: CAPABILITY, version: "1.0.0", semanticRef: options.semanticRef };
   const lists = new Map<string, FileList>();
+  /** How often each workspace changed, to tell a listing that was overtaken. */
+  const changes = new Map<string, number>();
   const running = new Map<string, AbortController>();
 
   /** The operator's own Git process; stops reading once there is more output than can be shown. */
@@ -163,6 +165,7 @@ export function workspaceSearchComponent(options: ScopeOptions & { readonly sema
   async function fileList(scope: Scope, workspaceId: string, refresh: boolean, signal: AbortSignal | undefined): Promise<FileList> {
     const cached = lists.get(workspaceId);
     if (cached && !refresh && Date.now() - cached.at < LIST_TTL_MS) return cached;
+    const asked = changes.get(workspaceId);
     const listed = await git(scope, ["ls-files", "-co", "--exclude-standard", "-z"], signal);
     let next: FileList;
     if (listed.exitCode === 0 || listed.cut) {
@@ -173,7 +176,8 @@ export function workspaceSearchComponent(options: ScopeOptions & { readonly sema
     } else {
       next = { ...(await walk(scope, Date.now() + TIME_LIMIT_MS)), git: false, at: Date.now() };
     }
-    lists.set(workspaceId, next);
+    // Something changed while Git was listing: this answer may lack it, so it is not kept.
+    if (changes.get(workspaceId) === asked) lists.set(workspaceId, next);
     return next;
   }
 
@@ -191,11 +195,21 @@ export function workspaceSearchComponent(options: ScopeOptions & { readonly sema
     }
     const matches: ContentMatch[] = [];
     let truncated = run.cut;
-    for (const record of run.stdout.split("\n")) {
-      const [path, line, byteColumn, ...rest] = record.split("\0");
-      if (!path || !line || !byteColumn || rest.length === 0 || hidden(scope, path)) continue;
+    // path NUL line NUL column NUL text newline: the path may hold a newline itself, so the NULs are read first.
+    for (let at = 0; ;) {
+      const ends: number[] = [];
+      for (let from = at; ends.length < 3; from = ends.at(-1)! + 1) {
+        const end = run.stdout.indexOf("\0", from);
+        if (end < 0) break;
+        ends.push(end);
+      }
+      if (ends.length < 3) break;
+      const [path, line, byteColumn] = [run.stdout.slice(at, ends[0]), run.stdout.slice(ends[0]! + 1, ends[1]), run.stdout.slice(ends[1]! + 1, ends[2])];
+      const newline = run.stdout.indexOf("\n", ends[2]! + 1);
+      at = newline < 0 ? run.stdout.length : newline + 1;
+      const text = run.stdout.slice(ends[2]! + 1, newline < 0 ? undefined : newline);
+      if (hidden(scope, path)) continue;
       if (matches.length >= limit) { truncated = true; break; }
-      const text = rest.join("\0");
       // Git counts the column in bytes.
       const column = Buffer.from(text, "utf8").subarray(0, Number(byteColumn) - 1).toString("utf8").length + 1;
       matches.push({ path, line: Number(line), column, text: excerpt(text, column) });
@@ -287,7 +301,7 @@ export function workspaceSearchComponent(options: ScopeOptions & { readonly sema
   return {
     id: "workspace:search",
     provides: [contract],
-    invalidate: (workspaceId) => void lists.delete(workspaceId),
+    invalidate: (workspaceId) => { lists.delete(workspaceId); changes.set(workspaceId, (changes.get(workspaceId) ?? 0) + 1); },
     activate(fiber) {
       fiber.provide(contract, async (rawInput, ctx): Promise<SearchResult> => {
         await operatorOnly(ctx, CAPABILITY);

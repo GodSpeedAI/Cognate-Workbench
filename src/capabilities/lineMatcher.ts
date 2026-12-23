@@ -45,7 +45,7 @@ export function lineMatcher(pattern: string, ignoreCase: boolean, rg: string | n
 
   const ripgrep = async (lines: readonly string[], timeout: number, max: number): Promise<readonly LineMatch[] | undefined> => {
     const proc = Bun.spawn([rg!, "--no-config", "--text", "--line-number", "--column", "--max-columns=1", "--color=never", ...(Number.isFinite(max) ? [`--max-count=${max}`] : []), ...(ignoreCase ? ["--ignore-case"] : []), "-e", pattern, "-"], {
-      stdin: Buffer.from(lines.join("\n")), stdout: "pipe", stderr: "ignore",
+      stdin: Buffer.from(lines.map((line) => `${line}\n`).join("")), stdout: "pipe", stderr: "ignore",
     });
     let ended: Error | undefined;
     end = (reason) => { ended ??= reason; proc.kill("SIGKILL"); };

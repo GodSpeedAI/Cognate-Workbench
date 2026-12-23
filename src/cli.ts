@@ -1,6 +1,7 @@
 // The `cognate-workbench` command: `start` (the default), `doctor`, `--version`, `--help`.
 // `start` is the only subcommand that opens the database for writing or runs the server. `doctor` reads
 // everything and changes nothing: it never starts the bundled instance and never prints a credential.
+import { containmentCheck } from "./containment/doctor.ts";
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -379,8 +380,7 @@ async function collectDoctorChecks(): Promise<Check[]> {
   add("public base path", basePath === undefined ? `invalid ${PUBLIC_BASE_PATH_ENV} (server start refuses)` : basePath || "(root — direct loopback access)", basePath !== undefined);
   const posture = process.env[EXECUTION_POSTURE_ENV] ?? "contained";
   add("execution posture", posture === "uncontained-local" ? "UNCONTAINED LOCAL (opt-in)" : "contained (default)", posture !== "uncontained-local");
-  const bwrap = Bun.which("bwrap");
-  add("containment", bwrap ? `bubblewrap available at ${bwrap}` : "bubblewrap not found: contained agent execution is refused on this host (reported, not a failed install)");
+  add("containment", ...await containmentCheck(home));
   add("RealityTrace (sxr)", process.env.SXR_BIN ?? (Bun.which("sxr") ?? "not installed (observations stay queued)"), true);
   add("SEA-Forge governance", process.env.COGNATE_GOVERNANCE ?? "off", true);
 

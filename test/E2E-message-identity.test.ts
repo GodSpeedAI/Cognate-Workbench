@@ -92,7 +92,7 @@ describe("E2E a message keeps its identity", () => {
     });
   }, 120_000);
 
-  test("words put back and sent again unchanged are the same message; edited, a new one", async () => {
+  test("words the server says started nothing go again as a new message, and the old one can never start", async () => {
     await withPage(async (page, ctx) => {
       await send(page, "first words");
       await finished(page, 1);
@@ -111,7 +111,10 @@ describe("E2E a message keeps its identity", () => {
       await composerOf(page).press("Enter");
       await waitUntil("sent", async () => (await ids()).some((i) => i.message === "never arrived") || undefined, 20_000);
       expect(sent.length).toBe(2);
-      expect(sent[1]).toBe(sent[0]!);
+      expect(sent[1]).not.toBe(sent[0]!);
+      const { sessionId, workspaceId } = (await ctx.app.runtime.service.listRuns(LOCAL_OPERATOR, { agent: "agent.coding" }))[0]!.input as { sessionId: string; workspaceId: string };
+      const late = ctx.client.startRun("agent.coding", { sessionId, workspaceId, message: "never arrived", writtenFor: "native", messageId: sent[0]! } as never, { idempotencyKey: sent[0]!, correlationId: `session:${sessionId}` });
+      await expect(late).rejects.toThrow(/Your message was not sent/);
       await finished(page, 2);
       dropping = 1;
       await send(page, "to be edited");

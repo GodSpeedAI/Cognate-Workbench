@@ -64,6 +64,8 @@ export interface AgentCodingInput {
   readonly sessionId: string;
   readonly workspaceId: string;
   readonly message: string;
+  /** Set when the message was first steered at a run that ended without it: the id it was steered under. */
+  readonly steerId?: string;
   /** Session access mode for `approvalGate`'s comparison; defaults to `"read-only"`. The composer
    *  supplies its per-session selection. */
   readonly mode?: string;
@@ -524,7 +526,7 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
   id: AGENT_CODING,
   version: "1.0.0",
   async run(input, ctx) {
-    const { sessionId, workspaceId, message, mode, preset, caseId, taskId, expertExecution, route: frozenRoute } = input as unknown as AgentCodingInput;
+    const { sessionId, workspaceId, message, steerId, mode, preset, caseId, taskId, expertExecution, route: frozenRoute } = input as unknown as AgentCodingInput;
     // Usage pass U4 (§15): the preset scopes this turn's tool catalog; an absent preset (direct API
     // runs) keeps the full TOOL_DEFS list.
     // Capability runtime (§3.2): every run source resolves its harness configuration at run start
@@ -596,6 +598,14 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
       turnPayload.checkoutRoot = checkout.root;
       turnPayload.checkoutBranch = checkout.branch;
     }
+    // A turn made from a steer is that instruction: it goes ahead only if this run wins it.
+    const claim = async (boundary: string, offered: readonly { readonly id: string; readonly text: string }[]) =>
+      ((await ctx.invoke("steer.claim", { sessionId, boundary, offered } as unknown as Json)) as unknown as { readonly won: readonly { readonly id: string; readonly text: string }[] }).won;
+    if (typeof steerId === "string" && (await claim("turn", [{ id: steerId, text: message }])).length === 0) {
+      const text = "This message was not given to the agent: it already has it, or it was written for another agent.";
+      await ctx.emit("message.completed", { sessionId, workspaceId, text });
+      return { text };
+    }
     await ctx.emit("session.turn.started", turnPayload as unknown as Json);
     if (resolvedHarness) await ctx.emit(resolvedHarness.assembled.type, resolvedHarness.assembled.payload as unknown as Json);
 
@@ -633,25 +643,18 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
     // Steering (V-004): a `steer-now` message changes the ACTIVE trajectory at the next step
     // boundary. The inbox lives in the durable `workbench` projection; reading it is a recorded
     // `ctx.invoke`, so replay sees the same messages at the same step.
-    // Two durable channels feed it. (1) The run's shared state: a person steering a LIVE run writes
-    // `/steer` through `updateState`, which never waits on the executor (a capability that recorded an
-    // event would queue behind this very run: runs execute serially). (2) The `workbench` inbox, for
-    // steer-now messages enqueued before the run started. Both reads are recorded steps, so replay sees
-    // the same messages at the same boundary; `seen` makes consumption exactly-once.
-    const seen = new Set<string>();
-    let stateReads = 0;
+    // What a person steers into a run is in its instruction record; steer-now messages enqueued before the run are in
+    // the `workbench` inbox. Either way the run must win the instruction's claim, a recorded step, before its model sees
+    // it, so it is given once whoever else holds a copy. It counts as taken up only once the model has answered a
+    // request that carried it.
+    let carried: string[] = typeof steerId === "string" ? [steerId] : [];
+    let boundaries = 0;
     const drainSteering = async (): Promise<boolean> => {
-      const fresh: InboxMessage[] = [];
-      const shared = (await ctx.state(`steer:${stateReads++}`)) as unknown as { readonly steer?: readonly { readonly id?: string; readonly text?: string }[] } | null;
-      for (const m of shared?.steer ?? []) {
-        if (m && typeof m.id === "string" && typeof m.text === "string" && m.text.trim() && !seen.has(m.id)) fresh.push({ id: m.id, mode: "steer-now", text: m.text });
-      }
       const pending = (await ctx.invoke("steer.pending", { sessionId } as unknown as Json)) as unknown as { readonly steer: readonly InboxMessage[] };
-      for (const m of pending.steer) if (!seen.has(m.id)) fresh.push(m);
+      const fresh = await claim(`step:${boundaries++}`, pending.steer.map((m) => ({ id: m.id, text: m.text })));
       if (fresh.length === 0) return false;
-      for (const m of fresh) seen.add(m.id);
-      await ctx.emit("workbench.steer.consumed", { sessionId, ids: fresh.map((m) => m.id) } as unknown as Json);
-      messages.push({ role: "user", content: steeringReflection(fresh) });
+      carried.push(...fresh.map((m) => m.id));
+      messages.push({ role: "user", content: steeringReflection(fresh.map((m) => ({ ...m, mode: "steer-now" as const }))) });
       return true;
     };
 
@@ -699,6 +702,10 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
       if (step > 0 && resolvedHarness) await refreshDiscovery();
       await consumeExpertInbox(`before-decision:${step}`);
       const response = await invokeModelGenerate(ctx, step, messages, turnTools, expertExecution, resolvedHarness?.instructions || undefined, frozenRoute);
+      if (carried.length > 0) {
+        await ctx.emit("workbench.steer.consumed", { sessionId, ids: carried } as unknown as Json);
+        carried = [];
+      }
       if (response.usage) {
         await ctx.emit("workbench.usage.recorded", {
           sessionId,

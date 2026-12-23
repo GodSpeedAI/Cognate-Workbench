@@ -5,8 +5,9 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
 import { LOCAL_OPERATOR, bootAimock, bootApp, seed, waitUntil, withTempHome } from "./wb-helpers.ts";
+import { shotsDir } from "./support/shots.ts";
 
-const SHOTS = join(import.meta.dir, "..", "screenshots", "experts");
+const SHOTS = shotsDir("screenshots/experts");
 
 describe("E2E Experts and Teams", () => {
   test("shows the default Cognate Team and activates a custom Team with one Orchestrator", async () => {

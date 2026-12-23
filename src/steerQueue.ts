@@ -5,14 +5,8 @@
 // 1. The composer's parked-message queue. Today the composer holds a single `string`; this models a
 //    FIFO of individually identifiable messages so several can be parked while a run streams and each
 //    one can be cancelled or steered on its own.
-// 2. The *honesty* rule for steering. The pre-T04 UI appended "it applies at the next step" at the
-//    moment of sending — a claim nothing had confirmed. A steering message is only known to be applied
-//    once a `workbench.steer.consumed` event arrives whose `ids` contains the id written into
-//    `/steer`; matching is by id, never by "some steering happened", so one message's consumption can
-//    never be credited to another.
-//
-// The donor (`.tmp/donor/pandacode/src/message-queue.ts`) models the queue itself but not the
-// applied/pending distinction; that half is specific to this repo's durable event log.
+// 2. The *honesty* rule for steering: the transcript claims a steer was applied only when its record on the server says
+//    a run's model has answered a request that carried it (`workbench/steerRecords.ts`).
 
 import type { Outgoing } from "./ui/outgoing.ts";
 
@@ -22,14 +16,7 @@ export interface QueuedMessage extends Outgoing {
 }
 
 /** How a steering message stands, as far as the durable log actually confirms. */
-export type SteerStatus = "pending" | "applied" | "not-applied" | "rejected";
-
-/** One `updateState` write into a live run's `/steer`, tracked until the log settles it. */
-export interface SteerAttempt extends Outgoing {
-  /** `id` is written into `/steer/-` too; it is the only key a later `steer.consumed` can match. */
-  readonly runId: string;
-  readonly status: SteerStatus;
-}
+export type SteerStatus = "pending" | "applied" | "not-applied" | "rejected" | "unknown";
 
 /** Append to the queue. Ids are unique, so a re-enqueue of the same id is a no-op rather than a duplicate row. */
 export function enqueue(list: readonly QueuedMessage[], message: QueuedMessage): readonly QueuedMessage[] {
@@ -48,44 +35,8 @@ export function shift(list: readonly QueuedMessage[], sessionId: string): { read
   return next === undefined ? { next, rest: list } : { next, rest: list.filter((m) => m !== next) };
 }
 
-/**
- * Promote attempts to `applied` for the ids a `workbench.steer.consumed` event named.
- *
- * Anything not named keeps its current status — this is the whole point. A consumed event for one id
- * must not clear a sibling attempt, or the transcript would credit delivery to the wrong message.
- */
-export function markConsumed(attempts: readonly SteerAttempt[], ids: readonly string[]): readonly SteerAttempt[] {
-  if (ids.length === 0) return attempts;
-  const consumed = new Set(ids);
-  let changed = false;
-  const next = attempts.map((a) => {
-    if (a.status !== "pending" || !consumed.has(a.id)) return a;
-    changed = true;
-    return { ...a, status: "applied" as const };
-  });
-  return changed ? next : attempts;
-}
-
-/**
- * Settle attempts still pending when their run ends.
- *
- * Returns the updated attempts plus the text of every attempt that never got consumed, so the caller
- * can put it back in the composer rather than dropping what the person typed.
- */
-export function settleRun(attempts: readonly SteerAttempt[], runId: string): {
-  readonly attempts: readonly SteerAttempt[];
-  readonly unapplied: readonly SteerAttempt[];
-} {
-  const unapplied: SteerAttempt[] = [];
-  let changed = false;
-  const next = attempts.map((a) => {
-    if (a.runId !== runId || a.status !== "pending") return a;
-    changed = true;
-    unapplied.push(a);
-    return { ...a, status: "not-applied" as const };
-  });
-  return { attempts: changed ? next : attempts, unapplied };
-}
+/** The line while the server has not yet said it has the write. */
+export const STEER_SENDING = "steering · sending to the running agent.";
 
 /**
  * The transcript line for a steering message.
@@ -104,6 +55,8 @@ export function steerStatusLine(status: SteerStatus): string {
       return "steering · not applied — the run ended first. The message is back in the composer.";
     case "rejected":
       return "steering · not sent — the agent did not accept it. The message is back in the composer.";
+    case "unknown":
+      return "steering · it is not known whether the agent got this.";
   }
 }
 

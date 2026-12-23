@@ -759,7 +759,7 @@ describe("everything the admitted run asks of a model goes where it was admitted
 
   test("only the one helper asks a run's model", async () => {
     // Registries, observers and the two providers name the capabilities; only modelCallFor may choose one to call.
-    const allowed = new Set(["assignments/frozenRoute.ts", "server.ts", "observations.ts", "capabilities/ambiguousStep.ts", "capabilities/expertModel.ts", "components/modelProvider.ts", "experts/economics.ts", "experts/service.ts", "experts/billing.ts",
+    const allowed = new Set(["assignments/frozenRoute.ts", "server.ts", "observations.ts", "workbench/steerRecords.ts", "capabilities/ambiguousStep.ts", "capabilities/expertModel.ts", "components/modelProvider.ts", "experts/economics.ts", "experts/service.ts", "experts/billing.ts",
       "ui/App.tsx", "ui/experts/AssignmentUsage.tsx", "capabilities/modelConfigure.ts", "projections/sessionTrace.ts"]);
     const naming: string[] = [];
     const calling: string[] = [];

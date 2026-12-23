@@ -88,6 +88,15 @@ export const agentHarnessAgent: AgentDefinition = {
     // The turn runs the agent it was written for or none: the binding may have changed since it was accepted.
     if (writtenFor !== undefined && binding.harnessId !== writtenFor) return fail("AGENT_CHANGED", nowUses(binding.harnessId));
 
+    const { steerId } = input as unknown as { readonly steerId?: string };
+    if (typeof steerId === "string") {
+      const { won } = (await ctx.invoke("steer.claim", { sessionId, boundary: "turn", offered: [{ id: steerId, text: message, writtenFor: binding.harnessId }] } as unknown as Json)) as unknown as { readonly won: readonly unknown[] };
+      if (won.length === 0) {
+        const text = "This message was not given to the agent: it already has it, or it was written for another agent.";
+        await ctx.emit("message.completed", { sessionId, workspaceId, text });
+        return { text };
+      }
+    }
     await ctx.emit("session.turn.started", {
       sessionId, workspaceId, message,
       harness: { id: binding.harnessId, label: binding.label ?? binding.harnessId, permissionMode: binding.permissionMode ?? "ask", posture: binding.posture ?? "harness-bridged-approvals" },

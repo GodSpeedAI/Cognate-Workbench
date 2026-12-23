@@ -63,7 +63,7 @@ Child panels with their own contracts: [Experts & Teams panels](./experts/README
   (throws `inspection.reason` otherwise) and invokes `workspace.contained.select`; local mode
   invokes `workspace.select`.
 - `./App.tsx:LocalWorkspaceForm` — local tab of the Add-workspace dialog with the execution-mode
-  radio group (local vs Linux child containment).
+  radio group (sandboxed editing vs read only; `containment/`).
 - `./App.tsx:PluginsPanelBody` — presentational body of the sidebar Plugins panel; all data and
   callbacks are props (serves the plugin install/toggle tests without a client).
 - `./AmbiguousStepCard.tsx:AmbiguousStepCard` — operator reconciliation card for an interrupted
