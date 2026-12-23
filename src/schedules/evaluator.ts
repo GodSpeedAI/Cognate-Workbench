@@ -196,7 +196,7 @@ export class ScheduleEvaluator {
     const assignment = state.assignments[occurrence.assignmentId];
     if (!assignment || !isUnfinished(assignment)) return;
     const creator: Caller = { actor: { id: occurrence.intent.creatorId, kind: "user" }, tenant: caller.tenant };
-    await this.experts.service.invoke(creator, { capability: "team.cancel", idempotencyKey: "schedule-cancel:" + occurrence.id, input: { assignmentId: assignment.id, requestId: "schedule-cancel:" + occurrence.id } });
+    await this.experts.service.invoke(creator, { capability: "team.cancel", idempotencyKey: "schedule-cancel:" + occurrence.id, input: { assignmentId: assignment.id, attempt: assignment.attempt, requestId: "schedule-cancel:" + occurrence.id } });
     await this.schedules.updateOccurrence(caller, occurrence.id, "cancelled", assignment.runId, null);
   }
 

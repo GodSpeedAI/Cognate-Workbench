@@ -64,6 +64,8 @@ export function streamingProviderComponent(provider: ModelProvider, semanticRef?
         const caller: Caller = { actor: billing.systemCaller.actor, tenant: ctx.tenant ?? billing.systemCaller.tenant };
         const service = billing.getService();
         const run = await service.getRun(caller, { runId: ctx.runId });
+        // A frozen route is served by expert.model.generate only: no call may fall back to the current provider.
+        if ((run.input as { route?: unknown } | undefined)?.route !== undefined) throw new Error("model.generate: this run has a frozen model route");
         const sessionId = (run.input as { sessionId?: unknown } | undefined)?.sessionId;
         if (typeof sessionId !== "string" || !sessionId) return generate();
         const events: StoredEvent[] = [];
