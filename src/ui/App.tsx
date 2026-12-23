@@ -1717,20 +1717,21 @@ function useElapsedSeconds(active: boolean, startedAtMs: number): number {
  *  time — matching the reference's single "current tool" indicator, e.g. `08-tool-running`). */
 const clockTime = (iso?: string): string => (iso ? new Date(iso) : new Date()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
+const NO_ENTRIES: readonly ToolEntry[] = [];
 function useToolTimeline(runId: string | undefined): readonly ToolEntry[] {
   const client = useCognate();
-  const [entries, setEntries] = useState<readonly ToolEntry[]>([]);
+  const [timeline, setTimeline] = useState<{ readonly runId: string; readonly entries: readonly ToolEntry[] }>();
 
   useEffect(() => {
-    setEntries([]);
     if (!runId) return;
     const byId = new Map<string, ToolEntry>();
-    const flush = () => setEntries([...byId.values()]);
+    const flush = () => setTimeline({ runId, entries: [...byId.values()] });
     const unsubscribe = client.subscribe({ runId }, (event) => { if (applyToolEvent(byId, event)) flush(); });
     return unsubscribe;
   }, [client, runId]);
 
-  return entries;
+  // Never the last run's entries under this one, not even for the render before the effect runs.
+  return timeline !== undefined && timeline.runId === runId ? timeline.entries : NO_ENTRIES;
 }
 
 /** The current/latest tool action's accessible label, matching the reference's single running-tool
@@ -4850,8 +4851,8 @@ function AppShell() {
   const toolEntries = useToolTimeline(activeRunId);
   const { open: openContinuations, resolve: resolveContinuation } = useContinuations(activeRunId);
 
-  // The card can be there a moment before the wait it answers, and after a change of conversation the two can belong to
-  // different runs for a moment. So a card answers only the wait that names its own tool call.
+  // The card can be there a moment before the wait it answers: it answers only the wait that names its own tool call.
+  // Both are of the active run (`useToolTimeline`, `useContinuations`); an id is only unique within its run.
   const answerTo = (wait: (typeof openContinuations)[number] | undefined): SendAnswer | undefined => wait && ((approved) => resolveContinuation(wait.id, "resume", { approved }));
   const pendingApproval = toolEntries.find((e) => e.approval?.status === "pending");
 
@@ -5980,22 +5981,29 @@ function AppShell() {
   // The composer passes more than the text, which `send` would take for the agent the message was written for.
   // A conversation that could not be loaded takes nothing: the words stay in the box, under the error that says why.
   const held = (message: string) => textDraft.set([message, textDraft.get()].filter(Boolean).join("\n"));
-  // While it is still loading, what is sent waits for it. Then it goes, in order; if the conversation does not come, or
-  // the person went elsewhere, the words are back in its box.
-  const [early, setEarly] = useState<ReadonlyArray<{ readonly sessionId: string; readonly text: string; readonly behavior?: SendBehavior; readonly handedOver: () => void }>>([]);
+  // While it is still loading, what is sent waits for it, for the agent it was written for. Then it goes, in order; if
+  // the conversation does not come, or the person went elsewhere, the words are back in its box.
+  const [early, setEarly] = useState<ReadonlyArray<{ readonly outgoing: Outgoing; readonly behavior?: SendBehavior; readonly handedOver: () => void }>>([]);
   const sendEarly = (text: string, behavior?: SendBehavior) => {
-    const handedOver = textDraft.handOver(text);
-    setEarly((now) => [...now, { sessionId: activeSessionId!, text, behavior, handedOver }]);
+    const draft = textDraft;
+    void write(text, activeSessionId!).then((outgoing) => {
+      if (!outgoing) return;
+      const handedOver = draft.handOver(text);
+      setEarly((now) => [...now, { outgoing, behavior, handedOver }]);
+    });
   };
   useEffect(() => {
     const loading = unknownHistory !== undefined && unknownHistory.failed === undefined;
-    const ready = early.filter((m) => !(loading && m.sessionId === activeSessionId));
+    const ready = early.filter((m) => !(loading && m.outgoing.sessionId === activeSessionId));
     if (ready.length === 0) return;
     setEarly((now) => now.filter((m) => !ready.includes(m)));
-    for (const { sessionId, text, behavior, handedOver } of ready) {
-      if (sessionId !== activeSessionId || unknownHistory) draftFor(sessionId).set([text, draftFor(sessionId).get()].filter(Boolean).join("\n"));
-      else if (activeRunId) busySubmit(text, behavior ?? settings.sendBehavior);
-      else sendNow(text);
+    for (const { outgoing, behavior, handedOver } of ready) {
+      if (outgoing.sessionId !== activeSessionId || unknownHistory) {
+        returnedRef.current.keep(outgoing);
+        const draft = draftFor(outgoing.sessionId);
+        draft.set([outgoing.text, draft.get()].filter(Boolean).join("\n"));
+      } else if (activeRunId) deliverBusy(outgoing, behavior ?? settings.sendBehavior);
+      else startTurn(outgoing);
       handedOver();
     }
   });
@@ -6946,7 +6954,7 @@ function AppShell() {
                   <button type="button" className="composer-queue-action" onClick={() => void openSession(unknownHistory.sessionId).catch(() => {})}>Try again</button>
                 </p>
               )}
-              {early.filter((m) => m.sessionId === activeSessionId).map((m, i) => <p key={i} role="status" className="continuation-waiting">Sent once this conversation has loaded: {m.text}</p>)}
+              {early.filter((m) => m.outgoing.sessionId === activeSessionId).map(({ outgoing }) => <p key={outgoing.id} role="status" className="continuation-waiting">Sent once this conversation has loaded: {outgoing.text}</p>)}
               {transcript.length === 0 && streaming.status === "idle" && !unknownHistory && <p className="empty-state">Start the conversation below.</p>}
               <ContextSummaryLine sessionId={activeSessionId ?? undefined} />
               {transcript.map((message, index) => (
@@ -7001,7 +7009,7 @@ function AppShell() {
             )}
             {(pendingApproval || governanceApproval || ambiguousContinuation || planReviewContinuation) && contextBar && <div className="context-bar-standalone">{contextBar}</div>}
             {pendingApproval ? (
-              <ApprovalBar key={pendingApproval.toolCallId} entry={pendingApproval} send={answerTo(openContinuations.find((c) => c.type === "tool-approval" && (c.payload as { toolCallId?: string }).toolCallId === pendingApproval.toolCallId))} />
+              <ApprovalBar key={`${activeRunId} ${pendingApproval.toolCallId}`} entry={pendingApproval} send={answerTo(openContinuations.find((c) => c.type === "tool-approval" && (c.payload as { toolCallId?: string }).toolCallId === pendingApproval.toolCallId))} />
             ) : governanceApproval ? (
               <GovernanceApprovalCard
                 approvalId={governanceApproval.approvalId}
