@@ -10,6 +10,7 @@ import { bootHarnessApp, makeFakeHost } from "./harness-helpers.ts";
 import { aimockChatRequests, bootAimock, bootApp, inv, seed, waitUntil, withTempHome } from "./wb-helpers.ts";
 
 /** Hold the next request that carries `capability` until `release` is called. */
+// It stays in place afterwards and passes everything on: a request made just as it is taken away never gets through.
 async function hold(page: Page, capability: string) {
   let held: Route | undefined;
   const handler = async (route: Route) => {
@@ -20,13 +21,11 @@ async function hold(page: Page, capability: string) {
   return {
     refuse: async () => {
       await held!.abort();
-      await page.unroute("**/*", handler);
     },
     arrived: () => waitUntil(`${capability} requested`, async () => held !== undefined || undefined)
       .catch(async (error: Error) => { throw new Error(`${error.message}; the box has ${JSON.stringify(await page.locator("textarea").first().inputValue())}, the page ${JSON.stringify((await page.locator("body").innerText()).slice(-600))}`); }),
     release: async () => {
       await held!.continue();
-      await page.unroute("**/*", handler);
     },
   };
 }

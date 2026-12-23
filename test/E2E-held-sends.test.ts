@@ -25,6 +25,8 @@ function controlledModel() {
     idleTimeout: 0,
     async fetch(request) {
       if (request.method !== "POST") return Response.json({ data: [{ id: "scripted" }] });
+      // A page of an earlier test can still be calling the port this server was given.
+      if (!new URL(request.url).pathname.endsWith("/chat/completions")) return new Response("not the model", { status: 404 });
       const messages = ((await request.json()) as { messages: Array<{ role: string; content: unknown }> }).messages;
       whole.push(JSON.stringify(messages));
       sent.push(JSON.stringify(messages.filter((m) => m.role === "user").at(-1)?.content));
