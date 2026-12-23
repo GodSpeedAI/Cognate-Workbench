@@ -46,6 +46,17 @@ export async function copyInto(from: string, to: string): Promise<void> {
  * stylesheets, the .sea model, the pinned pg0 binary). Returns the pg0 pin recorded in the
  * manifest. Mirrors the checkout's paths so `resourcePath()` resolves the same in both modes.
  */
+/** The one compiled server, for the archive and the desktop shell alike.
+ *  `cpu-features` stays outside: it is an optional part of ssh2, which looks for it in a try/catch, and its native
+ *  binding is not there unless its build script ran, which an install does not do. */
+export async function compileServer(repo: string, bunTarget: string, exe: string): Promise<void> {
+  const compile = Bun.spawn(
+    [process.execPath, "build", "--compile", "--external", "cpu-features", "--target", bunTarget, join(repo, "src/cli.ts"), join(repo, "src/agents/harness/governed/jobsWorker.ts"), "--outfile", exe],
+    { cwd: repo, stdout: "inherit", stderr: "inherit" },
+  );
+  if ((await compile.exited) !== 0) throw new Error(`bun build --compile failed for ${bunTarget}`);
+}
+
 /** The DomainForge native binding for `binding` (e.g. `linux-x64-gnu`). From 0.22.2 the npm package
  *  ships each binding in a napi-rs platform package (`@godspeedai/domainforge-<binding>`); earlier
  *  releases, and a binding built locally for a target the registry lacks (see
@@ -169,8 +180,7 @@ async function main(bunTarget: string, tag: string) {
   const exe = join(prefix, "bin", `cognate-workbench${platform.exeSuffix}`);
   // Without the DomainForge binding the exe compiles but crashes at startup, so stop here.
   domainforgeBinding(repo, platform.binding, "package");
-  const compile = Bun.spawn([process.execPath, "build", "--compile", "--target", bunTarget, join(repo, "src/cli.ts"), join(repo, "src/agents/harness/governed/jobsWorker.ts"), "--outfile", exe], { cwd: repo, stdout: "inherit", stderr: "inherit" });
-  if ((await compile.exited) !== 0) throw new Error(`package: bun build --compile failed for ${bunTarget}`);
+  await compileServer(repo, bunTarget, exe);
 
   // 4b. Desktop integration. Windows: a second, windowed (GUI-subsystem, icon-bearing) executable whose only job is
   // `launch`; the console exe stays the CLI. Linux: a freedesktop launcher and icon in the archive's share/ tree.
