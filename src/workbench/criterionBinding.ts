@@ -225,7 +225,9 @@ export function createCriterionBindingResolver(readers: CriterionBindingReaders)
         .map((r) => r.value as SessionAssignmentBindingRow)
         .find((r) => r?.assignmentId === request.assignmentId);
       if (assignmentRow?.sessionId) {
-        const state = await sessionStateFor(request, assignmentRow.sessionId);
+        const now = await sessionStateFor(request, assignmentRow.sessionId);
+        // The run works on the task frozen at admission, so that task's approval governs it, whatever the session holds now.
+        const state = now && assignmentRow.taskId ? { ...now, taskId: assignmentRow.taskId } : now;
         const bound = state ? await taskBindingFor(request, state) : undefined;
         if (bound) return bound;
       }

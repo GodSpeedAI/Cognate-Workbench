@@ -164,6 +164,7 @@ import { catalogEntry, optionalPluginEnabled, type PluginStatus, type PluginView
 import { diffHunk, renderFileAfterChange, renderUnifiedPatch, reviewTabKey, type EditSummary, type ReviewTab } from "../reviewPatch.ts";
 import type { ShortcutOverrides } from "../shortcuts.ts";
 import { resolveSessionLink } from "./sessionLink.ts";
+import { HandoffList, SessionHandoffOrigin, useHandoffLink } from "./handoffs/Handoffs.tsx";
 import { registerShellBridge } from "./shell/desktopBridge.ts";
 import { composeTitle, highestTitleState, type TitleState } from "./titleStatus.ts";
 import { CloseButton, DialogHeader } from "./shell/DialogHeader.tsx";
@@ -5021,7 +5022,7 @@ function AppShell() {
   useEffect(() => {
     if (!currentWorkspaceId || activeSessionId || newPage || page?.sending) return;
     // A pending session link wins over the remembered session.
-    if (window.location.hash.startsWith("#sessions/")) return;
+    if (window.location.hash.startsWith("#sessions/") || window.location.hash.startsWith("#handoffs/")) return;
     let remembered: string | null = null;
     try {
       remembered = localStorage.getItem(`cognate.lastSession.${currentWorkspaceId}`);
@@ -5066,6 +5067,19 @@ function AppShell() {
     window.addEventListener("hashchange", apply);
     return () => window.removeEventListener("hashchange", apply);
   }, [sessions, openSession]);
+
+  const [handoffConversation, setHandoffConversation] = useState<string>();
+  const openHandoffConversation = (conversationId: string) => {
+    setPluginsPanelOpen(false);
+    setWorkbenchOpen(false);
+    setExpertsPanelOpen(true);
+    setHandoffConversation(conversationId);
+  };
+  const handoffMissing = useHandoffLink({
+    // The session link does the rest, waiting for the sessions list when it has to.
+    session: (sessionId) => { window.location.hash = `sessions/${encodeURIComponent(sessionId)}`; },
+    conversation: openHandoffConversation,
+  });
 
   // J-SESSION-draft: pressing + creates a REAL, durable session (a `session.create` recording run,
   // folded by the `sessions` projection) before any prompt — not an in-memory UUID. Each click
@@ -6365,6 +6379,7 @@ function AppShell() {
                 </button>
               </div>
             )}
+            <HandoffList onOpen={openHandoffConversation} />
             <div role="tree" aria-label="Sessions" className="session-tree">
               {workspaces.length === 0 ? (
                 <p className="empty-state small">No workspace selected</p>
@@ -6633,12 +6648,14 @@ function AppShell() {
           onToggleInspector={inspector.toggleInspector}
           inspectorChord={chordFor("toggle-inspector")}
         />
+        {handoffMissing && <p className="handoff-origin" role="alert">{handoffMissing}</p>}
+        {currentView==="conversation" && <SessionHandoffOrigin sessionId={activeSessionId} />}
         {currentWorkspaceId && currentView==="conversation" && <div className="cw-switch">
           <button aria-pressed={compose} onClick={()=>composing(!compose)}>{compose?"Back to conversation":"Freeform & Flow"}</button>
           {compose&&<button onClick={()=>inspector.openInspector("files")}>Browse files</button>}
         </div>}
         {expertsPanelOpen ? (
-          <ExpertsTeamsPanel workspaceId={currentWorkspaceId} onOpenSettings={() => openSettings("models")} />
+          <ExpertsTeamsPanel workspaceId={currentWorkspaceId} openConversationId={handoffConversation} onConversationOpened={() => setHandoffConversation(undefined)} onOpenSettings={() => openSettings("models")} />
         ) : pluginsPanelOpen ? (
           <PluginsPanel
             detailId={detailPluginId}
