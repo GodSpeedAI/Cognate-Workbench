@@ -27,7 +27,7 @@ import { createConnectRouter } from "@connectrpc/connect";
 import { createFetchHandler } from "@connectrpc/connect/protocol";
 import { cobaltCss, compositionCss, explorerCss, stylesheetPaths } from "@godspeedai/cognate-ui-astryx/styles";
 
-import { bindRuntimeExecution, bindScheduleCapabilities, SCHEDULE_CAPABILITY_ANCHORS, bindCognitiveCapabilities, bindExpertCapabilities, EXPERT_CAPABILITY_ANCHORS, bindRlmCapabilities, RLM_CAPABILITY_ANCHORS, bindAmbiguousCapabilities, AMBIGUOUS_CAPABILITY_ANCHORS, bindGovernanceCapabilities, GOVERNANCE_CAPABILITY_ANCHORS, bindSettlementCapabilities, SETTLEMENT_CAPABILITY_ANCHORS, bindExecutionWorlds, bindWorkbench, bindTranche5, bindTranche7, bindTranche9, bindTranche10, bindSessionPin, bindTranche11, bindUsage2, bindUsage3, bindT8Identity, bindRedJourneys, bindCheckoutCapabilities, bindHarnessCapabilities, bindSurfaceCapabilities, SURFACES_CAPABILITY_ANCHORS, bindProviderCapabilities, bindConformanceGaps, loadDomain, bindCapabilityRuntime, bindCaseAssignment } from "../domain/index.ts";
+import { bindRuntimeExecution, bindScheduleCapabilities, SCHEDULE_CAPABILITY_ANCHORS, bindCognitiveCapabilities, bindExpertCapabilities, EXPERT_CAPABILITY_ANCHORS, bindRlmCapabilities, RLM_CAPABILITY_ANCHORS, bindAmbiguousCapabilities, AMBIGUOUS_CAPABILITY_ANCHORS, bindGovernanceCapabilities, GOVERNANCE_CAPABILITY_ANCHORS, bindSettlementCapabilities, SETTLEMENT_CAPABILITY_ANCHORS, bindExecutionWorlds, bindWorkbench, bindTranche5, bindTranche7, bindTranche9, bindTranche10, bindSessionPin, bindTranche11, bindUsage2, bindUsage3, bindT8Identity, bindRedJourneys, bindCheckoutCapabilities, bindHarnessCapabilities, bindSurfaceCapabilities, SURFACES_CAPABILITY_ANCHORS, bindProviderCapabilities, bindConformanceGaps, loadDomain, bindCapabilityRuntime, bindCaseAssignment, bindWorkspaceGitCapabilities } from "../domain/index.ts";
 import { AuthorityIndex } from "./workbench/authorityIndex.ts";
 import { createRuntimeMutex } from "./workbench/runtimeMutex.ts";
 import { withRequestTraceparent } from "./workbench/requestTrace.ts";
@@ -102,6 +102,7 @@ import { sessionHistoryComponent } from "./capabilities/sessionHistory.ts";
 import { sessionCreateComponent } from "./capabilities/sessionCreate.ts";
 import { sessionTaskBindComponent } from "./capabilities/sessionTaskBind.ts";
 import { taskCheckoutComponent } from "./capabilities/taskCheckout.ts";
+import { workspaceGitComponent, WORKSPACE_GIT_CAPABILITY_IDS } from "./capabilities/workspaceGit.ts";
 import { sessionTaskBindingsProjection } from "./projections/sessionTaskBindings.ts";
 import { outcomeProjection } from "./projections/outcome.ts";
 import { conversationProjection } from "./projections/conversation.ts";
@@ -117,6 +118,7 @@ import { modelConfigureComponent } from "./capabilities/modelConfigure.ts";
 import { EXECUTION_CAPABILITY_IDS, createExecutionWorldRegistry, executionWorldsComponent, localExecutionWorld } from "@godspeedai/cognate-execution";
 import { executionWorldsManageComponent, restoreExecutionWorlds } from "./capabilities/executionWorlds.ts";
 import { executionWorldsProjection } from "./projections/executionWorlds.ts";
+import { sandboxedRootsProjection } from "./projections/sandboxedRoots.ts";
 import { cognitiveComponent } from "./capabilities/cognitive.ts";
 import { caseEscalateComponent, containedGauntletRunner, type GauntletRunner } from "./capabilities/caseEscalate.ts";
 import { agentCognitiveAgent } from "./agents/agentCognitive.ts";
@@ -526,6 +528,7 @@ const GRANTED_CAPABILITIES = [
   "workspace.directory.suggest",
   "workspace.files.list",
   "workspace.file.read",
+  ...WORKSPACE_GIT_CAPABILITY_IDS,
   // J-CHECKOUT (PandaCode worktree affordance): task-scoped Git checkouts. The mutating
   // capabilities are operator-only inside the component; `task.checkout.resolve` is the read the
   // agent loop needs as a recorded step, so it is granted to the system actor as well.
@@ -619,6 +622,7 @@ export function buildPolicy(): Policy {
     "workspace.rename", "workspace.delete",
     "workspace.settlement.current", "workspace.settlement.preflight", "workspace.settlement.cutover", "workspace.settlement.pause",
     "git.checkout.attach", "git.checkout.merge", "git.checkout.remove", "git.checkout.recreate",
+    ...WORKSPACE_GIT_CAPABILITY_IDS,
     "session.harness.bind",
     "authority.grant.issue", "authority.grant.revoke", "authority.grant.list", "capability.runtime.enable",
     "workbench.safemode.clear",
@@ -940,6 +944,7 @@ export const PROJECTION_REGISTRY: readonly { readonly projection: Projection; re
   { projection: withEstablishmentAuthority(workspacesProjection, ["workspace.added", "workspace.renamed", "workspace.deleted", "workspace.selected", "workspace.settlement.cutover", "workspace.settlement.paused"]), public: true },
   { projection: cognitiveProjection, public: true },
   { projection: withEstablishmentAuthority(executionWorldsProjection, ["execution.world.connected", "execution.world.disconnected"]), public: true },
+  { projection: withEstablishmentAuthority(sandboxedRootsProjection, ["execution.world.connected"]), public: true },
   { projection: sessionsProjection, public: true },
   // SLP vertical: strict both-checks (standing + recorded establishment decision; legacy refused) and the
   // policy digest in the version, so a producer-table change rebuilds this projection.
@@ -1440,7 +1445,10 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   // containment ledger first — one operator-configured ceiling across processes, fail closed.
   // The execution posture wraps the registry first, so every `local`-kind provider — the base
   // world and any directory-copy fork registered later — is effect-refused under "contained".
-  const executionWorlds = aggregateContainedRegistry(postureRegistry(createExecutionWorldRegistry([localExecutionWorld()]), executionPosture), { getService, systemCaller: SYSTEM_CALLER });
+  // The person's own git acts (workspace.git.*) take the registry before the posture, as the
+  // operator terminal runs outside it; everything an agent reaches goes through `executionWorlds`.
+  const operatorWorlds = createExecutionWorldRegistry([localExecutionWorld()]);
+  const executionWorlds = aggregateContainedRegistry(postureRegistry(operatorWorlds, executionPosture), { getService, systemCaller: SYSTEM_CALLER });
   // #215: host capture for contained providers' showings, threaded into both bubblewrap
   // provider constructions below as a host option (never config JSON).
   const showingSink = createShowingSink();
@@ -1688,6 +1696,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       sessionTaskBindComponent({ getService, systemCaller: SYSTEM_CALLER, semanticRef: redRefs["session.task.bind"] }),
       harnessComponent({ getService, systemCaller: SYSTEM_CALLER, registry: executionWorlds, detector: harnessDetector, host: harnessHost, governanceActive: Boolean(externalAuthority), semanticRefs: harnessRefs }),
       taskCheckoutComponent({ getService, systemCaller: SYSTEM_CALLER, registry: executionWorlds, semanticRefs: checkoutRefs }),
+      workspaceGitComponent({ registry: operatorWorlds, getService, systemCaller: SYSTEM_CALLER, protectedHome: home, semanticRefs: bindWorkspaceGitCapabilities(domain, WORKSPACE_GIT_CAPABILITY_IDS) }),
       workspaceFilesComponent({ registry: executionWorlds, getService, systemCaller: SYSTEM_CALLER, protectedHome: home, listSemanticRef: redRefs["workspace.files.list"], readSemanticRef: redRefs["workspace.file.read"] }),
       workspaceDirectorySuggestComponent({ registry: executionWorlds, protectedHome: home, semanticRef: redRefs["workspace.directory.suggest"] }),
       workspacePathComponent(getService, toolBindings.workspacePath.semanticRef),
@@ -2228,7 +2237,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   // component's layout-only sheet (the server concatenates; components never import CSS).
   const WORKBENCH_CSS = ["base", "contract", "tasks", "review", "skills", "workflow", "automation", "cockpit"];
   const cssParts: string[] = [];
-  for (const file of [appCssPath, xtermCssPath, ...WORKBENCH_CSS.map((n) => resourcePath("src", "ui", "workbench", `${n}.css`)), resourcePath("src", "ui", "experts", "experts.css"), resourcePath("src", "ui", "inspector", "inspector.css")]) {
+  for (const file of [appCssPath, xtermCssPath, ...WORKBENCH_CSS.map((n) => resourcePath("src", "ui", "workbench", `${n}.css`)), resourcePath("src", "ui", "experts", "experts.css"), resourcePath("src", "ui", "inspector", "inspector.css"), resourcePath("src", "ui", "changes", "changes.css")]) {
     if (existsSync(file)) cssParts.push(await Bun.file(file).text());
   }
   const appCss = FONT_CSS + cobaltCss + compositionCss + explorerCss + cssParts.join("\n");
