@@ -73,7 +73,11 @@ export interface ExpertExecution {
   /** Only shared Team conversations opt into live messages; private Expert-in-Team remains isolated. */
   liveInbox?: boolean; liveInboxClosed?: boolean;
   instructions: string; route: ModelConfig; tools: string[]; maxSteps: number; context: ModelMessage[];
+  /** How many of the conversation's messages the context covered at admission, and the room it left. */
+  contextThrough?: number; contextRoom?: number;
   budget?: ExpertModelBudget;
+  /** The Expert's name and instructions as they were when this was admitted, for showing what a retry runs. */
+  definition?: { name: string; instructions: string };
   /** J-TASK-expert-provenance: the Task this Assignment explicitly serves (stamped by the
    * validated `team.converse`/`expert.converse` command, inherited by delegated children). The
    * run freezes it into its evidence and attributes activity/usage — it grants no acceptance. */
@@ -96,6 +100,8 @@ export interface ExpertExecution {
    * assignment and passed to the run's `startRun` so its `run.started` carries one `traceId`.
    * Absent (or a snapshot written before this field) starts the run exactly as before. */
   traceparent?: string;
+  /** Where a handed-over step came from, in the sender's words: shown to a person, never given to the model. */
+  origin?: { caseTitle: string; stepTitle: string; returnUrl?: string };
 }
 export interface Assignment {
   id: string; expertId: string; conversationId: string; teamId: string | null; parentId: string | null;
@@ -108,6 +114,8 @@ export interface Assignment {
   /** Stage 6: the id of the Assignment this one reviews; null for ordinary work (and for data saved before this field). */
   reviews: string | null;
   execution: ExpertExecution; runId: string | null; handoff: Handoff | null;
+  /** The run this attempt follows, when an ended one was tried again. */
+  follows?: string;
   reconciled: boolean; review: { verdict: "revision" | "accept" | "escalate"; rationale: string; evidence: string[]; by: string } | null;
   effects?: Record<string,{commitmentId:string;state:string;tool:string;resolvedBy?:string}>;
   settlement: { decision: "accepted" | "revision"; by: string; rationale: string } | null;

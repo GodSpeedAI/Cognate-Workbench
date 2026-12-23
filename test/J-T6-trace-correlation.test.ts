@@ -282,6 +282,8 @@ describe("#142 S7: one traceparent across converse/admit/start, frozen for the r
     const fake = fakeAdmission();
     await withExpertApp(responder, async (app) => {
       await configureDefaultRoutes(app);
+      // An admitted step runs on the model frozen when it was admitted, so one has to be configured.
+      await invoke(app, "model.configure", { providerId: "p", protocol: "openai-compatible", baseURL: "http://127.0.0.1:9/v1", model: "m" });
       const recorded = recordingTransport(connectTransport(app.app.url));
       const remote = createRemoteRuntimeService(recorded.transport, () => devToken(LOCAL_OPERATOR));
       const { sessionId } = (await invoke(app, "session.create", { workspaceId: app.workspaceId, requestId: randomUUID() })) as { sessionId: string };

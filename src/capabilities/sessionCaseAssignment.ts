@@ -25,6 +25,10 @@
 // delegate == caller); the local operator may admit for a delegate principal. No `HandoffSource`
 // is involved: that deferral stands. Establishment creates no session and no task binding —
 // those stay the operator's existing acts, exactly as for a hand-off.
+import { currentRouteOf } from "../assignments/frozenRoute.ts";
+import { DEFINITION_CHANGED, DEFINITION_REQUIRED, delegateDefinition } from "../experts/definition.ts";
+import { caseStepOf, stepTakenBy, STEP_ALREADY_STARTED } from "../assignments/caseStep.ts";
+import { handoffOrigin } from "../assignments/handoffOrigin.ts";
 import type { Component, HandlerContext, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { AssignmentAdmission, Caller, RuntimeService, SeaAssignmentRef } from "@godspeedai/cognate-runtime-api";
 import { assignmentBindingMatches, synthesizeVerifiedAssignment, verifiedAssignmentMatches } from "@godspeedai/cognate-runtime-api";
@@ -57,6 +61,9 @@ export interface CaseAssignmentAdmitInput {
   readonly sessionId: string;
   readonly taskId?: string;
   readonly delegateId?: string;
+  /** Where the step came from, in the sender's words; shown to a person, never trusted. */
+  readonly origin?: unknown;
+  readonly expectedDefinition?: unknown;
 }
 
 /** The delegate-principal form a durable agent session can actually be provisioned under
@@ -77,6 +84,9 @@ export function sessionCaseAssignmentComponent(options: {
   readonly systemCaller: Caller;
   /** The host's hand-off source; `null` or absent means the host offers no assignments. */
   readonly handoffSource: HandoffSource | null | undefined;
+  /** One lock for every path that starts a case step, and the Expert executions already on record. */
+  readonly caseStepGate?: <T>(work: () => Promise<T>) => Promise<T>;
+  readonly expertAssignmentIds?: (tenant: string) => Promise<readonly string[]>;
   /** The RAW (unwrapped) SEA assignment-admission provider for delegate-first admission.
    *  `null` or absent means SEA admission is not configured: an admit is refused and writes
    *  nothing. It must be the raw provider, never the turn-adapted wrapper — admission verifies
@@ -95,6 +105,14 @@ export function sessionCaseAssignmentComponent(options: {
   // above stays outside the lock — it is read-only — so the next admit inside the lock reads the
   // folded row and conflicts or returns the idempotent re-admission.
   const admitMutex = createRuntimeMutex();
+  const gate = options.caseStepGate ?? (<T>(work: () => Promise<T>): Promise<T> => work());
+  /** Refuses a second execution of a case step, whether it would come from a session or from an Expert. */
+  const stepIsFree = async (tenant: string, assignmentId: string, admitted: Iterable<string>): Promise<void> => {
+    const step = caseStepOf(assignmentId);
+    if (step === null) return;
+    const experts = options.expertAssignmentIds ? await options.expertAssignmentIds(tenant) : [];
+    if (experts.includes(step) || stepTakenBy(assignmentId, admitted)) throw new Error(STEP_ALREADY_STARTED);
+  };
   return {
     id: "session:case-assignment",
     provides: [candidatesContract, handoffContract, admitContract],
@@ -136,7 +154,10 @@ export function sessionCaseAssignmentComponent(options: {
           ...(text(input.mode) ? { mode: input.mode } : {}),
           ...(text(input.preset) ? { preset: input.preset } : {}),
         };
-        const run = await startAssignedRun(service, caller, {
+        const run = await gate(async () => {
+          // Each approved assignment is its own authority for another try, so only an Expert's run of the step is refused.
+          await stepIsFree(ctx.tenant, candidate.assignment.assignment_id, []);
+          return startAssignedRun(service, caller, {
           agent: AGENT_CODING,
           input: turn as unknown as Json,
           idempotencyKey: candidate.assignment.assignment_id,
@@ -147,6 +168,7 @@ export function sessionCaseAssignmentComponent(options: {
           assignment: candidate.assignment,
           linkExpiresAt: candidate.linkExpiresAt,
           ...(traceparent ? { traceparent } : {}),
+          });
         });
         return { runId: run.runId, sessionId: input.sessionId, assignmentId: candidate.assignment.assignment_id, candidate: handoffCandidateView(candidate) };
       });
@@ -162,10 +184,11 @@ export function sessionCaseAssignmentComponent(options: {
           if (member in input) throw new Error(`${cap}: the request carries "${member}"; verified assignment facts come from the SEA admission read, never supplied`);
         }
         for (const key of Object.keys(input)) {
-          if (!["assignmentRef", "sessionId", "taskId", "delegateId"].includes(key)) throw new Error(`${cap}: unknown field "${key}"; accepts assignmentRef, sessionId, taskId and delegateId only`);
+          if (!["assignmentRef", "sessionId", "taskId", "delegateId", "origin", "expectedDefinition"].includes(key)) throw new Error(`${cap}: unknown field "${key}"; accepts assignmentRef, sessionId, taskId, delegateId, origin and expectedRoute only`);
         }
         if (!text(input.sessionId)) throw new Error(`${cap}: a sessionId is required`);
         const sessionId = input.sessionId;
+        const origin = handoffOrigin(input.origin);
         if (input.taskId !== undefined && !text(input.taskId)) throw new Error(`${cap}: taskId must be a task id when present`);
         const taskId = text(input.taskId) ? input.taskId : undefined;
         if (input.delegateId !== undefined && !text(input.delegateId)) throw new Error(`${cap}: delegateId must be a delegate principal id when present`);
@@ -251,7 +274,7 @@ export function sessionCaseAssignmentComponent(options: {
           }
         }
 
-        return admitMutex.run(async () => {
+        return admitMutex.run(() => gate(async () => {
           const bindingRows = (await service.readProjection(options.systemCaller, { name: "session-assignment-bindings" })).rows
             .map((r) => r.value as { readonly sessionId?: string; readonly assignmentId?: string; readonly runId?: string });
           const admitted = bindingRows.filter((r) => typeof r?.sessionId === "string" && typeof r?.assignmentId === "string");
@@ -274,6 +297,20 @@ export function sessionCaseAssignmentComponent(options: {
           });
           const existing = admitted.find((r) => r.sessionId === sessionId && r.assignmentId === ref.assignmentId);
           if (existing) return result(true, existing.runId ?? null);
+          await stepIsFree(ctx.tenant, ref.assignmentId, admitted.map((r) => r.assignmentId!));
+          // Everything the run will use is decided here, inside the mutex that admits, and written on the binding:
+          // the workspace, the task (named, or the one the session holds now) and the model route.
+          // A host with no model configured admits nothing that could run: the start says so.
+          const route = currentRouteOf((await service.readProjection(options.systemCaller, { name: "model-config" }).catch(() => ({ rows: [] }))).rows);
+          const heldTask = ((await service.readProjection(options.systemCaller, { name: "session-task-bindings" })).rows
+            .map((r) => r.value as { readonly sessionId?: string; readonly workspaceId?: string; readonly taskId?: string | null })
+            .find((v) => v?.sessionId === sessionId && v.workspaceId === workspaceId))?.taskId;
+          const frozenTask = taskId ?? (typeof heldTask === "string" && heldTask ? heldTask : undefined);
+          if (origin && input.expectedDefinition === undefined) throw new Error(DEFINITION_REQUIRED);
+          if (input.expectedDefinition !== undefined
+            && (!route || delegateDefinition({ delegateId, sessionId, workspaceId, model: route, taskId: frozenTask }).digest !== input.expectedDefinition)) {
+            throw new Error(DEFINITION_CHANGED);
+          }
 
           // Establish through the recording seam (`session.recorded`), deterministically keyed so
           // a retried admit replays the same recording run instead of recording twice. Then wait
@@ -281,18 +318,19 @@ export function sessionCaseAssignmentComponent(options: {
           // polling, so admission must not return before the row it promises is visible. The wait
           // runs inside the mutex, so a concurrent admit cannot check conflicts against a
           // projection that has not folded this row yet.
-          await service.startRun(options.systemCaller, {
+          const recording = await service.startRun(options.systemCaller, {
             agent: AGENT_CONFIG,
             input: {
               kind: "session.recorded",
-              events: [{ type: "session.assignment.bound", payload: { sessionId, assignmentId: ref.assignmentId, workspaceId, ...(taskId ? { taskId } : {}) } }],
+              events: [{ type: "session.assignment.bound", payload: { sessionId, assignmentId: ref.assignmentId, workspaceId, ...(frozenTask ? { taskId: frozenTask } : {}), ...(route ? { route: { ...route } } : {}), admittedBy: ctx.actor.id, ...(origin ? { origin } : {}) } }],
             } as unknown as Json,
             idempotencyKey: `session-assignment-admit:${ref.assignmentId}:${sessionId}`,
             correlationId: `session:${sessionId}`,
             scopeId: sessionId,
             ...(traceparent ? { traceparent } : {}),
           });
-          const deadline = Date.now() + 5_000;
+          // The step stays held while the write is under way: let go earlier, another start could claim it and both would run.
+          let deadline: number | undefined;
           for (;;) {
             const rows = (await service.readProjection(options.systemCaller, { name: "session-assignment-bindings" })).rows;
             const folded = rows.some((r) => {
@@ -300,11 +338,14 @@ export function sessionCaseAssignmentComponent(options: {
               return v?.sessionId === sessionId && v?.assignmentId === ref.assignmentId;
             });
             if (folded) break;
-            if (Date.now() >= deadline) throw new Error(`${cap}: establishment recorded but the binding row has not folded yet; retry the admit (it is idempotent)`);
+            const { status } = await service.getRun(options.systemCaller, { runId: recording.runId });
+            if (status === "failed" || status === "cancelled") throw new Error(`${cap}: the admission could not be recorded, so nothing was admitted`);
+            if (status === "completed") deadline ??= Date.now() + 5_000;
+            if (deadline !== undefined && Date.now() >= deadline) throw new Error(`${cap}: establishment recorded but the binding row has not folded yet; retry the admit (it is idempotent)`);
             await new Promise((resolve) => setTimeout(resolve, 15));
           }
           return result(false, null);
-        });
+        }));
       });
     },
   };

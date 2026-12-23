@@ -9,6 +9,7 @@
 // LLM re-titling cadence (a separate model request; see reference-behavior-matrix.md §0/§4) was not
 // observed to visibly replace this literal-text title within the pinned pass's timeframe, so this
 // reconstruction does not implement a second titling call — see docs/known-gaps.md.
+import { handoffOrigin } from "../assignments/handoffOrigin.ts";
 import type { Json } from "@godspeedai/cognate-events";
 import type { Projection } from "@godspeedai/cognate-projections";
 
@@ -27,7 +28,8 @@ function sessionIdFromCorrelation(correlationId: string): string | undefined {
 
 export const sessionsProjection: Projection = {
   name: "sessions",
-  version: "1.2.0",
+  // 1.3.0: a session admitted for a handed-over step is titled by the step.
+  version: "1.3.0",
   apply(event, state) {
     // T11 (J-SESSION-archive): archiving is recorded by an `agent.config` run, so this event is NOT
     // "session:"-correlated and would fall through the guard below. Handle it first. The fold only
@@ -59,6 +61,13 @@ export const sessionsProjection: Projection = {
       const existing = state.get(key) as Record<string, Json> | undefined;
       if (!existing) return [];
       return [{ key, value: { ...existing, pinned: payload.pinned } }];
+    }
+    if (event.eventType === "session.assignment.bound") {
+      const payload = event.payload as { readonly sessionId?: string; readonly origin?: unknown };
+      const origin = handoffOrigin(payload.origin);
+      const key = `${event.tenant}/${payload.sessionId}`;
+      const existing = state.get(key) as Record<string, Json> | undefined;
+      return origin && existing && existing.renamed !== true ? [{ key, value: { ...existing, title: titleFrom(origin.stepTitle) } }] : [];
     }
     if (!event.correlationId.startsWith("session:")) return [];
     // T10 (J-F-delegation): a subagent's child run is `agent.coding` too, so it emits the same

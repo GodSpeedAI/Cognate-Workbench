@@ -964,7 +964,7 @@ Instance j_session_pin of "CanonicalJourney" {
 // within this journey below, leaving the hand-off source requirement on the hand-off path only.
 Instance j_case_assignment_handoff of "CanonicalJourney" {
     actor: "User or Agent",
-    capabilities: "session.caseAssignment.candidates, session.caseAssignment.handoff, session.caseAssignment.admit, assignment.view, assignment.interrupt, assignment.resume, assignment.spend",
+    capabilities: "session.caseAssignment.candidates, session.caseAssignment.handoff, session.caseAssignment.admit, assignment.view, assignment.interrupt, assignment.resume, assignment.spend, case.handoff.status",
     evidence_class: "proposed",
     initiating_condition: "A case assignment with an approved Brief and Budget awaits delegation and no session is working it",
     journey_id: "J-CASE-ASSIGNMENT-handoff",
