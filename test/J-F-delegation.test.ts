@@ -168,6 +168,8 @@ describe("J-F-delegation", () => {
             const finishedChild = await restarted.runtime.service.getRun(LOCAL_OPERATOR, { runId: childRunId });
             expect(finishedChild.status).toBe("completed");
 
+            // The list follows the run a moment later.
+            await waitForCondition(async () => (await subagentRowsFor(restarted, sessionId)).some((row) => row.value.status !== "running"));
             const rows = await subagentRowsFor(restarted, sessionId);
             expect(rows).toHaveLength(1); // still exactly one row, not duplicated
             expect(rows[0]!.value.status).toBe("completed");

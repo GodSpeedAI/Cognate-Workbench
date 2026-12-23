@@ -464,6 +464,9 @@ export async function main(argv: readonly string[]): Promise<number> {
 if (import.meta.main) {
   main(process.argv.slice(2)).then(
     (code) => {
+      // Its report is complete. The system's secret store can still hold a call the doctor gave up on (the macOS
+      // Keychain, waiting for an answer nobody can give), and that would keep the program from ending.
+      if (process.argv[2] === "doctor") process.exit(code);
       if (code !== 0) process.exitCode = code;
     },
     (error: Error) => {

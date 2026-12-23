@@ -46,16 +46,18 @@ export async function copyInto(from: string, to: string): Promise<void> {
  * stylesheets, the .sea model, the pinned pg0 binary). Returns the pg0 pin recorded in the
  * manifest. Mirrors the checkout's paths so `resourcePath()` resolves the same in both modes.
  */
-/** The one compiled server, for the archive and the desktop shell alike.
+/** The one way a program is compiled, for the archive and the desktop shells alike.
  *  `cpu-features` stays outside: it is an optional part of ssh2, which looks for it in a try/catch, and its native
  *  binding is not there unless its build script ran, which an install does not do. */
-export async function compileServer(repo: string, bunTarget: string, exe: string): Promise<void> {
-  const compile = Bun.spawn(
-    [process.execPath, "build", "--compile", "--external", "cpu-features", "--target", bunTarget, join(repo, "src/cli.ts"), join(repo, "src/agents/harness/governed/jobsWorker.ts"), "--outfile", exe],
+async function compile(repo: string, bunTarget: string, exe: string, entries: readonly string[], options: readonly string[] = []): Promise<void> {
+  const build = Bun.spawn(
+    [process.execPath, "build", "--compile", "--external", "cpu-features", "--target", bunTarget, ...entries.map((entry) => join(repo, entry)), "--outfile", exe, ...options],
     { cwd: repo, stdout: "inherit", stderr: "inherit" },
   );
-  if ((await compile.exited) !== 0) throw new Error(`bun build --compile failed for ${bunTarget}`);
+  if ((await build.exited) !== 0) throw new Error(`bun build --compile ${entries[0]} failed for ${bunTarget}`);
 }
+
+export const compileServer = (repo: string, bunTarget: string, exe: string): Promise<void> => compile(repo, bunTarget, exe, ["src/cli.ts", "src/agents/harness/governed/jobsWorker.ts"]);
 
 /** The DomainForge native binding for `binding` (e.g. `linux-x64-gnu`). From 0.22.2 the npm package
  *  ships each binding in a napi-rs platform package (`@godspeedai/domainforge-<binding>`); earlier
@@ -196,8 +198,7 @@ async function main(bunTarget: string, tag: string) {
     const resources = process.platform === "win32"
       ? [`--windows-icon=${join(icons, "cognate-workbench.ico")}`, "--windows-title=Cognate Workbench", "--windows-publisher=GodSpeedAI", `--windows-version=${parts.join(".")}`, "--windows-description=Cognate Workbench"]
       : [];
-    const desktop = Bun.spawn([process.execPath, "build", "--compile", "--target", bunTarget, join(repo, "src/desktop.ts"), "--outfile", desktopExe, "--windows-hide-console", ...resources], { cwd: repo, stdout: "inherit", stderr: "inherit" });
-    if ((await desktop.exited) !== 0) throw new Error(`package: bun build --compile (desktop) failed for ${bunTarget}`);
+    await compile(repo, bunTarget, desktopExe, ["src/desktop.ts"], ["--windows-hide-console", ...resources]);
   }
   if (tag.startsWith("linux")) {
     await copyInto(join(icons, "cognate-workbench-256.png"), join(prefix, "share", "icons", "hicolor", "256x256", "apps", "cognate-workbench.png"));
