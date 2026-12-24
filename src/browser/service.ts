@@ -35,6 +35,8 @@ export interface BrowserSessionView {
   readonly attachedClients: number;
   /** Whether a click selects now. The panel shows this, and keeps no answer of its own. */
   readonly inspecting: boolean;
+  /** Which page this is, counted. Input that is meant to select names it. */
+  readonly navigations: number;
 }
 
 interface StreamSocket {
@@ -116,6 +118,7 @@ export class BrowserService {
       createdAt: session.createdAt,
       attachedClients: session.clients.size,
       inspecting: session.inspecting,
+      navigations: session.navigations,
     };
   }
 
@@ -174,9 +177,9 @@ export class BrowserService {
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
       throw new BrowserAccessError(`browser: only http(s) navigation is offered (got ${parsed.protocol})`);
     }
+    session.inspecting = false; // a navigation ends the inspect gesture; re-arm deliberately
     session.page = await this.provider.navigate(session.name, url);
     session.navigations += 1;
-    session.inspecting = false; // a navigation ends the inspect gesture; re-arm deliberately
     this.broadcastState(session);
     return this.view(session);
   }
@@ -229,6 +232,7 @@ export class BrowserService {
         void this.provider.evaluate(session.name, INSPECT_DISABLE_EXPRESSION).catch(() => { /* the page may be mid-navigation */ });
       }
       this.broadcast(session, { type: "control", controller, actorId });
+      this.broadcastState(session);
     }
     return this.view(session);
   }
@@ -400,7 +404,13 @@ export class BrowserService {
     if (kind !== "input_mouse" && kind !== "input_keyboard" && kind !== "input_touch") {
       throw new BrowserAccessError(`browser: unsupported input ${kind}`);
     }
-    stream.ws.send(JSON.stringify(message));
+    // Meant to select, on the page the person saw. Only this server knows whether that still holds; as ordinary input it could
+    // follow a link.
+    const { selecting, ...input } = message;
+    if (selecting !== undefined && (!session.inspecting || selecting !== session.navigations)) {
+      throw new BrowserAccessError("The page changed, or Inspect was turned off, so nothing was selected.");
+    }
+    stream.ws.send(JSON.stringify(input));
   }
 
   private broadcast(session: BrowserSession, message: Record<string, unknown>): void {

@@ -302,6 +302,49 @@ describe("J-BROWSER-inspect", () => {
     });
   }, 120_000);
 
+  test("a click meant to select reaches no page that is not being inspected", async () => {
+    await withTempHome(async (home) => {
+      const { app, client } = await bootApp(home);
+      const fixtureServer = serveFixture();
+      try {
+        await seedWorkspaceOnly(client, home);
+        const page = pageOf(fixtureServer.port, "Journey");
+        const { sessionId } = (await inv(client, "browser.open", { url: page })) as unknown as BrowserSessionView;
+        const stream = connect(`${app.url.replace("http://", "ws://")}/browser/stream?session=${sessionId}`);
+        await awaitEvent(stream.events, (e) => e.kind === "open", "open");
+        stream.socket.send(JSON.stringify({ type: "auth", token: app.operatorSessionToken }));
+        await awaitEvent(stream.events, (e) => (e.bytes?.byteLength ?? 0) > 1000, "frame", 20_000);
+        const refusals = (): number => stream.events.filter((e) => e.text?.includes("nothing was selected") === true).length;
+        const click = async (selecting: number): Promise<void> => {
+          const before = refusals();
+          for (const eventType of ["mousePressed", "mouseReleased"]) stream.socket.send(JSON.stringify({ type: "input_mouse", eventType, x: 79, y: 57, button: "left", clickCount: 1, selecting }));
+          for (let i = 0; i < 40 && refusals() < before + 2; i += 1) await Bun.sleep(50);
+          expect(refusals()).toBe(before + 2);
+        };
+        const arm = async (): Promise<BrowserSessionView> => (await inv(client, "browser.inspect", { sessionId, enable: true })) as unknown as BrowserSessionView;
+
+        await click(0); // never turned on
+        const first = await arm();
+        expect(first.inspecting).toBe(true);
+        const next = (await inv(client, "browser.navigate", { sessionId, url: `${page}${page.includes("?") ? "&" : "?"}again` })) as unknown as BrowserSessionView;
+        expect(next.inspecting).toBe(false);
+        await click(next.navigations); // the page changed, and inspecting ended with it
+        expect((await arm()).inspecting).toBe(true);
+        await click(first.navigations); // meant for the page before this one
+        await inv(client, "browser.control", { sessionId, controller: "agent" });
+        const back = (await inv(client, "browser.control", { sessionId, controller: "human" })) as unknown as BrowserSessionView;
+        await click(back.navigations); // the agent had it meanwhile
+        await Bun.sleep(300);
+        expect(String(await inv(client, "browser.snapshot", { sessionId }))).not.toContain("Activated");
+        expect(stream.events.filter((e) => e.text?.includes('"state"') === true).at(-1)?.text).toContain('"inspecting":false');
+        stream.socket.close();
+      } finally {
+        void fixtureServer.stop(true);
+        await app.stop();
+      }
+    });
+  }, 60_000);
+
   test("inspect mode is refused while the agent holds control", async () => {
     await withTempHome(async (home) => {
       const { app, client } = await bootApp(home);

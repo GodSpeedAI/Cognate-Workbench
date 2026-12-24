@@ -33,6 +33,7 @@ interface BrowserSessionView {
   readonly status: "running" | "closed";
   readonly workspaceId?: string;
   readonly inspecting: boolean;
+  readonly navigations: number;
 }
 
 /** One captured element, as the injected inspector reports it. All fields are page data. */
@@ -79,6 +80,8 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
   // From pressing Inspect until the server's answer: what the person does to the page waits here. Sent at once it could follow
   // a link, or select something that nobody reads.
   const arming = useRef<(() => void)[] | null>(null);
+  // The page on the screen, as the server last named it.
+  const shown = useRef<{ readonly url: string; readonly navigations: number }>({ url: "", navigations: 0 });
   const [capture, setCapture] = useState<InspectCapture | undefined>(undefined);
   const [note, setNote] = useState("");
   const reader = useRef<SelectionReader | null>(null);
@@ -138,13 +141,15 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
       }
       const message = JSON.parse(event.data) as { type: string; session?: BrowserSessionView; controller?: string; message?: string; url?: string; text?: string; level?: string };
       if (message.type === "state" && message.session) {
-        setAddress(message.session.url ?? "");
+        const { url = "", navigations } = message.session;
+        if (url !== shown.current.url || navigations !== shown.current.navigations) setAddress(url); // an address being typed stays
+        shown.current = { url, navigations };
         // Another page ends inspecting. The server says so; a panel that went on saying "Inspecting…" would let clicks through.
         if (arming.current === null) setInspecting(message.session.inspecting);
         if (message.session.status !== "running") markClosed();
       } else if (message.type === "url" && typeof message.url === "string") {
         // The daemon reports full-document navigations; keep the address bar honest.
-        setAddress(message.url);
+        if (message.url !== shown.current.url) setAddress(message.url);
       } else if (message.type === "console" && (message.level === "error" || message.level === "warning")) {
         setPageErrors((current) => [...current.slice(-40), message.text ?? String(message)]);
       } else if (message.type === "error") {
@@ -264,6 +269,7 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
     const eventType = event.type === "pointerdown" ? "mousePressed" : event.type === "pointerup" ? "mouseReleased" : "mouseMoved";
     const words = JSON.stringify({
       type: "input_mouse",
+      ...(eventType !== "mouseMoved" && (inspecting || arming.current !== null) ? { selecting: shown.current.navigations } : {}),
       eventType,
       x, y,
       ...(eventType !== "mouseMoved" ? { button: event.button === 2 ? "right" : "left", clickCount: event.type === "pointerdown" || event.type === "pointerup" ? 1 : undefined } : {}),
@@ -292,11 +298,11 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
         return;
       }
       if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-      const { key: arrow } = event;
+      const input = { type: "input_keyboard", key: event.key, selecting: shown.current.navigations };
       event.preventDefault();
       toPage(() => {
-        ws.send(JSON.stringify({ type: "input_keyboard", eventType: "rawKeyDown", key: arrow }));
-        ws.send(JSON.stringify({ type: "input_keyboard", eventType: "keyUp", key: arrow }));
+        ws.send(JSON.stringify({ ...input, eventType: "rawKeyDown" }));
+        ws.send(JSON.stringify({ ...input, eventType: "keyUp" }));
         captureAfterClick();
       });
       return;
