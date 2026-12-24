@@ -99,6 +99,8 @@ export type AgentConfigInput =
   | { readonly kind: "workbench.recorded"; readonly events: readonly { readonly type: string; readonly payload: Json }[] }
   /** One paragraph the browser service observed itself; only a system recording run may write it. */
   | { readonly kind: "browser.captured"; readonly capture: Json }
+  /** Word-free activity entry for a single-call disclosure; only the server's system recording run may write it. */
+  | { readonly kind: "disclosure.recorded"; readonly record: Json }
   /** Who trusted which sandbox program, recorded by `containment.attest` before the settings are written. */
   | { readonly kind: "containment.attested"; readonly attestation: Json }
   | ({ readonly kind: "settings.changed" } & SettingsPatch);
@@ -192,6 +194,11 @@ export const agentConfigAgent: AgentDefinition = {
         // browser service, so only its recording run, started as the system principal, is accepted.
         if (ctx.actor.kind !== "system") throw new Error(`agent.config: ${command.kind} may only be recorded by the browser service, not by ${ctx.actor.kind} "${ctx.actor.id}"`);
         await ctx.emit("workbench.browser.captured", command.capture);
+        return { ok: true };
+      }
+      case "disclosure.recorded": {
+        if (ctx.actor.kind !== "system") throw new Error(`agent.config: ${command.kind} may only be recorded by the disclosure service, not by ${ctx.actor.kind} "${ctx.actor.id}"`);
+        await ctx.emit("workbench.disclosure.recorded", command.record);
         return { ok: true };
       }
       case "containment.attested": {

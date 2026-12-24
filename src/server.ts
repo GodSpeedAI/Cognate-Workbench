@@ -112,6 +112,8 @@ import { connectHorizonComponent } from "./capabilities/connectHorizon.ts";
 import { aggregateContainedRegistry, CONTAINMENT_THREAD, reconcileContainmentAtBoot } from "./capabilities/aggregateContainment.ts";
 import { readCapture } from "./browser/capture.ts";
 import { captureRead } from "./browser/captureRoute.ts";
+import { disclosureAsk, disclosureRecipients, recordDisclosureActivity, DISCLOSURE_EVENT } from "./disclosure/route.ts";
+import { readStoredRoutes } from "./capabilities/providerSwitch.ts";
 import { ageExpiredSessions, authenticateCaptureToken, createSessionAuthenticator, ensureIdentity, issueSession, OPERATOR_SESSION_TTL_MS, supersedeBootSessions, BOOT_SESSION_CAUSE, IDENTITY_THREAD } from "./auth/identity.ts";
 import { sessionHistoryComponent } from "./capabilities/sessionHistory.ts";
 import { sessionCreateComponent } from "./capabilities/sessionCreate.ts";
@@ -171,7 +173,7 @@ import { workspaceSettlementComponent } from "./capabilities/workspaceSettlement
 import { CUTOVER_EVENT, PAUSED_EVENT, createWorkspaceFence, writerEventEstablishes, writerStateFromRow } from "./settlement/writer.ts";
 import { workbenchComponent, WORKBENCH_CAPABILITY_IDS } from "./capabilities/workbench.ts";
 import { workbenchProjection } from "./projections/workbench.ts";
-import { ProviderRegistry } from "./components/providerRegistry.ts";
+import { buildProvider, ProviderRegistry } from "./components/providerRegistry.ts";
 import { isProviderKeyName, readProviderKey } from "./components/providerKey.ts";
 import { modelConfigProjection } from "./projections/modelConfig.ts";
 import { cognitiveProjection } from "./projections/cognitive.ts";
@@ -838,6 +840,7 @@ export const ESTABLISHING_PRODUCERS: Readonly<Record<string, readonly string[]>>
   "workbench.automation.created": ["agent.config"],
   "workbench.browser.annotated": ["agent.config"],
   "workbench.browser.captured": ["agent.config"],
+  [DISCLOSURE_EVENT]: ["agent.config"],
   "workbench.browser.closed": ["agent.config"],
   "workbench.browser.control.changed": ["agent.config"],
   "workbench.browser.navigated": ["agent.config"],
@@ -2440,6 +2443,52 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
           authenticate: (token) => authenticateCaptureToken(governedService, SYSTEM_CALLER, token),
           read: (owner, key) => readCapture(governedService, SYSTEM_CALLER, owner, key),
         });
+        return Response.json(answer.body, { status: answer.status, headers: hardened({ "cache-control": "no-store" }) });
+      }
+      if (url.pathname === "/disclosure/recipients" || url.pathname === "/disclosure/ask") {
+        const ports = {
+          authenticateUser: async (headers: Headers) => {
+            const caller = await authenticate(headers);
+            if (
+              !caller ||
+              caller.actor.kind !== "user" ||
+              caller.tenant !== LOCAL_OPERATOR.tenant ||
+              caller.actor.id !== LOCAL_OPERATOR.actor.id
+            ) {
+              return undefined;
+            }
+            return caller;
+          },
+          readRoutes: () => readStoredRoutes(governedService, SYSTEM_CALLER),
+          currentProviderId: () => registry.current?.providerId,
+          secrets,
+          readCapture: (owner: { readonly tenant: string; readonly actorId: string }, key: Parameters<typeof readCapture>[3]) =>
+            readCapture(governedService, SYSTEM_CALLER, owner, key),
+          reserveRequestId: async (requestId: string): Promise<boolean> => {
+            try {
+              await runtime.store.commit({
+                appends: [],
+                records: [
+                  {
+                    collection: "workbench-disclosure-requests",
+                    id: requestId,
+                    expectedVersion: 0,
+                    value: { reserved: true },
+                  },
+                ],
+              });
+              return true;
+            } catch {
+              return false;
+            }
+          },
+          buildProvider,
+          recordActivity: (record: Parameters<typeof recordDisclosureActivity>[2]) =>
+            recordDisclosureActivity(governedService, SYSTEM_CALLER, record),
+        };
+        const answer = url.pathname === "/disclosure/recipients"
+          ? await disclosureRecipients(request, ports)
+          : await disclosureAsk(request, ports);
         return Response.json(answer.body, { status: answer.status, headers: hardened({ "cache-control": "no-store" }) });
       }
       if (url.pathname.startsWith("/cognate.v1.RuntimeService/")) {
