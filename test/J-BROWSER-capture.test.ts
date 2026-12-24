@@ -13,21 +13,22 @@ import { captureDigest, captureRecordFrom, paragraphRefusal, recordOf, CAPTURE_F
 import type { BrowserProvider } from "../src/browser/provider.ts";
 
 const me = { tenant: "local", actorId: "operator" };
-type Page = { text: string; element: string; ageMs: number; url: string; title: string; same: boolean } | null;
+type Page = { text: string; element: string; ageMs: number; same: boolean } | null;
 
-async function session(page: { now: Page }, clock = { now: 1_000_000 }) {
+async function session(page: { now: Page }, clock: { now: number; delay?: number } = { now: 1_000_000 }) {
   const provider = {
     id: "scripted",
     open: async () => ({ url: "http://page.test/", title: "Page" }),
     navigate: async (_: string, url: string) => ({ url, title: "Next" }),
-    evaluate: async () => page.now,
+    evaluate: async () => { clock.now += clock.delay ?? 0; return page.now; },
+    state: async () => ({ url: "http://page.test/", title: "Page" }),
     close: async () => undefined,
   } as unknown as BrowserProvider;
   const service = new BrowserService({ provider, now: () => clock.now });
   const { sessionId } = await service.open({ owner: me, url: "http://page.test/" } as never);
   return { service, sessionId, clock };
 }
-const paragraph = (text: string): NonNullable<Page> => ({ text, element: "p:nth-of-type(1)", ageMs: 0, url: "http://page.test/", title: "Page", same: true });
+const paragraph = (text: string): NonNullable<Page> => ({ text, element: "p:nth-of-type(1)", ageMs: 0, same: true });
 
 describe("observing a paragraph", () => {
   test("1 and 200 code points are kept as they are, 0 and 201 never", () => {
@@ -65,6 +66,12 @@ describe("observing a paragraph", () => {
     clock.now += 1;
     await expect(service.confirmParagraph(sessionId, me, second.captureId)).rejects.toThrow("5 minutes");
 
+    // A slow answer from the page counts against the 5 minutes, it does not extend them.
+    const slow = await see();
+    clock.delay = CAPTURE_FRESH_MS + 1;
+    await expect(service.confirmParagraph(sessionId, me, slow.captureId)).rejects.toThrow("5 minutes");
+    clock.delay = 0;
+
     const third = await see();
     await service.navigate(sessionId, "human", "http://page.test/next");
     await expect(service.confirmParagraph(sessionId, me, third.captureId)).rejects.toThrow("The page has changed");
@@ -92,7 +99,10 @@ describe("observing a paragraph", () => {
 });
 
 const PAGE = `<!doctype html><title>Source</title><body style="margin:0"><p id="one" style="margin:0;padding:20px;height:80px;width:600px">The first
-  paragraph, <b>whole</b>.</p><p id="two">Another complete paragraph.</p></body>`;
+  paragraph, <b>whole</b>.</p><p id="two">Another complete paragraph.</p><script>
+  // The page rewrites its own paragraph when the test asks for other words.
+  setInterval(async () => { const words = await (await fetch("/words")).text(); const p = document.querySelector("#one"); if (words && p.textContent !== words) p.textContent = words; }, 50);
+</script></body>`;
 const click = (socket: WebSocket) => {
   for (const [eventType, more] of [["mouseMoved", {}], ["mousePressed", { button: "left", clickCount: 1 }], ["mouseReleased", { button: "left", clickCount: 1 }]] as const) {
     socket.send(JSON.stringify({ type: "input_mouse", eventType, x: 60, y: 60, ...more }));
@@ -104,7 +114,8 @@ describe("keeping a paragraph and opening it with the capture key", () => {
     const root = await mkdtemp(join(tmpdir(), "wb-capture-"));
     const home = join(root, "workbench");
     await mkdir(home, { recursive: true });
-    const site = Bun.serve({ port: 0, fetch: () => new Response(PAGE, { headers: { "content-type": "text/html" } }) });
+    let words = "";
+    const site = Bun.serve({ port: 0, fetch: (request) => request.url.endsWith("/words") ? new Response(words) : new Response(PAGE, { headers: { "content-type": "text/html" } }) });
     let booted = await bootApp(home);
     try {
       const { client, app } = booted;
@@ -121,11 +132,22 @@ describe("keeping a paragraph and opening it with the capture key", () => {
         await Bun.sleep(300);
         seen = ((await inv(client, "browser.inspect", { sessionId, capture: true })) as unknown as { paragraph?: { captureId: string; text: string } }).paragraph;
       }
-      socket.close();
       expect(seen?.text).toBe("The first paragraph, whole.");
 
       // The client names an observation. Words, address or element of its own are refused, not ignored.
       const mine = { sessionId, captureId: seen!.captureId };
+      // Rewritten and put back is still changed. Selecting again is a new observation.
+      const say = async (next: string) => { words = next; await Bun.sleep(400); };
+      await say("Something else.");
+      await say("The first paragraph, whole.");
+      await expect(inv(client, "browser.keepCapture", mine)).rejects.toThrow("has changed since you selected it");
+      seen = undefined;
+      for (let attempt = 0; attempt < 20 && !seen; attempt++) {
+        click(socket);
+        await Bun.sleep(300);
+        seen = ((await inv(client, "browser.inspect", { sessionId, capture: true })) as unknown as { paragraph?: { captureId: string; text: string } }).paragraph;
+      }
+      mine.captureId = seen!.captureId;
       for (const extra of [{ text: "Mine" }, { url: "http://elsewhere.test/" }, { element: "p#two" }]) {
         await expect(inv(client, "browser.keepCapture", { ...mine, ...extra })).rejects.toThrow("sessionId and captureId only");
       }
@@ -143,7 +165,8 @@ describe("keeping a paragraph and opening it with the capture key", () => {
       });
       expect(status).toBe("failed");
 
-      await inv(client, "identity.connectHorizon", { ttlHours: 24 });
+      // Two connections at once: the key left in the file is the one that works.
+      await Promise.all([inv(client, "identity.connectHorizon", { ttlHours: 24 }), inv(client, "identity.connectHorizon", { ttlHours: 24 })]);
       const keyPath = join(root, "secrets", "workbench-capture.key");
       const key = (await readFile(keyPath, "utf8")).trim();
       const connection = (await readFile(join(root, "secrets", "workbench.key"), "utf8")).trim();
@@ -167,6 +190,7 @@ describe("keeping a paragraph and opening it with the capture key", () => {
       }
 
       // Restart: the live page and the observation are gone, the kept capture is not.
+      socket.close();
       await booted.app.stop();
       booted = await bootApp(home);
       expect(((await (await open(key, exact, booted.app.url)).json()) as { text: string }).text).toBe("The first paragraph, whole.");

@@ -267,8 +267,14 @@ export class BrowserService {
     };
   }
 
-  private async readParagraph(session: BrowserSession): Promise<PageParagraph | null> {
-    return pageParagraph(await this.provider.evaluate(session.name, INSPECT_PARAGRAPH_EXPRESSION));
+  /** The words are the page's own, and the person reads them before keeping. The address and title come from
+   *  the browser: a page cannot name another. `selectedAt` is the earliest the selection can have been. */
+  private async readParagraph(session: BrowserSession): Promise<{ readonly words: PageParagraph; readonly url: string; readonly title: string; readonly selectedAt: number } | null> {
+    const asked = this.now();
+    const words = pageParagraph(await this.provider.evaluate(session.name, INSPECT_PARAGRAPH_EXPRESSION));
+    if (words === null) return null;
+    const { url, title } = await this.provider.state(session.name);
+    return { words, url: url.slice(0, 2_000), title: title.slice(0, 300), selectedAt: asked - words.ageMs };
   }
 
   /**
@@ -281,11 +287,12 @@ export class BrowserService {
     const navigation = session.navigations;
     const seen = await this.readParagraph(session);
     if (seen === null) return { refusal: "not_a_paragraph" };
-    const refusal = paragraphRefusal(seen.text) ?? (session.navigations !== navigation ? "navigated" : !seen.same ? "changed" : seen.ageMs > CAPTURE_FRESH_MS ? "expired" : undefined);
+    const refusal = paragraphRefusal(seen.words.text)
+      ?? (session.navigations !== navigation ? "navigated" : !seen.words.same ? "changed" : seen.url === "" ? "no_page" : this.now() - seen.selectedAt > CAPTURE_FRESH_MS ? "expired" : undefined);
     if (refusal !== undefined) return { refusal };
     const observation: ParagraphObservation = {
       captureId: randomUUID(), browserSessionId: session.id, owner: { tenant: owner.tenant, actorId: owner.actorId },
-      navigation, url: seen.url, title: seen.title, element: seen.element, text: seen.text, observedAt: this.now() - seen.ageMs,
+      navigation, url: seen.url, title: seen.title, element: seen.words.element, text: seen.words.text, observedAt: seen.selectedAt,
     };
     session.observation = observation;
     return { observation };
@@ -298,8 +305,8 @@ export class BrowserService {
     if (held === undefined || held.captureId !== captureId) throw new CaptureRefusedError("unknown");
     const seen = await this.readParagraph(session);
     if (session.navigations !== held.navigation || seen === null || seen.url !== held.url) throw new CaptureRefusedError("navigated");
-    if (!seen.same || seen.text !== held.text || seen.element !== held.element) throw new CaptureRefusedError("changed");
-    if (this.now() - held.observedAt > CAPTURE_FRESH_MS) throw new CaptureRefusedError("expired");
+    if (!seen.words.same || seen.words.text !== held.text || seen.words.element !== held.element) throw new CaptureRefusedError("changed");
+    if (this.now() - Math.min(held.observedAt, seen.selectedAt) > CAPTURE_FRESH_MS) throw new CaptureRefusedError("expired");
     return held;
   }
 
@@ -501,15 +508,15 @@ export class BrowserService {
   }
 }
 
-interface PageParagraph { readonly text: string; readonly element: string; readonly ageMs: number; readonly url: string; readonly title: string; readonly same: boolean }
+interface PageParagraph { readonly text: string; readonly element: string; readonly ageMs: number; readonly same: boolean }
 
 /** The page's answer is data from outside: anything of another shape counts as no paragraph. */
 function pageParagraph(value: unknown): PageParagraph | null {
   const row = value as Partial<PageParagraph> | null;
   if (row === null || typeof row !== "object") return null;
-  if (typeof row.text !== "string" || typeof row.element !== "string" || typeof row.url !== "string" || typeof row.title !== "string") return null;
+  if (typeof row.text !== "string" || typeof row.element !== "string") return null;
   if (typeof row.ageMs !== "number" || !Number.isFinite(row.ageMs) || row.ageMs < 0 || typeof row.same !== "boolean") return null;
-  return { text: row.text, element: row.element.slice(0, 500), ageMs: row.ageMs, url: row.url.slice(0, 2_000), title: row.title.slice(0, 300), same: row.same };
+  return { text: row.text, element: row.element.slice(0, 500), ageMs: row.ageMs, same: row.same };
 }
 
 export type { StreamSocket };

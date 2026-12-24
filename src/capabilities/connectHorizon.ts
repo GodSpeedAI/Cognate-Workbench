@@ -54,6 +54,7 @@ export function connectHorizonComponent(options: ConnectHorizonOptions): Compone
     id: "identity:connect-horizon",
     provides: [capability],
     activate(fiber) {
+      let last: Promise<unknown> = Promise.resolve();
       fiber.provide(capability, async (rawInput, ctx) => {
         if (ctx.actor?.kind !== "user" || ctx.runId) throw new Error(`${capability.id}: only a direct human operator may connect Horizon`);
         if (ctx.tenant !== options.operatorTenant || ctx.actor.id !== options.operatorActorId) throw new Error(`${capability.id}: connecting Horizon belongs to the operator identity only`);
@@ -63,21 +64,27 @@ export function connectHorizonComponent(options: ConnectHorizonOptions): Compone
         if (typeof ttlHours !== "number" || !Number.isFinite(ttlHours) || ttlHours < 1 || ttlHours > CONNECT_HORIZON_MAX_HOURS) {
           throw new Error(`${capability.id}: ttlHours must be between 1 and ${CONNECT_HORIZON_MAX_HOURS} (90 days)`);
         }
-        const service = options.getService();
-        const identity = await ensureIdentity(service, options.systemCaller, { tenant: options.operatorTenant, actorId: options.operatorActorId, label: "horizon" });
-        const ttlMs = Math.round(ttlHours * 3_600_000);
-        const issued = await issueSession(service, options.systemCaller, { identityId: identity.id, ttlMs, cause: "horizon" });
-        // A second, narrower key: it opens one kept capture per request and nothing else.
-        const capture = await issueSession(service, options.systemCaller, { identityId: identity.id, ttlMs, cause: "horizon-capture", captureFor: issued.session.sid });
-        mkdirSync(options.secretsDir, { recursive: true });
-        installKey(join(options.secretsDir, KEY_FILE), issued);
-        installKey(join(options.secretsDir, CAPTURE_KEY_FILE), capture);
-        // One capture key at a time: the earlier ones can no longer be read from the file, so they end here.
-        const { sessions } = await readIdentityOverview(service, options.systemCaller);
-        for (const old of sessions) {
-          if (old.cause === "horizon-capture" && old.status === "active" && old.sid !== capture.session.sid) await revokeSession(service, options.systemCaller, old.sid, "replaced by a new Horizon connection");
-        }
-        return { sessionId: issued.session.sid, expiresAt: issued.session.expiresAt };
+        // One connection at a time: two at once would each end the other's capture key.
+        const connect = async () => {
+          const service = options.getService();
+          const identity = await ensureIdentity(service, options.systemCaller, { tenant: options.operatorTenant, actorId: options.operatorActorId, label: "horizon" });
+          const ttlMs = Math.round(ttlHours * 3_600_000);
+          const issued = await issueSession(service, options.systemCaller, { identityId: identity.id, ttlMs, cause: "horizon" });
+          // A second, narrower key: it opens one kept capture per request and nothing else.
+          const capture = await issueSession(service, options.systemCaller, { identityId: identity.id, ttlMs, cause: "horizon-capture", captureFor: issued.session.sid });
+          mkdirSync(options.secretsDir, { recursive: true });
+          installKey(join(options.secretsDir, KEY_FILE), issued);
+          installKey(join(options.secretsDir, CAPTURE_KEY_FILE), capture);
+          // One capture key at a time: the earlier ones can no longer be read from the file, so they end here.
+          const { sessions } = await readIdentityOverview(service, options.systemCaller);
+          for (const old of sessions) {
+            if (old.cause === "horizon-capture" && old.status === "active" && old.sid !== capture.session.sid) await revokeSession(service, options.systemCaller, old.sid, "replaced by a new Horizon connection");
+          }
+          return { sessionId: issued.session.sid, expiresAt: issued.session.expiresAt };
+        };
+        const mine = last.then(connect, connect);
+        last = mine;
+        return mine;
       });
     },
   };

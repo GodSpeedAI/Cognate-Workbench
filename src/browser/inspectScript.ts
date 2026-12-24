@@ -92,6 +92,17 @@ export const INSPECT_SCRIPT_SOURCE = `(function () {
   // The whole text a paragraph shows as one line of words, or null when there is no paragraph.
   function paragraphText(el) { return el.textContent.replace(/\\s+/g, " ").trim(); }
 
+  // One change is enough: a paragraph that was rewritten and put back is not the one that was selected.
+  function hold(el) {
+    if (state.paragraph) state.paragraph.watch.disconnect();
+    state.paragraph = null;
+    if (!el) return;
+    var held = { el: el, path: cssPath(el), text: paragraphText(el), at: performance.now(), changed: false, watch: null };
+    held.watch = new MutationObserver(function () { if (paragraphText(el) !== held.text) held.changed = true; });
+    held.watch.observe(el, { childList: true, characterData: true, subtree: true });
+    state.paragraph = held;
+  }
+
   function outlineFor(rect, color) {
     var div = document.createElement("div");
     div.setAttribute("data-cognate-inspect", "");
@@ -125,7 +136,7 @@ export const INSPECT_SCRIPT_SOURCE = `(function () {
         removeOutline("outline");
         state.selection = contextOf(target);
         var paragraph = target.closest("p");
-        state.paragraph = paragraph ? { el: paragraph, path: cssPath(paragraph), text: paragraphText(paragraph), at: performance.now() } : null;
+        hold(paragraph);
         state.outline = outlineFor(target.getBoundingClientRect(), "#f59e0b");
       },
       // preventDefault on mousedown does not stop activation: the button fires on the derived
@@ -168,8 +179,8 @@ export const INSPECT_SCRIPT_SOURCE = `(function () {
     paragraph: function () {
       var held = state.paragraph;
       if (!held) return null;
-      return { text: held.text.slice(0, 1000), element: held.path, ageMs: performance.now() - held.at, url: location.href, title: document.title,
-        same: held.el.isConnected && paragraphText(held.el) === held.text };
+      return { text: held.text.slice(0, 1000), element: held.path, ageMs: performance.now() - held.at,
+        same: !held.changed && held.el.isConnected && paragraphText(held.el) === held.text };
     },
     take: function () {
       var selection = state.selection;
