@@ -1,6 +1,6 @@
 [package]
 name = "cognate-workbench-shell"
-version = "0.2.0"
+version = "0.3.0"
 description = "Cognate Workbench desktop shell: manages the local backend and hosts its UI in a native window"
 edition = "2021"
 rust-version = "1.77"

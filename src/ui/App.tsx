@@ -191,6 +191,7 @@ import { unsent } from "./composer/unsent.ts";
 import { FileSearch } from "./composer/FileSearch.tsx";
 import { CommandPalette, type PaletteItem } from "./shell/CommandPalette.tsx";
 import { Kbd, chordLabel, isApplePlatform } from "./shell/Kbd.tsx";
+import { version as APP_VERSION } from "../../package.json";
 
 interface WorkspaceRow {
   readonly id: string;
@@ -1061,7 +1062,6 @@ function SettingRow({ label, description, children }: { readonly label: string; 
 
 /** This app's own version string, shown in the General pane footer (reference shows its own
  *  "Current version" line). Kept in lockstep with package.json's version by hand. */
-const APP_VERSION = "0.2.0";
 
 /** Usage pass U4 (reference-behavior-matrix.md §14–15): this app's OWN plugin inventory — the
  *  honest equivalent of the reference's "Built-in plugins" inspector. Session plugins are the
