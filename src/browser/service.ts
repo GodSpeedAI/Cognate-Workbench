@@ -13,7 +13,7 @@
 import { randomUUID } from "node:crypto";
 import type { BrowserProvider, PageState, ViewportSpec } from "./provider.ts";
 import { BrowserProviderError } from "./provider.ts";
-import { INSPECT_DISABLE_EXPRESSION, INSPECT_ENABLE_EXPRESSION, INSPECT_PARAGRAPH_EXPRESSION, INSPECT_TAKE_EXPRESSION, inspectVerifyExpression } from "./inspectScript.ts";
+import { INSPECT_DISABLE_EXPRESSION, INSPECT_ENABLE_EXPRESSION, INSPECT_PARAGRAPH_EXPRESSION, INSPECT_TAKE_EXPRESSION, inspectStepsExpression, inspectVerifyExpression, type InspectStep } from "./inspectScript.ts";
 import { CAPTURE_FRESH_MS, CaptureRefusedError, type CaptureRefusal, paragraphRefusal, type ParagraphObservation } from "./capture.ts";
 
 export type Controller = "human" | "agent";
@@ -35,8 +35,6 @@ export interface BrowserSessionView {
   readonly attachedClients: number;
   /** Whether a click selects now. The panel shows this, and keeps no answer of its own. */
   readonly inspecting: boolean;
-  /** Which page this is, counted. Input that is meant to select names it. */
-  readonly navigations: number;
 }
 
 interface StreamSocket {
@@ -118,7 +116,6 @@ export class BrowserService {
       createdAt: session.createdAt,
       attachedClients: session.clients.size,
       inspecting: session.inspecting,
-      navigations: session.navigations,
     };
   }
 
@@ -255,10 +252,10 @@ export class BrowserService {
   }
 
   /**
-   * Read and clear the current selection. Returns it with the session's staleness token: the
+   * Take the person's steps, if any, then read and clear the selection. Returns it with the session's staleness token: the
    * annotation stores `navigations`, and any later navigation (counted above) marks it stale.
    */
-  async captureSelection(sessionId: string, owner: BrowserOwner): Promise<{
+  async captureSelection(sessionId: string, owner: BrowserOwner, steps?: readonly InspectStep[]): Promise<{
     paragraph: ObservedParagraph;
     selection: Record<string, unknown> | null;
     navigations: number;
@@ -269,7 +266,13 @@ export class BrowserService {
     const session = this.owned(sessionId, owner);
     const navigation = session.navigations;
     const asked = this.now();
-    const taken = (await this.provider.evaluate(session.name, INSPECT_TAKE_EXPRESSION)) as { readonly selection?: unknown; readonly paragraph?: unknown } | null;
+    if (steps !== undefined) this.assertController(session, "human");
+    const taken = (await this.provider.evaluate(session.name, steps === undefined ? INSPECT_TAKE_EXPRESSION : inspectStepsExpression(steps))) as { readonly selection?: unknown; readonly paragraph?: unknown } | null;
+    // Another document, which has no inspector: a reload, say, that no address told of.
+    if (steps !== undefined && taken === null && session.inspecting) {
+      session.inspecting = false;
+      this.broadcastState(session);
+    }
     // Nothing new was selected: what the person still has in front of them stays the one that can be kept.
     if (taken?.selection != null || navigation !== session.navigations) delete session.observation;
     const paragraph = await this.observe(session, owner, taken?.paragraph, asked, navigation);
@@ -404,13 +407,7 @@ export class BrowserService {
     if (kind !== "input_mouse" && kind !== "input_keyboard" && kind !== "input_touch") {
       throw new BrowserAccessError(`browser: unsupported input ${kind}`);
     }
-    // Meant to select, on the page the person saw. Only this server knows whether that still holds; as ordinary input it could
-    // follow a link.
-    const { selecting, ...input } = message;
-    if (selecting !== undefined && (!session.inspecting || selecting !== session.navigations)) {
-      throw new BrowserAccessError("The page changed, or Inspect was turned off, so nothing was selected.");
-    }
-    stream.ws.send(JSON.stringify(input));
+    stream.ws.send(JSON.stringify(message));
   }
 
   private broadcast(session: BrowserSession, message: Record<string, unknown>): void {

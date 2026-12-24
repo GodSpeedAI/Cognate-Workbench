@@ -4,7 +4,7 @@
 // server-side while the agent holds control. The address bar navigates through the
 // capability, so every navigation is attributed and recorded. What this panel is NOT: a
 // general iframe. Untrusted page content never enters the Workbench's own document.
-import { selectionReader, type SelectionReader } from "./readSelection.ts";
+import { pickQueue, type PickQueue } from "./pickQueue.ts";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useCognate, useProjection } from "@godspeedai/cognate-react";
 import { bootToken } from "../bootToken.ts";
@@ -12,6 +12,7 @@ import { wsStreamUrl } from "../publicBasePath.ts";
 import { ExternalLinkIcon, XIcon } from "../icons.tsx";
 import type { BrowserRow } from "../../workbench/state.ts";
 import { mapViewportPoint } from "./viewportMath.ts";
+import type { InspectStep } from "../../browser/inspectScript.ts";
 import { KeepParagraph, type SeenParagraph } from "./KeepParagraph.tsx";
 import { annotationMessage } from "../../browser/annotationMessage.ts";
 
@@ -33,7 +34,6 @@ interface BrowserSessionView {
   readonly status: "running" | "closed";
   readonly workspaceId?: string;
   readonly inspecting: boolean;
-  readonly navigations: number;
 }
 
 /** One captured element, as the injected inspector reports it. All fields are page data. */
@@ -49,12 +49,14 @@ interface InspectSelection {
 
 interface InspectCapture {
   readonly selection: InspectSelection | null;
+  readonly inspecting: boolean;
   readonly navigations: number;
   readonly url?: string;
   readonly evidencePath?: string;
   readonly paragraph?: SeenParagraph;
 }
 
+const PAGE_CHANGED = "The page changed, so nothing was selected. Press Inspect again.";
 const NOTHING_SELECTED = "Nothing was selected there. Click the text again.";
 
 const CONTROLLER_HINT: Record<"human" | "agent", string> = {
@@ -69,6 +71,13 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
   const [opening, setOpening] = useState(false);
   const [notice, setNotice] = useState<string | undefined>(undefined);
   const [address, setAddress] = useState("");
+  // What the box held when the page or the person last settled it. Words typed since stay.
+  const settled = useRef("");
+  const showAddress = useCallback((url: string): void => {
+    const was = settled.current;
+    settled.current = url;
+    setAddress((now) => (now === was ? url : now));
+  }, []);
   const [pageErrors, setPageErrors] = useState<readonly string[]>([]);
   const [errorsOpen, setErrorsOpen] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -77,14 +86,13 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
   // J-BROWSER-inspect: the human's selection gesture. Inspecting is a session flag server-side;
   // the card holds the latest capture until submitted or dismissed.
   const [inspecting, setInspecting] = useState(false);
-  // From pressing Inspect until the server's answer: what the person does to the page waits here. Sent at once it could follow
-  // a link, or select something that nobody reads.
-  const arming = useRef<(() => void)[] | null>(null);
-  // The page on the screen, as the server last named it.
-  const shown = useRef<{ readonly url: string; readonly navigations: number }>({ url: "", navigations: 0 });
+  // From pressing Inspect until the server's answer. What the person does to the page meanwhile is a step already, never input.
+  const arming = useRef(false);
+  const shownSession = useRef<string | null>(null);
+  shownSession.current = activeId ?? null;
   const [capture, setCapture] = useState<InspectCapture | undefined>(undefined);
   const [note, setNote] = useState("");
-  const reader = useRef<SelectionReader | null>(null);
+  const picks = useRef<PickQueue | null>(null);
 
   const rows = (workbench ?? [])
     .map((row) => row.value as unknown as BrowserRow)
@@ -141,15 +149,13 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
       }
       const message = JSON.parse(event.data) as { type: string; session?: BrowserSessionView; controller?: string; message?: string; url?: string; text?: string; level?: string };
       if (message.type === "state" && message.session) {
-        const { url = "", navigations } = message.session;
-        if (url !== shown.current.url || navigations !== shown.current.navigations) setAddress(url); // an address being typed stays
-        shown.current = { url, navigations };
-        // Another page ends inspecting. The server says so; a panel that went on saying "Inspecting…" would let clicks through.
-        if (arming.current === null) setInspecting(message.session.inspecting);
+        showAddress(message.session.url ?? "");
+        // Only the server knows whether a click selects. While it is being turned on, its answer decides.
+        if (!arming.current) setInspecting(message.session.inspecting);
         if (message.session.status !== "running") markClosed();
       } else if (message.type === "url" && typeof message.url === "string") {
         // The daemon reports full-document navigations; keep the address bar honest.
-        if (message.url !== shown.current.url) setAddress(message.url);
+        showAddress(message.url);
       } else if (message.type === "console" && (message.level === "error" || message.level === "warning")) {
         setPageErrors((current) => [...current.slice(-40), message.text ?? String(message)]);
       } else if (message.type === "error") {
@@ -165,7 +171,9 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
     }
     wsRef.current = ws;
     return () => {
-      arming.current = null; // what waited was meant for this session's page
+      arming.current = false;
+      picks.current?.stop();
+      picks.current = null;
       ws.close();
       wsRef.current = null;
       setStreamLive(false);
@@ -176,55 +184,49 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
 
   const controller = active?.controller ?? "human";
 
+  // A click in an inspected page is a question to its inspector, not a click: it cannot follow a link, whatever page it finds.
+  const pick = useCallback((step: InspectStep): void => {
+    if (!activeId) return;
+    picks.current ??= pickQueue<InspectCapture>({
+      ask: (steps) => client.invoke("browser.inspect", { sessionId: activeId, capture: { steps } } as never) as Promise<unknown> as Promise<InspectCapture>,
+      show: (result) => {
+        if (result.selection !== null) setCapture(result);
+        if (!result.inspecting) setInspecting(false);
+        setNotice((now) => (result.selection !== null ? (now === NOTHING_SELECTED || now === PAGE_CHANGED ? undefined : now) : result.inspecting ? NOTHING_SELECTED : PAGE_CHANGED));
+      },
+      failed: (error) => setNotice(error.message),
+    });
+    picks.current.add(step);
+    if (!arming.current) picks.current.ready();
+  }, [activeId, client]);
+
   const toggleInspect = useCallback(() => {
-    if (!activeId || arming.current !== null) return;
+    if (!activeId || arming.current) return;
     const next = !inspecting;
-    const waiting: (() => void)[] = [];
-    if (next) arming.current = waiting;
+    picks.current?.stop();
+    picks.current = null;
+    arming.current = next;
+    const asked = activeId;
     client.invoke("browser.inspect", { sessionId: activeId, enable: next } as never)
       .then((view) => {
+        if (shownSession.current !== asked) return;
         const on = (view as unknown as BrowserSessionView).inspecting;
-        if (next && arming.current !== waiting) return; // another session is shown by now
-        if (next && !on) {
-          arming.current = null;
-          setNotice("The page changed while Inspect was turned on. Press Inspect again.");
-        }
+        arming.current = false;
         setInspecting(on);
         if (!next) setCapture(undefined);
+        else if (on) picks.current?.ready();
+        else {
+          picks.current?.stop();
+          setNotice(PAGE_CHANGED);
+        }
       })
       .catch((error: Error) => {
-        if (arming.current === waiting) arming.current = null;
+        if (shownSession.current !== asked) return;
+        arming.current = false;
+        picks.current?.stop();
         setNotice(error.message);
       });
   }, [activeId, client, inspecting]);
-
-  // While inspecting, a click selects rather than activates: the injected page script stops the event and records context.
-  // It is read back once the click has traveled the stream, however long that takes on this machine.
-  useEffect(() => {
-    if (!inspecting || !activeId) return;
-    const own = selectionReader<InspectCapture>({
-      read: () => client.invoke("browser.inspect", { sessionId: activeId, capture: true } as never) as Promise<unknown> as Promise<InspectCapture>,
-      show: (result) => {
-        setCapture(result);
-        setNotice((now) => (now === NOTHING_SELECTED ? undefined : now));
-      },
-      none: (clicked) => { if (clicked) setNotice(NOTHING_SELECTED); },
-      failed: (error) => setNotice(error.message),
-    });
-    reader.current = own;
-    const waited = arming.current ?? [];
-    arming.current = null;
-    for (const one of waited) one();
-    return () => {
-      own.stop();
-      reader.current = null;
-    };
-  }, [activeId, client, inspecting]);
-  const captureAfterClick = useCallback((clicked = false) => reader.current?.gesture(clicked), []);
-  const toPage = useCallback((act: () => void): void => {
-    if (arming.current === null) act();
-    else arming.current.push(act);
-  }, []);
 
   const submitAnnotation = useCallback((alsoSend: boolean) => {
     if (!activeId || !capture?.selection) return;
@@ -266,18 +268,17 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
     const point = mapViewportPoint(event.clientX, event.clientY, rect, canvas.width, canvas.height);
     const x = point.x;
     const y = point.y;
+    if ((inspecting || arming.current) && event.type !== "pointermove") {
+      if (event.type === "pointerdown") pick({ x, y });
+      return;
+    }
     const eventType = event.type === "pointerdown" ? "mousePressed" : event.type === "pointerup" ? "mouseReleased" : "mouseMoved";
-    const words = JSON.stringify({
+    ws.send(JSON.stringify({
       type: "input_mouse",
-      ...(eventType !== "mouseMoved" && (inspecting || arming.current !== null) ? { selecting: shown.current.navigations } : {}),
       eventType,
       x, y,
       ...(eventType !== "mouseMoved" ? { button: event.button === 2 ? "right" : "left", clickCount: event.type === "pointerdown" || event.type === "pointerup" ? 1 : undefined } : {}),
-    });
-    toPage(() => {
-      ws.send(words);
-      if (eventType === "mouseReleased") captureAfterClick(true);
-    });
+    }));
   };
 
   const keyEvent = useCallback((event: React.KeyboardEvent) => {
@@ -290,7 +291,7 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
     const ws = wsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
     // While inspecting, the arrow keys select a paragraph, Enter goes to what can be done with it, and Tab leaves the page.
-    if (inspecting || arming.current !== null) {
+    if (inspecting || arming.current) {
       if (event.key === "Enter") {
         const panel = event.currentTarget.closest(".browser-panel");
         (panel?.querySelector<HTMLElement>(".browser-keep button") ?? panel?.querySelector<HTMLElement>(".browser-annotate textarea, .browser-annotate input"))?.focus();
@@ -298,13 +299,8 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
         return;
       }
       if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-      const input = { type: "input_keyboard", key: event.key, selecting: shown.current.navigations };
       event.preventDefault();
-      toPage(() => {
-        ws.send(JSON.stringify({ ...input, eventType: "rawKeyDown" }));
-        ws.send(JSON.stringify({ ...input, eventType: "keyUp" }));
-        captureAfterClick();
-      });
+      pick({ by: event.key === "ArrowDown" ? 1 : -1 });
       return;
     }
     // Typed characters and control keys: text arrives via keyDown's text field, as CDP expects.
@@ -317,16 +313,17 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
       ws.send(JSON.stringify({ type: "input_keyboard", eventType: event.type === "keydown" ? "rawKeyDown" : "keyUp", key: code, ...(key === "Enter" ? { text: "\r" } : {}) }));
     }
     event.preventDefault();
-  }, [captureAfterClick, inspecting, toPage]);
+  }, [inspecting, pick]);
 
   const navigate = useCallback(async (rawUrl: string) => {
     if (!activeId) return;
     const url = /^https?:\/\//.test(rawUrl) ? rawUrl : `http://${rawUrl}`;
+    settled.current = rawUrl;
     setNotice(undefined);
     setPageErrors([]);
     try {
       const view = await client.invoke("browser.navigate", { sessionId: activeId, url } as never) as unknown as BrowserSessionView;
-      setAddress(view.url ?? url);
+      showAddress(view.url ?? url);
     } catch (error) {
       setNotice((error as Error).message);
     }
@@ -426,7 +423,7 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
               <span className="browser-controller browser-controller-agent" title="The page navigated after this capture — reselect or verify the candidates">stale</span>
             ) : null}
             <span className="term-panel-spring" />
-            <button type="button" className="term-tab-btn" aria-label="Dismiss selection" onClick={() => { reader.current?.stop(); setCapture(undefined); }}><XIcon /></button>
+            <button type="button" className="term-tab-btn" aria-label="Dismiss selection" onClick={() => { picks.current?.stop(); setCapture(undefined); }}><XIcon /></button>
           </header>
           <textarea
             className="browser-annotate-note"
