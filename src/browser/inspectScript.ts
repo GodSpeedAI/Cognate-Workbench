@@ -93,6 +93,14 @@ export const INSPECT_SCRIPT_SOURCE = `(function () {
   function paragraphText(el) { return el.textContent.replace(/\\s+/g, " ").trim(); }
 
   // One change is enough: a paragraph that was rewritten and put back is not the one that was selected.
+  function select(target) {
+    removeOutline("hover");
+    removeOutline("outline");
+    state.selection = contextOf(target);
+    state.reached = target.closest("p");
+    hold(state.reached);
+    state.outline = outlineFor(target.getBoundingClientRect(), "#f59e0b");
+  }
   function hold(el) {
     if (state.paragraph) state.paragraph.watch.disconnect();
     state.paragraph = null;
@@ -132,12 +140,21 @@ export const INSPECT_SCRIPT_SOURCE = `(function () {
         if (!(target instanceof Element) || target.closest("[data-cognate-inspect]")) return;
         event.preventDefault();
         event.stopPropagation();
-        removeOutline("hover");
-        removeOutline("outline");
-        state.selection = contextOf(target);
-        var paragraph = target.closest("p");
-        hold(paragraph);
-        state.outline = outlineFor(target.getBoundingClientRect(), "#f59e0b");
+        select(target);
+      },
+      // Without a pointer: the arrow keys go from paragraph to paragraph, in page order.
+      key: function (event) {
+        if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+        event.preventDefault();
+        event.stopPropagation();
+        var all = Array.prototype.filter.call(document.querySelectorAll("p"), function (p) {
+          return p.getClientRects().length > 0 && (p.innerText || "").trim() !== "" && !p.closest("[data-cognate-inspect]");
+        });
+        if (all.length === 0) return;
+        var at = all.indexOf(state.reached);
+        var next = event.key === "ArrowDown" ? Math.min(at + 1, all.length - 1) : at === -1 ? all.length - 1 : Math.max(at - 1, 0);
+        all[next].scrollIntoView({ block: "nearest", behavior: "instant" });
+        select(all[next]);
       },
       // preventDefault on mousedown does not stop activation: the button fires on the derived
       // click event. Kill that too (same capture-phase guard), or selecting a link or button
@@ -153,6 +170,7 @@ export const INSPECT_SCRIPT_SOURCE = `(function () {
     document.addEventListener("mouseout", handlers.leave, true);
     document.addEventListener("mousedown", handlers.down, true);
     document.addEventListener("click", handlers.click, true);
+    document.addEventListener("keydown", handlers.key, true);
     state.handlers = handlers;
   }
 
@@ -168,6 +186,7 @@ export const INSPECT_SCRIPT_SOURCE = `(function () {
         document.removeEventListener("mouseout", state.handlers.leave, true);
         document.removeEventListener("mousedown", state.handlers.down, true);
         document.removeEventListener("click", state.handlers.click, true);
+        document.removeEventListener("keydown", state.handlers.key, true);
         state.handlers = null;
       }
       removeOutline("hover");

@@ -10,7 +10,7 @@ import type { Page } from "playwright-core";
 const FIXTURE = `<!doctype html><html><head><title>Panel Fixture</title></head><body style="margin:0">
 <h1 id="title" style="margin:40vh 0 0 40px">Panel</h1>
 <button id="btn" style="position:absolute; left:40px; top:20px; padding:8px 20px" onclick="document.getElementById('title').textContent='Activated'">Press</button>
-</body></html>`;
+<p>First paragraph.</p><p>Second paragraph.</p></body></html>`;
 
 async function launchChromium(): Promise<{ close: () => Promise<void>; page: Page }> {
   const { chromium } = await import("playwright-core");
@@ -199,6 +199,23 @@ describe("E2E browser dock", () => {
           return current?.annotations?.some((annotation) => annotation.note === "E2E annotation note") ? current : undefined;
         });
         await browser.page.locator(".browser-annotate").waitFor({ state: "hidden", timeout: 5000 });
+
+        // The same without a pointer: the arrow keys select a paragraph, Enter goes to it, and Enter again keeps it.
+        const keys = browser.page.keyboard;
+        await canvas.focus();
+        await keys.press("ArrowDown");
+        await keys.press("ArrowDown");
+        await keys.press("ArrowUp");
+        await keys.press("ArrowDown");
+        const keep = browser.page.getByRole("button", { name: "Keep for a Desk note" });
+        await keep.waitFor({ state: "visible", timeout: 12_000 });
+        await keys.press("Enter");
+        expect(await keep.evaluate((el) => el === document.activeElement)).toBe(true);
+        await keys.press("Enter");
+        const reference = browser.page.getByRole("textbox", { name: "Reference for Desk" });
+        await reference.waitFor({ state: "visible", timeout: 12_000 });
+        const digest = new Bun.CryptoHasher("sha256").update("Second paragraph.").digest("hex");
+        expect(await reference.inputValue()).toMatch(new RegExp(`^workbench-capture:.*/${digest}$`));
       } finally {
         void fixtureServer.stop(true);
         await browser.close();

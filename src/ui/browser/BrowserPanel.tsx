@@ -238,6 +238,21 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
   const keyEvent = useCallback((event: React.KeyboardEvent) => {
     const ws = wsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    // While inspecting, the arrow keys select a paragraph, Enter goes to what can be done with it, and Tab leaves the page.
+    if (inspecting) {
+      if (event.key === "Enter") {
+        const panel = event.currentTarget.closest(".browser-panel");
+        (panel?.querySelector<HTMLElement>(".browser-keep button") ?? panel?.querySelector<HTMLElement>(".browser-annotate textarea, .browser-annotate input"))?.focus();
+        event.preventDefault();
+        return;
+      }
+      if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+      ws.send(JSON.stringify({ type: "input_keyboard", eventType: "rawKeyDown", key: event.key }));
+      ws.send(JSON.stringify({ type: "input_keyboard", eventType: "keyUp", key: event.key }));
+      event.preventDefault();
+      captureAfterClick();
+      return;
+    }
     // Typed characters and control keys: text arrives via keyDown's text field, as CDP expects.
     const key = event.key;
     if (key.length === 1) {
@@ -248,7 +263,7 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
       ws.send(JSON.stringify({ type: "input_keyboard", eventType: event.type === "keydown" ? "rawKeyDown" : "keyUp", key: code, ...(key === "Enter" ? { text: "\r" } : {}) }));
     }
     event.preventDefault();
-  }, []);
+  }, [captureAfterClick, inspecting]);
 
   const navigate = useCallback(async (rawUrl: string) => {
     if (!activeId) return;
@@ -390,7 +405,7 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
             ref={canvasRef}
             className="browser-canvas"
             tabIndex={0}
-            aria-label="Live browser viewport — click and type to interact when you hold control"
+            aria-label={inspecting ? "Live browser viewport: click an element, or use the up and down arrow keys to select a paragraph and Enter to use it" : "Live browser viewport — click and type to interact when you hold control"}
             onPointerDown={(e) => pointEvent("mouse", e)}
             onPointerUp={(e) => pointEvent("mouse", e)}
             onPointerMove={(e) => pointEvent("mouse", e)}
