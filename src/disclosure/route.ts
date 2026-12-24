@@ -67,6 +67,7 @@ export interface DisclosurePorts {
   readonly currentProviderId: () => string | undefined;
   readonly secrets: SecretStore;
   readonly readCapture: (owner: CaptureOwner, key: CaptureKey) => Promise<CaptureRecord | undefined>;
+  readonly reserveRequestId: (requestId: string) => Promise<boolean>;
   readonly buildProvider: (config: ModelConfig, secrets: SecretStore) => ModelProvider;
   readonly recordActivity: (record: DisclosureActivityRecord) => Promise<void>;
 }
@@ -86,11 +87,27 @@ export interface DisclosureActivityRecord {
   readonly at: string;
 }
 
+function isLoopbackHost(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  return lower === "localhost" || lower === "127.0.0.1" || lower === "::1" || lower === "[::1]";
+}
+
 export function originOf(baseURL: string): string | undefined {
   try {
     return new URL(baseURL).origin;
   } catch {
     return undefined;
+  }
+}
+
+/** Require HTTPS for non-loopback disclosure routes; permit HTTP only on loopback. */
+export function isAllowedDisclosureBaseURL(baseURL: string): boolean {
+  try {
+    const parsed = new URL(baseURL);
+    if (parsed.protocol === "https:") return true;
+    return parsed.protocol === "http:" && isLoopbackHost(parsed.hostname);
+  } catch {
+    return false;
   }
 }
 
@@ -217,7 +234,16 @@ export async function disclosureRecipients(request: Request, ports: DisclosurePo
   const recipients: DisclosureRecipient[] = [];
   for (const route of routes) {
     const baseURLOrigin = originOf(route.baseURL);
-    if (!baseURLOrigin || !route.model.trim()) continue;
+    if (
+      !baseURLOrigin ||
+      !isAllowedDisclosureBaseURL(route.baseURL) ||
+      !route.model.trim() ||
+      route.providerId.length > MAX_ID_CHARS ||
+      route.model.length > MAX_ID_CHARS ||
+      baseURLOrigin.length > 512
+    ) {
+      continue;
+    }
     const allowed = isKeylessRoute(route) || (await readProviderKey(ports.secrets, route)).length > 0;
     if (!allowed) continue;
     recipients.push({
@@ -244,11 +270,12 @@ export async function disclosureAsk(request: Request, ports: DisclosurePorts): P
   const user = await ports.authenticateUser(request.headers);
   if (!user || user.actor.kind !== "user") return { status: 401, body: { error: "not_allowed" } };
 
-  if (Number(request.headers.get("content-length") ?? "0") > MAX_BODY_BYTES) {
+  const contentLength = Number(request.headers.get("content-length") ?? "0");
+  if (Number.isFinite(contentLength) && contentLength > MAX_BODY_BYTES) {
     return { status: 400, body: { error: "request_too_large" } };
   }
   const rawText = await request.text();
-  if (rawText.length > MAX_BODY_BYTES) return { status: 400, body: { error: "request_too_large" } };
+  if (Buffer.byteLength(rawText, "utf8") > MAX_BODY_BYTES) return { status: 400, body: { error: "request_too_large" } };
 
   let parsed: DisclosureAskInput | undefined;
   try {
@@ -265,15 +292,26 @@ export async function disclosureAsk(request: Request, ports: DisclosurePorts): P
   }
 
   // 2. Re-resolve the exact named recipient live; never fall back to the active/default provider.
-  const routes = await ports.readRoutes();
-  const route = routes.find((r) => r.providerId === parsed.recipient.providerId);
-  if (!route) return { status: 409, body: { error: "recipient_not_found" } };
-  const resolvedOrigin = originOf(route.baseURL);
-  if (!resolvedOrigin || resolvedOrigin !== parsed.recipient.baseURLOrigin || route.model !== parsed.recipient.model) {
-    return { status: 409, body: { error: "recipient_changed" } };
-  }
-  const hasAccess = isKeylessRoute(route) || (await readProviderKey(ports.secrets, route)).length > 0;
-  if (!hasAccess) return { status: 403, body: { error: "recipient_not_allowed" } };
+  const verifyLiveRecipient = async (): Promise<
+    { readonly ok: true; readonly route: ModelConfig; readonly origin: string } | { readonly ok: false; readonly answer: DisclosureAnswer }
+  > => {
+    const routes = await ports.readRoutes();
+    const route = routes.find((r) => r.providerId === parsed.recipient.providerId);
+    if (!route) return { ok: false, answer: { status: 409, body: { error: "recipient_not_found" } } };
+    const resolvedOrigin = originOf(route.baseURL);
+    if (!resolvedOrigin || resolvedOrigin !== parsed.recipient.baseURLOrigin || route.model !== parsed.recipient.model) {
+      return { ok: false, answer: { status: 409, body: { error: "recipient_changed" } } };
+    }
+    if (!isAllowedDisclosureBaseURL(route.baseURL)) {
+      return { ok: false, answer: { status: 403, body: { error: "recipient_not_allowed" } } };
+    }
+    const hasAccess = isKeylessRoute(route) || (await readProviderKey(ports.secrets, route)).length > 0;
+    if (!hasAccess) return { ok: false, answer: { status: 403, body: { error: "recipient_not_allowed" } } };
+    return { ok: true, route, origin: resolvedOrigin };
+  };
+
+  const initialRecipient = await verifyLiveRecipient();
+  if (!initialRecipient.ok) return initialRecipient.answer;
 
   // 3. Resolve every capture reference server-side under the authenticated operator's ownership.
   const owner: CaptureOwner = { tenant: user.tenant, actorId: user.actor.id };
@@ -290,10 +328,19 @@ export async function disclosureAsk(request: Request, ports: DisclosurePorts): P
     }
   }
 
-  // 4. Re-verify operator session right before dispatching to the external model.
+  // 4. Re-verify operator session AND live recipient eligibility at dispatch admission (after awaited reads).
   const stillBefore = await ports.authenticateUser(request.headers);
   if (!stillBefore || stillBefore.actor.kind !== "user" || stillBefore.tenant !== user.tenant || stillBefore.actor.id !== user.actor.id) {
     return { status: 401, body: { error: "not_allowed" } };
+  }
+  const liveRecipient = await verifyLiveRecipient();
+  if (!liveRecipient.ok) return liveRecipient.answer;
+  const { route, origin: resolvedOrigin } = liveRecipient;
+
+  // 4b. Atomically reserve requestId BEFORE calling the provider so retries/replays never trigger a second call.
+  const reserved = await ports.reserveRequestId(parsed.requestId);
+  if (!reserved) {
+    return { status: 409, body: { error: "request_already_used" } };
   }
 
   const userPrompt = [
@@ -322,7 +369,7 @@ export async function disclosureAsk(request: Request, ports: DisclosurePorts): P
     answerText = response.message.content;
     usage = response.usage;
     if (response.model) actualModel = response.model;
-  } catch (err) {
+  } catch {
     await ports
       .recordActivity({
         requestId: parsed.requestId,
@@ -335,11 +382,14 @@ export async function disclosureAsk(request: Request, ports: DisclosurePorts): P
         itemCount: parsed.items.length,
         captureIds,
         outcome: "provider_failed",
-        at: new Date().toISOString(),
+        at: parsed.confirmation.confirmedAt,
       })
       .catch(() => {});
-    const detail = err instanceof Error ? err.message : "provider error";
-    return { status: 502, body: { error: "provider_failed", message: detail } };
+    const stillOnError = await ports.authenticateUser(request.headers);
+    if (!stillOnError || stillOnError.actor.kind !== "user" || stillOnError.tenant !== user.tenant || stillOnError.actor.id !== user.actor.id) {
+      return { status: 401, body: { error: "not_allowed" } };
+    }
+    return { status: 502, body: { error: "provider_failed", message: "Model provider request failed." } };
   }
 
   // 5. Record one word-free activity entry (no source text, no question, no answer).
@@ -354,7 +404,7 @@ export async function disclosureAsk(request: Request, ports: DisclosurePorts): P
     itemCount: parsed.items.length,
     captureIds,
     outcome: "answered",
-    at: new Date().toISOString(),
+    at: parsed.confirmation.confirmedAt,
   });
 
   // 6. Re-verify session right before returning the answer.

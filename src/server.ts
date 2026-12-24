@@ -2447,12 +2447,41 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       }
       if (url.pathname === "/disclosure/recipients" || url.pathname === "/disclosure/ask") {
         const ports = {
-          authenticateUser: async (headers: Headers) => await authenticate(headers),
+          authenticateUser: async (headers: Headers) => {
+            const caller = await authenticate(headers);
+            if (
+              !caller ||
+              caller.actor.kind !== "user" ||
+              caller.tenant !== LOCAL_OPERATOR.tenant ||
+              caller.actor.id !== LOCAL_OPERATOR.actor.id
+            ) {
+              return undefined;
+            }
+            return caller;
+          },
           readRoutes: () => readStoredRoutes(governedService, SYSTEM_CALLER),
           currentProviderId: () => registry.current?.providerId,
           secrets,
           readCapture: (owner: { readonly tenant: string; readonly actorId: string }, key: Parameters<typeof readCapture>[3]) =>
             readCapture(governedService, SYSTEM_CALLER, owner, key),
+          reserveRequestId: async (requestId: string): Promise<boolean> => {
+            try {
+              await runtime.store.commit({
+                appends: [],
+                records: [
+                  {
+                    collection: "workbench-disclosure-requests",
+                    id: requestId,
+                    expectedVersion: 0,
+                    value: { reserved: true },
+                  },
+                ],
+              });
+              return true;
+            } catch {
+              return false;
+            }
+          },
           buildProvider,
           recordActivity: (record: Parameters<typeof recordDisclosureActivity>[2]) =>
             recordDisclosureActivity(governedService, SYSTEM_CALLER, record),

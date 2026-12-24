@@ -227,6 +227,23 @@ describe("J-DISCLOSURE: governed single-call disclosure & provider-payload isola
         expect(disclosureBody).toContain(CANARY_EXCERPT);
         expect(disclosureBody).toContain(CANARY_QUESTION);
 
+        // 5b. Replaying the same requestId is refused with 409 BEFORE calling the provider again.
+        const replayRes = await fetch(`${base}/disclosure/ask`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${sessionToken}`, "content-type": "application/json" },
+          body: JSON.stringify({
+            requestId: askReqId,
+            mode: "check_connection",
+            question: CANARY_QUESTION,
+            recipient,
+            items: [captureItem, excerptItem],
+            confirmation: { confirmedAt: new Date().toISOString(), digest },
+          }),
+        });
+        expect(replayRes.status).toBe(409);
+        expect((await replayRes.json()) as { error: string }).toEqual({ error: "request_already_used" });
+        expect(provider.requests.length).toBe(1);
+
         // 6. Verify the recorded disclosure activity event is completely word-free.
         const events = await allEvents(app);
         const discEvents = events.filter((e) => e.eventType === DISCLOSURE_EVENT);
@@ -272,6 +289,22 @@ describe("J-DISCLOSURE: governed single-call disclosure & provider-payload isola
         expect(historyStr).not.toContain(CANARY_EXCERPT);
         expect(historyStr).not.toContain(CANARY_QUESTION);
         expect(historyStr).not.toContain(CANARY_ANSWER);
+
+        // 8. Non-loopback cleartext HTTP routes are excluded from recipient discovery.
+        await inv(client, "model.configure", {
+          providerId: "insecure-remote",
+          displayName: "Insecure Remote",
+          baseURL: "http://provider.example:8080/v1",
+          protocol: "openai-compatible",
+          model: "insecure-model",
+          apiKey: "",
+        });
+        const recAfterInsecure = await fetch(`${base}/disclosure/recipients`, {
+          headers: { authorization: `Bearer ${sessionToken}` },
+        });
+        expect(recAfterInsecure.status).toBe(200);
+        const recAfterBody = (await recAfterInsecure.json()) as { recipients: Array<{ providerId: string }> };
+        expect(recAfterBody.recipients.some((r) => r.providerId === "insecure-remote")).toBe(false);
       } finally {
         await app.stop();
         provider.stop();
