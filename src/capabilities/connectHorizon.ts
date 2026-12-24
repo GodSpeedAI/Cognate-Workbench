@@ -67,12 +67,12 @@ export function connectHorizonComponent(options: ConnectHorizonOptions): Compone
         // One connection at a time: two at once would each end the other's capture key.
         const connect = async () => {
           const service = options.getService();
+          mkdirSync(options.secretsDir, { recursive: true }); // first: without the folder no key is made
           const identity = await ensureIdentity(service, options.systemCaller, { tenant: options.operatorTenant, actorId: options.operatorActorId, label: "horizon" });
           const ttlMs = Math.round(ttlHours * 3_600_000);
           const issued = await issueSession(service, options.systemCaller, { identityId: identity.id, ttlMs, cause: "horizon" });
           // A second, narrower key: it opens one kept capture per request and nothing else.
           const capture = await issueSession(service, options.systemCaller, { identityId: identity.id, ttlMs, cause: "horizon-capture", captureFor: issued.session.sid });
-          mkdirSync(options.secretsDir, { recursive: true });
           // Both keys or neither: when a file cannot be written, the new keys end, so what is left opens nothing new.
           try {
             installKey(join(options.secretsDir, CAPTURE_KEY_FILE), capture);
@@ -84,7 +84,7 @@ export function connectHorizonComponent(options: ConnectHorizonOptions): Compone
           // One capture key at a time: the earlier ones can no longer be read from the file, so they end here.
           const { sessions } = await readIdentityOverview(service, options.systemCaller);
           for (const old of sessions) {
-            if (old.cause === "horizon-capture" && old.status === "active" && old.sid !== capture.session.sid) await revokeSession(service, options.systemCaller, old.sid, "replaced by a new Horizon connection");
+            if (old.captureFor !== undefined && old.status === "active" && old.sid !== capture.session.sid) await revokeSession(service, options.systemCaller, old.sid, "replaced by a new Horizon connection");
           }
           return { sessionId: issued.session.sid, expiresAt: issued.session.expiresAt };
         };

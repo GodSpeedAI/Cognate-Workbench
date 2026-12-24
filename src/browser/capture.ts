@@ -41,6 +41,8 @@ export interface ParagraphObservation {
   readonly element: string;
   readonly text: string;
   readonly observedAt: number;
+  /** Which selection on the page this was. Not kept with the capture. */
+  readonly selection: string;
 }
 
 export interface CaptureRecord {

@@ -13,7 +13,7 @@ import { captureDigest, captureRecordFrom, paragraphRefusal, recordOf, CAPTURE_F
 import type { BrowserProvider } from "../src/browser/provider.ts";
 
 const me = { tenant: "local", actorId: "operator" };
-type Page = { text: string; element: string; ageMs: number; url: string; same: boolean } | null;
+type Page = { id: string; text: string; element: string; ageMs: number; url: string; same: boolean } | null;
 
 async function session(page: { now: Page }, clock: { now: number; delay?: number } = { now: 1_000_000 }) {
   const provider = {
@@ -28,7 +28,7 @@ async function session(page: { now: Page }, clock: { now: number; delay?: number
   const { sessionId } = await service.open({ owner: me, url: "http://page.test/" } as never);
   return { service, sessionId, clock };
 }
-const paragraph = (text: string): NonNullable<Page> => ({ text, element: "p:nth-of-type(1)", ageMs: 0, url: "http://page.test/", same: true });
+const paragraph = (text: string): NonNullable<Page> => ({ id: "selection-1", text, element: "p:nth-of-type(1)", ageMs: 0, url: "http://page.test/", same: true });
 
 describe("observing a paragraph", () => {
   test("1 and 200 code points are kept as they are, 0 and 201 never", () => {
@@ -81,6 +81,12 @@ describe("observing a paragraph", () => {
     const page = { now: { ...paragraph("Old."), ageMs: CAPTURE_FRESH_MS + 1 } as Page };
     const { service, sessionId } = await session(page);
     expect((await service.captureSelection(sessionId, me)).paragraph).toEqual({ refusal: "expired" });
+    // The same paragraph selected once more is another selection: it is observed again before it can be kept.
+    page.now = paragraph("Twice.");
+    const twice = (await service.captureSelection(sessionId, me)).paragraph;
+    if ("refusal" in twice) throw new Error(twice.refusal);
+    page.now = { ...paragraph("Twice."), id: "selection-2" };
+    await expect(service.confirmParagraph(sessionId, me, twice.observation.captureId)).rejects.toThrow("changed");
     // The words are from another address than the one the browser is at now.
     page.now = { ...paragraph("Moved."), url: "http://page.test/#other" };
     expect((await service.captureSelection(sessionId, me)).paragraph).toEqual({ refusal: "navigated" });
@@ -92,7 +98,7 @@ describe("observing a paragraph", () => {
   });
 
   test("a record without an owner, or whose words do not match its digest, is no capture", () => {
-    const record = recordOf({ captureId: "c", browserSessionId: "s", owner: me, navigation: 0, url: "http://page.test/", title: "", element: "p", text: "Words", observedAt: 0 });
+    const record = recordOf({ captureId: "c", browserSessionId: "s", owner: me, navigation: 0, url: "http://page.test/", title: "", element: "p", text: "Words", observedAt: 0, selection: "s" });
     expect(captureRecordFrom(record)).toEqual(record);
     const { owner: _owner, ...legacy } = record;
     expect(captureRecordFrom(legacy)).toBeUndefined();

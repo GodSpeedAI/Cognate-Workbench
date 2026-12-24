@@ -236,6 +236,12 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
   };
 
   const keyEvent = useCallback((event: React.KeyboardEvent) => {
+    // The page gets Tab like any page, so F6 is the way out of it by keyboard.
+    if (event.key === "F6") {
+      event.currentTarget.closest(".browser-panel")?.querySelector<HTMLElement>(".browser-panel-header button:not([disabled])")?.focus();
+      event.preventDefault();
+      return;
+    }
     const ws = wsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
     // While inspecting, the arrow keys select a paragraph, Enter goes to what can be done with it, and Tab leaves the page.
@@ -405,7 +411,7 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
             ref={canvasRef}
             className="browser-canvas"
             tabIndex={0}
-            aria-label={inspecting ? "Live browser viewport: click an element, or use the up and down arrow keys to select a paragraph and Enter to use it" : "Live browser viewport — click and type to interact when you hold control"}
+            aria-label={inspecting ? "Live browser viewport: click an element, or use the up and down arrow keys to select a paragraph and Enter to use it" : "Live browser viewport — click and type to interact when you hold control, F6 leaves the page"}
             onPointerDown={(e) => pointEvent("mouse", e)}
             onPointerUp={(e) => pointEvent("mouse", e)}
             onPointerMove={(e) => pointEvent("mouse", e)}

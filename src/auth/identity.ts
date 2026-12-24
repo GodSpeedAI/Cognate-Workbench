@@ -308,7 +308,7 @@ export const BOOT_SESSION_CAUSE = "browser entry session for this boot";
 /** Public, sanitized inspection. Never exposes token hashes or any credential material. */
 export function identityOverview(state: IdentityState): {
   readonly identities: readonly { readonly id: string; readonly tenant: string; readonly actorId: string; readonly kind: DurableIdentityKind; readonly label: string | null; readonly createdAt: string }[];
-  readonly sessions: readonly { readonly sid: string; readonly identityId: string; readonly tenant: string; readonly actorId: string; readonly status: SessionStatus; readonly createdAt: string; readonly expiresAt: string; readonly revokedAt?: string; readonly cause?: string }[];
+  readonly sessions: readonly { readonly sid: string; readonly identityId: string; readonly tenant: string; readonly actorId: string; readonly status: SessionStatus; readonly createdAt: string; readonly expiresAt: string; readonly revokedAt?: string; readonly cause?: string; readonly captureFor?: string }[]; readonly captureFor?: string;
 } {
   const identities = Object.values(state.identities).map((identity) => ({ id: identity.id, tenant: identity.tenant, actorId: identity.actorId, kind: durableIdentityKind(identity), label: identity.label, createdAt: identity.createdAt })).sort((a, b) => a.id.localeCompare(b.id));
   const sessions = Object.values(state.sessions).map(session => {
@@ -316,7 +316,7 @@ export function identityOverview(state: IdentityState): {
     return {
       sid: session.sid, identityId: session.identityId, status: session.status,
       createdAt: session.createdAt, expiresAt: session.expiresAt,
-      ...(session.revokedAt ? { revokedAt: session.revokedAt } : {}), ...(session.cause ? { cause: session.cause } : {}),
+      ...(session.revokedAt ? { revokedAt: session.revokedAt } : {}), ...(session.cause ? { cause: session.cause, ...(session.captureFor === undefined ? {} : { captureFor: session.captureFor }), } : {}),
       tenant: identity?.tenant ?? "unknown", actorId: identity?.actorId ?? "unknown",
     };
   }).sort((a, b) => a.sid.localeCompare(b.sid));

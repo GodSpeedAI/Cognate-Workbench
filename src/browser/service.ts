@@ -274,10 +274,10 @@ export class BrowserService {
 
   /** The words are the page's own, and the person reads them before keeping. The address and title come from
    *  the browser: a page cannot name another. `selectedAt` is the earliest the selection can have been. */
-  private async seenParagraph(session: BrowserSession, answer: unknown, asked: number): Promise<SeenParagraph | null> {
+  private async seenParagraph(session: BrowserSession, answer: unknown, asked: number, place = this.provider.state(session.name)): Promise<SeenParagraph | null> {
     const words = pageParagraph(answer);
     if (words === null) return null;
-    const { url, title } = await this.provider.state(session.name);
+    const { url, title } = await place;
     // The page moved on between its words and the browser's answer about where it is.
     const moved = words.url !== url;
     return { words, moved, url: url.slice(0, 2_000), title: title.slice(0, 300), selectedAt: asked - words.ageMs };
@@ -295,7 +295,7 @@ export class BrowserService {
     if (refusal !== undefined) return { refusal };
     const observation: ParagraphObservation = {
       captureId: randomUUID(), browserSessionId: session.id, owner: { tenant: owner.tenant, actorId: owner.actorId },
-      navigation, url: seen.url, title: seen.title, element: seen.words.element, text: seen.words.text, observedAt: seen.selectedAt,
+      navigation, url: seen.url, title: seen.title, element: seen.words.element, text: seen.words.text, observedAt: seen.selectedAt, selection: seen.words.id,
     };
     session.observation = observation;
     return { observation };
@@ -307,9 +307,12 @@ export class BrowserService {
     const held = session.observation;
     if (held === undefined || held.captureId !== captureId) throw new CaptureRefusedError("unknown");
     const asked = this.now();
-    const seen = await this.seenParagraph(session, await this.provider.evaluate(session.name, INSPECT_PARAGRAPH_EXPRESSION), asked);
+    // The words are read last, so a change while the browser says where it is does not go unseen.
+    const place = await this.provider.state(session.name);
+    const seen = await this.seenParagraph(session, await this.provider.evaluate(session.name, INSPECT_PARAGRAPH_EXPRESSION), asked, Promise.resolve(place));
     if (session.navigations !== held.navigation || seen === null || seen.moved || seen.url !== held.url) throw new CaptureRefusedError("navigated");
-    if (!seen.words.same || seen.words.text !== held.text || seen.words.element !== held.element) throw new CaptureRefusedError("changed");
+    // Selected again is another selection, also of the same paragraph: what happened between the two is not known.
+    if (seen.words.id !== held.selection || !seen.words.same || seen.words.text !== held.text || seen.words.element !== held.element) throw new CaptureRefusedError("changed");
     if (this.now() - Math.min(held.observedAt, seen.selectedAt) > CAPTURE_FRESH_MS) throw new CaptureRefusedError("expired");
     return held;
   }
@@ -512,7 +515,7 @@ export class BrowserService {
   }
 }
 
-interface PageParagraph { readonly text: string; readonly element: string; readonly ageMs: number; readonly url: string; readonly same: boolean }
+interface PageParagraph { readonly id: string; readonly text: string; readonly element: string; readonly ageMs: number; readonly url: string; readonly same: boolean }
 interface SeenParagraph { readonly words: PageParagraph; readonly moved: boolean; readonly url: string; readonly title: string; readonly selectedAt: number }
 export type ObservedParagraph = { readonly observation: ParagraphObservation } | { readonly refusal: CaptureRefusal };
 
@@ -520,9 +523,9 @@ export type ObservedParagraph = { readonly observation: ParagraphObservation } |
 function pageParagraph(value: unknown): PageParagraph | null {
   const row = value as Partial<PageParagraph> | null;
   if (row === null || typeof row !== "object") return null;
-  if (typeof row.text !== "string" || typeof row.element !== "string" || typeof row.url !== "string") return null;
+  if (typeof row.id !== "string" || typeof row.text !== "string" || typeof row.element !== "string" || typeof row.url !== "string") return null;
   if (typeof row.ageMs !== "number" || !Number.isFinite(row.ageMs) || row.ageMs < 0 || typeof row.same !== "boolean") return null;
-  return { text: row.text, element: row.element.slice(0, 500), ageMs: row.ageMs, url: row.url, same: row.same };
+  return { id: row.id.slice(0, 100), text: row.text, element: row.element.slice(0, 500), ageMs: row.ageMs, url: row.url, same: row.same };
 }
 
 export type { StreamSocket };

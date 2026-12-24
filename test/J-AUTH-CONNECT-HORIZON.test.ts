@@ -1,6 +1,6 @@
 // J-AUTH-CONNECT-HORIZON: the operator's "Connect Horizon" action mints a session for Horizon and
 // writes the key beside the setup (never to the browser). Runs against actual PostgreSQL (pg0).
-import { mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdir, writeFile, mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "bun:test";
@@ -77,6 +77,17 @@ test("connect-horizon never returns the token to the browser", async () => {
     // and a forged raw token is refused.
     const forged = client(`${LOCAL_OPERATOR.tenant}:${LOCAL_OPERATOR.actor.id}`);
     await expect(forged.invoke("identity.connectHorizon", {})).rejects.toThrow();
+  });
+}, 60_000);
+
+test("connect-horizon without a folder for the keys makes no key", async () => {
+  await withApp(async (app, root, client) => {
+    const operator = client(app.operatorSessionToken);
+    const active = async () => JSON.stringify(((await operator.invoke("identity.inspect", {})) as { sessions: { sid: string; status: string }[] }).sessions.filter((s) => s.status === "active").map((s) => s.sid).sort());
+    const before = await active();
+    await writeFile(join(root, "secrets"), "a file, not a folder");
+    await expect(operator.invoke("identity.connectHorizon", {})).rejects.toThrow();
+    expect(await active()).toBe(before);
   });
 }, 60_000);
 

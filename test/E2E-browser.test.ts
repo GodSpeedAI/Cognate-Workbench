@@ -10,7 +10,7 @@ import type { Page } from "playwright-core";
 const FIXTURE = `<!doctype html><html><head><title>Panel Fixture</title></head><body style="margin:0">
 <h1 id="title" style="margin:40vh 0 0 40px">Panel</h1>
 <button id="btn" style="position:absolute; left:40px; top:20px; padding:8px 20px" onclick="document.getElementById('title').textContent='Activated'">Press</button>
-<p>First paragraph.</p><p>Second paragraph.</p></body></html>`;
+<p>First paragraph.</p><p>Second<br>paragraph.<span hidden>Not shown.</span></p></body></html>`;
 
 async function launchChromium(): Promise<{ close: () => Promise<void>; page: Page }> {
   const { chromium } = await import("playwright-core");
@@ -202,6 +202,9 @@ describe("E2E browser dock", () => {
 
         // The same without a pointer: the arrow keys select a paragraph, Enter goes to it, and Enter again keeps it.
         const keys = browser.page.keyboard;
+        await canvas.focus();
+        await keys.press("F6");
+        expect(await browser.page.evaluate(() => document.activeElement?.closest(".browser-panel-header") !== null)).toBe(true);
         await canvas.focus();
         await keys.press("ArrowDown");
         await keys.press("ArrowDown");
