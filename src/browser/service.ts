@@ -257,10 +257,11 @@ export class BrowserService {
     inspecting: boolean;
   }> {
     const session = this.owned(sessionId, owner);
-    delete session.observation;
     const navigation = session.navigations;
     const asked = this.now();
     const taken = (await this.provider.evaluate(session.name, INSPECT_TAKE_EXPRESSION)) as { readonly selection?: unknown; readonly paragraph?: unknown } | null;
+    // Nothing new was selected: what the person still has in front of them stays the one that can be kept.
+    if (taken?.selection != null || navigation !== session.navigations) delete session.observation;
     const paragraph = await this.observe(session, owner, taken?.paragraph, asked, navigation);
     return {
       paragraph,
