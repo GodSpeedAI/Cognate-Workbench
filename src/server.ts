@@ -110,7 +110,9 @@ import { secretPutComponent } from "./capabilities/secretPut.ts";
 import { identityAdminComponent } from "./capabilities/identityAdmin.ts";
 import { connectHorizonComponent } from "./capabilities/connectHorizon.ts";
 import { aggregateContainedRegistry, CONTAINMENT_THREAD, reconcileContainmentAtBoot } from "./capabilities/aggregateContainment.ts";
-import { ageExpiredSessions, createSessionAuthenticator, ensureIdentity, issueSession, OPERATOR_SESSION_TTL_MS, supersedeBootSessions, BOOT_SESSION_CAUSE, IDENTITY_THREAD } from "./auth/identity.ts";
+import { readCapture } from "./browser/capture.ts";
+import { captureRead } from "./browser/captureRoute.ts";
+import { ageExpiredSessions, authenticateCaptureToken, createSessionAuthenticator, ensureIdentity, issueSession, OPERATOR_SESSION_TTL_MS, supersedeBootSessions, BOOT_SESSION_CAUSE, IDENTITY_THREAD } from "./auth/identity.ts";
 import { sessionHistoryComponent } from "./capabilities/sessionHistory.ts";
 import { sessionCreateComponent } from "./capabilities/sessionCreate.ts";
 import { STEER_OPERATOR_IDS, STEER_RECORD_CAPABILITY_IDS, steerRecordsComponent } from "./capabilities/steerRecords.ts";
@@ -835,6 +837,7 @@ export const ESTABLISHING_PRODUCERS: Readonly<Record<string, readonly string[]>>
   "workbench.automation.advanced": ["agent.config"],
   "workbench.automation.created": ["agent.config"],
   "workbench.browser.annotated": ["agent.config"],
+  "workbench.browser.captured": ["agent.config"],
   "workbench.browser.closed": ["agent.config"],
   "workbench.browser.control.changed": ["agent.config"],
   "workbench.browser.navigated": ["agent.config"],
@@ -1088,6 +1091,7 @@ export const PROJECTION_REGISTRY: readonly { readonly projection: Projection; re
     "workbench.automation.advanced",
     "workbench.automation.created",
     "workbench.browser.annotated",
+    "workbench.browser.captured",
     "workbench.browser.closed",
     "workbench.browser.control.changed",
     "workbench.browser.navigated",
@@ -2430,6 +2434,13 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
         const reply = await serveNotebooks(request,runtime.store,{ tenant:user.tenant,operator:user.actor.id,scope:"workbench:"+id });
         for (const [k,v] of Object.entries(hardened())) reply.headers.set(k,v);
         return reply;
+      }
+      if (url.pathname === "/capture/read") {
+        const answer = await captureRead(request, {
+          authenticate: (token) => authenticateCaptureToken(governedService, SYSTEM_CALLER, token),
+          read: (owner, key) => readCapture(governedService, SYSTEM_CALLER, owner, key),
+        });
+        return Response.json(answer.body, { status: answer.status, headers: hardened({ "cache-control": "no-store" }) });
       }
       if (url.pathname.startsWith("/cognate.v1.RuntimeService/")) {
         const handler = connectHandlersByPath.get(url.pathname);

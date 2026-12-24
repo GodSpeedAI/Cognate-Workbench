@@ -2131,7 +2131,7 @@ Instance j_browser_session of "CanonicalJourney" {
 
 Instance j_browser_inspect of "CanonicalJourney" {
     actor: "User",
-    capabilities: "browser.inspect, browser.annotate",
+    capabilities: "browser.inspect, browser.annotate, browser.keepCapture",
     evidence_class: "proposed",
     initiating_condition: "The operator wants to point at a specific element of the page the agent is working on and say what should change",
     journey_id: "J-BROWSER-inspect",

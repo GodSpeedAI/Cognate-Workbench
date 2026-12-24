@@ -23,6 +23,7 @@ production hardening.
 - [identity.ts:DurableIdentity], [identity.ts:DurableSession] — ledger record types (`tokenHash` is the SHA-256 of the minted token; the cleartext token exists only in the issue response).
 - [identity.ts:IdentityState] — `{ schema: 1, identities, sessions }`; [identity.ts:emptyIdentityState] constructs it; [identity.ts:isIdentityState] validates the shape and rejects other schema versions.
 - [identity.ts:IdentityError] — error class with `kind: "invalid_input" | "not_found" | "conflict"`.
+- [identity.ts:CAPTURE_TOKEN_PREFIX], [identity.ts:authenticateCaptureToken] — the capture credential (`"wbc1."`): a ledger row with `captureFor`, the Horizon connection it ends with. It is accepted at `POST /capture/read` only; `authenticateSessionToken` refuses it.
 - [identity.ts:sessionTokenHash] — SHA-256 hex digest of a token.
 - [identity.ts:mintSessionToken] — mints `SESSION_TOKEN_PREFIX` + 32 random bytes (base64url).
 - [identity.ts:isSessionTokenFormat] — format gate: prefix plus 32–128 base64url characters.

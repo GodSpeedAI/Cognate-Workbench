@@ -8,11 +8,12 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, wri
 import { join } from "node:path";
 import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
-import { ensureIdentity, issueSession } from "../auth/identity.ts";
+import { ensureIdentity, issueSession, readIdentityOverview, revokeSession, type IssuedSession } from "../auth/identity.ts";
 
 export const CONNECT_HORIZON_MAX_HOURS = 24 * 90;
 export const CONNECT_HORIZON_DEFAULT_HOURS = 24 * 90;
 export const KEY_FILE = "workbench.key";
+const CAPTURE_KEY_FILE = "workbench-capture.key";
 
 export interface ConnectHorizonOptions {
   readonly getService: () => RuntimeService;
@@ -32,6 +33,21 @@ function writePrivate(path: string, content: string): void {
   renameSync(tmp, path);
 }
 
+/** Companion first, then the key. If the key write fails, the previous companion is put back (or the
+ *  new one removed), so the companion always describes the key actually installed. */
+function installKey(path: string, issued: IssuedSession): void {
+  const companionPath = `${path}.json`;
+  const previousCompanion = existsSync(companionPath) ? readFileSync(companionPath, "utf8") : undefined;
+  writePrivate(companionPath, `${JSON.stringify({ sessionId: issued.session.sid, expiresAt: issued.session.expiresAt })}\n`);
+  try {
+    writePrivate(path, `${issued.token}\n`);
+  } catch (error) {
+    if (previousCompanion === undefined) rmSync(companionPath, { force: true });
+    else writePrivate(companionPath, previousCompanion);
+    throw error;
+  }
+}
+
 export function connectHorizonComponent(options: ConnectHorizonOptions): Component {
   const capability = { id: "identity.connectHorizon", version: "1.0.0", semanticRef: options.semanticRef };
   return {
@@ -49,19 +65,17 @@ export function connectHorizonComponent(options: ConnectHorizonOptions): Compone
         }
         const service = options.getService();
         const identity = await ensureIdentity(service, options.systemCaller, { tenant: options.operatorTenant, actorId: options.operatorActorId, label: "horizon" });
-        const issued = await issueSession(service, options.systemCaller, { identityId: identity.id, ttlMs: Math.round(ttlHours * 3_600_000), cause: "horizon" });
+        const ttlMs = Math.round(ttlHours * 3_600_000);
+        const issued = await issueSession(service, options.systemCaller, { identityId: identity.id, ttlMs, cause: "horizon" });
+        // A second, narrower key: it opens one kept capture per request and nothing else.
+        const capture = await issueSession(service, options.systemCaller, { identityId: identity.id, ttlMs, cause: "horizon-capture", captureFor: issued.session.sid });
         mkdirSync(options.secretsDir, { recursive: true });
-        // Companion first, then the key. If the key write fails, the previous companion is put back (or the new one
-        // removed), so the companion always describes the key actually installed.
-        const companionPath = join(options.secretsDir, `${KEY_FILE}.json`);
-        const previousCompanion = existsSync(companionPath) ? readFileSync(companionPath, "utf8") : undefined;
-        writePrivate(companionPath, `${JSON.stringify({ sessionId: issued.session.sid, expiresAt: issued.session.expiresAt })}\n`);
-        try {
-          writePrivate(join(options.secretsDir, KEY_FILE), `${issued.token}\n`);
-        } catch (error) {
-          if (previousCompanion === undefined) rmSync(companionPath, { force: true });
-          else writePrivate(companionPath, previousCompanion);
-          throw error;
+        installKey(join(options.secretsDir, KEY_FILE), issued);
+        installKey(join(options.secretsDir, CAPTURE_KEY_FILE), capture);
+        // One capture key at a time: the earlier ones can no longer be read from the file, so they end here.
+        const { sessions } = await readIdentityOverview(service, options.systemCaller);
+        for (const old of sessions) {
+          if (old.cause === "horizon-capture" && old.status === "active" && old.sid !== capture.session.sid) await revokeSession(service, options.systemCaller, old.sid, "replaced by a new Horizon connection");
         }
         return { sessionId: issued.session.sid, expiresAt: issued.session.expiresAt };
       });

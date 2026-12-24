@@ -11,6 +11,7 @@ import { wsStreamUrl } from "../publicBasePath.ts";
 import { ExternalLinkIcon, XIcon } from "../icons.tsx";
 import type { BrowserRow } from "../../workbench/state.ts";
 import { mapViewportPoint } from "./viewportMath.ts";
+import { KeepParagraph, type SeenParagraph } from "./KeepParagraph.tsx";
 import { annotationMessage } from "../../browser/annotationMessage.ts";
 
 export interface BrowserPanelProps {
@@ -48,6 +49,7 @@ interface InspectCapture {
   readonly navigations: number;
   readonly url?: string;
   readonly evidencePath?: string;
+  readonly paragraph?: SeenParagraph;
 }
 
 const CONTROLLER_HINT: Record<"human" | "agent", string> = {
@@ -366,6 +368,7 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
             onChange={(event) => setNote(event.target.value)}
             onKeyDown={(event) => event.stopPropagation()}
           />
+          <KeepParagraph key={capture.paragraph && "captureId" in capture.paragraph ? capture.paragraph.captureId : "none"} sessionId={activeId} paragraph={capture.paragraph} />
           <footer className="browser-annotate-actions">
             <button type="button" className="term-tab-btn" disabled={note.length === 0} onClick={() => submitAnnotation(true)}>
               Send to conversation

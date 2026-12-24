@@ -12,6 +12,7 @@ import type { Json } from "@godspeedai/cognate-events";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { AGENT_CONFIG } from "../agents/agentConfig.ts";
 import type { BrowserService } from "../browser/service.ts";
+import { CAPTURE_REFUSALS, recordCapture, recordOf } from "../browser/capture.ts";
 import { operatorOnly } from "../workbench/operatorGuard.ts";
 
 export interface BrowserCapabilityOptions {
@@ -55,6 +56,7 @@ export function browserComponent(options: BrowserCapabilityOptions): Component {
       { id: "browser.control", version: "1.0.0", semanticRef: ref("browser.control") },
       { id: "browser.inspect", version: "1.0.0", semanticRef: ref("browser.inspect") },
       { id: "browser.annotate", version: "1.0.0", semanticRef: ref("browser.annotate") },
+      { id: "browser.keepCapture", version: "1.0.0", semanticRef: ref("browser.keepCapture") },
       { id: "browser.close", version: "1.0.0", semanticRef: ref("browser.close") },
     ],
     activate(fiber) {
@@ -160,11 +162,29 @@ export function browserComponent(options: BrowserCapabilityOptions): Component {
             evidencePath = join(options.evidenceDir, `${input.sessionId}-inspect-${Date.now()}.png`);
             await options.service.screenshot(input.sessionId, evidencePath);
           }
-          return { ...capture, ...(evidencePath ? { evidencePath } : {}) };
+          // The whole paragraph as this server read it, with the id to keep it by, or why it cannot be kept.
+          const seen = capture.selection === null ? undefined : await options.service.observeParagraph(input.sessionId, ownerOf(ctx));
+          const paragraph = seen === undefined ? undefined : "refusal" in seen
+            ? { refused: CAPTURE_REFUSALS[seen.refusal] }
+            : { captureId: seen.observation.captureId, text: seen.observation.text };
+          return { ...capture, ...(evidencePath ? { evidencePath } : {}), ...(paragraph ? { paragraph } : {}) };
         }
         // Arm or disarm the page-side inspector.
         if (typeof input.enable !== "boolean") throw new Error("browser.inspect: enable (boolean), capture, or verify is required");
         return options.service.setInspect(input.sessionId, "human", input.enable);
+      });
+
+      // Keep the paragraph observed last. The input names it; text, address and element come from
+      // this server's own observation, which is compared with the page once more. No model is called.
+      fiber.provide({ id: "browser.keepCapture", version: "1.0.0", semanticRef: ref("browser.keepCapture") }, async (rawInput, ctx) => {
+        await operatorOnly(ctx, "browser.keepCapture");
+        const input = (rawInput ?? {}) as { readonly sessionId?: unknown; readonly captureId?: unknown };
+        if (typeof input !== "object" || Object.keys(input).some((key) => key !== "sessionId" && key !== "captureId")) {
+          throw new Error("browser.keepCapture: accepts sessionId and captureId only; the text is what this server observed");
+        }
+        if (typeof input.sessionId !== "string" || typeof input.captureId !== "string") throw new Error("browser.keepCapture: sessionId and captureId are required");
+        const held = await options.service.confirmParagraph(input.sessionId, ownerOf(ctx), input.captureId);
+        return { ...(await recordCapture(service(), options.systemCaller, recordOf(held))) };
       });
 
       fiber.provide({ id: "browser.annotate", version: "1.0.0", semanticRef: ref("browser.annotate") }, async (rawInput, ctx) => {

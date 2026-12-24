@@ -13,7 +13,8 @@
 import { randomUUID } from "node:crypto";
 import type { BrowserProvider, PageState, ViewportSpec } from "./provider.ts";
 import { BrowserProviderError } from "./provider.ts";
-import { INSPECT_DISABLE_EXPRESSION, INSPECT_ENABLE_EXPRESSION, INSPECT_TAKE_EXPRESSION, inspectVerifyExpression } from "./inspectScript.ts";
+import { INSPECT_DISABLE_EXPRESSION, INSPECT_ENABLE_EXPRESSION, INSPECT_PARAGRAPH_EXPRESSION, INSPECT_TAKE_EXPRESSION, inspectVerifyExpression } from "./inspectScript.ts";
+import { CAPTURE_FRESH_MS, CaptureRefusedError, type CaptureRefusal, paragraphRefusal, type ParagraphObservation } from "./capture.ts";
 
 export type Controller = "human" | "agent";
 
@@ -59,6 +60,8 @@ interface BrowserSession {
   navigations: number;
   /** Inspect mode is a human act: only on while the human holds control and asked for it. */
   inspecting: boolean;
+  /** The paragraph this server read at the latest selection. One at a time; gone when the server stops. */
+  observation?: ParagraphObservation;
 }
 
 const MAX_SESSIONS = 8;
@@ -264,6 +267,49 @@ export class BrowserService {
     };
   }
 
+  private async readParagraph(session: BrowserSession): Promise<PageParagraph | null> {
+    return pageParagraph(await this.provider.evaluate(session.name, INSPECT_PARAGRAPH_EXPRESSION));
+  }
+
+  /**
+   * Hold what this server reads of the paragraph the owner just selected. Answers with an id to keep it
+   * by, or with the reason it cannot be kept.
+   */
+  async observeParagraph(sessionId: string, owner: BrowserOwner): Promise<{ readonly observation: ParagraphObservation } | { readonly refusal: CaptureRefusal }> {
+    const session = this.owned(sessionId, owner);
+    delete session.observation;
+    const navigation = session.navigations;
+    const seen = await this.readParagraph(session);
+    if (seen === null) return { refusal: "not_a_paragraph" };
+    const refusal = paragraphRefusal(seen.text) ?? (session.navigations !== navigation ? "navigated" : !seen.same ? "changed" : seen.ageMs > CAPTURE_FRESH_MS ? "expired" : undefined);
+    if (refusal !== undefined) return { refusal };
+    const observation: ParagraphObservation = {
+      captureId: randomUUID(), browserSessionId: session.id, owner: { tenant: owner.tenant, actorId: owner.actorId },
+      navigation, url: seen.url, title: seen.title, element: seen.element, text: seen.text, observedAt: this.now() - seen.ageMs,
+    };
+    session.observation = observation;
+    return { observation };
+  }
+
+  /** The held observation, once more compared with the page: same page, same words, still fresh. */
+  async confirmParagraph(sessionId: string, owner: BrowserOwner, captureId: string): Promise<ParagraphObservation> {
+    const session = this.owned(sessionId, owner);
+    const held = session.observation;
+    if (held === undefined || held.captureId !== captureId) throw new CaptureRefusedError("unknown");
+    const seen = await this.readParagraph(session);
+    if (session.navigations !== held.navigation || seen === null || seen.url !== held.url) throw new CaptureRefusedError("navigated");
+    if (!seen.same || seen.text !== held.text || seen.element !== held.element) throw new CaptureRefusedError("changed");
+    if (this.now() - held.observedAt > CAPTURE_FRESH_MS) throw new CaptureRefusedError("expired");
+    return held;
+  }
+
+  /** A running session of this owner; another owner's looks like one that does not exist. */
+  private owned(sessionId: string, owner: BrowserOwner): BrowserSession {
+    const session = this.require(sessionId);
+    if (session.status !== "running" || session.owner.tenant !== owner.tenant || session.owner.actorId !== owner.actorId) throw new BrowserUnknownError(sessionId);
+    return session;
+  }
+
   /** Re-resolve a capture's selector candidates against the page's current DOM (a read). */
   async verifySelection(sessionId: string, candidates: readonly { readonly kind: string; readonly value: string }[]): Promise<{ resolved: boolean; matched: string | null; tag: string | null }> {
     const session = this.require(sessionId);
@@ -453,6 +499,17 @@ export class BrowserService {
     }
     this.sessions.clear();
   }
+}
+
+interface PageParagraph { readonly text: string; readonly element: string; readonly ageMs: number; readonly url: string; readonly title: string; readonly same: boolean }
+
+/** The page's answer is data from outside: anything of another shape counts as no paragraph. */
+function pageParagraph(value: unknown): PageParagraph | null {
+  const row = value as Partial<PageParagraph> | null;
+  if (row === null || typeof row !== "object") return null;
+  if (typeof row.text !== "string" || typeof row.element !== "string" || typeof row.url !== "string" || typeof row.title !== "string") return null;
+  if (typeof row.ageMs !== "number" || !Number.isFinite(row.ageMs) || row.ageMs < 0 || typeof row.same !== "boolean") return null;
+  return { text: row.text, element: row.element.slice(0, 500), ageMs: row.ageMs, url: row.url.slice(0, 2_000), title: row.title.slice(0, 300), same: row.same };
 }
 
 export type { StreamSocket };

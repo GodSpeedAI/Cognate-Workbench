@@ -10,7 +10,7 @@ export const INSPECT_SCRIPT_SOURCE = `(function () {
   var NAMESPACE = "__cognateInspect";
   var existing = window[NAMESPACE];
   if (existing && existing.teardown) existing.teardown();
-  var state = { enabled: false, selection: null, outline: null, hover: null, handlers: null };
+  var state = { enabled: false, selection: null, paragraph: null, outline: null, hover: null, handlers: null };
 
   function bounded(value, max) {
     var text = String(value == null ? "" : value).trim();
@@ -89,6 +89,9 @@ export const INSPECT_SCRIPT_SOURCE = `(function () {
     };
   }
 
+  // The whole text a paragraph shows as one line of words, or null when there is no paragraph.
+  function paragraphText(el) { return el.textContent.replace(/\\s+/g, " ").trim(); }
+
   function outlineFor(rect, color) {
     var div = document.createElement("div");
     div.setAttribute("data-cognate-inspect", "");
@@ -121,6 +124,8 @@ export const INSPECT_SCRIPT_SOURCE = `(function () {
         removeOutline("hover");
         removeOutline("outline");
         state.selection = contextOf(target);
+        var paragraph = target.closest("p");
+        state.paragraph = paragraph ? { el: paragraph, path: cssPath(paragraph), text: paragraphText(paragraph), at: performance.now() } : null;
         state.outline = outlineFor(target.getBoundingClientRect(), "#f59e0b");
       },
       // preventDefault on mousedown does not stop activation: the button fires on the derived
@@ -158,6 +163,13 @@ export const INSPECT_SCRIPT_SOURCE = `(function () {
       removeOutline("outline");
       state.selection = null;
       return true;
+    },
+    // What was selected, how long ago, and what the same element says now. Kept until the next selection.
+    paragraph: function () {
+      var held = state.paragraph;
+      if (!held) return null;
+      return { text: held.text.slice(0, 1000), element: held.path, ageMs: performance.now() - held.at, url: location.href, title: document.title,
+        same: held.el.isConnected && paragraphText(held.el) === held.text };
     },
     take: function () {
       var selection = state.selection;
@@ -200,6 +212,9 @@ export const INSPECT_DISABLE_EXPRESSION = `window.__cognateInspect ? window.__co
 
 /** Read and clear the current selection (a capture). */
 export const INSPECT_TAKE_EXPRESSION = `(window.__cognateInspect && window.__cognateInspect.take()) || null`;
+
+/** The paragraph selected last, and whether it still reads the same. */
+export const INSPECT_PARAGRAPH_EXPRESSION = `(window.__cognateInspect && window.__cognateInspect.paragraph && window.__cognateInspect.paragraph()) || null`;
 
 /** Re-resolve selector candidates against the page's current DOM. A document without the
  *  inspector (e.g. after a navigation) has nothing to resolve: honestly unresolved. */
