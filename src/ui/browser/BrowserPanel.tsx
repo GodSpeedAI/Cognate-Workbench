@@ -4,6 +4,7 @@
 // server-side while the agent holds control. The address bar navigates through the
 // capability, so every navigation is attributed and recorded. What this panel is NOT: a
 // general iframe. Untrusted page content never enters the Workbench's own document.
+import { selectionReader, type SelectionReader } from "./readSelection.ts";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useCognate, useProjection } from "@godspeedai/cognate-react";
 import { bootToken } from "../bootToken.ts";
@@ -52,6 +53,8 @@ interface InspectCapture {
   readonly paragraph?: SeenParagraph;
 }
 
+const NOTHING_SELECTED = "Nothing was selected there. Click the text again.";
+
 const CONTROLLER_HINT: Record<"human" | "agent", string> = {
   human: "You are driving. The agent can still read the page, but its input is refused.",
   agent: "The agent is driving. Your input on the page is refused until you take control back.",
@@ -74,7 +77,7 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
   const [inspecting, setInspecting] = useState(false);
   const [capture, setCapture] = useState<InspectCapture | undefined>(undefined);
   const [note, setNote] = useState("");
-  const captureTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reader = useRef<SelectionReader | null>(null);
 
   const rows = (workbench ?? [])
     .map((row) => row.value as unknown as BrowserRow)
@@ -172,18 +175,26 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
       .catch((error: Error) => setNotice(error.message));
   }, [activeId, client, inspecting]);
 
-  // While inspecting, a click selects rather than activates — the injected page script stops
-  // the event and records context; a moment later we read the selection back (the click has
-  // traveled the stream by then).
-  const captureAfterClick = useCallback(() => {
+  // While inspecting, a click selects rather than activates: the injected page script stops the event and records context.
+  // It is read back once the click has traveled the stream, however long that takes on this machine.
+  useEffect(() => {
     if (!inspecting || !activeId) return;
-    if (captureTimer.current) clearTimeout(captureTimer.current);
-    captureTimer.current = setTimeout(() => {
-      client.invoke("browser.inspect", { sessionId: activeId, capture: true } as never)
-        .then((result) => setCapture(result as unknown as InspectCapture))
-        .catch((error: Error) => setNotice(error.message));
-    }, 450);
+    const own = selectionReader<InspectCapture>({
+      read: () => client.invoke("browser.inspect", { sessionId: activeId, capture: true } as never) as Promise<unknown> as Promise<InspectCapture>,
+      show: (result) => {
+        setCapture(result);
+        setNotice((now) => (now === NOTHING_SELECTED ? undefined : now));
+      },
+      none: (clicked) => { if (clicked) setNotice(NOTHING_SELECTED); },
+      failed: (error) => setNotice(error.message),
+    });
+    reader.current = own;
+    return () => {
+      own.stop();
+      reader.current = null;
+    };
   }, [activeId, client, inspecting]);
+  const captureAfterClick = useCallback((clicked = false) => reader.current?.gesture(clicked), []);
 
   const submitAnnotation = useCallback((alsoSend: boolean) => {
     if (!activeId || !capture?.selection) return;
@@ -232,7 +243,7 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
       x, y,
       ...(eventType !== "mouseMoved" ? { button: event.button === 2 ? "right" : "left", clickCount: event.type === "pointerdown" || event.type === "pointerup" ? 1 : undefined } : {}),
     }));
-    if (eventType === "mouseReleased") captureAfterClick();
+    if (eventType === "mouseReleased") captureAfterClick(true);
   };
 
   const keyEvent = useCallback((event: React.KeyboardEvent) => {
@@ -378,7 +389,7 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
               <span className="browser-controller browser-controller-agent" title="The page navigated after this capture — reselect or verify the candidates">stale</span>
             ) : null}
             <span className="term-panel-spring" />
-            <button type="button" className="term-tab-btn" aria-label="Dismiss selection" onClick={() => setCapture(undefined)}><XIcon /></button>
+            <button type="button" className="term-tab-btn" aria-label="Dismiss selection" onClick={() => { reader.current?.stop(); setCapture(undefined); }}><XIcon /></button>
           </header>
           <textarea
             className="browser-annotate-note"
