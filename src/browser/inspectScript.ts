@@ -125,6 +125,18 @@ export const INSPECT_SCRIPT_SOURCE = `(function () {
     if (state[which]) { state[which].remove(); state[which] = null; }
   }
 
+  // From paragraph to paragraph, in page order.
+  function walk(by) {
+    var all = Array.prototype.filter.call(document.querySelectorAll("p"), function (p) {
+      return p.getClientRects().length > 0 && (p.innerText || "").trim() !== "" && !p.closest("[data-cognate-inspect]");
+    });
+    if (all.length === 0) return;
+    var at = all.indexOf(state.reached);
+    var next = by > 0 ? Math.min(at + 1, all.length - 1) : at === -1 ? all.length - 1 : Math.max(at - 1, 0);
+    all[next].scrollIntoView({ block: "nearest", behavior: "instant" });
+    select(all[next]);
+  }
+
   function install() {
     if (state.handlers) return;
     var handlers = {
@@ -147,14 +159,7 @@ export const INSPECT_SCRIPT_SOURCE = `(function () {
         if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
         event.preventDefault();
         event.stopPropagation();
-        var all = Array.prototype.filter.call(document.querySelectorAll("p"), function (p) {
-          return p.getClientRects().length > 0 && (p.innerText || "").trim() !== "" && !p.closest("[data-cognate-inspect]");
-        });
-        if (all.length === 0) return;
-        var at = all.indexOf(state.reached);
-        var next = event.key === "ArrowDown" ? Math.min(at + 1, all.length - 1) : at === -1 ? all.length - 1 : Math.max(at - 1, 0);
-        all[next].scrollIntoView({ block: "nearest", behavior: "instant" });
-        select(all[next]);
+        walk(event.key === "ArrowDown" ? 1 : -1);
       },
       // preventDefault on mousedown does not stop activation: the button fires on the derived
       // click event. Kill that too (same capture-phase guard), or selecting a link or button
@@ -201,6 +206,15 @@ export const INSPECT_SCRIPT_SOURCE = `(function () {
       return { id: held.id, text: held.text.slice(0, 1000), element: held.path, ageMs: performance.now() - held.at, url: location.href,
         same: !held.changed && held.el.isConnected && paragraphText(held.el) === held.text };
     },
+    // The person's own steps, in order: what stands at a place, or the paragraph after or before. No event reaches the page.
+    act: function (steps) {
+      for (var i = 0; i < steps.length; i++) {
+        state.selection = null; // the answer is about the last step
+        if (steps[i].by) { walk(steps[i].by); continue; }
+        var target = document.elementFromPoint(steps[i].x, steps[i].y);
+        if (target && !target.closest("[data-cognate-inspect]")) select(target);
+      }
+    },
     take: function () {
       var selection = state.selection;
       state.selection = null;
@@ -239,6 +253,17 @@ export const INSPECT_ENABLE_EXPRESSION = `(() => { ${INSPECT_SCRIPT_SOURCE}; ret
 
 /** Disable inspect mode; the script itself stays installed (idempotent, inert). */
 export const INSPECT_DISABLE_EXPRESSION = `window.__cognateInspect ? window.__cognateInspect.disable() : false`;
+
+/** One step of the person in inspect mode: a place in the page, or one paragraph on or back. */
+export const STEPS_AT_ONCE = 50;
+export type InspectStep = { readonly x: number; readonly y: number } | { readonly by: 1 | -1 };
+
+/**
+ * Select and read in one go, by asking the inspector in the page. Null: this document has none, whatever was thought about it,
+ * and so nothing was done to it.
+ */
+export const inspectStepsExpression = (steps: readonly InspectStep[]): string =>
+  `(window.__cognateInspect && window.__cognateInspect.enabled && (window.__cognateInspect.act(${JSON.stringify(steps)}), { selection: window.__cognateInspect.take(), paragraph: window.__cognateInspect.paragraph() })) || null`;
 
 /** Read and clear the current selection (a capture). */
 /** Both in one read: the element and the paragraph always belong to the same click. */

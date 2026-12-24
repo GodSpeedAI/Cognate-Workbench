@@ -13,7 +13,7 @@
 import { randomUUID } from "node:crypto";
 import type { BrowserProvider, PageState, ViewportSpec } from "./provider.ts";
 import { BrowserProviderError } from "./provider.ts";
-import { INSPECT_DISABLE_EXPRESSION, INSPECT_ENABLE_EXPRESSION, INSPECT_PARAGRAPH_EXPRESSION, INSPECT_TAKE_EXPRESSION, inspectVerifyExpression } from "./inspectScript.ts";
+import { INSPECT_DISABLE_EXPRESSION, INSPECT_ENABLE_EXPRESSION, INSPECT_PARAGRAPH_EXPRESSION, INSPECT_TAKE_EXPRESSION, inspectStepsExpression, inspectVerifyExpression, type InspectStep } from "./inspectScript.ts";
 import { CAPTURE_FRESH_MS, CaptureRefusedError, type CaptureRefusal, paragraphRefusal, type ParagraphObservation } from "./capture.ts";
 
 export type Controller = "human" | "agent";
@@ -33,6 +33,8 @@ export interface BrowserSessionView {
   readonly workspaceId?: string;
   readonly createdAt: number;
   readonly attachedClients: number;
+  /** Whether a click selects now. The panel shows this, and keeps no answer of its own. */
+  readonly inspecting: boolean;
 }
 
 interface StreamSocket {
@@ -113,6 +115,7 @@ export class BrowserService {
       ...(session.workspaceId ? { workspaceId: session.workspaceId } : {}),
       createdAt: session.createdAt,
       attachedClients: session.clients.size,
+      inspecting: session.inspecting,
     };
   }
 
@@ -173,7 +176,7 @@ export class BrowserService {
     }
     session.page = await this.provider.navigate(session.name, url);
     session.navigations += 1;
-    session.inspecting = false; // a navigation ends the inspect gesture; re-arm deliberately
+    this.endInspect(session); // a navigation ends the inspect gesture; re-arm deliberately
     this.broadcastState(session);
     return this.view(session);
   }
@@ -221,13 +224,18 @@ export class BrowserService {
     if (session.controller !== controller) {
       session.controller = controller;
       // Inspect mode is a human act; an agent takeover ends it.
-      if (controller === "agent" && session.inspecting) {
-        session.inspecting = false;
-        void this.provider.evaluate(session.name, INSPECT_DISABLE_EXPRESSION).catch(() => { /* the page may be mid-navigation */ });
-      }
+      if (controller === "agent") this.endInspect(session);
       this.broadcast(session, { type: "control", controller, actorId });
+      this.broadcastState(session);
     }
     return this.view(session);
+  }
+
+  /** Ends inspecting without the person asking. The page is told too: an inspector left on would swallow ordinary clicks. */
+  private endInspect(session: BrowserSession): void {
+    if (!session.inspecting) return;
+    session.inspecting = false;
+    void this.provider.evaluate(session.name, INSPECT_DISABLE_EXPRESSION).catch(() => { /* the page may be mid-navigation */ });
   }
 
   /** J-BROWSER-inspect: arm or disarm page-side inspect mode. A human act under human control. */
@@ -237,6 +245,7 @@ export class BrowserService {
     this.assertController(session, controller);
     await this.provider.evaluate(session.name, enabled ? INSPECT_ENABLE_EXPRESSION : INSPECT_DISABLE_EXPRESSION);
     session.inspecting = enabled;
+    this.broadcastState(session);
     return this.view(session);
   }
 
@@ -245,10 +254,10 @@ export class BrowserService {
   }
 
   /**
-   * Read and clear the current selection. Returns it with the session's staleness token: the
+   * Take the person's steps, if any, then read and clear the selection. Returns it with the session's staleness token: the
    * annotation stores `navigations`, and any later navigation (counted above) marks it stale.
    */
-  async captureSelection(sessionId: string, owner: BrowserOwner): Promise<{
+  async captureSelection(sessionId: string, owner: BrowserOwner, steps?: readonly InspectStep[]): Promise<{
     paragraph: ObservedParagraph;
     selection: Record<string, unknown> | null;
     navigations: number;
@@ -259,7 +268,13 @@ export class BrowserService {
     const session = this.owned(sessionId, owner);
     const navigation = session.navigations;
     const asked = this.now();
-    const taken = (await this.provider.evaluate(session.name, INSPECT_TAKE_EXPRESSION)) as { readonly selection?: unknown; readonly paragraph?: unknown } | null;
+    if (steps !== undefined) this.assertController(session, "human");
+    const taken = (await this.provider.evaluate(session.name, steps === undefined ? INSPECT_TAKE_EXPRESSION : inspectStepsExpression(steps))) as { readonly selection?: unknown; readonly paragraph?: unknown } | null;
+    // Another document, which has no inspector: a reload, say, that no address told of.
+    if (steps !== undefined && taken === null && session.inspecting) {
+      session.inspecting = false;
+      this.broadcastState(session);
+    }
     // Nothing new was selected: what the person still has in front of them stays the one that can be kept.
     if (taken?.selection != null || navigation !== session.navigations) delete session.observation;
     const paragraph = await this.observe(session, owner, taken?.paragraph, asked, navigation);
@@ -459,7 +474,8 @@ export class BrowserService {
               // The page navigated itself (a link, a redirect): the staleness token moves too.
               session.navigations += 1;
               session.page = { ...(session.page ?? { url: message.url, title: "" }), url: message.url };
-              session.inspecting = false;
+              this.endInspect(session);
+              this.broadcastState(session);
             }
             this.broadcast(session, message);
           }

@@ -302,6 +302,56 @@ describe("J-BROWSER-inspect", () => {
     });
   }, 120_000);
 
+  test("a step in inspect mode selects and reads in one go, and touches no page without the inspector", async () => {
+    await withTempHome(async (home) => {
+      const { app, client } = await bootApp(home);
+      let reload = false;
+      const again = "<script>setInterval(async () => { if (await (await fetch('/reload')).text() === 'yes') location.reload(); }, 100)</script>";
+      const fixtureServer = Bun.serve({
+        port: 0,
+        fetch: (request) => {
+          if (new URL(request.url).pathname !== "/reload") return new Response(FIXTURE("Journey") + again, { headers: { "content-type": "text/html" } });
+          const answer = reload ? "yes" : "no";
+          reload = false;
+          return new Response(answer);
+        },
+      });
+      try {
+        await seedWorkspaceOnly(client, home);
+        const page = pageOf(fixtureServer.port!, "Journey");
+        const { sessionId } = (await inv(client, "browser.open", { url: page })) as unknown as BrowserSessionView;
+        type Answer = { readonly inspecting: boolean; readonly selection: { readonly tag: string } | null };
+        const step = async (steps: unknown = [{ x: 79, y: 57 }]): Promise<Answer> => (await inv(client, "browser.inspect", { sessionId, capture: { steps } })) as unknown as Answer;
+        const arm = async (): Promise<boolean> => ((await inv(client, "browser.inspect", { sessionId, enable: true })) as unknown as BrowserSessionView).inspecting;
+        const nothing = { inspecting: false, selection: null };
+
+        expect(await step()).toMatchObject(nothing); // never turned on
+        expect(await arm()).toBe(true);
+        expect(await step()).toMatchObject({ inspecting: true, selection: { tag: "button" } });
+        await inv(client, "browser.navigate", { sessionId, url: `${page}?next` });
+        expect(await step()).toMatchObject(nothing);
+        expect(await arm()).toBe(true);
+        // The page reloads itself: the same address, another document, and nothing tells the server.
+        expect(await step()).toMatchObject({ inspecting: true, selection: { tag: "button" } });
+        reload = true;
+        for (let i = 0; i < 100 && reload; i += 1) await Bun.sleep(50);
+        expect(reload).toBe(false);
+        await Bun.sleep(700);
+        expect(await step()).toMatchObject(nothing);
+        expect(await arm()).toBe(true);
+        await inv(client, "browser.control", { sessionId, controller: "agent" });
+        await expect(step()).rejects.toThrow("control");
+        await inv(client, "browser.control", { sessionId, controller: "human" });
+        expect(await step()).toMatchObject(nothing); // the agent had it meanwhile
+        for (const wrong of [[], [{}], [{ x: "1", y: 2 }], [{ by: 2 }], Array.from({ length: 51 }, () => ({ by: 1 }))]) await expect(step(wrong)).rejects.toThrow("steps");
+        expect(String(await inv(client, "browser.snapshot", { sessionId }))).not.toContain("Activated");
+      } finally {
+        void fixtureServer.stop(true);
+        await app.stop();
+      }
+    });
+  }, 60_000);
+
   test("inspect mode is refused while the agent holds control", async () => {
     await withTempHome(async (home) => {
       const { app, client } = await bootApp(home);
