@@ -32,6 +32,7 @@ interface BrowserSessionView {
   readonly controller: "human" | "agent";
   readonly status: "running" | "closed";
   readonly workspaceId?: string;
+  readonly inspecting: boolean;
 }
 
 /** One captured element, as the injected inspector reports it. All fields are page data. */
@@ -75,6 +76,9 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
   // J-BROWSER-inspect: the human's selection gesture. Inspecting is a session flag server-side;
   // the card holds the latest capture until submitted or dismissed.
   const [inspecting, setInspecting] = useState(false);
+  // From pressing Inspect until the server's answer: what the person does to the page waits here. Sent at once it could follow
+  // a link, or select something that nobody reads.
+  const arming = useRef<(() => void)[] | null>(null);
   const [capture, setCapture] = useState<InspectCapture | undefined>(undefined);
   const [note, setNote] = useState("");
   const reader = useRef<SelectionReader | null>(null);
@@ -135,6 +139,8 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
       const message = JSON.parse(event.data) as { type: string; session?: BrowserSessionView; controller?: string; message?: string; url?: string; text?: string; level?: string };
       if (message.type === "state" && message.session) {
         setAddress(message.session.url ?? "");
+        // Another page ends inspecting. The server says so; a panel that went on saying "Inspecting…" would let clicks through.
+        if (arming.current === null) setInspecting(message.session.inspecting);
         if (message.session.status !== "running") markClosed();
       } else if (message.type === "url" && typeof message.url === "string") {
         // The daemon reports full-document navigations; keep the address bar honest.
@@ -154,6 +160,7 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
     }
     wsRef.current = ws;
     return () => {
+      arming.current = null; // what waited was meant for this session's page
       ws.close();
       wsRef.current = null;
       setStreamLive(false);
@@ -165,14 +172,25 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
   const controller = active?.controller ?? "human";
 
   const toggleInspect = useCallback(() => {
-    if (!activeId) return;
+    if (!activeId || arming.current !== null) return;
     const next = !inspecting;
+    const waiting: (() => void)[] = [];
+    if (next) arming.current = waiting;
     client.invoke("browser.inspect", { sessionId: activeId, enable: next } as never)
-      .then(() => {
-        setInspecting(next);
+      .then((view) => {
+        const on = (view as unknown as BrowserSessionView).inspecting;
+        if (next && arming.current !== waiting) return; // another session is shown by now
+        if (next && !on) {
+          arming.current = null;
+          setNotice("The page changed while Inspect was turned on. Press Inspect again.");
+        }
+        setInspecting(on);
         if (!next) setCapture(undefined);
       })
-      .catch((error: Error) => setNotice(error.message));
+      .catch((error: Error) => {
+        if (arming.current === waiting) arming.current = null;
+        setNotice(error.message);
+      });
   }, [activeId, client, inspecting]);
 
   // While inspecting, a click selects rather than activates: the injected page script stops the event and records context.
@@ -189,12 +207,19 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
       failed: (error) => setNotice(error.message),
     });
     reader.current = own;
+    const waited = arming.current ?? [];
+    arming.current = null;
+    for (const one of waited) one();
     return () => {
       own.stop();
       reader.current = null;
     };
   }, [activeId, client, inspecting]);
   const captureAfterClick = useCallback((clicked = false) => reader.current?.gesture(clicked), []);
+  const toPage = useCallback((act: () => void): void => {
+    if (arming.current === null) act();
+    else arming.current.push(act);
+  }, []);
 
   const submitAnnotation = useCallback((alsoSend: boolean) => {
     if (!activeId || !capture?.selection) return;
@@ -237,13 +262,16 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
     const x = point.x;
     const y = point.y;
     const eventType = event.type === "pointerdown" ? "mousePressed" : event.type === "pointerup" ? "mouseReleased" : "mouseMoved";
-    ws.send(JSON.stringify({
+    const words = JSON.stringify({
       type: "input_mouse",
       eventType,
       x, y,
       ...(eventType !== "mouseMoved" ? { button: event.button === 2 ? "right" : "left", clickCount: event.type === "pointerdown" || event.type === "pointerup" ? 1 : undefined } : {}),
-    }));
-    if (eventType === "mouseReleased") captureAfterClick(true);
+    });
+    toPage(() => {
+      ws.send(words);
+      if (eventType === "mouseReleased") captureAfterClick(true);
+    });
   };
 
   const keyEvent = useCallback((event: React.KeyboardEvent) => {
@@ -256,7 +284,7 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
     const ws = wsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
     // While inspecting, the arrow keys select a paragraph, Enter goes to what can be done with it, and Tab leaves the page.
-    if (inspecting) {
+    if (inspecting || arming.current !== null) {
       if (event.key === "Enter") {
         const panel = event.currentTarget.closest(".browser-panel");
         (panel?.querySelector<HTMLElement>(".browser-keep button") ?? panel?.querySelector<HTMLElement>(".browser-annotate textarea, .browser-annotate input"))?.focus();
@@ -264,10 +292,13 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
         return;
       }
       if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-      ws.send(JSON.stringify({ type: "input_keyboard", eventType: "rawKeyDown", key: event.key }));
-      ws.send(JSON.stringify({ type: "input_keyboard", eventType: "keyUp", key: event.key }));
+      const { key: arrow } = event;
       event.preventDefault();
-      captureAfterClick();
+      toPage(() => {
+        ws.send(JSON.stringify({ type: "input_keyboard", eventType: "rawKeyDown", key: arrow }));
+        ws.send(JSON.stringify({ type: "input_keyboard", eventType: "keyUp", key: arrow }));
+        captureAfterClick();
+      });
       return;
     }
     // Typed characters and control keys: text arrives via keyDown's text field, as CDP expects.
@@ -280,7 +311,7 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
       ws.send(JSON.stringify({ type: "input_keyboard", eventType: event.type === "keydown" ? "rawKeyDown" : "keyUp", key: code, ...(key === "Enter" ? { text: "\r" } : {}) }));
     }
     event.preventDefault();
-  }, [captureAfterClick, inspecting]);
+  }, [captureAfterClick, inspecting, toPage]);
 
   const navigate = useCallback(async (rawUrl: string) => {
     if (!activeId) return;

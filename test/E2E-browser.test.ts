@@ -5,7 +5,7 @@
 import { describe, expect, test } from "bun:test";
 import { bootApp, inv, seedWorkspaceOnly, waitUntil, wbRows, withTempHome } from "./wb-helpers.ts";
 import type { BrowserRow } from "../src/workbench/state.ts";
-import type { Page } from "playwright-core";
+import type { Page, Route } from "playwright-core";
 
 const FIXTURE = `<!doctype html><html><head><title>Panel Fixture</title></head><body style="margin:0">
 <h1 id="title" style="margin:40vh 0 0 40px">Panel</h1>
@@ -167,9 +167,6 @@ describe("E2E browser dock", () => {
           if (snap.includes(`button "Press"`)) break;
           await Bun.sleep(250);
         }
-        await browser.page.getByRole("button", { name: "Inspect", exact: true }).click();
-        await browser.page.getByText("Click an element in the page to select it").waitFor({ state: "visible", timeout: 10_000 });
-
         // Click the fixture button through the canvas (letterbox-corrected position of the
         // absolute button at (40,20)); in inspect mode this selects instead of activating.
         const box = await canvas.boundingBox();
@@ -180,7 +177,15 @@ describe("E2E browser dock", () => {
         const scale = Math.min(box!.width / bitmap!.w, box!.height / bitmap!.h);
         const offsetX = (box!.width - bitmap!.w * scale) / 2;
         const offsetY = (box!.height - bitmap!.h * scale) / 2;
+        // The click comes before the server has turned inspecting on: it waits, selects, and activates nothing.
+        const slowly = async (route: Route): Promise<void> => {
+          if ((route.request().postData() ?? "").includes('"enable":true')) await Bun.sleep(1_000);
+          await route.continue();
+        };
+        await browser.page.route("**/*", slowly);
+        await browser.page.getByRole("button", { name: "Inspect", exact: true }).click();
         await canvas.click({ position: { x: Math.round(offsetX + 79 * scale), y: Math.round(offsetY + 37 * scale) } });
+        expect(await browser.page.getByText("Click an element in the page to select it").count()).toBe(0);
         await browser.page.locator(".browser-annotate").waitFor({ state: "visible", timeout: 12_000 });
         const headText = await browser.page.locator(".browser-annotate-head").innerText();
         expect(headText).toContain("button");
@@ -219,6 +224,11 @@ describe("E2E browser dock", () => {
         await reference.waitFor({ state: "visible", timeout: 12_000 });
         const digest = new Bun.CryptoHasher("sha256").update("Second paragraph.").digest("hex");
         expect(await reference.inputValue()).toMatch(new RegExp(`^workbench-capture:.*/${digest}$`));
+
+        // Another page ends inspecting, and the panel says so.
+        await address.fill(`127.0.0.1:${fixtureServer.port}/?next`);
+        await address.press("Enter");
+        await browser.page.getByRole("button", { name: "Inspect", exact: true }).waitFor({ state: "visible", timeout: 12_000 });
       } finally {
         void fixtureServer.stop(true);
         await browser.close();

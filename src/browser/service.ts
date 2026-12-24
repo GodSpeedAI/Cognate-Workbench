@@ -33,6 +33,8 @@ export interface BrowserSessionView {
   readonly workspaceId?: string;
   readonly createdAt: number;
   readonly attachedClients: number;
+  /** Whether a click selects now. The panel shows this, and keeps no answer of its own. */
+  readonly inspecting: boolean;
 }
 
 interface StreamSocket {
@@ -113,6 +115,7 @@ export class BrowserService {
       ...(session.workspaceId ? { workspaceId: session.workspaceId } : {}),
       createdAt: session.createdAt,
       attachedClients: session.clients.size,
+      inspecting: session.inspecting,
     };
   }
 
@@ -235,8 +238,11 @@ export class BrowserService {
     const session = this.require(sessionId);
     if (session.status !== "running") throw new BrowserUnknownError(sessionId);
     this.assertController(session, controller);
+    const navigation = session.navigations;
     await this.provider.evaluate(session.name, enabled ? INSPECT_ENABLE_EXPRESSION : INSPECT_DISABLE_EXPRESSION);
-    session.inspecting = enabled;
+    // Another page came meanwhile: it was the one before it that was made ready.
+    session.inspecting = enabled && navigation === session.navigations;
+    this.broadcastState(session);
     return this.view(session);
   }
 
@@ -460,6 +466,7 @@ export class BrowserService {
               session.navigations += 1;
               session.page = { ...(session.page ?? { url: message.url, title: "" }), url: message.url };
               session.inspecting = false;
+              this.broadcastState(session);
             }
             this.broadcast(session, message);
           }
