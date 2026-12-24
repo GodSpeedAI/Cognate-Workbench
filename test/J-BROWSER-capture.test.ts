@@ -13,14 +13,14 @@ import { captureDigest, captureRecordFrom, paragraphRefusal, recordOf, CAPTURE_F
 import type { BrowserProvider } from "../src/browser/provider.ts";
 
 const me = { tenant: "local", actorId: "operator" };
-type Page = { text: string; element: string; ageMs: number; same: boolean } | null;
+type Page = { text: string; element: string; ageMs: number; url: string; same: boolean } | null;
 
 async function session(page: { now: Page }, clock: { now: number; delay?: number } = { now: 1_000_000 }) {
   const provider = {
     id: "scripted",
     open: async () => ({ url: "http://page.test/", title: "Page" }),
     navigate: async (_: string, url: string) => ({ url, title: "Next" }),
-    evaluate: async () => { clock.now += clock.delay ?? 0; return page.now; },
+    evaluate: async (_: string, expression: string) => { clock.now += clock.delay ?? 0; return expression.includes("take()") ? { selection: {}, paragraph: page.now } : page.now; },
     state: async () => ({ url: "http://page.test/", title: "Page" }),
     close: async () => undefined,
   } as unknown as BrowserProvider;
@@ -28,7 +28,7 @@ async function session(page: { now: Page }, clock: { now: number; delay?: number
   const { sessionId } = await service.open({ owner: me, url: "http://page.test/" } as never);
   return { service, sessionId, clock };
 }
-const paragraph = (text: string): NonNullable<Page> => ({ text, element: "p:nth-of-type(1)", ageMs: 0, same: true });
+const paragraph = (text: string): NonNullable<Page> => ({ text, element: "p:nth-of-type(1)", ageMs: 0, url: "http://page.test/", same: true });
 
 describe("observing a paragraph", () => {
   test("1 and 200 code points are kept as they are, 0 and 201 never", () => {
@@ -43,7 +43,7 @@ describe("observing a paragraph", () => {
     const { service, sessionId, clock } = await session(page);
     const see = async () => {
       page.now = paragraph("The exact words.");
-      const seen = await service.observeParagraph(sessionId, me);
+      const seen = (await service.captureSelection(sessionId, me)).paragraph;
       if (!("observation" in seen)) throw new Error(seen.refusal);
       return seen.observation;
     };
@@ -80,12 +80,15 @@ describe("observing a paragraph", () => {
   test("a selection already 5 minutes old, one without a paragraph and a stranger's session are refused", async () => {
     const page = { now: { ...paragraph("Old."), ageMs: CAPTURE_FRESH_MS + 1 } as Page };
     const { service, sessionId } = await session(page);
-    expect(await service.observeParagraph(sessionId, me)).toEqual({ refusal: "expired" });
+    expect((await service.captureSelection(sessionId, me)).paragraph).toEqual({ refusal: "expired" });
+    // The words are from another address than the one the browser is at now.
+    page.now = { ...paragraph("Moved."), url: "http://page.test/#other" };
+    expect((await service.captureSelection(sessionId, me)).paragraph).toEqual({ refusal: "navigated" });
     page.now = null;
-    expect(await service.observeParagraph(sessionId, me)).toEqual({ refusal: "not_a_paragraph" });
+    expect((await service.captureSelection(sessionId, me)).paragraph).toEqual({ refusal: "not_a_paragraph" });
     page.now = paragraph("Mine.");
-    await expect(service.observeParagraph(sessionId, { ...me, actorId: "someone" })).rejects.toThrow();
-    await expect(service.observeParagraph(sessionId, { ...me, tenant: "elsewhere" })).rejects.toThrow();
+    await expect(service.captureSelection(sessionId, { ...me, actorId: "someone" })).rejects.toThrow();
+    await expect(service.captureSelection(sessionId, { ...me, tenant: "elsewhere" })).rejects.toThrow();
   });
 
   test("a record without an owner, or whose words do not match its digest, is no capture", () => {

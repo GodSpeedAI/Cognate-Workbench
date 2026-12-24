@@ -179,7 +179,7 @@ export const INSPECT_SCRIPT_SOURCE = `(function () {
     paragraph: function () {
       var held = state.paragraph;
       if (!held) return null;
-      return { text: held.text.slice(0, 1000), element: held.path, ageMs: performance.now() - held.at,
+      return { text: held.text.slice(0, 1000), element: held.path, ageMs: performance.now() - held.at, url: location.href,
         same: !held.changed && held.el.isConnected && paragraphText(held.el) === held.text };
     },
     take: function () {
@@ -222,7 +222,8 @@ export const INSPECT_ENABLE_EXPRESSION = `(() => { ${INSPECT_SCRIPT_SOURCE}; ret
 export const INSPECT_DISABLE_EXPRESSION = `window.__cognateInspect ? window.__cognateInspect.disable() : false`;
 
 /** Read and clear the current selection (a capture). */
-export const INSPECT_TAKE_EXPRESSION = `(window.__cognateInspect && window.__cognateInspect.take()) || null`;
+/** Both in one read: the element and the paragraph always belong to the same click. */
+export const INSPECT_TAKE_EXPRESSION = `(window.__cognateInspect && { selection: window.__cognateInspect.take(), paragraph: window.__cognateInspect.paragraph() }) || null`;
 
 /** The paragraph selected last, and whether it still reads the same. */
 export const INSPECT_PARAGRAPH_EXPRESSION = `(window.__cognateInspect && window.__cognateInspect.paragraph && window.__cognateInspect.paragraph()) || null`;

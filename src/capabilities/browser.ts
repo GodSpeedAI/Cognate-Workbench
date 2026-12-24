@@ -155,7 +155,7 @@ export function browserComponent(options: BrowserCapabilityOptions): Component {
         // Capture the current selection, with evidence. Available while inspecting; also answers
         // honestly (selection null) when the click landed on nothing selectable.
         if (input.capture !== undefined) {
-          const capture = await options.service.captureSelection(input.sessionId);
+          const { paragraph: seen, ...capture } = await options.service.captureSelection(input.sessionId, ownerOf(ctx));
           let evidencePath: string | undefined;
           if (capture.selection !== null) {
             await mkdir(options.evidenceDir, { recursive: true });
@@ -163,8 +163,7 @@ export function browserComponent(options: BrowserCapabilityOptions): Component {
             await options.service.screenshot(input.sessionId, evidencePath);
           }
           // The whole paragraph as this server read it, with the id to keep it by, or why it cannot be kept.
-          const seen = capture.selection === null ? undefined : await options.service.observeParagraph(input.sessionId, ownerOf(ctx));
-          const paragraph = seen === undefined ? undefined : "refusal" in seen
+          const paragraph = capture.selection === null ? undefined : "refusal" in seen
             ? { refused: CAPTURE_REFUSALS[seen.refusal] }
             : { captureId: seen.observation.captureId, text: seen.observation.text };
           return { ...capture, ...(evidencePath ? { evidencePath } : {}), ...(paragraph ? { paragraph } : {}) };

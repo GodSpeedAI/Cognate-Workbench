@@ -73,8 +73,14 @@ export function connectHorizonComponent(options: ConnectHorizonOptions): Compone
           // A second, narrower key: it opens one kept capture per request and nothing else.
           const capture = await issueSession(service, options.systemCaller, { identityId: identity.id, ttlMs, cause: "horizon-capture", captureFor: issued.session.sid });
           mkdirSync(options.secretsDir, { recursive: true });
-          installKey(join(options.secretsDir, KEY_FILE), issued);
-          installKey(join(options.secretsDir, CAPTURE_KEY_FILE), capture);
+          // Both keys or neither: when a file cannot be written, the new keys end, so what is left opens nothing new.
+          try {
+            installKey(join(options.secretsDir, CAPTURE_KEY_FILE), capture);
+            installKey(join(options.secretsDir, KEY_FILE), issued);
+          } catch (error) {
+            for (const { session } of [capture, issued]) await revokeSession(service, options.systemCaller, session.sid, "the key file could not be written");
+            throw error;
+          }
           // One capture key at a time: the earlier ones can no longer be read from the file, so they end here.
           const { sessions } = await readIdentityOverview(service, options.systemCaller);
           for (const old of sessions) {

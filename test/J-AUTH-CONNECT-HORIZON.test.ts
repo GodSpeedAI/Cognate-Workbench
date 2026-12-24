@@ -79,3 +79,15 @@ test("connect-horizon never returns the token to the browser", async () => {
     await expect(forged.invoke("identity.connectHorizon", {})).rejects.toThrow();
   });
 }, 60_000);
+
+test("connect-horizon that cannot write a key file leaves no new key working", async () => {
+  await withApp(async (app, root, client) => {
+    const operator = client(app.operatorSessionToken);
+    // A folder where the file should go: the last of the two writes fails.
+    await mkdir(join(root, "secrets", "workbench.key"), { recursive: true });
+    await expect(operator.invoke("identity.connectHorizon", {})).rejects.toThrow();
+    const key = (await readFile(join(root, "secrets", "workbench-capture.key"), "utf8")).trim();
+    const answer = await fetch(new URL("/capture/read", app.url), { method: "POST", headers: { authorization: `Bearer ${key}` }, body: "{}" });
+    expect(answer.status).toBe(401);
+  });
+}, 60_000);
