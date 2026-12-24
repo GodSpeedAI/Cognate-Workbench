@@ -164,3 +164,6 @@ src-tauri/tauri.conf.override.json
 
 # Packaged distribution artifacts (scripts/package.ts output; built locally and in CI, never committed)
 dist-package/
+
+# The keys a development checkout writes for Horizon (Connect Horizon)
+/secrets/

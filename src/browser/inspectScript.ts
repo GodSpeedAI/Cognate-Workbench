@@ -10,7 +10,7 @@ export const INSPECT_SCRIPT_SOURCE = `(function () {
   var NAMESPACE = "__cognateInspect";
   var existing = window[NAMESPACE];
   if (existing && existing.teardown) existing.teardown();
-  var state = { enabled: false, selection: null, outline: null, hover: null, handlers: null };
+  var state = { enabled: false, selection: null, paragraph: null, outline: null, hover: null, handlers: null };
 
   function bounded(value, max) {
     var text = String(value == null ? "" : value).trim();
@@ -89,6 +89,28 @@ export const INSPECT_SCRIPT_SOURCE = `(function () {
     };
   }
 
+  // The words a paragraph shows, on one line: a line break parts two words, and hidden text is not shown.
+  function paragraphText(el) { return el.innerText.replace(/\\s+/g, " ").trim(); }
+
+  function select(target) {
+    removeOutline("hover");
+    removeOutline("outline");
+    state.selection = contextOf(target);
+    state.reached = target.closest("p");
+    hold(state.reached);
+    state.outline = outlineFor(target.getBoundingClientRect(), "#f59e0b");
+  }
+  // One change is enough: a paragraph that was rewritten and put back is not the one that was selected.
+  function hold(el) {
+    if (state.paragraph) state.paragraph.watch.disconnect();
+    state.paragraph = null;
+    if (!el) return;
+    var held = { id: crypto.getRandomValues(new Uint32Array(4)).join("-"), el: el, path: cssPath(el), text: paragraphText(el), at: performance.now(), changed: false, watch: null };
+    held.watch = new MutationObserver(function () { if (paragraphText(el) !== held.text) held.changed = true; });
+    held.watch.observe(el, { childList: true, characterData: true, subtree: true });
+    state.paragraph = held;
+  }
+
   function outlineFor(rect, color) {
     var div = document.createElement("div");
     div.setAttribute("data-cognate-inspect", "");
@@ -118,10 +140,21 @@ export const INSPECT_SCRIPT_SOURCE = `(function () {
         if (!(target instanceof Element) || target.closest("[data-cognate-inspect]")) return;
         event.preventDefault();
         event.stopPropagation();
-        removeOutline("hover");
-        removeOutline("outline");
-        state.selection = contextOf(target);
-        state.outline = outlineFor(target.getBoundingClientRect(), "#f59e0b");
+        select(target);
+      },
+      // Without a pointer: the arrow keys go from paragraph to paragraph, in page order.
+      key: function (event) {
+        if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+        event.preventDefault();
+        event.stopPropagation();
+        var all = Array.prototype.filter.call(document.querySelectorAll("p"), function (p) {
+          return p.getClientRects().length > 0 && (p.innerText || "").trim() !== "" && !p.closest("[data-cognate-inspect]");
+        });
+        if (all.length === 0) return;
+        var at = all.indexOf(state.reached);
+        var next = event.key === "ArrowDown" ? Math.min(at + 1, all.length - 1) : at === -1 ? all.length - 1 : Math.max(at - 1, 0);
+        all[next].scrollIntoView({ block: "nearest", behavior: "instant" });
+        select(all[next]);
       },
       // preventDefault on mousedown does not stop activation: the button fires on the derived
       // click event. Kill that too (same capture-phase guard), or selecting a link or button
@@ -137,6 +170,7 @@ export const INSPECT_SCRIPT_SOURCE = `(function () {
     document.addEventListener("mouseout", handlers.leave, true);
     document.addEventListener("mousedown", handlers.down, true);
     document.addEventListener("click", handlers.click, true);
+    document.addEventListener("keydown", handlers.key, true);
     state.handlers = handlers;
   }
 
@@ -152,12 +186,20 @@ export const INSPECT_SCRIPT_SOURCE = `(function () {
         document.removeEventListener("mouseout", state.handlers.leave, true);
         document.removeEventListener("mousedown", state.handlers.down, true);
         document.removeEventListener("click", state.handlers.click, true);
+        document.removeEventListener("keydown", state.handlers.key, true);
         state.handlers = null;
       }
       removeOutline("hover");
       removeOutline("outline");
       state.selection = null;
       return true;
+    },
+    // What was selected, how long ago, and what the same element says now. Kept until the next selection.
+    paragraph: function () {
+      var held = state.paragraph;
+      if (!held) return null;
+      return { id: held.id, text: held.text.slice(0, 1000), element: held.path, ageMs: performance.now() - held.at, url: location.href,
+        same: !held.changed && held.el.isConnected && paragraphText(held.el) === held.text };
     },
     take: function () {
       var selection = state.selection;
@@ -199,7 +241,11 @@ export const INSPECT_ENABLE_EXPRESSION = `(() => { ${INSPECT_SCRIPT_SOURCE}; ret
 export const INSPECT_DISABLE_EXPRESSION = `window.__cognateInspect ? window.__cognateInspect.disable() : false`;
 
 /** Read and clear the current selection (a capture). */
-export const INSPECT_TAKE_EXPRESSION = `(window.__cognateInspect && window.__cognateInspect.take()) || null`;
+/** Both in one read: the element and the paragraph always belong to the same click. */
+export const INSPECT_TAKE_EXPRESSION = `(window.__cognateInspect && { selection: window.__cognateInspect.take(), paragraph: window.__cognateInspect.paragraph() }) || null`;
+
+/** The paragraph selected last, and whether it still reads the same. */
+export const INSPECT_PARAGRAPH_EXPRESSION = `(window.__cognateInspect && window.__cognateInspect.paragraph && window.__cognateInspect.paragraph()) || null`;
 
 /** Re-resolve selector candidates against the page's current DOM. A document without the
  *  inspector (e.g. after a navigation) has nothing to resolve: honestly unresolved. */

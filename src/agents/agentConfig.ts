@@ -97,6 +97,8 @@ export type AgentConfigInput =
   | { readonly kind: "onboarding.dismissed"; readonly step: "notice" | "apikey" }
   /** Workbench layer: an ordered batch of `workbench.*` events a validated capability decided to record. */
   | { readonly kind: "workbench.recorded"; readonly events: readonly { readonly type: string; readonly payload: Json }[] }
+  /** One paragraph the browser service observed itself; only a system recording run may write it. */
+  | { readonly kind: "browser.captured"; readonly capture: Json }
   /** Who trusted which sandbox program, recorded by `containment.attest` before the settings are written. */
   | { readonly kind: "containment.attested"; readonly attestation: Json }
   | ({ readonly kind: "settings.changed" } & SettingsPatch);
@@ -183,6 +185,13 @@ export const agentConfigAgent: AgentDefinition = {
           if (!recordable.includes(event.type)) throw new Error(`agent.config: ${event.type} is not a recordable workbench or session event`);
           await ctx.emit(event.type, event.payload);
         }
+        return { ok: true };
+      }
+      case "browser.captured": {
+        // Whoever could start this run could claim to have seen any text. The checks live in the
+        // browser service, so only its recording run, started as the system principal, is accepted.
+        if (ctx.actor.kind !== "system") throw new Error(`agent.config: ${command.kind} may only be recorded by the browser service, not by ${ctx.actor.kind} "${ctx.actor.id}"`);
+        await ctx.emit("workbench.browser.captured", command.capture);
         return { ok: true };
       }
       case "containment.attested": {

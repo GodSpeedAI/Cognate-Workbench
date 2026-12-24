@@ -11,6 +11,7 @@ import { wsStreamUrl } from "../publicBasePath.ts";
 import { ExternalLinkIcon, XIcon } from "../icons.tsx";
 import type { BrowserRow } from "../../workbench/state.ts";
 import { mapViewportPoint } from "./viewportMath.ts";
+import { KeepParagraph, type SeenParagraph } from "./KeepParagraph.tsx";
 import { annotationMessage } from "../../browser/annotationMessage.ts";
 
 export interface BrowserPanelProps {
@@ -48,6 +49,7 @@ interface InspectCapture {
   readonly navigations: number;
   readonly url?: string;
   readonly evidencePath?: string;
+  readonly paragraph?: SeenParagraph;
 }
 
 const CONTROLLER_HINT: Record<"human" | "agent", string> = {
@@ -234,8 +236,29 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
   };
 
   const keyEvent = useCallback((event: React.KeyboardEvent) => {
+    // The page gets Tab like any page, so F6 is the way out of it by keyboard.
+    if (event.key === "F6") {
+      event.currentTarget.closest(".browser-panel")?.querySelector<HTMLElement>(".browser-panel-header button:not([disabled])")?.focus();
+      event.preventDefault();
+      return;
+    }
     const ws = wsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    // While inspecting, the arrow keys select a paragraph, Enter goes to what can be done with it, and Tab leaves the page.
+    if (inspecting) {
+      if (event.key === "Enter") {
+        const panel = event.currentTarget.closest(".browser-panel");
+        (panel?.querySelector<HTMLElement>(".browser-keep button") ?? panel?.querySelector<HTMLElement>(".browser-annotate textarea, .browser-annotate input"))?.focus();
+        event.preventDefault();
+        return;
+      }
+      if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+      ws.send(JSON.stringify({ type: "input_keyboard", eventType: "rawKeyDown", key: event.key }));
+      ws.send(JSON.stringify({ type: "input_keyboard", eventType: "keyUp", key: event.key }));
+      event.preventDefault();
+      captureAfterClick();
+      return;
+    }
     // Typed characters and control keys: text arrives via keyDown's text field, as CDP expects.
     const key = event.key;
     if (key.length === 1) {
@@ -246,7 +269,7 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
       ws.send(JSON.stringify({ type: "input_keyboard", eventType: event.type === "keydown" ? "rawKeyDown" : "keyUp", key: code, ...(key === "Enter" ? { text: "\r" } : {}) }));
     }
     event.preventDefault();
-  }, []);
+  }, [captureAfterClick, inspecting]);
 
   const navigate = useCallback(async (rawUrl: string) => {
     if (!activeId) return;
@@ -366,6 +389,7 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
             onChange={(event) => setNote(event.target.value)}
             onKeyDown={(event) => event.stopPropagation()}
           />
+          <KeepParagraph key={capture.paragraph && "captureId" in capture.paragraph ? capture.paragraph.captureId : "none"} sessionId={activeId} paragraph={capture.paragraph} />
           <footer className="browser-annotate-actions">
             <button type="button" className="term-tab-btn" disabled={note.length === 0} onClick={() => submitAnnotation(true)}>
               Send to conversation
@@ -387,7 +411,7 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
             ref={canvasRef}
             className="browser-canvas"
             tabIndex={0}
-            aria-label="Live browser viewport — click and type to interact when you hold control"
+            aria-label={inspecting ? "Live browser viewport: click an element, or use the up and down arrow keys to select a paragraph and Enter to use it" : "Live browser viewport — click and type to interact when you hold control, F6 leaves the page"}
             onPointerDown={(e) => pointEvent("mouse", e)}
             onPointerUp={(e) => pointEvent("mouse", e)}
             onPointerMove={(e) => pointEvent("mouse", e)}

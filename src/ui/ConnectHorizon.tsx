@@ -13,9 +13,9 @@ export function ConnectHorizonView({ state, onConnect }: { readonly state: Conne
   return (
     <section aria-labelledby="connect-horizon-h" className="settings-card">
       <h3 id="connect-horizon-h">Connect Horizon</h3>
-      <p>Lets Horizon read the workshop with its own key. The key is written to a file next to this setup and is never shown here. It lasts 90 days.</p>
+      <p>Lets Horizon read the workshop with its own key, and open the paragraphs you keep for Desk notes with a second key that can do nothing else. The keys are written to files next to this setup and are never shown here. They last 90 days; connect again to renew them.</p>
       <button type="button" onClick={onConnect} disabled={state.kind === "working"}>{state.kind === "done" ? "Connect Horizon again" : "Connect Horizon"}</button>
-      {state.kind === "done" ? <p role="status">Connected. The key expires on {state.expiresAt.slice(0, 10)}.</p> : null}
+      {state.kind === "done" ? <p role="status">Connected. The keys expire on {state.expiresAt.slice(0, 10)}.</p> : null}
       {state.kind === "failed" ? <p role="alert">Could not connect: {state.message}</p> : null}
     </section>
   );

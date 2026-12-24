@@ -17,6 +17,9 @@ const json = (value: unknown): Json => JSON.parse(JSON.stringify(value)) as Json
 
 export const IDENTITY_THREAD = "auth:identity:v1";
 export const SESSION_TOKEN_PREFIX = "wbs1.";
+/** A capture credential opens one kept capture per request at `/capture/read` and nothing else. Its own
+ *  prefix makes every other door refuse it before the ledger is even read. */
+export const CAPTURE_TOKEN_PREFIX = "wbc1.";
 /** Operator browser sessions live one boot-to-boot day; anything longer extends the replay window. */
 export const OPERATOR_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 
@@ -52,6 +55,8 @@ export interface DurableSession {
   readonly expiresAt: string;
   revokedAt?: string;
   cause?: string;
+  /** Present on a capture credential: the Horizon connection it belongs to. It ends with that session. */
+  readonly captureFor?: string;
 }
 
 export interface IdentityState { schema: 1; identities: Record<string, DurableIdentity>; sessions: Record<string, DurableSession> }
@@ -82,9 +87,11 @@ export function mintSessionToken(): string {
   return `${SESSION_TOKEN_PREFIX}${randomBytes(32).toString("base64url")}`;
 }
 
-export function isSessionTokenFormat(token: unknown): token is string {
-  if (typeof token !== "string" || !token.startsWith(SESSION_TOKEN_PREFIX)) return false;
-  const body = token.slice(SESSION_TOKEN_PREFIX.length);
+export function isSessionTokenFormat(token: unknown): token is string { return hasTokenFormat(token, SESSION_TOKEN_PREFIX); }
+
+function hasTokenFormat(token: unknown, prefix: string): token is string {
+  if (typeof token !== "string" || !token.startsWith(prefix)) return false;
+  const body = token.slice(prefix.length);
   return body.length >= 32 && body.length <= 128 && /^[A-Za-z0-9_-]+$/.test(body);
 }
 
@@ -155,10 +162,10 @@ export async function ensureIdentity(service: RuntimeService, caller: Caller, in
 export interface IssuedSession { readonly session: DurableSession; readonly token: string }
 
 /** Issue one session for a provisioned identity. The cleartext token is returned exactly once. */
-export async function issueSession(service: RuntimeService, caller: Caller, input: { identityId: string; ttlMs?: number; cause?: string }): Promise<IssuedSession> {
+export async function issueSession(service: RuntimeService, caller: Caller, input: { identityId: string; ttlMs?: number; cause?: string; captureFor?: string }): Promise<IssuedSession> {
   const ttlMs = input.ttlMs ?? OPERATOR_SESSION_TTL_MS;
   if (!Number.isSafeInteger(ttlMs) || ttlMs < 60_000 || ttlMs > 90 * 24 * 60 * 60 * 1000) throw new IdentityError("invalid_input", "session ttl must be between one minute and ninety days");
-  const token = mintSessionToken();
+  const token = input.captureFor === undefined ? mintSessionToken() : `${CAPTURE_TOKEN_PREFIX}${randomBytes(32).toString("base64url")}`;
   const tokenHash = sessionTokenHash(token);
   for (let attempt = 0; attempt < 30; attempt++) {
     const { state, version } = await readIdentityState(service, caller);
@@ -171,6 +178,7 @@ export async function issueSession(service: RuntimeService, caller: Caller, inpu
       sid, identityId: input.identityId, tokenHash, status: "active",
       createdAt: now.toISOString(), expiresAt: new Date(now.getTime() + ttlMs).toISOString(),
       ...(input.cause ? { cause: input.cause } : {}),
+      ...(input.captureFor === undefined ? {} : { captureFor: input.captureFor }),
     };
     state.sessions[sid] = session;
     if (await writeIdentityState(service, caller, state, version, `identity-issue:${sid}:${version}`)) return { session, token };
@@ -201,6 +209,22 @@ export interface ResolvedSession { readonly caller: Caller; readonly session: Du
 export async function authenticateSessionToken(service: RuntimeService, systemCaller: Caller, token: string): Promise<ResolvedSession | undefined> {
   if (!isSessionTokenFormat(token)) return undefined;
   const { state } = await readIdentityStateForAuth(service, systemCaller);
+  const resolved = resolveToken(state, token);
+  return resolved?.session.captureFor === undefined ? resolved : undefined;
+}
+
+/** Who a capture credential reads for. It holds only while the Horizon connection it was issued with does. */
+export async function authenticateCaptureToken(service: RuntimeService, systemCaller: Caller, token: string): Promise<{ readonly tenant: string; readonly actorId: string } | undefined> {
+  if (!hasTokenFormat(token, CAPTURE_TOKEN_PREFIX)) return undefined;
+  const { state } = await readIdentityStateForAuth(service, systemCaller);
+  const resolved = resolveToken(state, token);
+  const connection = resolved?.session.captureFor === undefined ? undefined : state.sessions[resolved.session.captureFor];
+  if (resolved === undefined || connection === undefined || connection.identityId !== resolved.session.identityId) return undefined;
+  if (connection.status !== "active" || Date.parse(connection.expiresAt) <= Date.now()) return undefined;
+  return { tenant: resolved.caller.tenant, actorId: resolved.caller.actor.id };
+}
+
+function resolveToken(state: IdentityState, token: string): ResolvedSession | undefined {
   const tokenHash = sessionTokenHash(token);
   let session: DurableSession | undefined;
   for (const candidate of Object.values(state.sessions)) {
@@ -284,7 +308,7 @@ export const BOOT_SESSION_CAUSE = "browser entry session for this boot";
 /** Public, sanitized inspection. Never exposes token hashes or any credential material. */
 export function identityOverview(state: IdentityState): {
   readonly identities: readonly { readonly id: string; readonly tenant: string; readonly actorId: string; readonly kind: DurableIdentityKind; readonly label: string | null; readonly createdAt: string }[];
-  readonly sessions: readonly { readonly sid: string; readonly identityId: string; readonly tenant: string; readonly actorId: string; readonly status: SessionStatus; readonly createdAt: string; readonly expiresAt: string; readonly revokedAt?: string; readonly cause?: string }[];
+  readonly sessions: readonly { readonly sid: string; readonly identityId: string; readonly tenant: string; readonly actorId: string; readonly status: SessionStatus; readonly createdAt: string; readonly expiresAt: string; readonly revokedAt?: string; readonly cause?: string; readonly captureFor?: string }[]; readonly captureFor?: string;
 } {
   const identities = Object.values(state.identities).map((identity) => ({ id: identity.id, tenant: identity.tenant, actorId: identity.actorId, kind: durableIdentityKind(identity), label: identity.label, createdAt: identity.createdAt })).sort((a, b) => a.id.localeCompare(b.id));
   const sessions = Object.values(state.sessions).map(session => {
@@ -292,7 +316,7 @@ export function identityOverview(state: IdentityState): {
     return {
       sid: session.sid, identityId: session.identityId, status: session.status,
       createdAt: session.createdAt, expiresAt: session.expiresAt,
-      ...(session.revokedAt ? { revokedAt: session.revokedAt } : {}), ...(session.cause ? { cause: session.cause } : {}),
+      ...(session.revokedAt ? { revokedAt: session.revokedAt } : {}), ...(session.cause ? { cause: session.cause, ...(session.captureFor === undefined ? {} : { captureFor: session.captureFor }), } : {}),
       tenant: identity?.tenant ?? "unknown", actorId: identity?.actorId ?? "unknown",
     };
   }).sort((a, b) => a.sid.localeCompare(b.sid));

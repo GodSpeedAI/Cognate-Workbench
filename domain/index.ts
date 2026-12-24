@@ -678,6 +678,7 @@ export const SURFACES_CAPABILITY_ANCHORS: Readonly<Record<string, string>> = {
   "browser.control": "BrowserSession",
   "browser.inspect": "BrowserSession",
   "browser.annotate": "BrowserSession",
+  "browser.keepCapture": "BrowserSession",
   "preview.register": "DevPreview",
   "preview.stop": "DevPreview",
 };

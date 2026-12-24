@@ -13,7 +13,8 @@
 import { randomUUID } from "node:crypto";
 import type { BrowserProvider, PageState, ViewportSpec } from "./provider.ts";
 import { BrowserProviderError } from "./provider.ts";
-import { INSPECT_DISABLE_EXPRESSION, INSPECT_ENABLE_EXPRESSION, INSPECT_TAKE_EXPRESSION, inspectVerifyExpression } from "./inspectScript.ts";
+import { INSPECT_DISABLE_EXPRESSION, INSPECT_ENABLE_EXPRESSION, INSPECT_PARAGRAPH_EXPRESSION, INSPECT_TAKE_EXPRESSION, inspectVerifyExpression } from "./inspectScript.ts";
+import { CAPTURE_FRESH_MS, CaptureRefusedError, type CaptureRefusal, paragraphRefusal, type ParagraphObservation } from "./capture.ts";
 
 export type Controller = "human" | "agent";
 
@@ -59,6 +60,8 @@ interface BrowserSession {
   navigations: number;
   /** Inspect mode is a human act: only on while the human holds control and asked for it. */
   inspecting: boolean;
+  /** The paragraph this server read at the latest selection. One at a time; gone when the server stops. */
+  observation?: ParagraphObservation;
 }
 
 const MAX_SESSIONS = 8;
@@ -245,23 +248,80 @@ export class BrowserService {
    * Read and clear the current selection. Returns it with the session's staleness token: the
    * annotation stores `navigations`, and any later navigation (counted above) marks it stale.
    */
-  async captureSelection(sessionId: string): Promise<{
+  async captureSelection(sessionId: string, owner: BrowserOwner): Promise<{
+    paragraph: ObservedParagraph;
     selection: Record<string, unknown> | null;
     navigations: number;
     url: string | undefined;
     title: string | undefined;
     inspecting: boolean;
   }> {
-    const session = this.require(sessionId);
-    if (session.status !== "running") throw new BrowserUnknownError(sessionId);
-    const selection = await this.provider.evaluate(session.name, INSPECT_TAKE_EXPRESSION);
+    const session = this.owned(sessionId, owner);
+    delete session.observation;
+    const navigation = session.navigations;
+    const asked = this.now();
+    const taken = (await this.provider.evaluate(session.name, INSPECT_TAKE_EXPRESSION)) as { readonly selection?: unknown; readonly paragraph?: unknown } | null;
+    const paragraph = await this.observe(session, owner, taken?.paragraph, asked, navigation);
     return {
-      selection: (selection ?? null) as Record<string, unknown> | null,
+      paragraph,
+      selection: (taken?.selection ?? null) as Record<string, unknown> | null,
       navigations: session.navigations,
       url: session.page?.url,
       title: session.page?.title,
       inspecting: session.inspecting,
     };
+  }
+
+  /** The words are the page's own, and the person reads them before keeping. The address and title come from
+   *  the browser: a page cannot name another. `selectedAt` is the earliest the selection can have been. */
+  private async seenParagraph(session: BrowserSession, answer: unknown, asked: number, place = this.provider.state(session.name)): Promise<SeenParagraph | null> {
+    const words = pageParagraph(answer);
+    if (words === null) return null;
+    const { url, title } = await place;
+    // The page moved on between its words and the browser's answer about where it is.
+    const moved = words.url !== url;
+    return { words, moved, url: url.slice(0, 2_000), title: title.slice(0, 300), selectedAt: asked - words.ageMs };
+  }
+
+  /**
+   * Hold what this server reads of the paragraph the owner just selected. Answers with an id to keep it
+   * by, or with the reason it cannot be kept.
+   */
+  private async observe(session: BrowserSession, owner: BrowserOwner, answer: unknown, asked: number, navigation: number): Promise<ObservedParagraph> {
+    const seen = await this.seenParagraph(session, answer, asked);
+    if (seen === null) return { refusal: "not_a_paragraph" };
+    const refusal = paragraphRefusal(seen.words.text)
+      ?? (session.navigations !== navigation || seen.moved ? "navigated" : !seen.words.same ? "changed" : seen.url === "" ? "no_page" : this.now() - seen.selectedAt > CAPTURE_FRESH_MS ? "expired" : undefined);
+    if (refusal !== undefined) return { refusal };
+    const observation: ParagraphObservation = {
+      captureId: randomUUID(), browserSessionId: session.id, owner: { tenant: owner.tenant, actorId: owner.actorId },
+      navigation, url: seen.url, title: seen.title, element: seen.words.element, text: seen.words.text, observedAt: seen.selectedAt, selection: seen.words.id,
+    };
+    session.observation = observation;
+    return { observation };
+  }
+
+  /** The held observation, once more compared with the page: same page, same words, still fresh. */
+  async confirmParagraph(sessionId: string, owner: BrowserOwner, captureId: string): Promise<ParagraphObservation> {
+    const session = this.owned(sessionId, owner);
+    const held = session.observation;
+    if (held === undefined || held.captureId !== captureId) throw new CaptureRefusedError("unknown");
+    const asked = this.now();
+    // The words are read last, so a change while the browser says where it is does not go unseen.
+    const place = await this.provider.state(session.name);
+    const seen = await this.seenParagraph(session, await this.provider.evaluate(session.name, INSPECT_PARAGRAPH_EXPRESSION), asked, Promise.resolve(place));
+    if (session.navigations !== held.navigation || seen === null || seen.moved || seen.url !== held.url) throw new CaptureRefusedError("navigated");
+    // Selected again is another selection, also of the same paragraph: what happened between the two is not known.
+    if (seen.words.id !== held.selection || !seen.words.same || seen.words.text !== held.text || seen.words.element !== held.element) throw new CaptureRefusedError("changed");
+    if (this.now() - Math.min(held.observedAt, seen.selectedAt) > CAPTURE_FRESH_MS) throw new CaptureRefusedError("expired");
+    return held;
+  }
+
+  /** A running session of this owner; another owner's looks like one that does not exist. */
+  private owned(sessionId: string, owner: BrowserOwner): BrowserSession {
+    const session = this.require(sessionId);
+    if (session.status !== "running" || session.owner.tenant !== owner.tenant || session.owner.actorId !== owner.actorId) throw new BrowserUnknownError(sessionId);
+    return session;
   }
 
   /** Re-resolve a capture's selector candidates against the page's current DOM (a read). */
@@ -453,6 +513,19 @@ export class BrowserService {
     }
     this.sessions.clear();
   }
+}
+
+interface PageParagraph { readonly id: string; readonly text: string; readonly element: string; readonly ageMs: number; readonly url: string; readonly same: boolean }
+interface SeenParagraph { readonly words: PageParagraph; readonly moved: boolean; readonly url: string; readonly title: string; readonly selectedAt: number }
+export type ObservedParagraph = { readonly observation: ParagraphObservation } | { readonly refusal: CaptureRefusal };
+
+/** The page's answer is data from outside: anything of another shape counts as no paragraph. */
+function pageParagraph(value: unknown): PageParagraph | null {
+  const row = value as Partial<PageParagraph> | null;
+  if (row === null || typeof row !== "object") return null;
+  if (typeof row.id !== "string" || typeof row.text !== "string" || typeof row.element !== "string" || typeof row.url !== "string") return null;
+  if (typeof row.ageMs !== "number" || !Number.isFinite(row.ageMs) || row.ageMs < 0 || typeof row.same !== "boolean") return null;
+  return { id: row.id.slice(0, 100), text: row.text, element: row.element.slice(0, 500), ageMs: row.ageMs, url: row.url, same: row.same };
 }
 
 export type { StreamSocket };
