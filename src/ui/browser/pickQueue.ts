@@ -1,4 +1,4 @@
-import type { InspectStep } from "../../browser/inspectScript.ts";
+import { STEPS_AT_ONCE, type InspectStep } from "../../browser/inspectScript.ts";
 
 export interface PickQueue {
   readonly add: (step: InspectStep) => void;
@@ -19,8 +19,8 @@ export function pickQueue<T>(io: { readonly ask: (steps: readonly InspectStep[])
     asking = true;
     while (open && waiting.length > 0) {
       const mine = turn;
-      const steps = waiting;
-      waiting = [];
+      const steps = waiting.slice(0, STEPS_AT_ONCE);
+      waiting = waiting.slice(STEPS_AT_ONCE);
       try {
         const answer = await io.ask(steps);
         // The person is further on already: showing this one would put it under their hands and take it away again.

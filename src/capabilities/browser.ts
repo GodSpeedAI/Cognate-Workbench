@@ -14,7 +14,7 @@ import { AGENT_CONFIG } from "../agents/agentConfig.ts";
 import type { BrowserService } from "../browser/service.ts";
 import { CAPTURE_REFUSALS, recordCapture, recordOf } from "../browser/capture.ts";
 import { operatorOnly } from "../workbench/operatorGuard.ts";
-import type { InspectStep } from "../browser/inspectScript.ts";
+import { STEPS_AT_ONCE, type InspectStep } from "../browser/inspectScript.ts";
 
 export interface BrowserCapabilityOptions {
   readonly getService: () => RuntimeService;
@@ -27,7 +27,6 @@ export interface BrowserCapabilityOptions {
 
 const ownerOf = (ctx: HandlerContext): { tenant: string; actorId: string } => ({ tenant: ctx.tenant, actorId: ctx.actor.id });
 
-const STEPS_MAX = 50;
 /** `capture: true` only reads. `capture: { steps }` selects first, and is refused if any step is not one. */
 function stepsOf(capture: unknown): readonly InspectStep[] | undefined {
   if (capture === true) return undefined;
@@ -36,7 +35,7 @@ function stepsOf(capture: unknown): readonly InspectStep[] | undefined {
     const { x, y, by } = (step ?? {}) as { readonly x?: unknown; readonly y?: unknown; readonly by?: unknown };
     return by === undefined ? Number.isFinite(x) && Number.isFinite(y) : by === 1 || by === -1;
   };
-  if (!Array.isArray(steps) || steps.length === 0 || steps.length > STEPS_MAX || !steps.every(ok)) throw new Error("browser.inspect: capture needs steps of { x, y } or { by: 1 | -1 }");
+  if (!Array.isArray(steps) || steps.length === 0 || steps.length > STEPS_AT_ONCE || !steps.every(ok)) throw new Error("browser.inspect: capture needs steps of { x, y } or { by: 1 | -1 }");
   return steps.map((step: { readonly x: number; readonly y: number; readonly by?: 1 | -1 }) => (step.by === undefined ? { x: step.x, y: step.y } : { by: step.by }));
 }
 

@@ -174,9 +174,9 @@ export class BrowserService {
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
       throw new BrowserAccessError(`browser: only http(s) navigation is offered (got ${parsed.protocol})`);
     }
-    session.inspecting = false; // a navigation ends the inspect gesture; re-arm deliberately
     session.page = await this.provider.navigate(session.name, url);
     session.navigations += 1;
+    this.endInspect(session); // a navigation ends the inspect gesture; re-arm deliberately
     this.broadcastState(session);
     return this.view(session);
   }
@@ -224,14 +224,18 @@ export class BrowserService {
     if (session.controller !== controller) {
       session.controller = controller;
       // Inspect mode is a human act; an agent takeover ends it.
-      if (controller === "agent" && session.inspecting) {
-        session.inspecting = false;
-        void this.provider.evaluate(session.name, INSPECT_DISABLE_EXPRESSION).catch(() => { /* the page may be mid-navigation */ });
-      }
+      if (controller === "agent") this.endInspect(session);
       this.broadcast(session, { type: "control", controller, actorId });
       this.broadcastState(session);
     }
     return this.view(session);
+  }
+
+  /** Ends inspecting without the person asking. The page is told too: an inspector left on would swallow ordinary clicks. */
+  private endInspect(session: BrowserSession): void {
+    if (!session.inspecting) return;
+    session.inspecting = false;
+    void this.provider.evaluate(session.name, INSPECT_DISABLE_EXPRESSION).catch(() => { /* the page may be mid-navigation */ });
   }
 
   /** J-BROWSER-inspect: arm or disarm page-side inspect mode. A human act under human control. */
@@ -239,10 +243,8 @@ export class BrowserService {
     const session = this.require(sessionId);
     if (session.status !== "running") throw new BrowserUnknownError(sessionId);
     this.assertController(session, controller);
-    const navigation = session.navigations;
     await this.provider.evaluate(session.name, enabled ? INSPECT_ENABLE_EXPRESSION : INSPECT_DISABLE_EXPRESSION);
-    // Another page came meanwhile: it was the one before it that was made ready.
-    session.inspecting = enabled && navigation === session.navigations;
+    session.inspecting = enabled;
     this.broadcastState(session);
     return this.view(session);
   }
@@ -472,7 +474,7 @@ export class BrowserService {
               // The page navigated itself (a link, a redirect): the staleness token moves too.
               session.navigations += 1;
               session.page = { ...(session.page ?? { url: message.url, title: "" }), url: message.url };
-              session.inspecting = false;
+              this.endInspect(session);
               this.broadcastState(session);
             }
             this.broadcast(session, message);

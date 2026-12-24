@@ -56,7 +56,7 @@ interface InspectCapture {
   readonly paragraph?: SeenParagraph;
 }
 
-const PAGE_CHANGED = "The page changed, so nothing was selected. Press Inspect again.";
+const PAGE_CHANGED = "Inspecting ended, because the page or who controls it changed. Nothing was selected. Press Inspect again.";
 const NOTHING_SELECTED = "Nothing was selected there. Click the text again.";
 
 const CONTROLLER_HINT: Record<"human" | "agent", string> = {
@@ -88,6 +88,22 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
   const [inspecting, setInspecting] = useState(false);
   // From pressing Inspect until the server's answer. What the person does to the page meanwhile is a step already, never input.
   const arming = useRef(false);
+  const inspectingNow = useRef(false);
+  // Inspecting ended, and not by the person. The next press may still be meant to select, so it is not given to the page.
+  const ended = useRef(false);
+  const serverSays = useCallback((on: boolean): void => {
+    if (inspectingNow.current && !on) {
+      ended.current = true;
+      setNotice(PAGE_CHANGED);
+    }
+    inspectingNow.current = on;
+    setInspecting(on);
+  }, []);
+  const personSays = useCallback((on: boolean): void => {
+    ended.current = false;
+    inspectingNow.current = on;
+    setInspecting(on);
+  }, []);
   const shownSession = useRef<string | null>(null);
   shownSession.current = activeId ?? null;
   const [capture, setCapture] = useState<InspectCapture | undefined>(undefined);
@@ -151,7 +167,7 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
       if (message.type === "state" && message.session) {
         showAddress(message.session.url ?? "");
         // Only the server knows whether a click selects. While it is being turned on, its answer decides.
-        if (!arming.current) setInspecting(message.session.inspecting);
+        if (!arming.current) serverSays(message.session.inspecting);
         if (message.session.status !== "running") markClosed();
       } else if (message.type === "url" && typeof message.url === "string") {
         // The daemon reports full-document navigations; keep the address bar honest.
@@ -191,7 +207,7 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
       ask: (steps) => client.invoke("browser.inspect", { sessionId: activeId, capture: { steps } } as never) as Promise<unknown> as Promise<InspectCapture>,
       show: (result) => {
         if (result.selection !== null) setCapture(result);
-        if (!result.inspecting) setInspecting(false);
+        if (!result.inspecting) serverSays(false);
         setNotice((now) => (result.selection !== null ? (now === NOTHING_SELECTED || now === PAGE_CHANGED ? undefined : now) : result.inspecting ? NOTHING_SELECTED : PAGE_CHANGED));
       },
       failed: (error) => setNotice(error.message),
@@ -212,7 +228,7 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
         if (shownSession.current !== asked) return;
         const on = (view as unknown as BrowserSessionView).inspecting;
         arming.current = false;
-        setInspecting(on);
+        personSays(on);
         if (!next) setCapture(undefined);
         else if (on) picks.current?.ready();
         else {
@@ -268,6 +284,11 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
     const point = mapViewportPoint(event.clientX, event.clientY, rect, canvas.width, canvas.height);
     const x = point.x;
     const y = point.y;
+    if (ended.current && event.type !== "pointermove") {
+      if (event.type === "pointerup") ended.current = false;
+      setNotice(PAGE_CHANGED);
+      return;
+    }
     if ((inspecting || arming.current) && event.type !== "pointermove") {
       if (event.type === "pointerdown") pick({ x, y });
       return;
@@ -291,6 +312,12 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
     const ws = wsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
     // While inspecting, the arrow keys select a paragraph, Enter goes to what can be done with it, and Tab leaves the page.
+    if (ended.current) {
+      ended.current = false;
+      setNotice(PAGE_CHANGED);
+      event.preventDefault();
+      return;
+    }
     if (inspecting || arming.current) {
       if (event.key === "Enter") {
         const panel = event.currentTarget.closest(".browser-panel");
@@ -318,13 +345,17 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
   const navigate = useCallback(async (rawUrl: string) => {
     if (!activeId) return;
     const url = /^https?:\/\//.test(rawUrl) ? rawUrl : `http://${rawUrl}`;
+    const before = settled.current;
     settled.current = rawUrl;
     setNotice(undefined);
     setPageErrors([]);
     try {
       const view = await client.invoke("browser.navigate", { sessionId: activeId, url } as never) as unknown as BrowserSessionView;
       showAddress(view.url ?? url);
+      personSays(false); // they left the page themselves
+      setNotice((now) => (now === PAGE_CHANGED ? undefined : now));
     } catch (error) {
+      if (settled.current === rawUrl) settled.current = before; // what they typed stays, to be corrected
       setNotice((error as Error).message);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps

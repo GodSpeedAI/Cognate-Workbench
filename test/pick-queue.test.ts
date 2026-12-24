@@ -53,3 +53,16 @@ test("after a stop neither what waited nor a late answer arrives", async () => {
   expect(w.asked).toHaveLength(1);
   expect(w.shown).toEqual([]);
 });
+
+test("a key held down long loses no step", async () => {
+  const w = world();
+  for (let i = 0; i < 60; i += 1) w.queue.add(down);
+  w.queue.ready();
+  await settle();
+  w.answers[0]!();
+  await settle();
+  w.answers[1]!();
+  await settle();
+  expect(w.asked.map((one) => (JSON.parse(one) as unknown[]).length)).toEqual([50, 10]);
+  expect(w.shown).toHaveLength(1);
+});

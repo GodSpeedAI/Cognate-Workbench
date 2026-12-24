@@ -209,6 +209,7 @@ export const INSPECT_SCRIPT_SOURCE = `(function () {
     // The person's own steps, in order: what stands at a place, or the paragraph after or before. No event reaches the page.
     act: function (steps) {
       for (var i = 0; i < steps.length; i++) {
+        state.selection = null; // the answer is about the last step
         if (steps[i].by) { walk(steps[i].by); continue; }
         var target = document.elementFromPoint(steps[i].x, steps[i].y);
         if (target && !target.closest("[data-cognate-inspect]")) select(target);
@@ -254,6 +255,7 @@ export const INSPECT_ENABLE_EXPRESSION = `(() => { ${INSPECT_SCRIPT_SOURCE}; ret
 export const INSPECT_DISABLE_EXPRESSION = `window.__cognateInspect ? window.__cognateInspect.disable() : false`;
 
 /** One step of the person in inspect mode: a place in the page, or one paragraph on or back. */
+export const STEPS_AT_ONCE = 50;
 export type InspectStep = { readonly x: number; readonly y: number } | { readonly by: 1 | -1 };
 
 /**
