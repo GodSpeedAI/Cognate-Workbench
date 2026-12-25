@@ -16,6 +16,9 @@ import { AssignmentChip } from "./workbench/AssignmentChip.tsx";
 import { WorkbenchView, useBindableTasks } from "./workbench/Workbench.tsx";
 import { ExpertsTeamsPanel } from "./experts/ExpertsTeamsPanel.tsx";
 import { Observatory } from "./observatory/Observatory.tsx";
+import { Assurance } from "./assurance/Assurance.tsx";
+import { CheckItem } from "./assurance/Checks.tsx";
+import type { CheckRow } from "../assurance/standing.ts";
 import { KeptItem, NAME as REUSE_NAME } from "./observatory/Reuse.tsx";
 import type { KeptCandidate } from "../capabilities/trajectory.ts";
 import { captureSnapshot, resolveAttention, withReferent, type FocusRef } from "../workbench/focus.ts";
@@ -4293,7 +4296,8 @@ function AppShell() {
   const [presetOverrides, setPresetOverrides] = useState<Record<string, AgentPreset>>({});
   // Usage pass U5 (§13): the session header's Chat/Trajectory tab strip (gated on the Coding Tools
   // setting) and the Event-details panel's selected row.
-  const [sessionTab, setSessionTab] = useState<"chat" | "trajectory">("chat");
+  const [sessionTab, setSessionTab] = useState<"chat" | "trajectory" | "assurance">("chat");
+  const [assured, setAssured] = useState<string>();
   /** Whose trajectory is open. `null` is the list of all of them. */
   const [observed, setObserved] = useState<string | null>(null);
   const expertRows = useProjection("experts");
@@ -5059,6 +5063,7 @@ function AppShell() {
       }),
     });
     items.push({ id: "experts", group: "Actions", label: "Experts & Teams", icon: <BotIcon />, keywords: "agents teams", run: go(() => { closeCenterPanels(); setExpertsPanelOpen(true); }) });
+    items.push({ id: "assurance", group: "Actions", label: "Assurance", icon: <ShieldIcon />, keywords: "rules policy governance verify proof compliance", run: go(() => { closeCenterPanels(); setSessionTab("assurance"); setAssured(undefined); }) });
     if (currentWorkspaceId) items.push({ id:"compose",group:"Actions",label:"Canvas",icon:<WorkbenchIcon/>,keywords:"canvas note document diagram",run:go(()=>{closeCenterPanels();setSessionTab("chat");composing(true)}) })
     if (currentWorkspaceId) items.push({ id: "workbench", group: "Actions", label: "Workbench", icon: <WorkbenchIcon />, keywords: "tasks workflows automations", run: go(() => { closeCenterPanels(); setWorkbenchOpen(true); }) });
     items.push({ id: "plugins", group: "Actions", label: "Plugins", icon: <PluginIcon />, keywords: "extensions", run: go(() => { setExpertsPanelOpen(false); setWorkbenchOpen(false); setPluginsPanelOpen(true); }) });
@@ -5578,8 +5583,8 @@ function AppShell() {
       ? "plugins"
       : workbenchOpen && currentWorkspaceId
         ? "workbench"
-        : sessionTab === "trajectory"
-          ? "trajectory"
+        : sessionTab !== "chat"
+          ? sessionTab
           : "conversation";
   const [compose, composing] = useState(false)
   // A page stands beside the canvas, where sources are read. Asking for the pane that was there brings that pane back.
@@ -5643,6 +5648,7 @@ function AppShell() {
   // Surfaces are read again when a capability is turned on or off: the address changes with what is on.
   const benchRows = useProjection("workbench");
   // What was kept from work in this workspace, for its canvas. A canvas never sees another workspace's.
+  const checksHere = useMemo(() => (benchRows ?? []).flatMap((row) => (row.key.startsWith("assurance/check/") ? [row.value as unknown as CheckRow] : [])).sort((a, b) => b.at.localeCompare(a.at)).slice(0, 12), [benchRows]);
   const keptHere = useMemo(() => (benchRows ?? []).flatMap((row) => { const k = row.value as unknown as KeptCandidate; return row.key.startsWith("candidate/") && k.workspace === currentWorkspaceId ? [k] : []; }), [benchRows, currentWorkspaceId]);
   const capabilitiesOn = (benchRows ?? []).flatMap((row) => (row.key.startsWith("activation/") && (row.value as { state?: string }).state === "active" ? [`${row.key}@${(row.value as { version?: string }).version ?? ""}`] : [])).sort().join();
   const surfaces = usePersonalSurfaces({
@@ -5672,27 +5678,30 @@ function AppShell() {
       setExpertsPanelOpen(view === "experts");
       setWorkbenchOpen(view === "workbench");
       if (view === "conversation" || view === "compose") setSessionTab("chat");
+      if (view === "assurance") { setSessionTab("assurance"); setAssured(undefined); }
       if (view === "trajectory") { setSessionTab("trajectory"); setObserved((had) => (inSession && activeSessionId ? `session:${activeSessionId}` : had)); }
     },
     [pluginsPanelOpen, closePluginsPanel, inSession, activeSessionId],
   );
   /** Opens the trajectory of anything that has one, from wherever it is shown. */
   const observe = useCallback((id: string) => { setView("trajectory"); setObserved(id); }, [setView]);
+  /** Opens what a rule or a checker said: `decision:<id>` or `check:<id>`. */
+  const assure = useCallback((at: string) => { setView("assurance"); setAssured(at); }, [setView]);
   // `#trajectories/<id>` opens that piece of work, from Horizon or from a saved link. Each link is opened once.
   const openedWork = useRef("");
   useEffect(() => {
     const apply = () => {
-      const { hash } = window.location, id = /^#trajectories\/(.+)$/.exec(hash)?.[1];
+      const { hash } = window.location, [, page, id] = /^#(trajectories|assurance)\/(.+)$/.exec(hash) ?? [];
       if (!id) { openedWork.current = ""; return; }
       if (openedWork.current === hash) return;
       openedWork.current = hash;
-      try { observe(decodeURIComponent(id)); } catch { /* not a name: the page stays as it is */ }
+      try { (page === "assurance" ? assure : observe)(decodeURIComponent(id)); } catch { /* not a name: the page stays as it is */ }
     };
     apply();
     window.addEventListener("hashchange", apply);
     return () => window.removeEventListener("hashchange", apply);
-  }, [observe]);
-  const viewLabel: Record<CenterView, string> = { conversation: "", compose: "", trajectory: "Trajectory", workbench: "Workbench", experts: "Experts & Teams", plugins: "Plugins" };
+  }, [observe, assure]);
+  const viewLabel: Record<CenterView, string> = { conversation: "", compose: "", trajectory: "Trajectory", workbench: "Workbench", experts: "Experts & Teams", assurance: "Assurance", plugins: "Plugins" };
   const crumbs: string[] = [];
   const boundHarnessId = activeSessionId ? harnessBindings.get(activeSessionId)?.harnessId : null;
   const boundHarnessLabel = boundHarnessId ? agentLabel(harnessList.harnesses, boundHarnessId) : undefined;
@@ -6113,6 +6122,18 @@ function AppShell() {
             >
               <BotIcon />
               Experts &amp; Teams
+            </button>
+            <button
+              type="button"
+              className={currentView === "assurance" ? "global-panel-btn active" : "global-panel-btn"}
+              aria-current={currentView === "assurance" ? "page" : undefined}
+              onClick={() => {
+                setView("assurance");
+                if (window.matchMedia("(max-width: 1023px)").matches) setCollapsed(true);
+              }}
+            >
+              <ShieldIcon />
+              Assurance
             </button>
             <button
               type="button"
@@ -6549,7 +6570,7 @@ function AppShell() {
         {handoffMissing && <p className="handoff-origin" role="alert">{handoffMissing}</p>}
         {currentView==="conversation" && <SessionHandoffOrigin sessionId={activeSessionId} />}
         {expertsPanelOpen ? (
-          <ExpertsTeamsPanel workspaceId={currentWorkspaceId} openConversationId={handoffConversation} onConversationOpened={() => setHandoffConversation(undefined)} onObserve={observe} onOpenSettings={() => openSettings("models")} />
+          <ExpertsTeamsPanel workspaceId={currentWorkspaceId} openConversationId={handoffConversation} onConversationOpened={() => setHandoffConversation(undefined)} onObserve={observe} onCheck={assure} onOpenSettings={() => openSettings("models")} />
         ) : pluginsPanelOpen ? (
           <PluginsPanel
             detailId={detailPluginId}
@@ -6577,8 +6598,11 @@ function AppShell() {
             onFocus={setFocusSelection}
             onClose={() => setWorkbenchOpen(false)}
           />
+        ) : currentView === "assurance" ? (
+          <Assurance at={assured} onAt={setAssured} observe={observe} workspaceId={currentWorkspaceId ?? undefined} />
         ) : currentView === "trajectory" ? (
           <Observatory
+            openAssurance={assure}
             id={observed ?? undefined}
             onPick={(id) => setObserved(id ?? null)}
             openFile={(path, workspaceId) => { const at = workspaceId ?? currentWorkspaceId; if (at) { setFocusSelection({ kind: "file", id: path, label: path, workspaceId: at }); inspector.openInspector("files"); requestFile({ workspaceId: at, path }); } }}
@@ -6605,7 +6629,7 @@ function AppShell() {
               openWeb={web=>{setSurface("browser");showPage({url:web.url})}}
               saveMarkdown={(name,text)=>saveUnderFreeName(name,path=>client.invoke("workspace.file.create",{workspaceId:currentWorkspaceId,path,text} as never).catch(e=>{throw new Error(capabilityErrorMessage(e))}))}
               proposals={transcript.flatMap(m=>{const source=m.eventIds?.join(", ") || m.runId;return m.role==="assistant"&&!m.failed&&source?[{source,text:m.content}]:[]}).reverse()}
-              sources={[...keptHere.map(k=>({id:"kept:"+k.id,label:REUSE_NAME[k.kind]+": "+k.title,view:<KeptItem kept={k} onOpen={observe}/>})),...governedItems.flatMap(item=>item.kind==="record"?[]:[{
+              sources={[...keptHere.map(k=>({id:"kept:"+k.id,label:REUSE_NAME[k.kind]+": "+k.title,view:<KeptItem kept={k} onOpen={observe}/>})),...checksHere.map(c=>({id:"check:"+c.id,label:"Check: "+c.subjectName,view:<CheckItem c={c} onOpen={assure}/>})),...governedItems.flatMap(item=>item.kind==="record"?[]:[{
                 id:"surface:"+item.envelope.surfaceId,label:item.kind+" "+item.envelope.surfaceId,
                 view:<SharedSurface surface={item.envelope} projection={item.projection} loadDetail={loadSurfaceDetail} onWhy={askWhy}/>
               }])]}

@@ -34,8 +34,9 @@
 @media (max-width: 760px) {
   .obs-offer { flex-direction: column; gap: 10px; }
 }
-.obs-back > .obs-export { min-height: 28px; padding: 0 12px; border: 1px solid var(--cg-border); border-radius: var(--cg-radius-sm); background: var(--cg-surface-raised); color: var(--cg-text); }
-.obs-back > .obs-export:hover { background: var(--cg-hover); text-decoration: none; }
+.obs-back > span { display: flex; gap: 6px; }
+.obs-back > span > button { border-radius: var(--cg-radius-sm); font-size: 12.5px; cursor: pointer; min-height: 28px; padding: 0 12px; border: 1px solid var(--cg-border); border-radius: var(--cg-radius-sm); background: var(--cg-surface-raised); color: var(--cg-text); }
+.obs-back > span > button:hover { background: var(--cg-hover); text-decoration: none; }
 .obs-export-panel { position: fixed; inset: auto; margin: 0; width: min(360px, calc(100vw - 24px)); box-sizing: border-box; padding: 6px; border: 1px solid var(--cg-border-strong); border-radius: var(--cg-radius-md); background: var(--cg-surface-raised); color: var(--cg-text); box-shadow: var(--cg-shadow-md); font-size: 13px; line-height: 1.45; }
 .obs-export-panel > button { display: block; color: var(--cg-text); width: 100%; padding: 10px 12px; border: 0; border-radius: var(--cg-radius-sm); background: none; text-align: left; cursor: pointer; }
 .obs-export-panel > button:hover:not(:disabled) { background: var(--cg-hover); }

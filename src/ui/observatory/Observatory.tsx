@@ -17,13 +17,14 @@ function useQuiet<T>(value: T, ms: number): T {
   return seen;
 }
 
-export function Observatory({ id, onPick, openFile, openSession, openAssignment, openTask, fork, onCanvas }: {
+export function Observatory({ id, onPick, openFile, openSession, openAssignment, openTask, openAssurance, fork, onCanvas }: {
   readonly id: string | undefined;
   readonly onPick: (id: string | undefined) => void;
   readonly openFile: (path: string, workspaceId: string | undefined) => void;
   readonly openSession: (sessionId: string) => void;
   readonly openAssignment: (assignmentId: string) => void;
   readonly openTask: (taskId: string) => void;
+  readonly openAssurance: (at: string) => void;
   readonly fork: (sessionId: string, beforeRunId: string, words: string) => void;
   /** Opens the canvas, where what was kept can be placed and carried on to an artifact. */
   readonly onCanvas: () => void;
@@ -51,8 +52,9 @@ export function Observatory({ id, onPick, openFile, openSession, openAssignment,
     if (where.kind === "file") openFile(where.ref, t?.terms.workspace);
     else if (where.kind === "conversation") openSession(where.ref);
     else if (where.kind === "assignment") openAssignment(where.ref);
+    else if (where.kind === "assurance") openAssurance(where.ref);
     else openTask(where.ref);
-  }, [t, openFile, openSession, openAssignment, openTask]);
+  }, [t, openFile, openSession, openAssignment, openTask, openAssurance]);
   const correct = useCallback(async (link: Link, verdict: "confirmed" | "rejected") => {
     try { await client.invoke("trajectory.correct", { id: wanted.current, linkId: link.id, verdict } as never); setAgain((n) => n + 1); } catch (e) { throw new Error(capabilityErrorMessage(e)); }
   }, [client]);
@@ -62,7 +64,7 @@ export function Observatory({ id, onPick, openFile, openSession, openAssignment,
   const now = t?.id === id ? t : undefined;
   return (
     <div className="observatory">
-      <nav className="obs-back"><button type="button" onClick={() => onPick(undefined)}>All trajectories</button>{now && <ExportMenu id={id} />}</nav>
+      <nav className="obs-back"><button type="button" onClick={() => onPick(undefined)}>All trajectories</button>{now && <span>{now.kind === "assignment" && <button type="button" onClick={() => openAssurance(`work:${id.slice("assignment:".length)}`)}>Check it</button>}<ExportMenu id={id} /></span>}</nav>
       <TrajectoryView
         trajectory={now} loading={!now && !problem} problem={now ? "" : problem} retry={() => { setProblem(""); setAgain((n) => n + 1); }}
         {...(all ? { all } : {})} read={read} open={open} step={step} correct={correct} tab={tab} onTab={setTab}

@@ -37,7 +37,7 @@ function assignmentLabel(status: Assignment["status"]): string {
   }
 }
 
-export function ExpertsTeamsPanel({ workspaceId, onObserve, onOpenSettings, openConversationId, onConversationOpened }: { readonly onObserve: (trajectoryId: string) => void; readonly openConversationId?: string | undefined; readonly onConversationOpened?: () => void; readonly workspaceId: string | undefined; readonly onClose?: () => void; readonly onOpenNavigation?: () => void; readonly onOpenSettings: () => void }) {
+export function ExpertsTeamsPanel({ workspaceId, onObserve, onCheck, onOpenSettings, openConversationId, onConversationOpened }: { readonly onObserve: (trajectoryId: string) => void; readonly onCheck: (at: string) => void; readonly openConversationId?: string | undefined; readonly onConversationOpened?: () => void; readonly workspaceId: string | undefined; readonly onClose?: () => void; readonly onOpenNavigation?: () => void; readonly onOpenSettings: () => void }) {
   const client = useCognate();
   const rows = useProjection("experts");
   const configRows = useProjection("model-config");
@@ -341,7 +341,7 @@ export function ExpertsTeamsPanel({ workspaceId, onObserve, onOpenSettings, open
                 <div className="experts-section-head"><div><p className="experts-eyebrow">Team</p><h2 id="experts-team-heading">{visibleTeam.name}</h2><p>{visibleTeam.lifecycle === "active" ? "Accepts work through its Orchestrator." : "Draft Team. Select one Orchestrator before activation."}</p></div>
                   <div className="experts-actions"><button type="button" className="global-panel-btn primary" disabled={busy || !workspaceId || visibleTeam.lifecycle !== "active"} onClick={() => { setConversationScope("team"); setConversationId(undefined); }}>Open Team conversation</button><button type="button" className="global-panel-btn" onClick={() => { setEditingTeamId(visibleTeam.id); setEditor("team"); setCopying(true); }}>Copy Team</button><button type="button" className="global-panel-btn" onClick={() => { setEditingTeamId(visibleTeam.id); setEditor("team"); setCopying(false); }}>Edit Team</button></div>
                 </div>
-                {state && visibleTeam.members.length > 0 && <ArrangementView key={visibleTeam.id} team={visibleTeam} state={state} busy={busy} onObserve={onObserve} onOpenExpert={(expertId) => { setSelectedExpertId(expertId); setDetailMode("expert"); }}
+                {state && visibleTeam.members.length > 0 && <ArrangementView key={visibleTeam.id} team={visibleTeam} state={state} busy={busy} onObserve={onObserve} onCheck={onCheck} onOpenExpert={(expertId) => { setSelectedExpertId(expertId); setDetailMode("expert"); }}
                   onSave={async (arrangement) => { let ok = false; await run(async () => { const saved = await invoke<{ teamId: string; team: Team }>("team.save", { teamId: visibleTeam.id, name: visibleTeam.name, tools: visibleTeam.tools, limits: visibleTeam.limits, arrangement }); await shows((current) => current.teams[saved.teamId], saved.team); ok = true; }, "Arrangement saved. Work already under way keeps the one it started with."); if (!ok) throw new Error("not saved"); }} />}
                 <ul className="experts-members" aria-label="Team members">
                   {visibleTeam.members.map((member) => {

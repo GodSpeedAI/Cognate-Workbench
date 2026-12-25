@@ -10,10 +10,12 @@ const STATUS: Readonly<Record<Assignment["status"], string>> = { queued: "Next",
 const DOT: Readonly<Record<Assignment["status"], string>> = { queued: "waiting", running: "running", waiting: "running", completed: "done", "reconciliation-required": "done", failed: "failed", cancelled: "stopped" };
 const CHANGES = new Set(["edit", "bash", "run_code"]);
 
-export function ArrangementView({ team, state, busy, onSave, onObserve, onOpenExpert }: {
+export function ArrangementView({ team, state, busy, onSave, onObserve, onCheck, onOpenExpert }: {
   readonly team: Team; readonly state: ExpertState; readonly busy: boolean;
   readonly onSave: (arrangement: Arrangement | null) => Promise<unknown>;
   readonly onObserve: (trajectoryId: string) => void;
+  /** Puts this Team, or the work shown, to the rules and their checkers. */
+  readonly onCheck: (at: string) => void;
   readonly onOpenExpert: (expertId: string) => void;
 }) {
   const [draft, setDraft] = useState<Arrangement | null>(), [picked, setPicked] = useState<string>(), [watch, setWatch] = useState<string>();
@@ -60,6 +62,7 @@ export function ArrangementView({ team, state, busy, onSave, onObserve, onOpenEx
         <h3>How this Team works</h3>
         {objectives.length > 0 && !editing && <select aria-label="Show" value={live ? live.id : "design"} onChange={(e) => { setWatch(e.target.value); setPicked(undefined); }}><option value="design">As set up</option>{objectives.map((a) => <option key={a.id} value={a.id}>{`${a.purpose.replace(/\s+/g, " ").slice(0, 60)} (${STATUS[a.status].toLowerCase()})`}</option>)}</select>}
         {live && !editing && <button type="button" className="global-panel-btn" onClick={() => onObserve(`assignment:${live.id}`)}>See its trajectory</button>}
+        {!editing && specialists.length > 0 && <button type="button" className="global-panel-btn" onClick={() => onCheck(live ? `work:${live.id}` : `team:${team.id}`)}>{live ? "Check this work" : "Check it"}</button>}
         {!editing && !live && <button type="button" className="global-panel-btn" disabled={busy || specialists.length === 0} onClick={() => { setDraft(saved); setPicked(undefined); }}>{saved ? "Change" : "Arrange"}</button>}
         {editing && <><button type="button" className="global-panel-btn" onClick={() => { setDraft(undefined); setPicked(undefined); }}>Discard</button><button type="button" className="global-panel-btn primary" disabled={busy || !!wrong || draft === saved} onClick={() => void onSave(draft).then(() => { setDraft(undefined); setPicked(undefined); }, () => {})}>{busy ? "Saving…" : "Save"}</button></>}
       </header>
