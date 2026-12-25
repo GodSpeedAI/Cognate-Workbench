@@ -17,6 +17,9 @@ test("a capability's surface is on while it is, follows a reload, and goes when 
     try {
       await enableCapabilityRuntime(app, client);
       const carried = async () => carriedSurfaces(await wbRows(app));
+      // Rows follow events a moment later, so a change is waited for; a change that never comes still fails.
+      const accents = async () => (await carried()).map((c) => JSON.parse(c.raw).look.accent as string);
+      const settles = async (want: readonly string[]) => { for (const until = Date.now() + 10_000; Date.now() < until && JSON.stringify(await accents()) !== JSON.stringify(want);) await Bun.sleep(20); expect(await accents()).toEqual([...want]); };
       await registerBundle(app, client, { capabilityId: CAP, sourceDir: dir, manifest: manifest(surface("#a04000")) });
       expect(await carried()).toEqual([]);
       await client.invoke("capability.bundle.activate", { capabilityId: CAP });
@@ -26,9 +29,9 @@ test("a capability's surface is on while it is, follows a reload, and goes when 
       // A newer version waits until it is turned on.
       expect(JSON.parse((await carried())[0]!.raw).look.accent).toBe("#a04000");
       await client.invoke("capability.bundle.activate", { capabilityId: CAP });
-      expect(JSON.parse((await carried())[0]!.raw).look.accent).toBe("#205090");
+      await settles(["#205090"]);
       await client.invoke("capability.bundle.deactivate", { capabilityId: CAP });
-      expect(await carried()).toEqual([]);
+      await settles([]);
       await expect(registerBundle(app, client, { capabilityId: CAP, sourceDir: dir, manifest: manifest({ ...surface("#205090"), hide: ["approvals"] }) })).rejects.toThrow(/surface refused/);
     } finally { await app.stop(); }
   });
