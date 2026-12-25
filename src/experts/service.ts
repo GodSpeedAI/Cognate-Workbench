@@ -42,6 +42,8 @@ function team(state: ExpertState, id: unknown, runnable = false): Team {
   if (runnable && value.lifecycle !== "active") throw new Error("Activate the Team with exactly one Orchestrator before running work");
   return value;
 }
+/** A list as a model writes it: one line instead of a list, or "None" for an empty one. */
+const listed = (raw: unknown): string[] => (Array.isArray(raw) ? raw : [raw]).flatMap((x) => (typeof x === "string" && x.trim() && !/^(none|n\/a|nothing|no)\.?$/i.test(x.trim()) ? [x.trim()] : []));
 function strings(raw: unknown, field: string, required = true): string[] {
   if (raw === undefined && !required) return [];
   if (!Array.isArray(raw) || (required && !raw.length) || raw.length > 50) throw new Error(`${field} must be a bounded list`);
@@ -516,13 +518,14 @@ export class ExpertsService {
       selectedRoute = named ? await this.withSavedAuth(ctx.tenant,named) : await this.defaultRoute(ctx.tenant);
     }
     if(capability==="team.handoff" && invoking){
-      const artifacts=strings(input.artifacts,"artifacts",false);const evidence=strings(input.evidence,"evidence",false);
       const events:StoredEvent[]=[];for await(const event of this.service.events(this.caller(ctx.tenant),{runId:ctx.runId}))events.push(event);
-      for(const id of artifacts){
-        if(!events.some(e=>e.eventType==="run.artifact" && (e.payload as {artifactId?:string}).artifactId===id))throw new Error("Handoff artifacts must belong to this Expert run");
-        await this.service.getArtifact(this.caller(ctx.tenant),{artifactId:id});
-      }
-      if(evidence.some(ref=>ref!==ctx.runId && ref!==`run:${ctx.runId}` && !events.some(e=>e.eventId===ref)))throw new Error("Handoff evidence must cite observable events from this Expert run");
+      const made=(id: string)=>events.some(e=>e.eventType==="run.artifact" && (e.payload as {artifactId?:string}).artifactId===id),seen=(ref: string)=>ref===ctx.runId || ref===`run:${ctx.runId}` || events.some(e=>e.eventId===ref);
+      const artifacts=listed(input.artifacts),evidence=listed(input.evidence);
+      for(const id of artifacts.filter(made))await this.service.getArtifact(this.caller(ctx.tenant),{artifactId:id});
+      // Only a record is evidence. An Expert never sees the names of its records, so what it says in words is kept as words:
+      // the work is not lost over it, and nobody can take it for proof.
+      input={...input,artifacts:artifacts.filter(made),evidence:evidence.filter(seen),failures:listed(input.failures),followUp:listed(input.followUp),
+        uncertainties:listed(input.uncertainties),claims:[...artifacts.filter(x=>!made(x)),...evidence.filter(x=>!seen(x))].map(x=>x.slice(0,1000)).slice(0,50)};
     }
     let independentlyObserved=false;
     if(capability==="team.review" && input.verdict==="accept"){
@@ -706,7 +709,7 @@ export class ExpertsService {
             if(checks)a.execution.checks=true;
             if(checks)a.execution.instructions+=`\nYou check that work. Look at the files and run what shows whether it is true; do not go by what was said. Finish with expert_return and verdict "holds" or "fails", and name what you saw in output.`;
             // Only a check of the whole arrangement can speak for the whole objective. One inside a larger plan speaks for its part.
-            if(checks && plan!.pattern==="verify" && parent.asked?.length){
+            if(checks && plan!.pattern==="verify" && step.step.replace(/~\d+\//,"/")===`${plan!.id}/${plan!.parts.at(-1)!.id}` && parent.asked?.length){
               a.covers=parent.id;
               a.execution.instructions+=`\nThe person who gave this work said it is done when all of this is true. Say "holds" only if you saw each of them:\n${parent.asked.map(x=>`- ${x}`).join("\n")}`;
             }
@@ -718,7 +721,7 @@ export class ExpertsService {
           const a=state.assignments[invoking.id]!;
           if (!["result","abstained","declined"].includes(String(input.disposition))) throw new Error("Unknown handoff disposition");
           // Evidence references must be actual records; free-text claims remain uncertainties.
-          const h: Handoff={assignmentId:a.id,expertId:a.expertId,runId:ctx.runId!,disposition:input.disposition as Handoff["disposition"],output:text(input.output,"output"),artifacts:strings(input.artifacts,"artifacts",false),evidence:strings(input.evidence,"evidence",false),uncertainties:strings(input.uncertainties,"uncertainties",false),failures:strings(input.failures,"failures",false),followUp:strings(input.followUp,"followUp",false)};
+          const h: Handoff={assignmentId:a.id,expertId:a.expertId,runId:ctx.runId!,disposition:input.disposition as Handoff["disposition"],output:text(input.output,"output"),artifacts:strings(input.artifacts,"artifacts",false),evidence:strings(input.evidence,"evidence",false),uncertainties:strings(input.uncertainties,"uncertainties",false),failures:strings(input.failures,"failures",false),followUp:strings(input.followUp,"followUp",false),...(Array.isArray(input.claims) && input.claims.length ? {claims:strings(input.claims,"claims",false)}:{})};
           if(a.stepId && a.reviews && h.disposition==="result"){
             if(input.verdict!=="holds" && input.verdict!=="fails")throw new Error('You were asked to check work. Add verdict "holds" or "fails"');
             a.verdict=input.verdict;

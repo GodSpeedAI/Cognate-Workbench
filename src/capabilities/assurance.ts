@@ -59,10 +59,10 @@ export function assuranceComponent(options: {
   let shipped: Promise<readonly Pack[]> | undefined, offered: Promise<{ targets: readonly Target[]; engine: string }> | undefined, line: Promise<unknown> = Promise.resolve();
   const ours = () => (shipped ??= shippedPacks()), held = new Map<string, Pack>();
 
-  interface State { readonly rows: readonly { readonly key: string; readonly value: Json }[]; readonly installs: readonly Install[]; readonly packs: readonly PackRow[]; readonly proposals: readonly Proposal[]; readonly checks: readonly CheckRow[]; readonly attestations: readonly Attestation[]; readonly budget: Budget; readonly decisions: readonly DecisionRow[] }
+  interface State { readonly rows: readonly { readonly key: string; readonly value: Json }[]; readonly installs: readonly Install[]; readonly packs: readonly PackRow[]; readonly proposals: readonly Proposal[]; readonly checks: readonly CheckRow[]; readonly tests: readonly { readonly at: string; readonly ms: number }[]; readonly attestations: readonly Attestation[]; readonly budget: Budget; readonly decisions: readonly DecisionRow[] }
   const read = async (caller: Caller): Promise<State> => {
     const rows = (await options.getService().readProjection(caller, { name: "workbench" })).rows as State["rows"], of = <T,>(kind: string) => rows.flatMap((r) => (r.key.startsWith(`assurance/${kind}/`) ? [r.value as unknown as T] : []));
-    return { rows, installs: of("install"), packs: of("pack"), proposals: of("proposal"), attestations: of("attestation"), budget: of<Budget>("budget")[0] ?? DEFAULT_BUDGET, checks: of<CheckRow>("check").sort((a, b) => b.at.localeCompare(a.at)),
+    return { rows, installs: of("install"), packs: of("pack"), proposals: of("proposal"), attestations: of("attestation"), tests: of("test"), budget: of<Budget>("budget")[0] ?? DEFAULT_BUDGET, checks: of<CheckRow>("check").sort((a, b) => b.at.localeCompare(a.at)),
       decisions: rows.flatMap((r) => (r.key.startsWith("decision/") && (r.value as unknown as DecisionRow).assurance ? [r.value as unknown as DecisionRow] : [])).sort((a, b) => b.recordedAt.localeCompare(a.recordedAt)) };
   };
   const experts = async (caller: Caller): Promise<ExpertState | undefined> => (await options.getService().readProjection(caller, { name: "experts" })).rows.find((r) => r.key === "current")?.value as unknown as ExpertState | undefined;
@@ -77,7 +77,7 @@ export function assuranceComponent(options: {
     return p;
   };
   const inUse = async (caller: Caller, s: State): Promise<ReadonlyMap<string, Pack>> => new Map((await Promise.all([...new Set(s.installs.map(packKey))].map(async (key) => { const at = key.lastIndexOf("@"), p = await packOf(caller, s, key.slice(0, at), key.slice(at + 1)); return p ? [[key, p] as const] : []; }))).flat());
-  const spent = (s: State): number => { const day = new Date().toISOString().slice(0, 10); return Math.round(s.checks.filter((c) => c.at.startsWith(day)).reduce((n, c) => n + c.ms, 0) / 1000); };
+  const spent = (s: State): number => { const day = new Date().toISOString().slice(0, 10); return Math.round([...s.checks, ...s.tests].filter((c) => c.at.startsWith(day)).reduce((n, c) => n + c.ms, 0) / 1000); };
   const readScope = async (caller: Caller, raw: unknown): Promise<Scope> => {
     const v = (raw ?? {}) as Scope;
     if (!SCOPES.includes(v.kind)) throw new Error("Choose where this should count.");
@@ -129,15 +129,15 @@ export function assuranceComponent(options: {
         return { checks: s.checks, attestations: s.attestations, decisions: s.decisions.map((d) => ({ id: d.decisionId, at: d.recordedAt, words: d.reason, controls: d.assurance!.verdict.findings.flatMap((f) => f.control ?? []) })), ...(last?.at ? { work: { ref: `assignment:${last.a.id}`, at: last.at, title: last.a.purpose.slice(0, 120) } } : {}), ...(out ? { exported: { ref: out.id, at: out.at } } : {}) };
       };
 
-      provide("assurance.overview", async (_input, caller) => {
+      provide("assurance.overview", async (input, caller) => {
         const s = await read(caller), packs = await inUse(caller, s), r = await records(caller, s), now = Date.now();
         const installed = s.installs.map((i) => {
-          const p = packs.get(packKey(i)); if (!p) return { ...i, title: i.packId, missing: true };
+          const p = packs.get(packKey(i)); if (!p) return { ...i, title: i.packId, kind: "", summary: "", missing: true, limits: [], sources: [], controls: [], requirements: [] };
           const applies = p.requirements.map((q) => ({ ...q, applies: !q.profiles?.length || q.profiles.includes(i.profile) })), controls = p.controls.map((c) => standingOf(p, i, c, r, now));
           return { ...i, title: p.title, kind: p.kind, summary: p.summary, limits: p.limits, sources: p.sources, controls, requirements: applies.map((q) => ({ id: q.id, title: q.title, coverage: q.applies ? q.coverage : "inapplicable", controls: q.controls, why: q.why, ...(q.from ? { from: q.from } : {}), ...(q.until ? { until: q.until } : {}), ...(q.url ? { url: q.url } : {}) })) };
         });
         return { installed, clashes: clashes(s.installs, packs), proposals: s.proposals.filter((p) => p.state === "waiting"), decided: s.proposals.filter((p) => p.state !== "waiting").slice(-20), checks: s.checks.slice(0, 60),
-          decisions: s.decisions.slice(0, 60).map((d) => ({ id: d.decisionId, at: d.recordedAt, outcome: d.outcome, words: d.reason, action: d.capability, by: d.actorId, assignmentId: d.assurance!.assignmentId, sessionId: d.assurance!.sessionId, findings: d.assurance!.verdict.findings.map(({ trace: _t, ...f }) => f), facts: d.assurance!.verdict.facts })),
+          decisions: s.decisions.filter((d, n) => n < 60 || d.decisionId === input.decision).map((d) => ({ id: d.decisionId, at: d.recordedAt, outcome: d.outcome, words: d.reason, action: d.capability, by: d.actorId, assignmentId: d.assurance!.assignmentId, sessionId: d.assurance!.sessionId, findings: d.assurance!.verdict.findings.map(({ trace: _t, ...f }) => f), facts: d.assurance!.verdict.facts })),
           library: [...await ours(), ...(await Promise.all(s.packs.map((x) => packOf(caller, s, x.id, x.version)))).filter((x): x is Pack => !!x)].filter((p, n, all) => all.findIndex((x) => packKey(x) === packKey(p)) === n).map((p) => ({ id: p.id, version: p.version, title: p.title, kind: p.kind, summary: p.summary, hash: hashOf(p), profiles: p.profiles, controls: p.controls.map((c) => ({ id: c.id, title: c.title })), limits: p.limits, requirements: p.requirements.length, coverage: Object.fromEntries(["supported", "partial", "human", "inapplicable", "unmapped"].map((k) => [k, p.requirements.filter((q) => q.coverage === k).length])), ...(p.changes ? { changes: p.changes } : {}) })),
           tools: await tools.list(), budget: { ...s.budget, spentToday: spent(s) }, asOf: new Date().toISOString() };
       });
@@ -190,7 +190,7 @@ export function assuranceComponent(options: {
       provide("assurance.decide", async (i, caller, ctx) => {
         await person(ctx, "deciding on a suggested rule change");
         const s = await read(caller), p = s.proposals.find((x) => x.id === i.id); if (!p || p.state !== "waiting") throw new Error("Nothing is waiting under that name.");
-        if (p.by === ctx.actor.id && p.byKind !== "user") throw new Error("Whoever suggested a change cannot accept it.");
+        if (i.accept === true && p.by === ctx.actor.id) throw new Error("Whoever suggested a change cannot accept it.");
         // Read again now: what was harmless when it was suggested may soften something set since.
         if (i.accept === true) await (await plan(caller, s, p.change, ctx.actor.id)).apply();
         await keep("proposal", p.id, { ...p, state: i.accept === true ? "accepted" : "refused", decidedBy: ctx.actor.id, decidedAt: new Date().toISOString() });
@@ -226,10 +226,11 @@ export function assuranceComponent(options: {
       /** Rules meant for a form go to it. When someone picks one rule, it goes wherever they send it, and the form may refuse. */
       const statementsFor = (p: Pack, target: string, only?: string): readonly Statement[] => p.controls.flatMap((c) => c.policies ?? []).filter((x) => (only ? x.id === only : target !== "rego" || x.engines.includes("rego")));
       provide("assurance.model", async (i, caller) => { const s = await read(caller), p = await chosen(caller, s, i), of = await subjectOf(caller, i.subject, p); return { name: of.name, flows: of.flows ?? [], sea: of.sea ?? seaOf(of.name, of.flows ?? [], statementsFor(p, "lean")), statements: p.controls.flatMap((c) => c.policies ?? []), questions: p.controls.flatMap((c) => c.questions ?? []), pack: packKey(p) }; });
+      const queued = <T,>(work: () => Promise<T>): Promise<T> => { const turn = line.then(work); line = turn.catch(() => {}); return turn; };
       provide("assurance.verify", async (i, caller, ctx) => {
         await person(ctx, "starting a check");
         // One at a time: these are heavy, and the day's budget is read just before each starts.
-        const turn = line.then(async () => {
+        return queued(async () => {
           const s = await read(caller), p = await chosen(caller, s, i), of = await subjectOf(caller, i.subject, p), target = words(i.target, "which form to check", 40), used = spent(s);
           const about = { subject: of.subject, subjectName: of.name, target, by: ctx.actor.id, pack: packKey(p), packHash: hashOf(p) };
           const result: CheckResult = used >= s.budget.secondsPerDay
@@ -239,17 +240,22 @@ export function assuranceComponent(options: {
           await keep("check", result.id, row, result);
           return { check: result };
         });
-        line = turn.catch(() => {});
-        return turn;
       });
       provide("assurance.test", async (i, caller, ctx) => {
         await person(ctx, "running a pack's tests");
-        const s = await read(caller), p = await chosen(caller, s, i), at = new Date().toISOString(), out: { name: string; control: string; expected: string; got: string; ok: boolean }[] = [];
+        // They share the line and the day's seconds with every other check.
+        return queued(async () => {
+        const s = await read(caller), p = await chosen(caller, s, i), at = new Date().toISOString(), used = spent(s), out: { name: string; control: string; expected: string; got: string; ok: boolean }[] = [];
+        let ms = 0;
         for (const c of p.controls) for (const t of c.tests ?? []) {
-          const got = t.kind === "rule" ? strictest(ask({ ...p, controls: [c] }, [], { action: t.action, actor: { id: "test", role: "expert" }, ...(t.resource ? { resource: { type: t.resource } } : {}), at }, observed(t.facts, at))) : await verify(tools, options.scratch, { subject: { kind: "pack", id: p.id }, subjectName: t.name, target: "rego", by: ctx.actor.id, seconds: s.budget.secondsPerRun, flows: t.flows, statements: p.controls.flatMap((x) => x.policies ?? []).filter((x) => x.id === t.policy), questions: [] }).then((r) => r.propositions[0]?.standing ?? r.standing);
+          const left = s.budget.secondsPerDay - used - Math.round(ms / 1_000);
+          const got = t.kind !== "rule" && left <= 0 ? "over-budget" : t.kind === "rule" ? strictest(ask({ ...p, controls: [c] }, [], { action: t.action, actor: { id: "test", role: "expert" }, ...(t.resource ? { resource: { type: t.resource } } : {}), at }, observed(t.facts, at))) : await verify(tools, options.scratch, { subject: { kind: "pack", id: p.id }, subjectName: t.name, target: "rego", by: ctx.actor.id, seconds: Math.max(1, Math.min(s.budget.secondsPerRun, left)), flows: t.flows, statements: p.controls.flatMap((x) => x.policies ?? []).filter((x) => x.id === t.policy), questions: [] }).then((r) => { ms += r.ms; return r.propositions[0]?.standing ?? r.standing; });
           out.push({ name: t.name, control: c.id, expected: t.expect, got, ok: got === t.expect });
         }
-        return { pack: packKey(p), results: out, passed: out.filter((x) => x.ok).length };
+        const passed = out.filter((x) => x.ok).length;
+        await keep("test", randomUUID(), { pack: packKey(p), packHash: hashOf(p), passed, of: out.length, ms, by: ctx.actor.id, at });
+        return { pack: packKey(p), results: out, passed };
+        });
       });
       provide("assurance.export", async (i, caller, ctx) => {
         await person(ctx, "exporting a governance pack");

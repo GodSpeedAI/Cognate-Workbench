@@ -17,12 +17,12 @@ export function Reuse({ id, moved, onCanvas }: { readonly id: string; readonly m
   // Put to use through what already governs it: the capability lifecycle for a way of working, the Expert library for a role.
   const caps = useProjection("workbench"), experts = useProjection("experts"), state = experts?.find((r) => r.key === "current" || r.key.endsWith("/current"))?.value as ExpertState | undefined;
   const role = (c: Offered) => `${state?.experts[c.expert?.expertId ?? ""]?.name ?? "Expert"}, narrowed`;
-  const ready = (c: Offered): string => (c.kind === "skill" && caps?.some((r) => r.key === `capability/${capabilityOf(c, id).def.id}`) ? "Specified as a capability. It is not in use until it was reviewed and tried." : c.expert && Object.values(state?.experts ?? {}).some((e) => e.name === role(c)) ? "Saved as an Expert." : "");
+  const ready = (c: Offered): string => (c.kind === "skill" && caps?.some((r) => r.key.startsWith(`binding/${capabilityOf(c, id).def.id}/`)) ? "Specified as a capability. It is not in use until it was reviewed and tried." : c.expert && Object.values(state?.experts ?? {}).some((e) => e.name === role(c)) ? "Saved as an Expert." : "");
   const setUp = async (c: Offered) => {
     setBusy(c.id);
     try {
       if (c.kind === "skill") { const { def, binding } = capabilityOf(c, id); await client.invoke("skill.register", { def } as never); await client.invoke("skill.bind", { binding } as never); }
-      else if (c.expert) { const from = state?.experts[c.expert.expertId]; if (!from) throw new Error("That Expert is no longer here."); const { specialization, instructions, route, contextBudget, maxSteps } = from.definition; await client.invoke("expert.save", { name: role(c), specialization, instructions, route, contextBudget, maxSteps, tools: c.expert.tools } as never); }
+      else if (c.expert) { const from = state?.experts[c.expert.expertId]; if (!from) throw new Error("That Expert is no longer here."); const { specialization, instructions, route, contextBudget, maxSteps, budget } = from.definition; await client.invoke("expert.save", { name: role(c), specialization, instructions, route, contextBudget, maxSteps, ...(budget ? { budget } : {}), tools: c.expert.tools } as never); }
       setProblem("");
     } catch (e) { setProblem(capabilityErrorMessage(e)); }
     setBusy("");

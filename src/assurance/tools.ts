@@ -3,7 +3,8 @@
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { constants, createReadStream } from "node:fs";
-import { access, chmod, cp, mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { access, chmod, cp, mkdir, mkdtemp, open, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { resourcePath } from "../resources.ts";
 
@@ -23,7 +24,7 @@ const sha = async (path: string): Promise<string> => { const h = createHash("sha
 
 export function toolbox(options: { readonly dir: string; readonly platform?: string; readonly fetch?: typeof fetch; readonly path?: string }): Toolbox {
   const platform = options.platform ?? `${process.platform}-${process.arch}`, busy = new Map<string, Promise<ToolStatus>>();
-  let specs: Promise<readonly ToolSpec[]> | undefined, sandbox: Promise<string | undefined> | undefined;
+  let specs: Promise<readonly ToolSpec[]> | undefined, wall: Promise<Wall | undefined> | undefined;
   const all = () => (specs ??= readFile(resourcePath("assurance", "tools.json"), "utf8").then((t) => (JSON.parse(t) as { tools: ToolSpec[] }).tools));
   const spec = async (id: string): Promise<ToolSpec> => { const s = (await all()).find((x) => x.id === id); if (!s) throw new Error("There is no such tool."); return s; };
   const onPath = async (names: readonly string[]): Promise<string | undefined> => { for (const dir of (options.path ?? process.env.PATH ?? "").split(delimiter)) for (const name of names) if (dir && await runs(join(dir, name))) return join(dir, name); return undefined; };
@@ -48,9 +49,14 @@ export function toolbox(options: { readonly dir: string; readonly platform?: str
     child.on("error", (e) => { clearTimeout(timer); fail(e); });
     child.on("close", (code) => { clearTimeout(timer); done({ code, output: Buffer.concat(parts).toString("utf8"), bytes, ms: Math.round(performance.now() - began), ...(stopped ? { stopped } : {}) }); });
   });
-  const boundary = () => (sandbox ??= (async () => {
-    const bwrap = process.platform === "linux" ? await onPath(["bwrap"]) : undefined;
-    return bwrap && (await plain(bwrap, ["--ro-bind", "/", "/", "--unshare-all", "--die-with-parent", "true"], "/", 5, { PATH: process.env.PATH }).then((r) => r.code === 0, () => false)) ? bwrap : undefined;
+  /** What keeps a checker off the network and out of every folder but its own. Each is tried once before it is relied on. */
+  const boundary = () => (wall ??= (async () => {
+    const bwrap = process.platform === "linux" ? await onPath(["bwrap"]) : undefined, mac = process.platform === "darwin" && await runs("/usr/bin/sandbox-exec");
+    const build: Wall | undefined = bwrap ? (cwd, run, rest) => [bwrap, ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--bind", cwd, cwd, "--unshare-all", "--die-with-parent", "--chdir", cwd, run, ...rest]]
+      : mac ? (cwd, run, rest) => ["/usr/bin/sandbox-exec", ["-p", `(version 1)(allow default)(deny network*)(deny file-write*)(allow file-write* (subpath ${JSON.stringify(cwd)}) (literal "/dev/null"))`, run, ...rest]] : undefined;
+    if (!build) return undefined;
+    const dir = await mkdtemp(join(await realpath(tmpdir()), "wall-"));
+    try { const [run, args] = build(dir, "/usr/bin/true", []); return (await plain(run, args, dir, 5, { PATH: process.env.PATH }).then((r) => r.code === 0, () => false)) ? build : undefined; } finally { await rm(dir, { recursive: true, force: true }); }
   })());
   const box: Toolbox = {
     async list() { return Promise.all((await all()).map(status)); },
@@ -68,7 +74,7 @@ export function toolbox(options: { readonly dir: string; readonly platform?: str
           if (!answer.ok || !answer.body) throw new Error(`${new URL(release.url).host} answered ${answer.status}.`);
           const total = Number(answer.headers.get("content-length")) || s.megabytes * 1e6, file = await open(load, "wx", 0o600), hash = createHash("sha256");
           let got = 0;
-          try { for await (const part of answer.body as unknown as AsyncIterable<Uint8Array>) { hash.update(part); await file.write(part); got += part.length; if (got > 1.5e9) throw new Error("The download is far larger than it should be."); onProgress?.(Math.min(1, got / total)); } } finally { await file.close(); }
+          try { for await (const part of answer.body as unknown as AsyncIterable<Uint8Array>) { hash.update(part); for (let at = 0; at < part.length;) at += (await file.write(part, at)).bytesWritten; got += part.length; if (got > 1.5e9) throw new Error("The download is far larger than it should be."); onProgress?.(Math.min(1, got / total)); } } finally { await file.close(); }
           const digest = hash.digest("hex");
           if (digest !== release.sha256) throw new Error(`What was downloaded is not ${s.title} ${s.version}: its hash differs. Nothing was installed.`);
           await mkdir(making, { mode: 0o700 });
@@ -96,10 +102,13 @@ export function toolbox(options: { readonly dir: string; readonly platform?: str
       const bin = program ? join(home(s), program) : at.path!, dirs = [at, needs].flatMap((x) => (x?.path ? [join(x.path, "..")] : []));
       const [run, rest] = s.id === "tlc" || s.id === "alloy" ? [needs!.path!, ["-XX:+UseSerialGC", "-Xmx512m", "-Djava.awt.headless=true", `-Djava.io.tmpdir=${cwd}`, ...(s.id === "tlc" ? ["-cp", bin] : ["-jar", bin]), ...args]] : [bin, [...args]];
       const env = { PATH: [...dirs, "/usr/bin", "/bin"].join(delimiter), HOME: cwd, TMPDIR: cwd, LANG: "C.UTF-8", LEAN_NUM_THREADS: "2" };
-      const wrap = await boundary();
-      return wrap ? plain(wrap, ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--bind", cwd, cwd, "--unshare-all", "--die-with-parent", "--chdir", cwd, run, ...rest], cwd, seconds, env) : plain(run, rest, cwd, seconds, env);
+      const wrap = await boundary(); if (!wrap) throw new NoWall();
+      return plain(...wrap(await realpath(cwd), run, rest), cwd, seconds, env);
     },
   };
   return box;
 }
+type Wall = (cwd: string, run: string, rest: readonly string[]) => [string, string[]];
+/** A checker reads models other people wrote, so without a wall around it it does not run. */
+export class NoWall extends Error { constructor() { super(`This computer cannot keep a checker away from the network, so it was not run.${process.platform === "linux" ? " Install bubblewrap (bwrap) and try again." : ""}`); } }
 export class ToolMissing extends Error { constructor(readonly tool: string) { super(`${tool} is not installed.`); } }

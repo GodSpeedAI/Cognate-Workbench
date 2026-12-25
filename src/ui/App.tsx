@@ -5674,12 +5674,14 @@ function AppShell() {
     starters: surfaceStarters,
     taught: true,
   });
+  const [openedTask, setOpenedTask] = useState<{ readonly id: string }>(), observedTasks = useProjection("workbench");
   const setView = useCallback(
     (view: Exclude<CenterView, "plugins">) => {
       composing(view === "compose");
       if (pluginsPanelOpen) closePluginsPanel();
       setExpertsPanelOpen(view === "experts");
       setWorkbenchOpen(view === "workbench");
+      if (view !== "workbench") setOpenedTask(undefined);
       if (view === "conversation" || view === "compose") setSessionTab("chat");
       if (view === "assurance") { setSessionTab("assurance"); setAssured(undefined); }
       if (view === "trajectory") { setSessionTab("trajectory"); setObserved((had) => (inSession && activeSessionId ? `session:${activeSessionId}` : had)); }
@@ -6588,6 +6590,7 @@ function AppShell() {
             workspaceLabel={workspaces.find((w) => w.id === currentWorkspaceId)?.title || currentWorkspaceId}
             {...(activeSessionId ? { sessionId: activeSessionId } : {})}
             {...(activeTaskId ? { activeTaskId } : {})}
+            {...(openedTask ? { openTask: openedTask } : {})}
             onWorkOnTask={(taskId) => {
               // J-TASK-scope: "Work on this task" is an explicit binding decision — durable when a
               // conversation is open, a parked choice when the Workbench was opened from the
@@ -6611,7 +6614,12 @@ function AppShell() {
             openFile={(path, workspaceId) => { const at = workspaceId ?? currentWorkspaceId; if (at) { setFocusSelection({ kind: "file", id: path, label: path, workspaceId: at }); inspector.openInspector("files"); requestFile({ workspaceId: at, path }); } }}
             openSession={(sessionId) => { setView("conversation"); void openSession(sessionId).catch(() => {}); }}
             openAssignment={(assignmentId) => { setHandoffConversation(assignmentConversation(assignmentId)); setView("experts"); }}
-            openTask={() => setView("workbench")}
+            openTask={(taskId) => void (async () => {
+              // A task lives in one workspace, so that one is opened with it.
+              const at = observedTasks?.find((r) => r.key === `task/${taskId}` || r.key.endsWith(`/task/${taskId}`))?.value as { readonly workspaceId?: string } | undefined, ws = workspaces.find((w) => w.id === at?.workspaceId);
+              if (ws && ws.id !== currentWorkspaceId) await chooseWorkspace(client, { path: ws.root, worldId: ws.executionWorldId ?? "local" }, { known: ws });
+              setOpenedTask({ id: taskId }); setView("workbench");
+            })().catch((e) => toast.show(errorText(e)))}
             fork={(sessionId, beforeRunId, words) => { const at = sessions.find((s) => s.id === sessionId)?.workspaceId; if (at) { setView("conversation"); void forkSession({ sessionId, beforeRunId }, at, words); } }}
             onCanvas={() => setView("compose")}
           />

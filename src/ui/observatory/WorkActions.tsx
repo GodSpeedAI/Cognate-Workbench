@@ -32,7 +32,7 @@ export function WorkActions({ assignment: a, state }: { readonly assignment: Ass
         {live && <button type="button" disabled={!!busy} onClick={() => void act("stop", () => call("team.cancel", { assignmentId: a.id, attempt: a.attempt }), root ? "Stopped, with everything given out under it." : "Stopped.")}>{busy === "stop" ? "Stopping…" : "Stop"}</button>}
         {!live && root && a.handoff && a.settlement?.decision !== "accepted" && <button type="button" onClick={() => setAsking(asking === "accept" ? undefined : "accept")} aria-expanded={asking === "accept"}>Accept…</button>}
         {!live && root && a.handoff && !a.settlement && <button type="button" onClick={() => setAsking(asking === "revision" ? undefined : "revision")} aria-expanded={asking === "revision"}>Send back…</button>}
-        {(a.status === "failed" || a.status === "cancelled") && root && <button type="button" disabled={!!busy || a.attempt >= 3} title={a.attempt >= 3 ? "This was tried three times. Give a new objective instead." : undefined} onClick={() => void act("retry", () => call("team.retry", { assignmentId: a.id, attempt: a.attempt }), "Trying again. The earlier try stays on record.")}>Try again</button>}
+        {(a.status === "failed" || a.status === "cancelled") && root && <button type="button" disabled={!!busy || a.attempt >= 3} title={a.attempt >= 3 ? "This was tried three times. Give a new objective instead." : undefined} onClick={() => void act("retry", () => call("team.retry", { assignmentId: a.id, attempt: a.attempt, surface: "workbench" }), "Trying again. The earlier try stays on record.")}>Try again</button>}
       </div>
       {asking && (
         <form onSubmit={(e) => { e.preventDefault(); if (words.trim()) void (asking === "message" ? send() : settle(asking === "accept")); }}>
@@ -49,7 +49,9 @@ export function WorkActions({ assignment: a, state }: { readonly assignment: Ass
  *  SEA-Forge. One that Workbench asked, by its own limits or by a rule in force, goes on in the run that waits. */
 export function Answer({ thing }: { readonly thing: Thing }) {
   const client = useCognate(), [busy, setBusy] = useState(false), [said, setSaid] = useState<{ readonly bad?: boolean; readonly text: string }>(), approvalId = thing.facts?.find(([k]) => k === "Approval")?.[1];
-  const { open, resolve } = useContinuations(thing.state === "waiting" && !approvalId ? thing.record?.runId : undefined), wait = open.find((c) => c.type === "tool-approval");
+  const { open, resolve } = useContinuations(thing.state === "waiting" && !approvalId ? thing.record?.runId : undefined), step = thing.facts?.find(([k]) => k === "Call")?.[1];
+  // Only the question shown here is answered here. The run may already wait with another one.
+  const wait = open.find((c) => c.type === "tool-approval" && step !== undefined && (c.payload as { readonly toolCallId?: unknown } | undefined)?.toolCallId === step);
   if (thing.state !== "waiting" || (!approvalId && !wait && !said)) return null;
   const answer = async (resolution: "approved" | "rejected") => {
     setBusy(true); setSaid(undefined);

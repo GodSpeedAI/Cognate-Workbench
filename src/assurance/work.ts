@@ -2,6 +2,7 @@
 // Check), so the same rule can be asked of the plan and of what happened.
 import { isGroup, roundsOf, type Part } from "../experts/arrangement.ts";
 import type { ExpertState } from "../experts/types.ts";
+import { ident } from "./pack.ts";
 import type { Flow } from "./types.ts";
 
 export const PERSON = "Person";
@@ -10,10 +11,11 @@ const add = (all: Map<string, Flow>, resource: string, from: string, to: string,
   const key = JSON.stringify([resource, from, to]), had = all.get(key);
   all.set(key, { resource, from, to, quantity: (had?.quantity ?? 0) + quantity });
 };
-/** Two people may share a name. A model tells things apart by name, so each gets its own. */
+/** Two people may share a name, or have names a model cannot tell apart. It knows things by name only, so each gets its own. */
+const plain = (name: string): string => name.replace(/[^A-Za-z0-9_]/g, "_");
 const namer = (state: ExpertState): ((id: string) => string) => {
-  const by = new Map<string, string>(), taken = new Set([PERSON]);
-  return (id) => { const had = by.get(id); if (had) return had; const base = state.experts[id]?.name ?? id; let one = base; for (let n = 2; taken.has(one); n++) one = `${base} (${n})`; taken.add(one); by.set(id, one); return one; };
+  const by = new Map<string, string>(), taken = new Set([plain(PERSON)]);
+  return (id) => { const had = by.get(id); if (had) return had; const base = ident(state.experts[id]?.name ?? id).slice(0, 110); let one = base; for (let n = 2; taken.has(plain(one)); n++) one = `${base} (${n})`; taken.add(plain(one)); by.set(id, one); return one; };
 };
 
 /** The handovers a team's arrangement allows for. What it does not draw is not in here. */
@@ -23,7 +25,7 @@ export function teamFlows(state: ExpertState, teamId: string): readonly Flow[] {
   if (!lead) throw new Error("This team has nobody who leads it yet.");
   const name = namer(state), all = new Map<string, Flow>(), L = name(lead);
   add(all, "Objective", PERSON, L);
-  if (!t.arrangement || t.arrangement.pattern === "lead") for (const id of t.arrangement ? t.arrangement.parts.flatMap((p) => (isGroup(p) ? [] : [p.expertId])) : rest) { add(all, "Objective", L, name(id)); add(all, "Result", name(id), L); }
+  if (!t.arrangement) for (const id of rest) { add(all, "Objective", L, name(id)); add(all, "Result", name(id), L); }
   if (t.arrangement) {
     /** Who the work goes to first in a part, and who it comes out of. */
     const walk = (part: Part, times: number): { readonly first: readonly string[]; readonly last: readonly string[] } => {
@@ -39,12 +41,14 @@ export function teamFlows(state: ExpertState, teamId: string): readonly Flow[] {
       if (part.pattern === "debate") inner.forEach((a, i) => inner.forEach((b, k) => { if (i !== k) pass(a.last, b.first); }));
       return { first: inner.flatMap((x) => x.first), last: inner.flatMap((x) => x.last) };
     };
-    if (t.arrangement.pattern !== "lead") for (const x of walk(t.arrangement, 1).last) add(all, "Result", x, L);
+    for (const x of walk(t.arrangement, 1).last) add(all, "Result", x, L);
   }
   add(all, "Result", L, PERSON);
   return [...all.values()];
 }
 
+/** Whoever declines or abstains has handed over nothing, and has checked nothing. */
+const gave = (a: ExpertState["assignments"][string]): boolean => a.handoff?.disposition === "result";
 /** The handovers on record for one objective and everything given out under it. Nothing is added that was not recorded. */
 export function recordedFlows(state: ExpertState, assignmentId: string): readonly Flow[] {
   let root = state.assignments[assignmentId]; if (!root) throw new Error("There is no such work in the records.");
@@ -53,9 +57,9 @@ export function recordedFlows(state: ExpertState, assignmentId: string): readonl
   for (const id of [root.id, ...under(root.id)]) {
     const a = state.assignments[id]!, who = name(a.expertId), from = a.parentId ? name(state.assignments[a.parentId]!.expertId) : PERSON;
     add(all, "Objective", from, who);
-    if (a.handoff) add(all, "Result", who, from);
+    if (gave(a)) add(all, "Result", who, from);
     const looked = a.reviews ? state.assignments[a.reviews] : undefined;
-    if (looked) { if (looked.handoff) add(all, "Result", name(looked.expertId), who); if (a.handoff) add(all, "Check", who, name(looked.expertId)); }
+    if (looked) { if (gave(looked)) add(all, "Result", name(looked.expertId), who); if (gave(a)) add(all, "Check", who, name(looked.expertId)); }
   }
   return [...all.values()];
 }

@@ -115,6 +115,9 @@ jobs:
           key: assurance-${{ hashFiles('assurance/tools.json') }}-${{ runner.os }}
       - name: Install the pinned checkers, so their tests cannot be skipped
         run: |
+          # A checker only runs behind a wall that keeps it off the network.
+          sudo apt-get install -y bubblewrap
+          if sysctl -n kernel.apparmor_restrict_unprivileged_userns >/dev/null 2>&1; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; fi
           bun scripts/assurance-tools.ts
           echo "REQUIRE_ASSURANCE_TOOLS=1" >> "$GITHUB_ENV"
       - name: Run Workbench test shard

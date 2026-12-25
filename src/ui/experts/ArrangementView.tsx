@@ -11,6 +11,8 @@ const STATUS: Readonly<Record<Assignment["status"], string>> = { queued: "Next",
 const DOT: Readonly<Record<Assignment["status"], string>> = { queued: "waiting", running: "running", waiting: "running", completed: "done", "reconciliation-required": "done", failed: "failed", cancelled: "stopped" };
 const CHANGES = new Set(["edit", "bash", "run_code"]);
 
+/** Cannot be the name of a part, so a specialist called Lead is never taken for the lead. */
+const LEAD = "@lead";
 export function ArrangementView({ team, state, busy, onSave, onObserve, onCheck, onOpenExpert }: {
   readonly team: Team; readonly state: ExpertState; readonly busy: boolean;
   readonly onSave: (arrangement: Arrangement | null) => Promise<unknown>;
@@ -32,7 +34,7 @@ export function ArrangementView({ team, state, busy, onSave, onObserve, onCheck,
   const name = (id: string) => state.experts[id]?.name ?? id;
   const held = (partId: string, expertId: string) => (plan ? filledBy(partId, under) : (() => { const a = under.findLast((x) => x.expertId === expertId); return a && { a, round: 1 }; })());
   const chosen = picked ? findPart(shown, picked) : undefined, set = (next: Arrangement | null) => setDraft(next);
-  const chosenWork = picked === "lead" ? live : chosen && !isGroup(chosen) ? held(chosen.id, chosen.expertId)?.a : undefined;
+  const chosenWork = picked === LEAD ? live : chosen && !isGroup(chosen) ? held(chosen.id, chosen.expertId)?.a : undefined;
 
   const draw = (part: Part, depth: number): React.ReactNode => {
     if (!isGroup(part)) {
@@ -65,13 +67,13 @@ export function ArrangementView({ team, state, busy, onSave, onObserve, onCheck,
         {live && !editing && <button type="button" className="global-panel-btn" onClick={() => onObserve(`assignment:${live.id}`)}>See its trajectory</button>}
         {!editing && specialists.length > 0 && <button type="button" className="global-panel-btn" onClick={() => onCheck(live ? `work:${live.id}` : `team:${team.id}`)}>{live ? "Check this work" : "Check it"}</button>}
         {!editing && !live && <button type="button" className="global-panel-btn" disabled={busy || specialists.length === 0} onClick={() => { setDraft(saved); setPicked(undefined); }}>{saved ? "Change" : "Arrange"}</button>}
-        {editing && <><button type="button" className="global-panel-btn" onClick={() => { setDraft(undefined); setPicked(undefined); }}>Discard</button><button type="button" className="global-panel-btn primary" disabled={busy || !!wrong || draft === saved} onClick={() => void onSave(draft).then(() => { setDraft(undefined); setPicked(undefined); }, () => {})}>{busy ? "Saving…" : "Save"}</button></>}
+        {editing && <><button type="button" className="global-panel-btn" onClick={() => { setDraft(undefined); setPicked(undefined); }}>Discard</button><button type="button" className="global-panel-btn primary" disabled={busy || !!wrong || draft === saved} onClick={() => void onSave(draft).then(() => { setDraft((now) => (now === draft ? undefined : now)); setPicked(undefined); }, () => {})}>{busy ? "Saving…" : "Save"}</button></>}
       </header>
       {editing && (
         <div className="arr-templates"><button type="button" aria-pressed={draft === null} onClick={() => set(null)}><b>The lead chooses</b><span>The lead decides who does what, as it goes.</span></button>{TEMPLATES.map((t) => <button key={t.id} type="button" disabled={specialists.length < t.needs} title={specialists.length < t.needs ? `Needs ${t.needs} Specialists` : undefined} onClick={() => { set(t.make(specialists)); setPicked(undefined); }}><b>{t.name}</b><span>{specialists.length < t.needs ? `Needs ${t.needs} Specialists.` : t.why}</span></button>)}</div>
       )}
       <div className="arr-canvas">
-        <button type="button" className={`arr-expert is-lead${picked === "lead" ? " is-picked" : ""}`} aria-pressed={picked === "lead"} onClick={() => setPicked(picked === "lead" ? undefined : "lead")}><b>{lead ? name(lead) : "No lead yet"}</b><span>Takes the objective, gives out the work, answers you</span><small>{live && !editing ? <><i className={`tj-dot is-${DOT[live.status]}`} aria-hidden="true" />{live.settlement ? (live.settlement.decision === "accepted" ? "Accepted" : "Sent back") : STATUS[live.status]}</> : "Lead"}</small></button>
+        <button type="button" className={`arr-expert is-lead${picked === LEAD ? " is-picked" : ""}`} aria-pressed={picked === LEAD} onClick={() => setPicked(picked === LEAD ? undefined : LEAD)}><b>{lead ? name(lead) : "No lead yet"}</b><span>Takes the objective, gives out the work, answers you</span><small>{live && !editing ? <><i className={`tj-dot is-${DOT[live.status]}`} aria-hidden="true" />{live.settlement ? (live.settlement.decision === "accepted" ? "Accepted" : "Sent back") : STATUS[live.status]}</> : "Lead"}</small></button>
         <span className="arr-join" aria-hidden="true"><svg viewBox="0 0 28 12"><path d="M0 6h26M21 1l5 5-5 5" /></svg></span>
         {draw(shown, 0)}
       </div>
@@ -80,12 +82,12 @@ export function ArrangementView({ team, state, busy, onSave, onObserve, onCheck,
       <p className="experts-muted">{plan ? `The service keeps to this: a step whose turn has not come is refused.${turns ? " Those who can change files take turns, so they never overwrite each other." : ""} At most ${team.limits.maxConcurrentRuns} work at once.` : "The lead can give work to any Specialist here, in any order. Arrange the Team to set an order or require a check."}</p>
 
       {editing && chosen && <PartEditor part={chosen} whole={shown} specialists={specialists} name={name} set={set} pick={setPicked} />}
-      {!editing && picked && (chosen && !isGroup(chosen) || picked === "lead") && (
+      {!editing && picked && (chosen && !isGroup(chosen) || picked === LEAD) && (
         <div className="arr-picked">
-          <h4>{name(picked === "lead" ? lead ?? "" : (chosen as { expertId: string }).expertId)}</h4>
+          <h4>{name(picked === LEAD ? lead ?? "" : (chosen as { expertId: string }).expertId)}</h4>
           {chosenWork?.handoff && <p>{chosenWork.handoff.failures[0] ?? chosenWork.handoff.output.slice(0, 400)}</p>}
-          {chosenWork && <WorkActions assignment={chosenWork} state={state} />}
-          <div className="tj-acts">{chosenWork && live && <button type="button" onClick={() => onObserve(`assignment:${live.id}`)}>See the trajectory</button>}<button type="button" onClick={() => onOpenExpert(picked === "lead" ? lead ?? "" : (chosen as { expertId: string }).expertId)}>Open the Expert</button></div>
+          {chosenWork && <WorkActions key={`${chosenWork.id}/${chosenWork.attempt}`} assignment={chosenWork} state={state} />}
+          <div className="tj-acts">{chosenWork && live && <button type="button" onClick={() => onObserve(`assignment:${live.id}`)}>See the trajectory</button>}<button type="button" onClick={() => onOpenExpert(picked === LEAD ? lead ?? "" : (chosen as { expertId: string }).expertId)}>Open the Expert</button></div>
         </div>
       )}
       {plan && <p className="tj-sr">{inWords(plan, name)}</p>}

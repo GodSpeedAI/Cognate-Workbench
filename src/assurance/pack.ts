@@ -28,6 +28,8 @@ export function readPack(raw: unknown): Pack {
   if (!VERSION.test(p.version ?? "")) bad("its version has to look like 1.0.0");
   for (const k of ["title", "kind", "summary", "owner", "licence"]) if (!texts(p[k])) bad(`it has no ${k}`);
   if (p.unknown !== "ask" && p.unknown !== "refuse") bad("it does not say what to do when a fact is missing");
+  for (const k of ["requirements", "controls", "limits"]) if (!Array.isArray(p[k])) bad(`it has no list of ${k}`);
+  if (p.limits.some((x: unknown) => !texts(x))) bad("one of its limits cannot be read");
   if (!list(p.sources).length || list(p.sources).some((s) => !texts(s?.id) || !texts(s?.title) || !texts(s?.version) || !texts(s?.licence))) bad("it does not say what it is based on, with version and licence");
   if (!list(p.profiles).length) bad("it does not say who it applies to");
   const ids = new Set<string>(), rules = new Set<string>(), said = new Set<string>();
@@ -49,12 +51,14 @@ export function readPack(raw: unknown): Pack {
       said.add(s.id);
     }
     for (const q of list(c.questions)) if (!WORD.test(q?.id ?? "") || !texts(q.title) || !texts(q.resource) || !texts(q.reaches)) bad("a question is not complete");
+    for (const e of list(c.evidence)) if (!["verification", "decision", "trajectory", "export"].includes(e?.kind) || !texts(e.words) || !Number.isSafeInteger(e.days) || e.days < 1) bad(`the control ${c.id} does not say what shows it, or for how long that counts`);
     if (c.person && (!texts(c.person.ask) || !Number.isSafeInteger(c.person.days) || c.person.days < 1)) bad(`the control ${c.id} does not say what to ask a person, or for how long the answer counts`);
   }
   const profiles = new Set(list(p.profiles).map((x) => x.id)), seen = new Set<string>();
   for (const r of list(p.requirements)) {
     if (!texts(r?.id) || seen.has(r.id) || !texts(r.title) || !texts(r.why)) bad("each requirement needs its own name, a title and a reason");
     seen.add(r.id);
+    if (!Array.isArray(r.controls)) bad(`the requirement ${r.id} does not list its controls`);
     if (!COVERAGE.includes(r.coverage)) bad(`the requirement ${r.id} does not say how far it is covered`);
     for (const c of list(r.controls)) if (!ids.has(c)) bad(`the requirement ${r.id} names the control ${c}, which is not in the pack`);
     // A pack may not claim more than it holds.
@@ -79,10 +83,13 @@ export const authorityPack = (p: Pack, off: readonly string[] = []): { readonly 
   id: p.id, version: p.version, semantics_version: "0.4", required_specificity_profile: "default", owner: p.owner, created_at: "2026-01-01T00:00:00Z", hash: hashOf(p),
   policies: p.controls.filter((c) => !off.includes(c.id)).flatMap((c) => c.rules ?? []).map((r) => ({ ...r, semantics_version: "0.4" })) });
 
-const ident = (s: string): string => s.replace(/["\\\r\n]/g, " ").trim().slice(0, 120);
+export const ident = (s: string): string => s.replace(/["\\\r\n]/g, " ").trim().slice(0, 120);
 /** The model as `.sea`: who hands what to whom, and the statements that have to hold. */
 export function seaOf(name: string, flows: readonly Flow[], statements: readonly { readonly id: string; readonly title: string; readonly sea: string }[]): string {
   const uniq = (v: readonly string[]) => [...new Set(v.map(ident))].sort();
+  const all = new Set([...flows.flatMap((f) => [f.resource, f.from, f.to])]);
+  // Two names that would become one would join what they stand for. Such a model is not made.
+  if (new Set([...all].map(ident)).size !== all.size) throw new Error("Two names in this model cannot be told apart. Rename one of them.");
   const things = uniq(flows.map((f) => f.resource)), taken = new Set(things), who = (n: string): string => (taken.has(ident(n)) ? `${ident(n)} (who)` : ident(n));
   return [
     `@namespace "${name.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").replace(/^(?=\d)/, "n") || "work"}"`, '@version "1.0.0"', "",
@@ -93,6 +100,7 @@ export function seaOf(name: string, flows: readonly Flow[], statements: readonly
 }
 
 export interface PackChange { readonly what: string; readonly id: string; readonly change: "added" | "removed" | "changed"; readonly effect: "stricter" | "looser" | "different" | "none"; readonly before?: string; readonly after?: string }
+const shows = (p: Pack) => p.controls.flatMap((c) => (c.evidence ?? []).map((e, n, all) => ({ ...e, id: `${c.id}/${e.kind}${all.slice(0, n).some((x) => x.kind === e.kind) ? `/${n}` : ""}` })));
 /** What a new version means, not which characters moved. */
 export function comparePacks(a: Pack, b: Pack): readonly PackChange[] {
   const out: PackChange[] = [];
@@ -108,6 +116,7 @@ export function comparePacks(a: Pack, b: Pack): readonly PackChange[] {
   each("Statement", a.controls.flatMap((c) => c.policies ?? []), b.controls.flatMap((c) => c.policies ?? []), (s) => s.id, (s) => s.sea, (x, y) => (!x ? "stricter" : !y ? "looser" : x.sea === y.sea ? "none" : "different"));
   each("Question", a.controls.flatMap((c) => c.questions ?? []), b.controls.flatMap((c) => c.questions ?? []), (s) => s.id, (s) => s.title, (x, y) => (!x ? "stricter" : !y ? "looser" : "different"));
   each("Asked of a person", a.controls.filter((c) => c.person), b.controls.filter((c) => c.person), (c) => c.id, (c) => `${c.person!.ask} Every ${c.person!.days} days.`, (x, y) => (!x ? "stricter" : !y ? "looser" : (y.person!.days < x.person!.days ? "stricter" : y.person!.days > x.person!.days ? "looser" : "none")));
+  each("Shown by", shows(a), shows(b), (e) => e.id, (e) => `${e.words}, no older than ${e.days} days`, (x, y) => (!x ? "stricter" : !y ? "looser" : y.days < x.days ? "stricter" : y.days > x.days ? "looser" : "none"));
   each("Requirement", a.requirements, b.requirements, (r) => r.id, (r) => `${r.title} (${r.coverage}${r.controls.length ? `: ${r.controls.join(", ")}` : ""})`, () => "none");
   each("Source", a.sources, b.sources, (s) => s.id, (s) => `${s.title}, ${s.version}`, () => "none");
   if (a.unknown !== b.unknown) out.push({ what: "When a fact is missing", id: "unknown", change: "changed", effect: b.unknown === "refuse" ? "stricter" : "looser", before: a.unknown, after: b.unknown });

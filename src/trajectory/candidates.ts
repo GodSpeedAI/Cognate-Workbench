@@ -60,17 +60,20 @@ export function candidatesOf(t: Trajectory, state?: ExpertState): { readonly off
   for (const f of changed.filter((x) => x.title.endsWith(".sea"))) put("model", `Domain model: ${f.title}`, "This work changed a DomainForge model.", `The model is in the workspace at ${f.note}. Open it there to check and register it.`, [f.id], f.title);
 
   // The least a role needs, read from what it used. A definition usually allows more.
+  // What someone was then is what counts: a definition or a team may have been changed since.
+  const given = t.things.flatMap((x) => (x.kind === "assignment" ? state?.assignments[x.id.slice("assignment:".length)] ?? [] : []));
   for (const actor of t.actors.filter((a) => a.kind === "expert")) {
-    const e = state?.experts[actor.id.slice("expert:".length)], mine = good.filter((x) => x.actor === actor.id), used = once(mine.map(toolOf)).filter(Boolean);
-    if (!e || !mine.length) { not.push({ kind: "expert", why: `${actor.name} has no recorded step that worked.` }); continue; }
-    const spare = e.definition.tools.filter((x) => !used.includes(x) && x !== "expert_return");
+    const e = state?.experts[actor.id.slice("expert:".length)], ran = given.findLast((a) => a.expertId === e?.id)?.execution, mine = good.filter((x) => x.actor === actor.id), used = once(mine.map(toolOf)).filter(Boolean);
+    if (!e || !ran || !mine.length) { not.push({ kind: "expert", why: `${actor.name} has no recorded step that worked.` }); continue; }
+    const spare = ran.tools.filter((x) => !used.includes(x) && x !== "expert_return");
     put("expert", `${actor.name}, as used here`, spare.length ? `Used ${used.length} tools and never needed ${spare.length} others it may use.` : `Used every tool it may use.`,
-      `# ${e.name}\n\nSpecialization: ${e.definition.specialization}\nModel: ${actor.model ?? "the workspace's own"}\nTools it used: ${used.join(", ")}\n${spare.length ? `Tools it was allowed and did not use: ${spare.join(", ")}\n` : ""}\n## Instructions\n\n${e.definition.instructions}\n`, mine.map((x) => x.id), e.id, { expert: { expertId: e.id, tools: e.definition.tools.filter((x) => used.includes(x) || x === "expert_return") } });
+      `# ${ran.definition?.name ?? e.name}\n\nSpecialization: ${e.definition.specialization}\nModel: ${actor.model ?? "the workspace's own"}\nTools it used: ${used.join(", ")}\n${spare.length ? `Tools it was allowed and did not use: ${spare.join(", ")}\n` : ""}\n## Instructions\n\n${ran.definition?.instructions ?? ran.instructions}\n`, mine.map((x) => x.id), e.id, { expert: { expertId: e.id, tools: ran.tools.filter((x) => used.includes(x) || x === "expert_return") as typeof e.definition.tools } });
   }
   const team = Object.values(state?.teams ?? {}).find((x) => t.things.some((y) => y.id === `team:${x.id}`));
+  const plan = given.find((a) => a.arrangement)?.arrangement?.plan;
   if (team && t.terms.arrangement) {
     const draw = (p: Part, depth = 0): string => `${"  ".repeat(depth)}- ${isGroup(p) ? p.pattern : (state!.experts[p.expertId]?.name ?? p.expertId)}${!isGroup(p) && p.brief ? `: ${p.brief}` : ""}${isGroup(p) ? `\n${p.parts.map((q) => draw(q, depth + 1)).join("\n")}` : ""}`;
-    put("team", `${team.name}, as arranged here`, t.terms.arrangement, `# ${team.name}\n\n${team.arrangement ? draw(team.arrangement) : t.terms.arrangement}\n`, t.things.filter((x) => x.kind === "assignment").map((x) => x.id));
+    put("team", `${team.name}, as arranged here`, t.terms.arrangement, `# ${team.name}\n\n${plan ? draw(plan) : t.terms.arrangement}\n`, t.things.filter((x) => x.kind === "assignment").map((x) => x.id));
   } else not.push({ kind: "team", why: team ? "This team had no set arrangement: its lead chose each step." : "No team did this work." });
 
   const failed = steps.filter((x) => x.state === "failed"), byTool = new Map<string, Thing[]>(), refused = t.things.filter((x) => x.kind === "decision" && x.title.startsWith("Refused"));
@@ -91,7 +94,7 @@ export function candidatesOf(t: Trajectory, state?: ExpertState): { readonly off
 export type Acceptance = "person" | "gauntlet";
 export function acceptedBy(t: Trajectory): Acceptance | undefined {
   const person = new Set(t.actors.filter((a) => a.kind === "person").map((a) => a.id));
-  if (t.things.some((x) => x.kind === "settlement" && x.state === "done" && x.actor !== undefined && person.has(x.actor))) return "person";
+  if (t.things.some((x) => x.kind === "settlement" && x.state === "done" && x.actor !== undefined && person.has(x.actor) && t.links.some((l) => l.kind === "settled" && l.from === x.id && l.to === t.id))) return "person";
   return t.terms.mode === "gauntlet" && t.state === "done" && t.things.some((x) => x.kind === "settlement") ? "gauntlet" : undefined;
 }
 

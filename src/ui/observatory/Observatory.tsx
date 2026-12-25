@@ -10,10 +10,12 @@ import { Answer, WorkActions } from "./WorkActions.tsx";
 import { Reuse } from "./Reuse.tsx";
 import { ExportMenu } from "./ExportMenu.tsx";
 
-/** Waits until things have been quiet for a moment: a running agent records many events a second. */
+/** Waits until things have been quiet for a moment: a running agent records many events a second. It never waits long, because
+ *  other work may keep the records busy for hours. */
 function useQuiet<T>(value: T, ms: number): T {
   const [seen, setSeen] = useState(value);
-  useEffect(() => { const timer = setTimeout(() => setSeen(value), ms); return () => clearTimeout(timer); }, [value, ms]);
+  const since = useRef(0);
+  useEffect(() => { const now = Date.now(); if (!since.current) since.current = now; const timer = setTimeout(() => { since.current = 0; setSeen(value); }, Math.max(0, Math.min(ms, since.current + ms * 4 - now))); return () => clearTimeout(timer); }, [value, ms]);
   return seen;
 }
 

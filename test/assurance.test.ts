@@ -12,13 +12,13 @@ import { assessmentResults, componentDefinition } from "../src/assurance/oscal.t
 import { comparePacks, hashOf, packKey, readPack, seaOf, shippedPacks } from "../src/assurance/pack.ts";
 import { standingOf } from "../src/assurance/standing.ts";
 import { toolbox } from "../src/assurance/tools.ts";
-import { teamFlows } from "../src/assurance/work.ts";
+import { recordedFlows, teamFlows } from "../src/assurance/work.ts";
 import { questionModule, targetsOf, verify } from "../src/assurance/verify.ts";
 import { touchesRules } from "../src/capabilities/assurance.ts";
 import type { FactValue, Install, Pack } from "../src/assurance/types.ts";
 import type { ExpertState } from "../src/experts/types.ts";
 
-const SHIPPED = { "eu-ai-act@1.0.0": "194e57c35ab8", "governed-agents@1.0.0": "5b5d2d2fe6f8", "iso-42001@1.0.0": "b61abd3dd078", "nist-ai-rmf@1.0.0": "c09efb646c39" };
+const SHIPPED = { "eu-ai-act@1.0.0": "8647977336e6", "governed-agents@1.0.0": "aa1926e9c5cd", "iso-42001@1.0.0": "d3fafadd1b15", "nist-ai-rmf@1.0.0": "b638f070d963" };
 const at = "2026-12-25T12:00:00.000Z", packs = await shippedPacks(), native = packs.find((p) => p.id === "governed-agents")!, copy = (p: Pack): any => JSON.parse(JSON.stringify(p));
 const put = (p: Pack, more: Partial<Install> = {}): Install => ({ id: `${p.id}-${more.scope?.kind ?? "organization"}`, packId: p.id, version: p.version, hash: hashOf(p), scope: { kind: "organization", ref: "*", name: "Everywhere" }, mode: "enforce", mandatory: false, off: [], profile: p.profiles[0]!.id, by: "p", at, ...more });
 const map = (...all: readonly Pack[]) => new Map(all.map((p) => [packKey(p), p]));
@@ -50,6 +50,10 @@ describe("packs", () => {
     ];
     for (const [name, change, words] of cases) { const p = copy(native); change(p); expect(() => readPack(p), name).toThrow(words); }
   });
+  test("a pack that leaves out one of its lists is refused before it is kept", () => {
+    for (const k of ["requirements", "controls", "limits"]) { const p = copy(native); delete p[k]; expect(() => readPack(p), k).toThrow(`no list of ${k}`); }
+    const p = copy(native); p.controls.find((c: any) => c.evidence).evidence[0].days = 0; expect(() => readPack(p)).toThrow("for how long that counts");
+  });
   test("each rule test in each pack gives what it says it gives", () => {
     let n = 0;
     for (const p of packs) for (const c of p.controls) for (const t of c.tests ?? []) if (t.kind === "rule") { n++; expect(strictest(ask({ ...p, controls: [c] }, [], { ...does(t.action), ...(t.resource ? { resource: { type: t.resource } } : {}) }, facts(t.facts))), `${p.id}: ${c.id}: ${t.name}`).toBe(t.expect); }
@@ -71,6 +75,11 @@ describe("what counts where", () => {
     expect(softens({ packId: native.id, scope: team, mode: "audit", off: [] }, [held])).toContain("cannot be softened");
     expect(softens({ packId: native.id, scope: team, mode: "enforce", off: ["goal-first"] }, [held])).toContain("switched off in parts");
     expect(softens({ packId: native.id, scope: team, mode: "enforce", off: [] }, [{ ...held, mode: "audit" }])).toBeUndefined();
+    // Folders inside each other: the inner one is further in, whichever was set last.
+    const folder = (ref: string, more: Partial<Install>) => put(native, { id: ref, scope: { kind: "project", ref }, ...more });
+    expect(inForce([folder("/w/app/sub", { at: "2026-01-01T00:00:00Z" }), folder("/w/app", { at: "2026-02-01T00:00:00Z" })], { project: "/w/app/sub" }).map((i) => i.id)).toEqual(["/w/app/sub"]);
+    expect(softens({ packId: native.id, scope: { kind: "project", ref: "/w/app/sub" }, mode: "audit", off: [] }, [folder("/w/app", { mandatory: true, mode: "enforce" })])).toContain("cannot be softened");
+    expect(softens({ packId: native.id, scope: { kind: "project", ref: "/w/app2" }, mode: "audit", off: [] }, [folder("/w/app", { mandatory: true, mode: "enforce" })])).toBeUndefined();
     // Even when such a setting got in, what is mandatory still answers.
     expect(decide([held, inner], map(native), { team: "t1" }, does("tool.edit"), facts({ "run.touchesRules": true })).outcome).toBe("refuse");
   });
@@ -124,17 +133,43 @@ test("a new version is described by what it means", () => {
   expect(said.filter((c) => c.what === "Rule").map((c) => [c.change, c.effect])).toEqual([["removed", "looser"], ["removed", "looser"]]);
   expect(said.find((c) => c.what === "Statement")).toMatchObject({ id: "rounds_are_bounded", change: "changed", effect: "different" });
   expect(comparePacks(native, native)).toEqual([]);
+  const shorter = copy(native); shorter.controls.find((c: any) => c.id === "independent-check").evidence[0].days = 1;
+  expect(comparePacks(native, readPack(shorter))).toMatchObject([{ what: "Shown by", id: "independent-check/verification", effect: "stricter" }]);
+  expect(comparePacks(readPack(shorter), native)).toMatchObject([{ effect: "looser" }]);
 });
 
 describe("standing", () => {
   const now = Date.parse(at), none = { checks: [], attestations: [], decisions: [] }, c = (id: string, p = native) => p.controls.find((x) => x.id === id)!, eu = packs.find((p) => p.id === "eu-ai-act")!;
-  const check = (standing: "holds" | "violated", kind: "team" | "pack" = "team", when = at) => ({ id: "k", subject: { kind, id: "t" }, subjectName: "Team", pack: packKey(native), target: "tla", level: "explored", standing, words: "", propositions: [{ id: "no_unchecked_result", title: "Q", standing, words: "Yes" }], modelHash: "", outputBytes: 0, outputHash: "", at: when, ms: 1, by: "p", limits: [], runId: "r" }) as never;
+  const check = (standing: "holds" | "violated", kind: "team" | "pack" = "team", when = at) => ({ id: "k", subject: { kind, id: "t" }, subjectName: "Team", pack: packKey(native), packHash: hashOf(native), target: "tla", level: "explored", standing, words: "", propositions: [{ id: "no_unchecked_result", title: "Q", standing, words: "Yes" }], modelHash: "", outputBytes: 0, outputHash: "", at: when, ms: 1, by: "p", limits: [], runId: "r" }) as never;
   test("evidence has to be there, about real work, and fresh", () => {
     expect(standingOf(native, put(native), c("independent-check"), none, now).standing).toBe("due");
     expect(standingOf(native, put(native), c("independent-check"), { ...none, checks: [check("holds", "pack")] }, now).standing).toBe("due");
     expect(standingOf(native, put(native), c("independent-check"), { ...none, checks: [check("holds")] }, now).standing).toBe("holding");
     expect(standingOf(native, put(native), c("independent-check"), { ...none, checks: [check("holds", "team", "2026-06-01T00:00:00Z")] }, now).words).toContain("more than 90 days");
     expect(standingOf(native, put(native), c("independent-check"), { ...none, checks: [check("violated"), check("holds", "team", "2026-12-01T00:00:00Z")] }, now).standing).toBe("broken");
+  });
+  test("a check speaks for the rules it was made with, and for the statement it was about", () => {
+    const at_ = (checks: any[], p = native) => standingOf(p, put(p), c("independent-check", p), { ...none, checks }, now).standing, row = (id: string, standing: "holds" | "violated", when: string) => ({ ...check(standing, "team", when) as any, target: "rego", propositions: [{ id, title: "Q", standing, words: "Yes" }] });
+    // Other rules under the same name, or a later version: the old answer says nothing about them.
+    const next = copy(native); next.version = "1.1.0"; expect(at_([check("holds")], readPack(next))).toBe("due"); expect(at_([{ ...check("holds") as any, packHash: "sha256:other" }])).toBe("due");
+    // A later answer about something else does not clear what was found broken, and neither does one that settled nothing.
+    const broken = row("results_are_checked", "violated", "2026-12-20T00:00:00Z");
+    expect(at_([broken, row("nobody_checks_their_own_work", "holds", at)])).toBe("broken");
+    expect(at_([broken, row("results_are_checked", "stopped" as never, at)])).toBe("broken");
+    expect(at_([broken, row("results_are_checked", "holds", at)])).toBe("holding");
+  });
+  test("a person's answer does not stand in for the record that is also asked for", () => {
+    const p = copy(eu), k = p.controls.find((x: any) => x.id === "literacy"); k.evidence = [{ kind: "export", days: 30, words: "A record was exported" }]; const both = readPack(p);
+    const said = { ...none, attestations: [{ controlId: "eu-ai-act/literacy", words: "Trained", by: "p", at, until: "2027-12-25T00:00:00Z" }] };
+    expect(standingOf(both, put(both), c("literacy", both), said, now)).toMatchObject({ standing: "due" });
+    expect(standingOf(both, put(both), c("literacy", both), { ...said, exported: { ref: "e", at } }, now)).toMatchObject({ standing: "holding" });
+  });
+  test("findings cover what applies, and nothing in them shares a name", () => {
+    const i = put(eu, { profile: "limited" }), out = (assessmentResults(eu, i, eu.controls.map((x) => standingOf(eu, i, x, none, now)), at) as any)["assessment-results"].results[0];
+    const left = eu.requirements.filter((r) => r.profiles?.length && !r.profiles.includes("limited")).map((r) => r.id);
+    expect(left.length).toBeGreaterThan(0); expect(out.findings.some((f: any) => left.includes(f.title))).toBe(false);
+    const p = copy(native); p.requirements[0].id = "goal-first/seen"; const q = readPack(p), all = (assessmentResults(q, put(q), q.controls.map((x) => standingOf(q, put(q), x, none, now)), at) as any)["assessment-results"].results[0];
+    const names = [...all.findings, ...all.observations].map((x: any) => x.uuid); expect(new Set(names).size).toBe(names.length);
   });
   test("what a person said runs out", () => {
     const said = (until: string) => ({ ...none, attestations: [{ controlId: "eu-ai-act/literacy", words: "Trained", by: "p", at, until }] });
@@ -161,6 +196,21 @@ describe("a team's plan as a model", () => {
     expect(flows).toContainEqual({ resource: "Check", from: "Checker", to: "Builder", quantity: 3 });
     expect(flows.some((f) => f.resource === "Result" && f.from === "Builder" && f.to === "Lead")).toBe(false);
     expect(new Set(teamFlows(state(undefined), "t").map((f) => f.to)).has("Builder (2)")).toBe(true);
+  });
+  test("a check inside a group a lead calls on is drawn too", () => {
+    const flows = teamFlows(state({ id: "w", pattern: "lead", parts: [{ id: "g", pattern: "verify", rounds: 2, parts: [{ id: "a", expertId: "b" }, { id: "c", expertId: "c" }] }, { id: "d", expertId: "d" }] }), "t");
+    expect(flows).toContainEqual({ resource: "Check", from: "Checker", to: "Builder", quantity: 2 });
+    expect(flows).toContainEqual({ resource: "Result", from: "Checker", to: "Lead", quantity: 1 }); expect(flows).toContainEqual({ resource: "Result", from: "Builder (2)", to: "Lead", quantity: 1 });
+  });
+  test("names a model cannot tell apart stay apart, or the model is not made", () => {
+    const s = state({ id: "w", pattern: "sequence", parts: [{ id: "a", expertId: "b" }, { id: "c", expertId: "c" }] }) as any; s.experts.b.name = 'A"B'; s.experts.c.name = "A\\B";
+    expect(new Set(teamFlows(s, "t").map((f) => f.to)).size).toBe(4);
+    expect(() => seaOf("x", [{ resource: "Result", from: 'A"B', to: "A\\B", quantity: 1 }], [])).toThrow("cannot be told apart");
+  });
+  test("whoever declines has handed over nothing and checked nothing", () => {
+    const work = (disposition: string) => ({ experts: { l: { name: "Lead" }, b: { name: "Builder" }, c: { name: "Checker" } }, assignments: { r: { id: "r", expertId: "l", parentId: null, handoff: { disposition: "result" } }, b: { id: "b", expertId: "b", parentId: "r", handoff: { disposition: "result" } }, c: { id: "c", expertId: "c", parentId: "r", reviews: "b", handoff: { disposition } } } }) as never;
+    expect(recordedFlows(work("result"), "r").some((f) => f.resource === "Check")).toBe(true);
+    expect(recordedFlows(work("declined"), "r").filter((f) => f.resource === "Check" || f.from === "Checker")).toEqual([]);
   });
   test("a question starts from those who make the work", () => {
     const flows = teamFlows(state({ id: "w", pattern: "sequence", parts: [{ id: "a", expertId: "b" }, { id: "c", expertId: "d" }] }), "t"), names = new Map(flows.flatMap((f) => [f.resource, f.from, f.to]).map((x) => [x, x.replace(/\W/g, "_")]));
@@ -190,7 +240,7 @@ describe.skipIf(!ready)("real checkers", () => {
   const go = (target: string, flows = native.example, more: object = {}) => verify(tools, dir, { subject: { kind: "pack", id: native.id }, subjectName: "Plan", target, by: "p", seconds: 100, flows, statements: target === "rego" ? statements.filter((s) => s.engines.includes("rego")) : statements, questions, ...more });
   const said = (r: Awaited<ReturnType<typeof go>>) => Object.fromEntries(r.propositions.map((p) => [p.id, p.standing]));
   test("Lean tells proven, proven false and still open apart", async () => {
-    expect(said(await go("lean"))).toEqual({ rounds_are_bounded: "holds", nobody_checks_their_own_work: "open", results_are_checked: "open" });
+    expect(said(await go("lean"))).toEqual({ rounds_are_bounded: "holds", nobody_checks_their_own_work: "open", results_are_checked: "open", every_result_is_checked: "open" });
     const bad = await go("lean", native.counter); expect(said(bad).rounds_are_bounded).toBe("violated"); expect(bad).toMatchObject({ level: "proven", standing: "violated", tool: { name: "Lean 4", version: "4.15.0" } });
   }, 200_000);
   test("TLC finds the way around the check, step by step, and none where there is none", async () => {
@@ -200,13 +250,19 @@ describe.skipIf(!ready)("real checkers", () => {
     expect(bad.output).toContain("Invariant Answer is violated"); expect(bad.output).not.toContain(dir);
   }, 200_000);
   test("OPA evaluates what was handed over, and Rego refuses what it cannot carry", async () => {
-    expect(said(await go("rego", native.counter, { happened: true }))).toEqual({ results_are_checked: "violated", nobody_checks_their_own_work: "holds" });
+    expect(said(await go("rego", native.counter, { happened: true }))).toEqual({ results_are_checked: "violated", every_result_is_checked: "violated", nobody_checks_their_own_work: "holds" });
     const all = await go("rego", native.example, { statements }); expect(all).toMatchObject({ level: "made", standing: "unsupported" }); expect(all.words).toContain("nothing is weakened"); expect(all.files).toEqual([]);
   }, 60_000);
   test("Cedar and a file nobody checks are never called more than they are", async () => {
     expect(await go("cedar")).toMatchObject({ level: "well-formed", standing: "holds" }); expect(await go("gauge")).toMatchObject({ level: "made", standing: "made" });
     expect(await go("tla", native.example, { happened: true })).toMatchObject({ standing: "unsupported" });
   }, 60_000);
+  test("the time of a check is for all of it, not for each step", async () => {
+    // Every step says it used most of what it was given.
+    const given: number[] = [], slow = { ...tools, run: async (id: string, args: readonly string[], o: any) => { given.push(o.seconds); await Bun.sleep(700); return tools.run(id, args, { ...o, seconds: 60 }); } } as typeof tools;
+    const r = await verify(slow, dir, { subject: { kind: "pack", id: native.id }, subjectName: "Plan", target: "rego", by: "p", seconds: 1, flows: native.example, statements: statements.filter((s) => s.engines.includes("rego")), questions: [] });
+    expect(r).toMatchObject({ standing: "stopped" }); expect(r.words).toContain("ran out"); expect(given.every((s, n) => n === 0 || s < given[n - 1]!)).toBe(true); expect(given.length).toBeLessThan(3);
+  }, 30_000);
   test("a check that takes too long is stopped and settles nothing", async () => { expect(await go("lean", native.example, { seconds: 0.2 })).toMatchObject({ standing: "stopped" }); }, 60_000);
   test("what DomainForge offers and what is described here are the same", async () => { const t = await targetsOf(tools, dir); expect(t.engine).toBe("0.23.0"); expect(t.targets.filter((x) => !x.described)).toEqual([]); expect(t.targets.length).toBe(30); });
 });

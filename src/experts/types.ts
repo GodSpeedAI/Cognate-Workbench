@@ -59,6 +59,8 @@ export interface Handoff {
   disposition: "result" | "abstained" | "declined" | "failed";
   output: string; artifacts: string[]; evidence: string[]; uncertainties: string[];
   failures: string[]; followUp: string[];
+  /** What was named as proof in words. No record stands behind it, so it is kept and counts for nothing. */
+  claims?: string[];
   observedFailures?: string[];
   /** J-RLM-CHILD-RUN: the recursive child runs this Assignment's run waited on, as observed on its run
    * stream by the completion bridge; absent for work that delegated none. */

@@ -50,7 +50,8 @@ export function trajectoryComponent(options: { readonly gauntlet?: GauntletSourc
         const now = evidence(t), found = candidatesOf(t, state);
         const with_ = (c: Candidate) => {
           // The same kind of thing kept from other work on the same objective adds to what is known about it.
-          const others = all.filter((k) => k.kind === c.kind && k.trajectoryId !== t.id && k.objective === t.terms.objective);
+          // One piece of work counts once, however much was kept from it.
+          const others = all.filter((k, n) => k.kind === c.kind && k.trajectoryId !== t.id && k.objective === t.terms.objective && all.findIndex((x) => x.kind === k.kind && x.trajectoryId === k.trajectoryId) === n);
           return { ...c, kept: all.some((k) => k.id === c.id), standing: standingOf([now, ...others]) };
         };
         return { offered: found.offered.map(with_), not: found.not, kept: all };

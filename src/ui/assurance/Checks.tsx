@@ -15,7 +15,7 @@ import { when, type Ask, type Check, type Overview } from "./model.ts";
 const TOOL_FOR: Readonly<Record<string, readonly string[]>> = { rego: ["domainforge", "opa"], lean: ["domainforge", "lean"], tla: ["domainforge", "java", "tlc"], alloy: ["domainforge", "java", "alloy"], cedar: ["domainforge", "cedar"], kg: ["domainforge"], none: ["domainforge"] };
 const DOT: Readonly<Record<string, string>> = { holds: "holding", made: "noted", violated: "broken", failed: "broken", open: "due", unsupported: "due", unavailable: "due", "over-budget": "due", stopped: "due" };
 const PLAN = ["tla", "lean", "rego"], DONE = ["rego", "lean"];
-const key = (s: Subject): string => (s.kind === "file" ? `file:${s.path}` : `${s.kind}:${s.id}`);
+const key = (s: Subject): string => (s.kind === "file" ? `file:${s.workspaceId}:${s.path}` : `${s.kind}:${s.id}`);
 
 /** What a checker said, as the canvas shows it beside the work it is about. */
 export function CheckItem({ c, onOpen }: { readonly c: CheckRow; readonly onOpen: (at: string) => void }) { return <div className="obs-kept-item"><small>{c.tool?.name ?? c.target}, {LEVEL_WORDS[c.level].toLowerCase()}</small><b><Dot is={DOT[c.standing] ?? "off"} /> {c.words}</b><p>{c.subjectName}, {when(c.at)}</p><button type="button" onClick={() => onOpen(`check:${c.id}`)}>See how</button></div>; }

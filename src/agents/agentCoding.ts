@@ -1065,8 +1065,35 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
           continue;
         }
         if (ruled?.outcome === "ask" && !approvalDecision.required) approvalDecision = { required: true, permission: call.name === "edit" ? "workspace-write" : "shell", justification: ruled.words };
+        /** Asks a person, and says what the agent is told when the answer is no. */
+        const person = async (): Promise<string | undefined> => {
+          const permission = approvalDecision.permission ?? "";
+          const justification = approvalDecision.justification ?? "";
+          await ctx.emit("tool.approval.requested", {
+            sessionId,
+            toolCallId: call.id,
+            tool: call.name,
+            permission,
+            justification,
+            ...(preflight?.surface ? { surface: preflight.surface } : {}),
+          } as unknown as Json);
+          const approval = (await ctx.waitFor(`approve:${call.id}`, {
+            type: "tool-approval",
+            condition: { kind: "human_approval" },
+            payload: { toolCallId: call.id, tool: call.name, args: summarizeArgs(args), permission, justification, ...(preflight?.surface ? { surface: preflight.surface } : {}) } as unknown as Json,
+          })) as unknown as { readonly approved: boolean };
+          await ctx.emit("tool.approval.decided", { sessionId, toolCallId: call.id, approved: approval.approved });
+          // The person's answer is a fact too. The rules are asked again with it, and a rule that still refuses stands.
+          const after = ruled?.outcome === "ask" ? await rule(ctx, "answered", { call, args, workspaceId, worldId: workspace.executionWorldId, root: effectiveRoot, sessionId, destructive, assignmentId: expertExecution?.assignmentId, approved: approval.approved }) : undefined;
+          const no = approval.approved ? after?.outcome === "refuse" ? `Error: blocked by a rule (${after.rule}): ${after.words}` : undefined : approvalDeniedToolResult(permission);
+          if (no) await ctx.emit("tool.call.failed", { sessionId, toolCallId: call.id, tool: call.name, error: no });
+          return no;
+        };
+        // Giving out work runs no tool of its own, so its question comes before it.
+        const held = call.name === "team_delegate" && ruled?.outcome === "ask" ? await person() : undefined;
         let resultText: string;
-        if (call.name.startsWith("ui_")) {
+        if (held !== undefined) resultText = held;
+        else if (call.name.startsWith("ui_")) {
           // Shared attention: a read/representation path only. It resolves "this" from the human's
           // published focus and may ask the console to render a Surface; it cannot mutate truth.
           try {
@@ -1225,35 +1252,9 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
           resultText = `started subagent ${childRunId}`;
           await ctx.emit("tool.call.completed", { sessionId, toolCallId: call.id, tool: call.name, result: { childRunId } });
         } else if (approvalDecision.required) {
-          const permission = approvalDecision.permission ?? "";
-          const justification = approvalDecision.justification ?? "";
-          await ctx.emit("tool.approval.requested", {
-            sessionId,
-            toolCallId: call.id,
-            tool: call.name,
-            permission,
-            justification,
-            ...(preflight?.surface ? { surface: preflight.surface } : {}),
-          } as unknown as Json);
-          const approval = (await ctx.waitFor(`approve:${call.id}`, {
-            type: "tool-approval",
-            condition: { kind: "human_approval" },
-            payload: { toolCallId: call.id, tool: call.name, args: summarizeArgs(args), permission, justification, ...(preflight?.surface ? { surface: preflight.surface } : {}) } as unknown as Json,
-          })) as unknown as { readonly approved: boolean };
-          await ctx.emit("tool.approval.decided", { sessionId, toolCallId: call.id, approved: approval.approved });
-          // The person's answer is a fact too. The rules are asked again with it, and a rule that still refuses stands.
-          const after = ruled?.outcome === "ask" ? await rule(ctx, "answered", { call, args, workspaceId, worldId: workspace.executionWorldId, root: effectiveRoot, sessionId, destructive, assignmentId: expertExecution?.assignmentId, approved: approval.approved }) : undefined;
-          if (approval.approved && after?.outcome === "refuse") {
-            resultText = `Error: blocked by a rule (${after.rule}): ${after.words}`;
-            await ctx.emit("tool.call.failed", { sessionId, toolCallId: call.id, tool: call.name, error: resultText });
-          } else if (!approval.approved) {
-            resultText = approvalDeniedToolResult(permission);
-            await ctx.emit("tool.call.failed", { sessionId, toolCallId: call.id, tool: call.name, error: resultText });
-          } else {
-            // J-CHECKOUT-EXECUTION: tools receive the turn's effective root (the bound checkout
-            // when one exists, else the workspace root) with the workspace's execution world.
-            resultText = await runTool(call, effectToolCallId);
-          }
+          // J-CHECKOUT-EXECUTION: tools receive the turn's effective root (the bound checkout
+          // when one exists, else the workspace root) with the workspace's execution world.
+          resultText = await person() ?? await runTool(call, effectToolCallId);
         } else {
           resultText = await runTool(call, effectToolCallId);
         }

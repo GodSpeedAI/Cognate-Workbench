@@ -69,8 +69,8 @@ export function progress(arrangement: Arrangement, given: readonly Done[]): Prog
   const at = new Map<string, Done[]>();
   for (const a of given) if (a.stepId) at.set(a.stepId, [...(at.get(a.stepId) ?? []), a]);
   const latest = (step: string): Done | undefined => at.get(step)?.at(-1);
-  /** The assignments under a place, for what comes next to be told about. */
-  const under = (prefix: string): string[] => [...at].filter(([step]) => step === prefix || step.startsWith(`${prefix}/`)).flatMap(([, all]) => all.at(-1)!.id);
+  /** The assignments under a place, for what comes next to be told about. A group that goes round has `~round` in its steps. */
+  const under = (prefix: string): string[] => [...at].filter(([step]) => step === prefix || step.startsWith(`${prefix}/`) || step.startsWith(`${prefix}~`)).flatMap(([, all]) => all.at(-1)!.id);
 
   const visit = (part: Part, prefix: string, after: readonly string[], reviews?: string): Progress => {
     const here = `${prefix}${part.id}`;

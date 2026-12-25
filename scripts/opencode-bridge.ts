@@ -28,7 +28,7 @@ const promptFor = (messages: Msg[], tools: Tool[]) =>
 const callerPaths = (input: object) =>
   Object.fromEntries(Object.entries(input).map(([name, value]) => {
     const inside = typeof value === "string" && /path|^(cwd|dir|folder|file)$/i.test(name) && (value === CWD || value.startsWith(CWD + "/"));
-    if (name === "command" && typeof value === "string") return [name, value.replaceAll(CWD + "/", "").replaceAll(CWD, ".")];
+    if (name === "command" && typeof value === "string") return [name, value.replaceAll(CWD + "/", "./").replaceAll(CWD, ".")];
     return [name, inside ? value.slice(CWD.length + 1) || "." : value];
   }));
 

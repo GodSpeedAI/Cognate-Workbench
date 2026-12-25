@@ -83,7 +83,7 @@ async function readRun(b: Builder, service: RuntimeService, caller: Caller, work
   if (!first) b.gap(`${id}:empty`, "This run has no recorded events.", id);
   else if (!ended && !["running", "waiting", "queued"].includes(run.status)) b.gap(`${id}:end`, "The end of this run was not recorded.", id);
 
-  const steps = new Map<string, string>(), given = new Map<string, Record<string, unknown>>();
+  const rules: (() => void)[] = [], steps = new Map<string, string>(), given = new Map<string, Record<string, unknown>>();
   let before = ms(first?.recordedAt), asks = 0;
   for (const e of events) {
     const at = ms(e.recordedAt), p = obj(e.payload), record = { runId: run.runId, eventId: e.eventId };
@@ -141,17 +141,17 @@ async function readRun(b: Builder, service: RuntimeService, caller: Caller, work
       case "subagent.spawned": b.link(steps.get(str(p.toolCallId)) ?? id, "delegated", `run:${str(p.childRunId)}`, "observed", { eventId: e.eventId, at }); break;
       case "run.governance.escalated": case "tool.approval.requested": {
         // What it is about is the step that waits. The record of the question itself only names the permission.
-        const about = [...b.things.values()].findLast((x) => x.kind === "tool" && x.inside === id && x.state === "running"), asked = str(p.approvalId);
-        const did = b.thing({ id: `decision:${e.eventId}`, kind: "decision", title: about ? `Asks to do: ${about.title}` : "Asks a person for approval", state: "waiting", start: at, actor, inside: id, record, ...(about?.sent ? { sent: about.sent } : {}), facts: [...(asked ? [["Approval", asked] as const] : []), ...(str(p.capability) ? [["Permission", str(p.capability)] as const] : [])] });
+        const call = str(p.toolCallId), about = b.things.get(steps.get(call) ?? "") ?? [...b.things.values()].findLast((x) => x.kind === "tool" && x.inside === id && x.state === "running"), asked = str(p.approvalId);
+        const did = b.thing({ id: `decision:${e.eventId}`, kind: "decision", title: about ? `Asks to do: ${about.title}` : "Asks a person for approval", state: "waiting", start: at, actor, inside: id, record, ...(about?.sent ? { sent: about.sent } : {}), facts: [...(asked ? [["Approval", asked] as const] : []), ...(call ? [["Call", call] as const] : []), ...(str(p.capability) ? [["Permission", str(p.capability)] as const] : [])] });
         b.link(id, "asked", did, "observed", { eventId: e.eventId, at }); break;
       }
       case "tool.approval.decided": case "continuation.resolved": case "continuation.cancelled": {
-        const open = [...b.things.values()].findLast((x) => x.kind === "decision" && x.inside === id && x.state === "waiting");
+        const call = str(p.toolCallId), waits = [...b.things.values()].filter((x) => x.kind === "decision" && x.inside === id && x.state === "waiting"), open = waits.findLast((x) => call && x.facts?.some(([k, v]) => k === "Call" && v === call)) ?? waits.at(-1);
         if (open) b.thing({ ...open, state: "done", end: at, note: line(say(p.decision ?? p.approved ?? p.value ?? p.reason ?? e.eventType)) });
         before = at; break;
       }
       case "authority.decision.recorded": {
-        if (p.point === "assurance") { putRule(b, e.eventId, p, { id, at, actor, record }); break; }
+        if (p.point === "assurance") { rules.push(() => putRule(b, e.eventId, p, { id, at, actor, record }, steps.get(str(obj(p.assurance).toolCallId)))); break; }
         const verdict = str(p.decision) || str(p.outcome), refused = /den|refus|reject/i.test(verdict + str(p.reasonCode) + String(p.allowed === false ? "denied" : ""));
         if (!refused) break;
         const did = b.thing({ id: `decision:${e.eventId}`, kind: "decision", title: `Refused: ${str(p.capability) || str(p.action) || "an action"}`, state: "failed", start: at, end: at, actor, inside: id, record, note: line(str(p.reason) || str(p.reasonCode)) });
@@ -166,14 +166,16 @@ async function readRun(b: Builder, service: RuntimeService, caller: Caller, work
       }
     }
   }
+  // The rules may have been asked before the step itself was written down, so they are tied to it once all steps are known.
+  for (const put of rules) put();
 }
 
 const CHECK_STATE: Readonly<Record<Standing, ThingState>> = { holds: "done", made: "done", violated: "failed", failed: "failed", open: "unknown", unsupported: "blocked", unavailable: "blocked", "over-budget": "stopped", stopped: "stopped" };
 const checkTitle = (c: CheckRow): string => line(`${c.subjectName}: ${c.propositions.length === 1 ? c.propositions[0]!.title : `${c.tool?.name ?? c.target}, ${c.propositions.length ? `${c.propositions.length} questions` : c.target}`}`, 110);
 const SAID: Readonly<Record<string, readonly [string, ThingState]>> = { refused: ["Refused by a rule", "failed"], asked: ["A rule asks for a person", "done"], "allowed-by-person": ["Allowed after a person said yes", "done"], noted: ["A rule was noted, and nothing held up", "done"] };
 /** What the rules in force said about a step. When none had anything against it, that is a fact of the step and not a step of its own. */
-function putRule(b: Builder, eventId: string, p: Record<string, unknown>, at: { readonly id: string; readonly at: number | undefined; readonly actor: string | undefined; readonly record: Thing["record"] }): void {
-  const a = obj(p.assurance), v = a.verdict as Verdict | undefined, step = `tool:${str(a.toolCallId)}`, said = SAID[str(p.outcome)];
+function putRule(b: Builder, eventId: string, p: Record<string, unknown>, at: { readonly id: string; readonly at: number | undefined; readonly actor: string | undefined; readonly record: Thing["record"] }, step = ""): void {
+  const a = obj(p.assurance), v = a.verdict as Verdict | undefined, said = SAID[str(p.outcome)];
   if (!v) return;
   if (!said) { const x = b.things.get(step); if (x) b.thing({ ...x, facts: [...(x.facts ?? []), ["Rules", "Asked. None stands against it"]] }); return; }
   const did = b.thing({ id: `decision:${eventId}`, kind: "decision", title: said[0], state: said[1], ...(at.at === undefined ? {} : { start: at.at, end: at.at }), actor: at.actor, inside: at.id, record: at.record, note: line(v.words), open: { kind: "assurance", ref: `decision:${str(p.decisionId)}` },
@@ -249,7 +251,9 @@ function putTask(b: Builder, r: Records, taskId: string, purpose: string | undef
   for (const e of r.evidence.filter((x) => x.taskId === taskId)) {
     // What an agent says about its own work is an assertion. It is shown, and it closes nothing.
     const eid = b.thing({ id: `evidence:${e.id}`, kind: "evidence", title: e.summary, state: e.status === "pass" ? "done" : e.status === "fail" ? "failed" : "unknown", note: e.assertion ? "An agent said so about its own work" : `Recorded as ${e.kind}`, ...(e.source ? { facts: [["Source", e.source]] } : {}) });
-    if (e.criterionId) b.link(eid, e.status === "fail" ? "contradicts" : "supports", `requirement:${taskId}:${e.criterionId}`, e.assertion ? "proposed" : "observed", e.assertion ? { why: "The agent that did the work reported this. Nobody else has looked." } : {});
+    // What is still pending shows nothing yet, for or against.
+    if (e.criterionId && e.status !== "pass" && e.status !== "fail") b.link(eid, "cites", `requirement:${taskId}:${e.criterionId}`, "observed");
+    else if (e.criterionId) b.link(eid, e.status === "fail" ? "contradicts" : "supports", `requirement:${taskId}:${e.criterionId}`, e.assertion ? "proposed" : "observed", e.assertion ? { why: "The agent that did the work reported this. Nobody else has looked." } : {});
     else b.link(eid, "cites", id, "observed");
   }
   return id;
@@ -315,7 +319,7 @@ async function readAssignment(b: Builder, service: RuntimeService, caller: Calle
     b.thing({ ...b.things.get(id)!, ...(Number.isFinite(start) ? { start } : {}), ...(Number.isFinite(end) && runs.every((x) => x.end) ? { end } : {}) });
     const h = a.handoff, reqs = a.acceptance.map((_, n) => `requirement:${a.id}:${n}`);
     if (h) {
-      const hid = b.thing({ id: `evidence:handoff:${a.id}:${a.attempt}`, kind: "evidence", title: { result: "Returned a result", abstained: "Chose not to answer", declined: "Declined the work", failed: "Returned a failure" }[h.disposition], state: h.disposition === "result" ? "done" : "failed", actor: `expert:${a.expertId}`, note: line(plain(h.failures[0] ?? h.uncertainties[0] ?? h.output)), got: cut([h.output, ...h.uncertainties.map((x) => `Not certain: ${x}`), ...h.failures.map((x) => `Failed: ${plain(x)}`), ...h.followUp.map((x) => `Still to do: ${x}`)].join("\n\n")), ...(Number.isFinite(end) ? { start: end, end } : {}) });
+      const hid = b.thing({ id: `evidence:handoff:${a.id}:${a.attempt}`, kind: "evidence", title: { result: "Returned a result", abstained: "Chose not to answer", declined: "Declined the work", failed: "Returned a failure" }[h.disposition], state: h.disposition === "result" ? "done" : "failed", actor: `expert:${a.expertId}`, note: line(plain(h.failures[0] ?? h.uncertainties[0] ?? h.output)), got: cut([h.output, ...h.uncertainties.map((x) => `Not certain: ${x}`), ...(h.claims ?? []).map((x) => `Said, not on record: ${x}`), ...h.failures.map((x) => `Failed: ${plain(x)}`), ...h.followUp.map((x) => `Still to do: ${x}`)].join("\n\n")), ...(Number.isFinite(end) ? { start: end, end } : {}) });
       b.link(id, "returned", hid, "observed");
       // The return speaks for the work it came from. For each requirement it is the worker's own word.
       for (const q of reqs) {
@@ -440,7 +444,9 @@ export async function readStep(service: RuntimeService, caller: Caller, runId: s
   }
   if (!step) throw new Error("This step is not in the records.");
   const p = obj(step.payload), whole = (v: unknown) => cut(say(v), WHOLE);
-  return step.eventType === "run.invocation" ? { sent: whole(obj(p.input).messages), got: whole(p.result ?? p.failure) } : { sent: whole(p.args ?? step.payload), got: whole(obj(answer?.payload).result ?? obj(answer?.payload).error) };
+  // An Expert's call carries its frozen route beside the request.
+  const asked = obj(p.input), request = asked.request ? obj(asked.request) : asked;
+  return step.eventType === "run.invocation" ? { sent: whole(request.messages), got: whole(p.result ?? p.failure) } : { sent: whole(p.args ?? step.payload), got: whole(obj(answer?.payload).result ?? obj(answer?.payload).error) };
 }
 
 /** A run read whole still carries what a person corrected about it. */

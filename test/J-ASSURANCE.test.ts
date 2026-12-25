@@ -3,6 +3,9 @@ import { expect, test } from "bun:test";
 import type { Json } from "@godspeedai/cognate-events";
 import type { ModelResponse } from "@godspeedai/cognate-capabilities";
 import type { Trajectory } from "@godspeedai/cognate-ui-astryx/trajectory";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { LOCAL_OPERATOR } from "../src/server.ts";
 import { configureDefaultRoutes, invoke, waitForState, withExpertApp, type ExpertTestApp, type FakeResponder } from "./expert-helpers.ts";
 
 const say = (model: string, content: string): ModelResponse => ({ message: { role: "assistant", content }, toolCalls: [], finishReason: "stop", model });
@@ -13,6 +16,7 @@ const go = (app: ExpertTestApp, name: string, input: object = {}) => invoke(app,
 const everywhere = { kind: "organization", ref: "*" }, install = (more: object = {}) => ({ change: { kind: "install", packId: "governed-agents", version: "1.0.0", scope: everywhere, mode: "enforce", mandatory: true, off: ["contained-execution", "bounded-spending"], profile: "all", ...more } });
 const ask = (app: ExpertTestApp, message: string, more: object = {}) => go(app, "expert.converse", { expertId: "builder", workspaceId: app.workspaceId, message, mode: "workspace-write", ...more });
 const ended = (app: ExpertTestApp, id: string) => waitForState(app, (s) => !!s.assignments[id] && !["queued", "running"].includes(s.assignments[id]!.status), "the work to end", 20_000);
+const returned = (app: ExpertTestApp, id: string) => waitForState(app, (s) => !!s.assignments[id]?.handoff, "the work to come back", 20_000);
 const heard = (app: ExpertTestApp) => JSON.stringify(app.providerCalls.at(-1)?.messages);
 
 test("J-ASSURANCE-GOVERN: a rule refuses, says why, and the answer can be made again after the pack moved on", async () => {
@@ -43,20 +47,42 @@ test("J-ASSURANCE-GOVERN: a rule refuses, says why, and the answer can be made a
     expect(again).toMatchObject({ same: true, again: { outcome: "refuse" }, now: { outcome: "allow" } });
     await expect(go(app, "assurance.change", { change: { kind: "pack", pack: { ...next, summary: "Other words" } } })).rejects.toThrow("already known with other content");
   });
-});
+}, 60_000);
 
+const question = async (app: ExpertTestApp, id: string) => {
+  const runId = (await app.state()).assignments[id]!.runId!, all = await app.app.runtime.service.listContinuations(LOCAL_OPERATOR, { runId });
+  return all.find((c) => c.type === "tool-approval" && c.status === "OPEN");
+};
+const answer = async (app: ExpertTestApp, id: string, approved: boolean) => { const q = await question(app, id); await app.app.runtime.service.resolveContinuation(LOCAL_OPERATOR, { continuationId: q!.id, action: "resume", input: { approved }, idempotencyKey: crypto.randomUUID() }); };
 test("J-ASSURANCE-GOVERN: a destructive command waits for a person, and a no is final", async () => {
   let at = 0;
   const responder: FakeResponder = async (route) => (at++ === 0 ? run(route.model, "rm -rf build") : say(route.model, "Done."));
   await withExpertApp(responder, async (app) => {
     await configureDefaultRoutes(app); await go(app, "assurance.change", install());
+    const root = (await app.app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "workspaces" })).rows.find((r) => r.key === `record/${app.workspaceId}`)!.value as unknown as { root: string };
+    await mkdir(join(root.root, "build")); await writeFile(join(root.root, "build", "kept.txt"), "here");
     const { assignmentId } = await ask(app, "Clean.", { acceptance: ["It is clean"] });
     await waitForState(app, (s) => s.assignments[assignmentId]?.status === "waiting", "a question to a person", 20_000);
-    const { approvals } = await go(app, "governance.approvals.list").catch(() => ({ approvals: undefined }));
     const o = await go(app, "assurance.overview"); expect(o.decisions.find((d: Any) => d.outcome === "asked").findings.map((f: Any) => f.rule)).toEqual(["person-decides.destructive"]);
-    expect(approvals === undefined || approvals.length > 0).toBe(true);
+    await answer(app, assignmentId, false); await returned(app, assignmentId);
+    expect(await readFile(join(root.root, "build", "kept.txt"), "utf8")).toBe("here");
+    expect(heard(app)).toMatch(/denied|refused|declined|not approved/i);
   });
-});
+}, 60_000);
+
+test("J-ASSURANCE-GOVERN: work is not given out before the person a rule asks for has answered", async () => {
+  let lead = 0;
+  const give = (model: string): ModelResponse => ({ message: { role: "assistant", content: "" }, toolCalls: [{ id: crypto.randomUUID(), name: "team_delegate", arguments: { expertId: "builder", purpose: "Build it", acceptance: ["It holds"] } }], finishReason: "tool_calls", model }) as never;
+  const responder: FakeResponder = async (route) => (route.model === "pm-model" && lead++ === 0 ? give(route.model) : say(route.model, "Done."));
+  await withExpertApp(responder, async (app) => {
+    await configureDefaultRoutes(app); await go(app, "assurance.change", install({ mode: "approval", off: ["contained-execution"] }));
+    const { assignmentId } = await go(app, "team.converse", { teamId: "cognate-team", workspaceId: app.workspaceId, message: "Build it.", acceptance: ["It holds"], mode: "workspace-write", requestId: crypto.randomUUID() });
+    await waitForState(app, (s) => s.assignments[assignmentId]?.status === "waiting", "a question to a person", 20_000);
+    const kids = async () => Object.values((await app.state()).assignments).filter((a) => a.parentId === assignmentId).length;
+    expect((await question(app, assignmentId))!.payload).toMatchObject({ tool: "team_delegate" }); expect(await kids()).toBe(0);
+    await answer(app, assignmentId, false); await returned(app, assignmentId); expect(await kids()).toBe(0);
+  });
+}, 60_000);
 
 test("J-ASSURANCE-CHANGE: an agent may suggest, never decide, and what is mandatory stays", async () => {
   await withExpertApp(async (route) => say(route.model, "Done."), async (app) => {
@@ -86,4 +112,4 @@ test("J-ASSURANCE-CHANGE: an agent may suggest, never decide, and what is mandat
     expect((await go(app, "trajectory.list")).trajectories.find((x: Any) => x.id === `check:${check.id}`).kind).toBe("verification");
     for (const format of ["pack", "oscal", "oscal-results"]) expect((await go(app, "assurance.export", { installId: eu.id, format })).hash).toStartWith("sha256:");
   });
-});
+}, 60_000);

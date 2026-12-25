@@ -124,6 +124,7 @@ button.as-row:hover { background: var(--cg-hover); }
 .as fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 .as legend { margin-bottom: 5px; padding: 0; color: var(--cg-text-muted); font-size: 12px; }
 .as-try form .as-seg { display: grid; grid-template-columns: repeat(3, 1fr); }
+.as-try section[aria-busy="true"] > :not(.as-problem) { opacity: 0.45; transition: opacity 160ms ease 200ms; }
 .as-verdict { display: flex; align-items: center; gap: 12px; }
 .as-verdict .as-dot { width: 14px; height: 14px; }
 .as-verdict h3 { font-size: 22px; font-weight: 600; letter-spacing: -0.015em; }

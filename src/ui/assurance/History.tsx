@@ -16,7 +16,7 @@ export function History({ o, ask, at, onAt, observe }: { readonly o: Overview; r
         {shown.map((d) => <button key={d.id} type="button" aria-current={d.id === (chosen ?? shown[0])?.id || undefined} onClick={() => onAt(`decision:${d.id}`)}><b><Dot is={DOT[d.outcome] ?? "off"} />{OUTCOME_WORDS[d.outcome] ?? d.outcome}</b><span>{ACTIONS[d.action] ?? d.action}, {when(d.at)}</span></button>)}
         {!shown.length && <p>None of these.</p>}
       </nav>
-      {id && !chosen ? <div className="as-empty" role="alert"><b>This decision is not among the latest</b><p>Open it from the trajectory it belongs to.</p></div> : (chosen ?? shown[0]) ? <Decision key={(chosen ?? shown[0])!.id} d={(chosen ?? shown[0])!} ask={ask} observe={observe} /> : <div />}
+      {id && !chosen ? <div className="as-empty" role="alert"><b>This decision is not in the records</b><p>It may have been removed. The others are on the left.</p></div> : (chosen ?? shown[0]) ? <Decision key={(chosen ?? shown[0])!.id} d={(chosen ?? shown[0])!} ask={ask} observe={observe} /> : <div />}
     </div>
   );
 }

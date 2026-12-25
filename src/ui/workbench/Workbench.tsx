@@ -58,12 +58,15 @@ export interface WorkbenchViewProps {
   readonly onTaskCreatedInSession?: (taskId: string) => void;
   /** The person's current selection, published so "this" resolves deterministically in the conversation. */
   readonly onFocus: (ref: FocusRef | undefined) => void;
+  /** A task someone followed a link to. A new object opens it again. */
+  readonly openTask?: { readonly id: string };
   /** Closing is the header view switch's job now; kept so callers need not change. */
   readonly onClose?: () => void;
 }
 
-export function WorkbenchView({ workspaceId, workspaceLabel, sessionId, activeTaskId, onWorkOnTask, onTaskCreatedInSession, onFocus }: WorkbenchViewProps) {
+export function WorkbenchView({ workspaceId, workspaceLabel, sessionId, activeTaskId, onWorkOnTask, onTaskCreatedInSession, onFocus, openTask }: WorkbenchViewProps) {
   const [tab, setTab] = useState<Tab>("tasks");
+  useEffect(() => { if (openTask) setTab("tasks"); }, [openTask]);
   const [notice, setNotice] = useState<Notice>(undefined);
   const act = useWorkbenchActions(setNotice);
   // The starter catalog is part of the product, not an optional extra: seed it once (idempotent on
@@ -116,7 +119,7 @@ export function WorkbenchView({ workspaceId, workspaceLabel, sessionId, activeTa
         {notice && <span className={notice.kind === "error" ? "wb-error" : "wb-muted"}>{notice.text}</span>}
       </div>
       <div role="tabpanel" id={`wb-panel-${tab}`} aria-labelledby={`wb-tab-${tab}`} className="wb-cockpit-body">
-        {tab === "tasks" && <TasksTab workspaceId={workspaceId} workspaceLabel={workspaceLabel} sessionId={sessionId} activeTaskId={activeTaskId} act={act} onWorkOnTask={onWorkOnTask} onTaskCreatedInSession={onTaskCreatedInSession} onFocus={onFocus} />}
+        {tab === "tasks" && <TasksTab workspaceId={workspaceId} workspaceLabel={workspaceLabel} sessionId={sessionId} activeTaskId={activeTaskId} act={act} onWorkOnTask={onWorkOnTask} onTaskCreatedInSession={onTaskCreatedInSession} onFocus={onFocus} openTask={openTask} />}
         {tab === "workflows" && <WorkflowsTab workspaceId={workspaceId} act={act} onFocus={onFocus} />}
         {tab === "capabilities" && <CapabilitiesTab act={act} />}
         {tab === "automations" && <AutomationsTab workspaceId={workspaceId} act={act} />}
@@ -139,10 +142,11 @@ function useEvidenceByTask(): ReadonlyMap<string, readonly EvidenceEntry[]> {
   }, [rows]);
 }
 
-function TasksTab({ workspaceId, workspaceLabel, sessionId, activeTaskId, act, onWorkOnTask, onTaskCreatedInSession, onFocus }: { workspaceId: string; workspaceLabel: string; sessionId: string | undefined; activeTaskId: string | undefined; act: Act; onWorkOnTask: (id: string) => void; onTaskCreatedInSession: ((taskId: string) => void) | undefined; onFocus: (ref: FocusRef | undefined) => void }) {
+function TasksTab({ workspaceId, workspaceLabel, sessionId, activeTaskId, act, onWorkOnTask, onTaskCreatedInSession, onFocus, openTask }: { openTask: { readonly id: string } | undefined; workspaceId: string; workspaceLabel: string; sessionId: string | undefined; activeTaskId: string | undefined; act: Act; onWorkOnTask: (id: string) => void; onTaskCreatedInSession: ((taskId: string) => void) | undefined; onFocus: (ref: FocusRef | undefined) => void }) {
   const allTasks = useWbRows<TaskRecord & { readonly scope?: string; readonly sessionId?: string }>("task/");
   const evidence = useEvidenceByTask();
-  const [selectedId, setSelectedId] = useState<string | undefined>(undefined);
+  const [selectedId, setSelectedId] = useState<string | undefined>(openTask?.id);
+  useEffect(() => { if (openTask) setSelectedId(openTask.id); }, [openTask]);
   const [creating, setCreating] = useState(false);
   const tasks = useMemo(() => allTasks.map((r) => r.value).filter((t) => t.workspaceId === workspaceId).sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1)), [allTasks, workspaceId]);
   const selected = tasks.find((t) => t.id === selectedId);

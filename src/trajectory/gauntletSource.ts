@@ -66,7 +66,8 @@ export function gauntletSource(options: { readonly binary?: string; readonly env
       if (quick || (kept && hasEnded(kept))) return kept;
       // Asking starts the Gauntlet, which may wait for its database. It gets little time, and is not asked again at once.
       if (binary && (deaf.get(place.root) ?? 0) < Date.now()) {
-        const child = Bun.spawn([binary, "export", "--run", runId], { cwd: place.root, env: needed(env), stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout: LIMIT_MS, maxBuffer: MAX_BYTES });
+        // A Gauntlet that cannot be started leaves what was read already.
+        let child; try { child = Bun.spawn([binary, "export", "--run", runId], { cwd: place.root, env: needed(env), stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout: LIMIT_MS, maxBuffer: MAX_BYTES }); } catch { deaf.set(place.root, Date.now() + QUIET_MS); return kept; }
         const text = await new Response(child.stdout).text().catch(() => ""), x = (await child.exited) === 0 ? parseGauntlet(text) : undefined;
         if (child.signalCode) deaf.set(place.root, Date.now() + QUIET_MS);
         if (x?.runId === runId) { if (hasEnded(x)) { if (ended.size > MOST) ended.clear(); ended.set(`${place.root}:${runId}`, x); } return x; }

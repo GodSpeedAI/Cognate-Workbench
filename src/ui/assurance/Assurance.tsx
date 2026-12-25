@@ -23,9 +23,13 @@ export function Assurance({ at, onAt, observe, workspaceId }: { readonly at: str
   const ask: Ask = useCallback(async (name, input = {}) => { try { return (await client.invoke(name as never, input as never)) as never; } catch (e) { throw new Error(capabilityErrorMessage(e)); } }, [client]);
   // One reading at a time. What changes during it asks for one more, so a busy record never keeps the page waiting.
   const busy = useRef(false), more = useRef(false), here = useRef(true);
-  const read = useCallback(async () => { if (busy.current) { more.current = true; return; } busy.current = true; do { more.current = false; try { const x = await ask<Overview>("assurance.overview"); if (here.current) { setO(x); setProblem(""); } } catch (e) { if (here.current) setProblem((e as Error).message); } } while (more.current && here.current); busy.current = false; }, [ask]);
+  // An older decision that a link names is read with the rest.
+  const wanted = useRef<string>(undefined); wanted.current = at?.startsWith("decision:") ? at.slice(9) : undefined;
+  const read = useCallback(async () => { if (busy.current) { more.current = true; return; } busy.current = true; do { more.current = false; try { const x = await ask<Overview>("assurance.overview", wanted.current ? { decision: wanted.current } : {}); if (here.current) { setO(x); setProblem(""); } } catch (e) { if (here.current) setProblem((e as Error).message); } } while (more.current && here.current); busy.current = false; }, [ask]);
   useEffect(() => { here.current = true; return () => { here.current = false; }; }, []);
   useEffect(() => { void read(); }, [read, bench, again]);
+  const older = o && wanted.current && !o.decisions.some((d) => d.id === wanted.current) ? wanted.current : undefined;
+  useEffect(() => { if (older) void read(); }, [read, older]);
   useEffect(() => { if (at && /^(check|team|work):/.test(at)) setTab("check"); else if (at?.startsWith("decision:")) setTab("history"); }, [at]);
   const reload = useCallback(() => setAgain((n) => n + 1), []), tabs = useRef<HTMLDivElement>(null);
   const waiting = o?.proposals.length ?? 0;
@@ -39,6 +43,7 @@ export function Assurance({ at, onAt, observe, workspaceId }: { readonly at: str
         {TABS.map(([k, name]) => <button key={k} type="button" role="tab" id={`as-tab-${k}`} aria-selected={tab === k} aria-controls="as-panel" tabIndex={tab === k ? 0 : -1} onClick={() => go(k)}>{name}{k === "packs" && waiting > 0 && <span className="as-count" aria-label={`${waiting} waiting`}>{waiting}</span>}</button>)}
       </div>
       <div className="as-body" role="tabpanel" id="as-panel" aria-labelledby={`as-tab-${tab}`}>
+        {problem && o && <p className="as-problem" role="alert">This may be out of date: {problem}<button type="button" onClick={reload}>Try again</button></p>}
         {problem && !o ? <div className="as-empty" role="alert"><b>The rules could not be read</b><p>{problem}</p><button type="button" onClick={reload}>Try again</button></div>
           : !o ? <div className="as-empty" role="status"><p>Reading the records…</p></div>
           : tab === "rules" ? <Rules o={o} ask={ask} reload={reload} observe={observe} onAt={onAt} go={go} />
@@ -52,8 +57,9 @@ export function Assurance({ at, onAt, observe, workspaceId }: { readonly at: str
 }
 function standing(o: Overview): string {
   if (!o.installed.length) return "No rules are in force. Agents still work within Workbench's own limits.";
+  const lost = o.installed.filter((i) => i.missing).length;
   const all = new Map(o.installed.flatMap((i) => i.controls.map((c) => [`${i.id}/${c.id}`, c] as const))), n = (k: string) => [...all.values()].filter((c) => c.standing === k).length, broken = n("broken"), due = n("due");
-  return `${o.installed.length} ${o.installed.length === 1 ? "pack" : "packs"} in force. ${broken ? `${broken} ${broken === 1 ? "control is" : "controls are"} broken` : "Nothing is broken"}${due ? `, ${due} ${due === 1 ? "waits" : "wait"} for evidence or a person` : ""}.`;
+  return `${o.installed.length} ${o.installed.length === 1 ? "pack" : "packs"} in force. ${lost ? `${lost} cannot be read. ` : ""}${broken ? `${broken} ${broken === 1 ? "control is" : "controls are"} broken` : lost ? "Nothing else is known to be broken" : "Nothing is broken"}${due ? `, ${due} ${due === 1 ? "waits" : "wait"} for evidence or a person` : ""}.`;
 }
 
 function Rules({ o, ask, reload, observe, onAt, go }: { readonly o: Overview; readonly ask: Ask; readonly reload: () => void; readonly observe: (id: string) => void; readonly onAt: (at: string) => void; readonly go: (t: Tab) => void }) {

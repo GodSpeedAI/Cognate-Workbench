@@ -7,7 +7,7 @@ import { join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 import { resourcePath } from "../resources.ts";
 import { hashOf, seaOf } from "./pack.ts";
-import { ToolMissing, type Ran, type Toolbox } from "./tools.ts";
+import { NoWall, ToolMissing, type Ran, type Toolbox } from "./tools.ts";
 import type { CheckResult, Flow, Level, MadeFile, Proposition, Question, Standing, Statement, Subject, TraceStep } from "./types.ts";
 
 export interface Target { readonly format: string; readonly title: string; readonly family: string; readonly says: string; readonly keeps: readonly string[]; readonly loses: readonly string[]; readonly check: "rego" | "cedar" | "tla" | "lean" | "alloy" | "kg" | "none"; readonly status?: string; readonly described: boolean }
@@ -49,7 +49,7 @@ async function filesIn(dir: string): Promise<readonly MadeFile[]> {
 
 interface Read { readonly level: Level; readonly standing: Standing; readonly words: string; readonly propositions?: readonly Proposition[]; readonly steps?: readonly TraceStep[]; readonly ran?: Ran; readonly tool?: string; readonly limits?: readonly string[] }
 const TOOL_IDS: Readonly<Record<string, string>> = { OPA: "opa", Lean: "lean", TLC: "tlc", Alloy: "alloy", DomainForge: "domainforge" };
-const stopped = (r: Ran, tool: string, level: Level): Read | undefined => (r.stopped ? { level, standing: "stopped", tool: TOOL_IDS[tool]!, ran: r, words: r.stopped === "time" ? `${tool} was stopped after ${Math.round(r.ms / 1000)} seconds. Nothing is settled.` : `${tool} wrote too much and was stopped. Nothing is settled.` } : undefined);
+const stopped = (r: Ran, tool: string, level: Level): Read | undefined => (r.stopped ? { level, standing: "stopped", tool: TOOL_IDS[tool]!, ran: r, words: r.stopped === "time" ? `The time for this check ran out while ${tool} was working. Nothing is settled.` : `${tool} wrote too much and was stopped. Nothing is settled.` } : undefined);
 const worst = (all: readonly Proposition[]): Standing => (all.some((p) => p.standing === "violated") ? "violated" : all.some((p) => p.standing === "unsupported") ? "unsupported" : all.some((p) => p.standing === "open") ? "open" : "holds");
 const n = (count: number, one: string, many = `${one}s`): string => `${count.toLocaleString("en-US")} ${count === 1 ? one : many}`;
 
@@ -79,6 +79,8 @@ async function lean(tools: Toolbox, dir: string, w: Work): Promise<Read> {
   if (proofs.length) {
     await writeFile(join(dir, "Rests.lean"), `import DomainForge.Policies\n${proofs.map((p) => `#print axioms DomainForge.policy_${p.id}_${p.end}`).join("\n")}\n`);
     const r = await tools.run("lean", ["env", "lean", "Rests.lean"], { cwd: dir, seconds: w.seconds });
+    const late = stopped(r, "Lean", "proven"); if (late) return late;
+    if (r.code !== 0) return { level: "proven", standing: "failed", tool: "lean", ran: r, words: "What the proofs rest on could not be read. Nothing is taken as proven." };
     for (const m of r.output.matchAll(/'DomainForge\.policy_(\w+?)_(?:holds|violated)' (does not depend on any axioms|depends on axioms: \[([^\]]*)\])/g)) rests.set(m[1]!, m[3] ?? "");
     ran = { ...build, output: `$ lake build\n${build.output}\n$ lean Rests.lean\n${r.output}`, ms: build.ms + r.ms, bytes: build.bytes + r.bytes };
   }
@@ -168,7 +170,14 @@ async function graph(tools: Toolbox, dir: string, w: Work): Promise<Read> {
   return stopped(r, "DomainForge", "well-formed") ?? { level: "well-formed", standing: r.code === 0 ? "holds" : "violated", tool: "domainforge", ran: r, propositions: [{ id: "shapes", title: "The graph fits its shapes", standing: r.code === 0 ? "holds" : "violated", words: r.code === 0 ? "Validated by DomainForge" : "Validation failed" }], words: r.code === 0 ? "The graph fits its shapes. This is about its form." : "The graph does not fit its shapes." };
 }
 
-export async function verify(tools: Toolbox, scratch: string, w: Work): Promise<CheckResult> {
+/** One end for the whole check: each step gets what is left, however many steps there are. */
+const until = (tools: Toolbox, seconds: number): Toolbox => {
+  const end = performance.now() + seconds * 1_000;
+  return { ...tools, run: async (id, args, o) => { const left = (end - performance.now()) / 1_000; return left <= 0 ? { code: null, output: "", bytes: 0, ms: 0, stopped: "time" } : tools.run(id, args, { ...o, seconds: Math.min(o.seconds, left) }); } };
+};
+
+export async function verify(all: Toolbox, scratch: string, w: Work): Promise<CheckResult> {
+  const tools = until(all, w.seconds);
   const at = new Date().toISOString(), began = performance.now(), target = (await describedTargets()).find((t) => t.format === w.target);
   const model = w.sea ?? seaOf(w.subjectName, w.flows ?? [], w.statements);
   await mkdir(scratch, { recursive: true, mode: 0o700 });
@@ -198,6 +207,7 @@ export async function verify(tools: Toolbox, scratch: string, w: Work): Promise<
     return await answer(result, check === "tla" ? await filesIn(dir) : files);
   } catch (error) {
     if (error instanceof ToolMissing) return end({ level: "made", standing: "unavailable", words: `${error.message} Install it, and run this again. Nothing is settled.` }, await filesIn(dir).catch(() => []));
+    if (error instanceof NoWall) return end({ level: "made", standing: "unavailable", words: `${error.message} Nothing is settled.` }, []);
     return end({ level: "made", standing: "failed", words: `It could not be run: ${(error instanceof Error ? error.message : String(error)).replaceAll(root, ".").slice(0, 300)}` }, []);
   } finally { await rm(root, { recursive: true, force: true }); }
 }

@@ -13,6 +13,14 @@
       ]
     },
     {
+      "id": "every_result_is_checked",
+      "title": "Every result is checked by somebody",
+      "sea": "per Constraint Obligation priority 90\n  as: forall r in flows: ((r.resource != \"Result\") or (r.to = \"Person\") or (exists c in flows: ((c.resource = \"Check\") and ((c.to = r.from) or (c.from = r.from) or (c.to = r.to) or (c.from = r.to)))))",
+      "engines": [
+        "rego"
+      ]
+    },
+    {
       "id": "nobody_checks_their_own_work",
       "title": "Nobody checks their own work",
       "sea": "per Constraint Obligation priority 80\n  as: forall f in flows: ((f.resource != \"Check\") or (f.from != f.to))",
@@ -116,6 +124,62 @@
         }
       ],
       "policy": "results_are_checked",
+      "expect": "violated"
+    },
+    {
+      "name": "One result that goes around the checker is caught",
+      "kind": "rego",
+      "flows": [
+        {
+          "resource": "Objective",
+          "from": "Person",
+          "to": "Lead",
+          "quantity": 1
+        },
+        {
+          "resource": "Objective",
+          "from": "Lead",
+          "to": "Builder",
+          "quantity": 1
+        },
+        {
+          "resource": "Objective",
+          "from": "Lead",
+          "to": "Writer",
+          "quantity": 1
+        },
+        {
+          "resource": "Result",
+          "from": "Builder",
+          "to": "Checker",
+          "quantity": 1
+        },
+        {
+          "resource": "Check",
+          "from": "Checker",
+          "to": "Builder",
+          "quantity": 1
+        },
+        {
+          "resource": "Result",
+          "from": "Checker",
+          "to": "Lead",
+          "quantity": 1
+        },
+        {
+          "resource": "Result",
+          "from": "Writer",
+          "to": "Lead",
+          "quantity": 1
+        },
+        {
+          "resource": "Result",
+          "from": "Lead",
+          "to": "Person",
+          "quantity": 1
+        }
+      ],
+      "policy": "every_result_is_checked",
       "expect": "violated"
     },
     {

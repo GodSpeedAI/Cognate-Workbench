@@ -53,6 +53,9 @@ describe("what a Gauntlet run could leave behind", () => {
   test("a run that settled everything says the Gauntlet did, not a person", () => {
     const done = gauntletTrajectory("gauntlet:w1:x", parseGauntlet(text.replace('"state":"escalated"', '"state":"settled"')));
     expect(acceptedBy(done)).toBe("gauntlet");
+    // Accepting one part of it is not accepting the whole.
+    const by = (to: string) => acceptedBy({ ...t, terms: { ...t.terms, mode: "workspace-write" }, id: "task:x", actors: [{ id: "person:p", name: "P", kind: "person" }], things: [{ id: "settlement:b", kind: "settlement", title: "Accepted", state: "done", actor: "person:p" }], links: [{ id: "l", from: "settlement:b", to, kind: "settled", basis: "observed" }] } as never);
+    expect(by("assignment:b")).toBeUndefined(); expect(by("task:x")).toBe("person");
     expect(standingOf([{ accepted: "gauntlet", checked: true }]).words).toContain("the Gauntlet settled every requirement");
   });
   test("a kept way of working starts as a specification that nothing can invoke", () => {

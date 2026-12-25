@@ -4,6 +4,7 @@ import type { ModelResponse } from "@godspeedai/cognate-capabilities";
 import { envelopeHolds, trajectoryModel } from "../src/trajectory/export.ts";
 import { candidateKinds, outcomesOf } from "./trajectory-helpers.ts";
 import type { Trajectory } from "@godspeedai/cognate-ui-astryx/trajectory";
+import { progress } from "../src/experts/arrangement.ts";
 import { configureDefaultRoutes, invoke, waitForState, withExpertApp, type ExpertTestApp, type FakeResponder } from "./expert-helpers.ts";
 
 const say = (model: string, content: string): ModelResponse => ({ message: { role: "assistant", content }, toolCalls: [], finishReason: "stop", model });
@@ -34,7 +35,7 @@ test("J-TEAM-ARRANGE: a check sends work round again, nobody goes out of turn, a
       if (!request.messages.some((m) => m.role === "tool" && String(m.content).includes("total"))) return call(route.model, { name: "bash", arguments: { command: "echo total" } });
       // Says it in words first, as models do. It is asked for a clear answer.
       if (!request.messages.some((m) => m.role === "user" && String(m.content).includes("you were asked to check work"))) return say(route.model, "Verified, looks good.");
-      return call(route.model, { name: "expert_return", arguments: { disposition: "result", output: "Looked at the total.", verdict: lead > 3 ? "holds" : "fails" } });
+      return call(route.model, { name: "expert_return", arguments: { disposition: "result", output: "Looked at the total.", verdict: lead > 3 ? "holds" : "fails", evidence: ["bash echo total said total"], artifacts: ["total.txt"], uncertainties: "None" } });
     }
     return say(route.model, "Wrote the total.");
   };
@@ -70,6 +71,9 @@ test("J-TEAM-ARRANGE: a check sends work round again, nobody goes out of turn, a
     // What the person asked for is met too: the last round's check covers it.
     expect(seen.map((o) => o.verdict).sort()).toEqual(["contradicted", "met", "met", "unseen", "unseen", "unseen"]);
     expect(seen.find((o) => o.expected.startsWith("The total is"))!.verdict).toBe("met");
+    // What it named as proof in words is kept as words. The answer is not lost over it, and it is not evidence.
+    expect(children.at(-1)!.handoff).toMatchObject({ artifacts: expect.not.arrayContaining(["total.txt"]), claims: ["total.txt", "bash echo total said total"], uncertainties: [] });
+    expect(children.at(-1)!.handoff!.evidence).not.toContain("bash echo total said total");
     expect(children[1]!.execution.instructions).toContain("- The total is right");
     expect(t.things.find((x) => x.state === "failed" && x.kind === "tool")!.note).toStartWith("It is not Critic's turn. Open now: Builder");
     const listed = await invoke(app, "trajectory.list", {}) as unknown as { trajectories: { id: string }[] };
@@ -124,12 +128,19 @@ const atOnce = async (tools: readonly string[], expected: number) => {
 };
 
 test("J-TEAM-ARRANGE: a lead that answers before the arrangement is finished cannot be accepted", async () => {
-  await withExpertApp(async (route) => say(route.model, "All done, trust me."), async (app) => {
+  // The builder's part is done; the lead then answers although nobody has checked it.
+  let lead = 0;
+  await withExpertApp(async (route) => (route.model === "pm-model" && lead++ === 0 ? call(route.model, give("builder")) : say(route.model, "All done, trust me.")), async (app) => {
     await configureDefaultRoutes(app);
     await arrange(app, looped);
     const { assignmentId } = await begin(app), state = await settle(app, assignmentId);
-    expect(state.assignments[assignmentId]!.handoff!.uncertainties.join(" ")).toContain("arrangement was not finished: not done yet: Builder");
-    await expect(invoke(app, "team.settle", { assignmentId, decision: "accepted", reason: "fine" })).rejects.toThrow();
+    expect(state.assignments[assignmentId]!.handoff!.uncertainties.join(" ")).toContain("arrangement was not finished");
+    const evidence = [`run:${state.assignments[assignmentId]!.handoff!.runId}`];
+    await expect(invoke(app, "team.settle", { assignmentId, decision: "accepted", rationale: "fine", evidence })).rejects.toThrow();
+    // A person may look at it and say it is fine. That is not enough while a step is missing.
+    await invoke(app, "team.review", { assignmentId, verdict: "accept", rationale: "I looked", evidence }).catch(() => undefined);
+    await expect(invoke(app, "team.settle", { assignmentId, decision: "accepted", rationale: "fine", evidence })).rejects.toThrow();
+    expect((await app.state()).assignments[assignmentId]!.settlement ?? null).toBeNull();
   });
 }, 60_000);
 
@@ -168,3 +179,10 @@ test("J-TEAM-ARRANGE: a lead who answers while a step is open is told so, twice 
     expect(a.handoff!.uncertainties.join(" ")).toContain("arrangement was not finished");
   });
 }, 30_000);
+
+test("J-TEAM-ARRANGE: a check around a group that goes round is told which work it checks, and only the last check speaks for everything", () => {
+  const a = (id: string, stepId: string, verdict?: "holds" | "fails") => ({ id, stepId, expertId: stepId.split("/").at(-1)!, status: "completed", handoff: { disposition: "result" }, ...(verdict ? { verdict } : {}) }) as never;
+  const plan = { id: "all", pattern: "verify", rounds: 1, parts: [{ id: "talk", pattern: "debate", rounds: 1, parts: [{ id: "x", expertId: "x" }, { id: "y", expertId: "y" }] }, { id: "check", expertId: "check" }] } as never;
+  const now = progress(plan, [a("1", "all~1/talk~1/x"), a("2", "all~1/talk~1/y")]);
+  expect(now.open).toMatchObject([{ step: "all~1/check", after: ["1", "2"], reviews: "2" }]);
+});

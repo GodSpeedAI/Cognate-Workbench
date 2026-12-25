@@ -8,6 +8,7 @@ import { crc32, deflateRawSync } from "node:zlib";
 import { Graph } from "@godspeedai/domainforge";
 import { outcomes, shownLinks, type Link, type Thing, type Trajectory } from "@godspeedai/cognate-ui-astryx/trajectory";
 import { canonicalJson } from "../canonicalJson.ts";
+import { redact } from "../workbench/gitReview.ts";
 
 export const EXPORT_FORMATS = ["cep", "learning"] as const;
 export type ExportFormat = (typeof EXPORT_FORMATS)[number];
@@ -19,10 +20,10 @@ const some = <T>(items: readonly T[]): readonly T[] | undefined => (items.length
 /** Drops what is undefined, so nothing is exported as an empty answer. */
 const lean = <T extends object>(o: T): T => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as T;
 
-/** Where this person keeps their files is nobody else's business. Reading already took the secrets out. */
+/** Where this person keeps their files is nobody else's business. Secrets are taken out of every field here, whoever put them in. */
 function outside(t: Trajectory, texts: boolean): Trajectory {
   const home = homedir(), clean = (v: unknown): unknown =>
-    typeof v === "string" ? (home.length > 1 ? v.replaceAll(home, "~") : v)
+    typeof v === "string" ? redact(home.length > 1 ? v.replaceAll(home, "~") : v)
       : Array.isArray(v) ? v.map(clean)
         : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, clean(x)])) : v;
   const things = texts ? t.things : t.things.map(({ sent: _s, got: _g, ...x }) => x as Thing);
@@ -59,7 +60,7 @@ export function auditEnvelope(raw: Trajectory, terms: ExportTerms): Record<strin
       excluded_sections: ["capabilities", "affordances", "benchmarks"],
       known_omissions: omissions.map((o) => o.description),
       unknowns: outcomes(t).filter((o) => o.verdict === "unseen").map((o) => `Nobody recorded a look at: ${o.expected}`),
-      redactions: ["Values that look like secrets were replaced when the records were read.", "The home folder is written as ~.", ...(terms.texts ? [] : [WITHHELD])],
+      redactions: ["Values that look like secrets were replaced in every field.", "The home folder is written as ~.", ...(terms.texts ? [] : [WITHHELD])],
       compression_notes: terms.texts ? ["Long texts are shortened, and each says by how much."] : [], out_of_scope_entities: [],
       limitations: ["A trace is not a settlement. Only what is under settlements was settled.", "The records name no world and no decision envelope for the work as a whole, so this does not claim the GodSpeed execution_trace profile.", ...(rejected ? [`${rejected} links a person called wrong are only in the extension.`] : [])],
     },

@@ -6,7 +6,8 @@ import { authorityPack, hashOf, packKey } from "./pack.ts";
 import { MODES, SCOPES, type Asked, type FactValue, type Finding, type Install, type Outcome, type Pack, type Place, type Rule, type Scope, type Verdict } from "./types.ts";
 
 const depth = (s: Scope): number => SCOPES.indexOf(s.kind);
-const inside = (s: Scope, at: Place): boolean => s.kind === "organization" || at[s.kind] === s.ref || (s.kind === "project" && at.project !== undefined && at.project.startsWith(`${s.ref.replace(/\/$/, "")}/`));
+const within = (folder: string, outer: string): boolean => folder === outer || folder.startsWith(`${outer.replace(/\/$/, "")}/`);
+const inside = (s: Scope, at: Place): boolean => s.kind === "organization" || at[s.kind] === s.ref || (s.kind === "project" && at.project !== undefined && within(at.project, s.ref));
 
 /**
  * The installs that count at a place, outermost first. One further in takes the place of one of the same pack further
@@ -14,12 +15,12 @@ const inside = (s: Scope, at: Place): boolean => s.kind === "organization" || at
  */
 export function inForce(installs: readonly Install[], at: Place): readonly Install[] {
   let out: Install[] = [];
-  for (const i of installs.filter((x) => inside(x.scope, at)).sort((a, b) => depth(a.scope) - depth(b.scope) || a.at.localeCompare(b.at))) out = [...out.filter((x) => x.mandatory || x.packId !== i.packId), i];
+  for (const i of installs.filter((x) => inside(x.scope, at)).sort((a, b) => depth(a.scope) - depth(b.scope) || (a.scope.kind === "project" ? a.scope.ref.replace(/\/$/, "").length - b.scope.ref.replace(/\/$/, "").length : 0) || a.at.localeCompare(b.at))) out = [...out.filter((x) => x.mandatory || x.packId !== i.packId), i];
   return out;
 }
 
 /** Whether one place holds the other: a team is inside the workspace only while work runs, so what is not known counts as possible. */
-const reaches = (outer: Scope, inner: Scope): boolean => depth(outer) < depth(inner) && (outer.kind === "organization" || outer.kind !== "project" || inner.kind !== "project" || inner.ref.startsWith(outer.ref));
+const reaches = (outer: Scope, inner: Scope): boolean => (outer.kind === inner.kind ? outer.kind === "project" && outer.ref !== inner.ref && within(inner.ref, outer.ref) : depth(outer) < depth(inner));
 /** Says why a change would only look like it softens a rule that stays in force. */
 export function softens(next: Pick<Install, "packId" | "scope" | "mode" | "off">, installs: readonly Install[]): string | undefined {
   for (const i of installs) {
