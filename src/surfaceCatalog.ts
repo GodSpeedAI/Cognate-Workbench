@@ -73,7 +73,10 @@ function plain(value: unknown): unknown {
 }
 /** The surface as it will be offered, or what is wrong with it, in words the agent can act on. */
 export function proposedSurface(args: unknown): { surface: string } | { problems: readonly string[] } {
-  const surface = JSON.stringify(plain(args ?? {}));
+  const said = plain(args ?? {}) as { name?: unknown };
+  // Agents like to name things as files are named. A person reads this as a title.
+  if (typeof said.name === "string" && /^[a-z0-9]+([-_][a-z0-9]+)+$/.test(said.name)) { const words = said.name.replace(/[-_]/g, " "); said.name = words[0]!.toUpperCase() + words.slice(1); }
+  const surface = JSON.stringify(said);
   const { problems } = readSurfaceText(surface, { parts: Object.keys(surfaceParts), actions: Object.keys(surfaceActions), lists: Object.keys(surfaceLists) });
   return problems.length ? { problems } : { surface };
 }
