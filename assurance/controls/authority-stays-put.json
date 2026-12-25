@@ -81,7 +81,7 @@
   ],
   "evidence": [],
   "limits": [
-    "For an edit the exact file is known. For a command, the rule files must be named in the command to be noticed."
+    "A command or code is judged by the files it names. One that reaches such a file without naming it is not seen here. Keep those files outside the folder agents work in."
   ],
   "tests": [
     {

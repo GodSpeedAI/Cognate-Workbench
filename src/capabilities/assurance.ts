@@ -25,7 +25,7 @@ type Name = (typeof ASSURANCE_CAPABILITY_IDS)[number];
 interface PackRow { readonly id: string; readonly version: string; readonly hash: string; readonly title: string; readonly at: string; readonly by: string; readonly runId: string }
 interface DecisionRow { readonly decisionId: string; readonly recordedAt: string; readonly point: string; readonly outcome: string; readonly reason: string; readonly capability: string; readonly actorId: string; readonly assurance?: { readonly verdict: Verdict; readonly assignmentId?: string; readonly sessionId?: string } }
 /** Files that say who may do what. Those who work under them do not change them. */
-const RULE_FILES = /(?:^|[\s"'=/])(?:\.sea-forge|\.cognate\/(?:policy|assurance)|authority\/active-policy\.json|containment\.json|assurance\/(?:packs|controls)|CODEOWNERS|[\w.-]+\.governance-pack\.json)(?:$|[\s"'/;,)])/;
+const RULE_FILES = /(?:^|[\s"'=/])(?:\.sea-forge|\.cognate\/(?:policy|assurance)|(?:[\w./-]*\/)?active-policy\.json|(?:[\w./-]*\/)?containment\.json|assurance\/(?:packs|controls)|CODEOWNERS|[\w.-]+\.governance-pack\.json)(?:$|[\s"'/;,)])/;
 export const touchesRules = (tool: string, args: Record<string, unknown>): boolean | undefined => {
   const said = tool === "edit" ? args.file_path : tool === "bash" ? args.command : tool === "run_code" ? args.code : undefined;
   return typeof said === "string" ? RULE_FILES.test(said) : undefined;
