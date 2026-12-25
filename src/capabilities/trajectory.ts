@@ -1,6 +1,7 @@
 // `trajectory.*`: read a piece of work whole, correct how it was understood, and keep what could be used again. Reading
 // changes nothing. A correction and a kept candidate are recorded as events of their own; the records they speak about stay
 // as they were.
+import { readable } from "../workbench/readable.ts";
 import { randomUUID } from "node:crypto";
 import type { Json } from "@godspeedai/cognate-events";
 import type { Component, HandlerContext, SemanticRef } from "@godspeedai/cognate-kernel-api";
@@ -31,7 +32,7 @@ export function trajectoryComponent(options: { readonly gauntlet?: GauntletSourc
     const { runId } = await service.startRun(options.systemCaller, { agent: AGENT_CONFIG, input: { kind: "workbench.recorded", events: [{ type, payload }] } as unknown as Json, idempotencyKey: randomUUID() });
     for (let i = 0; i < 400; i++) {
       const run = await service.getRun(options.systemCaller, { runId });
-      if (run.status === "completed") return;
+      if (run.status === "completed") return readable(service, options.systemCaller, runId);
       if (run.status === "failed" || run.status === "cancelled") throw new Error("This could not be recorded.");
       await new Promise((go) => setTimeout(go, 15));
     }
