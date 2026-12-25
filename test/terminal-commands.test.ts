@@ -33,6 +33,8 @@ describe("what is kept", () => {
       "export GITHUB_TOKEN=hunter2hunter2", "FOO_API_KEY='hunter2 hunter2' bun run x", "curl -H \"Authorization: Bearer hunter2hunter2\" https://x.test", "deploy --password hunter2hunter2 --force", "deploy --token=hunter2hunter2",
       "curl -u me:hunter2hunter2 https://x.test", "git clone https://me:hunter2hunter2@x.test/r.git", "mysql -h db -phunter2hunter2 app", "echo ghp_hunter2hunter2hunter2", "cat > .env <<EOF\nPLAIN=hunter2hunter2\nEOF", "login --client-secret \"hunter2 hunter2\"", "npm config set //r/:_authToken hunter2hunter2 --auth-token hunter2hunter2 _authToken=hunter2hunter2",
     ];
+    for (const s of [`curl -d '{"password": "hunter2value", "api_key": "hunter2key"}' https://x.test`, `curl -d "{\\"token\\": \\"hunter2 value\\"}" https://x.test`, `curl -H "Cookie: 'sid=hunter2'" https://x.test`, "curl -u'alice:hunter2' https://x.test", `curl -u "alice:my hunter2 value" https://x.test`, "curl -ualice:hunter2 https://x.test"]) expect(keepable(s)).not.toContain("hunter2");
+    expect(keepable("sudo -u alice ls a:b")).toBe("sudo -u alice ls a:b");
     for (const s of secrets.slice(0, -1)) expect(keepable(s)).not.toContain("hunter2");
     expect(keepable("deploy --token=abc123456 --force")).toBe("deploy --token=[hidden] --force");
     expect(keepable("cat > a <<EOF\nx\nEOF")).toBe("cat > a <<EOF … and 2 more lines");
@@ -88,6 +90,16 @@ test("a prepared line waits at the prompt, is not run, and gives way to a person
     const b = await start(); service.input(b.sessionId, owner, "true"); await Bun.sleep(1500); expect(b.screen()).not.toContain("touch");
   } finally { for (const s of service.list(owner)) await service.terminate(s.sessionId, owner); await rm(home, { recursive: true, force: true }); }
 }, 30_000);
+
+test("half a mark that a program prints does not swallow what the shell says next", () => {
+  const reader = new ReportReader("n"), end = "\x1b]7733;n;E;0\x07";
+  expect(reader.read(bytes(`\x1b]7733;x${end}`))).toEqual([{ kind: "end", exitCode: 0 }]);
+  expect([...reader.read(bytes("\x1b]7733;x")), ...reader.read(bytes(end))]).toEqual([{ kind: "end", exitCode: 0 }]);
+});
+test("zsh is not started with the word its children could read", async () => {
+  const home = await mkdtemp(join(tmpdir(), "term-word-"));
+  try { expect(Object.values((await reportingShell("zsh", "the-word", { login: false, home })).env ?? {})).not.toContain("the-word"); } finally { await rm(home, { recursive: true, force: true }); }
+});
 
 const zsh = process.env.TEST_ZSH ?? Bun.which("zsh");
 if (!zsh && process.env.REQUIRE_ASSURANCE_TOOLS) throw new Error("zsh is needed here: it is the shell of every Mac.");

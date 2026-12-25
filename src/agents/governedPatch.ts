@@ -30,10 +30,22 @@ export async function settlePatch(ctx: RunContext, turn: { readonly sessionId: s
     await failed(`Not applied: ${reason}`);
   };
   // What was tried in the sandbox reached no file of the person. Here it would, so here the rules are asked.
-  const ruled = await rule(ctx, "asked", { call: { id: `patch:${patch.patchId}`, name: "edit" }, args: { file_path: patch.files.map((f) => f.path).join("\n") }, workspaceId, sessionId });
+  const args = { file_path: patch.files.map((f) => f.path).join("\n") }, step = { call: { id: rows[0]!.id, name: "edit" }, args, workspaceId, sessionId };
+  const ruled = await rule(ctx, "asked", step);
   if (ruled.outcome === "refuse") {
     await refuse(ruled.words);
     return `\n\nA rule in force does not allow these changes: ${ruled.words} Your files are unchanged.${leftOut}`;
+  }
+  if (ruled.outcome === "ask") {
+    const about = { toolCallId: rows[0]!.id, tool: "edit", permission: "workspace-write", justification: `${ruled.words} ${patch.files.length === 1 ? "One file" : `${patch.files.length} files`} would change.` };
+    await ctx.emit("tool.approval.requested", { sessionId, ...about, args } as unknown as Json);
+    const answer = (await ctx.waitFor(`approve:patch:${patch.patchId}`, { type: "tool-approval", condition: { kind: "human_approval" }, payload: { ...about, args } as unknown as Json })) as unknown as { readonly approved: boolean };
+    await ctx.emit("tool.approval.decided", { sessionId, toolCallId: about.toolCallId, approved: answer.approved } as unknown as Json);
+    const after = answer.approved ? await rule(ctx, "answered", { ...step, approved: true }) : undefined;
+    if (!answer.approved || after?.outcome === "refuse") {
+      await refuse(after?.words ?? "You said no.");
+      return `\n\nThese changes were not applied. ${after?.words ?? "You said no."} Your files are unchanged.${leftOut}`;
+    }
   }
   let result: ApplyResult;
   try {

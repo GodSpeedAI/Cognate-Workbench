@@ -302,7 +302,7 @@ const KNOWN: Record<string, readonly [Partial<Record<"process" | "file" | "serve
   "assurance/verify.ts": [{ file: 12 }, "the files of one check, in that same folder"],
   "trajectory/builder.ts": [{ file: 1 }, "the match is a method's own name"],
   "trajectory/gauntletSource.ts": [{ process: 1 }, "reads Gauntlet's records with its own command"],
-  "terminal/commands.ts": [{ file: 3 }, "the startup files that let a person's zsh report its commands, in Workbench's own folder"],
+  "terminal/commands.ts": [{ file: 4 }, "the startup files that let a person's zsh report its commands, in Workbench's own folder"],
   "terminal/local.ts": [{ process: 3 }, PERSON],
   "terminal/ssh.ts": [{ process: 1 }, PERSON],
   "terminal/types.ts": [{ process: 1 }, PERSON],

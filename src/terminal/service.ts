@@ -260,7 +260,8 @@ export class TerminalService {
     if (r.kind === "ready") session.reports = true;
     else if (r.kind === "prompt") this.type(session);
     // A command that began while recording was paused stays out, also when it ends later.
-    else if (r.kind === "start") session.now = session.recording ? { ...(r.text === undefined ? {} : { text: r.text }), cwd: r.cwd, at: this.now() } : undefined;
+    // One that never said how it ended is kept all the same.
+    else if (r.kind === "start") { this.finished(session); session.now = session.recording ? { ...(r.text === undefined ? {} : { text: r.text }), cwd: r.cwd, at: this.now() } : undefined; }
     else {
       this.finished(session, r.exitCode);
       // A prompt that throws the shell's mark away still gets its line, a little later.

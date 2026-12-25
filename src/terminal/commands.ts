@@ -1,6 +1,7 @@
 // What a person's terminal tells about the commands typed in it. The shell itself says when a command starts and how it
 // ended, through marks in its output that a terminal does not show. Nothing is guessed from keystrokes or from what is on
 // the screen, and what a command prints is never read. A shell that cannot do this is shown as not recorded.
+import { randomUUID } from "node:crypto";
 import { chmod, mkdir, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 
@@ -37,7 +38,7 @@ if [ "$BASH_VERSINFO" -gt 4 ] || { [ "$BASH_VERSINFO" -eq 4 ] && [ "${"$"}{BASH_
     printf '\033]7733;%s;S;%s;%s\a' "$__cg_n" "$t" "$(__cg_64 "$PWD")"
   }
   __cg_end() { local e=$?; printf '\033]7733;%s;E;%s\a' "$__cg_n" "$e"; __cg_h=$(HISTTIMEFORMAT= history 1); return $e; }
-  __cg_first() { unset -f __cg_first; PS1="$PS1\[\e]7733;$__cg_n;P\a\]"; }
+  __cg_first() { unset -f __cg_first; PS1="$PS1\[\e]7733;;P\a\]"; }
   PS0="${"$"}{PS0}"'$(__cg_start)'
   PROMPT_COMMAND="__cg_end
 ${"$"}{PROMPT_COMMAND}
@@ -48,8 +49,9 @@ fi
 const ZSH = String.raw`
 [[ -n "$COGNATE_ZDOTDIR" ]] && ZDOTDIR="$COGNATE_ZDOTDIR" || unset ZDOTDIR
 [[ "$HISTFILE" == "$COGNATE_SHELL_DIR"/* ]] && HISTFILE="${"$"}{ZDOTDIR:-$HOME}/.zsh_history"
-typeset -g __cg_n="$COGNATE_SHELL_NONCE"
-unset COGNATE_ZDOTDIR COGNATE_SHELL_DIR COGNATE_SHELL_NONCE
+typeset -g __cg_n="$(<"$COGNATE_SHELL_WORD")"
+command rm -f -- "$COGNATE_SHELL_WORD"
+unset COGNATE_ZDOTDIR COGNATE_SHELL_DIR COGNATE_SHELL_WORD
 [[ -r "${"$"}{ZDOTDIR:-$HOME}/.zshrc" ]] && . "${"$"}{ZDOTDIR:-$HOME}/.zshrc"
 __cg_64() { printf %s "$1" | command base64 | command tr -d '\n' }
 __cg_start() {
@@ -59,7 +61,7 @@ __cg_start() {
 __cg_end() { local e=$?; printf '\033]7733;%s;E;%s\a' "$__cg_n" "$e"; return $e }
 typeset -ga preexec_functions precmd_functions
 preexec_functions+=(__cg_start)
-__cg_first() { precmd_functions=(${"$"}{precmd_functions:#__cg_first}); PS1="$PS1%{"$'\e'"]7733;$__cg_n;P"$'\a'"%}" }
+__cg_first() { precmd_functions=(${"$"}{precmd_functions:#__cg_first}); PS1="$PS1%{"$'\e'"]7733;;P"$'\a'"%}" }
 precmd_functions=(__cg_end $precmd_functions __cg_first)
 printf '\033]7733;%s;R\a' "$__cg_n"
 `;
@@ -86,8 +88,10 @@ export async function reportingShell(shell: string, nonce: string, options: { re
     const dir = join(options.home, "terminal", "zsh");
     await mkdir(dir, { recursive: true, mode: 0o700 }); await chmod(dir, 0o700);
     await writeFile(join(dir, ".zshenv"), ZSHENV, { mode: 0o600 }); await writeFile(join(dir, ".zshrc"), ZSH, { mode: 0o600 });
+    // What a program is started with stays readable to its children. So the word is handed over in a file that is read once.
+    const word = join(dir, `word-${randomUUID()}`); await writeFile(word, nonce, { mode: 0o600 });
     const env = Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => e[1] !== undefined));
-    return { argv: [shell, "-i"], env: { ...env, ...(env.ZDOTDIR ? { COGNATE_ZDOTDIR: env.ZDOTDIR } : {}), ZDOTDIR: dir, COGNATE_SHELL_DIR: dir, COGNATE_SHELL_NONCE: nonce }, reports: true };
+    return { argv: [shell, "-i"], env: { ...env, ...(env.ZDOTDIR ? { COGNATE_ZDOTDIR: env.ZDOTDIR } : {}), ZDOTDIR: dir, COGNATE_SHELL_DIR: dir, COGNATE_SHELL_WORD: word }, reports: true };
   }
   return { argv: options.login ? [shell, "-l"] : [shell], reports: false };
 }
@@ -103,12 +107,15 @@ export class ReportReader {
     for (;;) {
       const at = s.indexOf(MARK);
       if (at < 0) { this.rest = tail(s); return out; }
-      const end = s.indexOf("\x07", at);
+      // A program can print half a mark. The next one starts afresh, so that it cannot swallow what the shell says.
+      const end = s.indexOf("\x07", at), next = s.indexOf(MARK, at + MARK.length);
+      if (next >= 0 && (end < 0 || next < end)) { s = s.slice(next); continue; }
       if (end < 0) { this.rest = s.length - at > LONGEST ? "" : s.slice(at); return out; }
       const [nonce, kind, a = "", b = ""] = s.slice(at + MARK.length, end).split(";");
+      // The prompt's own mark sits in PS1, which programs may see, so it goes without the word. It can only say "ready to type".
+      if (nonce === "" && kind === "P") out.push({ kind: "prompt" });
       if (nonce === this.nonce) {
         if (kind === "R") out.push({ kind: "ready" });
-        else if (kind === "P") out.push({ kind: "prompt" });
         else if (kind === "S") out.push({ kind: "start", cwd: text64(b), ...(a === "-" ? {} : { text: text64(a) }) });
         else if (kind === "E") out.push({ kind: "end", exitCode: Number.parseInt(a, 10) || 0 });
       }
@@ -124,13 +131,14 @@ function tail(s: string): string {
 
 const OUT = "[hidden]";
 const NAME = "[\\w-]*(?:token|secret|passw(?:or)?d|passphrase|api[_-]?key|access[_-]?key|private[_-]?key|credential|auth)[\\w-]*";
-const VALUE = `(?:"(?:[^"\\\\]|\\\\.)*"|'[^']*'|[^\\s;&|]+)`;
+const VALUE = `(?:\\\\"[^"\\\\]*\\\\"|"(?:[^"\\\\]|\\\\.)*"|'[^']*'|[^\\s;&|]+)`;
 const SECRETS: readonly (readonly [RegExp, string])[] = [
-  [/\b(authorization|proxy-authorization|x-api-key|cookie)(\s*[:=]\s*)[^"'\n]+/gi, `$1$2${OUT}`],
+  [/\b(authorization|proxy-authorization|x-api-key|cookie)(\s*[:=]\s*)(?:'[^'\n]*'|"[^"\n]*"|["']?[^"'\n]+)/gi, `$1$2${OUT}`],
   [/\b(bearer|basic)\s+[\w.~+/=-]{6,}/gi, `$1 ${OUT}`],
   [new RegExp(`(--?${NAME})(=|\\s+)(?!-)${VALUE}`, "gi"), `$1$2${OUT}`],
-  [new RegExp(`(\\b${NAME})(=|:\\s*)${VALUE}`, "gi"), `$1$2${OUT}`],
-  [/(\s(?:-u|--user|--userpwd)[\s=]+[^\s:]+:)\S+/g, `$1${OUT}`],
+  [new RegExp(`(\\b${NAME}(?:\\\\?["'])?)(\\s*=|\\s*:\\s*)${VALUE}`, "gi"), `$1$2${OUT}`],
+  [/(\s(?:-u|--user|--userpwd)[\s=]*(["'])[^:"']+:)[^"']*\2/g, `$1${OUT}$2`],
+  [/(\s(?:-u|--user|--userpwd)[\s=]*[^\s:"']+:)\S+/g, `$1${OUT}`],
   [/((?:^|[\s;&|])(?:mysql|mysqldump|mariadb)\b[^;&|]*?\s-p)\S+/g, `$1${OUT}`],
   [/\b(?:gh[pousr]_\w{16,}|github_pat_\w{16,}|glpat-[\w-]{12,}|sk-[\w-]{12,}|xox[abprs]-[\w-]{8,}|npm_\w{16,}|AKIA[0-9A-Z]{12,}|AIza[\w-]{20,}|eyJ[\w-]+\.[\w-]+\.[\w-]*)/g, OUT],
   [/([a-z][a-z0-9+.-]*:\/\/)[^\s/@:]*:[^\s/@]*@/gi, "$1"],

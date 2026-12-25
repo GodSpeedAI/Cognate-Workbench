@@ -153,14 +153,15 @@ export const createAgentHarness = (deps: AgentHarnessDeps = {}): AgentDefinition
     let against: string | undefined;
     /** Steps the agent began without asking so far. One that is only new may still ask a moment later. */
     const quiet = new Map<string, "new" | "older" | "did" | "tried">();
-    /** They are judged the moment that is clear, and never shown as if a rule had let them through. In a sandbox only the
-     *  agent's own copy changed, and the change set is judged later. */
+    /** They are judged the moment that is clear, and never shown as if a rule had let them through. Not asking where a person
+     *  has to say yes is as much against a rule as doing what is refused. An edit in a sandbox changed only the agent's own
+     *  copy, and the change set is judged later. */
     const judgeQuiet = async (): Promise<void> => {
       for (const [id, how] of quiet) {
         if (how === "new") { quiet.set(id, "older"); continue; }
         quiet.delete(id);
         const info = started.get(id)!, said = await ruled(how === "tried" ? "tried" : "seen", id, info.category, info.args);
-        if (how !== "tried" && said?.outcome === "refuse" && !sandboxed) against ??= said.words;
+        if (how !== "tried" && said && said.outcome !== "allow" && !(sandboxed && info.category === "edit")) against ??= said.words;
       }
     };
 
@@ -184,6 +185,8 @@ export const createAgentHarness = (deps: AgentHarnessDeps = {}): AgentDefinition
           case "tool.completed": {
             const info = started.get(ev.id);
             if (quiet.has(ev.id)) quiet.set(ev.id, "did");
+            // An answer counts for one step. The same name used again is a new step.
+            asked.delete(ev.id);
             await ctx.emit("tool.call.completed", { sessionId, toolCallId: ev.id, tool: info?.category ?? ev.name, // An edit inside the sandbox changed only the copy: no diff, so it is not counted among the files
             // changed. What reaches the files is reported by the change set.
             result: binding.posture === GOVERNED_POSTURE && info?.category === "edit" ? { file_path: info.args.file_path ?? "", summary: ev.result } : nativeResult(info?.category, info?.args ?? {}, ev) } as unknown as Json);
@@ -193,7 +196,8 @@ export const createAgentHarness = (deps: AgentHarnessDeps = {}): AgentDefinition
             const info = started.get(ev.id);
             if (quiet.has(ev.id)) quiet.set(ev.id, "tried");
             // The agent only knows that it heard no. Why is already on record.
-            if (refused.has(ev.id)) break;
+            asked.delete(ev.id);
+            if (refused.delete(ev.id)) break;
             await ctx.emit("tool.call.failed", { sessionId, toolCallId: ev.id, tool: info?.category ?? ev.name, error: ev.error } as unknown as Json);
             break;
           }
@@ -227,7 +231,7 @@ export const createAgentHarness = (deps: AgentHarnessDeps = {}): AgentDefinition
       if (against !== undefined) {
         await call({ op: "stop", sessionId, workspaceId });
         for (const a of approvals) await ctx.emit("tool.call.failed", { sessionId, toolCallId: a.toolCallId, tool: a.category ?? a.tool, error: "Not run: the agent was stopped." } as unknown as Json);
-        return fail("RULE_BROKEN", `${binding.label ?? "The agent"} did something a rule here refuses, without asking first, so it was stopped. ${against} What it had already done is still in your files.`);
+        return fail("RULE_BROKEN", `${binding.label ?? "The agent"} did something against a rule here, without asking first, so it was stopped. ${against} ${sandboxed ? "It worked on a copy, so your files are unchanged." : "What it had already done is still in your files."}`);
       }
       if (result.stop === "permission") {
         const responses: { requestId: string; approved: boolean }[] = [];
@@ -236,7 +240,10 @@ export const createAgentHarness = (deps: AgentHarnessDeps = {}): AgentDefinition
             started.set(a.toolCallId, { category: a.category, args: nativeArgs(a.category, a.args, a.tool), name: a.tool });
             await ctx.emit("tool.call.started", { sessionId, toolCallId: a.toolCallId, tool: a.category ?? a.tool, args: started.get(a.toolCallId)!.args } as unknown as Json);
           }
-          const args = started.get(a.toolCallId)!.args, before = await ruled("asked", a.toolCallId, a.category, args);
+          // What it asks for is what will run. What it announced before may have been less.
+          const args = { ...started.get(a.toolCallId)!.args, ...Object.fromEntries(Object.entries(nativeArgs(a.category, a.args, a.tool)).filter(([, v]) => v !== undefined && v !== "")) };
+          started.set(a.toolCallId, { category: a.category ?? started.get(a.toolCallId)!.category, args, name: a.tool });
+          const before = await ruled("asked", a.toolCallId, a.category, args);
           if (before?.outcome === "refuse") {
             // Nobody is asked about what the rules refuse. The agent hears no, and can go on another way.
             await ctx.emit("tool.call.failed", { sessionId, toolCallId: a.toolCallId, tool: a.category ?? a.tool, error: `Refused by a rule in force: ${before.words}` } as unknown as Json);

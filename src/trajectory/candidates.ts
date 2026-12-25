@@ -43,7 +43,7 @@ export function candidatesOf(t: Trajectory, state?: ExpertState): { readonly off
   } else not.push({ kind: "skill", why: !ended ? "The work did not come to a good end, so its steps do not show a way that works." : did.length < 2 ? "Too few steps were recorded to describe a way of working." : "Nothing recorded shows that these steps led to the result." });
 
   if (t.terms.acceptance.length && checks.length) {
-    put("contract", `What “done” means: ${t.title}`, `${t.terms.acceptance.length} stated requirements and ${once(checks.map((x) => x.title)).length} ways they were looked at.`,
+    put("contract", `What “done” means: ${t.title}`, ((n, m) => `${n} stated ${n === 1 ? "requirement" : "requirements"} and ${m} ${m === 1 ? "way" : "ways"} they were looked at.`)(t.terms.acceptance.length, once(checks.map((x) => x.title)).length),
       `# Verification contract\n\nObjective: ${objective}\n\n## Requirements\n\n${list(t.terms.acceptance)}\n\n## Checks, and how they ended here\n\n${list(once(checks.map((x) => `${x.title}: ${x.state === "done" ? "passed" : x.state === "failed" ? "failed" : "not known"}`)))}\n`, checks.map((x) => x.id));
   } else not.push({ kind: "contract", why: t.terms.acceptance.length ? "No check was recorded." : "No requirements were stated." });
 

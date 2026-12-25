@@ -154,9 +154,12 @@ async function readRun(b: Builder, service: RuntimeService, caller: Caller, work
         const did = b.thing({ id: `decision:${e.eventId}`, kind: "decision", title: about ? `Asks to do: ${about.title}` : "Asks a person for approval", state: "waiting", start: at, actor, inside: id, record, ...(about?.sent ? { sent: about.sent } : {}), facts: [...(asked ? [["Approval", asked] as const] : []), ...(call ? [["Call", call] as const] : []), ...(str(p.capability) ? [["Permission", str(p.capability)] as const] : [])] });
         b.link(id, "asked", did, "observed", { eventId: e.eventId, at }); break;
       }
-      case "tool.approval.decided": case "continuation.resolved": case "continuation.cancelled": {
-        const call = str(p.toolCallId), waits = [...b.things.values()].filter((x) => x.kind === "decision" && x.inside === id && x.state === "waiting"), open = waits.findLast((x) => call && x.facts?.some(([k, v]) => k === "Call" && v === call)) ?? waits.at(-1);
-        if (open) b.thing({ ...open, state: "done", end: at, note: line(say(p.decision ?? p.approved ?? p.value ?? p.reason ?? e.eventType)) });
+      case "tool.approval.decided": case "continuation.resolved": case "continuation.cancelled": case "continuation.resumed": {
+        // A run also goes on when other things it waited for arrive. Only an answer to a question closes one.
+        const input = obj(p.input), approval = str(input.approvalId);
+        if (e.eventType === "continuation.resumed" && !approval && typeof input.approved !== "boolean") break;
+        const call = str(p.toolCallId), waits = [...b.things.values()].filter((x) => x.kind === "decision" && x.inside === id && x.state === "waiting"), open = waits.findLast((x) => call && x.facts?.some(([k, v]) => k === "Call" && v === call)) ?? (approval ? waits.find((x) => x.facts?.some(([k, v]) => k === "Approval" && v === approval)) : call ? undefined : waits.at(-1));
+        if (open) b.thing({ ...open, state: "done", end: at, note: line(say(input.state ?? input.approved ?? p.decision ?? p.approved ?? p.value ?? p.reason ?? e.eventType)) });
         before = at; break;
       }
       case "authority.decision.recorded": {
@@ -325,12 +328,14 @@ async function readAssignment(b: Builder, service: RuntimeService, caller: Calle
     b.thing({ id: `team:${team.id}`, kind: "team", title: team.name, note: `${team.members.length} members, ${team.lifecycle}` });
     b.link(`team:${team.id}`, "serves", purpose, "declared");
   }
+  // Work that came back waits for a person until the whole it belongs to is accepted. Then nothing about it is left to decide.
+  const settled = (a: Assignment): boolean => a.settlement?.decision === "accepted" || (root.settlement?.decision === "accepted" && a.status === "reconciliation-required" && a.handoff?.disposition === "result");
   for (const a of work) {
     const e = state.experts[a.expertId], name = a.execution.definition?.name ?? e?.name ?? a.expertId, who = b.actor({ id: `expert:${a.expertId}`, name, kind: "expert", ...(a.execution.route?.model ? { model: a.execution.route.model } : {}) });
     b.thing({ id: who, kind: "expert", title: name, ...(e ? { note: line(e.definition.specialization) } : {}) });
     if (team) b.link(`team:${team.id}`, "member", who, "declared");
     const id = b.thing({
-      id: `assignment:${a.id}`, kind: "assignment", title: line(a.purpose, 90), state: a.settlement?.decision === "accepted" ? "done" : WORK_STATE[a.status], actor: who, sent: cut(a.purpose), open: { kind: "assignment", ref: a.id },
+      id: `assignment:${a.id}`, kind: "assignment", title: line(a.purpose, 90), state: settled(a) ? "done" : WORK_STATE[a.status], actor: who, sent: cut(a.purpose), open: { kind: "assignment", ref: a.id },
       ...(a.parentId ? { inside: `assignment:${a.parentId}` } : {}), ...(a.handoff ? { got: cut(a.handoff.output) } : {}),
       facts: [["Access", a.mode], ["Tools", a.execution.tools.join(", ") || "None"], ["Try", String(a.attempt)], ...(a.stepId ? [["Step", a.stepId] as const] : []), ...(a.execution.definition?.version ? [["Definition", `version ${a.execution.definition.version}`] as const] : [])],
     });

@@ -1461,6 +1461,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   const assurance = assuranceComponent({
     getService: () => getService(), systemCaller: SYSTEM_CALLER, tools: assuranceTools, scratch: assuranceScratch(home), semanticRefs: bindAssuranceCapabilities(domain),
     // Only a boundary known to be in force counts. Another computer's is not known here, and is not guessed.
+    sandboxed: async (sessionId) => !!externalAuthority && (await getService().readProjection(SYSTEM_CALLER, { name: "session-harness-bindings" })).rows.some((r) => (r.key === sessionId || r.key.endsWith(`/${sessionId}`)) && !!(r.value as { readonly harnessId?: string | null } | null)?.harnessId),
     contained: async (worldId) => { const kind = executionWorlds.get(worldId)?.kind; return kind === "local" ? false : kind === "linux-bubblewrap" ? await containment.ready() : undefined; },
   });
   const harnessDetector = new HarnessDetector({ modelLists: join(home, "cli-models.json"), ...options.harnessHost, execute: !externalAuthority });

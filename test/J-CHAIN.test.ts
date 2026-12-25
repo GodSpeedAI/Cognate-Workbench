@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { expect, test } from "bun:test";
 import type { Trajectory } from "@godspeedai/cognate-ui-astryx/trajectory";
 import { LOCAL_OPERATOR, type AppServer } from "../src/server.ts";
+import { settlePatch } from "../src/agents/governedPatch.ts";
 import { chainOf, evidenceDigest, type Chain } from "../src/trajectory/chain.ts";
 import { bootHarnessApp, makeFakeHost, newSession, openApproval, runEvents, startTurn, waitFor, waitRun, type HarnessClient } from "./harness-helpers.ts";
 import { withTempHome } from "./helpers.ts";
@@ -103,8 +104,8 @@ test("J-CHAIN-FOLLOW: every part says what it rests on, and a later change shows
   const step = (id: string, more: object = {}) => ({ id, kind: "tool", title: id, state: "done", start: 1, end: 2, actor: "a", facts: [["Tool", "edit"], ["Rules", "Asked. None stands against it"]], ...more });
   const make = (over: Any = {}): Trajectory => ({
     schema: 1, id: "assignment:1", title: "Total", state: "done", through: 9, gaps: [], actors: [{ id: "a", name: "Builder", kind: "expert" }], terms: { objective: "Add a total", acceptance: ["The total is right"], models: [] },
-    things: [{ id: "purpose", kind: "purpose", title: "Add a total" }, { id: "r", kind: "requirement", title: "The total is right" }, { id: "run", kind: "run", title: "Run", state: "done", start: 1, end: 2 }, step("s"), { id: "e", kind: "evidence", title: "Tests passed", state: "done", start: 2 }],
-    links: [{ id: "l", from: "e", to: "r", kind: "supports", basis: "observed" }], ...over,
+    things: [{ id: "purpose", kind: "purpose", title: "Add a total" }, { id: "requirement:1:0", kind: "requirement", title: "The total is right" }, { id: "run", kind: "run", title: "Run", state: "done", start: 1, end: 2 }, step("s"), { id: "e", kind: "evidence", title: "Tests passed", state: "done", start: 2 }],
+    links: [{ id: "l", from: "e", to: "requirement:1:0", kind: "supports", basis: "observed" }], ...over,
   }) as Trajectory;
   const t = make(), fresh = chainOf(t);
   expect(fresh.links.map((l) => l.state)).toEqual(["holds", "holds", "holds", "holds", "open"]); expect(fresh).toMatchObject({ state: "open", stops: "kept" });
@@ -116,9 +117,49 @@ test("J-CHAIN-FOLLOW: every part says what it rests on, and a later change shows
   expect(moved.links.map((l, i) => l.digest === whole.links[i]!.digest)).toEqual([true, true, false, false, false]);
   expect(part(moved, "kept")).toMatchObject({ state: "broken", missing: ["How to add a total"] });
   // An answer against it counts, and so do a step nobody judged and a hole in the record.
-  expect(chainOf(make({ links: [...t.links, { id: "n", from: "s", to: "r", kind: "contradicts", basis: "observed" }] })).stops).toBe("evidence");
+  expect(chainOf(make({ links: [...t.links, { id: "n", from: "s", to: "requirement:1:0", kind: "contradicts", basis: "observed" }] })).stops).toBe("evidence");
   expect(part(chainOf(make({ things: [...t.things, step("s2", { facts: [["Tool", "bash"]] })] })), "rules")).toMatchObject({ state: "open", missing: ["s2"] });
   expect(part(chainOf(make({ gaps: [{ id: "run:end", words: "The end of this run was not recorded." }] })), "work").state).toBe("open");
   expect(part(chainOf(make({ gaps: [{ id: "run:usage", words: "The model did not report how many tokens it used." }] })), "work").state).toBe("holds");
   expect(part(chainOf(make({ terms: { ...t.terms, acceptance: [] }, things: t.things.filter((x) => x.kind !== "requirement") })), "goal").state).toBe("open");
+  // What an agent asked of another does not stand in for what the person asked for.
+  const lent = { things: t.things.map((x) => (x.kind === "requirement" ? { ...x, id: "requirement:11:0" } : x)), links: [{ ...t.links[0]!, to: "requirement:11:0" }] };
+  expect(part(chainOf(make(lent)), "evidence").state).toBe("open");
+  // Something kept while a part is open is not on firm ground, and a hole that shows later is noticed.
+  const open = make({ gaps: [{ id: "run:end", words: "The end of this run was not recorded." }] });
+  expect(part(chainOf(open, [{ id: "k", title: "K", chain: evidenceDigest(chainOf(open)) }]), "kept")).toMatchObject({ state: "open", words: "1 thing was kept, while an earlier part is still open." });
+  expect(part(chainOf(open, kept), "kept").state).toBe("broken");
+  // A yes that was needed has to be on record. A rule's remark on a typed command stays until a person has accepted the work.
+  const said = (outcome: string, tool = "bash", extra: Any[] = []) => make({ things: [...t.things, step("s3", { facts: [["Tool", tool]] }), { id: "d", kind: "decision", title: "Rule", state: "done", open: { kind: "assurance", ref: "d" }, facts: [["Outcome", outcome]] }, ...extra], links: [...t.links, { id: "z", from: "d", to: "s3", kind: "decided", basis: "observed" }] });
+  expect(part(chainOf(said("asked")), "rules")).toMatchObject({ state: "open", missing: ["s3"] });
+  expect(part(chainOf(said("allowed-by-person")), "rules").state).toBe("holds");
+  expect(part(chainOf(said("noted")), "rules").state).toBe("holds");
+  expect(part(chainOf(said("noted", "terminal")), "rules").state).toBe("open");
+  expect(part(chainOf(said("noted", "terminal", [{ id: "ok", kind: "settlement", title: "Accepted", state: "done" }])), "rules").state).toBe("holds");
+});
+
+test("J-ASSURANCE-GOVERN: not asking where a person has to say yes stops an outside agent too", async () => {
+  await outside(async ({ app, client, turn }) => {
+    await force(client, { mode: "approval" });
+    const run = await waitRun(app, await turn("edit the rules"));
+    expect(run.status).toBe("failed"); expect(JSON.stringify(run.error)).toContain("without asking first, so it was stopped");
+    // Nobody can pass for a person at a terminal, or say of itself that it is in a sandbox.
+    await expect(go(client, "assurance.gate", { tool: "terminal", args: { command: "ls" } })).rejects.toThrow();
+  });
+}, 60_000);
+
+test("J-ASSURANCE-GOVERN: a change set that needs a person's yes waits for it", async () => {
+  const patch = { kind: "patch", patchId: "p", patchDigest: "d", baseDigest: "b", files: [{ path: "a.ts" }, { path: "b.ts" }], leftOut: [] } as never;
+  const run = async (approved: boolean) => {
+    const did: string[] = [];
+    const ctx = {
+      actor: { id: "wb", kind: "agent" }, emit: async (type: string, p: Any) => { did.push(type === "authority.decision.recorded" ? `rule ${p.outcome}` : type); },
+      invoke: async (name: string, input: Any) => { did.push(name); return name === "assurance.gate" ? { verdict: { outcome: input.approved ? "allow" : "ask", words: "A person has to see this.", findings: [], at: "", facts: [], packs: [] } } : { files: [], applied: [] }; },
+      waitFor: async () => { did.push("waited"); return { approved }; },
+    };
+    const words = await settlePatch(ctx as never, { sessionId: "s", workspaceId: "w", agent: "Claude Code" }, patch).catch((e: Error) => e.message);
+    return { did, words };
+  };
+  const no = await run(false); expect(no.words).toContain("You said no. Your files are unchanged."); expect(no.did).not.toContain("harness.patch.apply"); expect(no.did).toContain("rule asked");
+  const yes = await run(true); expect(yes.did.indexOf("waited")).toBeLessThan(yes.did.indexOf("harness.patch.apply")); expect(yes.did).toContain("rule allowed-by-person");
 });

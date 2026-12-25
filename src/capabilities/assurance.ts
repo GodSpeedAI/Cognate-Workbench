@@ -37,7 +37,7 @@ export type Judge = (step: Record<string, unknown>, caller: Caller) => Promise<{
 
 export function assuranceComponent(options: {
   readonly getService: () => RuntimeService; readonly systemCaller: Caller; readonly tools: Toolbox; readonly scratch: string;
-  readonly contained: (worldId: string) => Promise<boolean | undefined>; readonly semanticRefs: Readonly<Record<string, SemanticRef | undefined>>;
+  readonly contained: (worldId: string) => Promise<boolean | undefined>; /** An outside agent answers this session, and works on a copy in a sandbox. */ readonly sandboxed: (sessionId: string) => Promise<boolean>; readonly semanticRefs: Readonly<Record<string, SemanticRef | undefined>>;
 }): Component & { readonly judge: Judge } {
   let judge: Judge = async () => ({ verdict: null });
   const contracts = ASSURANCE_CAPABILITY_IDS.map((name) => ({ id: name, version: "1.0.0", semanticRef: options.semanticRefs[name] })), { tools } = options;
@@ -292,11 +292,16 @@ export function assuranceComponent(options: {
           "person.approved": typeof i.approved === "boolean" ? i.approved : undefined,
         }, at);
         const place: Place = { ...(i.workspaceId ? { workspace: String(i.workspaceId) } : {}), ...(i.root ? { project: String(i.root) } : {}), ...(a?.teamId ? { team: a.teamId } : {}), ...(a ? { expert: a.expertId } : {}), ...(root?.arrangement ? { workflow: root.arrangement.plan.pattern } : {}) };
-        const file = tool === "edit" ? String((i.args as Record<string, unknown> | undefined)?.file_path ?? "").slice(0, 300) : undefined;
+        const file = tool === "edit" ? String((i.args as Record<string, unknown> | undefined)?.file_path ?? "") : undefined;
         const resource = typed ? { type: "command" } : tool === "edit" ? { type: "file", ...(file ? { id: file } : {}) } : { type: tool === "bash" ? (i.destructive === true ? "destructive-command" : i.destructive === false ? "command" : "unassessed-command") : tool === "run_code" ? "code" : "work" };
         return { verdict: decide(s.installs, await inUse(caller, s), place, { action: typed ? "terminal.command" : `tool.${tool}`, actor: { id: a?.expertId ?? caller.actor.id, role: typed ? "person" : a ? "expert" : "agent" }, resource, at }, facts) };
       };
-      provide("assurance.gate", judge);
+      // From here only an agent's own steps are judged. What a person types comes straight from the terminal, and that a
+      // session works in a sandbox is looked up, not believed.
+      provide("assurance.gate", async (i, caller) => {
+        if (i.tool === "terminal") throw new Error("What a person types is judged by the terminal itself.");
+        return judge({ ...i, contained: i.contained === true && (await options.sandboxed(String(i.sessionId)).catch(() => false)) }, caller);
+      });
     },
   };
 }
