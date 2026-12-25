@@ -108,6 +108,15 @@ jobs:
           [ -x .tmp/domainforge/bin/domainforge ] || just setup-domainforge
           echo "$PWD/.tmp/domainforge/bin" >> "$GITHUB_PATH"
           [ "$(.tmp/domainforge/bin/domainforge --version)" = "domainforge 0.23.0" ]
+      - name: Cache the pinned checkers (OPA, TLC, Lean, Alloy, Cedar)
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/godspeed/assurance
+          key: assurance-${{ hashFiles('assurance/tools.json') }}-${{ runner.os }}
+      - name: Install the pinned checkers, so their tests cannot be skipped
+        run: |
+          bun scripts/assurance-tools.ts
+          echo "REQUIRE_ASSURANCE_TOOLS=1" >> "$GITHUB_ENV"
       - name: Run Workbench test shard
         run: just test-shard ${{ matrix.shard }} 4
       - name: Upload measured timings
