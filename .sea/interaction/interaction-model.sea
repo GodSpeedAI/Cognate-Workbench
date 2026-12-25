@@ -192,6 +192,9 @@ Entity "TrajectoryCorrection"
 // Something a trajectory could leave behind for next time. Kept by a person; keeping it is not a promotion.
 Entity "CapabilityCandidate"
 
+// One piece of work followed from the goal to what was kept. Worked out from records, never stored.
+Entity "WorkChain"
+
 // A copy of a trajectory that left: a CEP envelope for an audit, or a learning dataset. That it left is on record.
 Entity "TrajectoryExport"
 
@@ -1401,6 +1404,19 @@ Instance j_trajectory_reuse of "CanonicalJourney" {
     variants: "where the evidence is too thin, nothing is offered and the reason is shown"
 }
 
+Instance j_chain_follow of "CanonicalJourney" {
+    actor: "User",
+    capabilities: "trajectory.chains, trajectory.read",
+    evidence_class: "declared",
+    initiating_condition: "Someone wants to know whether a piece of work holds from what was wanted to what was kept",
+    journey_id: "J-CHAIN-FOLLOW",
+    precondition: "The work has durable records",
+    purpose: "Follow the goal, the rules, the work, the evidence and what was kept as one chain, and say where it breaks",
+    settlement: "Every part names the records it rests on and carries a fingerprint that covers the parts before it; the chain is worked out from the records each time and stored nowhere; what was kept on evidence that has changed since is shown as broken",
+    steps: "operator opens the chains -> sees which hold and where the others stop -> opens the part that does not hold -> repairs it or takes it back",
+    variants: "no rules were in force; a step was not put to the rules; an outside agent went ahead without asking; a person typed commands; the work is still going on"
+}
+
 Instance j_trajectory_export of "CanonicalJourney" {
     actor: "User",
     capabilities: "trajectory.export",
@@ -1424,7 +1440,7 @@ Instance j_assurance_govern of "CanonicalJourney" {
     purpose: "Apply rules at the moment an agent acts, and keep what they said",
     settlement: "A step that breaks a rule is noted, asked about or refused as the pack in force says; the rule, the pack version, the facts and the answer are on record; nothing further in can soften a mandatory pack",
     steps: "operator picks a pack, where it counts and how strict it is -> an agent wants to act -> the facts are gathered from the records -> every pack in force answers -> the strictest answer counts",
-    variants: "a fact is missing and a person is asked; a pack only notes; two packs disagree and the refusal wins; an agent cannot change the rules"
+    variants: "an outside agent asks first and hears no; it goes ahead without asking, is stopped and the step is shown as gone ahead against a rule; a fact is missing and a person is asked; a pack only notes; two packs disagree and the refusal wins; an agent cannot change the rules"
 }
 
 Instance j_assurance_verify of "CanonicalJourney" {
@@ -2235,7 +2251,7 @@ Instance j_harness_unavailable of "CanonicalJourney" {
 // is an ephemeral PTY-backed interactive session in a selected execution world; `BrowserSession`
 // is one managed browser context that a person and an agent operate in turn; `DevPreview` is a
 // registered development-server preview bound to a workspace. Only their metadata and transitions
-// are durable — stream bytes, video frames and page contents are never persisted.
+// are durable, and for a terminal which commands were typed: stream bytes, video frames and page contents are never persisted.
 Entity "TerminalSession"
 
 Entity "BrowserSession"
@@ -2250,15 +2266,15 @@ Flow "PageFeedback" from "User" to "OperatorAgent" quantity 1
 
 Instance j_terminal_session of "CanonicalJourney" {
     actor: "User",
-    capabilities: "terminal.open, terminal.close",
+    capabilities: "terminal.close, terminal.note, terminal.open, terminal.state",
     evidence_class: "proposed",
     initiating_condition: "The operator wants to run interactive commands or full-screen terminal programs in one of the Workbench's execution worlds beside the conversation",
     journey_id: "J-TERMINAL-session",
     precondition: "A workspace is selected whose world is connected; the terminal is a human surface: agents keep tool.bash and cannot open, attach to or steer a terminal",
     purpose: "Give the operator a real interactive terminal (PTY) per execution world whose lifetime the operator controls and whose stream never enters the durable log or agent context",
-    settlement: "Each open terminal is one PTY in the chosen world, labelled with its world and workspace; the operator resizes it, runs interactive programs, detaches without terminating, reattaches with bounded scrollback restored, and terminates it explicitly including its process group; a dead session is rendered dead after a restart; opening or attaching with another identity is refused; only metadata and transitions are recorded as events",
+    settlement: "Each open terminal is one PTY in the chosen world, labelled with its world and workspace; the operator resizes it, runs interactive programs, detaches without terminating, reattaches with bounded scrollback restored, and terminates it explicitly including its process group; a dead session is rendered dead after a restart; opening or attaching with another identity is refused; what the terminal prints is never recorded; which commands were typed is, with how they ended and without what looks like a secret, until the person pauses it; the rules in force say what they think of a typed command and hold nothing up",
     steps: "operator opens the terminal surface -> terminal.open validates the operator, the world and containment and creates the PTY -> the terminal connects over an authenticated stream -> the operator types and the world answers -> terminal.close terminates the process group and records the transition -> or the surface detaches and the process keeps running until reattached or closed",
-    variants: "local worlds under the contained posture stay open to the operator because the posture constrains agent effects, not the operator's own machine; SSH terminals verify the host key and reuse stored credentials; WSL terminals run through the established WSL provider; idle sessions are reaped after a configurable idle timeout; a world that disconnects ends its terminals as failed with the reason; scrollback is bounded and is not written to the event log"
+    variants: "a command that starts with a space is counted and not named; a shell that cannot report is shown as not recorded; an agent started by hand is named and what it did is shown as not seen; local worlds under the contained posture stay open to the operator because the posture constrains agent effects, not the operator's own machine; SSH terminals verify the host key and reuse stored credentials; WSL terminals run through the established WSL provider; idle sessions are reaped after a configurable idle timeout; a world that disconnects ends its terminals as failed with the reason; scrollback is bounded and is not written to the event log"
 }
 
 Instance j_browser_session of "CanonicalJourney" {

@@ -9,6 +9,8 @@ import { capabilityErrorMessage } from "../models/providerCatalog.ts";
 import { Answer, WorkActions } from "./WorkActions.tsx";
 import { Reuse } from "./Reuse.tsx";
 import { ExportMenu } from "./ExportMenu.tsx";
+import { ChainStrip } from "../assurance/Chain.tsx";
+import type { Chain } from "../../trajectory/chain.ts";
 
 /** Waits until things have been quiet for a moment: a running agent records many events a second. It never waits long, because
  *  other work may keep the records busy for hours. */
@@ -34,10 +36,11 @@ export function Observatory({ id, onPick, openFile, openSession, openAssignment,
   const client = useCognate(), trace = useProjection("session-trace"), experts = useProjection("experts"), bench = useProjection("workbench");
   const state = useMemo(() => experts?.find((r) => r.key === "current" || r.key.endsWith("/current"))?.value as ExpertState | undefined, [experts]);
   const moved = useQuiet(useMemo(() => ({ trace, experts, bench }), [trace, experts, bench]), 500);
-  const [all, setAll] = useState<readonly TrajectorySummary[]>(), [t, setT] = useState<Trajectory>(), [problem, setProblem] = useState(""), [again, setAgain] = useState(0), [tab, setTab] = useState<TrajectoryTab>("story");
+  const [all, setAll] = useState<readonly TrajectorySummary[]>(), [t, setT] = useState<Trajectory>(), [chain, setChain] = useState<Chain>(), [problem, setProblem] = useState(""), [again, setAgain] = useState(0), [tab, setTab] = useState<TrajectoryTab>("story");
   const wanted = useRef(id);
   wanted.current = id;
-  const read = useCallback(async (which: string) => ((await client.invoke("trajectory.read", { id: which } as never)) as unknown as { trajectory: Trajectory }).trajectory, [client]);
+  const whole = useCallback(async (which: string) => (await client.invoke("trajectory.read", { id: which } as never)) as unknown as { trajectory: Trajectory; chain: Chain }, [client]);
+  const read = useCallback(async (which: string) => (await whole(which)).trajectory, [whole]);
   useEffect(() => {
     let on = true;
     client.invoke("trajectory.list", {} as never).then((r) => on && setAll((r as unknown as { trajectories: TrajectorySummary[] }).trajectories), (e) => on && !id && setProblem(capabilityErrorMessage(e)));
@@ -46,9 +49,9 @@ export function Observatory({ id, onPick, openFile, openSession, openAssignment,
   useEffect(() => {
     if (!id) { setT(undefined); setProblem(""); return; }
     let on = true;
-    read(id).then((next) => { if (on) { setT(next); setProblem(""); } }, (e) => { if (on && wanted.current === id) setProblem(capabilityErrorMessage(e)); });
+    whole(id).then((next) => { if (on) { setT(next.trajectory); setChain(next.chain); setProblem(""); } }, (e) => { if (on && wanted.current === id) setProblem(capabilityErrorMessage(e)); });
     return () => { on = false; };
-  }, [id, moved, again, read]);
+  }, [id, moved, again, whole]);
 
   const open = useCallback((where: NonNullable<Thing["open"]>) => {
     if (where.kind === "file") openFile(where.ref, t?.terms.workspace);
@@ -67,6 +70,7 @@ export function Observatory({ id, onPick, openFile, openSession, openAssignment,
   return (
     <div className="observatory">
       <nav className="obs-back"><button type="button" onClick={() => onPick(undefined)}>All trajectories</button>{now && <span>{id?.startsWith("assignment:") && <button type="button" onClick={() => openAssurance(`work:${id.slice("assignment:".length)}`)}>Check it</button>}<ExportMenu id={id} /></span>}</nav>
+      {now && chain?.id === id && !id.startsWith("check:") && <ChainStrip chain={chain} />}
       <TrajectoryView
         trajectory={now} loading={!now && !problem} problem={now ? "" : problem} retry={() => { setProblem(""); setAgain((n) => n + 1); }}
         {...(all ? { all } : {})} read={read} open={open} step={step} correct={correct} tab={tab} onTab={setTab}

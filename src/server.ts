@@ -889,6 +889,8 @@ export const ESTABLISHING_PRODUCERS: Readonly<Record<string, readonly string[]>>
   "workbench.task.criterion.approved": ["agent.config"],
   "workbench.task.moved": ["agent.config"],
   "workbench.terminal.closed": ["agent.config"],
+  "workbench.terminal.command": ["agent.config"],
+  "workbench.terminal.recording": ["agent.config"],
   "workbench.terminal.opened": ["agent.config"],
   "workbench.worker.returned": ["agent.config"],
   "workbench.workflow.defined": ["agent.config"],
@@ -1153,6 +1155,8 @@ export const PROJECTION_REGISTRY: readonly { readonly projection: Projection; re
     "workbench.task.moved",
     "workbench.task.status.changed",
     "workbench.terminal.closed",
+    "workbench.terminal.command",
+    "workbench.terminal.recording",
     "workbench.terminal.opened",
     "workbench.usage.recorded",
     "workbench.worker.returned",
@@ -1453,6 +1457,12 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   // J-TERMINAL / J-BROWSER / J-PREVIEW: the desktop collaboration surfaces (terminal PTYs,
   // the shared browser, dev-server previews); see SURFACES_CAPABILITY_ANCHORS in domain/index.ts.
   const surfaceRefs = bindSurfaceCapabilities(domain);
+  // Shared by the agents, the outside agents and the terminal: one set of rules, asked in one place.
+  const assurance = assuranceComponent({
+    getService: () => getService(), systemCaller: SYSTEM_CALLER, tools: assuranceTools, scratch: assuranceScratch(home), semanticRefs: bindAssuranceCapabilities(domain),
+    // Only a boundary known to be in force counts. Another computer's is not known here, and is not guessed.
+    contained: async (worldId) => { const kind = executionWorlds.get(worldId)?.kind; return kind === "local" ? false : kind === "linux-bubblewrap" ? await containment.ready() : undefined; },
+  });
   const harnessDetector = new HarnessDetector({ modelLists: join(home, "cli-models.json"), ...options.harnessHost, execute: !externalAuthority });
   // Governed agent CLIs: sandboxed, on a private copy. Needs the operator's bubblewrap pin, as it was when the server started.
   const governedPin = externalAuthority ? containment.current() : undefined;
@@ -1757,6 +1767,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
         service: terminalService,
         home,
         connectionFor: terminalConnectionFor,
+        judge: (step, caller) => assurance.judge(step, caller),
         semanticRefs: surfaceRefs,
       }),
       browserComponent({
@@ -1856,11 +1867,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       workbenchComponent({ getService, systemCaller: SYSTEM_CALLER, semanticRefs: workbenchRefs, getKnownWorkspaceIds: () => knownWorkspaceIds }),
       sessionArchiveComponent({ getService, systemCaller: SYSTEM_CALLER, semanticRef: t11["session.setArchived"], onArchived: (sessionId, archived) => (archived ? previewService.stopForOwner({ sessionId }) : Promise.resolve([])) }),
       trajectoryComponent({ gauntlet: gauntletSource(options.gauntletBinaryPath ? { binary: options.gauntletBinaryPath } : {}), getService, systemCaller: SYSTEM_CALLER, semanticRefs: bindTrajectoryCapabilities(domain) }),
-      assuranceComponent({
-        getService, systemCaller: SYSTEM_CALLER, tools: assuranceTools, scratch: assuranceScratch(home), semanticRefs: bindAssuranceCapabilities(domain),
-        // Only a boundary known to be in force counts. Another computer's is not known here, and is not guessed.
-        contained: async (worldId) => { const kind = executionWorlds.get(worldId)?.kind; return kind === "local" ? false : kind === "linux-bubblewrap" ? await containment.ready() : undefined; },
-      }),
+      assurance,
       sessionRenameComponent({ getService, systemCaller: SYSTEM_CALLER, semanticRef: t11["session.rename"] }),
       sessionPinComponent({ getService, systemCaller: SYSTEM_CALLER, semanticRef: pinRefs["session.setPinned"] }),
       sessionCaseAssignmentComponent({ caseStepGate, expertAssignmentIds: async (tenant: string) => Object.keys((await (await expertsBoot).state(tenant)).assignments), getService, systemCaller: SYSTEM_CALLER, handoffSource: options.handoffSource, seaAssignmentAdmission: seaAssignmentAdmissionRaw, candidatesRef: caseAssignmentRefs["session.caseAssignment.candidates"], handoffRef: caseAssignmentRefs["session.caseAssignment.handoff"], admitRef: caseAssignmentRefs["session.caseAssignment.admit"] }),

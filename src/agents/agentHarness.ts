@@ -29,6 +29,7 @@ import type { HarnessEvent, ToolCategory } from "./harness/types.ts";
 import type { HarnessResolved } from "../capabilities/harness.ts";
 import { GOVERNED_POSTURE } from "../capabilities/harness.ts";
 import { settlePatch } from "./governedPatch.ts";
+import { RULED, rule, type RuledWhen } from "./rules.ts";
 
 export const AGENT_HARNESS = "agent.harness";
 const MAX_ADVANCES = 5000;
@@ -145,6 +146,24 @@ export const createAgentHarness = (deps: AgentHarnessDeps = {}): AgentDefinition
       }
     };
 
+    const asked = new Set<string>(), sandboxed = binding.posture === GOVERNED_POSTURE;
+    /** The rules in force, asked about one step of the outside agent. Steps of a kind the rules do not know are not held up. */
+    const ruled = (when: RuledWhen, id: string, category: ToolCategory | undefined, args: Record<string, unknown>, approved?: boolean) =>
+      category && RULED.has(category) ? rule(ctx, when, { call: { id, name: category }, args, workspaceId, sessionId, ...(sandboxed ? { contained: true } : {}), ...(approved === undefined ? {} : { approved }) }) : undefined;
+    let against: string | undefined;
+    /** Steps the agent began without asking so far. One that is only new may still ask a moment later. */
+    const quiet = new Map<string, "new" | "older" | "did" | "tried">();
+    /** They are judged the moment that is clear, and never shown as if a rule had let them through. In a sandbox only the
+     *  agent's own copy changed, and the change set is judged later. */
+    const judgeQuiet = async (): Promise<void> => {
+      for (const [id, how] of quiet) {
+        if (how === "new") { quiet.set(id, "older"); continue; }
+        quiet.delete(id);
+        const info = started.get(id)!, said = await ruled(how === "tried" ? "tried" : "seen", id, info.category, info.args);
+        if (how !== "tried" && said?.outcome === "refuse" && !sandboxed) against ??= said.words;
+      }
+    };
+
     let result = await call({ op: "start", sessionId, workspaceId, message, harnessId: binding.harnessId });
     for (let n = 0; n < MAX_ADVANCES; n++) {
       const approvals: Extract<HarnessEvent, { kind: "approval" }>[] = [];
@@ -159,10 +178,12 @@ export const createAgentHarness = (deps: AgentHarnessDeps = {}): AgentDefinition
           case "tool.started": {
             started.set(ev.id, { category: ev.category, args: nativeArgs(ev.category, ev.args, ev.name), name: ev.name });
             await ctx.emit("tool.call.started", { sessionId, toolCallId: ev.id, tool: ev.category ?? ev.name, args: started.get(ev.id)!.args } as unknown as Json);
+            if (!asked.has(ev.id)) quiet.set(ev.id, "new");
             break;
           }
           case "tool.completed": {
             const info = started.get(ev.id);
+            if (quiet.has(ev.id)) quiet.set(ev.id, "did");
             await ctx.emit("tool.call.completed", { sessionId, toolCallId: ev.id, tool: info?.category ?? ev.name, // An edit inside the sandbox changed only the copy: no diff, so it is not counted among the files
             // changed. What reaches the files is reported by the change set.
             result: binding.posture === GOVERNED_POSTURE && info?.category === "edit" ? { file_path: info.args.file_path ?? "", summary: ev.result } : nativeResult(info?.category, info?.args ?? {}, ev) } as unknown as Json);
@@ -170,6 +191,7 @@ export const createAgentHarness = (deps: AgentHarnessDeps = {}): AgentDefinition
           }
           case "tool.failed": {
             const info = started.get(ev.id);
+            if (quiet.has(ev.id)) quiet.set(ev.id, "tried");
             await ctx.emit("tool.call.failed", { sessionId, toolCallId: ev.id, tool: info?.category ?? ev.name, error: ev.error } as unknown as Json);
             break;
           }
@@ -178,6 +200,8 @@ export const createAgentHarness = (deps: AgentHarnessDeps = {}): AgentDefinition
             break;
           case "approval":
             approvals.push(ev);
+            asked.add(ev.toolCallId);
+            quiet.delete(ev.toolCallId);
             break;
           case "context":
             await ctx.emit("harness.context.reported", { sessionId, harnessId: binding.harnessId, used: ev.used, size: ev.size } as unknown as Json);
@@ -197,12 +221,25 @@ export const createAgentHarness = (deps: AgentHarnessDeps = {}): AgentDefinition
         }
       }
 
+      await judgeQuiet();
+      if (against !== undefined) {
+        await call({ op: "stop", sessionId, workspaceId });
+        for (const a of approvals) await ctx.emit("tool.call.failed", { sessionId, toolCallId: a.toolCallId, tool: a.category ?? a.tool, error: "Not run: the agent was stopped." } as unknown as Json);
+        return fail("RULE_BROKEN", `${binding.label ?? "The agent"} did something a rule here refuses, without asking first, so it was stopped. ${against} What it had already done is still in your files.`);
+      }
       if (result.stop === "permission") {
         const responses: { requestId: string; approved: boolean }[] = [];
         for (const a of approvals) {
           if (!started.has(a.toolCallId)) {
             started.set(a.toolCallId, { category: a.category, args: nativeArgs(a.category, a.args, a.tool), name: a.tool });
             await ctx.emit("tool.call.started", { sessionId, toolCallId: a.toolCallId, tool: a.category ?? a.tool, args: started.get(a.toolCallId)!.args } as unknown as Json);
+          }
+          const args = started.get(a.toolCallId)!.args, before = await ruled("asked", a.toolCallId, a.category, args);
+          if (before?.outcome === "refuse") {
+            // Nobody is asked about what the rules refuse. The agent hears no, and can go on another way.
+            await ctx.emit("tool.call.failed", { sessionId, toolCallId: a.toolCallId, tool: a.category ?? a.tool, error: `Refused by a rule in force: ${before.words}` } as unknown as Json);
+            responses.push({ requestId: a.requestId, approved: false });
+            continue;
           }
           await ctx.emit("tool.approval.requested", { sessionId, toolCallId: a.toolCallId, tool: a.category ?? a.tool, permission: a.permission, justification: a.justification, args: nativeArgs(a.category, a.args, a.tool), ...(a.diff ? { diffLines: diffLines(a.diff) } : {}) } as unknown as Json);
           const decision = (await ctx.waitFor(`approve:${a.requestId}`, {
@@ -211,7 +248,9 @@ export const createAgentHarness = (deps: AgentHarnessDeps = {}): AgentDefinition
             payload: { toolCallId: a.toolCallId, tool: a.category ?? a.tool, args: started.get(a.toolCallId)!.args, permission: a.permission, justification: a.justification } as unknown as Json,
           })) as unknown as { readonly approved: boolean };
           await ctx.emit("tool.approval.decided", { sessionId, toolCallId: a.toolCallId, approved: decision.approved } as unknown as Json);
-          responses.push({ requestId: a.requestId, approved: decision.approved });
+          // A yes from a person answers a rule that asks for one. It does not answer a rule that refuses.
+          const after = before?.outcome === "ask" && decision.approved ? await ruled("answered", a.toolCallId, a.category, args, true) : undefined;
+          responses.push({ requestId: a.requestId, approved: decision.approved && after?.outcome !== "refuse" });
         }
         result = await call({ op: "respond", sessionId, workspaceId, responses });
         if (result.error?.code === "SESSION_LOST") {

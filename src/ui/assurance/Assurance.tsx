@@ -5,13 +5,14 @@ import { useCognate, useProjection } from "@godspeedai/cognate-react";
 import type { ExpertState } from "../../experts/types.ts";
 import { MODE_WORDS } from "../../assurance/words.ts";
 import { capabilityErrorMessage } from "../models/providerCatalog.ts";
+import { Chains } from "./Chain.tsx";
 import { Checks } from "./Checks.tsx";
 import { History } from "./History.tsx";
 import { Packs } from "./Packs.tsx";
 import { TryIt } from "./TryIt.tsx";
 import { COVERAGE_WORDS, day, STAND_WORDS, when, type Ask, type Installed, type Overview } from "./model.ts";
 
-const TABS = [["rules", "Rules"], ["check", "Check"], ["try", "Try a step"], ["packs", "Packs"], ["history", "History"]] as const;
+const TABS = [["rules", "Rules"], ["work", "Work"], ["check", "Check"], ["try", "Try a step"], ["packs", "Packs"], ["history", "History"]] as const;
 type Tab = (typeof TABS)[number][0];
 export const Dot = ({ is }: { readonly is: string }) => <span className={`as-dot is-${is}`} aria-hidden="true" />;
 export function Problem({ words, close }: { readonly words: string; readonly close?: () => void }) { return words ? <p className="as-problem" role="alert">{words}{close && <button type="button" onClick={close}>Dismiss</button>}</p> : null; }
@@ -47,6 +48,7 @@ export function Assurance({ at, onAt, observe, workspaceId }: { readonly at: str
         {problem && !o ? <div className="as-empty" role="alert"><b>The rules could not be read</b><p>{problem}</p><button type="button" onClick={reload}>Try again</button></div>
           : !o ? <div className="as-empty" role="status"><p>Reading the records…</p></div>
           : tab === "rules" ? <Rules o={o} ask={ask} reload={reload} observe={observe} onAt={onAt} go={go} />
+          : tab === "work" ? <Chains ask={ask} moved={bench} observe={observe} />
           : tab === "check" ? <Checks o={o} state={state} ask={ask} at={at} onAt={onAt} observe={observe} reload={reload} workspaceId={workspaceId} />
           : tab === "try" ? <TryIt o={o} state={state} ask={ask} />
           : tab === "packs" ? <Packs o={o} state={state} ask={ask} reload={reload} />

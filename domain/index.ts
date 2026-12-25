@@ -443,7 +443,7 @@ export function expertCapabilityBindings(domain: Domain): readonly CapabilityBin
 
 /** Reading, correcting and reusing a trajectory (J-TRAJECTORY-OBSERVE, J-TRAJECTORY-REUSE, J-TRAJECTORY-EXPORT). */
 export const TRAJECTORY_CAPABILITY_ANCHORS: Readonly<Record<string, string>> = {
-  "trajectory.list": "Trajectory", "trajectory.read": "Trajectory", "trajectory.step": "Trajectory",
+  "trajectory.list": "Trajectory", "trajectory.read": "Trajectory", "trajectory.step": "Trajectory", "trajectory.chains": "WorkChain",
   "trajectory.correct": "TrajectoryCorrection", "trajectory.candidates": "CapabilityCandidate", "trajectory.keep": "CapabilityCandidate",
   "trajectory.export": "TrajectoryExport",
 };
@@ -696,6 +696,8 @@ export function bindHarnessCapabilities(domain: Domain): Readonly<Record<string,
 export const SURFACES_CAPABILITY_ANCHORS: Readonly<Record<string, string>> = {
   "terminal.open": "TerminalSession",
   "terminal.close": "TerminalSession",
+  "terminal.note": "TerminalSession",
+  "terminal.state": "TerminalSession",
   "browser.open": "BrowserSession",
   "browser.close": "BrowserSession",
   "browser.navigate": "BrowserSession",

@@ -17,6 +17,8 @@ import type { TaskRecord } from "../workbench/state.ts";
 import type { CheckRow } from "../assurance/standing.ts";
 import { LEVEL_WORDS, STANDING_WORDS } from "../assurance/words.ts";
 import type { Standing, Verdict } from "../assurance/types.ts";
+import type { TerminalCommand } from "../capabilities/terminal.ts";
+import { findHarness } from "../agents/harness/catalog.ts";
 
 /** Tools in the words of what they do. */
 const TOOL: Readonly<Record<string, string>> = {
@@ -63,7 +65,8 @@ const fileId = (workspaceId: string | undefined, path: string): string => `file:
 const pathOf = (v: unknown): string => str(v).replace(/^\/workspace\//, "").replace(/^\.\//, "");
 
 async function readRun(b: Builder, service: RuntimeService, caller: Caller, work: Work): Promise<void> {
-  const { run, actor, workspaceId } = work, id = `run:${run.runId}`;
+  const { run, workspaceId } = work, id = `run:${run.runId}`;
+  let actor = work.actor;
   const events: StoredEvent[] = [];
   for await (const event of service.events(caller, { runId: run.runId })) events.push(event);
   const first = events[0], last = events.at(-1);
@@ -91,6 +94,12 @@ async function readRun(b: Builder, service: RuntimeService, caller: Caller, work
     if (e.erasure) { b.gap(`${e.eventId}:erased`, "One step was erased, and only the fact that it existed is left.", id); continue; }
     switch (e.eventType) {
       case "session.turn.started": before = at; break;
+      case "harness.session.recorded": {
+        // Which outside agent did the work is told by the run itself, not by what the conversation uses today.
+        const outside = str(p.harnessId);
+        actor = b.actor({ id: `harness:${outside}`, name: findHarness(outside)?.label ?? outside, kind: "agent" });
+        b.thing({ ...b.things.get(id)!, actor }); break;
+      }
       case "run.invocation": {
         // An Expert's call carries its frozen route beside the request.
         const given = obj(p.input), input = given.request ? obj(given.request) : given, result = obj(p.result), failure = obj(p.failure);
@@ -172,14 +181,14 @@ async function readRun(b: Builder, service: RuntimeService, caller: Caller, work
 
 const CHECK_STATE: Readonly<Record<Standing, ThingState>> = { holds: "done", made: "done", violated: "failed", failed: "failed", open: "unknown", unsupported: "blocked", unavailable: "blocked", "over-budget": "stopped", stopped: "stopped" };
 const checkTitle = (c: CheckRow): string => line(`${c.subjectName}: ${c.propositions.length === 1 ? c.propositions[0]!.title : `${c.tool?.name ?? c.target}, ${c.propositions.length ? `${c.propositions.length} questions` : c.target}`}`, 110);
-const SAID: Readonly<Record<string, readonly [string, ThingState]>> = { refused: ["Refused by a rule", "failed"], asked: ["A rule asks for a person", "done"], "allowed-by-person": ["Allowed after a person said yes", "done"], noted: ["A rule was noted, and nothing held up", "done"] };
+const SAID: Readonly<Record<string, readonly [string, ThingState]>> = { refused: ["Refused by a rule", "failed"], asked: ["A rule asks for a person", "done"], "allowed-by-person": ["Allowed after a person said yes", "done"], noted: ["A rule was noted, and nothing held up", "done"], broken: ["Went ahead against a rule", "failed"] };
 /** What the rules in force said about a step. When none had anything against it, that is a fact of the step and not a step of its own. */
 function putRule(b: Builder, eventId: string, p: Record<string, unknown>, at: { readonly id: string; readonly at: number | undefined; readonly actor: string | undefined; readonly record: Thing["record"] }, step = ""): void {
   const a = obj(p.assurance), v = a.verdict as Verdict | undefined, said = SAID[str(p.outcome)];
   if (!v) return;
   if (!said) { const x = b.things.get(step); if (x) b.thing({ ...x, facts: [...(x.facts ?? []), ["Rules", "Asked. None stands against it"]] }); return; }
   const did = b.thing({ id: `decision:${eventId}`, kind: "decision", title: said[0], state: said[1], ...(at.at === undefined ? {} : { start: at.at, end: at.at }), actor: at.actor, inside: at.id, record: at.record, note: line(v.words), open: { kind: "assurance", ref: `decision:${str(p.decisionId)}` },
-    facts: [["Step", v.asked.action.replace(/^tool\./, "")], ...v.findings.flatMap((f): [string, string][] => [["Rule", f.rule ?? f.words], ["Pack", `${f.pack} (${f.mode}, ${f.scope.name ?? f.scope.kind})`], ["Fingerprint", f.hash.slice(0, 23)]]), ...v.facts.map((f): [string, string] => [f.path, `${String(f.value)}, ${f.source_class === "manual_approval" ? "said by a person" : "seen by Workbench"}`])] });
+    facts: [["Step", v.asked.action.replace(/^tool\./, "")], ["Outcome", str(p.outcome)], ...v.findings.flatMap((f): [string, string][] => [["Rule", f.rule ?? f.words], ["Pack", `${f.pack} (${f.mode}, ${f.scope.name ?? f.scope.kind})`], ["Fingerprint", f.hash.slice(0, 23)]]), ...v.facts.map((f): [string, string] => [f.path, `${String(f.value)}, ${f.source_class === "manual_approval" ? "said by a person" : "seen by Workbench"}`])] });
   b.link(at.id, "decided", did, "observed", { eventId, at: at.at });
   if (b.things.has(step)) b.link(did, "decided", step, "observed", { eventId, at: at.at });
 }
@@ -197,6 +206,27 @@ function putCheck(b: Builder, c: CheckRow, purpose: string): void {
   for (const s of c.steps ?? []) { const t = b.thing({ id: `trace:${c.id}:${s.n}`, kind: "finding", title: s.words, state: "failed", ...(end === undefined ? {} : { start: end + s.n }), inside: ran, note: Object.entries(s.held).map(([k, v]) => `${k}: ${v}`).join(", ") }); if (s.n > 1) b.link(`trace:${c.id}:${s.n - 1}`, "follows", t, "observed"); else b.link(ran, "returned", t, "observed"); }
 }
 
+/** Commands a person typed, as steps of their own. The terminal says what ran and how it ended, and nothing more. */
+function putCommands(b: Builder, r: Records, commands: readonly TerminalCommand[], inside: string): void {
+  const actor = b.actor({ id: PERSON, name: "You", kind: "person" });
+  for (const terminalId of new Set(commands.map((c) => c.terminalId))) {
+    const mine = commands.filter((c) => c.terminalId === terminalId).sort((x, y) => x.seq - y.seq), row = r.terminals.find((x) => x.sessionId === terminalId), last = mine.at(-1)!;
+    const id = b.thing({ id: `run:terminal:${terminalId}`, kind: "run", title: `Terminal${row?.workspaceLabel ? ` in ${row.workspaceLabel}` : ""}`, state: "done", start: ms(mine[0]!.at), end: ms(last.at)! + last.ms, actor, inside, note: `${mine.length} ${mine.length === 1 ? "command" : "commands"} typed by hand` });
+    b.link(inside, "performed", id, "observed", { at: ms(mine[0]!.at) });
+    // The numbers run on. A missing one is a command whose record was lost or has moved out of reach.
+    if (mine.length > 1 && r.commands.filter((c) => c.terminalId === terminalId && c.seq > mine[0]!.seq && c.seq <= last.seq).length < last.seq - mine[0]!.seq) b.gap(`${id}:unread`, "Some commands of this terminal are not in the records any more.", id);
+    for (const p of row?.pauses ?? []) if (!p.recording) b.gap(`${id}:pause:${p.at}`, "Recording was paused for a while in this terminal.", id);
+    for (const c of mine) {
+      const start = ms(c.at), check = !!c.text && CHECK.test(c.text), tid = `${check ? "check" : "tool"}:terminal:${c.id}`, bad = c.exitCode !== undefined && c.exitCode !== 0;
+      b.thing({ id: tid, kind: check ? "check" : "tool", title: c.text === undefined ? "A command that was left out of the record" : line(c.text, 90), state: c.exitCode === undefined ? "unknown" : bad ? "failed" : "done", start, end: start! + c.ms, actor, inside: id, ...(c.text === undefined ? {} : { sent: cut(c.text) }), ...(bad ? { note: `Ended with ${c.exitCode}` } : {}),
+        facts: [["Tool", "terminal"], ["Folder", c.cwd], ...(c.exitCode === undefined ? [] : [["Exit code", String(c.exitCode)] as const]), ["Output", "Not kept"], ...(c.rules && !c.rules.noted ? [["Rules", "Asked. None stands against it"] as const] : []), ...(c.agent ? [["Not seen", `What ${c.agent} did after it was started by hand`] as const] : [])] });
+      b.link(id, "used", tid, "observed", { at: start });
+      const said = c.rules?.noted ? r.said.get(c.rules.decisionId) : undefined;
+      if (said) putRule(b, `typed:${c.id}`, said, { id, at: start, actor, record: undefined }, tid);
+    }
+  }
+}
+
 const rows = async (service: RuntimeService, caller: Caller, name: string) => (await service.readProjection(caller, { name })).rows;
 async function records(service: RuntimeService, caller: Caller) {
   const [experts, bench, subagents, sessions, bound, places] = await Promise.all(["experts", "workbench", "subagents", "sessions", "session-task-bindings", "workspaces"].map((name) => rows(service, caller, name)));
@@ -205,11 +235,13 @@ async function records(service: RuntimeService, caller: Caller) {
     experts: experts?.find((r) => r.key === "current")?.value as unknown as ExpertState | undefined,
     started: read<StartedRun>(bench, "gauntlet-run/"), checks: read<CheckRow>(bench, "assurance/check/"),
     places: (places ?? []).flatMap((x): Place[] => { const root = (x.value as { root?: unknown } | null)?.root; return x.key.startsWith("record/") && typeof root === "string" ? [{ id: x.key.slice(7), root }] : []; }),
-    tasks: read<TaskRecord>(bench, "task/"), evidence: read<EvidenceEntry>(bench, "evidence/"), corrections: read<TrajectoryCorrection>(bench, "trajectory-correction/"),
+    tasks: read<TaskRecord>(bench, "task/"), evidence: read<EvidenceEntry>(bench, "evidence/"), commands: read<TerminalCommand>(bench, "terminal-command/"), terminals: read<TerminalRecord>(bench, "terminal/"),
+    said: new Map((bench ?? []).flatMap((x) => (x.key.startsWith("decision/") ? [[x.key.slice(9), x.value as unknown as Record<string, unknown>] as const] : []))), corrections: read<TrajectoryCorrection>(bench, "trajectory-correction/"),
     subagents: (subagents ?? []).map((r) => r.value as unknown as SubagentRow), sessions: (sessions ?? []).map((r) => r.value as unknown as SessionRow),
     bound: (bound ?? []).map((r) => r.value as unknown as { readonly sessionId: string; readonly taskId: string | null }),
   };
 }
+interface TerminalRecord { readonly sessionId: string; readonly workspaceId?: string; readonly workspaceLabel?: string; readonly status: string; readonly pauses?: readonly { readonly recording: boolean; readonly at: string }[] }
 type Records = Awaited<ReturnType<typeof records>>;
 
 /** Everything a person could open, newest first. */
@@ -234,6 +266,10 @@ export async function listTrajectories(service: RuntimeService, caller: Caller, 
       return { id: `assignment:${a.id}`, title: line(a.purpose, 100), state: a.settlement?.decision === "accepted" ? "done" : WORK_STATE[a.status], kind: "assignment", workspace: a.workspaceId, actors: [...new Set([a, ...under].map((x) => names[x.expertId]?.name ?? x.expertId))], ...(a.settlement ? { settled: a.settlement.decision } : {}), ...(ms(c?.createdAt) ? { start: ms(c?.createdAt) } : {}), ...(ms(c?.updatedAt) ? { end: ms(c?.updatedAt) } : {}) };
     }),
     ...r.checks.map((c): TrajectorySummary => { const at = ms(c.at); return { id: `check:${c.id}`, title: checkTitle(c), state: CHECK_STATE[c.standing], kind: "verification", actors: [c.tool?.name ?? "DomainForge"], ...(at === undefined ? {} : { start: at, end: at + c.ms }) }; }),
+    ...r.terminals.flatMap((x): TrajectorySummary[] => {
+      const mine = r.commands.filter((c) => c.terminalId === x.sessionId).sort((p, q) => p.seq - q.seq), last = mine.at(-1);
+      return last ? [{ id: `terminal:${x.sessionId}`, title: `Terminal in ${x.workspaceLabel ?? "a workspace"}: ${mine.length} ${mine.length === 1 ? "command" : "commands"}`, state: x.status === "running" ? "running" : "done", kind: "task", actors: ["You"], ...(x.workspaceId ? { workspace: x.workspaceId } : {}), start: ms(mine[0]!.at), end: ms(last.at)! + last.ms }] : [];
+    }),
     ...r.tasks.map((t): TrajectorySummary => ({ id: `task:${t.id}`, title: t.title, state: t.status === "BLOCKED" ? "blocked" : t.status === "RUNNING" ? "running" : t.status === "ACCEPTED" || t.status === "OPERATIONALIZED" ? "done" : "waiting", kind: "task", actors: [], workspace: t.workspaceId })),
   ];
   return all.sort((a, b) => (b.end ?? b.start ?? 0) - (a.end ?? a.start ?? 0));
@@ -419,12 +455,20 @@ export async function readTrajectory(service: RuntimeService, caller: Caller, id
     b.thing({ id: purpose, kind: "purpose", title, ...(s.intent ? { sent: s.intent } : {}) });
     await putStarted(b, r, s, purpose, gauntlet, { claims, models });
     if (!s.outcome) overall = "running"; else overall = startedState(s);
+  } else if (kind === "terminal") {
+    const row = r.terminals.find((x) => x.sessionId === key), mine = r.commands.filter((c) => c.terminalId === key);
+    if (!row || !mine.length) throw new Error("There are no recorded commands of this terminal.");
+    title = `Commands typed in ${row.workspaceLabel ?? "a workspace"}`; workspace = row.workspaceId; overall = row.status === "running" ? "running" : "done";
+    b.thing({ id: purpose, kind: "purpose", title }); putCommands(b, r, mine, purpose);
   } else if (kind === "check") {
     const c = r.checks.find((x) => x.id === key); if (!c) throw new Error("There is no such check in the records.");
     title = checkTitle(c); overall = CHECK_STATE[c.standing]; acceptance = c.propositions.map((x) => x.title); if (c.tool) models.add(`${c.tool.name} ${c.tool.version}`.trim());
     b.thing({ id: purpose, kind: "purpose", title }); putCheck(b, c, purpose);
     if (c.standing === "over-budget" || c.standing === "unavailable" || c.standing === "stopped" || c.standing === "unsupported") b.gap(`${c.id}:end`, c.words, `run:${c.id}`);
   } else throw new Error("This is not something a trajectory can start from.");
+
+  // What a person typed for this work belongs to it, beside what the agents did.
+  if (["session", "assignment", "task"].includes(kind)) { const typed = r.commands.filter((c) => c.serves?.kind === kind && c.serves.id === key); if (typed.length) putCommands(b, r, typed, purpose); }
 
   for (const a of b.actors.values()) if (a.model) models.add(a.model);
   const all = [...b.things.values()], live = all.find((x) => x.state === "running" || x.state === "blocked" || x.state === "waiting"), last = all.filter((x) => x.kind === "run").sort((x, y) => (x.start ?? 0) - (y.start ?? 0)).at(-1);

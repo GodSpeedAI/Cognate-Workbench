@@ -312,6 +312,16 @@ export function reduceWorkbench(eventType: string, payload: unknown, recordedAt:
       };
       return [{ key: `terminal/${row.sessionId}`, value: j(row) }];
     }
+    // The log keeps every command. Here are the last of each terminal, which is what the screens read.
+    case "workbench.terminal.command": {
+      const c = p.command as { terminalId: string; seq: number };
+      return [{ key: `terminal-command/${c.terminalId}/${c.seq % 200}`, value: j(c) }];
+    }
+    case "workbench.terminal.recording": {
+      const key = `terminal/${String(p.sessionId)}`, prev = get(key) as { pauses?: unknown[] } | undefined;
+      if (!prev) return [];
+      return [{ key, value: j({ ...prev, pauses: [...(prev.pauses ?? []), { recording: p.recording === true, at: recordedAt }].slice(-50) }) }];
+    }
     case "workbench.terminal.closed": {
       const sessionId = String(p.sessionId);
       const key = `terminal/${sessionId}`;

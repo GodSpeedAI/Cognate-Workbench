@@ -10,6 +10,7 @@
 import { randomUUID } from "node:crypto";
 import type { TerminalHandle, TerminalExitInfo, TerminalPort } from "./types.ts";
 import { TerminalSpawnError } from "./types.ts";
+import { ReportReader, type ShellReport } from "./commands.ts";
 
 export interface TerminalOwner {
   readonly tenant: string;
@@ -29,6 +30,10 @@ export interface TerminalSessionView {
   readonly status: "running" | "exited";
   readonly exit?: TerminalExitInfo;
   readonly attachedClients: number;
+  /** The shell says which commands run in it. Without that, nothing typed here is on record. */
+  readonly reports: boolean;
+  readonly recording: boolean;
+  readonly serves?: Serves;
 }
 
 export interface TerminalOpenInput {
@@ -44,6 +49,10 @@ export interface TerminalOpenInput {
   readonly rows: number;
   readonly env?: Readonly<Record<string, string>>;
   readonly worldFacts?: unknown;
+  /** Set when the shell reports its commands: the word that tells its marks from anything a program prints. */
+  readonly nonce?: string;
+  /** Shown as the shell's name when the arguments start it in a roundabout way. */
+  readonly shell?: string;
 }
 
 const MAX_SCROLLBACK_BYTES = 1_000_000;
@@ -78,7 +87,18 @@ interface TerminalSession {
   scrollbackBytes: number;
   lastActivityAt: number;
   readonly createdAt: number;
+  readonly reader?: ReportReader;
+  /** Unknown until the shell has said that it reports. */
+  reports: boolean;
+  recording: boolean;
+  serves?: Serves;
+  seq: number;
+  now?: { readonly text?: string; readonly cwd: string; readonly at: number };
 }
+
+/** What a person says the commands in a terminal are for. */
+export interface Serves { readonly kind: "assignment" | "session" | "task"; readonly id: string }
+export interface TypedCommand { readonly seq: number; readonly text?: string; readonly cwd: string; readonly at: number; readonly end: number; readonly exitCode?: number }
 
 export interface TerminalServiceOptions {
   readonly ports: Readonly<Record<string, TerminalPort>>;
@@ -105,6 +125,8 @@ export class TerminalService {
   private readonly now: () => number;
   private reaper: ReturnType<typeof setInterval> | undefined;
   private disposing = false;
+  /** Hears every command a person ran, once it has ended. */
+  onCommand: ((view: TerminalSessionView, owner: TerminalOwner, command: TypedCommand) => void) | undefined;
   private onClosedHook: ((sessionId: string, info: TerminalExitInfo) => void) | undefined;
 
   constructor(options: TerminalServiceOptions) {
@@ -152,7 +174,7 @@ export class TerminalService {
       workspaceId: input.workspaceId,
       workspaceLabel: input.workspaceLabel,
       cwd: input.cwd,
-      shell: input.argv[0] ?? "sh",
+      shell: input.shell ?? input.argv[0] ?? "sh",
       argv: [...input.argv],
       owner: input.owner,
       // Filled by the awaited spawn below; data/exit callbacks only touch the session itself.
@@ -166,6 +188,10 @@ export class TerminalService {
       scrollbackBytes: 0,
       lastActivityAt: this.now(),
       createdAt: this.now(),
+      ...(input.nonce ? { reader: new ReportReader(input.nonce) } : {}),
+      reports: false,
+      recording: true,
+      seq: 0,
     };
     // Reserve before spawn so a fast exit callback can never race a missing entry.
     this.sessions.set(id, session);
@@ -194,6 +220,7 @@ export class TerminalService {
   private onData(session: TerminalSession, chunk: Uint8Array): void {
     session.lastActivityAt = this.now();
     if (session.status !== "running") return;
+    for (const r of session.reader?.read(chunk) ?? []) this.heard(session, r);
     // Bounded scrollback: drop oldest chunks until the new chunk fits.
     if (chunk.byteLength > MAX_SCROLLBACK_BYTES) {
       session.scrollback.length = 0;
@@ -217,8 +244,31 @@ export class TerminalService {
     }
   }
 
+  private heard(session: TerminalSession, r: ShellReport): void {
+    if (r.kind === "ready") session.reports = true;
+    // A command that began while recording was paused stays out, also when it ends later.
+    else if (r.kind === "start") session.now = session.recording ? { ...(r.text === undefined ? {} : { text: r.text }), cwd: r.cwd, at: this.now() } : undefined;
+    else this.finished(session, r.exitCode);
+  }
+
+  private finished(session: TerminalSession, exitCode?: number): void {
+    const c = session.now;
+    session.now = undefined;
+    if (c) this.onCommand?.(this.view(session), session.owner, { ...c, seq: ++session.seq, end: this.now(), ...(exitCode === undefined ? {} : { exitCode }) });
+  }
+
+  /** Pauses or takes up recording, or says what the work in this terminal is for. */
+  note(sessionId: string, owner: TerminalOwner, change: { readonly recording?: boolean; readonly serves?: Serves | null }): TerminalSessionView {
+    const session = this.require(sessionId, owner);
+    if (change.recording !== undefined) session.recording = change.recording;
+    if (change.serves !== undefined) session.serves = change.serves ?? undefined;
+    return this.view(session);
+  }
+
   private onExit(session: TerminalSession, info: TerminalExitInfo, notify: boolean): void {
     if (session.status === "exited") return;
+    // What was still running when the terminal ended has no result of its own.
+    this.finished(session);
     session.status = "exited";
     session.exit = info;
     for (const socket of session.sockets) {
@@ -256,6 +306,9 @@ export class TerminalService {
       status: session.status,
       ...(session.exit ? { exit: session.exit } : {}),
       attachedClients: session.sockets.size,
+      reports: session.reports,
+      recording: session.recording,
+      ...(session.serves ? { serves: session.serves } : {}),
     };
   }
 

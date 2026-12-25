@@ -40,7 +40,7 @@ export interface HarnessBindInput {
 }
 
 export interface HarnessAdvanceInput {
-  readonly op: "start" | "respond" | "continue" | "patch-refused";
+  readonly op: "start" | "respond" | "continue" | "stop" | "patch-refused";
   readonly patchId?: string;
   readonly reason?: string;
   readonly sessionId: string;
@@ -262,7 +262,7 @@ export function harnessComponent(options: {
         } else if (input.op === "respond") {
           step = { runId: ctx.runId, op: "respond", responses: input.responses ?? [] };
         } else {
-          step = { runId: ctx.runId, op: "continue" };
+          step = { runId: ctx.runId, op: input.op === "stop" ? "stop" : "continue" };
         }
         const progress = ctx.progress ? (p: { kind: "text"; text: string }) => ctx.progress!(p as unknown as Json) : undefined;
         const result = await options.host.advance(step, { ...(ctx.signal ? { signal: ctx.signal } : {}), ...(progress ? { progress } : {}) });

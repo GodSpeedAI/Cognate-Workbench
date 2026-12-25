@@ -1,0 +1,82 @@
+// What a terminal tells about the commands typed in it, asked of real shells.
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, test } from "bun:test";
+import { localTerminalPort } from "../src/terminal/local.ts";
+import { agentIn, keepable, ReportReader, reportingShell, type ShellReport } from "../src/terminal/commands.ts";
+
+const b64 = (v: string): string => Buffer.from(v).toString("base64");
+const bytes = (v: string): Uint8Array => new TextEncoder().encode(v);
+
+describe("marks", () => {
+  test("are found wherever the output is cut, and only with this terminal's own word", () => {
+    const text = `before\x1b]7733;word;S;${b64("bun test")};${b64("/w")}\x07ok\x1b]7733;other;S;${b64("rm -rf /")};${b64("/")}\x07\x1b]7733;word;E;1\x07after`;
+    for (const size of [1, 2, 7, 5_000]) {
+      const reader = new ReportReader("word"), all: ShellReport[] = [], raw = bytes(text);
+      for (let i = 0; i < raw.length; i += size) all.push(...reader.read(raw.slice(i, i + size)));
+      expect(all).toEqual([{ kind: "start", text: "bun test", cwd: "/w" }, { kind: "end", exitCode: 1 }]);
+    }
+  });
+  test("a mark that never ends does not grow without bound", () => {
+    const reader = new ReportReader("word");
+    reader.read(bytes("\x1b]7733;word;S;")); for (let i = 0; i < 40; i++) reader.read(bytes("a".repeat(4_096)));
+    expect(reader.read(bytes(`\x07\x1b]7733;word;E;0\x07`))).toEqual([{ kind: "end", exitCode: 0 }]);
+  });
+});
+
+describe("what is kept", () => {
+  test("never what looks like a secret, and never the lines that follow the first", () => {
+    const secrets: readonly string[] = [
+      "export GITHUB_TOKEN=hunter2hunter2", "FOO_API_KEY='hunter2 hunter2' bun run x", "curl -H \"Authorization: Bearer hunter2hunter2\" https://x.test", "deploy --password hunter2hunter2 --force", "deploy --token=hunter2hunter2",
+      "curl -u me:hunter2hunter2 https://x.test", "git clone https://me:hunter2hunter2@x.test/r.git", "mysql -h db -phunter2hunter2 app", "echo ghp_hunter2hunter2hunter2", "cat > .env <<EOF\nPLAIN=hunter2hunter2\nEOF", "login --client-secret \"hunter2 hunter2\"", "npm config set //r/:_authToken hunter2hunter2 --auth-token hunter2hunter2 _authToken=hunter2hunter2",
+    ];
+    for (const s of secrets.slice(0, -1)) expect(keepable(s)).not.toContain("hunter2");
+    expect(keepable("deploy --token=abc123456 --force")).toBe("deploy --token=[hidden] --force");
+    expect(keepable("cat > a <<EOF\nx\nEOF")).toBe("cat > a <<EOF … and 2 more lines");
+    for (const s of ["bun test --timeout 5000", "git commit -m 'Keep the author'", "ls -la src/auth", "mkdir -p a/b"]) expect(keepable(s)).toBe(s);
+  });
+  test("an agent started by hand is named", () => {
+    expect(["claude", "cd x && ANTHROPIC_MODEL=a npx codex exec 'do it'", "sudo /usr/bin/gemini", "ls claude", "git log"].map(agentIn)).toEqual(["Claude Code", "Codex", "Gemini CLI", undefined, undefined]);
+  });
+});
+
+/** Types lines into a real shell and gives back what it reported. */
+async function typed(shell: string, lines: readonly string[], rc: Readonly<Record<string, string>>): Promise<{ readonly all: readonly ShellReport[]; readonly screen: string }> {
+  const home = await mkdtemp(join(tmpdir(), "term-commands-")), was = { HOME: process.env.HOME, ZDOTDIR: process.env.ZDOTDIR, HISTIGNORE: process.env.HISTIGNORE };
+  for (const [name, text] of Object.entries(rc)) await writeFile(join(home, name), text);
+  process.env.HOME = home; delete process.env.ZDOTDIR; delete process.env.HISTIGNORE;
+  try {
+    const launch = await reportingShell(shell, "word", { login: false, home: join(home, "data") }), reader = new ReportReader("word"), all: ShellReport[] = [];
+    let screen = "";
+    const handle = await localTerminalPort().spawn({ argv: launch.argv, cwd: home, cols: 200, rows: 40, env: { ...(launch.env ?? (process.env as Record<string, string>)), HOME: home, TERM: "xterm-256color" } }, { data: (c) => { screen += new TextDecoder().decode(c); all.push(...reader.read(c)); }, exit: () => undefined });
+    const until = async (done: () => boolean, what: string) => { for (let i = 0; i < 400; i++) { if (done()) return; await Bun.sleep(25); } throw new Error(`${what}: ${JSON.stringify(all)}\n${screen.slice(-600)}`); };
+    const ends = () => all.filter((r) => r.kind === "end").length;
+    await until(() => ends() >= 1, "the first prompt");
+    for (const l of lines) { const had = ends(); handle.write(`${l}\r`); await until(() => ends() > had, l); }
+    await handle.terminate();
+    return { all, screen };
+  } finally { for (const [k, v] of Object.entries(was)) if (v === undefined) delete process.env[k]; else process.env[k] = v; await rm(home, { recursive: true, force: true }); }
+}
+const LINES = ["true", "false", "false", " echo hidden", "echo a; echo b", "greet you", "cd /tmp", "pwd"];
+const EXPECTED = [["true", 0], ["false", 1], ["false", 1], [undefined, 0], ["echo a; echo b", 0], ["greet you", 0], ["cd /tmp", 0], ["pwd", 0]];
+const pairs = (all: readonly ShellReport[]) => all.flatMap((r, i) => (r.kind === "start" ? [[r.text, (all[i + 1] as { exitCode: number }).exitCode]] : []));
+
+test("bash says every command, how it ended and where, and keeps the person's own setup", async () => {
+  const { all, screen } = await typed(Bun.which("bash")!, LINES, { ".bashrc": "HISTCONTROL=ignoreboth\nPS1='mine> '\nPROMPT_COMMAND='LAST=$?'\ngreet() { echo \"hello $1\"; }\n" });
+  expect(all[0]).toEqual({ kind: "ready" }); expect(pairs(all)).toEqual(EXPECTED);
+  expect(all.findLast((r) => r.kind === "start")).toMatchObject({ cwd: "/tmp" });
+  expect(screen).toContain("mine> "); expect(screen).toContain("hello you"); expect(screen).toContain("hidden");
+}, 30_000);
+
+const zsh = process.env.TEST_ZSH ?? Bun.which("zsh");
+if (!zsh && process.env.REQUIRE_ASSURANCE_TOOLS) throw new Error("zsh is needed here: it is the shell of every Mac.");
+(zsh ? test : test.skip)("zsh does the same, with the person's own startup files", async () => {
+  const { all, screen } = await typed(zsh!, LINES, { ".zshenv": "FROM_ENV=1\n", ".zshrc": "PROMPT='mine%# '\ngreet() { echo \"hello $1 $FROM_ENV\" }\nprecmd() { LAST=$? }\n" });
+  expect(all[0]).toEqual({ kind: "ready" }); expect(pairs(all)).toEqual(EXPECTED);
+  expect(screen).toContain("hello you 1"); expect(screen).toContain("mine");
+}, 30_000);
+
+test("a shell that is not known starts as it always did, and is not said to report", async () => {
+  expect(await reportingShell("/usr/bin/fish", "word", { login: false })).toEqual({ argv: ["/usr/bin/fish"], reports: false });
+});

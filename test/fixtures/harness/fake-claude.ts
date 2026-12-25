@@ -19,7 +19,7 @@ async function turn(): Promise<void> {
   text("at it. ");
   if (/hang/.test(prompt)) { hang(); return; }
   if (/ask|edit/.test(prompt)) {
-    const input = { file_path: "hello.txt", old_string: "hello", new_string: "world" };
+    const input = { file_path: /the rules/.test(prompt) ? "authority/active-policy.json" : "hello.txt", old_string: "hello", new_string: "world" };
     out({ type: "assistant", message: { id: "m1", content: [{ type: "text", text: "Looking at it. " }, { type: "tool_use", id: "tu1", name: "Edit", input }] } });
     let allowed = true;
     if (/ask/.test(prompt)) {

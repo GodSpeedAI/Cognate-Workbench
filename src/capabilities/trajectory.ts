@@ -11,13 +11,16 @@ import type { ExpertState } from "../experts/types.ts";
 import { acceptedBy, candidatesOf, standingOf, wasChecked, type Acceptance, type Candidate } from "../trajectory/candidates.ts";
 import { listTrajectories, readStep, readTrajectory, type TrajectoryCorrection } from "../trajectory/read.ts";
 import { EXPORT_FORMATS, exportTrajectory, type ExportFormat } from "../trajectory/export.ts";
+import { chainOf, evidenceDigest, type Chain } from "../trajectory/chain.ts";
 import type { GauntletSource } from "../trajectory/gauntletSource.ts";
 import { requireOperator } from "../workbench/operatorGuard.ts";
 
-export const TRAJECTORY_CAPABILITY_IDS = ["trajectory.list", "trajectory.read", "trajectory.step", "trajectory.candidates", "trajectory.correct", "trajectory.keep", "trajectory.export"] as const;
-export interface KeptCandidate extends Candidate { readonly trajectoryId: string; readonly at: string; readonly by: string; readonly accepted?: Acceptance; readonly checked: boolean; readonly objective: string; readonly workspace?: string }
+export const TRAJECTORY_CAPABILITY_IDS = ["trajectory.list", "trajectory.read", "trajectory.step", "trajectory.candidates", "trajectory.chains", "trajectory.correct", "trajectory.keep", "trajectory.export"] as const;
+export interface KeptCandidate extends Candidate { readonly trajectoryId: string; readonly at: string; readonly by: string; readonly accepted?: Acceptance; readonly checked: boolean; readonly objective: string; readonly workspace?: string; readonly chain?: string }
 
-const id = (v: unknown): string => { if (typeof v !== "string" || !/^(session|assignment|task|gauntlet|check):.{1,300}$/.test(v)) throw new Error("Name a conversation, an objective, a task or a Gauntlet run."); return v; };
+/** Chains shown at once. Older work is counted and can be opened one by one. */
+const CHAINS = 12;
+const id = (v: unknown): string => { if (typeof v !== "string" || !/^(session|assignment|task|gauntlet|check|terminal):.{1,300}$/.test(v)) throw new Error("Name a conversation, an objective, a task or a Gauntlet run."); return v; };
 const evidence = (t: Trajectory): Pick<KeptCandidate, "accepted" | "checked"> => { const accepted = acceptedBy(t); return { checked: wasChecked(t), ...(accepted ? { accepted } : {}) }; };
 
 export function trajectoryComponent(options: { readonly gauntlet?: GauntletSource; readonly getService: () => RuntimeService; readonly systemCaller: Caller; readonly semanticRefs: Readonly<Record<string, SemanticRef | undefined>> }): Component {
@@ -33,6 +36,7 @@ export function trajectoryComponent(options: { readonly gauntlet?: GauntletSourc
     }
     throw new Error("It is not known yet whether this was recorded. Reload before you try again.");
   };
+  let last: { readonly at: string; readonly answer: Promise<unknown> } | undefined;
   return {
     id: "workbench:trajectory",
     provides: contracts,
@@ -42,7 +46,8 @@ export function trajectoryComponent(options: { readonly gauntlet?: GauntletSourc
       const service = () => options.getService();
       const kept = async (caller: Caller): Promise<readonly KeptCandidate[]> => (await service().readProjection(caller, { name: "workbench" })).rows.flatMap((r) => (r.key.startsWith("candidate/") ? [r.value as unknown as KeptCandidate] : []));
       provide("trajectory.list", async (_input, caller) => ({ trajectories: await listTrajectories(service(), caller, options.gauntlet) }));
-      provide("trajectory.read", async (input, caller) => ({ trajectory: await readTrajectory(service(), caller, id(input.id), options.gauntlet) }));
+      const followed = async (t: Trajectory, all: readonly KeptCandidate[]): Promise<Chain> => chainOf(t, all.filter((k) => k.trajectoryId === t.id).map((k) => ({ id: k.id, title: k.title, ...(k.chain ? { chain: k.chain } : {}) })));
+      provide("trajectory.read", async (input, caller) => { const trajectory = await readTrajectory(service(), caller, id(input.id), options.gauntlet); return { trajectory, chain: await followed(trajectory, await kept(caller)) }; });
       provide("trajectory.step", async (input, caller) => readStep(service(), caller, String(input.runId ?? ""), String(input.eventId ?? "")));
       provide("trajectory.candidates", async (input, caller) => {
         const t = await readTrajectory(service(), caller, id(input.id), options.gauntlet), all = await kept(caller);
@@ -55,6 +60,19 @@ export function trajectoryComponent(options: { readonly gauntlet?: GauntletSourc
           return { ...c, kept: all.some((k) => k.id === c.id), standing: standingOf([now, ...others]) };
         };
         return { offered: found.offered.map(with_), not: found.not, kept: all };
+      });
+      // Every chain is worked out anew when the records have moved, and only then.
+      provide("trajectory.chains", async (_input, caller) => {
+        const names = ["workbench", "experts", "sessions", "session-trace"], at = JSON.stringify([caller.tenant, ...(await Promise.all(names.map(async (name) => (await service().readProjection(caller, { name })).checkpoint)))]);
+        if (last?.at === at) return last.answer;
+        const work = (async () => {
+          const listed = (await listTrajectories(service(), caller, options.gauntlet)).filter((x) => x.kind !== "verification"), all = await kept(caller), chains: Chain[] = [];
+          for (const x of listed.slice(0, CHAINS)) try { chains.push(await followed(await readTrajectory(service(), caller, x.id, options.gauntlet), all)); } catch { /* one that cannot be read is counted below */ }
+          return { chains, more: Math.max(0, listed.length - CHAINS), unread: Math.min(listed.length, CHAINS) - chains.length, asOf: new Date().toISOString() };
+        })();
+        last = { at, answer: work };
+        work.catch(() => { if (last?.answer === work) last = undefined; });
+        return work;
       });
       provide("trajectory.correct", async (input, caller, ctx) => {
         await requireOperator(ctx, "correcting a trajectory", (event) => record(event.type, event.payload));
@@ -73,7 +91,7 @@ export function trajectoryComponent(options: { readonly gauntlet?: GauntletSourc
         const state = (await service().readProjection(caller, { name: "experts" })).rows.find((r) => r.key === "current")?.value as unknown as ExpertState | undefined;
         const found = candidatesOf(t, state).offered.find((c) => c.id === input.candidateId);
         if (!found) throw new Error("This trajectory no longer offers that.");
-        const candidate: KeptCandidate = { ...found, trajectoryId: t.id, objective: t.terms.objective, at: new Date().toISOString(), by: ctx.actor.id, ...(t.terms.workspace ? { workspace: t.terms.workspace } : {}), ...evidence(t) };
+        const candidate: KeptCandidate = { ...found, trajectoryId: t.id, objective: t.terms.objective, at: new Date().toISOString(), by: ctx.actor.id, ...(t.terms.workspace ? { workspace: t.terms.workspace } : {}), ...evidence(t), chain: evidenceDigest(chainOf(t)) };
         await record("workbench.candidate.kept", { candidate });
         return { ok: true, candidate };
       });

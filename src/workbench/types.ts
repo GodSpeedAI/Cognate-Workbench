@@ -240,6 +240,8 @@ export const WORKBENCH_EVENTS = [
   // bytes are deliberately absent — the durable log never records what a terminal printed.
   "workbench.terminal.opened",
   "workbench.terminal.closed",
+  "workbench.terminal.command",
+  "workbench.terminal.recording",
   // J-BROWSER-session: metadata and transitions of the shared browser sessions. Page content,
   // frames and cookies are never persisted — only which session exists, where it points and
   // who holds control.

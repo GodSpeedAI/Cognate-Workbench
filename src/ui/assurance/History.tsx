@@ -5,7 +5,7 @@ import { MODE_WORDS } from "../../assurance/words.ts";
 import { Dot, Problem } from "./Assurance.tsx";
 import { ACTIONS, OUTCOME_WORDS, when, type Ask, type DecisionLine, type Overview } from "./model.ts";
 
-const DOT: Readonly<Record<string, string>> = { refused: "broken", asked: "due", noted: "noted", "allowed-by-person": "holding" };
+const DOT: Readonly<Record<string, string>> = { refused: "broken", asked: "due", noted: "noted", broken: "broken", "allowed-by-person": "holding" };
 export function History({ o, ask, at, onAt, observe }: { readonly o: Overview; readonly ask: Ask; readonly at: string | undefined; readonly onAt: (at: string | undefined) => void; readonly observe: (id: string) => void }) {
   const [only, setOnly] = useState("all"), id = at?.startsWith("decision:") ? at.slice(9) : undefined, chosen = o.decisions.find((d) => d.id === id), shown = o.decisions.filter((d) => only === "all" || d.outcome === only);
   if (!o.decisions.length) return <div className="as-empty"><b>No rule has spoken yet</b><p>When an agent is refused, asked about or noted, it appears here with the facts behind it.</p></div>;

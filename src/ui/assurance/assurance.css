@@ -187,3 +187,29 @@ button.as-row:hover { background: var(--cg-hover); }
   .as-steps li b { font-size: 12px; }
 }
 @media (pointer: coarse) { .as-seg button, .as-acts button, .as-ask > button, .as-small, .as-start li button, .as-steps figcaption button { min-height: 40px; } .as-field select, .as-field input { height: 40px; font-size: 16px; } .as textarea { font-size: 16px; } }
+
+/* One piece of work from its goal to what was kept. Used here and above a trajectory. */
+.chain { padding: 8px 20px 0; }
+.chain p { margin: 0; }
+.chain-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; }
+.chain-line > p { flex: 1 1 260px; color: var(--cg-text-muted); font-size: 12.5px; }
+.chain ol { display: flex; margin: 0; padding: 0; list-style: none; }
+.chain li { display: flex; align-items: center; }
+.chain li + li::before { content: ""; width: 12px; height: 1px; background: var(--cg-border-strong); }
+.chain li button { display: inline-flex; align-items: center; gap: 7px; min-height: 28px; padding: 0 8px; border: 0; border-radius: var(--cg-radius-sm); background: none; font-size: 12.5px; cursor: pointer; }
+.chain li button:hover { background: var(--cg-hover); }
+.chain li button[aria-expanded="true"] { background: var(--cg-accent-soft); }
+#chain-part:not([hidden]) { margin: 6px 0 2px; padding: 10px 12px; border: 1px solid var(--cg-border); border-radius: var(--cg-radius-sm); }
+#chain-part ul, .chain-parts ul { margin: 6px 0 0; padding: 0 0 0 16px; color: var(--cg-text-muted); font-size: 12.5px; }
+#chain-part small { display: block; margin-top: 8px; color: var(--cg-text-muted); font-size: 12px; }
+.chain-by { margin-top: 6px !important; color: var(--cg-text-muted); font-size: 12.5px; }
+.chain-parts { margin: 10px 0 0; padding: 0; list-style: none; }
+.chain-parts > li { position: relative; display: grid; grid-template-columns: 9px minmax(0, 1fr) auto; gap: 14px; padding: 0 6px 20px; }
+.chain-parts > li > .as-dot { margin-top: 6px; }
+.chain-parts > li:not(:last-child)::after { content: ""; position: absolute; left: 10px; top: 20px; bottom: -1px; width: 1px; background: var(--cg-border-strong); }
+.chain-parts h4 { margin: 0; font-size: 13.5px; font-weight: 600; }
+.chain-parts h4 span { margin-left: 4px; color: var(--cg-text-muted); font-weight: 400; }
+.chain-parts p { margin: 2px 0 0; }
+.chain-parts code { color: var(--cg-text-muted); font-size: 11.5px; }
+@media (pointer: coarse) { .chain li button { min-height: 40px; } }
+@media (max-width: 760px) { .chain ol { overflow-x: auto; } .chain li + li::before { width: 6px; } }

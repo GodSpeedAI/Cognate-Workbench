@@ -27,15 +27,19 @@ interface DecisionRow { readonly decisionId: string; readonly recordedAt: string
 /** Files that say who may do what. Those who work under them do not change them. */
 const RULE_FILES = /(?:^|[\s"'=/])(?:\.sea-forge|\.cognate\/(?:policy|assurance)|(?:[\w./-]*\/)?active-policy\.json|(?:[\w./-]*\/)?containment\.json|assurance\/(?:packs|controls)|CODEOWNERS|[\w.-]+\.governance-pack\.json)(?:$|[\s"'/;,)])/;
 export const touchesRules = (tool: string, args: Record<string, unknown>): boolean | undefined => {
-  const said = tool === "edit" ? args.file_path : tool === "bash" ? args.command : tool === "run_code" ? args.code : undefined;
+  const said = tool === "edit" ? args.file_path : tool === "bash" || tool === "terminal" ? args.command : tool === "run_code" ? args.code : undefined;
   return typeof said === "string" ? RULE_FILES.test(said) : undefined;
 };
 const words = (v: unknown, what: string, max = 2_000): string => { if (typeof v !== "string" || !v.trim()) throw new Error(`Say ${what}.`); return v.trim().slice(0, max); };
 
+/** Puts a step to the packs in force. The facts come from here and from records, never from whoever acts. */
+export type Judge = (step: Record<string, unknown>, caller: Caller) => Promise<{ readonly verdict: Verdict | null }>;
+
 export function assuranceComponent(options: {
   readonly getService: () => RuntimeService; readonly systemCaller: Caller; readonly tools: Toolbox; readonly scratch: string;
   readonly contained: (worldId: string) => Promise<boolean | undefined>; readonly semanticRefs: Readonly<Record<string, SemanticRef | undefined>>;
-}): Component {
+}): Component & { readonly judge: Judge } {
+  let judge: Judge = async () => ({ verdict: null });
   const contracts = ASSURANCE_CAPABILITY_IDS.map((name) => ({ id: name, version: "1.0.0", semanticRef: options.semanticRefs[name] })), { tools } = options;
   const record = async (type: string, payload: unknown): Promise<string> => {
     const service = options.getService(), { runId } = await service.startRun(options.systemCaller, { agent: AGENT_CONFIG, input: { kind: "workbench.recorded", events: [{ type, payload }] } as unknown as Json, idempotencyKey: randomUUID() });
@@ -119,6 +123,7 @@ export function assuranceComponent(options: {
   };
 
   return {
+    judge: (i, caller) => judge(i, caller),
     id: "workbench:assurance", provides: contracts,
     activate(fiber) {
       const provide = (name: Name, work: (input: Record<string, any>, caller: Caller, ctx: HandlerContext) => Promise<unknown>) => fiber.provide(contracts.find((c) => c.id === name)!, async (raw, ctx) => work((raw ?? {}) as Record<string, any>, { actor: ctx.actor, tenant: ctx.tenant ?? "local" }, ctx));
@@ -270,24 +275,28 @@ export function assuranceComponent(options: {
       });
 
       /** Asked by the agent loop before a step that acts. The facts come from here and from records, never from the agent. */
-      provide("assurance.gate", async (i, caller) => {
+      judge = async (raw, caller) => {
         const s = await read(caller);
         if (!s.installs.length) return { verdict: null };
+        // An outside agent does not know where it works, so its workspace says.
+        const home = raw.root === undefined && raw.workspaceId ? (await options.getService().readProjection(caller, { name: "workspaces" })).rows.find((r) => r.key === `record/${String(raw.workspaceId)}`)?.value as { readonly root?: string; readonly executionWorldId?: string } | undefined : undefined;
+        const i: Record<string, unknown> = { ...raw, ...(home ? { root: home.root, worldId: home.executionWorldId } : {}) }, typed = i.tool === "terminal";
         const at = new Date().toISOString(), state = i.assignmentId ? await experts(caller) : undefined, a = state?.assignments[String(i.assignmentId)], tool = String(i.tool), root = a && state ? state.assignments[rootOf(state, a.id)] : undefined;
         const facts = observed({
-          "run.contained": tool === "bash" || tool === "run_code" ? await options.contained(String(i.worldId)).catch(() => undefined) : undefined,
+          "run.contained": i.contained === true ? true : tool === "bash" || tool === "run_code" ? await options.contained(String(i.worldId)).catch(() => undefined) : undefined,
           "run.touchesRules": touchesRules(tool, (i.args ?? {}) as Record<string, unknown>),
           "run.destructive": typeof i.destructive === "boolean" ? i.destructive : undefined,
           // An assignment that cannot be found leaves these unknown. Nothing is assumed in its place.
           "work.byExpert": i.assignmentId !== undefined,
-          ...(a ? { "work.depth": a.depth, "work.goalMissing": a.parentId ? !a.acceptance.length : !a.asked?.length, "work.unlimited": a.execution.budget?.totalTokens === undefined && a.execution.budget?.maxCostUsd === undefined } : i.assignmentId ? {} : { "work.depth": 0, "work.goalMissing": false, "work.unlimited": false }),
+          ...(typed ? {} : a ? { "work.depth": a.depth, "work.goalMissing": a.parentId ? !a.acceptance.length : !a.asked?.length, "work.unlimited": a.execution.budget?.totalTokens === undefined && a.execution.budget?.maxCostUsd === undefined } : i.assignmentId ? {} : { "work.depth": 0, "work.goalMissing": false, "work.unlimited": false }),
           "person.approved": typeof i.approved === "boolean" ? i.approved : undefined,
         }, at);
         const place: Place = { ...(i.workspaceId ? { workspace: String(i.workspaceId) } : {}), ...(i.root ? { project: String(i.root) } : {}), ...(a?.teamId ? { team: a.teamId } : {}), ...(a ? { expert: a.expertId } : {}), ...(root?.arrangement ? { workflow: root.arrangement.plan.pattern } : {}) };
         const file = tool === "edit" ? String((i.args as Record<string, unknown> | undefined)?.file_path ?? "").slice(0, 300) : undefined;
-        const resource = tool === "edit" ? { type: "file", ...(file ? { id: file } : {}) } : { type: tool === "bash" ? (i.destructive === true ? "destructive-command" : i.destructive === false ? "command" : "unassessed-command") : tool === "run_code" ? "code" : "work" };
-        return { verdict: decide(s.installs, await inUse(caller, s), place, { action: `tool.${tool}`, actor: { id: a?.expertId ?? caller.actor.id, role: a ? "expert" : "agent" }, resource, at }, facts), };
-      });
+        const resource = typed ? { type: "command" } : tool === "edit" ? { type: "file", ...(file ? { id: file } : {}) } : { type: tool === "bash" ? (i.destructive === true ? "destructive-command" : i.destructive === false ? "command" : "unassessed-command") : tool === "run_code" ? "code" : "work" };
+        return { verdict: decide(s.installs, await inUse(caller, s), place, { action: typed ? "terminal.command" : `tool.${tool}`, actor: { id: a?.expertId ?? caller.actor.id, role: typed ? "person" : a ? "expert" : "agent" }, resource, at }, facts) };
+      };
+      provide("assurance.gate", judge);
     },
   };
 }

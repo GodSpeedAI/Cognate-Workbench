@@ -5133,6 +5133,12 @@ body.is-col-resizing {
 .term-panel-title { font-family: var(--cg-font-display, inherit); font-weight: 500; }
 .term-panel-context { color: var(--cg-text-muted, var(--cg-text)); opacity: 0.75; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .term-panel-spring { flex: 1; }
+.term-record { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.term-record i { width: 7px; height: 7px; border-radius: 50%; border: 1.5px solid var(--cg-text-muted); box-sizing: border-box; }
+.term-record[aria-pressed="true"] i { border: 0; background: var(--cg-danger); }
+.term-noted { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0; padding: 6px 12px; border-bottom: 1px solid var(--cg-border); font-size: 12.5px; }
+.term-noted span { min-width: 0; overflow-wrap: anywhere; }
+.term-noted b { margin-right: 6px; font-family: var(--cg-mono, monospace); font-weight: 500; }
 .term-panel-error { margin: 0; padding: 8px 12px; color: var(--cg-danger); }
 .term-tabs {
   display: flex;

@@ -1,5 +1,6 @@
 // The part of an `agent.harness` turn that exists only under governance: show what the sandbox changed,
 // ask SEA-Forge (by invoking the apply capability), and report what happened in plain words.
+import { rule } from "./rules.ts";
 import type { Json } from "@godspeedai/cognate-events";
 import { ContinuationClosedError, InvocationFailedError, type RunContext } from "@godspeedai/cognate-runtime-api";
 import type { ApplyResult } from "./harness/governed/host.ts";
@@ -24,6 +25,16 @@ export async function settlePatch(ctx: RunContext, turn: { readonly sessionId: s
     await failed(`Not applied: ${why}`);
     return `\n\nNot applied. ${why}${leftOut}`;
   }
+  const refuse = async (reason: string): Promise<void> => {
+    await ctx.invoke("harness.turn.advance", { op: "patch-refused", sessionId, workspaceId, patchId: patch.patchId, reason } as unknown as Json);
+    await failed(`Not applied: ${reason}`);
+  };
+  // What was tried in the sandbox reached no file of the person. Here it would, so here the rules are asked.
+  const ruled = await rule(ctx, "asked", { call: { id: `patch:${patch.patchId}`, name: "edit" }, args: { file_path: patch.files.map((f) => f.path).join("\n") }, workspaceId, sessionId });
+  if (ruled.outcome === "refuse") {
+    await refuse(ruled.words);
+    return `\n\nA rule in force does not allow these changes: ${ruled.words} Your files are unchanged.${leftOut}`;
+  }
   let result: ApplyResult;
   try {
     result = (await ctx.invoke(
@@ -36,8 +47,7 @@ export async function settlePatch(ctx: RunContext, turn: { readonly sessionId: s
     if (!(error instanceof InvocationFailedError) && !(error instanceof ContinuationClosedError)) throw error;
     const failure = (error as unknown as { failure?: { kind?: string; message?: string; decision?: { reason?: string } } }).failure;
     const reason = error instanceof ContinuationClosedError ? "the approval was rejected or expired" : (failure?.decision?.reason ?? failure?.message ?? failure?.kind ?? "not allowed");
-    await ctx.invoke("harness.turn.advance", { op: "patch-refused", sessionId, workspaceId, patchId: patch.patchId, reason } as unknown as Json);
-    await failed(`Not applied: ${reason}`);
+    await refuse(reason);
     return `\n\nSEA-Forge did not allow these changes (${reason}). Your files are unchanged.${leftOut}`;
   }
   if (result.outcome === "applied" || (result.outcome === "interrupted" && result.state === "applied")) {
