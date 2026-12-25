@@ -237,12 +237,17 @@ describe("J-EXPERT-MODEL-PARALLEL admission", () => {
     // The lookup composes the Team lane with workspace keys for tool-bearing Team work.
     assignment.teamId = "cognate-team";
     state.teams["cognate-team"]!.limits.maxConcurrentRuns = 2;
-    assignment.execution.tools = ["expert_return", "read"];
+    assignment.execution.tools = ["expert_return", "read", "edit"];
     const resourceKeys = createExpertAdmissionResourceKeys({
       ready: async () => fakeExperts(state, run),
       getService: async () => fakeService(["workspace-a"]),
     });
     expect([...(await resourceKeys(run))].sort()).toEqual([teamAdmissionKey("cognate-team", 1), workspaceResourceKey("workspace-a")].sort());
+    // Members who can only look may do so together. A tool nobody listed counts as one that can change files.
+    assignment.execution.tools = ["expert_return", "read"];
+    expect(await resourceKeys(run)).toEqual([teamAdmissionKey("cognate-team", 1)]);
+    assignment.execution.tools = ["expert_return", "something_new"] as never;
+    expect(await resourceKeys(run)).toContain(workspaceResourceKey("workspace-a"));
     // A model-only Team run holds only its lane — never a workspace key.
     assignment.execution.tools = ["expert_return"];
     expect(await resourceKeys(run)).toEqual([teamAdmissionKey("cognate-team", 1)]);

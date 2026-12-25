@@ -1,3 +1,4 @@
+import { stopRun } from "./stopRun.ts";
 import { recordedChoices } from "../accessRecords.ts";
 import {CliModelPicker} from "./agents/CliModels.tsx";
 import { useSteers, type SteerView } from "./steers.ts";
@@ -5373,7 +5374,7 @@ function AppShell() {
 
   const stop = useCallback(async () => {
     if (!activeRunId) return;
-    await client.cancelRun(activeRunId, "user-cancelled");
+    await stopRun(client, activeRunId);
   }, [client, activeRunId]);
 
   // "Plan mode on, press to turn off" (composer toggle) — equivalent to typing "/plan off" and
