@@ -11,6 +11,7 @@
 // This is the J-TERMINAL model's stated distinction, not a widened grant: the capability layer
 // refuses every non-operator caller before any process exists.
 import { randomBytes, randomUUID } from "node:crypto";
+import { homedir } from "node:os";
 import type { ExecutionWorldRegistry } from "@godspeedai/cognate-execution";
 import type { Json } from "@godspeedai/cognate-events";
 import type { Component, HandlerContext, SemanticRef } from "@godspeedai/cognate-kernel-api";
@@ -48,6 +49,7 @@ export interface TerminalCommand {
   /** What the rules in force said about it. Absent when none was in force. */
   readonly rules?: { readonly noted: boolean; readonly words: string; readonly decisionId: string };
 }
+const shellQuote = (v: string): string => (/^[\w./-]+$/.test(v) ? v : `'${v.replaceAll("'", `'\\''`)}'`);
 /** The folder as seen from the workspace. A path elsewhere on the computer says more about the person than about the work. */
 const whereIn = (root: string, cwd: string): string => (cwd === root ? "." : cwd.startsWith(`${root.replace(/\/$/, "")}/`) ? cwd.slice(root.replace(/\/$/, "").length + 1) : "outside the workspace");
 
@@ -146,9 +148,10 @@ export function terminalComponent(options: TerminalCapabilityOptions): Component
         const rows = typeof input.rows === "number" && Number.isInteger(input.rows) && input.rows >= 2 && input.rows <= 300 ? input.rows : DEFAULT_ROWS;
         // The terminal starts inside the workspace; anything else must still resolve inside it.
         const requestedCwd = typeof input.cwd === "string" && input.cwd.trim() ? input.cwd.trim() : workspace.root;
-        // The sandbox holds back agents. The person's own terminal opens on the same computer, outside it, and says so.
-        const kind = provider.kind === "linux-bubblewrap" ? "local" : provider.kind;
-        const cwd = provider.fileSystem.resolve(workspace.root, requestedCwd);
+        // The sandbox holds back agents; the person's own shell opens outside it. Agents can write that folder's Git settings,
+        // and many prompts run Git by themselves, so going there is left to the person: it is typed, and not entered.
+        const boxed = provider.kind === "linux-bubblewrap", kind = boxed ? "local" : provider.kind;
+        const cwd = boxed ? homedir() : provider.fileSystem.resolve(workspace.root, requestedCwd);
 
         let argv: readonly string[], launch: Launch | undefined;
         const nonce = randomBytes(12).toString("hex");
@@ -188,6 +191,7 @@ export function terminalComponent(options: TerminalCapabilityOptions): Component
           workspaceLabel: workspace.title,
           cwd,
           argv,
+          ...(boxed ? { typed: `cd ${shellQuote(workspace.root)}` } : {}),
           ...(launch ? { shell: argv[0]!, ...(launch.env ? { env: launch.env } : {}), ...(launch.reports ? { nonce } : {}) } : {}),
           cols,
           rows,

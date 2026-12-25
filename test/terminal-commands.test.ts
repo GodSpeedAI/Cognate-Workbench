@@ -1,8 +1,10 @@
 // What a terminal tells about the commands typed in it, asked of real shells.
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
+import { TerminalService } from "../src/terminal/service.ts";
 import { localTerminalPort } from "../src/terminal/local.ts";
 import { agentIn, keepable, ReportReader, reportingShell, type ShellReport } from "../src/terminal/commands.ts";
 
@@ -55,7 +57,8 @@ async function typed(shell: string, lines: readonly string[], rc: Readonly<Recor
     await until(() => ends() >= 1, "the first prompt");
     for (const l of lines) { const had = ends(); handle.write(`${l}\r`); await until(() => ends() > had, l); }
     await handle.terminate();
-    return { all, screen };
+    expect(all.some((r) => r.kind === "prompt")).toBe(true);
+    return { all: all.filter((r) => r.kind !== "prompt"), screen };
   } finally { for (const [k, v] of Object.entries(was)) if (v === undefined) delete process.env[k]; else process.env[k] = v; await rm(home, { recursive: true, force: true }); }
 }
 const LINES = ["true", "false", "false", " echo hidden", "echo a; echo b", "greet you", "cd /tmp", "pwd"];
@@ -67,6 +70,23 @@ test("bash says every command, how it ended and where, and keeps the person's ow
   expect(all[0]).toEqual({ kind: "ready" }); expect(pairs(all)).toEqual(EXPECTED);
   expect(all.findLast((r) => r.kind === "start")).toMatchObject({ cwd: "/tmp" });
   expect(screen).toContain("mine> "); expect(screen).toContain("hello you"); expect(screen).toContain("hidden");
+}, 30_000);
+
+test("a prepared line waits at the prompt, is not run, and gives way to a person who types first", async () => {
+  const home = await mkdtemp(join(tmpdir(), "term-typed-")), out = join(home, "ran"), owner = { actorId: "p", tenant: "t" };
+  await writeFile(join(home, "rc"), "PROMPT_COMMAND='sleep 0.3'\nPS1='mine> '\n");
+  const launch = await reportingShell(Bun.which("bash")!, "word", { login: false, home: join(home, "data") }), service = new TerminalService({ ports: { local: localTerminalPort() } });
+  const start = async () => {
+    let screen = "";
+    const { sessionId } = await service.open({ owner, worldId: "local", worldKind: "local", cwd: home, argv: launch.argv, nonce: "word", typed: `touch ${out}`, cols: 200, rows: 40, env: { ...(launch.env ?? (process.env as Record<string, string>)), HOME: home, TERM: "xterm-256color" } });
+    service.attach(sessionId, owner, { sendText: () => {}, sendBinary: (d) => { screen += new TextDecoder().decode(d); }, close: () => {} });
+    return { sessionId, screen: () => screen };
+  };
+  try {
+    const a = await start(); for (let i = 0; i < 200 && !a.screen().includes("touch"); i++) await Bun.sleep(25);
+    await Bun.sleep(300); expect(a.screen().split("touch").length).toBe(2); expect(existsSync(out)).toBe(false);
+    const b = await start(); service.input(b.sessionId, owner, "true"); await Bun.sleep(1500); expect(b.screen()).not.toContain("touch");
+  } finally { for (const s of service.list(owner)) await service.terminate(s.sessionId, owner); await rm(home, { recursive: true, force: true }); }
 }, 30_000);
 
 const zsh = process.env.TEST_ZSH ?? Bun.which("zsh");

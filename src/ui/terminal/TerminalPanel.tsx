@@ -129,7 +129,8 @@ export function TerminalPanel({ workspaceId, workspaceLabel, worldId, worldLabel
     if (!host || !activeId) return;
     const term = new Terminal({
       theme: themeFromTokens(),
-      fontFamily: "var(--cg-mono, 'JetBrains Mono', monospace)",
+      // The terminal measures its letters on a canvas, which does not know CSS variables.
+      fontFamily: getComputedStyle(document.documentElement).getPropertyValue("--cg-font-mono").trim() || "monospace",
       fontSize: 13,
       cursorBlink: true,
       scrollback: 2000,
@@ -149,22 +150,25 @@ export function TerminalPanel({ workspaceId, workspaceLabel, worldId, worldLabel
     ws.addEventListener("open", () => {
       if (token) ws.send(JSON.stringify({ type: "auth", token }));
     });
+    let over = false;
     ws.addEventListener("message", (event) => {
       if (typeof event.data === "string") {
         const message = JSON.parse(event.data) as { type: string; reason?: string; message?: string };
         if (message.type === "closed") {
+          over = true;
           term.write(`\r\n\x1b[2m[session ended${message.reason ? ` (${message.reason})` : ""}]\x1b[0m\r\n`);
         } else if (message.type === "error") {
           term.write(`\r\n\x1b[31m${message.message ?? "error"}\x1b[0m\r\n`);
         } else if (message.type === "dead") {
-          term.write("\r\n\x1b[2m[this session is not live on the server]\x1b[0m\r\n");
+          over = true;
+          term.write("\r\n\x1b[2mThis terminal ended when Workbench last stopped. Open another with +.\x1b[0m\r\n");
         }
         return;
       }
       term.write(new Uint8Array(event.data));
     });
     ws.addEventListener("close", () => {
-      term.write("\r\n\x1b[2m[detached — the session keeps running]\x1b[0m\r\n");
+      if (!over) term.write("\r\n\x1b[2mThe connection was lost. The terminal keeps running.\x1b[0m\r\n");
     });
     const dataListener = term.onData((data) => {
       if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "input", data }));
@@ -208,7 +212,7 @@ export function TerminalPanel({ workspaceId, workspaceLabel, worldId, worldLabel
       <div className="term-panel-header">
         <span className="term-panel-title">Terminal</span>
         <span className="term-panel-context" title={`${workspaceLabel} — ${worldLabel}`}>
-          {workspaceLabel} · {live?.worldKind === "local" && worldLabel.startsWith("Contained") ? "Your own shell, outside the sandbox" : worldLabel}
+          {workspaceLabel} · {live?.worldKind === "local" && worldLabel.startsWith("Contained") ? "Your own shell, outside the sandbox. Agents can change this folder." : worldLabel}
         </span>
         <span className="term-panel-spring" />
         {live && (live.reports ? <>

@@ -51,6 +51,8 @@ export interface TerminalOpenInput {
   readonly worldFacts?: unknown;
   /** Set when the shell reports its commands: the word that tells its marks from anything a program prints. */
   readonly nonce?: string;
+  /** Put at the first prompt for the person to enter or to delete. */
+  readonly typed?: string;
   /** Shown as the shell's name when the arguments start it in a roundabout way. */
   readonly shell?: string;
 }
@@ -93,6 +95,8 @@ interface TerminalSession {
   recording: boolean;
   serves?: Serves;
   seq: number;
+  typed?: string;
+  typing?: ReturnType<typeof setTimeout>;
   now?: { readonly text?: string; readonly cwd: string; readonly at: number };
 }
 
@@ -192,6 +196,7 @@ export class TerminalService {
       reports: false,
       recording: true,
       seq: 0,
+      ...(input.typed ? { typed: input.typed } : {}),
     };
     // Reserve before spawn so a fast exit callback can never race a missing entry.
     this.sessions.set(id, session);
@@ -244,11 +249,23 @@ export class TerminalService {
     }
   }
 
+  private type(session: TerminalSession): void {
+    const typed = session.typed;
+    clearTimeout(session.typing);
+    session.typing = session.typed = undefined;
+    if (typed && session.status === "running") session.handle?.write(typed);
+  }
+
   private heard(session: TerminalSession, r: ShellReport): void {
     if (r.kind === "ready") session.reports = true;
+    else if (r.kind === "prompt") this.type(session);
     // A command that began while recording was paused stays out, also when it ends later.
     else if (r.kind === "start") session.now = session.recording ? { ...(r.text === undefined ? {} : { text: r.text }), cwd: r.cwd, at: this.now() } : undefined;
-    else this.finished(session, r.exitCode);
+    else {
+      this.finished(session, r.exitCode);
+      // A prompt that throws the shell's mark away still gets its line, a little later.
+      if (session.typed) session.typing ??= setTimeout(() => this.type(session), 4_000);
+    }
   }
 
   private finished(session: TerminalSession, exitCode?: number): void {
@@ -348,6 +365,9 @@ export class TerminalService {
     if (session.status !== "running") throw new TerminalUnknownError(sessionId);
     if (data.length > MAX_MESSAGE_BYTES) throw new TerminalAccessError("terminal: input chunk exceeds the message limit");
     session.lastActivityAt = this.now();
+    // The person was faster: nothing is put in front of what they type.
+    clearTimeout(session.typing);
+    session.typing = session.typed = undefined;
     session.handle.write(data);
   }
 

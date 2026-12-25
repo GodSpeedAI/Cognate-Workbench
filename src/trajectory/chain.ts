@@ -75,7 +75,9 @@ export function chainOf(t: Trajectory, kept: readonly KeptFrom[] = [], at = new 
     return { part: "work", state: "holds", words: `${several(steps.length, "step")} on record, each with how it ended.`, missing: [], from };
   })();
 
-  const seen = outcomes(t).filter((o) => things.get(o.id)?.kind === "requirement"), no = seen.filter((o) => o.verdict === "contradicted"), unseen = seen.filter((o) => o.verdict !== "met" && o.verdict !== "contradicted"), settled = t.things.find((x) => x.kind === "settlement");
+  // What the person asked for decides. What agents asked of each other on the way may have failed once and been put right.
+  const every = outcomes(t).filter((o) => things.get(o.id)?.kind === "requirement"), key = t.id.startsWith("assignment:") ? t.id.slice(11) : "", asked = key ? every.filter((o) => o.id.includes(key)) : every;
+  const seen = asked.length ? asked : every, no = seen.filter((o) => o.verdict === "contradicted"), unseen = seen.filter((o) => o.verdict !== "met" && o.verdict !== "contradicted"), settled = t.things.find((x) => x.kind === "settlement");
   const evidence = ((): Omit<ChainLink, "digest"> => {
     const from = [...new Set([...seen.flatMap((o) => o.by.map((x) => x.id)), ...(settled ? [settled.id] : [])])];
     if (no.length) return { part: "evidence", state: "broken", words: `${several(no.length, "thing")} that ${no.length === 1 ? "was" : "were"} asked for did not hold.`, missing: some(no.map((o) => `${o.expected}: ${o.observed}`)), from };

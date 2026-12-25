@@ -100,7 +100,7 @@
           "signature_required": false
         }
       ],
-      "description": "A command typed by hand named the files that hold the rules. Nobody compared the change first.",
+      "description": "A command typed by hand named the files that hold the rules. If it changed them, nobody compared the change first.",
       "evidence_ref": null
     }
   ],

@@ -37,7 +37,9 @@ The same packs hold for everyone who acts, as far as Workbench can see and stop 
 The shell reports typed commands itself (`src/terminal/commands.ts`), in bash 4.4 or newer and in zsh. Kept are the
 first line, the folder inside the workspace, the time and the exit code. What a command prints is never read or kept, and
 what looks like a secret is hidden. A command that starts with a space, or that `HISTIGNORE` names, is counted and not
-named. The person can pause recording, and the pause is on record. A person can say which objective, task or conversation
+named. In a contained workspace the person's shell opens outside the sandbox, in the home folder, with the way to the
+workspace typed and not entered: agents can write that folder's Git settings, which many prompts run by themselves. The
+person can pause recording, and the pause is on record. A person can say which objective, task or conversation
 a terminal is for; its commands then appear in that trajectory.
 
 ## The chain

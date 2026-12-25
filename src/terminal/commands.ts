@@ -10,6 +10,8 @@ const LONGEST = 64 * 1024;
 
 export type ShellReport =
   | { readonly kind: "ready" }
+  /** The first prompt is on the screen and the shell listens. */
+  | { readonly kind: "prompt" }
   /** `text` is absent when the person kept the command out of the shell's own history. */
   | { readonly kind: "start"; readonly text?: string; readonly cwd: string }
   | { readonly kind: "end"; readonly exitCode: number };
@@ -35,9 +37,11 @@ if [ "$BASH_VERSINFO" -gt 4 ] || { [ "$BASH_VERSINFO" -eq 4 ] && [ "${"$"}{BASH_
     printf '\033]7733;%s;S;%s;%s\a' "$__cg_n" "$t" "$(__cg_64 "$PWD")"
   }
   __cg_end() { local e=$?; printf '\033]7733;%s;E;%s\a' "$__cg_n" "$e"; __cg_h=$(HISTTIMEFORMAT= history 1); return $e; }
+  __cg_first() { unset -f __cg_first; PS1="$PS1\[\e]7733;$__cg_n;P\a\]"; }
   PS0="${"$"}{PS0}"'$(__cg_start)'
   PROMPT_COMMAND="__cg_end
-${"$"}{PROMPT_COMMAND}"
+${"$"}{PROMPT_COMMAND}
+declare -F __cg_first >/dev/null && __cg_first"
   printf '\033]7733;%s;R\a' "$__cg_n"
 fi
 `;
@@ -55,7 +59,8 @@ __cg_start() {
 __cg_end() { local e=$?; printf '\033]7733;%s;E;%s\a' "$__cg_n" "$e"; return $e }
 typeset -ga preexec_functions precmd_functions
 preexec_functions+=(__cg_start)
-precmd_functions=(__cg_end $precmd_functions)
+__cg_first() { precmd_functions=(${"$"}{precmd_functions:#__cg_first}); PS1="$PS1%{"$'\e'"]7733;$__cg_n;P"$'\a'"%}" }
+precmd_functions=(__cg_end $precmd_functions __cg_first)
 printf '\033]7733;%s;R\a' "$__cg_n"
 `;
 const ZSHENV = String.raw`
@@ -103,6 +108,7 @@ export class ReportReader {
       const [nonce, kind, a = "", b = ""] = s.slice(at + MARK.length, end).split(";");
       if (nonce === this.nonce) {
         if (kind === "R") out.push({ kind: "ready" });
+        else if (kind === "P") out.push({ kind: "prompt" });
         else if (kind === "S") out.push({ kind: "start", cwd: text64(b), ...(a === "-" ? {} : { text: text64(a) }) });
         else if (kind === "E") out.push({ kind: "end", exitCode: Number.parseInt(a, 10) || 0 });
       }

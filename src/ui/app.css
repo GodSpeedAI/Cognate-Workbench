@@ -5133,12 +5133,13 @@ body.is-col-resizing {
 .term-panel-title { font-family: var(--cg-font-display, inherit); font-weight: 500; }
 .term-panel-context { color: var(--cg-text-muted, var(--cg-text)); opacity: 0.75; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .term-panel-spring { flex: 1; }
+.term-panel .menu-select-list { width: min(340px, 80vw); }
 .term-record { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .term-record i { width: 7px; height: 7px; border-radius: 50%; border: 1.5px solid var(--cg-text-muted); box-sizing: border-box; }
 .term-record[aria-pressed="true"] i { border: 0; background: var(--cg-danger); }
 .term-noted { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0; padding: 6px 12px; border-bottom: 1px solid var(--cg-border); font-size: 12.5px; }
 .term-noted span { min-width: 0; overflow-wrap: anywhere; }
-.term-noted b { margin-right: 6px; font-family: var(--cg-mono, monospace); font-weight: 500; }
+.term-noted b { margin-right: 6px; font-family: var(--cg-font-mono, monospace); font-weight: 500; }
 .term-panel-error { margin: 0; padding: 8px 12px; color: var(--cg-danger); }
 .term-tabs {
   display: flex;
@@ -5195,6 +5196,8 @@ body.is-col-resizing {
 .term-tab-add:hover, .term-tab-btn:hover { background: color-mix(in srgb, var(--cg-text) 8%, transparent); }
 .term-hosts { flex: 1; min-height: 0; padding: 0 6px 6px; display: flex; }
 .term-host { flex: 1; min-height: 0; }
+/* The library paints it black, which shows below the last whole row. */
+.term-host .xterm .xterm-viewport { background-color: transparent !important; }
 .term-host .xterm, .term-host .xterm .xterm-viewport, .term-host .xterm .xterm-screen { height: 100%; }
 .term-empty {
   margin: auto;
@@ -5259,7 +5262,7 @@ body.is-col-resizing {
   background: color-mix(in srgb, var(--cg-surface) 92%, transparent);
   border-top: 1px solid var(--cg-border);
   padding: 6px 12px;
-  font-family: var(--cg-mono, monospace);
+  font-family: var(--cg-font-mono, monospace);
   font-size: 12px;
 }
 .browser-panel-footer {
@@ -5279,7 +5282,7 @@ body.is-col-resizing {
 .browser-annotate { border-top: 1px solid var(--cg-border); border-bottom: 1px solid var(--cg-border); padding: 6px 12px; display: flex; flex-direction: column; gap: 6px; }
 .browser-annotate-head { display: flex; align-items: center; gap: 8px; font-size: 12px; min-width: 0; }
 .browser-annotate-name { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.browser-annotate-tag { font-family: var(--cg-mono, monospace); opacity: 0.7; }
+.browser-annotate-tag { font-family: var(--cg-font-mono, monospace); opacity: 0.7; }
 .browser-annotate-note { width: 100%; box-sizing: border-box; resize: vertical; min-height: 40px; padding: 6px 8px; border: 1px solid var(--cg-border); border-radius: var(--cg-radius-sm, 6px); background: var(--cg-bg); color: var(--cg-text); font: inherit; font-size: 13px; }
 .browser-annotate-note:focus-visible { outline: 2px solid var(--cg-accent); outline-offset: -1px; }
 .browser-annotate-actions { display: flex; gap: 8px; }

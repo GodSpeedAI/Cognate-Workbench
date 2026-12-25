@@ -18,7 +18,7 @@ import { touchesRules } from "../src/capabilities/assurance.ts";
 import type { FactValue, Install, Pack } from "../src/assurance/types.ts";
 import type { ExpertState } from "../src/experts/types.ts";
 
-const SHIPPED = { "eu-ai-act@1.0.0": "a3c370c1b907", "governed-agents@1.0.0": "35b8e4614544", "iso-42001@1.0.0": "c6020986884d", "nist-ai-rmf@1.0.0": "914fbc1b8893" };
+const SHIPPED = { "eu-ai-act@1.0.0": "792f36771375", "governed-agents@1.0.0": "616378bf8340", "iso-42001@1.0.0": "c9fba5a07240", "nist-ai-rmf@1.0.0": "95fc9df94507" };
 const at = "2026-12-25T12:00:00.000Z", packs = await shippedPacks(), native = packs.find((p) => p.id === "governed-agents")!, copy = (p: Pack): any => JSON.parse(JSON.stringify(p));
 const put = (p: Pack, more: Partial<Install> = {}): Install => ({ id: `${p.id}-${more.scope?.kind ?? "organization"}`, packId: p.id, version: p.version, hash: hashOf(p), scope: { kind: "organization", ref: "*", name: "Everywhere" }, mode: "enforce", mandatory: false, off: [], profile: p.profiles[0]!.id, by: "p", at, ...more });
 const map = (...all: readonly Pack[]) => new Map(all.map((p) => [packKey(p), p]));
