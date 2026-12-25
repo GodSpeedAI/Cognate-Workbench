@@ -15,6 +15,7 @@ import { ComposerBar } from "./workbench/ComposerBar.tsx";
 import { AssignmentChip } from "./workbench/AssignmentChip.tsx";
 import { WorkbenchView, useBindableTasks } from "./workbench/Workbench.tsx";
 import { ExpertsTeamsPanel } from "./experts/ExpertsTeamsPanel.tsx";
+import { Observatory } from "./observatory/Observatory.tsx";
 import { captureSnapshot, resolveAttention, withReferent, type FocusRef } from "../workbench/focus.ts";
 import { renderMarkdown } from "./markdown.ts";
 import { AmbiguousStepCard } from "./AmbiguousStepCard.tsx";
@@ -3882,390 +3883,11 @@ function useSessionTrace(sessionId: string | undefined): TraceRow | undefined {
   }, [rows, sessionId]);
 }
 
-function toolDurationMs(tool: TraceTool): number | undefined {
-  if (!tool.completedAt) return undefined;
-  return Math.max(0, Date.parse(tool.completedAt) - Date.parse(tool.startedAt));
-}
 
-function requestDurationMs(request: TraceRequest, turn: TraceTurn): number | undefined {
-  // Approximate: the request ends when the next trace event after it was recorded (the turn's
-  // last event is the cheapest deterministic bound). Tool rows carry exact durations instead.
-  const after = [...turn.tools.map((t) => t.startedAt), ...turn.tools.map((t) => t.completedAt ?? "")].filter((t) => t.length > 0).map((t) => Date.parse(t)).sort((a, b) => a - b);
-  const start = Date.parse(request.startedAt);
-  const end = after.find((t) => t > start);
-  return end === undefined ? undefined : end - start;
-}
 
-/** Format a duration the way the reference's trajectory rows show it ("1,408 ms"). */
-function formatDurationMs(ms: number): string {
-  return `${ms.toLocaleString("en-US")} ms`;
-}
 
-/** Usage pass U7 (reference-behavior-matrix.md §SS13 checkpoint 24): the trajectory timeline —
- *  a horizontal duration bar per lane (Input / Model / Tools) above the table, positioned from
- *  the events' own timestamps. Input marks where each turn begins (the turn's first recorded
- *  event), Model spans each recorded `model.generate` invocation, Tools spans each tool call's
- *  start→end. Colors are the app's identity (cobalt user / violet model / amber tools), not the
- *  reference's palette. Returns undefined when the trace has no timestamped events yet. */
-function buildTrajectoryTimeline(trace: TraceRow | undefined): { readonly lanes: { readonly label: string; readonly cls: string; readonly segs: readonly { readonly left: number; readonly width: number }[] }[] } | undefined {
-  if (!trace || trace.turns.length === 0) return undefined;
-  const input: { start: number }[] = [];
-  const model: { start: number; end?: number }[] = [];
-  const tools: { start: number; end?: number }[] = [];
-  for (const turn of trace.turns) {
-    const starts = [...turn.requests.map((r) => Date.parse(r.startedAt)), ...turn.tools.map((t) => Date.parse(t.startedAt))].filter(Number.isFinite);
-    if (starts.length > 0) input.push({ start: Math.min(...starts) });
-    for (const request of turn.requests) {
-      const start = Date.parse(request.startedAt);
-      if (!Number.isFinite(start)) continue;
-      const duration = requestDurationMs(request, turn);
-      model.push({ start, end: duration !== undefined && duration > 0 ? start + duration : undefined });
-    }
-    for (const tool of turn.tools) {
-      const start = Date.parse(tool.startedAt);
-      if (!Number.isFinite(start)) continue;
-      const duration = toolDurationMs(tool);
-      tools.push({ start, end: duration !== undefined && duration > 0 ? start + duration : undefined });
-    }
-  }
-  const all = [...input.map((e) => e.start), ...model.flatMap((e) => [e.start, e.end ?? e.start]), ...tools.flatMap((e) => [e.start, e.end ?? e.start])];
-  if (all.length === 0) return undefined;
-  const min = Math.min(...all);
-  const max = Math.max(...all);
-  const span = Math.max(max - min, 1);
-  const place = (start: number, end?: number): { left: number; width: number } => {
-    const left = ((start - min) / span) * 100;
-    const width = end !== undefined ? Math.max(((end - start) / span) * 100, 0.6) : 1.2;
-    return { left: Math.min(left, 99.4), width: Math.min(width, 100 - Math.min(left, 99.4)) };
-  };
-  return {
-    lanes: [
-      { label: "Input", cls: "tl-input", segs: input.map((e) => place(e.start)) },
-      { label: "Model", cls: "tl-model", segs: model.map((e) => place(e.start, e.end)) },
-      { label: "Tools", cls: "tl-tools", segs: tools.map((e) => place(e.start, e.end)) },
-    ],
-  };
-}
 
-/** The Trajectory tab (SS13, checkpoints 24*): toolbar (Collapse turns / Search trajectory), a
- *  role-badged trace table (USER rows, ASSISTANT "Request #N" rows, TOOL `tool{args} -> result`
- *  rows), and the right-hand "Event details" panel (TOOL: Summary/Payload/Result/Schema/Timing;
- *  Request: Summary/Options/Timing). Structurally per the pinned reference; the timeline strip and
- *  the Calls toggle are approximated (docs/known-gaps.md). The SYSTEM row kind exists in the data model
- *  but this app sends no system prompt, so no SYSTEM rows appear — honest, not invented. */
-function TrajectoryView({
-  trace,
-  onSelect,
-}: {
-  readonly trace: TraceRow | undefined;
-  readonly onSelect: (detail: { readonly kind: "request" | "tool"; readonly turnIndex: number; readonly requestNumber?: number; readonly toolCallId?: string }) => void;
-}) {
-  const [collapseTurns, setCollapseTurns] = useState(false);
-  const [collapseCalls, setCollapseCalls] = useState(false);
-  const [actualDuration, setActualDuration] = useState(false);
-  const [query, setQuery] = useState("");
-  const q = query.trim().toLowerCase();
-  const turnMatches = (turn: TraceTurn) =>
-    q.length === 0 ||
-    turn.userText.toLowerCase().includes(q) ||
-    turn.requests.some((r) => (r.responseText ?? "").toLowerCase().includes(q) || (r.failure ?? "").toLowerCase().includes(q)) ||
-    turn.tools.some((t) => t.tool.toLowerCase().includes(q) || t.args.toLowerCase().includes(q) || (t.result ?? "").toLowerCase().includes(q) || (t.error ?? "").toLowerCase().includes(q));
-  const timeline = buildTrajectoryTimeline(trace);
-  return (
-    <div className="trajectory-view">
-      <div className="trajectory-toolbar" role="toolbar" aria-label="Trajectory toolbar">
-        <button type="button" aria-pressed={actualDuration} aria-label="Use actual duration" onClick={() => setActualDuration((v) => !v)}>
-          Duration
-        </button>
-        <button type="button" aria-pressed={collapseTurns} aria-label={collapseTurns ? "Expand turns" : "Collapse turns"} onClick={() => setCollapseTurns((v) => !v)}>
-          Turns
-        </button>
-        <button type="button" aria-pressed={collapseCalls} aria-label={collapseCalls ? "Expand calls" : "Collapse calls"} onClick={() => setCollapseCalls((v) => !v)}>
-          Calls
-        </button>
-        <input type="search" aria-label="Search trajectory" placeholder="Search" value={query} onChange={(e) => setQuery(e.currentTarget.value)} />
-      </div>
-      {timeline !== undefined && (
-        <div className="trajectory-timeline" role="region" aria-label="Trajectory timeline">
-          {timeline.lanes.map((lane) => (
-            <div key={lane.label} className="trajectory-timeline-row">
-              <span className="trajectory-timeline-label">{lane.label}</span>
-              <span className={`trajectory-timeline-track ${lane.cls}`}>
-                {lane.segs.map((seg, i) => (
-                  <span key={i} className="trajectory-timeline-seg" style={{ left: `${seg.left}%`, width: `${seg.width}%` }} />
-                ))}
-              </span>
-            </div>
-          ))}
-        </div>
-      )}
-      <div className="trajectory-table" role="table" aria-label="Execution trace">
-        {!trace || trace.turns.length === 0 ? (
-          <p className="empty-state small">No trace yet for this session.</p>
-        ) : (
-          trace.turns.filter(turnMatches).map((turn) =>
-            collapseTurns ? (
-              <div key={turn.index} role="row" className="trace-row trace-collapsed">
-                <span className="trace-role-badge">Turn {turn.index}</span>
-                <span className="trace-cell">
-                  Collapsed turn summary, {turn.requests.length + turn.tools.length} steps · {turn.tools.length} tool call{turn.tools.length === 1 ? "" : "s"}
-                </span>
-              </div>
-            ) : (
-              <div key={turn.index} role="rowgroup" className="trace-turn">
-                <div role="row" className="trace-row">
-                  <span className="trace-role-badge role-user">USER</span>
-                  <span className="trace-cell">{turn.userText}</span>
-                </div>
-                {turn.requests.map((request) => (
-                  <div key={`req-${request.requestNumber}`} role="row" className="trace-row">
-                    <span className="trace-role-badge">
-                      <button type="button" className="trace-request-btn" onClick={() => onSelect({ kind: "request", turnIndex: turn.index, requestNumber: request.requestNumber })}>
-                        Request #{request.requestNumber}
-                      </button>
-                      ASSISTANT
-                    </span>
-                    <span className="trace-cell">
-                      {request.responseText ? request.responseText : request.failure ? request.failure : "(tool call only)"}
-                      {actualDuration && turn !== undefined && requestDurationMs(request, turn) !== undefined && (
-                        <span className="trace-duration">{formatDurationMs(requestDurationMs(request, turn)!)}</span>
-                      )}
-                    </span>
-                  </div>
-                ))}
-                {collapseCalls ? (
-                  <div role="row" className="trace-row trace-collapsed">
-                    <span className="trace-role-badge role-tool">TOOL</span>
-                    <span className="trace-cell">Collapsed calls, {turn.tools.length} tool call{turn.tools.length === 1 ? "" : "s"}</span>
-                  </div>
-                ) : (
-                  turn.tools.map((tool) => {
-                    const duration = toolDurationMs(tool);
-                    return (
-                      <div key={tool.toolCallId} role="row" className="trace-row">
-                        <span className="trace-role-badge role-tool">TOOL</span>
-                        <button type="button" className="trace-cell trace-tool-btn" onClick={() => onSelect({ kind: "tool", turnIndex: turn.index, toolCallId: tool.toolCallId })}>
-                          <code>
-                            {tool.tool}
-                            {tool.args}
-                          </code>
-                          <span className="trace-tool-result">→ {tool.status === "failed" ? tool.error : tool.status === "running" ? "(running…)" : (tool.result ?? "(no output)")}</span>
-                          {actualDuration && duration !== undefined && <span className="trace-duration">{formatDurationMs(duration)}</span>}
-                        </button>
-                      </div>
-                    );
-                  })
-                )}
-              </div>
-            ),
-          )
-        )}
-      </div>
-    </div>
-  );
-}
 
-/** The "Event details" panel for a selected trace row (SS13): TOOL rows get
- *  Summary/Payload/Result/Schema/Timing; ASSISTANT requests get Summary/Options/Timing. Payload and
- *  Schema render this app's own recorded data / TOOL_DEFS — nothing is copied from the reference. */
-function TraceDetailsPanel({
-  trace,
-  detail,
-  onClose,
-}: {
-  readonly trace: TraceRow | undefined;
-  readonly detail: { readonly kind: "request" | "tool"; readonly turnIndex: number; readonly requestNumber?: number; readonly toolCallId?: string };
-  readonly onClose: () => void;
-}) {
-  const turn = trace?.turns.find((t) => t.index === detail.turnIndex);
-  const request = detail.requestNumber !== undefined ? turn?.requests.find((r) => r.requestNumber === detail.requestNumber) : undefined;
-  const tool = detail.toolCallId !== undefined ? turn?.tools.find((t) => t.toolCallId === detail.toolCallId) : undefined;
-  // Usage pass U7: the RealityTrace enrichment reflects the plugin's durable state — when the
-  // plugin is off, receipts stay queued and the panel says so instead of implying delivery.
-  const realitytrace = useRealityTracePlugin();
-  const client = useCognate();
-  const [tab, setTab] = useState<"summary" | "payload" | "result" | "schema" | "options" | "timing" | "ledger">(request ? "summary" : "summary");
-  // Usage pass U6 (RealityTrace, Option A): the receipt layer for this row's events — queried on
-  // mount via `observation.status`; the drill-down reads the SXR record's correlation payload.
-  const [ledger, setLedger] = useState<readonly { readonly eventId: string; readonly state?: string; readonly observationId?: string; readonly targetRef?: string | null; readonly attempts?: number }[] | undefined>(undefined);
-  const [sxrRecord, setSxrRecord] = useState<string | undefined>(undefined);
-  const eventIds = useMemo(() => [request?.eventId, tool?.eventId].filter((id): id is string => Boolean(id)), [request?.eventId, tool?.eventId]);
-  useEffect(() => {
-    setLedger(undefined);
-    setSxrRecord(undefined);
-    if (eventIds.length === 0) return;
-    let cancelled = false;
-    void (async () => {
-      try {
-        const res = (await client.invoke("observation.status", { eventIds } as never)) as unknown as {
-          readonly statuses: readonly { readonly eventId: string; readonly state?: string; readonly observationId?: string; readonly targetRef?: string | null; readonly attempts?: number }[];
-        };
-        if (!cancelled) setLedger(res.statuses);
-      } catch {
-        if (!cancelled) setLedger([]);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [client, eventIds]);
-  const toolStep = tool && turn ? turn.tools.findIndex((t) => t.toolCallId === tool.toolCallId) + 1 : undefined;
-  const heading = request ? `Request #${request.requestNumber} Turn ${turn?.index}` : tool ? `TOOL Turn ${turn?.index} · Step ${toolStep}` : "";
-  const tabs = request
-    ? (["summary", "options", "timing", "ledger"] as const)
-    : (["summary", "payload", "result", "schema", "timing", "ledger"] as const);
-  return (
-    <div className="inspector-pane trace-details" role="group" aria-label="Event details">
-      <div className="right-panel-tabs" role="tablist">
-        <span className="trace-details-heading">{heading}</span>
-        <div className="trace-details-tabs">
-          {tabs.map((t) => (
-            <button key={t} type="button" role="tab" aria-selected={tab === t} onClick={() => setTab(t)}>
-              {t === "summary" ? "Summary" : t === "payload" ? "Payload" : t === "result" ? "Result" : t === "schema" ? "Schema" : t === "options" ? "Options" : t === "timing" ? "Timing" : "RealityTrace"}
-            </button>
-          ))}
-        </div>
-        <CloseButton label="details" onClick={onClose} />
-      </div>
-      <div className="right-panel-body">
-        {request && tab === "summary" && (
-          <dl className="trace-kv">
-            <dt>Status</dt>
-            <dd>{request.status === "completed" ? "Completed" : "Failed"}</dd>
-            <dt>Tool calls</dt>
-            <dd>{String(request.responseToolCalls?.length ?? 0)}</dd>
-            {request.responseText !== undefined && (
-              <>
-                <dt>Result</dt>
-                <dd>{request.responseText}</dd>
-              </>
-            )}
-            {request.failure !== undefined && (
-              <>
-                <dt>Failure</dt>
-                <dd>{request.failure}</dd>
-              </>
-            )}
-          </dl>
-        )}
-        {request && tab === "options" && (
-          <dl className="trace-kv">
-            <dt>Tools offered</dt>
-            <dd>{request.toolNames.join(", ") || "(none)"}</dd>
-            <dt>Messages</dt>
-            <dd>{request.messages.length}</dd>
-          </dl>
-        )}
-        {tool && tab === "summary" && (
-          <dl className="trace-kv">
-            <dt>Hierarchy</dt>
-            <dd>
-              <button type="button" onClick={() => undefined}>
-                Assistant Message
-              </button>
-            </dd>
-            <dt>Status</dt>
-            <dd>{tool.status === "success" ? "Completed" : tool.status === "failed" ? "Failed" : "Running"}</dd>
-          </dl>
-        )}
-        {tool && tab === "payload" && <pre className="trace-json">{tool.args}</pre>}
-        {tool && tab === "result" && <pre className="trace-json">{tool.status === "failed" ? (tool.error ?? "") : (tool.result ?? "(no output)")}</pre>}
-        {tool && tab === "schema" && (
-          <>
-            <h4>{tool.tool}</h4>
-            <p className="settings-description">{TOOL_DEFS.find((t) => t.name === tool.tool)?.description ?? "No schema recorded for this tool."}</p>
-            <pre className="trace-json">{JSON.stringify(TOOL_DEFS.find((t) => t.name === tool.tool)?.inputSchema ?? {}, null, 2)}</pre>
-          </>
-        )}
-        {tab === "timing" && (
-          <dl className="trace-kv">
-            <dt>Started</dt>
-            <dd>{(request ?? tool)?.startedAt}</dd>
-            <dt>Duration</dt>
-            <dd>
-              {tool
-                ? toolDurationMs(tool) !== undefined
-                  ? `${toolDurationMs(tool)} ms`
-                  : "(running)"
-                : request
-                  ? turn && requestDurationMs(request, turn) !== undefined
-                    ? `${requestDurationMs(request, turn)} ms`
-                    : "(n/a)"
-                  : ""}
-            </dd>
-            <dt>Timing source</dt>
-            <dd>Session timestamps</dd>
-          </dl>
-        )}
-        {tab === "ledger" && (
-          <div className="trace-ledger">
-            <p className="settings-description">
-              RealityTrace receipts for this row's events — the trace itself stays event-sourced; this is the evidence layer.
-            </p>
-            {!realitytrace.enabled && (
-              <p className="settings-description plugin-off-banner">
-                RealityTrace observations are disabled — enable the RealityTrace plugin in the sidebar Plugins panel. Events stay queued and deliver when enabled.
-              </p>
-            )}
-            {ledger === undefined ? (
-              <p className="settings-description">Checking receipts…</p>
-            ) : ledger.length === 0 ? (
-              <p className="settings-description">No observation receipts recorded for this row's events.</p>
-            ) : (
-              ledger.map((entry) => (
-                <dl key={entry.eventId} className="trace-kv">
-                  <dt>Event</dt>
-                  <dd>
-                    <code>{entry.eventId}</code>
-                  </dd>
-                  <dt>Status</dt>
-                  <dd>{entry.state ?? "queued"}</dd>
-                  {entry.observationId !== undefined && (
-                    <>
-                      <dt>Observation</dt>
-                      <dd>
-                        <code>{entry.observationId}</code>
-                      </dd>
-                    </>
-                  )}
-                  {entry.targetRef ? (
-                    <>
-                      <dt>Ledger position</dt>
-                      <dd>
-                        <code>{entry.targetRef}</code>{" "}
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void client
-                              .invoke("observation.record", { targetRef: entry.targetRef } as never)
-                              .then((res: unknown) => {
-                                const correlation = (res as { readonly correlation?: unknown }).correlation;
-                                setSxrRecord(correlation === null || correlation === undefined ? "no record at this position" : JSON.stringify(correlation, null, 2));
-                              })
-                              .catch((e) => setSxrRecord(`read failed: ${e instanceof Error ? e.message : String(e)}`))
-                          }
-                        >
-                          View SXR record
-                        </button>
-                      </dd>
-                    </>
-                  ) : null}
-                  {entry.attempts !== undefined && (
-                    <>
-                      <dt>Attempts</dt>
-                      <dd>{entry.attempts}</dd>
-                    </>
-                  )}
-                </dl>
-              ))
-            )}
-            {sxrRecord !== undefined && <pre className="trace-json">{sxrRecord}</pre>}
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
 
 /** "Into the Unknown" hero landing (critic round-2 batch A P0, checkpoints 04/05): a workspace is
  *  selected but the active session has no messages yet — reference/observations/aria/
@@ -4670,7 +4292,10 @@ function AppShell() {
   // Usage pass U5 (§13): the session header's Chat/Trajectory tab strip (gated on the Coding Tools
   // setting) and the Event-details panel's selected row.
   const [sessionTab, setSessionTab] = useState<"chat" | "trajectory">("chat");
-  const [traceDetail, setTraceDetail] = useState<{ readonly kind: "request" | "tool"; readonly turnIndex: number; readonly requestNumber?: number; readonly toolCallId?: string } | undefined>(undefined);
+  /** Whose trajectory is open. `null` is the list of all of them. */
+  const [observed, setObserved] = useState<string | null>(null);
+  const expertRows = useProjection("experts");
+  const assignmentConversation = (id: string): string | undefined => (expertRows?.find((r) => r.key === "current" || r.key.endsWith("/current"))?.value as { assignments?: Record<string, { conversationId: string }> } | undefined)?.assignments?.[id]?.conversationId;
   // #220: Why? pinned-evidence chip (pending until the folded lookup record promotes it — the
   // steer pattern, never optimistic), its immediate authority alert, and the inspector detail key.
   const [pinnedEvidence, setPinnedEvidence] = useState<PinnedEvidenceChip | undefined>(undefined);
@@ -4812,7 +4437,6 @@ function AppShell() {
         ...(record.observationId ? { observationId: record.observationId } : {}),
         ...(record.operationId ? { operationId: record.operationId } : {}),
       });
-      setTraceDetail(undefined);
       inspector.openInspector("details");
     },
     [inspector],
@@ -5042,7 +4666,6 @@ function AppShell() {
       setWhyAlert(undefined);
       setWhyDetail(undefined);
       setOpenReview(undefined);
-      setTraceDetail(undefined);
       setSessionTab("chat");
       // J-SESSION-draft: reopening (a click, a reload, a restart) puts the person straight back in
       // the conversation — the composer is focused and ready when prerequisites are satisfied.
@@ -5150,6 +4773,19 @@ function AppShell() {
     return () => window.removeEventListener("hashchange", apply);
   }, [sessions, openSession]);
 
+  // `#trajectories/<id>` opens that piece of work, from Horizon or from a saved link.
+  useEffect(() => {
+    const apply = () => {
+      const id = /^#trajectories\/(.+)$/.exec(window.location.hash)?.[1];
+      if (!id) return;
+      try { setObserved(decodeURIComponent(id)); } catch { return; }
+      setView("trajectory");
+    };
+    apply();
+    window.addEventListener("hashchange", apply);
+    return () => window.removeEventListener("hashchange", apply);
+  }, []);
+
   const [handoffConversation, setHandoffConversation] = useState<string>();
   const openHandoffConversation = (conversationId: string) => {
     setPluginsPanelOpen(false);
@@ -5231,7 +4867,6 @@ function AppShell() {
       setWhyAlert(undefined);
       setWhyDetail(undefined);
       setOpenReview(undefined);
-      setTraceDetail(undefined);
       setSessionTab("chat");
       setFocusSelection(undefined);
       setComposerFocusToken((token) => token + 1);
@@ -5954,7 +5589,7 @@ function AppShell() {
       ? "plugins"
       : workbenchOpen && currentWorkspaceId
         ? "workbench"
-        : sessionTab === "trajectory" && inSession && !expertsPanelOpen
+        : sessionTab === "trajectory"
           ? "trajectory"
           : "conversation";
   const [compose, composing] = useState(false)
@@ -6045,10 +5680,12 @@ function AppShell() {
       setExpertsPanelOpen(view === "experts");
       setWorkbenchOpen(view === "workbench");
       if (view === "conversation" || view === "compose") setSessionTab("chat");
-      if (view === "trajectory") setSessionTab("trajectory");
+      if (view === "trajectory") { setSessionTab("trajectory"); setObserved((had) => (inSession && activeSessionId ? `session:${activeSessionId}` : had)); }
     },
-    [pluginsPanelOpen, closePluginsPanel],
+    [pluginsPanelOpen, closePluginsPanel, inSession, activeSessionId],
   );
+  /** Opens the trajectory of anything that has one, from wherever it is shown. */
+  const observe = useCallback((id: string) => { setView("trajectory"); setObserved(id); }, [setView]);
   const viewLabel: Record<CenterView, string> = { conversation: "", compose: "", trajectory: "Trajectory", workbench: "Workbench", experts: "Experts & Teams", plugins: "Plugins" };
   const crumbs: string[] = [];
   const boundHarnessId = activeSessionId ? harnessBindings.get(activeSessionId)?.harnessId : null;
@@ -6190,18 +5827,8 @@ function AppShell() {
         criterion: scopedWhyDetail.criterionId ?? whyDetailRecord?.criterionId,
       })
     : undefined;
-  const selectTrace = useCallback(
-    (detail: typeof traceDetail) => {
-      setOpenChildToolCallId(undefined);
-      setWhyDetail(undefined);
-      setTraceDetail(detail);
-      if (detail) openInspector("details");
-    },
-    [openInspector],
-  );
   const openSubagent = useCallback(
     (toolCallId: string) => {
-      setTraceDetail(undefined);
       setWhyDetail(undefined);
       setOpenChildToolCallId(toolCallId);
       openInspector("details");
@@ -6856,7 +6483,7 @@ function AppShell() {
           views={[
             { id: "conversation", label: "Conversation" },
             { id: "compose", label: "Canvas", short: "Canvas", disabled: !currentWorkspaceId },
-            { id: "trajectory", label: "Trajectory", hidden: !settings.codingTools, disabled: !inSession },
+            { id: "trajectory", label: "Trajectory" },
             { id: "workbench", label: "Workbench", disabled: !currentWorkspaceId },
             { id: "experts", label: "Experts & Teams", short: "Experts", ariaLabel: "Experts and Teams" },
           ]}
@@ -6916,7 +6543,7 @@ function AppShell() {
         {handoffMissing && <p className="handoff-origin" role="alert">{handoffMissing}</p>}
         {currentView==="conversation" && <SessionHandoffOrigin sessionId={activeSessionId} />}
         {expertsPanelOpen ? (
-          <ExpertsTeamsPanel workspaceId={currentWorkspaceId} openConversationId={handoffConversation} onConversationOpened={() => setHandoffConversation(undefined)} onOpenSettings={() => openSettings("models")} />
+          <ExpertsTeamsPanel workspaceId={currentWorkspaceId} openConversationId={handoffConversation} onConversationOpened={() => setHandoffConversation(undefined)} onObserve={observe} onOpenSettings={() => openSettings("models")} />
         ) : pluginsPanelOpen ? (
           <PluginsPanel
             detailId={detailPluginId}
@@ -6943,6 +6570,16 @@ function AppShell() {
             }}
             onFocus={setFocusSelection}
             onClose={() => setWorkbenchOpen(false)}
+          />
+        ) : currentView === "trajectory" ? (
+          <Observatory
+            id={observed ?? undefined}
+            onPick={(id) => setObserved(id ?? null)}
+            openFile={(path, workspaceId) => { const at = workspaceId ?? currentWorkspaceId; if (at) { setFocusSelection({ kind: "file", id: path, label: path, workspaceId: at }); inspector.openInspector("files"); requestFile({ workspaceId: at, path }); } }}
+            openSession={(sessionId) => { setView("conversation"); void openSession(sessionId).catch(() => {}); }}
+            openAssignment={(assignmentId) => { setHandoffConversation(assignmentConversation(assignmentId)); setView("experts"); }}
+            openTask={() => setView("workbench")}
+            fork={(sessionId, beforeRunId, words) => { const at = sessions.find((s) => s.id === sessionId)?.workspaceId; if (at) { setView("conversation"); void forkSession({ sessionId, beforeRunId }, at, words); } }}
           />
         ) : !currentWorkspaceId && !workspacesKnown ? (
           // Until the list is here, nobody can say that there is no workspace.
@@ -6992,9 +6629,7 @@ function AppShell() {
           </>
         ) : (
           <>
-            {sessionTab === "trajectory" ? (
-              <TrajectoryView trace={trace} onSelect={selectTrace} />
-            ) : (
+            {(
             <MessagesPane sessionId={activeSessionId} sent={transcript.reduce((n, m) => n + (m.role === "user" ? 1 : 0), 0)} fontSize={settings.fontSize}>
               {unknownHistory?.failed !== undefined && (
                 <p className="wb-error" role="alert">
@@ -7160,12 +6795,10 @@ function AppShell() {
       <InspectorTab id="details" label="Details" icon={<ListViewIcon />} order={30}>
         {scopedWhyDetail ? (
           <WhyDetailPanel detail={scopedWhyDetail} record={whyDetailRecord} fact={whyDetailFact} onClose={() => setWhyDetail(undefined)} />
-        ) : traceDetail ? (
-          <TraceDetailsPanel trace={trace} detail={traceDetail} onClose={() => setTraceDetail(undefined)} />
         ) : openChildRow ? (
           <RightPanel row={openChildRow} onClose={() => setOpenChildToolCallId(undefined)} />
         ) : (
-          <InspectorEmpty title="Nothing selected" hint="Select a step in the Trajectory view or open a subagent to see its details here." />
+          <InspectorEmpty title="Nothing selected" hint="Open a subagent to see its details here." />
         )}
       </InspectorTab>
       <InspectorExtraTabs

@@ -215,6 +215,12 @@ export const WORKBENCH_EVENTS = [
   "workbench.protection.blocked",
   "workbench.task.activity",
   "workbench.feedback.recorded",
+  // A Gauntlet run Workbench started, so that it can be opened as a trajectory.
+  "case.escalation.accepted",
+  "case.escalation.launched",
+  "case.escalation.recorded",
+  "workbench.trajectory.corrected",
+  "workbench.candidate.kept",
   // Governed settlement (readiness P03): the operator's declared proof, RealityTrace's evidence, SEA-Forge's settlement.
   "workbench.proof.declared",
   "workbench.settlement.evidence",

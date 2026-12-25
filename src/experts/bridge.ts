@@ -1,11 +1,12 @@
 // Compatible completion bridge for Cognate: its run_completion condition is stored but
 // not automatically resolved. Follow committed events, repair on boot, and resolve native waits.
 // Cognate's own durable run outbox remains the executor. This is not a second work scheduler.
+import { progress } from "./arrangement.ts";
 import { ServiceError, type RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { stopAssignmentRun } from "./stopRun.ts";
 import { RLM_AGENT_ID } from "@godspeedai/cognate-runtime-api";
 import { EXPERT_AGENT, EXPERTS_THREAD, isUnfinished, type Assignment, type ExpertState, type Handoff, type RlmChildOutcome } from "./types.ts";
-import { ExpertsService } from "./service.ts";
+import { stepsGiven, ExpertsService } from "./service.ts";
 
 /** Whether a failure is about the Assignment's own record. A service that refused or did not answer (the authority among
  *  them) says nothing about it, and the next pass tries again. */
@@ -140,6 +141,11 @@ export class ExpertCompletionBridge {
         }
         if(result?.receipt && !finalHandoff.artifacts.includes(result.receipt))finalHandoff.artifacts.push(result.receipt);
         if(run.status!=="completed"){finalHandoff.disposition="failed";finalHandoff.failures.push(run.error ?? run.status);}
+        if(current.arrangement && run.status==="completed"){
+          // An objective whose arrangement was left unfinished is not done, whatever its last answer says.
+          const now=progress(current.arrangement.plan,stepsGiven(s,current));
+          if(now.standing!=="done")finalHandoff.uncertainties.push(`This Team's arrangement was not finished: ${now.stuck ?? `not done yet: ${now.open.map(o=>s.experts[o.expertId]?.name ?? o.expertId).join(", ")}`}`);
+        }
         current.handoff=finalHandoff;current.status=run.status==="completed" ? "reconciliation-required":run.status==="cancelled" ? "cancelled":"failed";
         const c=s.conversations[current.conversationId]!;const id=`return:${a.id}:${a.attempt}`;
         s.messages[id]={id,conversationId:c.id,assignmentId:a.id,sender:{kind:"expert",id:a.expertId},recipientId:a.parentId ? s.assignments[a.parentId]!.expertId:"human",text:finalHandoff.output,correlationId:run.correlationId,causationId:terminalEventId,delivery:"delivered",replyTo:a.parentId};

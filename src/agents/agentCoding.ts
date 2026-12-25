@@ -298,7 +298,7 @@ export const UI_TOOL_DEFS: ToolDefinition[] = [
 export const TOOL_DEFS: ToolDefinition[] = [
   {
     name: "read",
-    description: "Read a file from the workspace. A long file is cut with a note; use offset (first line, from 1) and limit to read the rest.",
+    description: "Read a file from the workspace, or see what a folder holds. A long file is cut with a note; use offset (first line, from 1) and limit to read the rest.",
     inputSchema: { type: "object", properties: { file_path: { type: "string" }, offset: { type: "integer" }, limit: { type: "integer" } }, required: ["file_path"] },
   },
   {
@@ -421,7 +421,7 @@ export const EXPERT_TOOL_DEFS: ToolDefinition[] = [
   {
     name: "expert_return",
     description: "Return a typed result, abstention or decline for the current durable Assignment.",
-    inputSchema: { type: "object", properties: { disposition: { type: "string", enum: ["result", "abstained", "declined"] }, output: { type: "string" }, artifacts: { type: "array", items: { type: "string" } }, evidence: { type: "array", items: { type: "string" } }, uncertainties: { type: "array", items: { type: "string" } }, failures: { type: "array", items: { type: "string" } }, followUp: { type: "array", items: { type: "string" } } }, required: ["disposition", "output"], additionalProperties: false },
+    inputSchema: { type: "object", properties: { disposition: { type: "string", enum: ["result", "abstained", "declined"] }, output: { type: "string" }, artifacts: { type: "array", items: { type: "string" } }, verdict: { type: "string", enum: ["holds", "fails"], description: "Only when you were asked to check work: whether it holds." }, evidence: { type: "array", items: { type: "string" } }, uncertainties: { type: "array", items: { type: "string" } }, failures: { type: "array", items: { type: "string" } }, followUp: { type: "array", items: { type: "string" } } }, required: ["disposition", "output"], additionalProperties: false },
   },
 ];
 
@@ -822,6 +822,8 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
     // Each deterministic model-decision boundary has one recorded invocation; replay of a crash
     // after the registry CAS returns that boundary's exact receipt and ordered message batch.
     // Message text is untrusted context only: this does not alter the Assignment's tools or mode.
+    /** The steps of the Team's arrangement that are open, in words, as of the last look. */
+    let due: string | undefined, reminded = 0;
     const consumeExpertInbox = async (boundary: string, terminal = false): Promise<boolean> => {
       if (!expertExecution?.teamId || expertExecution.liveInbox !== true) return false;
       const result = await ctx.invoke("team.inbox.consume", {
@@ -829,7 +831,8 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
         boundary,
         terminal,
         requestId: `inbox:${expertExecution.assignmentId}:${boundary}`,
-      } as unknown as Json) as unknown as { readonly messages?: readonly { readonly id: string; readonly sender: { readonly id: string }; readonly text: string; readonly sequence?: number }[] };
+      } as unknown as Json) as unknown as { readonly due?: string; readonly messages?: readonly { readonly id: string; readonly sender: { readonly id: string }; readonly text: string; readonly sequence?: number }[] };
+      due = result.due;
       const batch = result.messages ?? [];
       if (!batch.length) return false;
       messages.push({
@@ -910,6 +913,12 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
         // With no step left to answer it, it is not taken: it goes back to the person when the run ends.
         if (step + 1 < maxSteps && await drainSteering()) continue;
         if (inboxArrived) continue;
+        // An answer while a step is open would leave the work undone. Twice is enough: after that the record says it.
+        if (due && reminded < 2 && step + 1 < maxSteps) {
+          reminded++;
+          messages.push({ role: "user", content: `The work is not finished, so this is not an answer yet. Open now: ${due}. Give it out with team_delegate.` });
+          continue;
+        }
         messages.pop();
         // J-TASK-expert-provenance: an Expert Assignment's completion is its own settlement path
         // (handoff + human review) — it must not flip the served task's §24 "finished" flag.
@@ -927,6 +936,7 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
         if (verdict === "stop" || (verdict === "warn" && looping === "ok")) looping = verdict;
       };
       const followUps: ContextMessage[] = [];
+      const begun = new Map<string, { readonly out?: unknown; readonly error?: unknown }>();
       for (const call of response.toolCalls) {
         const effectToolCallId = `expert:${step}:${toolCallPosition++}`;
         const args = toolArguments(call, { root: effectiveRoot, executionWorldId: workspace.executionWorldId });
@@ -949,14 +959,14 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
           const unknownTool = `Error: unknown tool "${call.name}"`;
           await ctx.emit("tool.call.failed", { sessionId, toolCallId: call.id, tool: call.name, error: unknownTool });
           messages.push({ role: "tool", content: unknownTool, toolCallId: call.id });
-          if (!expertExecution) watchForLoop(call.name, args, unknownTool);
+          watchForLoop(call.name, args, unknownTool);
           continue;
         }
         const incomplete = missingInput(call.name, turnTools.find((t) => t.name === call.name)?.inputSchema, args);
         if (incomplete) {
           await ctx.emit("tool.call.failed", { sessionId, toolCallId: call.id, tool: call.name, error: incomplete });
           messages.push({ role: "tool", content: `Error: ${incomplete}`, toolCallId: call.id });
-          if (!expertExecution) watchForLoop(call.name, args, `Error: ${incomplete}`);
+          watchForLoop(call.name, args, `Error: ${incomplete}`);
           continue;
         }
         if (!expertExecution && !allowedUnder(await access.now(), call.name)) {
@@ -1117,7 +1127,17 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
             requestId: effectToolCallId,
           };
           try {
-            const out = await ctx.invoke(capability, capabilityInput as unknown as Json) as unknown as Record<string, unknown>;
+            if (call.name === "team_delegate" && !begun.has(call.id)) {
+              // Work given out in one answer goes out together: every step is admitted before the first is waited for.
+              for (const [n, other] of response.toolCalls.slice(response.toolCalls.indexOf(call)).entries()) {
+                if (other.name !== "team_delegate" || begun.has(other.id)) continue;
+                const input = other === call ? capabilityInput : { ...toolArguments(other, { root: effectiveRoot, executionWorldId: workspace.executionWorldId }), assignmentId: expertExecution.assignmentId, requestId: `expert:${step}:${toolCallPosition - 1 + n}` };
+                begun.set(other.id, await ctx.invoke(capability, input as unknown as Json).then((out) => ({ out }), (error: unknown) => ({ error })) as never);
+              }
+            }
+            const given = begun.get(call.id);
+            if (given?.error) throw given.error;
+            const out = (given?.out ?? await ctx.invoke(capability, capabilityInput as unknown as Json)) as unknown as Record<string, unknown>;
             if (call.name === "team_delegate") {
               const assignmentId = out?.assignmentId;
               if (typeof assignmentId !== "string" || assignmentId.length === 0) {
@@ -1186,7 +1206,7 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
           resultText = await runTool(call, effectToolCallId);
         }
         messages.push({ role: "tool", content: resultText, toolCallId: call.id });
-        if (!expertExecution) watchForLoop(call.name, args, resultText);
+        watchForLoop(call.name, args, resultText);
         const touched = ["read", "edit", "grep", "glob"].includes(call.name) ? args.file_path ?? args.path : undefined;
         if (host && typeof touched === "string" && !resultText.startsWith("Error:")) {
           const found = await recorded(`nested-instructions:${toolCallPosition}`, () => host.nested({ root: effectiveRoot, executionWorldId: workspace.executionWorldId }, touched, [...loadedInstructions]));
@@ -1208,6 +1228,12 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
       // Added after every result of this step, so no call is separated from its result.
       messages.push(...followUps);
       const loop = looping as "ok" | "warn" | "stop"; // set by the calls above
+      if (loop === "stop" && expertExecution) {
+        // Nobody is reading along, so it ends here and says why, and the work can be given out again in other words.
+        const text = "Stopped: the same call was made again and again and did not get further. The work is not done.";
+        await ctx.emit("message.completed", { sessionId, workspaceId, text });
+        return { text };
+      }
       if (loop === "stop") return pause("repeated-call");
       if (loop === "warn") messages.push({ role: "user", content: LOOP_WARNING });
       if (step + 1 >= maxSteps) await consumeExpertInbox(`terminal-after-tools:${step}`, true);

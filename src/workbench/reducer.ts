@@ -251,6 +251,21 @@ export function reduceWorkbench(eventType: string, payload: unknown, recordedAt:
       const ids = new Set((p.ids as readonly string[]) ?? []);
       return [{ key, value: j({ nextTurn: prev.nextTurn.filter((m) => !ids.has(m.id)), nextStep: prev.nextStep.filter((m) => !ids.has(m.id)) }) }];
     }
+    // A Gauntlet run Workbench started, so that it can be found as a trajectory. What it found stays its own.
+    case "case.escalation.accepted": case "case.escalation.launched": case "case.escalation.recorded": {
+      const id = String(p.reservationId ?? ""), key = `gauntlet-run/${id}`, had = (get(key) ?? {}) as Record<string, unknown>;
+      if (!id) return [];
+      const keep = Object.fromEntries(["caseId", "workspacePath", "assignmentId", "runId", "gauntletRunId", "intent", "clampTokens", "tokensSpent", "costUsd", "outcome", "cause"].flatMap((k) => (p[k] === undefined || p[k] === null ? [] : [[k, p[k]]])));
+      return [{ key, value: j({ id, ...had, ...keep, ...(eventType === "case.escalation.accepted" ? { at: recordedAt } : eventType === "case.escalation.recorded" ? { end: recordedAt } : {}) }) }];
+    }
+    case "workbench.trajectory.corrected": {
+      const c = p.correction as { trajectoryId: string; linkId: string };
+      return [{ key: `trajectory-correction/${c.trajectoryId}/${c.linkId}`, value: j(c) }];
+    }
+    case "workbench.candidate.kept": {
+      const c = p.candidate as { id: string };
+      return [{ key: `candidate/${c.id}`, value: j(c) }];
+    }
     case "workbench.feedback.recorded": {
       const rec: FeedbackRecord = { id: String(p.id), feedback: p.feedback as FeedbackRecord["feedback"], ...(typeof p.taskId === "string" ? { taskId: p.taskId } : {}) };
       return [{ key: `feedback/${rec.id}`, value: j(rec) }];

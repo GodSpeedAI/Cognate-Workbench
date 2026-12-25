@@ -30,9 +30,11 @@ import { devTokenAuthenticator, seaAssignmentAdmission, ENV_SEA_ASSIGNMENT_ACTOR
 import { registerRuntimeService } from "@godspeedai/cognate-protocol-connect";
 import { createConnectRouter } from "@connectrpc/connect";
 import { createFetchHandler } from "@connectrpc/connect/protocol";
-import { cobaltCss, compositionCss, explorerCss, stylesheetPaths } from "@godspeedai/cognate-ui-astryx/styles";
+import { cobaltCss, compositionCss, explorerCss, trajectoryCss, stylesheetPaths } from "@godspeedai/cognate-ui-astryx/styles";
 
-import { bindRuntimeExecution, bindScheduleCapabilities, SCHEDULE_CAPABILITY_ANCHORS, bindCognitiveCapabilities, bindExpertCapabilities, EXPERT_CAPABILITY_ANCHORS, bindRlmCapabilities, RLM_CAPABILITY_ANCHORS, bindAmbiguousCapabilities, AMBIGUOUS_CAPABILITY_ANCHORS, bindGovernanceCapabilities, GOVERNANCE_CAPABILITY_ANCHORS, bindSettlementCapabilities, SETTLEMENT_CAPABILITY_ANCHORS, bindExecutionWorlds, bindWorkbench, bindTranche5, bindTranche7, bindTranche9, bindTranche10, bindSessionPin, bindTranche11, bindUsage2, bindUsage3, bindT8Identity, bindRedJourneys, bindCheckoutCapabilities, bindHarnessCapabilities, bindSurfaceCapabilities, SURFACES_CAPABILITY_ANCHORS, bindProviderCapabilities, bindConformanceGaps, loadDomain, bindCapabilityRuntime, bindCaseAssignment, bindWorkspaceGitCapabilities } from "../domain/index.ts";
+import { bindRuntimeExecution, bindScheduleCapabilities, SCHEDULE_CAPABILITY_ANCHORS, bindCognitiveCapabilities, bindExpertCapabilities, EXPERT_CAPABILITY_ANCHORS, bindRlmCapabilities, RLM_CAPABILITY_ANCHORS, bindAmbiguousCapabilities, AMBIGUOUS_CAPABILITY_ANCHORS, bindGovernanceCapabilities, GOVERNANCE_CAPABILITY_ANCHORS, bindSettlementCapabilities, SETTLEMENT_CAPABILITY_ANCHORS, bindExecutionWorlds, bindWorkbench, bindTranche5, bindTranche7, bindTranche9, bindTranche10, bindSessionPin, bindTranche11, bindUsage2, bindUsage3, bindT8Identity, bindRedJourneys, bindCheckoutCapabilities, bindHarnessCapabilities, bindSurfaceCapabilities, SURFACES_CAPABILITY_ANCHORS, bindProviderCapabilities, bindConformanceGaps, loadDomain, bindCapabilityRuntime, bindCaseAssignment, bindWorkspaceGitCapabilities, bindTrajectoryCapabilities } from "../domain/index.ts";
+import { trajectoryComponent, TRAJECTORY_CAPABILITY_IDS } from "./capabilities/trajectory.ts";
+import { gauntletSource } from "./trajectory/gauntletSource.ts";
 import { AuthorityIndex } from "./workbench/authorityIndex.ts";
 import { createRuntimeMutex } from "./workbench/runtimeMutex.ts";
 import { withRequestTraceparent } from "./workbench/requestTrace.ts";
@@ -602,6 +604,7 @@ const GRANTED_CAPABILITIES = [
   "observation.status",
   "observation.record",
   ...WORKBENCH_CAPABILITY_IDS,
+  ...TRAJECTORY_CAPABILITY_IDS,
   // Capability-bundles tranche T1 (§1.2/§1.7): grant administration and the runtime enablement
   // gate. Operator-only surfaces — the policy agent branch excludes them, and each handler is
   // guarded by the shared operator check.
@@ -857,6 +860,8 @@ export const ESTABLISHING_PRODUCERS: Readonly<Record<string, readonly string[]>>
   // #220: why-lookup results are recorded by the evidence.why handler through the recording run.
   "workbench.evidence.lookup.recorded": ["agent.config"],
   "workbench.feedback.recorded": ["agent.config"],
+  "workbench.trajectory.corrected": ["agent.config"],
+  "workbench.candidate.kept": ["agent.config"],
   "workbench.preview.registered": ["agent.config"],
   // #217: governed settlement records are written by the host orchestrator through the
   // recording run (`recordWorkbenchEvents` -> `agent.config`), and the declared proof by
@@ -1112,6 +1117,8 @@ export const PROJECTION_REGISTRY: readonly { readonly projection: Projection; re
     "workbench.capability_runtime.remediation_verified",
     "workbench.evidence.recorded",
     "workbench.feedback.recorded",
+    "workbench.trajectory.corrected",
+    "workbench.candidate.kept",
     "workbench.kernel.observed.fiber_state",
     "workbench.kernel.observed.provided",
     "workbench.kernel.observed.withdrawn",
@@ -1832,6 +1839,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       }),
       workbenchComponent({ getService, systemCaller: SYSTEM_CALLER, semanticRefs: workbenchRefs, getKnownWorkspaceIds: () => knownWorkspaceIds }),
       sessionArchiveComponent({ getService, systemCaller: SYSTEM_CALLER, semanticRef: t11["session.setArchived"], onArchived: (sessionId, archived) => (archived ? previewService.stopForOwner({ sessionId }) : Promise.resolve([])) }),
+      trajectoryComponent({ gauntlet: gauntletSource(options.gauntletBinaryPath ? { binary: options.gauntletBinaryPath } : {}), getService, systemCaller: SYSTEM_CALLER, semanticRefs: bindTrajectoryCapabilities(domain) }),
       sessionRenameComponent({ getService, systemCaller: SYSTEM_CALLER, semanticRef: t11["session.rename"] }),
       sessionPinComponent({ getService, systemCaller: SYSTEM_CALLER, semanticRef: pinRefs["session.setPinned"] }),
       sessionCaseAssignmentComponent({ caseStepGate, expertAssignmentIds: async (tenant: string) => Object.keys((await (await expertsBoot).state(tenant)).assignments), getService, systemCaller: SYSTEM_CALLER, handoffSource: options.handoffSource, seaAssignmentAdmission: seaAssignmentAdmissionRaw, candidatesRef: caseAssignmentRefs["session.caseAssignment.candidates"], handoffRef: caseAssignmentRefs["session.caseAssignment.handoff"], admitRef: caseAssignmentRefs["session.caseAssignment.admit"] }),
@@ -2349,10 +2357,10 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   // component's layout-only sheet (the server concatenates; components never import CSS).
   const WORKBENCH_CSS = ["base", "contract", "tasks", "review", "skills", "workflow", "automation", "cockpit", "sessionContext"];
   const cssParts: string[] = [];
-  for (const file of [appCssPath, xtermCssPath, ...WORKBENCH_CSS.map((n) => resourcePath("src", "ui", "workbench", `${n}.css`)), resourcePath("src", "ui", "experts", "experts.css"), resourcePath("src", "ui", "inspector", "inspector.css"), resourcePath("src", "ui", "composer", "composer.css"), resourcePath("src", "ui", "changes", "changes.css")]) {
+  for (const file of [appCssPath, xtermCssPath, ...WORKBENCH_CSS.map((n) => resourcePath("src", "ui", "workbench", `${n}.css`)), resourcePath("src", "ui", "experts", "experts.css"), resourcePath("src", "ui", "experts", "arrangement.css"), resourcePath("src", "ui", "observatory", "observatory.css"), resourcePath("src", "ui", "inspector", "inspector.css"), resourcePath("src", "ui", "composer", "composer.css"), resourcePath("src", "ui", "changes", "changes.css")]) {
     if (existsSync(file)) cssParts.push(await Bun.file(file).text());
   }
-  const appCss = FONT_CSS + cobaltCss + compositionCss + explorerCss + cssParts.join("\n");
+  const appCss = FONT_CSS + cobaltCss + compositionCss + explorerCss + trajectoryCss + cssParts.join("\n");
   // #141 S6: the MobileRemote phone listener and its `/remote/*` desktop control routes are
   // retired. Phone access arrives only as ordinary Workbench browser sessions through
   // Horizon's authenticated `/workbench` proxy (operator-role); there is no WB-side phone

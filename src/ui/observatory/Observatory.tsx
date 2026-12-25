@@ -1,0 +1,72 @@
+// The Trajectory view: every piece of work on record, and one of them opened. It reads through `trajectory.*` and changes
+// nothing by looking. What a person can do here goes through the same capabilities as everywhere else.
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCognate, useProjection } from "@godspeedai/cognate-react";
+import { TrajectoryList, TrajectoryView, type TrajectoryTab } from "@godspeedai/cognate-ui-astryx/trajectory-view";
+import { type Link, type Thing, type Trajectory, type TrajectorySummary } from "@godspeedai/cognate-ui-astryx/trajectory";
+import type { ExpertState } from "../../experts/types.ts";
+import { capabilityErrorMessage } from "../models/providerCatalog.ts";
+import { WorkActions } from "./WorkActions.tsx";
+import { Reuse } from "./Reuse.tsx";
+
+/** Waits until things have been quiet for a moment: a running agent records many events a second. */
+function useQuiet<T>(value: T, ms: number): T {
+  const [seen, setSeen] = useState(value);
+  useEffect(() => { const timer = setTimeout(() => setSeen(value), ms); return () => clearTimeout(timer); }, [value, ms]);
+  return seen;
+}
+
+export function Observatory({ id, onPick, openFile, openSession, openAssignment, openTask, fork }: {
+  readonly id: string | undefined;
+  readonly onPick: (id: string | undefined) => void;
+  readonly openFile: (path: string, workspaceId: string | undefined) => void;
+  readonly openSession: (sessionId: string) => void;
+  readonly openAssignment: (assignmentId: string) => void;
+  readonly openTask: (taskId: string) => void;
+  readonly fork: (sessionId: string, beforeRunId: string, words: string) => void;
+}) {
+  const client = useCognate(), trace = useProjection("session-trace"), experts = useProjection("experts"), bench = useProjection("workbench");
+  const state = useMemo(() => experts?.find((r) => r.key === "current" || r.key.endsWith("/current"))?.value as ExpertState | undefined, [experts]);
+  const moved = useQuiet(useMemo(() => ({ trace, experts, bench }), [trace, experts, bench]), 500);
+  const [all, setAll] = useState<readonly TrajectorySummary[]>(), [t, setT] = useState<Trajectory>(), [problem, setProblem] = useState(""), [again, setAgain] = useState(0), [tab, setTab] = useState<TrajectoryTab>("story");
+  const wanted = useRef(id);
+  wanted.current = id;
+  const read = useCallback(async (which: string) => ((await client.invoke("trajectory.read", { id: which } as never)) as unknown as { trajectory: Trajectory }).trajectory, [client]);
+  useEffect(() => {
+    let on = true;
+    client.invoke("trajectory.list", {} as never).then((r) => on && setAll((r as unknown as { trajectories: TrajectorySummary[] }).trajectories), (e) => on && !id && setProblem(capabilityErrorMessage(e)));
+    return () => { on = false; };
+  }, [client, moved, again, id]);
+  useEffect(() => {
+    if (!id) { setT(undefined); setProblem(""); return; }
+    let on = true;
+    read(id).then((next) => { if (on) { setT(next); setProblem(""); } }, (e) => { if (on && wanted.current === id) setProblem(capabilityErrorMessage(e)); });
+    return () => { on = false; };
+  }, [id, moved, again, read]);
+
+  const open = useCallback((where: NonNullable<Thing["open"]>) => {
+    if (where.kind === "file") openFile(where.ref, t?.terms.workspace);
+    else if (where.kind === "conversation") openSession(where.ref);
+    else if (where.kind === "assignment") openAssignment(where.ref);
+    else openTask(where.ref);
+  }, [t, openFile, openSession, openAssignment, openTask]);
+  const correct = useCallback(async (link: Link, verdict: "confirmed" | "rejected") => {
+    try { await client.invoke("trajectory.correct", { id: wanted.current, linkId: link.id, verdict } as never); setAgain((n) => n + 1); } catch (e) { throw new Error(capabilityErrorMessage(e)); }
+  }, [client]);
+  const step = useCallback(async (record: NonNullable<Thing["record"]>) => (await client.invoke("trajectory.step", record as never)) as unknown as { sent?: string; got?: string }, [client]);
+
+  if (!id) return <TrajectoryList all={all} problem={problem} onPick={onPick} retry={() => { setProblem(""); setAgain((n) => n + 1); }} />;
+  const now = t?.id === id ? t : undefined;
+  return (
+    <div className="observatory">
+      <nav className="obs-back"><button type="button" onClick={() => onPick(undefined)}>All trajectories</button></nav>
+      <TrajectoryView
+        trajectory={now} loading={!now && !problem} problem={now ? "" : problem} retry={() => { setProblem(""); setAgain((n) => n + 1); }}
+        {...(all ? { all } : {})} read={read} open={open} step={step} correct={correct} tab={tab} onTab={setTab}
+        fork={(x) => { const talk = id.startsWith("session:") ? id.slice(8) : now?.things.find((y) => y.id === x.inside && y.kind === "conversation")?.id.slice(8); if (talk && x.record?.runId) fork(talk, x.record.runId, x.sent ?? ""); }}
+        act={(x) => (x.id.startsWith("assignment:") ? <WorkActions assignment={state?.assignments[x.id.slice(11)]} state={state} /> : null)}
+        reuse={now && <Reuse id={id} moved={moved} />}
+      />
+    </div>
+  );
+}

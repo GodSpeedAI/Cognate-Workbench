@@ -4,6 +4,7 @@ import type { ModelConfig } from "../components/providerRegistry.ts";
 import type { ModelMessage } from "@godspeedai/cognate-capabilities";
 import type { CaseContext } from "@godspeedai/cognate-runtime-api";
 import type { ExpertModelBudget } from "./economics.ts";
+import type { Arrangement } from "./arrangement.ts";
 
 export const EXPERTS_THREAD = "experts:registry";
 export const EXPERT_AGENT = "agent.expert";
@@ -19,12 +20,16 @@ export interface ExpertDefinition {
   contextBudget: number;
   maxSteps: number;
   budget?: ExpertModelBudget;
+  /** Goes up by one each time the definition is changed. Work keeps the version it was given. */
+  version?: number;
 }
 export interface Expert { id: string; name: string; definition: ExpertDefinition; lifecycle: "active" | "archived" }
 export interface TeamMembership { expertId: string; role: "orchestrator" | "specialist"; tools: ExpertTool[] }
 export interface Team {
   id: string; name: string; lifecycle: "draft" | "active" | "inactive";
   members: TeamMembership[]; tools: ExpertTool[];
+  /** How the work is arranged. `team.delegate` keeps to it. Absent: the Orchestrator chooses freely. */
+  arrangement?: Arrangement;
   limits: {
     maxDepth: number; maxAssignments: number; maxUnread: number; maxRounds: number;
     /** T2 admission policy: at most N of this Team's runs may be admitted concurrently. */
@@ -77,7 +82,7 @@ export interface ExpertExecution {
   contextThrough?: number; contextRoom?: number;
   budget?: ExpertModelBudget;
   /** The Expert's name and instructions as they were when this was admitted, for showing what a retry runs. */
-  definition?: { name: string; instructions: string };
+  definition?: { name: string; instructions: string; version?: number };
   /** J-TASK-expert-provenance: the Task this Assignment explicitly serves (stamped by the
    * validated `team.converse`/`expert.converse` command, inherited by delegated children). The
    * run freezes it into its evidence and attributes activity/usage — it grants no acceptance. */
@@ -114,6 +119,16 @@ export interface Assignment {
   /** Stage 6: the id of the Assignment this one reviews; null for ordinary work (and for data saved before this field). */
   reviews: string | null;
   execution: ExpertExecution; runId: string | null; handoff: Handoff | null;
+  /** The arrangement as it was when this objective was given, so that changing the Team does not change work under way. */
+  arrangement?: { plan: Arrangement; words: string };
+  /** What the person said would show it is done. These come first in `acceptance`, in the same order. */
+  asked?: readonly string[];
+  /** This check looks at everything the person asked for, so its verdict speaks for that Assignment's `asked` too. */
+  covers?: string;
+  /** Which step of its parent's arrangement this fills, with the round. */
+  stepId?: string;
+  /** For a step that checks other work: whether the work holds, said by the one who checked. */
+  verdict?: "holds" | "fails";
   /** The run this attempt follows, when an ended one was tried again. */
   follows?: string;
   reconciled: boolean; review: { verdict: "revision" | "accept" | "escalate"; rationale: string; evidence: string[]; by: string } | null;
