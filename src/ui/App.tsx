@@ -6,6 +6,7 @@ import { ExecutionChoice, useExecutionChoice } from "./containment/ExecutionChoi
 import { bootToken } from "./bootToken.ts";
 import { prefixedPath } from "./publicBasePath.ts";
 import { CompositionWorkspace } from "@godspeedai/cognate-ui-astryx";
+import { saveUnderFreeName, semanticsAt } from "@godspeedai/cognate-ui-astryx/composition";
 import { Fragment, lazy, Suspense, useSyncExternalStore, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ClipboardEvent, ReactNode } from "react";
 import type { Json } from "@godspeedai/cognate-events";
@@ -5945,6 +5946,10 @@ function AppShell() {
           ? "trajectory"
           : "conversation";
   const [compose, composing] = useState(false)
+  // What a person keeps from a page waits here until the composition that is open for it takes it.
+  const [kept, keep] = useState<{ workspaceId: string; clip: import("@godspeedai/cognate-ui-astryx/composition").Clip }>();
+  const [pageToShow, showPage] = useState<{ url: string }>();
+  const semantics = useMemo(() => semanticsAt(prefixedPath("/model"), bootToken()), []);
   const [excerpt,showExcerpt] = useState<import("./inspector/FilesTab.tsx").FileSelection & {workspaceId:string;consume:()=>void}>();
   const [fileRequest, requestFile] = useState<{workspaceId:string,path:string,resource?:import("@godspeedai/cognate-ui-astryx/composition").ViewerRequest["resource"],passage?:import("@godspeedai/cognate-ui-astryx/composition").Passage|undefined}>()
   // One per session, kept while the page is open: unsent words wait there when the person looks at another session.
@@ -5992,17 +5997,17 @@ function AppShell() {
     setComposerFocusToken(n => n + 1);
   };
   const setView = useCallback(
-    (view: "conversation" | "trajectory" | "workbench" | "experts") => {
-      composing(false);
+    (view: Exclude<CenterView, "plugins">) => {
+      composing(view === "compose");
       if (pluginsPanelOpen) closePluginsPanel();
       setExpertsPanelOpen(view === "experts");
       setWorkbenchOpen(view === "workbench");
-      if (view === "conversation") setSessionTab("chat");
+      if (view === "conversation" || view === "compose") setSessionTab("chat");
       if (view === "trajectory") setSessionTab("trajectory");
     },
     [pluginsPanelOpen, closePluginsPanel],
   );
-  const viewLabel: Record<CenterView, string> = { conversation: "", trajectory: "Trajectory", workbench: "Workbench", experts: "Experts & Teams", plugins: "Plugins" };
+  const viewLabel: Record<CenterView, string> = { conversation: "", compose: "", trajectory: "Trajectory", workbench: "Workbench", experts: "Experts & Teams", plugins: "Plugins" };
   const crumbs: string[] = [];
   const boundHarnessId = activeSessionId ? harnessBindings.get(activeSessionId)?.harnessId : null;
   const boundHarnessLabel = boundHarnessId ? agentLabel(harnessList.harnesses, boundHarnessId) : undefined;
@@ -6785,9 +6790,10 @@ function AppShell() {
           onShowSidebar={() => setCollapsed(false)}
           sidebarChord={chordFor("toggle-sidebar")}
           crumbs={crumbs}
-          view={currentView}
+          view={currentView==="conversation"&&compose&&currentWorkspaceId?"compose":currentView}
           views={[
             { id: "conversation", label: "Conversation" },
+            { id: "compose", label: "Freeform & Flow", short: "Canvas", disabled: !currentWorkspaceId },
             { id: "trajectory", label: "Trajectory", hidden: !settings.codingTools, disabled: !inSession },
             { id: "workbench", label: "Workbench", disabled: !currentWorkspaceId },
             { id: "experts", label: "Experts & Teams", short: "Experts", ariaLabel: "Experts and Teams" },
@@ -6845,10 +6851,6 @@ function AppShell() {
         />
         {handoffMissing && <p className="handoff-origin" role="alert">{handoffMissing}</p>}
         {currentView==="conversation" && <SessionHandoffOrigin sessionId={activeSessionId} />}
-        {currentWorkspaceId && currentView==="conversation" && <div className="cw-switch">
-          <button aria-pressed={compose} onClick={()=>composing(!compose)}>{compose?"Back to conversation":"Freeform & Flow"}</button>
-          {compose&&<button onClick={()=>inspector.openInspector("files")}>Browse files</button>}
-        </div>}
         {expertsPanelOpen ? (
           <ExpertsTeamsPanel workspaceId={currentWorkspaceId} openConversationId={handoffConversation} onConversationOpened={() => setHandoffConversation(undefined)} onOpenSettings={() => openSettings("models")} />
         ) : pluginsPanelOpen ? (
@@ -6890,6 +6892,10 @@ function AppShell() {
               if(path && (!passage?.source.rootId || passage.source.rootId===currentWorkspaceId))setFocusSelection({kind:"file",id:path,label:path,workspaceId:currentWorkspaceId});
               inspector.openInspector("files");requestFile({workspaceId:currentWorkspaceId,path,passage});
             }} fileSelection={excerpt?.workspaceId===currentWorkspaceId?excerpt:undefined} endpoint={{url:prefixedPath("/notebooks")+"?workspace="+encodeURIComponent(currentWorkspaceId),token:bootToken()}} scope={"workbench:"+currentWorkspaceId}
+              semantics={semantics} artifacts={{url:prefixedPath("/artifacts"),token:bootToken()}}
+              clip={kept?.workspaceId===currentWorkspaceId?kept.clip:undefined}
+              openWeb={web=>{setSurface("browser");showPage({url:web.url})}}
+              saveMarkdown={(name,text)=>saveUnderFreeName(name,path=>client.invoke("workspace.file.create",{workspaceId:currentWorkspaceId,path,text} as never).catch(e=>{throw new Error(capabilityErrorMessage(e))}))}
               proposals={transcript.flatMap(m=>{const source=m.eventIds?.join(", ") || m.runId;return m.role==="assistant"&&!m.failed&&source?[{source,text:m.content}]:[]}).reverse()}
               sources={governedItems.flatMap(item=>item.kind==="record"?[]:[{
                 id:"surface:"+item.envelope.surfaceId,label:item.kind+" "+item.envelope.surfaceId,
@@ -7037,6 +7043,11 @@ function AppShell() {
                 onToggleMaximize={() => setSurfaceMaximized((value) => !value)}
                 onClose={() => setSurface("none")}
                 onSendToConversation={sendNow}
+                go={pageToShow}
+                onKeep={({text,image,...web})=>{
+                  composing(true);
+                  keep({workspaceId:currentWorkspaceId,clip:{text,web,...(image?{image}:{}),consume:()=>keep(undefined)}});
+                }}
               />
             </Suspense>
           </section>

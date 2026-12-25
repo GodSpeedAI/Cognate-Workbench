@@ -151,7 +151,7 @@ try {
         const draft = () => field.evaluate((el) => el.value ?? el.innerText);
         assert.match(await draft(), /sha256:[a-f0-9]{64}/);
         assert.match(await draft(), /Cedar Lane/);
-        await click("Back to conversation");
+        await click("Conversation");
         assert.match(await draft(), /sha256:/);
         await click("Freeform & Flow");
         assert.equal((await draft()).split("sha256:").length, 2);

@@ -5231,6 +5231,9 @@ body.is-col-resizing {
 .browser-viewport { flex: 1; min-height: 0; display: flex; align-items: stretch; justify-content: center; background: var(--cg-bg); position: relative; }
 .browser-canvas { width: 100%; height: 100%; object-fit: contain; outline: none; }
 .browser-canvas:focus-visible { outline: 2px solid var(--cg-accent); outline-offset: -2px; }
+.browser-area { position: absolute; inset: 0; cursor: crosshair; touch-action: none; background: color-mix(in oklab, var(--cg-text) 14%, transparent); outline-offset: -3px; }
+.browser-area:focus-visible { outline: 2px solid var(--cg-accent); }
+.browser-area-box { position: absolute; border: 2px solid var(--cg-accent); border-radius: 3px; box-shadow: 0 0 0 200vmax color-mix(in oklab, var(--cg-text) 14%, transparent); clip-path: inset(-100vmax); pointer-events: none; }
 .browser-errors {
   position: absolute;
   bottom: 0;

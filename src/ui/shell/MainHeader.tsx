@@ -4,7 +4,7 @@
 import type { ReactNode } from "react";
 import { PanelRightIcon, CollapseIcon } from "../icons.tsx";
 
-export type CenterView = "conversation" | "trajectory" | "workbench" | "experts" | "plugins";
+export type CenterView = "conversation" | "compose" | "trajectory" | "workbench" | "experts" | "plugins";
 
 export interface ViewOption {
   readonly id: Exclude<CenterView, "plugins">;

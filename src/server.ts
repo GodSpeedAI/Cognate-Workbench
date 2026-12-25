@@ -1,4 +1,6 @@
 import { serveNotebooks } from "@godspeedai/cognate-ui-astryx/notebooks";
+import { serveArtifacts } from "@godspeedai/cognate-ui-astryx/artifacts";
+import { serveModel } from "@godspeedai/cognate-domainforge";
 // Single Bun process: runtime + Connect RuntimeService + bundled React UI + CSS.
 // See docs/explanation/why-single-bun-process.md for why this is a hand-composed
 // `createRuntime` rather than `createHarness`.
@@ -69,7 +71,7 @@ import { runtimeExecutionComponent, RUNTIME_EXECUTION_INSPECT } from "./capabili
 import { createExpertAdmissionResourceKeys, parseExpertAdmissionCapacity } from "./experts/admission.ts";
 import { expertEffectComponent } from "./capabilities/expertEffect.ts";
 import { ambiguousStepComponent } from "./capabilities/ambiguousStep.ts";
-import { externalAuthorityFromEnv, governanceComponent, type ExternalAuthority } from "./capabilities/governance.ts";
+import { artifactCell, externalAuthorityFromEnv, governanceComponent, type ExternalAuthority } from "./capabilities/governance.ts";
 import { CriterionAdmissionAuthority } from "./capabilities/criterionAdmission.ts";
 import { recordWorkbenchEvents, settlementComponent } from "./capabilities/settlement.ts";
 import { createSettlementOrchestrator } from "./settlement/orchestrator.ts";
@@ -2436,6 +2438,22 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
         if (!visible.rows.some(row => row.key === "record/"+id)) return new Response(null,{status:403,headers:hardened()});
         const reply = await serveNotebooks(request,runtime.store,{ tenant:user.tenant,operator:user.actor.id,scope:"workbench:"+id });
         for (const [k,v] of Object.entries(hardened())) reply.headers.set(k,v);
+        return reply;
+      }
+      if (url.pathname === "/model") {
+        // DomainForge reads or projects the text it is sent. Nothing is stored and no file is opened.
+        const user = await authenticate(request.headers);
+        const reply = !user || user.actor.kind !== "user" ? new Response(null, { status: 403 }) : await serveModel(request);
+        for (const [k, v] of Object.entries(hardened())) reply.headers.set(k, v);
+        return reply;
+      }
+      if (url.pathname === "/artifacts") {
+        const user = await authenticate(request.headers);
+        // Only the operator SEA-Forge knows may ask for a change; its policy then decides. An agent has no route here.
+        const reply = !user || user.actor.kind !== "user" || user.actor.id !== LOCAL_OPERATOR.actor.id ? new Response(null, { status: 403 })
+          : !externalAuthority ? Response.json({ ok: false, code: "not_connected", message: "This workspace runs without SEA-Forge, so work cannot be registered here." }, { status: 409 })
+          : await serveArtifacts(request, { ask: artifactCell(externalAuthority) });
+        for (const [k, v] of Object.entries(hardened({ "cache-control": "no-store" }))) reply.headers.set(k, v);
         return reply;
       }
       if (url.pathname === "/capture/read") {

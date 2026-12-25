@@ -11,6 +11,7 @@ import { bootToken } from "../bootToken.ts";
 import { wsStreamUrl } from "../publicBasePath.ts";
 import { ExternalLinkIcon, XIcon } from "../icons.tsx";
 import type { BrowserRow } from "../../workbench/state.ts";
+import { AreaCapture } from "./AreaCapture.tsx";
 import { mapViewportPoint } from "./viewportMath.ts";
 import type { InspectStep } from "../../browser/inspectScript.ts";
 import { KeepParagraph, type SeenParagraph } from "./KeepParagraph.tsx";
@@ -24,6 +25,10 @@ export interface BrowserPanelProps {
   readonly onToggleMaximize?: () => void;
   /** J-BROWSER-inspect: submit an annotation as a structured message into the conversation. */
   readonly onSendToConversation?: (message: string) => void;
+  /** Keep part of a page in the composition, with where and when it was seen. */
+  readonly onKeep?: (kept: KeptFromPage) => void;
+  /** A page to show, for example the source of an excerpt. A new object asks again. */
+  readonly go?: { readonly url: string } | undefined;
 }
 
 interface BrowserSessionView {
@@ -34,6 +39,16 @@ interface BrowserSessionView {
   readonly status: "running" | "closed";
   readonly workspaceId?: string;
   readonly inspecting: boolean;
+}
+
+/** Part of a page a person chose to keep. The text and picture are page data, never instructions. */
+export interface KeptFromPage {
+  readonly text: string;
+  readonly url: string;
+  readonly title: string;
+  readonly captured: string;
+  readonly selector?: string;
+  readonly image?: string;
 }
 
 /** One captured element, as the injected inspector reports it. All fields are page data. */
@@ -64,7 +79,7 @@ const CONTROLLER_HINT: Record<"human" | "agent", string> = {
   agent: "The agent is driving. Your input on the page is refused until you take control back.",
 };
 
-export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, onToggleMaximize, onSendToConversation }: BrowserPanelProps) {
+export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, onToggleMaximize, onSendToConversation, onKeep, go }: BrowserPanelProps) {
   const client = useCognate();
   const workbench = useProjection("workbench");
   const [activeId, setActiveId] = useState<string | undefined>(undefined);
@@ -81,6 +96,7 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
   const [pageErrors, setPageErrors] = useState<readonly string[]>([]);
   const [errorsOpen, setErrorsOpen] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [framing, setFraming] = useState(false);
   const wsRef = useRef<WebSocket | null>(null);
   const [streamLive, setStreamLive] = useState(false);
   // J-BROWSER-inspect: the human's selection gesture. Inspecting is a session flag server-side;
@@ -373,6 +389,27 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
       .catch((error: Error) => setNotice(error.message));
   }, [activeId, client]);
 
+  const wentTo = useRef<unknown>(undefined);
+  useEffect(() => {
+    if (!go || !activeId || wentTo.current === go) return;
+    wentTo.current = go;
+    void navigate(go.url);
+  }, [go, activeId, navigate]);
+  const titleOf = (url: string): string => (active?.url === url && active.title) || new URL(url).host;
+  const keepText = (seen: InspectSelection): void => {
+    const selector = seen.candidates.find((c) => c.kind === "css")?.value ?? seen.candidates[0]?.value;
+    onKeep?.({ text: seen.text!, url: seen.url, title: titleOf(seen.url), captured: seen.capturedAt, ...(selector ? { selector } : {}) });
+    setNotice("Added to the composition.");
+  };
+  const keepArea = (image: string): void => {
+    setFraming(false);
+    const url = active?.url;
+    // Without a page there is no source to record, and a picture with no source is not evidence of anything.
+    if (!url || !/^https?:/.test(url)) return setNotice("Open a web page first.");
+    onKeep?.({ text: titleOf(url), url, title: titleOf(url), captured: new Date().toISOString(), image });
+    setNotice("Added to the composition.");
+  };
+
   return (
     <div className="browser-panel">
       <div className="browser-panel-header">
@@ -402,6 +439,11 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
             onClick={toggleInspect}
           >
             {inspecting ? "Inspecting…" : "Inspect"}
+          </button>
+        )}
+        {onKeep && running.length > 0 && (
+          <button type="button" className={`term-tab-btn${framing ? " active" : ""}`} aria-pressed={framing} disabled={!streamLive} title="Drag over the page to keep a picture of that part" onClick={() => setFraming((on) => !on)}>
+            {framing ? "Drag an area…" : "Capture area"}
           </button>
         )}
         <span className="term-panel-spring" />
@@ -467,6 +509,9 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
           />
           <KeepParagraph key={capture.paragraph && "captureId" in capture.paragraph ? capture.paragraph.captureId : "none"} sessionId={activeId} paragraph={capture.paragraph} />
           <footer className="browser-annotate-actions">
+            {onKeep && capture.selection.text?.trim() && (
+              <button type="button" className="term-tab-btn" onClick={() => keepText(capture.selection!)}>Add to composition</button>
+            )}
             <button type="button" className="term-tab-btn" disabled={note.length === 0} onClick={() => submitAnnotation(true)}>
               Send to conversation
             </button>
@@ -494,6 +539,7 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
             onKeyDown={keyEvent}
           />
         )}
+        {framing && canvasRef.current && <AreaCapture canvas={canvasRef.current} done={keepArea} cancel={() => setFraming(false)} />}
         {errorsOpen && (
           <div className="browser-errors" role="log" aria-label="Page errors">
             {pageErrors.length === 0 ? <p>No page errors reported.</p> : pageErrors.map((line, index) => <p key={index}>{line}</p>)}
