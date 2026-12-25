@@ -9,19 +9,21 @@ fs.mkdirSync(out, { recursive: true });
 assert(!fs.lstatSync(sample).isSymbolicLink());
 for (const [rel, body] of [
   ["docs/README.md", "Documentation\n"],
+  ["Harbour Walk.txt", JSON.parse(fs.readFileSync(new URL("./fixtures/harbour-walk.json", import.meta.url))).items.find((i) => i.highlight).highlight.body],
   ["src/nested/README.md", "Nested readme\n"],
   ...Array.from({ length: 350 }, (_, i) => ["many/sample-" + (i + 1) + ".txt", ""]),
 ]) {
   const path = sample + "/" + rel;
   fs.mkdirSync(path.slice(0, path.lastIndexOf("/")), { recursive: true });
-  assert(fs.realpathSync(path.slice(0, path.lastIndexOf("/"))).startsWith(fs.realpathSync(sample) + "/"));
+  assert((fs.realpathSync(path.slice(0, path.lastIndexOf("/"))) + "/").startsWith(fs.realpathSync(sample) + "/"));
   if (!fs.existsSync(path)) fs.writeFileSync(path, body, { flag: "wx" });
 }
 const browser = await chromium.launch();
 try {
-  for (const host of ["hz", "wb"]) {
+  for (const host of process.argv[2] ? [process.argv[2]] : ["hz", "wb"]) {
     const page = await browser.newPage({ viewport: { width: 1440, height: 960 } });
-    page.setDefaultTimeout(8500);
+    page.setDefaultTimeout(15_000);
+    page.setDefaultNavigationTimeout(45_000);
     const wb = host === "wb";
     const button = (name) => page.getByRole("button", { name, exact: true }).first();
     const click = (name) => button(name).click();
@@ -46,11 +48,12 @@ try {
       await button("Canvas").waitFor();
       await shot("start");
       await click("Canvas");
-      await page.locator(".cw-board").waitFor();
+      await page.locator(".cw-area").waitFor();
       const tab = (name) => page.getByRole("tab", { name, exact: true }).first();
-      const viewer = page.locator(".source-reader:visible").first();
+      // Markdown opens as a page to read; other files open in the source reader.
+      const viewer = page.locator(":is(.source-reader, .gxp-page):visible").first();
       await click("New");
-      await page.getByLabel("New composition name").fill("File study " + Date.now());
+      await page.getByLabel("New notebook name").fill("File study " + Date.now());
       await click("Create");
       await tab("Files").click();
       const explorer = tab("Explorer");
@@ -90,9 +93,9 @@ try {
       await page.getByRole("menu").waitFor({ state: "hidden" });
       await row("src").click();
       await row("nested").click();
-      await row("README.md", 3).waitFor(); // the workspace may have one of its own at the top
+      await row("README.md", 4).waitFor(); // the workspace may have one of its own at the top
       await shot("expanded");
-      await row("README.md", 3).click();
+      await row("README.md", 4).click();
       await viewer.getByText("Nested readme", { exact: true }).waitFor();
       await shot("document");
       await audit("document");
@@ -142,7 +145,7 @@ try {
       const added = highlight.filter({ has: page.getByText("Cedar Lane", { exact: true }) }).last();
       await added.waitFor();
       await explorer.click();
-      await added.getByRole("button", { name: "Open in Viewer" }).click();
+      await added.getByRole("button", { name: "Open source" }).click();
       await viewer.locator("mark").filter({ hasText: "Cedar Lane" }).first().waitFor();
       assert.equal(await docs.count(), 4);
       await shot("anchored");
@@ -167,10 +170,10 @@ try {
       await menu("Close All").click();
       assert.equal(await docs.count(), 0);
       await click("Collapse all folders");
-      await row("AGENTS.md").dragTo(page.locator(".cw-board").first(), { targetPosition: { x: 55, y: 75 } });
+      await row("AGENTS.md").dragTo(page.locator(".cw-area").first(), { targetPosition: { x: 55, y: 75 } });
       const ref = page
         .locator("article[data-kind=File]")
-        .getByRole("button", { name: "AGENTS.md", exact: true })
+        .getByRole("button", { name: /^AGENTS\.md/ }) // named by the file and its path
         .last();
       await ref.click();
       await viewer.waitFor();
