@@ -5131,7 +5131,7 @@ body.is-col-resizing {
   border-bottom: 1px solid var(--cg-border);
 }
 .term-panel-title { font-family: var(--cg-font-display, inherit); font-weight: 500; }
-.term-panel-context { color: var(--cg-text-muted, var(--cg-text)); opacity: 0.75; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.term-panel-context { color: var(--cg-text-muted, var(--cg-text)); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .term-panel-spring { flex: 1; }
 .term-panel .menu-select-list { width: min(340px, 80vw); }
 .term-record { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }

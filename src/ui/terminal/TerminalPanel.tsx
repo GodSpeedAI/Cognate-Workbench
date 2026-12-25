@@ -156,19 +156,19 @@ export function TerminalPanel({ workspaceId, workspaceLabel, worldId, worldLabel
         const message = JSON.parse(event.data) as { type: string; reason?: string; message?: string };
         if (message.type === "closed") {
           over = true;
-          term.write(`\r\n\x1b[2m[session ended${message.reason ? ` (${message.reason})` : ""}]\x1b[0m\r\n`);
+          term.write(`\r\n[session ended${message.reason ? ` (${message.reason})` : ""}]\x1b[0m\r\n`);
         } else if (message.type === "error") {
           term.write(`\r\n\x1b[31m${message.message ?? "error"}\x1b[0m\r\n`);
         } else if (message.type === "dead") {
           over = true;
-          term.write("\r\n\x1b[2mThis terminal ended when Workbench last stopped. Open another with +.\x1b[0m\r\n");
+          term.write("\r\nThis terminal ended when Workbench last stopped. Open another with +.\x1b[0m\r\n");
         }
         return;
       }
       term.write(new Uint8Array(event.data));
     });
     ws.addEventListener("close", () => {
-      if (!over) term.write("\r\n\x1b[2mThe connection was lost. The terminal keeps running.\x1b[0m\r\n");
+      if (!over) term.write("\r\nThe connection was lost. The terminal keeps running.\x1b[0m\r\n");
     });
     const dataListener = term.onData((data) => {
       if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "input", data }));

@@ -98,7 +98,7 @@ describe("what counts where", () => {
     expect(go([...facts({ "run.destructive": true }), ...facts({ "person.approved": true }, "caller_supplied")]).outcome).toBe("ask");
     expect(go(facts({ "run.destructive": true, "person.approved": true })).outcome).toBe("allow");
     expect(go(facts({ "run.destructive": true, "person.approved": false })).outcome).toBe("refuse");
-    expect(go([]).words).toContain("Not known: person.approved");
+    expect(go([]).words).toContain("Not known: whether a person said yes.");
   });
   test("a rule that lacks a fact never hides one that clearly refuses", () => {
     const p = copy(native); p.controls.find((c: any) => c.id === "contained-execution").rules.forEach((r: any) => { r.priority = 999; });

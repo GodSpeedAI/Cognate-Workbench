@@ -29,6 +29,7 @@
 .as-list > button[aria-current] { background: var(--cg-accent-soft); }
 .as-list > button b { display: flex; align-items: center; gap: 8px; font-weight: 550; }
 .as-list > button > span:not(.as-bar) { display: block; margin-top: 1px; color: var(--cg-text-muted); font-size: 12px; }
+.as-list > button[aria-current] > span:not(.as-bar) { color: var(--cg-text); }
 .as-list > p { padding: 8px 10px; color: var(--cg-text-muted); }
 .as-list > .as-quiet { margin-top: 6px; color: var(--cg-text-muted); }
 .as-list > .as-quiet:hover { color: var(--cg-text); }

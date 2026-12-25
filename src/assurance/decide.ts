@@ -5,6 +5,11 @@ import { evaluateAuthority } from "@godspeedai/domainforge";
 import { authorityPack, hashOf, packKey } from "./pack.ts";
 import { MODES, SCOPES, type Asked, type FactValue, type Finding, type Install, type Outcome, type Pack, type Place, type Rule, type Scope, type Verdict } from "./types.ts";
 
+/** The facts this side gathers, as a person would say them. A pack may name others, which keep their own name. */
+const FACT_WORDS: Readonly<Record<string, string>> = {
+  "person.approved": "whether a person said yes", "run.contained": "whether it runs in a sandbox", "run.touchesRules": "whether it touches files that hold rules",
+  "work.goalMissing": "what counts as done", "work.unlimited": "whether spending has a limit", "work.depth": "how often the work was passed on",
+};
 const depth = (s: Scope): number => SCOPES.indexOf(s.kind);
 const within = (folder: string, outer: string): boolean => folder === outer || folder.startsWith(`${outer.replace(/\/$/, "")}/`);
 const inside = (s: Scope, at: Place): boolean => s.kind === "organization" || at[s.kind] === s.ref || (s.kind === "project" && at.project !== undefined && within(at.project, s.ref));
@@ -58,7 +63,7 @@ export function ask(p: Pack, off: readonly string[], asked: Asked, facts: readon
       const made = evaluateAuthority(JSON.stringify(environment(p, rule, facts)), request, told), outcome = OUTCOMES[(JSON.parse(made.decisionJson) as { final_decision: string }).final_decision] ?? "ask";
       if (outcome === "allow") return [];
       const unknown = rule.requires_fact.filter((f) => !facts.some((x) => x.path === f.fact_path && f.allowed_source_classes.includes(x.source_class))).map((f) => f.fact_path);
-      return [{ ...about, outcome, trace: made.traceJson, words: `${rule.description}${outcome === "ask" && unknown.length ? ` Not known: ${unknown.join(", ")}.` : ""}` }];
+      return [{ ...about, outcome, trace: made.traceJson, words: `${rule.description}${outcome === "ask" && unknown.length ? ` Not known: ${unknown.map((path) => FACT_WORDS[path] ?? path).join(", ")}.` : ""}` }];
     } catch (error) {
       // An engine that cannot answer has not said yes.
       return [{ ...about, outcome: "ask", trace: "", words: `This rule could not be applied: ${(error instanceof Error ? error.message : String(error)).slice(0, 300)}` }];
