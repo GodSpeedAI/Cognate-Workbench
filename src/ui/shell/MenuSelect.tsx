@@ -4,7 +4,7 @@
 // ArrowDown/ArrowUp open, arrows and Home/End move, Enter/Space pick, Esc and Tab close and
 // return focus, click-outside closes. The trigger's accessible name carries the current value
 // ("Label: Value"), so a screen reader announces the selection like a select.
-import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import { Fragment, useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { CheckIcon, ChevronDownIcon } from "../icons.tsx";
 
 export function MenuSelect<T extends string>({
@@ -18,7 +18,7 @@ export function MenuSelect<T extends string>({
   variant = "toolbar",
 }: {
   readonly value: T;
-  readonly options: readonly { readonly value: T; readonly label: string; readonly hint?: string }[];
+  readonly options: readonly { readonly value: T; readonly label: string; readonly hint?: string; /** Options in a row with the same group stand under its name. */ readonly group?: string }[];
   readonly onPick: (value: T) => void;
   readonly disabled?: boolean;
   readonly ariaLabel: string;
@@ -111,9 +111,10 @@ export function MenuSelect<T extends string>({
       </button>
       {open && (
         <div role="menu" id={menuId} aria-label={ariaLabel} className={`menu-select-list menu-select-${placement}`} onKeyDown={onMenuKey}>
-          {options.map((o) => (
+          {options.map((o, n) => (
+            <Fragment key={o.value}>
+            {o.group && o.group !== options[n - 1]?.group && <p className="menu-select-group" role="presentation">{o.group}</p>}
             <button
-              key={o.value}
               type="button"
               role="menuitemradio"
               aria-checked={o.value === value}
@@ -126,6 +127,7 @@ export function MenuSelect<T extends string>({
               <span className="menu-select-check">{o.value === value && <CheckIcon />}</span>
               <span>{o.label}</span>
             </button>
+            </Fragment>
           ))}
         </div>
       )}

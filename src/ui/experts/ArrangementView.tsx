@@ -1,5 +1,6 @@
 // How a Team works, drawn once: as it is set up, and with the work now going through it. What is drawn is what the service
 // keeps to, and it is checked here by the same rule the service uses. A line never stands for something nobody enforces.
+import { MenuSelect } from "../shell/MenuSelect.tsx";
 import { useMemo, useState } from "react";
 import type { Assignment, Expert, ExpertState, Team } from "../../experts/types.ts";
 import { changePart, filledBy, findPart, freshId, inWords, isGroup, movePart, partsIn, PATTERNS, progress, readArrangement, roundsOf, TEMPLATES, type Arrangement, type GroupPart, type Part, type Pattern } from "../../experts/arrangement.ts";
@@ -60,7 +61,7 @@ export function ArrangementView({ team, state, busy, onSave, onObserve, onCheck,
     <section className="arr" aria-label="How this Team works">
       <header>
         <h3>How this Team works</h3>
-        {objectives.length > 0 && !editing && <select aria-label="Show" value={live ? live.id : "design"} onChange={(e) => { setWatch(e.target.value); setPicked(undefined); }}><option value="design">As set up</option>{objectives.map((a) => <option key={a.id} value={a.id}>{`${a.purpose.replace(/\s+/g, " ").slice(0, 60)} (${STATUS[a.status].toLowerCase()})`}</option>)}</select>}
+        {objectives.length > 0 && !editing && <MenuSelect variant="field" placement="down" ariaLabel="Show" value={live ? live.id : "design"} onPick={(v) => { setWatch(v); setPicked(undefined); }} options={[{ value: "design", label: "As set up" }, ...objectives.map((a) => ({ value: a.id, label: `${a.purpose.replace(/\s+/g, " ").slice(0, 60)} (${STATUS[a.status].toLowerCase()})`, group: "At work" }))]} />}
         {live && !editing && <button type="button" className="global-panel-btn" onClick={() => onObserve(`assignment:${live.id}`)}>See its trajectory</button>}
         {!editing && specialists.length > 0 && <button type="button" className="global-panel-btn" onClick={() => onCheck(live ? `work:${live.id}` : `team:${team.id}`)}>{live ? "Check this work" : "Check it"}</button>}
         {!editing && !live && <button type="button" className="global-panel-btn" disabled={busy || specialists.length === 0} onClick={() => { setDraft(saved); setPicked(undefined); }}>{saved ? "Change" : "Arrange"}</button>}
@@ -98,13 +99,13 @@ function PartEditor({ part, whole, specialists, name, set, pick }: { readonly pa
     <div className="arr-picked" role="group" aria-label="Selected part">
       {isGroup(part) ? (
         <>
-          <label>These parts work<select value={part.pattern} onChange={(e) => set(changePart(whole, part.id, (g) => { const { rounds: _rounds, ...rest } = g as GroupPart; return { ...rest, pattern: e.target.value as Pattern }; }))}>{PATTERNS.map((p) => <option key={p} value={p}>{PATTERN[p]}</option>)}</select></label>
+          <div className="arr-pick"><span aria-hidden="true">These parts work</span><MenuSelect variant="field" placement="down" ariaLabel="These parts work" value={part.pattern} onPick={(v) => set(changePart(whole, part.id, (g) => { const { rounds: _rounds, ...rest } = g as GroupPart; return { ...rest, pattern: v }; }))} options={PATTERNS.map((p) => ({ value: p, label: PATTERN[p] }))} /></div>
           {(part.pattern === "debate" || part.pattern === "verify") && <label>Rounds at most<input type="number" min={1} max={5} value={roundsOf(part)} onChange={(e) => { const rounds = Number(e.target.value); set(changePart(whole, part.id, (g) => ({ ...(g as GroupPart), rounds }))); }} /></label>}
           <div className="tj-acts"><button type="button" onClick={() => add(part)}>Add a part</button>{!top && <button type="button" onClick={() => { set(changePart(whole, part.id, () => undefined)); pick(undefined); }}>Take out</button>}</div>
         </>
       ) : (
         <>
-          <label>Expert<select value={part.expertId} onChange={(e) => set(changePart(whole, part.id, (p) => ({ ...p, expertId: e.target.value }) as Part))}>{specialists.map((s) => <option key={s} value={s}>{name(s)}</option>)}</select></label>
+          <div className="arr-pick"><span aria-hidden="true">Expert</span><MenuSelect variant="field" placement="down" ariaLabel="Expert" value={part.expertId} onPick={(v) => set(changePart(whole, part.id, (p) => ({ ...p, expertId: v }) as Part))} options={specialists.map((s) => ({ value: s, label: name(s) }))} /></div>
           <label className="is-wide">What they do here<input maxLength={2000} value={part.brief ?? ""} placeholder="Leave empty to let the lead say it" onChange={(e) => set(changePart(whole, part.id, (p) => ({ ...p, brief: e.target.value }) as Part))} /></label>
           <div className="tj-acts">
             <button type="button" onClick={() => set(movePart(whole, part.id, -1))}>Earlier</button><button type="button" onClick={() => set(movePart(whole, part.id, 1))}>Later</button>

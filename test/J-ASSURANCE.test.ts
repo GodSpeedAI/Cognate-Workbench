@@ -71,7 +71,7 @@ test("J-ASSURANCE-CHANGE: an agent may suggest, never decide, and what is mandat
     // Nothing further in can soften it, whoever asks.
     await expect(go(app, "assurance.change", install({ scope: { kind: "expert", ref: "builder" }, mode: "audit", mandatory: false }))).rejects.toThrow("cannot be softened");
     await go(app, "assurance.decide", { id: proposal.id, accept: false });
-    const after = await go(app, "assurance.overview"); expect(after.proposals).toEqual([]); expect(after.decided[0]).toMatchObject({ state: "refused" }); expect(after.installed[0].mode).toBe("enforce");
+    let after = await go(app, "assurance.overview"); for (let i = 0; i < 100 && after.proposals.length; i++) { await Bun.sleep(50); after = await go(app, "assurance.overview"); } expect(after.proposals).toEqual([]); expect(after.decided[0]).toMatchObject({ state: "refused" }); expect(after.installed[0].mode).toBe("enforce");
     // A person answers for what only a person can say, and it runs out.
     await go(app, "assurance.change", { change: { kind: "install", packId: "eu-ai-act", version: "1.0.0", scope: everywhere, mode: "audit", mandatory: false, off: [], profile: "limited" } });
     const eu = (await go(app, "assurance.overview")).installed.find((i: Any) => i.packId === "eu-ai-act");

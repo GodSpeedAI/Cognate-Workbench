@@ -1,4 +1,5 @@
 // Asks the rules in force what they would say about a step, with the facts set by hand. Nothing is run and nothing is recorded.
+import { Pick } from "./Pick.tsx";
 import { useEffect, useMemo, useState } from "react";
 import type { ExpertState } from "../../experts/types.ts";
 import type { Scalar, Verdict } from "../../assurance/types.ts";
@@ -24,9 +25,9 @@ export function TryIt({ o, state, ask }: { readonly o: Overview; readonly state:
   return (
     <div className="as-try">
       <form onSubmit={(e) => e.preventDefault()}>
-        <label className="as-field">An agent wants to<select value={step} onChange={(e) => setStep(Number(e.target.value))}>{STEPS.map(([, , name], n) => <option key={name} value={n}>{name}</option>)}</select></label>
-        <label className="as-field">Who and where<select value={place} onChange={(e) => setPlace(e.target.value)}><option value="">Anyone, anywhere</option>{Object.values(state?.teams ?? {}).map((t) => <option key={t.id} value={`team:${t.id}`}>{t.name} (team)</option>)}{Object.values(state?.experts ?? {}).map((x) => <option key={x.id} value={`expert:${x.id}`}>{x.name}</option>)}</select></label>
-        <label className="as-field">Rules<select value={pack} onChange={(e) => setPack(e.target.value)}><option value="">Those in force</option>{o.library.map((p) => <option key={`${p.id}@${p.version}`} value={`${p.id}@${p.version}`}>{p.title} {p.version}, as if refusing</option>)}</select></label>
+        <Pick label="An agent wants to" value={String(step)} onPick={(v) => setStep(Number(v))} options={STEPS.map(([, , label], n) => ({ value: String(n), label }))} />
+        <Pick label="Who and where" value={place} onPick={setPlace} options={[{ value: "", label: "Anyone, anywhere" }, ...Object.values(state?.teams ?? {}).map((t) => ({ value: `team:${t.id}`, label: t.name, group: "Teams" })), ...Object.values(state?.experts ?? {}).map((x) => ({ value: `expert:${x.id}`, label: x.name, group: "Experts" }))]} />
+        <Pick label="Rules" value={pack} onPick={setPack} options={[{ value: "", label: "Those in force" }, ...o.library.map((p) => ({ value: `${p.id}@${p.version}`, label: `${p.title} ${p.version}`, group: "As if refusing" }))]} />
         {asked.map(([k, f]) => <fieldset key={k}><legend>{f.ask}</legend><div className="as-seg">{([["Yes", f.yes], ["No", f.no], ["Not known", undefined]] as const).map(([name, x]) => <button key={name} type="button" aria-pressed={facts[k] === x} onClick={() => setFacts((had) => ({ ...had, [k]: x }))}>{name}</button>)}</div></fieldset>)}
       </form>
       <section aria-live="polite" aria-label="Answer">

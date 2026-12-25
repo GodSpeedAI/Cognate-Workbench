@@ -24,6 +24,7 @@ test("a pack is turned on, holds an agent to it, and the refusal is read back, r
     page.on("pageerror", (e) => errors.push(e.message)); page.setDefaultTimeout(15_000);
     try {
       await page.goto(app.app.url);
+      const pick = async (label: string, name: string) => { await page.getByRole("button", { name: new RegExp(`^${label}: `) }).click(); await page.getByRole("menu", { name: label }).getByRole("menuitemradio", { name, exact: true }).click(); };
       const tab = (name: string) => page.getByRole("tab", { name, exact: true });
       // Two presses from anywhere: the first pack only notes.
       await page.getByRole("button", { name: "Assurance", exact: true }).click();
@@ -48,11 +49,11 @@ test("a pack is turned on, holds an agent to it, and the refusal is read back, r
       expect(page.url()).toBe(app.app.url.endsWith("/") ? app.app.url : `${app.app.url}/`);
 
       if (ready) {
-        await tab("Check").click(); await page.getByLabel("Look at").selectOption("counter:"); await page.getByLabel("Turned into").selectOption("tla");
+        await tab("Check").click(); await pick("Look at", "One that breaks them"); await pick("Turned into", "TLA+");
         await page.getByRole("button", { name: "Check it" }).click();
         await page.getByRole("figure", { name: "How it goes wrong" }).waitFor({ timeout: 60_000 }); await page.getByText("Explored within bounds").waitFor();
         await page.getByRole("button", { name: "Back", exact: true }).click(); await page.getByText(/^Step 2 of/).waitFor();
-        await page.getByLabel("Turned into").selectOption("lean"); await page.getByRole("button", { name: "Check it" }).click();
+        await pick("Turned into", "Lean 4"); await page.getByRole("button", { name: "Check it" }).click();
         await page.locator(".as-row em", { hasText: "Not decided" }).first().waitFor({ timeout: 60_000 }); await page.locator(".as-row em", { hasText: "Does not hold" }).first().waitFor();
         await page.screenshot({ path: `${SHOTS}/check.png` });
       }

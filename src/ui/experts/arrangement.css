@@ -43,7 +43,7 @@
 .arr-picked h4 { margin: 0; flex-basis: 100%; font-size: 13px; font-weight: 600; }
 .arr-picked > p { margin: 0; flex-basis: 100%; overflow-wrap: anywhere; }
 .arr-picked .obs-act { margin: 0; }
-.arr-picked label { display: flex; flex-direction: column; gap: 4px; color: var(--cg-text-muted); font-size: 12px; }
+.arr-picked label, .arr-pick { display: flex; flex-direction: column; gap: 4px; color: var(--cg-text-muted); font-size: 12px; }
 .arr-picked label.is-wide { flex: 1; min-width: 220px; }
 .arr .tj-acts, .arr-picked .tj-acts { display: flex; flex-wrap: wrap; gap: 6px; }
 .arr .tj-acts button { min-height: 32px; padding: 0 11px; border: 1px solid var(--cg-border); border-radius: var(--cg-radius-sm); background: var(--cg-surface-raised); cursor: pointer; font-size: 13px; }

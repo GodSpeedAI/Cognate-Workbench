@@ -1,5 +1,6 @@
 // Puts a team, real work, a model or a pack's example to real checkers. What was made, evaluated, explored and proven are told
 // apart wherever an answer is shown, and what the tool itself wrote is always one press away.
+import { Pick } from "./Pick.tsx";
 import { useEffect, useMemo, useState } from "react";
 import type { ExpertState } from "../../experts/types.ts";
 import type { Subject, TraceStep } from "../../assurance/types.ts";
@@ -40,14 +41,14 @@ export function Checks({ o, state, ask, at, onAt, observe, reload, workspaceId }
   return (
     <div className="as-check">
       <form className="as-ask" onSubmit={(e) => { e.preventDefault(); void run(); }}>
-        <label className="as-field">Look at<select value={subject} onChange={(e) => { setSubject(e.target.value); setTarget(""); }}>
-          {teams.length > 0 && <optgroup label="How a team is arranged">{teams.map((t) => <option key={t.id} value={`team:${t.id}`}>{t.name}</option>)}</optgroup>}
-          {work.length > 0 && <optgroup label="What really happened">{work.map((a) => <option key={a.id} value={`work:${a.id}`}>{a.purpose.replace(/\s+/g, " ").slice(0, 70)}</option>)}</optgroup>}
-          <optgroup label="Examples"><option value="pack:">One that keeps the rules</option><option value="counter:">One that breaks them</option></optgroup>
-          {workspaceId && <option value="file:">A .sea model in this workspace</option>}</select></label>
+        <Pick label="Look at" value={subject} onPick={(v) => { setSubject(v); setTarget(""); }} options={[
+          ...teams.map((t) => ({ value: `team:${t.id}`, label: t.name, group: "How a team is arranged" })),
+          ...work.map((a) => ({ value: `work:${a.id}`, label: a.purpose.replace(/\s+/g, " ").slice(0, 70), group: "What really happened" })),
+          { value: "pack:", label: "One that keeps the rules", group: "Examples" }, { value: "counter:", label: "One that breaks them", group: "Examples" },
+          ...(workspaceId ? [{ value: "file:", label: "A .sea model in this workspace", group: "Your files" }] : [])]} />
         {about.kind === "file" && <label className="as-field">File<input value={path} onChange={(e) => setPath(e.target.value)} placeholder="domain/model.sea" required /></label>}
-        <label className="as-field">Rules from<select value={packId} onChange={(e) => setPackId(e.target.value)}>{packs.map((p) => <option key={p.id} value={p.id}>{p.title}</option>)}</select></label>
-        <label className="as-field">Turned into<select value={target} onChange={(e) => setTarget(e.target.value)}><option value="">{happened ? "Rego and Lean" : "TLA+, Lean and Rego"}</option>{[...new Set(offer?.targets.map((t) => t.family))].map((f) => <optgroup key={f} label={f}>{offer!.targets.filter((t) => t.family === f).map((t) => <option key={t.format} value={t.format}>{t.title}</option>)}</optgroup>)}</select></label>
+        <Pick label="Rules from" value={packId} onPick={setPackId} options={packs.map((p) => ({ value: p.id, label: p.title }))} />
+        <Pick label="Turned into" value={target} onPick={setTarget} options={[{ value: "", label: happened ? "Rego and Lean" : "TLA+, Lean and Rego" }, ...[...new Set(offer?.targets.map((t) => t.family))].flatMap((group) => offer!.targets.filter((t) => t.family === group).map((t) => ({ value: t.format, label: t.title, group })))]} />
         {missing.length ? <button type="button" className="is-main" disabled={!!busy || missing.some((t) => t.state === "not-here")} onClick={() => void install()}>{busy ?? `Install ${missing.length === 1 ? missing[0]!.title : `${missing.length} checkers`} (${missing.reduce((n, t) => n + t.megabytes, 0)} MB)`}</button> : <button type="submit" className="is-main" disabled={!!busy}>{busy ? `${busy}…` : "Check it"}</button>}
       </form>
       {missing.length > 0 && !busy && <p className="as-limit">{missing.map((t) => `${t.title} ${t.version} from ${t.from ?? "its maker"}, ${t.licence}`).join(". ")}. Each is compared with a known hash before it is used, and runs without network.</p>}
@@ -78,7 +79,7 @@ function Answer({ c, observe }: { readonly c: Check; readonly observe: (id: stri
         {c.propositions.length > 0 && <ul className="as-rows">{c.propositions.map((p) => <li key={p.id}><div className="as-row is-flat"><Dot is={DOT[p.standing] ?? "off"} /><span><b>{p.title}</b><small>{p.words}</small></span><em>{STANDING_WORDS[p.standing]}</em></div></li>)}</ul>}
         {c.limits.map((l) => <p key={l} className="as-limit">{l}</p>)}
       </> : view === "model" ? <><pre>{c.model}</pre><p className="as-limit">{c.modelHash}</p></>
-        : view === "files" ? <><label className="as-field">File<select value={file} onChange={(e) => setFile(e.target.value)}>{c.files.map((f) => <option key={f.path}>{f.path}</option>)}</select></label>{at?.text !== undefined ? <pre>{at.text}</pre> : <p>This file is too large to keep in the record. Its hash is kept.</p>}{at && <p className="as-limit">{at.bytes.toLocaleString()} bytes, {at.hash} {at.text !== undefined && <button type="button" onClick={() => downloadBytes(at.path.split("/").at(-1)!, new TextEncoder().encode(at.text), "text/plain")}>Save</button>}</p>}</>
+        : view === "files" ? <><Pick label="File" value={at?.path ?? ""} onPick={setFile} options={c.files.map((f) => ({ value: f.path, label: f.path }))} />{at?.text !== undefined ? <pre>{at.text}</pre> : <p>This file is too large to keep in the record. Its hash is kept.</p>}{at && <p className="as-limit">{at.bytes.toLocaleString()} bytes, {at.hash} {at.text !== undefined && <button type="button" onClick={() => downloadBytes(at.path.split("/").at(-1)!, new TextEncoder().encode(at.text), "text/plain")}>Save</button>}</p>}</>
         : <><pre>{c.output}</pre><p className="as-limit">{c.outputBytes.toLocaleString()} bytes, unchanged up to what is kept. {c.outputHash}</p></>}
     </section>
   );

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
-import { collaborationResponder, invoke, waitForState, withExpertApp } from "./expert-helpers.ts";
+import { openCapacity, collaborationResponder, invoke, waitForState, withExpertApp } from "./expert-helpers.ts";
 import { shotsDir } from "./support/shots.ts";
 
 const SHOTS = shotsDir("screenshots/concurrency");
@@ -19,6 +19,7 @@ test("J-TEAM-ADMISSION: browser shows the effective Team admission policy and se
       page.on("console", (message) => { if (message.type() === "error") errors.push(message.text()); });
       await page.goto(app.app.url, { waitUntil: "domcontentloaded" });
       await page.getByRole("button", { name: "Experts and Teams", exact: true }).click();
+      await openCapacity(page);
       await page.getByRole("heading", { name: "Native execution capacity", exact: true }).waitFor();
       // The runtime inspection states the effective Team policy truthfully.
       await page.getByText(/Team runs follow each Team’s authoritative admission policy/).waitFor();

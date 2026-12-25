@@ -3,7 +3,7 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
 import type { ModelResponse } from "@godspeedai/cognate-capabilities";
-import { invoke, route, waitForState, withExpertApp, type FakeResponder } from "./expert-helpers.ts";
+import { openCapacity, invoke, route, waitForState, withExpertApp, type FakeResponder } from "./expert-helpers.ts";
 import { shotsDir } from "./support/shots.ts";
 
 const SHOTS = shotsDir("screenshots/concurrency");
@@ -43,6 +43,7 @@ async function openExpertChat(page: import("playwright-core").Page, name: "Build
   const capacityHeading = page.getByRole("heading", { name: "Native execution capacity", exact: true });
   if (!(await capacityHeading.isVisible().catch(() => false))) {
     await page.getByRole("button", { name: "Experts and Teams", exact: true }).click();
+    await openCapacity(page);
     await capacityHeading.waitFor();
   }
   await page.getByRole("list", { name: "Experts", exact: true }).getByRole("button", { name: new RegExp(`^${name}`) }).click();
@@ -88,6 +89,7 @@ test("J-EXPERT-WORKSPACE-ADMISSION: browser-visible tool-bearing Experts on two 
       await desktop.getByRole("button", { name: "Choose workspace" }).click();
       await desktop.getByRole("menuitem", { name: "workspace", exact: true }).click();
       await desktop.getByRole("button", { name: "Experts and Teams", exact: true }).click();
+      await openCapacity(desktop);
       await desktop.getByText("Configured capacity: 2 concurrent runs", { exact: true }).waitFor();
       await desktop.getByText(/Tool-bearing work is admitted per canonical workspace/).waitFor();
       await openExpertChat(desktop, "Builder", "Review the first cross-workspace objective.");

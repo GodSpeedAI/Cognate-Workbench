@@ -112,6 +112,12 @@ export async function withExpertApp<T>(responder: FakeResponder, fn: (testApp: E
   }
 }
 
+/** How many runs fit, and what was spent, stand folded at the end of the Teams page. */
+export async function openCapacity(page: import("playwright-core").Page): Promise<void> {
+  const fold = page.locator("details.experts-running"); await fold.waitFor();
+  if (!(await fold.evaluate((e) => (e as HTMLDetailsElement).open))) await fold.locator("summary").first().click();
+}
+
 export const route = (model: string): ModelConfig => ({
   providerId: `fake-${model}-${randomUUID()}`,
   baseURL: "https://fake-provider.invalid/v1",

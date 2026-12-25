@@ -194,9 +194,13 @@ Entity "CapabilityCandidate"
 
 // A copy of a trajectory that left: a CEP envelope for an audit, or a learning dataset. That it left is on record.
 Entity "TrajectoryExport"
+
 Entity "GovernancePack"
+
 Entity "GovernanceChange"
+
 Entity "AssuranceDecision"
+
 Entity "VerificationCheck"
 
 Resource "ModelConfig" units
@@ -327,9 +331,13 @@ Resource "TeamArrangementRecord" units
 Resource "TrajectoryCorrectionRecord" units
 
 Resource "CapabilityCandidateRecord" units
+
 Resource "TrajectoryExportRecord" units
+
 Resource "GovernanceRule" units
+
 Resource "GovernanceChangeRecord" units
+
 Resource "VerificationResult" units
 
 Role "Approver"
@@ -519,10 +527,15 @@ Flow "TeamArrangementRecord" from "Team" to "TeamArrangement" quantity 1
 Flow "TrajectoryCorrectionRecord" from "User" to "TrajectoryCorrection" quantity 1
 
 Flow "CapabilityCandidateRecord" from "Trajectory" to "CapabilityCandidate" quantity 1
+
 Flow "TrajectoryExportRecord" from "Trajectory" to "TrajectoryExport" quantity 1
+
 Flow "GovernanceChangeRecord" from "GovernanceChange" to "GovernancePack" quantity 1
+
 Flow "GovernanceRule" from "GovernancePack" to "AssuranceDecision" quantity 1
+
 Flow "GovernanceRule" from "GovernancePack" to "VerificationCheck" quantity 1
+
 Flow "VerificationResult" from "VerificationCheck" to "GovernancePack" quantity 1
 
 Instance j_a_first_use of "CanonicalJourney" {
