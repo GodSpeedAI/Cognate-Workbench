@@ -54,7 +54,8 @@ describe("J-PLG-panels", () => {
         const tools = (invocation!.payload as { input: { tools: { name: string }[] } }).input.tools.map((t) => t.name).sort();
         expect(tools).toContain("run_code");
         // Capability-bundles tranche P (Â§2.4): the dispatcher ids are standing catalog members.
-        expect(tools).toHaveLength(11);
+        expect(tools).toHaveLength(12);
+        expect(tools).toContain("propose_surface");
         expect(tools).toContain("capability_invoke");
         expect(tools).toContain("skill_load");
 

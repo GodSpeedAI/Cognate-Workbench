@@ -176,6 +176,7 @@ import { OPEN_MODAL_STACK, useModalFocus } from "./shell/useModalFocus.ts";
 import { ToastProvider, useToast } from "./shell/Toast.tsx";
 import { Inspector, InspectorEmpty, InspectorProvider, InspectorTab, useInspector } from "./shell/Inspector.tsx";
 import { InspectorExtraTabs } from "./inspector/InspectorExtraTabs.tsx";
+import { showConfigFile } from "./inspector/ConfigTab.tsx";
 import { CompactNow, ContextSummaryLine, ContinueTurn, InstructionsInUse, ToolBudgetInput, useSessionContext } from "./workbench/SessionContext.tsx";
 import { ChangesTab } from "./changes/ChangesTab.tsx";
 // J-TERMINAL/J-BROWSER: the dock surfaces load on first open (React.lazy). Their module graph
@@ -1546,7 +1547,7 @@ function SettingsPage({
         <h1>Settings</h1>
         <div className="settings-head-actions">
           {/* The configuration file opens in the inspector's Config tab, beside this page, where it can be edited. */}
-          <button type="button" className="open-config-file-btn" aria-controls="inspector" onClick={() => inspector.openInspector("config")}>
+          <button type="button" className="open-config-file-btn" aria-controls="inspector" onClick={() => { inspector.openInspector("config"); showConfigFile(); }}>
             Open configuration file
           </button>
           <CloseButton label="settings" onClick={onClose} />
