@@ -265,13 +265,13 @@ describe("context", () => {
   };
 
   test("old results are dropped first, keeping pairs and the first request", async () => {
-    await withWindow(9_000, () =>
+    await withWindow(9_700, () =>
       withAgent(eightReads({ content: "SUMMARY" }), bigFiles, async ({ booted, at, model }) => {
         const run = await settled(booted.app, (await start(booted, at, firstRequest)).runId);
         expect(output(run)).toBe("read them all");
         expect(textOf(everyTurn(model).at(-1)!)).toContain("removed to save context");
         expect(model.requests.some(isSummaryRequest)).toBe(false);
-        expect((await row(booted, at.sessionId))?.context?.size).toBe(9_000);
+        expect((await row(booted, at.sessionId))?.context?.size).toBe(9_700);
       }),
     );
   }, 90_000);

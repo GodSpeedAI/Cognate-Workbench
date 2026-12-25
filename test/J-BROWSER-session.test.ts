@@ -95,6 +95,17 @@ describe("J-BROWSER-session", () => {
         const navigated = (await inv(client, "browser.navigate", { sessionId, url: pageUrl })) as unknown as BrowserSessionView;
         expect(navigated.url).toBe(pageUrl);
 
+        // --- the page is laid out at the size of the panel that shows it, and goes back
+        const wide = (e: { bytes?: ArrayBufferLike | Uint8Array }, width: number) => {
+          const b = new Uint8Array(e.bytes as ArrayBuffer);
+          for (let i = 2; i + 9 < b.length && b[i] === 0xff; i += 2 + b[i + 2]! * 256 + b[i + 3]!) if (b[i + 1]! >= 0xc0 && b[i + 1]! <= 0xc2) return b[i + 7]! * 256 + b[i + 8]! === width;
+          return false;
+        };
+        for (const [width, height] of [[520, 700], [1280, 720]] as const) {
+          stream.socket.send(JSON.stringify({ type: "fit", width, height }));
+          await next(stream.events, "binary", (e) => e.bytes !== undefined && wide(e, width), 20_000);
+        }
+
         // --- human input over the stream: click the button by its coordinates
         const box = await inv(client, "browser.snapshot", { sessionId }) as unknown as string;
         expect(box).toContain("Press");

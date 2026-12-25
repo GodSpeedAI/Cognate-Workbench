@@ -13,6 +13,7 @@ export function AreaCapture({ canvas, done, cancel }: { canvas: HTMLCanvasElemen
   const [drag, setDrag] = useState<{ from: Spot; to: Spot }>();
   useEffect(() => { layer.current?.focus(); }, []);
   const cut = (x: number, y: number, w: number, h: number): void => {
+    if (w < 1 || h < 1) return; // No picture has arrived yet.
     const k = Math.min(1, LONGEST / Math.max(w, h)), out = document.createElement("canvas");
     out.width = Math.max(1, Math.round(w * k));
     out.height = Math.max(1, Math.round(h * k));

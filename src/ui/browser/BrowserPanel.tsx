@@ -14,6 +14,7 @@ import type { BrowserRow } from "../../workbench/state.ts";
 import { AreaCapture } from "./AreaCapture.tsx";
 import { mapViewportPoint } from "./viewportMath.ts";
 import type { InspectStep } from "../../browser/inspectScript.ts";
+import { errorText } from "../workbench/data.ts";
 import { KeepParagraph, type SeenParagraph } from "./KeepParagraph.tsx";
 import { annotationMessage } from "../../browser/annotationMessage.ts";
 
@@ -79,6 +80,9 @@ const CONTROLLER_HINT: Record<"human" | "agent", string> = {
   agent: "The agent is driving. Your input on the page is refused until you take control back.",
 };
 
+/** Requests to show a page that were followed. The panel may move beside the canvas, and moving is not a new request. */
+const shown = new WeakSet<object>();
+
 export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, onToggleMaximize, onSendToConversation, onKeep, go }: BrowserPanelProps) {
   const client = useCognate();
   const workbench = useProjection("workbench");
@@ -129,7 +133,13 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
   const rows = (workbench ?? [])
     .map((row) => row.value as unknown as BrowserRow)
     .filter((row) => row.workspaceId === workspaceId);
-  const running = rows.filter((row) => row.status === "running");
+  const [gone, setGone] = useState<readonly string[]>([]);
+  /** The record says it runs, but it ended with an earlier start of this app. A new one takes its place. */
+  const lost = useCallback((sessionId: string) => {
+    setGone((all) => [...all, sessionId]);
+    setActiveId((now) => (now === sessionId ? undefined : now));
+  }, []);
+  const running = rows.filter((row) => row.status === "running" && !gone.includes(row.sessionId));
   const active = rows.find((row) => row.sessionId === activeId);
   const rowNavigations = active?.navigations ?? 0;
 
@@ -144,7 +154,7 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
     setOpening(true);
     client.invoke("browser.open", { workspaceId } as never)
       .then((view) => setActiveId((view as unknown as { sessionId: string }).sessionId))
-      .catch((error: Error) => setNotice(error.message))
+      .catch((error: Error) => setNotice(errorText(error)))
       .finally(() => setOpening(false));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [workspaceId, running.length, opening, activeId]);
@@ -194,6 +204,8 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
         setNotice(message.message ?? "the browser refused that");
       } else if (message.type === "stream-error") {
         setStreamLive(false);
+      } else if (message.type === "dead") {
+        lost(activeId);
       } else if (message.type === "closed") {
         markClosed();
       }
@@ -226,7 +238,7 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
         if (!result.inspecting) serverSays(false);
         setNotice((now) => (result.selection !== null ? (now === NOTHING_SELECTED || now === PAGE_CHANGED ? undefined : now) : result.inspecting ? NOTHING_SELECTED : PAGE_CHANGED));
       },
-      failed: (error) => setNotice(error.message),
+      failed: (error) => setNotice(errorText(error)),
     });
     picks.current.add(step);
     if (!arming.current) picks.current.ready();
@@ -256,7 +268,7 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
         if (shownSession.current !== asked) return;
         arming.current = false;
         picks.current?.stop();
-        setNotice(error.message);
+        setNotice(errorText(error));
       });
   }, [activeId, client, inspecting]);
 
@@ -286,7 +298,7 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
         setCapture(undefined);
         setNote("");
       })
-      .catch((error: Error) => setNotice(error.message));
+      .catch((error: Error) => setNotice(errorText(error)));
   }, [activeId, capture, note, onSendToConversation, client]);
 
   // Refreshed every render: the inspect-mode capture hook reads the latest mode state.
@@ -358,8 +370,10 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
     event.preventDefault();
   }, [inspecting, pick]);
 
+  /** An address given before the browser was ready. It opens as soon as there is a session. */
+  const waiting = useRef<string | undefined>(undefined);
   const navigate = useCallback(async (rawUrl: string) => {
-    if (!activeId) return;
+    if (!activeId) { waiting.current = rawUrl; return; }
     const url = /^https?:\/\//.test(rawUrl) ? rawUrl : `http://${rawUrl}`;
     const before = settled.current;
     settled.current = rawUrl;
@@ -371,43 +385,68 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
       personSays(false); // they left the page themselves
       setNotice((now) => (now === PAGE_CHANGED ? undefined : now));
     } catch (error) {
+      if (/is not live on this server/.test(errorText(error))) { waiting.current = rawUrl; return lost(activeId); }
       if (settled.current === rawUrl) settled.current = before; // what they typed stays, to be corrected
-      setNotice((error as Error).message);
+      setNotice(errorText(error));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeId, client]);
 
   const takeControl = useCallback((next: "human" | "agent") => {
     if (!activeId) return;
-    client.invoke("browser.control", { sessionId: activeId, controller: next } as never).catch((error: Error) => setNotice(error.message));
+    client.invoke("browser.control", { sessionId: activeId, controller: next } as never).catch((error: Error) => setNotice(errorText(error)));
   }, [activeId, client]);
 
   const closeSession = useCallback(() => {
     if (!activeId) return;
     client.invoke("browser.close", { sessionId: activeId } as never)
       .then(() => setActiveId(undefined))
-      .catch((error: Error) => setNotice(error.message));
+      .catch((error: Error) => setNotice(errorText(error)));
   }, [activeId, client]);
 
-  const wentTo = useRef<unknown>(undefined);
   useEffect(() => {
-    if (!go || !activeId || wentTo.current === go) return;
-    wentTo.current = go;
-    void navigate(go.url);
+    const url = waiting.current;
+    if (!activeId || !url) return;
+    waiting.current = undefined;
+    void navigate(url);
+  }, [activeId, navigate]);
+
+  // The page is laid out at the size it is seen, so its words are as large here as in any browser.
+  useEffect(() => {
+    const box = canvasRef.current?.parentElement;
+    if (!box || !streamLive || controller !== "human") return;
+    let timer: ReturnType<typeof setTimeout> | undefined, last = "";
+    const watch = new ResizeObserver(([entry]) => {
+      const width = Math.round(entry!.contentRect.width), height = Math.round(entry!.contentRect.height);
+      clearTimeout(timer);
+      if (width < 200 || height < 120 || last === `${width}x${height}`) return;
+      timer = setTimeout(() => { last = `${width}x${height}`; wsRef.current?.send(JSON.stringify({ type: "fit", width, height })); }, 250);
+    });
+    watch.observe(box);
+    return () => { clearTimeout(timer); watch.disconnect(); };
+  }, [streamLive, controller]);
+
+  useEffect(() => {
+    if (!go || !activeId || shown.has(go)) return;
+    shown.add(go);
+    if (/^https?:$/.test(URL.parse(go.url)?.protocol ?? "")) void navigate(go.url);
   }, [go, activeId, navigate]);
-  const titleOf = (url: string): string => (active?.url === url && active.title) || new URL(url).host;
+  // Page data. Only a web address is a source, and only a source can be kept or returned to.
+  const webAddress = (url: string | undefined): URL | undefined => { const at = url ? URL.parse(url) : null; return at && /^https?:$/.test(at.protocol) ? at : undefined; };
+  const titleOf = (url: string): string => (active?.url === url && active.title) || webAddress(url)?.host || url;
   const keepText = (seen: InspectSelection): void => {
+    if (!webAddress(seen.url)) return setNotice("Open a web page first.");
     const selector = seen.candidates.find((c) => c.kind === "css")?.value ?? seen.candidates[0]?.value;
     onKeep?.({ text: seen.text!, url: seen.url, title: titleOf(seen.url), captured: seen.capturedAt, ...(selector ? { selector } : {}) });
-    setNotice("Added to the composition.");
+    setNotice(undefined); // the canvas says what was added, and from where
   };
   const keepArea = (image: string): void => {
     setFraming(false);
     const url = active?.url;
     // Without a page there is no source to record, and a picture with no source is not evidence of anything.
-    if (!url || !/^https?:/.test(url)) return setNotice("Open a web page first.");
+    if (!url || !webAddress(url)) return setNotice("Open a web page first.");
     onKeep?.({ text: titleOf(url), url, title: titleOf(url), captured: new Date().toISOString(), image });
-    setNotice("Added to the composition.");
+    setNotice(undefined); // the canvas says what was added, and from where
   };
 
   return (
@@ -435,7 +474,7 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
             className={`term-tab-btn${inspecting ? " active" : ""}`}
             aria-pressed={inspecting}
             disabled={controller !== "human"}
-            title={controller !== "human" ? "Inspecting is a human act — take control first" : "Select an element to annotate (a click selects instead of activating)"}
+            title={controller !== "human" ? "Take control first, then pick a part of the page" : "Pick a part of the page. A click selects it and activates nothing."}
             onClick={toggleInspect}
           >
             {inspecting ? "Inspecting…" : "Inspect"}
@@ -449,8 +488,8 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
         <span className="term-panel-spring" />
         <span className={`browser-stream${streamLive ? " live" : ""}`} role="status">{streamLive ? "live" : "offline"}</span>
         {onToggleMaximize && (
-          <button type="button" className="term-tab-btn" aria-pressed={maximized === true} onClick={onToggleMaximize}>
-            {maximized ? "Restore" : "Maximize"}
+          <button type="button" className="term-tab-btn" aria-pressed={maximized === true} aria-label={maximized ? "Restore" : "Maximize"} title={maximized ? "Restore" : "Maximize"} onClick={onToggleMaximize}>
+            <span aria-hidden="true">{maximized ? "⤡" : "⤢"}</span>
           </button>
         )}
         {onClose && (
@@ -469,7 +508,7 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
           <input
             type="text"
             value={address}
-            placeholder="Open a page — http://localhost:5173 for example"
+            placeholder="Page address, such as http://localhost:5173"
             aria-label="Browser address"
             onChange={(event) => setAddress(event.target.value)}
             onKeyDown={(event) => event.stopPropagation()}
@@ -484,7 +523,7 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
         </p>
       )}
       {inspecting && !capture && (
-        <p className="browser-inspect-hint" role="status">Click an element in the page to select it — the click will not activate anything.</p>
+        <p className="browser-inspect-hint" role="status">Click a part of the page to select it. Nothing on the page is activated.</p>
       )}
       {capture?.selection && (
         <section className="browser-annotate" aria-label="Element annotation">
@@ -510,7 +549,7 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
           <KeepParagraph key={capture.paragraph && "captureId" in capture.paragraph ? capture.paragraph.captureId : "none"} sessionId={activeId} paragraph={capture.paragraph} />
           <footer className="browser-annotate-actions">
             {onKeep && capture.selection.text?.trim() && (
-              <button type="button" className="term-tab-btn" onClick={() => keepText(capture.selection!)}>Add to composition</button>
+              <button type="button" className="term-tab-btn" onClick={() => { keepText(capture.selection!); setCapture(undefined); }}>Add to canvas</button>
             )}
             <button type="button" className="term-tab-btn" disabled={note.length === 0} onClick={() => submitAnnotation(true)}>
               Send to conversation

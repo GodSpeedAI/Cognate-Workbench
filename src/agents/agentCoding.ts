@@ -66,9 +66,13 @@ export function isAgentPreset(value: unknown): value is AgentPreset {
   return typeof value === "string" && (value === "standard" || value === "ptc" || value === "minimal");
 }
 
+/** For a caller that wants an answer and nothing done, such as Horizon asking for a surface: the turn has no tools. */
+export const WORDS_ONLY = "words";
+
 /** `override` is the capability runtime's validated toolset override for this preset (§3.1/§3.3),
  *  resolved at run start from durable activation state; absent, the base preset applies. */
 export function toolsForPreset(preset: string | undefined, catalog: readonly ToolDefinition[], override?: readonly string[]): readonly ToolDefinition[] {
+  if (preset === WORDS_ONLY) return [];
   if (!isAgentPreset(preset)) return catalog;
   const allowed = new Set(override ?? PRESET_TOOLS[preset]);
   return catalog.filter((t) => allowed.has(t.name));

@@ -121,7 +121,7 @@ export function governanceComponent(options: {
 export function artifactCell(authority: Pick<ExternalAuthority, "socketPath" | "service" | "operator">): (request: Record<string, unknown>, write: boolean) => Promise<Record<string, unknown>> {
   return async (request, write) => {
     // A stage change runs its gate's evaluators before it answers.
-    const reply = await exchange(authority.socketPath, { ...request, actor: authority.service, ...(write ? { on_behalf_of: authority.operator } : {}) }, write ? 120_000 : 10_000, 8 * 1024 * 1024, "fail");
+    const reply = await exchange(authority.socketPath, { ...request, actor: authority.service, on_behalf_of: write ? authority.operator : undefined }, write ? 120_000 : 10_000, 8 * 1024 * 1024, "fail");
     if (reply === null || typeof reply !== "object" || Array.isArray(reply)) throw new Error("SEA-Forge's answer was not readable");
     return reply as Record<string, unknown>;
   };

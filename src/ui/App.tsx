@@ -4494,6 +4494,7 @@ function AppShell() {
   const [collapsed, setCollapsed] = useState(() => typeof window !== "undefined" && window.matchMedia("(max-width: 1023px)").matches);
   const inspector = useInspector();
   const isMobile = useMediaQuery("(max-width: 760px)");
+  const roomy = useMediaQuery("(min-width: 1100px)");
   const [sidebarWidth, setSidebarWidthState] = useState(readSidebarWidth);
   // J-TERMINAL-session: the docked working surface (terminal today; browser with its phase).
   // The dock is a view of a server-side session — height is the only local preference.
@@ -4512,6 +4513,12 @@ function AppShell() {
     setSurface((current) => (current === next ? "none" : next));
     setSurfaceMaximized(false);
   }, []);
+  /** How wide the browser is when it stands beside the canvas. */
+  const [besideWidth, setBesideWidth] = useState<number>(() => {
+    const raw = Number(localStorage.getItem("cognate.surface.width"));
+    return raw >= 340 && raw <= 1400 ? raw : 560;
+  });
+  useEffect(() => { try { localStorage.setItem("cognate.surface.width", String(besideWidth)); } catch { /* storage may be unavailable */ } }, [besideWidth]);
   const startSurfaceResize = useCallback((event: React.PointerEvent) => {
     event.preventDefault();
     const startY = event.clientY;
@@ -5950,6 +5957,14 @@ function AppShell() {
           ? "trajectory"
           : "conversation";
   const [compose, composing] = useState(false)
+  // A page stands beside the canvas, where sources are read. Asking for the pane that was there brings that pane back.
+  const beside = compose && surface === "browser" && !surfaceMaximized && roomy && Boolean(currentWorkspaceId);
+  const askedFor = useRef(inspector.asked);
+  useEffect(() => {
+    if (askedFor.current === inspector.asked) return;
+    askedFor.current = inspector.asked;
+    if (beside) setSurface("none");
+  }, [inspector.asked, beside]);
   // What a person keeps from a page waits here until the composition that is open for it takes it.
   const [kept, keep] = useState<{ workspaceId: string; clip: import("@godspeedai/cognate-ui-astryx/composition").Clip }>();
   const [pageToShow, showPage] = useState<{ url: string }>();
@@ -6378,6 +6393,24 @@ function AppShell() {
       {...(whyAlert ? { whyAlert } : {})}
     />
   );
+
+  const browserPanel = surface === "browser" && currentWorkspaceId ? (
+    <Suspense fallback={<div className="term-empty" role="status"><p>Loading the browser panel…</p></div>}>
+      <BrowserPanel
+        workspaceId={currentWorkspaceId}
+        workspaceLabel={currentWorkspace?.title || currentWorkspaceId}
+        maximized={surfaceMaximized}
+        onToggleMaximize={() => setSurfaceMaximized((value) => !value)}
+        onClose={() => setSurface("none")}
+        onSendToConversation={sendNow}
+        go={pageToShow}
+        onKeep={({text,image,...web})=>{
+          composing(true);
+          keep({workspaceId:currentWorkspaceId,clip:{text,web,...(image?{image}:{}),consume:()=>keep(undefined)}});
+        }}
+      />
+    </Suspense>
+  ) : null;
 
   return (
     <AccessProvider state={readOnly} connection={connection} invoke={appInvoke} onProtect={(folder) => appInvoke("workspace.contained.select", { path: folder }).then(() => undefined)} onChanged={refreshContainment}>
@@ -7050,7 +7083,7 @@ function AppShell() {
             )}
           </>
         )}
-        {surface === "browser" && currentWorkspaceId && (
+        {browserPanel && !beside && (
           <section
             className={`surface-dock${surfaceMaximized ? " maximized" : ""}`}
             style={surfaceMaximized ? undefined : { height: `${surfaceHeight}px` }}
@@ -7059,23 +7092,7 @@ function AppShell() {
             {!surfaceMaximized && (
               <div className="surface-dock-resize" role="separator" aria-orientation="horizontal" aria-label="Resize browser dock" onPointerDown={startSurfaceResize} />
             )}
-            <Suspense
-              fallback={<div className="term-empty" role="status"><p>Loading the browser panel…</p></div>}
-            >
-              <BrowserPanel
-                workspaceId={currentWorkspaceId}
-                workspaceLabel={currentWorkspace?.title || currentWorkspaceId}
-                maximized={surfaceMaximized}
-                onToggleMaximize={() => setSurfaceMaximized((value) => !value)}
-                onClose={() => setSurface("none")}
-                onSendToConversation={sendNow}
-                go={pageToShow}
-                onKeep={({text,image,...web})=>{
-                  composing(true);
-                  keep({workspaceId:currentWorkspaceId,clip:{text,web,...(image?{image}:{}),consume:()=>keep(undefined)}});
-                }}
-              />
-            </Suspense>
+            {browserPanel}
           </section>
         )}
         {surface === "terminal" && currentWorkspaceId && (
@@ -7103,7 +7120,12 @@ function AppShell() {
           </section>
         )}
       </main>
-      <Inspector sidebarWidth={isMobile || collapsed ? 0 : sidebarWidth} />
+      {beside ? (
+        <aside id="browser-beside" className="inspector" aria-label="Browser" style={{ width: `min(${besideWidth}px, 100vw - ${collapsed ? 420 : sidebarWidth + 420}px)` }}>
+          <ResizeHandle edge="left" label="Resize browser" controls="browser-beside" value={besideWidth} min={340} max={1400} defaultValue={560} onChange={setBesideWidth} />
+          {browserPanel}
+        </aside>
+      ) : <Inspector sidebarWidth={isMobile || collapsed ? 0 : sidebarWidth} />}
       <InspectorTab id="context" label="Context" icon={<InfoIcon />} order={10}>
         {surfaces.side}
         <CognitiveFrame awaitingDecision={Boolean(pendingApproval)} />

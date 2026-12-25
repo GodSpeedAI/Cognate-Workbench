@@ -42,12 +42,8 @@ export const proposeSurfaceTool = {
       commands: { type: "array", items: command },
       panels: { type: "array", items: { type: "object", required: ["title", "place", "blocks"], properties: {
         title: { type: "string" }, place: { type: "string", enum: ["top", "side"] },
-        blocks: { type: "array", items: { type: "object", required: ["kind"], properties: {
-          kind: { type: "string", enum: ["text", "callout", "facts", "list", "buttons"] }, text: { type: "string" }, tone: { type: "string", enum: ["info", "warning", "neutral"] },
-          from: { type: "string", enum: Object.keys(surfaceLists) }, limit: { type: "integer" }, empty: { type: "string" },
-          rows: { type: "array", items: { type: "object", properties: { label: { type: "string" }, value: { type: "string" }, count: { type: "string", enum: Object.keys(surfaceLists) } }, required: ["label"] } },
-          commands: { type: "array", items: command },
-        } } },
+        // The host checks every block and says what is wrong, so the shapes are told in words. This goes out with every turn.
+        blocks: { type: "array", items: { type: "object", required: ["kind"] }, description: `text { text }, callout { tone: info|warning|neutral, text }, facts { rows: [{ label, value or count: list }] }, list { from: list, limit?, empty? }, buttons { commands }. Lists: ${Object.keys(surfaceLists).join(", ")}` },
       } } },
     },
   },

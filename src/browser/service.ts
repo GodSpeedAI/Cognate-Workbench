@@ -393,6 +393,12 @@ export class BrowserService {
     session.clients.delete(socket);
   }
 
+  /** The page is laid out for the panel it is shown in. Only the person who holds control resizes it. */
+  async fit(sessionId: string, owner: BrowserOwner, size: { readonly width?: unknown; readonly height?: unknown }): Promise<void> {
+    const session = this.owned(sessionId, owner), side = (value: unknown) => Math.min(2400, Math.max(320, Math.round(Number(value) || 0)));
+    await this.setViewport(sessionId, "human", { width: side(size.width), height: side(size.height) });
+  }
+
   /** Human input over the stream. Refused while the agent holds control. */
   streamInput(sessionId: string, owner: BrowserOwner, message: Record<string, unknown>): void {
     const session = this.require(sessionId);

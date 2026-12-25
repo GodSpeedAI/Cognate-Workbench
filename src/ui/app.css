@@ -5200,6 +5200,9 @@ body.is-col-resizing {
   padding: 6px 12px;
   border-bottom: 1px solid var(--cg-border);
 }
+.browser-panel-header .term-tab-btn, .browser-controller, .browser-stream { white-space: nowrap; }
+.inspector .browser-panel-header { gap: 2px 4px; flex-wrap: wrap; }
+.inspector .browser-panel-header :is(.term-panel-context, .term-panel-title) { display: none; }
 .browser-controller {
   font-size: 11px;
   padding: 2px 8px;
@@ -5388,3 +5391,6 @@ body.is-col-resizing {
 /* The raw file stays one press away; the surfaces above it are what most people came for. */
 .cfg-file > summary { padding: 12px 16px; font-size: 13px; font-weight: 500; color: var(--cg-text-muted); cursor: pointer; }
 .cfg-file > summary:hover { color: var(--cg-text); }
+
+/* The canvas ends here and the composer begins; without an edge the page seems to run on beneath it. */
+.cw-library { border-block-end: 1px solid var(--cg-border); }

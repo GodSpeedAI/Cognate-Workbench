@@ -86,6 +86,9 @@ export function browserWsController(deps: { readonly service: BrowserService; re
           case "input_touch":
             service.streamInput(sessionId, owner, message as Record<string, unknown>);
             break;
+          case "fit":
+            void service.fit(sessionId, owner, message as Record<string, unknown>).catch(() => { /* The page keeps the size it had. */ });
+            break;
           case "ping":
             ws.send(JSON.stringify({ type: "pong" }));
             break;
