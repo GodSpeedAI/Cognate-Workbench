@@ -23,10 +23,12 @@ const promptFor = (messages: Msg[], tools: Tool[]) =>
     tools.length ? "Call the next tool. If the [tool] results above show that the work is finished, answer in plain text instead." : "Answer the last user message directly in plain text. You have no tools.",
   ].join("\n\n");
 
-/** opencode tells the model which folder it was started in. A path in there means that path in the caller's own folder. */
+/** opencode tells the model which folder it was started in. A path in there means that path in the caller's own folder,
+ *  also inside a command. */
 const callerPaths = (input: object) =>
   Object.fromEntries(Object.entries(input).map(([name, value]) => {
     const inside = typeof value === "string" && /path|^(cwd|dir|folder|file)$/i.test(name) && (value === CWD || value.startsWith(CWD + "/"));
+    if (name === "command" && typeof value === "string") return [name, value.replaceAll(CWD + "/", "").replaceAll(CWD, ".")];
     return [name, inside ? value.slice(CWD.length + 1) || "." : value];
   }));
 

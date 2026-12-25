@@ -6,7 +6,8 @@ import type { ExpertsService } from "../src/experts/service.ts";
 import { emptyExpertState, type ExpertState, type Assignment, type ExpertTool } from "../src/experts/types.ts";
 import { expertEffectComponent, ExpertEffectReconciliationRequired, type ExpertToolInvokeInput } from "../src/capabilities/expertEffect.ts";
 
-function harness(options: { readonly failAfterEffect?: boolean; readonly allowedTools?: readonly string[] } = {}) {
+function harness(options: { readonly failAfterEffect?: boolean; readonly allowedTools?: readonly string[]; readonly silent?: number; readonly says?: string } = {}) {
+  let silent = options.silent ?? 0;
   const store = createMemoryStore();
   const controller = new AbortController();
   let effects = 0;
@@ -41,7 +42,8 @@ function harness(options: { readonly failAfterEffect?: boolean; readonly allowed
       if (assignment.status !== "running" || assignment.runId !== "run-1") throw new Error("Assignment is not authorized");
       return structuredClone(assignment);
     },
-    async mutate(_tenant: string, _id: string, _command: unknown, fn: (state: ExpertState) => unknown) {
+    async mutate(_tenant: string, id: string, _command: unknown, fn: (state: ExpertState) => unknown) {
+      if (id.endsWith(":SUCCEEDED") && silent-- > 0) throw new Error(options.says ?? "sea-forge unreachable: no response within 5000 ms");
       const state = {...registry, assignments: { [assignment.id]: assignment } };
       const result = fn(state);
       assignment = state.assignments[assignment.id]!;
@@ -89,6 +91,16 @@ describe("Expert effect replay guard", () => {
     expect(first).toEqual(replay);
     expect(h.effects).toBe(1);
     expect(Object.values(h.assignment.effects ?? {}).map((effect) => effect.state)).toEqual(["SUCCEEDED"]);
+  });
+
+  test("an outcome that is known is written down once the authority answers again, and the step is not repeated", async () => {
+    const h = harness({ silent: 2 });
+    expect(await h.invoke()).toMatchObject({ committed: true });
+    expect([h.effects, Object.values(h.assignment.effects ?? {}).map((e) => e.state)]).toEqual([1, ["SUCCEEDED"]]);
+    // A refusal is an answer: it is not asked again.
+    const refused = harness({ silent: 1, says: "denied by policy" });
+    await expect(refused.invoke()).rejects.toThrow("denied by policy");
+    expect(Object.values(refused.assignment.effects ?? {}).map((e) => e.state)).toEqual(["DISPATCHING"]);
   });
 
   test("repairs a stale Assignment status from the committed native result", async () => {

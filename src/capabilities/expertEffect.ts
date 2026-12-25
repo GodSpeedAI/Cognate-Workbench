@@ -90,6 +90,17 @@ async function updateEffect(
   });
 }
 
+/** Writes down how an effect ended. The commitment already holds the answer, so this may be said again while the authority is
+ *  out of reach: without it, work whose step is known to have ended would be left as if nobody knew. Never repeats the step. */
+async function recordOutcome(...args: Parameters<typeof updateEffect>): Promise<void> {
+  for (let wait = 250; ; wait *= 2) {
+    try { return await updateEffect(...args); } catch (error) {
+      if (wait > 16_000 || !/unreachable|unavailable|server_busy/.test(error instanceof Error ? error.message : "")) throw error;
+      await Bun.sleep(wait);
+    }
+  }
+}
+
 async function authorizedAssignment(
   experts: ExpertsService,
   payload: EffectPayload,
@@ -245,14 +256,14 @@ export function expertEffectComponent(options: {
         }
         const completed = await commitments.get(record.id);
         if (completed?.state === "SUCCEEDED") {
-          await updateEffect(experts, ctx.tenant, assignment.id, stableKey, record.id, "SUCCEEDED", input.tool);
+          await recordOutcome(experts, ctx.tenant, assignment.id, stableKey, record.id, "SUCCEEDED", input.tool);
           return completed.result;
         }
         if (completed?.state === "FAILED") {
-          await updateEffect(experts, ctx.tenant, assignment.id, stableKey, record.id, "FAILED", input.tool);
+          await recordOutcome(experts, ctx.tenant, assignment.id, stableKey, record.id, "FAILED", input.tool);
           throw new Error(completed.lastError ?? `Expert effect ${record.id} failed`);
         }
-        if (completed) await updateEffect(experts, ctx.tenant, assignment.id, stableKey, record.id, completed.state, input.tool);
+        if (completed) await recordOutcome(experts, ctx.tenant, assignment.id, stableKey, record.id, completed.state, input.tool);
         throw new ExpertEffectReconciliationRequired(record.id, completed?.state ?? "missing outcome", completed?.lastError ?? undefined);
       });
       fiber.provide(resolveContract, async (raw, ctx) => {
