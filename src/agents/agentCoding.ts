@@ -115,6 +115,7 @@ export interface AgentCodingInput {
     readonly conversationId: string;
     readonly teamId?: string;
     readonly liveInbox?: boolean;
+    readonly checks?: boolean;
     readonly instructions: string;
     readonly route: ModelConfig;
     readonly tools: readonly string[];
@@ -944,6 +945,11 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
         if (due && reminded < 2 && step + 1 < maxSteps) {
           reminded++;
           messages.push({ role: "user", content: `The work is not finished, so this is not an answer yet. Open now: ${due}. Give it out with team_delegate.` });
+          continue;
+        }
+        if (expertExecution?.checks && reminded < 2 && step + 1 < maxSteps) {
+          reminded++;
+          messages.push({ role: "user", content: 'This is not an answer yet: you were asked to check work. Call expert_return with verdict "holds" or "fails", and name in output what you saw.' });
           continue;
         }
         messages.pop();

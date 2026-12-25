@@ -32,6 +32,8 @@ test("J-TEAM-ARRANGE: a check sends work round again, nobody goes out of turn, a
     }
     if (route.model === "critic-model") {
       if (!request.messages.some((m) => m.role === "tool" && String(m.content).includes("total"))) return call(route.model, { name: "bash", arguments: { command: "echo total" } });
+      // Says it in words first, as models do. It is asked for a clear answer.
+      if (!request.messages.some((m) => m.role === "user" && String(m.content).includes("you were asked to check work"))) return say(route.model, "Verified, looks good.");
       return call(route.model, { name: "expert_return", arguments: { disposition: "result", output: "Looked at the total.", verdict: lead > 3 ? "holds" : "fails" } });
     }
     return say(route.model, "Wrote the total.");

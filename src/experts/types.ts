@@ -81,6 +81,8 @@ export interface ExpertExecution {
   /** How many of the conversation's messages the context covered at admission, and the room it left. */
   contextThrough?: number; contextRoom?: number;
   budget?: ExpertModelBudget;
+  /** This Assignment is a check: it is not finished before it says whether the work holds. */
+  checks?: boolean;
   /** The Expert's name and instructions as they were when this was admitted, for showing what a retry runs. */
   definition?: { name: string; instructions: string; version?: number };
   /** J-TASK-expert-provenance: the Task this Assignment explicitly serves (stamped by the
