@@ -99,6 +99,8 @@ export class ScheduleEvaluator {
 
   async evaluate(tenant = this.experts.systemCaller.tenant): Promise<void> {
     await this.reconcile(tenant);
+    // What is due while nobody with access stands behind it is not started. It is looked at again when somebody is back.
+    if (!(await this.experts.standing(tenant))) return;
     const now = (this.options.now ?? Date.now)();
     await this.schedules.runSerialized(async () => {
       const caller = this.experts.caller(tenant);

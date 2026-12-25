@@ -7,6 +7,7 @@ import { capabilityErrorMessage } from "../models/providerCatalog.ts";
 
 const CHOICES: readonly { readonly format: ExportFormat; readonly title: string; readonly words: string }[] = [
   { format: "cep", title: "For an audit", words: "One CEP envelope. What was claimed, what was seen and what is missing stay apart, and its hash shows if it was altered." },
+  { format: "chain", title: "For another system", words: "The five parts from the goal to what was kept, as a CEP work chain. It names the records and does not copy them." },
   { format: "learning", title: "For training", words: "A DomainForge dataset: language examples and a graph of who handed what to whom. Guesses are left out." },
 ];
 type Made = { readonly name: string; readonly mediaType: string; readonly hash: string; readonly base64: string };

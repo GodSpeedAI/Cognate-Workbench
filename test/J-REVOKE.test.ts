@@ -6,10 +6,14 @@ import { join } from "node:path";
 import { expect, test } from "bun:test";
 import { createRemoteRuntimeService } from "@godspeedai/cognate-protocol-connect";
 import { connectTransport } from "@godspeedai/cognate-protocol-connect-bun";
+import { accessWithdrawn } from "../src/auth/identity.ts";
 import { LiveConnections } from "../src/auth/live.ts";
 import { LOCAL_OPERATOR } from "../src/server.ts";
+import { TerminalService } from "../src/terminal/service.ts";
+import { terminalWsController } from "../src/terminal/wsController.ts";
 import { invoke, route, waitForAssignment, withExpertApp } from "./expert-helpers.ts";
 import { bootHarnessApp, makeFakeHost, newSession, openApproval, runEvents, startTurn, waitFor, waitRun } from "./harness-helpers.ts";
+import { Contract } from "./fixtures/cep/contract/contracts/typescript/src/index.ts";
 import { withTempHome } from "./helpers.ts";
 
 type Any = any;
@@ -38,8 +42,14 @@ test("J-REVOKE: a stream that was open, a question that waited and a terminal en
       // With the last one gone, nobody stands behind the work any more.
       const { sessions } = await client.invoke("identity.inspect", {} as never) as Any; let last: Any;
       for (const s of sessions.filter((x: Any) => x.status === "active")) last = await client.invoke("identity.session.revoke", { sessionId: s.sid } as never);
-      expect(last.ended).toMatchObject({ terminals: 1 }); expect(last.ended.runs).toBeGreaterThanOrEqual(1);
+      expect(last.ended).toMatchObject({ terminals: 1 });
+      await waitFor(async () => { for await (const e of app.runtime.service.events(LOCAL_OPERATOR, {})) if (e.eventType === "workbench.terminal.closed") return true; return undefined; }); expect(last.ended.runs).toBeGreaterThanOrEqual(1);
       expect((await waitRun(app, run)).status).toBe("cancelled");
+      // Its trajectory says so too: what waited is void, and the file for others keeps to the shared contract.
+      const { chain } = await client.invoke("trajectory.read", { id: `session:${sessionId}` } as never) as Any;
+      expect(chain.authorities.find((x: Any) => x.authority_ref === `access:run:${run}`)).toMatchObject({ state: "revoked" }); expect(chain.effects.filter((x: Any) => x.state === "pending")).toEqual([]);
+      const file = await client.invoke("trajectory.export", { id: `session:${sessionId}`, format: "chain" } as never) as Any, made = JSON.parse(Buffer.from(file.base64, "base64").toString()), cep = new Contract();
+      expect([...cep.validate("semantic_trace", made), ...cep.verifySemantics("semantic_trace", made)]).toEqual([]);
       // A late yes changes nothing any more.
       await app.runtime.service.resolveContinuation(LOCAL_OPERATOR, { continuationId: question.id, action: "resume", input: { approved: true }, idempotencyKey: randomUUID() }).catch(() => undefined);
       await Bun.sleep(100); expect((await runEvents(app, run)).map((e) => e.eventType)).not.toContain("tool.call.completed");
@@ -95,4 +105,46 @@ test("J-REVOKE: a connection whose access cannot be confirmed ends, and a stream
     expect(await live.recheck()).toBe(1); expect(ended).toBe(2);
     const plain = new Response("x", { headers: { "content-type": "application/json" } }); expect(live.guard(plain, async () => ok)).toBe(plain);
   } finally { live.stop(); }
+});
+
+test("J-REVOKE: work given to experts ends too, begun or not, and nothing new starts until somebody is back", async () => {
+  let go = (): void => undefined; const gate = new Promise<void>((r) => { go = r; });
+  await withExpertApp(async (r) => { await gate; return { message: { role: "assistant", content: "Done." }, toolCalls: [], finishReason: "stop", model: r.model } as Any; }, async (app) => {
+    try {
+      const e = (await app.state()).experts.builder!; await invoke(app, "expert.save", { expertId: "builder", name: e.name, specialization: e.definition.specialization, instructions: e.definition.instructions, tools: ["read"], route: route("m") });
+      const give = async (n: string, conversationId?: string) => (await invoke(app, "expert.converse", { expertId: "builder", workspaceId: app.workspaceId, message: `Work ${n}`, requestId: n, ...(conversationId ? { conversationId } : {}) })) as Any;
+      const first = await give("one"); await waitForAssignment(app, first.assignmentId, (a) => a.runId !== null);
+      const second = await give("two", first.conversationId); expect((await app.state()).assignments[second.assignmentId]!.status).toBe("queued");
+      const system = { tenant: LOCAL_OPERATOR.tenant, actor: { id: "system", kind: "system" as const } }, service = app.app.runtime.service, gone = () => accessWithdrawn(service, system, LOCAL_OPERATOR);
+      expect(await gone()).toBe(false);
+      const { sessions } = await invoke(app, "identity.inspect", {}) as Any; let last: Any;
+      for (const s of sessions.filter((x: Any) => x.status === "active")) last = await invoke(app, "identity.session.revoke", { sessionId: s.sid });
+      expect(last.ended.work).toBe(2); expect(await gone()).toBe(true);
+      const now = await app.state(); expect([first, second].map((x) => now.assignments[x.assignmentId]!.status)).toEqual(["cancelled", "cancelled"]);
+      // Whatever still arrives waits, and goes on once there is access again.
+      const late = await give("three"); await Bun.sleep(700); expect((await app.state()).assignments[late.assignmentId]).toMatchObject({ status: "queued", runId: null });
+      await invoke(app, "identity.session.issue", { tenant: LOCAL_OPERATOR.tenant, actorId: LOCAL_OPERATOR.actor.id }); expect(await gone()).toBe(false);
+      go(); await waitForAssignment(app, late.assignmentId, (a) => !!a.handoff);
+    } finally { go(); }
+  });
+}, 60_000);
+
+test("J-REVOKE: a terminal that was still opening ends as well, and is not counted before it has", async () => {
+  let ready = (_: Any): void => undefined, ended = 0;
+  const port = { spawn: () => new Promise((r) => { ready = r; }) }, service = new TerminalService({ ports: { local: port, wsl: port, ssh: port } as Any }), owner = { tenant: "t", actorId: "a" };
+  try {
+    const opening = service.open({ ...owner, owner, workspaceId: "w", worldId: "local", worldKind: "local", workspaceLabel: "w", argv: ["x"], cwd: "/", env: {}, cols: 80, rows: 24, worldFacts: {} } as Any).then(() => "open", (e: Error) => e.message);
+    await Bun.sleep(5); await service.endAll(owner);
+    ready({ terminate: async () => { ended++; return { exitCode: null, reason: "terminated" }; }, resize() {}, input() {} });
+    expect(await opening).toContain("access was withdrawn"); expect(ended).toBe(1); expect(service.list(owner)).toEqual([]);
+  } finally { await service.dispose(); }
+});
+
+test("J-REVOKE: a connection is let in once, and one that closed meanwhile is not watched", async () => {
+  let held = 0, let_in = (): void => undefined; const asked: string[] = [];
+  const live = { hold: () => { held++; return () => { held--; }; } } as Any;
+  const control = terminalWsController({ live, service: { attach: () => ({}) , detach() {} } as Any, authenticate: (t) => { asked.push(t); return new Promise((r) => { let_in = () => r(LOCAL_OPERATOR); }); } });
+  const socket = () => ({ send() {}, close() {}, data: { authed: false, sessionId: "s" } as Any }), auth = JSON.stringify({ type: "auth", token: "x" });
+  const a = socket(), one = control.message(a, auth), two = control.message(a, auth); let_in(); await Promise.all([one, two]); expect([asked.length, held]).toEqual([1, 1]); control.close(a); expect(held).toBe(0);
+  const b = socket(), late = control.message(b, auth); control.close(b); let_in(); await late; expect(held).toBe(0); expect(b.data.authed).toBe(false);
 });

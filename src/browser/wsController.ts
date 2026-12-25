@@ -11,6 +11,9 @@ export interface BrowserSocketData {
   authed: boolean;
   /** Lets go of the watch on this connection's access. */
   release?: (() => void) | undefined;
+  /** It is being let in, so a second attempt has to wait. */
+  entering?: boolean;
+  closed?: boolean;
   tenant?: string;
   actorId?: string;
   sessionId?: string;
@@ -52,7 +55,10 @@ export function browserWsController(deps: { readonly service: BrowserService; re
           ws.close(3001, "browser: authentication expected");
           return;
         }
-        const caller = await authenticate(message.token);
+        if (ws.data.entering) return;
+        ws.data.entering = true;
+        const caller = await authenticate(message.token).finally(() => { ws.data.entering = false; });
+        if (ws.data.closed) return;
         if (!caller) {
           ws.close(3003, "browser: authentication refused");
           return;
@@ -114,6 +120,7 @@ export function browserWsController(deps: { readonly service: BrowserService; re
     },
 
     close(ws: { data: BrowserSocketData }): void {
+      ws.data.closed = true;
       ws.data.release?.();
       if (ws.data.authed && ws.data.sessionId) {
         service.detach(ws.data.sessionId, {

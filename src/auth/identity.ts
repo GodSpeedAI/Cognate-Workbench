@@ -132,10 +132,21 @@ async function writeIdentityState(service: RuntimeService, caller: Caller, state
 /** Process-local epoch of identity-ledger writes (bumped by every committed write above). Session
  *  resolution caches are validated against it, so a revocation issued by THIS process removes a
  *  cached resolution immediately — the revocation teeth hold exactly where they are tested. */
+const SUPERSEDED = "superseded by a later boot";
 let identityWriteEpoch = 0;
 const writeListeners = new Set<() => void>();
 /** Told right after every write to the identity ledger in this process. Returns how to stop. */
 export const onIdentityWrite = (heard: () => void): (() => void) => { writeListeners.add(heard); return () => { writeListeners.delete(heard); }; };
+
+/** Whether a person's access was taken back and nobody has given them a new one since. That a session ran out, or was
+ *  replaced at a restart, is not that. */
+export async function accessWithdrawn(service: RuntimeService, caller: Caller, person: Caller): Promise<boolean> {
+  const { state } = await readIdentityState(service, caller), identity = Object.values(state.identities).find((i) => i.tenant === person.tenant && i.actorId === person.actor.id);
+  const theirs = Object.values(state.sessions).filter((s) => s.identityId === identity?.id && s.captureFor === undefined);
+  if (theirs.some((s) => s.status === "active")) return false;
+  const back = theirs.filter((s) => s.revokedAt && s.cause !== SUPERSEDED).map((s) => s.revokedAt!).sort().at(-1);
+  return back !== undefined && !theirs.some((s) => s.createdAt > back);
+}
 
 /** Who a session was for, when no other session of theirs is left: then nobody stands behind what they started any more. */
 export async function leftWithoutSession(service: RuntimeService, caller: Caller, session: DurableSession): Promise<Caller | undefined> {
@@ -307,7 +318,7 @@ export async function supersedeBootSessions(service: RuntimeService, caller: Cal
     const { state, version } = await readIdentityState(service, caller);
     const stale = Object.values(state.sessions).filter(s => s.status === "active" && s.identityId === identityId && s.cause === BOOT_SESSION_CAUSE);
     if (stale.length === 0) return 0;
-    for (const session of stale) state.sessions[session.sid] = { ...session, status: "revoked" as SessionStatus, revokedAt: new Date().toISOString(), cause: "superseded by a later boot" };
+    for (const session of stale) state.sessions[session.sid] = { ...session, status: "revoked" as SessionStatus, revokedAt: new Date().toISOString(), cause: SUPERSEDED };
     if (await writeIdentityState(service, caller, state, version, `identity-supersede:${stale.map(s => s.sid).sort().join(",")}:${version}`)) return stale.length;
   }
   throw new Error("Identity ledger is busy; retry boot supersession");

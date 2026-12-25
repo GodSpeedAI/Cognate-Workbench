@@ -124,7 +124,16 @@ function asked(value: unknown): string[] {
 export class ExpertsService {
   /** Shared with session case admission, so the two cannot both start one case step. */
   caseStepGate: <T>(work: () => Promise<T>) => Promise<T> = (work) => work();
+  /** Whether somebody with access stands behind new work. Without anyone, nothing is started. */
+  standing: (tenant: string) => Promise<boolean> = async () => true;
   constructor(readonly service: RuntimeService, readonly systemCaller: Caller) {}
+  /** Stops everything a person has given to experts, begun or not. Returns how many pieces of work that were. */
+  async stopAll(person: Caller): Promise<number> {
+    const open = Object.values((await this.state(person.tenant)).assignments).filter((a) => !a.parentId && isUnfinished(a));
+    const done = await Promise.allSettled(open.map((a) => { const key = `withdrawn:${a.id}:${a.attempt}`; return this.service.invoke(person, { capability: "team.cancel", idempotencyKey: key, input: { assignmentId: a.id, attempt: a.attempt, requestId: key } }); }));
+    for (const r of done) if (r.status === "rejected") console.error("[experts] work could not be stopped after access was withdrawn:", r.reason instanceof Error ? r.reason.message : r.reason);
+    return done.filter((r) => r.status === "fulfilled").length;
+  }
   caller(tenant: string): Caller { return {...this.systemCaller,tenant}; }
   async state(tenant: string) { return (await readExperts(this.service,this.caller(tenant))).state; }
   /** Trie-directed point reads through the accepted manifest. Undefined means a legacy or empty
@@ -693,7 +702,7 @@ export class ExpertsService {
         }
         case "team.delegate": {
           const parent=state.assignments[invoking?.id ?? ""];
-          if (!parent || !isUnfinished(parent) || !parent.teamId || parent.depth!==0 || state.conversations[parent.conversationId]?.scope!=="team" || !parent.execution.tools.includes("team_delegate")) throw new Error("Only the authorized Team Orchestrator may delegate");
+          if (!parent || !isUnfinished(parent) || !parent.teamId || parent.depth!==0 || state.conversations[parent.conversationId]?.scope!=="team" || !invoking?.execution.tools.includes("team_delegate")) throw new Error("Only the authorized Team Orchestrator may delegate");
           const t=team(state,parent.teamId,true);
           if (!t.members.some(m=>m.expertId===parent.expertId && m.role==="orchestrator")) throw new Error("Only the sole Orchestrator coordinates work");
           const e=expert(state,input.expertId);

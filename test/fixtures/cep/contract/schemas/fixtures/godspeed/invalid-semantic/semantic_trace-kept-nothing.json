@@ -1,0 +1,155 @@
+{
+  "envelope_id": "env-semantic_trace-0001",
+  "cep_version": "1.0.0",
+  "envelope_version": "1.0",
+  "envelope_kind": "semantic_trace",
+  "created_at": "2026-10-04T12:00:00Z",
+  "created_by": "godspeed-fixture-writer",
+  "scope": {
+    "evaluation_context": "godspeed-semantic_trace",
+    "world_ref": "world:godspeed-corporate@sha256:da23a66e20d574b52ad554b09b65ee39e6c8d2fdd7b1ac525d898b9e7bfe6440",
+    "world_alias": "world:corporate",
+    "world_label": "GodSpeed Corporate World"
+  },
+  "boundary_record": {
+    "scope": "semantic_trace fixture",
+    "included_sections": [
+      "questions"
+    ],
+    "excluded_sections": [],
+    "known_omissions": [
+      "fixture content is illustrative"
+    ],
+    "unknowns": [],
+    "redactions": [],
+    "compression_notes": [],
+    "out_of_scope_entities": [],
+    "classification": "test",
+    "limitations": []
+  },
+  "completeness_status": "partial",
+  "omission_status": "marked",
+  "provenance_refs": [
+    "prov-semantic_trace-0001"
+  ],
+  "validation_status": "valid",
+  "lineage_refs": [],
+  "provenance": [
+    {
+      "provenance_id": "prov-semantic_trace-0001",
+      "source_system_refs": [
+        "godspeed-fixtures"
+      ],
+      "producer_refs": [
+        "godspeed-fixture-writer"
+      ],
+      "production_method": "fixture",
+      "created_at": "2026-10-04T12:00:00Z"
+    }
+  ],
+  "questions": [
+    {
+      "question_id": "q-chain-0001",
+      "question_form": "Does this work hold from its goal to what was kept?"
+    }
+  ],
+  "extensions": {
+    "cep.profile": {
+      "profile_id": "godspeed.semantic_trace",
+      "profile_version": "1.0.0"
+    },
+    "godspeed.work_chain": {
+      "work_ref": "assignment:0001",
+      "judged_at": "2026-10-04T12:00:00.000Z",
+      "state": "holds",
+      "stages": [
+        {
+          "stage": "goal",
+          "meaning_owner": "domainforge",
+          "state": "holds",
+          "words": "One way to tell that it is done.",
+          "missing": [],
+          "refs": [
+            {
+              "ref": "record:goal-0001",
+              "held_by": "cognate-workbench",
+              "record_digest": "sha256:abababababababababababababababababababababababababababababababab"
+            }
+          ],
+          "digest": "sha256:0199540c9951ac103d2f27d1e0592ac6e51fd3df1d36ce042042e63f8f46a7eb"
+        },
+        {
+          "stage": "rules",
+          "meaning_owner": "sea-forge",
+          "state": "holds",
+          "words": "Both steps were put to the rules.",
+          "missing": [],
+          "refs": [
+            {
+              "ref": "record:rules-0001",
+              "held_by": "sea-forge",
+              "record_digest": "sha256:abababababababababababababababababababababababababababababababab"
+            }
+          ],
+          "digest": "sha256:515ff47a2199a406df42b59c6d7dbb0ae0572d37b7b4fbac37883d6967ae4ce9"
+        },
+        {
+          "stage": "work",
+          "meaning_owner": "realitytrace",
+          "state": "holds",
+          "words": "Two steps on record, each with how it ended.",
+          "missing": [],
+          "refs": [
+            {
+              "ref": "record:work-0001",
+              "held_by": "realitytrace",
+              "record_digest": "sha256:abababababababababababababababababababababababababababababababab",
+              "authority_ref": "authority:run-0001"
+            }
+          ],
+          "digest": "sha256:5060dd9777e6fc436c8daf2e31d1320ac1dc7ab2ca90ae66973c06744ab50139"
+        },
+        {
+          "stage": "evidence",
+          "meaning_owner": "cep",
+          "state": "holds",
+          "words": "What was asked for is borne out by the record.",
+          "missing": [],
+          "refs": [
+            {
+              "ref": "record:evidence-0001",
+              "held_by": "cognate-workbench",
+              "record_digest": "sha256:abababababababababababababababababababababababababababababababab",
+              "authority_ref": "authority:run-0001"
+            }
+          ],
+          "digest": "sha256:855c9005e424e2735ab25d3783d25e1dce53cb827a7277867167dee5d588a2b3"
+        },
+        {
+          "stage": "kept",
+          "meaning_owner": "cognate",
+          "state": "holds",
+          "words": "One thing was kept, on exactly this evidence.",
+          "missing": [],
+          "refs": [],
+          "digest": "sha256:75aefbf300272ec170539002d05864d972247c28546a517cce8342444d7e92ae"
+        }
+      ],
+      "authorities": [
+        {
+          "authority_ref": "authority:run-0001",
+          "held_by": "sea-forge",
+          "state": "in_force"
+        }
+      ],
+      "effects": [
+        {
+          "effect_ref": "effect:edit-0001",
+          "authority_ref": "authority:run-0001",
+          "state": "committed",
+          "committed_at": "2026-10-04T11:00:00.000Z"
+        }
+      ]
+    }
+  }
+}

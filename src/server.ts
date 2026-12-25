@@ -93,7 +93,7 @@ import { agentConfigAgent, AGENT_CONFIG } from "./agents/agentConfig.ts";
 import { AGENT_CODING, createAgentCodingAgent } from "./agents/agentCoding.ts";
 import { createAgentHarness } from "./agents/agentHarness.ts";
 import { withSessionAgent } from "./capabilities/sessionAgentGate.ts";
-import { LiveConnections } from "./auth/live.ts";
+import { LiveConnections, WITHDRAWN } from "./auth/live.ts";
 import { harnessComponent, GOVERNED_POSTURE } from "./capabilities/harness.ts";
 import { harnessPatchComponent } from "./capabilities/harnessPatch.ts";
 import { governedHarnessFor, sandboxDirectory, type GovernedHarnessLimits } from "./capabilities/harnessGoverned.ts";
@@ -124,7 +124,7 @@ import { readCapture } from "./browser/capture.ts";
 import { captureRead } from "./browser/captureRoute.ts";
 import { disclosureAsk, disclosureRecipients, recordDisclosureActivity, DISCLOSURE_EVENT } from "./disclosure/route.ts";
 import { readStoredRoutes } from "./capabilities/providerSwitch.ts";
-import { ageExpiredSessions, authenticateCaptureToken, createSessionAuthenticator, ensureIdentity, issueSession, OPERATOR_SESSION_TTL_MS, supersedeBootSessions, BOOT_SESSION_CAUSE, IDENTITY_THREAD } from "./auth/identity.ts";
+import { accessWithdrawn, ageExpiredSessions, authenticateCaptureToken, createSessionAuthenticator, ensureIdentity, issueSession, OPERATOR_SESSION_TTL_MS, supersedeBootSessions, BOOT_SESSION_CAUSE, IDENTITY_THREAD } from "./auth/identity.ts";
 import { sessionHistoryComponent } from "./capabilities/sessionHistory.ts";
 import { sessionCreateComponent } from "./capabilities/sessionCreate.ts";
 import { STEER_OPERATOR_IDS, STEER_RECORD_CAPABILITY_IDS, steerRecordsComponent } from "./capabilities/steerRecords.ts";
@@ -1565,10 +1565,11 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   /** Access was taken back. What it had opened ends. When nobody is left behind it, so does the work it had started. */
   const withdrawn = async (_session: unknown, nobody: Caller | undefined) => {
     const connections = await live.recheck();
-    if (!nobody) return { connections, runs: 0, terminals: 0 };
+    if (!nobody) return { connections, runs: 0, work: 0, terminals: 0 };
     const service = getService(), open = (await service.listRuns({ actor: SYSTEM_CALLER.actor, tenant: nobody.tenant }, {})).filter((r) => r.startedBy === nobody.actor.id && !["completed", "failed", "cancelled"].includes(r.status));
-    const stopped = await Promise.allSettled(open.map((r) => service.cancelRun({ actor: SYSTEM_CALLER.actor, tenant: nobody.tenant }, { runId: r.runId, reason: "The access this was started with was withdrawn.", idempotencyKey: `withdrawn:${r.runId}` })));
-    return { connections, runs: stopped.filter((x) => x.status === "fulfilled").length, terminals: await terminalService.endAll({ tenant: nobody.tenant, actorId: nobody.actor.id }) };
+    const stopped = await Promise.allSettled(open.map((r) => service.cancelRun({ actor: SYSTEM_CALLER.actor, tenant: nobody.tenant }, { runId: r.runId, reason: WITHDRAWN, idempotencyKey: `withdrawn:${r.runId}` })));
+    const given = await experts.stopAll(nobody);
+    return { connections, runs: stopped.filter((x) => x.status === "fulfilled").length, work: given, terminals: await terminalService.endAll({ tenant: nobody.tenant, actorId: nobody.actor.id }) };
   };
   const browserService = new BrowserService({ provider: agentBrowserProvider() });
   // J-PREVIEW-register: governed dev-server previews, reachable across worlds (SSH by forward).
@@ -2223,6 +2224,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   // Restore the legacy model route before feature initialization: recovered ordinary coding
   // runs must not spend their provider-retry budget waiting for unrelated seed work.
   await experts.seed(LOCAL_OPERATOR.tenant);
+  experts.standing = async (tenant) => !(await accessWithdrawn(getService(), SYSTEM_CALLER, { ...LOCAL_OPERATOR, tenant }));
   schedules=new SchedulesService(experts);
   scheduleEvaluator=new ScheduleEvaluator(schedules,experts);
   await scheduleEvaluator.reconcile(LOCAL_OPERATOR.tenant);

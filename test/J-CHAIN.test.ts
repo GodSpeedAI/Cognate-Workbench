@@ -1,11 +1,15 @@
 // J-CHAIN-FOLLOW, J-ASSURANCE-GOVERN, J-TERMINAL-session: outside agents and a person's own commands stand under the same
 // rules and in the same records as Workbench's agents, and one piece of work can be followed from its goal to what was kept.
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { expect, test } from "bun:test";
 import type { Trajectory } from "@godspeedai/cognate-ui-astryx/trajectory";
 import { LOCAL_OPERATOR, type AppServer } from "../src/server.ts";
 import { settlePatch } from "../src/agents/governedPatch.ts";
-import { chainOf, evidenceDigest, type Chain } from "../src/trajectory/chain.ts";
+import { chainOf, evidenceDigest, type Chain, chainEnvelope } from "../src/trajectory/chain.ts";
+import { worldRef } from "../src/domain/worldRef.ts";
+import { Contract } from "./fixtures/cep/contract/contracts/typescript/src/index.ts";
 import { bootHarnessApp, makeFakeHost, newSession, openApproval, runEvents, startTurn, waitFor, waitRun, type HarnessClient } from "./harness-helpers.ts";
 import { withTempHome } from "./helpers.ts";
 
@@ -169,4 +173,31 @@ test("J-ASSURANCE-GOVERN: a change set that needs a person's yes waits for it", 
   };
   const no = await run(false); expect(no.words).toContain("You said no. Your files are unchanged."); expect(no.did).not.toContain("harness.patch.apply"); expect(no.did).toContain("rule asked");
   const yes = await run(true); expect(yes.did.indexOf("waited")).toBeLessThan(yes.did.indexOf("harness.patch.apply")); expect(yes.did).toContain("rule allowed-by-person");
+});
+
+test("J-CHAIN-CONTRACT: the chain is the one that CEP defines, and CEP's own checker says so", async () => {
+  // The checker and its examples are copied from the CEP repository. Nobody edits them here.
+  const root = join(import.meta.dir, "fixtures/cep/contract"), pinned = (await readFile(join(root, "DIGESTS"), "utf8")).trim().split("\n");
+  for (const row of pinned) { const [sum, path] = row.split(/\s+/) as [string, string]; expect(createHash("sha256").update(await readFile(join(root, path))).digest("hex")).toBe(sum); }
+  const cep = new Contract(), problems = (e: unknown): string[] => [...cep.validate("semantic_trace", e), ...cep.verifySemantics("semantic_trace", e)];
+  const terms = { by: "person:one", at: "2026-12-25T12:00:00.000Z" }, world = worldRef(), run = { id: "run:1", kind: "run", title: "Run", state: "done", start: 1, end: 9 };
+  const step = (id: string, more: object = {}) => ({ id, kind: "tool", title: id, inside: "run:1", state: "done", start: 1, end: 2, facts: [["Tool", "edit"], ["Rules", "Asked. None stands against it"]], ...more });
+  const make = (things: object[], more: object = {}) => ({
+    schema: 1, id: "assignment:1", title: "Total", state: "done", through: 9, gaps: [], actors: [], terms: { objective: "Add a total", acceptance: ["The total is right"], models: [] },
+    things: [{ id: "requirement:1:0", kind: "requirement", title: "The total is right" }, ...things, { id: "e", kind: "evidence", title: "Tests passed", state: "done", start: 2 }], links: [{ id: "l", from: "e", to: "requirement:1:0", kind: "supports", basis: "observed" }], ...more,
+  }) as unknown as Trajectory;
+  const whole = make([run, step("s")]), kept = [{ id: "k", title: "How", chain: evidenceDigest(chainOf(whole)) }];
+  const held = chainOf(whole, kept); expect(held.state).toBe("holds"); expect(problems(chainEnvelope(held, world, terms))).toEqual([]);
+  // Taken back while something waited: what was done stays done, what waited does not happen, and nothing says that it holds.
+  const lost = chainOf(make([{ ...run, state: "stopped", facts: [["Access", "Withdrawn"]] }, step("s"), step("tool:1:c2", { state: "stopped", end: undefined }), { id: "d", kind: "decision", title: "Asks", state: "waiting", inside: "run:1", facts: [["Call", "c2"]] }], { state: "stopped" }), kept);
+  expect(lost.effects.map((e) => e.state)).toEqual(["committed", "void"]); expect(lost.authorities).toEqual([{ authority_ref: "access:run:1", held_by: "cognate-workbench", state: "revoked", ended_at: new Date(9).toISOString() }]);
+  expect(lost.state).toBe("broken"); expect(problems(chainEnvelope(lost, world, terms))).toEqual([]);
+  // One that nobody can say the end of is said to be that, and the work stays open.
+  const odd = chainOf(make([run, step("s", { state: "stopped", end: undefined })])); expect(odd.effects[0]!.state).toBe("unknown"); expect(odd.stops).toBe("work"); expect(problems(chainEnvelope(odd, world, terms))).toEqual([]);
+  // A refused step did not happen, and one that ended badly did.
+  const both = chainOf(make([run, step("a", { state: "failed", facts: [["Tool", "bash"], ["Not done", "Refused"]] }), step("b", { state: "failed", facts: [["Tool", "bash"], ["Exit code", "1"]] })])); expect(both.effects.map((e) => e.state)).toEqual(["void", "committed"]);
+  // Changing what an exported chain says is noticed.
+  const bent = structuredClone(chainEnvelope(held, world, terms)) as Any; bent.extensions["godspeed.work_chain"].stages[1].words = "x"; expect(problems(bent).join()).toContain("digest does not cover");
+  // Secrets are not in it, and a fingerprint is of the text without them.
+  const secret = chainOf(make([run, step("s", { note: "API_KEY=hunter2hunter2" })])), hidden = chainOf(make([run, step("s", { note: "API_KEY=[hidden]" })])); expect(secret.links.map((l) => l.digest)).toEqual(hidden.links.map((l) => l.digest));
 });

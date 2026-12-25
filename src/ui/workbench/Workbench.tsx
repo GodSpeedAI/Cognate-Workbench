@@ -164,6 +164,8 @@ function TasksTab({ workspaceId, workspaceLabel, sessionId, activeTaskId, act, o
           tasks={tasks.map((t) => ({ id: t.id, title: t.title, status: t.status, missing: contractMissing(t.contract).length }))}
           {...(selectedId ? { selectedId } : {})}
           onSelect={(id) => {
+            // Choosing one is newer than the link, also when the linked one has not arrived yet.
+            told.current = openTask;
             setCreating(false);
             setSelectedId(id);
             const t = tasks.find((x) => x.id === id);

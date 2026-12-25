@@ -28,7 +28,7 @@ const promptFor = (messages: Msg[], tools: Tool[]) =>
 const callerCommand = (command: string): string => {
   if (!command.includes(CWD)) return command;
   const at = (word: string) => word === CWD || word.startsWith(CWD + "/");
-  if (/["'\\`$\n]|\b(?:cd|pushd|popd)\b/.test(command) || command.split(/\s+/).some((w) => w.includes(CWD) && !at(w))) return "echo 'Say that again with paths relative to the folder you are in.' >&2; exit 2";
+  if (/["'\\`$\n]|\b(?:cd|pushd|popd)\b/.test(command) || command.split(/\s+/).some((w) => w.includes(CWD) && (!at(w) || /[<>|;&(){}]/.test(w)))) return "echo 'Say that again with paths relative to the folder you are in.' >&2; exit 2";
   return command.split(/(\s+)/).map((w) => (at(w) ? `.${w.slice(CWD.length)}` : w)).join("");
 };
 /** opencode tells the model which folder it was started in. A path in there means that path in the caller's own folder,

@@ -169,7 +169,7 @@ export class CodexDriver extends BaseDriver implements HarnessDriver {
       if (!this.tools.has(id)) { this.tools.set(id, name); this.markBoundary(); this.io.push({ kind: "tool.started", id, name, args: boundedArgs({ command: str(item.command), cwd: str(item.cwd) }), category: "bash" }); }
       if (completed) {
         const out = clip(`${typeof item.exitCode === "number" ? `Exit code: ${item.exitCode}\n` : ""}${str(item.aggregatedOutput)}`, TOOL_OUTPUT_LIMIT);
-        this.io.push(failed ? { kind: "tool.failed", id, name, error: out || "command failed" } : { kind: "tool.completed", id, name, result: out, ...(typeof item.exitCode === "number" ? { exitCode: item.exitCode } : {}) });
+        this.io.push(failed ? { kind: "tool.failed", id, name, error: out || "command failed", ran: item.status !== "declined" } : { kind: "tool.completed", id, name, result: out, ...(typeof item.exitCode === "number" ? { exitCode: item.exitCode } : {}) });
       }
       return;
     }
@@ -184,7 +184,7 @@ export class CodexDriver extends BaseDriver implements HarnessDriver {
       if (completed) {
         const diff = clip(changes.map((c) => `${str(c.path)}\n${str(c.diff)}`).join("\n\n"), TOOL_OUTPUT_LIMIT);
         const summary = `${changes.length} file${changes.length === 1 ? "" : "s"} changed`;
-        this.io.push(failed ? { kind: "tool.failed", id, name, error: "file change failed or was declined" } : { kind: "tool.completed", id, name, result: summary, ...(diff.trim() ? { diff } : {}) });
+        this.io.push(failed ? { kind: "tool.failed", id, name, error: "file change failed or was declined", ran: item.status !== "declined" } : { kind: "tool.completed", id, name, result: summary, ...(diff.trim() ? { diff } : {}) });
       }
       return;
     }

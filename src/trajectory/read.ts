@@ -1,6 +1,7 @@
 // Reads one trajectory out of the durable records: a conversation, an Expert's objective with everything delegated
 // under it, or a Task with all work done for it. This is a read. It writes nothing, starts nothing and guesses nothing
 // silently: what is not recorded becomes a gap, and what is worked out says so on its link.
+import { WITHDRAWN } from "../auth/live.ts";
 import type { StoredEvent } from "@godspeedai/cognate-events";
 import type { Caller, RunView, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import type { Actor, Basis, Gap, Link, LinkKind, Thing, ThingState, Trajectory, TrajectorySummary } from "@godspeedai/cognate-ui-astryx/trajectory";
@@ -77,7 +78,7 @@ async function readRun(b: Builder, service: RuntimeService, caller: Caller, work
     id, kind: "run", title: work.title ?? "Work", state, actor, inside: work.inside, record: { runId: run.runId },
     ...(first ? { start: ms(first.recordedAt) } : {}), ...(ended ? { end: ms(ended.recordedAt) } : {}),
     ...(run.error ? { note: line(plain(run.error)) } : {}),
-    facts: [["Agent", run.agent], ["Correlation", run.correlationId], ["Started by", run.startedBy]],
+    facts: [["Agent", run.agent], ["Correlation", run.correlationId], ["Started by", run.startedBy], ...(ended?.eventType === "run.cancelled" && JSON.stringify([ended.payload, run.error ?? ""]).includes(WITHDRAWN) ? [["Access", "Withdrawn"] as const] : [])],
   });
   b.link(work.inside, "performed", id, "observed", { eventId: first?.eventId, at: ms(first?.recordedAt) });
   // A message has no event of its own: it is as old as the run it started.
@@ -166,6 +167,8 @@ async function readRun(b: Builder, service: RuntimeService, caller: Caller, work
         if (p.point === "assurance") { rules.push(() => putRule(b, e.eventId, p, { id, at, actor, record }, steps.get(str(obj(p.assurance).toolCallId)))); break; }
         const verdict = str(p.decision) || str(p.outcome), refused = /den|refus|reject/i.test(verdict + str(p.reasonCode) + String(p.allowed === false ? "denied" : ""));
         if (!refused) break;
+        const not = b.things.get(steps.get(str(p.decisionId)) ?? "");
+        if (not) b.thing({ ...not, facts: [...(not.facts ?? []), ["Not done", "Refused"]] });
         const did = b.thing({ id: `decision:${e.eventId}`, kind: "decision", title: `Refused: ${str(p.capability) || str(p.action) || "an action"}`, state: "failed", start: at, end: at, actor, inside: id, record, note: line(str(p.reason) || str(p.reasonCode)) });
         b.link(id, "decided", did, "observed", { eventId: e.eventId, at }); break;
       }
@@ -178,6 +181,8 @@ async function readRun(b: Builder, service: RuntimeService, caller: Caller, work
       }
     }
   }
+  // Nothing goes on in a run that has ended. What had not come to an end by then was stopped with it, and so was a question.
+  if (ended) for (const x of [...b.things.values()]) if (x.record?.runId === run.runId && x.id !== id && (x.state === "running" || (x.kind === "decision" && x.state === "waiting"))) b.thing({ ...x, state: "stopped" });
   // The rules may have been asked before the step itself was written down, so they are tied to it once all steps are known.
   for (const put of rules) put();
 }

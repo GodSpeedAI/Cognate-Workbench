@@ -2,6 +2,9 @@
 // not enough for them. When the access behind one is taken back or runs out, it ends, and nothing more goes through it.
 import { onIdentityWrite } from "./identity.ts";
 
+/** Why a run was stopped when nobody with access stood behind it any more. The record is read by these words. */
+export const WITHDRAWN = "The access this was started with was withdrawn.";
+
 type Check = () => Promise<boolean>;
 export class LiveConnections {
   private readonly held = new Map<object, { readonly still: Check; readonly end: () => void }>();

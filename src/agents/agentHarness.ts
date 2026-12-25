@@ -200,6 +200,8 @@ export const createAgentHarness = (deps: AgentHarnessDeps = {}): AgentDefinition
             const info = started.get(ev.id);
             // A command can have changed something before it failed. An edit that failed changed nothing.
             if (quiet.has(ev.id)) quiet.set(ev.id, info?.category === "edit" ? "tried" : "did");
+            // Refused, and begun all the same: that it failed after does not undo it.
+            if (denied.has(ev.id) && ev.ran && info?.category !== "edit") { against ??= denied.get(ev.id); went = true; }
             // The agent only knows that it heard no. Why is already on record.
             asked.delete(ev.id); denied.delete(ev.id);
             if (refused.delete(ev.id)) break;

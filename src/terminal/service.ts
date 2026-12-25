@@ -82,6 +82,8 @@ interface TerminalSession {
   status: "running" | "exited";
   exit?: TerminalExitInfo;
   /** True while a deliberate termination is in flight, so the process-exit callback does not double-record. */
+  /** Access was withdrawn while its process was being started. */
+  unwanted?: boolean;
   operatorTerminating: boolean;
   readonly sockets: Set<AttachedSocket>;
   /** Bounded scrollback for reattach, newest last. Raw bytes — never persisted. */
@@ -218,6 +220,11 @@ export class TerminalService {
     } catch (error) {
       this.sessions.delete(id);
       throw error;
+    }
+    if (session.unwanted) {
+      this.sessions.delete(id);
+      await session.handle.terminate();
+      throw new TerminalAccessError("terminal: access was withdrawn while it was opening");
     }
     return { sessionId: id, view: this.view(session) };
   }
@@ -383,25 +390,29 @@ export class TerminalService {
     session.handle.resize(cols, rows);
   }
 
-  /** Operator-initiated termination. The caller (capability) records the durable transition. */
-  async terminate(sessionId: string, owner: TerminalOwner): Promise<TerminalExitInfo> {
+  /** Operator-initiated termination. The caller (capability) records the durable transition, unless it leaves that to the hook. */
+  async terminate(sessionId: string, owner: TerminalOwner, tell = false): Promise<TerminalExitInfo> {
     const session = this.require(sessionId, owner);
     if (session.status === "exited") return session.exit!;
-    session.operatorTerminating = true;
+    session.operatorTerminating = !tell;
     const info = await session.handle.terminate();
     // The port's own exit callback may have recorded the real exit status during the await.
-    if ((session.status as string) !== "exited") this.onExit(session, info, false);
+    if ((session.status as string) !== "exited") this.onExit(session, info, tell);
     return session.exit ?? info;
   }
 
-  /** Server shutdown: terminate every live session without recording closes (the process is ending). */
-  /** Ends every terminal of someone who has no access any more. */
+  /** Ends every terminal of someone who has no access any more, and puts it on record. One that is still opening ends as soon as it has. */
   async endAll(owner: TerminalOwner): Promise<number> {
     const mine = [...this.sessions.values()].filter((s) => s.status === "running" && s.owner.tenant === owner.tenant && s.owner.actorId === owner.actorId);
-    await Promise.allSettled(mine.map((s) => this.terminate(s.id, owner)));
-    return mine.length;
+    const ended = await Promise.allSettled(mine.map(async (s) => {
+      // Its process is not there yet, so opening it has to end it.
+      if (!s.handle) { s.unwanted = true; return; }
+      await this.terminate(s.id, owner, true);
+    }));
+    return ended.filter((r) => r.status === "fulfilled").length;
   }
 
+  /** Server shutdown: terminate every live session without recording closes (the process is ending). */
   async dispose(): Promise<void> {
     this.disposing = true;
     if (this.reaper) clearInterval(this.reaper);

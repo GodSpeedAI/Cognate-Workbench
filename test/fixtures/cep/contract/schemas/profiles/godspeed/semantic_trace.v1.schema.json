@@ -1,0 +1,321 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cep.dev/schemas/profiles/godspeed/semantic_trace.v1.schema.json",
+  "title": "GodSpeed semantic_trace profile v1.0.0",
+  "description": "One piece of work in five ordered stages: goal, rules, work, evidence, kept. It refers to records and never replaces them (CEP-0008 §9.13).",
+  "type": "object",
+  "allOf": [
+    {
+      "$ref": "../../cep-semantic-envelope.schema.json"
+    },
+    {
+      "required": [
+        "scope",
+        "extensions",
+        "questions",
+        "provenance"
+      ],
+      "properties": {
+        "envelope_kind": {
+          "const": "semantic_trace"
+        },
+        "scope": {
+          "type": "object",
+          "properties": {
+            "world_ref": {
+              "type": "string",
+              "description": "Immutable reference to exactly one resolved semantic-world revision (world:<name>@sha256:<digest>); defined by DomainForge.",
+              "allOf": [
+                {
+                  "pattern": "^world:[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*@sha256:[0-9a-f]{64}$"
+                },
+                {
+                  "pattern": "^world:[^@]{1,64}@.*$"
+                }
+              ]
+            },
+            "world_alias": {
+              "type": "string",
+              "description": "Mutable selector (world:<name>). Informational only; consequential records pin world_ref.",
+              "allOf": [
+                {
+                  "pattern": "^world:[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$"
+                },
+                {
+                  "pattern": "^world:[^@]{1,64}$"
+                }
+              ]
+            },
+            "world_label": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Presentation only; never identity."
+            }
+          },
+          "required": [
+            "world_ref"
+          ]
+        },
+        "extensions": {
+          "type": "object",
+          "required": [
+            "cep.profile",
+            "godspeed.work_chain"
+          ],
+          "properties": {
+            "cep.profile": {
+              "type": "object",
+              "required": [
+                "profile_id",
+                "profile_version"
+              ],
+              "properties": {
+                "profile_id": {
+                  "const": "godspeed.semantic_trace"
+                },
+                "profile_version": {
+                  "const": "1.0.0"
+                }
+              }
+            },
+            "godspeed.work_chain": {
+              "type": "object",
+              "required": [
+                "work_ref",
+                "judged_at",
+                "state",
+                "stages",
+                "authorities",
+                "effects"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "work_ref": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "judged_at": {
+                  "type": "string",
+                  "pattern": "^[0-9]{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12][0-9]|3[01])|(?:0[469]|11)-(?:0[1-9]|[12][0-9]|30)|02-(?:0[1-9]|[12][0-9]))T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]\\.[0-9]{3}Z$"
+                },
+                "state": {
+                  "enum": [
+                    "holds",
+                    "broken",
+                    "open"
+                  ]
+                },
+                "stops_at": {
+                  "enum": [
+                    "goal",
+                    "rules",
+                    "work",
+                    "evidence",
+                    "kept"
+                  ]
+                },
+                "stages": {
+                  "type": "array",
+                  "minItems": 5,
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "stage",
+                      "meaning_owner",
+                      "state",
+                      "words",
+                      "missing",
+                      "refs",
+                      "digest"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                      "stage": {
+                        "enum": [
+                          "goal",
+                          "rules",
+                          "work",
+                          "evidence",
+                          "kept"
+                        ]
+                      },
+                      "meaning_owner": {
+                        "enum": [
+                          "domainforge",
+                          "sea-forge",
+                          "realitytrace",
+                          "cep",
+                          "cognate"
+                        ]
+                      },
+                      "state": {
+                        "enum": [
+                          "holds",
+                          "broken",
+                          "open"
+                        ]
+                      },
+                      "words": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "missing": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "refs": {
+                        "type": "array",
+                        "items": {
+                          "description": "A record, named and never copied. held_by is where it is kept.",
+                          "anyOf": [
+                            {
+                              "description": "a record that may be looked at",
+                              "type": "object",
+                              "required": [
+                                "ref",
+                                "held_by"
+                              ],
+                              "additionalProperties": false,
+                              "properties": {
+                                "ref": {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
+                                "held_by": {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
+                                "record_digest": {
+                                  "type": "string",
+                                  "pattern": "^sha256:[0-9a-f]{64}$"
+                                },
+                                "authority_ref": {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
+                                "rests_on": {
+                                  "type": "string",
+                                  "pattern": "^sha256:[0-9a-f]{64}$"
+                                }
+                              }
+                            },
+                            {
+                              "description": "a withheld record: no digest, which could give it away",
+                              "type": "object",
+                              "required": [
+                                "ref",
+                                "held_by",
+                                "withheld"
+                              ],
+                              "additionalProperties": false,
+                              "properties": {
+                                "ref": {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
+                                "held_by": {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
+                                "authority_ref": {
+                                  "type": "string",
+                                  "minLength": 1
+                                },
+                                "withheld": {
+                                  "enum": [
+                                    "authority_revoked",
+                                    "authority_expired",
+                                    "policy"
+                                  ]
+                                }
+                              }
+                            }
+                          ]
+                        }
+                      },
+                      "digest": {
+                        "type": "string",
+                        "pattern": "^sha256:[0-9a-f]{64}$"
+                      }
+                    }
+                  }
+                },
+                "authorities": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "authority_ref",
+                      "held_by",
+                      "state"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                      "authority_ref": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "held_by": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "state": {
+                        "enum": [
+                          "in_force",
+                          "revoked",
+                          "expired",
+                          "unknown"
+                        ]
+                      },
+                      "ended_at": {
+                        "type": "string",
+                        "pattern": "^[0-9]{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12][0-9]|3[01])|(?:0[469]|11)-(?:0[1-9]|[12][0-9]|30)|02-(?:0[1-9]|[12][0-9]))T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]\\.[0-9]{3}Z$"
+                      }
+                    }
+                  }
+                },
+                "effects": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "effect_ref",
+                      "authority_ref",
+                      "state"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                      "effect_ref": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "authority_ref": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "state": {
+                        "enum": [
+                          "pending",
+                          "committed",
+                          "void",
+                          "unknown"
+                        ]
+                      },
+                      "committed_at": {
+                        "type": "string",
+                        "pattern": "^[0-9]{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12][0-9]|3[01])|(?:0[469]|11)-(?:0[1-9]|[12][0-9]|30)|02-(?:0[1-9]|[12][0-9]))T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]\\.[0-9]{3}Z$"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

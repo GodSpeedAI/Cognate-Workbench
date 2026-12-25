@@ -24,7 +24,7 @@ export type HarnessEvent =
   | { readonly kind: "text"; readonly text: string }
   | { readonly kind: "tool.started"; readonly id: string; readonly name: string; readonly args: Record<string, unknown>; readonly category?: ToolCategory }
   | { readonly kind: "tool.completed"; readonly id: string; readonly name: string; readonly result: string; readonly diff?: string; /** Reported by the agent; absent when it did not say. */ readonly exitCode?: number }
-  | { readonly kind: "tool.failed"; readonly id: string; readonly name: string; readonly error: string }
+  | { readonly kind: "tool.failed"; readonly id: string; readonly name: string; readonly error: string; /** Whether it had begun. Absent when the agent does not say. */ readonly ran?: boolean }
   | { readonly kind: "approval"; readonly requestId: string; readonly toolCallId: string; readonly tool: string; readonly args: Record<string, unknown>; readonly permission: string; readonly justification: string; /** The change the agent proposes, when it sent one. */ readonly diff?: string; readonly category?: ToolCategory }
   | { readonly kind: "usage"; readonly inputTokens: number; readonly outputTokens: number }
   /** How full the agent's context window is, as the agent itself reports it. */

@@ -19,6 +19,9 @@ export interface TerminalSocketData {
   authed: boolean;
   /** Lets go of the watch on this connection's access. */
   release?: (() => void) | undefined;
+  /** It is being let in, so a second attempt has to wait. */
+  entering?: boolean;
+  closed?: boolean;
   tenant?: string;
   actorId?: string;
   sessionId?: string;
@@ -68,7 +71,10 @@ export function terminalWsController(deps: TerminalWsDeps) {
           ws.close(3001, "terminal: authentication expected");
           return;
         }
-        const caller = await authenticate(message.token);
+        if (ws.data.entering) return;
+        ws.data.entering = true;
+        const caller = await authenticate(message.token).finally(() => { ws.data.entering = false; });
+        if (ws.data.closed) return;
         if (!caller) {
           ws.close(3003, "terminal: authentication refused");
           return;
@@ -129,6 +135,7 @@ export function terminalWsController(deps: TerminalWsDeps) {
     },
 
     close(ws: { data: TerminalSocketData }): void {
+      ws.data.closed = true;
       ws.data.release?.();
       if (ws.data.authed && ws.data.sessionId && ws.data.tenant && ws.data.actorId) {
         service.detach(ws.data.sessionId, { tenant: ws.data.tenant, actorId: ws.data.actorId }, {

@@ -1,6 +1,7 @@
 // Compatible completion bridge for Cognate: its run_completion condition is stored but
 // not automatically resolved. Follow committed events, repair on boot, and resolve native waits.
 // Cognate's own durable run outbox remains the executor. This is not a second work scheduler.
+import { IDENTITY_THREAD } from "../auth/identity.ts";
 import { progress } from "./arrangement.ts";
 import { ServiceError, type RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { stopAssignmentRun } from "./stopRun.ts";
@@ -66,6 +67,7 @@ export class ExpertCompletionBridge {
         return;
       }
       if(a.status==="queued" && !a.runId){
+        if(!await this.experts.standing(this.tenant))return;
         if(a.parentId){
           // Children are admitted while their parent waits; they never consume root batch slots.
           if(!isUnfinished(state.assignments[a.parentId]!))return;
@@ -243,7 +245,8 @@ export class ExpertCompletionBridge {
       // Replay from zero closes the scan/follow race. Operations deduplicate in the registry and SDK.
       for await(const event of this.experts.service.events(this.experts.caller(this.tenant),{follow:true,signal:this.controller.signal})){
         if(this.controller.signal.aborted)return;
-        if(event.eventType==="state.changed" && event.metadata?.threadId===EXPERTS_THREAD || ["run.started","run.completed","run.failed","run.cancelled","run.waiting"].includes(event.eventType))this.#wake();
+        // Access that comes back lets waiting work go on, so that is a reason to look as well.
+        if(event.eventType==="state.changed" && [EXPERTS_THREAD,IDENTITY_THREAD].includes(String(event.metadata?.threadId)) || ["run.started","run.completed","run.failed","run.cancelled","run.waiting"].includes(event.eventType))this.#wake();
       }
     })().catch(error=>{if(!this.controller.signal.aborted){this.error=String(error);console.error("[experts] completion stream failed",this.error);}});
   }

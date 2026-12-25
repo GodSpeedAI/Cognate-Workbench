@@ -10,8 +10,9 @@ import { AGENT_CONFIG } from "../agents/agentConfig.ts";
 import type { ExpertState } from "../experts/types.ts";
 import { acceptedBy, candidatesOf, standingOf, wasChecked, type Acceptance, type Candidate } from "../trajectory/candidates.ts";
 import { listTrajectories, readStep, readTrajectory, type TrajectoryCorrection } from "../trajectory/read.ts";
-import { EXPORT_FORMATS, exportTrajectory, type ExportFormat } from "../trajectory/export.ts";
-import { chainOf, evidenceDigest, type Chain } from "../trajectory/chain.ts";
+import { chainFile, EXPORT_FORMATS, exportTrajectory, type ExportFormat } from "../trajectory/export.ts";
+import { chainOf, evidenceDigest, type Chain, chainEnvelope } from "../trajectory/chain.ts";
+import { worldRef } from "../domain/worldRef.ts";
 import type { GauntletSource } from "../trajectory/gauntletSource.ts";
 import { requireOperator } from "../workbench/operatorGuard.ts";
 
@@ -98,9 +99,10 @@ export function trajectoryComponent(options: { readonly gauntlet?: GauntletSourc
       });
       provide("trajectory.export", async (input, caller, ctx) => {
         await requireOperator(ctx, "exporting a trajectory", (event) => record(event.type, event.payload));
-        if (!EXPORT_FORMATS.includes(input.format as ExportFormat)) throw new Error("Choose an audit export or a training export.");
+        if (!EXPORT_FORMATS.includes(input.format as ExportFormat)) throw new Error("Choose an audit export, a work chain or a training export.");
         const format = input.format as ExportFormat, texts = input.texts === true, at = new Date().toISOString();
-        const t = await readTrajectory(service(), caller, id(input.id), options.gauntlet), made = exportTrajectory(t, format, { by: ctx.actor.id, at, texts });
+        const t = await readTrajectory(service(), caller, id(input.id), options.gauntlet), terms = { by: ctx.actor.id, at };
+        const made = format === "chain" ? chainFile(t, chainEnvelope(await followed(t, await kept(caller)), worldRef(), terms)) : exportTrajectory(t, format, { ...terms, texts });
         // Recorded before it is handed over: what leaves is on record even when the download fails.
         await record("workbench.trajectory.exported", { export: { id: randomUUID(), trajectoryId: t.id, through: t.through, format, texts, hash: made.hash, by: ctx.actor.id, at } });
         return { name: made.name, mediaType: made.mediaType, hash: made.hash, base64: Buffer.from(made.bytes).toString("base64") };

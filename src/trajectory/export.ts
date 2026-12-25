@@ -8,9 +8,9 @@ import { crc32, deflateRawSync } from "node:zlib";
 import { Graph } from "@godspeedai/domainforge";
 import { outcomes, shownLinks, type Link, type Thing, type Trajectory } from "@godspeedai/cognate-ui-astryx/trajectory";
 import { canonicalJson } from "../canonicalJson.ts";
-import { maskedForOthers } from "../workbench/secrets.ts";
+import { maskedForOthers, maskedThrough } from "../workbench/secrets.ts";
 
-export const EXPORT_FORMATS = ["cep", "learning"] as const;
+export const EXPORT_FORMATS = ["cep", "chain", "learning"] as const;
 export type ExportFormat = (typeof EXPORT_FORMATS)[number];
 export interface ExportTerms { readonly by: string; readonly at: string; /** Also what was sent and what came back, word for word as far as it was kept. */ readonly texts: boolean }
 
@@ -22,12 +22,9 @@ const lean = <T extends object>(o: T): T => Object.fromEntries(Object.entries(o)
 
 /** Where this person keeps their files is nobody else's business. Secrets are taken out of every field here, whoever put them in. */
 function outside(t: Trajectory, texts: boolean): Trajectory {
-  const home = homedir(), clean = (v: unknown): unknown =>
-    typeof v === "string" ? maskedForOthers(home.length > 1 ? v.replaceAll(home, "~") : v)
-      : Array.isArray(v) ? v.map(clean)
-        : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, clean(x)])) : v;
+  const home = homedir(), clean = <T>(v: T): T => maskedThrough(v, (x) => maskedForOthers(home.length > 1 ? x.replaceAll(home, "~") : x));
   const things = texts ? t.things : t.things.map(({ sent: _s, got: _g, ...x }) => x as Thing);
-  return clean({ ...t, things }) as Trajectory;
+  return clean({ ...t, things });
 }
 
 const WITHHELD = "What was sent and what came back is left out. The record names are kept, so it can be asked for.";
@@ -185,8 +182,11 @@ export function zip(files: Readonly<Record<string, string>>): Uint8Array {
 }
 
 export interface Exported { readonly name: string; readonly mediaType: string; readonly bytes: Uint8Array; readonly hash: string }
-export function exportTrajectory(t: Trajectory, format: ExportFormat, terms: ExportTerms): Exported {
-  const stem = `trajectory-${t.id.replace(/[^\w-]+/g, "-").slice(0, 60)}`;
+const stemOf = (t: Trajectory): string => `trajectory-${t.id.replace(/[^\w-]+/g, "-").slice(0, 60)}`;
+/** A finished envelope as a file. */
+export const chainFile = (t: Trajectory, e: Record<string, unknown>): Exported => ({ name: `${stemOf(t)}.chain.cep.json`, mediaType: "application/json", bytes: Buffer.from(`${JSON.stringify(e, null, 2)}\n`), hash: String(e.content_hash) });
+export function exportTrajectory(t: Trajectory, format: Exclude<ExportFormat, "chain">, terms: ExportTerms): Exported {
+  const stem = stemOf(t);
   if (format === "cep") { const e = auditEnvelope(t, terms); return { name: `${stem}.cep.json`, mediaType: "application/json", bytes: Buffer.from(`${JSON.stringify(e, null, 2)}\n`), hash: String(e.content_hash) }; }
   const bytes = zip(learningDataset(t, terms));
   return { name: `${stem}.learning.zip`, mediaType: "application/zip", bytes, hash: sha(bytes) };
