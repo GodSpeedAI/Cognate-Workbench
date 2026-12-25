@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 // Config inspector tab: edit the Cognate configuration file with a JSON pre-check and versioned apply.
 import { useCallback, useEffect, useState } from "react";
 import { CopyIcon, GearIcon } from "../icons.tsx";
@@ -44,7 +45,7 @@ export function middleEllipsis(path: string, max = 38): string {
   return `${path.slice(0, max - 1 - tail)}…${path.slice(path.length - tail)}`;
 }
 
-export function ConfigTab({ invoke }: { readonly invoke: Invoke }) {
+export function ConfigTab({ invoke, lead }: { readonly invoke: Invoke; readonly lead?: ReactNode }) {
   const [file, setFile] = useState<ConfigFile | undefined>(undefined);
   const [draft, setDraft] = useState("");
   const [loadError, setLoadError] = useState<string | undefined>(undefined);
@@ -113,5 +114,5 @@ export function ConfigTab({ invoke }: { readonly invoke: Invoke }) {
       </div>
     );
   }
-  return <InspectorTab id="config" label="Config" icon={<GearIcon />} order={50}>{body}</InspectorTab>;
+  return <InspectorTab id="config" label="Config" icon={<GearIcon />} order={50}>{lead && <div className="cfg-lead">{lead}</div>}{body}</InspectorTab>;
 }

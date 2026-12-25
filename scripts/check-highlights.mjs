@@ -134,7 +134,7 @@ try {
         await viewer.locator(".cv-code").waitFor();
         const fileSearch = page.getByRole("searchbox", { name: "Find in file" });
         await fileSearch.fill("Cedar Lane");
-        await click("Insert excerpt");
+        await click("Add to canvas");
         await fileSearch.fill("");
         const target = page
           .locator(".cw-row[data-kind=Highlight]")

@@ -186,6 +186,9 @@ const BrowserPanel = lazy(() => import("./browser/BrowserPanel.tsx").then((m) =>
 import { ResizeHandle, clampWidth } from "./shell/ResizeHandle.tsx";
 import { MenuSelect } from "./shell/MenuSelect.tsx";
 import { MainHeader, type CenterView } from "./shell/MainHeader.tsx";
+import { usePersonalSurfaces } from "@godspeedai/cognate-ui-astryx/personal-surfaces";
+import { surfaceActions, surfaceLists, surfaceParts } from "../surfaceCatalog.ts";
+import { surfaceStarters } from "./surfaceStarters.ts";
 import { ComposerAssistContext, useComposerAssist, type ComposerAssistValue, type Prepared } from "./composer/ComposerAssist.tsx";
 import { usePages, type Draft, type Page } from "./composer/drafts.ts";
 import { unsent } from "./composer/unsent.ts";
@@ -1077,6 +1080,7 @@ const SESSION_PLUGIN_CATALOG: readonly {
   readonly presets: readonly AgentPreset[];
 }[] = [
   { id: "tool-read", tool: "read", name: "File read", description: "Reads a file's contents from the session workspace.", presets: ["standard", "ptc"] },
+  { id: "tool-surface", tool: "propose_surface", name: "Surfaces", description: "Lets the agent offer a change to this interface. You try it before it is kept.", presets: ["standard", "ptc"] },
   { id: "tool-edit", tool: "edit", name: "File edit", description: "Exact-string replacement with a read-before-edit guard.", presets: ["standard", "ptc"] },
   { id: "tool-bash", tool: "bash", name: "Terminal", description: "Runs shell commands in the workspace as a subprocess.", presets: ["standard", "ptc", "minimal"] },
   { id: "tool-todo", tool: "todo_write", name: "To-dos", description: "The to-do list behind the To-dos widget and plan mode.", presets: ["standard", "ptc"] },
@@ -5996,6 +6000,26 @@ function AppShell() {
     textDraft.set([textDraft.get(), text].filter(Boolean).join("\n"));
     setComposerFocusToken(n => n + 1);
   };
+  const surfaces = usePersonalSurfaces({
+    endpoint: { url: prefixedPath("/surfaces"), token: bootToken() },
+    host: {
+      parts: surfaceParts,
+      actions: Object.fromEntries(Object.entries(surfaceActions).map(([id, { label }]) => [id, { label, run: () => paletteItems.find((item) => item.id === id)?.run() }])),
+      lists: Object.fromEntries(Object.entries(surfaceLists).map(([id, { label }]) => [id, { label, items: paletteItems.filter((item) => item.id.startsWith(id === "sessions" ? "session-" : "ws-"))
+        .map((item) => ({ id: item.id, label: item.label, ...(item.detail ? { detail: item.detail } : {}), open: item.run })) }])),
+    },
+    replies: useMemo(() => transcript.flatMap((m) => {
+      const source = m.eventIds?.join(", ") || m.runId || "";
+      return [
+        ...(m.steps ?? []).flatMap((step) => { const raw = step.tool === "propose_surface" && (step.result as { surface?: string } | undefined)?.surface; return raw ? [{ source: step.toolCallId, text: "```surface\n" + raw + "\n```" }] : []; }),
+        ...(m.role === "assistant" && !m.failed ? [{ source, text: m.content }] : []),
+      ];
+    }), [transcript]),
+    onAsk: (text) => { setView("conversation"); discussSource(text); },
+    reading: ".messages",
+    starters: surfaceStarters,
+    taught: true,
+  });
   const setView = useCallback(
     (view: Exclude<CenterView, "plugins">) => {
       composing(view === "compose");
@@ -6849,6 +6873,8 @@ function AppShell() {
           onToggleInspector={inspector.toggleInspector}
           inspectorChord={chordFor("toggle-inspector")}
         />
+        {surfaces.bar}
+        {surfaces.top}
         {handoffMissing && <p className="handoff-origin" role="alert">{handoffMissing}</p>}
         {currentView==="conversation" && <SessionHandoffOrigin sessionId={activeSessionId} />}
         {expertsPanelOpen ? (
@@ -6892,7 +6918,7 @@ function AppShell() {
               if(path && (!passage?.source.rootId || passage.source.rootId===currentWorkspaceId))setFocusSelection({kind:"file",id:path,label:path,workspaceId:currentWorkspaceId});
               inspector.openInspector("files");requestFile({workspaceId:currentWorkspaceId,path,passage});
             }} fileSelection={excerpt?.workspaceId===currentWorkspaceId?excerpt:undefined} endpoint={{url:prefixedPath("/notebooks")+"?workspace="+encodeURIComponent(currentWorkspaceId),token:bootToken()}} scope={"workbench:"+currentWorkspaceId}
-              semantics={semantics} artifacts={{url:prefixedPath("/artifacts"),token:bootToken()}}
+              semantics={semantics} artifacts={{url:prefixedPath("/artifacts"),token:bootToken()}} checks={{url:prefixedPath("/claims"),token:bootToken()}}
               clip={kept?.workspaceId===currentWorkspaceId?kept.clip:undefined}
               openWeb={web=>{setSurface("browser");showPage({url:web.url})}}
               saveMarkdown={(name,text)=>saveUnderFreeName(name,path=>client.invoke("workspace.file.create",{workspaceId:currentWorkspaceId,path,text} as never).catch(e=>{throw new Error(capabilityErrorMessage(e))}))}
@@ -7079,6 +7105,7 @@ function AppShell() {
       </main>
       <Inspector sidebarWidth={isMobile || collapsed ? 0 : sidebarWidth} />
       <InspectorTab id="context" label="Context" icon={<InfoIcon />} order={10}>
+        {surfaces.side}
         <CognitiveFrame awaitingDecision={Boolean(pendingApproval)} />
         <InstructionsInUse sessionId={activeSessionId ?? undefined} />
         <CompactNow sessionId={activeSessionId ?? undefined} busy={streaming.status === "streaming"} />
@@ -7115,16 +7142,17 @@ function AppShell() {
         )}
       </InspectorTab>
       <InspectorExtraTabs
+        surfaces={surfaces.manager}
         writable={(currentWorkspace?.executionWorldId??"local")==="local"||worlds.get(currentWorkspace?.executionWorldId??"")?.kind==="linux-bubblewrap"}
         executionWorldId={currentWorkspace?.executionWorldId}
         workspaceRoot={currentWorkspace?.root}
         discuss={compose && currentWorkspaceId ? discussSource:undefined}
-        onHighlight={compose && currentWorkspaceId ? input=>showExcerpt({...input,workspaceId:currentWorkspaceId,consume:()=>showExcerpt(undefined)}) : undefined}
+        onHighlight={currentWorkspaceId ? input=>{ if (!compose) setView("compose"); showExcerpt({...input,workspaceId:currentWorkspaceId,consume:()=>showExcerpt(undefined)}); } : undefined}
         fileRequest={fileRequest}
         workspaceId={currentWorkspace ? currentWorkspaceId : undefined}
         workspaceName={currentWorkspace?.title}
       />
-      {paletteOpen && <CommandPalette items={paletteItems} onClose={() => setPaletteOpen(false)} />}
+      {paletteOpen && <CommandPalette items={[...paletteItems, ...surfaces.commands.map((c, i) => ({ id: `surface-${i}`, group: "Surfaces" as const, label: c.label, detail: c.from, icon: <WorkbenchIcon />, ...(c.keys ? { chord: c.keys } : {}), run: () => { setPaletteOpen(false); c.run(); } }))]} onClose={() => setPaletteOpen(false)} />}
       {fileSearch && currentWorkspaceId && <FileSearch key={fileSearch} mode={fileSearch} invoke={assistInvoke} workspaceId={currentWorkspaceId} onOpen={openFoundFile} onClose={() => setFileSearch(undefined)} />}
       {addWorkspaceOpen && <AddWorkspaceDialog onClose={() => setAddWorkspaceOpen(false)} />}
       {deleteFor && <DeleteWorkspaceDialog workspace={deleteFor} onClose={() => setDeleteFor(undefined)} />}

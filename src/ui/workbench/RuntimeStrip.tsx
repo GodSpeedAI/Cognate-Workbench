@@ -119,14 +119,14 @@ export function RuntimeStrip({
       )}
 
       {tokens !== undefined && (
-        <span className="wb-runtimeStrip-field">{formatTokens(tokens)}</span>
+        <span className="wb-runtimeStrip-field" title={compact ? [provenance, concurrency !== undefined ? `peak ${concurrency}x` : ""].filter(Boolean).join(" · ") || undefined : undefined}>{formatTokens(tokens)}</span>
       )}
 
       {costUsd !== undefined && (
         <span className="wb-runtimeStrip-field">{formatCost(costUsd)}</span>
       )}
 
-      {provenance && (
+      {provenance && !compact && (
         <span className="wb-runtimeStrip-provenance">{provenance}</span>
       )}
 
@@ -136,7 +136,7 @@ export function RuntimeStrip({
         </span>
       )}
 
-      {concurrency !== undefined && (
+      {concurrency !== undefined && !compact && (
         <span className="wb-runtimeStrip-field">peak {concurrency}x</span>
       )}
 

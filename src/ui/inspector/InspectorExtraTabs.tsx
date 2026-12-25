@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 // Mount once under <InspectorProvider>:
 //   <InspectorExtraTabs workspaceId={workspaceId} workspaceName={workspaceName} />
 // Registers the Files (order 40) and Config (order 50) tabs. State lives here, so it survives the
@@ -8,7 +9,7 @@ import { useCognate } from "@godspeedai/cognate-react";
 import { ConfigTab } from "./ConfigTab.tsx";
 import { FilesTab, type Invoke } from "./FilesTab.tsx";
 
-export function InspectorExtraTabs({
+export function InspectorExtraTabs({ surfaces,
   workspaceId,
   workspaceName,
   workspaceRoot,
@@ -28,6 +29,8 @@ export function InspectorExtraTabs({
   readonly workspaceId: string | undefined;
   readonly workspaceName?: string | undefined;
   readonly invoke?: Invoke;
+  /** The person's surfaces, shown first under Config. */
+  readonly surfaces?: ReactNode;
 }) {
   const client = useCognate();
   const real = useCallback<Invoke>((cap, input) => client.invoke(cap as never, input as never) as unknown as Promise<unknown>, [client]);
@@ -45,7 +48,7 @@ export function InspectorExtraTabs({
         workspaceId={workspaceId}
         workspaceName={workspaceName}
       />
-      <ConfigTab invoke={fn} />
+      <ConfigTab invoke={fn} lead={surfaces} />
     </>
   );
 }

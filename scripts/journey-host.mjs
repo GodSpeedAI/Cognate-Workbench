@@ -61,7 +61,7 @@ export async function deviceFile(page, path) {
 /** Selects whole lines of a file in the Viewer and inserts them as an excerpt. The file may still be loading into the
  *  pane, which drops a selection, so it selects again until the button is offered. */
 export async function insertLines(page, code, first, last, endOffset) {
-  const insert = page.getByRole("button", { name: "Insert excerpt", exact: true }).first();
+  const insert = page.getByRole("button", { name: "Add to canvas", exact: true }).first();
   for (let attempt = 0; attempt < 20; attempt++) {
     await code.evaluate((el, [from, to, end]) => {
       const lines = el.querySelectorAll(".cv-line");

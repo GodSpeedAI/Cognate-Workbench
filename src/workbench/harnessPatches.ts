@@ -32,7 +32,7 @@ export const PRESETS = ["standard", "ptc", "minimal"] as const;
 export const DISPATCHER_TOOLS = ["capability_invoke", "skill_load"] as const;
 /** Every tool name a preset can carry today — an override may select only among these. */
 export const KNOWN_TOOLS: ReadonlySet<string> = new Set([
-  "read", "edit", "bash", "todo_write", "exit_plan_mode", "subagent", "run_code", ...DISPATCHER_TOOLS,
+  "read", "edit", "bash", "todo_write", "propose_surface", "exit_plan_mode", "subagent", "run_code", ...DISPATCHER_TOOLS,
 ]);
 
 export const HARNESS_LIMITS = { maxPatches: 8, maxOverrides: 3, maxPayloadChars: 4000 } as const;

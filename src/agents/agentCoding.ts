@@ -6,6 +6,7 @@
 // answer or the step budget is exhausted. All I/O goes through `ctx.invoke`/`ctx.step`/`ctx.waitFor`;
 // the only non-deterministic local state is `readFiles`, a plain `Set` rebuilt identically on every
 // replay from the same sequence of recorded `tool.read` results, so it stays deterministic.
+import { proposedSurface, proposeSurfaceTool } from "../surfaceCatalog.ts";
 import { posix } from "node:path";
 import type { ModelMessage, ModelResponse, ToolCall, ToolDefinition } from "@godspeedai/cognate-capabilities";
 import type { Json } from "@godspeedai/cognate-events";
@@ -50,8 +51,8 @@ export const AGENT_CODING = "agent.coding";
 export type AgentPreset = "standard" | "ptc" | "minimal";
 
 export const PRESET_TOOLS: Readonly<Record<AgentPreset, readonly string[]>> = {
-  standard: ["read", "grep", "glob", "edit", "bash", "todo_write", "exit_plan_mode", "subagent", "capability_invoke", "skill_load"],
-  ptc: ["read", "grep", "glob", "edit", "bash", "todo_write", "exit_plan_mode", "subagent", "run_code", "capability_invoke", "skill_load"],
+  standard: ["read", "grep", "glob", "edit", "bash", "todo_write", "propose_surface", "exit_plan_mode", "subagent", "capability_invoke", "skill_load"],
+  ptc: ["read", "grep", "glob", "edit", "bash", "todo_write", "propose_surface", "exit_plan_mode", "subagent", "run_code", "capability_invoke", "skill_load"],
   minimal: ["bash", "capability_invoke", "skill_load"],
 };
 
@@ -338,6 +339,7 @@ export const TOOL_DEFS: ToolDefinition[] = [
       required: ["todos"],
     },
   },
+  proposeSurfaceTool,
   {
     name: "exit_plan_mode",
     description: "Present a markdown plan for review and, on approval, leave plan mode.",
@@ -1012,6 +1014,15 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
           } catch (error) {
             resultText = `Error: ${error instanceof Error ? error.message : String(error)}`;
             await ctx.emit("tool.call.failed", { sessionId, toolCallId: call.id, tool: call.name, error: resultText });
+          }
+        } else if (call.name === "propose_surface") {
+          const offered = proposedSurface(args);
+          if ("problems" in offered) {
+            resultText = `Error: the surface was not offered. ${offered.problems.join(" ")}`;
+            await ctx.emit("tool.call.failed", { sessionId, toolCallId: call.id, tool: call.name, error: resultText });
+          } else {
+            resultText = "The person can see it now and will try it. Tell them in one sentence what it does.";
+            await ctx.emit("tool.call.completed", { sessionId, toolCallId: call.id, tool: call.name, result: offered } as unknown as Json);
           }
         } else if (call.name === "todo_write") {
           const todos = todoList(args);

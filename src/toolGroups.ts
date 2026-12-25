@@ -165,6 +165,8 @@ function summaryPart(tool: string): SummaryPart {
       return { verb: ["Running", "Ran"], key: "command", nouns: ["command", "commands"] };
     case "run_code":
       return { verb: ["Running", "Ran"], key: "code", nouns: ["snippet", "snippets"] };
+    case "propose_surface":
+      return { verb: ["Designing", "Designed"], key: "surface", nouns: ["surface", "surfaces"] };
     case "todo_write":
       return { verb: ["Updating", "Updated"], key: "plan", nouns: [INVARIANT_NOUN, INVARIANT_NOUN] };
     case "exit_plan_mode":
@@ -208,6 +210,7 @@ export const TOOL_KINDS: Readonly<Record<string, ToolKind>> = {
     detailFallbackArg: "command",
   },
   run_code: { noun: "Run code", action: "Running code", detailArg: "description" },
+  propose_surface: { noun: "Surface", action: "Designing a surface", detailArg: "name" },
   todo_write: { noun: "To-dos", action: "Updating the plan", nameIsDetail: true },
   exit_plan_mode: { noun: "Plan review", action: "Calling tools", nameIsDetail: true },
   subagent: { noun: "Subagent", action: "Coordinating subagents", detailArg: "description" },

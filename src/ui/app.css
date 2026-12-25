@@ -501,6 +501,7 @@ input:focus-visible {
   padding: 3px 8px;
 }
 
+.main-header-trail .mode-badge-btn { font: 500 13px/1.4 var(--cg-font); text-transform: none; letter-spacing: 0; }
 .mode-badge-btn {
   align-self: center;
   cursor: default;
@@ -5360,3 +5361,26 @@ body.is-col-resizing {
 .handoff-list button:hover { background: var(--cg-hover); }
 .handoff-list-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .handoff-list-state { flex: none; font-size: 12px; color: var(--cg-text-muted); }
+
+.cfg-lead { padding: 14px 16px 18px; border-bottom: 1px solid var(--cg-border); }
+/* Between a full desk and a phone, the tabs use their short names so the breadcrumb keeps its place. */
+@container center (min-width: 700.02px) and (max-width: 1020px) {
+  .view-switch .vs-full { display: none; }
+  .view-switch .vs-short { display: inline; }
+  .main-header .breadcrumb li:not(:last-child) { display: none; }
+  .main-header .breadcrumb li + li::before { display: none; }
+}
+.inspector-body .ps-panels[data-place="side"], #inspector .ps-panels[data-place="side"] { margin: 12px 12px 4px; }
+/* A group of recorded steps reads as a quiet line that opens, like the tool rows beside it. */
+.conversation-group { margin: 6px 0; font-size: 13px; }
+.conversation-group-header { display: inline-flex; align-items: center; gap: 8px; min-height: 28px; margin-inline-start: -8px; padding: 0 8px; border: 0; border-radius: var(--cg-radius-md); background: transparent; color: var(--cg-text-muted); font: 500 13px/1.4 var(--cg-font); cursor: pointer; }
+.conversation-group-header:hover { background: var(--cg-hover); color: var(--cg-text); }
+.conversation-group-header:focus-visible { outline: 2px solid var(--cg-focus); outline-offset: 1px; }
+.conversation-group-failed-mark { display: inline-grid; place-items: center; width: 16px; height: 16px; border-radius: 50%; background: var(--cg-danger); color: var(--cg-accent-contrast); font: 700 11px/1 var(--cg-font); }
+.conversation-group-steps { margin: 2px 0 6px; padding-inline-start: 20px; color: var(--cg-text-muted); }
+.conversation-step-salient { color: var(--cg-text); }
+.conversation-why-detail { margin-inline-start: 8px; padding: 2px 8px; border: 1px solid var(--cg-border-strong); border-radius: var(--cg-radius-sm); background: transparent; color: var(--cg-text); font: 500 12px/1.4 var(--cg-font); cursor: pointer; }
+/* The approval sits in the reading column, above the composer's place, with its facts close together. */
+.center-column > .experts-review { display: grid; gap: 10px; width: calc(100% - 48px); max-width: calc(var(--cg-chat-column-max-width) - 48px); max-height: min(70vh, calc(100vh - 160px)); overflow-y: auto; box-sizing: border-box; margin: 0 auto 20px; padding: 16px; flex-shrink: 0; }
+.center-column > .experts-review > * { margin: 0; }
+.center-column > .experts-review .modal-actions { position: sticky; bottom: -16px; margin: 0 -16px -16px; padding: 12px 16px; background: var(--cg-surface); border-top: 1px solid var(--cg-border); }

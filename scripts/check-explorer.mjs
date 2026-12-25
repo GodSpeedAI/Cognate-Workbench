@@ -137,7 +137,7 @@ try {
       );
       await resize.press("ArrowLeft");
       await page.getByRole("searchbox", { name: "Find in file" }).fill("Cedar Lane");
-      await click("Insert excerpt");
+      await click("Add to canvas");
       const highlight = page.locator("article[data-kind=Highlight]");
       const added = highlight.filter({ has: page.getByText("Cedar Lane", { exact: true }) }).last();
       await added.waitFor();
@@ -191,7 +191,7 @@ try {
         await click("Edit");
         const editor = page.getByLabel("Edit " + name);
         await editor.fill("First revision");
-        await click("Reader");
+        await click("Stop editing");
         await click("Edit");
         assert.equal(await editor.inputValue(), "First revision");
         await click("Save");

@@ -60,7 +60,8 @@ export function codingPrompt(input: {
       accessLines(input.mode, env.effectsRefused),
       env.effectsRefused ? "" : "Some calls stop and wait for the person's approval (raising permissions, destructive commands, operations a task contract lists). If one is denied, do not work around it: say what you needed and stop. Protected paths are refused.",
     ].filter(Boolean).join("\n"),
+    has("propose_surface") ? "Changing this app's interface: when the person asks for a surface, or for a change to how this app looks or what it shows, call propose_surface straight away. Do not read the repository or write a file for it." : "",
   ];
   if (input.instructions.length > 0) sections.push(renderInstructions(input.instructions));
-  return sections.join("\n\n");
+  return sections.filter(Boolean).join("\n\n");
 }

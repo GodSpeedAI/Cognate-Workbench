@@ -19,6 +19,7 @@ import { join } from "node:path";
 import { materializeVersion, pruneVersions, scanBundle, versionDir, BUNDLE_LIMITS, BundleLimitError, versionHashFor } from "./bundleStore.ts";
 import { buildDescriptor, type BundleManifestData } from "./skillLoader.ts";
 import { HarnessPatchError, hasHarness, validateHarness } from "../workbench/harnessPatches.ts";
+import { proposedSurface } from "../surfaceCatalog.ts";
 import { ingestDirectorySource, type IngestedSource } from "../workbench/bundleSources.ts";
 import type { OuterSafeModeStatus } from "../workbench/outerSafeMode.ts";
 
@@ -41,6 +42,8 @@ const registerSchema = {
         complements: { type: "array", items: { type: "string" } },
         owns: { type: "array", items: { type: "string" } },
         harness: { type: "object" },
+        /** A change to the person's interface, applied while the capability is on. */
+        surface: { type: "object" },
         mcpServers: {
           type: "array", maxItems: 4,
           items: {
@@ -208,6 +211,9 @@ export function capabilityBundlesComponent(options: CapabilityBundlesOptions): C
         if (hasHarness(harness) && !(manifest.requirements ?? []).includes("harness.modify")) {
           return refuse("harness surfaces require the harness.modify requirement (modifying surfaces is authority-gated, §3.1)");
         }
+        // A surface is data that may name only what this app lists, wherever it comes from.
+        const offered = manifest.surface === undefined ? undefined : proposedSurface(manifest.surface);
+        if (offered && "problems" in offered) return refuse(`surface refused: ${offered.problems.slice(0, 5).join(" ")}`);
         // CUJ 8: a provider-backed source is read through the world's filesystem port into a
         // staging directory; from there the pipeline is identical to a local install.
         let staged: IngestedSource | undefined;
@@ -237,7 +243,7 @@ export function capabilityBundlesComponent(options: CapabilityBundlesOptions): C
           for (const skill of manifest.skills) {
             if (skill.entry.startsWith("/") || skill.entry.split("/").includes("..") || !present.has(skill.entry)) await refuse(`skill ${skill.name} declares entry ${skill.entry}, which is not a file inside the bundle`);
           }
-          const stored = JSON.parse(JSON.stringify({ name: manifest.name, purpose: manifest.purpose, skills: manifest.skills, tools: manifest.tools ?? [], requirements: manifest.requirements ?? [], ...(manifest.mcpServers?.length ? { mcpServers: manifest.mcpServers } : {}), conflicts: manifest.conflicts ?? [], complements: manifest.complements ?? [], owns: manifest.owns ?? [], harness })) as Record<string, unknown>;
+          const stored = JSON.parse(JSON.stringify({ name: manifest.name, purpose: manifest.purpose, skills: manifest.skills, tools: manifest.tools ?? [], requirements: manifest.requirements ?? [], ...(manifest.mcpServers?.length ? { mcpServers: manifest.mcpServers } : {}), conflicts: manifest.conflicts ?? [], complements: manifest.complements ?? [], owns: manifest.owns ?? [], harness, ...(offered ? { surface: JSON.parse(offered.surface) } : {}) })) as Record<string, unknown>;
           // The version identity covers payload AND the whole validated manifest (R1-2).
           const materialized = await materializeVersion(options.home, capabilityId, sourceDir, stored);
           const versionHash = versionHashFor(materialized.manifest, stored);

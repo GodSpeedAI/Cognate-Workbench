@@ -12,8 +12,8 @@ import { useModalFocus } from "./useModalFocus.ts";
 
 export { fuzzyScore };
 
-export type PaletteGroup = "Actions" | "Settings" | "Workspaces" | "Sessions" | "Files" | "Matches";
-const GROUP_ORDER: readonly PaletteGroup[] = ["Actions", "Settings", "Workspaces", "Sessions", "Files", "Matches"];
+export type PaletteGroup = "Actions" | "Surfaces" | "Settings" | "Workspaces" | "Sessions" | "Files" | "Matches";
+const GROUP_ORDER: readonly PaletteGroup[] = ["Actions", "Surfaces", "Settings", "Workspaces", "Sessions", "Files", "Matches"];
 /** Without a query the Sessions group would swamp the list; show only the most recent few. */
 const EMPTY_QUERY_SESSION_LIMIT = 6;
 const MAX_RESULTS = 40;
