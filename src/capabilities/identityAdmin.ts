@@ -6,7 +6,7 @@
 // selection: agents cannot mint or revoke sessions.
 import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
-import { ensureIdentity, issueSession, readIdentityOverview, leftWithoutSession, revokeSession, type DurableSession, type DurableIdentityKind } from "../auth/identity.ts";
+import { ensureIdentity, issueSession, readIdentityOverview, leftWithoutSession, revokeSession, withdrawalPending, type DurableSession, type DurableIdentityKind } from "../auth/identity.ts";
 
 export interface IdentityAdminOptions {
   readonly getService: () => RuntimeService;
@@ -16,7 +16,7 @@ export interface IdentityAdminOptions {
   readonly operatorTenant: string;
   readonly operatorActorId: string;
   /** Ends what depended on a session. `nobody` names its owner when no session of theirs is left. */
-  readonly withdrawn?: (session: DurableSession, nobody: Caller | undefined) => Promise<{ readonly connections: number; readonly runs: number; readonly work: number; readonly schedules: number; readonly terminals: number }>;
+  readonly withdrawn?: (session: DurableSession | undefined, nobody: Caller | undefined) => Promise<{ readonly connections: number; readonly runs: number; readonly work: number; readonly schedules: number; readonly terminals: number }>;
   readonly semanticRefs: { readonly issue?: SemanticRef; readonly revoke?: SemanticRef; readonly inspect?: SemanticRef };
 }
 
@@ -63,6 +63,12 @@ export function identityAdminComponent(options: IdentityAdminOptions): Component
         }
         const service = options.getService();
         const identity = await ensureIdentity(service, options.systemCaller, { tenant, actorId, kind, ...(input.label !== undefined ? { label: input.label } : {}) });
+        // New access never brings back what an old one had begun: that comes to its end first.
+        const person: Caller = { tenant: identity.tenant, actor: { id: identity.actorId, kind: identity.kind ?? "user" } };
+        if (options.withdrawn && await withdrawalPending(service, options.systemCaller, person)) {
+          await options.withdrawn(undefined, person);
+          if (await withdrawalPending(service, options.systemCaller, person)) throw new Error("What was begun with the access before has not all stopped yet. Try again in a moment.");
+        }
         const issued = await issueSession(service, options.systemCaller, {
           identityId: identity.id,
           ...(input.ttlHours !== undefined ? { ttlMs: Math.round(input.ttlHours * 60 * 60 * 1000) } : {}),

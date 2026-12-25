@@ -200,15 +200,17 @@ export class SchedulesService {
    *  pass in progress still starts has been started once this returns, so stop work after it. */
   async pauseAll(person: Caller): Promise<number> {
     return this.runSerialized(async () => {
-      const caller = this.experts.caller(person.tenant), mine = (state: ScheduleState) => Object.values(state.schedules).filter((s) => s.creatorId === person.actor.id && s.lifecycle === "active");
-      if (!mine((await this.read(caller)).state).length) return 0;
+      const caller = this.experts.caller(person.tenant), mine = (state: ScheduleState) => Object.values(state.schedules).filter((s) => s.creatorId === person.actor.id && (s.lifecycle === "active" || s.lifecycle === "paused"));
+      // One that was paused already can still have something due that had not begun.
+      const due = (state: ScheduleState, id: string) => Object.values(state.occurrences).filter((o) => o.scheduleId === id && (o.status === "reserved" || (o.status === "failed" && o.failureKind === "dispatch")));
+      const before = (await this.read(caller)).state; if (!mine(before).some((s) => s.lifecycle === "active" || due(before, s.id).length)) return 0;
       return this.mutate(caller, "schedule:withdrawn:" + randomUUID(), { person: person.actor.id }, (state) => {
-        const at = new Date(this.now()).toISOString(), paused = mine(state);
-        for (const schedule of paused) {
-          schedule.lifecycle = "paused"; schedule.updatedAt = at;
-          for (const o of Object.values(state.occurrences)) if (o.scheduleId === schedule.id && (o.status === "reserved" || (o.status === "failed" && o.failureKind === "dispatch"))) { o.status = "cancelled"; o.updatedAt = at; }
+        const at = new Date(this.now()).toISOString(); let paused = 0;
+        for (const schedule of mine(state)) {
+          if (schedule.lifecycle === "active") { schedule.lifecycle = "paused"; schedule.updatedAt = at; paused++; }
+          for (const o of due(state, schedule.id)) { o.status = "cancelled"; o.updatedAt = at; }
         }
-        return paused.length;
+        return paused;
       });
     });
   }

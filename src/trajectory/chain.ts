@@ -2,7 +2,7 @@
 // shows that it holds, and what stays behind. Nothing is stored for this. It is worked out from the records each time, so it
 // can be asked again at any moment and says where the chain breaks now, not where it stood once.
 import { canonicalJson } from "../canonicalJson.ts";
-import { maskedThrough } from "../workbench/secrets.ts";
+import { homeless, masked, maskedThrough } from "../workbench/secrets.ts";
 import { createHash } from "node:crypto";
 import { outcomes, running, shownLinks, type Thing, type Trajectory } from "@godspeedai/cognate-ui-astryx/trajectory";
 
@@ -59,7 +59,7 @@ const print = (x: Thing): readonly unknown[] => [x.id, x.kind, x.title, x.state 
 
 export function chainOf(recorded: Trajectory, kept: readonly KeptFrom[] = [], at = new Date().toISOString()): Chain {
   // Fingerprints may leave this computer, so they are made of what may leave it too.
-  const t = maskedThrough(recorded);
+  const t = maskedThrough(recorded, (x) => masked(homeless(x)));
   const live = shownLinks(t), things = new Map(t.things.map((x) => [x.id, x])), going = running(t.state);
   const steps = t.things.filter((x) => x.kind === "tool" || x.kind === "check"), acts = steps.filter((x) => ACTS.has(factOf(x, "Tool")));
 
@@ -98,8 +98,10 @@ export function chainOf(recorded: Trajectory, kept: readonly KeptFrom[] = [], at
   const asks = t.things.filter((x) => x.kind === "decision" && x.state !== "done" && factOf(x, "Call"));
   const effects = acts.map((x): ChainEffect => {
     const run = under(x), who = { effect_ref: x.id, authority_ref: accessOf(run) }, end = x.end === undefined ? undefined : new Date(x.end).toISOString();
+    // It was refused, and went ahead all the same.
+    if (x.state === "done" && end) return { ...who, state: "committed", committed_at: end };
     if (factOf(x, "Not done") || (said.get(x.id) ?? []).some((d) => factOf(d, "Outcome") === "refused") || (x.state === "failed" && factOf(x, "Tool") === "edit")) return { ...who, state: "void" };
-    if ((x.state === "done" || x.state === "failed") && end) return { ...who, state: "committed", committed_at: end };
+    if (x.state === "failed" && end) return { ...who, state: "committed", committed_at: end };
     // It had only been asked for when the work ended.
     if (x.state === "stopped" && asks.some((d) => d.inside === x.inside && x.id.endsWith(`:${factOf(d, "Call")}`))) return { ...who, state: "void" };
     return { ...who, state: x.state !== undefined && running(x.state) && (run?.state === undefined ? going : running(run.state)) ? "pending" : "unknown" };

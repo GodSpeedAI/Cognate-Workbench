@@ -161,6 +161,9 @@ async function readRun(b: Builder, service: RuntimeService, caller: Caller, work
         if (e.eventType === "continuation.resumed" && !approval && typeof input.approved !== "boolean") break;
         const call = str(p.toolCallId), waits = [...b.things.values()].filter((x) => x.kind === "decision" && x.inside === id && x.state === "waiting"), open = waits.findLast((x) => call && x.facts?.some(([k, v]) => k === "Call" && v === call)) ?? (approval ? waits.find((x) => x.facts?.some(([k, v]) => k === "Approval" && v === approval)) : call ? undefined : waits.at(-1));
         if (open) b.thing({ ...open, state: "done", end: at, note: line(say(input.state ?? input.approved ?? p.decision ?? p.approved ?? p.value ?? p.reason ?? e.eventType)) });
+        // A no means that the step it was about did not take place, however its own end reads.
+        const no = [input.approved, p.approved].includes(false) || /^(?:rejected|denied|refused)$/i.test(str(input.state) || str(p.decision)), about = no && open ? b.things.get(steps.get(open.facts?.find(([k]) => k === "Call")?.[1] ?? "") ?? "") : undefined;
+        if (about) b.thing({ ...about, facts: [...(about.facts ?? []), ["Not done", "Refused"]] });
         before = at; break;
       }
       case "authority.decision.recorded": {

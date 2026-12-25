@@ -97,6 +97,10 @@ interface TerminalSession {
   /** Unknown until the shell has said that it reports. */
   reports: boolean;
   recording: boolean;
+  /** Lines typed while recording was paused that the shell has not come to yet. It can be slow, and tells of them after recording
+   *  is on again. `busy`: a command runs. `quiet`: the shell was ready again since the last such line. `counted`: the end of a
+   *  command already took one off, so the prompt after it does not. */
+  readonly unseen: { lines: number; busy: boolean; quiet: boolean; counted: boolean };
   serves?: Serves;
   seq: number;
   typed?: string;
@@ -199,6 +203,7 @@ export class TerminalService {
       ...(input.nonce ? { reader: new ReportReader(input.nonce) } : {}),
       reports: false,
       recording: true,
+      unseen: { lines: 0, busy: false, quiet: true, counted: false },
       seq: 0,
       ...(input.typed ? { typed: input.typed } : {}),
     };
@@ -269,13 +274,19 @@ export class TerminalService {
   }
 
   private heard(session: TerminalSession, r: ShellReport): void {
+    const u = session.unseen;
     if (r.kind === "ready") session.reports = true;
-    else if (r.kind === "prompt") this.type(session);
+    else if (r.kind === "prompt") {
+      if (!u.counted) u.lines = Math.max(0, u.lines - 1); // an empty line has a prompt and no command
+      u.counted = u.busy = false; u.quiet = true;
+      this.type(session);
+    }
     // A command that began while recording was paused stays out, also when it ends later.
     // One that never said how it ended is kept all the same.
-    else if (r.kind === "start") { this.finished(session); session.now = session.recording ? { ...(r.text === undefined ? {} : { text: r.text }), cwd: r.cwd, at: this.now() } : undefined; }
+    else if (r.kind === "start") { this.finished(session); u.busy = true; u.counted = false; session.now = session.recording && u.lines === 0 ? { ...(r.text === undefined ? {} : { text: r.text }), cwd: r.cwd, at: this.now() } : undefined; }
     else {
       this.finished(session, r.exitCode);
+      u.lines = Math.max(0, u.lines - 1); u.counted = u.quiet = true; u.busy = false;
       // A prompt that throws the shell's mark away still gets its line, a little later.
       if (session.typed) session.typing ??= setTimeout(() => this.type(session), 4_000);
     }
@@ -381,6 +392,9 @@ export class TerminalService {
     // The person was faster: nothing is put in front of what they type.
     clearTimeout(session.typing);
     session.typing = session.typed = undefined;
+    const u = session.unseen;
+    if (!session.recording) { u.lines += data.match(/\r\n?|\n/g)?.length ?? 0; u.quiet = false; }
+    else if (u.quiet && !u.busy) u.lines = 0; // the shell has come to everything that was typed before
     session.handle.write(data);
   }
 

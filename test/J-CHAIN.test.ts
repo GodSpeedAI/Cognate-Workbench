@@ -1,5 +1,6 @@
 // J-CHAIN-FOLLOW, J-ASSURANCE-GOVERN, J-TERMINAL-session: outside agents and a person's own commands stand under the same
 // rules and in the same records as Workbench's agents, and one piece of work can be followed from its goal to what was kept.
+import { homedir } from "node:os";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -196,6 +197,10 @@ test("J-CHAIN-CONTRACT: the chain is the one that CEP defines, and CEP's own che
   const odd = chainOf(make([run, step("s", { state: "stopped", end: undefined })])); expect(odd.effects[0]!.state).toBe("unknown"); expect(odd.stops).toBe("work"); expect(problems(chainEnvelope(odd, world, terms))).toEqual([]);
   // A refused step did not happen, and one that ended badly did.
   const both = chainOf(make([run, step("a", { state: "failed", facts: [["Tool", "bash"], ["Not done", "Refused"]] }), step("b", { state: "failed", facts: [["Tool", "bash"], ["Exit code", "1"]] })])); expect(both.effects.map((e) => e.state)).toEqual(["void", "committed"]);
+  // One that went ahead although it was refused did happen.
+  const anyway = chainOf(make([run, step("s", { facts: [["Tool", "bash"], ["Not done", "Refused"]] })])); expect(anyway.effects[0]!.state).toBe("committed");
+  // Where somebody keeps their files does not leave with it.
+  const far = JSON.stringify(chainEnvelope(chainOf(make([run, step("s", { title: `cat ${homedir()}/private.txt`, state: "stopped", end: undefined })])), world, terms)); expect(far).toContain("~/private.txt"); expect(far).not.toContain(homedir());
   // Changing what an exported chain says is noticed.
   const bent = structuredClone(chainEnvelope(held, world, terms)) as Any; bent.extensions["godspeed.work_chain"].stages[1].words = "x"; expect(problems(bent).join()).toContain("digest does not cover");
   // Secrets are not in it, and a fingerprint is of the text without them.

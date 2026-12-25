@@ -127,6 +127,7 @@ export class ExpertsService {
   /** Whether somebody with access stands behind new work. Without anyone, nothing is started. */
   standing: (tenant: string) => Promise<boolean> = async () => true;
   constructor(readonly service: RuntimeService, readonly systemCaller: Caller) {}
+  async unfinished(tenant: string): Promise<boolean> { return Object.values((await this.state(tenant)).assignments).some(isUnfinished); }
   /** Work that is being stopped because access was withdrawn, so that its record says that and not that a person cancelled it. */
   readonly #withdrawing = new Set<string>();
   /** Stops everything a person has given to experts, begun or not. Returns how many pieces of work that were. */

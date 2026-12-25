@@ -124,7 +124,7 @@ import { readCapture } from "./browser/capture.ts";
 import { captureRead } from "./browser/captureRoute.ts";
 import { disclosureAsk, disclosureRecipients, recordDisclosureActivity, DISCLOSURE_EVENT } from "./disclosure/route.ts";
 import { readStoredRoutes } from "./capabilities/providerSwitch.ts";
-import { accessWithdrawn, ageExpiredSessions, authenticateCaptureToken, createSessionAuthenticator, ensureIdentity, issueSession, OPERATOR_SESSION_TTL_MS, supersedeBootSessions, BOOT_SESSION_CAUSE, IDENTITY_THREAD } from "./auth/identity.ts";
+import { accessWithdrawn, withdrawalDone, ageExpiredSessions, authenticateCaptureToken, createSessionAuthenticator, ensureIdentity, issueSession, OPERATOR_SESSION_TTL_MS, supersedeBootSessions, BOOT_SESSION_CAUSE, IDENTITY_THREAD } from "./auth/identity.ts";
 import { sessionHistoryComponent } from "./capabilities/sessionHistory.ts";
 import { sessionCreateComponent } from "./capabilities/sessionCreate.ts";
 import { STEER_OPERATOR_IDS, STEER_RECORD_CAPABILITY_IDS, steerRecordsComponent } from "./capabilities/steerRecords.ts";
@@ -1572,7 +1572,12 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     // under way then finishes, and what it still started is stopped with the rest.
     const theirs = nobody.tenant === LOCAL_OPERATOR.tenant && nobody.actor.id === LOCAL_OPERATOR.actor.id;
     const paused = theirs ? await schedules.pauseAll(nobody) : 0, given = theirs ? await experts.stopAll(nobody) : 0;
-    return { connections, runs: stopped.filter((x) => x.status === "fulfilled").length, work: given, schedules: paused, terminals: await terminalService.endAll({ tenant: nobody.tenant, actorId: nobody.actor.id }) };
+    const terminals = await terminalService.endAll({ tenant: nobody.tenant, actorId: nobody.actor.id });
+    // Looked at again, and not taken from the answers above. As long as something is left, nothing new starts, and it is tried again
+    // before access is given and at the next start.
+    const left = (await service.listRuns({ actor: SYSTEM_CALLER.actor, tenant: nobody.tenant }, {})).some((r) => r.startedBy === nobody.actor.id && !["completed", "failed", "cancelled"].includes(r.status)) || (theirs && await experts.unfinished(nobody.tenant));
+    if (!left) await withdrawalDone(service, SYSTEM_CALLER, nobody);
+    return { connections, runs: stopped.filter((x) => x.status === "fulfilled").length, work: given, schedules: paused, terminals };
   };
   const browserService = new BrowserService({ provider: agentBrowserProvider() });
   // J-PREVIEW-register: governed dev-server previews, reachable across worlds (SSH by forward).

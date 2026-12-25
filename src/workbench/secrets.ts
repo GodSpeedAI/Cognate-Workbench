@@ -1,5 +1,6 @@
 // Takes what looks like a secret out of text before it is kept or handed on: a typed command, or a record that leaves.
 // It goes by look, so it hides too much rather than too little, and it reads the text once, however long that is.
+import { homedir } from "node:os";
 import { redact } from "./gitOps.ts";
 
 const OUT = "[hidden]";
@@ -39,3 +40,5 @@ export const maskedThrough = <T>(v: T, one: (text: string) => string = masked): 
   (typeof v === "string" ? one(v) : Array.isArray(v) ? v.map((x) => maskedThrough(x, one)) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, maskedThrough(x, one)])) : v) as T;
 /** For what leaves this computer: also without anything a web address carries besides where it points. */
 export const maskedForOthers = (text: string): string => redact(masked(text));
+/** Where this person keeps their files is nobody else's business either. */
+export const homeless = (text: string): string => { const home = homedir(); return home.length > 1 ? text.replaceAll(home, "~") : text; };

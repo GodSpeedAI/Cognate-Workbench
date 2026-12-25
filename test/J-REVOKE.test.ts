@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { expect, test } from "bun:test";
 import { createRemoteRuntimeService } from "@godspeedai/cognate-protocol-connect";
 import { connectTransport } from "@godspeedai/cognate-protocol-connect-bun";
-import { accessWithdrawn, ensureIdentity, issueSession, revokeSession } from "../src/auth/identity.ts";
+import { accessWithdrawn, ensureIdentity, issueSession, revokeSession, withdrawalPending } from "../src/auth/identity.ts";
 import { LiveConnections, WITHDRAWN } from "../src/auth/live.ts";
 import { stopAssignmentRun } from "../src/experts/stopRun.ts";
 import { LOCAL_OPERATOR } from "../src/server.ts";
@@ -168,7 +168,10 @@ test("J-REVOKE: work whose access was taken back just before the server died doe
       const system = { tenant: LOCAL_OPERATOR.tenant, actor: { id: "system", kind: "system" as const } }, { sessions } = await invoke(app, "identity.inspect", {}) as Any;
       for (const s of sessions.filter((x: Any) => x.status === "active")) await revokeSession(app.app.runtime.service, system, s.sid, "taken back");
       expect((await app.state()).assignments[second.assignmentId]!.status).toBe("queued");
-      free = true; await app.restart();
+      // A start that gave new access and then died as well changes nothing about that.
+      const { id } = await ensureIdentity(app.app.runtime.service, system, { tenant: LOCAL_OPERATOR.tenant, actorId: LOCAL_OPERATOR.actor.id, label: "operator browser session" });
+      await issueSession(app.app.runtime.service, system, { identityId: id, cause: "a start that died" }); expect(await withdrawalPending(app.app.runtime.service, system, LOCAL_OPERATOR)).toBe(true);
+      free = true; await app.restart(); expect(await withdrawalPending(app.app.runtime.service, system, LOCAL_OPERATOR)).toBe(false);
       for (const x of [first, second]) await waitForAssignment(app, x.assignmentId, (a) => a.status === "cancelled");
       expect(app.providerCalls.filter((c) => JSON.stringify(c.messages).includes("Work two"))).toEqual([]);
       // The new access is good for new work.

@@ -46,6 +46,15 @@ describe("J-SCHEDULE-CREATE / J-SCHEDULE-FIRE / J-SCHEDULE-RECOVER", () => {
       await schedules.command("schedule.manage", { requestId: "pause-schedule", scheduleId: created.scheduleId, action: "pause" }, LOCAL_OPERATOR);
       expect((await schedules.read(LOCAL_OPERATOR)).state.schedules[created.scheduleId]!.lifecycle).toBe("paused");
       await schedules.command("schedule.manage", { requestId: "resume-schedule", scheduleId: created.scheduleId, action: "resume" }, LOCAL_OPERATOR);
+      // Withdrawn access also drops what was due and had not begun in a schedule that was paused already.
+      const aside = await make("paused-with-something-due") as { scheduleId: string }, at = (await schedules.read(LOCAL_OPERATOR)).state.schedules[aside.scheduleId]!;
+      const due = await schedules.reserve(SYSTEM_CALLER, at, at.nextDueAt!, "2026-10-15T13:00:00.000Z", false);
+      await schedules.command("schedule.manage", { requestId: "pause-aside", scheduleId: aside.scheduleId, action: "pause" }, LOCAL_OPERATOR);
+      expect(await schedules.pauseAll({ ...LOCAL_OPERATOR, actor: { ...LOCAL_OPERATOR.actor, id: "somebody-else" } })).toBe(0);
+      expect(await schedules.pauseAll(LOCAL_OPERATOR)).toBe(1); // the other one, which was on
+      expect((await schedules.read(LOCAL_OPERATOR)).state.occurrences[due.id]!.status).toBe("cancelled");
+      await schedules.command("schedule.manage", { requestId: "drop-aside", scheduleId: aside.scheduleId, action: "delete" }, LOCAL_OPERATOR);
+      await schedules.command("schedule.manage", { requestId: "resume-after", scheduleId: created.scheduleId, action: "resume" }, LOCAL_OPERATOR);
       const edited = await make("edit-schedule", created.scheduleId) as { revision: number };
       expect(edited.revision).toBe(2);
       await schedules.command("schedule.manage", { requestId: "delete-schedule", scheduleId: created.scheduleId, action: "delete" }, LOCAL_OPERATOR);

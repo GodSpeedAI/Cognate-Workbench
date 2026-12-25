@@ -3,12 +3,11 @@
 // Neither says more than the records do. An agent's word about its own work is a claim and never evidence, a missing
 // record is an omission, and a link nobody observed or declared does not teach anyone anything.
 import { createHash } from "node:crypto";
-import { homedir } from "node:os";
 import { crc32, deflateRawSync } from "node:zlib";
 import { Graph } from "@godspeedai/domainforge";
 import { outcomes, shownLinks, type Link, type Thing, type Trajectory } from "@godspeedai/cognate-ui-astryx/trajectory";
 import { canonicalJson } from "../canonicalJson.ts";
-import { maskedForOthers, maskedThrough } from "../workbench/secrets.ts";
+import { homeless, maskedForOthers, maskedThrough } from "../workbench/secrets.ts";
 
 export const EXPORT_FORMATS = ["cep", "chain", "learning"] as const;
 export type ExportFormat = (typeof EXPORT_FORMATS)[number];
@@ -20,9 +19,9 @@ const some = <T>(items: readonly T[]): readonly T[] | undefined => (items.length
 /** Drops what is undefined, so nothing is exported as an empty answer. */
 const lean = <T extends object>(o: T): T => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as T;
 
-/** Where this person keeps their files is nobody else's business. Secrets are taken out of every field here, whoever put them in. */
+/** Secrets and the home folder are taken out of every field here, whoever put them in. */
 function outside(t: Trajectory, texts: boolean): Trajectory {
-  const home = homedir(), clean = <T>(v: T): T => maskedThrough(v, (x) => maskedForOthers(home.length > 1 ? x.replaceAll(home, "~") : x));
+  const clean = <T>(v: T): T => maskedThrough(v, (x) => maskedForOthers(homeless(x)));
   const things = texts ? t.things : t.things.map(({ sent: _s, got: _g, ...x }) => x as Thing);
   return clean({ ...t, things });
 }

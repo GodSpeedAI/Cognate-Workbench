@@ -118,3 +118,22 @@ if (!zsh && process.env.REQUIRE_ASSURANCE_TOOLS) throw new Error("zsh is needed 
 test("a shell that is not known starts as it always did, and is not said to report", async () => {
   expect(await reportingShell("/usr/bin/fish", "word", { login: false })).toEqual({ argv: ["/usr/bin/fish"], reports: false });
 });
+
+test("a line typed while recording is paused stays out, also when the shell comes to it only after recording is on again", async () => {
+  let say = (_: Uint8Array): void => undefined; const b64 = (s: string) => Buffer.from(s).toString("base64"), kept: (string | undefined)[] = [];
+  const port = { spawn: async (_: unknown, on: { data: (c: Uint8Array) => void }) => { say = on.data; return { write() {}, resize() {}, terminate: async () => ({ exitCode: null, reason: "terminated" }) }; } };
+  const service = new TerminalService({ ports: { local: port, wsl: port, ssh: port } as never }), owner = { tenant: "t", actorId: "a" };
+  const mark = (s: string) => say(new TextEncoder().encode(`\x1b]7733;${s}\x07`)), ready = () => mark(";P"), runs = (c: string) => { mark(`n;S;${b64(c)};${b64(".")}`); mark("n;E;0"); ready(); };
+  service.onCommand = (_v, _o, c) => { kept.push(c.text); };
+  try {
+    const { sessionId: id } = await service.open({ owner, workspaceId: "w", worldId: "local", worldKind: "local", workspaceLabel: "w", argv: ["x"], cwd: "/", env: {}, cols: 80, rows: 24, worldFacts: {}, nonce: "n" } as never);
+    const pause = (recording: boolean) => service.note(id, owner, { recording: !recording }), type = (s: string) => service.input(id, owner, s);
+    mark("n;R"); ready(); type("one\r"); runs("one");
+    // Two lines and an empty one go in during the pause. The shell is slow and comes to them later, and to the next one after them.
+    pause(true); type("secret a\r\r"); type("secret b\r"); pause(false); type("two\r");
+    runs("secret a"); ready(); runs("secret b"); runs("two"); expect(kept).toEqual(["one", "two"]);
+    // Lines that a program read, and not the shell, do not hide what is typed afterwards.
+    pause(true); type("ask\r"); mark(`n;S;${b64("ask")};${b64(".")}`); type("answer 1\ranswer 2\r"); mark("n;E;0"); ready(); pause(false);
+    type("three\r"); runs("three"); expect(kept).toEqual(["one", "two", "three"]);
+  } finally { await service.dispose(); }
+});
