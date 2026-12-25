@@ -222,6 +222,9 @@ export const WORKBENCH_EVENTS = [
   "workbench.trajectory.corrected",
   "workbench.candidate.kept",
   "workbench.trajectory.exported",
+  // Which rules are in force, what was checked and what a person said about them. `kept` holds a pack or a check whole.
+  "workbench.assurance.kept",
+  "workbench.assurance.recorded",
   // Governed settlement (readiness P03): the operator's declared proof, RealityTrace's evidence, SEA-Forge's settlement.
   "workbench.proof.declared",
   "workbench.settlement.evidence",

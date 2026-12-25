@@ -1,0 +1,122 @@
+{
+ "about": "The programs that check. Each is fetched from its maker's own release and refused when its hash differs.",
+ "tools": [
+  {
+   "id": "domainforge",
+   "title": "DomainForge",
+   "version": "0.23.0",
+   "licence": "Apache-2.0",
+   "does": "Turns a model into the other forms",
+   "program": "domainforge",
+   "megabytes": 3,
+   "from": {
+    "linux-x64": {
+     "url": "https://github.com/GodSpeedAI/DomainForge/releases/download/v0.23.0/domainforge-0.23.0-x86_64-unknown-linux-gnu.tar.gz",
+     "sha256": "d3cfa34b3ca10dafefabcf5175af68fdd05fea33912ee562b6f5dbfc6761c114",
+     "kind": "tar.gz"
+    }
+   }
+  },
+  {
+   "id": "opa",
+   "title": "Open Policy Agent",
+   "version": "1.21.1",
+   "licence": "Apache-2.0",
+   "does": "Evaluates Rego",
+   "program": "opa",
+   "megabytes": 64,
+   "from": {
+    "linux-x64": {
+     "url": "https://github.com/open-policy-agent/opa/releases/download/v1.21.1/opa_linux_amd64_static",
+     "sha256": "668506eb17a2eaa1fce6cc0d1f42ef85125d4ac5bda5fc74d1152d0c77145031",
+     "kind": "file"
+    }
+   }
+  },
+  {
+   "id": "java",
+   "title": "Java runtime (Temurin)",
+   "version": "21.0.13.1",
+   "licence": "GPL-2.0 with Classpath Exception",
+   "does": "Runs TLC and Alloy",
+   "program": "bin/java",
+   "megabytes": 52,
+   "from": {
+    "linux-x64": {
+     "url": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jre_x64_linux_hotspot_21.0.13.1_2.tar.gz",
+     "sha256": "18f44fab9065217f3ba61d0eef8a7b5f3c3713aa7293001b0d4ac10ede3850f0",
+     "kind": "tar.gz",
+     "strip": 1
+    }
+   }
+  },
+  {
+   "id": "tlc",
+   "title": "TLC",
+   "version": "1.7.4",
+   "licence": "MIT",
+   "does": "Explores TLA+ models",
+   "program": "tla2tools.jar",
+   "needs": "java",
+   "megabytes": 3,
+   "from": {
+    "any": {
+     "url": "https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar",
+     "sha256": "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88",
+     "kind": "file"
+    }
+   }
+  },
+  {
+   "id": "alloy",
+   "title": "Alloy Analyzer",
+   "version": "6.2.0",
+   "licence": "Apache-2.0",
+   "does": "Searches Alloy models for examples",
+   "program": "alloy.jar",
+   "needs": "java",
+   "megabytes": 21,
+   "from": {
+    "any": {
+     "url": "https://github.com/AlloyTools/org.alloytools.alloy/releases/download/v6.2.0/org.alloytools.alloy.dist.jar",
+     "sha256": "6b8c1cb5bc93bedfc7c61435c4e1ab6e688a242dc702a394628d9a9801edb78d",
+     "kind": "file"
+    }
+   }
+  },
+  {
+   "id": "lean",
+   "title": "Lean 4",
+   "version": "4.15.0",
+   "licence": "Apache-2.0",
+   "does": "Checks proofs",
+   "program": "bin/lake",
+   "megabytes": 340,
+   "from": {
+    "linux-x64": {
+     "url": "https://github.com/leanprover/lean4/releases/download/v4.15.0/lean-4.15.0-linux.tar.zst",
+     "sha256": "af71a2569a9f68337de2434829b3008cd8e32c436e9cb6bd8c84a2c2ba3585c9",
+     "kind": "tar.zst",
+     "strip": 1
+    }
+   }
+  },
+  {
+   "id": "cedar",
+   "title": "Cedar",
+   "version": "4.16.0",
+   "licence": "Apache-2.0",
+   "does": "Validates Cedar policies",
+   "program": "nodejs/cedar_wasm.js",
+   "megabytes": 4,
+   "from": {
+    "any": {
+     "url": "https://registry.npmjs.org/@cedar-policy/cedar-wasm/-/cedar-wasm-4.16.0.tgz",
+     "sha256": "17ed4fea251eabbdbf6e4cccced9cb1bc9e0170c53a251b94d0a022db7541ec6",
+     "kind": "tar.gz",
+     "strip": 1
+    }
+   }
+  }
+ ]
+}

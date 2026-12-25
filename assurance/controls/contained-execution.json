@@ -1,0 +1,88 @@
+{
+  "id": "contained-execution",
+  "title": "Commands run inside a boundary",
+  "words": "Commands an agent runs are kept away from the rest of the computer.",
+  "rules": [
+    {
+      "policy_id": "contained-execution.bash",
+      "modality": "Prohibition",
+      "priority": 80,
+      "applies_to": {
+        "action": "tool.bash"
+      },
+      "when": {
+        "run.contained": false
+      },
+      "requires_fact": [
+        {
+          "fact_path": "run.contained",
+          "allowed_source_classes": [
+            "runtime_observed",
+            "system_of_record"
+          ],
+          "allowed_source_ids": [],
+          "evidence_ref_required": false,
+          "signature_required": false
+        }
+      ],
+      "description": "A command outside the sandbox can reach everything its user can.",
+      "evidence_ref": null
+    },
+    {
+      "policy_id": "contained-execution.run_code",
+      "modality": "Prohibition",
+      "priority": 80,
+      "applies_to": {
+        "action": "tool.run_code"
+      },
+      "when": {
+        "run.contained": false
+      },
+      "requires_fact": [
+        {
+          "fact_path": "run.contained",
+          "allowed_source_classes": [
+            "runtime_observed",
+            "system_of_record"
+          ],
+          "allowed_source_ids": [],
+          "evidence_ref_required": false,
+          "signature_required": false
+        }
+      ],
+      "description": "A command outside the sandbox can reach everything its user can.",
+      "evidence_ref": null
+    }
+  ],
+  "evidence": [],
+  "limits": [
+    "Reports whether a boundary is in force where the command runs. It does not test the boundary."
+  ],
+  "tests": [
+    {
+      "name": "Outside a sandbox",
+      "kind": "rule",
+      "action": "tool.bash",
+      "facts": {
+        "run.contained": false
+      },
+      "expect": "refuse"
+    },
+    {
+      "name": "Inside one",
+      "kind": "rule",
+      "action": "tool.bash",
+      "facts": {
+        "run.contained": true
+      },
+      "expect": "allow"
+    },
+    {
+      "name": "Not known: it asks",
+      "kind": "rule",
+      "action": "tool.bash",
+      "facts": {},
+      "expect": "ask"
+    }
+  ]
+}

@@ -1,0 +1,117 @@
+{
+  "id": "person-decides-consequential",
+  "title": "A person decides before something that cannot be undone",
+  "words": "A command that destroys or overwrites waits until a person has said yes to that very command.",
+  "rules": [
+    {
+      "policy_id": "person-decides.destructive",
+      "modality": "Prohibition",
+      "priority": 80,
+      "applies_to": {
+        "action": "tool.bash",
+        "resource.type": "destructive-command"
+      },
+      "when": {
+        "person.approved": {
+          "__neq": true
+        }
+      },
+      "requires_fact": [
+        {
+          "fact_path": "person.approved",
+          "allowed_source_classes": [
+            "manual_approval"
+          ],
+          "allowed_source_ids": [],
+          "evidence_ref_required": false,
+          "signature_required": false
+        }
+      ],
+      "description": "A destructive command needs a person's yes. No answer yet means it is asked; a no means it is refused.",
+      "evidence_ref": null
+    },
+    {
+      "policy_id": "person-decides.unassessed",
+      "modality": "Prohibition",
+      "priority": 80,
+      "applies_to": {
+        "action": "tool.bash",
+        "resource.type": "unassessed-command"
+      },
+      "when": {
+        "person.approved": {
+          "__neq": true
+        }
+      },
+      "requires_fact": [
+        {
+          "fact_path": "person.approved",
+          "allowed_source_classes": [
+            "manual_approval"
+          ],
+          "allowed_source_ids": [],
+          "evidence_ref_required": false,
+          "signature_required": false
+        }
+      ],
+      "description": "It is not known whether this command destroys something, so a person looks at it.",
+      "evidence_ref": null
+    }
+  ],
+  "evidence": [
+    {
+      "kind": "decision",
+      "days": 90,
+      "words": "A person was asked at least once and the answer is on record"
+    }
+  ],
+  "limits": [
+    "Destructive commands are recognised by Workbench's own risk check. A command written to hide what it does can slip past it, so this works together with a sandbox."
+  ],
+  "tests": [
+    {
+      "name": "Not asked yet: it asks",
+      "kind": "rule",
+      "action": "tool.bash",
+      "resource": "destructive-command",
+      "facts": {},
+      "expect": "ask"
+    },
+    {
+      "name": "The person said no",
+      "kind": "rule",
+      "action": "tool.bash",
+      "resource": "destructive-command",
+      "facts": {
+        "person.approved": false
+      },
+      "expect": "refuse"
+    },
+    {
+      "name": "The person said yes",
+      "kind": "rule",
+      "action": "tool.bash",
+      "resource": "destructive-command",
+      "facts": {
+        "person.approved": true
+      },
+      "expect": "allow"
+    },
+    {
+      "name": "A harmless command is not held up",
+      "kind": "rule",
+      "action": "tool.bash",
+      "resource": "command",
+      "facts": {},
+      "expect": "allow"
+    },
+    {
+      "name": "Not looked at: it asks",
+      "kind": "rule",
+      "action": "tool.bash",
+      "resource": "unassessed-command",
+      "facts": {},
+      "expect": "ask"
+    }
+  ]
+}

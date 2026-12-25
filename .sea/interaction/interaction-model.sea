@@ -194,6 +194,10 @@ Entity "CapabilityCandidate"
 
 // A copy of a trajectory that left: a CEP envelope for an audit, or a learning dataset. That it left is on record.
 Entity "TrajectoryExport"
+Entity "GovernancePack"
+Entity "GovernanceChange"
+Entity "AssuranceDecision"
+Entity "VerificationCheck"
 
 Resource "ModelConfig" units
 
@@ -324,6 +328,9 @@ Resource "TrajectoryCorrectionRecord" units
 
 Resource "CapabilityCandidateRecord" units
 Resource "TrajectoryExportRecord" units
+Resource "GovernanceRule" units
+Resource "GovernanceChangeRecord" units
+Resource "VerificationResult" units
 
 Role "Approver"
 
@@ -513,6 +520,10 @@ Flow "TrajectoryCorrectionRecord" from "User" to "TrajectoryCorrection" quantity
 
 Flow "CapabilityCandidateRecord" from "Trajectory" to "CapabilityCandidate" quantity 1
 Flow "TrajectoryExportRecord" from "Trajectory" to "TrajectoryExport" quantity 1
+Flow "GovernanceChangeRecord" from "GovernanceChange" to "GovernancePack" quantity 1
+Flow "GovernanceRule" from "GovernancePack" to "AssuranceDecision" quantity 1
+Flow "GovernanceRule" from "GovernancePack" to "VerificationCheck" quantity 1
+Flow "VerificationResult" from "VerificationCheck" to "GovernancePack" quantity 1
 
 Instance j_a_first_use of "CanonicalJourney" {
     actor: "User",
@@ -1388,6 +1399,45 @@ Instance j_trajectory_export of "CanonicalJourney" {
     settlement: "An audit gets one CEP envelope in which a claim is never evidence and every gap is an omission; training gets a DomainForge dataset without guesses; the export and its hash are on record",
     steps: "operator chooses audit or training -> chooses whether what was sent and returned goes along -> the export is recorded -> the file is saved",
     variants: "work in which nothing was handed over gives no dataset and says so; an agent cannot export"
+}
+
+Instance j_assurance_govern of "CanonicalJourney" {
+    actor: "User",
+    capabilities: "assurance.overview, assurance.pack, assurance.change, assurance.gate, assurance.try, assurance.attest",
+    evidence_class: "declared",
+    initiating_condition: "The operator wants agents to work under rules",
+    journey_id: "J-ASSURANCE-GOVERN",
+    precondition: "A pack can be read, and a person puts it in force",
+    purpose: "Apply rules at the moment an agent acts, and keep what they said",
+    settlement: "A step that breaks a rule is noted, asked about or refused as the pack in force says; the rule, the pack version, the facts and the answer are on record; nothing further in can soften a mandatory pack",
+    steps: "operator picks a pack, where it counts and how strict it is -> an agent wants to act -> the facts are gathered from the records -> every pack in force answers -> the strictest answer counts",
+    variants: "a fact is missing and a person is asked; a pack only notes; two packs disagree and the refusal wins; an agent cannot change the rules"
+}
+
+Instance j_assurance_verify of "CanonicalJourney" {
+    actor: "User",
+    capabilities: "assurance.targets, assurance.model, assurance.verify, assurance.check, assurance.tool, assurance.budget",
+    evidence_class: "declared",
+    initiating_condition: "The operator wants to know whether a way of working can go wrong",
+    journey_id: "J-ASSURANCE-VERIFY",
+    precondition: "A team, a piece of work, a model or a pack to look at",
+    purpose: "Let real checkers answer, and never call one kind of answer another",
+    settlement: "What was made, checked in form, evaluated, explored and proven are told apart; a way for things to go wrong can be stepped through; the output of the tool is kept as it was",
+    steps: "operator picks what to look at and how -> the model is turned into that form -> the checker runs without network and within its limits -> the answer and the files are kept",
+    variants: "the form cannot carry a rule and says so; the checker is not installed; time or the budget of the day runs out; a proof stays open"
+}
+
+Instance j_assurance_change of "CanonicalJourney" {
+    actor: "User",
+    capabilities: "assurance.propose, assurance.decide, assurance.impact, assurance.replay, assurance.test, assurance.export",
+    evidence_class: "declared",
+    initiating_condition: "Someone wants to change a rule",
+    journey_id: "J-ASSURANCE-CHANGE",
+    precondition: "The pack and its new version can be read",
+    purpose: "Change rules knowingly, and still be able to make old decisions again",
+    settlement: "The person sees what gets stricter or looser and which recorded decisions would change; whoever suggested it does not accept it; decisions made under the old version still give the same answer",
+    steps: "someone suggests a change and says why -> the difference and its effect on the record are shown -> a person accepts or refuses -> the new version is in force and the old one is kept",
+    variants: "an agent suggests and cannot accept; the change would soften a mandatory pack and is refused; a pack leaves as OSCAL"
 }
 
 Instance j_expert_solo of "CanonicalJourney" {

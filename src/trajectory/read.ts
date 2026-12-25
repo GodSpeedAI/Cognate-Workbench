@@ -14,6 +14,9 @@ import { Builder, cut, finish, line, ms, obj, say, str, type TrajectoryCorrectio
 export type { TrajectoryCorrection } from "./builder.ts";
 import type { EvidenceEntry } from "../workbench/types.ts";
 import type { TaskRecord } from "../workbench/state.ts";
+import type { CheckRow } from "../assurance/standing.ts";
+import { LEVEL_WORDS, STANDING_WORDS } from "../assurance/words.ts";
+import type { Standing, Verdict } from "../assurance/types.ts";
 
 /** Tools in the words of what they do. */
 const TOOL: Readonly<Record<string, string>> = {
@@ -148,6 +151,7 @@ async function readRun(b: Builder, service: RuntimeService, caller: Caller, work
         before = at; break;
       }
       case "authority.decision.recorded": {
+        if (p.point === "assurance") { putRule(b, e.eventId, p, { id, at, actor, record }); break; }
         const verdict = str(p.decision) || str(p.outcome), refused = /den|refus|reject/i.test(verdict + str(p.reasonCode) + String(p.allowed === false ? "denied" : ""));
         if (!refused) break;
         const did = b.thing({ id: `decision:${e.eventId}`, kind: "decision", title: `Refused: ${str(p.capability) || str(p.action) || "an action"}`, state: "failed", start: at, end: at, actor, inside: id, record, note: line(str(p.reason) || str(p.reasonCode)) });
@@ -164,13 +168,40 @@ async function readRun(b: Builder, service: RuntimeService, caller: Caller, work
   }
 }
 
+const CHECK_STATE: Readonly<Record<Standing, ThingState>> = { holds: "done", made: "done", violated: "failed", failed: "failed", open: "unknown", unsupported: "blocked", unavailable: "blocked", "over-budget": "stopped", stopped: "stopped" };
+const checkTitle = (c: CheckRow): string => line(`${c.subjectName}: ${c.propositions.length === 1 ? c.propositions[0]!.title : `${c.tool?.name ?? c.target}, ${c.propositions.length ? `${c.propositions.length} questions` : c.target}`}`, 110);
+const SAID: Readonly<Record<string, readonly [string, ThingState]>> = { refused: ["Refused by a rule", "failed"], asked: ["A rule asks for a person", "done"], "allowed-by-person": ["Allowed after a person said yes", "done"], noted: ["A rule was noted, and nothing held up", "done"] };
+/** What the rules in force said about a step. When none had anything against it, that is a fact of the step and not a step of its own. */
+function putRule(b: Builder, eventId: string, p: Record<string, unknown>, at: { readonly id: string; readonly at: number | undefined; readonly actor: string | undefined; readonly record: Thing["record"] }): void {
+  const a = obj(p.assurance), v = a.verdict as Verdict | undefined, step = `tool:${str(a.toolCallId)}`, said = SAID[str(p.outcome)];
+  if (!v) return;
+  if (!said) { const x = b.things.get(step); if (x) b.thing({ ...x, facts: [...(x.facts ?? []), ["Rules", "Asked. None stands against it"]] }); return; }
+  const did = b.thing({ id: `decision:${eventId}`, kind: "decision", title: said[0], state: said[1], ...(at.at === undefined ? {} : { start: at.at, end: at.at }), actor: at.actor, inside: at.id, record: at.record, note: line(v.words), open: { kind: "assurance", ref: `decision:${str(p.decisionId)}` },
+    facts: [["Step", v.asked.action.replace(/^tool\./, "")], ...v.findings.flatMap((f): [string, string][] => [["Rule", f.rule ?? f.words], ["Pack", `${f.pack} (${f.mode}, ${f.scope.name ?? f.scope.kind})`], ["Fingerprint", f.hash.slice(0, 23)]]), ...v.facts.map((f): [string, string] => [f.path, `${String(f.value)}, ${f.source_class === "manual_approval" ? "said by a person" : "seen by Workbench"}`])] });
+  b.link(at.id, "decided", did, "observed", { eventId, at: at.at });
+  if (b.things.has(step)) b.link(did, "decided", step, "observed", { eventId, at: at.at });
+}
+/** A check as a piece of work: what was asked, the tool that ran, what it said about each question, and the files. */
+function putCheck(b: Builder, c: CheckRow, purpose: string): void {
+  const at = ms(c.at), end = at === undefined ? undefined : at + c.ms, tool = c.tool?.name ?? "DomainForge", who = b.actor({ id: `tool:${tool}`, name: tool, kind: "system" });
+  const ran = b.thing({ id: `run:${c.id}`, kind: "run", title: `${tool}${c.tool?.version ? ` ${c.tool.version}` : ""}`, state: CHECK_STATE[c.standing], ...(at === undefined ? {} : { start: at, end }), actor: who, inside: purpose, note: c.words, open: { kind: "assurance", ref: `check:${c.id}` },
+    facts: [["Form", c.target], ["Reaches", LEVEL_WORDS[c.level]], ...(c.pack ? [["Pack", c.pack] as const] : []), ["Model", c.modelHash.slice(0, 23)], ["Output", c.outputHash.slice(0, 23)], ...(c.tool?.hash ? [["Tool", c.tool.hash.slice(0, 23)] as const] : [])] });
+  b.link(purpose, "asked", ran, "observed", { at });
+  for (const x of c.propositions) {
+    const q = b.thing({ id: `requirement:${c.id}:${x.id}`, kind: "requirement", title: x.title, inside: purpose }), f = b.thing({ id: `evidence:${c.id}:${x.id}`, kind: "evidence", title: x.words, state: CHECK_STATE[x.standing], ...(end === undefined ? {} : { start: end }), actor: who, inside: ran, facts: [["Answer", STANDING_WORDS[x.standing]]] });
+    b.link(ran, "returned", f, "observed", { at: end });
+    if (x.standing === "holds" || x.standing === "violated") b.link(f, x.standing === "holds" ? "supports" : "contradicts", q, "observed", { at: end }); else b.gap(`${c.id}:${x.id}`, `“${x.title}” is not settled: ${x.words}`, q);
+  }
+  for (const s of c.steps ?? []) { const t = b.thing({ id: `trace:${c.id}:${s.n}`, kind: "finding", title: s.words, state: "failed", ...(end === undefined ? {} : { start: end + s.n }), inside: ran, note: Object.entries(s.held).map(([k, v]) => `${k}: ${v}`).join(", ") }); if (s.n > 1) b.link(`trace:${c.id}:${s.n - 1}`, "follows", t, "observed"); else b.link(ran, "returned", t, "observed"); }
+}
+
 const rows = async (service: RuntimeService, caller: Caller, name: string) => (await service.readProjection(caller, { name })).rows;
 async function records(service: RuntimeService, caller: Caller) {
   const [experts, bench, subagents, sessions, bound, places] = await Promise.all(["experts", "workbench", "subagents", "sessions", "session-task-bindings", "workspaces"].map((name) => rows(service, caller, name)));
   const read = <T>(all: typeof bench, prefix: string): readonly T[] => (all ?? []).flatMap((r) => (r.key.startsWith(prefix) ? [r.value as unknown as T] : []));
   return {
     experts: experts?.find((r) => r.key === "current")?.value as unknown as ExpertState | undefined,
-    started: read<StartedRun>(bench, "gauntlet-run/"),
+    started: read<StartedRun>(bench, "gauntlet-run/"), checks: read<CheckRow>(bench, "assurance/check/"),
     places: (places ?? []).flatMap((x): Place[] => { const root = (x.value as { root?: unknown } | null)?.root; return x.key.startsWith("record/") && typeof root === "string" ? [{ id: x.key.slice(7), root }] : []; }),
     tasks: read<TaskRecord>(bench, "task/"), evidence: read<EvidenceEntry>(bench, "evidence/"), corrections: read<TrajectoryCorrection>(bench, "trajectory-correction/"),
     subagents: (subagents ?? []).map((r) => r.value as unknown as SubagentRow), sessions: (sessions ?? []).map((r) => r.value as unknown as SessionRow),
@@ -200,6 +231,7 @@ export async function listTrajectories(service: RuntimeService, caller: Caller, 
       const under = work.filter((x) => x.parentId === a.id), c = conversations[a.conversationId];
       return { id: `assignment:${a.id}`, title: line(a.purpose, 100), state: a.settlement?.decision === "accepted" ? "done" : WORK_STATE[a.status], kind: "assignment", workspace: a.workspaceId, actors: [...new Set([a, ...under].map((x) => names[x.expertId]?.name ?? x.expertId))], ...(a.settlement ? { settled: a.settlement.decision } : {}), ...(ms(c?.createdAt) ? { start: ms(c?.createdAt) } : {}), ...(ms(c?.updatedAt) ? { end: ms(c?.updatedAt) } : {}) };
     }),
+    ...r.checks.map((c): TrajectorySummary => { const at = ms(c.at); return { id: `check:${c.id}`, title: checkTitle(c), state: CHECK_STATE[c.standing], kind: "verification", actors: [c.tool?.name ?? "DomainForge"], ...(at === undefined ? {} : { start: at, end: at + c.ms }) }; }),
     ...r.tasks.map((t): TrajectorySummary => ({ id: `task:${t.id}`, title: t.title, state: t.status === "BLOCKED" ? "blocked" : t.status === "RUNNING" ? "running" : t.status === "ACCEPTED" || t.status === "OPERATIONALIZED" ? "done" : "waiting", kind: "task", actors: [], workspace: t.workspaceId })),
   ];
   return all.sort((a, b) => (b.end ?? b.start ?? 0) - (a.end ?? a.start ?? 0));
@@ -361,6 +393,7 @@ export async function readTrajectory(service: RuntimeService, caller: Caller, id
     b.thing({ id: purpose, kind: "purpose", title, sent: cut(root.purpose) });
     await readAssignment(b, service, caller, r, state, root, purpose);
     await each(r.started.filter((s) => s.assignmentId && b.things.has(`assignment:${s.assignmentId}`)), async (s) => { await putStarted(b, r, s, `assignment:${s.assignmentId}`, gauntlet); });
+    for (const c of r.checks.filter((x) => x.subject.kind === "work" && x.subject.id === key)) putCheck(b, c, purpose);
   } else if (kind === "task") {
     const task = r.tasks.find((t) => t.id === key);
     if (!task) throw new Error("There is no such task in the records.");
@@ -382,6 +415,11 @@ export async function readTrajectory(service: RuntimeService, caller: Caller, id
     b.thing({ id: purpose, kind: "purpose", title, ...(s.intent ? { sent: s.intent } : {}) });
     await putStarted(b, r, s, purpose, gauntlet, { claims, models });
     if (!s.outcome) overall = "running"; else overall = startedState(s);
+  } else if (kind === "check") {
+    const c = r.checks.find((x) => x.id === key); if (!c) throw new Error("There is no such check in the records.");
+    title = checkTitle(c); overall = CHECK_STATE[c.standing]; acceptance = c.propositions.map((x) => x.title); if (c.tool) models.add(`${c.tool.name} ${c.tool.version}`.trim());
+    b.thing({ id: purpose, kind: "purpose", title }); putCheck(b, c, purpose);
+    if (c.standing === "over-budget" || c.standing === "unavailable" || c.standing === "stopped" || c.standing === "unsupported") b.gap(`${c.id}:end`, c.words, `run:${c.id}`);
   } else throw new Error("This is not something a trajectory can start from.");
 
   for (const a of b.actors.values()) if (a.model) models.add(a.model);

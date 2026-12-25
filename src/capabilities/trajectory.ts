@@ -17,7 +17,7 @@ import { requireOperator } from "../workbench/operatorGuard.ts";
 export const TRAJECTORY_CAPABILITY_IDS = ["trajectory.list", "trajectory.read", "trajectory.step", "trajectory.candidates", "trajectory.correct", "trajectory.keep", "trajectory.export"] as const;
 export interface KeptCandidate extends Candidate { readonly trajectoryId: string; readonly at: string; readonly by: string; readonly accepted?: Acceptance; readonly checked: boolean; readonly objective: string; readonly workspace?: string }
 
-const id = (v: unknown): string => { if (typeof v !== "string" || !/^(session|assignment|task|gauntlet):.{1,300}$/.test(v)) throw new Error("Name a conversation, an objective, a task or a Gauntlet run."); return v; };
+const id = (v: unknown): string => { if (typeof v !== "string" || !/^(session|assignment|task|gauntlet|check):.{1,300}$/.test(v)) throw new Error("Name a conversation, an objective, a task or a Gauntlet run."); return v; };
 const evidence = (t: Trajectory): Pick<KeptCandidate, "accepted" | "checked"> => { const accepted = acceptedBy(t); return { checked: wasChecked(t), ...(accepted ? { accepted } : {}) }; };
 
 export function trajectoryComponent(options: { readonly gauntlet?: GauntletSource; readonly getService: () => RuntimeService; readonly systemCaller: Caller; readonly semanticRefs: Readonly<Record<string, SemanticRef | undefined>> }): Component {

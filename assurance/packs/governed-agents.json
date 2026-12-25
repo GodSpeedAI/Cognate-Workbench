@@ -1,0 +1,181 @@
+{
+  "schema": "godspeed.governance-pack/v1",
+  "id": "governed-agents",
+  "owner": "GodSpeed AI",
+  "licence": "Apache-2.0",
+  "unknown": "ask",
+  "example": [
+    {
+      "resource": "Objective",
+      "from": "Person",
+      "to": "Lead",
+      "quantity": 1
+    },
+    {
+      "resource": "Objective",
+      "from": "Lead",
+      "to": "Builder",
+      "quantity": 2
+    },
+    {
+      "resource": "Result",
+      "from": "Builder",
+      "to": "Checker",
+      "quantity": 2
+    },
+    {
+      "resource": "Check",
+      "from": "Checker",
+      "to": "Builder",
+      "quantity": 2
+    },
+    {
+      "resource": "Result",
+      "from": "Checker",
+      "to": "Lead",
+      "quantity": 1
+    },
+    {
+      "resource": "Result",
+      "from": "Lead",
+      "to": "Person",
+      "quantity": 1
+    }
+  ],
+  "counter": [
+    {
+      "resource": "Objective",
+      "from": "Person",
+      "to": "Lead",
+      "quantity": 1
+    },
+    {
+      "resource": "Objective",
+      "from": "Lead",
+      "to": "Builder",
+      "quantity": 5
+    },
+    {
+      "resource": "Result",
+      "from": "Builder",
+      "to": "Lead",
+      "quantity": 5
+    },
+    {
+      "resource": "Result",
+      "from": "Lead",
+      "to": "Person",
+      "quantity": 1
+    }
+  ],
+  "targets": [
+    "rego",
+    "lean",
+    "tla",
+    "alloy",
+    "cedar",
+    "rdf",
+    "otel-semconv"
+  ],
+  "version": "1.0.0",
+  "title": "GodSpeed governed agents",
+  "kind": "Native",
+  "summary": "The rules agents work under here: who may do what, who checks, when a person is asked, and what is kept.",
+  "sources": [
+    {
+      "id": "godspeed",
+      "title": "GodSpeed governed-agent operation",
+      "publisher": "GodSpeed AI",
+      "version": "1.0.0",
+      "date": "2026-12-25",
+      "licence": "Apache-2.0"
+    }
+  ],
+  "profiles": [
+    {
+      "id": "all",
+      "title": "Everyone",
+      "words": "All of it applies."
+    }
+  ],
+  "use": [
+    "independent-check",
+    "person-decides-consequential",
+    "authority-stays-put",
+    "bounded-delegation",
+    "goal-first",
+    "contained-execution",
+    "bounded-spending",
+    "events-are-recorded"
+  ],
+  "controls": [],
+  "requirements": [
+    {
+      "id": "GA-1",
+      "title": "Nobody widens their own authority",
+      "coverage": "supported",
+      "controls": [
+        "authority-stays-put"
+      ],
+      "why": "Refused at the moment of the edit or command."
+    },
+    {
+      "id": "GA-2",
+      "title": "Consequential actions wait for a person",
+      "coverage": "supported",
+      "controls": [
+        "person-decides-consequential"
+      ],
+      "why": "Asked at the moment it matters, and the answer is kept."
+    },
+    {
+      "id": "GA-3",
+      "title": "Work is checked by someone else",
+      "coverage": "supported",
+      "controls": [
+        "independent-check"
+      ],
+      "why": "Checked in the plan before work starts, and in the record afterwards."
+    },
+    {
+      "id": "GA-4",
+      "title": "Every objective says what done means",
+      "coverage": "supported",
+      "controls": [
+        "goal-first"
+      ],
+      "why": "Refused without it."
+    },
+    {
+      "id": "GA-5",
+      "title": "Handing on work and spending have limits",
+      "coverage": "supported",
+      "controls": [
+        "bounded-delegation",
+        "bounded-spending"
+      ],
+      "why": "The depth is refused at run time; the rounds are proven for the plan."
+    },
+    {
+      "id": "GA-6",
+      "title": "Commands run inside a boundary",
+      "coverage": "partial",
+      "controls": [
+        "contained-execution"
+      ],
+      "why": "Notices when there is no boundary. It cannot make one."
+    },
+    {
+      "id": "GA-7",
+      "title": "The record can be read back",
+      "coverage": "supported",
+      "controls": [
+        "events-are-recorded"
+      ],
+      "why": "Trajectories and audit exports."
+    }
+  ],
+  "limits": [
+    "These rules cover edit, command, code and hand-out steps by agents in Workbench. What a person does in a terminal is outside them."
+  ]
+}

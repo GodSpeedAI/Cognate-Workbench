@@ -40,6 +40,7 @@ import { createLoopGuard, LOOP_WARNING } from "./loopGuard.ts";
 import { renderInstructions, type InstructionFile } from "./projectInstructions.ts";
 import { formatToolResult, missingInput, plainToolError } from "./toolResults.ts";
 import { insideWorkspace, type WorkspaceRoot } from "../workbench/workspacePath.ts";
+import type { Verdict } from "../assurance/types.ts";
 
 export const AGENT_CODING = "agent.coding";
 
@@ -127,6 +128,29 @@ export interface AgentCodingInput {
   /** The agent the person wrote the message for, checked before the run starts. */
   readonly writtenFor?: string;
   readonly messageId?: string;
+}
+
+/** The steps that change something, run something or hand work on. Reading is not held up. */
+const RULED: ReadonlySet<string> = new Set(["edit", "bash", "run_code", "team_delegate"]);
+interface RuledStep { readonly call: { readonly id: string; readonly name: string }; readonly args: Record<string, unknown>; readonly workspaceId: string; readonly worldId: string; readonly root: string; readonly sessionId: string; readonly destructive: boolean | undefined; readonly assignmentId: string | undefined; readonly approved?: boolean }
+/** Puts one step to the governance packs in force and records what they said. No pack in force: nothing is asked and nothing recorded. */
+async function rule(ctx: RunContext, when: "asked" | "answered" | "ahead", s: RuledStep): Promise<{ readonly outcome: Verdict["outcome"]; readonly words: string; readonly rule: string }> {
+  const { call, sessionId, assignmentId, destructive, approved, ...place } = s;
+  let verdict: Verdict | null;
+  try {
+    verdict = ((await ctx.invoke("assurance.gate", { ...place, tool: call.name, ...(destructive === undefined ? {} : { destructive }), ...(approved === undefined ? {} : { approved }), ...(assignmentId ? { assignmentId } : {}) } as unknown as Json)) as unknown as { verdict: Verdict | null }).verdict;
+  } catch (error) {
+    // Rules that cannot be read have not said yes.
+    return { outcome: "ask", rule: "unreadable", words: `The rules in force could not be read (${error instanceof Error ? error.message.slice(0, 160) : "unknown error"}), so a person has to decide.` };
+  }
+  if (!verdict) return { outcome: "allow", rule: "", words: "" };
+  const rule = verdict.findings.find((f) => f.words === verdict!.words)?.rule ?? verdict.findings[0]?.rule ?? "";
+  await ctx.emit("authority.decision.recorded", {
+    decisionId: `${call.id}:rules:${when}`, point: "assurance", actorId: ctx.actor.id, actorKind: ctx.actor.kind, capability: `tool.${call.name}`, reasonCode: rule || "no-rule-against", reason: verdict.words,
+    outcome: verdict.outcome === "refuse" ? "refused" : verdict.outcome === "ask" ? (approved === true ? "allowed-by-person" : "asked") : approved === true ? "allowed-by-person" : verdict.findings.length ? "noted" : "allowed",
+    assurance: { verdict, sessionId, toolCallId: call.id, ...(assignmentId ? { assignmentId } : {}) },
+  } as unknown as Json);
+  return { outcome: verdict.outcome, words: verdict.words, rule };
 }
 
 interface AuthorityVerdict {
@@ -1014,18 +1038,30 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
         if (taskApproval && !approvalDecision.required) {
           approvalDecision = { required: true, permission: call.name === "edit" ? "workspace-write" : "shell", justification: "the task contract requires approval for this operation" };
         }
+        let destructive: boolean | undefined;
         // RiskPreflight (cognitive proof): a destructive shell operation is mediated — Sentinel over
         // RiskPreflight over any lower-trust mods — and, when authority is needed, the semantic
         // preflight Surface rides on the same durable approval continuation as any other gate.
         let preflight: { readonly surface?: Json; readonly findings: readonly Json[] } | undefined;
         if (call.name === "bash" && typeof args.command === "string" && !approvalDecision.required) {
           const assessed = (await ctx.invoke("risk.assess", { worldId: workspace.executionWorldId, root: effectiveRoot, command: args.command, tool: "bash", toolCallId: call.id, ...(caseId ? { caseId } : {}) } as unknown as Json)) as unknown as { readonly approvalRequired: boolean; readonly surface?: Json; readonly findings: readonly Json[] };
+          destructive = assessed.approvalRequired;
           for (const finding of assessed.findings) await ctx.emit("sentinel.finding", { sessionId, toolCallId: call.id, ...(finding as object) } as unknown as Json);
           if (assessed.approvalRequired) {
             approvalDecision = { required: true, permission: "destructive-filesystem", justification: `rm on ${args.command.replace(/^rm\s+(-\S+\s+)*/, "")}` };
             preflight = { ...(assessed.surface ? { surface: assessed.surface } : {}), findings: assessed.findings };
           }
         }
+        // Governance packs come last and can only make the answer stricter: what they let through has already passed
+        // everything above. The facts are gathered by the gate from records; the model's own words are not among them.
+        const ruled = RULED.has(call.name) ? await rule(ctx, "asked", { call, args, workspaceId, worldId: workspace.executionWorldId, root: effectiveRoot, sessionId, destructive, assignmentId: expertExecution?.assignmentId }) : undefined;
+        if (ruled?.outcome === "refuse") {
+          const blocked = `Error: blocked by a rule (${ruled.rule}): ${ruled.words}`;
+          await ctx.emit("tool.call.failed", { sessionId, toolCallId: call.id, tool: call.name, error: blocked });
+          messages.push({ role: "tool", content: blocked, toolCallId: call.id });
+          continue;
+        }
+        if (ruled?.outcome === "ask" && !approvalDecision.required) approvalDecision = { required: true, permission: call.name === "edit" ? "workspace-write" : "shell", justification: ruled.words };
         let resultText: string;
         if (call.name.startsWith("ui_")) {
           // Shared attention: a read/representation path only. It resolves "this" from the human's
@@ -1137,6 +1173,8 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
               // Work given out in one answer goes out together: every step is admitted before the first is waited for.
               for (const [n, other] of response.toolCalls.slice(response.toolCalls.indexOf(call)).entries()) {
                 if (other.name !== "team_delegate" || begun.has(other.id)) continue;
+                // Work is given out ahead of its turn here, so the rules are asked for each one. What they hold up waits for its own turn.
+                if (other !== call && (await rule(ctx, "ahead", { call: other, args: {}, workspaceId, worldId: workspace.executionWorldId, root: effectiveRoot, sessionId, destructive: undefined, assignmentId: expertExecution.assignmentId })).outcome !== "allow") continue;
                 const input = other === call ? capabilityInput : { ...toolArguments(other, { root: effectiveRoot, executionWorldId: workspace.executionWorldId }), assignmentId: expertExecution.assignmentId, requestId: `expert:${step}:${toolCallPosition - 1 + n}` };
                 begun.set(other.id, await ctx.invoke(capability, input as unknown as Json).then((out) => ({ out }), (error: unknown) => ({ error })) as never);
               }
@@ -1200,7 +1238,12 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
             payload: { toolCallId: call.id, tool: call.name, args: summarizeArgs(args), permission, justification, ...(preflight?.surface ? { surface: preflight.surface } : {}) } as unknown as Json,
           })) as unknown as { readonly approved: boolean };
           await ctx.emit("tool.approval.decided", { sessionId, toolCallId: call.id, approved: approval.approved });
-          if (!approval.approved) {
+          // The person's answer is a fact too. The rules are asked again with it, and a rule that still refuses stands.
+          const after = ruled?.outcome === "ask" ? await rule(ctx, "answered", { call, args, workspaceId, worldId: workspace.executionWorldId, root: effectiveRoot, sessionId, destructive, assignmentId: expertExecution?.assignmentId, approved: approval.approved }) : undefined;
+          if (approval.approved && after?.outcome === "refuse") {
+            resultText = `Error: blocked by a rule (${after.rule}): ${after.words}`;
+            await ctx.emit("tool.call.failed", { sessionId, toolCallId: call.id, tool: call.name, error: resultText });
+          } else if (!approval.approved) {
             resultText = approvalDeniedToolResult(permission);
             await ctx.emit("tool.call.failed", { sessionId, toolCallId: call.id, tool: call.name, error: resultText });
           } else {

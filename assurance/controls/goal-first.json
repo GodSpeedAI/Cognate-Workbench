@@ -1,0 +1,106 @@
+{
+  "id": "goal-first",
+  "title": "What counts as done is said before work starts",
+  "words": "An expert changes files or runs commands only for an objective that says what would show it is done.",
+  "rules": [
+    {
+      "policy_id": "goal-first.edit",
+      "modality": "Prohibition",
+      "priority": 80,
+      "applies_to": {
+        "action": "tool.edit"
+      },
+      "when": {
+        "work.goalMissing": true
+      },
+      "requires_fact": [
+        {
+          "fact_path": "work.goalMissing",
+          "allowed_source_classes": [
+            "runtime_observed",
+            "system_of_record"
+          ],
+          "allowed_source_ids": [],
+          "evidence_ref_required": false,
+          "signature_required": false
+        }
+      ],
+      "description": "Without something to judge the work by, nobody can say whether it is right.",
+      "evidence_ref": null
+    },
+    {
+      "policy_id": "goal-first.bash",
+      "modality": "Prohibition",
+      "priority": 80,
+      "applies_to": {
+        "action": "tool.bash"
+      },
+      "when": {
+        "work.goalMissing": true
+      },
+      "requires_fact": [
+        {
+          "fact_path": "work.goalMissing",
+          "allowed_source_classes": [
+            "runtime_observed",
+            "system_of_record"
+          ],
+          "allowed_source_ids": [],
+          "evidence_ref_required": false,
+          "signature_required": false
+        }
+      ],
+      "description": "Without something to judge the work by, nobody can say whether it is right.",
+      "evidence_ref": null
+    },
+    {
+      "policy_id": "goal-first.run_code",
+      "modality": "Prohibition",
+      "priority": 80,
+      "applies_to": {
+        "action": "tool.run_code"
+      },
+      "when": {
+        "work.goalMissing": true
+      },
+      "requires_fact": [
+        {
+          "fact_path": "work.goalMissing",
+          "allowed_source_classes": [
+            "runtime_observed",
+            "system_of_record"
+          ],
+          "allowed_source_ids": [],
+          "evidence_ref_required": false,
+          "signature_required": false
+        }
+      ],
+      "description": "Without something to judge the work by, nobody can say whether it is right.",
+      "evidence_ref": null
+    }
+  ],
+  "evidence": [],
+  "limits": [
+    "Says that a criterion exists, not that it is a good one."
+  ],
+  "tests": [
+    {
+      "name": "No criteria: refused",
+      "kind": "rule",
+      "action": "tool.edit",
+      "facts": {
+        "work.goalMissing": true
+      },
+      "expect": "refuse"
+    },
+    {
+      "name": "Criteria given",
+      "kind": "rule",
+      "action": "tool.edit",
+      "facts": {
+        "work.goalMissing": false
+      },
+      "expect": "allow"
+    }
+  ]
+}

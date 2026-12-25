@@ -27,6 +27,7 @@ export interface Write {
 type Get = (key: string) => unknown;
 const j = (v: unknown): Json => v as Json;
 const USAGE_CAP = 200;
+const QUIET_KEPT = 64;
 
 export function usageScope(taskId: string | undefined, sessionId: string | undefined): string {
   return taskId ?? `session:${sessionId ?? "unknown"}`;
@@ -262,6 +263,10 @@ export function reduceWorkbench(eventType: string, payload: unknown, recordedAt:
       const c = p.correction as { trajectoryId: string; linkId: string };
       return [{ key: `trajectory-correction/${c.trajectoryId}/${c.linkId}`, value: j(c) }];
     }
+    // `workbench.assurance.kept` has no row: it is read from the log when someone opens it.
+    case "workbench.assurance.recorded": {
+      return [{ key: `assurance/${String(p.kind)}/${String(p.id)}`, value: j(p.value ?? null) }];
+    }
     case "workbench.trajectory.exported": {
       const e = p.export as { id: string };
       return [{ key: `trajectory-export/${e.id}`, value: j(e) }];
@@ -422,6 +427,11 @@ export function reduceWorkbench(eventType: string, payload: unknown, recordedAt:
     // decisionId; enablement rows are singletons the §1.7 predicate reads.
     case "authority.decision.recorded": {
       const decisionId = typeof p.decisionId === "string" && p.decisionId ? p.decisionId : `${recordedAt}-${eventId}`;
+      // Rules that had nothing to say are the common case. The last few are kept, so that a new rule can be tried on them.
+      if (p.point === "assurance" && p.outcome === "allowed") {
+        const slot = [...decisionId].reduce((n, c) => (n * 31 + c.charCodeAt(0)) % QUIET_KEPT, 7);
+        return [{ key: `assurance/quiet/${slot}`, value: j({ id: decisionId, at: recordedAt, verdict: (p.assurance as { verdict: unknown }).verdict }) }];
+      }
       return [{ key: `decision/${decisionId}`, value: j({ ...p, recordedAt }) }];
     }
     case "workbench.capability_runtime.enabled": {

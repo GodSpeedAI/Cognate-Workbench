@@ -1,0 +1,722 @@
+{
+  "schema": "godspeed.governance-pack/v1",
+  "id": "nist-ai-rmf",
+  "owner": "GodSpeed AI",
+  "licence": "Apache-2.0",
+  "unknown": "ask",
+  "example": [
+    {
+      "resource": "Objective",
+      "from": "Person",
+      "to": "Lead",
+      "quantity": 1
+    },
+    {
+      "resource": "Objective",
+      "from": "Lead",
+      "to": "Builder",
+      "quantity": 2
+    },
+    {
+      "resource": "Result",
+      "from": "Builder",
+      "to": "Checker",
+      "quantity": 2
+    },
+    {
+      "resource": "Check",
+      "from": "Checker",
+      "to": "Builder",
+      "quantity": 2
+    },
+    {
+      "resource": "Result",
+      "from": "Checker",
+      "to": "Lead",
+      "quantity": 1
+    },
+    {
+      "resource": "Result",
+      "from": "Lead",
+      "to": "Person",
+      "quantity": 1
+    }
+  ],
+  "counter": [
+    {
+      "resource": "Objective",
+      "from": "Person",
+      "to": "Lead",
+      "quantity": 1
+    },
+    {
+      "resource": "Objective",
+      "from": "Lead",
+      "to": "Builder",
+      "quantity": 5
+    },
+    {
+      "resource": "Result",
+      "from": "Builder",
+      "to": "Lead",
+      "quantity": 5
+    },
+    {
+      "resource": "Result",
+      "from": "Lead",
+      "to": "Person",
+      "quantity": 1
+    }
+  ],
+  "targets": [
+    "rego",
+    "lean",
+    "tla",
+    "alloy",
+    "cedar",
+    "rdf",
+    "otel-semconv"
+  ],
+  "version": "1.0.0",
+  "title": "NIST AI Risk Management Framework 1.0",
+  "kind": "Framework",
+  "summary": "All 72 outcomes of the framework's core, each marked with what is and what is not supported here.",
+  "sources": [
+    {
+      "id": "nist-ai-100-1",
+      "title": "Artificial Intelligence Risk Management Framework (AI RMF 1.0), NIST AI 100-1",
+      "publisher": "NIST",
+      "version": "1.0",
+      "date": "2023-01-26",
+      "url": "https://doi.org/10.6028/NIST.AI.100-1",
+      "licence": "US Government work, public domain",
+      "note": "The outcome texts are NIST's own, from the AI RMF Playbook, read on 2026-12-25. On 2026-12-09 NIST published a draft successor, version 2.0, open for comment until 2027-02-08. It is not final and is not used here."
+    }
+  ],
+  "profiles": [
+    {
+      "id": "all",
+      "title": "Any organization",
+      "words": "The framework is voluntary and applies to anyone who designs, develops, deploys or uses AI."
+    }
+  ],
+  "use": [
+    "independent-check",
+    "person-decides-consequential",
+    "authority-stays-put",
+    "bounded-delegation",
+    "goal-first",
+    "contained-execution",
+    "bounded-spending",
+    "events-are-recorded"
+  ],
+  "controls": [
+    {
+      "id": "legal-duties",
+      "title": "The laws that apply are known",
+      "words": "Which laws and rules apply to your use of AI, and who keeps the list?",
+      "person": {
+        "ask": "Which laws and rules apply to your use of AI, and who keeps the list?",
+        "days": 365
+      },
+      "limits": [
+        "Only a person can say this. Their name, words and date are kept, and it has to be said again when it runs out."
+      ]
+    },
+    {
+      "id": "named-people",
+      "title": "Responsible people are named",
+      "words": "Who is responsible for AI risk, and do they know?",
+      "person": {
+        "ask": "Who is responsible for AI risk, and do they know?",
+        "days": 365
+      },
+      "limits": [
+        "Only a person can say this. Their name, words and date are kept, and it has to be said again when it runs out."
+      ]
+    },
+    {
+      "id": "known-limits",
+      "title": "The limits of the models are written down",
+      "words": "What are the models you use known to be bad at, and where is that written?",
+      "person": {
+        "ask": "What are the models you use known to be bad at, and where is that written?",
+        "days": 180
+      },
+      "limits": [
+        "Only a person can say this. Their name, words and date are kept, and it has to be said again when it runs out."
+      ]
+    },
+    {
+      "id": "purpose-met",
+      "title": "The system serves its purpose",
+      "words": "Does the system do what it was meant to, and should it go on?",
+      "person": {
+        "ask": "Does the system do what it was meant to, and should it go on?",
+        "days": 180
+      },
+      "limits": [
+        "Only a person can say this. Their name, words and date are kept, and it has to be said again when it runs out."
+      ]
+    }
+  ],
+  "requirements": [
+    {
+      "id": "GOVERN 1.1",
+      "title": "Legal and regulatory requirements involving AI are understood, managed, and documented.",
+      "coverage": "human",
+      "controls": [
+        "legal-duties"
+      ],
+      "why": "Which laws apply is for a person to find out."
+    },
+    {
+      "id": "GOVERN 1.2",
+      "title": "The characteristics of trustworthy AI are integrated into organizational policies, processes, and procedures.",
+      "coverage": "partial",
+      "controls": [
+        "authority-stays-put",
+        "goal-first"
+      ],
+      "why": "Rules that are applied when work happens. Your own policies still have to be written."
+    },
+    {
+      "id": "GOVERN 1.3",
+      "title": "Processes and procedures are in place to determine the needed level of risk management activities based on the organization's risk tolerance.",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Nothing here speaks to this yet."
+    },
+    {
+      "id": "GOVERN 1.4",
+      "title": "The risk management process and its outcomes are established through transparent policies, procedures, and other controls based on organizational risk priorities.",
+      "coverage": "partial",
+      "controls": [
+        "events-are-recorded",
+        "authority-stays-put"
+      ],
+      "why": "Rules and their results can be read by anyone with access here."
+    },
+    {
+      "id": "GOVERN 1.5",
+      "title": "Ongoing monitoring and periodic review of the risk management process and its outcomes are planned, organizational roles and responsibilities are clearly defined, including determining the frequency of periodic review.",
+      "coverage": "partial",
+      "controls": [
+        "events-are-recorded"
+      ],
+      "why": "What is monitored is the work of agents here, not models in production."
+    },
+    {
+      "id": "GOVERN 1.6",
+      "title": "Mechanisms are in place to inventory AI systems and are resourced according to organizational risk priorities.",
+      "coverage": "partial",
+      "controls": [
+        "events-are-recorded"
+      ],
+      "why": "Experts, teams and the models they used are listed. Other AI systems are not."
+    },
+    {
+      "id": "GOVERN 1.7",
+      "title": "Processes and procedures are in place for decommissioning and phasing out of AI systems safely and in a manner that does not increase risks or decrease the organization’s trustworthiness.",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Nothing here speaks to this yet."
+    },
+    {
+      "id": "GOVERN 2.1",
+      "title": "Roles and responsibilities and lines of communication related to mapping, measuring, and managing AI risks are documented and are clear to individuals and teams throughout the organization.",
+      "coverage": "human",
+      "controls": [
+        "named-people"
+      ],
+      "why": "Who is responsible has to be named by the organization."
+    },
+    {
+      "id": "GOVERN 2.2",
+      "title": "The organization’s personnel and partners receive AI risk management training to enable them to perform their duties and responsibilities consistent with related policies, procedures, and agreements.",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Nothing here speaks to this yet."
+    },
+    {
+      "id": "GOVERN 2.3",
+      "title": "Executive leadership of the organization takes responsibility for decisions about risks associated with AI system development and deployment.",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Nothing here speaks to this yet."
+    },
+    {
+      "id": "GOVERN 3.1",
+      "title": "Decision-makings related to mapping, measuring, and managing AI risks throughout the lifecycle is informed by a diverse team (e.g., diversity of demographics, disciplines, experience, expertise, and backgrounds).",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Nothing here speaks to this yet."
+    },
+    {
+      "id": "GOVERN 3.2",
+      "title": "Policies and procedures are in place to define and differentiate roles and responsibilities for human-AI configurations and oversight of AI systems.",
+      "coverage": "partial",
+      "controls": [
+        "person-decides-consequential",
+        "independent-check"
+      ],
+      "why": "Who decides and who checks is set for each team."
+    },
+    {
+      "id": "GOVERN 4.1",
+      "title": "Organizational policies, and practices are in place to foster a critical thinking and safety-first mindset in the design, development, deployment, and uses of AI systems to minimize negative impacts.",
+      "coverage": "partial",
+      "controls": [
+        "independent-check",
+        "goal-first"
+      ],
+      "why": "Independent checking is planned in."
+    },
+    {
+      "id": "GOVERN 4.2",
+      "title": "Organizational teams document the risks and potential impacts of the AI technology they design, develop, deploy, evaluate and use, and communicate about the impacts more broadly.",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Nothing here speaks to this yet."
+    },
+    {
+      "id": "GOVERN 4.3",
+      "title": "Organizational practices are in place to enable AI testing, identification of incidents, and information sharing.",
+      "coverage": "partial",
+      "controls": [
+        "events-are-recorded"
+      ],
+      "why": "Failures can be found and shared from the record."
+    },
+    {
+      "id": "GOVERN 5.1",
+      "title": "Organizational policies and practices are in place to collect, consider, prioritize, and integrate feedback from those external to the team that developed or deployed the AI system regarding the potential individual and societal impacts related to AI risks.",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Nothing here speaks to this yet."
+    },
+    {
+      "id": "GOVERN 5.2",
+      "title": "Mechanisms are established to enable AI actors to regularly incorporate adjudicated feedback from relevant AI actors into system design and implementation.",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Nothing here speaks to this yet."
+    },
+    {
+      "id": "GOVERN 6.1",
+      "title": "Policies and procedures are in place that address AI risks associated with third-party entities, including risks of infringement of a third party’s intellectual property or other rights.",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Nothing here speaks to this yet."
+    },
+    {
+      "id": "GOVERN 6.2",
+      "title": "Contingency processes are in place to handle failures or incidents in third-party data or AI systems deemed to be high-risk.",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Nothing here speaks to this yet."
+    },
+    {
+      "id": "MANAGE 1.1",
+      "title": "A determination is made as to whether the AI system achieves its intended purpose and stated objectives and whether its development or deployment should proceed.",
+      "coverage": "human",
+      "controls": [
+        "purpose-met"
+      ],
+      "why": "Whether the system serves its purpose is a person's judgment."
+    },
+    {
+      "id": "MANAGE 1.2",
+      "title": "Treatment of documented AI risks is prioritized based on impact, likelihood, or available resources or methods.",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Nothing here speaks to this yet."
+    },
+    {
+      "id": "MANAGE 1.3",
+      "title": "Responses to the AI risks deemed high priority as identified by the Map function, are developed, planned, and documented. Risk response options can include mitigating, transferring, avoiding, or accepting.",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Nothing here speaks to this yet."
+    },
+    {
+      "id": "MANAGE 1.4",
+      "title": "Negative residual risks (defined as the sum of all unmitigated risks) to both downstream acquirers of AI systems and end users are documented.",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Nothing here speaks to this yet."
+    },
+    {
+      "id": "MANAGE 2.1",
+      "title": "Resources required to manage AI risks are taken into account, along with viable non-AI alternative systems, approaches, or methods – to reduce the magnitude or likelihood of potential impacts.",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Nothing here speaks to this yet."
+    },
+    {
+      "id": "MANAGE 2.2",
+      "title": "Mechanisms are in place and applied to sustain the value of deployed AI systems.",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Nothing here speaks to this yet."
+    },
+    {
+      "id": "MANAGE 2.3",
+      "title": "Procedures are followed to respond to and recover from a previously unknown risk when it is identified.",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Nothing here speaks to this yet."
+    },
+    {
+      "id": "MANAGE 2.4",
+      "title": "Mechanisms are in place and applied, responsibilities are assigned and understood to supersede, disengage, or deactivate AI systems that demonstrate performance or outcomes inconsistent with intended use.",
+      "coverage": "partial",
+      "controls": [
+        "person-decides-consequential",
+        "bounded-spending"
+      ],
+      "why": "Work can be stopped at any time and stops at its limit."
+    },
+    {
+      "id": "MANAGE 3.1",
+      "title": "AI risks and benefits from third-party resources are regularly monitored, and risk controls are applied and documented.",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Nothing here speaks to this yet."
+    },
+    {
+      "id": "MANAGE 3.2",
+      "title": "Pre-trained models which are used for development are monitored as part of AI system regular monitoring and maintenance.",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Nothing here speaks to this yet."
+    },
+    {
+      "id": "MANAGE 4.1",
+      "title": "Post-deployment AI system monitoring plans are implemented, including mechanisms for capturing and evaluating input from users and other relevant AI actors, appeal and override, decommissioning, incident response, recovery, and change management.",
+      "coverage": "partial",
+      "controls": [
+        "events-are-recorded",
+        "independent-check"
+      ],
+      "why": "Covers work done here."
+    },
+    {
+      "id": "MANAGE 4.2",
+      "title": "Measurable activities for continual improvements are integrated into AI system updates and include regular engagement with interested parties, including relevant AI actors.",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Nothing here speaks to this yet."
+    },
+    {
+      "id": "MANAGE 4.3",
+      "title": "Incidents and errors are communicated to relevant AI actors including affected communities. Processes for tracking, responding to, and recovering from incidents and errors are followed and documented.",
+      "coverage": "partial",
+      "controls": [
+        "events-are-recorded"
+      ],
+      "why": "Failures are on record. Telling those affected is up to people."
+    },
+    {
+      "id": "MAP 1.1",
+      "title": "Intended purpose, potentially beneficial uses, context-specific laws, norms and expectations, and prospective settings in which the AI system will be deployed are understood and documented. Considerations include: specific set or types of users along with their expectations; potential positive and negative impacts of system uses to individuals, communities, organizations, society, and the planet; assumptions and related limitations about AI system purposes; uses and risks across the development or product AI lifecycle; TEVV and system metrics.",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Nothing here speaks to this yet."
+    },
+    {
+      "id": "MAP 1.2",
+      "title": "Inter-disciplinary AI actors, competencies, skills and capacities for establishing context reflect demographic diversity and broad domain and user experience expertise, and their participation is documented. Opportunities for interdisciplinary collaboration are prioritized.",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Nothing here speaks to this yet."
+    },
+    {
+      "id": "MAP 1.3",
+      "title": "The organization’s mission and relevant goals for the AI technology are understood and documented.",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Nothing here speaks to this yet."
+    },
+    {
+      "id": "MAP 1.4",
+      "title": "The business value or context of business use has been clearly defined or – in the case of assessing existing AI systems – re-evaluated.",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Nothing here speaks to this yet."
+    },
+    {
+      "id": "MAP 1.5",
+      "title": "Organizational risk tolerances are determined and documented.",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Nothing here speaks to this yet."
+    },
+    {
+      "id": "MAP 1.6",
+      "title": "System requirements (e.g., “the system shall respect the privacy of its users”) are elicited from and understood by relevant AI actors. Design decisions take socio-technical implications into account to address AI risks.",
+      "coverage": "partial",
+      "controls": [
+        "goal-first"
+      ],
+      "why": "Every objective carries what would show it is done."
+    },
+    {
+      "id": "MAP 2.1",
+      "title": "The specific task, and methods used to implement the task, that the AI system will support is defined (e.g., classifiers, generative models, recommenders).",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Nothing here speaks to this yet."
+    },
+    {
+      "id": "MAP 2.2",
+      "title": "Information about the AI system’s knowledge limits and how system output may be utilized and overseen by humans is documented. Documentation provides sufficient information to assist relevant AI actors when making informed decisions and taking subsequent actions.",
+      "coverage": "human",
+      "controls": [
+        "known-limits"
+      ],
+      "why": "What a model cannot do has to be written down by people."
+    },
+    {
+      "id": "MAP 2.3",
+      "title": "Scientific integrity and TEVV considerations are identified and documented, including those related to experimental design, data collection and selection (e.g., availability, representativeness, suitability), system trustworthiness, and construct validation.",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Nothing here speaks to this yet."
+    },
+    {
+      "id": "MAP 3.1",
+      "title": "Potential benefits of intended AI system functionality and performance are examined and documented.",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Nothing here speaks to this yet."
+    },
+    {
+      "id": "MAP 3.2",
+      "title": "Potential costs, including non-monetary costs, which result from expected or realized AI errors or system functionality and trustworthiness - as connected to organizational risk tolerance - are examined and documented.",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Nothing here speaks to this yet."
+    },
+    {
+      "id": "MAP 3.3",
+      "title": "Targeted application scope is specified and documented based on the system’s capability, established context, and AI system categorization.",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Nothing here speaks to this yet."
+    },
+    {
+      "id": "MAP 3.4",
+      "title": "Processes for operator and practitioner proficiency with AI system performance and trustworthiness – and relevant technical standards and certifications – are defined, assessed and documented.",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Nothing here speaks to this yet."
+    },
+    {
+      "id": "MAP 3.5",
+      "title": "Processes for human oversight are defined, assessed, and documented in accordance with organizational policies from GOVERN function.",
+      "coverage": "partial",
+      "controls": [
+        "person-decides-consequential"
+      ],
+      "why": "Oversight is defined for destructive commands. Other cases need rules of your own."
+    },
+    {
+      "id": "MAP 4.1",
+      "title": "Approaches for mapping AI technology and legal risks of its components – including the use of third-party data or software – are in place, followed, and documented, as are risks of infringement of a third-party’s intellectual property or other rights.",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Nothing here speaks to this yet."
+    },
+    {
+      "id": "MAP 4.2",
+      "title": "Internal risk controls for components of the AI system including third-party AI technologies are identified and documented.",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Nothing here speaks to this yet."
+    },
+    {
+      "id": "MAP 5.1",
+      "title": "Likelihood and magnitude of each identified impact (both potentially beneficial and harmful) based on expected use, past uses of AI systems in similar contexts, public incident reports, feedback from those external to the team that developed or deployed the AI system, or other data are identified and documented.",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Nothing here speaks to this yet."
+    },
+    {
+      "id": "MAP 5.2",
+      "title": "Practices and personnel for supporting regular engagement with relevant AI actors and integrating feedback about positive, negative, and unanticipated impacts are in place and documented.",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Nothing here speaks to this yet."
+    },
+    {
+      "id": "MEASURE 1.1",
+      "title": "Approaches and metrics for measurement of AI risks enumerated during the Map function are selected for implementation starting with the most significant AI risks. The risks or trustworthiness characteristics that will not – or cannot – be measured are properly documented.",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Nothing here speaks to this yet."
+    },
+    {
+      "id": "MEASURE 1.2",
+      "title": "Appropriateness of AI metrics and effectiveness of existing controls is regularly assessed and updated including reports of errors and impacts on affected communities.",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Nothing here speaks to this yet."
+    },
+    {
+      "id": "MEASURE 1.3",
+      "title": "Internal experts who did not serve as front-line developers for the system and/or independent assessors are involved in regular assessments and updates. Domain experts, users, AI actors external to the team that developed or deployed the AI system, and affected communities are consulted in support of assessments as necessary per organizational risk tolerance.",
+      "coverage": "partial",
+      "controls": [
+        "independent-check"
+      ],
+      "why": "The checker is independent of the maker. Outside assessors are not covered."
+    },
+    {
+      "id": "MEASURE 2.1",
+      "title": "Test sets, metrics, and details about the tools used during test, evaluation, validation, and verification (TEVV) are documented.",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Nothing here speaks to this yet."
+    },
+    {
+      "id": "MEASURE 2.2",
+      "title": "Evaluations involving human subjects meet applicable requirements (including human subject protection) and are representative of the relevant population.",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Nothing here speaks to this yet."
+    },
+    {
+      "id": "MEASURE 2.3",
+      "title": "AI system performance or assurance criteria are measured qualitatively or quantitatively and demonstrated for conditions similar to deployment setting(s). Measures are documented.",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Nothing here speaks to this yet."
+    },
+    {
+      "id": "MEASURE 2.4",
+      "title": "The functionality and behavior of the AI system and its components – as identified in the MAP function – are monitored when in production.",
+      "coverage": "partial",
+      "controls": [
+        "events-are-recorded"
+      ],
+      "why": "Behaviour is recorded while agents work here."
+    },
+    {
+      "id": "MEASURE 2.5",
+      "title": "The AI system to be deployed is demonstrated to be valid and reliable. Limitations of the generalizability beyond the conditions under which the technology was developed are documented.",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Nothing here speaks to this yet."
+    },
+    {
+      "id": "MEASURE 2.6",
+      "title": "AI system is evaluated regularly for safety risks – as identified in the MAP function. The AI system to be deployed is demonstrated to be safe, its residual negative risk does not exceed the risk tolerance, and can fail safely, particularly if made to operate beyond its knowledge limits. Safety metrics implicate system reliability and robustness, real-time monitoring, and response times for AI system failures.",
+      "coverage": "partial",
+      "controls": [
+        "contained-execution",
+        "person-decides-consequential"
+      ],
+      "why": "Covers what an agent can break on this computer, not safety in the world."
+    },
+    {
+      "id": "MEASURE 2.7",
+      "title": "AI system security and resilience – as identified in the MAP function – are evaluated and documented.",
+      "coverage": "partial",
+      "controls": [
+        "contained-execution",
+        "authority-stays-put"
+      ],
+      "why": "Covers the boundary and the rules. No attack testing is done."
+    },
+    {
+      "id": "MEASURE 2.8",
+      "title": "Risks associated with transparency and accountability – as identified in the MAP function – are examined and documented.",
+      "coverage": "partial",
+      "controls": [
+        "events-are-recorded"
+      ],
+      "why": "Who did what, with which model and on whose word can be read back."
+    },
+    {
+      "id": "MEASURE 2.9",
+      "title": "The AI model is explained, validated, and documented, and AI system output is interpreted within its context – as identified in the MAP function – and to inform responsible use and governance.",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Nothing here speaks to this yet."
+    },
+    {
+      "id": "MEASURE 2.10",
+      "title": "Privacy risk of the AI system – as identified in the MAP function – is examined and documented.",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Nothing here speaks to this yet."
+    },
+    {
+      "id": "MEASURE 2.11",
+      "title": "Fairness and bias – as identified in the MAP function – are evaluated and results are documented.",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Nothing here speaks to this yet."
+    },
+    {
+      "id": "MEASURE 2.12",
+      "title": "Environmental impact and sustainability of AI model training and management activities – as identified in the MAP function – are assessed and documented.",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Nothing here speaks to this yet."
+    },
+    {
+      "id": "MEASURE 2.13",
+      "title": "Effectiveness of the employed TEVV metrics and processes in the MEASURE function are evaluated and documented.",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Nothing here speaks to this yet."
+    },
+    {
+      "id": "MEASURE 3.1",
+      "title": "Approaches, personnel, and documentation are in place to regularly identify and track existing, unanticipated, and emergent AI risks based on factors such as intended and actual performance in deployed contexts.",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Nothing here speaks to this yet."
+    },
+    {
+      "id": "MEASURE 3.2",
+      "title": "Risk tracking approaches are considered for settings where AI risks are difficult to assess using currently available measurement techniques or where metrics are not yet available.",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Nothing here speaks to this yet."
+    },
+    {
+      "id": "MEASURE 3.3",
+      "title": "Feedback processes for end users and impacted communities to report problems and appeal system outcomes are established and integrated into AI system evaluation metrics.",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Nothing here speaks to this yet."
+    },
+    {
+      "id": "MEASURE 4.1",
+      "title": "Measurement approaches for identifying AI risks are connected to deployment context(s) and informed through consultation with domain experts and other end users. Approaches are documented.",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Nothing here speaks to this yet."
+    },
+    {
+      "id": "MEASURE 4.2",
+      "title": "Measurement results regarding AI system trustworthiness in deployment context(s) and across AI lifecycle are informed by input from domain experts and other relevant AI actors to validate whether the system is performing consistently as intended. Results are documented.",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Nothing here speaks to this yet."
+    },
+    {
+      "id": "MEASURE 4.3",
+      "title": "Measurable performance improvements or declines based on consultations with relevant AI actors including affected communities, and field data about context-relevant risks and trustworthiness characteristics, are identified and documented.",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Nothing here speaks to this yet."
+    }
+  ],
+  "limits": [
+    "The framework is voluntary. There is no certificate for it, and installing this pack does not mean you follow it."
+  ]
+}

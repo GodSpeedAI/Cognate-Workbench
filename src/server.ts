@@ -32,9 +32,11 @@ import { createConnectRouter } from "@connectrpc/connect";
 import { createFetchHandler } from "@connectrpc/connect/protocol";
 import { cobaltCss, compositionCss, explorerCss, trajectoryCss, stylesheetPaths } from "@godspeedai/cognate-ui-astryx/styles";
 
-import { bindRuntimeExecution, bindScheduleCapabilities, SCHEDULE_CAPABILITY_ANCHORS, bindCognitiveCapabilities, bindExpertCapabilities, EXPERT_CAPABILITY_ANCHORS, bindRlmCapabilities, RLM_CAPABILITY_ANCHORS, bindAmbiguousCapabilities, AMBIGUOUS_CAPABILITY_ANCHORS, bindGovernanceCapabilities, GOVERNANCE_CAPABILITY_ANCHORS, bindSettlementCapabilities, SETTLEMENT_CAPABILITY_ANCHORS, bindExecutionWorlds, bindWorkbench, bindTranche5, bindTranche7, bindTranche9, bindTranche10, bindSessionPin, bindTranche11, bindUsage2, bindUsage3, bindT8Identity, bindRedJourneys, bindCheckoutCapabilities, bindHarnessCapabilities, bindSurfaceCapabilities, SURFACES_CAPABILITY_ANCHORS, bindProviderCapabilities, bindConformanceGaps, loadDomain, bindCapabilityRuntime, bindCaseAssignment, bindWorkspaceGitCapabilities, bindTrajectoryCapabilities } from "../domain/index.ts";
+import { bindAssuranceCapabilities, bindRuntimeExecution, bindScheduleCapabilities, SCHEDULE_CAPABILITY_ANCHORS, bindCognitiveCapabilities, bindExpertCapabilities, EXPERT_CAPABILITY_ANCHORS, bindRlmCapabilities, RLM_CAPABILITY_ANCHORS, bindAmbiguousCapabilities, AMBIGUOUS_CAPABILITY_ANCHORS, bindGovernanceCapabilities, GOVERNANCE_CAPABILITY_ANCHORS, bindSettlementCapabilities, SETTLEMENT_CAPABILITY_ANCHORS, bindExecutionWorlds, bindWorkbench, bindTranche5, bindTranche7, bindTranche9, bindTranche10, bindSessionPin, bindTranche11, bindUsage2, bindUsage3, bindT8Identity, bindRedJourneys, bindCheckoutCapabilities, bindHarnessCapabilities, bindSurfaceCapabilities, SURFACES_CAPABILITY_ANCHORS, bindProviderCapabilities, bindConformanceGaps, loadDomain, bindCapabilityRuntime, bindCaseAssignment, bindWorkspaceGitCapabilities, bindTrajectoryCapabilities } from "../domain/index.ts";
 import { trajectoryComponent, TRAJECTORY_CAPABILITY_IDS } from "./capabilities/trajectory.ts";
 import { gauntletSource } from "./trajectory/gauntletSource.ts";
+import { assuranceComponent, assuranceScratch, ASSURANCE_CAPABILITY_IDS, ASSURANCE_OPERATOR_IDS } from "./capabilities/assurance.ts";
+import { toolbox, type Toolbox } from "./assurance/tools.ts";
 import { AuthorityIndex } from "./workbench/authorityIndex.ts";
 import { createRuntimeMutex } from "./workbench/runtimeMutex.ts";
 import { withRequestTraceparent } from "./workbench/requestTrace.ts";
@@ -380,6 +382,8 @@ export interface ServerOptions {
   readonly gauntletRunner?: GauntletRunner;
   /** SEA-Forge#145: host-pinned gauntlet binary for the contained-port runner. Never request-supplied. */
   readonly gauntletBinaryPath?: string;
+  /** The checkers `assurance.*` runs. Tests put their own here. */
+  readonly assuranceTools?: Toolbox;
   /** #145 fixture seam: checkpoint poll interval for gauntlet reconciliation tracking. */
   readonly gauntletPollMs?: number;
   /** #145 fixture seam: gauntlet tracking timeout before booking reconciled-unknown. */
@@ -605,6 +609,7 @@ const GRANTED_CAPABILITIES = [
   "observation.record",
   ...WORKBENCH_CAPABILITY_IDS,
   ...TRAJECTORY_CAPABILITY_IDS,
+  ...ASSURANCE_CAPABILITY_IDS,
   // Capability-bundles tranche T1 (§1.2/§1.7): grant administration and the runtime enablement
   // gate. Operator-only surfaces — the policy agent branch excludes them, and each handler is
   // guarded by the shared operator check.
@@ -658,6 +663,8 @@ export function buildPolicy(): Policy {
     "task.review.decide", "task.criterion.human-close", "authority.elevate",
     "workspace.proof.declare", "workspace.proof.declare_contract", "settlement.status", "evidence.why",
     "world.settle", "method.accept",
+    // An agent may read the rules and suggest a change. Putting one in force, and accepting a suggestion, is for a person.
+    ...ASSURANCE_OPERATOR_IDS,
     "execution.world.connect", "execution.world.disconnect", "containment.measure", "containment.attest",
     "onboarding.dismiss", "model.configure", "provider.delete", "secret.put",
     "session.setArchived", "session.rename", "session.setPinned", ...STEER_OPERATOR_IDS,
@@ -863,6 +870,8 @@ export const ESTABLISHING_PRODUCERS: Readonly<Record<string, readonly string[]>>
   "workbench.trajectory.corrected": ["agent.config"],
   "workbench.candidate.kept": ["agent.config"],
   "workbench.trajectory.exported": ["agent.config"],
+  "workbench.assurance.kept": ["agent.config"],
+  "workbench.assurance.recorded": ["agent.config"],
   "workbench.preview.registered": ["agent.config"],
   // #217: governed settlement records are written by the host orchestrator through the
   // recording run (`recordWorkbenchEvents` -> `agent.config`), and the declared proof by
@@ -886,7 +895,8 @@ export const ESTABLISHING_PRODUCERS: Readonly<Record<string, readonly string[]>>
   "workbench.workflow.node.changed": ["agent.config"],
   // Agent runs record their own progress; the design notes that a status change from a run is limited to the
   // `finished` flag, which the fold enforces rather than this table.
-  "authority.decision.recorded": ["agent.coding", "agent.harness", "agent.config"],
+  // An Expert runs the same loop as agent.coding, so its refusals are decisions of the same standing.
+  "authority.decision.recorded": ["agent.coding", "agent.expert", "agent.harness", "agent.config"],
   "workbench.protection.blocked": ["agent.coding"],
   "workbench.steer.consumed": ["agent.coding"],
   "workbench.task.activity": ["agent.coding"],
@@ -1121,6 +1131,8 @@ export const PROJECTION_REGISTRY: readonly { readonly projection: Projection; re
     "workbench.trajectory.corrected",
     "workbench.candidate.kept",
     "workbench.trajectory.exported",
+    "workbench.assurance.kept",
+    "workbench.assurance.recorded",
     "workbench.kernel.observed.fiber_state",
     "workbench.kernel.observed.provided",
     "workbench.kernel.observed.withdrawn",
@@ -1347,6 +1359,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   // Frozen by value: absent may become present once, when the operator attests; a present policy never changes.
   const containment = await loadContainmentHost({ home, ...(environmentPath ? { environmentPath } : {}), ...(options.containmentConfig ? { injected: options.containmentConfig } : {}) });
   const containmentProblem = await containment.problem();
+  const assuranceTools = options.assuranceTools ?? toolbox({ dir: process.env.COGNATE_ASSURANCE_TOOLS ?? join(home, "assurance", "tools") });
   if (containmentProblem) console.warn(`[cognate-workbench] containment: ${containmentProblem}`);
   await mkdir(home, { recursive: true });
   const store = await storeConfigForHome(home, "harness");
@@ -1842,6 +1855,11 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       workbenchComponent({ getService, systemCaller: SYSTEM_CALLER, semanticRefs: workbenchRefs, getKnownWorkspaceIds: () => knownWorkspaceIds }),
       sessionArchiveComponent({ getService, systemCaller: SYSTEM_CALLER, semanticRef: t11["session.setArchived"], onArchived: (sessionId, archived) => (archived ? previewService.stopForOwner({ sessionId }) : Promise.resolve([])) }),
       trajectoryComponent({ gauntlet: gauntletSource(options.gauntletBinaryPath ? { binary: options.gauntletBinaryPath } : {}), getService, systemCaller: SYSTEM_CALLER, semanticRefs: bindTrajectoryCapabilities(domain) }),
+      assuranceComponent({
+        getService, systemCaller: SYSTEM_CALLER, tools: assuranceTools, scratch: assuranceScratch(home), semanticRefs: bindAssuranceCapabilities(domain),
+        // Only a boundary known to be in force counts. Another computer's is not known here, and is not guessed.
+        contained: async (worldId) => { const kind = executionWorlds.get(worldId)?.kind; return kind === "local" ? false : kind === "linux-bubblewrap" ? await containment.ready() : undefined; },
+      }),
       sessionRenameComponent({ getService, systemCaller: SYSTEM_CALLER, semanticRef: t11["session.rename"] }),
       sessionPinComponent({ getService, systemCaller: SYSTEM_CALLER, semanticRef: pinRefs["session.setPinned"] }),
       sessionCaseAssignmentComponent({ caseStepGate, expertAssignmentIds: async (tenant: string) => Object.keys((await (await expertsBoot).state(tenant)).assignments), getService, systemCaller: SYSTEM_CALLER, handoffSource: options.handoffSource, seaAssignmentAdmission: seaAssignmentAdmissionRaw, candidatesRef: caseAssignmentRefs["session.caseAssignment.candidates"], handoffRef: caseAssignmentRefs["session.caseAssignment.handoff"], admitRef: caseAssignmentRefs["session.caseAssignment.admit"] }),
