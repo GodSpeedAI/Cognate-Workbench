@@ -6,6 +6,7 @@
 // answer or the step budget is exhausted. All I/O goes through `ctx.invoke`/`ctx.step`/`ctx.waitFor`;
 // the only non-deterministic local state is `readFiles`, a plain `Set` rebuilt identically on every
 // replay from the same sequence of recorded `tool.read` results, so it stays deterministic.
+import { askedAs } from "../capabilities/effectAuthority.ts";
 import { proposedSurface, proposeSurfaceTool } from "../surfaceCatalog.ts";
 import { posix } from "node:path";
 import type { ModelMessage, ModelResponse, ToolCall, ToolDefinition } from "@godspeedai/cognate-capabilities";
@@ -547,15 +548,11 @@ async function invokeTool(
   }
 
   try {
-    const toolInput = { ...args, workspaceRoot: workspace.root, executionWorldId: workspace.executionWorldId } as unknown as Json;;
-    const result = (await ctx.invoke(
-      expertExecution && effectToolCallId && ["edit", "bash", "run_code"].includes(call.name)
-        ? "expert.tool.invoke"
-        : `tool.${call.name}`,
-      expertExecution && effectToolCallId && ["edit", "bash", "run_code"].includes(call.name)
-        ? { assignmentId: expertExecution.assignmentId, toolCallId: effectToolCallId, tool: call.name, input: toolInput } as unknown as Json
-        : toolInput,
-    )) as unknown as Json;
+    const toolInput = { ...args, workspaceRoot: workspace.root, executionWorldId: workspace.executionWorldId } as unknown as Json;
+    const asEffect = expertExecution && effectToolCallId && ["edit", "bash", "run_code"].includes(call.name);
+    const result = (await (asEffect
+      ? askedAs(call.name, () => ctx.invoke("expert.tool.invoke", { assignmentId: expertExecution.assignmentId, toolCallId: effectToolCallId, tool: call.name, input: toolInput } as unknown as Json))
+      : ctx.invoke(`tool.${call.name}`, toolInput))) as unknown as Json;
     // The model wrote every line of a file it created, so it need not read it before changing it.
     if (call.name === "read" || (call.name === "edit" && args.old_string === "")) readFiles.add(posix.normalize(String(args.file_path ?? "")));
     if (taskId && (call.name === "edit" || call.name === "bash")) {

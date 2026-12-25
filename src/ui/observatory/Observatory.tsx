@@ -64,7 +64,7 @@ export function Observatory({ id, onPick, openFile, openSession, openAssignment,
   const now = t?.id === id ? t : undefined;
   return (
     <div className="observatory">
-      <nav className="obs-back"><button type="button" onClick={() => onPick(undefined)}>All trajectories</button>{now && <span>{now.kind === "assignment" && <button type="button" onClick={() => openAssurance(`work:${id.slice("assignment:".length)}`)}>Check it</button>}<ExportMenu id={id} /></span>}</nav>
+      <nav className="obs-back"><button type="button" onClick={() => onPick(undefined)}>All trajectories</button>{now && <span>{id?.startsWith("assignment:") && <button type="button" onClick={() => openAssurance(`work:${id.slice("assignment:".length)}`)}>Check it</button>}<ExportMenu id={id} /></span>}</nav>
       <TrajectoryView
         trajectory={now} loading={!now && !problem} problem={now ? "" : problem} retry={() => { setProblem(""); setAgain((n) => n + 1); }}
         {...(all ? { all } : {})} read={read} open={open} step={step} correct={correct} tab={tab} onTab={setTab}

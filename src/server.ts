@@ -77,6 +77,7 @@ import { runtimeExecutionComponent, RUNTIME_EXECUTION_INSPECT } from "./capabili
 import { createExpertAdmissionResourceKeys, parseExpertAdmissionCapacity } from "./experts/admission.ts";
 import { expertEffectComponent } from "./capabilities/expertEffect.ts";
 import { ambiguousStepComponent } from "./capabilities/ambiguousStep.ts";
+import { oneQuestionPerEffect } from "./capabilities/effectAuthority.ts";
 import { artifactCell, externalAuthorityFromEnv, governanceComponent, type ExternalAuthority } from "./capabilities/governance.ts";
 import { CriterionAdmissionAuthority } from "./capabilities/criterionAdmission.ts";
 import { recordWorkbenchEvents, settlementComponent } from "./capabilities/settlement.ts";
@@ -1716,7 +1717,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     ...(seaAssignmentAdmission ? { seaAssignmentAdmission } : {}),
     // P02: with an external authority, every capability invoke and consequential action is decided by
     // SEA-Forge; escalations wait for the operator's resolution there.
-    ...(externalAuthority ? { governance: { ...externalAuthority.governance, authority: externalAuthority.client } } : {}),
+    ...(externalAuthority ? { governance: { ...externalAuthority.governance, authority: oneQuestionPerEffect(externalAuthority.client) } } : {}),
     // Preserve the serial compatibility path. Opt-in capacity uses only native SDK admission;
     // frozen intrinsic-return work may overlap, while every workspace-capable run shares a key.
     // An interrupted external effect is never silently repeated: a recovering owner records

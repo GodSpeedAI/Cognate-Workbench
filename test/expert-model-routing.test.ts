@@ -266,6 +266,7 @@ describe("J-EXPERT-SOLO and J-TEAM-DELEGATE model routing", () => {
           } : response("model-a", "Updated the file.");
         }
         if (capability === "authority.check") return { outcome: "allow", rule: "test", reason: "allowed" };
+        if (capability === "assurance.gate") return { verdict: null };
         if (capability === "filesystem.resolve") return { path: "/workspace/NewFile.md" };
         if (capability === "filesystem.stat") return { stat: null };
         if (capability === "expert.tool.invoke") return { file_path: "NewFile.md", replacements: 1, diffLines: ["-old", "+new"], additions: 1, deletions: 1 };

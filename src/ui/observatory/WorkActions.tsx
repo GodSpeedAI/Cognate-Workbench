@@ -1,7 +1,7 @@
 // What a person can do about work given to an Expert, where they are looking at it. Each button is a Team capability
 // with its own checks: nothing here decides whether it is allowed.
 import { useState } from "react";
-import { useCognate } from "@godspeedai/cognate-react";
+import { useContinuations, useCognate } from "@godspeedai/cognate-react";
 import type { Thing } from "@godspeedai/cognate-ui-astryx/trajectory";
 import type { Assignment, ExpertState } from "../../experts/types.ts";
 import { capabilityErrorMessage } from "../models/providerCatalog.ts";
@@ -45,13 +45,15 @@ export function WorkActions({ assignment: a, state }: { readonly assignment: Ass
   );
 }
 
-/** The answer to a step that waits for a person, given where the question is seen. SEA-Forge records it and decides. */
+/** The answer to a step that waits for a person, given where the question is seen. A question SEA-Forge asked goes back to
+ *  SEA-Forge. One that Workbench asked, by its own limits or by a rule in force, goes on in the run that waits. */
 export function Answer({ thing }: { readonly thing: Thing }) {
   const client = useCognate(), [busy, setBusy] = useState(false), [said, setSaid] = useState<{ readonly bad?: boolean; readonly text: string }>(), approvalId = thing.facts?.find(([k]) => k === "Approval")?.[1];
-  if (thing.state !== "waiting" || !approvalId) return null;
+  const { open, resolve } = useContinuations(thing.state === "waiting" && !approvalId ? thing.record?.runId : undefined), wait = open.find((c) => c.type === "tool-approval");
+  if (thing.state !== "waiting" || (!approvalId && !wait && !said)) return null;
   const answer = async (resolution: "approved" | "rejected") => {
     setBusy(true); setSaid(undefined);
-    try { await client.invoke("governance.approval.resolve", { approvalId, resolution } as never); setSaid({ text: resolution === "approved" ? "Allowed. The work goes on." : "Refused. The agent is told, and goes on without it." }); } catch (e) { setSaid({ bad: true, text: capabilityErrorMessage(e) }); }
+    try { if (approvalId) await client.invoke("governance.approval.resolve", { approvalId, resolution } as never); else await resolve(wait!.id, "resume", { approved: resolution === "approved" }); setSaid({ text: resolution === "approved" ? "Allowed. The work goes on." : "Refused. The agent is told, and goes on without it." }); } catch (e) { setSaid({ bad: true, text: capabilityErrorMessage(e) }); }
     setBusy(false);
   };
   return (

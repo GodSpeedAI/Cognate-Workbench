@@ -5,7 +5,9 @@ import type { Runtime } from "@godspeedai/cognate-runtime-bun";
 import { ExpertsService } from "../experts/service.ts";
 import type { Assignment, ExpertTool } from "../experts/types.ts";
 
-export const EXPERT_EFFECT_CAPABILITY = "expert.tool.invoke";
+import { EXPERT_EFFECT_CAPABILITY, effectNow, withinEffect, type NamedEffect } from "./effectAuthority.ts";
+export { EXPERT_EFFECT_CAPABILITY };
+
 const TARGET_ID = "workbench.expert-tool-effect";
 const SIDE_EFFECT_TOOLS = ["edit", "bash", "run_code"] as const;
 type SideEffectTool = (typeof SIDE_EFFECT_TOOLS)[number];
@@ -105,14 +107,16 @@ async function authorizedAssignment(
   return assignment;
 }
 
-async function createService(runtime: Runtime, experts: ExpertsService, activeContexts: Map<string, HandlerContext>): Promise<CommitmentService> {
+interface Active { readonly ctx: HandlerContext; readonly effect: NamedEffect | undefined }
+
+async function createService(runtime: Runtime, experts: ExpertsService, activeContexts: Map<string, Active>): Promise<CommitmentService> {
   const commitments = new CommitmentService(runtime.store, { backoff: { baseMs: 1, maxMs: 10, maxAttempts: 1 } });
   commitments.registerTarget({
     id: TARGET_ID,
     idempotent: false,
     async dispatch(request, signal) {
       const payload = request.payload as unknown as EffectPayload;
-      const activeContext = activeContexts.get(request.commitmentId);
+      const active = activeContexts.get(request.commitmentId), activeContext = active?.ctx;
       if (!activeContext) throw new CommitmentRejectedError("No live Cognate run context is available; interrupted intents require replay by their original run");
       await authorizedAssignment(experts, payload, request.commitmentId, false);
       await updateEffect(experts, payload.tenant, payload.assignmentId, payload.effectKey, request.commitmentId, "DISPATCHING", payload.tool);
@@ -129,7 +133,7 @@ async function createService(runtime: Runtime, experts: ExpertsService, activeCo
         idempotencyKey: `expert-tool:${request.commitmentId}`,
         signal: AbortSignal.any([activeContext.signal, signal]),
       };
-      const outcome = await resolved.invoke(payload.input, invocationContext);
+      const outcome = await withinEffect(active!.effect, payload.tool, () => resolved.invoke(payload.input, invocationContext));
       if (outcome.ok) return { remoteRef: request.commitmentId, result: outcome.value as Json };
       if (outcome.failure.kind === "denied" || outcome.failure.kind === "unavailable") throw new CommitmentRejectedError(`Native capability rejected the effect: ${outcome.failure.kind}`);
       // Deadline, cancellation and handler failure can happen after a partial side effect.
@@ -147,7 +151,7 @@ export function expertEffectComponent(options: {
 }): Component {
   const contract = { id: EXPERT_EFFECT_CAPABILITY, version: "1.0.0", ...(options.semanticRef ? { semanticRef: options.semanticRef } : {}) };
   const resolveContract = { id: "expert.effect.resolve", version: "1.0.0", ...(options.resolveSemanticRef ? { semanticRef: options.resolveSemanticRef } : {}) };
-  const activeContexts = new Map<string, HandlerContext>();
+  const activeContexts = new Map<string, Active>();
   let runtimeRef: Runtime | undefined;
   let expertsRef: ExpertsService | undefined;
   let commitmentsRef: Promise<CommitmentService> | undefined;
@@ -233,7 +237,7 @@ export function expertEffectComponent(options: {
           throw new ExpertEffectReconciliationRequired(record.id, currentRecord.state, currentRecord.lastError ?? undefined);
         }
         await updateEffect(experts, ctx.tenant, assignment.id, stableKey, record.id, "INTENDED", input.tool);
-        activeContexts.set(record.id, ctx);
+        activeContexts.set(record.id, { ctx, effect: effectNow() });
         try {
           await commitments.dispatch();
         } finally {
