@@ -5967,7 +5967,7 @@ function AppShell() {
     if (beside) setSurface("none");
   }, [inspector.asked, beside]);
   // What a person keeps from a page waits here until the composition that is open for it takes it.
-  const [kept, keep] = useState<{ workspaceId: string; clip: import("@godspeedai/cognate-ui-astryx/composition").Clip }>();
+  const [kept, keep] = useState<readonly { workspaceId: string; clip: import("@godspeedai/cognate-ui-astryx/composition").Clip }[]>([]);
   const [pageToShow, showPage] = useState<{ url: string }>();
   const semantics = useMemo(() => semanticsAt(prefixedPath("/model"), bootToken()), []);
   const [excerpt,showExcerpt] = useState<import("./inspector/FilesTab.tsx").FileSelection & {workspaceId:string;consume:()=>void}>();
@@ -6016,8 +6016,10 @@ function AppShell() {
     textDraft.set([textDraft.get(), text].filter(Boolean).join("\n"));
     setComposerFocusToken(n => n + 1);
   };
+  // Surfaces are read again when a capability is turned on or off: the address changes with what is on.
+  const capabilitiesOn = (useProjection("workbench") ?? []).flatMap((row) => (row.key.startsWith("activation/") && (row.value as { state?: string }).state === "active" ? [`${row.key}@${(row.value as { version?: string }).version ?? ""}`] : [])).sort().join();
   const surfaces = usePersonalSurfaces({
-    endpoint: { url: prefixedPath("/surfaces"), token: bootToken() },
+    endpoint: { url: prefixedPath("/surfaces") + "?on=" + encodeURIComponent(capabilitiesOn), token: bootToken() },
     host: {
       parts: surfaceParts,
       actions: Object.fromEntries(Object.entries(surfaceActions).map(([id, { label }]) => [id, { label, run: () => paletteItems.find((item) => item.id === id)?.run() }])),
@@ -6406,8 +6408,10 @@ function AppShell() {
         onSendToConversation={sendNow}
         go={pageToShow}
         onKeep={({text,image,...web})=>{
-          composing(true);
-          keep({workspaceId:currentWorkspaceId,clip:{text,web,...(image?{image}:{}),consume:()=>keep(undefined)}});
+          setView("compose");
+          // Queued: the canvas may be waiting behind an approval, and each capture leaves only once it is taken.
+          const clip = {text,web,...(image?{image}:{}),consume:()=>keep(queue=>queue.filter(k=>k.clip!==clip))};
+          keep(queue=>[...queue,{workspaceId:currentWorkspaceId,clip}]);
         }}
       />
     </Suspense>
@@ -6953,7 +6957,7 @@ function AppShell() {
               inspector.openInspector("files");requestFile({workspaceId:currentWorkspaceId,path,passage});
             }} fileSelection={excerpt?.workspaceId===currentWorkspaceId?excerpt:undefined} endpoint={{url:prefixedPath("/notebooks")+"?workspace="+encodeURIComponent(currentWorkspaceId),token:bootToken()}} scope={"workbench:"+currentWorkspaceId}
               semantics={semantics} artifacts={{url:prefixedPath("/artifacts"),token:bootToken()}} checks={{url:prefixedPath("/claims"),token:bootToken()}}
-              clip={kept?.workspaceId===currentWorkspaceId?kept.clip:undefined}
+              clip={kept.find(k=>k.workspaceId===currentWorkspaceId)?.clip}
               openWeb={web=>{setSurface("browser");showPage({url:web.url})}}
               saveMarkdown={(name,text)=>saveUnderFreeName(name,path=>client.invoke("workspace.file.create",{workspaceId:currentWorkspaceId,path,text} as never).catch(e=>{throw new Error(capabilityErrorMessage(e))}))}
               proposals={transcript.flatMap(m=>{const source=m.eventIds?.join(", ") || m.runId;return m.role==="assistant"&&!m.failed&&source?[{source,text:m.content}]:[]}).reverse()}

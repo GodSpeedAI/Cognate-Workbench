@@ -346,11 +346,19 @@ describe("label builders", () => {
 
 test("a call that failed and was then made again is said, but is no open problem", () => {
   const call = (id: string, status: "success" | "failed", args: Record<string, unknown> = {}) => ({ toolCallId: id, tool: "propose_surface", args, status }) as const;
-  const put = summarizeToolRuns([call("a", "failed"), call("b", "success")]);
+  const put = summarizeToolRuns([call("a", "failed", { name: "Calm" }), call("b", "success", { name: "Calm" })]);
   expect(put.text).toEndWith("· 1 failed, then worked");
   expect([put.failedCount, put.openFailures]).toEqual([1, 0]);
   // Another file working does not put this one right.
-  const other = summarizeToolRuns([call("a", "failed", { path: "a.ts" }), call("b", "success", { path: "b.ts" })]);
+  const other = summarizeToolRuns([call("a", "failed", { name: "Calm" }), call("b", "success", { name: "Loud" })]);
   expect(other.text).toEndWith("· 1 failed");
   expect(other.openFailures).toBe(1);
+  const open = (tool: string, first: Record<string, unknown>, then: Record<string, unknown>) => summarizeToolRuns([{ toolCallId: "a", tool, args: first, status: "failed" }, { toolCallId: "b", tool, args: then, status: "success" }]).openFailures;
+  for (const tool of ["read", "edit"]) {
+    expect(open(tool, { file_path: "a.ts" }, { file_path: "b.ts" })).toBe(1);
+    expect(open(tool, { file_path: "a.ts" }, { file_path: "a.ts" })).toBe(0);
+  }
+  expect(open("grep", { pattern: "x" }, { pattern: "y" })).toBe(1);
+  // Nothing says which call this was, so nothing is taken to be put right.
+  expect(open("propose_surface", {}, {})).toBe(1);
 });

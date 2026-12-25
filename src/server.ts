@@ -1,8 +1,7 @@
 import { serveNotebooks } from "@godspeedai/cognate-ui-astryx/notebooks";
-import { serveSurfaces } from "@godspeedai/cognate-ui-astryx/surfaces";
 import { serveArtifacts } from "@godspeedai/cognate-ui-astryx/artifacts";
 import { serveModel } from "@godspeedai/cognate-domainforge";
-import { carriedSurfaces } from "./surfaceCatalog.ts";
+import { serveWorkbenchSurfaces } from "./surfaceCatalog.ts";
 import { claimTools, serveClaims } from "@godspeedai/cognate-realitytrace";
 // Single Bun process: runtime + Connect RuntimeService + bundled React UI + CSS.
 // See docs/explanation/why-single-bun-process.md for why this is a hand-composed
@@ -2445,9 +2444,9 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       }
       if (url.pathname === "/surfaces") {
         const user = await authenticate(request.headers);
-        const reply = !user || user.actor.kind !== "user" ? new Response(null, { status: 403 }) : await serveSurfaces(request, runtime.store, { tenant: user.tenant, operator: user.actor.id },
+        const reply = !user || user.actor.kind !== "user" ? new Response(null, { status: 403 }) : await serveWorkbenchSurfaces(request, runtime.store, { tenant: user.tenant, operator: user.actor.id },
           // Safe mode leaves out everything an extension brings, its look included.
-          safeMode.read().safe ? [] : carriedSurfaces(new Map((await governedService.readProjection(user, { name: "workbench" })).rows.map((r) => [r.key, r.value]))));
+          new Map((await governedService.readProjection(user, { name: "workbench" })).rows.map((r) => [r.key, r.value])), safeMode.read().safe);
         for (const [k, v] of Object.entries(hardened())) reply.headers.set(k, v);
         return reply;
       }

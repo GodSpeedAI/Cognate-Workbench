@@ -85,6 +85,17 @@ export interface ToolSummary {
   readonly running: boolean;
 }
 
+/** The argument that says which operation a call is, for tools where the other arguments may change between tries. */
+const IDENTITY_ARG: Readonly<Record<string, string>> = { read: "file_path", edit: "file_path", bash: "command", run_code: "code", propose_surface: "name" };
+
+/** Two calls with the same identity are one operation tried twice. Without a reliable one, nothing is taken to be put right. */
+function callIdentity({ tool, args }: ToolStepLike): string | undefined {
+  // There is one plan, and one plan review, whatever is written in them.
+  if (tool === "todo_write" || tool === "exit_plan_mode") return tool;
+  const named = IDENTITY_ARG[tool], said = named ? args[named] : Object.keys(args).length ? JSON.stringify(args) : undefined;
+  return typeof said === "string" && said ? `${tool}:${said}` : undefined;
+}
+
 /**
  * Describe a run of tool calls in prose, the way the donor's folded header does
  * (`tool-trace.ts:231-253`).
@@ -99,8 +110,11 @@ export function summarizeToolRuns(steps: readonly ToolStepLike[]): ToolSummary {
   const running = steps.some((step) => step.status === "running");
   const failedCount = steps.filter((step) => step.status === "failed").length;
   // The same call made again and working is a correction, not an open problem. It is still said.
-  const same = (step: ToolStepLike) => `${step.tool}:${String(step.args.path ?? step.args.command ?? "")}`;
-  const openFailures = steps.filter((step, i) => step.status === "failed" && !steps.slice(i + 1).some((later) => later.status === "success" && same(later) === same(step))).length;
+  const openFailures = steps.filter((step, i) => {
+    if (step.status !== "failed") return false;
+    const made = callIdentity(step);
+    return made === undefined || !steps.slice(i + 1).some((later) => later.status === "success" && callIdentity(later) === made);
+  }).length;
 
   // `verb:noun`, e.g. `Ran:command` — the clause identity. Two `read`s merge, `read`+`bash` do not.
   const clauses = new Map<string, { verb: string; count: number; nouns: readonly [string, string] }>();

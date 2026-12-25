@@ -77,6 +77,8 @@ export function ConfigTab({ invoke, lead }: { readonly invoke: Invoke; readonly 
   useEffect(() => { if (shown && !file) void load(); }, [shown, file, load]);
 
   const dirty = file !== undefined && draft !== file.text;
+  // Unsaved words and news about them open the file. After that it folds and opens as the person says.
+  useEffect(() => { if (dirty || notice) setUnfolded(true); }, [dirty, notice]);
   const save = async () => {
     if (!file || saving || !dirty) return;
     const bad = jsonProblem(draft);
@@ -124,5 +126,5 @@ export function ConfigTab({ invoke, lead }: { readonly invoke: Invoke; readonly 
       </div>
     );
   }
-  return <InspectorTab id="config" label="Config" icon={<GearIcon />} order={50}>{lead && <div className="cfg-lead">{lead}</div>}<details ref={fileRef} className="cfg-file" open={unfolded || dirty || !!notice} onToggle={(e) => setUnfolded(e.currentTarget.open)}><summary>Configuration file</summary>{body}</details></InspectorTab>;
+  return <InspectorTab id="config" label="Config" icon={<GearIcon />} order={50}>{lead && <div className="cfg-lead">{lead}</div>}<details ref={fileRef} className="cfg-file" open={unfolded} onToggle={(e) => setUnfolded(e.currentTarget.open)}><summary>Configuration file</summary>{body}</details></InspectorTab>;
 }

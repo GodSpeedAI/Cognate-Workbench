@@ -64,7 +64,7 @@ Open **Experts & Teams** in the sidebar. See [using Experts and Teams](docs/expe
 - **Artifacts** registers a draft in the SEA-Forge ledger and asks its gates for a stage change. It needs a connected cell.
 - **Check** compares a claim with a file through RealityTrace.
 
-`scripts/journey-workspace.mjs` runs all of this in a browser. See [scripts/composition.md](scripts/composition.md).
+`scripts/journey-workspace.mjs` runs part of this in a browser: it reads a workspace file, adds excerpts, checks a claim, registers a model and checks the Flow document after a reload. See [scripts/composition.md](scripts/composition.md).
 
 ### Known limits
 

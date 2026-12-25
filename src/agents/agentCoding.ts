@@ -78,6 +78,11 @@ export function toolsForPreset(preset: string | undefined, catalog: readonly Too
   return catalog.filter((t) => allowed.has(t.name));
 }
 
+/** A turn's catalog before access rules. The cognitive tools come with a Case, never to a turn that only answers. */
+export function toolsForTurn(preset: string | undefined, override: readonly string[] | undefined, caseId: string | undefined): readonly ToolDefinition[] {
+  return [...toolsForPreset(preset, TOOL_DEFS, override), ...(caseId && preset !== WORDS_ONLY ? UI_TOOL_DEFS : [])];
+}
+
 export interface AgentCodingInput {
   readonly sessionId: string;
   readonly workspaceId: string;
@@ -602,7 +607,7 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
     const mayRun = async () => expertExecution !== undefined || (await access.now()) !== "read-only";
     const inTurn = expertExecution
       ? [...toolsForExpert(expertExecution)]
-      : [...toolsForPreset(preset, TOOL_DEFS, resolvedHarness?.toolset ?? undefined), ...(caseId ? UI_TOOL_DEFS : [])];
+      : [...toolsForTurn(preset, resolvedHarness?.toolset ?? undefined, caseId)];
     // Effect tools are not offered under Read Only. One asked for anyway is still refused below.
     const turnTools = atStart === undefined ? inTurn : inTurn.filter((t) => allowedUnder(atStart, t.name));
     const withheld = new Set(inTurn.filter((t) => !turnTools.includes(t)).map((t) => t.name));

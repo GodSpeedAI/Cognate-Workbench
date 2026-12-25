@@ -82,6 +82,8 @@ const CONTROLLER_HINT: Record<"human" | "agent", string> = {
 
 /** Requests to show a page that were followed. The panel may move beside the canvas, and moving is not a new request. */
 const shown = new WeakSet<object>();
+/** Addresses given before a browser was ready, by workspace. Kept here because moving the panel remounts it. */
+const waiting = new Map<string, string>();
 
 export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, onToggleMaximize, onSendToConversation, onKeep, go }: BrowserPanelProps) {
   const client = useCognate();
@@ -89,9 +91,11 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
   const [activeId, setActiveId] = useState<string | undefined>(undefined);
   const [opening, setOpening] = useState(false);
   const [notice, setNotice] = useState<string | undefined>(undefined);
-  const [address, setAddress] = useState("");
+  const [address, setAddress] = useState(() => waiting.get(workspaceId) ?? "");
   // What the box held when the page or the person last settled it. Words typed since stay.
-  const settled = useRef("");
+  const settled = useRef(address);
+  // The page the live session shows. The record only knows the addresses asked for, not the links followed.
+  const [live, setLive] = useState<{ url: string; title?: string | undefined }>();
   const showAddress = useCallback((url: string): void => {
     const was = settled.current;
     settled.current = url;
@@ -192,12 +196,15 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
       const message = JSON.parse(event.data) as { type: string; session?: BrowserSessionView; controller?: string; message?: string; url?: string; text?: string; level?: string };
       if (message.type === "state" && message.session) {
         showAddress(message.session.url ?? "");
+        setLive(message.session.url ? { url: message.session.url, title: message.session.title } : undefined);
         // Only the server knows whether a click selects. While it is being turned on, its answer decides.
         if (!arming.current) serverSays(message.session.inspecting);
         if (message.session.status !== "running") markClosed();
       } else if (message.type === "url" && typeof message.url === "string") {
         // The daemon reports full-document navigations; keep the address bar honest.
         showAddress(message.url);
+        const url = message.url;
+        setLive((now) => (now?.url === url ? now : { url }));
       } else if (message.type === "console" && (message.level === "error" || message.level === "warning")) {
         setPageErrors((current) => [...current.slice(-40), message.text ?? String(message)]);
       } else if (message.type === "error") {
@@ -221,6 +228,7 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
       ws.close();
       wsRef.current = null;
       setStreamLive(false);
+      setLive(undefined);
     };
     // `active` narrows attachability; the identity drives the lifecycle.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -370,10 +378,10 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
     event.preventDefault();
   }, [inspecting, pick]);
 
-  /** An address given before the browser was ready. It opens as soon as there is a session. */
-  const waiting = useRef<string | undefined>(undefined);
+  // A frame drawn over one page is not a choice about the next.
+  useEffect(() => setFraming(false), [live?.url]);
   const navigate = useCallback(async (rawUrl: string) => {
-    if (!activeId) { waiting.current = rawUrl; return; }
+    if (!activeId) { waiting.set(workspaceId, rawUrl); return; }
     const url = /^https?:\/\//.test(rawUrl) ? rawUrl : `http://${rawUrl}`;
     const before = settled.current;
     settled.current = rawUrl;
@@ -382,15 +390,16 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
     try {
       const view = await client.invoke("browser.navigate", { sessionId: activeId, url } as never) as unknown as BrowserSessionView;
       showAddress(view.url ?? url);
+      setLive({ url: view.url ?? url, title: view.title });
       personSays(false); // they left the page themselves
       setNotice((now) => (now === PAGE_CHANGED ? undefined : now));
     } catch (error) {
-      if (/is not live on this server/.test(errorText(error))) { waiting.current = rawUrl; return lost(activeId); }
+      if (/is not live on this server/.test(errorText(error))) { waiting.set(workspaceId, rawUrl); return lost(activeId); }
       if (settled.current === rawUrl) settled.current = before; // what they typed stays, to be corrected
       setNotice(errorText(error));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeId, client]);
+  }, [activeId, client, workspaceId]);
 
   const takeControl = useCallback((next: "human" | "agent") => {
     if (!activeId) return;
@@ -405,11 +414,11 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
   }, [activeId, client]);
 
   useEffect(() => {
-    const url = waiting.current;
+    const url = waiting.get(workspaceId);
     if (!activeId || !url) return;
-    waiting.current = undefined;
+    waiting.delete(workspaceId);
     void navigate(url);
-  }, [activeId, navigate]);
+  }, [activeId, navigate, workspaceId]);
 
   // The page is laid out at the size it is seen, so its words are as large here as in any browser.
   useEffect(() => {
@@ -433,7 +442,7 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
   }, [go, activeId, navigate]);
   // Page data. Only a web address is a source, and only a source can be kept or returned to.
   const webAddress = (url: string | undefined): URL | undefined => { const at = url ? URL.parse(url) : null; return at && /^https?:$/.test(at.protocol) ? at : undefined; };
-  const titleOf = (url: string): string => (active?.url === url && active.title) || webAddress(url)?.host || url;
+  const titleOf = (url: string): string => (live?.url === url && live.title) || (active?.url === url && active.title) || webAddress(url)?.host || url;
   const keepText = (seen: InspectSelection): void => {
     if (!webAddress(seen.url)) return setNotice("Open a web page first.");
     const selector = seen.candidates.find((c) => c.kind === "css")?.value ?? seen.candidates[0]?.value;
@@ -442,7 +451,7 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
   };
   const keepArea = (image: string): void => {
     setFraming(false);
-    const url = active?.url;
+    const url = live?.url;
     // Without a page there is no source to record, and a picture with no source is not evidence of anything.
     if (!url || !webAddress(url)) return setNotice("Open a web page first.");
     onKeep?.({ text: titleOf(url), url, title: titleOf(url), captured: new Date().toISOString(), image });
