@@ -1,5 +1,6 @@
 // Capability mutation boundary for native Experts & Teams. Every command commits a typed,
 // version-checked state.changed snapshot through Cognate; no second database or event emitter.
+import { WITHDRAWN } from "../auth/live.ts";
 import { currentDefinition, DEFINITION_CHANGED, DEFINITION_REQUIRED, frozenDefinition, instructionsOf } from "./definition.ts";
 import { inWords, partsIn, progress, readArrangement, superseded, type OpenStep } from "./arrangement.ts";
 import { writeArrival } from "../assignments/handoffArrival.ts";
@@ -127,10 +128,27 @@ export class ExpertsService {
   /** Whether somebody with access stands behind new work. Without anyone, nothing is started. */
   standing: (tenant: string) => Promise<boolean> = async () => true;
   constructor(readonly service: RuntimeService, readonly systemCaller: Caller) {}
+  /** Work that is being stopped because access was withdrawn, so that its record says that and not that a person cancelled it. */
+  readonly #withdrawing = new Set<string>();
   /** Stops everything a person has given to experts, begun or not. Returns how many pieces of work that were. */
   async stopAll(person: Caller): Promise<number> {
     const open = Object.values((await this.state(person.tenant)).assignments).filter((a) => !a.parentId && isUnfinished(a));
-    const done = await Promise.allSettled(open.map((a) => { const key = `withdrawn:${a.id}:${a.attempt}`; return this.service.invoke(person, { capability: "team.cancel", idempotencyKey: key, input: { assignmentId: a.id, attempt: a.attempt, requestId: key } }); }));
+    const stop = async (a: Assignment): Promise<void> => {
+      this.#withdrawing.add(a.id);
+      try {
+        for (let tries = 1; ; tries++) {
+          const key = `withdrawn:${a.id}:${a.attempt}:${tries}`;
+          try { await this.service.invoke(person, { capability: "team.cancel", idempotencyKey: key, input: { assignmentId: a.id, attempt: a.attempt, requestId: key } }); return; }
+          catch (error) {
+            const now = (await this.state(person.tenant)).assignments[a.id];
+            if (!now || !isUnfinished(now)) return; // it had ended by itself
+            if (tries === 3) throw error;
+            await new Promise((go) => setTimeout(go, 100 * tries));
+          }
+        }
+      } finally { this.#withdrawing.delete(a.id); }
+    };
+    const done = await Promise.allSettled(open.map(stop));
     for (const r of done) if (r.status === "rejected") console.error("[experts] work could not be stopped after access was withdrawn:", r.reason instanceof Error ? r.reason.message : r.reason);
     return done.filter((r) => r.status === "fulfilled").length;
   }
@@ -413,7 +431,7 @@ export class ExpertsService {
     if (!root) return 0; // the save answers "not found"
     if (input.attempt !== root.attempt) return 0; // the save refuses it, unless it is a replay with a receipt
     // A signal that fails here does not keep the step from being saved as cancelled; it is sent again after.
-    return stopAssignmentRuns(this.service, this.caller(ctx.tenant), descendants({ assignments } as ExpertState, root, true))
+    return stopAssignmentRuns(this.service, this.caller(ctx.tenant), descendants({ assignments } as ExpertState, root, true), this.#withdrawing.has(root.id) ? WITHDRAWN : undefined)
       .catch((error) => { console.error("[experts] stop signal failed", error instanceof Error ? error.message : error); return 0; });
   }
 
@@ -423,7 +441,7 @@ export class ExpertsService {
     const root = assignments[String(input.assignmentId)];
     if (!root) return;
     const cancelled = descendants({ assignments } as ExpertState, root, true).filter((a) => a.status === "cancelled");
-    await stopAssignmentRuns(this.service, this.caller(ctx.tenant), cancelled).catch((error: unknown) => {
+    await stopAssignmentRuns(this.service, this.caller(ctx.tenant), cancelled, this.#withdrawing.has(root.id) ? WITHDRAWN : undefined).catch((error: unknown) => {
       throw new ServiceError("unavailable", `The step is saved as cancelled, but its run has not confirmed the stop: ${error instanceof Error ? error.message : String(error)}. Workbench keeps trying, and stopping it again is safe.`);
     });
   }

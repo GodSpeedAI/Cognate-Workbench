@@ -6,8 +6,8 @@ import { join } from "node:path";
 import { expect, test } from "bun:test";
 import { createRemoteRuntimeService } from "@godspeedai/cognate-protocol-connect";
 import { connectTransport } from "@godspeedai/cognate-protocol-connect-bun";
-import { accessWithdrawn } from "../src/auth/identity.ts";
-import { LiveConnections } from "../src/auth/live.ts";
+import { accessWithdrawn, ensureIdentity, issueSession, revokeSession } from "../src/auth/identity.ts";
+import { LiveConnections, WITHDRAWN } from "../src/auth/live.ts";
 import { LOCAL_OPERATOR } from "../src/server.ts";
 import { TerminalService } from "../src/terminal/service.ts";
 import { terminalWsController } from "../src/terminal/wsController.ts";
@@ -97,7 +97,8 @@ test("J-REVOKE: a connection whose access cannot be confirmed ends, and a stream
   const live = new LiveConnections(60_000); let ok = true, ended = 0, push = (_: string): void => undefined;
   try {
     live.hold(async () => ok, () => { ended++; }); live.hold(async () => { throw new Error("the ledger is away"); }, () => { ended++; });
-    expect(await live.recheck()).toBe(1);
+    // The second is refused as soon as it is held, without waiting for the next look.
+    await Bun.sleep(5); expect(ended).toBe(1); expect(await live.recheck()).toBe(0);
     const source = new ReadableStream<Uint8Array>({ start(to) { push = (s) => to.enqueue(new TextEncoder().encode(s)); } });
     const read = live.guard(new Response(source, { headers: { "content-type": "application/connect+json" } }), async () => ok).body!.getReader();
     push("a"); expect(new TextDecoder().decode((await read.read()).value)).toBe("a");
@@ -117,14 +118,55 @@ test("J-REVOKE: work given to experts ends too, begun or not, and nothing new st
       const second = await give("two", first.conversationId); expect((await app.state()).assignments[second.assignmentId]!.status).toBe("queued");
       const system = { tenant: LOCAL_OPERATOR.tenant, actor: { id: "system", kind: "system" as const } }, service = app.app.runtime.service, gone = () => accessWithdrawn(service, system, LOCAL_OPERATOR);
       expect(await gone()).toBe(false);
+      const { scheduleId } = await invoke(app, "schedule.save", { requestId: "daily", target: { kind: "expert", id: "builder" }, workspaceId: app.workspaceId, objective: "Say how it stands", recurrence: { kind: "daily", time: "09:00", timezone: "Europe/Berlin" }, misfire: "coalesce" }) as Any;
+      const lifecycle = async () => ((await invoke(app, "schedule.list", {})) as Any).schedules.find((x: Any) => (x.id ?? x.scheduleId) === scheduleId).lifecycle; expect(await lifecycle()).toBe("active");
+      // Somebody else in the same place goes: the operator's work is not theirs, so it goes on.
+      const guest = await ensureIdentity(service, system, { tenant: LOCAL_OPERATOR.tenant, actorId: "guest", label: "A guest" }), visit = await issueSession(service, system, { identityId: guest.id, ttlMs: 60_000, cause: "test" });
+      expect(((await invoke(app, "identity.session.revoke", { sessionId: visit.session.sid })) as Any).ended).toMatchObject({ work: 0, schedules: 0 }); expect((await app.state()).assignments[first.assignmentId]!.status).toBe("running");
       const { sessions } = await invoke(app, "identity.inspect", {}) as Any; let last: Any;
       for (const s of sessions.filter((x: Any) => x.status === "active")) last = await invoke(app, "identity.session.revoke", { sessionId: s.sid });
-      expect(last.ended.work).toBe(2); expect(await gone()).toBe(true);
+      expect(last.ended).toMatchObject({ work: 2, schedules: 1 }); expect(await gone()).toBe(true);
       const now = await app.state(); expect([first, second].map((x) => now.assignments[x.assignmentId]!.status)).toEqual(["cancelled", "cancelled"]);
+      // The record says why, and not that a person cancelled it.
+      const why: unknown[] = []; for await (const e of service.events(system, { runId: now.assignments[first.assignmentId]!.runId! })) if (e.eventType === "run.cancelled") why.push((e.payload as Any).reason);
+      expect(why).toEqual([WITHDRAWN]);
       // Whatever still arrives waits, and goes on once there is access again.
       const late = await give("three"); await Bun.sleep(700); expect((await app.state()).assignments[late.assignmentId]).toMatchObject({ status: "queued", runId: null });
       await invoke(app, "identity.session.issue", { tenant: LOCAL_OPERATOR.tenant, actorId: LOCAL_OPERATOR.actor.id }); expect(await gone()).toBe(false);
+      expect(await lifecycle()).toBe("paused"); // it does not begin again by itself
       go(); await waitForAssignment(app, late.assignmentId, (a) => !!a.handoff);
+    } finally { go(); }
+  });
+}, 60_000);
+
+test("J-REVOKE: a session that has run out does not hide that the last good one was taken back", async () => {
+  await withExpertApp(async () => { throw new Error("nothing is asked of a model"); }, async (app) => {
+    const system = { tenant: LOCAL_OPERATOR.tenant, actor: { id: "system", kind: "system" as const } }, service = app.app.runtime.service, { sessions } = await invoke(app, "identity.inspect", {}) as Any;
+    const { id } = await ensureIdentity(service, system, { tenant: LOCAL_OPERATOR.tenant, actorId: LOCAL_OPERATOR.actor.id, label: "operator browser session" });
+    await issueSession(service, system, { identityId: id, ttlMs: 60_000, cause: "test" });
+    for (const s of sessions.filter((x: Any) => x.status === "active")) await revokeSession(service, system, s.sid, "taken back");
+    expect(await accessWithdrawn(service, system, LOCAL_OPERATOR)).toBe(false);
+    // A minute later the ledger still calls the short one active, but it lets nobody in.
+    expect(await accessWithdrawn(service, system, LOCAL_OPERATOR, Date.now() + 61_000)).toBe(true);
+  });
+}, 60_000);
+
+test("J-REVOKE: work whose access was taken back just before the server died does not go on after a restart", async () => {
+  let go = (): void => undefined, free = false; const gate = new Promise<void>((r) => { go = r; });
+  await withExpertApp(async (r) => { if (!free) await gate; return { message: { role: "assistant", content: "Done." }, toolCalls: [], finishReason: "stop", model: r.model } as Any; }, async (app) => {
+    try {
+      const e = (await app.state()).experts.builder!; await invoke(app, "expert.save", { expertId: "builder", name: e.name, specialization: e.definition.specialization, instructions: e.definition.instructions, tools: ["read"], route: route("m") });
+      const give = async (n: string, conversationId?: string) => (await invoke(app, "expert.converse", { expertId: "builder", workspaceId: app.workspaceId, message: `Work ${n}`, requestId: n, ...(conversationId ? { conversationId } : {}) })) as Any;
+      const first = await give("one"); await waitForAssignment(app, first.assignmentId, (a) => a.runId !== null); const second = await give("two", first.conversationId);
+      // Only the ledger learns of it. What would have stopped the work never runs.
+      const system = { tenant: LOCAL_OPERATOR.tenant, actor: { id: "system", kind: "system" as const } }, { sessions } = await invoke(app, "identity.inspect", {}) as Any;
+      for (const s of sessions.filter((x: Any) => x.status === "active")) await revokeSession(app.app.runtime.service, system, s.sid, "taken back");
+      expect((await app.state()).assignments[second.assignmentId]!.status).toBe("queued");
+      free = true; await app.restart();
+      for (const x of [first, second]) await waitForAssignment(app, x.assignmentId, (a) => a.status === "cancelled");
+      expect(app.providerCalls.filter((c) => JSON.stringify(c.messages).includes("Work two"))).toEqual([]);
+      // The new access is good for new work.
+      const next = await give("three"); await waitForAssignment(app, next.assignmentId, (a) => !!a.handoff);
     } finally { go(); }
   });
 }, 60_000);
@@ -134,9 +176,9 @@ test("J-REVOKE: a terminal that was still opening ends as well, and is not count
   const port = { spawn: () => new Promise((r) => { ready = r; }) }, service = new TerminalService({ ports: { local: port, wsl: port, ssh: port } as Any }), owner = { tenant: "t", actorId: "a" };
   try {
     const opening = service.open({ ...owner, owner, workspaceId: "w", worldId: "local", worldKind: "local", workspaceLabel: "w", argv: ["x"], cwd: "/", env: {}, cols: 80, rows: 24, worldFacts: {} } as Any).then(() => "open", (e: Error) => e.message);
-    await Bun.sleep(5); await service.endAll(owner);
+    await Bun.sleep(5); const all = service.endAll(owner); expect(await Promise.race([all, Bun.sleep(20).then(() => "waits")])).toBe("waits");
     ready({ terminate: async () => { ended++; return { exitCode: null, reason: "terminated" }; }, resize() {}, input() {} });
-    expect(await opening).toContain("access was withdrawn"); expect(ended).toBe(1); expect(service.list(owner)).toEqual([]);
+    expect(await opening).toContain("access was withdrawn"); expect(ended).toBe(1); expect(await all).toBe(1); expect(service.list(owner)).toEqual([]);
   } finally { await service.dispose(); }
 });
 

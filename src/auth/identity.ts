@@ -140,10 +140,10 @@ export const onIdentityWrite = (heard: () => void): (() => void) => { writeListe
 
 /** Whether a person's access was taken back and nobody has given them a new one since. That a session ran out, or was
  *  replaced at a restart, is not that. */
-export async function accessWithdrawn(service: RuntimeService, caller: Caller, person: Caller): Promise<boolean> {
+export async function accessWithdrawn(service: RuntimeService, caller: Caller, person: Caller, now = Date.now()): Promise<boolean> {
   const { state } = await readIdentityState(service, caller), identity = Object.values(state.identities).find((i) => i.tenant === person.tenant && i.actorId === person.actor.id);
   const theirs = Object.values(state.sessions).filter((s) => s.identityId === identity?.id && s.captureFor === undefined);
-  if (theirs.some((s) => s.status === "active")) return false;
+  if (theirs.some((s) => s.status === "active" && Date.parse(s.expiresAt) > now)) return false;
   const back = theirs.filter((s) => s.revokedAt && s.cause !== SUPERSEDED).map((s) => s.revokedAt!).sort().at(-1);
   return back !== undefined && !theirs.some((s) => s.createdAt > back);
 }

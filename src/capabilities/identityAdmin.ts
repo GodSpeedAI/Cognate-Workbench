@@ -16,7 +16,7 @@ export interface IdentityAdminOptions {
   readonly operatorTenant: string;
   readonly operatorActorId: string;
   /** Ends what depended on a session. `nobody` names its owner when no session of theirs is left. */
-  readonly withdrawn?: (session: DurableSession, nobody: Caller | undefined) => Promise<{ readonly connections: number; readonly runs: number; readonly work: number; readonly terminals: number }>;
+  readonly withdrawn?: (session: DurableSession, nobody: Caller | undefined) => Promise<{ readonly connections: number; readonly runs: number; readonly work: number; readonly schedules: number; readonly terminals: number }>;
   readonly semanticRefs: { readonly issue?: SemanticRef; readonly revoke?: SemanticRef; readonly inspect?: SemanticRef };
 }
 

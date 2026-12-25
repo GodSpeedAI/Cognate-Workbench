@@ -18,16 +18,20 @@ export class LiveConnections {
   /** Keeps a connection only as long as `still` says so. Returns how to let go of it. */
   hold(still: Check, end: () => void): () => void {
     const key = {}; this.held.set(key, { still, end });
+    // The access may have been taken back after it was looked at and before this. Nobody would tell it then.
+    void this.look(key);
     return () => { this.held.delete(key); };
   }
   /** Looks at every connection again. One whose access cannot be confirmed ends: not knowing is not a yes. */
   async recheck(): Promise<number> {
-    let ended = 0;
-    await Promise.all([...this.held].map(async ([key, c]) => {
-      if (await c.still().catch(() => false)) return;
-      if (this.held.delete(key)) { ended++; try { c.end(); } catch { /* it had already ended */ } }
-    }));
-    return ended;
+    return (await Promise.all([...this.held.keys()].map((key) => this.look(key)))).filter(Boolean).length;
+  }
+  /** Whether this look ended it. */
+  private async look(key: object): Promise<boolean> {
+    const c = this.held.get(key);
+    if (!c || await c.still().catch(() => false) || !this.held.delete(key)) return false;
+    try { c.end(); } catch { /* it had already ended */ }
+    return true;
   }
   stop(): void { clearInterval(this.timer); this.unlisten(); this.held.clear(); }
 

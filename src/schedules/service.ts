@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { ServiceError, type Caller } from "@godspeedai/cognate-runtime-api";
 import type { Component, HandlerContext, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import { assertTeamInvariant, fingerprint, json, text } from "../experts/state.ts";
@@ -194,6 +194,23 @@ export class SchedulesService {
         await this.updateOccurrence(caller, occurrence.id, "cancelled", assignment?.runId ?? occurrence.runId, null);
       }
     }
+  }
+
+  /** Pauses what a person has set to run by itself, and drops what was due and had not begun. They can turn it on again. Whatever a
+   *  pass in progress still starts has been started once this returns, so stop work after it. */
+  async pauseAll(person: Caller): Promise<number> {
+    return this.runSerialized(async () => {
+      const caller = this.experts.caller(person.tenant), mine = (state: ScheduleState) => Object.values(state.schedules).filter((s) => s.creatorId === person.actor.id && s.lifecycle === "active");
+      if (!mine((await this.read(caller)).state).length) return 0;
+      return this.mutate(caller, "schedule:withdrawn:" + randomUUID(), { person: person.actor.id }, (state) => {
+        const at = new Date(this.now()).toISOString(), paused = mine(state);
+        for (const schedule of paused) {
+          schedule.lifecycle = "paused"; schedule.updatedAt = at;
+          for (const o of Object.values(state.occurrences)) if (o.scheduleId === schedule.id && (o.status === "reserved" || (o.status === "failed" && o.failureKind === "dispatch"))) { o.status = "cancelled"; o.updatedAt = at; }
+        }
+        return paused.length;
+      });
+    });
   }
 
   async command(capability: string, raw: unknown, caller: Caller): Promise<unknown> {

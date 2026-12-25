@@ -84,6 +84,8 @@ interface TerminalSession {
   /** True while a deliberate termination is in flight, so the process-exit callback does not double-record. */
   /** Access was withdrawn while its process was being started. */
   unwanted?: boolean;
+  /** Settles when opening it has come to an end, either way. */
+  opened?: Promise<void>;
   operatorTerminating: boolean;
   readonly sockets: Set<AttachedSocket>;
   /** Bounded scrollback for reattach, newest last. Raw bytes — never persisted. */
@@ -202,6 +204,7 @@ export class TerminalService {
     };
     // Reserve before spawn so a fast exit callback can never race a missing entry.
     this.sessions.set(id, session);
+    let settled = (): void => undefined; session.opened = new Promise<void>((done) => { settled = done; });
     try {
       session.handle = await port.spawn(
         {
@@ -218,14 +221,16 @@ export class TerminalService {
         },
       );
     } catch (error) {
-      this.sessions.delete(id);
+      this.sessions.delete(id); settled();
       throw error;
     }
     if (session.unwanted) {
       this.sessions.delete(id);
-      await session.handle.terminate();
+      session.operatorTerminating = true; // it was never on record as open, so its end is not either
+      try { await session.handle.terminate(); } finally { settled(); }
       throw new TerminalAccessError("terminal: access was withdrawn while it was opening");
     }
+    settled();
     return { sessionId: id, view: this.view(session) };
   }
 
@@ -406,7 +411,12 @@ export class TerminalService {
     const mine = [...this.sessions.values()].filter((s) => s.status === "running" && s.owner.tenant === owner.tenant && s.owner.actorId === owner.actorId);
     const ended = await Promise.allSettled(mine.map(async (s) => {
       // Its process is not there yet, so opening it has to end it.
-      if (!s.handle) { s.unwanted = true; return; }
+      if (!s.handle) {
+        s.unwanted = true;
+        // Opening one on another computer can take long. It still ends when it is there, but is not counted as ended yet.
+        await Promise.race([s.opened, new Promise((_, no) => setTimeout(() => no(new Error("it is still opening")), 5_000))]);
+        return;
+      }
       await this.terminate(s.id, owner, true);
     }));
     return ended.filter((r) => r.status === "fulfilled").length;

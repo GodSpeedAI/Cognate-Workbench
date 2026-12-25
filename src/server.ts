@@ -1565,11 +1565,14 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   /** Access was taken back. What it had opened ends. When nobody is left behind it, so does the work it had started. */
   const withdrawn = async (_session: unknown, nobody: Caller | undefined) => {
     const connections = await live.recheck();
-    if (!nobody) return { connections, runs: 0, work: 0, terminals: 0 };
+    if (!nobody) return { connections, runs: 0, work: 0, schedules: 0, terminals: 0 };
     const service = getService(), open = (await service.listRuns({ actor: SYSTEM_CALLER.actor, tenant: nobody.tenant }, {})).filter((r) => r.startedBy === nobody.actor.id && !["completed", "failed", "cancelled"].includes(r.status));
     const stopped = await Promise.allSettled(open.map((r) => service.cancelRun({ actor: SYSTEM_CALLER.actor, tenant: nobody.tenant }, { runId: r.runId, reason: WITHDRAWN, idempotencyKey: `withdrawn:${r.runId}` })));
-    const given = await experts.stopAll(nobody);
-    return { connections, runs: stopped.filter((x) => x.status === "fulfilled").length, work: given, terminals: await terminalService.endAll({ tenant: nobody.tenant, actorId: nobody.actor.id }) };
+    // Only the operator gives work to experts and sets schedules, so only their going ends it. Schedules first: a pass that is
+    // under way then finishes, and what it still started is stopped with the rest.
+    const theirs = nobody.tenant === LOCAL_OPERATOR.tenant && nobody.actor.id === LOCAL_OPERATOR.actor.id;
+    const paused = theirs ? await schedules.pauseAll(nobody) : 0, given = theirs ? await experts.stopAll(nobody) : 0;
+    return { connections, runs: stopped.filter((x) => x.status === "fulfilled").length, work: given, schedules: paused, terminals: await terminalService.endAll({ tenant: nobody.tenant, actorId: nobody.actor.id }) };
   };
   const browserService = new BrowserService({ provider: agentBrowserProvider() });
   // J-PREVIEW-register: governed dev-server previews, reachable across worlds (SSH by forward).
@@ -2046,6 +2049,9 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   // revoke it live. The cleartext token exists in memory and the generated entry only.
   const operatorIdentity = await ensureIdentity(governedService, SYSTEM_CALLER, { tenant: LOCAL_OPERATOR.tenant, actorId: LOCAL_OPERATOR.actor.id, label: "operator browser session" });
   await ageExpiredSessions(governedService, SYSTEM_CALLER);
+  // The process may have ended between taking access back and stopping what depended on it. That is made good below, before
+  // anything goes on: the access this start gives is new, and does not bring back what the old one had begun.
+  const unfinishedWithdrawal = await accessWithdrawn(governedService, SYSTEM_CALLER, LOCAL_OPERATOR);
   await supersedeBootSessions(governedService, SYSTEM_CALLER, operatorIdentity.id);
   const operatorSession = await issueSession(governedService, SYSTEM_CALLER, { identityId: operatorIdentity.id, ttlMs: OPERATOR_SESSION_TTL_MS, cause: BOOT_SESSION_CAUSE });
   // T8 (J-RW-AGGREGATE-CONTAINMENT): reap any aggregate slots whose holder died mid-execution so
@@ -2226,6 +2232,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   await experts.seed(LOCAL_OPERATOR.tenant);
   experts.standing = async (tenant) => !(await accessWithdrawn(getService(), SYSTEM_CALLER, { ...LOCAL_OPERATOR, tenant }));
   schedules=new SchedulesService(experts);
+  if (unfinishedWithdrawal) await withdrawn(undefined, LOCAL_OPERATOR);
   scheduleEvaluator=new ScheduleEvaluator(schedules,experts);
   await scheduleEvaluator.reconcile(LOCAL_OPERATOR.tenant);
   const expertBridge = new ExpertCompletionBridge(experts,LOCAL_OPERATOR.tenant);

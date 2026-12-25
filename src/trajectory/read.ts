@@ -78,7 +78,7 @@ async function readRun(b: Builder, service: RuntimeService, caller: Caller, work
     id, kind: "run", title: work.title ?? "Work", state, actor, inside: work.inside, record: { runId: run.runId },
     ...(first ? { start: ms(first.recordedAt) } : {}), ...(ended ? { end: ms(ended.recordedAt) } : {}),
     ...(run.error ? { note: line(plain(run.error)) } : {}),
-    facts: [["Agent", run.agent], ["Correlation", run.correlationId], ["Started by", run.startedBy], ...(ended?.eventType === "run.cancelled" && JSON.stringify([ended.payload, run.error ?? ""]).includes(WITHDRAWN) ? [["Access", "Withdrawn"] as const] : [])],
+    facts: [["Agent", run.agent], ["Correlation", run.correlationId], ["Started by", run.startedBy], ...(ended?.eventType === "run.cancelled" && (ended.payload as { reason?: unknown } | null)?.reason === WITHDRAWN && (ended.metadata as { cancelledBy?: unknown } | null)?.cancelledBy !== run.startedBy ? [["Access", "Withdrawn"] as const] : [])],
   });
   b.link(work.inside, "performed", id, "observed", { eventId: first?.eventId, at: ms(first?.recordedAt) });
   // A message has no event of its own: it is as old as the run it started.
@@ -181,8 +181,10 @@ async function readRun(b: Builder, service: RuntimeService, caller: Caller, work
       }
     }
   }
-  // Nothing goes on in a run that has ended. What had not come to an end by then was stopped with it, and so was a question.
-  if (ended) for (const x of [...b.things.values()]) if (x.record?.runId === run.runId && x.id !== id && (x.state === "running" || (x.kind === "decision" && x.state === "waiting"))) b.thing({ ...x, state: "stopped" });
+  // Nothing goes on in a run that has ended. A question that waited was stopped with it, and so was the step it was about. How
+  // any other step ended that has no end on record is not known.
+  const waited = new Set([...b.things.values()].flatMap((x) => (x.kind === "decision" && x.state === "waiting" && x.record?.runId === run.runId ? [steps.get(x.facts?.find(([k]) => k === "Call")?.[1] ?? "") ?? ""] : [])));
+  if (ended) for (const x of [...b.things.values()]) if (x.record?.runId === run.runId && x.id !== id && (x.state === "running" || (x.kind === "decision" && x.state === "waiting"))) b.thing({ ...x, state: x.kind === "tool" && !waited.has(x.id) ? "unknown" : "stopped" });
   // The rules may have been asked before the step itself was written down, so they are tied to it once all steps are known.
   for (const put of rules) put();
 }
