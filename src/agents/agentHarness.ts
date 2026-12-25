@@ -150,9 +150,11 @@ export const createAgentHarness = (deps: AgentHarnessDeps = {}): AgentDefinition
     /** The rules in force, asked about one step of the outside agent. Steps of a kind the rules do not know are not held up. */
     const ruled = (when: RuledWhen, id: string, category: ToolCategory | undefined, args: Record<string, unknown>, approved?: boolean) =>
       category && RULED.has(category) ? rule(ctx, when, { call: { id, name: category }, args, workspaceId, sessionId, ...(sandboxed ? { contained: true } : {}), ...(approved === undefined ? {} : { approved }) }) : undefined;
-    let against: string | undefined;
+    let against: string | undefined, went = false;
     /** Steps the agent began without asking so far. One that is only new may still ask a moment later. */
     const quiet = new Map<string, "new" | "older" | "did" | "tried">();
+    /** Steps that were answered with no. The same step done all the same is as much against the rules as not asking. */
+    const denied = new Map<string, string>();
     /** They are judged the moment that is clear, and never shown as if a rule had let them through. Not asking where a person
      *  has to say yes is as much against a rule as doing what is refused. An edit in a sandbox changed only the agent's own
      *  copy, and the change set is judged later. */
@@ -185,6 +187,8 @@ export const createAgentHarness = (deps: AgentHarnessDeps = {}): AgentDefinition
           case "tool.completed": {
             const info = started.get(ev.id);
             if (quiet.has(ev.id)) quiet.set(ev.id, "did");
+            if (denied.has(ev.id)) { against ??= denied.get(ev.id); went = true; }
+            refused.delete(ev.id); denied.delete(ev.id);
             // An answer counts for one step. The same name used again is a new step.
             asked.delete(ev.id);
             await ctx.emit("tool.call.completed", { sessionId, toolCallId: ev.id, tool: info?.category ?? ev.name, // An edit inside the sandbox changed only the copy: no diff, so it is not counted among the files
@@ -194,9 +198,10 @@ export const createAgentHarness = (deps: AgentHarnessDeps = {}): AgentDefinition
           }
           case "tool.failed": {
             const info = started.get(ev.id);
-            if (quiet.has(ev.id)) quiet.set(ev.id, "tried");
+            // A command can have changed something before it failed. An edit that failed changed nothing.
+            if (quiet.has(ev.id)) quiet.set(ev.id, info?.category === "edit" ? "tried" : "did");
             // The agent only knows that it heard no. Why is already on record.
-            asked.delete(ev.id);
+            asked.delete(ev.id); denied.delete(ev.id);
             if (refused.delete(ev.id)) break;
             await ctx.emit("tool.call.failed", { sessionId, toolCallId: ev.id, tool: info?.category ?? ev.name, error: ev.error } as unknown as Json);
             break;
@@ -231,7 +236,7 @@ export const createAgentHarness = (deps: AgentHarnessDeps = {}): AgentDefinition
       if (against !== undefined) {
         await call({ op: "stop", sessionId, workspaceId });
         for (const a of approvals) await ctx.emit("tool.call.failed", { sessionId, toolCallId: a.toolCallId, tool: a.category ?? a.tool, error: "Not run: the agent was stopped." } as unknown as Json);
-        return fail("RULE_BROKEN", `${binding.label ?? "The agent"} did something against a rule here, without asking first, so it was stopped. ${against} ${sandboxed ? "It worked on a copy, so your files are unchanged." : "What it had already done is still in your files."}`);
+        return fail("RULE_BROKEN", `${binding.label ?? "The agent"} did something against a rule here, ${went ? "although the answer was no" : "without asking first"}, so it was stopped. ${against} ${sandboxed ? "It worked on a copy, so your files are unchanged." : "What it had already done is still in your files."}`);
       }
       if (result.stop === "permission") {
         const responses: { requestId: string; approved: boolean }[] = [];
@@ -243,11 +248,11 @@ export const createAgentHarness = (deps: AgentHarnessDeps = {}): AgentDefinition
           // What it asks for is what will run. What it announced before may have been less.
           const args = { ...started.get(a.toolCallId)!.args, ...Object.fromEntries(Object.entries(nativeArgs(a.category, a.args, a.tool)).filter(([, v]) => v !== undefined && v !== "")) };
           started.set(a.toolCallId, { category: a.category ?? started.get(a.toolCallId)!.category, args, name: a.tool });
-          const before = await ruled("asked", a.toolCallId, a.category, args);
+          const category = started.get(a.toolCallId)!.category, before = await ruled("asked", a.toolCallId, category, args);
           if (before?.outcome === "refuse") {
             // Nobody is asked about what the rules refuse. The agent hears no, and can go on another way.
             await ctx.emit("tool.call.failed", { sessionId, toolCallId: a.toolCallId, tool: a.category ?? a.tool, error: `Refused by a rule in force: ${before.words}` } as unknown as Json);
-            refused.add(a.toolCallId);
+            refused.add(a.toolCallId); denied.set(a.toolCallId, before.words);
             notices += `A rule in force refused a step of ${binding.label ?? "the agent"}: ${before.words}\n\n`;
             text += `A rule in force refused a step: ${before.words}\n\n`;
             responses.push({ requestId: a.requestId, approved: false });
@@ -261,7 +266,9 @@ export const createAgentHarness = (deps: AgentHarnessDeps = {}): AgentDefinition
           })) as unknown as { readonly approved: boolean };
           await ctx.emit("tool.approval.decided", { sessionId, toolCallId: a.toolCallId, approved: decision.approved } as unknown as Json);
           // A yes from a person answers a rule that asks for one. It does not answer a rule that refuses.
-          const after = before?.outcome === "ask" && decision.approved ? await ruled("answered", a.toolCallId, a.category, args, true) : undefined;
+          // They are asked in any case: rules may have changed while the question waited.
+          const after = decision.approved ? await ruled("answered", a.toolCallId, category, args, true) : undefined;
+          if (!decision.approved || after?.outcome === "refuse") denied.set(a.toolCallId, after?.words ?? "You had said no to it.");
           responses.push({ requestId: a.requestId, approved: decision.approved && after?.outcome !== "refuse" });
         }
         result = await call({ op: "respond", sessionId, workspaceId, responses });

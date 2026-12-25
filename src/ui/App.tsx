@@ -5688,6 +5688,7 @@ function AppShell() {
     },
     [pluginsPanelOpen, closePluginsPanel, inSession, activeSessionId],
   );
+  const tabNow = useRef(sessionTab); tabNow.current = expertsPanelOpen || workbenchOpen || pluginsPanelOpen ? "chat" : sessionTab;
   /** Opens the trajectory of anything that has one, from wherever it is shown. */
   const observe = useCallback((id: string) => { setView("trajectory"); setObserved(id); }, [setView]);
   /** Opens what a rule or a checker said: `decision:<id>` or `check:<id>`. */
@@ -6618,6 +6619,8 @@ function AppShell() {
               // A task lives in one workspace, so that one is opened with it.
               const at = observedTasks?.find((r) => r.key === `task/${taskId}` || r.key.endsWith(`/task/${taskId}`))?.value as { readonly workspaceId?: string } | undefined, ws = workspaces.find((w) => w.id === at?.workspaceId);
               if (ws && ws.id !== currentWorkspaceId) await chooseWorkspace(client, { path: ws.root, worldId: ws.executionWorldId ?? "local" }, { known: ws });
+              // Whoever went somewhere else meanwhile stays there.
+              if (tabNow.current !== "trajectory") return;
               setOpenedTask({ id: taskId }); setView("workbench");
             })().catch((e) => toast.show(errorText(e)))}
             fork={(sessionId, beforeRunId, words) => { const at = sessions.find((s) => s.id === sessionId)?.workspaceId; if (at) { setView("conversation"); void forkSession({ sessionId, beforeRunId }, at, words); } }}

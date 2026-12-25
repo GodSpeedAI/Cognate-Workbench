@@ -39,7 +39,15 @@ export async function settlePatch(ctx: RunContext, turn: { readonly sessionId: s
   if (ruled.outcome === "ask") {
     const about = { toolCallId: rows[0]!.id, tool: "edit", permission: "workspace-write", justification: `${ruled.words} ${patch.files.length === 1 ? "One file" : `${patch.files.length} files`} would change.` };
     await ctx.emit("tool.approval.requested", { sessionId, ...about, args } as unknown as Json);
-    const answer = (await ctx.waitFor(`approve:patch:${patch.patchId}`, { type: "tool-approval", condition: { kind: "human_approval" }, payload: { ...about, args } as unknown as Json })) as unknown as { readonly approved: boolean };
+    let answer: { readonly approved: boolean };
+    try {
+      answer = (await ctx.waitFor(`approve:patch:${patch.patchId}`, { type: "tool-approval", condition: { kind: "human_approval" }, payload: { ...about, args } as unknown as Json })) as unknown as { readonly approved: boolean };
+    } catch (error) {
+      // A question that was taken back or ran out was not answered with yes.
+      if (!(error instanceof ContinuationClosedError)) throw error;
+      await refuse("Nobody said yes to it.");
+      return `\n\nThese changes were not applied, because nobody said yes to them. Your files are unchanged.${leftOut}`;
+    }
     await ctx.emit("tool.approval.decided", { sessionId, toolCallId: about.toolCallId, approved: answer.approved } as unknown as Json);
     const after = answer.approved ? await rule(ctx, "answered", { ...step, approved: true }) : undefined;
     if (!answer.approved || after?.outcome === "refuse") {

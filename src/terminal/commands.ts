@@ -1,6 +1,7 @@
 // What a person's terminal tells about the commands typed in it. The shell itself says when a command starts and how it
 // ended, through marks in its output that a terminal does not show. Nothing is guessed from keystrokes or from what is on
 // the screen, and what a command prints is never read. A shell that cannot do this is shown as not recorded.
+import { masked } from "../workbench/secrets.ts";
 import { randomUUID } from "node:crypto";
 import { chmod, mkdir, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
@@ -129,23 +130,9 @@ function tail(s: string): string {
   return "";
 }
 
-const OUT = "[hidden]";
-const NAME = "[\\w-]*(?:token|secret|passw(?:or)?d|passphrase|api[_-]?key|access[_-]?key|private[_-]?key|credential|auth)[\\w-]*";
-const VALUE = `(?:\\\\"[^"\\\\]*\\\\"|"(?:[^"\\\\]|\\\\.)*"|'[^']*'|[^\\s;&|]+)`;
-const SECRETS: readonly (readonly [RegExp, string])[] = [
-  [/\b(authorization|proxy-authorization|x-api-key|cookie)(\s*[:=]\s*)(?:'[^'\n]*'|"[^"\n]*"|["']?[^"'\n]+)/gi, `$1$2${OUT}`],
-  [/\b(bearer|basic)\s+[\w.~+/=-]{6,}/gi, `$1 ${OUT}`],
-  [new RegExp(`(--?${NAME})(=|\\s+)(?!-)${VALUE}`, "gi"), `$1$2${OUT}`],
-  [new RegExp(`(\\b${NAME}(?:\\\\?["'])?)(\\s*=|\\s*:\\s*)${VALUE}`, "gi"), `$1$2${OUT}`],
-  [/(\s(?:-u|--user|--userpwd)[\s=]*(["'])[^:"']+:)[^"']*\2/g, `$1${OUT}$2`],
-  [/(\s(?:-u|--user|--userpwd)[\s=]*[^\s:"']+:)\S+/g, `$1${OUT}`],
-  [/((?:^|[\s;&|])(?:mysql|mysqldump|mariadb)\b[^;&|]*?\s-p)\S+/g, `$1${OUT}`],
-  [/\b(?:gh[pousr]_\w{16,}|github_pat_\w{16,}|glpat-[\w-]{12,}|sk-[\w-]{12,}|xox[abprs]-[\w-]{8,}|npm_\w{16,}|AKIA[0-9A-Z]{12,}|AIza[\w-]{20,}|eyJ[\w-]+\.[\w-]+\.[\w-]*)/g, OUT],
-  [/([a-z][a-z0-9+.-]*:\/\/)[^\s/@:]*:[^\s/@]*@/gi, "$1"],
-];
 /** The command as it may be kept: its first line, without what looks like a secret. Following lines often hold file contents, so they are only counted. */
 export function keepable(command: string): string {
-  const lines = command.trim().split("\n"), first = SECRETS.reduce((s, [what, put]) => s.replace(what, put), lines[0]!);
+  const lines = command.trim().split("\n"), first = masked(lines[0]!);
   return `${first.length > 1_000 ? `${first.slice(0, 1_000)}…` : first}${lines.length > 1 ? ` … and ${lines.length - 1} more ${lines.length === 2 ? "line" : "lines"}` : ""}`;
 }
 

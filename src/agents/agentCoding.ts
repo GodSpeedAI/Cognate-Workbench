@@ -985,6 +985,17 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
           messages.push({ role: "tool", content: refused, toolCallId: call.id });
           continue;
         }
+        // What an expert may use is looked up at every step. A tool taken away while it works is gone for it from then on,
+        // also one that only reads.
+        if (expertExecution && expertExecution.tools.includes(call.name as never)) {
+          const { tools } = (await ctx.invoke("expert.context", { assignmentId: expertExecution.assignmentId, only: "tools" } as unknown as Json)) as unknown as { readonly tools: readonly string[] };
+          if (!tools.includes(call.name)) {
+            const gone = `Error: “${call.name}” was taken away from you while you were working. Go on without it, or say in your result what is left undone.`;
+            await ctx.emit("tool.call.failed", { sessionId, toolCallId: call.id, tool: call.name, error: gone });
+            messages.push({ role: "tool", content: gone, toolCallId: call.id });
+            continue;
+          }
+        }
         // Authority plane (V-003): protected evidence is enforced structurally here, before the tool
         // can run, not left to prompt prose. `authority.check` is a recorded invocation.
         // Capability-bundles tranche P (§1.6.i/§2.3 row 1): the plane now covers run_code too, and
@@ -1061,7 +1072,8 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
           })) as unknown as { readonly approved: boolean };
           await ctx.emit("tool.approval.decided", { sessionId, toolCallId: call.id, approved: approval.approved });
           // The person's answer is a fact too. The rules are asked again with it, and a rule that still refuses stands.
-          const after = ruled?.outcome === "ask" ? await rule(ctx, "answered", { call, args, workspaceId, worldId: workspace.executionWorldId, root: effectiveRoot, sessionId, destructive, assignmentId: expertExecution?.assignmentId, approved: approval.approved }) : undefined;
+          // They are asked also when they had nothing against it before: rules may have changed while the question waited.
+          const after = RULED.has(call.name) && approval.approved ? await rule(ctx, "answered", { call, args, workspaceId, worldId: workspace.executionWorldId, root: effectiveRoot, sessionId, destructive, assignmentId: expertExecution?.assignmentId, approved: approval.approved }) : undefined;
           const no = approval.approved ? after?.outcome === "refuse" ? `Error: blocked by a rule (${after.rule}): ${after.words}` : undefined : approvalDeniedToolResult(permission);
           if (no) await ctx.emit("tool.call.failed", { sessionId, toolCallId: call.id, tool: call.name, error: no });
           return no;

@@ -99,14 +99,20 @@ export function terminalComponent(options: TerminalCapabilityOptions): Component
     });
   };
 
-  // Commands are written down one after another and together when several wait, so a fast typist does not pile up runs.
-  const waiting: { readonly type: string; readonly payload: Json }[] = [], roots = new Map<string, string>();
-  let writing: Promise<void> | undefined;
-  const flush = async (): Promise<void> => {
+  // Commands are judged and written down in the order they were typed, and together when several wait, so a fast typist does
+  // not pile up runs.
+  type Recorded = { readonly type: string; readonly payload: Json };
+  const waiting: (() => Promise<readonly Recorded[]>)[] = [], roots = new Map<string, string>();
+  let writing = false;
+  const write = async (): Promise<void> => {
+    if (writing) return;
+    writing = true;
     while (waiting.length) {
       const batch = waiting.splice(0, 40);
-      try { await recordAndWait(batch, "terminal/commands"); } catch (error) { console.error(`terminal: ${batch.length} recorded commands were lost: ${(error as Error).message}`); }
+      try { await recordAndWait((await Promise.all(batch.map((make) => make()))).flat(), "terminal/commands"); } catch (error) { console.error(`terminal: ${batch.length} recorded commands were lost: ${(error as Error).message}`); }
     }
+    // Nothing can be added between the last look and this line, so no command is left without a writer.
+    writing = false;
   };
   options.service.onCommand = (view, owner, c) => {
     const id = `${view.sessionId}:${c.seq}`, agent = c.text ? agentIn(c.text) : undefined;
@@ -114,14 +120,13 @@ export function terminalComponent(options: TerminalCapabilityOptions): Component
       id, terminalId: view.sessionId, seq: c.seq, by: owner.actorId, cwd: whereIn(roots.get(view.sessionId) ?? view.cwd, c.cwd), at: new Date(c.at).toISOString(), ms: c.end - c.at,
       ...(view.workspaceId ? { workspaceId: view.workspaceId } : {}), ...(c.text === undefined ? {} : { text: keepable(c.text) }), ...(c.exitCode === undefined ? {} : { exitCode: c.exitCode }), ...(view.serves ? { serves: view.serves } : {}), ...(agent ? { agent } : {}),
     };
-    void (async () => {
+    waiting.push(async () => {
       // A person's own authority is not held up here. What the rules say about it is put on record beside it.
       const verdict = c.text === undefined || !options.judge ? null : await options.judge({ tool: "terminal", args: { command: c.text }, workspaceId: view.workspaceId, worldId: view.worldId }, { actor: { id: owner.actorId, kind: "user" }, tenant: owner.tenant } satisfies Caller).then((r) => r.verdict, () => null);
       const rules = verdict ? { rules: { noted: verdict.findings.length > 0, words: verdict.words, decisionId: `${id}:rules:typed` } } : {};
-      waiting.push({ type: "workbench.terminal.command", payload: { command: { ...command, ...rules } } as unknown as Json });
-      if (verdict) waiting.push({ type: "authority.decision.recorded", payload: { decisionId: `${id}:rules:typed`, point: "assurance", actorId: owner.actorId, actorKind: "user", capability: "terminal.command", outcome: verdict.findings.length ? "noted" : "allowed", reasonCode: verdict.findings[0]?.rule ?? "no-rule-against", reason: verdict.findings.length ? `Noted: ${verdict.findings[0]!.words}` : verdict.words, assurance: { verdict, terminalId: view.sessionId, commandId: id } } as unknown as Json });
-      writing ??= flush().finally(() => { writing = undefined; });
-    })();
+      return [{ type: "workbench.terminal.command", payload: { command: { ...command, ...rules } } as unknown as Json }, ...(verdict ? [{ type: "authority.decision.recorded", payload: { decisionId: `${id}:rules:typed`, point: "assurance", actorId: owner.actorId, actorKind: "user", capability: "terminal.command", outcome: verdict.findings.length ? "noted" : "allowed", reasonCode: verdict.findings[0]?.rule ?? "no-rule-against", reason: verdict.findings.length ? `Noted: ${verdict.findings[0]!.words}` : verdict.words, assurance: { verdict, terminalId: view.sessionId, commandId: id } } as unknown as Json }] : [])];
+    });
+    void write();
   };
 
   return {
@@ -224,10 +229,10 @@ export function terminalComponent(options: TerminalCapabilityOptions): Component
         const s = input.serves, serves = s === undefined || s === null ? s : ["assignment", "session", "task"].includes(String(s.kind)) && typeof s.id === "string" && s.id ? { kind: s.kind as Serves["kind"], id: s.id } : undefined;
         if (s && !serves) throw new Error("terminal.note: name an objective, a conversation or a task");
         const was = options.service.list(owner).find((v) => v.sessionId === input.sessionId), change = { ...(typeof input.recording === "boolean" ? { recording: input.recording } : {}), ...(serves === undefined ? {} : { serves }) };
-        const view = options.service.note(input.sessionId, owner, change);
-        // A pause is on record too, so that a quiet stretch is not taken for one in which nothing was done.
-        if (was && was.recording !== view.recording) await recordAndWait([{ type: "workbench.terminal.recording", payload: { sessionId: input.sessionId, recording: view.recording, by: ctx.actor.id } }], `terminal/${input.sessionId}`);
-        return view;
+        // A pause is on record too, so that a quiet stretch is not taken for one in which nothing was done. It is written down
+        // first: when that fails nothing has changed, and it can be asked for again.
+        if (was && change.recording !== undefined && was.recording !== change.recording) await recordAndWait([{ type: "workbench.terminal.recording", payload: { sessionId: input.sessionId, recording: change.recording, by: ctx.actor.id } }], `terminal/${input.sessionId}`);
+        return options.service.note(input.sessionId, owner, change);
       });
       fiber.provide({ id: "terminal.state", version: "1.0.0", semanticRef: ref("terminal.state") }, async (_raw, ctx) => ({ terminals: options.service.list({ tenant: ctx.tenant, actorId: ctx.actor.id }) }));
 

@@ -23,7 +23,7 @@ export function TryIt({ o, state, ask }: { readonly o: Overview; readonly state:
   const [stale, setStale] = useState(false);
   const [action, resource] = STEPS[step]!, asked = Object.entries(FACTS).filter(([, f]) => f.for.includes(action));
   const said = useMemo(() => ({ action, resource, place: place ? { [place.split(":")[0]!]: place.slice(place.indexOf(":") + 1) } : {}, facts: Object.fromEntries(Object.entries(FACTS).filter(([, f]) => f.for.includes(action)).flatMap(([k]) => (facts[k] === undefined ? [] : [[k, facts[k]]]))), ...(pack ? { packId: pack.split("@")[0], version: pack.split("@")[1] } : {}) }), [action, resource, place, facts, pack]);
-  useEffect(() => { let on = true; setStale(true); const timer = setTimeout(() => ask<{ verdict: Verdict }>("assurance.try", said).then((r) => { if (on) { setV(r.verdict); setProblem(""); setStale(false); } }, (e: Error) => { if (on) { setV(undefined); setProblem(e.message); } }), 80); return () => { on = false; clearTimeout(timer); }; }, [ask, said, o]);
+  useEffect(() => { let on = true; setStale(true); const timer = setTimeout(() => ask<{ verdict: Verdict }>("assurance.try", said).then((r) => { if (on) { setV(r.verdict); setProblem(""); setStale(false); } }, (e: Error) => { if (on) { setV(undefined); setProblem(e.message); setStale(false); } }), 80); return () => { on = false; clearTimeout(timer); }; }, [ask, said, o]);
   return (
     <div className="as-try">
       <form onSubmit={(e) => e.preventDefault()}>

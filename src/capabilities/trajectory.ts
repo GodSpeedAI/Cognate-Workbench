@@ -36,7 +36,7 @@ export function trajectoryComponent(options: { readonly gauntlet?: GauntletSourc
     }
     throw new Error("It is not known yet whether this was recorded. Reload before you try again.");
   };
-  let last: { readonly at: string; readonly answer: Promise<unknown> } | undefined;
+  let last: { readonly at: string; readonly answer: Promise<unknown>; readonly made: number } | undefined;
   return {
     id: "workbench:trajectory",
     provides: contracts,
@@ -64,13 +64,14 @@ export function trajectoryComponent(options: { readonly gauntlet?: GauntletSourc
       // Every chain is worked out anew when the records have moved, and only then.
       provide("trajectory.chains", async (_input, caller) => {
         const names = ["workbench", "experts", "sessions", "session-trace"], at = JSON.stringify([caller.tenant, ...(await Promise.all(names.map(async (name) => (await service().readProjection(caller, { name })).checkpoint)))]);
-        if (last?.at === at) return last.answer;
+        // Files of the Gauntlet change without a word here, so an answer that may rest on them does not last.
+        if (last?.at === at && (!options.gauntlet || Date.now() - last.made < 5_000)) return last.answer;
         const work = (async () => {
           const listed = (await listTrajectories(service(), caller, options.gauntlet)).filter((x) => x.kind !== "verification"), all = await kept(caller), chains: Chain[] = [];
           for (const x of listed.slice(0, CHAINS)) try { chains.push(await followed(await readTrajectory(service(), caller, x.id, options.gauntlet), all)); } catch { /* one that cannot be read is counted below */ }
           return { chains, more: Math.max(0, listed.length - CHAINS), unread: Math.min(listed.length, CHAINS) - chains.length, asOf: new Date().toISOString() };
         })();
-        last = { at, answer: work };
+        last = { at, answer: work, made: Date.now() };
         work.catch(() => { if (last?.answer === work) last = undefined; });
         return work;
       });

@@ -32,6 +32,8 @@ export interface Chain {
 /** What was kept from this work, with the fingerprint of the evidence it was kept on. */
 export interface KeptFrom { readonly id: string; readonly title: string; readonly chain?: string }
 
+/** Gaps that hide nothing that was done: token counts, a connection that was tried again, who signed, and what a finding rests on. */
+const HARMLESS = /:(?:usage|retried|who|evidence)$/;
 /** Kinds of step the rules are asked about, whoever takes it. */
 const ACTS: ReadonlySet<string> = new Set(["edit", "bash", "run_code", "team_delegate", "terminal"]);
 export const factOf = (x: Thing, name: string): string => x.facts?.find(([k]) => k === name)?.[1] ?? "";
@@ -44,6 +46,9 @@ const print = (x: Thing): readonly unknown[] => [x.id, x.kind, x.title, x.state 
 export function chainOf(t: Trajectory, kept: readonly KeptFrom[] = [], at = new Date().toISOString()): Chain {
   const live = shownLinks(t), things = new Map(t.things.map((x) => [x.id, x])), going = running(t.state);
   const steps = t.things.filter((x) => x.kind === "tool" || x.kind === "check"), acts = steps.filter((x) => ACTS.has(factOf(x, "Tool")));
+
+  // Only the acceptance of this very work closes it. Work inside it may have been accepted on its own.
+  const settled = things.get(`settlement:${t.id.slice(t.id.indexOf(":") + 1)}`);
 
   const goal = ((): Omit<ChainLink, "digest"> => {
     const missing = [...(t.terms.objective.trim() ? [] : ["It is not recorded what was wanted."]), ...(t.terms.acceptance.length ? [] : ["Nobody said how to tell that it is done."])];
@@ -65,15 +70,15 @@ export function chainOf(t: Trajectory, kept: readonly KeptFrom[] = [], at = new 
     if (waits.length) return { part: "rules", state: "open", words: `${several(waits.length, "step")} needed a person's yes, and none is on record.`, missing: some(waits.map((x) => x.title)), from };
     // Nobody holds a person up. What a rule had against a typed command stays open until a person has accepted the work.
     const typed = acts.filter((x) => factOf(x, "Tool") === "terminal" && said.get(x.id)?.some((d) => factOf(d, "Outcome") === "noted"));
-    if (typed.length && t.things.find((x) => x.kind === "settlement")?.state !== "done") return { part: "rules", state: "open", words: `A rule had something against ${several(typed.length, "typed command")}. Nobody has looked at it yet.`, missing: some(typed.map((x) => x.title)), from };
+    if (typed.length && settled?.state !== "done") return { part: "rules", state: "open", words: `A rule had something against ${several(typed.length, "typed command")}. Nobody has looked at it yet.`, missing: some(typed.map((x) => x.title)), from };
     if (unjudged.length) return { part: "rules", state: "open", words: `${several(unjudged.length, "step was", "steps were")} not put to the rules.`, missing: some(unjudged.map((x) => x.title)), from };
     return { part: "rules", state: "holds", words: acts.length === 1 && held === 1 ? "The one step was put to the rules and refused." : `${several(acts.length, "step was", "steps were")} put to the rules${held ? `, and ${held === 1 ? "one was" : `${held} were`} refused` : ""}.`, missing: [], from };
   })();
 
   const runs = t.things.filter((x) => x.kind === "run"), blind = steps.filter((x) => factOf(x, "Not seen"));
   const work = ((): Omit<ChainLink, "digest"> => {
-    // A gap about a missing end or start means that something happened which nobody can follow. Missing token counts do not.
-    const holes = t.gaps.filter((g) => /:(?:end|start|empty|erased|unread)$/.test(g.id) || g.id.startsWith("link:")), missing = [...holes.map((g) => g.words), ...blind.map((x) => `${x.title}: ${factOf(x, "Not seen")}`)], from = [...runs, ...acts].map((x) => x.id);
+    // Whatever is missing counts, unless it is known to say nothing about what was done.
+    const holes = t.gaps.filter((g) => !HARMLESS.test(g.id) && !g.about?.startsWith("requirement:")), missing = [...holes.map((g) => g.words), ...blind.map((x) => `${x.title}: ${factOf(x, "Not seen")}`), ...steps.filter((x) => x.state === "unknown").map((x) => `${x.title}: how it ended is not recorded`)], from = [...runs, ...acts].map((x) => x.id);
     if (going) return { part: "work", state: "open", words: t.state === "blocked" ? "It waits for a person." : t.state === "waiting" ? "It has not started." : "It is still going on.", missing: some(missing), from };
     if (!steps.length && !runs.length) return { part: "work", state: "open", words: "Nothing is on record that was done for this.", missing: [], from };
     if (t.state === "failed" || t.state === "stopped") return { part: "work", state: "broken", words: t.state === "failed" ? "It ended in a failure." : "It was stopped before it ended.", missing: some(missing), from };
@@ -83,7 +88,7 @@ export function chainOf(t: Trajectory, kept: readonly KeptFrom[] = [], at = new 
 
   // What the person asked for decides. What agents asked of each other on the way may have failed once and been put right.
   const every = outcomes(t).filter((o) => things.get(o.id)?.kind === "requirement"), key = t.id.startsWith("assignment:") ? t.id.slice(11) : "", asked = key ? every.filter((o) => o.id.startsWith(`requirement:${key}:`)) : every;
-  const seen = asked, no = seen.filter((o) => o.verdict === "contradicted"), unseen = seen.filter((o) => o.verdict !== "met" && o.verdict !== "contradicted"), settled = t.things.find((x) => x.kind === "settlement");
+  const seen = asked, no = seen.filter((o) => o.verdict === "contradicted"), unseen = seen.filter((o) => o.verdict !== "met" && o.verdict !== "contradicted");
   const evidence = ((): Omit<ChainLink, "digest"> => {
     const from = [...new Set([...seen.flatMap((o) => o.by.map((x) => x.id)), ...(settled ? [settled.id] : [])])];
     if (no.length) return { part: "evidence", state: "broken", words: `${several(no.length, "thing")} that ${no.length === 1 ? "was" : "were"} asked for did not hold.`, missing: some(no.map((o) => `${o.expected}: ${o.observed}`)), from };

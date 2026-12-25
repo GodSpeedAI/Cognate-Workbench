@@ -395,6 +395,13 @@ export class TerminalService {
   }
 
   /** Server shutdown: terminate every live session without recording closes (the process is ending). */
+  /** Ends every terminal of someone who has no access any more. */
+  async endAll(owner: TerminalOwner): Promise<number> {
+    const mine = [...this.sessions.values()].filter((s) => s.status === "running" && s.owner.tenant === owner.tenant && s.owner.actorId === owner.actorId);
+    await Promise.allSettled(mine.map((s) => this.terminate(s.id, owner)));
+    return mine.length;
+  }
+
   async dispose(): Promise<void> {
     this.disposing = true;
     if (this.reaper) clearInterval(this.reaper);

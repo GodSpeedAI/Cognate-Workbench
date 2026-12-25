@@ -121,6 +121,7 @@ async function writeIdentityState(service: RuntimeService, caller: Caller, state
   try {
     await service.updateSharedState(caller, { threadId: IDENTITY_THREAD, update: { snapshot: json(state) }, expectedVersion: version, idempotencyKey });
     identityWriteEpoch += 1; // any write in this process invalidates cached session resolutions
+    for (const heard of [...writeListeners]) heard();
     return true;
   } catch (error) {
     if (error instanceof ServiceError && ["failed_precondition", "unavailable"].includes(error.code)) return false;
@@ -132,6 +133,16 @@ async function writeIdentityState(service: RuntimeService, caller: Caller, state
  *  resolution caches are validated against it, so a revocation issued by THIS process removes a
  *  cached resolution immediately — the revocation teeth hold exactly where they are tested. */
 let identityWriteEpoch = 0;
+const writeListeners = new Set<() => void>();
+/** Told right after every write to the identity ledger in this process. Returns how to stop. */
+export const onIdentityWrite = (heard: () => void): (() => void) => { writeListeners.add(heard); return () => { writeListeners.delete(heard); }; };
+
+/** Who a session was for, when no other session of theirs is left: then nobody stands behind what they started any more. */
+export async function leftWithoutSession(service: RuntimeService, caller: Caller, session: DurableSession): Promise<Caller | undefined> {
+  const { state } = await readIdentityState(service, caller), identity = state.identities[session.identityId];
+  if (!identity || Object.values(state.sessions).some((s) => s.identityId === identity.id && s.captureFor === undefined && s.status === "active" && Date.parse(s.expiresAt) > Date.now())) return undefined;
+  return { tenant: identity.tenant, actor: { id: identity.actorId, kind: durableIdentityKind(identity) } };
+}
 
 /** Provision (or return the existing) durable identity for one tenant+actor. Idempotent. The
  *  requested kind must match the existing identity's effective kind: an identity id derives from

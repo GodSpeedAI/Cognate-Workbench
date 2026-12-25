@@ -204,7 +204,13 @@ export class ExpertsService {
     const reloaded = await this.records(ctx.tenant,"assignments",[a.id]);
     const bound = reloaded?.get(a.id) as Assignment | undefined ?? (await this.state(ctx.tenant)).assignments[a.id]!;
     if (!isUnfinished(bound) || bound.runId !== ctx.runId) throw new Error("Assignment is not authorized to execute");
-    return bound;
+    // What may be done counts as it is now, and not as it was when the work was handed out. A tool taken from the expert, its
+    // place in the team or the team is gone at once, also for a step that was already under way: this is asked again right
+    // before every effect. Nothing given since is added, because the work was accepted on other terms.
+    const e = state.experts?.[bound.expertId], t = bound.teamId ? state.teams?.[bound.teamId] : undefined, place = t?.members.find((m) => m.expertId === bound.expertId);
+    if (!e || e.lifecycle === "archived") throw new Error("This Expert is no longer authorized to work");
+    const now = (tool: ExpertTool): boolean => tool === "expert_return" || (e.definition.tools.includes(tool) && (!t || (t.tools.includes(tool) && !!place?.tools.includes(tool))));
+    return { ...bound, authorityTools: bound.authorityTools.filter((tool) => tool === "expert_return" || !t || t.tools.includes(tool)), execution: { ...bound.execution, tools: bound.execution.tools.filter((tool) => now(tool as ExpertTool)) } };
   }
   /**
    * The one write that gives an attempt its run, for the run itself and for the bridge. It succeeds only while that
@@ -438,6 +444,7 @@ export class ExpertsService {
     if(invoking && capability.startsWith("expert.memory.") && !invoking.execution.tools.includes(capability === "expert.memory.read" ? "expert_memory_read":"expert_memory_write"))throw new Error("Expert memory capability is not authorized");
     if(invoking && capability === "team.handoff" && !invoking.execution.tools.includes("expert_return"))throw new Error("Expert return capability is not authorized");
     if (capability === "expert.context") {
+      if (invoking && input.only === "tools") return { tools: invoking.execution.tools };
       if (!invoking) {
         if(input.list===true){
           const {state,version} = await readExpertsScope(this.service,this.caller(ctx.tenant),["experts","teams","conversations"]);

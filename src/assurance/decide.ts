@@ -1,6 +1,7 @@
 // Which packs apply to an action, and what they say about it. DomainForge's authority engine decides; this only chooses the
 // packs, hands over the facts and keeps the strictest answer. It never grants anything: what it lets through still has to
 // pass every other check there is.
+import { posix } from "node:path";
 import { evaluateAuthority } from "@godspeedai/domainforge";
 import { authorityPack, hashOf, packKey } from "./pack.ts";
 import { MODES, SCOPES, type Asked, type FactValue, type Finding, type Install, type Outcome, type Pack, type Place, type Rule, type Scope, type Verdict } from "./types.ts";
@@ -11,7 +12,9 @@ const FACT_WORDS: Readonly<Record<string, string>> = {
   "work.goalMissing": "what counts as done", "work.unlimited": "whether spending has a limit", "work.depth": "how often the work was passed on",
 };
 const depth = (s: Scope): number => SCOPES.indexOf(s.kind);
-const within = (folder: string, outer: string): boolean => folder === outer || folder.startsWith(`${outer.replace(/\/$/, "")}/`);
+/** One way to write a folder, so that the same one is always recognised. */
+export const folder = (path: string): string => { const p = posix.normalize(path); return p.length > 1 ? p.replace(/\/+$/, "") : p; };
+const within = (path: string, outer: string): boolean => { const a = folder(path), b = folder(outer); return a === b || a.startsWith(b === "/" ? b : `${b}/`); };
 const inside = (s: Scope, at: Place): boolean => s.kind === "organization" || at[s.kind] === s.ref || (s.kind === "project" && at.project !== undefined && within(at.project, s.ref));
 
 /**
@@ -20,12 +23,12 @@ const inside = (s: Scope, at: Place): boolean => s.kind === "organization" || at
  */
 export function inForce(installs: readonly Install[], at: Place): readonly Install[] {
   let out: Install[] = [];
-  for (const i of installs.filter((x) => inside(x.scope, at)).sort((a, b) => depth(a.scope) - depth(b.scope) || (a.scope.kind === "project" ? a.scope.ref.replace(/\/$/, "").length - b.scope.ref.replace(/\/$/, "").length : 0) || a.at.localeCompare(b.at))) out = [...out.filter((x) => x.mandatory || x.packId !== i.packId), i];
+  for (const i of installs.filter((x) => inside(x.scope, at)).sort((a, b) => depth(a.scope) - depth(b.scope) || (a.scope.kind === "project" ? folder(a.scope.ref).length - folder(b.scope.ref).length : 0) || a.at.localeCompare(b.at))) out = [...out.filter((x) => x.mandatory || x.packId !== i.packId), i];
   return out;
 }
 
 /** Whether one place holds the other: a team is inside the workspace only while work runs, so what is not known counts as possible. */
-const reaches = (outer: Scope, inner: Scope): boolean => (outer.kind === inner.kind ? outer.kind === "project" && outer.ref !== inner.ref && within(inner.ref, outer.ref) : depth(outer) < depth(inner));
+const reaches = (outer: Scope, inner: Scope): boolean => (outer.kind === inner.kind ? outer.kind === "project" && folder(outer.ref) !== folder(inner.ref) && within(inner.ref, outer.ref) : depth(outer) < depth(inner));
 /** Says why a change would only look like it softens a rule that stays in force. */
 export function softens(next: Pick<Install, "packId" | "scope" | "mode" | "off">, installs: readonly Install[]): string | undefined {
   for (const i of installs) {

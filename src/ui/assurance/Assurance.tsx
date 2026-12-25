@@ -28,6 +28,7 @@ export function Assurance({ at, onAt, observe, workspaceId }: { readonly at: str
   const wanted = useRef<string>(undefined); wanted.current = at?.startsWith("decision:") ? at.slice(9) : undefined;
   const read = useCallback(async () => { if (busy.current) { more.current = true; return; } busy.current = true; do { more.current = false; try { const x = await ask<Overview>("assurance.overview", wanted.current ? { decision: wanted.current } : {}); if (here.current) { setO(x); setProblem(""); } } catch (e) { if (here.current) setProblem((e as Error).message); } } while (more.current && here.current); busy.current = false; }, [ask]);
   useEffect(() => { here.current = true; return () => { here.current = false; }; }, []);
+  const records = useMemo(() => [bench, experts], [bench, experts]);
   useEffect(() => { void read(); }, [read, bench, again]);
   const older = o && wanted.current && !o.decisions.some((d) => d.id === wanted.current) ? wanted.current : undefined;
   useEffect(() => { if (older) void read(); }, [read, older]);
@@ -48,7 +49,7 @@ export function Assurance({ at, onAt, observe, workspaceId }: { readonly at: str
         {problem && !o ? <div className="as-empty" role="alert"><b>The rules could not be read</b><p>{problem}</p><button type="button" onClick={reload}>Try again</button></div>
           : !o ? <div className="as-empty" role="status"><p>Reading the records…</p></div>
           : tab === "rules" ? <Rules o={o} ask={ask} reload={reload} observe={observe} onAt={onAt} go={go} />
-          : tab === "work" ? <Chains ask={ask} at={at} onAt={onAt} moved={bench} observe={observe} />
+          : tab === "work" ? <Chains ask={ask} at={at} onAt={onAt} moved={records} observe={observe} />
           : tab === "check" ? <Checks o={o} state={state} ask={ask} at={at} onAt={onAt} observe={observe} reload={reload} workspaceId={workspaceId} />
           : tab === "try" ? <TryIt o={o} state={state} ask={ask} />
           : tab === "packs" ? <Packs o={o} state={state} ask={ask} reload={reload} />

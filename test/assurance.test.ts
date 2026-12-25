@@ -156,7 +156,25 @@ describe("standing", () => {
     const broken = row("results_are_checked", "violated", "2026-12-20T00:00:00Z");
     expect(at_([broken, row("nobody_checks_their_own_work", "holds", at)])).toBe("broken");
     expect(at_([broken, row("results_are_checked", "stopped" as never, at)])).toBe("broken");
-    expect(at_([broken, row("results_are_checked", "holds", at)])).toBe("holding");
+    // One statement put right clears that one, and does not show the control. What the control asks has to be answered.
+    expect(at_([broken, row("results_are_checked", "holds", at)])).toBe("due");
+    expect(at_([broken, row("results_are_checked", "holds", at), check("holds")])).toBe("holding");
+  });
+  test("a folder is the same however it is written, and one that only begins alike is not", () => {
+    const at_ = (ref: string, project: string) => inForce([{ ...put(native), scope: { kind: "project", ref } }], { project }).length;
+    for (const [ref, project, n] of [["/w/app/", "/w/app", 1], ["/w/app", "/w/app/src", 1], ["/w//app/.", "/w/app", 1], ["/w/app", "/w/app2", 0], ["/", "/w", 1]] as const) expect(at_(ref, project)).toBe(n);
+  });
+  test("a list that is not one is refused before the pack is kept", () => {
+    for (const break_ of [(p: any) => { p.controls[0].evidence = {}; }, (p: any) => { p.controls[0].rules = "x"; }, (p: any) => { p.example = {}; }, (p: any) => { p.requirements[0].profiles = {}; }]) { const p = copy(native); break_(p); expect(() => readPack(p)).toThrow("is not a list"); }
+  });
+  test("an exported finding points at observations that are there", () => {
+    const r = (assessmentResults(native, put(native), native.controls.map((x) => standingOf(native, put(native), x, none, now)), at) as any)["assessment-results"].results[0], there = new Set(r.observations.map((o: any) => o.uuid)), named = r.findings.flatMap((f: any) => f["related-observations"].map((o: any) => o["observation-uuid"]));
+    expect(named.length).toBeGreaterThan(0); expect(named.every((u: string) => there.has(u))).toBe(true);
+  });
+  test("every file a change names is looked at", () => {
+    expect(touchesRules("edit", { file_path: "src/a.ts", files: ["src/a.ts", "assurance/packs/local.json"] })).toBe(true);
+    expect(touchesRules("edit", { file_path: "src/a.ts", changes: { "assurance/packs/local.json": { type: "add" } } })).toBe(true);
+    expect(touchesRules("edit", { file_path: "src/a.ts", files: ["src/b.ts"] })).toBe(false); expect(touchesRules("edit", {})).toBeUndefined();
   });
   test("a person's answer does not stand in for the record that is also asked for", () => {
     const p = copy(eu), k = p.controls.find((x: any) => x.id === "literacy"); k.evidence = [{ kind: "export", days: 30, words: "A record was exported" }]; const both = readPack(p);

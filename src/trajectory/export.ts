@@ -8,7 +8,7 @@ import { crc32, deflateRawSync } from "node:zlib";
 import { Graph } from "@godspeedai/domainforge";
 import { outcomes, shownLinks, type Link, type Thing, type Trajectory } from "@godspeedai/cognate-ui-astryx/trajectory";
 import { canonicalJson } from "../canonicalJson.ts";
-import { redact } from "../workbench/gitReview.ts";
+import { maskedForOthers } from "../workbench/secrets.ts";
 
 export const EXPORT_FORMATS = ["cep", "learning"] as const;
 export type ExportFormat = (typeof EXPORT_FORMATS)[number];
@@ -23,7 +23,7 @@ const lean = <T extends object>(o: T): T => Object.fromEntries(Object.entries(o)
 /** Where this person keeps their files is nobody else's business. Secrets are taken out of every field here, whoever put them in. */
 function outside(t: Trajectory, texts: boolean): Trajectory {
   const home = homedir(), clean = (v: unknown): unknown =>
-    typeof v === "string" ? redact(home.length > 1 ? v.replaceAll(home, "~") : v)
+    typeof v === "string" ? maskedForOthers(home.length > 1 ? v.replaceAll(home, "~") : v)
       : Array.isArray(v) ? v.map(clean)
         : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, clean(x)])) : v;
   const things = texts ? t.things : t.things.map(({ sent: _s, got: _g, ...x }) => x as Thing);

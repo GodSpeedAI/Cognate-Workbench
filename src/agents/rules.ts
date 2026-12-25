@@ -24,6 +24,14 @@ export interface RuledStep {
 export type RuledWhen = "asked" | "answered" | "ahead" | "seen" | "tried";
 export interface Ruled { readonly outcome: Verdict["outcome"]; readonly words: string; readonly rule: string }
 
+/** Agents may use a name for a step again, in another run or in the same one. Each asking has its own record, and a run that is replayed gives the same names. */
+const times = new WeakMap<RunContext, Map<string, number>>();
+const askedAs = (ctx: RunContext, id: string, when: RuledWhen): string => {
+  const had = times.get(ctx) ?? times.set(ctx, new Map()).get(ctx)!, name = `${ctx.runId}:${id}:rules:${when}`, n = (had.get(name) ?? 0) + 1;
+  had.set(name, n);
+  return n === 1 ? name : `${name}:${n}`;
+};
+
 const recordedAs = (verdict: Verdict, when: RuledWhen, approved: boolean | undefined): string => {
   if (when === "seen" || when === "tried") return when === "seen" && verdict.outcome !== "allow" ? "broken" : verdict.findings.length ? "noted" : "allowed";
   if (verdict.outcome === "refuse") return "refused";
@@ -36,7 +44,7 @@ export async function rule(ctx: RunContext, when: RuledWhen, s: RuledStep): Prom
   const { call, sessionId, assignmentId, destructive, approved, ...place } = s;
   let verdict: Verdict | null;
   try {
-    verdict = ((await ctx.invoke("assurance.gate", { ...place, tool: call.name, ...(destructive === undefined ? {} : { destructive }), ...(approved === undefined ? {} : { approved }), ...(assignmentId ? { assignmentId } : {}) } as unknown as Json)) as unknown as { verdict: Verdict | null }).verdict;
+    verdict = ((await ctx.invoke("assurance.gate", { ...place, sessionId, tool: call.name, ...(destructive === undefined ? {} : { destructive }), ...(approved === undefined ? {} : { approved }), ...(assignmentId ? { assignmentId } : {}) } as unknown as Json)) as unknown as { verdict: Verdict | null }).verdict;
   } catch (error) {
     // Rules that cannot be read have not said yes.
     return { outcome: "ask", rule: "unreadable", words: `The rules in force could not be read (${error instanceof Error ? error.message.slice(0, 160) : "unknown error"}), so a person has to decide.` };
@@ -44,7 +52,7 @@ export async function rule(ctx: RunContext, when: RuledWhen, s: RuledStep): Prom
   if (!verdict) return { outcome: "allow", rule: "", words: "" };
   const found = verdict.findings.find((f) => f.words === verdict!.words)?.rule ?? verdict.findings[0]?.rule ?? "";
   await ctx.emit("authority.decision.recorded", {
-    decisionId: `${call.id}:rules:${when}`, point: "assurance", actorId: ctx.actor.id, actorKind: ctx.actor.kind, capability: `tool.${call.name}`, reasonCode: found || "no-rule-against", reason: verdict.words,
+    decisionId: askedAs(ctx, call.id, when), point: "assurance", actorId: ctx.actor.id, actorKind: ctx.actor.kind, capability: `tool.${call.name}`, reasonCode: found || "no-rule-against", reason: verdict.words,
     outcome: recordedAs(verdict, when, approved),
     assurance: { verdict, sessionId, toolCallId: call.id, ...(assignmentId ? { assignmentId } : {}) },
   } as unknown as Json);

@@ -2,12 +2,15 @@
 // (`/browser/stream?session=<id>`), first-message authenticated exactly like the terminal
 // stream. Frames flow backend→panel; mouse/keyboard/touch flow panel→backend and are refused
 // while the agent holds control — the ownership rule lives in the service, not in the client.
+import type { LiveConnections } from "../auth/live.ts";
 import type { Caller } from "@godspeedai/cognate-runtime-api";
 import type { BrowserService } from "./service.ts";
 import { BrowserAccessError, BrowserUnknownError } from "./service.ts";
 
 export interface BrowserSocketData {
   authed: boolean;
+  /** Lets go of the watch on this connection's access. */
+  release?: (() => void) | undefined;
   tenant?: string;
   actorId?: string;
   sessionId?: string;
@@ -15,7 +18,7 @@ export interface BrowserSocketData {
 
 const MAX_PAYLOAD = 64_000;
 
-export function browserWsController(deps: { readonly service: BrowserService; readonly authenticate: (token: string) => Promise<Caller | undefined> }) {
+export function browserWsController(deps: { readonly service: BrowserService; readonly live?: LiveConnections; readonly authenticate: (token: string) => Promise<Caller | undefined> }) {
   const { service, authenticate } = deps;
 
   const socketOf = (ws: { send(data: string | Uint8Array): void; close(code: number, reason: string): void }) => ({
@@ -55,6 +58,8 @@ export function browserWsController(deps: { readonly service: BrowserService; re
           return;
         }
         ws.data.authed = true;
+        const { token } = message;
+        ws.data.release = deps.live?.hold(async () => (await authenticate(token)) !== undefined, () => ws.close(3003, "browser: access was withdrawn"));
         ws.data.tenant = caller.tenant;
         ws.data.actorId = caller.actor.id;
         const sessionId = ws.data.sessionId;
@@ -109,6 +114,7 @@ export function browserWsController(deps: { readonly service: BrowserService; re
     },
 
     close(ws: { data: BrowserSocketData }): void {
+      ws.data.release?.();
       if (ws.data.authed && ws.data.sessionId) {
         service.detach(ws.data.sessionId, {
           sendText: () => {},

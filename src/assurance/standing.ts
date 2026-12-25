@@ -13,11 +13,14 @@ export interface Records {
   readonly work?: { readonly ref: string; readonly at: string; readonly title: string }; readonly exported?: { readonly ref: string; readonly at: string };
 }
 const DAY = 86_400_000;
+/** A pack does not change once it is read, so it is hashed once. */
+const hashes = new WeakMap<Pack, string>();
+const packHash = (p: Pack): string => hashes.get(p) ?? hashes.set(p, hashOf(p)).get(p)!;
 
 export function standingOf(p: Pack, i: Install, c: Control, r: Records, now: number): ControlStanding {
   const about = { id: c.id, title: c.title };
   if (i.off.includes(c.id)) return { ...about, standing: "off", words: "Switched off here.", proof: [] };
-  const mine = new Set([...(c.policies ?? []), ...(c.questions ?? [])].map((x) => x.id)), proof: Proof[] = [], late: string[] = [], hash = hashOf(p);
+  const mine = new Set([...(c.policies ?? []), ...(c.questions ?? [])].map((x) => x.id)), proof: Proof[] = [], late: string[] = [], hash = packHash(p);
   // Only checks of exactly these rules count: after an upgrade the old ones say nothing about the new version.
   // The team's plan or real work counts. A pack's own example shows the rule works, not that anyone keeps it.
   const checks = r.checks.filter((k) => (k.subject.kind === "team" || k.subject.kind === "work" || k.subject.kind === "file") && k.pack === packKey(p) && k.packHash === hash && k.propositions.some((x) => mine.has(x.id))).sort((a, b) => b.at.localeCompare(a.at));
@@ -26,8 +29,18 @@ export function standingOf(p: Pack, i: Install, c: Control, r: Records, now: num
   const answers = [...newest.values()], broken = answers.filter(({ x }) => x.standing === "violated");
   if (broken.length) return { ...about, standing: "broken", at: broken[0]!.k.at, words: `${broken[0]!.k.subjectName}: “${broken[0]!.x.title}” ${broken[0]!.x.words.toLowerCase()}`, proof: broken.map(({ k }) => ({ kind: "verification", ref: k.id, at: k.at, words: `${k.tool?.name ?? k.target} on ${k.subjectName}` })) };
   const fresh = (at: string | undefined, days: number): boolean => at !== undefined && now - Date.parse(at) <= days * DAY;
+  // One statement that holds does not show the whole control. Where the control asks questions, all of them have to be
+  // answered for the same subject, and otherwise all of its statements. It is as old as the oldest of those answers.
+  const whole = (): CheckRow | undefined => {
+    const must = (c.questions?.length ? c.questions : c.policies ?? []).map((x) => x.id), bySubject = new Map<string, { readonly k: CheckRow; readonly x: Proposition }[]>();
+    for (const a of answers) { const key = JSON.stringify(a.k.subject); bySubject.set(key, [...(bySubject.get(key) ?? []), a]); }
+    return [...bySubject.values()].flatMap((all) => {
+      const each = must.map((id) => all.filter((a) => a.x.id === id).map((a) => a.k).sort((a, b) => b.at.localeCompare(a.at))[0]);
+      return must.length && each.every((k) => k !== undefined) ? [(each as CheckRow[]).sort((a, b) => a.at.localeCompare(b.at))[0]!] : [];
+    }).sort((a, b) => b.at.localeCompare(a.at))[0];
+  };
   for (const e of c.evidence ?? []) {
-    const held = e.kind === "verification" ? answers.map(({ k }) => k).sort((a, b) => b.at.localeCompare(a.at))[0] : undefined, asked = e.kind === "decision" ? r.decisions.find((d) => d.controls.includes(c.id)) : undefined;
+    const held = e.kind === "verification" ? whole() : undefined, asked = e.kind === "decision" ? r.decisions.find((d) => d.controls.includes(c.id)) : undefined;
     const found: Proof | undefined = held ? { kind: "verification", ref: held.id, at: held.at, words: `${held.tool?.name ?? held.target} on ${held.subjectName}` } : asked ? { kind: "decision", ref: asked.id, at: asked.at, words: asked.words } : e.kind === "trajectory" && r.work ? { kind: "trajectory", ref: r.work.ref, at: r.work.at, words: r.work.title } : e.kind === "export" && r.exported ? { kind: "export", ref: r.exported.ref, at: r.exported.at, words: "A trajectory was exported" } : undefined;
     if (found) proof.push(found);
     if (!found || !fresh(found.at, e.days)) late.push(found ? `Last shown ${found.at.slice(0, 10)}, which is more than ${e.days} days ago` : `Not shown yet: ${e.words.charAt(0).toLowerCase()}${e.words.slice(1)}`);

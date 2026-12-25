@@ -11,6 +11,8 @@ import { withTempHome } from "./helpers.ts";
 
 // A person may keep commands out of their history by name. Here every one is wanted.
 delete process.env.HISTIGNORE;
+// Whoever runs this may use a shell that does not report. That case has a test of its own.
+process.env.SHELL = Bun.which("bash")!;
 type Any = any;
 const go = (client: HarnessClient, name: string, input: object = {}) => client.invoke(name, input as never) as Promise<Any>;
 const force = (client: HarnessClient, more: object = {}) => go(client, "assurance.change", { change: { kind: "install", packId: "governed-agents", version: "1.0.0", scope: { kind: "organization", ref: "*" }, mode: "enforce", mandatory: true, off: ["contained-execution", "bounded-spending"], ...more } });
@@ -135,7 +137,12 @@ test("J-CHAIN-FOLLOW: every part says what it rests on, and a later change shows
   expect(part(chainOf(said("allowed-by-person")), "rules").state).toBe("holds");
   expect(part(chainOf(said("noted")), "rules").state).toBe("holds");
   expect(part(chainOf(said("noted", "terminal")), "rules").state).toBe("open");
-  expect(part(chainOf(said("noted", "terminal", [{ id: "ok", kind: "settlement", title: "Accepted", state: "done" }])), "rules").state).toBe("holds");
+  expect(part(chainOf(said("noted", "terminal", [{ id: "settlement:1", kind: "settlement", title: "Accepted", state: "done" }])), "rules").state).toBe("holds");
+  // Accepting a part of the work does not close what is open about the whole.
+  expect(part(chainOf(said("noted", "terminal", [{ id: "settlement:2", kind: "settlement", title: "Accepted", state: "done" }])), "rules").state).toBe("open");
+  // A step whose end nobody knows, a pause and a run that is missing leave the work open.
+  expect(part(chainOf(make({ things: t.things.map((x) => (x.id === "s" ? { ...x, state: "unknown" } : x)) })), "work").state).toBe("open");
+  for (const id of ["run:terminal:1:pause:x", "assignment:1:2", "assignment:1:effect:k", "run:own", "task:9"]) expect(part(chainOf(make({ gaps: [{ id, words: "Missing." }] })), "work").state).toBe("open");
 });
 
 test("J-ASSURANCE-GOVERN: not asking where a person has to say yes stops an outside agent too", async () => {

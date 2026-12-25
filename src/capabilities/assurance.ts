@@ -7,7 +7,7 @@ import type { Json } from "@godspeedai/cognate-events";
 import type { Component, HandlerContext, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { AGENT_CONFIG } from "../agents/agentConfig.ts";
-import { ask, clashes, decide, inForce, softens, strictest } from "../assurance/decide.ts";
+import { ask, clashes, decide, inForce, softens, strictest, folder } from "../assurance/decide.ts";
 import { assessmentResults, componentDefinition, OSCAL_VERSION } from "../assurance/oscal.ts";
 import { authorityPack, comparePacks, hashOf, packKey, readPack, seaOf, shippedPacks } from "../assurance/pack.ts";
 import { standingOf, type CheckRow, type Records } from "../assurance/standing.ts";
@@ -26,8 +26,11 @@ interface PackRow { readonly id: string; readonly version: string; readonly hash
 interface DecisionRow { readonly decisionId: string; readonly recordedAt: string; readonly point: string; readonly outcome: string; readonly reason: string; readonly capability: string; readonly actorId: string; readonly assurance?: { readonly verdict: Verdict; readonly assignmentId?: string; readonly sessionId?: string } }
 /** Files that say who may do what. Those who work under them do not change them. */
 const RULE_FILES = /(?:^|[\s"'=/])(?:\.sea-forge|\.cognate\/(?:policy|assurance)|(?:[\w./-]*\/)?active-policy\.json|(?:[\w./-]*\/)?containment\.json|assurance\/(?:packs|controls)|CODEOWNERS|[\w.-]+\.governance-pack\.json)(?:$|[\s"'/;,)])/;
+const named = (v: unknown): readonly string[] => (typeof v === "string" ? [v] : Array.isArray(v) ? v.flatMap(named) : v && typeof v === "object" ? Object.entries(v).flatMap(([k, x]) => (/^(?:file_?)?path$|^move_path$|^file$/i.test(k) ? named(x) : /[/.\\]/.test(k) ? [k] : [])) : []);
 export const touchesRules = (tool: string, args: Record<string, unknown>): boolean | undefined => {
-  const said = tool === "edit" ? args.file_path : tool === "bash" || tool === "terminal" ? args.command : tool === "run_code" ? args.code : undefined;
+  // A change can name several files. All of them count, wherever the agent lists them.
+  if (tool === "edit") { const all = [args.file_path, args.path, args.files, args.paths, args.changes].flatMap(named); return all.length ? all.some((x) => RULE_FILES.test(x)) : undefined; }
+  const said = tool === "bash" || tool === "terminal" ? args.command : tool === "run_code" ? args.code : undefined;
   return typeof said === "string" ? RULE_FILES.test(said) : undefined;
 };
 const words = (v: unknown, what: string, max = 2_000): string => { if (typeof v !== "string" || !v.trim()) throw new Error(`Say ${what}.`); return v.trim().slice(0, max); };
@@ -90,7 +93,7 @@ export function assuranceComponent(options: {
     if (v.kind === "team" && !state?.teams[ref]) throw new Error("There is no such team.");
     if (v.kind === "expert" && !state?.experts[ref]) throw new Error("There is no such expert.");
     const name = v.kind === "team" ? state!.teams[ref]!.name : v.kind === "expert" ? state!.experts[ref]!.name : typeof v.name === "string" ? v.name.slice(0, 120) : ref;
-    return { kind: v.kind, ref, name };
+    return { kind: v.kind, ref: v.kind === "project" ? folder(ref) : ref, name };
   };
   /** Reads a change someone sent and says in words what it would do. Nothing is changed yet. */
   const plan = async (caller: Caller, s: State, raw: unknown, by: string): Promise<{ readonly change: Change; readonly effect: string; readonly apply: () => Promise<unknown> }> => {
@@ -298,7 +301,8 @@ export function assuranceComponent(options: {
       };
       // From here only an agent's own steps are judged. What a person types comes straight from the terminal, and that a
       // session works in a sandbox is looked up, not believed.
-      provide("assurance.gate", async (i, caller) => {
+      provide("assurance.gate", async (i, caller, ctx) => {
+        if (!ctx.runId) throw new Error("Only a step of a run is put to the rules here. To see what they would say, try it.");
         if (i.tool === "terminal") throw new Error("What a person types is judged by the terminal itself.");
         return judge({ ...i, contained: i.contained === true && (await options.sandboxed(String(i.sessionId)).catch(() => false)) }, caller);
       });

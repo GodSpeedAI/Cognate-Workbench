@@ -1,5 +1,5 @@
 // One piece of work followed from its goal to what was kept. The service works the chain out of the records; this shows it.
-import { useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { Chain, ChainLink, ChainPart, ChainState } from "../../trajectory/chain.ts";
 import { Dot } from "./Assurance.tsx";
 import { when, type Ask } from "./model.ts";
@@ -33,17 +33,25 @@ export function ChainStrip({ chain }: { readonly chain: Chain }): ReactNode {
 /** Every recent piece of work, with where its chain stops. */
 export function Chains({ ask, at, moved, observe, onAt }: { readonly at: string | undefined; readonly onAt: (at: string | undefined) => void; readonly ask: Ask; readonly moved: unknown; readonly observe: (id: string) => void }): ReactNode {
   const [a, setA] = useState<{ readonly chains: readonly Chain[]; readonly more: number; readonly unread: number; readonly asOf: string }>(), [problem, setProblem] = useState(""), chosen = at?.startsWith("chain:") ? at.slice(6) : undefined, [again, setAgain] = useState(0);
-  useEffect(() => {
-    let on = true;
-    const timer = setTimeout(() => { ask<NonNullable<typeof a>>("trajectory.chains").then((r) => { if (on) { setA(r); setProblem(""); } }, (e: Error) => on && setProblem(e.message)); }, a ? 1_500 : 0);
-    return () => { on = false; clearTimeout(timer); };
-    // What was read before stays while it is read again.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ask, moved, again]);
+  // One reading at a time, at most every second and a half. What changes meanwhile is read right after, so a busy stretch is
+  // followed and not waited out. What was read before stays on screen.
+  const reading = useRef({ on: false, busy: false, again: false, last: 0, timer: undefined as ReturnType<typeof setTimeout> | undefined });
+  const follow = useCallback(() => {
+    const r = reading.current;
+    if (r.busy || r.timer) { r.again = r.busy; return; }
+    r.timer = setTimeout(() => {
+      r.timer = undefined; r.busy = true; r.last = Date.now();
+      ask<NonNullable<typeof a>>("trajectory.chains").then((x) => { if (r.on) { setA(x); setProblem(""); } }, (e: Error) => { if (r.on) setProblem(e.message); }).finally(() => { r.busy = false; if (r.again && r.on) { r.again = false; follow(); } });
+    }, Math.max(0, r.last + 1_500 - Date.now()));
+  }, [ask]);
+  useEffect(() => { const r = reading.current; r.on = true; return () => { r.on = false; clearTimeout(r.timer); r.timer = undefined; }; }, []);
+  useEffect(follow, [follow, moved, again]);
   const retry = <button type="button" onClick={() => setAgain((n) => n + 1)}>Try again</button>;
   if (!a) return problem ? <div className="as-empty" role="alert"><b>The work could not be followed</b><p>{problem}</p>{retry}</div> : <div className="as-empty" role="status"><p>Following each piece of work…</p></div>;
-  if (!a.chains.length) return <div className="as-empty"><b>Nothing to follow yet</b><p>Once an agent, an outside agent or you in a terminal has done something, it can be followed here from its goal to what was kept.</p></div>;
-  if (chosen && !a.chains.some((x) => x.id === chosen)) return <div className="as-empty"><b>This is not among the recent work</b><p>Its trajectory shows the same chain.</p><button type="button" onClick={() => observe(chosen)}>Open the trajectory</button></div>;
+  const trouble = problem ? <p role="alert" className="as-problem">This may be out of date. {problem}{retry}</p> : null;
+  if (!a.chains.length && a.unread) return <div className="as-empty" role="alert"><b>The work could not be followed</b><p>{a.unread === 1 ? "The records of one piece of work" : `The records of ${a.unread} pieces of work`} could not be read.</p>{retry}</div>;
+  if (!a.chains.length) return <div className="as-empty">{trouble}<b>Nothing to follow yet</b><p>Once an agent, an outside agent or you in a terminal has done something, it can be followed here from its goal to what was kept.</p></div>;
+  if (chosen && !a.chains.some((x) => x.id === chosen)) return <div className="as-empty">{trouble}<b>This is not among the recent work</b><p>Its trajectory shows the same chain.</p><button type="button" onClick={() => observe(chosen)}>Open the trajectory</button></div>;
   const c = a.chains.find((x) => x.id === chosen) ?? a.chains.find((x) => x.state === "broken") ?? a.chains[0]!;
   return (
     <div className="as-split">

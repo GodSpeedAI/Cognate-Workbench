@@ -6,7 +6,7 @@
 // selection: agents cannot mint or revoke sessions.
 import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
-import { ensureIdentity, issueSession, readIdentityOverview, revokeSession, type DurableIdentityKind } from "../auth/identity.ts";
+import { ensureIdentity, issueSession, readIdentityOverview, leftWithoutSession, revokeSession, type DurableSession, type DurableIdentityKind } from "../auth/identity.ts";
 
 export interface IdentityAdminOptions {
   readonly getService: () => RuntimeService;
@@ -15,6 +15,8 @@ export interface IdentityAdminOptions {
    *  capability policy already restricts these grants; this check survives policy edits). */
   readonly operatorTenant: string;
   readonly operatorActorId: string;
+  /** Ends what depended on a session. `nobody` names its owner when no session of theirs is left. */
+  readonly withdrawn?: (session: DurableSession, nobody: Caller | undefined) => Promise<{ readonly connections: number; readonly runs: number; readonly terminals: number }>;
   readonly semanticRefs: { readonly issue?: SemanticRef; readonly revoke?: SemanticRef; readonly inspect?: SemanticRef };
 }
 
@@ -79,7 +81,9 @@ export function identityAdminComponent(options: IdentityAdminOptions): Component
         if (typeof input.sessionId !== "string") throw new Error(`${revoke.id}: sessionId is required`);
         if (input.cause !== undefined && (typeof input.cause !== "string" || input.cause.length > 256)) throw new Error(`${revoke.id}: cause must be a short string`);
         const session = await revokeSession(options.getService(), options.systemCaller, input.sessionId, input.cause ?? "operator-revoked");
-        return { sessionId: session.sid, status: session.status, revokedAt: session.revokedAt ?? null };
+        // What was let in through it ends now, and so does what it had set going, also when that began before.
+        const ended = await options.withdrawn?.(session, await leftWithoutSession(options.getService(), options.systemCaller, session));
+        return { sessionId: session.sid, status: session.status, revokedAt: session.revokedAt ?? null, ...(ended ? { ended } : {}) };
       });
       fiber.provide(inspect, async (_rawInput, ctx) => {
         operatorOnly(ctx, inspect.id);

@@ -64,20 +64,22 @@ export function TerminalPanel({ workspaceId, workspaceLabel, worldId, worldLabel
     .filter((row) => row.workspaceId === workspaceId);
   const running = rows.filter((row) => row.status === "running");
 
-  // A shell needs a moment before it says that it reports, so it is asked a few times.
+  // A shell needs a moment before it says that it reports, and a slow one longer. So it is asked again, less and less often.
   useEffect(() => {
     if (!activeId) { setLive(undefined); return; }
-    let on = true, left = 12;
+    let on = true, wait = 700, asked = 0, timer: ReturnType<typeof setTimeout> | undefined;
     const ask = (): void => void client.invoke("terminal.state", {} as never).then((r) => {
       const view = (r as unknown as { terminals: readonly TerminalSessionView[] }).terminals.find((x) => x.sessionId === activeId);
       if (!on) return;
       setLive(view);
-      if (view && !view.reports && --left > 0) setTimeout(() => { if (on) ask(); }, 700);
+      if (view && !view.reports) { if (++asked > 12) wait = Math.min(wait * 2, 30_000); timer = setTimeout(ask, wait); }
     }, () => undefined);
     ask();
-    return () => { on = false; };
+    return () => { on = false; clearTimeout(timer); };
   }, [client, activeId]);
-  const note = useCallback((change: object) => { client.invoke("terminal.note", { sessionId: activeId, ...change } as never).then((v) => setLive(v as unknown as TerminalSessionView), (e: unknown) => setNotice(capabilityErrorMessage(e))); }, [client, activeId]);
+  // An answer about a terminal that is no longer in front is not shown for the one that is.
+  const front = useRef(activeId); front.current = activeId;
+  const note = useCallback((change: object) => { client.invoke("terminal.note", { sessionId: activeId, ...change } as never).then((v) => { if (front.current === activeId) setLive(v as unknown as TerminalSessionView); }, (e: unknown) => setNotice(capabilityErrorMessage(e))); }, [client, activeId]);
   const uses = useMemo((): readonly { readonly value: string; readonly label: string; readonly group?: string }[] => {
     const state = experts?.find((r) => r.key === "current" || r.key.endsWith("/current"))?.value as unknown as ExpertState | undefined, short = (v: string) => (v.length > 60 ? `${v.slice(0, 59)}…` : v);
     const objectives = Object.values(state?.assignments ?? {}).filter((a) => !a.parentId && a.workspaceId === workspaceId && a.settlement?.decision !== "accepted").slice(-8).reverse().map((a) => ({ value: `assignment:${a.id}`, label: short(a.purpose), group: "Objectives" }));
@@ -215,7 +217,7 @@ export function TerminalPanel({ workspaceId, workspaceLabel, worldId, worldLabel
           {workspaceLabel} · {live?.worldKind === "local" && worldLabel.startsWith("Contained") ? "Your own shell, outside the sandbox. Agents can change this folder." : worldLabel}
         </span>
         <span className="term-panel-spring" />
-        {live && (live.reports ? <>
+        {live && live.sessionId === activeId && (live.reports ? <>
           <MenuSelect ariaLabel="What these commands are for" placement="up" value={live.serves ? `${live.serves.kind}:${live.serves.id}` : ""} options={live.serves && !uses.some((u) => u.value === `${live.serves!.kind}:${live.serves!.id}`) ? [...uses, { value: `${live.serves.kind}:${live.serves.id}`, label: "Earlier work" }] : uses} onPick={(v) => note({ serves: v ? { kind: v.slice(0, v.indexOf(":")), id: v.slice(v.indexOf(":") + 1) } : null })} />
           <button type="button" className="term-tab-btn term-record" aria-pressed={live.recording} title="Which commands you type is kept, with how they ended. What they print is not, and what looks like a secret is hidden. Start a command with a space to leave it out." onClick={() => note({ recording: !live.recording })}><i aria-hidden="true" />{live.recording ? "Commands are recorded" : "Recording is paused"}</button>
         </> : <span className="term-panel-context">Commands are not recorded in this shell</span>)}

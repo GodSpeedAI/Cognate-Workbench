@@ -217,7 +217,8 @@ function putCommands(b: Builder, r: Records, commands: readonly TerminalCommand[
     const id = b.thing({ id: `run:terminal:${terminalId}`, kind: "run", title: `Terminal${row?.workspaceLabel ? ` in ${row.workspaceLabel}` : ""}`, state: "done", start: ms(mine[0]!.at), end: ms(last.at)! + last.ms, actor, inside, note: `${mine.length} ${mine.length === 1 ? "command" : "commands"} typed by hand` });
     b.link(inside, "performed", id, "observed", { at: ms(mine[0]!.at) });
     // The numbers run on. A missing one is a command whose record was lost or has moved out of reach.
-    if (mine.length > 1 && r.commands.filter((c) => c.terminalId === terminalId && c.seq > mine[0]!.seq && c.seq <= last.seq).length < last.seq - mine[0]!.seq) b.gap(`${id}:unread`, "Some commands of this terminal are not in the records any more.", id);
+    // They start at one, so a missing beginning shows as well.
+    if (new Set(r.commands.filter((c) => c.terminalId === terminalId && c.seq <= last.seq).map((c) => c.seq)).size < last.seq) b.gap(`${id}:unread`, "Some commands of this terminal are not at hand any more, and it is not known whether they were part of this.", id);
     for (const p of row?.pauses ?? []) if (!p.recording) b.gap(`${id}:pause:${p.at}`, "Recording was paused for a while in this terminal.", id);
     for (const c of mine) {
       const start = ms(c.at), check = !!c.text && CHECK.test(c.text), tid = `${check ? "check" : "tool"}:terminal:${c.id}`, bad = c.exitCode !== undefined && c.exitCode !== 0;

@@ -57,7 +57,8 @@ export function toolbox(options: { readonly dir: string; readonly platform?: str
     if (!build) return undefined;
     const dir = await mkdtemp(join(await realpath(tmpdir()), "wall-"));
     try { const [run, args] = build(dir, "/usr/bin/true", []); return (await plain(run, args, dir, 5, { PATH: process.env.PATH }).then((r) => r.code === 0, () => false)) ? build : undefined; } finally { await rm(dir, { recursive: true, force: true }); }
-  })());
+    // When there was none it is looked for again next time: someone may have installed it by then.
+  })().then((w) => { if (!w) wall = undefined; return w; }, (e: unknown) => { wall = undefined; throw e; }));
   const box: Toolbox = {
     async list() { return Promise.all((await all()).map(status)); },
     async find(id) { return status(await spec(id)); },
@@ -102,8 +103,11 @@ export function toolbox(options: { readonly dir: string; readonly platform?: str
       const bin = program ? join(home(s), program) : at.path!, dirs = [at, needs].flatMap((x) => (x?.path ? [join(x.path, "..")] : []));
       const [run, rest] = s.id === "tlc" || s.id === "alloy" ? [needs!.path!, ["-XX:+UseSerialGC", "-Xmx512m", "-Djava.awt.headless=true", `-Djava.io.tmpdir=${cwd}`, ...(s.id === "tlc" ? ["-cp", bin] : ["-jar", bin]), ...args]] : [bin, [...args]];
       const env = { PATH: [...dirs, "/usr/bin", "/bin"].join(delimiter), HOME: cwd, TMPDIR: cwd, LANG: "C.UTF-8", LEAN_NUM_THREADS: "2" };
-      const wrap = await boundary(); if (!wrap) throw new NoWall();
-      return plain(...wrap(await realpath(cwd), run, rest), cwd, seconds, env);
+      // Setting up the wall counts against the time the check was given.
+      const began = performance.now(), wrap = await boundary(); if (!wrap) throw new NoWall();
+      const left = seconds - (performance.now() - began) / 1_000;
+      if (left <= 0) return { code: null, output: "", bytes: 0, ms: Math.round(performance.now() - began), stopped: "time" };
+      return plain(...wrap(await realpath(cwd), run, rest), cwd, left, env);
     },
   };
   return box;

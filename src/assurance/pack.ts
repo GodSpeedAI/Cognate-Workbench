@@ -29,6 +29,9 @@ export function readPack(raw: unknown): Pack {
   for (const k of ["title", "kind", "summary", "owner", "licence"]) if (!texts(p[k])) bad(`it has no ${k}`);
   if (p.unknown !== "ask" && p.unknown !== "refuse") bad("it does not say what to do when a fact is missing");
   for (const k of ["requirements", "controls", "limits"]) if (!Array.isArray(p[k])) bad(`it has no list of ${k}`);
+  // What is left out is fine. What is there and is not a list would pass here and fail later, where it is used.
+  const lists = (o: any, names: readonly string[], where: string): void => { for (const k of names) if (o?.[k] !== undefined && !Array.isArray(o[k])) bad(`${where}: ${k} is not a list`); };
+  lists(p, ["sources", "profiles", "example", "counter"], "the pack");
   if (p.limits.some((x: unknown) => !texts(x))) bad("one of its limits cannot be read");
   if (!list(p.sources).length || list(p.sources).some((s) => !texts(s?.id) || !texts(s?.title) || !texts(s?.version) || !texts(s?.licence))) bad("it does not say what it is based on, with version and licence");
   if (!list(p.profiles).length) bad("it does not say who it applies to");
@@ -36,16 +39,19 @@ export function readPack(raw: unknown): Pack {
   for (const c of list(p.controls)) {
     if (!SLUG.test(c?.id ?? "") || ids.has(c.id)) bad("each control needs its own short name");
     ids.add(c.id);
+    lists(c, ["rules", "policies", "questions", "evidence", "tests"], `the control ${c.id}`);
     if (!texts(c.title) || !texts(c.words)) bad(`the control ${c.id} does not say what it is`);
     if (!list(c.rules).length && !list(c.policies).length && !list(c.questions).length && !list(c.evidence).length && !c.person) bad(`nothing carries out the control ${c.id}`);
     for (const r of list(c.rules)) {
       if (!texts(r?.policy_id) || rules.has(r.policy_id)) bad("each rule needs its own name");
       rules.add(r.policy_id);
+      lists(r, ["requires_fact"], `the rule ${r.policy_id}`);
       if (!["Permission", "Prohibition", "Obligation"].includes(r.modality) || !Number.isSafeInteger(r.priority)) bad(`the rule ${r.policy_id} has no kind or priority`);
       for (const f of list(r.requires_fact)) if (!texts(f?.fact_path) || !list(f.allowed_source_classes).length || list(f.allowed_source_classes).some((x) => !CLASSES.has(x))) bad(`the rule ${r.policy_id} would believe whoever asks`);
       for (const path of Object.keys(r.when ?? {})) if (!list(r.requires_fact).some((f) => f.fact_path === path)) bad(`the rule ${r.policy_id} uses ${path} without saying who may report it`);
     }
     for (const s of list(c.policies)) {
+      lists(s, ["engines"], "a statement");
       if (!WORD.test(s?.id ?? "") || said.has(s.id) || !texts(s.title) || !texts(s.sea)) bad("each statement needs its own name and a .sea policy");
       if (/^\s*(?:Policy|Entity|Resource|Flow|Instance|Relation|Role|Metric|Mapping|Projection|Pattern|Import|Export|Concept|Unit|Dimension|@namespace|@version|@owner)\b/m.test(s.sea)) bad(`the statement ${s.id} holds more than one policy`);
       said.add(s.id);
@@ -58,6 +64,7 @@ export function readPack(raw: unknown): Pack {
   for (const r of list(p.requirements)) {
     if (!texts(r?.id) || seen.has(r.id) || !texts(r.title) || !texts(r.why)) bad("each requirement needs its own name, a title and a reason");
     seen.add(r.id);
+    lists(r, ["profiles"], `the requirement ${r.id}`);
     if (!Array.isArray(r.controls)) bad(`the requirement ${r.id} does not list its controls`);
     if (!COVERAGE.includes(r.coverage)) bad(`the requirement ${r.id} does not say how far it is covered`);
     for (const c of list(r.controls)) if (!ids.has(c)) bad(`the requirement ${r.id} names the control ${c}, which is not in the pack`);

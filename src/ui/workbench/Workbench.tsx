@@ -146,10 +146,17 @@ function TasksTab({ workspaceId, workspaceLabel, sessionId, activeTaskId, act, o
   const allTasks = useWbRows<TaskRecord & { readonly scope?: string; readonly sessionId?: string }>("task/");
   const evidence = useEvidenceByTask();
   const [selectedId, setSelectedId] = useState<string | undefined>(openTask?.id);
-  useEffect(() => { if (openTask) setSelectedId(openTask.id); }, [openTask]);
   const [creating, setCreating] = useState(false);
   const tasks = useMemo(() => allTasks.map((r) => r.value).filter((t) => t.workspaceId === workspaceId).sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1)), [allTasks, workspaceId]);
   const selected = tasks.find((t) => t.id === selectedId);
+  // A task opened through a link is chosen like one that was clicked, so the conversation talks about the same one. It is
+  // told once, as soon as the task is known.
+  const told = useRef<object | undefined>(undefined);
+  useEffect(() => { if (openTask) setSelectedId(openTask.id); }, [openTask]);
+  useEffect(() => {
+    const t = openTask && told.current !== openTask ? tasks.find((x) => x.id === openTask.id) : undefined;
+    if (t) { told.current = openTask; onFocus({ kind: "task", id: t.id, workspaceId, label: t.title }); }
+  }, [openTask, tasks, workspaceId, onFocus]);
   return (
     <div className="wb-tasks">
       <aside className="wb-tasks-list" aria-label="Tasks">

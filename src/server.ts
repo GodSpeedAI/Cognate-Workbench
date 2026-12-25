@@ -93,7 +93,8 @@ import { agentConfigAgent, AGENT_CONFIG } from "./agents/agentConfig.ts";
 import { AGENT_CODING, createAgentCodingAgent } from "./agents/agentCoding.ts";
 import { createAgentHarness } from "./agents/agentHarness.ts";
 import { withSessionAgent } from "./capabilities/sessionAgentGate.ts";
-import { harnessComponent } from "./capabilities/harness.ts";
+import { LiveConnections } from "./auth/live.ts";
+import { harnessComponent, GOVERNED_POSTURE } from "./capabilities/harness.ts";
 import { harnessPatchComponent } from "./capabilities/harnessPatch.ts";
 import { governedHarnessFor, sandboxDirectory, type GovernedHarnessLimits } from "./capabilities/harnessGoverned.ts";
 import { harnessRecoveryComponent } from "./capabilities/harnessRecovery.ts";
@@ -1461,7 +1462,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   const assurance = assuranceComponent({
     getService: () => getService(), systemCaller: SYSTEM_CALLER, tools: assuranceTools, scratch: assuranceScratch(home), semanticRefs: bindAssuranceCapabilities(domain),
     // Only a boundary known to be in force counts. Another computer's is not known here, and is not guessed.
-    sandboxed: async (sessionId) => !!externalAuthority && (await getService().readProjection(SYSTEM_CALLER, { name: "session-harness-bindings" })).rows.some((r) => (r.key === sessionId || r.key.endsWith(`/${sessionId}`)) && !!(r.value as { readonly harnessId?: string | null } | null)?.harnessId),
+    sandboxed: async (sessionId) => !!governedHarness && (await getService().readProjection(SYSTEM_CALLER, { name: "session-harness-bindings" })).rows.some((r) => (r.key === sessionId || r.key.endsWith(`/${sessionId}`)) && (r.value as { readonly posture?: string } | null)?.posture === GOVERNED_POSTURE),
     contained: async (worldId) => { const kind = executionWorlds.get(worldId)?.kind; return kind === "local" ? false : kind === "linux-bubblewrap" ? await containment.ready() : undefined; },
   });
   const harnessDetector = new HarnessDetector({ modelLists: join(home, "cli-models.json"), ...options.harnessHost, execute: !externalAuthority });
@@ -1560,6 +1561,15 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     ports: { local: localTerminalPort(), wsl: wslTerminalPort(), ssh: sshTerminalPort() },
   });
   // J-BROWSER-session: managed shared browser sessions behind the agent-browser provider.
+  const live = new LiveConnections();
+  /** Access was taken back. What it had opened ends. When nobody is left behind it, so does the work it had started. */
+  const withdrawn = async (_session: unknown, nobody: Caller | undefined) => {
+    const connections = await live.recheck();
+    if (!nobody) return { connections, runs: 0, terminals: 0 };
+    const service = getService(), open = (await service.listRuns({ actor: SYSTEM_CALLER.actor, tenant: nobody.tenant }, {})).filter((r) => r.startedBy === nobody.actor.id && !["completed", "failed", "cancelled"].includes(r.status));
+    const stopped = await Promise.allSettled(open.map((r) => service.cancelRun({ actor: SYSTEM_CALLER.actor, tenant: nobody.tenant }, { runId: r.runId, reason: "The access this was started with was withdrawn.", idempotencyKey: `withdrawn:${r.runId}` })));
+    return { connections, runs: stopped.filter((x) => x.status === "fulfilled").length, terminals: await terminalService.endAll({ tenant: nobody.tenant, actorId: nobody.actor.id }) };
+  };
   const browserService = new BrowserService({ provider: agentBrowserProvider() });
   // J-PREVIEW-register: governed dev-server previews, reachable across worlds (SSH by forward).
   const previewService = new PreviewService({
@@ -1817,7 +1827,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       cognitiveComponent({ getService, systemCaller: SYSTEM_CALLER, registry: executionWorlds, extraMediators: options.extraMediators ?? [], semanticRefs: cognitiveRefs, ...(options.experimentAttemptExecutor ? { experimentAttempt: options.experimentAttemptExecutor } : {}), experimentSeaForge: options.experimentSeaForge ?? externalAuthority?.client, ...(casePreviewOptions ? { authorityPreview: casePreviewOptions } : {}), ...(options.experimentAttemptTimeoutMs !== undefined ? { experimentAttemptTimeoutMs: options.experimentAttemptTimeoutMs } : {}) }),
       caseEscalateComponentRef,
       secretPutComponent(secrets, bindings.secretPut.semanticRef),
-      identityAdminComponent({ getService, systemCaller: SYSTEM_CALLER, operatorTenant: LOCAL_OPERATOR.tenant, operatorActorId: LOCAL_OPERATOR.actor.id, semanticRefs: t8.identity }),
+      identityAdminComponent({ withdrawn, getService, systemCaller: SYSTEM_CALLER, operatorTenant: LOCAL_OPERATOR.tenant, operatorActorId: LOCAL_OPERATOR.actor.id, semanticRefs: t8.identity }),
       connectHorizonComponent({ getService, systemCaller: SYSTEM_CALLER, operatorTenant: LOCAL_OPERATOR.tenant, operatorActorId: LOCAL_OPERATOR.actor.id, secretsDir: join(dirname(home), "secrets"), semanticRef: t8.identity.connectHorizon }),
       sessionHistoryComponent(getService, bindings.sessionHistory.semanticRef),
       sessionCreateComponent({ getService, systemCaller: SYSTEM_CALLER, getKnownWorkspaceIds: () => knownWorkspaceIds, semanticRef: redRefs["session.create"] }),
@@ -2330,21 +2340,24 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   }
   // WP-23 (#120): the Connect assigned-start handler resolves + verifies through the same SEA
   // admission provider the runtime re-verifies with; absent, remote assigned starts are denied.
+  /** Whether whoever sent these headers is let in, at this moment. */
+  const stillIn = (headers: Headers) => async () => (await authenticate(headers)) !== undefined;
   registerRuntimeService(connectRouter, governedService, { authenticate, maxJsonDepth: 32, ...(seaAssignmentAdmission ? { assignmentAdmission: seaAssignmentAdmission } : {}) });
   // J-TERMINAL-session: the terminal stream endpoint. First-message auth (the browser cannot set
   // headers on a websocket and the token never travels in a URL), then the service binds the
   // socket to one session whose owner must match the token's identity.
   const terminalWs = terminalWsController({
-    service: terminalService,
+    service: terminalService, live,
     authenticate: async (token) => await authenticate(new Headers({ authorization: `Bearer ${token}` })),
   });
   const browserWs = browserWsController({
-    service: browserService,
+    service: browserService, live,
     authenticate: async (token) => await authenticate(new Headers({ authorization: `Bearer ${token}` })),
   });
   const connectHandlersByPath = new Map<string, (req: Request) => Promise<Response>>();
   for (const uHandler of connectRouter.handlers) {
-    connectHandlersByPath.set(uHandler.requestPath, (request) => withRequestTraceparent(request.headers.get("traceparent"), () => createFetchHandler(uHandler, { httpVersion: "1.1" })(request)).then(response => {
+    connectHandlersByPath.set(uHandler.requestPath, (request) => withRequestTraceparent(request.headers.get("traceparent"), () => createFetchHandler(uHandler, { httpVersion: "1.1" })(request)).then(answer => {
+      const response = live.guard(answer, stillIn(request.headers));
       // T8: the Connect API's own responses carry the hardening headers too — the review found
       // they were only on the hand-served routes. The body (including server streams) passes
       // through untouched; only headers are added.
@@ -2668,6 +2681,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       eventsController.abort();
       await scheduleEvaluator.stop();
       await expertBridge.stop();
+      live.stop();
       observations?.stop();
       server.stop(true);
       await runtime.close();

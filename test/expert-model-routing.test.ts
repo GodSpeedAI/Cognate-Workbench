@@ -266,6 +266,7 @@ describe("J-EXPERT-SOLO and J-TEAM-DELEGATE model routing", () => {
           } : response("model-a", "Updated the file.");
         }
         if (capability === "authority.check") return { outcome: "allow", rule: "test", reason: "allowed" };
+        if (capability === "expert.context") return { tools: ["edit", "team_delegate"] };
         if (capability === "assurance.gate") return { verdict: null };
         if (capability === "filesystem.resolve") return { path: "/workspace/NewFile.md" };
         if (capability === "filesystem.stat") return { stat: null };
@@ -313,6 +314,7 @@ describe("J-EXPERT-SOLO and J-TEAM-DELEGATE model routing", () => {
             model: "model-a",
           } : response("model-a", "The specialist returned three checks.");
         }
+        if (capability === "expert.context") return { tools: ["edit", "team_delegate"] };
         if (capability === "assurance.gate") return { verdict: null };
         if (capability === "team.delegate") return { assignmentId: "child-assignment", status: "queued" };
         if (capability === "steer.pending") return { steer: [] };

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 import { TerminalService } from "../src/terminal/service.ts";
 import { localTerminalPort } from "../src/terminal/local.ts";
+import { masked } from "../src/workbench/secrets.ts";
 import { agentIn, keepable, ReportReader, reportingShell, type ShellReport } from "../src/terminal/commands.ts";
 
 const b64 = (v: string): string => Buffer.from(v).toString("base64");
@@ -36,6 +37,11 @@ describe("what is kept", () => {
     for (const s of [`curl -d '{"password": "hunter2value", "api_key": "hunter2key"}' https://x.test`, `curl -d "{\\"token\\": \\"hunter2 value\\"}" https://x.test`, `curl -H "Cookie: 'sid=hunter2'" https://x.test`, "curl -u'alice:hunter2' https://x.test", `curl -u "alice:my hunter2 value" https://x.test`, "curl -ualice:hunter2 https://x.test"]) expect(keepable(s)).not.toContain("hunter2");
     expect(keepable("sudo -u alice ls a:b")).toBe("sudo -u alice ls a:b");
     for (const s of secrets.slice(0, -1)) expect(keepable(s)).not.toContain("hunter2");
+    for (const s of [`python -c "api_key = 'hunter2'"`, `echo "password = hunter2"`, `curl -u "alice:don't-hunter2" https://x.test`, `curl -u 'alice:p"hunter2' https://x.test`, `API_KEY=hunter2hunter2 deploy`]) expect(keepable(s)).not.toContain("hunter2");
+    // Long text is read once and not over and over.
+    const began = performance.now(); for (const s of ["x-token-".repeat(4_000), "a".repeat(40_000), "secret ".repeat(5_000), "-u ".repeat(10_000)]) keepable(`echo ${s}`); expect(performance.now() - began).toBeLessThan(400);
+    for (const s of ["The authority is SEA-Forge: it decides", "Author: Jo", "max_tokens: 500", "tokens: 12"]) expect(masked(s)).toBe(s);
+    expect(masked("Deploy with API_KEY=hunter2hunter2 and go")).toBe("Deploy with API_KEY=[hidden] and go");
     expect(keepable("deploy --token=abc123456 --force")).toBe("deploy --token=[hidden] --force");
     expect(keepable("cat > a <<EOF\nx\nEOF")).toBe("cat > a <<EOF … and 2 more lines");
     for (const s of ["bun test --timeout 5000", "git commit -m 'Keep the author'", "ls -la src/auth", "mkdir -p a/b"]) expect(keepable(s)).toBe(s);
@@ -76,7 +82,7 @@ test("bash says every command, how it ended and where, and keeps the person's ow
 
 test("a prepared line waits at the prompt, is not run, and gives way to a person who types first", async () => {
   const home = await mkdtemp(join(tmpdir(), "term-typed-")), out = join(home, "ran"), owner = { actorId: "p", tenant: "t" };
-  await writeFile(join(home, "rc"), "PROMPT_COMMAND='sleep 0.3'\nPS1='mine> '\n");
+  await writeFile(join(home, ".bashrc"), "PROMPT_COMMAND='sleep 0.3'\nPS1='mine> '\n");
   const launch = await reportingShell(Bun.which("bash")!, "word", { login: false, home: join(home, "data") }), service = new TerminalService({ ports: { local: localTerminalPort() } });
   const start = async () => {
     let screen = "";
