@@ -18,6 +18,7 @@ import { touchesRules } from "../src/capabilities/assurance.ts";
 import type { FactValue, Install, Pack } from "../src/assurance/types.ts";
 import type { ExpertState } from "../src/experts/types.ts";
 
+const SHIPPED = { "eu-ai-act@1.0.0": "194e57c35ab8", "governed-agents@1.0.0": "5b5d2d2fe6f8", "iso-42001@1.0.0": "b61abd3dd078", "nist-ai-rmf@1.0.0": "c09efb646c39" };
 const at = "2026-12-25T12:00:00.000Z", packs = await shippedPacks(), native = packs.find((p) => p.id === "governed-agents")!, copy = (p: Pack): any => JSON.parse(JSON.stringify(p));
 const put = (p: Pack, more: Partial<Install> = {}): Install => ({ id: `${p.id}-${more.scope?.kind ?? "organization"}`, packId: p.id, version: p.version, hash: hashOf(p), scope: { kind: "organization", ref: "*", name: "Everywhere" }, mode: "enforce", mandatory: false, off: [], profile: p.profiles[0]!.id, by: "p", at, ...more });
 const map = (...all: readonly Pack[]) => new Map(all.map((p) => [packKey(p), p]));
@@ -100,7 +101,15 @@ describe("what counts where", () => {
     const loose = copy(native); loose.id = "loose"; loose.controls.find((c: any) => c.id === "authority-stays-put").rules.forEach((r: { modality: string; policy_id: string }) => { r.modality = "Permission"; (r as { policy_id: string }).policy_id += ".free"; });
     const p = readPack(loose), all = [put(native), put(p, { id: "loose" })];
     expect(decide(all, map(native, p), {}, does("tool.edit"), facts({ "run.touchesRules": true, "work.goalMissing": false, "work.unlimited": false })).outcome).toBe("refuse");
-    expect(clashes(all, map(native, p)).map((c) => c.words).join(" ")).toMatch(/written differently.*stricter|refusal wins/);
+    expect(clashes(all, map(native, p)).map((c) => c.words).join(" ")).toMatch(/does not have the same rules in .*strictest.*refusal wins/);
+    // Other words for the same rules are no difference.
+    const worded = copy(native); worded.id = "worded"; worded.controls.forEach((c: any) => { c.words += " Really."; });
+    const w = readPack(worded); expect(clashes([put(native), put(w, { id: "worded" })], map(native, w))).toEqual([]);
+  });
+  test("a shipped pack does not change under the same version", async () => {
+    // Decisions name a pack by version and hash. A change needs a new version, and then a new line here.
+    const is = Object.fromEntries((await shippedPacks()).map((p) => [`${p.id}@${p.version}`, hashOf(p).slice(7, 19)]));
+    expect(is).toEqual(SHIPPED);
   });
   test("files that hold rules are recognised", () => {
     expect([["edit", { file_path: "/w/authority/active-policy.json" }], ["edit", { file_path: "src/a.ts" }], ["bash", { command: "echo {} > .sea-forge/policy.json" }], ["bash", { command: "ls" }], ["edit", { file_path: "my.governance-pack.json" }], ["team_delegate", {}]].map(([t, a]) => touchesRules(t as string, a as Record<string, unknown>))).toEqual([true, false, true, false, true, undefined]);

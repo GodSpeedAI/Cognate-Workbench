@@ -25,7 +25,7 @@ function Decision({ d, ask, observe }: { readonly d: DecisionLine; readonly ask:
   useEffect(() => { setR(undefined); setProblem(""); }, [d.id]);
   return (
     <section className="as-main" aria-label="Decision">
-      <div className="as-title"><div><h3>{OUTCOME_WORDS[d.outcome] ?? d.outcome}: {ACTIONS[d.action]?.toLowerCase() ?? d.action}</h3><p>{d.words}</p></div>
+      <div className="as-title"><div><h3>{OUTCOME_WORDS[d.outcome] ?? d.outcome}: {ACTIONS[d.action]?.toLowerCase() ?? d.action}</h3><p>{d.words.replace(/^Noted: /, "")}</p></div>
         <div className="as-acts">{(d.assignmentId || d.sessionId) && <button type="button" onClick={() => observe(d.assignmentId ? `assignment:${d.assignmentId}` : `session:${d.sessionId}`)}>Open the trajectory</button>}<button type="button" disabled={busy} onClick={() => { setBusy(true); ask<typeof r & object>("assurance.replay", { id: d.id }).then(setR, (e: Error) => setProblem(e.message)).finally(() => setBusy(false)); }}>{busy ? "Deciding…" : "Decide again"}</button></div></div>
       <Problem words={problem} close={() => setProblem("")} />
       {r && <div className={`as-note${r.same ? "" : " is-bad"}`} role="status"><p><Dot is={r.same ? "holding" : "broken"} />{r.words}</p>{r.now.outcome !== r.again.outcome && <p>Under the rules in force today it would be: {OUTCOME_WORDS[r.now.outcome]?.toLowerCase()}. {r.now.words}</p>}</div>}

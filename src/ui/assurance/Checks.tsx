@@ -22,15 +22,16 @@ export function CheckItem({ c, onOpen }: { readonly c: CheckRow; readonly onOpen
 
 export function Checks({ o, state, ask, at, onAt, observe, reload, workspaceId }: { readonly o: Overview; readonly state: ExpertState | undefined; readonly ask: Ask; readonly at: string | undefined; readonly onAt: (at: string | undefined) => void; readonly observe: (id: string) => void; readonly reload: () => void; readonly workspaceId: string | undefined }) {
   const teams = Object.values(state?.teams ?? {}).filter((t) => t.members.length > 1), work = Object.values(state?.assignments ?? {}).filter((a) => !a.parentId && a.teamId && a.handoff).slice(-12).reverse();
-  const packs = o.library.filter((p, n, all) => all.findIndex((x) => x.id === p.id) === n), first = o.installed[0]?.packId ?? "governed-agents";
+  const packs = o.library.filter((p, n, all) => all.findIndex((x) => x.id === p.id) === n), first = (o.installed.find((i) => i.controls.some((c) => c.standing === "broken")) ?? o.installed[0])?.packId ?? "governed-agents";
   const [subject, setSubject] = useState(at && /^(team|work):/.test(at) ? at : teams[0] ? `team:${teams[0].id}` : "pack:"), [packId, setPackId] = useState(first), [path, setPath] = useState(""), [target, setTarget] = useState(""), [busy, setBusy] = useState<string>(), [problem, setProblem] = useState(""), [offer, setOffer] = useState<{ readonly targets: readonly Target[]; readonly engine: string }>(), [opened, setOpened] = useState<Check>();
   useEffect(() => { let on = true; ask<{ targets: Target[]; engine: string }>("assurance.targets").then((x) => on && setOffer(x), () => {}); return () => { on = false; }; }, [ask, o.tools]);
-  const id = at?.startsWith("check:") ? at.slice(6) : undefined;
-  useEffect(() => { if (!id || opened?.id === id) return; let on = true; ask<{ check: Check }>("assurance.check", { id }).then((r) => on && setOpened(r.check), (e: Error) => on && setProblem(e.message)); return () => { on = false; }; }, [id, ask, opened?.id]);
   useEffect(() => { if (at && /^(team|work):/.test(at)) { setSubject(at); setTarget(""); setOpened(undefined); } }, [at]);
   const about = useMemo((): Subject => { const [kind, ref] = [subject.slice(0, subject.indexOf(":")), subject.slice(subject.indexOf(":") + 1)]; return kind === "file" ? { kind, workspaceId: workspaceId ?? "", path } : { kind: kind as "team", id: ref || packId }; }, [subject, packId, path, workspaceId]);
   const happened = about.kind === "work", wanted = target ? [target] : happened ? DONE : PLAN, missing = [...new Set(wanted.flatMap((t) => TOOL_FOR[offer?.targets.find((x) => x.format === t)?.check ?? t] ?? []))].map((t) => o.tools.find((x) => x.id === t)).filter((t): t is ToolStatus => !!t && (t.state === "missing" || t.state === "not-here"));
   const latest = o.checks.filter((c) => key(c.subject) === key(about.kind === "pack" || about.kind === "counter" ? { kind: about.kind, id: packId } : about)), chosen = offer?.targets.find((t) => t.format === target);
+  // Without a choice, the last answer is shown.
+  const id = at?.startsWith("check:") ? at.slice(6) : busy ? undefined : latest[0]?.id;
+  useEffect(() => { if (!id || opened?.id === id) return; let on = true; ask<{ check: Check }>("assurance.check", { id }).then((r) => on && setOpened(r.check), (e: Error) => on && setProblem(e.message)); return () => { on = false; }; }, [id, ask, opened?.id]);
   const run = async (): Promise<void> => {
     setProblem(""); let worst: Check | undefined;
     try { for (const t of wanted) { setBusy(offer?.targets.find((x) => x.format === t)?.title ?? t); const { check } = await ask<{ check: Check }>("assurance.verify", { subject: about, target: t, packId }); if (!worst || (worst.standing !== "violated" && (check.standing === "violated" || (worst.standing === "holds" && check.standing !== "holds")))) worst = check; } } catch (e) { setProblem((e as Error).message); }

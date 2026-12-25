@@ -4658,7 +4658,7 @@ function AppShell() {
   /** The session whose history is not known: still coming, or `failed` with why. */
   const [history, setHistory] = useState<{ readonly sessionId: string; readonly failed?: string }>();
   const openSession = useCallback(
-    async (sessionId: string) => {
+    async (sessionId: string, how?: { readonly restored?: boolean }) => {
       openingSessionRef.current = sessionId;
       pages.leave();
       setHistory({ sessionId });
@@ -4666,14 +4666,16 @@ function AppShell() {
       if (activeSessionIdRef.current !== sessionId) setTranscript([]);
       activeSessionIdRef.current = sessionId;
       setActiveSessionId(sessionId);
-      composing(false);
+      // A page that is still starting does not take the person away from what they opened meanwhile.
+      const restored = how?.restored === true;
+      if (!restored) composing(false);
       // PR69: Why lookup state is scoped to its originating session — never leak across sessions.
       pinnedLookupRef.current = undefined;
       setPinnedEvidence(undefined);
       setWhyAlert(undefined);
       setWhyDetail(undefined);
       setOpenReview(undefined);
-      setSessionTab("chat");
+      if (!restored) setSessionTab("chat");
       // J-SESSION-draft: reopening (a click, a reload, a restart) puts the person straight back in
       // the conversation — the composer is focused and ready when prerequisites are satisfied.
       setComposerFocusToken((token) => token + 1);
@@ -4734,14 +4736,14 @@ function AppShell() {
   useEffect(() => {
     if (!currentWorkspaceId || activeSessionId || newPage || page?.sending) return;
     // A pending link wins over the remembered session.
-    if (/^#(sessions|handoffs|trajectories)\//.test(window.location.hash)) return;
+    if (/^#(sessions|handoffs|trajectories|assurance)\//.test(window.location.hash)) return;
     let remembered: string | null = null;
     try {
       remembered = localStorage.getItem(`cognate.lastSession.${currentWorkspaceId}`);
     } catch {
       remembered = null;
     }
-    if (remembered && sessions.some((s) => s.id === remembered)) void openSession(remembered).catch(() => {});
+    if (remembered && sessions.some((s) => s.id === remembered)) void openSession(remembered, { restored: true }).catch(() => {});
   }, [currentWorkspaceId, sessions, activeSessionId, openSession]);
 
   // Horizon deep link: `#sessions/<sessionId>[/<eventId>]` opens that session. The hash is the source of

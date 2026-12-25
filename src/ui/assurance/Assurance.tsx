@@ -58,7 +58,7 @@ function standing(o: Overview): string {
 
 function Rules({ o, ask, reload, observe, onAt, go }: { readonly o: Overview; readonly ask: Ask; readonly reload: () => void; readonly observe: (id: string) => void; readonly onAt: (at: string) => void; readonly go: (t: Tab) => void }) {
   const [chosen, setChosen] = useState<string>(), [problem, setProblem] = useState(""), [busy, setBusy] = useState("");
-  const i = o.installed.find((x) => x.id === chosen) ?? o.installed[0];
+  const i = o.installed.find((x) => x.id === chosen) ?? o.installed.find((x) => x.controls.some((c) => c.standing === "broken")) ?? o.installed[0];
   if (!i) return (
     <div className="as-start">
       <h3>Put rules in force</h3><p>A pack says what agents may do, who checks, and what evidence is needed. At first it only notes what it would have said. Nothing is held up until you say so.</p>

@@ -81,14 +81,17 @@ export function decide(installs: readonly Install[], packs: ReadonlyMap<string, 
   return { outcome, words: outcome === "allow" ? (findings.length ? `Noted: ${findings[0]!.words}` : "No rule stands against it.") : first!.words, findings, asked, facts, place, under: now.map(({ id, packId, version, hash, scope, mode, off }) => ({ id, packId, version, hash, scope, mode, off })) };
 }
 
-/** Where packs in force say different things about the same action. */
+/** Where packs in force say different things about the same action. What a control rules counts, not how it is worded. */
 export function clashes(installs: readonly Install[], packs: ReadonlyMap<string, Pack>): readonly { readonly words: string; readonly packs: readonly string[] }[] {
-  const all = installs.flatMap((i) => { const p = packs.get(packKey(i)); return p ? p.controls.filter((c) => !i.off.includes(c.id)).map((c) => ({ i, p, c })) : []; }), out = new Map<string, { words: string; packs: string[] }>();
+  const all = installs.flatMap((i) => { const p = packs.get(packKey(i)); return p ? p.controls.filter((c) => !i.off.includes(c.id)).map((c) => ({ i, key: packKey(i), title: `${p.title} ${p.version}`, c, rules: hashOf([c.rules ?? [], c.policies ?? []]) })) : []; }), out = new Map<string, { words: string; packs: string[] }>();
+  const twice = (x: (typeof all)[number]) => all.some((y) => y.title === x.title && y.key !== x.key), name = (x: (typeof all)[number]): string => (twice(x) ? x.key : x.title);
+  for (const id of new Set(all.map((x) => x.c.id))) {
+    const same = all.filter((x) => x.c.id === id), names = [...new Set(same.map(name))];
+    if (names.length > 1 && new Set(same.map((x) => x.rules)).size > 1) out.set(id, { packs: names, words: `“${same[0]!.c.title}” does not have the same rules in ${names.slice(0, -1).join(", ")} and ${names.at(-1)}. All count, and the strictest answer wins.` });
+  }
   for (const [n, x] of all.entries()) for (const y of all.slice(n + 1)) {
     if (x.i.id === y.i.id) continue;
-    const key = [packKey(x.i), packKey(y.i)].sort();
-    if (x.c.id === y.c.id && hashOf(x.c) !== hashOf(y.c)) out.set(`${x.c.id}/${key}`, { packs: key, words: `“${x.c.title}” is written differently in ${key.join(" and ")}. Both count, and the stricter answer wins.` });
-    for (const a of x.c.rules ?? []) for (const b of y.c.rules ?? []) if (a.modality !== b.modality && [a.modality, b.modality].includes("Prohibition") && (a.applies_to.action ?? "*") === (b.applies_to.action ?? "*")) out.set(`${a.policy_id}/${b.policy_id}`, { packs: key, words: `${a.policy_id} and ${b.policy_id} pull in different directions. The refusal wins.` });
+    for (const a of x.c.rules ?? []) for (const b of y.c.rules ?? []) if (a.modality !== b.modality && [a.modality, b.modality].includes("Prohibition") && (a.applies_to.action ?? "*") === (b.applies_to.action ?? "*")) out.set(`${a.policy_id}/${b.policy_id}`, { packs: [name(x), name(y)], words: `${a.policy_id} and ${b.policy_id} pull in different directions. The refusal wins.` });
   }
   return [...out.values()];
 }
