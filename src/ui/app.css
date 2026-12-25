@@ -2013,7 +2013,7 @@ input::placeholder, textarea::placeholder {
   font-family: var(--cg-font-mono);
   font-size: 11px;
   letter-spacing: 0.02em;
-  color: var(--cg-text-faint);
+  color: var(--cg-text-muted);
 }
 
 /* ---------- Settings modal ---------- */
