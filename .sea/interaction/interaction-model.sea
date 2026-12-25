@@ -192,6 +192,9 @@ Entity "TrajectoryCorrection"
 // Something a trajectory could leave behind for next time. Kept by a person; keeping it is not a promotion.
 Entity "CapabilityCandidate"
 
+// A copy of a trajectory that left: a CEP envelope for an audit, or a learning dataset. That it left is on record.
+Entity "TrajectoryExport"
+
 Resource "ModelConfig" units
 
 Resource "WorkspaceSelection" units
@@ -320,6 +323,7 @@ Resource "TeamArrangementRecord" units
 Resource "TrajectoryCorrectionRecord" units
 
 Resource "CapabilityCandidateRecord" units
+Resource "TrajectoryExportRecord" units
 
 Role "Approver"
 
@@ -508,6 +512,7 @@ Flow "TeamArrangementRecord" from "Team" to "TeamArrangement" quantity 1
 Flow "TrajectoryCorrectionRecord" from "User" to "TrajectoryCorrection" quantity 1
 
 Flow "CapabilityCandidateRecord" from "Trajectory" to "CapabilityCandidate" quantity 1
+Flow "TrajectoryExportRecord" from "Trajectory" to "TrajectoryExport" quantity 1
 
 Instance j_a_first_use of "CanonicalJourney" {
     actor: "User",
@@ -1370,6 +1375,19 @@ Instance j_trajectory_reuse of "CanonicalJourney" {
     settlement: "A kept candidate names the steps it came from and says how far the evidence goes; one success is never shown as an established capability",
     steps: "operator looks at what the work could leave behind -> reads why and on what evidence -> keeps it",
     variants: "where the evidence is too thin, nothing is offered and the reason is shown"
+}
+
+Instance j_trajectory_export of "CanonicalJourney" {
+    actor: "User",
+    capabilities: "trajectory.export",
+    evidence_class: "declared",
+    initiating_condition: "The operator has to show how work was done, or wants a model to learn from it",
+    journey_id: "J-TRAJECTORY-EXPORT",
+    precondition: "The trajectory can be read, and a person asks for the export",
+    purpose: "Hand over a record that says no more than the records do and that shows when it was altered",
+    settlement: "An audit gets one CEP envelope in which a claim is never evidence and every gap is an omission; training gets a DomainForge dataset without guesses; the export and its hash are on record",
+    steps: "operator chooses audit or training -> chooses whether what was sent and returned goes along -> the export is recorded -> the file is saved",
+    variants: "work in which nothing was handed over gives no dataset and says so; an agent cannot export"
 }
 
 Instance j_expert_solo of "CanonicalJourney" {

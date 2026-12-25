@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import type { Json } from "@godspeedai/cognate-events";
 import type { ModelResponse } from "@godspeedai/cognate-capabilities";
+import { envelopeHolds, trajectoryModel } from "../src/trajectory/export.ts";
 import { candidateKinds, outcomesOf } from "./trajectory-helpers.ts";
 import type { Trajectory } from "@godspeedai/cognate-ui-astryx/trajectory";
 import { configureDefaultRoutes, invoke, waitForState, withExpertApp, type ExpertTestApp, type FakeResponder } from "./expert-helpers.ts";
@@ -72,6 +73,16 @@ test("J-TEAM-ARRANGE: a check sends work round again, nobody goes out of turn, a
     const listed = await invoke(app, "trajectory.list", {}) as unknown as { trajectories: { id: string }[] };
     expect(listed.trajectories.map((x) => x.id)).toContain(`assignment:${assignmentId}`);
     expect(candidateKinds(await invoke(app, "trajectory.candidates", { id: `assignment:${assignmentId}` }))).toContain("team");
+    // Taken out for an audit and for training: both say what happened, and both leave a mark in the log.
+    for (const format of ["cep", "learning"]) {
+      const made = await invoke(app, "trajectory.export", { id: `assignment:${assignmentId}`, format }) as unknown as { hash: string; base64: string };
+      const rows = (await app.app.runtime.service.readProjection({ actor: { id: "system", kind: "system" }, tenant: "local" }, { name: "workbench" })).rows.filter((r) => r.key.startsWith("trajectory-export/")).map((r) => r.value);
+      expect(rows).toContainEqual(expect.objectContaining({ format, hash: made.hash, texts: false, trajectoryId: `assignment:${assignmentId}` }));
+      if (format === "cep") expect(envelopeHolds(JSON.parse(Buffer.from(made.base64, "base64").toString()))).toBe(true);
+    }
+    const handed = trajectoryModel(t).source;
+    expect(handed).toMatch(/Flow ".*" from "Product Manager" to "Builder"/);
+    expect(handed).toMatch(/Flow "Check: .*" from "Critic" to "Builder"/);
 
     // What was recorded as it happened stays; a reading of it may be corrected.
     const sure = t.links.find((l) => l.basis === "observed")!;

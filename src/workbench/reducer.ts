@@ -262,6 +262,10 @@ export function reduceWorkbench(eventType: string, payload: unknown, recordedAt:
       const c = p.correction as { trajectoryId: string; linkId: string };
       return [{ key: `trajectory-correction/${c.trajectoryId}/${c.linkId}`, value: j(c) }];
     }
+    case "workbench.trajectory.exported": {
+      const e = p.export as { id: string };
+      return [{ key: `trajectory-export/${e.id}`, value: j(e) }];
+    }
     case "workbench.candidate.kept": {
       const c = p.candidate as { id: string };
       return [{ key: `candidate/${c.id}`, value: j(c) }];

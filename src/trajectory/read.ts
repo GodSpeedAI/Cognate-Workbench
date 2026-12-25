@@ -136,7 +136,12 @@ async function readRun(b: Builder, service: RuntimeService, caller: Caller, work
         before = at; break;
       }
       case "subagent.spawned": b.link(steps.get(str(p.toolCallId)) ?? id, "delegated", `run:${str(p.childRunId)}`, "observed", { eventId: e.eventId, at }); break;
-      case "run.governance.escalated": case "tool.approval.requested": b.thing({ id: `decision:${e.eventId}`, kind: "decision", title: "Asked a person for approval", state: "waiting", start: at, actor, inside: id, record, got: cut(say(e.payload)) }); b.link(id, "asked", `decision:${e.eventId}`, "observed", { eventId: e.eventId, at }); break;
+      case "run.governance.escalated": case "tool.approval.requested": {
+        // What it is about is the step that waits. The record of the question itself only names the permission.
+        const about = [...b.things.values()].findLast((x) => x.kind === "tool" && x.inside === id && x.state === "running"), asked = str(p.approvalId);
+        const did = b.thing({ id: `decision:${e.eventId}`, kind: "decision", title: about ? `Asks to do: ${about.title}` : "Asks a person for approval", state: "waiting", start: at, actor, inside: id, record, ...(about?.sent ? { sent: about.sent } : {}), facts: [...(asked ? [["Approval", asked] as const] : []), ...(str(p.capability) ? [["Permission", str(p.capability)] as const] : [])] });
+        b.link(id, "asked", did, "observed", { eventId: e.eventId, at }); break;
+      }
       case "tool.approval.decided": case "continuation.resolved": case "continuation.cancelled": {
         const open = [...b.things.values()].findLast((x) => x.kind === "decision" && x.inside === id && x.state === "waiting");
         if (open) b.thing({ ...open, state: "done", end: at, note: line(say(p.decision ?? p.approved ?? p.value ?? p.reason ?? e.eventType)) });

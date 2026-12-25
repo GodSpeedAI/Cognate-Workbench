@@ -221,6 +221,7 @@ export const WORKBENCH_EVENTS = [
   "case.escalation.recorded",
   "workbench.trajectory.corrected",
   "workbench.candidate.kept",
+  "workbench.trajectory.exported",
   // Governed settlement (readiness P03): the operator's declared proof, RealityTrace's evidence, SEA-Forge's settlement.
   "workbench.proof.declared",
   "workbench.settlement.evidence",

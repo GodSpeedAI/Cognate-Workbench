@@ -441,10 +441,11 @@ export function expertCapabilityBindings(domain: Domain): readonly CapabilityBin
   }));
 }
 
-/** Reading, correcting and reusing a trajectory (J-TRAJECTORY-OBSERVE, J-TRAJECTORY-REUSE). */
+/** Reading, correcting and reusing a trajectory (J-TRAJECTORY-OBSERVE, J-TRAJECTORY-REUSE, J-TRAJECTORY-EXPORT). */
 export const TRAJECTORY_CAPABILITY_ANCHORS: Readonly<Record<string, string>> = {
   "trajectory.list": "Trajectory", "trajectory.read": "Trajectory", "trajectory.step": "Trajectory",
   "trajectory.correct": "TrajectoryCorrection", "trajectory.candidates": "CapabilityCandidate", "trajectory.keep": "CapabilityCandidate",
+  "trajectory.export": "TrajectoryExport",
 };
 export function bindTrajectoryCapabilities(domain: Domain): Readonly<Record<string, CapabilityContract["semanticRef"]>> {
   const bindings = Object.entries(TRAJECTORY_CAPABILITY_ANCHORS).map(([id, entity]) => ({ semanticId: domain.semanticId(entity), capability: { id, version: "1.0.0" } }));

@@ -293,15 +293,11 @@ export function ExpertsTeamsPanel({ workspaceId, onObserve, onOpenSettings, open
     <section className="experts-panel" aria-label="Experts and Teams">
       <header className="experts-panel-head">
         <div>
-          <p className="experts-eyebrow">Cognate Workbench</p>
           <h1>Experts &amp; Teams</h1>
-          <p>Persistent Expert identities. Governed Team work. Each run remains inspectable.</p>
         </div>
         <button type="button" className="global-panel-btn" aria-expanded={showSchedules} onClick={()=>setShowSchedules(value=>!value)}>Schedules</button>
       </header>
 
-      <RuntimeExecutionStatus inspect={inspectRuntimeExecution} />
-      <SpendingStatus />
       {notice && <p className={notice.kind === "error" ? "experts-notice error" : "experts-notice"} role={notice.kind === "error" ? "alert" : "status"}>{notice.text}</p>}
       {showSchedules && <SchedulesSurface experts={experts} teams={teams} workspaceId={workspaceId} onInspect={occurrence=>{
         if(!occurrence.conversationId)return;
@@ -384,6 +380,11 @@ export function ExpertsTeamsPanel({ workspaceId, onObserve, onOpenSettings, open
           </div>
         </div>
       )}
+      <details className="experts-running">
+        <summary>Capacity and spending</summary>
+        <RuntimeExecutionStatus inspect={inspectRuntimeExecution} />
+        <SpendingStatus />
+      </details>
     </section>
   );
 }
@@ -471,7 +472,7 @@ function ConversationPane({ doneWhen, onDoneWhen, mayChange, onMayChange, scope,
     </li>)}</ol></section>}
     <form className="experts-composer" onSubmit={onSubmit}><label htmlFor="experts-message">Message the {scope === "team" ? "Team" : "Expert"}</label><textarea id="experts-message" value={value} onChange={(event) => onChange(event.currentTarget.value)} rows={3} placeholder="Describe the work or ask a question" />
       {scope === "team" && specialists.length > 0 && <label htmlFor="experts-mention">Mention a Specialist <MenuSelect id="experts-mention" ariaLabel="Mention a Specialist" value="" variant="field" placement="down" options={[{ value: "", label: "Add a name to your message" }, ...specialists.map((member) => ({ value: member.expertId, label: experts[member.expertId]?.name ?? member.expertId }))]} onPick={(id) => { if (id) onMention(id); }} /><small>Mentions guide the Orchestrator; it remains responsible for authorized delegation.</small></label>}
-      <label htmlFor="experts-done">What will show it is done? <span className="experts-muted">Optional, one per line. Each is checked on its own.</span></label><textarea id="experts-done" value={doneWhen} onChange={(event) => onDoneWhen(event.currentTarget.value)} rows={2} placeholder="The tests pass" />
+      <label htmlFor="experts-done">What will show it is done? <span className="experts-muted">Optional, one per line. The record shows which were met.</span></label><textarea id="experts-done" value={doneWhen} onChange={(event) => onDoneWhen(event.currentTarget.value)} rows={2} placeholder="The tests pass" />
       <label className="experts-check"><input type="checkbox" checked={mayChange} onChange={(event) => onMayChange(event.currentTarget.checked)} /> May change files in this workspace</label>
       {!workspaceAvailable && <p>Choose a workspace to start a conversation.</p>}
       <button type="submit" className="global-panel-btn primary" disabled={busy || !workspaceAvailable || value.trim().length === 0}>{busy ? "Sending…" : "Send message"}</button></form>

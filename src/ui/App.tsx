@@ -16,6 +16,8 @@ import { AssignmentChip } from "./workbench/AssignmentChip.tsx";
 import { WorkbenchView, useBindableTasks } from "./workbench/Workbench.tsx";
 import { ExpertsTeamsPanel } from "./experts/ExpertsTeamsPanel.tsx";
 import { Observatory } from "./observatory/Observatory.tsx";
+import { KeptItem, NAME as REUSE_NAME } from "./observatory/Reuse.tsx";
+import type { KeptCandidate } from "../capabilities/trajectory.ts";
 import { captureSnapshot, resolveAttention, withReferent, type FocusRef } from "../workbench/focus.ts";
 import { renderMarkdown } from "./markdown.ts";
 import { AmbiguousStepCard } from "./AmbiguousStepCard.tsx";
@@ -4726,8 +4728,8 @@ function AppShell() {
   // reload` show the same session instead of the empty shell.
   useEffect(() => {
     if (!currentWorkspaceId || activeSessionId || newPage || page?.sending) return;
-    // A pending session link wins over the remembered session.
-    if (window.location.hash.startsWith("#sessions/") || window.location.hash.startsWith("#handoffs/")) return;
+    // A pending link wins over the remembered session.
+    if (/^#(sessions|handoffs|trajectories)\//.test(window.location.hash)) return;
     let remembered: string | null = null;
     try {
       remembered = localStorage.getItem(`cognate.lastSession.${currentWorkspaceId}`);
@@ -4772,19 +4774,6 @@ function AppShell() {
     window.addEventListener("hashchange", apply);
     return () => window.removeEventListener("hashchange", apply);
   }, [sessions, openSession]);
-
-  // `#trajectories/<id>` opens that piece of work, from Horizon or from a saved link.
-  useEffect(() => {
-    const apply = () => {
-      const id = /^#trajectories\/(.+)$/.exec(window.location.hash)?.[1];
-      if (!id) return;
-      try { setObserved(decodeURIComponent(id)); } catch { return; }
-      setView("trajectory");
-    };
-    apply();
-    window.addEventListener("hashchange", apply);
-    return () => window.removeEventListener("hashchange", apply);
-  }, []);
 
   const [handoffConversation, setHandoffConversation] = useState<string>();
   const openHandoffConversation = (conversationId: string) => {
@@ -5652,7 +5641,10 @@ function AppShell() {
     setComposerFocusToken(n => n + 1);
   };
   // Surfaces are read again when a capability is turned on or off: the address changes with what is on.
-  const capabilitiesOn = (useProjection("workbench") ?? []).flatMap((row) => (row.key.startsWith("activation/") && (row.value as { state?: string }).state === "active" ? [`${row.key}@${(row.value as { version?: string }).version ?? ""}`] : [])).sort().join();
+  const benchRows = useProjection("workbench");
+  // What was kept from work in this workspace, for its canvas. A canvas never sees another workspace's.
+  const keptHere = useMemo(() => (benchRows ?? []).flatMap((row) => { const k = row.value as unknown as KeptCandidate; return row.key.startsWith("candidate/") && k.workspace === currentWorkspaceId ? [k] : []; }), [benchRows, currentWorkspaceId]);
+  const capabilitiesOn = (benchRows ?? []).flatMap((row) => (row.key.startsWith("activation/") && (row.value as { state?: string }).state === "active" ? [`${row.key}@${(row.value as { version?: string }).version ?? ""}`] : [])).sort().join();
   const surfaces = usePersonalSurfaces({
     endpoint: { url: prefixedPath("/surfaces") + "?on=" + encodeURIComponent(capabilitiesOn), token: bootToken() },
     host: {
@@ -5686,6 +5678,20 @@ function AppShell() {
   );
   /** Opens the trajectory of anything that has one, from wherever it is shown. */
   const observe = useCallback((id: string) => { setView("trajectory"); setObserved(id); }, [setView]);
+  // `#trajectories/<id>` opens that piece of work, from Horizon or from a saved link. Each link is opened once.
+  const openedWork = useRef("");
+  useEffect(() => {
+    const apply = () => {
+      const { hash } = window.location, id = /^#trajectories\/(.+)$/.exec(hash)?.[1];
+      if (!id) { openedWork.current = ""; return; }
+      if (openedWork.current === hash) return;
+      openedWork.current = hash;
+      try { observe(decodeURIComponent(id)); } catch { /* not a name: the page stays as it is */ }
+    };
+    apply();
+    window.addEventListener("hashchange", apply);
+    return () => window.removeEventListener("hashchange", apply);
+  }, [observe]);
   const viewLabel: Record<CenterView, string> = { conversation: "", compose: "", trajectory: "Trajectory", workbench: "Workbench", experts: "Experts & Teams", plugins: "Plugins" };
   const crumbs: string[] = [];
   const boundHarnessId = activeSessionId ? harnessBindings.get(activeSessionId)?.harnessId : null;
@@ -6580,6 +6586,7 @@ function AppShell() {
             openAssignment={(assignmentId) => { setHandoffConversation(assignmentConversation(assignmentId)); setView("experts"); }}
             openTask={() => setView("workbench")}
             fork={(sessionId, beforeRunId, words) => { const at = sessions.find((s) => s.id === sessionId)?.workspaceId; if (at) { setView("conversation"); void forkSession({ sessionId, beforeRunId }, at, words); } }}
+            onCanvas={() => setView("compose")}
           />
         ) : !currentWorkspaceId && !workspacesKnown ? (
           // Until the list is here, nobody can say that there is no workspace.
@@ -6598,10 +6605,10 @@ function AppShell() {
               openWeb={web=>{setSurface("browser");showPage({url:web.url})}}
               saveMarkdown={(name,text)=>saveUnderFreeName(name,path=>client.invoke("workspace.file.create",{workspaceId:currentWorkspaceId,path,text} as never).catch(e=>{throw new Error(capabilityErrorMessage(e))}))}
               proposals={transcript.flatMap(m=>{const source=m.eventIds?.join(", ") || m.runId;return m.role==="assistant"&&!m.failed&&source?[{source,text:m.content}]:[]}).reverse()}
-              sources={governedItems.flatMap(item=>item.kind==="record"?[]:[{
+              sources={[...keptHere.map(k=>({id:"kept:"+k.id,label:REUSE_NAME[k.kind]+": "+k.title,view:<KeptItem kept={k} onOpen={observe}/>})),...governedItems.flatMap(item=>item.kind==="record"?[]:[{
                 id:"surface:"+item.envelope.surfaceId,label:item.kind+" "+item.envelope.surfaceId,
                 view:<SharedSurface surface={item.envelope} projection={item.projection} loadDetail={loadSurfaceDetail} onWhy={askWhy}/>
-              }])}
+              }])]}
               openFile={(path,resource)=>{if(!resource || resource.rootId===currentWorkspaceId)setFocusSelection({kind:"file",id:path,label:path,workspaceId:currentWorkspaceId});inspector.openInspector("files");requestFile({workspaceId:currentWorkspaceId,path,resource})}}
               onDiscuss={discussSource} />
             {conversationComposer}

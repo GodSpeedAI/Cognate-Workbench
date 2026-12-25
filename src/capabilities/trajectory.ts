@@ -10,11 +10,12 @@ import { AGENT_CONFIG } from "../agents/agentConfig.ts";
 import type { ExpertState } from "../experts/types.ts";
 import { acceptedBy, candidatesOf, standingOf, wasChecked, type Acceptance, type Candidate } from "../trajectory/candidates.ts";
 import { listTrajectories, readStep, readTrajectory, type TrajectoryCorrection } from "../trajectory/read.ts";
+import { EXPORT_FORMATS, exportTrajectory, type ExportFormat } from "../trajectory/export.ts";
 import type { GauntletSource } from "../trajectory/gauntletSource.ts";
 import { requireOperator } from "../workbench/operatorGuard.ts";
 
-export const TRAJECTORY_CAPABILITY_IDS = ["trajectory.list", "trajectory.read", "trajectory.step", "trajectory.candidates", "trajectory.correct", "trajectory.keep"] as const;
-export interface KeptCandidate extends Candidate { readonly trajectoryId: string; readonly at: string; readonly by: string; readonly accepted?: Acceptance; readonly checked: boolean; readonly objective: string }
+export const TRAJECTORY_CAPABILITY_IDS = ["trajectory.list", "trajectory.read", "trajectory.step", "trajectory.candidates", "trajectory.correct", "trajectory.keep", "trajectory.export"] as const;
+export interface KeptCandidate extends Candidate { readonly trajectoryId: string; readonly at: string; readonly by: string; readonly accepted?: Acceptance; readonly checked: boolean; readonly objective: string; readonly workspace?: string }
 
 const id = (v: unknown): string => { if (typeof v !== "string" || !/^(session|assignment|task|gauntlet):.{1,300}$/.test(v)) throw new Error("Name a conversation, an objective, a task or a Gauntlet run."); return v; };
 const evidence = (t: Trajectory): Pick<KeptCandidate, "accepted" | "checked"> => { const accepted = acceptedBy(t); return { checked: wasChecked(t), ...(accepted ? { accepted } : {}) }; };
@@ -71,9 +72,18 @@ export function trajectoryComponent(options: { readonly gauntlet?: GauntletSourc
         const state = (await service().readProjection(caller, { name: "experts" })).rows.find((r) => r.key === "current")?.value as unknown as ExpertState | undefined;
         const found = candidatesOf(t, state).offered.find((c) => c.id === input.candidateId);
         if (!found) throw new Error("This trajectory no longer offers that.");
-        const candidate: KeptCandidate = { ...found, trajectoryId: t.id, objective: t.terms.objective, at: new Date().toISOString(), by: ctx.actor.id, ...evidence(t) };
+        const candidate: KeptCandidate = { ...found, trajectoryId: t.id, objective: t.terms.objective, at: new Date().toISOString(), by: ctx.actor.id, ...(t.terms.workspace ? { workspace: t.terms.workspace } : {}), ...evidence(t) };
         await record("workbench.candidate.kept", { candidate });
         return { ok: true, candidate };
+      });
+      provide("trajectory.export", async (input, caller, ctx) => {
+        await requireOperator(ctx, "exporting a trajectory", (event) => record(event.type, event.payload));
+        if (!EXPORT_FORMATS.includes(input.format as ExportFormat)) throw new Error("Choose an audit export or a training export.");
+        const format = input.format as ExportFormat, texts = input.texts === true, at = new Date().toISOString();
+        const t = await readTrajectory(service(), caller, id(input.id), options.gauntlet), made = exportTrajectory(t, format, { by: ctx.actor.id, at, texts });
+        // Recorded before it is handed over: what leaves is on record even when the download fails.
+        await record("workbench.trajectory.exported", { export: { id: randomUUID(), trajectoryId: t.id, through: t.through, format, texts, hash: made.hash, by: ctx.actor.id, at } });
+        return { name: made.name, mediaType: made.mediaType, hash: made.hash, base64: Buffer.from(made.bytes).toString("base64") };
       });
     },
   };

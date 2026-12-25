@@ -2,6 +2,7 @@
 // with its own checks: nothing here decides whether it is allowed.
 import { useState } from "react";
 import { useCognate } from "@godspeedai/cognate-react";
+import type { Thing } from "@godspeedai/cognate-ui-astryx/trajectory";
 import type { Assignment, ExpertState } from "../../experts/types.ts";
 import { capabilityErrorMessage } from "../models/providerCatalog.ts";
 
@@ -39,6 +40,24 @@ export function WorkActions({ assignment: a, state }: { readonly assignment: Ass
           <div><button type="submit" className="is-main" disabled={!words.trim() || !!busy}>{busy ? "Sending…" : asking === "message" ? "Send" : asking === "accept" ? "Accept" : "Send back"}</button><button type="button" onClick={() => setAsking(undefined)}>Cancel</button></div>
         </form>
       )}
+      {said && <p role={said.bad ? "alert" : "status"} className={said.bad ? "tj-problem" : "tj-quiet"}>{said.text}</p>}
+    </div>
+  );
+}
+
+/** The answer to a step that waits for a person, given where the question is seen. SEA-Forge records it and decides. */
+export function Answer({ thing }: { readonly thing: Thing }) {
+  const client = useCognate(), [busy, setBusy] = useState(false), [said, setSaid] = useState<{ readonly bad?: boolean; readonly text: string }>(), approvalId = thing.facts?.find(([k]) => k === "Approval")?.[1];
+  if (thing.state !== "waiting" || !approvalId) return null;
+  const answer = async (resolution: "approved" | "rejected") => {
+    setBusy(true); setSaid(undefined);
+    try { await client.invoke("governance.approval.resolve", { approvalId, resolution } as never); setSaid({ text: resolution === "approved" ? "Allowed. The work goes on." : "Refused. The agent is told, and goes on without it." }); } catch (e) { setSaid({ bad: true, text: capabilityErrorMessage(e) }); }
+    setBusy(false);
+  };
+  return (
+    <div className="obs-act">
+      <p>Nothing has happened yet. The work waits for your answer.</p>
+      <form onSubmit={(e) => { e.preventDefault(); void answer("approved"); }}><div><button type="submit" className="is-main" disabled={busy || (!!said && !said.bad)}>Allow this once</button><button type="button" disabled={busy || (!!said && !said.bad)} onClick={() => void answer("rejected")}>Refuse</button></div></form>
       {said && <p role={said.bad ? "alert" : "status"} className={said.bad ? "tj-problem" : "tj-quiet"}>{said.text}</p>}
     </div>
   );

@@ -6,8 +6,9 @@ import { TrajectoryList, TrajectoryView, type TrajectoryTab } from "@godspeedai/
 import { type Link, type Thing, type Trajectory, type TrajectorySummary } from "@godspeedai/cognate-ui-astryx/trajectory";
 import type { ExpertState } from "../../experts/types.ts";
 import { capabilityErrorMessage } from "../models/providerCatalog.ts";
-import { WorkActions } from "./WorkActions.tsx";
+import { Answer, WorkActions } from "./WorkActions.tsx";
 import { Reuse } from "./Reuse.tsx";
+import { ExportMenu } from "./ExportMenu.tsx";
 
 /** Waits until things have been quiet for a moment: a running agent records many events a second. */
 function useQuiet<T>(value: T, ms: number): T {
@@ -16,7 +17,7 @@ function useQuiet<T>(value: T, ms: number): T {
   return seen;
 }
 
-export function Observatory({ id, onPick, openFile, openSession, openAssignment, openTask, fork }: {
+export function Observatory({ id, onPick, openFile, openSession, openAssignment, openTask, fork, onCanvas }: {
   readonly id: string | undefined;
   readonly onPick: (id: string | undefined) => void;
   readonly openFile: (path: string, workspaceId: string | undefined) => void;
@@ -24,6 +25,8 @@ export function Observatory({ id, onPick, openFile, openSession, openAssignment,
   readonly openAssignment: (assignmentId: string) => void;
   readonly openTask: (taskId: string) => void;
   readonly fork: (sessionId: string, beforeRunId: string, words: string) => void;
+  /** Opens the canvas, where what was kept can be placed and carried on to an artifact. */
+  readonly onCanvas: () => void;
 }) {
   const client = useCognate(), trace = useProjection("session-trace"), experts = useProjection("experts"), bench = useProjection("workbench");
   const state = useMemo(() => experts?.find((r) => r.key === "current" || r.key.endsWith("/current"))?.value as ExpertState | undefined, [experts]);
@@ -59,13 +62,13 @@ export function Observatory({ id, onPick, openFile, openSession, openAssignment,
   const now = t?.id === id ? t : undefined;
   return (
     <div className="observatory">
-      <nav className="obs-back"><button type="button" onClick={() => onPick(undefined)}>All trajectories</button></nav>
+      <nav className="obs-back"><button type="button" onClick={() => onPick(undefined)}>All trajectories</button>{now && <ExportMenu id={id} />}</nav>
       <TrajectoryView
         trajectory={now} loading={!now && !problem} problem={now ? "" : problem} retry={() => { setProblem(""); setAgain((n) => n + 1); }}
         {...(all ? { all } : {})} read={read} open={open} step={step} correct={correct} tab={tab} onTab={setTab}
         fork={(x) => { const talk = id.startsWith("session:") ? id.slice(8) : now?.things.find((y) => y.id === x.inside && y.kind === "conversation")?.id.slice(8); if (talk && x.record?.runId) fork(talk, x.record.runId, x.sent ?? ""); }}
-        act={(x) => (x.id.startsWith("assignment:") ? <WorkActions assignment={state?.assignments[x.id.slice(11)]} state={state} /> : null)}
-        reuse={now && <Reuse id={id} moved={moved} />}
+        act={(x) => (x.id.startsWith("assignment:") ? <WorkActions assignment={state?.assignments[x.id.slice(11)]} state={state} /> : x.kind === "decision" ? <Answer key={x.id} thing={x} /> : null)}
+        reuse={now && <Reuse id={id} moved={moved} onCanvas={onCanvas} />}
       />
     </div>
   );

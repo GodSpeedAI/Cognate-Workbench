@@ -862,6 +862,7 @@ export const ESTABLISHING_PRODUCERS: Readonly<Record<string, readonly string[]>>
   "workbench.feedback.recorded": ["agent.config"],
   "workbench.trajectory.corrected": ["agent.config"],
   "workbench.candidate.kept": ["agent.config"],
+  "workbench.trajectory.exported": ["agent.config"],
   "workbench.preview.registered": ["agent.config"],
   // #217: governed settlement records are written by the host orchestrator through the
   // recording run (`recordWorkbenchEvents` -> `agent.config`), and the declared proof by
@@ -1119,6 +1120,7 @@ export const PROJECTION_REGISTRY: readonly { readonly projection: Projection; re
     "workbench.feedback.recorded",
     "workbench.trajectory.corrected",
     "workbench.candidate.kept",
+    "workbench.trajectory.exported",
     "workbench.kernel.observed.fiber_state",
     "workbench.kernel.observed.provided",
     "workbench.kernel.observed.withdrawn",

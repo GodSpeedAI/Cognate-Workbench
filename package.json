@@ -43,6 +43,7 @@
     "@godspeedai/cognate-store-postgres": "0.29.0",
     "@godspeedai/cognate-store-sqlite": "0.29.0",
     "@godspeedai/cognate-ui-astryx": "0.29.0",
+    "@godspeedai/domainforge": "0.23.0",
     "@modelcontextprotocol/sdk": "1.32.2",
     "@xterm/addon-fit": "^0.11",
     "@xterm/xterm": "^6",

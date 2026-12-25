@@ -489,3 +489,22 @@
     white-space: normal;
   }
 }
+
+.experts-panel > .experts-layout,
+.experts-running {
+  flex: none;
+}
+
+.experts-running {
+  margin-top: 24px;
+  padding-top: 12px;
+  border-top: 1px solid var(--cg-border);
+}
+
+.experts-running > summary {
+  width: fit-content;
+  padding: 6px 0;
+  color: var(--cg-text-muted);
+  font-size: 13px;
+  cursor: pointer;
+}

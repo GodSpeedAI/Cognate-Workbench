@@ -468,12 +468,13 @@ export function todoList(args: Record<string, unknown>): TodoItem[] | undefined 
   return todos.every((t) => typeof t?.content === "string" && typeof t.status === "string") ? todos : undefined;
 }
 
-function toolsForExpert(execution: NonNullable<AgentCodingInput["expertExecution"]>): readonly ToolDefinition[] {
+/** The dispatcher's tools are offered only while the capability runtime is on: with it off, every call to them is refused. */
+export function toolsForExpert(execution: NonNullable<AgentCodingInput["expertExecution"]>, dispatcher: boolean): readonly ToolDefinition[] {
   const allowed = new Set(execution.tools);
   // Expert agents do not inherit the generic subagent escape hatch. Delegation is a governed
   // Team capability and appears only as team_delegate when that exact authority is granted.
   const eligible = [...TOOL_DEFS.filter((tool) => tool.name !== "subagent"), ...EXPERT_TOOL_DEFS]
-    .filter((tool) => allowed.has(tool.name) || (DISPATCHER_TOOL_NAMES as readonly string[]).includes(tool.name));
+    .filter((tool) => allowed.has(tool.name) || (dispatcher && (DISPATCHER_TOOL_NAMES as readonly string[]).includes(tool.name)));
   // Returning this assignment is intrinsic to every Expert run and has no authority outside that
   // run's registered assignment; expose the typed outcome even on older/custom profiles.
   const returnTool = EXPERT_TOOL_DEFS.find((tool) => tool.name === "expert_return");
@@ -606,7 +607,7 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
     const submittedMode = accessChoice === undefined ? requestedMode : await access.submitted();
     const mayRun = async () => expertExecution !== undefined || (await access.now()) !== "read-only";
     const inTurn = expertExecution
-      ? [...toolsForExpert(expertExecution)]
+      ? [...toolsForExpert(expertExecution, harness.enabled)]
       : [...toolsForTurn(preset, resolvedHarness?.toolset ?? undefined, caseId)];
     // Effect tools are not offered under Read Only. One asked for anyway is still refused below.
     const turnTools = atStart === undefined ? inTurn : inTurn.filter((t) => allowedUnder(atStart, t.name));
@@ -886,6 +887,11 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
       if (step > 0) await drainSteering();
       if (step > 0 && resolvedHarness) await refreshDiscovery();
       await consumeExpertInbox(`before-decision:${step}`);
+      // A lead who has only looked around for a while is reminded once, before the steps run out.
+      if (due && reminded === 0 && step === 4) {
+        reminded++;
+        messages.push({ role: "user", content: `Open now: ${due}. Give it out with team_delegate.` });
+      }
       if (!expertExecution && contextUsed() >= contextWindow * compaction.COMPACT_AT) await compact("auto");
       const ask = (callIndex: number | string, onOverflow: "retry" | "throw" | "fail") =>
         invokeModelGenerate(ctx, callIndex, compaction.stripMarks(messages), turnTools, expertExecution, system, onOverflow, frozenRoute);

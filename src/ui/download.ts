@@ -4,8 +4,12 @@
 // can be exercised without rendering a whole dialog.
 
 /** Writes `text` to the browser's downloads folder as `filename` (UTF-8, with a BOM-free body). */
-export function downloadTextFile(filename: string, text: string): void {
-  const blob = new Blob([text], { type: "application/json;charset=utf-8" });
+export function downloadTextFile(filename: string, text: string): void { save(filename, new Blob([text], { type: "application/json;charset=utf-8" })); }
+
+/** Writes bytes as they are. */
+export function downloadBytes(filename: string, bytes: Uint8Array, mediaType: string): void { save(filename, new Blob([bytes as BlobPart], { type: mediaType })); }
+
+function save(filename: string, blob: Blob): void {
   const url = URL.createObjectURL(blob);
   try {
     const anchor = document.createElement("a");
