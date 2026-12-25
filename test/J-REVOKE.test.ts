@@ -8,6 +8,7 @@ import { createRemoteRuntimeService } from "@godspeedai/cognate-protocol-connect
 import { connectTransport } from "@godspeedai/cognate-protocol-connect-bun";
 import { accessWithdrawn, ensureIdentity, issueSession, revokeSession } from "../src/auth/identity.ts";
 import { LiveConnections, WITHDRAWN } from "../src/auth/live.ts";
+import { stopAssignmentRun } from "../src/experts/stopRun.ts";
 import { LOCAL_OPERATOR } from "../src/server.ts";
 import { TerminalService } from "../src/terminal/service.ts";
 import { terminalWsController } from "../src/terminal/wsController.ts";
@@ -130,6 +131,11 @@ test("J-REVOKE: work given to experts ends too, begun or not, and nothing new st
       // The record says why, and not that a person cancelled it.
       const why: unknown[] = []; for await (const e of service.events(system, { runId: now.assignments[first.assignmentId]!.runId! })) if (e.eventType === "run.cancelled") why.push((e.payload as Any).reason);
       expect(why).toEqual([WITHDRAWN]);
+      // It is kept with the work, for a run that could only be stopped later. An ordinary cancel keeps its own words.
+      expect(now.assignments[first.assignmentId]).toMatchObject({ attempt: 1, withdrawnAttempt: 1 });
+      const told: string[] = [], late1 = { getRun: async () => ({ status: "running" }), cancelRun: async (_: Any, r: Any) => { told.push(r.reason); } } as Any;
+      await stopAssignmentRun(late1, system, { id: "a", attempt: 1, runId: "r", withdrawnAttempt: 1 }); await stopAssignmentRun(late1, system, { id: "a", attempt: 2, runId: "r", withdrawnAttempt: 1 });
+      expect(told).toEqual([WITHDRAWN, "Assignment cancelled by the human operator"]);
       // Whatever still arrives waits, and goes on once there is access again.
       const late = await give("three"); await Bun.sleep(700); expect((await app.state()).assignments[late.assignmentId]).toMatchObject({ status: "queued", runId: null });
       await invoke(app, "identity.session.issue", { tenant: LOCAL_OPERATOR.tenant, actorId: LOCAL_OPERATOR.actor.id }); expect(await gone()).toBe(false);

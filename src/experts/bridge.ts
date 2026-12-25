@@ -99,7 +99,7 @@ export class ExpertCompletionBridge {
         }
         startedThisPass.set(groupKey,(startedThisPass.get(groupKey) ?? 0)+1);
         // Stopped or replaced while the run was starting: that run must not be left going.
-        if(!await this.experts.bindRun(this.tenant,a.id,a.attempt,run.runId)){await stopAssignmentRun(service,caller,{id:a.id,attempt:a.attempt,runId:run.runId});return;}
+        if(!await this.experts.bindRun(this.tenant,a.id,a.attempt,run.runId)){const now=(await this.experts.state(this.tenant)).assignments[a.id];await stopAssignmentRun(service,caller,{id:a.id,attempt:a.attempt,runId:run.runId,...(now?.withdrawnAttempt===undefined ? {} : {withdrawnAttempt:now.withdrawnAttempt})});return;}
         a.runId=run.runId;a.status="running";
       }
       if(!a.runId || !isUnfinished(a))return;

@@ -2048,10 +2048,11 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   // entry — a restart therefore invalidates the previous browser token, and the operator can
   // revoke it live. The cleartext token exists in memory and the generated entry only.
   const operatorIdentity = await ensureIdentity(governedService, SYSTEM_CALLER, { tenant: LOCAL_OPERATOR.tenant, actorId: LOCAL_OPERATOR.actor.id, label: "operator browser session" });
-  await ageExpiredSessions(governedService, SYSTEM_CALLER);
   // The process may have ended between taking access back and stopping what depended on it. That is made good below, before
-  // anything goes on: the access this start gives is new, and does not bring back what the old one had begun.
+  // anything goes on: the access this start gives is new, and does not bring back what the old one had begun. It is looked at
+  // before old sessions leave the ledger, because after a long stop the one that was taken back is among them.
   const unfinishedWithdrawal = await accessWithdrawn(governedService, SYSTEM_CALLER, LOCAL_OPERATOR);
+  await ageExpiredSessions(governedService, SYSTEM_CALLER);
   await supersedeBootSessions(governedService, SYSTEM_CALLER, operatorIdentity.id);
   const operatorSession = await issueSession(governedService, SYSTEM_CALLER, { identityId: operatorIdentity.id, ttlMs: OPERATOR_SESSION_TTL_MS, cause: BOOT_SESSION_CAUSE });
   // T8 (J-RW-AGGREGATE-CONTAINMENT): reap any aggregate slots whose holder died mid-execution so

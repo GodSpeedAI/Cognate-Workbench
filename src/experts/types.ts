@@ -115,6 +115,8 @@ export interface ExpertExecution {
 export interface Assignment {
   id: string; expertId: string; conversationId: string; teamId: string | null; parentId: string | null;
   parentAttempt?: number | null;
+  /** The attempt that was stopped because access was withdrawn. Whoever stops its run, now or after a crash, gives that reason. */
+  withdrawnAttempt?: number;
   purpose: string; acceptance: string[]; depth: number; attempt: number; status: AssignmentStatus;
   workspaceId: string; mode: string; authorityTools: ExpertTool[];
   /** J-TASK-expert-provenance: the Task this Assignment serves, when the operator named one —
