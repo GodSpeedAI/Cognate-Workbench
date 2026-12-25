@@ -54,10 +54,20 @@ export function assuranceComponent(options: {
     }
     throw new Error("It is not known yet whether this was recorded. Reload before you try again.");
   };
+  /** The view that rules are read from follows the log a moment later. A change is done once that view has it, so no step after it is judged by the rules before it. */
+  const readable = async (runId: string): Promise<void> => {
+    let at = 0;
+    for await (const e of options.getService().events(options.systemCaller, { runId })) if (e.eventType === "workbench.assurance.recorded") at = e.position;
+    for (let i = 0; i < 800; i++) {
+      if (at && ((await options.getService().readProjection(options.systemCaller, { name: "workbench" })).checkpoint?.position ?? 0) >= at) return;
+      await new Promise((go) => setTimeout(go, 15));
+    }
+    throw new Error("This was recorded, but it does not show yet. Reload before you go on.");
+  };
   /** What is large is kept whole in the log first. The page then gets a short row that says where to read it. */
   const keep = async (kind: string, id: string, value: object | null, whole?: object): Promise<void> => {
     const runId = whole ? await record("workbench.assurance.kept", { kind, id, whole }) : undefined;
-    await record("workbench.assurance.recorded", { kind, id, value: value && runId ? { ...value, runId } : value });
+    await readable(await record("workbench.assurance.recorded", { kind, id, value: value && runId ? { ...value, runId } : value }));
   };
   const whole = async <T,>(caller: Caller, runId: string): Promise<T> => {
     for await (const e of options.getService().events(caller, { runId })) if (e.eventType === "workbench.assurance.kept") return (e.payload as unknown as { whole: T }).whole;
