@@ -6,7 +6,7 @@ import { when, type Ask } from "./model.ts";
 
 const NAME: Readonly<Record<ChainPart, string>> = { goal: "Goal", rules: "Rules", work: "Work", evidence: "Evidence", kept: "Kept" };
 const DOT: Readonly<Record<ChainState, string>> = { holds: "holding", broken: "broken", open: "due" };
-const SAYS: Readonly<Record<ChainState, string>> = { holds: "holds", broken: "does not hold", open: "is not shown yet" };
+const SAYS: Readonly<Record<ChainState, string>> = { holds: "holds", broken: "does not hold", open: "is still open" };
 const HOW: Readonly<Record<Chain["by"][number]["how"], string>> = { agent: "an agent here", "outside agent": "an outside agent", person: "typed by hand", Gauntlet: "in the Gauntlet", checker: "a checker" };
 const standing = (c: Chain): string => (c.state === "holds" ? "Holds from end to end" : `${c.state === "broken" ? "Breaks at" : "Open at"} ${NAME[c.stops!].toLowerCase()}`);
 
@@ -31,8 +31,8 @@ export function ChainStrip({ chain }: { readonly chain: Chain }): ReactNode {
 }
 
 /** Every recent piece of work, with where its chain stops. */
-export function Chains({ ask, moved, observe }: { readonly ask: Ask; readonly moved: unknown; readonly observe: (id: string) => void }): ReactNode {
-  const [a, setA] = useState<{ readonly chains: readonly Chain[]; readonly more: number; readonly unread: number; readonly asOf: string }>(), [problem, setProblem] = useState(""), [chosen, setChosen] = useState<string>(), [again, setAgain] = useState(0);
+export function Chains({ ask, at, moved, observe, onAt }: { readonly at: string | undefined; readonly onAt: (at: string | undefined) => void; readonly ask: Ask; readonly moved: unknown; readonly observe: (id: string) => void }): ReactNode {
+  const [a, setA] = useState<{ readonly chains: readonly Chain[]; readonly more: number; readonly unread: number; readonly asOf: string }>(), [problem, setProblem] = useState(""), chosen = at?.startsWith("chain:") ? at.slice(6) : undefined, [again, setAgain] = useState(0);
   useEffect(() => {
     let on = true;
     const timer = setTimeout(() => { ask<NonNullable<typeof a>>("trajectory.chains").then((r) => { if (on) { setA(r); setProblem(""); } }, (e: Error) => on && setProblem(e.message)); }, a ? 1_500 : 0);
@@ -43,11 +43,12 @@ export function Chains({ ask, moved, observe }: { readonly ask: Ask; readonly mo
   const retry = <button type="button" onClick={() => setAgain((n) => n + 1)}>Try again</button>;
   if (!a) return problem ? <div className="as-empty" role="alert"><b>The work could not be followed</b><p>{problem}</p>{retry}</div> : <div className="as-empty" role="status"><p>Following each piece of work…</p></div>;
   if (!a.chains.length) return <div className="as-empty"><b>Nothing to follow yet</b><p>Once an agent, an outside agent or you in a terminal has done something, it can be followed here from its goal to what was kept.</p></div>;
+  if (chosen && !a.chains.some((x) => x.id === chosen)) return <div className="as-empty"><b>This is not among the recent work</b><p>Its trajectory shows the same chain.</p><button type="button" onClick={() => observe(chosen)}>Open the trajectory</button></div>;
   const c = a.chains.find((x) => x.id === chosen) ?? a.chains.find((x) => x.state === "broken") ?? a.chains[0]!;
   return (
     <div className="as-split">
       <nav className="as-list" aria-label="Recent work">
-        {a.chains.map((x) => <button key={x.id} type="button" aria-current={x.id === c.id || undefined} onClick={() => setChosen(x.id)}><b>{x.title}</b><span>{standing(x)}</span><span className="as-bar" aria-hidden="true">{x.links.map((l) => <i key={l.part} className={`is-${DOT[l.state]}`} />)}</span></button>)}
+        {a.chains.map((x) => <button key={x.id} type="button" aria-current={x.id === c.id || undefined} onClick={() => onAt(`chain:${x.id}`)}><b>{x.title}</b><span>{standing(x)}</span><span className="as-bar" aria-hidden="true">{x.links.map((l) => <i key={l.part} className={`is-${DOT[l.state]}`} />)}</span></button>)}
         {a.more > 0 && <p>{a.more} older. Open them from Trajectories.</p>}
         {a.unread > 0 && <p role="status">{a.unread} could not be read.</p>}
       </nav>

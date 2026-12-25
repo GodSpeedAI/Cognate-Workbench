@@ -313,6 +313,7 @@ describe("J-EXPERT-SOLO and J-TEAM-DELEGATE model routing", () => {
             model: "model-a",
           } : response("model-a", "The specialist returned three checks.");
         }
+        if (capability === "assurance.gate") return { verdict: null };
         if (capability === "team.delegate") return { assignmentId: "child-assignment", status: "queued" };
         if (capability === "steer.pending") return { steer: [] };
         if (capability === "steer.claim") return { won: [] };

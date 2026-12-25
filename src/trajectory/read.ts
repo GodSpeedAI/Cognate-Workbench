@@ -304,7 +304,8 @@ async function readSession(b: Builder, service: RuntimeService, caller: Caller, 
   await each(runs, async (run) => {
     const input = obj(run.input), said = str(input.message), mid = `message:${run.runId}`;
     if (said) { b.thing({ id: mid, kind: "message", title: line(said, 90), sent: cut(said), actor: person, inside: id, record: { runId: run.runId } }); b.link(id, "asked", mid, "observed"); }
-    await readRun(b, service, caller, { run, actor: agent, inside: said ? mid : id, title: "Answer", workspaceId: row?.workspaceId });
+    // Until an outside agent has said who it is, it is only known not to be Workbench's own.
+    await readRun(b, service, caller, { run, actor: run.agent === "agent.harness" ? b.actor({ id: "harness:unknown", name: "Outside agent", kind: "agent" }) : agent, inside: said ? mid : id, title: "Answer", workspaceId: row?.workspaceId });
   });
   for (const run of runs) { if (previous && RUN_STATE[run.status] !== "stopped" && b.things.get(previous)?.state === "failed") b.link(`run:${run.runId}`, "follows", previous, "inferred", { why: "It is the next turn after a failed one in the same conversation." }); previous = `run:${run.runId}`; }
   const own = new Set(runs.map((run) => run.runId));

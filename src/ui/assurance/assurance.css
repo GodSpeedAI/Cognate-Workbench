@@ -193,7 +193,7 @@ button.as-row:hover { background: var(--cg-hover); }
 .chain p { margin: 0; }
 .chain-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; }
 .chain-line > p { flex: 1 1 260px; color: var(--cg-text-muted); font-size: 12.5px; }
-.chain ol { display: flex; margin: 0; padding: 0; list-style: none; }
+.chain ol { display: flex; margin: 0 0 0 -8px; padding: 0; list-style: none; }
 .chain li { display: flex; align-items: center; }
 .chain li + li::before { content: ""; width: 12px; height: 1px; background: var(--cg-border-strong); }
 .chain li button { display: inline-flex; align-items: center; gap: 7px; min-height: 28px; padding: 0 8px; border: 0; border-radius: var(--cg-radius-sm); background: none; font-size: 12.5px; cursor: pointer; }

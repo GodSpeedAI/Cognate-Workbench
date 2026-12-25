@@ -61,7 +61,7 @@ export function chainOf(t: Trajectory, kept: readonly KeptFrom[] = [], at = new 
     if (!any) return { part: "rules", state: "open", words: "No rules were in force, so nothing judged what was done.", missing: ["Turn on a pack, and the next steps are put to it."], from };
     const held = rulings.filter((x) => x.state === "failed").length;
     if (unjudged.length) return { part: "rules", state: "open", words: `${several(unjudged.length, "step was", "steps were")} not put to the rules.`, missing: some(unjudged.map((x) => x.title)), from };
-    return { part: "rules", state: "holds", words: `${several(acts.length, "step was", "steps were")} put to the rules${held ? `, and ${held === 1 ? "one was" : `${held} were`} refused` : ""}.`, missing: [], from };
+    return { part: "rules", state: "holds", words: acts.length === 1 && held === 1 ? "The one step was put to the rules and refused." : `${several(acts.length, "step was", "steps were")} put to the rules${held ? `, and ${held === 1 ? "one was" : `${held} were`} refused` : ""}.`, missing: [], from };
   })();
 
   const runs = t.things.filter((x) => x.kind === "run"), blind = steps.filter((x) => factOf(x, "Not seen"));

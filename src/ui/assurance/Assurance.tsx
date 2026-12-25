@@ -20,7 +20,7 @@ export function Problem({ words, close }: { readonly words: string; readonly clo
 export function Assurance({ at, onAt, observe, workspaceId }: { readonly at: string | undefined; readonly onAt: (at: string | undefined) => void; readonly observe: (trajectoryId: string) => void; readonly workspaceId: string | undefined }) {
   const client = useCognate(), bench = useProjection("workbench"), experts = useProjection("experts");
   const state = useMemo(() => experts?.find((r) => r.key === "current" || r.key.endsWith("/current"))?.value as ExpertState | undefined, [experts]);
-  const [o, setO] = useState<Overview>(), [problem, setProblem] = useState(""), [again, setAgain] = useState(0), [tab, setTab] = useState<Tab>(at && /^(check|team|work):/.test(at) ? "check" : at?.startsWith("decision:") ? "history" : "rules");
+  const [o, setO] = useState<Overview>(), [problem, setProblem] = useState(""), [again, setAgain] = useState(0), [tab, setTab] = useState<Tab>(at && /^(check|team|work):/.test(at) ? "check" : at?.startsWith("decision:") ? "history" : at?.startsWith("chain:") ? "work" : "rules");
   const ask: Ask = useCallback(async (name, input = {}) => { try { return (await client.invoke(name as never, input as never)) as never; } catch (e) { throw new Error(capabilityErrorMessage(e)); } }, [client]);
   // One reading at a time. What changes during it asks for one more, so a busy record never keeps the page waiting.
   const busy = useRef(false), more = useRef(false), here = useRef(true);
@@ -31,7 +31,7 @@ export function Assurance({ at, onAt, observe, workspaceId }: { readonly at: str
   useEffect(() => { void read(); }, [read, bench, again]);
   const older = o && wanted.current && !o.decisions.some((d) => d.id === wanted.current) ? wanted.current : undefined;
   useEffect(() => { if (older) void read(); }, [read, older]);
-  useEffect(() => { if (at && /^(check|team|work):/.test(at)) setTab("check"); else if (at?.startsWith("decision:")) setTab("history"); }, [at]);
+  useEffect(() => { if (at && /^(check|team|work):/.test(at)) setTab("check"); else if (at?.startsWith("decision:")) setTab("history"); else if (at?.startsWith("chain:")) setTab("work"); }, [at]);
   const reload = useCallback(() => setAgain((n) => n + 1), []), tabs = useRef<HTMLDivElement>(null);
   const waiting = o?.proposals.length ?? 0;
   const go = (t: Tab) => { setTab(t); onAt(undefined); };
@@ -48,7 +48,7 @@ export function Assurance({ at, onAt, observe, workspaceId }: { readonly at: str
         {problem && !o ? <div className="as-empty" role="alert"><b>The rules could not be read</b><p>{problem}</p><button type="button" onClick={reload}>Try again</button></div>
           : !o ? <div className="as-empty" role="status"><p>Reading the records…</p></div>
           : tab === "rules" ? <Rules o={o} ask={ask} reload={reload} observe={observe} onAt={onAt} go={go} />
-          : tab === "work" ? <Chains ask={ask} moved={bench} observe={observe} />
+          : tab === "work" ? <Chains ask={ask} at={at} onAt={onAt} moved={bench} observe={observe} />
           : tab === "check" ? <Checks o={o} state={state} ask={ask} at={at} onAt={onAt} observe={observe} reload={reload} workspaceId={workspaceId} />
           : tab === "try" ? <TryIt o={o} state={state} ask={ask} />
           : tab === "packs" ? <Packs o={o} state={state} ask={ask} reload={reload} />

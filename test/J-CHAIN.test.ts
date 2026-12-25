@@ -31,8 +31,9 @@ test("J-ASSURANCE-GOVERN: an outside agent that asks first hears no from a rule,
     await force(client);
     const runId = await turn("ask, then edit the rules"), run = await waitRun(app, runId), events = await runEvents(app, runId);
     expect(run.status).toBe("completed"); expect(events.map((e) => e.eventType)).not.toContain("tool.approval.requested");
-    expect((events.find((e) => e.eventType === "tool.call.failed")!.payload as Any).error).toStartWith("Refused by a rule in force: The files that hold rules");
-    expect((events.find((e) => e.eventType === "message.completed")!.payload as Any).text).toContain("not editing");
+    const failed = events.filter((e) => e.eventType === "tool.call.failed"); expect(failed).toHaveLength(1);
+    expect((failed[0]!.payload as Any).error).toStartWith("Refused by a rule in force: The files that hold rules");
+    expect((events.find((e) => e.eventType === "message.completed")!.payload as Any).text).toMatch(/A rule in force refused a step: The files that hold rules.*not editing/s);
     expect((await go(client, "assurance.overview")).decisions[0]).toMatchObject({ outcome: "refused", action: "tool.edit", sessionId, findings: [{ rule: "authority-stays-put.edit" }] });
     // What the rules allow still goes to the person, as before.
     const next = await turn("ask, then edit hello.txt"), question = await openApproval(app, next);

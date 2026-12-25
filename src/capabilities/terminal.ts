@@ -146,6 +146,8 @@ export function terminalComponent(options: TerminalCapabilityOptions): Component
         const rows = typeof input.rows === "number" && Number.isInteger(input.rows) && input.rows >= 2 && input.rows <= 300 ? input.rows : DEFAULT_ROWS;
         // The terminal starts inside the workspace; anything else must still resolve inside it.
         const requestedCwd = typeof input.cwd === "string" && input.cwd.trim() ? input.cwd.trim() : workspace.root;
+        // The sandbox holds back agents. The person's own terminal opens on the same computer, outside it, and says so.
+        const kind = provider.kind === "linux-bubblewrap" ? "local" : provider.kind;
         const cwd = provider.fileSystem.resolve(workspace.root, requestedCwd);
 
         let argv: readonly string[], launch: Launch | undefined;
@@ -181,7 +183,7 @@ export function terminalComponent(options: TerminalCapabilityOptions): Component
         const { sessionId, view } = await options.service.open({
           owner: { tenant: ctx.tenant, actorId: ctx.actor.id },
           worldId: workspace.executionWorldId,
-          worldKind: provider.kind,
+          worldKind: kind,
           workspaceId: input.workspaceId,
           workspaceLabel: workspace.title,
           cwd,
@@ -197,7 +199,7 @@ export function terminalComponent(options: TerminalCapabilityOptions): Component
             payload: {
               sessionId,
               worldId: workspace.executionWorldId,
-              worldKind: provider.kind,
+              worldKind: kind,
               workspaceId: input.workspaceId,
               workspaceLabel: workspace.title,
               cwd,

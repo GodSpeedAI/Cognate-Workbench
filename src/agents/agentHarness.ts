@@ -146,7 +146,7 @@ export const createAgentHarness = (deps: AgentHarnessDeps = {}): AgentDefinition
       }
     };
 
-    const asked = new Set<string>(), sandboxed = binding.posture === GOVERNED_POSTURE;
+    const asked = new Set<string>(), refused = new Set<string>(), sandboxed = binding.posture === GOVERNED_POSTURE;
     /** The rules in force, asked about one step of the outside agent. Steps of a kind the rules do not know are not held up. */
     const ruled = (when: RuledWhen, id: string, category: ToolCategory | undefined, args: Record<string, unknown>, approved?: boolean) =>
       category && RULED.has(category) ? rule(ctx, when, { call: { id, name: category }, args, workspaceId, sessionId, ...(sandboxed ? { contained: true } : {}), ...(approved === undefined ? {} : { approved }) }) : undefined;
@@ -192,6 +192,8 @@ export const createAgentHarness = (deps: AgentHarnessDeps = {}): AgentDefinition
           case "tool.failed": {
             const info = started.get(ev.id);
             if (quiet.has(ev.id)) quiet.set(ev.id, "tried");
+            // The agent only knows that it heard no. Why is already on record.
+            if (refused.has(ev.id)) break;
             await ctx.emit("tool.call.failed", { sessionId, toolCallId: ev.id, tool: info?.category ?? ev.name, error: ev.error } as unknown as Json);
             break;
           }
@@ -238,6 +240,9 @@ export const createAgentHarness = (deps: AgentHarnessDeps = {}): AgentDefinition
           if (before?.outcome === "refuse") {
             // Nobody is asked about what the rules refuse. The agent hears no, and can go on another way.
             await ctx.emit("tool.call.failed", { sessionId, toolCallId: a.toolCallId, tool: a.category ?? a.tool, error: `Refused by a rule in force: ${before.words}` } as unknown as Json);
+            refused.add(a.toolCallId);
+            notices += `A rule in force refused a step of ${binding.label ?? "the agent"}: ${before.words}\n\n`;
+            text += `A rule in force refused a step: ${before.words}\n\n`;
             responses.push({ requestId: a.requestId, approved: false });
             continue;
           }

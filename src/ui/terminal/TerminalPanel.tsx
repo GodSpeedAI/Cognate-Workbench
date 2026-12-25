@@ -16,6 +16,7 @@ import type { TerminalSessionView } from "../../terminal/service.ts";
 import type { TerminalCommand } from "../../capabilities/terminal.ts";
 import type { ExpertState } from "../../experts/types.ts";
 import { MenuSelect } from "../shell/MenuSelect.tsx";
+import { capabilityErrorMessage } from "../models/providerCatalog.ts";
 
 interface TerminalTabProps {
   readonly workspaceId: string;
@@ -76,7 +77,7 @@ export function TerminalPanel({ workspaceId, workspaceLabel, worldId, worldLabel
     ask();
     return () => { on = false; };
   }, [client, activeId]);
-  const note = useCallback((change: object) => { client.invoke("terminal.note", { sessionId: activeId, ...change } as never).then((v) => setLive(v as unknown as TerminalSessionView), (e: Error) => setNotice(e.message)); }, [client, activeId]);
+  const note = useCallback((change: object) => { client.invoke("terminal.note", { sessionId: activeId, ...change } as never).then((v) => setLive(v as unknown as TerminalSessionView), (e: unknown) => setNotice(capabilityErrorMessage(e))); }, [client, activeId]);
   const uses = useMemo((): readonly { readonly value: string; readonly label: string; readonly group?: string }[] => {
     const state = experts?.find((r) => r.key === "current" || r.key.endsWith("/current"))?.value as unknown as ExpertState | undefined, short = (v: string) => (v.length > 60 ? `${v.slice(0, 59)}…` : v);
     const objectives = Object.values(state?.assignments ?? {}).filter((a) => !a.parentId && a.workspaceId === workspaceId && a.settlement?.decision !== "accepted").slice(-8).reverse().map((a) => ({ value: `assignment:${a.id}`, label: short(a.purpose), group: "Objectives" }));
@@ -99,7 +100,7 @@ export function TerminalPanel({ workspaceId, workspaceLabel, worldId, worldLabel
     setOpening(true);
     client.invoke("terminal.open", { workspaceId } as never)
       .then((view) => setActiveId((view as unknown as { sessionId: string }).sessionId))
-      .catch((error: Error) => setNotice(error.message))
+      .catch((error: unknown) => setNotice(capabilityErrorMessage(error)))
       .finally(() => setOpening(false));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [workspaceId, running.length, opening, activeId]);
@@ -117,7 +118,7 @@ export function TerminalPanel({ workspaceId, workspaceLabel, worldId, worldLabel
     setOpening(true);
     client.invoke("terminal.open", { workspaceId } as never)
       .then((view) => setActiveId((view as unknown as { sessionId: string }).sessionId))
-      .catch((error: Error) => setNotice(error.message))
+      .catch((error: unknown) => setNotice(capabilityErrorMessage(error)))
       .finally(() => setOpening(false));
   }, [client, workspaceId, opening]);
 
@@ -198,7 +199,7 @@ export function TerminalPanel({ workspaceId, workspaceLabel, worldId, worldLabel
       await client.invoke("terminal.close", { sessionId } as never);
       setActiveId((current) => (current === sessionId ? running.find((row) => row.sessionId !== sessionId && row.status === "running")?.sessionId : current));
     } catch (error) {
-      setNotice((error as Error).message);
+      setNotice(capabilityErrorMessage(error));
     }
   }, [client, running]);
 
@@ -207,7 +208,7 @@ export function TerminalPanel({ workspaceId, workspaceLabel, worldId, worldLabel
       <div className="term-panel-header">
         <span className="term-panel-title">Terminal</span>
         <span className="term-panel-context" title={`${workspaceLabel} — ${worldLabel}`}>
-          {workspaceLabel} · {worldLabel}
+          {workspaceLabel} · {live?.worldKind === "local" && worldLabel.startsWith("Contained") ? "Your own shell, outside the sandbox" : worldLabel}
         </span>
         <span className="term-panel-spring" />
         {live && (live.reports ? <>

@@ -72,7 +72,7 @@ test("bash says every command, how it ended and where, and keeps the person's ow
 const zsh = process.env.TEST_ZSH ?? Bun.which("zsh");
 if (!zsh && process.env.REQUIRE_ASSURANCE_TOOLS) throw new Error("zsh is needed here: it is the shell of every Mac.");
 (zsh ? test : test.skip)("zsh does the same, with the person's own startup files", async () => {
-  const { all, screen } = await typed(zsh!, LINES, { ".zshenv": "FROM_ENV=1\n", ".zshrc": "PROMPT='mine%# '\ngreet() { echo \"hello $1 $FROM_ENV\" }\nprecmd() { LAST=$? }\n" });
+  const { all, screen } = await typed(zsh!, LINES, { ".zshenv": "FROM_ENV=1\nskip_global_compinit=1\n", ".zshrc": "PROMPT='mine%# '\ngreet() { echo \"hello $1 $FROM_ENV\" }\nprecmd() { LAST=$? }\n" });
   expect(all[0]).toEqual({ kind: "ready" }); expect(pairs(all)).toEqual(EXPECTED);
   expect(screen).toContain("hello you 1"); expect(screen).toContain("mine");
 }, 30_000);
