@@ -15,7 +15,7 @@ try {
     const button = (name) => page.getByRole("button", { name, exact: true }).first();
     const click = (name) => button(name).click();
     await enter(page, app);
-    await click("Freeform & Flow");
+    await click("Canvas");
     const board = page.locator(".cw-board").first();
     await board.waitFor();
     const items = board.locator("article"),
@@ -111,7 +111,7 @@ try {
     }
     await page.getByText("Saved to database", { exact: true }).first().waitFor();
     await page.reload();
-    await click("Freeform & Flow");
+    await click("Canvas");
     await page.getByRole("combobox", { name: "Composition", exact: true }).selectOption({ label: title });
     await board.locator("text").filter({ hasText: "informs" }).waitFor();
     assert.equal(await edges.count(), 2);

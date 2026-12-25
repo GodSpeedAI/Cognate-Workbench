@@ -31,7 +31,7 @@ export async function enter(page, host) {
   if (host === "wb") {
     const path = page.getByPlaceholder("/path/to/project");
     // The first page after a start, in a new browser, can take several seconds on a busy machine.
-    await page.getByRole("button", { name: "Freeform & Flow", exact: true }).or(path).first().waitFor({ timeout: 30000 });
+    await page.getByRole("button", { name: "Canvas", exact: true }).or(path).first().waitFor({ timeout: 30000 });
     console.log("wb ready ms", Math.round(performance.now() - opened));
     if (await path.isVisible()) {
       await path.fill(sample);

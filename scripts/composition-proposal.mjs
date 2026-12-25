@@ -29,7 +29,7 @@ try {
     await page.locator("input").first().fill(code[0]);
     await page.locator("input").first().press("Enter");
   }
-  await click("Freeform & Flow");
+  await click("Canvas");
   const edits = page.locator(".cw [data-edit]");
   if (await edits.count()) {
     await page.locator(".cw-board").focus();
@@ -85,7 +85,7 @@ try {
   assert.equal(await edits.last().innerText(), "Explain the choice");
   await click("Redo");
   await page.reload();
-  await click("Freeform & Flow");
+  await click("Canvas");
   await page.getByText("Adapted from openrouter_revision/revision").waitFor();
   assert.equal(await edits.last().innerText(), text);
   await click("+ Insert");

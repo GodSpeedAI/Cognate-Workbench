@@ -11,7 +11,7 @@ set -eu
 
 To try unreleased SDK changes instead, see `stage-composition.sh` in the Cognate `packages/ui-astryx` README. It changes disposable installs only; never build a release from one.
 
-For interactive use, run `bun run dev` inside each app. In Workbench choose a workspace and open **Freeform & Flow**. In Horizon pair with the local desk and use **Freeform & Flow** above the open view.
+For interactive use, run `bun run dev` inside each app. In Workbench choose a workspace and open **Canvas**. In Horizon pair with the local desk and use **Canvas** above the open view.
 
 ## Automated UI run
 
@@ -96,7 +96,7 @@ The test driver takes the first plain text answer and submits it to the existing
 
 ## Side-by-side sources
 
-In Workbench choose **Freeform & Flow → Browse files**. In Horizon choose **Files → Explorer** in the secondary pane. In **Explorer**, open a file through the existing workspace tree. **Device files** opens a file selected in your browser. Use **Edit** on local text or **Open for editing** in Device files. The workspace Edit action asks you to select the matching local file in the browser. Verify the path in the native picker. Workbench checks the filename and text, and cannot prove that two identical files have the same absolute path. Save writes only the chosen file. SSH, WSL execution worlds and other remote tree sources remain governed by their existing read-only capability. Files on a WSL share explicitly selected through your own browser are device files.
+In Workbench choose **Canvas → Browse files**. In Horizon choose **Files → Explorer** in the secondary pane. In **Explorer**, open a file through the existing workspace tree. **Device files** opens a file selected in your browser. Use **Edit** on local text or **Open for editing** in Device files. The workspace Edit action asks you to select the matching local file in the browser. Verify the path in the native picker. Workbench checks the filename and text, and cannot prove that two identical files have the same absolute path. Save writes only the chosen file. SSH, WSL execution worlds and other remote tree sources remain governed by their existing read-only capability. Files on a WSL share explicitly selected through your own browser are device files.
 
 Select a passage or find a phrase, then choose **Insert excerpt**. The excerpt goes to the last focused composition pane. When split, choose the insertion side explicitly in the notebook toolbar. **Open in Viewer** returns to Files. **Discuss** prepares an editable question containing the source coordinates. Verify the draft before sending. After a reload an attached revision remains available without restoring write access.
 

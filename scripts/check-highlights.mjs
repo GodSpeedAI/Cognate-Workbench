@@ -32,9 +32,9 @@ try {
         assert.equal(await mode.locator("option").count(), 4);
         await mode.selectOption("write");
       }
-      await button("Freeform & Flow").waitFor();
+      await button("Canvas").waitFor();
       await shot("start");
-      await click("Freeform & Flow");
+      await click("Canvas");
       await page.locator(".cw-board").waitFor();
       const highlight = page.locator("article[data-kind=Highlight]");
       await ensureExcerpt(page);
@@ -120,7 +120,7 @@ try {
       await shot("dark");
       await page.getByText("Saved to database", { exact: true }).waitFor();
       await page.reload();
-      await click("Freeform & Flow");
+      await click("Canvas");
       await page.getByRole("combobox", { name: "Composition", exact: true }).selectOption(name);
       await highlight.first().waitFor();
       await click("Open in Viewer");
@@ -153,7 +153,7 @@ try {
         assert.match(await draft(), /Cedar Lane/);
         await click("Conversation");
         assert.match(await draft(), /sha256:/);
-        await click("Freeform & Flow");
+        await click("Canvas");
         assert.equal((await draft()).split("sha256:").length, 2);
       }
       await page.getByText("Saved to database", { exact: true }).waitFor();
@@ -168,7 +168,7 @@ try {
           return key;
         }, name);
         await page.reload();
-        await click("Freeform & Flow");
+        await click("Canvas");
         const picker = page.getByRole("combobox", { name: "Composition", exact: true });
         await picker.selectOption(name);
         assert(
@@ -179,7 +179,7 @@ try {
           }, key),
         );
         await page.reload();
-        await click("Freeform & Flow");
+        await click("Canvas");
         await picker.selectOption(name);
       }
       console.log(host, "journey passed");

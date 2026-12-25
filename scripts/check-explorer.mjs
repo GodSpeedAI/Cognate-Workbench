@@ -43,9 +43,9 @@ try {
         assert.equal(await mode.locator("option").count(), 4);
         await mode.selectOption("write");
       }
-      await button("Freeform & Flow").waitFor();
+      await button("Canvas").waitFor();
       await shot("start");
-      await click("Freeform & Flow");
+      await click("Canvas");
       await page.locator(".cw-board").waitFor();
       const tab = (name) => page.getByRole("tab", { name, exact: true }).first();
       const viewer = page.locator(".source-reader:visible").first();

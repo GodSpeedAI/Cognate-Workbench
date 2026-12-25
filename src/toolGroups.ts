@@ -79,6 +79,8 @@ export interface ToolSummary {
   readonly text: string;
   /** Number of failed calls across every supplied step (0 when none). */
   readonly failedCount: number;
+  /** Failures that no later call of the same kind put right. */
+  readonly openFailures: number;
   /** True when any supplied step is still `running`. */
   readonly running: boolean;
 }
@@ -96,6 +98,9 @@ export interface ToolSummary {
 export function summarizeToolRuns(steps: readonly ToolStepLike[]): ToolSummary {
   const running = steps.some((step) => step.status === "running");
   const failedCount = steps.filter((step) => step.status === "failed").length;
+  // The same call made again and working is a correction, not an open problem. It is still said.
+  const same = (step: ToolStepLike) => `${step.tool}:${String(step.args.path ?? step.args.command ?? "")}`;
+  const openFailures = steps.filter((step, i) => step.status === "failed" && !steps.slice(i + 1).some((later) => later.status === "success" && same(later) === same(step))).length;
 
   // `verb:noun`, e.g. `Ran:command` — the clause identity. Two `read`s merge, `read`+`bash` do not.
   const clauses = new Map<string, { verb: string; count: number; nouns: readonly [string, string] }>();
@@ -127,8 +132,8 @@ export function summarizeToolRuns(steps: readonly ToolStepLike[]): ToolSummary {
     ? `${phrases.join(", ")} and ${rest} more ${rest === 1 ? "step" : "steps"}`
     : joinPhrases(phrases);
 
-  const text = `${capitalize(sentence)}${running ? "…" : ""}${failedCount > 0 ? ` · ${failedCount} failed` : ""}`;
-  return { text, failedCount, running };
+  const text = `${capitalize(sentence)}${running ? "…" : ""}${openFailures > 0 ? ` · ${openFailures} failed` : failedCount > 0 ? ` · ${failedCount} failed, then worked` : ""}`;
+  return { text, failedCount, openFailures, running };
 }
 
 /** `a`, `a and b` — the donor's `joinPhrases` (`tool-trace.ts:217-219`); no Oxford comma. */

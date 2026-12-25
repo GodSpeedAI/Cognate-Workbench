@@ -2960,7 +2960,7 @@ export function ToolGroup({
   const [open, setOpen] = useState(defaultOpen);
   const summary = summarizeToolRuns(steps);
   if (steps.length === 0) return null;
-  const failed = summary.failedCount > 0;
+  const failed = summary.openFailures > 0;
   return (
     <div className={`tool-group${failed ? " tool-group-failed" : ""}`}>
       <button
@@ -5427,7 +5427,7 @@ function AppShell() {
       }),
     });
     items.push({ id: "experts", group: "Actions", label: "Experts & Teams", icon: <BotIcon />, keywords: "agents teams", run: go(() => { closeCenterPanels(); setExpertsPanelOpen(true); }) });
-    if (currentWorkspaceId) items.push({ id:"compose",group:"Actions",label:"Freeform & Flow",icon:<WorkbenchIcon/>,keywords:"canvas note document diagram",run:go(()=>{closeCenterPanels();setSessionTab("chat");composing(true)}) })
+    if (currentWorkspaceId) items.push({ id:"compose",group:"Actions",label:"Canvas",icon:<WorkbenchIcon/>,keywords:"canvas note document diagram",run:go(()=>{closeCenterPanels();setSessionTab("chat");composing(true)}) })
     if (currentWorkspaceId) items.push({ id: "workbench", group: "Actions", label: "Workbench", icon: <WorkbenchIcon />, keywords: "tasks workflows automations", run: go(() => { closeCenterPanels(); setWorkbenchOpen(true); }) });
     items.push({ id: "plugins", group: "Actions", label: "Plugins", icon: <PluginIcon />, keywords: "extensions", run: go(() => { setExpertsPanelOpen(false); setWorkbenchOpen(false); setPluginsPanelOpen(true); }) });
     items.push({ id: "settings", group: "Settings", label: "Settings", icon: <GearIcon />, chord: chordFor("open-settings"), keywords: "preferences configuration", run: () => openSettings() });
@@ -6755,7 +6755,7 @@ function AppShell() {
                         )}
                       </span>
                       {!collapsedWs && (
-                        <div className="session-rows">
+                        <div className="session-rows" role={group.sessions.length ? "group" : undefined}>
                           {group.sessions.length === 0 ? (
                             <p className="empty-state small">No sessions yet</p>
                           ) : (
@@ -6817,7 +6817,7 @@ function AppShell() {
           view={currentView==="conversation"&&compose&&currentWorkspaceId?"compose":currentView}
           views={[
             { id: "conversation", label: "Conversation" },
-            { id: "compose", label: "Freeform & Flow", short: "Canvas", disabled: !currentWorkspaceId },
+            { id: "compose", label: "Canvas", short: "Canvas", disabled: !currentWorkspaceId },
             { id: "trajectory", label: "Trajectory", hidden: !settings.codingTools, disabled: !inSession },
             { id: "workbench", label: "Workbench", disabled: !currentWorkspaceId },
             { id: "experts", label: "Experts & Teams", short: "Experts", ariaLabel: "Experts and Teams" },

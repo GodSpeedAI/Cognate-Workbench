@@ -114,5 +114,5 @@ export function ConfigTab({ invoke, lead }: { readonly invoke: Invoke; readonly 
       </div>
     );
   }
-  return <InspectorTab id="config" label="Config" icon={<GearIcon />} order={50}>{lead && <div className="cfg-lead">{lead}</div>}{body}</InspectorTab>;
+  return <InspectorTab id="config" label="Config" icon={<GearIcon />} order={50}>{lead && <div className="cfg-lead">{lead}</div>}<details className="cfg-file" open={dirty || !!notice || undefined}><summary>Configuration file</summary>{body}</details></InspectorTab>;
 }

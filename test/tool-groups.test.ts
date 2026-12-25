@@ -343,3 +343,14 @@ describe("label builders", () => {
 });
 
 
+
+test("a call that failed and was then made again is said, but is no open problem", () => {
+  const call = (id: string, status: "success" | "failed", args: Record<string, unknown> = {}) => ({ toolCallId: id, tool: "propose_surface", args, status }) as const;
+  const put = summarizeToolRuns([call("a", "failed"), call("b", "success")]);
+  expect(put.text).toEndWith("· 1 failed, then worked");
+  expect([put.failedCount, put.openFailures]).toEqual([1, 0]);
+  // Another file working does not put this one right.
+  const other = summarizeToolRuns([call("a", "failed", { path: "a.ts" }), call("b", "success", { path: "b.ts" })]);
+  expect(other.text).toEndWith("· 1 failed");
+  expect(other.openFailures).toBe(1);
+});

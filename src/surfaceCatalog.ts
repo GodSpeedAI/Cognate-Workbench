@@ -11,7 +11,7 @@ export const surfaceParts = {
   trajectory: { label: "Trajectory", selector: '.view-switch [aria-label="Trajectory"]' },
 };
 export const surfaceActions = {
-  "new-session": { label: "New session" }, compose: { label: "Open Freeform & Flow" }, workbench: { label: "Open Workbench" },
+  "new-session": { label: "New session" }, compose: { label: "Open Canvas" }, workbench: { label: "Open Workbench" },
   experts: { label: "Open Experts & Teams" }, "go-to-file": { label: "Go to a file" }, "search-files": { label: "Search in files" },
   "toggle-sidebar": { label: "Show or hide the sidebar" }, "toggle-inspector": { label: "Show or hide the inspector" }, settings: { label: "Open settings" },
 };

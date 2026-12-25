@@ -1283,7 +1283,7 @@ if (root) {
  *  is mounted behind Horizon's proxy; unset they are the historical root refs byte-identically. */
 export function indexHtml(publicBasePath: string = ""): string {
   return `<!doctype html>
-<html>
+<html lang="en">
 <head>
 <meta charset="utf-8" />
 <title>Cognate Workbench</title>

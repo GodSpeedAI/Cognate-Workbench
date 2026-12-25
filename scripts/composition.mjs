@@ -33,7 +33,7 @@ try {
     const btn = (name) => page.getByRole("button", { name, exact: true });
     const click = (name) => btn(name).first().click();
     try {
-      await click("Freeform & Flow");
+      await click("Canvas");
       const board = page.locator(".cw-board");
       await board.waitFor();
       const text = page.locator(".cw [data-edit]");
@@ -83,7 +83,7 @@ try {
       assert.equal(await rows.first().getAttribute("data-kind"), "Heading");
       await page.screenshot({ path: out + "/" + app + "-flow.png" });
       await page.reload();
-      await click("Freeform & Flow");
+      await click("Canvas");
       await page
         .locator(".cw-links text")
         .getByText("informs", { exact: true })
@@ -139,7 +139,7 @@ try {
       await page.mouse.up();
     };
     try {
-      await click("Freeform & Flow");
+      await click("Canvas");
       const board = page.locator(".cw-board");
       await board.focus();
       await page.keyboard.press("Control+a");
@@ -206,7 +206,7 @@ try {
       await page.locator(".cw-photo").first().click();
       await click("Close image");
       await page.reload();
-      await click("Freeform & Flow");
+      await click("Canvas");
       await page.getByRole("button", { name: /Next stop 0\/5/ }).waitFor();
       await grip(0).click()
       await click("Add to Flow")
@@ -237,7 +237,7 @@ try {
     const btn = (name) => page.getByRole("button", { name, exact: true });
     const click = (name) => btn(name).first().click();
     try {
-      await click("Freeform & Flow");
+      await click("Canvas");
       if (app === "wb") {
         await page.waitForTimeout(1500); // a saved composition loads after the board is drawn
         await page.locator(".cw-board").focus();
@@ -274,7 +274,7 @@ try {
       }
       await page.waitForTimeout(700);
       await page.reload();
-      await click("Freeform & Flow");
+      await click("Canvas");
       await page.locator(".cw-board").waitFor();
       if (app === "wb")
         for (const file of ["README.md", "AGENTS.md"]) await page.locator(".cw-content").getByText(file).first().waitFor();
@@ -315,7 +315,7 @@ try {
   {
     const page = await engine.newPage({ viewport: { width: 1440, height: 960 } });
     await enter(page, "wb");
-    await page.getByRole("button", { name: "Freeform & Flow" }).click({ timeout: 5000 });
+    await page.getByRole("button", { name: "Canvas" }).click({ timeout: 5000 });
     const times = [];
     for (let i = 0; i < 50; i++) {
       const begin = performance.now();
