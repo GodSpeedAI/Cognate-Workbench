@@ -6,7 +6,7 @@
 // the service actor; the operator's approve/reject goes out `on_behalf_of` the operator actor, so
 // requester and approver stay distinct and SEA-Forge's self-approval refusal holds.
 import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
-import { governanceFromEnv, SeaForgeAuthority, type GovernanceOptions } from "@godspeedai/cognate-runtime-bun";
+import { exchange, governanceFromEnv, SeaForgeAuthority, type GovernanceOptions } from "@godspeedai/cognate-runtime-bun";
 import { CriterionAdmissionAuthority } from "./criterionAdmission.ts";
 
 export const GOVERNANCE_STATUS = "governance.status";
@@ -114,5 +114,15 @@ export function governanceComponent(options: {
         return { approvalId: value.approvalId as string, resolution: value.resolution as string, resolvedBy: a.operator.actor_id };
       });
     },
+  };
+}
+
+/** The artifact ledger, asked as the service for a read and on behalf of the operator for a change, as an approval is. */
+export function artifactCell(authority: Pick<ExternalAuthority, "socketPath" | "service" | "operator">): (request: Record<string, unknown>, write: boolean) => Promise<Record<string, unknown>> {
+  return async (request, write) => {
+    // A stage change runs its gate's evaluators before it answers.
+    const reply = await exchange(authority.socketPath, { ...request, actor: authority.service, on_behalf_of: write ? authority.operator : undefined }, write ? 120_000 : 10_000, 8 * 1024 * 1024, "fail");
+    if (reply === null || typeof reply !== "object" || Array.isArray(reply)) throw new Error("SEA-Forge's answer was not readable");
+    return reply as Record<string, unknown>;
   };
 }

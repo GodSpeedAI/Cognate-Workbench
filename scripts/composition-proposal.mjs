@@ -29,21 +29,31 @@ try {
     await page.locator("input").first().fill(code[0]);
     await page.locator("input").first().press("Enter");
   }
-  await click("Freeform & Flow");
-  const edits = page.locator(".cw [data-edit]");
-  if (await edits.count()) {
-    await page.locator(".cw-board").focus();
+  await click("Canvas");
+  const board = page.locator(".cw-area").first();
+  await board.waitFor();
+  const notes = page.locator(".cw-area article[data-kind=Note]"),
+    words = notes.locator(".cw-content"),
+    edits = page.locator(".cw [data-edit]");
+  // A fresh test profile starts with an empty notebook. The Delete key takes what is there off the canvas.
+  if (await notes.count()) {
+    await board.focus();
     await page.keyboard.press("Control+a");
-    await click("Delete everywhere");
+    await page.keyboard.press("Delete");
   }
-  if (!(await edits.count())) {
+  if (!(await notes.count())) {
     await click("Note");
     await edits.first().fill("Discover material");
-    await page.locator('.cw-port[data-side="right"]').last().click();
-    await click("New connected note");
+    const port = await page.locator('.cw-port[data-side="right"]').last().boundingBox();
+    await page.mouse.move(port.x + port.width / 2, port.y + port.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(port.x + 100, port.y + port.height / 2, { steps: 8 });
+    await page.mouse.up();
+    await notes.nth(1).waitFor();
     await edits.last().fill("Explain the choice");
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
   }
-  const board = page.locator(".cw-board");
   await board.focus();
   await page.keyboard.press("Control+a");
   const before = await page.locator(".cw-world").getAttribute("style");
@@ -68,28 +78,28 @@ try {
   await publish(false);
   await publish(true);
   await click("Review agent text");
-  assert.equal(await page.getByLabel("Proposed text").inputValue(), text);
+  assert.equal((await page.getByLabel("Agent reply text").innerText()).trim(), text.trim());
   assert.equal(await page.locator(".cw-world").getAttribute("style"), before);
   assert.equal(await page.locator("article[data-selected=true]").count(), 2);
   await page.screenshot({ path: EVIDENCE_DIR + "/hz-review.png" });
-  assert.equal(await page.getByRole("button", { name: "Replace selected text" }).count(), 0);
+  assert.equal(await page.getByRole("button", { name: "Replace selected" }).count(), 0);
   await click("Reject");
-  assert.deepEqual(await edits.allInnerTexts(), ["Discover material", "Explain the choice"]);
+  assert.deepEqual(await words.allInnerTexts(), ["Discover material", "Explain the choice"]);
   await page.locator(".cw-grip").last().click();
   await click("Review agent text");
   assert.equal(await page.locator("article[data-selected=true]").count(), 1);
-  await click("Replace selected text");
+  await click("Replace selected");
   await page.getByText("Adapted from openrouter_revision/revision").waitFor();
-  assert.equal(await edits.last().innerText(), text);
+  assert.equal(await words.last().innerText(), text);
   await click("Undo");
-  assert.equal(await edits.last().innerText(), "Explain the choice");
+  assert.equal(await words.last().innerText(), "Explain the choice");
   await click("Redo");
   await page.reload();
-  await click("Freeform & Flow");
+  await click("Canvas");
   await page.getByText("Adapted from openrouter_revision/revision").waitFor();
-  assert.equal(await edits.last().innerText(), text);
-  await click("+ Insert");
-  await click(panel.title);
+  assert.equal(await words.last().innerText(), text);
+  await click("Add something else");
+  await page.getByRole("menuitem", { name: panel.title }).click();
   await page.locator("article[data-kind=File]").waitFor();
   await page.screenshot({ path: EVIDENCE_DIR + "/hz-proposal-accepted.png" });
   console.log("Review, reject, accept, undo, redo, reload and panel insertion passed");

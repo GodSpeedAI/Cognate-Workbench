@@ -6,6 +6,7 @@
 // answer or the step budget is exhausted. All I/O goes through `ctx.invoke`/`ctx.step`/`ctx.waitFor`;
 // the only non-deterministic local state is `readFiles`, a plain `Set` rebuilt identically on every
 // replay from the same sequence of recorded `tool.read` results, so it stays deterministic.
+import { proposedSurface, proposeSurfaceTool } from "../surfaceCatalog.ts";
 import { posix } from "node:path";
 import type { ModelMessage, ModelResponse, ToolCall, ToolDefinition } from "@godspeedai/cognate-capabilities";
 import type { Json } from "@godspeedai/cognate-events";
@@ -50,8 +51,8 @@ export const AGENT_CODING = "agent.coding";
 export type AgentPreset = "standard" | "ptc" | "minimal";
 
 export const PRESET_TOOLS: Readonly<Record<AgentPreset, readonly string[]>> = {
-  standard: ["read", "grep", "glob", "edit", "bash", "todo_write", "exit_plan_mode", "subagent", "capability_invoke", "skill_load"],
-  ptc: ["read", "grep", "glob", "edit", "bash", "todo_write", "exit_plan_mode", "subagent", "run_code", "capability_invoke", "skill_load"],
+  standard: ["read", "grep", "glob", "edit", "bash", "todo_write", "propose_surface", "exit_plan_mode", "subagent", "capability_invoke", "skill_load"],
+  ptc: ["read", "grep", "glob", "edit", "bash", "todo_write", "propose_surface", "exit_plan_mode", "subagent", "run_code", "capability_invoke", "skill_load"],
   minimal: ["bash", "capability_invoke", "skill_load"],
 };
 
@@ -65,12 +66,21 @@ export function isAgentPreset(value: unknown): value is AgentPreset {
   return typeof value === "string" && (value === "standard" || value === "ptc" || value === "minimal");
 }
 
+/** For a caller that wants an answer and nothing done, such as Horizon asking for a surface: the turn has no tools. */
+export const WORDS_ONLY = "words";
+
 /** `override` is the capability runtime's validated toolset override for this preset (§3.1/§3.3),
  *  resolved at run start from durable activation state; absent, the base preset applies. */
 export function toolsForPreset(preset: string | undefined, catalog: readonly ToolDefinition[], override?: readonly string[]): readonly ToolDefinition[] {
+  if (preset === WORDS_ONLY) return [];
   if (!isAgentPreset(preset)) return catalog;
   const allowed = new Set(override ?? PRESET_TOOLS[preset]);
   return catalog.filter((t) => allowed.has(t.name));
+}
+
+/** A turn's catalog before access rules. The cognitive tools come with a Case, never to a turn that only answers. */
+export function toolsForTurn(preset: string | undefined, override: readonly string[] | undefined, caseId: string | undefined): readonly ToolDefinition[] {
+  return [...toolsForPreset(preset, TOOL_DEFS, override), ...(caseId && preset !== WORDS_ONLY ? UI_TOOL_DEFS : [])];
 }
 
 export interface AgentCodingInput {
@@ -338,6 +348,7 @@ export const TOOL_DEFS: ToolDefinition[] = [
       required: ["todos"],
     },
   },
+  proposeSurfaceTool,
   {
     name: "exit_plan_mode",
     description: "Present a markdown plan for review and, on approval, leave plan mode.",
@@ -596,7 +607,7 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
     const mayRun = async () => expertExecution !== undefined || (await access.now()) !== "read-only";
     const inTurn = expertExecution
       ? [...toolsForExpert(expertExecution)]
-      : [...toolsForPreset(preset, TOOL_DEFS, resolvedHarness?.toolset ?? undefined), ...(caseId ? UI_TOOL_DEFS : [])];
+      : [...toolsForTurn(preset, resolvedHarness?.toolset ?? undefined, caseId)];
     // Effect tools are not offered under Read Only. One asked for anyway is still refused below.
     const turnTools = atStart === undefined ? inTurn : inTurn.filter((t) => allowedUnder(atStart, t.name));
     const withheld = new Set(inTurn.filter((t) => !turnTools.includes(t)).map((t) => t.name));
@@ -1012,6 +1023,15 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
           } catch (error) {
             resultText = `Error: ${error instanceof Error ? error.message : String(error)}`;
             await ctx.emit("tool.call.failed", { sessionId, toolCallId: call.id, tool: call.name, error: resultText });
+          }
+        } else if (call.name === "propose_surface") {
+          const offered = proposedSurface(args);
+          if ("problems" in offered) {
+            resultText = `Error: the surface was not offered. ${offered.problems.join(" ")}`;
+            await ctx.emit("tool.call.failed", { sessionId, toolCallId: call.id, tool: call.name, error: resultText });
+          } else {
+            resultText = "The person can see it now and will try it. Tell them in one sentence what it does.";
+            await ctx.emit("tool.call.completed", { sessionId, toolCallId: call.id, tool: call.name, result: offered } as unknown as Json);
           }
         } else if (call.name === "todo_write") {
           const todos = todoList(args);

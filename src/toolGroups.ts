@@ -79,8 +79,21 @@ export interface ToolSummary {
   readonly text: string;
   /** Number of failed calls across every supplied step (0 when none). */
   readonly failedCount: number;
+  /** Failures that no later call of the same kind put right. */
+  readonly openFailures: number;
   /** True when any supplied step is still `running`. */
   readonly running: boolean;
+}
+
+/** The argument that says which operation a call is, for tools where the other arguments may change between tries. */
+const IDENTITY_ARG: Readonly<Record<string, string>> = { read: "file_path", edit: "file_path", bash: "command", run_code: "code", propose_surface: "name" };
+
+/** Two calls with the same identity are one operation tried twice. Without a reliable one, nothing is taken to be put right. */
+function callIdentity({ tool, args }: ToolStepLike): string | undefined {
+  // There is one plan, and one plan review, whatever is written in them.
+  if (tool === "todo_write" || tool === "exit_plan_mode") return tool;
+  const named = IDENTITY_ARG[tool], said = named ? args[named] : Object.keys(args).length ? JSON.stringify(args) : undefined;
+  return typeof said === "string" && said ? `${tool}:${said}` : undefined;
 }
 
 /**
@@ -96,6 +109,12 @@ export interface ToolSummary {
 export function summarizeToolRuns(steps: readonly ToolStepLike[]): ToolSummary {
   const running = steps.some((step) => step.status === "running");
   const failedCount = steps.filter((step) => step.status === "failed").length;
+  // The same call made again and working is a correction, not an open problem. It is still said.
+  const openFailures = steps.filter((step, i) => {
+    if (step.status !== "failed") return false;
+    const made = callIdentity(step);
+    return made === undefined || !steps.slice(i + 1).some((later) => later.status === "success" && callIdentity(later) === made);
+  }).length;
 
   // `verb:noun`, e.g. `Ran:command` — the clause identity. Two `read`s merge, `read`+`bash` do not.
   const clauses = new Map<string, { verb: string; count: number; nouns: readonly [string, string] }>();
@@ -127,8 +146,8 @@ export function summarizeToolRuns(steps: readonly ToolStepLike[]): ToolSummary {
     ? `${phrases.join(", ")} and ${rest} more ${rest === 1 ? "step" : "steps"}`
     : joinPhrases(phrases);
 
-  const text = `${capitalize(sentence)}${running ? "…" : ""}${failedCount > 0 ? ` · ${failedCount} failed` : ""}`;
-  return { text, failedCount, running };
+  const text = `${capitalize(sentence)}${running ? "…" : ""}${openFailures > 0 ? ` · ${openFailures} failed` : failedCount > 0 ? ` · ${failedCount} failed, then worked` : ""}`;
+  return { text, failedCount, openFailures, running };
 }
 
 /** `a`, `a and b` — the donor's `joinPhrases` (`tool-trace.ts:217-219`); no Oxford comma. */
@@ -165,6 +184,8 @@ function summaryPart(tool: string): SummaryPart {
       return { verb: ["Running", "Ran"], key: "command", nouns: ["command", "commands"] };
     case "run_code":
       return { verb: ["Running", "Ran"], key: "code", nouns: ["snippet", "snippets"] };
+    case "propose_surface":
+      return { verb: ["Designing", "Designed"], key: "surface", nouns: ["surface", "surfaces"] };
     case "todo_write":
       return { verb: ["Updating", "Updated"], key: "plan", nouns: [INVARIANT_NOUN, INVARIANT_NOUN] };
     case "exit_plan_mode":
@@ -208,6 +229,7 @@ export const TOOL_KINDS: Readonly<Record<string, ToolKind>> = {
     detailFallbackArg: "command",
   },
   run_code: { noun: "Run code", action: "Running code", detailArg: "description" },
+  propose_surface: { noun: "Surface", action: "Designing a surface", detailArg: "name" },
   todo_write: { noun: "To-dos", action: "Updating the plan", nameIsDetail: true },
   exit_plan_mode: { noun: "Plan review", action: "Calling tools", nameIsDetail: true },
   subagent: { noun: "Subagent", action: "Coordinating subagents", detailArg: "description" },

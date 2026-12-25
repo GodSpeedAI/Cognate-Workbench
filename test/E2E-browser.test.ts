@@ -95,6 +95,8 @@ describe("E2E browser dock", () => {
         // The element box letterboxes the streamed frame with object-fit: contain; convert the
         // fixture button's page position (~(79, 37): absolute at 40,20 with its padding) through
         // the same contained image rect the panel maps clicks with, using the bitmap's real size.
+        // The page is laid out for the panel first; its frames then have the panel's width.
+        await browser.page.waitForFunction(() => { const c = document.querySelector<HTMLCanvasElement>(".browser-canvas"); return c !== null && Math.abs(c.width - c.clientWidth) <= 1; }, undefined, { timeout: 20_000 });
         const box = await canvas.boundingBox();
         const bitmap = await browser.page.evaluate(() => {
           const element = document.querySelector(".browser-canvas");
@@ -169,6 +171,8 @@ describe("E2E browser dock", () => {
         }
         // Click the fixture button through the canvas (letterbox-corrected position of the
         // absolute button at (40,20)); in inspect mode this selects instead of activating.
+        // The page is laid out for the panel first; its frames then have the panel's width.
+        await browser.page.waitForFunction(() => { const c = document.querySelector<HTMLCanvasElement>(".browser-canvas"); return c !== null && Math.abs(c.width - c.clientWidth) <= 1; }, undefined, { timeout: 20_000 });
         const box = await canvas.boundingBox();
         const bitmap = await browser.page.evaluate(() => {
           const element = document.querySelector(".browser-canvas");
@@ -185,7 +189,7 @@ describe("E2E browser dock", () => {
         await browser.page.route("**/*", slowly);
         await browser.page.getByRole("button", { name: "Inspect", exact: true }).click();
         await canvas.click({ position: { x: Math.round(offsetX + 79 * scale), y: Math.round(offsetY + 37 * scale) } });
-        expect(await browser.page.getByText("Click an element in the page to select it").count()).toBe(0);
+        expect(await browser.page.getByText("Click a part of the page to select it").count()).toBe(0);
         await browser.page.locator(".browser-annotate").waitFor({ state: "visible", timeout: 12_000 });
         const headText = await browser.page.locator(".browser-annotate-head").innerText();
         expect(headText).toContain("button");

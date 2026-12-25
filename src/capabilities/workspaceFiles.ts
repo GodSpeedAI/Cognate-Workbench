@@ -127,6 +127,9 @@ export function workspaceFilesComponent(options: {
           else symlink = e.kind === "other";
           if (symlink) return { name: e.name, path: entryRel, kind: "symlink" };
           if (e.kind === "directory") return { name: e.name, path: entryRel, kind: "directory" };
+          // A sandboxed or remote folder is listed by one command. Asking again for every file would run one each.
+          const known = (e as { readonly size?: number }).size;
+          if (known !== undefined) return { name: e.name, path: entryRel, kind: "file", size: known };
           const stat = await scope.provider.fileSystem.stat(entryAbs).catch(() => undefined);
           return stat?.size === undefined ? { name: e.name, path: entryRel, kind: "file" } : { name: e.name, path: entryRel, kind: "file", size: stat.size };
         }));

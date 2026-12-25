@@ -1,4 +1,8 @@
 import { serveNotebooks } from "@godspeedai/cognate-ui-astryx/notebooks";
+import { serveArtifacts } from "@godspeedai/cognate-ui-astryx/artifacts";
+import { serveModel } from "@godspeedai/cognate-domainforge";
+import { serveWorkbenchSurfaces } from "./surfaceCatalog.ts";
+import { claimTools, serveClaims } from "@godspeedai/cognate-realitytrace";
 // Single Bun process: runtime + Connect RuntimeService + bundled React UI + CSS.
 // See docs/explanation/why-single-bun-process.md for why this is a hand-composed
 // `createRuntime` rather than `createHarness`.
@@ -69,7 +73,7 @@ import { runtimeExecutionComponent, RUNTIME_EXECUTION_INSPECT } from "./capabili
 import { createExpertAdmissionResourceKeys, parseExpertAdmissionCapacity } from "./experts/admission.ts";
 import { expertEffectComponent } from "./capabilities/expertEffect.ts";
 import { ambiguousStepComponent } from "./capabilities/ambiguousStep.ts";
-import { externalAuthorityFromEnv, governanceComponent, type ExternalAuthority } from "./capabilities/governance.ts";
+import { artifactCell, externalAuthorityFromEnv, governanceComponent, type ExternalAuthority } from "./capabilities/governance.ts";
 import { CriterionAdmissionAuthority } from "./capabilities/criterionAdmission.ts";
 import { recordWorkbenchEvents, settlementComponent } from "./capabilities/settlement.ts";
 import { createSettlementOrchestrator } from "./settlement/orchestrator.ts";
@@ -1278,7 +1282,7 @@ if (root) {
  *  is mounted behind Horizon's proxy; unset they are the historical root refs byte-identically. */
 export function indexHtml(publicBasePath: string = ""): string {
   return `<!doctype html>
-<html>
+<html lang="en">
 <head>
 <meta charset="utf-8" />
 <title>Cognate Workbench</title>
@@ -2436,6 +2440,46 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
         if (!visible.rows.some(row => row.key === "record/"+id)) return new Response(null,{status:403,headers:hardened()});
         const reply = await serveNotebooks(request,runtime.store,{ tenant:user.tenant,operator:user.actor.id,scope:"workbench:"+id });
         for (const [k,v] of Object.entries(hardened())) reply.headers.set(k,v);
+        return reply;
+      }
+      if (url.pathname === "/surfaces") {
+        const user = await authenticate(request.headers);
+        const reply = !user || user.actor.kind !== "user" ? new Response(null, { status: 403 }) : await serveWorkbenchSurfaces(request, runtime.store, { tenant: user.tenant, operator: user.actor.id },
+          // Safe mode leaves out everything an extension brings, its look included.
+          new Map((await governedService.readProjection(user, { name: "workbench" })).rows.map((r) => [r.key, r.value])), safeMode.read().safe);
+        for (const [k, v] of Object.entries(hardened())) reply.headers.set(k, v);
+        return reply;
+      }
+      if (url.pathname === "/model") {
+        // DomainForge reads or projects the text it is sent. Nothing is stored and no file is opened.
+        const user = await authenticate(request.headers);
+        const reply = !user || user.actor.kind !== "user" ? new Response(null, { status: 403 }) : await serveModel(request);
+        for (const [k, v] of Object.entries(hardened())) reply.headers.set(k, v);
+        return reply;
+      }
+      if (url.pathname === "/artifacts") {
+        const user = await authenticate(request.headers);
+        // Only the operator SEA-Forge knows may ask for a change; its policy then decides. An agent has no route here.
+        const reply = !user || user.actor.kind !== "user" || user.actor.id !== LOCAL_OPERATOR.actor.id || user.tenant !== LOCAL_OPERATOR.tenant ? new Response(null, { status: 403 })
+          : !externalAuthority ? Response.json({ ok: false, code: "not_connected", message: "This workspace runs without SEA-Forge, so work cannot be registered here." }, { status: 409 })
+          : await serveArtifacts(request, { ask: artifactCell(externalAuthority) });
+        for (const [k, v] of Object.entries(hardened({ "cache-control": "no-store" }))) reply.headers.set(k, v);
+        return reply;
+      }
+      if (url.pathname === "/claims") {
+        // RealityTrace looks where the person points. The file is read as that person, through the same door as the Files tab.
+        const user = await authenticate(request.headers);
+        const reply = !user || user.actor.kind !== "user" ? new Response(null, { status: 403 }) : await serveClaims(request, {
+          ...claimTools(), home: join(home, "claims", createHash("sha256").update(JSON.stringify([user.tenant, user.actor.id])).digest("hex").slice(0, 32)),
+          read: async ({ path, rootId }) => {
+            const file = (await governedService.invoke(user, { capability: "workspace.file.read", input: { workspaceId: rootId ?? "", path } }).catch((error: unknown) => { if (/not.?found|ENOENT|no such/i.test(String((error as Error)?.message))) return null; throw error; })) as { text?: string; truncated?: boolean } | null;
+            if (file === null) return null;
+            // Half a file cannot show that words are missing from it, and it is not a missing file either.
+            if (typeof file.text !== "string" || file.truncated !== false) throw new Error("this file cannot be read whole");
+            return file.text;
+          },
+        });
+        for (const [k, v] of Object.entries(hardened({ "cache-control": "no-store" }))) reply.headers.set(k, v);
         return reply;
       }
       if (url.pathname === "/capture/read") {

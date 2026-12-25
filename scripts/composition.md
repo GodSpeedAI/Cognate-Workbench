@@ -11,7 +11,7 @@ set -eu
 
 To try unreleased SDK changes instead, see `stage-composition.sh` in the Cognate `packages/ui-astryx` README. It changes disposable installs only; never build a release from one.
 
-For interactive use, run `bun run dev` inside each app. In Workbench choose a workspace and open **Freeform & Flow**. In Horizon pair with the local desk and use **Freeform & Flow** above the open view.
+For interactive use, run `bun run dev` inside each app. In Workbench choose a workspace and open **Canvas**. In Horizon pair with the local desk and use **Canvas** above the open view.
 
 ## Automated UI run
 
@@ -38,9 +38,9 @@ Once both local services are ready, run the following in the same shell. Start f
 (cd cognate-workbench && JOURNEY_PARTIAL_STACK=1 node scripts/composition.mjs)
 ```
 
-The driver uses an ephemeral browser context and the same pairing form as a person. It verifies both shells, split editing, relaunch, a separate notebook, labeled links, file drops, opening the source, dark preference, System updates and a native Atlas route. Axe scans the dark composition region only. The last workload measures 50 authored notes and 40 links with one scripted pan. Timing includes browser automation overhead. No model is provisioned.
+The driver uses an ephemeral browser context and the same pairing form as a person. It verifies both shells, split editing, relaunch, a separate notebook, labeled links, file cards, opening a file, dark preference, System updates and a native Atlas route. Axe scans the dark composition region only. The last workload measures 50 authored notes and 40 links with one scripted pan. Timing includes browser automation overhead. No model is provisioned.
 
-The driver saves an editable native-atlas.json via **Keys → Download local copy**. Choose **Restore copy** and select this file to make a new local notebook. Use Fit all, Next stop, then Flow to follow the frame reference. This path accepts small self-contained snapshots. File references and attributed agent drafts are deliberately ineligible. Do not rely on a browser profile for backups.
+The driver saves an editable native-atlas.json through **Notebook actions → Save a copy**. Choose **Notebook actions → Open a saved copy…** and select this file to make a new notebook. Use **Present** and **Next stop** to walk the route. This path accepts small self-contained snapshots. File references and attributed agent drafts are deliberately ineligible. Do not rely on a browser profile for backups.
 
 ## The connected stack
 
@@ -83,7 +83,7 @@ Restart Horizon before each journey, because a pairing code works once. Then run
 
 ## Optional live text proposal
 
-Use a fresh disposable Horizon test home and terminal log as above on port 4652. Keep the loopback key private. Set HZ_TTY_LOG to that terminal log and HORIZON_AGENT_KEY_FILE to that instance's key path. Run only with a fresh test profile. This driver clears the test notebook on reuse. The CLI sees two synthetic sentences. Use an already configured free router and deny tools.
+Use a fresh disposable Horizon test home and terminal log as above on port 4652. Keep the loopback key private. Set HZ_TTY_LOG to that terminal log and HORIZON_AGENT_KEY_FILE to that instance's key path. Run only with a fresh test profile. It expects an empty notebook, so use a fresh test profile each time. The CLI sees two synthetic sentences. Use an already configured free router and deny tools.
 
 ```bash
 umask 077
@@ -96,9 +96,9 @@ The test driver takes the first plain text answer and submits it to the existing
 
 ## Side-by-side sources
 
-In Workbench choose **Freeform & Flow → Browse files**. In Horizon choose **Files → Explorer** in the secondary pane. In **Explorer**, open a file through the existing workspace tree. **Device files** opens a file selected in your browser. Use **Edit** on local text or **Open for editing** in Device files. The workspace Edit action asks you to select the matching local file in the browser. Verify the path in the native picker. Workbench checks the filename and text, and cannot prove that two identical files have the same absolute path. Save writes only the chosen file. SSH, WSL execution worlds and other remote tree sources remain governed by their existing read-only capability. Files on a WSL share explicitly selected through your own browser are device files.
+In both apps open **Canvas**, then choose **Files → Explorer** in the secondary pane. In **Explorer**, open a file through the existing workspace tree. **Device files** opens a file selected in your browser. Use **Edit** on local text or **Open for editing** in Device files. The workspace Edit action asks you to select the matching local file in the browser. Verify the path in the native picker. Workbench checks the filename and text, and cannot prove that two identical files have the same absolute path. Save writes only the chosen file. SSH, WSL execution worlds and other remote tree sources remain governed by their existing read-only capability. Files on a WSL share explicitly selected through your own browser are device files.
 
-Select a passage or find a phrase, then choose **Insert excerpt**. The excerpt goes to the last focused composition pane. When split, choose the insertion side explicitly in the notebook toolbar. **Open in Viewer** returns to Files. **Discuss** prepares an editable question containing the source coordinates. Verify the draft before sending. After a reload an attached revision remains available without restoring write access.
+Select a passage or find a phrase, then choose **Add to canvas**. The excerpt goes to the last focused composition pane. When split, choose the insertion side explicitly in the notebook toolbar. **Open source** on the excerpt returns to Files. **Discuss** prepares an editable question containing the source coordinates. Verify the draft before sending. After a reload an attached revision remains available without restoring write access.
 
 Use a secure context or localhost in desktop Chrome or Edge for disk writes. When the browser cannot provide file handles only reading and excerpting are available. The text import limit is 2 MB and the host workspace read limit remains 512 KiB. Use the existing Config tab for configuration changes.
 
@@ -106,14 +106,32 @@ The browser regression uses isolated seeded hosts on ports 4654 and 3656. Run fr
 
 ## Files and source excerpts
 
-Choose Files → Explorer, expand a folder and select a file. Explorer stays pinned. Use the arrow keys to move between tabs, Delete on a document tab to close it, or right-click for group operations. Refresh checks open resources. Select a passage in the reader and use Insert excerpt while Freeform or Flow is open. Open in Viewer returns to that revision's range when still valid. Reader shows saved contents while retaining an edit draft. Save or revert before closing a dirty document.
+Choose Files → Explorer, expand a folder and select a file. Explorer stays pinned. Use the arrow keys to move between tabs, Delete on a document tab to close it, or right-click for group operations. Refresh checks open resources. Select a passage in the reader and use **Add to canvas** while Freeform or Flow is open. **Open source** returns to that revision's range when still valid. Reader shows saved contents while retaining an edit draft. Save or revert before closing a dirty document.
 
 The Workbench workspace provider uses workspace.files.list and workspace.file.read. For a local workspace, Edit opens the device picker. Select the matching file to grant access to that device file. The browser checks the name and loaded text. It cannot attest an absolute host path. Read-only remote files do not offer this shortcut. Device files also opens individual files and attached copies. The folder icon mounts a separate browser folder where the File System Access API is available.
 
-Both journeys need `Harbour Walk.txt` in the sample folder: `bun run scripts/seed-composition.ts "$R"` puts it there with the sample notebooks (and the atlas, once `composition.mjs` has saved one in `$R/screenshots`, or give its path as a second argument), for a setup whose folder is named `cw-preview`. Any other setup can copy the text from the `highlight.body` in `scripts/fixtures/harbour-walk.json`.
+Both journeys need `Harbour Walk.txt` in the sample folder. `check-explorer.mjs` writes it when it is missing. To seed it by hand, `bun run scripts/seed-composition.ts "$R"` puts it there with the sample notebooks (and the atlas, once `composition.mjs` has saved one in `$R/screenshots`, or give its path as a second argument), for a setup whose folder is named `cw-preview`. Any other setup can copy the text from the `highlight.body` in `scripts/fixtures/harbour-walk.json`.
 
 Use the disposable seeded setup above for check-highlights.mjs. For check-explorer.mjs also set HORIZON_WORKSPACE_ROOT to the disposable sample folder under TEST_PREVIEW/home/sample and HORIZON_WORKSPACE_WRITABLE=1 **only in the test Horizon process**. Workbench must have that same sample selected. The test creates nested README fixtures, 350 small files, test compositions and a new throwaway document for conflict and deletion checks. Restart the disposable Horizon terminal to issue a new pairing code for each driver. Set AXE_JS to the full path of axe-core/axe.min.js to include the six scoped accessibility scans. From this checkout run `node scripts/check-explorer.mjs`. Inspect its scan output as well as the exit status.
 
 ## Freeform branches
 
-With disposable services, fresh pairing log and environment from the automated UI setup, run `node scripts/check-branches.mjs` from Workbench. Override WB_PORT and HZ_PORT for alternate loopback test services. The script creates a new notebook in each app and exercises branch authoring, panning, deletion, recovery, routing, persistence and Discuss up to the composer.
+With disposable services, fresh pairing log and environment from the automated UI setup, run `node scripts/check-branches.mjs` from Workbench. Override WB_PORT and HZ_PORT for alternate loopback test services. The script creates a new notebook in each app and exercises branch authoring, panning, deletion, recovery, routing, persistence and Ask about this up to the composer. These three scripts, `check-branches.mjs`, `check-highlights.mjs` and `check-explorer.mjs`, take `wb` or `hz` to run one app only.
+
+## The integrated journey
+
+`journey-workspace.mjs` runs on the Workbench. It reads a source, quotes it, makes a claim, checks it, builds a model, registers it, submits it to a gate, writes it up and finds it again.
+
+It needs the connected stack above, with RealityTrace and a SEA-Forge cell. For the gate step, install the gate in that cell once. Run this from Horizon:
+
+```bash
+bun run scripts/artifact-gate.ts --cell <cell> --sea-forge <the sea-forge beside sea-forge-server>
+```
+
+If the script prints a `policy install` command, run it. That makes the new policy active.
+
+Set `WB_PORT` to the Workbench port and `SAMPLE_WORKSPACE` to the sample folder. `EVIDENCE_DIR` is optional and saves a picture after each step. `CHROMIUM` is optional and names the browser to use. Set `JOURNEY_GATE=0` to leave out the gate step. Then run from the Workbench checkout:
+
+```bash
+node scripts/journey-workspace.mjs
+```

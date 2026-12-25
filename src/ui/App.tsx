@@ -6,6 +6,7 @@ import { ExecutionChoice, useExecutionChoice } from "./containment/ExecutionChoi
 import { bootToken } from "./bootToken.ts";
 import { prefixedPath } from "./publicBasePath.ts";
 import { CompositionWorkspace } from "@godspeedai/cognate-ui-astryx";
+import { saveUnderFreeName, semanticsAt } from "@godspeedai/cognate-ui-astryx/composition";
 import { Fragment, lazy, Suspense, useSyncExternalStore, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ClipboardEvent, ReactNode } from "react";
 import type { Json } from "@godspeedai/cognate-events";
@@ -175,6 +176,7 @@ import { OPEN_MODAL_STACK, useModalFocus } from "./shell/useModalFocus.ts";
 import { ToastProvider, useToast } from "./shell/Toast.tsx";
 import { Inspector, InspectorEmpty, InspectorProvider, InspectorTab, useInspector } from "./shell/Inspector.tsx";
 import { InspectorExtraTabs } from "./inspector/InspectorExtraTabs.tsx";
+import { showConfigFile } from "./inspector/ConfigTab.tsx";
 import { CompactNow, ContextSummaryLine, ContinueTurn, InstructionsInUse, ToolBudgetInput, useSessionContext } from "./workbench/SessionContext.tsx";
 import { ChangesTab } from "./changes/ChangesTab.tsx";
 // J-TERMINAL/J-BROWSER: the dock surfaces load on first open (React.lazy). Their module graph
@@ -185,6 +187,9 @@ const BrowserPanel = lazy(() => import("./browser/BrowserPanel.tsx").then((m) =>
 import { ResizeHandle, clampWidth } from "./shell/ResizeHandle.tsx";
 import { MenuSelect } from "./shell/MenuSelect.tsx";
 import { MainHeader, type CenterView } from "./shell/MainHeader.tsx";
+import { usePersonalSurfaces } from "@godspeedai/cognate-ui-astryx/personal-surfaces";
+import { surfaceActions, surfaceLists, surfaceParts } from "../surfaceCatalog.ts";
+import { surfaceStarters } from "./surfaceStarters.ts";
 import { ComposerAssistContext, useComposerAssist, type ComposerAssistValue, type Prepared } from "./composer/ComposerAssist.tsx";
 import { usePages, type Draft, type Page } from "./composer/drafts.ts";
 import { unsent } from "./composer/unsent.ts";
@@ -1076,6 +1081,7 @@ const SESSION_PLUGIN_CATALOG: readonly {
   readonly presets: readonly AgentPreset[];
 }[] = [
   { id: "tool-read", tool: "read", name: "File read", description: "Reads a file's contents from the session workspace.", presets: ["standard", "ptc"] },
+  { id: "tool-surface", tool: "propose_surface", name: "Surfaces", description: "Lets the agent offer a change to this interface. You try it before it is kept.", presets: ["standard", "ptc"] },
   { id: "tool-edit", tool: "edit", name: "File edit", description: "Exact-string replacement with a read-before-edit guard.", presets: ["standard", "ptc"] },
   { id: "tool-bash", tool: "bash", name: "Terminal", description: "Runs shell commands in the workspace as a subprocess.", presets: ["standard", "ptc", "minimal"] },
   { id: "tool-todo", tool: "todo_write", name: "To-dos", description: "The to-do list behind the To-dos widget and plan mode.", presets: ["standard", "ptc"] },
@@ -1541,7 +1547,7 @@ function SettingsPage({
         <h1>Settings</h1>
         <div className="settings-head-actions">
           {/* The configuration file opens in the inspector's Config tab, beside this page, where it can be edited. */}
-          <button type="button" className="open-config-file-btn" aria-controls="inspector" onClick={() => inspector.openInspector("config")}>
+          <button type="button" className="open-config-file-btn" aria-controls="inspector" onClick={() => { inspector.openInspector("config"); showConfigFile(); }}>
             Open configuration file
           </button>
           <CloseButton label="settings" onClick={onClose} />
@@ -2955,7 +2961,7 @@ export function ToolGroup({
   const [open, setOpen] = useState(defaultOpen);
   const summary = summarizeToolRuns(steps);
   if (steps.length === 0) return null;
-  const failed = summary.failedCount > 0;
+  const failed = summary.openFailures > 0;
   return (
     <div className={`tool-group${failed ? " tool-group-failed" : ""}`}>
       <button
@@ -4489,6 +4495,7 @@ function AppShell() {
   const [collapsed, setCollapsed] = useState(() => typeof window !== "undefined" && window.matchMedia("(max-width: 1023px)").matches);
   const inspector = useInspector();
   const isMobile = useMediaQuery("(max-width: 760px)");
+  const roomy = useMediaQuery("(min-width: 1100px)");
   const [sidebarWidth, setSidebarWidthState] = useState(readSidebarWidth);
   // J-TERMINAL-session: the docked working surface (terminal today; browser with its phase).
   // The dock is a view of a server-side session — height is the only local preference.
@@ -4507,6 +4514,12 @@ function AppShell() {
     setSurface((current) => (current === next ? "none" : next));
     setSurfaceMaximized(false);
   }, []);
+  /** How wide the browser is when it stands beside the canvas. */
+  const [besideWidth, setBesideWidth] = useState<number>(() => {
+    const raw = Number(localStorage.getItem("cognate.surface.width"));
+    return raw >= 340 && raw <= 1400 ? raw : 560;
+  });
+  useEffect(() => { try { localStorage.setItem("cognate.surface.width", String(besideWidth)); } catch { /* storage may be unavailable */ } }, [besideWidth]);
   const startSurfaceResize = useCallback((event: React.PointerEvent) => {
     event.preventDefault();
     const startY = event.clientY;
@@ -5422,7 +5435,7 @@ function AppShell() {
       }),
     });
     items.push({ id: "experts", group: "Actions", label: "Experts & Teams", icon: <BotIcon />, keywords: "agents teams", run: go(() => { closeCenterPanels(); setExpertsPanelOpen(true); }) });
-    if (currentWorkspaceId) items.push({ id:"compose",group:"Actions",label:"Freeform & Flow",icon:<WorkbenchIcon/>,keywords:"canvas note document diagram",run:go(()=>{closeCenterPanels();setSessionTab("chat");composing(true)}) })
+    if (currentWorkspaceId) items.push({ id:"compose",group:"Actions",label:"Canvas",icon:<WorkbenchIcon/>,keywords:"canvas note document diagram",run:go(()=>{closeCenterPanels();setSessionTab("chat");composing(true)}) })
     if (currentWorkspaceId) items.push({ id: "workbench", group: "Actions", label: "Workbench", icon: <WorkbenchIcon />, keywords: "tasks workflows automations", run: go(() => { closeCenterPanels(); setWorkbenchOpen(true); }) });
     items.push({ id: "plugins", group: "Actions", label: "Plugins", icon: <PluginIcon />, keywords: "extensions", run: go(() => { setExpertsPanelOpen(false); setWorkbenchOpen(false); setPluginsPanelOpen(true); }) });
     items.push({ id: "settings", group: "Settings", label: "Settings", icon: <GearIcon />, chord: chordFor("open-settings"), keywords: "preferences configuration", run: () => openSettings() });
@@ -5945,6 +5958,18 @@ function AppShell() {
           ? "trajectory"
           : "conversation";
   const [compose, composing] = useState(false)
+  // A page stands beside the canvas, where sources are read. Asking for the pane that was there brings that pane back.
+  const beside = compose && surface === "browser" && !surfaceMaximized && roomy && Boolean(currentWorkspaceId);
+  const askedFor = useRef(inspector.asked);
+  useEffect(() => {
+    if (askedFor.current === inspector.asked) return;
+    askedFor.current = inspector.asked;
+    if (beside) setSurface("none");
+  }, [inspector.asked, beside]);
+  // What a person keeps from a page waits here until the composition that is open for it takes it.
+  const [kept, keep] = useState<readonly { workspaceId: string; clip: import("@godspeedai/cognate-ui-astryx/composition").Clip }[]>([]);
+  const [pageToShow, showPage] = useState<{ url: string }>();
+  const semantics = useMemo(() => semanticsAt(prefixedPath("/model"), bootToken()), []);
   const [excerpt,showExcerpt] = useState<import("./inspector/FilesTab.tsx").FileSelection & {workspaceId:string;consume:()=>void}>();
   const [fileRequest, requestFile] = useState<{workspaceId:string,path:string,resource?:import("@godspeedai/cognate-ui-astryx/composition").ViewerRequest["resource"],passage?:import("@godspeedai/cognate-ui-astryx/composition").Passage|undefined}>()
   // One per session, kept while the page is open: unsent words wait there when the person looks at another session.
@@ -5991,18 +6016,40 @@ function AppShell() {
     textDraft.set([textDraft.get(), text].filter(Boolean).join("\n"));
     setComposerFocusToken(n => n + 1);
   };
+  // Surfaces are read again when a capability is turned on or off: the address changes with what is on.
+  const capabilitiesOn = (useProjection("workbench") ?? []).flatMap((row) => (row.key.startsWith("activation/") && (row.value as { state?: string }).state === "active" ? [`${row.key}@${(row.value as { version?: string }).version ?? ""}`] : [])).sort().join();
+  const surfaces = usePersonalSurfaces({
+    endpoint: { url: prefixedPath("/surfaces") + "?on=" + encodeURIComponent(capabilitiesOn), token: bootToken() },
+    host: {
+      parts: surfaceParts,
+      actions: Object.fromEntries(Object.entries(surfaceActions).map(([id, { label }]) => [id, { label, run: () => paletteItems.find((item) => item.id === id)?.run() }])),
+      lists: Object.fromEntries(Object.entries(surfaceLists).map(([id, { label }]) => [id, { label, items: paletteItems.filter((item) => item.id.startsWith(id === "sessions" ? "session-" : "ws-"))
+        .map((item) => ({ id: item.id, label: item.label, ...(item.detail ? { detail: item.detail } : {}), open: item.run })) }])),
+    },
+    replies: useMemo(() => transcript.flatMap((m) => {
+      const source = m.eventIds?.join(", ") || m.runId || "";
+      return [
+        ...(m.steps ?? []).flatMap((step) => { const raw = step.tool === "propose_surface" && (step.result as { surface?: string } | undefined)?.surface; return raw ? [{ source: step.toolCallId, text: "```surface\n" + raw + "\n```" }] : []; }),
+        ...(m.role === "assistant" && !m.failed ? [{ source, text: m.content }] : []),
+      ];
+    }), [transcript]),
+    onAsk: (text) => { setView("conversation"); discussSource(text); },
+    reading: ".messages",
+    starters: surfaceStarters,
+    taught: true,
+  });
   const setView = useCallback(
-    (view: "conversation" | "trajectory" | "workbench" | "experts") => {
-      composing(false);
+    (view: Exclude<CenterView, "plugins">) => {
+      composing(view === "compose");
       if (pluginsPanelOpen) closePluginsPanel();
       setExpertsPanelOpen(view === "experts");
       setWorkbenchOpen(view === "workbench");
-      if (view === "conversation") setSessionTab("chat");
+      if (view === "conversation" || view === "compose") setSessionTab("chat");
       if (view === "trajectory") setSessionTab("trajectory");
     },
     [pluginsPanelOpen, closePluginsPanel],
   );
-  const viewLabel: Record<CenterView, string> = { conversation: "", trajectory: "Trajectory", workbench: "Workbench", experts: "Experts & Teams", plugins: "Plugins" };
+  const viewLabel: Record<CenterView, string> = { conversation: "", compose: "", trajectory: "Trajectory", workbench: "Workbench", experts: "Experts & Teams", plugins: "Plugins" };
   const crumbs: string[] = [];
   const boundHarnessId = activeSessionId ? harnessBindings.get(activeSessionId)?.harnessId : null;
   const boundHarnessLabel = boundHarnessId ? agentLabel(harnessList.harnesses, boundHarnessId) : undefined;
@@ -6349,6 +6396,26 @@ function AppShell() {
       {...(whyAlert ? { whyAlert } : {})}
     />
   );
+
+  const browserPanel = surface === "browser" && currentWorkspaceId ? (
+    <Suspense fallback={<div className="term-empty" role="status"><p>Loading the browser panel…</p></div>}>
+      <BrowserPanel
+        workspaceId={currentWorkspaceId}
+        workspaceLabel={currentWorkspace?.title || currentWorkspaceId}
+        maximized={surfaceMaximized}
+        onToggleMaximize={() => setSurfaceMaximized((value) => !value)}
+        onClose={() => setSurface("none")}
+        onSendToConversation={sendNow}
+        go={pageToShow}
+        onKeep={({text,image,...web})=>{
+          setView("compose");
+          // Queued: the canvas may be waiting behind an approval, and each capture leaves only once it is taken.
+          const clip = {text,web,...(image?{image}:{}),consume:()=>keep(queue=>queue.filter(k=>k.clip!==clip))};
+          keep(queue=>[...queue,{workspaceId:currentWorkspaceId,clip}]);
+        }}
+      />
+    </Suspense>
+  ) : null;
 
   return (
     <AccessProvider state={readOnly} connection={connection} invoke={appInvoke} onProtect={(folder) => appInvoke("workspace.contained.select", { path: folder }).then(() => undefined)} onChanged={refreshContainment}>
@@ -6726,7 +6793,7 @@ function AppShell() {
                         )}
                       </span>
                       {!collapsedWs && (
-                        <div className="session-rows">
+                        <div className="session-rows" role={group.sessions.length ? "group" : undefined}>
                           {group.sessions.length === 0 ? (
                             <p className="empty-state small">No sessions yet</p>
                           ) : (
@@ -6785,9 +6852,10 @@ function AppShell() {
           onShowSidebar={() => setCollapsed(false)}
           sidebarChord={chordFor("toggle-sidebar")}
           crumbs={crumbs}
-          view={currentView}
+          view={currentView==="conversation"&&compose&&currentWorkspaceId?"compose":currentView}
           views={[
             { id: "conversation", label: "Conversation" },
+            { id: "compose", label: "Canvas", short: "Canvas", disabled: !currentWorkspaceId },
             { id: "trajectory", label: "Trajectory", hidden: !settings.codingTools, disabled: !inSession },
             { id: "workbench", label: "Workbench", disabled: !currentWorkspaceId },
             { id: "experts", label: "Experts & Teams", short: "Experts", ariaLabel: "Experts and Teams" },
@@ -6843,12 +6911,10 @@ function AppShell() {
           onToggleInspector={inspector.toggleInspector}
           inspectorChord={chordFor("toggle-inspector")}
         />
+        {surfaces.bar}
+        {surfaces.top}
         {handoffMissing && <p className="handoff-origin" role="alert">{handoffMissing}</p>}
         {currentView==="conversation" && <SessionHandoffOrigin sessionId={activeSessionId} />}
-        {currentWorkspaceId && currentView==="conversation" && <div className="cw-switch">
-          <button aria-pressed={compose} onClick={()=>composing(!compose)}>{compose?"Back to conversation":"Freeform & Flow"}</button>
-          {compose&&<button onClick={()=>inspector.openInspector("files")}>Browse files</button>}
-        </div>}
         {expertsPanelOpen ? (
           <ExpertsTeamsPanel workspaceId={currentWorkspaceId} openConversationId={handoffConversation} onConversationOpened={() => setHandoffConversation(undefined)} onOpenSettings={() => openSettings("models")} />
         ) : pluginsPanelOpen ? (
@@ -6890,6 +6956,10 @@ function AppShell() {
               if(path && (!passage?.source.rootId || passage.source.rootId===currentWorkspaceId))setFocusSelection({kind:"file",id:path,label:path,workspaceId:currentWorkspaceId});
               inspector.openInspector("files");requestFile({workspaceId:currentWorkspaceId,path,passage});
             }} fileSelection={excerpt?.workspaceId===currentWorkspaceId?excerpt:undefined} endpoint={{url:prefixedPath("/notebooks")+"?workspace="+encodeURIComponent(currentWorkspaceId),token:bootToken()}} scope={"workbench:"+currentWorkspaceId}
+              semantics={semantics} artifacts={{url:prefixedPath("/artifacts"),token:bootToken()}} checks={{url:prefixedPath("/claims"),token:bootToken()}}
+              clip={kept.find(k=>k.workspaceId===currentWorkspaceId)?.clip}
+              openWeb={web=>{setSurface("browser");showPage({url:web.url})}}
+              saveMarkdown={(name,text)=>saveUnderFreeName(name,path=>client.invoke("workspace.file.create",{workspaceId:currentWorkspaceId,path,text} as never).catch(e=>{throw new Error(capabilityErrorMessage(e))}))}
               proposals={transcript.flatMap(m=>{const source=m.eventIds?.join(", ") || m.runId;return m.role==="assistant"&&!m.failed&&source?[{source,text:m.content}]:[]}).reverse()}
               sources={governedItems.flatMap(item=>item.kind==="record"?[]:[{
                 id:"surface:"+item.envelope.surfaceId,label:item.kind+" "+item.envelope.surfaceId,
@@ -7018,7 +7088,7 @@ function AppShell() {
             )}
           </>
         )}
-        {surface === "browser" && currentWorkspaceId && (
+        {browserPanel && !beside && (
           <section
             className={`surface-dock${surfaceMaximized ? " maximized" : ""}`}
             style={surfaceMaximized ? undefined : { height: `${surfaceHeight}px` }}
@@ -7027,18 +7097,7 @@ function AppShell() {
             {!surfaceMaximized && (
               <div className="surface-dock-resize" role="separator" aria-orientation="horizontal" aria-label="Resize browser dock" onPointerDown={startSurfaceResize} />
             )}
-            <Suspense
-              fallback={<div className="term-empty" role="status"><p>Loading the browser panel…</p></div>}
-            >
-              <BrowserPanel
-                workspaceId={currentWorkspaceId}
-                workspaceLabel={currentWorkspace?.title || currentWorkspaceId}
-                maximized={surfaceMaximized}
-                onToggleMaximize={() => setSurfaceMaximized((value) => !value)}
-                onClose={() => setSurface("none")}
-                onSendToConversation={sendNow}
-              />
-            </Suspense>
+            {browserPanel}
           </section>
         )}
         {surface === "terminal" && currentWorkspaceId && (
@@ -7066,8 +7125,14 @@ function AppShell() {
           </section>
         )}
       </main>
-      <Inspector sidebarWidth={isMobile || collapsed ? 0 : sidebarWidth} />
+      {beside ? (
+        <aside id="browser-beside" className="inspector" aria-label="Browser" style={{ width: `min(${besideWidth}px, 100vw - ${collapsed ? 420 : sidebarWidth + 420}px)` }}>
+          <ResizeHandle edge="left" label="Resize browser" controls="browser-beside" value={besideWidth} min={340} max={1400} defaultValue={560} onChange={setBesideWidth} />
+          {browserPanel}
+        </aside>
+      ) : <Inspector sidebarWidth={isMobile || collapsed ? 0 : sidebarWidth} />}
       <InspectorTab id="context" label="Context" icon={<InfoIcon />} order={10}>
+        {surfaces.side}
         <CognitiveFrame awaitingDecision={Boolean(pendingApproval)} />
         <InstructionsInUse sessionId={activeSessionId ?? undefined} />
         <CompactNow sessionId={activeSessionId ?? undefined} busy={streaming.status === "streaming"} />
@@ -7104,16 +7169,17 @@ function AppShell() {
         )}
       </InspectorTab>
       <InspectorExtraTabs
+        surfaces={surfaces.manager}
         writable={(currentWorkspace?.executionWorldId??"local")==="local"||worlds.get(currentWorkspace?.executionWorldId??"")?.kind==="linux-bubblewrap"}
         executionWorldId={currentWorkspace?.executionWorldId}
         workspaceRoot={currentWorkspace?.root}
         discuss={compose && currentWorkspaceId ? discussSource:undefined}
-        onHighlight={compose && currentWorkspaceId ? input=>showExcerpt({...input,workspaceId:currentWorkspaceId,consume:()=>showExcerpt(undefined)}) : undefined}
+        onHighlight={currentWorkspaceId ? input=>{ if (!compose) setView("compose"); showExcerpt({...input,workspaceId:currentWorkspaceId,consume:()=>showExcerpt(undefined)}); } : undefined}
         fileRequest={fileRequest}
         workspaceId={currentWorkspace ? currentWorkspaceId : undefined}
         workspaceName={currentWorkspace?.title}
       />
-      {paletteOpen && <CommandPalette items={paletteItems} onClose={() => setPaletteOpen(false)} />}
+      {paletteOpen && <CommandPalette items={[...paletteItems, ...surfaces.commands.map((c, i) => ({ id: `surface-${i}`, group: "Surfaces" as const, label: c.label, detail: c.from, icon: <WorkbenchIcon />, ...(c.keys ? { chord: c.keys } : {}), run: () => { setPaletteOpen(false); c.run(); } }))]} onClose={() => setPaletteOpen(false)} />}
       {fileSearch && currentWorkspaceId && <FileSearch key={fileSearch} mode={fileSearch} invoke={assistInvoke} workspaceId={currentWorkspaceId} onOpen={openFoundFile} onClose={() => setFileSearch(undefined)} />}
       {addWorkspaceOpen && <AddWorkspaceDialog onClose={() => setAddWorkspaceOpen(false)} />}
       {deleteFor && <DeleteWorkspaceDialog workspace={deleteFor} onClose={() => setDeleteFor(undefined)} />}

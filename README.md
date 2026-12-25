@@ -56,6 +56,16 @@ Open **Experts & Teams** in the sidebar. See [using Experts and Teams](docs/expe
 - Steering of an active run at its next step boundary, with context preserved.
 - Recorded evidence, worker returns, and review decisions. "The agent says it's done" is not acceptance.
 
+### Canvas, document and browser
+
+- **Canvas** opens a notebook with a Freeform canvas and a Flow document. Both show the same items.
+- The browser stands beside the canvas. **Inspect** keeps a passage and **Capture area** keeps a picture. Each stays linked to its page and time. Page text is quoted material and never an instruction.
+- **Config** lists personal surfaces. Ask the agent for a change to the interface, try it in the same session, and keep it if you like it.
+- **Artifacts** registers a draft in the SEA-Forge ledger and asks its gates for a stage change. It needs a connected cell.
+- **Check** compares a claim with a file through RealityTrace.
+
+`scripts/journey-workspace.mjs` runs part of this in a browser: it reads a workspace file, adds excerpts, checks a claim, registers a model and checks the Flow document after a reload. See [scripts/composition.md](scripts/composition.md).
+
 ### Known limits
 
 Some features record intent but do not act on it yet.

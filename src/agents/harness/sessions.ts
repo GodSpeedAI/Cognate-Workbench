@@ -9,6 +9,7 @@
 // after the server restarted mid-turn there is no live process to continue: the next advance fails
 // with a readable "session lost" error and the turn fails (an interrupted `start` is additionally
 // held for operator reconciliation by the runtime's `ambiguousSteps: "wait"`).
+import { forExternalAgent } from "../../surfaceCatalog.ts";
 import { EffectRefusedError, turnQuestion, type MayAct } from "../../effectGate.ts";
 import { findHarness, type HarnessCatalogEntry, type HarnessPermissionMode } from "./catalog.ts";
 import { buildHarnessEnv, type HarnessDetector } from "./detect.ts";
@@ -221,11 +222,12 @@ export class HarnessSessionHost {
     let proc: AgentProcess;
     let finish: Live["finish"];
     let notice: string | undefined;
-    let turn: TurnConfig = { entry, cwd: input.cwd, message: input.message, mode: input.mode, ...(input.model ? { model: input.model } : {}), ...(input.resumeId ? { resumeId: input.resumeId } : {}), ...(input.instructions ? { instructions: input.instructions } : {}) };
+    const message = forExternalAgent(input.message);
+    let turn: TurnConfig = { entry, cwd: input.cwd, message, mode: input.mode, ...(input.model ? { model: input.model } : {}), ...(input.resumeId ? { resumeId: input.resumeId } : {}), ...(input.instructions ? { instructions: input.instructions } : {}) };
     if (input.governed) {
       if (!this.governed) throw new Error("This Workbench cannot run a governed agent yet. Set up the sandbox in Settings, then restart Workbench.");
       await assertMayStart();
-      const sandbox = await this.governed.start({ runId: input.runId, ...input.governed, root: input.cwd, cli: launch.path, message: input.message, signal });
+      const sandbox = await this.governed.start({ runId: input.runId, ...input.governed, root: input.cwd, cli: launch.path, message, signal });
       proc = sandbox.proc;
       finish = sandbox.finish;
       const left = (what: string, paths: readonly string[]): string => {

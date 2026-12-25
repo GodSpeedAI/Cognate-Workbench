@@ -197,7 +197,7 @@ describe("TOOL_KINDS table", () => {
     // Regression guard: the table replaced two hand-maintained switch statements. If a tool is
     // dropped from it, that tool silently loses its label in both renderers.
     expect(Object.keys(TOOL_KINDS).sort()).toEqual(
-      ["bash", "edit", "exit_plan_mode", "read", "run_code", "subagent", "todo_write"].sort(),
+      ["bash", "edit", "exit_plan_mode", "propose_surface", "read", "run_code", "subagent", "todo_write"].sort(),
     );
   });
 
@@ -217,6 +217,7 @@ describe("TOOL_KINDS table", () => {
       edit: { file_path: "src/greet.ts" },
       bash: { description: "run tests" },
       run_code: { description: "sum 1..3" },
+      propose_surface: { name: "Warm evening" },
       todo_write: {},
       exit_plan_mode: {},
       subagent: { description: "check the change" },
@@ -227,6 +228,7 @@ describe("TOOL_KINDS table", () => {
       edit: "Edit · src/greet.ts",
       bash: "Bash · run tests",
       run_code: "Run code · sum 1..3",
+      propose_surface: "Surface · Warm evening",
       todo_write: "To-dos · todo_write",
       exit_plan_mode: "Plan review · exit_plan_mode",
       subagent: "Subagent · check the change",
@@ -341,3 +343,22 @@ describe("label builders", () => {
 });
 
 
+
+test("a call that failed and was then made again is said, but is no open problem", () => {
+  const call = (id: string, status: "success" | "failed", args: Record<string, unknown> = {}) => ({ toolCallId: id, tool: "propose_surface", args, status }) as const;
+  const put = summarizeToolRuns([call("a", "failed", { name: "Calm" }), call("b", "success", { name: "Calm" })]);
+  expect(put.text).toEndWith("· 1 failed, then worked");
+  expect([put.failedCount, put.openFailures]).toEqual([1, 0]);
+  // Another file working does not put this one right.
+  const other = summarizeToolRuns([call("a", "failed", { name: "Calm" }), call("b", "success", { name: "Loud" })]);
+  expect(other.text).toEndWith("· 1 failed");
+  expect(other.openFailures).toBe(1);
+  const open = (tool: string, first: Record<string, unknown>, then: Record<string, unknown>) => summarizeToolRuns([{ toolCallId: "a", tool, args: first, status: "failed" }, { toolCallId: "b", tool, args: then, status: "success" }]).openFailures;
+  for (const tool of ["read", "edit"]) {
+    expect(open(tool, { file_path: "a.ts" }, { file_path: "b.ts" })).toBe(1);
+    expect(open(tool, { file_path: "a.ts" }, { file_path: "a.ts" })).toBe(0);
+  }
+  expect(open("grep", { pattern: "x" }, { pattern: "y" })).toBe(1);
+  // Nothing says which call this was, so nothing is taken to be put right.
+  expect(open("propose_surface", {}, {})).toBe(1);
+});

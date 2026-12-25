@@ -1,5 +1,5 @@
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 // Config inspector tab: edit the Cognate configuration file with a JSON pre-check and versioned apply.
-import { useCallback, useEffect, useState } from "react";
 import { CopyIcon, GearIcon } from "../icons.tsx";
 import { InspectorTab, useInspector } from "../shell/Inspector.tsx";
 import { CodeView } from "./CodeView.tsx";
@@ -44,13 +44,24 @@ export function middleEllipsis(path: string, max = 38): string {
   return `${path.slice(0, max - 1 - tail)}…${path.slice(path.length - tail)}`;
 }
 
-export function ConfigTab({ invoke }: { readonly invoke: Invoke }) {
+const SHOW_FILE = "workbench:show-config-file";
+/** Asks for the file itself: the tab folds it away, and whoever asked for it by name should not have to unfold it. */
+export const showConfigFile = (): void => { window.dispatchEvent(new Event(SHOW_FILE)); };
+
+export function ConfigTab({ invoke, lead }: { readonly invoke: Invoke; readonly lead?: ReactNode }) {
   const [file, setFile] = useState<ConfigFile | undefined>(undefined);
   const [draft, setDraft] = useState("");
   const [loadError, setLoadError] = useState<string | undefined>(undefined);
   const [notice, setNotice] = useState<Notice | undefined>(undefined);
   const [saving, setSaving] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [unfolded, setUnfolded] = useState(false);
+  const fileRef = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    const show = () => { setUnfolded(true); requestAnimationFrame(() => fileRef.current?.scrollIntoView({ block: "start" })); };
+    window.addEventListener(SHOW_FILE, show);
+    return () => window.removeEventListener(SHOW_FILE, show);
+  }, []);
 
   const load = useCallback(async (keepNotice = false) => {
     setLoadError(undefined);
@@ -66,6 +77,8 @@ export function ConfigTab({ invoke }: { readonly invoke: Invoke }) {
   useEffect(() => { if (shown && !file) void load(); }, [shown, file, load]);
 
   const dirty = file !== undefined && draft !== file.text;
+  // Unsaved words and news about them open the file. After that it folds and opens as the person says.
+  useEffect(() => { if (dirty || notice) setUnfolded(true); }, [dirty, notice]);
   const save = async () => {
     if (!file || saving || !dirty) return;
     const bad = jsonProblem(draft);
@@ -113,5 +126,5 @@ export function ConfigTab({ invoke }: { readonly invoke: Invoke }) {
       </div>
     );
   }
-  return <InspectorTab id="config" label="Config" icon={<GearIcon />} order={50}>{body}</InspectorTab>;
+  return <InspectorTab id="config" label="Config" icon={<GearIcon />} order={50}>{lead && <div className="cfg-lead">{lead}</div>}<details ref={fileRef} className="cfg-file" open={unfolded} onToggle={(e) => setUnfolded(e.currentTarget.open)}><summary>Configuration file</summary>{body}</details></InspectorTab>;
 }

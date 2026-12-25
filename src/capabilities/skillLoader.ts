@@ -34,6 +34,8 @@ export interface BundleManifestData {
   readonly complements?: readonly string[];
   readonly owns?: readonly string[];
   readonly harness?: unknown;
+  /** An interface surface that is on while this capability is (see `surfaceCatalog.ts`). */
+  readonly surface?: unknown;
   /** Executable payloads (T3): MCP servers the governed spawn boundary may run (design §2.2, §6). */
   readonly mcpServers?: readonly McpServerDecl[];
 }

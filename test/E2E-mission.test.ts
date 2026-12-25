@@ -142,7 +142,7 @@ describe("E2E mission", () => {
 
         // --- 4. inspect: select the heading without activating anything
         await browser.page.getByRole("button", { name: "Inspect", exact: true }).click();
-        await browser.page.getByText("Click an element in the page to select it").waitFor({ state: "visible", timeout: 10_000 });
+        await browser.page.getByText("Click a part of the page to select it").waitFor({ state: "visible", timeout: 10_000 });
         const box = await canvas.boundingBox();
         const bitmap = await browser.page.evaluate(() => {
           const element = document.querySelector(".browser-canvas");

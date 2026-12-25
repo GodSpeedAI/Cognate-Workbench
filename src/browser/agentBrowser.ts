@@ -57,10 +57,18 @@ function run(args: readonly string[], timeoutMs: number): Promise<RunResult> {
     .finally(() => clearTimeout(timer));
 }
 
+/** Why the browser did not do it, in words for the person at the panel. All of stderr goes to the details. */
+export function refusal(verb: string | undefined, result: Pick<RunResult, "code" | "stderr">): string {
+  const what = `browser: the managed browser could not ${verb === "open" ? "open the page" : `finish "${verb}"`}.`;
+  if (result.code === 127) return `${what} A program it needs is missing on this computer. Node.js is the usual one.`;
+  const line = result.stderr.split("\n").map((l) => l.trim()).find(Boolean);
+  return line ? `${what} ${line.slice(0, 200)}` : what;
+}
+
 async function runJson<T>(args: readonly string[], timeoutMs = DEFAULT_TIMEOUT_MS): Promise<T> {
   const result = await run(args, timeoutMs);
   if (result.code !== 0) {
-    throw new BrowserProviderError(`browser: agent-browser ${args[0]} failed (${result.code})`, result.stderr.slice(0, 2000));
+    throw new BrowserProviderError(refusal(args[0], result), result.stderr.slice(0, 2000));
   }
   try {
     return JSON.parse(result.stdout) as T;
@@ -74,14 +82,14 @@ async function runJson<T>(args: readonly string[], timeoutMs = DEFAULT_TIMEOUT_M
         /* fall through */
       }
     }
-    throw new BrowserProviderError(`browser: agent-browser ${args[0]} returned non-JSON output`, result.stdout.slice(0, 500));
+    throw new BrowserProviderError(`browser: the managed browser gave an answer to ${args[0]} that could not be read`, result.stdout.slice(0, 500));
   }
 }
 
 async function runOk(args: readonly string[], timeoutMs = DEFAULT_TIMEOUT_MS): Promise<string> {
   const result = await run(args, timeoutMs);
   if (result.code !== 0) {
-    throw new BrowserProviderError(`browser: agent-browser ${args[0]} failed (${result.code})`, result.stderr.slice(0, 2000));
+    throw new BrowserProviderError(refusal(args[0], result), result.stderr.slice(0, 2000));
   }
   return result.stdout.trim();
 }

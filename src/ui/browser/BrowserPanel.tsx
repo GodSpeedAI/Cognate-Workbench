@@ -11,8 +11,10 @@ import { bootToken } from "../bootToken.ts";
 import { wsStreamUrl } from "../publicBasePath.ts";
 import { ExternalLinkIcon, XIcon } from "../icons.tsx";
 import type { BrowserRow } from "../../workbench/state.ts";
+import { AreaCapture } from "./AreaCapture.tsx";
 import { mapViewportPoint } from "./viewportMath.ts";
 import type { InspectStep } from "../../browser/inspectScript.ts";
+import { errorText } from "../workbench/data.ts";
 import { KeepParagraph, type SeenParagraph } from "./KeepParagraph.tsx";
 import { annotationMessage } from "../../browser/annotationMessage.ts";
 
@@ -24,6 +26,10 @@ export interface BrowserPanelProps {
   readonly onToggleMaximize?: () => void;
   /** J-BROWSER-inspect: submit an annotation as a structured message into the conversation. */
   readonly onSendToConversation?: (message: string) => void;
+  /** Keep part of a page in the composition, with where and when it was seen. */
+  readonly onKeep?: (kept: KeptFromPage) => void;
+  /** A page to show, for example the source of an excerpt. A new object asks again. */
+  readonly go?: { readonly url: string } | undefined;
 }
 
 interface BrowserSessionView {
@@ -34,6 +40,16 @@ interface BrowserSessionView {
   readonly status: "running" | "closed";
   readonly workspaceId?: string;
   readonly inspecting: boolean;
+}
+
+/** Part of a page a person chose to keep. The text and picture are page data, never instructions. */
+export interface KeptFromPage {
+  readonly text: string;
+  readonly url: string;
+  readonly title: string;
+  readonly captured: string;
+  readonly selector?: string;
+  readonly image?: string;
 }
 
 /** One captured element, as the injected inspector reports it. All fields are page data. */
@@ -64,15 +80,22 @@ const CONTROLLER_HINT: Record<"human" | "agent", string> = {
   agent: "The agent is driving. Your input on the page is refused until you take control back.",
 };
 
-export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, onToggleMaximize, onSendToConversation }: BrowserPanelProps) {
+/** Requests to show a page that were followed. The panel may move beside the canvas, and moving is not a new request. */
+const shown = new WeakSet<object>();
+/** Addresses given before a browser was ready, by workspace. Kept here because moving the panel remounts it. */
+const waiting = new Map<string, string>();
+
+export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, onToggleMaximize, onSendToConversation, onKeep, go }: BrowserPanelProps) {
   const client = useCognate();
   const workbench = useProjection("workbench");
   const [activeId, setActiveId] = useState<string | undefined>(undefined);
   const [opening, setOpening] = useState(false);
   const [notice, setNotice] = useState<string | undefined>(undefined);
-  const [address, setAddress] = useState("");
+  const [address, setAddress] = useState(() => waiting.get(workspaceId) ?? "");
   // What the box held when the page or the person last settled it. Words typed since stay.
-  const settled = useRef("");
+  const settled = useRef(address);
+  // The page the live session shows. The record only knows the addresses asked for, not the links followed.
+  const [live, setLive] = useState<{ url: string; title?: string | undefined }>();
   const showAddress = useCallback((url: string): void => {
     const was = settled.current;
     settled.current = url;
@@ -81,6 +104,7 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
   const [pageErrors, setPageErrors] = useState<readonly string[]>([]);
   const [errorsOpen, setErrorsOpen] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [framing, setFraming] = useState(false);
   const wsRef = useRef<WebSocket | null>(null);
   const [streamLive, setStreamLive] = useState(false);
   // J-BROWSER-inspect: the human's selection gesture. Inspecting is a session flag server-side;
@@ -113,7 +137,13 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
   const rows = (workbench ?? [])
     .map((row) => row.value as unknown as BrowserRow)
     .filter((row) => row.workspaceId === workspaceId);
-  const running = rows.filter((row) => row.status === "running");
+  const [gone, setGone] = useState<readonly string[]>([]);
+  /** The record says it runs, but it ended with an earlier start of this app. A new one takes its place. */
+  const lost = useCallback((sessionId: string) => {
+    setGone((all) => [...all, sessionId]);
+    setActiveId((now) => (now === sessionId ? undefined : now));
+  }, []);
+  const running = rows.filter((row) => row.status === "running" && !gone.includes(row.sessionId));
   const active = rows.find((row) => row.sessionId === activeId);
   const rowNavigations = active?.navigations ?? 0;
 
@@ -128,7 +158,7 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
     setOpening(true);
     client.invoke("browser.open", { workspaceId } as never)
       .then((view) => setActiveId((view as unknown as { sessionId: string }).sessionId))
-      .catch((error: Error) => setNotice(error.message))
+      .catch((error: Error) => setNotice(errorText(error)))
       .finally(() => setOpening(false));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [workspaceId, running.length, opening, activeId]);
@@ -166,18 +196,23 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
       const message = JSON.parse(event.data) as { type: string; session?: BrowserSessionView; controller?: string; message?: string; url?: string; text?: string; level?: string };
       if (message.type === "state" && message.session) {
         showAddress(message.session.url ?? "");
+        setLive(message.session.url ? { url: message.session.url, title: message.session.title } : undefined);
         // Only the server knows whether a click selects. While it is being turned on, its answer decides.
         if (!arming.current) serverSays(message.session.inspecting);
         if (message.session.status !== "running") markClosed();
       } else if (message.type === "url" && typeof message.url === "string") {
         // The daemon reports full-document navigations; keep the address bar honest.
         showAddress(message.url);
+        const url = message.url;
+        setLive((now) => (now?.url === url ? now : { url }));
       } else if (message.type === "console" && (message.level === "error" || message.level === "warning")) {
         setPageErrors((current) => [...current.slice(-40), message.text ?? String(message)]);
       } else if (message.type === "error") {
         setNotice(message.message ?? "the browser refused that");
       } else if (message.type === "stream-error") {
         setStreamLive(false);
+      } else if (message.type === "dead") {
+        lost(activeId);
       } else if (message.type === "closed") {
         markClosed();
       }
@@ -193,6 +228,7 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
       ws.close();
       wsRef.current = null;
       setStreamLive(false);
+      setLive(undefined);
     };
     // `active` narrows attachability; the identity drives the lifecycle.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -210,7 +246,7 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
         if (!result.inspecting) serverSays(false);
         setNotice((now) => (result.selection !== null ? (now === NOTHING_SELECTED || now === PAGE_CHANGED ? undefined : now) : result.inspecting ? NOTHING_SELECTED : PAGE_CHANGED));
       },
-      failed: (error) => setNotice(error.message),
+      failed: (error) => setNotice(errorText(error)),
     });
     picks.current.add(step);
     if (!arming.current) picks.current.ready();
@@ -240,7 +276,7 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
         if (shownSession.current !== asked) return;
         arming.current = false;
         picks.current?.stop();
-        setNotice(error.message);
+        setNotice(errorText(error));
       });
   }, [activeId, client, inspecting]);
 
@@ -270,7 +306,7 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
         setCapture(undefined);
         setNote("");
       })
-      .catch((error: Error) => setNotice(error.message));
+      .catch((error: Error) => setNotice(errorText(error)));
   }, [activeId, capture, note, onSendToConversation, client]);
 
   // Refreshed every render: the inspect-mode capture hook reads the latest mode state.
@@ -342,8 +378,10 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
     event.preventDefault();
   }, [inspecting, pick]);
 
+  // A frame drawn over one page is not a choice about the next.
+  useEffect(() => setFraming(false), [live?.url]);
   const navigate = useCallback(async (rawUrl: string) => {
-    if (!activeId) return;
+    if (!activeId) { waiting.set(workspaceId, rawUrl); return; }
     const url = /^https?:\/\//.test(rawUrl) ? rawUrl : `http://${rawUrl}`;
     const before = settled.current;
     settled.current = rawUrl;
@@ -352,26 +390,73 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
     try {
       const view = await client.invoke("browser.navigate", { sessionId: activeId, url } as never) as unknown as BrowserSessionView;
       showAddress(view.url ?? url);
+      setLive({ url: view.url ?? url, title: view.title });
       personSays(false); // they left the page themselves
       setNotice((now) => (now === PAGE_CHANGED ? undefined : now));
     } catch (error) {
+      if (/is not live on this server/.test(errorText(error))) { waiting.set(workspaceId, rawUrl); return lost(activeId); }
       if (settled.current === rawUrl) settled.current = before; // what they typed stays, to be corrected
-      setNotice((error as Error).message);
+      setNotice(errorText(error));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeId, client]);
+  }, [activeId, client, workspaceId]);
 
   const takeControl = useCallback((next: "human" | "agent") => {
     if (!activeId) return;
-    client.invoke("browser.control", { sessionId: activeId, controller: next } as never).catch((error: Error) => setNotice(error.message));
+    client.invoke("browser.control", { sessionId: activeId, controller: next } as never).catch((error: Error) => setNotice(errorText(error)));
   }, [activeId, client]);
 
   const closeSession = useCallback(() => {
     if (!activeId) return;
     client.invoke("browser.close", { sessionId: activeId } as never)
       .then(() => setActiveId(undefined))
-      .catch((error: Error) => setNotice(error.message));
+      .catch((error: Error) => setNotice(errorText(error)));
   }, [activeId, client]);
+
+  useEffect(() => {
+    const url = waiting.get(workspaceId);
+    if (!activeId || !url) return;
+    waiting.delete(workspaceId);
+    void navigate(url);
+  }, [activeId, navigate, workspaceId]);
+
+  // The page is laid out at the size it is seen, so its words are as large here as in any browser.
+  useEffect(() => {
+    const box = canvasRef.current?.parentElement;
+    if (!box || !streamLive || controller !== "human") return;
+    let timer: ReturnType<typeof setTimeout> | undefined, last = "";
+    const watch = new ResizeObserver(([entry]) => {
+      const width = Math.round(entry!.contentRect.width), height = Math.round(entry!.contentRect.height);
+      clearTimeout(timer);
+      if (width < 200 || height < 120 || last === `${width}x${height}`) return;
+      timer = setTimeout(() => { last = `${width}x${height}`; wsRef.current?.send(JSON.stringify({ type: "fit", width, height })); }, 250);
+    });
+    watch.observe(box);
+    return () => { clearTimeout(timer); watch.disconnect(); };
+  }, [streamLive, controller]);
+
+  useEffect(() => {
+    if (!go || !activeId || shown.has(go)) return;
+    shown.add(go);
+    if (/^https?:$/.test(URL.parse(go.url)?.protocol ?? "")) void navigate(go.url);
+  }, [go, activeId, navigate]);
+  // Page data. Only a web address is a source, and only a source can be kept or returned to.
+  const webAddress = (url: string | undefined): URL | undefined => { const at = url ? URL.parse(url) : null; return at && /^https?:$/.test(at.protocol) ? at : undefined; };
+  const titleOf = (url: string): string => (live?.url === url && live.title) || (active?.url === url && active.title) || webAddress(url)?.host || url;
+  const keepText = (seen: InspectSelection): void => {
+    if (!webAddress(seen.url)) return setNotice("Open a web page first.");
+    const selector = seen.candidates.find((c) => c.kind === "css")?.value ?? seen.candidates[0]?.value;
+    onKeep?.({ text: seen.text!, url: seen.url, title: titleOf(seen.url), captured: seen.capturedAt, ...(selector ? { selector } : {}) });
+    setNotice(undefined); // the canvas says what was added, and from where
+  };
+  const keepArea = (image: string): void => {
+    setFraming(false);
+    const url = live?.url;
+    // Without a page there is no source to record, and a picture with no source is not evidence of anything.
+    if (!url || !webAddress(url)) return setNotice("Open a web page first.");
+    onKeep?.({ text: titleOf(url), url, title: titleOf(url), captured: new Date().toISOString(), image });
+    setNotice(undefined); // the canvas says what was added, and from where
+  };
 
   return (
     <div className="browser-panel">
@@ -398,17 +483,22 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
             className={`term-tab-btn${inspecting ? " active" : ""}`}
             aria-pressed={inspecting}
             disabled={controller !== "human"}
-            title={controller !== "human" ? "Inspecting is a human act — take control first" : "Select an element to annotate (a click selects instead of activating)"}
+            title={controller !== "human" ? "Take control first, then pick a part of the page" : "Pick a part of the page. A click selects it and activates nothing."}
             onClick={toggleInspect}
           >
             {inspecting ? "Inspecting…" : "Inspect"}
           </button>
         )}
+        {onKeep && running.length > 0 && (
+          <button type="button" className={`term-tab-btn${framing ? " active" : ""}`} aria-pressed={framing} disabled={!streamLive} title="Drag over the page to keep a picture of that part" onClick={() => setFraming((on) => !on)}>
+            {framing ? "Drag an area…" : "Capture area"}
+          </button>
+        )}
         <span className="term-panel-spring" />
         <span className={`browser-stream${streamLive ? " live" : ""}`} role="status">{streamLive ? "live" : "offline"}</span>
         {onToggleMaximize && (
-          <button type="button" className="term-tab-btn" aria-pressed={maximized === true} onClick={onToggleMaximize}>
-            {maximized ? "Restore" : "Maximize"}
+          <button type="button" className="term-tab-btn" aria-pressed={maximized === true} aria-label={maximized ? "Restore" : "Maximize"} title={maximized ? "Restore" : "Maximize"} onClick={onToggleMaximize}>
+            <span aria-hidden="true">{maximized ? "⤡" : "⤢"}</span>
           </button>
         )}
         {onClose && (
@@ -427,7 +517,7 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
           <input
             type="text"
             value={address}
-            placeholder="Open a page — http://localhost:5173 for example"
+            placeholder="Page address, such as http://localhost:5173"
             aria-label="Browser address"
             onChange={(event) => setAddress(event.target.value)}
             onKeyDown={(event) => event.stopPropagation()}
@@ -442,7 +532,7 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
         </p>
       )}
       {inspecting && !capture && (
-        <p className="browser-inspect-hint" role="status">Click an element in the page to select it — the click will not activate anything.</p>
+        <p className="browser-inspect-hint" role="status">Click a part of the page to select it. Nothing on the page is activated.</p>
       )}
       {capture?.selection && (
         <section className="browser-annotate" aria-label="Element annotation">
@@ -467,6 +557,9 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
           />
           <KeepParagraph key={capture.paragraph && "captureId" in capture.paragraph ? capture.paragraph.captureId : "none"} sessionId={activeId} paragraph={capture.paragraph} />
           <footer className="browser-annotate-actions">
+            {onKeep && capture.selection.text?.trim() && (
+              <button type="button" className="term-tab-btn" onClick={() => { keepText(capture.selection!); setCapture(undefined); }}>Add to canvas</button>
+            )}
             <button type="button" className="term-tab-btn" disabled={note.length === 0} onClick={() => submitAnnotation(true)}>
               Send to conversation
             </button>
@@ -494,6 +587,7 @@ export function BrowserPanel({ workspaceId, workspaceLabel, onClose, maximized, 
             onKeyDown={keyEvent}
           />
         )}
+        {framing && canvasRef.current && <AreaCapture canvas={canvasRef.current} done={keepArea} cancel={() => setFraming(false)} />}
         {errorsOpen && (
           <div className="browser-errors" role="log" aria-label="Page errors">
             {pageErrors.length === 0 ? <p>No page errors reported.</p> : pageErrors.map((line, index) => <p key={index}>{line}</p>)}

@@ -6,7 +6,7 @@ import { isPermissionMode, PERMISSION_MODES, type PermissionMode } from "../sett
 /** Tools that change nothing outside the session's own record. Anything not listed counts as an effect,
  *  so a new tool is withheld under Read Only until someone decides otherwise. A subagent is here because
  *  it is started under the same access as its parent. */
-const EFFECT_FREE = new Set(["read", "grep", "glob", "todo_write", "exit_plan_mode", "subagent", "skill_load", "ui_context", "ui_timeline", "ui_compare", "ui_inspect"]);
+const EFFECT_FREE = new Set(["read", "grep", "glob", "todo_write", "propose_surface", "exit_plan_mode", "subagent", "skill_load", "ui_context", "ui_timeline", "ui_compare", "ui_inspect"]);
 
 /** A mode this build does not know is treated as Read Only. */
 const known = (mode: unknown): PermissionMode => (isPermissionMode(mode) ? mode : "read-only");

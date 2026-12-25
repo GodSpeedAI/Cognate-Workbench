@@ -581,6 +581,8 @@ function CapabilitiesTab({ act }: { act: Act }) {
   return (
     <>
       {safeMode?.safe && <SafeModeBanner reason={safeMode.reason} canClear={safeMode.canClear} onClear={() => void act.call("workbench.safemode.clear", {}).then(async (result) => {
+        // Capability surfaces come back with safe mode gone. This is the channel the surfaces hook listens on.
+        const bus = new BroadcastChannel("cognate-surfaces"); bus.postMessage(0); bus.close();
           if (result) {
             const current = await act.call<{ safe: boolean; reason: string; canClear: boolean }>("workbench.safemode.status", {});
             if (current) setSafeMode(current);

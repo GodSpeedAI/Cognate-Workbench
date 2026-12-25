@@ -78,6 +78,8 @@ export interface InspectorApi {
   readonly openInspector: (tab?: string) => void;
   readonly closeInspector: () => void;
   readonly toggleInspector: () => void;
+  /** Grows each time the pane is asked for or put away. */
+  readonly asked: number;
   readonly selectTab: (tab: string) => void;
   /** Overlay presentation (< 920px): the inspector is a sheet over the page, not a column. */
   readonly overlay: boolean;
@@ -146,15 +148,17 @@ export function InspectorProvider({ children }: { readonly children: ReactNode }
     }
     setOpenState(next);
   }, []);
+  const [asked, ask] = useState(0);
   const openInspector = useCallback(
     (next?: string) => {
+      ask((n) => n + 1);
       if (next) setTab(next);
       setOpen(true);
     },
     [setOpen],
   );
   const closeInspector = useCallback(() => setOpenState(false), []);
-  const toggleInspector = useCallback(() => setOpen(!open), [open, setOpen]);
+  const toggleInspector = useCallback(() => { ask((n) => n + 1); setOpen(!open); }, [open, setOpen]);
   const registerTab = useCallback((meta: TabMeta) => {
     setRegistry((prev) => {
       const old = prev.get(meta.id);
@@ -180,6 +184,7 @@ export function InspectorProvider({ children }: { readonly children: ReactNode }
       openInspector,
       closeInspector,
       toggleInspector,
+      asked,
       selectTab: setTab,
       overlay,
       width,
@@ -190,7 +195,7 @@ export function InspectorProvider({ children }: { readonly children: ReactNode }
       viewport,
       lastOpener,
     }),
-    [open, effectiveTab, sorted, openInspector, closeInspector, toggleInspector, overlay, width, registerTab, panelEl, viewport],
+    [open, effectiveTab, sorted, openInspector, closeInspector, toggleInspector, asked, overlay, width, registerTab, panelEl, viewport],
   );
   return <InspectorContext.Provider value={value}>{children}</InspectorContext.Provider>;
 }
