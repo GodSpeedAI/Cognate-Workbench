@@ -1832,7 +1832,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
           .find(row=>row.assignmentId===input.assignmentId);
         if(!admitted?.route || fingerprint(admitted.route)!==fingerprint(route))throw new Error("The model route is not the one frozen when this step was admitted");
         return undefined;
-      },known:async(ctx,assignmentId)=>conduct(await experts.state(ctx.tenant ?? "local"),assignmentId),semanticRef:expertRefs["expert.model.generate"],providerFactory:options.expertProviderFactory}),
+      },known:async(ctx,assignmentId,request)=>conduct(await experts.state(ctx.tenant ?? "local"),assignmentId,request.messages),semanticRef:expertRefs["expert.model.generate"],providerFactory:options.expertProviderFactory}),
       expertEffectComponent({getRuntime:()=>runtime,getExperts:()=>experts,semanticRef:expertRefs["expert.tool.invoke"],resolveSemanticRef:expertRefs["expert.effect.resolve"]}),
       ambiguousStepComponent({ getService, semanticRef: ambiguousRefs["run.invocation.reconcile"] }),
       governanceComponent({ authority: externalAuthority, pollApprovals: () => pollApprovals?.() ?? Promise.resolve(0), semanticRefs: governanceRefs }),
