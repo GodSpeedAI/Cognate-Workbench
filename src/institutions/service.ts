@@ -301,18 +301,20 @@ export class InstitutionsService {
         if (!verdict.holds) { stop(`${first.id} did not pass: ${verdict.output}`); return save(); }
         continue;
       }
-      // A stage of Experts. The intent is saved first and the hand-over is named after it, so a restart repeats nothing.
+      // A stage of Experts. The intent is saved first, words and all, and the hand-over is named after it, so a restart
+      // repeats nothing even when a person has done another step since.
       const team = (await this.experts.state(ctx.tenant)).teams[item.teamId!];
       if (team?.lifecycle !== "active" || canonicalJson(team.arrangement) !== canonicalJson(item.arrangement)) { stop("The Team of this stage was changed or switched off in Teams. Put it back, or change who holds a role and open a new case"); return save(); }
       const attempt = run?.try ?? 1;
-      c.runs[n] = { try: attempt };
+      const message = run?.message ?? messageFor(record, revision, c, item);
+      c.runs[n] = { try: attempt, message };
       c.status = "running"; c.reason = "";
       await save();
       const key = `${c.caseId}:${n}:${attempt}`;
       try {
         const given = await this.experts.command("team.converse", {
           id: `${c.caseId}-s${n}-t${attempt}`, requestId: `institution:${key}`, teamId: item.teamId, workspaceId: c.workspaceId, mode: "read-only",
-          message: messageFor(record, revision, c, item), ...(c.doneWhen.length ? { acceptance: [...c.doneWhen] } : {}),
+          message, ...(c.doneWhen.length ? { acceptance: [...c.doneWhen] } : {}),
         }, ctx) as { assignmentId: string };
         c.runs[n] = { try: attempt, assignmentId: given.assignmentId };
         for (const id of item.interactions) c.steps[id] = { ...c.steps[id]!, status: "working", startedAt: now() };
@@ -321,6 +323,7 @@ export class InstitutionsService {
         stop(`The work could not be given out: ${error instanceof Error ? error.message : String(error)}`);
         return save();
       }
+      await save();
       working = true;
     }
     if (waiting.length) { c.status = "waiting"; c.reason = waiting.join("; "); }

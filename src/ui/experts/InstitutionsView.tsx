@@ -189,7 +189,7 @@ function CaseView({ c, institutionId, busy, act, onObserve, live }: { readonly c
           <div className="experts-actions"><button type="button" className="global-panel-btn" disabled={busy} onClick={() => void act("institution.advance", { ...at, ...(more.trim() ? { facts: factsFrom(more) } : {}) }, "Trying again.").then((ok) => { if (ok) setMore(""); })}>Try again</button></div>
         </div>
       )}
-      {live && (c.status === "running" || (c.status === "waiting" && c.steps.some((s) => s.status === "working"))) && <p>{c.ready ? "The Team has finished." : "The Team is working."} <button type="button" className="global-panel-btn" disabled={busy} onClick={() => void act("institution.advance", at, "Up to date.")}>{c.ready ? "Continue" : "Check for results"}</button></p>}
+      {live && (c.status === "running" || (c.status === "waiting" && (c.ready || c.steps.some((s) => s.status === "working")))) && <p>{c.ready ? "The Team has finished." : "The Team is working."} <button type="button" className="global-panel-btn" disabled={busy} onClick={() => void act("institution.advance", at, "Up to date.")}>{c.ready ? "Continue" : "Check for results"}</button></p>}
       <ul className="inst-rows">{c.steps.map((s) => (
         <li key={s.interaction}>
           <div><b>{s.interaction}</b><span>{s.substrate === "unassigned" ? "Nobody holds this role yet" : s.participant}</span><small>{STEP[s.status]}{s.verdict ? (s.verdict === "holds" ? ", it holds" : ", it does not hold") : ""}{s.tokens ? `, ${s.tokens} tokens` : ""}</small></div>

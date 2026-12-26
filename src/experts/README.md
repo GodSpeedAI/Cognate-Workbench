@@ -81,5 +81,6 @@ drawn exactly, or the plan refuses. It keeps only the revision a case started wi
 person or a program did (`institutions:*` shared-state threads). Stage work is given out with `team.converse`. A case moves
 only when a person calls `institution.advance`, opens it, or records a decision. `institution.*` is for a person only.
 A stage starts when what its steps declare they wait for is over, so several may be working or waiting at once.
-Limits: a check has the condition of its work; an Expert's check must be drawable with its work in one stage; retiring switches the
+Limits: when work has a condition, its check has the same one; work that always happens may have a check with a condition of
+its own, by a person or a program; an Expert's check must be drawable with its work in one stage; retiring switches the
 Teams off and leaves the Experts.

@@ -152,3 +152,33 @@ test("J-INSTITUTION: a check needed only at high risk is asked for then, and oth
     expect(await reached("high", 1)).toEqual(["waiting", "pending"]);
   });
 }, 60_000);
+
+test("J-INSTITUTION: a stage given out just before a stop is found again, though a person has done another step since", async () => {
+  const w = world({ now: "holds" });
+  await withExpertApp(w.responder, async (app) => {
+    w.attach(app);
+    await app.client.invoke("model.configure", { providerId: "fake", baseURL: "https://fake-provider.invalid/v1", protocol: "openai-compatible", model: "m", apiKey: "" } as never);
+    const steps = [step("note-lot", "Clerk"), step("measure-lot", "Inspector"), step("move-lot", "Clerk", { after: ["measure-lot"] })];
+    const proposed = await go(app, "institution.propose", { title: "Lots", manifest: manifest(steps), bindings: [holds("Clerk", "person", "Cas"), holds("Inspector", "expert", "Ines")] });
+    expect(proposed.plan.blockers).toEqual([]);
+    const { institutionId } = proposed;
+    await go(app, "institution.activate", { institutionId, expectedDigest: proposed.digest });
+    const roots = async () => Object.values((await app.state()).assignments).filter((a) => !a.parentId).length;
+
+    // The Team has the work, and Workbench stops before the case says so.
+    const service = app.app.runtime.service, write = service.updateSharedState.bind(service);
+    let cut = 0;
+    service.updateSharedState = async (caller, input) => {
+      if (JSON.stringify(input.update).includes('"assignmentId"') && input.threadId.startsWith("institutions:")) { cut += 1; throw new Error("stopped here"); }
+      return write(caller, input);
+    };
+    await expect(go(app, "institution.open_case", { institutionId, facts: {}, text: "Lot 9" })).rejects.toThrow("stopped here");
+    service.updateSharedState = write;
+    expect([cut, await roots()]).toEqual([1, 1]);
+
+    const { caseId } = (await read(app, institutionId)).cases[0];
+    await go(app, "institution.decide", { institutionId, caseId, interaction: "note-lot", decision: "done", note: "Noted" });
+    const moved = await moveOn(app, institutionId, caseId);
+    expect([moved.status, moved.reason, await roots()]).toEqual(["waiting", "Waiting for you: Cas to do move-lot", 1]);
+  });
+}, 60_000);

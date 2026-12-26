@@ -61,5 +61,6 @@ export interface InstitutionCase {
   status: "running" | "waiting" | "stopped" | "done"; reason: string;
   steps: Record<string, CaseStep>;
   /** The Team run that carries each stage, by its place in the plan. */
-  runs: Record<string, { try: number; assignmentId?: string }>;
+  /** What a stage was given out with. The message is kept until the hand-over is on record, so asking again asks the same. */
+  runs: Record<string, { try: number; message?: string; assignmentId?: string }>;
 }

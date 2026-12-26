@@ -92,10 +92,10 @@ test("a missing fact can be given before trying again, and text stays as it was 
     expect(calls).toContainEqual(["institution.advance", { institutionId: "inst-1", caseId: "case-1", facts: { lot: "0x10", urgent: true } }]);
   }));
 
-test("a stage that is working can be checked while another step waits for you", () => mounted(
-  active({ cases: [{ caseId: "case-1", status: "waiting", reason: "Waiting for you: Ana to do receive", text: "Lot", revision: 2, ready: true, steps: [{ interaction: "make", role: "Worker", participant: "M", substrate: "expert", status: "working", output: "", verdict: null, note: "", assignmentId: null, tokens: null, answers: [] }] }] }),
+test.each([["working", false, "Check for results"], ["done", true, "Continue"]] as const)("a stage that is %s can be moved on while another step waits for you", (status, ready, button) => mounted(
+  active({ cases: [{ caseId: "case-1", status: "waiting", reason: "Waiting for you: Ana to do receive", text: "Lot", revision: 2, ready, steps: [{ interaction: "make", role: "Worker", participant: "M", substrate: "expert", status, output: "", verdict: null, note: "", assignmentId: null, tokens: null, answers: [] }] }] }),
   async ({ calls, press }) => {
-    await press("Continue");
+    await press(button);
     expect(calls).toContainEqual(["institution.advance", { institutionId: "inst-1", caseId: "case-1" }]);
   }));
 
