@@ -59,6 +59,7 @@ import { createAgentExpert } from "./agents/agentExpert.ts";
 import { expertsComponent, ExpertsService } from "./experts/service.ts";
 import { institutionsComponent, InstitutionsService } from "./institutions/service.ts";
 import { StandingWork } from "./institutions/mandates.ts";
+import { Cells, serveCells } from "./institutions/cells.ts";
 import { INSTITUTIONS_THREAD_PREFIX } from "./institutions/store.ts";
 import { ExpertCompletionBridge } from "./experts/bridge.ts";
 import { reconcileBilling, runInvocationInspector } from "./experts/billing.ts";
@@ -421,6 +422,8 @@ export interface ServerOptions {
   readonly expertProviderFactory?: ExpertModelGenerateOptions["providerFactory"];
   /** Controlled fixture seam; normal application startup always evaluates durable schedules. */
   readonly enableScheduleEvaluation?: boolean;
+  /** Loopback port on which other cells may ask this one for work. Not given: they cannot. */
+  readonly cellPort?: number;
   /** Trusted host configuration only; browser and agent inputs cannot supply binary provenance. */
   readonly containmentConfig?: ContainmentConfig;
   /** Test seam: where to look for the sandbox program and how to check it. Never request-supplied. */
@@ -477,6 +480,8 @@ export interface ServerOptions {
 }
 
 export interface AppServer {
+  /** Where other cells reach this one, when that is switched on. */
+  readonly cellPort?: number;
   readonly url: string;
   readonly runtime: Runtime;
   readonly executionPosture: ExecutionPosture;
@@ -1535,7 +1540,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   });
   let schedules: SchedulesService;
   let institutions: InstitutionsService | undefined;
-  const theInstitutions = (): InstitutionsService => { if (!institutions) { institutions = new InstitutionsService(experts); institutions.standing = new StandingWork(institutions); } return institutions; };
+  const theInstitutions = (): InstitutionsService => { if (!institutions) { institutions = new InstitutionsService(experts); institutions.standing = new StandingWork(institutions); institutions.cells = new Cells(institutions, secrets, LOCAL_OPERATOR.tenant); } return institutions; };
   let scheduleEvaluator: ScheduleEvaluator;
   // #222: current settlement-writer mode/epoch per workspace, seeded from the workspaces
   // projection at boot and tracked on every committed boundary event (plus the cutover
@@ -2401,6 +2406,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   // endpoint, pairing surface, or second listener on any port.
 
   if(options.enableScheduleEvaluation!==false)await scheduleEvaluator.start(LOCAL_OPERATOR.tenant);
+  const cellDoor = options.cellPort === undefined ? undefined : serveCells(theInstitutions().cells!, options.cellPort);
   // T8 deployment hardening: every response carries the browser hardening headers (the Connect
   // API replies with application/json content-type, which is not CORS-safelisted, so a hostile page
   // cannot make the browser send a credentialed preflightable request that would execute; no CORS
@@ -2651,6 +2657,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   }
 
   return {
+    ...(cellDoor ? { cellPort: cellDoor.port } : {}),
     url: `http://127.0.0.1:${server.port}`,
     runtime: {...runtime,service:governedService},
     executionPosture,
@@ -2670,6 +2677,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       await browserService.dispose();
       await harnessHost.shutdown();
       await rlmSpawnPort?.dispose();
+      await cellDoor?.stop();
       await scheduleEvaluator.stop();
       await expertBridge.stop();
       live.stop();

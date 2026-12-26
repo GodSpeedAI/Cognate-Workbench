@@ -11,6 +11,8 @@ export const mandateThread = (id: string): string => `${INSTITUTIONS_THREAD_PREF
 export const signalThread = (key: string): string => `${INSTITUTIONS_THREAD_PREFIX}signal:${key}`;
 /** What is open or due, so that looking for something to do never means reading every institution. */
 export const workThread = `${INSTITUTIONS_THREAD_PREFIX}work`;
+/** The cells this one may ask, and those that may ask it. */
+export const cellsThread = `${INSTITUTIONS_THREAD_PREFIX}cells`;
 export const resourcesThread = `${INSTITUTIONS_THREAD_PREFIX}resources`;
 /** Under the 1 MiB event envelope, with room for its metadata. */
 const MAX_RECORD_BYTES = 900 * 1024;

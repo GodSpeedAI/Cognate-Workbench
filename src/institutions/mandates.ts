@@ -40,7 +40,7 @@ export interface Mandate {
   before: string[];
   wait: { readonly kind: "unset" | "too-little" | "contested" | "behind"; readonly resource: string; readonly amount: number; readonly others: readonly string[]; readonly at: string } | null;
 }
-interface OpenCase { readonly institutionId: string; status: InstitutionCase["status"]; moving: boolean; auto: boolean; readonly by: string; readonly mandateId?: string; readonly claims?: readonly Claim[]; readonly tokens?: number }
+interface OpenCase { readonly institutionId: string; status: InstitutionCase["status"]; moving: boolean; auto: boolean; readonly by: string; readonly mandateId?: string; readonly cell?: string; readonly claims?: readonly Claim[]; readonly tokens?: number }
 interface Signal { readonly key: string; readonly source: string; readonly type: string; readonly facts: Facts; readonly chain: readonly string[]; readonly at: string }
 interface Work { readonly schema: 1; open: Record<string, OpenCase>; mandates: Record<string, { institutionId: string; status: Mandate["status"]; dueAt: string | null; hears: string[] }>; signals: Record<string, Signal> }
 interface Resources { readonly schema: 1; readonly capacity: Record<string, { readonly amount: number; readonly why: string; readonly by: string; readonly at: string }> }
@@ -273,9 +273,9 @@ export class StandingWork {
     const was = await this.index(ctx.tenant, (work) => {
       const old = work.open[c.caseId];
       if (over) delete work.open[c.caseId];
-      else work.open[c.caseId] = { ...(old ?? { institutionId: c.institutionId, by: c.openedBy, ...(c.origin?.kind === "mandate" ? { mandateId: c.origin.id } : {}) }), status: c.status, moving,
+      else work.open[c.caseId] = { ...(old ?? { institutionId: c.institutionId, by: c.openedBy, ...(c.origin?.kind === "mandate" ? { mandateId: c.origin.id } : {}), ...(c.origin?.kind === "cell" ? { cell: c.origin.id } : {}) }), status: c.status, moving,
         // Nobody at this screen can move work another team holds, so it is followed even when a person opened the case.
-        auto: c.origin !== undefined || Object.values(c.runs).some((r) => r.childId !== undefined) };
+        auto: c.origin !== undefined || Object.values(c.runs).some((r) => r.elsewhere === true) };
       return old;
     });
     if (c.origin?.kind === "mandate" && (over || c.status === "stopped")) await this.ended(ctx.tenant, c, over && !c.closed);
@@ -295,7 +295,7 @@ export class StandingWork {
     await this.keep(tenant, m, version);
   }
   /** Cases nobody has finished, by name. */
-  async openCases(tenant: string): Promise<ReadonlySet<string>> { return new Set(Object.keys((await this.work(tenant)).open)); }
+  async openCases(tenant: string, cell?: string): Promise<ReadonlySet<string>> { return new Set(Object.entries((await this.work(tenant)).open).flatMap(([id, c]) => (cell === undefined || c.cell === cell ? [id] : []))); }
   async retired(tenant: string, institutionId: string): Promise<void> {
     const work = await this.work(tenant);
     if (Object.values(work.open).some((c) => c.institutionId === institutionId && c.auto && c.status !== "stopped")) throw new Error("Work nobody here opened is still going on. Finish it or close it first");

@@ -55,6 +55,8 @@ export interface CaseStep {
   forced?: boolean;
   /** Who did the work inside another team, so that nobody settles here what they did there. */
   workers?: readonly string[];
+  /** The signed answer of the cell that settled it, whole, so that anyone can check it again. */
+  receipt?: unknown;
 }
 /** What opened a case when no person did. `chain` names every mandate and institution before it, so that none starts itself. */
 export interface Origin { readonly kind: "mandate" | "institution" | "cell"; readonly id: string; readonly step?: string; readonly chain: readonly string[] }
@@ -68,7 +70,7 @@ export interface InstitutionCase {
   steps: Record<string, CaseStep>;
   /** The Team run that carries each stage, by its place in the plan. */
   /** What a stage was given out with. The message is kept until the hand-over is on record, so asking again asks the same. */
-  runs: Record<string, { try: number; message?: string; assignmentId?: string; childId?: string }>;
+  runs: Record<string, { try: number; message?: string; assignmentId?: string; childId?: string; /** Given to another team. */ elsewhere?: true }>;
   readonly origin?: Origin;
   /** A stopped case nobody will take up again. */
   closed?: boolean;

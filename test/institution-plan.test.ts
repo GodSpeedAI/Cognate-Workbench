@@ -239,6 +239,7 @@ describe("what a case records", () => {
     const items = compilePlan(m, bindings).stages;
     let version = 0;
     const service = new InstitutionsService({ caller: () => ({}), service: { updateSharedState: async () => ({ version: ++version }) } } as never);
+    service.standing = { moved: async () => undefined } as never;
     const c = { caseId: "case-1", revision: 1, facts: { lot: "L" }, status: "running", reason: "", runs: {}, steps: Object.fromEntries(steps.map((s) => [s.id, { status: "pending" }])) };
     await (service as any).advance({ manifest: m, revisions: [{ revision: 1, bindings, items }] }, c, 0, { tenant: "local" });
     expect(Object.values(c.steps).map((s: any) => s.status)).toEqual(["waiting", "waiting", "done", "pending"]);

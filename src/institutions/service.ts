@@ -16,12 +16,13 @@ import { compare, parseCondition } from "./conditions.ts";
 import { identity, MAX_FACT_CHARS, readBindings, readFacts, readManifest, sha256, words } from "./manifest.ts";
 import { brief, compilePlan, placeOf, waitsOn, type Plan } from "./plan.ts";
 import { program } from "./programs.ts";
+import type { Cells } from "./cells.ts";
 import type { StandingWork } from "./mandates.ts";
 import { caseThread, institutionThread, readRecord, registryThread, writeRecord } from "./store.ts";
 import type { Binding, CaseStep, Institution, Facts, InstitutionCase, Interaction, Manifest, Origin, PlanItem, Revision } from "./types.ts";
 
 type Input = Record<string, unknown>;
-const MAX_INSTITUTIONS = 200, MAX_CASES = 200, MAX_REVISIONS = 50, MAX_OUTPUT = 4_000;
+const MAX_INSTITUTIONS = 5_000, MAX_CASES = 200, MAX_REVISIONS = 50, MAX_OUTPUT = 4_000;
 const short = (value: unknown): string => sha256(value).slice(7, 19);
 const now = (): string => new Date().toISOString();
 export const digestOf = (manifestDigest: string, bindings: readonly Binding[]): string => sha256({ manifestDigest, bindings });
@@ -34,14 +35,14 @@ export const MAX_CHAIN = 8;
 const settled = (s: CaseStep): boolean => s.status === "done" || s.status === "skipped";
 
 /** What another team says about the case it was given. */
-export interface Returned { readonly status: InstitutionCase["status"] | "closed"; readonly reason: string; readonly output: string; readonly tokens: number; readonly workers: readonly string[]; readonly childId: string }
+export interface Returned { readonly status: InstitutionCase["status"] | "closed"; readonly reason: string; readonly output: string; readonly tokens: number; readonly workers: readonly string[]; readonly childId: string; readonly receipt?: unknown }
 
 export class InstitutionsService {
   readonly #queue = createRuntimeMutex();
   /** Mandates, what is open, and the answers a person owes. Set once by whoever makes both. */
   standing!: StandingWork;
-  /** Opens or looks up a case in another cell. Null when it cannot be reached: the step waits and nothing is done here instead. */
-  remote?: (tenant: string, participant: string, ask: { readonly requestId: string; readonly text: string; readonly facts: Facts; readonly doneWhen: readonly string[]; readonly chain: readonly string[] }) => Promise<Returned | null>;
+  /** The other cells. While one cannot be reached its step waits; nothing is done here instead. */
+  cells?: Cells;
   constructor(readonly experts: ExpertsService) {}
   exclusive<T>(fn: () => Promise<T>): Promise<T> { return this.#queue.run(fn); }
 
@@ -85,6 +86,9 @@ export class InstitutionsService {
       case "mandate.manage": return this.#queue.run(() => this.standing.manage(input, ctx));
       case "mandate.observe": return this.#queue.run(() => this.standing.observe(input, ctx));
       case "resource.set": return this.#queue.run(() => this.standing.setResource(input, ctx));
+      case "cell.list": case "cell.invite": case "cell.join": case "cell.withdraw":
+        if (!this.cells) throw new Error("Working with other cells is not set up here");
+        return this.cells.command(capability, input, ctx);
       default: throw new Error(`Unsupported institution capability ${capability}`);
     }
   }
@@ -394,12 +398,14 @@ export class InstitutionsService {
     const attempt = c.runs[n]?.try ?? 1, chain = [...(c.origin?.chain ?? []), record.institutionId], requestId = `${c.caseId}:${n}:${attempt}`;
     if (chain.includes(participant) || chain.length >= MAX_CHAIN) return { failed: `${step.id} was not handed over: the teams would be handing the same work round in a circle` };
     const text = c.runs[n]?.message ?? `${brief(step)}\nAsked by ${JSON.stringify(record.title)} for: ${JSON.stringify(c.text)}`.slice(0, MAX_OUTPUT);
-    if (!c.runs[n]) { c.runs[n] = { try: attempt, message: text }; await save(); }
-    let got: Returned | null;
+    if (!c.runs[n]) { c.runs[n] = { try: attempt, message: text, elsewhere: true }; await save(); }
+    let got: Returned;
     if (participant.startsWith("cell:")) {
-      if (!this.remote) return { failed: `${step.id} is held by another cell, and this Workbench is not connected to any` };
-      got = await this.remote(ctx.tenant, participant, { requestId, text, facts: c.facts, doneWhen: c.doneWhen, chain });
-      if (!got) return { waiting: `${step.id} waits: the other cell cannot be reached. Nothing is done here in its place` };
+      if (!this.cells) return { failed: `${step.id} is held by another cell, and this Workbench is not connected to any` };
+      const said = await this.cells.ask(participant, { requestId, text, facts: c.facts, doneWhen: c.doneWhen, chain });
+      if ("waiting" in said) return said;
+      if ("refused" in said) return { failed: `${step.id} was refused: ${said.refused}` };
+      got = said;
     } else {
       const there = await this.institution(ctx.tenant, participant).catch(() => undefined);
       if (there?.record.status !== "active") return { failed: `${step.id} is held by a team that is not at work` };
@@ -409,7 +415,8 @@ export class InstitutionsService {
     if (got.status === "closed") return { failed: `${step.id} was given up by the team that holds it${got.reason ? `: ${got.reason}` : ""}` };
     if (got.status !== "done") return { waiting: got.status === "running" ? `${participant.startsWith("cell:") ? "The other cell" : "The other team"} is working on it` : `The other team is waiting: ${got.reason}`.slice(0, 600) };
     const review = step.kind === "review" || step.reviews !== null;
-    c.steps[step.id] = { ...c.steps[step.id]!, status: "done", note: "Settled by the team that holds it", output: got.output, verdict: review ? "holds" : null, by: participant, workers: got.workers, tokens: got.tokens, endedAt: now(), startedAt: c.steps[step.id]!.startedAt ?? now() };
+    c.steps[step.id] = { ...c.steps[step.id]!, status: "done", note: "Settled by the team that holds it", output: got.output, verdict: review ? "holds" : null, by: participant, workers: got.workers, ...(got.receipt ? { receipt: got.receipt } : {}), tokens: got.tokens, endedAt: now(), startedAt: c.steps[step.id]!.startedAt ?? now() };
+    this.cells?.forget(requestId);
     return {};
   }
 
@@ -488,6 +495,7 @@ export class InstitutionsService {
           status: s.status, startedAt: s.startedAt ?? null, endedAt: s.endedAt ?? null, assignmentId: s.assignmentId ?? null,
           output: s.output ?? "", verdict: s.verdict ?? null, tokens: s.tokens ?? null, note: s.note ?? "",
           // Why a waiting step is waiting decides what a person may answer.
+          receipt: s.receipt ?? null,
           digest: s.status === "waiting" ? decisionDigest(c, i.id) : null,
           answers: s.status !== "waiting" ? [] : !s.forced && i.when !== null && compare(parseCondition(i.when)!, c.facts) === "unknown" ? ["do", "skip"] : i.kind === "review" || i.reviews ? ["holds", "fails"] : ["done", "refused"],
         };
