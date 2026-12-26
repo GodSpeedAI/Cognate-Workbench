@@ -82,7 +82,7 @@ test("J-MANDATE: cases that keep failing pause it and ask once; time running out
 test("J-MANDATE: a new commit and a daily time set it off, each once however late", async () => {
   await withExpertApp(quiet, async (app) => {
     const inst = await start(app, "Machine", machine(), machineHeld);
-    const id = await give(app, inst, { facts: { shelf: "A", stock: 1 }, watches: [{ kind: "repository", everyMinutes: 5 }, { kind: "calendar", recurrence: { kind: "daily", time: "03:00", timezone: "UTC" } }] }), l = loop(app);
+    const id = await give(app, inst, { facts: { shelf: "A", stock: 1 }, watches: [{ kind: "repository", everyMinutes: 5 }, { kind: "calendar", recurrence: { kind: "daily", time: new Date(Date.now() + DAY / 2).toISOString().slice(11, 16), timezone: "UTC" } }] }), l = loop(app);
     l.clock.now += 6 * 60_000; await l.turn();
     const first = (await mandateOf(app, id)).settled; // the folder is no repository at activation, so the first commit seen is new
     l.clock.now += 6 * 60_000; await l.turn();

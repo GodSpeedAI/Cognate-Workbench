@@ -273,7 +273,7 @@ test("another team holds a role only where a person, an Expert and a program all
 });
 
 test("the coordinator of a stage gives out what is open, all of it at once, and never says it is finished when it is not", () => {
-  const root = { id: "root", expertId: "inst-abc-s0-lead", purpose: "Do it", attempt: 1, conversationId: "c", arrangement: { plan: { id: "work", pattern: "sequence", parts: [{ id: "both", pattern: "parallel", parts: [{ id: "a", expertId: "ea" }, { id: "b", expertId: "eb" }] }, { id: "last", expertId: "ec" }] } } };
+  const root = { id: "root", expertId: "inst-0a1b2c3d-lead", teamId: "inst-0a1b2c3d-team-0123456789ab", purpose: "Do it", attempt: 1, conversationId: "c", arrangement: { plan: { id: "work", pattern: "sequence", parts: [{ id: "both", pattern: "parallel", parts: [{ id: "a", expertId: "ea" }, { id: "b", expertId: "eb" }] }, { id: "last", expertId: "ec" }] } } };
   const child = (id: string, stepId: string, status: string, more: object = {}) => ({ id, parentId: "root", stepId, status, ...(status === "completed" ? { handoff: { disposition: "result", output: "ok", failures: [] } } : {}), ...more });
   const ask = (children: ReturnType<typeof child>[], said: object[] = [], lead = root) => conduct({ conversations: { c: { assignmentIds: children.map((a) => a.id) } }, assignments: Object.fromEntries([lead, ...children].map((a) => [a.id, a])) } as never, "root", said as never);
   const first = ask([])!;
@@ -289,4 +289,5 @@ test("the coordinator of a stage gives out what is open, all of it at once, and 
   expect(gone.message.content).toContain("switched off");
   // A Team somebody set up by hand keeps the lead they chose for it.
   expect(ask([], [], { ...root, expertId: "product-manager" })).toBeNull();
+  expect(ask([], [], { ...root, teamId: "my-team" })).toBeNull();
 });

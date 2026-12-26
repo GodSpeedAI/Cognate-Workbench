@@ -174,3 +174,20 @@ test("a commit is read from a real folder, and a folder without one says so", as
     expect(await head(folder)).toBe(git("rev-parse", "HEAD"));
   } finally { rmSync(folder, { recursive: true, force: true }); }
 });
+
+test("J-STOPS: what a failed try cost stays counted when it is tried again, and a case closed half way leaves the list", async () => {
+  await withExpertApp(quiet, async (app) => {
+    const l = loop(app), inst = await start(app, "Machine", machine(), machineHeld), id = await give(app, inst, { failuresBeforePause: 9 });
+    await go(app, "mandate.observe", { source: "shop", type: "shelf.empty", eventId: "bad", facts: {} }); await l.turn();
+    const [stopped] = await items(app), at = `institutions:case:${stopped!.caseId}`, edit = async (thread: string, change: (r: Any) => void) => { const got = await l.institutions.read<Any>("local", thread); change(got.record!); await l.institutions.write("local", thread, got.record, got.version); };
+    // As if the failed step had been the work of an Expert.
+    await edit(at, (c) => { c.steps.look.tokens = 1_000; });
+    await edit(`institutions:mandate:${id}`, (m) => { m.used = 1_000; m.episodes[0].tokens = 1_000; });
+    await answer(app, (await items(app))[0]!, "again");
+    expect(await mandateOf(app, id)).toMatchObject({ used: 1_000, stopped: 1 });
+    await edit(at, (c) => { c.closed = true; });
+    expect((await l.institutions.standing.openCases("local")).size).toBe(1);
+    await l.institutions.exclusive(() => l.institutions.standing.close("local", stopped!.caseId, "x", person));
+    expect((await l.institutions.standing.openCases("local")).size).toBe(0);
+  });
+}, 60_000);

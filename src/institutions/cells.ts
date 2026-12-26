@@ -42,18 +42,21 @@ function address(raw: unknown): string {
   return url.href.replace(/\/$/, "");
 }
 
+interface Key { readonly cellId: string; readonly publicKey: string; readonly sign: (e: Envelope) => Signed }
+
 export class Cells {
-  #key: { readonly cellId: string; readonly publicKey: string; readonly sign: (e: Envelope) => Signed } | undefined;
+  #key: Promise<Key> | undefined;
   /** What the other cells said last. Lost at a restart, and then simply asked for again. */
   readonly #said = new Map<string, { said: Said; next: number; wait: number; asking: boolean; shape: string }>();
   constructor(readonly institutions: InstitutionsService, readonly secrets: SecretStore, readonly tenant: string, readonly now: () => number = Date.now, readonly send: typeof fetch = fetch) {}
 
-  private async key() {
-    if (this.#key) return this.#key;
+  /** Made once, however many ask for it at the same moment. */
+  private key(): Promise<Key> { return (this.#key ??= this.makeKey().catch((e: unknown) => { this.#key = undefined; throw e; })); }
+  private async makeKey(): Promise<Key> {
     let pem = await this.secrets.get(KEY);
     if (!pem) { pem = generateKeyPairSync("ed25519").privateKey.export({ format: "pem", type: "pkcs8" }) as string; await this.secrets.put(KEY, pem); }
     const secret = createPrivateKey(pem), publicKey = createPublicKey(secret).export({ format: "der", type: "spki" }).toString("base64");
-    return (this.#key = { cellId: cellIdOf(publicKey), publicKey, sign: (envelope) => ({ envelope, signature: sign(null, Buffer.from(canonicalJson(envelope)), secret).toString("base64") }) });
+    return { cellId: cellIdOf(publicKey), publicKey, sign: (envelope) => ({ envelope, signature: sign(null, Buffer.from(canonicalJson(envelope)), secret).toString("base64") }) };
   }
   private async records(): Promise<Record_> { return (await this.institutions.read<Record_>(this.tenant, cellsThread)).record ?? { schema: 1, guests: {}, hosts: {} }; }
   private async change<R>(change: (r: Record_) => R): Promise<R> {
@@ -140,7 +143,7 @@ export class Cells {
   async ask(participant: string, ask: Ask): Promise<Said> {
     const host = (await this.records()).hosts[participant.slice("cell:".length)];
     if (!host || host.status !== "active") return { refused: "this cell is no longer connected to the one that holds it" };
-    if (host.expiresAt <= this.iso()) return { refused: `the permission to ask ${host.name} ran out on ${host.expiresAt.slice(0, 10)}` };
+    // Whether a permission that ran out still covers this is for the other cell to say: it knows what it had accepted in time.
     const at = this.#said.get(ask.requestId) ?? { said: { waiting: `Asked ${host.name}` } as Said, next: 0, wait: 1_000, asking: false, shape: "" };
     this.#said.set(ask.requestId, at);
     if (!at.asking && this.now() >= at.next && !("childId" in at.said && at.said.status === "done")) {

@@ -14,7 +14,7 @@ interface View {
   readonly institution: { readonly institutionId: string; readonly title: string; readonly status: "proposed" | "active" | "retired"; readonly revision: number; readonly digest: string; readonly revisions?: readonly { readonly revision: number; readonly bindings: readonly Binding[] }[] };
   readonly plan: {
     readonly roles: readonly { readonly role: string; readonly substrate: Substrate; readonly participant: string; readonly why: string; readonly steps: readonly string[] }[];
-    readonly stages: readonly { readonly kind: "team" | "person" | "program"; readonly interactions: readonly string[]; readonly when: string | null; readonly teamId?: string }[];
+    readonly stages: readonly { readonly kind: "team" | "person" | "program" | "institution"; readonly interactions: readonly string[]; readonly when: string | null; readonly teamId?: string }[];
     readonly blockers: readonly string[];
   };
   readonly cases: readonly Case[];
@@ -152,7 +152,7 @@ function One({ view, state, workspaceId, busy, act, onObserve, onOpenExpert }: {
           return (
             <li key={s.interactions.join()}>
               <b>{`Stage ${n + 1}: ${s.interactions.join(", ")}`}</b>
-              <small>{s.kind === "team" ? "Experts" : s.kind === "person" ? "A person" : "A program"}{s.when ? `, only when ${s.when}` : ""}</small>
+              <small>{s.kind === "team" ? "Experts" : s.kind === "person" ? "A person" : s.kind === "institution" ? "Another team" : "A program"}{s.when ? `, only when ${s.when}` : ""}</small>
               {team && state && <ArrangementView fixed team={team} state={state} busy={busy} onObserve={onObserve} onCheck={() => {}} onSave={() => Promise.resolve()} onOpenExpert={onOpenExpert} />}
             </li>
           );

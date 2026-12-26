@@ -53,8 +53,9 @@ const server = (): Promise<string> => (running ??= (async () => {
   for (const at of ["exit", "SIGINT", "SIGTERM"] as const) process.once(at, () => { p.kill(); if (at !== "exit") process.exit(0); });
   const url = `http://127.0.0.1:${PORT + 1}`;
   for (let n = 0; n < 100; n++) { if (await fetch(url).then(() => true, () => false)) return url; await Bun.sleep(200); }
+  p.kill();
   throw new Error("opencode's server did not start");
-})());
+})().catch((e: unknown) => { running = undefined; throw e; }));
 
 async function ask(model: string, messages: Msg[], tools: Tool[]): Promise<Answer> {
   const p = Bun.spawn(["opencode", "run", "--server", await server(), "--format", "json", "-m", model], {

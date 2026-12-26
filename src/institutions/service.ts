@@ -30,7 +30,7 @@ const revisionOf = (i: Institution, n: number): Revision => i.revisions.find((r)
 const stepsOf = (item: PlanItem, c: InstitutionCase): CaseStep[] => item.interactions.map((id) => c.steps[id]!);
 /** What a person was shown when they were asked. Anything they could have judged by changes it. */
 export const decisionDigest = (c: InstitutionCase, step: string): string => sha256({ caseId: c.caseId, step, revision: c.revision, facts: c.facts, text: c.text, steps: Object.entries(c.steps).map(([id, s]) => [id, s.status, s.verdict ?? null, s.output ?? "", s.note ?? ""]) });
-export const tokensOf = (c: InstitutionCase): number => Object.values(c.steps).reduce((sum, s) => sum + (s.tokens ?? 0), 0);
+export const tokensOf = (c: InstitutionCase): number => Object.values(c.steps).reduce((sum, s) => sum + (s.tokens ?? 0), c.earlierTokens ?? 0);
 export const MAX_CHAIN = 8;
 const settled = (s: CaseStep): boolean => s.status === "done" || s.status === "skipped";
 
@@ -233,6 +233,7 @@ export class InstitutionsService {
       openedAt: now(), openedBy: ctx.actor.id, status: "running", reason: "", ...(ask.origin ? { origin: ask.origin } : {}),
       steps: Object.fromEntries(record.manifest.interactions.map((i) => [i.id, { status: "pending" } as CaseStep])), runs: {},
     };
+    await this.room(ctx.tenant, record);
     await this.standing.opening(ctx.tenant, c);
     const saved = there?.record ? there.version : await this.write(ctx.tenant, caseThread(caseId), c, 0);
     await this.enrol(ctx.tenant, record, version, caseId);
@@ -240,15 +241,20 @@ export class InstitutionsService {
     return c;
   }
 
-  /** Puts a case on its institution's list. */
+  /** Makes a place on the list, or says there is none. The oldest finished case leaves it; its own record stays and can still be read by its name. */
+  private async room(tenant: string, record: Institution): Promise<void> {
+    if (record.caseIds.length < MAX_CASES) return;
+    const open = await this.standing.openCases(tenant);
+    for (const [at, id] of record.caseIds.entries()) {
+      if (open.has(id)) continue;
+      const c = (await this.read<InstitutionCase>(tenant, caseThread(id))).record;
+      if (!c || c.closed || c.status === "done") { record.caseIds.splice(at, 1); return; }
+    }
+    throw new Error(`${MAX_CASES} cases are open here. Finish some before opening another`);
+  }
+  /** Puts a case on its institution's list. One that exists already is never kept off it. */
   async enrol(tenant: string, record: Institution, version: number, caseId: string): Promise<void> {
     if (record.caseIds.includes(caseId)) return;
-    if (record.caseIds.length >= MAX_CASES) {
-      // The oldest finished case leaves the list; its own record stays and can still be read by its name.
-      const open = await this.standing.openCases(tenant), old = record.caseIds.findIndex((id) => !open.has(id));
-      if (old < 0) throw new Error(`${MAX_CASES} cases are open here. Finish some before opening another`);
-      record.caseIds.splice(old, 1);
-    }
     record.caseIds.push(caseId);
     await this.write(tenant, institutionThread(record.institutionId), record, version);
   }
@@ -269,6 +275,7 @@ export class InstitutionsService {
         // A Team still at work is waited for, never given the stage a second time.
         const root = assignments[c.runs[n]?.assignmentId ?? ""];
         if (root && isUnfinished(root)) continue;
+        c.earlierTokens = (c.earlierTokens ?? 0) + stepsOf(item, c).reduce((sum, s) => sum + (s.tokens ?? 0), 0);
         for (const id of item.interactions) c.steps[id] = { status: "pending", ...(c.steps[id]!.forced ? { forced: true } : {}) };
         if (c.runs[n]) c.runs[n] = { try: c.runs[n]!.try + 1 };
       }
@@ -411,7 +418,7 @@ export class InstitutionsService {
     if (chain.includes(participant) || chain.length >= MAX_CHAIN) return { failed: `${step.id} was not handed over: the teams would be handing the same work round in a circle` };
     // What it is for comes first: that line is what the people there will know the case by.
     const text = c.runs[n]?.message ?? `${(c.text.split("\n")[0] ?? "").slice(0, 120)} (asked by ${record.title})\n${brief(step)}\nThe case it is for: ${JSON.stringify(c.text)}`.slice(0, MAX_OUTPUT);
-    if (!c.runs[n]) { c.runs[n] = { try: attempt, message: text, elsewhere: true }; await save(); }
+    if (!c.runs[n]?.elsewhere) { c.runs[n] = { ...c.runs[n], try: attempt, message: text, elsewhere: true }; await save(); }
     if (!c.runs[n]!.childId && await this.standing.usedUp(ctx.tenant, c)) return { failed: USED_UP };
     let got: Returned;
     if (participant.startsWith("cell:")) {
@@ -498,6 +505,8 @@ export class InstitutionsService {
     const cases = await Promise.all(record.caseIds.map(async (id) => {
       const c = (await this.read<InstitutionCase>(tenant, caseThread(id))).record!;
       const used = revisionOf(record, c.revision);
+      // An answer is checked against the case as it is kept, so that is what the digest is of.
+      const digests = Object.fromEntries(record.manifest.interactions.flatMap((i) => (c.steps[i.id]!.status === "waiting" ? [[i.id, decisionDigest(c, i.id)]] : [])));
       // What a Team has done since the case was last moved is shown, and saved only when a person moves the case.
       let ready = false;
       for (const [n, item] of used.items.entries()) {
@@ -512,7 +521,7 @@ export class InstitutionsService {
           output: s.output ?? "", verdict: s.verdict ?? null, tokens: s.tokens ?? null, note: s.note ?? "",
           // Why a waiting step is waiting decides what a person may answer.
           receipt: s.receipt ?? null,
-          digest: s.status === "waiting" ? decisionDigest(c, i.id) : null,
+          digest: s.status === "waiting" ? digests[i.id] ?? null : null,
           answers: s.status !== "waiting" ? [] : !s.forced && i.when !== null && compare(parseCondition(i.when)!, c.facts) === "unknown" ? ["do", "skip"] : i.kind === "review" || i.reviews ? ["holds", "fails"] : ["done", "refused"],
         };
       });

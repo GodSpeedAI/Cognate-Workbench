@@ -23,7 +23,7 @@ The door listens on this machine only. `tailscale serve` makes it reachable for 
 
 In Horizon, open **Organization**, then **Teams on other machines**. Invite the other machine to one team, and give `https://<this machine>.<your tailnet>.ts.net:8443` as the address. Send the code to whoever runs the other machine. It works once, within the hour.
 
-Without Horizon, call the capabilities `cell.invite`, `cell.join`, `cell.list` and `cell.withdraw`. Only a person can.
+Without Horizon, call the capabilities `cell.invite`, `cell.join`, `cell.list` and `cell.withdraw`. Only a person can. `cell.join` returns a `participant` such as `cell:cell_1a2b…`. Give it a role with `institution.propose` or `institution.rebind`, as a holder of the kind `institution`; until then nothing is asked of it.
 
 ## What holds
 

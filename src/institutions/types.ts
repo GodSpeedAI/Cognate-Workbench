@@ -72,6 +72,8 @@ export interface InstitutionCase {
   /** What a stage was given out with. The message is kept until the hand-over is on record, so asking again asks the same. */
   runs: Record<string, { try: number; message?: string; assignmentId?: string; childId?: string; /** Given to another team. */ elsewhere?: true }>;
   readonly origin?: Origin;
+  /** What tries before this one used. A step that is done again starts from nothing; what it cost stays counted. */
+  earlierTokens?: number;
   /** A stopped case nobody will take up again. */
   closed?: boolean;
 }

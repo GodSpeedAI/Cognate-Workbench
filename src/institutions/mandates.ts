@@ -36,7 +36,7 @@ export interface Terms {
 }
 export interface Mandate {
   readonly schema: 1; readonly mandateId: string; readonly institutionId: string; readonly terms: Terms; readonly by: string; readonly at: string;
-  status: "proposed" | "active" | "paused" | "ended"; paused: { readonly why: "failures" | "tokens" | "expired" | "owner" | "person" | "flooded"; readonly words: string; readonly at: string } | null;
+  status: "proposed" | "active" | "paused" | "ended"; paused: { readonly why: "failures" | "tokens" | "expired" | "owner" | "person"; readonly words: string; readonly at: string } | null;
   next: Record<string, string>; commits: Record<string, string>; pending: Pending[]; heard: string[];
   failures: number; used: number; allowed: number; expiresAt: string; opened: { day: string; count: number }; episodes: Episode[]; settled: number; stopped: number;
   /** Mandates a person said this one goes before. Kept, so that the same two never ask twice. */
@@ -126,11 +126,11 @@ export class StandingWork {
   /** Gives a case up, with what is still being done for it here: its Teams, and the cases other teams opened for it. */
   async close(tenant: string, caseId: string, reason: string, ctx: HandlerContext): Promise<void> {
     const got = await this.institutions.read<InstitutionCase>(tenant, caseThread(caseId)), c = got.record;
-    if (!c || c.closed || c.status === "done") return;
+    if (!c || c.status === "done") return;
+    // Closed already, but perhaps stopped before the rest was told: what follows may be done twice.
     const { assignments } = await this.institutions.experts.state(tenant);
     for (const run of Object.values(c.runs)) { const a = run.assignmentId ? assignments[run.assignmentId] : undefined; if (a && isUnfinished(a)) await this.institutions.experts.command("team.cancel", { assignmentId: a.id, attempt: a.attempt, requestId: `case-closed:${a.id}` }, ctx); }
-    c.status = "stopped"; c.closed = true; c.reason = reason;
-    await this.institutions.write(tenant, caseThread(caseId), c, got.version);
+    if (!c.closed) { c.status = "stopped"; c.closed = true; c.reason = reason; await this.institutions.write(tenant, caseThread(caseId), c, got.version); }
     for (const [id, open] of Object.entries((await this.work(tenant)).open)) if (open.parent === caseId) await this.alone(tenant, id, () => this.close(tenant, id, "The team that asked for this no longer wants it", ctx));
     await this.moved((await this.institutions.institution(tenant, c.institutionId)).record, c, ctx);
   }
@@ -330,7 +330,7 @@ export class StandingWork {
     return { heardBy: await this.deliver(tenant, s), repeated: false };
   }
   private async deliver(tenant: string, s: Signal): Promise<number> {
-    let count = 0, failed: unknown;
+    let count = 0, failed: unknown, held = false;
     if (s.ended) { const c = (await this.institutions.read<InstitutionCase>(tenant, caseThread(s.ended))).record; if (c?.origin?.kind === "mandate") await this.ended(tenant, c, s.type === "settled"); }
     if ((await this.institutions.read(tenant, signalThread(s.key))).record) { await this.index(tenant, (w) => { delete w.signals[s.key]; }); return 0; }
     for (const id of await this.listed(tenant, `${s.source}\n${s.type}`)) try {
@@ -339,21 +339,25 @@ export class StandingWork {
       const { record: m, version } = await this.mandate(tenant, id);
       if (m.status !== "active" || m.heard.includes(s.key)) continue;
       const watch = watchOf(m, s);
+      // Full: it stays with the sender's side of this, the queue, until there is a place. Meanwhile nothing new is started (`evaluate`).
+      if (watch && !this.hold(m, { key: s.key, why: `${s.type} from ${s.source.startsWith("institution:") ? s.facts.organization ?? "another team" : s.source}`, facts: s.facts, chain: s.chain, since: s.at })) { held = true; continue; }
+      if (watch) count++;
       m.heard = [...m.heard, s.key].slice(-KEEP_HEARD);
-      if (watch) { this.hold(m, { key: s.key, why: `${s.type} from ${s.source.startsWith("institution:") ? s.facts.organization ?? "another team" : s.source}`, facts: s.facts, chain: s.chain, since: s.at }); count++; }
       await this.keep(tenant, m, version);
     } catch (error) { failed = error; }
     // It stays queued until everyone has it. Those who had it already know its name.
     if (failed !== undefined) throw failed;
+    if (held) return count;
     await this.institutions.write(tenant, signalThread(s.key), { schema: 1, ...s, heardBy: count }, 0);
     await this.index(tenant, (w) => { delete w.signals[s.key]; });
     return count;
   }
-  /** What cannot start yet waits, each with its own facts. When no more fits, the mandate stops and a person is told. */
-  private hold(m: Mandate, p: Pending): void {
-    if (m.pending.some((x) => x.key === p.key)) return;
-    if (!full(m)) { m.pending.push(p); return; }
-    this.pause(m, "flooded", `${m.pending.length} things are waiting for it already, and one more came that it could not take: ${p.why}`.slice(0, 600));
+  /** What cannot start yet waits, each with its own facts. False when there is no place for one more. */
+  private hold(m: Mandate, p: Pending): boolean {
+    if (m.pending.some((x) => x.key === p.key)) return true;
+    if (full(m)) return false;
+    m.pending.push(p);
+    return true;
   }
 
   /** A case moved. That it ended is written down in the same change that takes it off the list, so nobody misses it. */
@@ -428,6 +432,8 @@ export class StandingWork {
       const work = await this.work(tenant), now = this.iso(), { cases, shards } = look(work, now);
       const due = shards.length ? (await this.duties(tenant, shards)).filter(([, m]) => m.status === "active" && m.dueAt !== null && m.dueAt <= now) : [];
       for (const [caseId, open] of cases) await this.alone(tenant, caseId, () => this.push(tenant, caseId, open));
+      // Ends that cannot be passed on yet pile up. Starting more work would only add to them.
+      if (Object.keys((await this.work(tenant)).signals).length >= MAX_UNDELIVERED) return;
       const ready: Mandate[] = [];
       for (const [id] of due) await this.alone(tenant, id, async () => { const m = await this.look(tenant, id); if (m) ready.push(m); });
       // Who goes first is settled once for everything that is ready, so that nobody takes what another was promised.
@@ -452,11 +458,11 @@ export class StandingWork {
       const w = m.terms.watches[Number(n)]!;
       if (w.kind === "calendar") {
         // However long Workbench was off, what was missed is done once.
-        this.hold(m, { key: `${n}:${at}`, why: `It was due at ${at.slice(0, 16).replace("T", " ")} UTC`, facts: {}, chain: [], since: at });
+        if (!this.hold(m, { key: `${n}:${at}`, why: `It was due at ${at.slice(0, 16).replace("T", " ")} UTC`, facts: {}, chain: [], since: at })) continue;
         const next = nextOccurrenceAfter(w.recurrence, this.now()); if (next) m.next[n] = next; else delete m.next[n];
       } else if (w.kind === "repository") {
         const commit = await this.head(await this.folder(tenant, m.terms.workspaceId));
-        if (commit && commit !== m.commits[n]) { this.hold(m, { key: `${n}:${commit}`, why: `New commit ${commit.slice(0, 10)}`, facts: { commit }, chain: [], since: now }); m.commits[n] = commit; }
+        if (commit && commit !== m.commits[n]) { if (!this.hold(m, { key: `${n}:${commit}`, why: `New commit ${commit.slice(0, 10)}`, facts: { commit }, chain: [], since: now })) continue; m.commits[n] = commit; }
         m.next[n] = this.iso(this.now() + w.everyMinutes * 60_000);
       }
     }

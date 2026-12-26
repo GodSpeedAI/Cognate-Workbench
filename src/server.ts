@@ -2407,7 +2407,6 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   // endpoint, pairing surface, or second listener on any port.
 
   if(options.enableScheduleEvaluation!==false)await scheduleEvaluator.start(LOCAL_OPERATOR.tenant);
-  const cellDoor = options.cellPort === undefined ? undefined : serveCells(theInstitutions().cells!, options.cellPort);
   // T8 deployment hardening: every response carries the browser hardening headers (the Connect
   // API replies with application/json content-type, which is not CORS-safelisted, so a hostile page
   // cannot make the browser send a credentialed preflightable request that would execute; no CORS
@@ -2657,6 +2656,9 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     console.warn(`[cognate-workbench] outer safe mode: journal replay failed (${error instanceof Error ? error.message : String(error)}); boot continues, queued intents retry on the next boot`);
   }
 
+  // Last, so that a port that is taken leaves nothing of it behind.
+  let cellDoor: ReturnType<typeof serveCells> | undefined;
+  try { if (options.cellPort !== undefined) cellDoor = serveCells(theInstitutions().cells!, options.cellPort); } catch (error) { await server.stop(true); throw error; }
   return {
     ...(cellDoor ? { cellPort: cellDoor.port } : {}),
     url: `http://127.0.0.1:${server.port}`,

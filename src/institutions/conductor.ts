@@ -8,15 +8,15 @@ import { progress } from "../experts/arrangement.ts";
 import { stepsGiven } from "../experts/service.ts";
 import type { ExpertState } from "../experts/types.ts";
 
-/** Only the coordinator an institution made for itself. A Team somebody set up by hand keeps the lead they chose. */
-export const LEAD = /^inst-[\w-]+-lead$/;
+/** Only the coordinator an institution made for itself, in the Team it made with it. A Team somebody set up by hand keeps the lead they chose. */
+const own = (expertId: string, teamId: string | null | undefined): boolean => { const tag = /^inst-([0-9a-f]{8})-lead$/.exec(expertId)?.[1]; return tag !== undefined && new RegExp(`^inst-${tag}-team-[0-9a-f]{12}$`).test(teamId ?? ""); };
 
 /** A hand-over that was refused is tried once more, and then the stage ends saying why. */
 const MAX_REFUSED = 2;
 
 export function conduct(state: ExpertState, assignmentId: string, said: ModelRequest["messages"]): ModelResponse | null {
   const root = state.assignments[assignmentId];
-  if (!root?.arrangement || !LEAD.test(root.expertId)) return null;
+  if (!root?.arrangement || !own(root.expertId, root.teamId)) return null;
   const now = progress(root.arrangement.plan, stepsGiven(state, root));
   const answer = (content: string, toolCalls: ModelResponse["toolCalls"] = []): ModelResponse => ({ message: { role: "assistant", content, ...(toolCalls.length ? { toolCalls } : {}) }, toolCalls, finishReason: toolCalls.length ? "tool_calls" : "stop", model: "arrangement", usage: { inputTokens: 0, outputTokens: 0 } } as ModelResponse);
   const refused = (step: string) => said.flatMap((m) => (m.role === "tool" && m.toolCallId?.startsWith(`${step}#`) && String(m.content).startsWith("Error:") ? [String(m.content)] : []));
