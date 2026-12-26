@@ -191,3 +191,34 @@ test("J-STOPS: what a failed try cost stays counted when it is tried again, and 
     expect((await l.institutions.standing.openCases("local")).size).toBe(0);
   });
 }, 60_000);
+
+test("J-STOPS: a full team makes room by itself; only the teams it cannot hear wait for that, and nobody hears twice", async () => {
+  await withExpertApp(quiet, async (app) => {
+    const l = loop(app), team = (t: string) => start(app, t, machine(), machineHeld), edit = async (thread: string, change: (r: Any) => void) => { const got = await l.institutions.read<Any>("local", thread); change(got.record!); await l.institutions.write("local", thread, got.record, got.version); };
+    const [a, b, c, d] = [await team("A"), await team("B"), await team("C"), await team("D")], many = { open: 1, perDay: 200, tokens: 1_000_000 }, hears = [{ kind: "event", source: `institution:${a}`, type: "settled" }];
+    const from = await give(app, a, { limits: many, watches: [{ kind: "event", source: "one", type: "x" }] }), slow = await give(app, b, { limits: { ...many, perDay: 1 }, watches: hears }, true);
+    const other = await give(app, c, { limits: many, watches: [{ kind: "event", source: "two", type: "x" }] }, true), also = await give(app, d, { limits: many, watches: hears }, true);
+    // B is full, and more of A's ends wait for it than are ever allowed to wait.
+    const at = new Date(l.clock.now).toISOString();
+    await edit(`institutions:mandate:${slow}`, (m) => { m.pending = Array.from({ length: 500 }, (_, n) => ({ key: `p${n}`, why: "x", facts: { shelf: "A", stock: 1 }, chain: [], since: at })); });
+    await edit("institutions:work", (w) => { for (let n = 0; n < 120; n++) w.signals[`s${n}`] = { key: `s${n}`, source: `institution:${a}`, type: "settled", facts: { shelf: "A", stock: 1 }, chain: [], at }; });
+    l.institutions.standing.doubt("local");
+    for (const [source, type] of [["one", "x"], ["two", "x"]]) await edit(`institutions:mandate:${source === "one" ? from : other}`, (m) => { m.pending = [{ key: "new", why: type, facts: { shelf: "A", stock: 1 }, chain: [], since: at }]; });
+    const turns = async (n: number) => { for (let i = 0; i < n; i++) { l.clock.now += 61_000; l.institutions.standing.doubt("local"); await l.turn(); } };
+    await turns(1);
+    expect((await mandateOf(app, slow)).settled).toBeGreaterThan(0);
+    expect((await mandateOf(app, other)).settled).toBe(1);
+    expect(await mandateOf(app, from)).toMatchObject({ settled: 0, waiting: 1 });
+    // D had all of them. Even when it no longer remembers their names it is not given them again.
+    const all = async () => { const m = await mandateOf(app, also); return m.settled + m.waiting + m.episodes.filter((e: Any) => e.status === "open").length; };
+    expect(await all()).toBe(120);
+    await edit(`institutions:mandate:${also}`, (m) => { m.heard = []; });
+    await turns(1);
+    expect(await all()).toBe(120);
+    // Room again: what waited is heard, and A goes on.
+    await edit(`institutions:mandate:${slow}`, (m) => { m.pending = m.pending.slice(0, 1); });
+    await turns(2);
+    expect(Object.keys((await l.institutions.read<Any>("local", "institutions:work")).record!.signals)).toEqual([]);
+    expect((await mandateOf(app, from)).settled).toBe(1);
+  });
+}, 90_000);

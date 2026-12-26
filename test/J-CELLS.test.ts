@@ -106,3 +106,24 @@ test("J-CELLS: the cell that does the work sets the limits, and taking the permi
     expect((await items(shop)).map((i) => i.kind)).toEqual(["stopped", "stopped"]);
   }, { open: 1, perDay: 3 });
 }, 90_000);
+
+test("J-CELLS: what was accepted before a permission ran out still comes back; nothing new is accepted after it", async () => {
+  await two(async ({ shop, plant, supplier, mine, turn }) => {
+    const open = (shelf: string) => go(shop, "institution.open_case", { institutionId: mine, facts: { shelf }, text: `Fill ${shelf}` });
+    await open("A"); await until(async () => (await items(plant)).length === 1, turn);
+    // Both sides remember the day it ends. That day has passed.
+    for (const app of [shop, plant]) {
+      const { institutions } = loop(app), got = await institutions.read<Any>("local", "institutions:cells"), over = new Date(Date.now() - 1_000).toISOString();
+      for (const x of [...Object.values<Any>(got.record!.guests), ...Object.values<Any>(got.record!.hosts)]) x.expiresAt = over;
+      await institutions.write("local", "institutions:cells", got.record, got.version);
+    }
+    await answer(plant, (await items(plant))[0]!, "done", "Two boxes sent");
+    await until(async () => (await stepOf(shop, mine)).status === "done", turn);
+    expect((await stepOf(shop, mine)).output).toContain("Two boxes sent");
+    await open("B");
+    const late = async () => (await go(shop, "institution.read", { institutionId: mine })).cases.find((c: Any) => c.facts.shelf === "B").steps[0] as Any;
+    await until(async () => (await late()).status === "failed", turn);
+    expect((await late()).note).toContain("run out");
+    expect((await go(plant, "institution.read", { institutionId: supplier })).cases).toHaveLength(1);
+  });
+}, 60_000);

@@ -44,7 +44,7 @@ export interface Mandate {
   wait: { readonly kind: "unset" | "too-little" | "contested" | "behind"; readonly resource: string; readonly amount: number; readonly others: readonly string[]; readonly at: string } | null;
 }
 interface OpenCase { readonly institutionId: string; status: InstitutionCase["status"]; moving: boolean; auto: boolean; readonly by: string; readonly mandateId?: string; readonly cell?: string; readonly parent?: string; readonly claims?: readonly Claim[]; readonly tokens?: number }
-interface Signal { readonly key: string; readonly source: string; readonly type: string; readonly facts: Facts; readonly chain: readonly string[]; readonly at: string;
+interface Signal { readonly key: string; readonly source: string; readonly type: string; readonly facts: Facts; readonly chain: readonly string[]; readonly at: string; /** Who has it already, while others still wait for it. */ readonly had?: readonly string[];
   /** The case whose end this is. Its mandate is told before anybody else. */
   readonly ended?: string }
 /** `due`: for each shard of duties the earliest time something in it is to be looked at. `asks`: mandates a person owes an answer. */
@@ -331,21 +331,24 @@ export class StandingWork {
   }
   private async deliver(tenant: string, s: Signal): Promise<number> {
     let count = 0, failed: unknown, held = false;
+    const had: string[] = [];
     if (s.ended) { const c = (await this.institutions.read<InstitutionCase>(tenant, caseThread(s.ended))).record; if (c?.origin?.kind === "mandate") await this.ended(tenant, c, s.type === "settled"); }
     if ((await this.institutions.read(tenant, signalThread(s.key))).record) { await this.index(tenant, (w) => { delete w.signals[s.key]; }); return 0; }
     for (const id of await this.listed(tenant, `${s.source}\n${s.type}`)) try {
       // What a mandate itself set in motion never sets it off again.
-      if (s.chain.includes(id) || s.chain.length >= MAX_CHAIN) continue;
+      if (s.chain.includes(id) || s.chain.length >= MAX_CHAIN || s.had?.includes(id)) continue;
       const { record: m, version } = await this.mandate(tenant, id);
       if (m.status !== "active" || m.heard.includes(s.key)) continue;
       const watch = watchOf(m, s);
-      // Full: it stays with the sender's side of this, the queue, until there is a place. Meanwhile nothing new is started (`evaluate`).
+      // Full: it stays in the queue until there is a place. Until then the team it came from starts nothing new (`evaluate`).
       if (watch && !this.hold(m, { key: s.key, why: `${s.type} from ${s.source.startsWith("institution:") ? s.facts.organization ?? "another team" : s.source}`, facts: s.facts, chain: s.chain, since: s.at })) { held = true; continue; }
       if (watch) count++;
       m.heard = [...m.heard, s.key].slice(-KEEP_HEARD);
       await this.keep(tenant, m, version);
+      had.push(id);
     } catch (error) { failed = error; }
-    // It stays queued until everyone has it. Those who had it already know its name.
+    // It stays queued until everyone has it, with who had it: a mandate remembers only the last names it heard.
+    if ((failed !== undefined || held) && had.length) await this.index(tenant, (w) => { const kept = w.signals[s.key]; if (kept) w.signals[s.key] = { ...kept, had: [...(kept.had ?? []), ...had] }; });
     if (failed !== undefined) throw failed;
     if (held) return count;
     await this.institutions.write(tenant, signalThread(s.key), { schema: 1, ...s, heardBy: count }, 0);
@@ -432,10 +435,10 @@ export class StandingWork {
       const work = await this.work(tenant), now = this.iso(), { cases, shards } = look(work, now);
       const due = shards.length ? (await this.duties(tenant, shards)).filter(([, m]) => m.status === "active" && m.dueAt !== null && m.dueAt <= now) : [];
       for (const [caseId, open] of cases) await this.alone(tenant, caseId, () => this.push(tenant, caseId, open));
-      // Ends that cannot be passed on yet pile up. Starting more work would only add to them.
-      if (Object.keys((await this.work(tenant)).signals).length >= MAX_UNDELIVERED) return;
+      // Ends that cannot be passed on yet pile up, so the teams they come from start nothing more. Others go on, and so does whoever is full itself: only its work makes room.
+      const stuck = new Set(Object.values((await this.work(tenant)).signals).map((s) => s.source));
       const ready: Mandate[] = [];
-      for (const [id] of due) await this.alone(tenant, id, async () => { const m = await this.look(tenant, id); if (m) ready.push(m); });
+      for (const [id] of due) await this.alone(tenant, id, async () => { const m = await this.look(tenant, id); if (m && (full(m) || !stuck.has(`institution:${m.institutionId}`))) ready.push(m); });
       // Who goes first is settled once for everything that is ready, so that nobody takes what another was promised.
       ready.sort((a, b) => b.terms.priority - a.terms.priority || (a.before.includes(b.mandateId) ? -1 : b.before.includes(a.mandateId) ? 1 : 0) || a.pending[0]!.since.localeCompare(b.pending[0]!.since) || a.mandateId.localeCompare(b.mandateId));
       const promised = new Map<string, Mandate[]>();

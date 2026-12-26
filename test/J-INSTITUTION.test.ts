@@ -183,3 +183,24 @@ test("J-INSTITUTION: a stage given out just before a stop is found again, though
     expect([moved.status, moved.reason, await roots()]).toEqual(["waiting", "Waiting for you: Cas to do move-lot", 1]);
   });
 }, 60_000);
+
+test("J-INSTITUTION: the version a person is shown is the one their answer is checked against, also while Experts go on beside them", async () => {
+  const w = world({ now: "holds" }), both = manifest([
+    step("receive", "Gate", { kind: "intake" }), step("inspect", "Inspector", { after: ["receive"] }), step("sign", "Manager", { kind: "decision", after: ["receive"], requires_person: true }),
+    step("settle", "Manager", { kind: "settlement", after: ["inspect", "sign"], requires_person: true }),
+  ]);
+  await withExpertApp(w.responder, async (app) => {
+    w.attach(app);
+    await app.client.invoke("model.configure", { providerId: "fake", baseURL: "https://fake-provider.invalid/v1", protocol: "openai-compatible", model: "m", apiKey: "" } as never);
+    const proposed = await go(app, "institution.propose", { title: "Lots", manifest: both, bindings: plantBindings.filter((b) => b.role !== "Engineer") }), inst = proposed.institutionId;
+    await go(app, "institution.activate", { institutionId: inst, expectedDigest: proposed.digest });
+    await go(app, "institution.open_case", { institutionId: inst, facts: { lot: "L1" }, text: "Lot L1" });
+    const read = async () => (await go(app, "institution.read", { institutionId: inst })).cases[0], at = (c: Any, id: string) => c.steps.find((s: Any) => s.interaction === id);
+    await waitForState(app, (s) => Object.values(s.assignments).some((a) => !a.parentId && !!a.handoff), "the inspection", 30_000);
+    // The inspection is over, and nobody has moved the case since: it is shown, and not yet kept.
+    const c = await read();
+    expect([at(c, "inspect").status, at(c, "sign").status]).toEqual(["done", "waiting"]);
+    await go(app, "institution.decide", { institutionId: inst, caseId: c.caseId, interaction: "sign", decision: "done", note: "Signed", expectedDigest: at(c, "sign").digest });
+    expect(at(await read(), "sign").status).toBe("done");
+  });
+}, 60_000);
