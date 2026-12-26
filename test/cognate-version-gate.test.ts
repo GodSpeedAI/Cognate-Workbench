@@ -43,7 +43,7 @@ const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as
 // (the trajectory view, Cognate PR #181).
 // Workbench #121 (2026-12-26): line raised 0.30.0 -> 0.32.0; all names verified individually on npm at 0.32.0
 // (recordings have a lane of their own, Cognate PR #184; the host names who may use it, Cognate PR #186).
-const EXPECTED_PIN = "0.32.0";
+const EXPECTED_PIN = "0.32.1";
 
 const cognateDeps = Object.entries(manifest.dependencies).filter(([name]) =>
   name.startsWith("@godspeedai/cognate-"),
