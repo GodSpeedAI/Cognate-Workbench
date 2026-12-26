@@ -24,6 +24,8 @@ export const workspaceResourceKey = (workspaceId: string): string => `workbench:
 export const worldResourceKey = (worldId: string): string => `workbench:world:${worldId}`;
 
 const MODEL_ONLY_TOOLS = ["expert_return"] as const;
+/** Tools that cannot change a workspace's files. An allow-list: a tool that is not named here counts as one that can. */
+const LEAVES_FILES_ALONE: ReadonlySet<string> = new Set(["expert_return", "read", "team_message", "expert_memory_read", "expert_memory_write"]);
 
 /** A workspace record read from the `workspaces` projection (root, execution world, title). */
 export interface WorkspaceRecord {
@@ -252,6 +254,8 @@ export function createExpertAdmissionResourceKeys(sources: AdmissionLookupSource
       // so a Team exceeding its policy waits even when process capacity is free.
       const teamKeys = teamAdmissionKeys(state, assignmentId);
       if (modelOnly) return teamKeys.length ? bounded(teamKeys) : [];
+      // Members of a Team who can only look may do so at the same time. Whoever can change files still takes turns.
+      if (teamKeys.length && (state.assignments[assignmentId]?.execution.tools ?? ["?"]).every((tool) => LEAVES_FILES_ALONE.has(tool))) return bounded(teamKeys);
       const service = await sources.getService(signal);
       signal?.throwIfAborted();
       return bounded([...teamKeys, ...await workspaceEffectKeys(service, run.tenant, state.assignments[assignmentId]?.workspaceId)]);

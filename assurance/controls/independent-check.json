@@ -1,0 +1,206 @@
+{
+  "id": "independent-check",
+  "title": "Work is checked by someone who did not do it",
+  "words": "A result reaches the person only after an expert other than its maker has looked at it.",
+  "policies": [
+    {
+      "id": "results_are_checked",
+      "title": "Where results are handed over, checks are too",
+      "sea": "per Constraint Obligation priority 90\n  as: (count(f in flows where f.resource = \"Result\": f.quantity) = 0) or (count(f in flows where f.resource = \"Check\": f.quantity) > 0)",
+      "engines": [
+        "rego",
+        "lean"
+      ]
+    },
+    {
+      "id": "every_result_is_checked",
+      "title": "Every result is checked by somebody",
+      "sea": "per Constraint Obligation priority 90\n  as: forall r in flows: ((r.resource != \"Result\") or (r.to = \"Person\") or (exists c in flows: ((c.resource = \"Check\") and ((c.to = r.from) or (c.from = r.from) or (c.to = r.to) or (c.from = r.to)))))",
+      "engines": [
+        "rego"
+      ]
+    },
+    {
+      "id": "nobody_checks_their_own_work",
+      "title": "Nobody checks their own work",
+      "sea": "per Constraint Obligation priority 80\n  as: forall f in flows: ((f.resource != \"Check\") or (f.from != f.to))",
+      "engines": [
+        "rego",
+        "lean"
+      ]
+    }
+  ],
+  "questions": [
+    {
+      "id": "no_unchecked_result",
+      "title": "Can a result reach the person without having been checked?",
+      "resource": "Result",
+      "reaches": "Person",
+      "through": "whoever sends a Check"
+    }
+  ],
+  "evidence": [
+    {
+      "kind": "verification",
+      "days": 90,
+      "words": "The team's plan was explored and no way around the check was found"
+    }
+  ],
+  "limits": [
+    "Shows that a check was planned and recorded. Whether the check was a good one is for a person to judge."
+  ],
+  "tests": [
+    {
+      "name": "A plan with a checker passes",
+      "kind": "rego",
+      "flows": [
+        {
+          "resource": "Objective",
+          "from": "Person",
+          "to": "Lead",
+          "quantity": 1
+        },
+        {
+          "resource": "Objective",
+          "from": "Lead",
+          "to": "Builder",
+          "quantity": 2
+        },
+        {
+          "resource": "Result",
+          "from": "Builder",
+          "to": "Checker",
+          "quantity": 2
+        },
+        {
+          "resource": "Check",
+          "from": "Checker",
+          "to": "Builder",
+          "quantity": 2
+        },
+        {
+          "resource": "Result",
+          "from": "Checker",
+          "to": "Lead",
+          "quantity": 1
+        },
+        {
+          "resource": "Result",
+          "from": "Lead",
+          "to": "Person",
+          "quantity": 1
+        }
+      ],
+      "policy": "results_are_checked",
+      "expect": "holds"
+    },
+    {
+      "name": "A plan without one does not",
+      "kind": "rego",
+      "flows": [
+        {
+          "resource": "Objective",
+          "from": "Person",
+          "to": "Lead",
+          "quantity": 1
+        },
+        {
+          "resource": "Objective",
+          "from": "Lead",
+          "to": "Builder",
+          "quantity": 5
+        },
+        {
+          "resource": "Result",
+          "from": "Builder",
+          "to": "Lead",
+          "quantity": 5
+        },
+        {
+          "resource": "Result",
+          "from": "Lead",
+          "to": "Person",
+          "quantity": 1
+        }
+      ],
+      "policy": "results_are_checked",
+      "expect": "violated"
+    },
+    {
+      "name": "One result that goes around the checker is caught",
+      "kind": "rego",
+      "flows": [
+        {
+          "resource": "Objective",
+          "from": "Person",
+          "to": "Lead",
+          "quantity": 1
+        },
+        {
+          "resource": "Objective",
+          "from": "Lead",
+          "to": "Builder",
+          "quantity": 1
+        },
+        {
+          "resource": "Objective",
+          "from": "Lead",
+          "to": "Writer",
+          "quantity": 1
+        },
+        {
+          "resource": "Result",
+          "from": "Builder",
+          "to": "Checker",
+          "quantity": 1
+        },
+        {
+          "resource": "Check",
+          "from": "Checker",
+          "to": "Builder",
+          "quantity": 1
+        },
+        {
+          "resource": "Result",
+          "from": "Checker",
+          "to": "Lead",
+          "quantity": 1
+        },
+        {
+          "resource": "Result",
+          "from": "Writer",
+          "to": "Lead",
+          "quantity": 1
+        },
+        {
+          "resource": "Result",
+          "from": "Lead",
+          "to": "Person",
+          "quantity": 1
+        }
+      ],
+      "policy": "every_result_is_checked",
+      "expect": "violated"
+    },
+    {
+      "name": "Checking your own work is caught",
+      "kind": "rego",
+      "flows": [
+        {
+          "resource": "Check",
+          "from": "Builder",
+          "to": "Builder",
+          "quantity": 1
+        },
+        {
+          "resource": "Result",
+          "from": "Builder",
+          "to": "Person",
+          "quantity": 1
+        }
+      ],
+      "policy": "nobody_checks_their_own_work",
+      "expect": "violated"
+    }
+  ]
+}

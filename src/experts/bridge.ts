@@ -1,11 +1,13 @@
 // Compatible completion bridge for Cognate: its run_completion condition is stored but
 // not automatically resolved. Follow committed events, repair on boot, and resolve native waits.
 // Cognate's own durable run outbox remains the executor. This is not a second work scheduler.
+import { IDENTITY_THREAD } from "../auth/identity.ts";
+import { progress } from "./arrangement.ts";
 import { ServiceError, type RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { stopAssignmentRun } from "./stopRun.ts";
 import { RLM_AGENT_ID } from "@godspeedai/cognate-runtime-api";
 import { EXPERT_AGENT, EXPERTS_THREAD, isUnfinished, type Assignment, type ExpertState, type Handoff, type RlmChildOutcome } from "./types.ts";
-import { ExpertsService } from "./service.ts";
+import { stepsGiven, ExpertsService } from "./service.ts";
 
 /** Whether a failure is about the Assignment's own record. A service that refused or did not answer (the authority among
  *  them) says nothing about it, and the next pass tries again. */
@@ -65,6 +67,7 @@ export class ExpertCompletionBridge {
         return;
       }
       if(a.status==="queued" && !a.runId){
+        if(!await this.experts.standing(this.tenant))return;
         if(a.parentId){
           // Children are admitted while their parent waits; they never consume root batch slots.
           if(!isUnfinished(state.assignments[a.parentId]!))return;
@@ -96,7 +99,7 @@ export class ExpertCompletionBridge {
         }
         startedThisPass.set(groupKey,(startedThisPass.get(groupKey) ?? 0)+1);
         // Stopped or replaced while the run was starting: that run must not be left going.
-        if(!await this.experts.bindRun(this.tenant,a.id,a.attempt,run.runId)){await stopAssignmentRun(service,caller,{id:a.id,attempt:a.attempt,runId:run.runId});return;}
+        if(!await this.experts.bindRun(this.tenant,a.id,a.attempt,run.runId)){const now=(await this.experts.state(this.tenant)).assignments[a.id];await stopAssignmentRun(service,caller,{id:a.id,attempt:a.attempt,runId:run.runId,...(now?.withdrawnAttempt===undefined ? {} : {withdrawnAttempt:now.withdrawnAttempt})});return;}
         a.runId=run.runId;a.status="running";
       }
       if(!a.runId || !isUnfinished(a))return;
@@ -140,6 +143,11 @@ export class ExpertCompletionBridge {
         }
         if(result?.receipt && !finalHandoff.artifacts.includes(result.receipt))finalHandoff.artifacts.push(result.receipt);
         if(run.status!=="completed"){finalHandoff.disposition="failed";finalHandoff.failures.push(run.error ?? run.status);}
+        if(current.arrangement && run.status==="completed"){
+          // An objective whose arrangement was left unfinished is not done, whatever its last answer says.
+          const now=progress(current.arrangement.plan,stepsGiven(s,current));
+          if(now.standing!=="done")finalHandoff.uncertainties.push(`This Team's arrangement was not finished: ${now.stuck ?? `not done yet: ${now.open.map(o=>s.experts[o.expertId]?.name ?? o.expertId).join(", ")}`}`);
+        }
         current.handoff=finalHandoff;current.status=run.status==="completed" ? "reconciliation-required":run.status==="cancelled" ? "cancelled":"failed";
         const c=s.conversations[current.conversationId]!;const id=`return:${a.id}:${a.attempt}`;
         s.messages[id]={id,conversationId:c.id,assignmentId:a.id,sender:{kind:"expert",id:a.expertId},recipientId:a.parentId ? s.assignments[a.parentId]!.expertId:"human",text:finalHandoff.output,correlationId:run.correlationId,causationId:terminalEventId,delivery:"delivered",replyTo:a.parentId};
@@ -237,7 +245,8 @@ export class ExpertCompletionBridge {
       // Replay from zero closes the scan/follow race. Operations deduplicate in the registry and SDK.
       for await(const event of this.experts.service.events(this.experts.caller(this.tenant),{follow:true,signal:this.controller.signal})){
         if(this.controller.signal.aborted)return;
-        if(event.eventType==="state.changed" && event.metadata?.threadId===EXPERTS_THREAD || ["run.started","run.completed","run.failed","run.cancelled","run.waiting"].includes(event.eventType))this.#wake();
+        // Access that comes back lets waiting work go on, so that is a reason to look as well.
+        if(event.eventType==="state.changed" && [EXPERTS_THREAD,IDENTITY_THREAD].includes(String(event.metadata?.threadId)) || ["run.started","run.completed","run.failed","run.cancelled","run.waiting"].includes(event.eventType))this.#wake();
       }
     })().catch(error=>{if(!this.controller.signal.aborted){this.error=String(error);console.error("[experts] completion stream failed",this.error);}});
   }

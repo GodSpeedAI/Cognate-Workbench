@@ -11,6 +11,7 @@
 // there is no server-side abort counter. The mid-stream cut is proven app-side instead: status
 // `cancelled` (a post-completion cancel would have ended `completed`) plus the retained partial
 // text being strictly shorter than the fixture's scripted content.
+import { stopRun } from "../src/ui/stopRun.ts";
 import { mkdtemp } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -80,7 +81,7 @@ describe("J-H-cancellation", () => {
         // Let a few words stream in before cancelling, matching the reference's "cancellation
         // happened right after the first chunk" (reference-behavior-matrix.md §7).
         await waitForFirstTextDelta(app, view.runId);
-        await client.cancelRun(view.runId, "user-cancelled");
+        await stopRun(client, view.runId);
 
         const finalRun = await waitForCompletion(app, view.runId);
         expect(finalRun.status).toBe("cancelled");

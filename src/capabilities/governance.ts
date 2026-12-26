@@ -55,6 +55,9 @@ export function externalAuthorityFromEnv(env: Readonly<Record<string, string | u
   // unchanged. Env-provided enforcers (timeout_secs) are preserved untouched.
   const client = new CriterionAdmissionAuthority({
     socketPath,
+    // A SEA-Forge that is there but busy is waited for. Nothing runs without its answer, and giving up after the client's five
+    // seconds ended the start of Workbench, and work whose step had already been done.
+    timeoutMs: 30_000,
     requestIdPrefix: "workbench",
     operator: { actor_id: operatorId, role: "operator" },
     serviceActorId: serviceId,

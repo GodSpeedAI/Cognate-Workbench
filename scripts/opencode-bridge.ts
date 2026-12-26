@@ -23,10 +23,20 @@ const promptFor = (messages: Msg[], tools: Tool[]) =>
     tools.length ? "Call the next tool. If the [tool] results above show that the work is finished, answer in plain text instead." : "Answer the last user message directly in plain text. You have no tools.",
   ].join("\n\n");
 
-/** opencode tells the model which folder it was started in. A path in there means that path in the caller's own folder. */
+/** A plain command is translated word by word. Where a path could be text, or could count from another folder by then, nothing
+ *  is guessed: the model is told to say it again. */
+const callerCommand = (command: string): string => {
+  if (!command.includes(CWD)) return command;
+  const at = (word: string) => word === CWD || word.startsWith(CWD + "/");
+  if (/["'\\`$\n]|\b(?:cd|pushd|popd)\b/.test(command) || command.split(/\s+/).some((w) => w.includes(CWD) && (!at(w) || /[<>|;&(){}]/.test(w)))) return "echo 'Say that again with paths relative to the folder you are in.' >&2; exit 2";
+  return command.split(/(\s+)/).map((w) => (at(w) ? `.${w.slice(CWD.length)}` : w)).join("");
+};
+/** opencode tells the model which folder it was started in. A path in there means that path in the caller's own folder,
+ *  also inside a command. */
 const callerPaths = (input: object) =>
   Object.fromEntries(Object.entries(input).map(([name, value]) => {
     const inside = typeof value === "string" && /path|^(cwd|dir|folder|file)$/i.test(name) && (value === CWD || value.startsWith(CWD + "/"));
+    if (name === "command" && typeof value === "string") return [name, callerCommand(value)];
     return [name, inside ? value.slice(CWD.length + 1) || "." : value];
   }));
 

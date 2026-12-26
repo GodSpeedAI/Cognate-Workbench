@@ -5,7 +5,9 @@ import type { Runtime } from "@godspeedai/cognate-runtime-bun";
 import { ExpertsService } from "../experts/service.ts";
 import type { Assignment, ExpertTool } from "../experts/types.ts";
 
-export const EXPERT_EFFECT_CAPABILITY = "expert.tool.invoke";
+import { EXPERT_EFFECT_CAPABILITY, effectNow, withinEffect, type NamedEffect } from "./effectAuthority.ts";
+export { EXPERT_EFFECT_CAPABILITY };
+
 const TARGET_ID = "workbench.expert-tool-effect";
 const SIDE_EFFECT_TOOLS = ["edit", "bash", "run_code"] as const;
 type SideEffectTool = (typeof SIDE_EFFECT_TOOLS)[number];
@@ -88,6 +90,17 @@ async function updateEffect(
   });
 }
 
+/** Writes down how an effect ended. The commitment already holds the answer, so this may be said again while the authority is
+ *  out of reach: without it, work whose step is known to have ended would be left as if nobody knew. Never repeats the step. */
+async function recordOutcome(...args: Parameters<typeof updateEffect>): Promise<void> {
+  for (let wait = 250; ; wait *= 2) {
+    try { return await updateEffect(...args); } catch (error) {
+      if (wait > 16_000 || !/unreachable|unavailable|server_busy/.test(error instanceof Error ? error.message : "")) throw error;
+      await Bun.sleep(wait);
+    }
+  }
+}
+
 async function authorizedAssignment(
   experts: ExpertsService,
   payload: EffectPayload,
@@ -105,14 +118,16 @@ async function authorizedAssignment(
   return assignment;
 }
 
-async function createService(runtime: Runtime, experts: ExpertsService, activeContexts: Map<string, HandlerContext>): Promise<CommitmentService> {
+interface Active { readonly ctx: HandlerContext; readonly effect: NamedEffect | undefined }
+
+async function createService(runtime: Runtime, experts: ExpertsService, activeContexts: Map<string, Active>): Promise<CommitmentService> {
   const commitments = new CommitmentService(runtime.store, { backoff: { baseMs: 1, maxMs: 10, maxAttempts: 1 } });
   commitments.registerTarget({
     id: TARGET_ID,
     idempotent: false,
     async dispatch(request, signal) {
       const payload = request.payload as unknown as EffectPayload;
-      const activeContext = activeContexts.get(request.commitmentId);
+      const active = activeContexts.get(request.commitmentId), activeContext = active?.ctx;
       if (!activeContext) throw new CommitmentRejectedError("No live Cognate run context is available; interrupted intents require replay by their original run");
       await authorizedAssignment(experts, payload, request.commitmentId, false);
       await updateEffect(experts, payload.tenant, payload.assignmentId, payload.effectKey, request.commitmentId, "DISPATCHING", payload.tool);
@@ -129,7 +144,7 @@ async function createService(runtime: Runtime, experts: ExpertsService, activeCo
         idempotencyKey: `expert-tool:${request.commitmentId}`,
         signal: AbortSignal.any([activeContext.signal, signal]),
       };
-      const outcome = await resolved.invoke(payload.input, invocationContext);
+      const outcome = await withinEffect(active!.effect, payload.tool, () => resolved.invoke(payload.input, invocationContext));
       if (outcome.ok) return { remoteRef: request.commitmentId, result: outcome.value as Json };
       if (outcome.failure.kind === "denied" || outcome.failure.kind === "unavailable") throw new CommitmentRejectedError(`Native capability rejected the effect: ${outcome.failure.kind}`);
       // Deadline, cancellation and handler failure can happen after a partial side effect.
@@ -147,7 +162,7 @@ export function expertEffectComponent(options: {
 }): Component {
   const contract = { id: EXPERT_EFFECT_CAPABILITY, version: "1.0.0", ...(options.semanticRef ? { semanticRef: options.semanticRef } : {}) };
   const resolveContract = { id: "expert.effect.resolve", version: "1.0.0", ...(options.resolveSemanticRef ? { semanticRef: options.resolveSemanticRef } : {}) };
-  const activeContexts = new Map<string, HandlerContext>();
+  const activeContexts = new Map<string, Active>();
   let runtimeRef: Runtime | undefined;
   let expertsRef: ExpertsService | undefined;
   let commitmentsRef: Promise<CommitmentService> | undefined;
@@ -233,7 +248,7 @@ export function expertEffectComponent(options: {
           throw new ExpertEffectReconciliationRequired(record.id, currentRecord.state, currentRecord.lastError ?? undefined);
         }
         await updateEffect(experts, ctx.tenant, assignment.id, stableKey, record.id, "INTENDED", input.tool);
-        activeContexts.set(record.id, ctx);
+        activeContexts.set(record.id, { ctx, effect: effectNow() });
         try {
           await commitments.dispatch();
         } finally {
@@ -241,14 +256,14 @@ export function expertEffectComponent(options: {
         }
         const completed = await commitments.get(record.id);
         if (completed?.state === "SUCCEEDED") {
-          await updateEffect(experts, ctx.tenant, assignment.id, stableKey, record.id, "SUCCEEDED", input.tool);
+          await recordOutcome(experts, ctx.tenant, assignment.id, stableKey, record.id, "SUCCEEDED", input.tool);
           return completed.result;
         }
         if (completed?.state === "FAILED") {
-          await updateEffect(experts, ctx.tenant, assignment.id, stableKey, record.id, "FAILED", input.tool);
+          await recordOutcome(experts, ctx.tenant, assignment.id, stableKey, record.id, "FAILED", input.tool);
           throw new Error(completed.lastError ?? `Expert effect ${record.id} failed`);
         }
-        if (completed) await updateEffect(experts, ctx.tenant, assignment.id, stableKey, record.id, completed.state, input.tool);
+        if (completed) await recordOutcome(experts, ctx.tenant, assignment.id, stableKey, record.id, completed.state, input.tool);
         throw new ExpertEffectReconciliationRequired(record.id, completed?.state ?? "missing outcome", completed?.lastError ?? undefined);
       });
       fiber.provide(resolveContract, async (raw, ctx) => {

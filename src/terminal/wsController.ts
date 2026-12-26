@@ -4,6 +4,7 @@
 // the client sends `{type:"auth", token}` before anything else; the server resolves it through
 // the same durable-session authenticator every other request uses and only then binds the
 // socket to the session — whose owner must match the token's identity.
+import type { LiveConnections } from "../auth/live.ts";
 import type { Caller } from "@godspeedai/cognate-runtime-api";
 import type { TerminalService, AttachedSocket } from "./service.ts";
 import { TerminalAccessError, TerminalUnknownError } from "./service.ts";
@@ -11,11 +12,16 @@ import { TerminalAccessError, TerminalUnknownError } from "./service.ts";
 export interface TerminalWsDeps {
   readonly service: TerminalService;
   /** The server's session-token authenticator: token string → Caller, or undefined when unauthenticated. */
-  readonly authenticate: (token: string) => Promise<Caller | undefined>;
+  readonly live?: LiveConnections; readonly authenticate: (token: string) => Promise<Caller | undefined>;
 }
 
 export interface TerminalSocketData {
   authed: boolean;
+  /** Lets go of the watch on this connection's access. */
+  release?: (() => void) | undefined;
+  /** It is being let in, so a second attempt has to wait. */
+  entering?: boolean;
+  closed?: boolean;
   tenant?: string;
   actorId?: string;
   sessionId?: string;
@@ -65,12 +71,17 @@ export function terminalWsController(deps: TerminalWsDeps) {
           ws.close(3001, "terminal: authentication expected");
           return;
         }
-        const caller = await authenticate(message.token);
+        if (ws.data.entering) return;
+        ws.data.entering = true;
+        const caller = await authenticate(message.token).finally(() => { ws.data.entering = false; });
+        if (ws.data.closed) return;
         if (!caller) {
           ws.close(3003, "terminal: authentication refused");
           return;
         }
         ws.data.authed = true;
+        const { token } = message;
+        ws.data.release = deps.live?.hold(async () => (await authenticate(token)) !== undefined, () => ws.close(3003, "terminal: access was withdrawn"));
         ws.data.tenant = caller.tenant;
         ws.data.actorId = caller.actor.id;
         const sessionId = ws.data.sessionId;
@@ -124,6 +135,8 @@ export function terminalWsController(deps: TerminalWsDeps) {
     },
 
     close(ws: { data: TerminalSocketData }): void {
+      ws.data.closed = true;
+      ws.data.release?.();
       if (ws.data.authed && ws.data.sessionId && ws.data.tenant && ws.data.actorId) {
         service.detach(ws.data.sessionId, { tenant: ws.data.tenant, actorId: ws.data.actorId }, {
           sendText: () => {},

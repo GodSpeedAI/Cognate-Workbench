@@ -96,7 +96,7 @@ export async function stageShareTree(repo: string, share: string, bunTarget: str
   await copyInto(theme!, join(web, "theme.css"));
   for (const [name, source] of FONT_FILES) await copyInto(join(repo, "node_modules", source), join(web, "fonts", name));
   const cssFiles = [
-    "src/ui/app.css", "src/ui/experts/experts.css", "src/ui/inspector/inspector.css", "src/ui/composer/composer.css", "src/ui/changes/changes.css",
+    "src/ui/app.css", "src/ui/experts/experts.css", "src/ui/experts/arrangement.css", "src/ui/observatory/observatory.css", "src/ui/assurance/assurance.css", "src/ui/inspector/inspector.css", "src/ui/composer/composer.css", "src/ui/changes/changes.css",
     ...["base", "contract", "tasks", "review", "skills", "workflow", "automation", "cockpit", "sessionContext"].map((n) => `src/ui/workbench/${n}.css`),
   ];
   for (const f of cssFiles) await copyInto(join(repo, f), join(share, f));
@@ -105,6 +105,9 @@ export async function stageShareTree(repo: string, share: string, bunTarget: str
 
   // 3. Semantic model (read at boot; its digest is the canonical identity the server reports).
   await copyInto(join(repo, ".sea/interaction/interaction-model.sea"), join(share, ".sea/interaction/interaction-model.sea"));
+  // Governance packs, the forms they can be turned into and the pinned checkers. All of it is data the product reads.
+  for (const dir of ["controls", "packs"]) for (const name of await readdir(join(repo, "assurance", dir))) await copyInto(join(repo, "assurance", dir, name), join(share, "assurance", dir, name));
+  for (const name of ["targets.json", "tools.json"]) await copyInto(join(repo, "assurance", name), join(share, "assurance", name));
 
   // 5. pg0, fetched from the pinned release and verified before it is staged.
   const pg0Digest = PG0_DIGESTS[platform.pg0];

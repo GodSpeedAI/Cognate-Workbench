@@ -1,4 +1,5 @@
 import { serveNotebooks } from "@godspeedai/cognate-ui-astryx/notebooks";
+import { readable } from "./workbench/readable.ts";
 import { serveArtifacts } from "@godspeedai/cognate-ui-astryx/artifacts";
 import { serveModel } from "@godspeedai/cognate-domainforge";
 import { serveWorkbenchSurfaces } from "./surfaceCatalog.ts";
@@ -30,9 +31,13 @@ import { devTokenAuthenticator, seaAssignmentAdmission, ENV_SEA_ASSIGNMENT_ACTOR
 import { registerRuntimeService } from "@godspeedai/cognate-protocol-connect";
 import { createConnectRouter } from "@connectrpc/connect";
 import { createFetchHandler } from "@connectrpc/connect/protocol";
-import { cobaltCss, compositionCss, explorerCss, stylesheetPaths } from "@godspeedai/cognate-ui-astryx/styles";
+import { cobaltCss, compositionCss, explorerCss, trajectoryCss, stylesheetPaths } from "@godspeedai/cognate-ui-astryx/styles";
 
-import { bindRuntimeExecution, bindScheduleCapabilities, SCHEDULE_CAPABILITY_ANCHORS, bindCognitiveCapabilities, bindExpertCapabilities, EXPERT_CAPABILITY_ANCHORS, bindRlmCapabilities, RLM_CAPABILITY_ANCHORS, bindAmbiguousCapabilities, AMBIGUOUS_CAPABILITY_ANCHORS, bindGovernanceCapabilities, GOVERNANCE_CAPABILITY_ANCHORS, bindSettlementCapabilities, SETTLEMENT_CAPABILITY_ANCHORS, bindExecutionWorlds, bindWorkbench, bindTranche5, bindTranche7, bindTranche9, bindTranche10, bindSessionPin, bindTranche11, bindUsage2, bindUsage3, bindT8Identity, bindRedJourneys, bindCheckoutCapabilities, bindHarnessCapabilities, bindSurfaceCapabilities, SURFACES_CAPABILITY_ANCHORS, bindProviderCapabilities, bindConformanceGaps, loadDomain, bindCapabilityRuntime, bindCaseAssignment, bindWorkspaceGitCapabilities } from "../domain/index.ts";
+import { bindAssuranceCapabilities, bindRuntimeExecution, bindScheduleCapabilities, SCHEDULE_CAPABILITY_ANCHORS, bindCognitiveCapabilities, bindExpertCapabilities, EXPERT_CAPABILITY_ANCHORS, bindRlmCapabilities, RLM_CAPABILITY_ANCHORS, bindAmbiguousCapabilities, AMBIGUOUS_CAPABILITY_ANCHORS, bindGovernanceCapabilities, GOVERNANCE_CAPABILITY_ANCHORS, bindSettlementCapabilities, SETTLEMENT_CAPABILITY_ANCHORS, bindExecutionWorlds, bindWorkbench, bindTranche5, bindTranche7, bindTranche9, bindTranche10, bindSessionPin, bindTranche11, bindUsage2, bindUsage3, bindT8Identity, bindRedJourneys, bindCheckoutCapabilities, bindHarnessCapabilities, bindSurfaceCapabilities, SURFACES_CAPABILITY_ANCHORS, bindProviderCapabilities, bindConformanceGaps, loadDomain, bindCapabilityRuntime, bindCaseAssignment, bindWorkspaceGitCapabilities, bindTrajectoryCapabilities } from "../domain/index.ts";
+import { trajectoryComponent, TRAJECTORY_CAPABILITY_IDS } from "./capabilities/trajectory.ts";
+import { gauntletSource } from "./trajectory/gauntletSource.ts";
+import { assuranceComponent, assuranceScratch, ASSURANCE_CAPABILITY_IDS, ASSURANCE_OPERATOR_IDS } from "./capabilities/assurance.ts";
+import { toolbox, type Toolbox } from "./assurance/tools.ts";
 import { AuthorityIndex } from "./workbench/authorityIndex.ts";
 import { createRuntimeMutex } from "./workbench/runtimeMutex.ts";
 import { withRequestTraceparent } from "./workbench/requestTrace.ts";
@@ -73,6 +78,7 @@ import { runtimeExecutionComponent, RUNTIME_EXECUTION_INSPECT } from "./capabili
 import { createExpertAdmissionResourceKeys, parseExpertAdmissionCapacity } from "./experts/admission.ts";
 import { expertEffectComponent } from "./capabilities/expertEffect.ts";
 import { ambiguousStepComponent } from "./capabilities/ambiguousStep.ts";
+import { oneQuestionPerEffect } from "./capabilities/effectAuthority.ts";
 import { artifactCell, externalAuthorityFromEnv, governanceComponent, type ExternalAuthority } from "./capabilities/governance.ts";
 import { CriterionAdmissionAuthority } from "./capabilities/criterionAdmission.ts";
 import { recordWorkbenchEvents, settlementComponent } from "./capabilities/settlement.ts";
@@ -88,7 +94,8 @@ import { agentConfigAgent, AGENT_CONFIG } from "./agents/agentConfig.ts";
 import { AGENT_CODING, createAgentCodingAgent } from "./agents/agentCoding.ts";
 import { createAgentHarness } from "./agents/agentHarness.ts";
 import { withSessionAgent } from "./capabilities/sessionAgentGate.ts";
-import { harnessComponent } from "./capabilities/harness.ts";
+import { LiveConnections, WITHDRAWN } from "./auth/live.ts";
+import { harnessComponent, GOVERNED_POSTURE } from "./capabilities/harness.ts";
 import { harnessPatchComponent } from "./capabilities/harnessPatch.ts";
 import { governedHarnessFor, sandboxDirectory, type GovernedHarnessLimits } from "./capabilities/harnessGoverned.ts";
 import { harnessRecoveryComponent } from "./capabilities/harnessRecovery.ts";
@@ -118,7 +125,7 @@ import { readCapture } from "./browser/capture.ts";
 import { captureRead } from "./browser/captureRoute.ts";
 import { disclosureAsk, disclosureRecipients, recordDisclosureActivity, DISCLOSURE_EVENT } from "./disclosure/route.ts";
 import { readStoredRoutes } from "./capabilities/providerSwitch.ts";
-import { ageExpiredSessions, authenticateCaptureToken, createSessionAuthenticator, ensureIdentity, issueSession, OPERATOR_SESSION_TTL_MS, supersedeBootSessions, BOOT_SESSION_CAUSE, IDENTITY_THREAD } from "./auth/identity.ts";
+import { accessWithdrawn, withdrawalDone, ageExpiredSessions, authenticateCaptureToken, createSessionAuthenticator, ensureIdentity, issueSession, OPERATOR_SESSION_TTL_MS, supersedeBootSessions, BOOT_SESSION_CAUSE, IDENTITY_THREAD } from "./auth/identity.ts";
 import { sessionHistoryComponent } from "./capabilities/sessionHistory.ts";
 import { sessionCreateComponent } from "./capabilities/sessionCreate.ts";
 import { STEER_OPERATOR_IDS, STEER_RECORD_CAPABILITY_IDS, steerRecordsComponent } from "./capabilities/steerRecords.ts";
@@ -378,6 +385,8 @@ export interface ServerOptions {
   readonly gauntletRunner?: GauntletRunner;
   /** SEA-Forge#145: host-pinned gauntlet binary for the contained-port runner. Never request-supplied. */
   readonly gauntletBinaryPath?: string;
+  /** The checkers `assurance.*` runs. Tests put their own here. */
+  readonly assuranceTools?: Toolbox;
   /** #145 fixture seam: checkpoint poll interval for gauntlet reconciliation tracking. */
   readonly gauntletPollMs?: number;
   /** #145 fixture seam: gauntlet tracking timeout before booking reconciled-unknown. */
@@ -602,6 +611,8 @@ const GRANTED_CAPABILITIES = [
   "observation.status",
   "observation.record",
   ...WORKBENCH_CAPABILITY_IDS,
+  ...TRAJECTORY_CAPABILITY_IDS,
+  ...ASSURANCE_CAPABILITY_IDS,
   // Capability-bundles tranche T1 (§1.2/§1.7): grant administration and the runtime enablement
   // gate. Operator-only surfaces — the policy agent branch excludes them, and each handler is
   // guarded by the shared operator check.
@@ -655,6 +666,8 @@ export function buildPolicy(): Policy {
     "task.review.decide", "task.criterion.human-close", "authority.elevate",
     "workspace.proof.declare", "workspace.proof.declare_contract", "settlement.status", "evidence.why",
     "world.settle", "method.accept",
+    // An agent may read the rules and suggest a change. Putting one in force, and accepting a suggestion, is for a person.
+    ...ASSURANCE_OPERATOR_IDS,
     "execution.world.connect", "execution.world.disconnect", "containment.measure", "containment.attest",
     "onboarding.dismiss", "model.configure", "provider.delete", "secret.put",
     "session.setArchived", "session.rename", "session.setPinned", ...STEER_OPERATOR_IDS,
@@ -857,6 +870,11 @@ export const ESTABLISHING_PRODUCERS: Readonly<Record<string, readonly string[]>>
   // #220: why-lookup results are recorded by the evidence.why handler through the recording run.
   "workbench.evidence.lookup.recorded": ["agent.config"],
   "workbench.feedback.recorded": ["agent.config"],
+  "workbench.trajectory.corrected": ["agent.config"],
+  "workbench.candidate.kept": ["agent.config"],
+  "workbench.trajectory.exported": ["agent.config"],
+  "workbench.assurance.kept": ["agent.config"],
+  "workbench.assurance.recorded": ["agent.config"],
   "workbench.preview.registered": ["agent.config"],
   // #217: governed settlement records are written by the host orchestrator through the
   // recording run (`recordWorkbenchEvents` -> `agent.config`), and the declared proof by
@@ -873,6 +891,8 @@ export const ESTABLISHING_PRODUCERS: Readonly<Record<string, readonly string[]>>
   "workbench.task.criterion.approved": ["agent.config"],
   "workbench.task.moved": ["agent.config"],
   "workbench.terminal.closed": ["agent.config"],
+  "workbench.terminal.command": ["agent.config"],
+  "workbench.terminal.recording": ["agent.config"],
   "workbench.terminal.opened": ["agent.config"],
   "workbench.worker.returned": ["agent.config"],
   "workbench.workflow.defined": ["agent.config"],
@@ -880,7 +900,8 @@ export const ESTABLISHING_PRODUCERS: Readonly<Record<string, readonly string[]>>
   "workbench.workflow.node.changed": ["agent.config"],
   // Agent runs record their own progress; the design notes that a status change from a run is limited to the
   // `finished` flag, which the fold enforces rather than this table.
-  "authority.decision.recorded": ["agent.coding", "agent.harness", "agent.config"],
+  // An Expert runs the same loop as agent.coding, so its refusals are decisions of the same standing.
+  "authority.decision.recorded": ["agent.coding", "agent.expert", "agent.harness", "agent.config"],
   "workbench.protection.blocked": ["agent.coding"],
   "workbench.steer.consumed": ["agent.coding"],
   "workbench.task.activity": ["agent.coding"],
@@ -1112,6 +1133,11 @@ export const PROJECTION_REGISTRY: readonly { readonly projection: Projection; re
     "workbench.capability_runtime.remediation_verified",
     "workbench.evidence.recorded",
     "workbench.feedback.recorded",
+    "workbench.trajectory.corrected",
+    "workbench.candidate.kept",
+    "workbench.trajectory.exported",
+    "workbench.assurance.kept",
+    "workbench.assurance.recorded",
     "workbench.kernel.observed.fiber_state",
     "workbench.kernel.observed.provided",
     "workbench.kernel.observed.withdrawn",
@@ -1131,6 +1157,8 @@ export const PROJECTION_REGISTRY: readonly { readonly projection: Projection; re
     "workbench.task.moved",
     "workbench.task.status.changed",
     "workbench.terminal.closed",
+    "workbench.terminal.command",
+    "workbench.terminal.recording",
     "workbench.terminal.opened",
     "workbench.usage.recorded",
     "workbench.worker.returned",
@@ -1338,6 +1366,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   // Frozen by value: absent may become present once, when the operator attests; a present policy never changes.
   const containment = await loadContainmentHost({ home, ...(environmentPath ? { environmentPath } : {}), ...(options.containmentConfig ? { injected: options.containmentConfig } : {}) });
   const containmentProblem = await containment.problem();
+  const assuranceTools = options.assuranceTools ?? toolbox({ dir: process.env.COGNATE_ASSURANCE_TOOLS ?? join(home, "assurance", "tools") });
   if (containmentProblem) console.warn(`[cognate-workbench] containment: ${containmentProblem}`);
   await mkdir(home, { recursive: true });
   const store = await storeConfigForHome(home, "harness");
@@ -1430,6 +1459,13 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   // J-TERMINAL / J-BROWSER / J-PREVIEW: the desktop collaboration surfaces (terminal PTYs,
   // the shared browser, dev-server previews); see SURFACES_CAPABILITY_ANCHORS in domain/index.ts.
   const surfaceRefs = bindSurfaceCapabilities(domain);
+  // Shared by the agents, the outside agents and the terminal: one set of rules, asked in one place.
+  const assurance = assuranceComponent({
+    getService: () => getService(), systemCaller: SYSTEM_CALLER, tools: assuranceTools, scratch: assuranceScratch(home), semanticRefs: bindAssuranceCapabilities(domain),
+    // Only a boundary known to be in force counts. Another computer's is not known here, and is not guessed.
+    sandboxed: async (sessionId) => !!governedHarness && (await getService().readProjection(SYSTEM_CALLER, { name: "session-harness-bindings" })).rows.some((r) => (r.key === sessionId || r.key.endsWith(`/${sessionId}`)) && (r.value as { readonly posture?: string } | null)?.posture === GOVERNED_POSTURE),
+    contained: async (worldId) => { const kind = executionWorlds.get(worldId)?.kind; return kind === "local" ? false : kind === "linux-bubblewrap" ? await containment.ready() : undefined; },
+  });
   const harnessDetector = new HarnessDetector({ modelLists: join(home, "cli-models.json"), ...options.harnessHost, execute: !externalAuthority });
   // Governed agent CLIs: sandboxed, on a private copy. Needs the operator's bubblewrap pin, as it was when the server started.
   const governedPin = externalAuthority ? containment.current() : undefined;
@@ -1526,6 +1562,24 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     ports: { local: localTerminalPort(), wsl: wslTerminalPort(), ssh: sshTerminalPort() },
   });
   // J-BROWSER-session: managed shared browser sessions behind the agent-browser provider.
+  const live = new LiveConnections();
+  /** Access was taken back. What it had opened ends. When nobody is left behind it, so does the work it had started. */
+  const withdrawn = async (_session: unknown, nobody: Caller | undefined) => {
+    const connections = await live.recheck();
+    if (!nobody) return { connections, runs: 0, work: 0, schedules: 0, terminals: 0 };
+    const service = getService(), open = (await service.listRuns({ actor: SYSTEM_CALLER.actor, tenant: nobody.tenant }, {})).filter((r) => r.startedBy === nobody.actor.id && !["completed", "failed", "cancelled"].includes(r.status));
+    const stopped = await Promise.allSettled(open.map((r) => service.cancelRun({ actor: SYSTEM_CALLER.actor, tenant: nobody.tenant }, { runId: r.runId, reason: WITHDRAWN, idempotencyKey: `withdrawn:${r.runId}` })));
+    // Only the operator gives work to experts and sets schedules, so only their going ends it. Schedules first: a pass that is
+    // under way then finishes, and what it still started is stopped with the rest.
+    const theirs = nobody.tenant === LOCAL_OPERATOR.tenant && nobody.actor.id === LOCAL_OPERATOR.actor.id;
+    const paused = theirs ? await schedules.pauseAll(nobody) : 0, given = theirs ? await experts.stopAll(nobody) : 0;
+    const terminals = await terminalService.endAll({ tenant: nobody.tenant, actorId: nobody.actor.id });
+    // Looked at again, and not taken from the answers above. As long as something is left, nothing new starts, and it is tried again
+    // before access is given and at the next start.
+    const left = (await service.listRuns({ actor: SYSTEM_CALLER.actor, tenant: nobody.tenant }, {})).some((r) => r.startedBy === nobody.actor.id && !["completed", "failed", "cancelled"].includes(r.status)) || (theirs && await experts.unfinished(nobody.tenant));
+    if (!left) await withdrawalDone(service, SYSTEM_CALLER, nobody);
+    return { connections, runs: stopped.filter((x) => x.status === "fulfilled").length, work: given, schedules: paused, terminals };
+  };
   const browserService = new BrowserService({ provider: agentBrowserProvider() });
   // J-PREVIEW-register: governed dev-server previews, reachable across worlds (SSH by forward).
   const previewService = new PreviewService({
@@ -1539,7 +1593,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       });
       for (let attempt = 0; attempt < 400; attempt++) {
         const run = await getService().getRun(SYSTEM_CALLER, { runId });
-        if (run.status === "completed") return;
+        if (run.status === "completed") return readable(getService(), SYSTEM_CALLER, runId);
         if (run.status === "failed" || run.status === "cancelled") throw new Error(`preview: recording the stop failed (${run.status})`);
         await new Promise(resolve => setTimeout(resolve, 15));
       }
@@ -1694,7 +1748,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     ...(seaAssignmentAdmission ? { seaAssignmentAdmission } : {}),
     // P02: with an external authority, every capability invoke and consequential action is decided by
     // SEA-Forge; escalations wait for the operator's resolution there.
-    ...(externalAuthority ? { governance: { ...externalAuthority.governance, authority: externalAuthority.client } } : {}),
+    ...(externalAuthority ? { governance: { ...externalAuthority.governance, authority: oneQuestionPerEffect(externalAuthority.client) } } : {}),
     // Preserve the serial compatibility path. Opt-in capacity uses only native SDK admission;
     // frozen intrinsic-return work may overlap, while every workspace-capable run shares a key.
     // An interrupted external effect is never silently repeated: a recovering owner records
@@ -1734,6 +1788,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
         service: terminalService,
         home,
         connectionFor: terminalConnectionFor,
+        judge: (step, caller) => assurance.judge(step, caller),
         semanticRefs: surfaceRefs,
       }),
       browserComponent({
@@ -1782,7 +1837,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       cognitiveComponent({ getService, systemCaller: SYSTEM_CALLER, registry: executionWorlds, extraMediators: options.extraMediators ?? [], semanticRefs: cognitiveRefs, ...(options.experimentAttemptExecutor ? { experimentAttempt: options.experimentAttemptExecutor } : {}), experimentSeaForge: options.experimentSeaForge ?? externalAuthority?.client, ...(casePreviewOptions ? { authorityPreview: casePreviewOptions } : {}), ...(options.experimentAttemptTimeoutMs !== undefined ? { experimentAttemptTimeoutMs: options.experimentAttemptTimeoutMs } : {}) }),
       caseEscalateComponentRef,
       secretPutComponent(secrets, bindings.secretPut.semanticRef),
-      identityAdminComponent({ getService, systemCaller: SYSTEM_CALLER, operatorTenant: LOCAL_OPERATOR.tenant, operatorActorId: LOCAL_OPERATOR.actor.id, semanticRefs: t8.identity }),
+      identityAdminComponent({ withdrawn, getService, systemCaller: SYSTEM_CALLER, operatorTenant: LOCAL_OPERATOR.tenant, operatorActorId: LOCAL_OPERATOR.actor.id, semanticRefs: t8.identity }),
       connectHorizonComponent({ getService, systemCaller: SYSTEM_CALLER, operatorTenant: LOCAL_OPERATOR.tenant, operatorActorId: LOCAL_OPERATOR.actor.id, secretsDir: join(dirname(home), "secrets"), semanticRef: t8.identity.connectHorizon }),
       sessionHistoryComponent(getService, bindings.sessionHistory.semanticRef),
       sessionCreateComponent({ getService, systemCaller: SYSTEM_CALLER, getKnownWorkspaceIds: () => knownWorkspaceIds, semanticRef: redRefs["session.create"] }),
@@ -1832,6 +1887,8 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       }),
       workbenchComponent({ getService, systemCaller: SYSTEM_CALLER, semanticRefs: workbenchRefs, getKnownWorkspaceIds: () => knownWorkspaceIds }),
       sessionArchiveComponent({ getService, systemCaller: SYSTEM_CALLER, semanticRef: t11["session.setArchived"], onArchived: (sessionId, archived) => (archived ? previewService.stopForOwner({ sessionId }) : Promise.resolve([])) }),
+      trajectoryComponent({ gauntlet: gauntletSource(options.gauntletBinaryPath ? { binary: options.gauntletBinaryPath } : {}), getService, systemCaller: SYSTEM_CALLER, semanticRefs: bindTrajectoryCapabilities(domain) }),
+      assurance,
       sessionRenameComponent({ getService, systemCaller: SYSTEM_CALLER, semanticRef: t11["session.rename"] }),
       sessionPinComponent({ getService, systemCaller: SYSTEM_CALLER, semanticRef: pinRefs["session.setPinned"] }),
       sessionCaseAssignmentComponent({ caseStepGate, expertAssignmentIds: async (tenant: string) => Object.keys((await (await expertsBoot).state(tenant)).assignments), getService, systemCaller: SYSTEM_CALLER, handoffSource: options.handoffSource, seaAssignmentAdmission: seaAssignmentAdmissionRaw, candidatesRef: caseAssignmentRefs["session.caseAssignment.candidates"], handoffRef: caseAssignmentRefs["session.caseAssignment.handoff"], admitRef: caseAssignmentRefs["session.caseAssignment.admit"] }),
@@ -1997,6 +2054,10 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   // entry — a restart therefore invalidates the previous browser token, and the operator can
   // revoke it live. The cleartext token exists in memory and the generated entry only.
   const operatorIdentity = await ensureIdentity(governedService, SYSTEM_CALLER, { tenant: LOCAL_OPERATOR.tenant, actorId: LOCAL_OPERATOR.actor.id, label: "operator browser session" });
+  // The process may have ended between taking access back and stopping what depended on it. That is made good below, before
+  // anything goes on: the access this start gives is new, and does not bring back what the old one had begun. It is looked at
+  // before old sessions leave the ledger, because after a long stop the one that was taken back is among them.
+  const unfinishedWithdrawal = await accessWithdrawn(governedService, SYSTEM_CALLER, LOCAL_OPERATOR);
   await ageExpiredSessions(governedService, SYSTEM_CALLER);
   await supersedeBootSessions(governedService, SYSTEM_CALLER, operatorIdentity.id);
   const operatorSession = await issueSession(governedService, SYSTEM_CALLER, { identityId: operatorIdentity.id, ttlMs: OPERATOR_SESSION_TTL_MS, cause: BOOT_SESSION_CAUSE });
@@ -2176,7 +2237,9 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   // Restore the legacy model route before feature initialization: recovered ordinary coding
   // runs must not spend their provider-retry budget waiting for unrelated seed work.
   await experts.seed(LOCAL_OPERATOR.tenant);
+  experts.standing = async (tenant) => !(await accessWithdrawn(getService(), SYSTEM_CALLER, { ...LOCAL_OPERATOR, tenant }));
   schedules=new SchedulesService(experts);
+  if (unfinishedWithdrawal) await withdrawn(undefined, LOCAL_OPERATOR);
   scheduleEvaluator=new ScheduleEvaluator(schedules,experts);
   await scheduleEvaluator.reconcile(LOCAL_OPERATOR.tenant);
   const expertBridge = new ExpertCompletionBridge(experts,LOCAL_OPERATOR.tenant);
@@ -2293,21 +2356,24 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   }
   // WP-23 (#120): the Connect assigned-start handler resolves + verifies through the same SEA
   // admission provider the runtime re-verifies with; absent, remote assigned starts are denied.
+  /** Whether whoever sent these headers is let in, at this moment. */
+  const stillIn = (headers: Headers) => async () => (await authenticate(headers)) !== undefined;
   registerRuntimeService(connectRouter, governedService, { authenticate, maxJsonDepth: 32, ...(seaAssignmentAdmission ? { assignmentAdmission: seaAssignmentAdmission } : {}) });
   // J-TERMINAL-session: the terminal stream endpoint. First-message auth (the browser cannot set
   // headers on a websocket and the token never travels in a URL), then the service binds the
   // socket to one session whose owner must match the token's identity.
   const terminalWs = terminalWsController({
-    service: terminalService,
+    service: terminalService, live,
     authenticate: async (token) => await authenticate(new Headers({ authorization: `Bearer ${token}` })),
   });
   const browserWs = browserWsController({
-    service: browserService,
+    service: browserService, live,
     authenticate: async (token) => await authenticate(new Headers({ authorization: `Bearer ${token}` })),
   });
   const connectHandlersByPath = new Map<string, (req: Request) => Promise<Response>>();
   for (const uHandler of connectRouter.handlers) {
-    connectHandlersByPath.set(uHandler.requestPath, (request) => withRequestTraceparent(request.headers.get("traceparent"), () => createFetchHandler(uHandler, { httpVersion: "1.1" })(request)).then(response => {
+    connectHandlersByPath.set(uHandler.requestPath, (request) => withRequestTraceparent(request.headers.get("traceparent"), () => createFetchHandler(uHandler, { httpVersion: "1.1" })(request)).then(answer => {
+      const response = live.guard(answer, stillIn(request.headers));
       // T8: the Connect API's own responses carry the hardening headers too — the review found
       // they were only on the hand-served routes. The body (including server streams) passes
       // through untouched; only headers are added.
@@ -2349,10 +2415,10 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   // component's layout-only sheet (the server concatenates; components never import CSS).
   const WORKBENCH_CSS = ["base", "contract", "tasks", "review", "skills", "workflow", "automation", "cockpit", "sessionContext"];
   const cssParts: string[] = [];
-  for (const file of [appCssPath, xtermCssPath, ...WORKBENCH_CSS.map((n) => resourcePath("src", "ui", "workbench", `${n}.css`)), resourcePath("src", "ui", "experts", "experts.css"), resourcePath("src", "ui", "inspector", "inspector.css"), resourcePath("src", "ui", "composer", "composer.css"), resourcePath("src", "ui", "changes", "changes.css")]) {
+  for (const file of [appCssPath, xtermCssPath, ...WORKBENCH_CSS.map((n) => resourcePath("src", "ui", "workbench", `${n}.css`)), resourcePath("src", "ui", "experts", "experts.css"), resourcePath("src", "ui", "experts", "arrangement.css"), resourcePath("src", "ui", "observatory", "observatory.css"), resourcePath("src", "ui", "assurance", "assurance.css"), resourcePath("src", "ui", "inspector", "inspector.css"), resourcePath("src", "ui", "composer", "composer.css"), resourcePath("src", "ui", "changes", "changes.css")]) {
     if (existsSync(file)) cssParts.push(await Bun.file(file).text());
   }
-  const appCss = FONT_CSS + cobaltCss + compositionCss + explorerCss + cssParts.join("\n");
+  const appCss = FONT_CSS + cobaltCss + compositionCss + explorerCss + trajectoryCss + cssParts.join("\n");
   // #141 S6: the MobileRemote phone listener and its `/remote/*` desktop control routes are
   // retired. Phone access arrives only as ordinary Workbench browser sessions through
   // Horizon's authenticated `/workbench` proxy (operator-role); there is no WB-side phone
@@ -2631,6 +2697,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       eventsController.abort();
       await scheduleEvaluator.stop();
       await expertBridge.stop();
+      live.stop();
       observations?.stop();
       server.stop(true);
       await runtime.close();

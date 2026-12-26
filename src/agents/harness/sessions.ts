@@ -35,7 +35,7 @@ export type AdvanceInput =
       readonly governed?: { readonly sessionId: string; readonly workspaceId: string };
     }
   | { readonly runId: string; readonly op: "respond"; readonly responses: readonly { readonly requestId: string; readonly approved: boolean }[] }
-  | { readonly runId: string; readonly op: "continue" };
+  | { readonly runId: string; readonly op: "continue" | "stop" };
 
 export type AdvanceStop = "yield" | "permission" | "completed" | "failed" | "cancelled";
 
@@ -187,6 +187,10 @@ export class HarnessSessionHost {
         return { events: [], stop: "failed", error: { code: "SESSION_LOST", message: "The agent stopped when Workbench restarted, or its process ended. Its last step may be unfinished. Earlier changes are still in your files." } };
       }
       live = found;
+      if (input.op === "stop") {
+        await this.discard(live);
+        return { events: [], stop: "cancelled" };
+      }
       live.ask = ask;
       // A CLI that is already running is stopped, not left to carry on.
       if (ask && !(await ask())) {

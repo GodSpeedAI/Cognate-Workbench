@@ -441,6 +441,33 @@ export function expertCapabilityBindings(domain: Domain): readonly CapabilityBin
   }));
 }
 
+/** Reading, correcting and reusing a trajectory (J-TRAJECTORY-OBSERVE, J-TRAJECTORY-REUSE, J-TRAJECTORY-EXPORT). */
+export const TRAJECTORY_CAPABILITY_ANCHORS: Readonly<Record<string, string>> = {
+  "trajectory.list": "Trajectory", "trajectory.read": "Trajectory", "trajectory.step": "Trajectory", "trajectory.chains": "WorkChain",
+  "trajectory.correct": "TrajectoryCorrection", "trajectory.candidates": "CapabilityCandidate", "trajectory.keep": "CapabilityCandidate",
+  "trajectory.export": "TrajectoryExport",
+};
+export function bindTrajectoryCapabilities(domain: Domain): Readonly<Record<string, CapabilityContract["semanticRef"]>> {
+  const bindings = Object.entries(TRAJECTORY_CAPABILITY_ANCHORS).map(([id, entity]) => ({ semanticId: domain.semanticId(entity), capability: { id, version: "1.0.0" } }));
+  const contracts = bindCapabilities(domain.projection, bindings);
+  if (contracts.length !== bindings.length) throw new Error(`domain: expected ${bindings.length} trajectory contracts, got ${contracts.length}`);
+  return Object.fromEntries(contracts.map((contract) => [contract.id, contract.semanticRef]));
+}
+
+/** Which rules are in force, what they said and what was checked (J-ASSURANCE-GOVERN, J-ASSURANCE-VERIFY, J-ASSURANCE-CHANGE). */
+export const ASSURANCE_CAPABILITY_ANCHORS: Readonly<Record<string, string>> = {
+  "assurance.overview": "GovernancePack", "assurance.pack": "GovernancePack", "assurance.export": "GovernancePack", "assurance.test": "GovernancePack",
+  "assurance.propose": "GovernanceChange", "assurance.change": "GovernanceChange", "assurance.decide": "GovernanceChange", "assurance.impact": "GovernanceChange",
+  "assurance.gate": "AssuranceDecision", "assurance.try": "AssuranceDecision", "assurance.replay": "AssuranceDecision", "assurance.attest": "AssuranceDecision",
+  "assurance.targets": "VerificationCheck", "assurance.check": "VerificationCheck", "assurance.model": "VerificationCheck", "assurance.verify": "VerificationCheck", "assurance.budget": "VerificationCheck", "assurance.tool": "VerificationCheck",
+};
+export function bindAssuranceCapabilities(domain: Domain): Readonly<Record<string, CapabilityContract["semanticRef"]>> {
+  const bindings = Object.entries(ASSURANCE_CAPABILITY_ANCHORS).map(([id, entity]) => ({ semanticId: domain.semanticId(entity), capability: { id, version: "1.0.0" } }));
+  const contracts = bindCapabilities(domain.projection, bindings);
+  if (contracts.length !== bindings.length) throw new Error(`domain: expected ${bindings.length} assurance contracts, got ${contracts.length}`);
+  return Object.fromEntries(contracts.map((contract) => [contract.id, contract.semanticRef]));
+}
+
 export function bindExpertCapabilities(domain: Domain): Readonly<Record<string, CapabilityContract["semanticRef"]>> {
   const bindings = expertCapabilityBindings(domain);
   const contracts = bindCapabilities(domain.projection, bindings);
@@ -669,6 +696,8 @@ export function bindHarnessCapabilities(domain: Domain): Readonly<Record<string,
 export const SURFACES_CAPABILITY_ANCHORS: Readonly<Record<string, string>> = {
   "terminal.open": "TerminalSession",
   "terminal.close": "TerminalSession",
+  "terminal.note": "TerminalSession",
+  "terminal.state": "TerminalSession",
   "browser.open": "BrowserSession",
   "browser.close": "BrowserSession",
   "browser.navigate": "BrowserSession",

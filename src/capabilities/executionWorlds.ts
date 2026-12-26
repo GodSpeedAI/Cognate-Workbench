@@ -10,6 +10,7 @@
 // provider refuses any other key. Secrets (passwords, key passphrases) live only in the 0600 secret
 // store; events, projections and metadata carry safe facts. Providers are rebuilt from the durable
 // records at boot, connecting lazily on first use; nothing ever falls back to local execution.
+import { readable } from "../workbench/readable.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -185,7 +186,7 @@ export function executionWorldsManageComponent(options: ExecutionWorldsOptions):
     const { runId } = await service.startRun(options.systemCaller, { agent: AGENT_CONFIG, input: input as unknown as Json, idempotencyKey: randomUUID() });
     for (let i = 0; i < 400; i++) {
       const run = await service.getRun(options.systemCaller, { runId });
-      if (run.status === "completed") return;
+      if (run.status === "completed") return readable(service, options.systemCaller, runId, ["execution-worlds"]);
       if (run.status === "failed" || run.status === "cancelled") throw new Error(`execution.world: recording failed (${run.status})`);
       await new Promise((r) => setTimeout(r, 15));
     }

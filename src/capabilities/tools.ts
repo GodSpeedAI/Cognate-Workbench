@@ -229,6 +229,13 @@ export function toolCapabilitiesComponent(semanticRef?: SemanticRef): Component 
       fiber.provide(contract("read"), async (rawInput, ctx): Promise<ToolReadResult> => {
         const input = rawInput as ToolReadInput;
         const path = await resolvePath(input, ctx);
+        const { stat } = await delegate<{ worldId: string; path: string }, { stat: { kind: string } | null }>(dep.stat!, { worldId: world(input), path }, ctx);
+        // Agents often open the folder first. What is in it is the useful answer.
+        if (stat?.kind === "directory") {
+          const { entries } = await delegate<{ worldId: string; path: string }, { entries: readonly { name: string; kind: string }[] }>(dep.list!, { worldId: world(input), path }, ctx);
+          const names = entries.map((e) => (e.kind === "directory" ? `${e.name}/` : e.name)).sort();
+          return { file_path: input.file_path, ...sliceLines(names.length ? `This is a folder. It holds:\n${names.join("\n")}` : "This is an empty folder.", input.offset, input.limit) };
+        }
         const out = await readWhole(world(input), path, ctx);
         if ("large" in out) return { file_path: input.file_path, content: `[not read: ${out.large}]`, truncated: true };
         return { file_path: input.file_path, ...sliceLines(out.content, input.offset, input.limit) };

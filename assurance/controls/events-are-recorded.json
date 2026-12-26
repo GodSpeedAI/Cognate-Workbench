@@ -1,0 +1,20 @@
+{
+  "id": "events-are-recorded",
+  "title": "What happened can be read back",
+  "words": "Every request, tool call, decision and result is kept in the durable log and can be opened as a trajectory or exported for an audit.",
+  "evidence": [
+    {
+      "kind": "trajectory",
+      "days": 30,
+      "words": "Recent work can be opened as a trajectory"
+    },
+    {
+      "kind": "export",
+      "days": 365,
+      "words": "A trajectory was exported for an audit"
+    }
+  ],
+  "limits": [
+    "The log is kept on this computer. How long it is kept is for its owner to decide."
+  ]
+}

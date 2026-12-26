@@ -3,7 +3,7 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
 import type { ModelResponse } from "@godspeedai/cognate-capabilities";
-import { invoke, route, waitForAssignment, waitForState, withExpertApp, type FakeResponder } from "./expert-helpers.ts";
+import { openCapacity, invoke, route, waitForAssignment, waitForState, withExpertApp, type FakeResponder } from "./expert-helpers.ts";
 import { shotsDir } from "./support/shots.ts";
 
 const SHOTS = shotsDir("screenshots/concurrency");
@@ -43,6 +43,7 @@ async function openExpertChat(page: import("playwright-core").Page, name: "Build
   const capacityHeading = page.getByRole("heading", { name: "Native execution capacity", exact: true });
   if (!(await capacityHeading.isVisible().catch(() => false))) {
     await page.getByRole("button", { name: "Experts and Teams", exact: true }).click();
+    await openCapacity(page);
     await capacityHeading.waitFor();
   }
   await page.getByRole("list", { name: "Experts", exact: true }).getByRole("button", { name: new RegExp(`^${name}`) }).click();
@@ -83,6 +84,7 @@ test("J-EXPERT-MODEL-PARALLEL: browser-visible capacity matches two real model-o
       desktop.on("console", (message) => { if (message.type() === "error") errors.push(message.text()); });
       await desktop.goto(app.app.url, { waitUntil: "domcontentloaded" });
       await desktop.getByRole("button", { name: "Experts and Teams", exact: true }).click();
+      await openCapacity(desktop);
       await desktop.getByText("Configured capacity: 2 concurrent runs", { exact: true }).waitFor();
       await desktop.getByText(/Model-only solo Experts and Team Specialists may overlap/).waitFor();
       await desktop.getByText(/Tool-bearing work is admitted per canonical workspace/).waitFor();
@@ -126,6 +128,7 @@ test("J-EXPERT-MODEL-PARALLEL: browser-visible capacity matches two real model-o
       mobile.on("console", (message) => { if (message.type() === "error") errors.push(message.text()); });
       await mobile.goto(app.app.url, { waitUntil: "domcontentloaded" });
       await mobile.getByRole("button", { name: "Experts and Teams", exact: true }).click();
+      await openCapacity(mobile);
       const status = mobile.getByRole("heading", { name: "Native execution capacity", exact: true });
       await status.waitFor();
       await mobile.getByText("Configured capacity: 2 concurrent runs", { exact: true }).waitFor();

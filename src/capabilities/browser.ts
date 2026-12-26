@@ -4,6 +4,7 @@
 // service and the same control-ownership rule (a read never conflicts; a write requires
 // control). Untrusted page content flows back as data — an accessibility snapshot or an
 // evaluation result is never treated as instructions.
+import { readable } from "../workbench/readable.ts";
 import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
@@ -52,7 +53,7 @@ export function browserComponent(options: BrowserCapabilityOptions): Component {
     });
     for (let attempt = 0; attempt < 400; attempt++) {
       const run = await service().getRun(options.systemCaller, { runId });
-      if (run.status === "completed") return;
+      if (run.status === "completed") return readable(service(), options.systemCaller, runId);
       if (run.status === "failed" || run.status === "cancelled") throw new Error(`browser: recording failed (${run.status})`);
       await new Promise(resolve => setTimeout(resolve, 15));
     }

@@ -59,7 +59,12 @@ export interface DurableSession {
   readonly captureFor?: string;
 }
 
-export interface IdentityState { schema: 1; identities: Record<string, DurableIdentity>; sessions: Record<string, DurableSession> }
+export interface IdentityState {
+  schema: 1; identities: Record<string, DurableIdentity>; sessions: Record<string, DurableSession>;
+  /** Identities whose last good session was taken back, since when, for as long as something it had begun may still go on. Set in
+   *  the same write that takes the session back, and removed only once everything has stopped. */
+  withdrawing?: Record<string, string>;
+}
 
 export class IdentityError extends Error {
   override readonly name = "IdentityError";
@@ -121,6 +126,7 @@ async function writeIdentityState(service: RuntimeService, caller: Caller, state
   try {
     await service.updateSharedState(caller, { threadId: IDENTITY_THREAD, update: { snapshot: json(state) }, expectedVersion: version, idempotencyKey });
     identityWriteEpoch += 1; // any write in this process invalidates cached session resolutions
+    for (const heard of [...writeListeners]) heard();
     return true;
   } catch (error) {
     if (error instanceof ServiceError && ["failed_precondition", "unavailable"].includes(error.code)) return false;
@@ -131,7 +137,45 @@ async function writeIdentityState(service: RuntimeService, caller: Caller, state
 /** Process-local epoch of identity-ledger writes (bumped by every committed write above). Session
  *  resolution caches are validated against it, so a revocation issued by THIS process removes a
  *  cached resolution immediately — the revocation teeth hold exactly where they are tested. */
+const SUPERSEDED = "superseded by a later boot";
 let identityWriteEpoch = 0;
+const writeListeners = new Set<() => void>();
+/** Told right after every write to the identity ledger in this process. Returns how to stop. */
+export const onIdentityWrite = (heard: () => void): (() => void) => { writeListeners.add(heard); return () => { writeListeners.delete(heard); }; };
+
+/** Whether a person's access was taken back and nobody has given them a new one since. That a session ran out, or was
+ *  replaced at a restart, is not that. */
+export async function accessWithdrawn(service: RuntimeService, caller: Caller, person: Caller, now = Date.now()): Promise<boolean> {
+  const { state } = await readIdentityState(service, caller), identity = Object.values(state.identities).find((i) => i.tenant === person.tenant && i.actorId === person.actor.id);
+  const theirs = Object.values(state.sessions).filter((s) => s.identityId === identity?.id && s.captureFor === undefined);
+  if (identity && state.withdrawing?.[identity.id]) return true; // new access does not count before the old one has quite ended
+  if (theirs.some((s) => s.status === "active" && Date.parse(s.expiresAt) > now)) return false;
+  const back = theirs.filter((s) => s.revokedAt && s.cause !== SUPERSEDED).map((s) => s.revokedAt!).sort().at(-1);
+  return back !== undefined && !theirs.some((s) => s.createdAt > back);
+}
+
+/** Who a session was for, when no other session of theirs is left: then nobody stands behind what they started any more. */
+export async function leftWithoutSession(service: RuntimeService, caller: Caller, session: DurableSession): Promise<Caller | undefined> {
+  const { state } = await readIdentityState(service, caller), identity = state.identities[session.identityId];
+  if (!identity || Object.values(state.sessions).some((s) => s.identityId === identity.id && s.captureFor === undefined && s.status === "active" && Date.parse(s.expiresAt) > Date.now())) return undefined;
+  return { tenant: identity.tenant, actor: { id: identity.actorId, kind: durableIdentityKind(identity) } };
+}
+
+/** Whether something that a withdrawn access had begun may still go on. */
+export async function withdrawalPending(service: RuntimeService, caller: Caller, person: Pick<Caller, "tenant"> & { readonly actor: { readonly id: string } }): Promise<boolean> {
+  const { state } = await readIdentityState(service, caller);
+  return Object.values(state.identities).some((i) => i.tenant === person.tenant && i.actorId === person.actor.id && state.withdrawing?.[i.id] !== undefined);
+}
+/** Everything it had begun has stopped. */
+export async function withdrawalDone(service: RuntimeService, caller: Caller, person: Caller): Promise<void> {
+  for (let attempt = 0; attempt < 30; attempt++) {
+    const { state, version } = await readIdentityState(service, caller), identity = Object.values(state.identities).find((i) => i.tenant === person.tenant && i.actorId === person.actor.id);
+    if (!identity || !state.withdrawing?.[identity.id]) return;
+    const { [identity.id]: _over, ...others } = state.withdrawing; state.withdrawing = others;
+    if (await writeIdentityState(service, caller, state, version, `identity-withdrawn:${identity.id}:${version}`)) return;
+  }
+  throw new Error("Identity ledger is busy; the withdrawal stays open and is finished at the next start");
+}
 
 /** Provision (or return the existing) durable identity for one tenant+actor. Idempotent. The
  *  requested kind must match the existing identity's effective kind: an identity id derives from
@@ -196,6 +240,7 @@ export async function revokeSession(service: RuntimeService, caller: Caller, sid
     if (session.status === "revoked") return session;
     const revoked: DurableSession = { ...session, status: "revoked", revokedAt: new Date().toISOString(), cause };
     state.sessions[sid] = revoked;
+    if (session.captureFor === undefined && !Object.values(state.sessions).some((s) => s.identityId === session.identityId && s.captureFor === undefined && s.status === "active" && Date.parse(s.expiresAt) > Date.now())) state.withdrawing = { ...state.withdrawing, [session.identityId]: revoked.revokedAt! };
     if (await writeIdentityState(service, caller, state, version, `identity-revoke:${sid}:${version}`)) return revoked;
   }
   throw new Error("Identity ledger is busy; retry revocation");
@@ -296,7 +341,7 @@ export async function supersedeBootSessions(service: RuntimeService, caller: Cal
     const { state, version } = await readIdentityState(service, caller);
     const stale = Object.values(state.sessions).filter(s => s.status === "active" && s.identityId === identityId && s.cause === BOOT_SESSION_CAUSE);
     if (stale.length === 0) return 0;
-    for (const session of stale) state.sessions[session.sid] = { ...session, status: "revoked" as SessionStatus, revokedAt: new Date().toISOString(), cause: "superseded by a later boot" };
+    for (const session of stale) state.sessions[session.sid] = { ...session, status: "revoked" as SessionStatus, revokedAt: new Date().toISOString(), cause: SUPERSEDED };
     if (await writeIdentityState(service, caller, state, version, `identity-supersede:${stale.map(s => s.sid).sort().join(",")}:${version}`)) return stale.length;
   }
   throw new Error("Identity ledger is busy; retry boot supersession");

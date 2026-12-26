@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { ServiceError, type Caller } from "@godspeedai/cognate-runtime-api";
 import type { Component, HandlerContext, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import { assertTeamInvariant, fingerprint, json, text } from "../experts/state.ts";
@@ -194,6 +194,25 @@ export class SchedulesService {
         await this.updateOccurrence(caller, occurrence.id, "cancelled", assignment?.runId ?? occurrence.runId, null);
       }
     }
+  }
+
+  /** Pauses what a person has set to run by itself, and drops what was due and had not begun. They can turn it on again. Whatever a
+   *  pass in progress still starts has been started once this returns, so stop work after it. */
+  async pauseAll(person: Caller): Promise<number> {
+    return this.runSerialized(async () => {
+      const caller = this.experts.caller(person.tenant), mine = (state: ScheduleState) => Object.values(state.schedules).filter((s) => s.creatorId === person.actor.id && (s.lifecycle === "active" || s.lifecycle === "paused"));
+      // One that was paused already can still have something due that had not begun.
+      const due = (state: ScheduleState, id: string) => Object.values(state.occurrences).filter((o) => o.scheduleId === id && (o.status === "reserved" || (o.status === "failed" && o.failureKind === "dispatch")));
+      const before = (await this.read(caller)).state; if (!mine(before).some((s) => s.lifecycle === "active" || due(before, s.id).length)) return 0;
+      return this.mutate(caller, "schedule:withdrawn:" + randomUUID(), { person: person.actor.id }, (state) => {
+        const at = new Date(this.now()).toISOString(); let paused = 0;
+        for (const schedule of mine(state)) {
+          if (schedule.lifecycle === "active") { schedule.lifecycle = "paused"; schedule.updatedAt = at; paused++; }
+          for (const o of due(state, schedule.id)) { o.status = "cancelled"; o.updatedAt = at; }
+        }
+        return paused;
+      });
+    });
   }
 
   async command(capability: string, raw: unknown, caller: Caller): Promise<unknown> {

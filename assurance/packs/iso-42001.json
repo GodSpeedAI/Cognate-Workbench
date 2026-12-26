@@ -1,0 +1,592 @@
+{
+  "schema": "godspeed.governance-pack/v1",
+  "id": "iso-42001",
+  "owner": "GodSpeed AI",
+  "licence": "Apache-2.0",
+  "unknown": "ask",
+  "example": [
+    {
+      "resource": "Objective",
+      "from": "Person",
+      "to": "Lead",
+      "quantity": 1
+    },
+    {
+      "resource": "Objective",
+      "from": "Lead",
+      "to": "Builder",
+      "quantity": 2
+    },
+    {
+      "resource": "Result",
+      "from": "Builder",
+      "to": "Checker",
+      "quantity": 2
+    },
+    {
+      "resource": "Check",
+      "from": "Checker",
+      "to": "Builder",
+      "quantity": 2
+    },
+    {
+      "resource": "Result",
+      "from": "Checker",
+      "to": "Lead",
+      "quantity": 1
+    },
+    {
+      "resource": "Result",
+      "from": "Lead",
+      "to": "Person",
+      "quantity": 1
+    }
+  ],
+  "counter": [
+    {
+      "resource": "Objective",
+      "from": "Person",
+      "to": "Lead",
+      "quantity": 1
+    },
+    {
+      "resource": "Objective",
+      "from": "Lead",
+      "to": "Builder",
+      "quantity": 5
+    },
+    {
+      "resource": "Result",
+      "from": "Builder",
+      "to": "Lead",
+      "quantity": 5
+    },
+    {
+      "resource": "Result",
+      "from": "Lead",
+      "to": "Person",
+      "quantity": 1
+    }
+  ],
+  "targets": [
+    "rego",
+    "lean",
+    "tla",
+    "alloy",
+    "cedar",
+    "rdf",
+    "otel-semconv"
+  ],
+  "version": "1.0.0",
+  "title": "ISO/IEC 42001:2023",
+  "kind": "Management system standard",
+  "summary": "Clauses 4 to 10 and the 38 controls of Annex A, by number, with what is supported here.",
+  "sources": [
+    {
+      "id": "iso-42001",
+      "title": "ISO/IEC 42001:2023, Artificial intelligence, Management system",
+      "publisher": "ISO and IEC",
+      "version": "Edition 1",
+      "date": "2023-12",
+      "url": "https://www.iso.org/standard/42001",
+      "licence": "Copyright ISO/IEC. Not included.",
+      "note": "The standard is sold by ISO and its text is not reproduced. Each line is our own short description under the standard's number. The numbers were compared with public overviews, not with a licensed copy, so check them against yours."
+    }
+  ],
+  "profiles": [
+    {
+      "id": "all",
+      "title": "The whole standard",
+      "words": "Which Annex A controls you need is decided in your own statement of applicability."
+    }
+  ],
+  "use": [
+    "independent-check",
+    "person-decides-consequential",
+    "authority-stays-put",
+    "bounded-delegation",
+    "goal-first",
+    "contained-execution",
+    "bounded-spending",
+    "events-are-recorded"
+  ],
+  "controls": [
+    {
+      "id": "scope-set",
+      "title": "The scope is set",
+      "words": "What does your AI management system cover?",
+      "person": {
+        "ask": "What does your AI management system cover?",
+        "days": 365
+      },
+      "limits": [
+        "Only a person can say this. Their name, words and date are kept, and it has to be said again when it runs out."
+      ]
+    },
+    {
+      "id": "leadership",
+      "title": "Leadership stands behind it",
+      "words": "Who approved the AI policy, and when?",
+      "person": {
+        "ask": "Who approved the AI policy, and when?",
+        "days": 365
+      },
+      "limits": [
+        "Only a person can say this. Their name, words and date are kept, and it has to be said again when it runs out."
+      ]
+    },
+    {
+      "id": "risk-plan",
+      "title": "Risks and goals are planned for",
+      "words": "Where are your AI risks, their treatment and your goals written down?",
+      "person": {
+        "ask": "Where are your AI risks, their treatment and your goals written down?",
+        "days": 365
+      },
+      "limits": [
+        "Only a person can say this. Their name, words and date are kept, and it has to be said again when it runs out."
+      ]
+    },
+    {
+      "id": "skills",
+      "title": "People have the skills",
+      "words": "How do you know that those working with AI are able to?",
+      "person": {
+        "ask": "How do you know that those working with AI are able to?",
+        "days": 365
+      },
+      "limits": [
+        "Only a person can say this. Their name, words and date are kept, and it has to be said again when it runs out."
+      ]
+    },
+    {
+      "id": "impact",
+      "title": "Impacts are assessed",
+      "words": "Who could be affected, how, and where is that assessed?",
+      "person": {
+        "ask": "Who could be affected, how, and where is that assessed?",
+        "days": 180
+      },
+      "limits": [
+        "Only a person can say this. Their name, words and date are kept, and it has to be said again when it runs out."
+      ]
+    },
+    {
+      "id": "people-told",
+      "title": "People are told",
+      "words": "What do users and others learn about the system and its incidents?",
+      "person": {
+        "ask": "What do users and others learn about the system and its incidents?",
+        "days": 365
+      },
+      "limits": [
+        "Only a person can say this. Their name, words and date are kept, and it has to be said again when it runs out."
+      ]
+    },
+    {
+      "id": "others",
+      "title": "Suppliers and customers are covered",
+      "words": "Who answers for what between you, your suppliers and your customers?",
+      "person": {
+        "ask": "Who answers for what between you, your suppliers and your customers?",
+        "days": 365
+      },
+      "limits": [
+        "Only a person can say this. Their name, words and date are kept, and it has to be said again when it runs out."
+      ]
+    }
+  ],
+  "requirements": [
+    {
+      "id": "4",
+      "title": "Know the organization, its setting and what the system covers",
+      "coverage": "human",
+      "controls": [
+        "scope-set"
+      ],
+      "why": "Only the organization can set its scope."
+    },
+    {
+      "id": "5",
+      "title": "Leadership commits, sets the policy and names who is responsible",
+      "coverage": "human",
+      "controls": [
+        "leadership"
+      ],
+      "why": "Leadership has to say this itself."
+    },
+    {
+      "id": "6",
+      "title": "Plan for risks, impacts and goals",
+      "coverage": "human",
+      "controls": [
+        "risk-plan"
+      ],
+      "why": "Risk criteria are the organization's own."
+    },
+    {
+      "id": "7",
+      "title": "People, skills, awareness and documents are in place",
+      "coverage": "human",
+      "controls": [
+        "skills"
+      ],
+      "why": "Skills and awareness are shown outside this software."
+    },
+    {
+      "id": "8",
+      "title": "Carry the plans out and keep them under control",
+      "coverage": "partial",
+      "controls": [
+        "goal-first",
+        "bounded-delegation"
+      ],
+      "why": "Covers how agents' work is run here."
+    },
+    {
+      "id": "9",
+      "title": "Measure, audit internally and review",
+      "coverage": "partial",
+      "controls": [
+        "events-are-recorded",
+        "independent-check"
+      ],
+      "why": "Gives an audit its evidence. The audit is done by people."
+    },
+    {
+      "id": "10",
+      "title": "Improve and correct what went wrong",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "No corrective-action process is offered here."
+    },
+    {
+      "id": "A.2.2",
+      "title": "Have an AI policy",
+      "coverage": "human",
+      "controls": [
+        "leadership"
+      ],
+      "why": "The policy is the organization's."
+    },
+    {
+      "id": "A.2.3",
+      "title": "Line it up with other policies",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Not covered."
+    },
+    {
+      "id": "A.2.4",
+      "title": "Review the policy",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Not covered."
+    },
+    {
+      "id": "A.3.2",
+      "title": "Define roles and responsibilities",
+      "coverage": "partial",
+      "controls": [
+        "authority-stays-put"
+      ],
+      "why": "Covers the roles of agents and who decides about them."
+    },
+    {
+      "id": "A.3.3",
+      "title": "Let people report concerns",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Not covered."
+    },
+    {
+      "id": "A.4.2",
+      "title": "Document the resources used",
+      "coverage": "partial",
+      "controls": [
+        "events-are-recorded"
+      ],
+      "why": "Files, tools and models used by agents are on record."
+    },
+    {
+      "id": "A.4.3",
+      "title": "Data resources",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Not covered."
+    },
+    {
+      "id": "A.4.4",
+      "title": "Tooling resources",
+      "coverage": "partial",
+      "controls": [
+        "events-are-recorded"
+      ],
+      "why": "Every tool call is on record."
+    },
+    {
+      "id": "A.4.5",
+      "title": "Computing resources",
+      "coverage": "partial",
+      "controls": [
+        "bounded-spending"
+      ],
+      "why": "Covers spending limits."
+    },
+    {
+      "id": "A.4.6",
+      "title": "Human resources",
+      "coverage": "human",
+      "controls": [
+        "skills"
+      ],
+      "why": "People's skills are shown elsewhere."
+    },
+    {
+      "id": "A.5.2",
+      "title": "Have a way to assess impacts",
+      "coverage": "human",
+      "controls": [
+        "impact"
+      ],
+      "why": "Needs people who know those affected."
+    },
+    {
+      "id": "A.5.3",
+      "title": "Document impact assessments",
+      "coverage": "human",
+      "controls": [
+        "impact"
+      ],
+      "why": "The assessment itself is written elsewhere."
+    },
+    {
+      "id": "A.5.4",
+      "title": "Assess impacts on people and groups",
+      "coverage": "human",
+      "controls": [
+        "impact"
+      ],
+      "why": "A person's judgment."
+    },
+    {
+      "id": "A.5.5",
+      "title": "Assess impacts on society",
+      "coverage": "human",
+      "controls": [
+        "impact"
+      ],
+      "why": "A person's judgment."
+    },
+    {
+      "id": "A.6.1.2",
+      "title": "Set goals for responsible development",
+      "coverage": "partial",
+      "controls": [
+        "goal-first"
+      ],
+      "why": "Each objective has its criteria."
+    },
+    {
+      "id": "A.6.1.3",
+      "title": "Have processes for responsible design and development",
+      "coverage": "partial",
+      "controls": [
+        "independent-check",
+        "goal-first"
+      ],
+      "why": "A checked way of working is enforced for agents."
+    },
+    {
+      "id": "A.6.2.2",
+      "title": "Specify requirements",
+      "coverage": "partial",
+      "controls": [
+        "goal-first"
+      ],
+      "why": "Criteria are required before work."
+    },
+    {
+      "id": "A.6.2.3",
+      "title": "Document design and development",
+      "coverage": "partial",
+      "controls": [
+        "events-are-recorded"
+      ],
+      "why": "The work itself is recorded."
+    },
+    {
+      "id": "A.6.2.4",
+      "title": "Verify and validate",
+      "coverage": "partial",
+      "controls": [
+        "independent-check"
+      ],
+      "why": "Independent checking is planned and recorded."
+    },
+    {
+      "id": "A.6.2.5",
+      "title": "Deploy under control",
+      "coverage": "partial",
+      "controls": [
+        "person-decides-consequential"
+      ],
+      "why": "Covers commands run by agents."
+    },
+    {
+      "id": "A.6.2.6",
+      "title": "Operate and monitor",
+      "coverage": "partial",
+      "controls": [
+        "events-are-recorded",
+        "contained-execution"
+      ],
+      "why": "Covers agents working here."
+    },
+    {
+      "id": "A.6.2.7",
+      "title": "Keep technical documentation",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Not covered."
+    },
+    {
+      "id": "A.6.2.8",
+      "title": "Record event logs",
+      "coverage": "supported",
+      "controls": [
+        "events-are-recorded"
+      ],
+      "why": "Every step of an agent is in a durable log that can be read back and exported."
+    },
+    {
+      "id": "A.7.2",
+      "title": "Data for development",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "No model is trained here."
+    },
+    {
+      "id": "A.7.3",
+      "title": "Acquire data",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "No model is trained here."
+    },
+    {
+      "id": "A.7.4",
+      "title": "Data quality",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "No model is trained here."
+    },
+    {
+      "id": "A.7.5",
+      "title": "Data provenance",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "No model is trained here."
+    },
+    {
+      "id": "A.7.6",
+      "title": "Prepare data",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "No model is trained here."
+    },
+    {
+      "id": "A.8.2",
+      "title": "Give users documentation and information",
+      "coverage": "human",
+      "controls": [
+        "people-told"
+      ],
+      "why": "What users are told is up to the organization."
+    },
+    {
+      "id": "A.8.3",
+      "title": "Let outsiders report problems",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Not covered."
+    },
+    {
+      "id": "A.8.4",
+      "title": "Tell people about incidents",
+      "coverage": "human",
+      "controls": [
+        "people-told"
+      ],
+      "why": "Failures are on record; telling people is up to you."
+    },
+    {
+      "id": "A.8.5",
+      "title": "Inform interested parties",
+      "coverage": "human",
+      "controls": [
+        "people-told"
+      ],
+      "why": "Up to the organization."
+    },
+    {
+      "id": "A.9.2",
+      "title": "Have processes for responsible use",
+      "coverage": "partial",
+      "controls": [
+        "person-decides-consequential",
+        "authority-stays-put",
+        "contained-execution"
+      ],
+      "why": "Applied when an agent acts."
+    },
+    {
+      "id": "A.9.3",
+      "title": "Set goals for responsible use",
+      "coverage": "human",
+      "controls": [
+        "leadership"
+      ],
+      "why": "The organization's own goals."
+    },
+    {
+      "id": "A.9.4",
+      "title": "Use it as intended",
+      "coverage": "partial",
+      "controls": [
+        "goal-first"
+      ],
+      "why": "Each use states its purpose."
+    },
+    {
+      "id": "A.10.2",
+      "title": "Divide responsibilities with others",
+      "coverage": "human",
+      "controls": [
+        "others"
+      ],
+      "why": "Settled in contracts."
+    },
+    {
+      "id": "A.10.3",
+      "title": "Suppliers",
+      "coverage": "human",
+      "controls": [
+        "others"
+      ],
+      "why": "Model providers are suppliers too."
+    },
+    {
+      "id": "A.10.4",
+      "title": "Customers",
+      "coverage": "human",
+      "controls": [
+        "others"
+      ],
+      "why": "Settled with customers."
+    }
+  ],
+  "limits": [
+    "Certification is given by accredited bodies after an audit. This pack is not that and cannot replace it.",
+    "The wording is ours. Only the licensed standard says what is required."
+  ]
+}

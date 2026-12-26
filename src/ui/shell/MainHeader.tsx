@@ -4,7 +4,7 @@
 import type { ReactNode } from "react";
 import { PanelRightIcon, CollapseIcon } from "../icons.tsx";
 
-export type CenterView = "conversation" | "compose" | "trajectory" | "workbench" | "experts" | "plugins";
+export type CenterView = "conversation" | "compose" | "trajectory" | "workbench" | "experts" | "assurance" | "plugins";
 
 export interface ViewOption {
   readonly id: Exclude<CenterView, "plugins">;
@@ -104,7 +104,7 @@ export function MainHeader({
           className={`icon-btn main-header-inspector${inspectorOpen ? " active" : ""}`}
           aria-label="Toggle inspector"
           aria-pressed={inspectorOpen}
-          aria-controls="inspector"
+          {...(inspectorOpen ? { "aria-controls": "inspector" } : {})}
           aria-keyshortcuts={inspectorChord?.replace("Ctrl", "Control")}
           title={`${inspectorOpen ? "Hide" : "Show"} inspector${inspectorChord ? ` (${inspectorChord})` : ""}`}
           onClick={onToggleInspector}

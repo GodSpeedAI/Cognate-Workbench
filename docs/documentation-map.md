@@ -38,6 +38,7 @@ abstractions, internal operation, state, lifecycle, failure modes, extension poi
 | [projections](subsystems/projections.md) | the sixteen read models and their fold styles | architecture |
 | [workbench domain](subsystems/workbench-domain.md) | the sixteen pure modules | architecture, domain types |
 | [cognitive domain](subsystems/cognitive-domain.md) | world identity, lineage, mediation, Surface | cognitive navigation |
+| [assurance and trajectories](subsystems/assurance.md) | packs, the gate, checkers, reading work back | capabilities |
 | [execution worlds, providers, secrets](subsystems/execution-worlds-providers-secrets.md) | the trust surface | runtime |
 | [observations and RealityTrace](subsystems/observations-realitytrace.md) | the evidence layer | projections |
 | [ui](subsystems/ui.md) | the reader surface, the component contract | projections |

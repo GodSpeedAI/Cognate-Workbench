@@ -1,0 +1,433 @@
+{
+  "schema": "godspeed.governance-pack/v1",
+  "id": "eu-ai-act",
+  "owner": "GodSpeed AI",
+  "licence": "Apache-2.0",
+  "unknown": "ask",
+  "example": [
+    {
+      "resource": "Objective",
+      "from": "Person",
+      "to": "Lead",
+      "quantity": 1
+    },
+    {
+      "resource": "Objective",
+      "from": "Lead",
+      "to": "Builder",
+      "quantity": 2
+    },
+    {
+      "resource": "Result",
+      "from": "Builder",
+      "to": "Checker",
+      "quantity": 2
+    },
+    {
+      "resource": "Check",
+      "from": "Checker",
+      "to": "Builder",
+      "quantity": 2
+    },
+    {
+      "resource": "Result",
+      "from": "Checker",
+      "to": "Lead",
+      "quantity": 1
+    },
+    {
+      "resource": "Result",
+      "from": "Lead",
+      "to": "Person",
+      "quantity": 1
+    }
+  ],
+  "counter": [
+    {
+      "resource": "Objective",
+      "from": "Person",
+      "to": "Lead",
+      "quantity": 1
+    },
+    {
+      "resource": "Objective",
+      "from": "Lead",
+      "to": "Builder",
+      "quantity": 5
+    },
+    {
+      "resource": "Result",
+      "from": "Builder",
+      "to": "Lead",
+      "quantity": 5
+    },
+    {
+      "resource": "Result",
+      "from": "Lead",
+      "to": "Person",
+      "quantity": 1
+    }
+  ],
+  "targets": [
+    "rego",
+    "lean",
+    "tla",
+    "alloy",
+    "cedar",
+    "rdf",
+    "otel-semconv"
+  ],
+  "version": "1.0.0",
+  "title": "EU AI Act",
+  "kind": "Law",
+  "summary": "Duties for providers and deployers under Regulation (EU) 2024/1689 as amended in July 2026, with the day each starts to apply.",
+  "sources": [
+    {
+      "id": "2024/1689",
+      "title": "Regulation (EU) 2024/1689 (Artificial Intelligence Act)",
+      "publisher": "European Union",
+      "version": "OJ L, 2024/1689",
+      "date": "2024-07-12",
+      "url": "https://eur-lex.europa.eu/eli/reg/2024/1689/oj",
+      "licence": "EUR-Lex, reuse allowed with acknowledgement"
+    },
+    {
+      "id": "2026/1744",
+      "title": "Regulation (EU) 2026/1744, which amends it",
+      "publisher": "European Union",
+      "version": "OJ L, 2026/1744",
+      "date": "2026-07-24",
+      "url": "https://eur-lex.europa.eu/eli/reg/2026/1744/oj",
+      "licence": "EUR-Lex, reuse allowed with acknowledgement",
+      "note": "Moved the start of the high-risk duties to 2 December 2027 (Annex III) and 2 August 2028 (Annex I). Read on 2026-12-25."
+    }
+  ],
+  "profiles": [
+    {
+      "id": "limited",
+      "title": "No high-risk use",
+      "words": "You use or offer AI, and none of it falls under Article 6."
+    },
+    {
+      "id": "deployer-high",
+      "title": "You use a high-risk system",
+      "words": "Someone else provides it."
+    },
+    {
+      "id": "provider-high",
+      "title": "You provide a high-risk system",
+      "words": "You put it on the market or into service under your name."
+    }
+  ],
+  "use": [
+    "independent-check",
+    "person-decides-consequential",
+    "authority-stays-put",
+    "bounded-delegation",
+    "goal-first",
+    "contained-execution",
+    "bounded-spending",
+    "events-are-recorded"
+  ],
+  "controls": [
+    {
+      "id": "literacy",
+      "title": "People know enough about AI",
+      "words": "What was done so that those who use AI for you understand it?",
+      "person": {
+        "ask": "What was done so that those who use AI for you understand it?",
+        "days": 365
+      },
+      "limits": [
+        "Only a person can say this. Their name, words and date are kept, and it has to be said again when it runs out."
+      ]
+    },
+    {
+      "id": "not-prohibited",
+      "title": "Nothing you do is prohibited",
+      "words": "Who checked your uses against Article 5, and when?",
+      "person": {
+        "ask": "Who checked your uses against Article 5, and when?",
+        "days": 180
+      },
+      "limits": [
+        "Only a person can say this. Their name, words and date are kept, and it has to be said again when it runs out."
+      ]
+    },
+    {
+      "id": "classified",
+      "title": "The risk class is settled",
+      "words": "Is any of your systems high-risk under Article 6, and who decided?",
+      "person": {
+        "ask": "Is any of your systems high-risk under Article 6, and who decided?",
+        "days": 180
+      },
+      "limits": [
+        "Only a person can say this. Their name, words and date are kept, and it has to be said again when it runs out."
+      ]
+    },
+    {
+      "id": "people-know",
+      "title": "People know they deal with AI",
+      "words": "Where do people learn that they are talking to AI or looking at something it made?",
+      "person": {
+        "ask": "Where do people learn that they are talking to AI or looking at something it made?",
+        "days": 180
+      },
+      "limits": [
+        "Only a person can say this. Their name, words and date are kept, and it has to be said again when it runs out."
+      ]
+    },
+    {
+      "id": "rights",
+      "title": "Effects on rights are assessed",
+      "words": "Has the effect on fundamental rights been assessed, and where is it?",
+      "person": {
+        "ask": "Has the effect on fundamental rights been assessed, and where is it?",
+        "days": 365
+      },
+      "limits": [
+        "Only a person can say this. Their name, words and date are kept, and it has to be said again when it runs out."
+      ]
+    }
+  ],
+  "requirements": [
+    {
+      "id": "Art. 4",
+      "title": "AI literacy",
+      "coverage": "human",
+      "controls": [
+        "literacy"
+      ],
+      "why": "What people know cannot be seen from here.",
+      "from": "2025-02-02",
+      "url": "https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:32024R1689#art_4"
+    },
+    {
+      "id": "Art. 5",
+      "title": "Prohibited practices",
+      "coverage": "human",
+      "controls": [
+        "not-prohibited"
+      ],
+      "why": "Needs a legal judgment about what the system is for.",
+      "from": "2025-02-02",
+      "until": "Two prohibitions added in 2026 apply from 2 December 2026.",
+      "url": "https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:32024R1689#art_5"
+    },
+    {
+      "id": "Art. 6",
+      "title": "Classification as high-risk",
+      "coverage": "human",
+      "controls": [
+        "classified"
+      ],
+      "why": "A legal judgment. Everything below depends on it.",
+      "from": "2027-12-02",
+      "url": "https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:32024R1689#art_6"
+    },
+    {
+      "id": "Art. 9",
+      "title": "Risk management system",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "No risk management process is offered here.",
+      "profiles": [
+        "provider-high"
+      ],
+      "from": "2027-12-02",
+      "until": "For systems in products under Annex I: 2 August 2028.",
+      "url": "https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:32024R1689#art_9"
+    },
+    {
+      "id": "Art. 10",
+      "title": "Data and data governance",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "No model is trained here.",
+      "profiles": [
+        "provider-high"
+      ],
+      "from": "2027-12-02",
+      "until": "For systems in products under Annex I: 2 August 2028.",
+      "url": "https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:32024R1689#art_10"
+    },
+    {
+      "id": "Art. 11",
+      "title": "Technical documentation",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Exports can feed it. The documentation in Annex IV is not produced.",
+      "profiles": [
+        "provider-high"
+      ],
+      "from": "2027-12-02",
+      "until": "For systems in products under Annex I: 2 August 2028.",
+      "url": "https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:32024R1689#art_11"
+    },
+    {
+      "id": "Art. 12",
+      "title": "Record-keeping",
+      "coverage": "partial",
+      "controls": [
+        "events-are-recorded"
+      ],
+      "why": "Agents' steps are logged here. A product you build needs its own logs.",
+      "profiles": [
+        "provider-high"
+      ],
+      "from": "2027-12-02",
+      "until": "For systems in products under Annex I: 2 August 2028.",
+      "url": "https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:32024R1689#art_12"
+    },
+    {
+      "id": "Art. 13",
+      "title": "Transparency and information to deployers",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Not covered.",
+      "profiles": [
+        "provider-high"
+      ],
+      "from": "2027-12-02",
+      "until": "For systems in products under Annex I: 2 August 2028.",
+      "url": "https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:32024R1689#art_13"
+    },
+    {
+      "id": "Art. 14",
+      "title": "Human oversight",
+      "coverage": "partial",
+      "controls": [
+        "person-decides-consequential",
+        "authority-stays-put",
+        "independent-check"
+      ],
+      "why": "A person can stop work and is asked before destructive commands. Whether oversight is effective is for people to judge.",
+      "profiles": [
+        "provider-high"
+      ],
+      "from": "2027-12-02",
+      "until": "For systems in products under Annex I: 2 August 2028.",
+      "url": "https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:32024R1689#art_14"
+    },
+    {
+      "id": "Art. 15",
+      "title": "Accuracy, robustness and cybersecurity",
+      "coverage": "partial",
+      "controls": [
+        "contained-execution",
+        "independent-check"
+      ],
+      "why": "Covers the boundary around agents' commands. Accuracy is not measured.",
+      "profiles": [
+        "provider-high"
+      ],
+      "from": "2027-12-02",
+      "until": "For systems in products under Annex I: 2 August 2028.",
+      "url": "https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:32024R1689#art_15"
+    },
+    {
+      "id": "Art. 17",
+      "title": "Quality management system",
+      "coverage": "partial",
+      "controls": [
+        "goal-first",
+        "events-are-recorded",
+        "independent-check"
+      ],
+      "why": "Covers how agents' work is done and checked.",
+      "profiles": [
+        "provider-high"
+      ],
+      "from": "2027-12-02",
+      "until": "For systems in products under Annex I: 2 August 2028.",
+      "url": "https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:32024R1689#art_17"
+    },
+    {
+      "id": "Art. 19",
+      "title": "Automatically generated logs",
+      "coverage": "partial",
+      "controls": [
+        "events-are-recorded"
+      ],
+      "why": "Kept for as long as you keep them. The law asks for at least six months.",
+      "profiles": [
+        "provider-high"
+      ],
+      "from": "2027-12-02",
+      "until": "For systems in products under Annex I: 2 August 2028.",
+      "url": "https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:32024R1689#art_19"
+    },
+    {
+      "id": "Art. 26",
+      "title": "Duties of deployers",
+      "coverage": "partial",
+      "controls": [
+        "person-decides-consequential",
+        "events-are-recorded"
+      ],
+      "why": "Oversight and logs. Following the provider's instructions is up to you.",
+      "profiles": [
+        "deployer-high"
+      ],
+      "from": "2027-12-02",
+      "until": "For systems in products under Annex I: 2 August 2028.",
+      "url": "https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:32024R1689#art_26"
+    },
+    {
+      "id": "Art. 27",
+      "title": "Fundamental rights impact assessment",
+      "coverage": "human",
+      "controls": [
+        "rights"
+      ],
+      "why": "Needed from certain deployers only.",
+      "profiles": [
+        "deployer-high"
+      ],
+      "from": "2027-12-02",
+      "until": "For systems in products under Annex I: 2 August 2028.",
+      "url": "https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:32024R1689#art_27"
+    },
+    {
+      "id": "Art. 50",
+      "title": "Tell people about AI and mark what it made",
+      "coverage": "human",
+      "controls": [
+        "people-know"
+      ],
+      "why": "Cannot be seen from here.",
+      "from": "2026-08-02",
+      "until": "Marking by systems already on the market before 2 August 2026: from 2 December 2026.",
+      "url": "https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:32024R1689#art_50"
+    },
+    {
+      "id": "Art. 72",
+      "title": "Monitoring after a system is on the market",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Not covered.",
+      "profiles": [
+        "provider-high"
+      ],
+      "from": "2026-08-02",
+      "url": "https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:32024R1689#art_72"
+    },
+    {
+      "id": "Art. 73",
+      "title": "Report serious incidents",
+      "coverage": "unmapped",
+      "controls": [],
+      "why": "Failures are on record. Reporting to an authority is not offered.",
+      "profiles": [
+        "provider-high"
+      ],
+      "from": "2026-08-02",
+      "url": "https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX:32024R1689#art_73"
+    }
+  ],
+  "limits": [
+    "This is not legal advice, and installing it does not make anything compliant.",
+    "Articles for general-purpose model providers, notified bodies, authorities and sandboxes are left out."
+  ]
+}

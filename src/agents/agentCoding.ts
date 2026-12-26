@@ -6,6 +6,7 @@
 // answer or the step budget is exhausted. All I/O goes through `ctx.invoke`/`ctx.step`/`ctx.waitFor`;
 // the only non-deterministic local state is `readFiles`, a plain `Set` rebuilt identically on every
 // replay from the same sequence of recorded `tool.read` results, so it stays deterministic.
+import { askedAs } from "../capabilities/effectAuthority.ts";
 import { proposedSurface, proposeSurfaceTool } from "../surfaceCatalog.ts";
 import { posix } from "node:path";
 import type { ModelMessage, ModelResponse, ToolCall, ToolDefinition } from "@godspeedai/cognate-capabilities";
@@ -40,6 +41,7 @@ import { createLoopGuard, LOOP_WARNING } from "./loopGuard.ts";
 import { renderInstructions, type InstructionFile } from "./projectInstructions.ts";
 import { formatToolResult, missingInput, plainToolError } from "./toolResults.ts";
 import { insideWorkspace, type WorkspaceRoot } from "../workbench/workspacePath.ts";
+import { RULED, rule } from "./rules.ts";
 
 export const AGENT_CODING = "agent.coding";
 
@@ -113,6 +115,7 @@ export interface AgentCodingInput {
     readonly conversationId: string;
     readonly teamId?: string;
     readonly liveInbox?: boolean;
+    readonly checks?: boolean;
     readonly instructions: string;
     readonly route: ModelConfig;
     readonly tools: readonly string[];
@@ -298,7 +301,7 @@ export const UI_TOOL_DEFS: ToolDefinition[] = [
 export const TOOL_DEFS: ToolDefinition[] = [
   {
     name: "read",
-    description: "Read a file from the workspace. A long file is cut with a note; use offset (first line, from 1) and limit to read the rest.",
+    description: "Read a file from the workspace, or see what a folder holds. A long file is cut with a note; use offset (first line, from 1) and limit to read the rest.",
     inputSchema: { type: "object", properties: { file_path: { type: "string" }, offset: { type: "integer" }, limit: { type: "integer" } }, required: ["file_path"] },
   },
   {
@@ -421,7 +424,7 @@ export const EXPERT_TOOL_DEFS: ToolDefinition[] = [
   {
     name: "expert_return",
     description: "Return a typed result, abstention or decline for the current durable Assignment.",
-    inputSchema: { type: "object", properties: { disposition: { type: "string", enum: ["result", "abstained", "declined"] }, output: { type: "string" }, artifacts: { type: "array", items: { type: "string" } }, evidence: { type: "array", items: { type: "string" } }, uncertainties: { type: "array", items: { type: "string" } }, failures: { type: "array", items: { type: "string" } }, followUp: { type: "array", items: { type: "string" } } }, required: ["disposition", "output"], additionalProperties: false },
+    inputSchema: { type: "object", properties: { disposition: { type: "string", enum: ["result", "abstained", "declined"] }, output: { type: "string" }, artifacts: { type: "array", items: { type: "string" } }, verdict: { type: "string", enum: ["holds", "fails"], description: "Only when you were asked to check work: whether it holds." }, evidence: { type: "array", items: { type: "string" } }, uncertainties: { type: "array", items: { type: "string" } }, failures: { type: "array", items: { type: "string" } }, followUp: { type: "array", items: { type: "string" } } }, required: ["disposition", "output"], additionalProperties: false },
   },
 ];
 
@@ -468,12 +471,13 @@ export function todoList(args: Record<string, unknown>): TodoItem[] | undefined 
   return todos.every((t) => typeof t?.content === "string" && typeof t.status === "string") ? todos : undefined;
 }
 
-function toolsForExpert(execution: NonNullable<AgentCodingInput["expertExecution"]>): readonly ToolDefinition[] {
+/** The dispatcher's tools are offered only while the capability runtime is on: with it off, every call to them is refused. */
+export function toolsForExpert(execution: NonNullable<AgentCodingInput["expertExecution"]>, dispatcher: boolean): readonly ToolDefinition[] {
   const allowed = new Set(execution.tools);
   // Expert agents do not inherit the generic subagent escape hatch. Delegation is a governed
   // Team capability and appears only as team_delegate when that exact authority is granted.
   const eligible = [...TOOL_DEFS.filter((tool) => tool.name !== "subagent"), ...EXPERT_TOOL_DEFS]
-    .filter((tool) => allowed.has(tool.name) || (DISPATCHER_TOOL_NAMES as readonly string[]).includes(tool.name));
+    .filter((tool) => allowed.has(tool.name) || (dispatcher && (DISPATCHER_TOOL_NAMES as readonly string[]).includes(tool.name)));
   // Returning this assignment is intrinsic to every Expert run and has no authority outside that
   // run's registered assignment; expose the typed outcome even on older/custom profiles.
   const returnTool = EXPERT_TOOL_DEFS.find((tool) => tool.name === "expert_return");
@@ -522,15 +526,11 @@ async function invokeTool(
   }
 
   try {
-    const toolInput = { ...args, workspaceRoot: workspace.root, executionWorldId: workspace.executionWorldId } as unknown as Json;;
-    const result = (await ctx.invoke(
-      expertExecution && effectToolCallId && ["edit", "bash", "run_code"].includes(call.name)
-        ? "expert.tool.invoke"
-        : `tool.${call.name}`,
-      expertExecution && effectToolCallId && ["edit", "bash", "run_code"].includes(call.name)
-        ? { assignmentId: expertExecution.assignmentId, toolCallId: effectToolCallId, tool: call.name, input: toolInput } as unknown as Json
-        : toolInput,
-    )) as unknown as Json;
+    const toolInput = { ...args, workspaceRoot: workspace.root, executionWorldId: workspace.executionWorldId } as unknown as Json;
+    const asEffect = expertExecution && effectToolCallId && ["edit", "bash", "run_code"].includes(call.name);
+    const result = (await (asEffect
+      ? askedAs(call.name, () => ctx.invoke("expert.tool.invoke", { assignmentId: expertExecution.assignmentId, toolCallId: effectToolCallId, tool: call.name, input: toolInput } as unknown as Json))
+      : ctx.invoke(`tool.${call.name}`, toolInput))) as unknown as Json;
     // The model wrote every line of a file it created, so it need not read it before changing it.
     if (call.name === "read" || (call.name === "edit" && args.old_string === "")) readFiles.add(posix.normalize(String(args.file_path ?? "")));
     if (taskId && (call.name === "edit" || call.name === "bash")) {
@@ -606,7 +606,7 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
     const submittedMode = accessChoice === undefined ? requestedMode : await access.submitted();
     const mayRun = async () => expertExecution !== undefined || (await access.now()) !== "read-only";
     const inTurn = expertExecution
-      ? [...toolsForExpert(expertExecution)]
+      ? [...toolsForExpert(expertExecution, harness.enabled)]
       : [...toolsForTurn(preset, resolvedHarness?.toolset ?? undefined, caseId)];
     // Effect tools are not offered under Read Only. One asked for anyway is still refused below.
     const turnTools = atStart === undefined ? inTurn : inTurn.filter((t) => allowedUnder(atStart, t.name));
@@ -822,6 +822,8 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
     // Each deterministic model-decision boundary has one recorded invocation; replay of a crash
     // after the registry CAS returns that boundary's exact receipt and ordered message batch.
     // Message text is untrusted context only: this does not alter the Assignment's tools or mode.
+    /** The steps of the Team's arrangement that are open, in words, as of the last look. */
+    let due: string | undefined, reminded = 0;
     const consumeExpertInbox = async (boundary: string, terminal = false): Promise<boolean> => {
       if (!expertExecution?.teamId || expertExecution.liveInbox !== true) return false;
       const result = await ctx.invoke("team.inbox.consume", {
@@ -829,7 +831,8 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
         boundary,
         terminal,
         requestId: `inbox:${expertExecution.assignmentId}:${boundary}`,
-      } as unknown as Json) as unknown as { readonly messages?: readonly { readonly id: string; readonly sender: { readonly id: string }; readonly text: string; readonly sequence?: number }[] };
+      } as unknown as Json) as unknown as { readonly due?: string; readonly messages?: readonly { readonly id: string; readonly sender: { readonly id: string }; readonly text: string; readonly sequence?: number }[] };
+      due = result.due;
       const batch = result.messages ?? [];
       if (!batch.length) return false;
       messages.push({
@@ -883,6 +886,11 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
       if (step > 0) await drainSteering();
       if (step > 0 && resolvedHarness) await refreshDiscovery();
       await consumeExpertInbox(`before-decision:${step}`);
+      // A lead who has only looked around for a while is reminded once, before the steps run out.
+      if (due && reminded === 0 && step === 4) {
+        reminded++;
+        messages.push({ role: "user", content: `Open now: ${due}. Give it out with team_delegate.` });
+      }
       if (!expertExecution && contextUsed() >= contextWindow * compaction.COMPACT_AT) await compact("auto");
       const ask = (callIndex: number | string, onOverflow: "retry" | "throw" | "fail") =>
         invokeModelGenerate(ctx, callIndex, compaction.stripMarks(messages), turnTools, expertExecution, system, onOverflow, frozenRoute);
@@ -910,6 +918,17 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
         // With no step left to answer it, it is not taken: it goes back to the person when the run ends.
         if (step + 1 < maxSteps && await drainSteering()) continue;
         if (inboxArrived) continue;
+        // An answer while a step is open would leave the work undone. Twice is enough: after that the record says it.
+        if (due && reminded < 2 && step + 1 < maxSteps) {
+          reminded++;
+          messages.push({ role: "user", content: `The work is not finished, so this is not an answer yet. Open now: ${due}. Give it out with team_delegate.` });
+          continue;
+        }
+        if (expertExecution?.checks && reminded < 2 && step + 1 < maxSteps) {
+          reminded++;
+          messages.push({ role: "user", content: 'This is not an answer yet: you were asked to check work. Call expert_return with verdict "holds" or "fails", and name in output what you saw.' });
+          continue;
+        }
         messages.pop();
         // J-TASK-expert-provenance: an Expert Assignment's completion is its own settlement path
         // (handoff + human review) — it must not flip the served task's §24 "finished" flag.
@@ -927,6 +946,7 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
         if (verdict === "stop" || (verdict === "warn" && looping === "ok")) looping = verdict;
       };
       const followUps: ContextMessage[] = [];
+      const begun = new Map<string, { readonly out?: unknown; readonly error?: unknown }>();
       for (const call of response.toolCalls) {
         const effectToolCallId = `expert:${step}:${toolCallPosition++}`;
         const args = toolArguments(call, { root: effectiveRoot, executionWorldId: workspace.executionWorldId });
@@ -949,14 +969,14 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
           const unknownTool = `Error: unknown tool "${call.name}"`;
           await ctx.emit("tool.call.failed", { sessionId, toolCallId: call.id, tool: call.name, error: unknownTool });
           messages.push({ role: "tool", content: unknownTool, toolCallId: call.id });
-          if (!expertExecution) watchForLoop(call.name, args, unknownTool);
+          watchForLoop(call.name, args, unknownTool);
           continue;
         }
         const incomplete = missingInput(call.name, turnTools.find((t) => t.name === call.name)?.inputSchema, args);
         if (incomplete) {
           await ctx.emit("tool.call.failed", { sessionId, toolCallId: call.id, tool: call.name, error: incomplete });
           messages.push({ role: "tool", content: `Error: ${incomplete}`, toolCallId: call.id });
-          if (!expertExecution) watchForLoop(call.name, args, `Error: ${incomplete}`);
+          watchForLoop(call.name, args, `Error: ${incomplete}`);
           continue;
         }
         if (!expertExecution && !allowedUnder(await access.now(), call.name)) {
@@ -964,6 +984,17 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
           await ctx.emit("tool.call.failed", { sessionId, toolCallId: call.id, tool: call.name, error: refused });
           messages.push({ role: "tool", content: refused, toolCallId: call.id });
           continue;
+        }
+        // What an expert may use is looked up at every step. A tool taken away while it works is gone for it from then on,
+        // also one that only reads.
+        if (expertExecution && expertExecution.tools.includes(call.name as never)) {
+          const { tools } = (await ctx.invoke("expert.context", { assignmentId: expertExecution.assignmentId, only: "tools" } as unknown as Json)) as unknown as { readonly tools: readonly string[] };
+          if (!tools.includes(call.name)) {
+            const gone = `Error: “${call.name}” was taken away from you while you were working. Go on without it, or say in your result what is left undone.`;
+            await ctx.emit("tool.call.failed", { sessionId, toolCallId: call.id, tool: call.name, error: gone });
+            messages.push({ role: "tool", content: gone, toolCallId: call.id });
+            continue;
+          }
         }
         // Authority plane (V-003): protected evidence is enforced structurally here, before the tool
         // can run, not left to prompt prose. `authority.check` is a recorded invocation.
@@ -998,20 +1029,60 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
         if (taskApproval && !approvalDecision.required) {
           approvalDecision = { required: true, permission: call.name === "edit" ? "workspace-write" : "shell", justification: "the task contract requires approval for this operation" };
         }
+        let destructive: boolean | undefined;
         // RiskPreflight (cognitive proof): a destructive shell operation is mediated — Sentinel over
         // RiskPreflight over any lower-trust mods — and, when authority is needed, the semantic
         // preflight Surface rides on the same durable approval continuation as any other gate.
         let preflight: { readonly surface?: Json; readonly findings: readonly Json[] } | undefined;
         if (call.name === "bash" && typeof args.command === "string" && !approvalDecision.required) {
           const assessed = (await ctx.invoke("risk.assess", { worldId: workspace.executionWorldId, root: effectiveRoot, command: args.command, tool: "bash", toolCallId: call.id, ...(caseId ? { caseId } : {}) } as unknown as Json)) as unknown as { readonly approvalRequired: boolean; readonly surface?: Json; readonly findings: readonly Json[] };
+          destructive = assessed.approvalRequired;
           for (const finding of assessed.findings) await ctx.emit("sentinel.finding", { sessionId, toolCallId: call.id, ...(finding as object) } as unknown as Json);
           if (assessed.approvalRequired) {
             approvalDecision = { required: true, permission: "destructive-filesystem", justification: `rm on ${args.command.replace(/^rm\s+(-\S+\s+)*/, "")}` };
             preflight = { ...(assessed.surface ? { surface: assessed.surface } : {}), findings: assessed.findings };
           }
         }
+        // Governance packs come last and can only make the answer stricter: what they let through has already passed
+        // everything above. The facts are gathered by the gate from records; the model's own words are not among them.
+        const ruled = RULED.has(call.name) ? await rule(ctx, "asked", { call, args, workspaceId, worldId: workspace.executionWorldId, root: effectiveRoot, sessionId, destructive, assignmentId: expertExecution?.assignmentId }) : undefined;
+        if (ruled?.outcome === "refuse") {
+          const blocked = `Error: blocked by a rule (${ruled.rule}): ${ruled.words}`;
+          await ctx.emit("tool.call.failed", { sessionId, toolCallId: call.id, tool: call.name, error: blocked });
+          messages.push({ role: "tool", content: blocked, toolCallId: call.id });
+          continue;
+        }
+        if (ruled?.outcome === "ask" && !approvalDecision.required) approvalDecision = { required: true, permission: call.name === "edit" ? "workspace-write" : "shell", justification: ruled.words };
+        /** Asks a person, and says what the agent is told when the answer is no. */
+        const person = async (): Promise<string | undefined> => {
+          const permission = approvalDecision.permission ?? "";
+          const justification = approvalDecision.justification ?? "";
+          await ctx.emit("tool.approval.requested", {
+            sessionId,
+            toolCallId: call.id,
+            tool: call.name,
+            permission,
+            justification,
+            ...(preflight?.surface ? { surface: preflight.surface } : {}),
+          } as unknown as Json);
+          const approval = (await ctx.waitFor(`approve:${call.id}`, {
+            type: "tool-approval",
+            condition: { kind: "human_approval" },
+            payload: { toolCallId: call.id, tool: call.name, args: summarizeArgs(args), permission, justification, ...(preflight?.surface ? { surface: preflight.surface } : {}) } as unknown as Json,
+          })) as unknown as { readonly approved: boolean };
+          await ctx.emit("tool.approval.decided", { sessionId, toolCallId: call.id, approved: approval.approved });
+          // The person's answer is a fact too. The rules are asked again with it, and a rule that still refuses stands.
+          // They are asked also when they had nothing against it before: rules may have changed while the question waited.
+          const after = RULED.has(call.name) && approval.approved ? await rule(ctx, "answered", { call, args, workspaceId, worldId: workspace.executionWorldId, root: effectiveRoot, sessionId, destructive, assignmentId: expertExecution?.assignmentId, approved: approval.approved }) : undefined;
+          const no = approval.approved ? after?.outcome === "refuse" ? `Error: blocked by a rule (${after.rule}): ${after.words}` : undefined : approvalDeniedToolResult(permission);
+          if (no) await ctx.emit("tool.call.failed", { sessionId, toolCallId: call.id, tool: call.name, error: no });
+          return no;
+        };
+        // Giving out work runs no tool of its own, so its question comes before it.
+        const held = call.name === "team_delegate" && ruled?.outcome === "ask" ? await person() : undefined;
         let resultText: string;
-        if (call.name.startsWith("ui_")) {
+        if (held !== undefined) resultText = held;
+        else if (call.name.startsWith("ui_")) {
           // Shared attention: a read/representation path only. It resolves "this" from the human's
           // published focus and may ask the console to render a Surface; it cannot mutate truth.
           try {
@@ -1117,7 +1188,19 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
             requestId: effectToolCallId,
           };
           try {
-            const out = await ctx.invoke(capability, capabilityInput as unknown as Json) as unknown as Record<string, unknown>;
+            if (call.name === "team_delegate" && !begun.has(call.id)) {
+              // Work given out in one answer goes out together: every step is admitted before the first is waited for.
+              for (const [n, other] of response.toolCalls.slice(response.toolCalls.indexOf(call)).entries()) {
+                if (other.name !== "team_delegate" || begun.has(other.id)) continue;
+                // Work is given out ahead of its turn here, so the rules are asked for each one. What they hold up waits for its own turn.
+                if (other !== call && (await rule(ctx, "ahead", { call: other, args: {}, workspaceId, worldId: workspace.executionWorldId, root: effectiveRoot, sessionId, destructive: undefined, assignmentId: expertExecution.assignmentId })).outcome !== "allow") continue;
+                const input = other === call ? capabilityInput : { ...toolArguments(other, { root: effectiveRoot, executionWorldId: workspace.executionWorldId }), assignmentId: expertExecution.assignmentId, requestId: `expert:${step}:${toolCallPosition - 1 + n}` };
+                begun.set(other.id, await ctx.invoke(capability, input as unknown as Json).then((out) => ({ out }), (error: unknown) => ({ error })) as never);
+              }
+            }
+            const given = begun.get(call.id);
+            if (given?.error) throw given.error;
+            const out = (given?.out ?? await ctx.invoke(capability, capabilityInput as unknown as Json)) as unknown as Record<string, unknown>;
             if (call.name === "team_delegate") {
               const assignmentId = out?.assignmentId;
               if (typeof assignmentId !== "string" || assignmentId.length === 0) {
@@ -1158,35 +1241,14 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
           resultText = `started subagent ${childRunId}`;
           await ctx.emit("tool.call.completed", { sessionId, toolCallId: call.id, tool: call.name, result: { childRunId } });
         } else if (approvalDecision.required) {
-          const permission = approvalDecision.permission ?? "";
-          const justification = approvalDecision.justification ?? "";
-          await ctx.emit("tool.approval.requested", {
-            sessionId,
-            toolCallId: call.id,
-            tool: call.name,
-            permission,
-            justification,
-            ...(preflight?.surface ? { surface: preflight.surface } : {}),
-          } as unknown as Json);
-          const approval = (await ctx.waitFor(`approve:${call.id}`, {
-            type: "tool-approval",
-            condition: { kind: "human_approval" },
-            payload: { toolCallId: call.id, tool: call.name, args: summarizeArgs(args), permission, justification, ...(preflight?.surface ? { surface: preflight.surface } : {}) } as unknown as Json,
-          })) as unknown as { readonly approved: boolean };
-          await ctx.emit("tool.approval.decided", { sessionId, toolCallId: call.id, approved: approval.approved });
-          if (!approval.approved) {
-            resultText = approvalDeniedToolResult(permission);
-            await ctx.emit("tool.call.failed", { sessionId, toolCallId: call.id, tool: call.name, error: resultText });
-          } else {
-            // J-CHECKOUT-EXECUTION: tools receive the turn's effective root (the bound checkout
-            // when one exists, else the workspace root) with the workspace's execution world.
-            resultText = await runTool(call, effectToolCallId);
-          }
+          // J-CHECKOUT-EXECUTION: tools receive the turn's effective root (the bound checkout
+          // when one exists, else the workspace root) with the workspace's execution world.
+          resultText = await person() ?? await runTool(call, effectToolCallId);
         } else {
           resultText = await runTool(call, effectToolCallId);
         }
         messages.push({ role: "tool", content: resultText, toolCallId: call.id });
-        if (!expertExecution) watchForLoop(call.name, args, resultText);
+        watchForLoop(call.name, args, resultText);
         const touched = ["read", "edit", "grep", "glob"].includes(call.name) ? args.file_path ?? args.path : undefined;
         if (host && typeof touched === "string" && !resultText.startsWith("Error:")) {
           const found = await recorded(`nested-instructions:${toolCallPosition}`, () => host.nested({ root: effectiveRoot, executionWorldId: workspace.executionWorldId }, touched, [...loadedInstructions]));
@@ -1208,6 +1270,12 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
       // Added after every result of this step, so no call is separated from its result.
       messages.push(...followUps);
       const loop = looping as "ok" | "warn" | "stop"; // set by the calls above
+      if (loop === "stop" && expertExecution) {
+        // Nobody is reading along, so it ends here and says why, and the work can be given out again in other words.
+        const text = "Stopped: the same call was made again and again and did not get further. The work is not done.";
+        await ctx.emit("message.completed", { sessionId, workspaceId, text });
+        return { text };
+      }
       if (loop === "stop") return pause("repeated-call");
       if (loop === "warn") messages.push({ role: "user", content: LOOP_WARNING });
       if (step + 1 >= maxSteps) await consumeExpertInbox(`terminal-after-tools:${step}`, true);

@@ -27,6 +27,7 @@ export interface Write {
 type Get = (key: string) => unknown;
 const j = (v: unknown): Json => v as Json;
 const USAGE_CAP = 200;
+const QUIET_KEPT = 64;
 
 export function usageScope(taskId: string | undefined, sessionId: string | undefined): string {
   return taskId ?? `session:${sessionId ?? "unknown"}`;
@@ -251,6 +252,29 @@ export function reduceWorkbench(eventType: string, payload: unknown, recordedAt:
       const ids = new Set((p.ids as readonly string[]) ?? []);
       return [{ key, value: j({ nextTurn: prev.nextTurn.filter((m) => !ids.has(m.id)), nextStep: prev.nextStep.filter((m) => !ids.has(m.id)) }) }];
     }
+    // A Gauntlet run Workbench started, so that it can be found as a trajectory. What it found stays its own.
+    case "case.escalation.accepted": case "case.escalation.launched": case "case.escalation.recorded": {
+      const id = String(p.reservationId ?? ""), key = `gauntlet-run/${id}`, had = (get(key) ?? {}) as Record<string, unknown>;
+      if (!id) return [];
+      const keep = Object.fromEntries(["caseId", "workspacePath", "assignmentId", "runId", "gauntletRunId", "intent", "clampTokens", "tokensSpent", "costUsd", "outcome", "cause"].flatMap((k) => (p[k] === undefined || p[k] === null ? [] : [[k, p[k]]])));
+      return [{ key, value: j({ id, ...had, ...keep, ...(eventType === "case.escalation.accepted" ? { at: recordedAt } : eventType === "case.escalation.recorded" ? { end: recordedAt } : {}) }) }];
+    }
+    case "workbench.trajectory.corrected": {
+      const c = p.correction as { trajectoryId: string; linkId: string };
+      return [{ key: `trajectory-correction/${c.trajectoryId}/${c.linkId}`, value: j(c) }];
+    }
+    // `workbench.assurance.kept` has no row: it is read from the log when someone opens it.
+    case "workbench.assurance.recorded": {
+      return [{ key: `assurance/${String(p.kind)}/${String(p.id)}`, value: j(p.value ?? null) }];
+    }
+    case "workbench.trajectory.exported": {
+      const e = p.export as { id: string };
+      return [{ key: `trajectory-export/${e.id}`, value: j(e) }];
+    }
+    case "workbench.candidate.kept": {
+      const c = p.candidate as { id: string };
+      return [{ key: `candidate/${c.id}`, value: j(c) }];
+    }
     case "workbench.feedback.recorded": {
       const rec: FeedbackRecord = { id: String(p.id), feedback: p.feedback as FeedbackRecord["feedback"], ...(typeof p.taskId === "string" ? { taskId: p.taskId } : {}) };
       return [{ key: `feedback/${rec.id}`, value: j(rec) }];
@@ -287,6 +311,17 @@ export function reduceWorkbench(eventType: string, payload: unknown, recordedAt:
         ...(typeof p.ownerActorId === "string" ? { ownerActorId: p.ownerActorId } : {}),
       };
       return [{ key: `terminal/${row.sessionId}`, value: j(row) }];
+    }
+    // The log keeps every command. Here are the last of each terminal, which is what the screens read.
+    case "workbench.terminal.command": {
+      const c = p.command as { terminalId: string; seq: number };
+      const key = `terminal-command/${c.terminalId}/${c.seq % 200}`, had = get(key) as { seq?: number } | undefined;
+      return had && Number(had.seq) > c.seq ? [] : [{ key, value: j(c) }];
+    }
+    case "workbench.terminal.recording": {
+      const key = `terminal/${String(p.sessionId)}`, prev = get(key) as { pauses?: unknown[] } | undefined;
+      if (!prev) return [];
+      return [{ key, value: j({ ...prev, pauses: [...(prev.pauses ?? []), { recording: p.recording === true, at: recordedAt }].slice(-50) }) }];
     }
     case "workbench.terminal.closed": {
       const sessionId = String(p.sessionId);
@@ -403,6 +438,11 @@ export function reduceWorkbench(eventType: string, payload: unknown, recordedAt:
     // decisionId; enablement rows are singletons the §1.7 predicate reads.
     case "authority.decision.recorded": {
       const decisionId = typeof p.decisionId === "string" && p.decisionId ? p.decisionId : `${recordedAt}-${eventId}`;
+      // Rules that had nothing to say are the common case. The last few are kept, so that a new rule can be tried on them.
+      if (p.point === "assurance" && p.outcome === "allowed") {
+        const slot = [...decisionId].reduce((n, c) => (n * 31 + c.charCodeAt(0)) % QUIET_KEPT, 7);
+        return [{ key: `assurance/quiet/${slot}`, value: j({ id: decisionId, at: recordedAt, verdict: (p.assurance as { verdict: unknown }).verdict }) }];
+      }
       return [{ key: `decision/${decisionId}`, value: j({ ...p, recordedAt }) }];
     }
     case "workbench.capability_runtime.enabled": {

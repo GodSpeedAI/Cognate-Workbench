@@ -2,6 +2,7 @@ import { fingerprint as nativeFingerprint, type Json } from "@godspeedai/cognate
 import { createRuntimeMutex } from "../workbench/runtimeMutex.ts";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { ServiceError } from "@godspeedai/cognate-runtime-api";
+import { partsIn } from "./arrangement.ts";
 import { EXPERTS_THREAD, EXPERT_TOOLS, emptyExpertState, type Expert, type ExpertState, type Team, type ExpertTool } from "./types.ts";
 import { isExpertStateManifest, prepareExpertManifest, prepareExpertManifestUpdate, privateConversationIds, restoreExpertManifest, restoreExpertSectionEntries, stateSections, type ExpertStateManifest } from "./persistence.ts";
 
@@ -45,6 +46,8 @@ export function assertTeamInvariant(state: ExpertState, team: Team): void {
   for (const member of team.members) {
     if (state.experts[member.expertId]?.lifecycle !== "active") throw new Error("Team members must be active Experts");
   }
+  const specialists = new Set(team.members.filter(m => m.role === "specialist").map(m => m.expertId));
+  if (team.arrangement && partsIn(team.arrangement).some(part => !specialists.has(part.expertId))) throw new Error("Every part of a Team's arrangement belongs to one of its Specialists");
 }
 
 const PROFILES = [

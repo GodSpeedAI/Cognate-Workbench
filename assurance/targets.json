@@ -1,0 +1,408 @@
+{
+ "about": "What each DomainForge projection keeps and loses. `status` is DomainForge's own word from scripts/verify/projection-targets/contracts; absent where it gives none.",
+ "domainforge": "0.23.0",
+ "targets": [
+  {
+   "format": "rego",
+   "title": "Rego",
+   "family": "Decide",
+   "says": "Rules OPA can evaluate against facts.",
+   "keeps": [
+    "policies over flows, with missing facts kept as unknown",
+    "kind of rule and priority"
+   ],
+   "loses": [
+    "rules about a value that is not tied to one flow: refused, not weakened"
+   ],
+   "check": "rego",
+   "status": "partial"
+  },
+  {
+   "format": "cedar",
+   "title": "Cedar",
+   "family": "Decide",
+   "says": "A Cedar schema with who can send what to whom.",
+   "keeps": [
+    "entities, resources and flows as actions"
+   ],
+   "loses": [
+    "the policies: they are not carried over, so everything the schema can name is permitted"
+   ],
+   "check": "cedar",
+   "status": "partial"
+  },
+  {
+   "format": "openshell",
+   "title": "OpenShell",
+   "family": "Decide",
+   "says": "A sandbox policy.",
+   "keeps": [
+    "what a Cell declares about files and network"
+   ],
+   "loses": [
+    "models without a Cell: refused"
+   ],
+   "check": "none",
+   "status": "partial"
+  },
+  {
+   "format": "tla",
+   "title": "TLA+",
+   "family": "Prove",
+   "says": "A model of what can happen, explored state by state.",
+   "keeps": [
+    "who can hold what, and every order the handovers can take"
+   ],
+   "loses": [
+    "policies and quantities"
+   ],
+   "check": "tla",
+   "status": "proven"
+  },
+  {
+   "format": "lean",
+   "title": "Lean 4",
+   "family": "Prove",
+   "says": "The model as facts, and each rule as a theorem.",
+   "keeps": [
+    "rules about every flow's quantity, proven or disproven"
+   ],
+   "loses": [
+    "rules with counts or conditions: left as an open obligation"
+   ],
+   "check": "lean"
+  },
+  {
+   "format": "alloy",
+   "title": "Alloy",
+   "family": "Prove",
+   "says": "The model as relations, searched for an example.",
+   "keeps": [
+    "entities, resources and flows"
+   ],
+   "loses": [
+    "policies",
+    "anything beyond a small number of each thing"
+   ],
+   "check": "alloy",
+   "status": "partial"
+  },
+  {
+   "format": "gauge",
+   "title": "Gauge",
+   "family": "Test",
+   "says": "A test specification people can read.",
+   "keeps": [
+    "the flows as scenarios"
+   ],
+   "loses": [
+    "the steps' code, which has to be written"
+   ],
+   "check": "none",
+   "status": "partial"
+  },
+  {
+   "format": "cep-eval",
+   "title": "CEP evaluation",
+   "family": "Test",
+   "says": "Cases to evaluate against.",
+   "keeps": [
+    "the model's statements"
+   ],
+   "loses": [],
+   "check": "none"
+  },
+  {
+   "format": "otel-semconv",
+   "title": "OpenTelemetry names",
+   "family": "Observe",
+   "says": "Names for traces and metrics.",
+   "keeps": [
+    "entities and flows as attributes"
+   ],
+   "loses": [
+    "policies"
+   ],
+   "check": "none"
+  },
+  {
+   "format": "cloudevents",
+   "title": "CloudEvents",
+   "family": "Observe",
+   "says": "Event types for each flow.",
+   "keeps": [
+    "one event for each flow"
+   ],
+   "loses": [
+    "policies"
+   ],
+   "check": "none",
+   "status": "proven"
+  },
+  {
+   "format": "asyncapi",
+   "title": "AsyncAPI",
+   "family": "Observe",
+   "says": "Channels and messages.",
+   "keeps": [
+    "flows as channels"
+   ],
+   "loses": [
+    "policies"
+   ],
+   "check": "none",
+   "status": "proven"
+  },
+  {
+   "format": "rdf",
+   "title": "RDF",
+   "family": "Describe",
+   "says": "Linked data with shapes that can be validated.",
+   "keeps": [
+    "entities, resources, flows and rules as nodes"
+   ],
+   "loses": [
+    "the meaning of rules, which are kept as text"
+   ],
+   "check": "kg"
+  },
+  {
+   "format": "kg",
+   "title": "Knowledge graph",
+   "family": "Describe",
+   "says": "One graph file.",
+   "keeps": [
+    "entities, resources and flows"
+   ],
+   "loses": [],
+   "check": "kg",
+   "status": "proven"
+  },
+  {
+   "format": "calm",
+   "title": "CALM",
+   "family": "Describe",
+   "says": "Architecture as code.",
+   "keeps": [
+    "entities as nodes, flows as relationships"
+   ],
+   "loses": [
+    "policies become controls in name only"
+   ],
+   "check": "none",
+   "status": "proven"
+  },
+  {
+   "format": "archimate",
+   "title": "ArchiMate",
+   "family": "Describe",
+   "says": "An enterprise architecture exchange file.",
+   "keeps": [
+    "entities and flows"
+   ],
+   "loses": [
+    "policies"
+   ],
+   "check": "none"
+  },
+  {
+   "format": "bpmn",
+   "title": "BPMN",
+   "family": "Describe",
+   "says": "A process diagram.",
+   "keeps": [
+    "flows as steps"
+   ],
+   "loses": [
+    "policies"
+   ],
+   "check": "none"
+  },
+  {
+   "format": "cmmn",
+   "title": "CMMN",
+   "family": "Describe",
+   "says": "A case plan.",
+   "keeps": [
+    "entities and flows"
+   ],
+   "loses": [
+    "policies"
+   ],
+   "check": "none"
+  },
+  {
+   "format": "devbox",
+   "title": "Devbox",
+   "family": "Run",
+   "says": "A development environment.",
+   "keeps": [
+    "a shell that knows the model's names"
+   ],
+   "loses": [
+    "rules"
+   ],
+   "check": "none",
+   "status": "partial"
+  },
+  {
+   "format": "cell",
+   "title": "Cell",
+   "family": "Run",
+   "says": "A runnable cell.",
+   "keeps": [
+    "what the Cell declares"
+   ],
+   "loses": [
+    "models without a Cell: refused"
+   ],
+   "check": "none",
+   "status": "proven"
+  },
+  {
+   "format": "dagger",
+   "title": "Dagger",
+   "family": "Run",
+   "says": "A pipeline module.",
+   "keeps": [
+    "one function for each flow"
+   ],
+   "loses": [
+    "policies"
+   ],
+   "check": "none",
+   "status": "proven"
+  },
+  {
+   "format": "zenml",
+   "title": "ZenML",
+   "family": "Run",
+   "says": "A machine learning pipeline.",
+   "keeps": [
+    "flows as steps"
+   ],
+   "loses": [
+    "policies"
+   ],
+   "check": "none"
+  },
+  {
+   "format": "baml",
+   "title": "BAML",
+   "family": "Build",
+   "says": "Types and functions for language models.",
+   "keeps": [
+    "entities as types",
+    "a function that puts a rule to a model"
+   ],
+   "loses": [
+    "what a rule means exactly: a model reads it"
+   ],
+   "check": "none"
+  },
+  {
+   "format": "dspy",
+   "title": "DSPy",
+   "family": "Build",
+   "says": "Signatures for language model programs.",
+   "keeps": [
+    "a signature for deciding on a rule"
+   ],
+   "loses": [
+    "what a rule means exactly: a model reads it"
+   ],
+   "check": "none"
+  },
+  {
+   "format": "protobuf",
+   "title": "Protocol Buffers",
+   "family": "Build",
+   "says": "Message types.",
+   "keeps": [
+    "entities and flows as messages"
+   ],
+   "loses": [
+    "policies"
+   ],
+   "check": "none",
+   "status": "blocked"
+  },
+  {
+   "format": "domain-python",
+   "title": "Python types",
+   "family": "Build",
+   "says": "Domain types in code.",
+   "keeps": [
+    "entities, resources and flows"
+   ],
+   "loses": [
+    "policies"
+   ],
+   "check": "none",
+   "status": "proven"
+  },
+  {
+   "format": "domain-typescript",
+   "title": "TypeScript types",
+   "family": "Build",
+   "says": "Domain types in code.",
+   "keeps": [
+    "entities, resources and flows"
+   ],
+   "loses": [
+    "policies"
+   ],
+   "check": "none",
+   "status": "proven"
+  },
+  {
+   "format": "domain-rust",
+   "title": "Rust types",
+   "family": "Build",
+   "says": "Domain types in code.",
+   "keeps": [
+    "entities, resources and flows"
+   ],
+   "loses": [
+    "policies"
+   ],
+   "check": "none",
+   "status": "proven"
+  },
+  {
+   "format": "ai-learning",
+   "title": "Learning records",
+   "family": "Teach",
+   "says": "Examples and a graph for training.",
+   "keeps": [
+    "the model as examples"
+   ],
+   "loses": [],
+   "check": "none"
+  },
+  {
+   "format": "ai-llm",
+   "title": "Language examples",
+   "family": "Teach",
+   "says": "Examples in words.",
+   "keeps": [
+    "the model as text"
+   ],
+   "loses": [],
+   "check": "none"
+  },
+  {
+   "format": "ai-graph-ml",
+   "title": "Graph for learning",
+   "family": "Teach",
+   "says": "Nodes and edges for graph models.",
+   "keeps": [
+    "entities and flows"
+   ],
+   "loses": [
+    "policies"
+   ],
+   "check": "none"
+  }
+ ]
+}

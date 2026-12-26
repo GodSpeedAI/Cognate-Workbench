@@ -13,6 +13,7 @@
 // event log, never component memory, owns the association. Mutating capabilities are
 // operator-only (the containedWorkspace precedent): an agent run cannot merge or remove its own
 // checkout, and `task.checkout.resolve` — the one an agent run may invoke — is a pure read.
+import { readable } from "../workbench/readable.ts";
 import { randomUUID } from "node:crypto";
 import type { ExecutionWorldRegistry } from "@godspeedai/cognate-execution";
 import type { Json } from "@godspeedai/cognate-events";
@@ -104,7 +105,7 @@ export function taskCheckoutComponent(options: TaskCheckoutOptions): Component {
     });
     for (let attempt = 0; attempt < 400; attempt++) {
       const run = await service().getRun(options.systemCaller, { runId });
-      if (run.status === "completed") return;
+      if (run.status === "completed") return readable(service(), options.systemCaller, runId, ["workbench", "task-checkout-bindings"]);
       if (run.status === "failed" || run.status === "cancelled") throw new Error(`git.checkout: recording failed (${run.status})`);
       await new Promise(resolve => setTimeout(resolve, 15));
     }

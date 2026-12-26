@@ -2,7 +2,7 @@ import { expect,test } from "bun:test";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
-import { configureDefaultRoutes,invoke,waitForAssignment,withExpertApp } from "./expert-helpers.ts";
+import { openCapacity, configureDefaultRoutes,invoke,waitForAssignment,withExpertApp } from "./expert-helpers.ts";
 import { ExpertsService } from "../src/experts/service.ts";
 import { SchedulesService } from "../src/schedules/service.ts";
 import { ScheduleEvaluator } from "../src/schedules/evaluator.ts";
@@ -150,6 +150,7 @@ test("spending and billing inspection shows durable reservations, booked cost an
       const errors:string[]=[];page.on("pageerror",error=>errors.push(error.message));
       await page.goto(app.app.url,{waitUntil:"domcontentloaded"});
       await page.getByRole("button",{name:"Experts and Teams",exact:true}).click();
+      await openCapacity(page);
       const spending=page.getByTestId("spending-status");
       await spending.getByText("Booked cost at operator-configured prices: USD 0.000240.").waitFor();
       await spending.getByText("Ceilings: global USD 25, per session USD not set.").waitFor();

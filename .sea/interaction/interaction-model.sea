@@ -179,6 +179,33 @@ Entity "ExpertMessage"
 
 Entity "ExpertMemory"
 
+// How a Team's work is arranged. `team.delegate` keeps to it: a step whose turn has not come is refused.
+Entity "TeamArrangement"
+
+// One purpose and everything recorded about pursuing it, read from the durable records. It holds no authority and
+// is not a second record: each link says whether it was observed, declared, inferred or proposed.
+Entity "Trajectory"
+
+// A person's judgement of an inferred or proposed link. The records under it stay as they were.
+Entity "TrajectoryCorrection"
+
+// Something a trajectory could leave behind for next time. Kept by a person; keeping it is not a promotion.
+Entity "CapabilityCandidate"
+
+// One piece of work followed from the goal to what was kept. Worked out from records, never stored.
+Entity "WorkChain"
+
+// A copy of a trajectory that left: a CEP envelope for an audit, or a learning dataset. That it left is on record.
+Entity "TrajectoryExport"
+
+Entity "GovernancePack"
+
+Entity "GovernanceChange"
+
+Entity "AssuranceDecision"
+
+Entity "VerificationCheck"
+
 Resource "ModelConfig" units
 
 Resource "WorkspaceSelection" units
@@ -301,6 +328,20 @@ Resource "ChildRunDelegation" units
 Resource "ExpertMessageRecord" units
 
 Resource "ExpertMemoryRecord" units
+
+Resource "TeamArrangementRecord" units
+
+Resource "TrajectoryCorrectionRecord" units
+
+Resource "CapabilityCandidateRecord" units
+
+Resource "TrajectoryExportRecord" units
+
+Resource "GovernanceRule" units
+
+Resource "GovernanceChangeRecord" units
+
+Resource "VerificationResult" units
 
 Role "Approver"
 
@@ -483,6 +524,22 @@ Flow "ChildRunDelegation" from "Assignment" to "ChildRun" quantity 1
 Flow "ExpertMessageRecord" from "Expert" to "ExpertMessage" quantity 1
 
 Flow "ExpertMemoryRecord" from "Expert" to "ExpertMemory" quantity 1
+
+Flow "TeamArrangementRecord" from "Team" to "TeamArrangement" quantity 1
+
+Flow "TrajectoryCorrectionRecord" from "User" to "TrajectoryCorrection" quantity 1
+
+Flow "CapabilityCandidateRecord" from "Trajectory" to "CapabilityCandidate" quantity 1
+
+Flow "TrajectoryExportRecord" from "Trajectory" to "TrajectoryExport" quantity 1
+
+Flow "GovernanceChangeRecord" from "GovernanceChange" to "GovernancePack" quantity 1
+
+Flow "GovernanceRule" from "GovernancePack" to "AssuranceDecision" quantity 1
+
+Flow "GovernanceRule" from "GovernancePack" to "VerificationCheck" quantity 1
+
+Flow "VerificationResult" from "VerificationCheck" to "GovernancePack" quantity 1
 
 Instance j_a_first_use of "CanonicalJourney" {
     actor: "User",
@@ -1308,6 +1365,110 @@ Instance j_expert_create of "CanonicalJourney" {
     variants: "invalid tool or model configuration is rejected with a reason; copy never duplicates identity or private memory; archive preserves history and blocks new work"
 }
 
+Instance j_team_arrange of "CanonicalJourney" {
+    actor: "User",
+    capabilities: "team.save, team.delegate, team.handoff",
+    evidence_class: "declared",
+    initiating_condition: "The operator wants a Team to work in a set order, at the same time, in debate or with an independent check",
+    journey_id: "J-TEAM-ARRANGE",
+    precondition: "Every part belongs to a Specialist of the Team, and nobody checks their own work",
+    purpose: "Make how a Team works a rule the service keeps and not a request in a prompt",
+    settlement: "Work is given out only when its turn has come; a check is done by someone else, without the tool that edits files; an arrangement left unfinished cannot be accepted",
+    steps: "operator arranges the parts -> the objective keeps that arrangement -> the Orchestrator gives out the open steps -> a step out of turn is refused with what is open -> the check says whether the work holds",
+    variants: "a check that does not hold sends the work round again up to the set rounds; a retry starts the arrangement again"
+}
+
+Instance j_trajectory_observe of "CanonicalJourney" {
+    actor: "User",
+    capabilities: "trajectory.list, trajectory.read, trajectory.step, trajectory.correct",
+    evidence_class: "declared",
+    initiating_condition: "The operator wants to know how a piece of work went and why",
+    journey_id: "J-TRAJECTORY-OBSERVE",
+    precondition: "The work has durable records",
+    purpose: "Go from an intention to its agents, steps, files, evidence and settlement, and back",
+    settlement: "Everything shown names the record it came from; what is missing is shown as missing; looking at an earlier moment runs nothing again; a correction changes a reading and never a record",
+    steps: "operator opens a trajectory -> sees what was expected beside what was observed -> follows a thing to what led to it -> looks at an earlier moment -> corrects an inferred link",
+    variants: "a trace with missing records is shown with its gaps; an agent cannot correct a trajectory"
+}
+
+Instance j_trajectory_reuse of "CanonicalJourney" {
+    actor: "User",
+    capabilities: "trajectory.candidates, trajectory.keep",
+    evidence_class: "declared",
+    initiating_condition: "A piece of work went well, or got stuck in a way worth fixing",
+    journey_id: "J-TRAJECTORY-REUSE",
+    precondition: "The trajectory holds recorded steps",
+    purpose: "Keep what could be used again together with the evidence for it",
+    settlement: "A kept candidate names the steps it came from and says how far the evidence goes; one success is never shown as an established capability",
+    steps: "operator looks at what the work could leave behind -> reads why and on what evidence -> keeps it",
+    variants: "where the evidence is too thin, nothing is offered and the reason is shown"
+}
+
+Instance j_chain_follow of "CanonicalJourney" {
+    actor: "User",
+    capabilities: "trajectory.chains, trajectory.read",
+    evidence_class: "declared",
+    initiating_condition: "Someone wants to know whether a piece of work holds from what was wanted to what was kept",
+    journey_id: "J-CHAIN-FOLLOW",
+    precondition: "The work has durable records",
+    purpose: "Follow the goal, the rules, the work, the evidence and what was kept as one chain, and say where it breaks",
+    settlement: "Every part names the records it rests on and carries a fingerprint that covers the parts before it; the chain is worked out from the records each time and stored nowhere; what was kept on evidence that has changed since is shown as broken",
+    steps: "operator opens the chains -> sees which hold and where the others stop -> opens the part that does not hold -> repairs it or takes it back",
+    variants: "no rules were in force; a step was not put to the rules; an outside agent went ahead without asking; a person typed commands; the work is still going on"
+}
+
+Instance j_trajectory_export of "CanonicalJourney" {
+    actor: "User",
+    capabilities: "trajectory.export",
+    evidence_class: "declared",
+    initiating_condition: "The operator has to show how work was done, or wants a model to learn from it",
+    journey_id: "J-TRAJECTORY-EXPORT",
+    precondition: "The trajectory can be read, and a person asks for the export",
+    purpose: "Hand over a record that says no more than the records do and that shows when it was altered",
+    settlement: "An audit gets one CEP envelope in which a claim is never evidence and every gap is an omission; training gets a DomainForge dataset without guesses; the export and its hash are on record",
+    steps: "operator chooses audit or training -> chooses whether what was sent and returned goes along -> the export is recorded -> the file is saved",
+    variants: "work in which nothing was handed over gives no dataset and says so; an agent cannot export"
+}
+
+Instance j_assurance_govern of "CanonicalJourney" {
+    actor: "User",
+    capabilities: "assurance.overview, assurance.pack, assurance.change, assurance.gate, assurance.try, assurance.attest",
+    evidence_class: "declared",
+    initiating_condition: "The operator wants agents to work under rules",
+    journey_id: "J-ASSURANCE-GOVERN",
+    precondition: "A pack can be read, and a person puts it in force",
+    purpose: "Apply rules at the moment an agent acts, and keep what they said",
+    settlement: "A step that breaks a rule is noted, asked about or refused as the pack in force says; the rule, the pack version, the facts and the answer are on record; nothing further in can soften a mandatory pack",
+    steps: "operator picks a pack, where it counts and how strict it is -> an agent wants to act -> the facts are gathered from the records -> every pack in force answers -> the strictest answer counts",
+    variants: "an outside agent asks first and hears no; it goes ahead without asking, is stopped and the step is shown as gone ahead against a rule; a fact is missing and a person is asked; a pack only notes; two packs disagree and the refusal wins; an agent cannot change the rules"
+}
+
+Instance j_assurance_verify of "CanonicalJourney" {
+    actor: "User",
+    capabilities: "assurance.targets, assurance.model, assurance.verify, assurance.check, assurance.tool, assurance.budget",
+    evidence_class: "declared",
+    initiating_condition: "The operator wants to know whether a way of working can go wrong",
+    journey_id: "J-ASSURANCE-VERIFY",
+    precondition: "A team, a piece of work, a model or a pack to look at",
+    purpose: "Let real checkers answer, and never call one kind of answer another",
+    settlement: "What was made, checked in form, evaluated, explored and proven are told apart; a way for things to go wrong can be stepped through; the output of the tool is kept as it was",
+    steps: "operator picks what to look at and how -> the model is turned into that form -> the checker runs without network and within its limits -> the answer and the files are kept",
+    variants: "the form cannot carry a rule and says so; the checker is not installed; time or the budget of the day runs out; a proof stays open"
+}
+
+Instance j_assurance_change of "CanonicalJourney" {
+    actor: "User",
+    capabilities: "assurance.propose, assurance.decide, assurance.impact, assurance.replay, assurance.test, assurance.export",
+    evidence_class: "declared",
+    initiating_condition: "Someone wants to change a rule",
+    journey_id: "J-ASSURANCE-CHANGE",
+    precondition: "The pack and its new version can be read",
+    purpose: "Change rules knowingly, and still be able to make old decisions again",
+    settlement: "The person sees what gets stricter or looser and which recorded decisions would change; whoever suggested it does not accept it; decisions made under the old version still give the same answer",
+    steps: "someone suggests a change and says why -> the difference and its effect on the record are shown -> a person accepts or refuses -> the new version is in force and the old one is kept",
+    variants: "an agent suggests and cannot accept; the change would soften a mandatory pack and is refused; a pack leaves as OSCAL"
+}
+
 Instance j_expert_solo of "CanonicalJourney" {
     actor: "User",
     capabilities: "expert.converse, expert.context, expert.model.generate",
@@ -2090,7 +2251,7 @@ Instance j_harness_unavailable of "CanonicalJourney" {
 // is an ephemeral PTY-backed interactive session in a selected execution world; `BrowserSession`
 // is one managed browser context that a person and an agent operate in turn; `DevPreview` is a
 // registered development-server preview bound to a workspace. Only their metadata and transitions
-// are durable — stream bytes, video frames and page contents are never persisted.
+// are durable, and for a terminal which commands were typed: stream bytes, video frames and page contents are never persisted.
 Entity "TerminalSession"
 
 Entity "BrowserSession"
@@ -2105,15 +2266,15 @@ Flow "PageFeedback" from "User" to "OperatorAgent" quantity 1
 
 Instance j_terminal_session of "CanonicalJourney" {
     actor: "User",
-    capabilities: "terminal.open, terminal.close",
+    capabilities: "terminal.close, terminal.note, terminal.open, terminal.state",
     evidence_class: "proposed",
     initiating_condition: "The operator wants to run interactive commands or full-screen terminal programs in one of the Workbench's execution worlds beside the conversation",
     journey_id: "J-TERMINAL-session",
     precondition: "A workspace is selected whose world is connected; the terminal is a human surface: agents keep tool.bash and cannot open, attach to or steer a terminal",
     purpose: "Give the operator a real interactive terminal (PTY) per execution world whose lifetime the operator controls and whose stream never enters the durable log or agent context",
-    settlement: "Each open terminal is one PTY in the chosen world, labelled with its world and workspace; the operator resizes it, runs interactive programs, detaches without terminating, reattaches with bounded scrollback restored, and terminates it explicitly including its process group; a dead session is rendered dead after a restart; opening or attaching with another identity is refused; only metadata and transitions are recorded as events",
+    settlement: "Each open terminal is one PTY in the chosen world, labelled with its world and workspace; the operator resizes it, runs interactive programs, detaches without terminating, reattaches with bounded scrollback restored, and terminates it explicitly including its process group; a dead session is rendered dead after a restart; opening or attaching with another identity is refused; what the terminal prints is never recorded; which commands were typed is, with how they ended and without what looks like a secret, until the person pauses it; the rules in force say what they think of a typed command and hold nothing up",
     steps: "operator opens the terminal surface -> terminal.open validates the operator, the world and containment and creates the PTY -> the terminal connects over an authenticated stream -> the operator types and the world answers -> terminal.close terminates the process group and records the transition -> or the surface detaches and the process keeps running until reattached or closed",
-    variants: "local worlds under the contained posture stay open to the operator because the posture constrains agent effects, not the operator's own machine; SSH terminals verify the host key and reuse stored credentials; WSL terminals run through the established WSL provider; idle sessions are reaped after a configurable idle timeout; a world that disconnects ends its terminals as failed with the reason; scrollback is bounded and is not written to the event log"
+    variants: "a command that starts with a space is counted and not named; a shell that cannot report is shown as not recorded; an agent started by hand is named and what it did is shown as not seen; local worlds under the contained posture stay open to the operator because the posture constrains agent effects, not the operator's own machine; SSH terminals verify the host key and reuse stored credentials; WSL terminals run through the established WSL provider; idle sessions are reaped after a configurable idle timeout; a world that disconnects ends its terminals as failed with the reason; scrollback is bounded and is not written to the event log"
 }
 
 Instance j_browser_session of "CanonicalJourney" {

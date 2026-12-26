@@ -10,6 +10,7 @@ import { type Assignment, type Conversation, type Expert, type ExpertMemory, typ
 import { canonicalJson } from "../../canonicalJson.ts";
 import { ExpertEditor } from "./ExpertEditor.tsx";
 import { TeamEditor, type TeamDraft } from "./TeamEditor.tsx";
+import { ArrangementView, ExpertRecord } from "./ArrangementView.tsx";
 import { SchedulesSurface } from "./SchedulesSurface.tsx";
 import { AssignmentUsage } from "./AssignmentUsage.tsx";
 import { RuntimeExecutionStatus } from "./RuntimeExecutionStatus.tsx";
@@ -36,7 +37,7 @@ function assignmentLabel(status: Assignment["status"]): string {
   }
 }
 
-export function ExpertsTeamsPanel({ workspaceId, onOpenSettings, openConversationId, onConversationOpened }: { readonly openConversationId?: string | undefined; readonly onConversationOpened?: () => void; readonly workspaceId: string | undefined; readonly onClose?: () => void; readonly onOpenNavigation?: () => void; readonly onOpenSettings: () => void }) {
+export function ExpertsTeamsPanel({ workspaceId, onObserve, onCheck, onOpenSettings, openConversationId, onConversationOpened }: { readonly onObserve: (trajectoryId: string) => void; readonly onCheck: (at: string) => void; readonly openConversationId?: string | undefined; readonly onConversationOpened?: () => void; readonly workspaceId: string | undefined; readonly onClose?: () => void; readonly onOpenNavigation?: () => void; readonly onOpenSettings: () => void }) {
   const client = useCognate();
   const rows = useProjection("experts");
   const configRows = useProjection("model-config");
@@ -63,6 +64,8 @@ export function ExpertsTeamsPanel({ workspaceId, onOpenSettings, openConversatio
   const [privateRead, setPrivateRead] = useState<{ conversation: Conversation; messages: NonNullable<ExpertState["messages"][string]>[]; assignments: Assignment[] }>();
   const [messagePage, setMessagePage] = useState<{ conversationId?:string; messages: NonNullable<ExpertState["messages"][string]>[]; nextCursor?: string }>({ messages: [] });
   const [messageBusy, setMessageBusy] = useState(false);
+  const [allDoneWhen, setAllDoneWhen] = useState<Readonly<Record<string, string>>>({});
+  const [mayChange, setMayChange] = useState(false);
   // Unsent words belong to the conversation they were typed in, never to whichever is shown next.
   const [drafts, setDrafts] = useState<Readonly<Record<string, string>>>({});
   const [notice, setNotice] = useState<{ readonly kind: "status" | "error"; readonly text: string }>();
@@ -94,6 +97,7 @@ export function ExpertsTeamsPanel({ workspaceId, onOpenSettings, openConversatio
   const conversation = privateConversation?.conversation ?? projectedConversation;
   const draftKey = conversationId ?? `new:${conversationScope ?? ""}:${conversationScope === "team" ? selectedTeamId : selectedExpertId}`;
   const message = drafts[draftKey] ?? "";
+  const doneWhen = allDoneWhen[draftKey] ?? "", setDoneWhen = (next: string) => setAllDoneWhen((current) => ({ ...current, [draftKey]: next }));
   const setMessage = (next: string | ((current: string) => string)) => setDrafts((current) => ({ ...current, [draftKey]: typeof next === "function" ? next(current[draftKey] ?? "") : next }));
   const messages = messagePage.conversationId===conversationId ? messagePage.messages:[];
   const projectedAssignments = useMemo(() => Object.values(state?.assignments ?? {})
@@ -221,19 +225,22 @@ export function ExpertsTeamsPanel({ workspaceId, onOpenSettings, openConversatio
     const text = message.trim();
     const targetWorkspaceId = conversation?.workspaceId ?? workspaceId;
     if (!targetWorkspaceId || !text || busy) return;
+    const shows = doneWhen.split("\n").map((line) => line.trim()).filter(Boolean);
+    const terms = { ...(shows.length ? { acceptance: shows } : {}), mode: mayChange ? "workspace-write" : "read-only" };
     await run(async () => {
       if (conversationScope === "team" && team) {
-        const result = await invoke<{ conversationId: string }>("team.converse", { teamId: team.id, ...(conversationId ? { conversationId } : {}), workspaceId: targetWorkspaceId, message: text });
+        const result = await invoke<{ conversationId: string }>("team.converse", { teamId: team.id, ...(conversationId ? { conversationId } : {}), workspaceId: targetWorkspaceId, message: text, ...terms });
         setConversationId(result.conversationId);
         setPrivateRead(undefined);
         await refreshHistory("team", undefined, team.id);
       } else if (expert && (conversationScope === "solo" || conversationScope === "private-team")) {
-        const result = await invoke<{ conversationId: string }>("expert.converse", { expertId: expert.id, ...(conversationScope === "private-team" && team ? { teamId: team.id } : {}), ...(conversationId ? { conversationId } : {}), workspaceId: targetWorkspaceId, message: text });
+        const result = await invoke<{ conversationId: string }>("expert.converse", { expertId: expert.id, ...(conversationScope === "private-team" && team ? { teamId: team.id } : {}), ...(conversationId ? { conversationId } : {}), workspaceId: targetWorkspaceId, message: text, ...terms });
         setConversationId(result.conversationId);
         if (conversationScope !== "private-team") setPrivateRead(undefined);
         await refreshHistory(conversationScope, expert.id, conversationScope === "private-team" ? team?.id : undefined);
       }
       setMessage("");
+      setDoneWhen("");
     }, "Message sent. Run and handoff state will appear as the projection updates.");
   };
 
@@ -287,15 +294,11 @@ export function ExpertsTeamsPanel({ workspaceId, onOpenSettings, openConversatio
     <section className="experts-panel" aria-label="Experts and Teams">
       <header className="experts-panel-head">
         <div>
-          <p className="experts-eyebrow">Cognate Workbench</p>
           <h1>Experts &amp; Teams</h1>
-          <p>Persistent Expert identities. Governed Team work. Each run remains inspectable.</p>
         </div>
         <button type="button" className="global-panel-btn" aria-expanded={showSchedules} onClick={()=>setShowSchedules(value=>!value)}>Schedules</button>
       </header>
 
-      <RuntimeExecutionStatus inspect={inspectRuntimeExecution} />
-      <SpendingStatus />
       {notice && <p className={notice.kind === "error" ? "experts-notice error" : "experts-notice"} role={notice.kind === "error" ? "alert" : "status"}>{notice.text}</p>}
       {showSchedules && <SchedulesSurface experts={experts} teams={teams} workspaceId={workspaceId} onInspect={occurrence=>{
         if(!occurrence.conversationId)return;
@@ -339,6 +342,8 @@ export function ExpertsTeamsPanel({ workspaceId, onOpenSettings, openConversatio
                 <div className="experts-section-head"><div><p className="experts-eyebrow">Team</p><h2 id="experts-team-heading">{visibleTeam.name}</h2><p>{visibleTeam.lifecycle === "active" ? "Accepts work through its Orchestrator." : "Draft Team. Select one Orchestrator before activation."}</p></div>
                   <div className="experts-actions"><button type="button" className="global-panel-btn primary" disabled={busy || !workspaceId || visibleTeam.lifecycle !== "active"} onClick={() => { setConversationScope("team"); setConversationId(undefined); }}>Open Team conversation</button><button type="button" className="global-panel-btn" onClick={() => { setEditingTeamId(visibleTeam.id); setEditor("team"); setCopying(true); }}>Copy Team</button><button type="button" className="global-panel-btn" onClick={() => { setEditingTeamId(visibleTeam.id); setEditor("team"); setCopying(false); }}>Edit Team</button></div>
                 </div>
+                {state && visibleTeam.members.length > 0 && <ArrangementView key={visibleTeam.id} team={visibleTeam} state={state} busy={busy} onObserve={onObserve} onCheck={onCheck} onOpenExpert={(expertId) => { setSelectedExpertId(expertId); setDetailMode("expert"); }}
+                  onSave={async (arrangement) => { let ok = false; await run(async () => { const saved = await invoke<{ teamId: string; team: Team }>("team.save", { teamId: visibleTeam.id, name: visibleTeam.name, tools: visibleTeam.tools, limits: visibleTeam.limits, arrangement }); await shows((current) => current.teams[saved.teamId], saved.team); ok = true; }, "Arrangement saved. Work already under way keeps the one it started with."); if (!ok) throw new Error("not saved"); }} />}
                 <ul className="experts-members" aria-label="Team members">
                   {visibleTeam.members.map((member) => {
                     const person = state?.experts[member.expertId];
@@ -363,17 +368,24 @@ export function ExpertsTeamsPanel({ workspaceId, onOpenSettings, openConversatio
                 <p className="experts-config-line"><strong>Tools</strong> {expert.definition.tools.length ? expert.definition.tools.join(", ") : "None"}</p>
                 <p className="experts-config-line"><strong>Model</strong> {expert.definition.route ? `${expert.definition.route.providerId} · ${expert.definition.route.model}` : configuredRoute ? `${configuredRoute.providerId} · ${configuredRoute.model} (default)` : "No model route configured"}</p>
                 <p className="experts-config-line"><strong>Context</strong> {expert.definition.contextBudget} tokens · up to {expert.definition.maxSteps} steps</p>
+                <p className="experts-config-line"><strong>Version</strong> {expert.definition.version ?? 1}. Work keeps the version it was given.</p>
+                {state && <ExpertRecord expert={expert} state={state} onObserve={onObserve} />}
                 <ExpertMemoryPanel key={expert.id} expert={expert} teams={teams.filter((candidate) => candidate.members.some((member) => member.expertId === expert.id))} assignments={Object.values(state?.assignments ?? {})} onInvoke={invoke} />
                 {expert.lifecycle === "archived" && <p className="experts-muted">Archived Experts cannot start new runs.</p>}
               </section>
             ) : <p className="experts-empty">Choose a Team or Expert to inspect its membership and work.</p>}
 
             {conversationScope && (
-              <ConversationPane scope={conversationScope} conversation={selectedConversation} history={visibleHistory} historyBusy={historyBusy} historyCursor={visibleHistoryCursor} onLoadMoreHistory={() => void refreshHistory(conversationScope, expert?.id, team?.id, visibleHistoryCursor)} onSelectConversation={(id) => { setConversationId(id); setPrivateRead(undefined); }} messages={messages} messageCursor={messagePage.conversationId===conversationId ? messagePage.nextCursor:undefined} messageBusy={messageBusy} onLoadOlderMessages={() => void loadOlderMessages()} assignments={assignments} experts={state?.experts ?? {}} specialists={team?.members.filter((member) => member.role === "specialist") ?? []} value={message} busy={busy} workspaceAvailable={Boolean(selectedConversation?.workspaceId ?? workspaceId)} activeWorkspaceId={workspaceId} onChange={setMessage} onMention={(id) => { const person = state?.experts[id]; if (person) setMessage((current) => `${current}${current && !/\s$/.test(current) ? " " : ""}@${person.name} `); }} onSubmit={startConversation} onLiveInbox={(assignmentId, text) => run(() => invoke("team.inbox.send", { assignmentId, text }), "Live update queued for the recipient's next model decision.")} onCancelInbox={(messageId) => void run(() => invoke("team.inbox.cancel", { messageId }), "Pending live update cancelled.")} onCancel={(id, attempt) => run(() => invoke("team.cancel", { assignmentId: id, attempt }), "Cancellation requested.")} onRetry={(id, attempt) => void run(() => invoke("team.retry", { assignmentId: id, attempt, surface: "workbench" }), "Retry queued.")} onReview={(assignmentId, verdict, rationale, evidence) => void run(() => invoke("team.review", { assignmentId, verdict, rationale, evidence }), "Human review recorded.")} onSettle={(assignmentId, decision, rationale) => void run(() => invoke("team.settle", { assignmentId, decision, rationale }), decision === "accepted" ? "Human acceptance recorded." : "Revision requested.")} onResolveEffect={(assignmentId, toolCallId, outcome, reason) => void run(() => invoke("expert.effect.resolve", { assignmentId, toolCallId, outcome, reason }), "Effect reconciliation recorded by the operator.")} />
+              <ConversationPane doneWhen={doneWhen} onDoneWhen={setDoneWhen} mayChange={mayChange} onMayChange={setMayChange} scope={conversationScope} conversation={selectedConversation} history={visibleHistory} historyBusy={historyBusy} historyCursor={visibleHistoryCursor} onLoadMoreHistory={() => void refreshHistory(conversationScope, expert?.id, team?.id, visibleHistoryCursor)} onSelectConversation={(id) => { setConversationId(id); setPrivateRead(undefined); }} messages={messages} messageCursor={messagePage.conversationId===conversationId ? messagePage.nextCursor:undefined} messageBusy={messageBusy} onLoadOlderMessages={() => void loadOlderMessages()} assignments={assignments} experts={state?.experts ?? {}} specialists={team?.members.filter((member) => member.role === "specialist") ?? []} value={message} busy={busy} workspaceAvailable={Boolean(selectedConversation?.workspaceId ?? workspaceId)} activeWorkspaceId={workspaceId} onChange={setMessage} onMention={(id) => { const person = state?.experts[id]; if (person) setMessage((current) => `${current}${current && !/\s$/.test(current) ? " " : ""}@${person.name} `); }} onSubmit={startConversation} onLiveInbox={(assignmentId, text) => run(() => invoke("team.inbox.send", { assignmentId, text }), "Live update queued for the recipient's next model decision.")} onCancelInbox={(messageId) => void run(() => invoke("team.inbox.cancel", { messageId }), "Pending live update cancelled.")} onCancel={(id, attempt) => run(() => invoke("team.cancel", { assignmentId: id, attempt }), "Cancellation requested.")} onRetry={(id, attempt) => void run(() => invoke("team.retry", { assignmentId: id, attempt, surface: "workbench" }), "Retry queued.")} onReview={(assignmentId, verdict, rationale, evidence) => void run(() => invoke("team.review", { assignmentId, verdict, rationale, evidence }), "Human review recorded.")} onSettle={(assignmentId, decision, rationale) => void run(() => invoke("team.settle", { assignmentId, decision, rationale }), decision === "accepted" ? "Human acceptance recorded." : "Revision requested.")} onResolveEffect={(assignmentId, toolCallId, outcome, reason) => void run(() => invoke("expert.effect.resolve", { assignmentId, toolCallId, outcome, reason }), "Effect reconciliation recorded by the operator.")} />
             )}
           </div>
         </div>
       )}
+      <details className="experts-running">
+        <summary>Capacity and spending</summary>
+        <RuntimeExecutionStatus inspect={inspectRuntimeExecution} />
+        <SpendingStatus />
+      </details>
     </section>
   );
 }
@@ -387,7 +399,11 @@ export function historyOptions(open: { readonly id: string; readonly title: stri
   ];
 }
 
-function ConversationPane({ scope, conversation, history, historyBusy, historyCursor, onLoadMoreHistory, onSelectConversation, messages, messageCursor, messageBusy, onLoadOlderMessages, assignments, experts, specialists, value, busy, workspaceAvailable, activeWorkspaceId, onChange, onMention, onSubmit, onLiveInbox, onCancelInbox, onCancel, onRetry, onReview, onSettle, onResolveEffect }: {
+function ConversationPane({ doneWhen, onDoneWhen, mayChange, onMayChange, scope, conversation, history, historyBusy, historyCursor, onLoadMoreHistory, onSelectConversation, messages, messageCursor, messageBusy, onLoadOlderMessages, assignments, experts, specialists, value, busy, workspaceAvailable, activeWorkspaceId, onChange, onMention, onSubmit, onLiveInbox, onCancelInbox, onCancel, onRetry, onReview, onSettle, onResolveEffect }: {
+  readonly doneWhen: string;
+  readonly onDoneWhen: (value: string) => void;
+  readonly mayChange: boolean;
+  readonly onMayChange: (value: boolean) => void;
   readonly scope: "solo" | "team" | "private-team";
   readonly conversation: Conversation | undefined;
   readonly history: readonly ConversationSummary[];
@@ -457,6 +473,8 @@ function ConversationPane({ scope, conversation, history, historyBusy, historyCu
     </li>)}</ol></section>}
     <form className="experts-composer" onSubmit={onSubmit}><label htmlFor="experts-message">Message the {scope === "team" ? "Team" : "Expert"}</label><textarea id="experts-message" value={value} onChange={(event) => onChange(event.currentTarget.value)} rows={3} placeholder="Describe the work or ask a question" />
       {scope === "team" && specialists.length > 0 && <label htmlFor="experts-mention">Mention a Specialist <MenuSelect id="experts-mention" ariaLabel="Mention a Specialist" value="" variant="field" placement="down" options={[{ value: "", label: "Add a name to your message" }, ...specialists.map((member) => ({ value: member.expertId, label: experts[member.expertId]?.name ?? member.expertId }))]} onPick={(id) => { if (id) onMention(id); }} /><small>Mentions guide the Orchestrator; it remains responsible for authorized delegation.</small></label>}
+      <label htmlFor="experts-done">What will show it is done? <span className="experts-muted">Optional, one per line. The record shows which were met.</span></label><textarea id="experts-done" value={doneWhen} onChange={(event) => onDoneWhen(event.currentTarget.value)} rows={2} placeholder="The tests pass" />
+      <label className="experts-check"><input type="checkbox" checked={mayChange} onChange={(event) => onMayChange(event.currentTarget.checked)} /> May change files in this workspace</label>
       {!workspaceAvailable && <p>Choose a workspace to start a conversation.</p>}
       <button type="submit" className="global-panel-btn primary" disabled={busy || !workspaceAvailable || value.trim().length === 0}>{busy ? "Sending…" : "Send message"}</button></form>
   </section>;

@@ -1,5 +1,6 @@
 // The part of an `agent.harness` turn that exists only under governance: show what the sandbox changed,
 // ask SEA-Forge (by invoking the apply capability), and report what happened in plain words.
+import { rule } from "./rules.ts";
 import type { Json } from "@godspeedai/cognate-events";
 import { ContinuationClosedError, InvocationFailedError, type RunContext } from "@godspeedai/cognate-runtime-api";
 import type { ApplyResult } from "./harness/governed/host.ts";
@@ -24,6 +25,36 @@ export async function settlePatch(ctx: RunContext, turn: { readonly sessionId: s
     await failed(`Not applied: ${why}`);
     return `\n\nNot applied. ${why}${leftOut}`;
   }
+  const refuse = async (reason: string): Promise<void> => {
+    await ctx.invoke("harness.turn.advance", { op: "patch-refused", sessionId, workspaceId, patchId: patch.patchId, reason } as unknown as Json);
+    await failed(`Not applied: ${reason}`);
+  };
+  // What was tried in the sandbox reached no file of the person. Here it would, so here the rules are asked.
+  const args = { file_path: patch.files.map((f) => f.path).join("\n") }, step = { call: { id: rows[0]!.id, name: "edit" }, args, workspaceId, sessionId };
+  const ruled = await rule(ctx, "asked", step);
+  if (ruled.outcome === "refuse") {
+    await refuse(ruled.words);
+    return `\n\nA rule in force does not allow these changes: ${ruled.words} Your files are unchanged.${leftOut}`;
+  }
+  if (ruled.outcome === "ask") {
+    const about = { toolCallId: rows[0]!.id, tool: "edit", permission: "workspace-write", justification: `${ruled.words} ${patch.files.length === 1 ? "One file" : `${patch.files.length} files`} would change.` };
+    await ctx.emit("tool.approval.requested", { sessionId, ...about, args } as unknown as Json);
+    let answer: { readonly approved: boolean };
+    try {
+      answer = (await ctx.waitFor(`approve:patch:${patch.patchId}`, { type: "tool-approval", condition: { kind: "human_approval" }, payload: { ...about, args } as unknown as Json })) as unknown as { readonly approved: boolean };
+    } catch (error) {
+      // A question that was taken back or ran out was not answered with yes.
+      if (!(error instanceof ContinuationClosedError)) throw error;
+      await refuse("Nobody said yes to it.");
+      return `\n\nThese changes were not applied, because nobody said yes to them. Your files are unchanged.${leftOut}`;
+    }
+    await ctx.emit("tool.approval.decided", { sessionId, toolCallId: about.toolCallId, approved: answer.approved } as unknown as Json);
+    const after = answer.approved ? await rule(ctx, "answered", { ...step, approved: true }) : undefined;
+    if (!answer.approved || after?.outcome === "refuse") {
+      await refuse(after?.words ?? "You said no.");
+      return `\n\nThese changes were not applied. ${after?.words ?? "You said no."} Your files are unchanged.${leftOut}`;
+    }
+  }
   let result: ApplyResult;
   try {
     result = (await ctx.invoke(
@@ -36,8 +67,7 @@ export async function settlePatch(ctx: RunContext, turn: { readonly sessionId: s
     if (!(error instanceof InvocationFailedError) && !(error instanceof ContinuationClosedError)) throw error;
     const failure = (error as unknown as { failure?: { kind?: string; message?: string; decision?: { reason?: string } } }).failure;
     const reason = error instanceof ContinuationClosedError ? "the approval was rejected or expired" : (failure?.decision?.reason ?? failure?.message ?? failure?.kind ?? "not allowed");
-    await ctx.invoke("harness.turn.advance", { op: "patch-refused", sessionId, workspaceId, patchId: patch.patchId, reason } as unknown as Json);
-    await failed(`Not applied: ${reason}`);
+    await refuse(reason);
     return `\n\nSEA-Forge did not allow these changes (${reason}). Your files are unchanged.${leftOut}`;
   }
   if (result.outcome === "applied" || (result.outcome === "interrupted" && result.state === "applied")) {

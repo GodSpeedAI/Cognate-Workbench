@@ -15,6 +15,7 @@
 //   a summaries/identifiers-only allowlist result, records it as `workbench.evidence.lookup.recorded`
 //   beside the original, and dedupes retries by the client-minted lookupId. It carries no narration:
 //   a later model interpretation must arrive as a communication-class record of its own (AC7).
+import { readable } from "../workbench/readable.ts";
 import { randomUUID } from "node:crypto";
 import type { Component, HandlerContext, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
@@ -42,7 +43,7 @@ export async function recordWorkbenchEvents(service: RuntimeService, caller: Cal
   });
   for (let i = 0; i < 2000; i++) {
     const run = await service.getRun(caller, { runId });
-    if (run.status === "completed") return;
+    if (run.status === "completed") return readable(service, caller, runId, ["workbench", "task-outcomes"]);
     if (run.status === "failed" || run.status === "cancelled") throw new Error(`settlement: recording failed (${run.status})`);
     await new Promise((resolve) => setTimeout(resolve, 15));
   }

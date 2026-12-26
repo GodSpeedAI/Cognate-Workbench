@@ -39,7 +39,9 @@ const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as
 // SSH and WSL ask `beforeSend` right before they send, PR #170).
 // Workbench #119 (2026-12-25): line raised 0.28.9 -> 0.29.0; all 36 unique names verified individually on npm at
 // 0.29.0 (the shared workspace, its artifacts and personal surfaces, Cognate PR #179).
-const EXPECTED_PIN = "0.29.0";
+// Workbench #120 (2026-12-25): line raised 0.29.0 -> 0.30.0; all 36 names verified individually on npm at 0.30.0
+// (the trajectory view, Cognate PR #181).
+const EXPECTED_PIN = "0.30.0";
 
 const cognateDeps = Object.entries(manifest.dependencies).filter(([name]) =>
   name.startsWith("@godspeedai/cognate-"),
