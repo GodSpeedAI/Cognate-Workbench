@@ -548,8 +548,11 @@ export class ExpertsService {
     if (["expert.converse","team.converse","team.delegate"].includes(capability)) {
       const state = (await readExpertsScope(this.service,this.caller(ctx.tenant),["experts","teams"])).state as ExpertState;
       const eId = capability === "team.converse" ? team(state,input.teamId,true).members.find(m => m.role === "orchestrator")!.expertId : input.expertId;
-      const named = expert(state,eId).definition.route;
-      selectedRoute = named ? await this.withSavedAuth(ctx.tenant,named) : await this.defaultRoute(ctx.tenant);
+      // A lead that hands work to an id nobody has gets no route here; the write below refuses it and says who is open.
+      if (capability !== "team.delegate" || state.experts[String(eId)]?.lifecycle === "active") {
+        const named = expert(state,eId).definition.route;
+        selectedRoute = named ? await this.withSavedAuth(ctx.tenant,named) : await this.defaultRoute(ctx.tenant);
+      }
     }
     if(capability==="team.handoff" && invoking){
       const events:StoredEvent[]=[];for await(const event of this.service.events(this.caller(ctx.tenant),{runId:ctx.runId}))events.push(event);
@@ -723,11 +726,14 @@ export class ExpertsService {
           if (!parent || !isUnfinished(parent) || !parent.teamId || parent.depth!==0 || state.conversations[parent.conversationId]?.scope!=="team" || !invoking?.execution.tools.includes("team_delegate")) throw new Error("Only the authorized Team Orchestrator may delegate");
           const t=team(state,parent.teamId,true);
           if (!t.members.some(m=>m.expertId===parent.expertId && m.role==="orchestrator")) throw new Error("Only the sole Orchestrator coordinates work");
-          const e=expert(state,input.expertId);
           const plan=parent.arrangement?.plan;
+          const now=plan && progress(plan,stepsGiven(state,parent));
+          // A lead that names an Expert by name is told the id it needs. Nobody guesses which Expert was meant.
+          const wanted=text(input.expertId,"expertId",200);
+          if(!selectedRoute || state.experts[wanted]?.lifecycle!=="active")throw new Error(now?.open.length ? `No active Expert has the id ${JSON.stringify(wanted)}. Use the expertId, not the name. Open now: ${openInWords(now.open,state)}` : "Active Expert not found");
+          const e=expert(state,wanted);
           let step:OpenStep|undefined;
-          if(plan){
-            const now=progress(plan,stepsGiven(state,parent));
+          if(now){
             step=now.open.find(o=>o.expertId===e.id);
             if(!step)throw new Error(now.standing==="done" ? "Every step of this Team's arrangement is done. Answer the human now" : now.open.length ? `It is not ${e.name}'s turn. Open now: ${openInWords(now.open,state)}` : now.stuck ? `This Team's arrangement cannot go on: ${now.stuck}. Tell the human what happened` : `It is not ${e.name}'s turn. Wait for the work already given out`);
           }
