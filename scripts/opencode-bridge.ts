@@ -41,10 +41,14 @@ const callerPaths = (input: object) =>
     return [name, inside ? value.slice(CWD.length + 1) || "." : value];
   }));
 
+// Nothing of the person at this machine goes along: no plugin (one may add their earlier sessions), no personal rules, no skills.
+// The sign-in is kept elsewhere and still works.
+const ALONE = { XDG_CONFIG_HOME: CWD, OPENCODE_DISABLE_CLAUDE_CODE: "1" };
+
 async function ask(model: string, messages: Msg[], tools: Tool[]): Promise<Answer> {
   const p = Bun.spawn(["opencode", "run", "--standalone", "--format", "json", "-m", model], {
     // The conversation goes in on stdin: one argument cannot hold a long one.
-    cwd: CWD, stdin: new Blob([promptFor(messages, tools)]), stdout: "pipe", stderr: "pipe", env: { ...process.env, PWD: CWD, OPENCODE_CONFIG_CONTENT: deny }, timeout: 60_000,
+    cwd: CWD, stdin: new Blob([promptFor(messages, tools)]), stdout: "pipe", stderr: "pipe", env: { ...process.env, PWD: CWD, OPENCODE_CONFIG_CONTENT: deny, ...ALONE }, timeout: 60_000,
   });
   const err = new Response(p.stderr).text();
   const decoder = new TextDecoder();
