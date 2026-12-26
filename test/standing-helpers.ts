@@ -71,3 +71,8 @@ export function team(verdict: { now: "holds" | "fails" } = { now: "holds" }) {
   return { responder, attach: async (a: ExpertTestApp) => { app = a; await a.client.invoke("model.configure", { providerId: "fake", baseURL: "https://fake-provider.invalid/v1", protocol: "openai-compatible", model: "m", apiKey: "" } as never); } };
 }
 export const quiet: FakeResponder = async () => { throw new Error("no model may be called here"); };
+/** Answers a step as a person does: for what the screen shows of it now. */
+export async function decide(app: ExpertTestApp, input: { readonly institutionId: string; readonly caseId: string; readonly interaction: string; readonly decision: string; readonly note?: string }): Promise<Any> {
+  const shown = (await go(app, "institution.read", { institutionId: input.institutionId })).cases.find((c: Any) => c.caseId === input.caseId).steps.find((x: Any) => x.interaction === input.interaction);
+  return go(app, "institution.decide", { ...input, ...(shown.digest ? { expectedDigest: shown.digest } : {}) });
+}

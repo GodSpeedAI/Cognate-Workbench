@@ -6,6 +6,7 @@ import { progress } from "../src/experts/arrangement.ts";
 import { stepsGiven } from "../src/experts/service.ts";
 import { invoke, waitForState, withExpertApp, type ExpertTestApp, type FakeResponder } from "./expert-helpers.ts";
 import { holds, manifest, plant, plantBindings, step } from "./institution-fixtures.ts";
+import { decide } from "./standing-helpers.ts";
 
 type Any = Record<string, any>;
 const say = (content: string): ModelResponse => ({ message: { role: "assistant", content }, toolCalls: [], finishReason: "stop", model: "m" });
@@ -64,9 +65,9 @@ test("J-INSTITUTION: propose makes nothing; a case goes through program, Team, p
     await app.restart();
     const moved = await moveOn(app, institutionId, caseId);
     expect([moved.status, moved.reason]).toEqual(["waiting", "Waiting for you: Mara to do approve"]);
-    await expect(go(app, "institution.decide", { institutionId, caseId, interaction: "settle", decision: "done" })).rejects.toThrow("not waiting");
-    await go(app, "institution.decide", { institutionId, caseId, interaction: "approve", decision: "done", note: "Fine" });
-    const done = await go(app, "institution.decide", { institutionId, caseId, interaction: "settle", decision: "done" });
+    await expect(decide(app, { institutionId, caseId, interaction: "settle", decision: "done" })).rejects.toThrow("not waiting");
+    await decide(app, { institutionId, caseId, interaction: "approve", decision: "done", note: "Fine" });
+    const done = await decide(app, { institutionId, caseId, interaction: "settle", decision: "done" });
     expect(done.status).toBe("done");
     const view = await read(app, institutionId), s = byStep(view);
     expect(view.cases[0].steps.map((x: Any) => [x.interaction, x.status])).toEqual([["receive", "done"], ["inspect", "done"], ["check", "done"], ["approve", "done"], ["escalate", "skipped"], ["settle", "done"]]);
@@ -95,12 +96,12 @@ test("J-INSTITUTION: a failed check stops the case and it can be tried again; a 
     verdict.now = "holds";
     expect((await go(app, "institution.advance", { institutionId, caseId })).status).toBe("running");
     expect((await moveOn(app, institutionId, caseId)).status).toBe("waiting");
-    const held = await go(app, "institution.decide", { institutionId, caseId, interaction: "approve", decision: "done" });
+    const held = await decide(app, { institutionId, caseId, interaction: "approve", decision: "done" });
     expect(held.reason).toContain("a fact is missing");
     expect(byStep(await read(app, institutionId), 1).escalate.answers).toEqual(["do", "skip"]);
-    expect((await go(app, "institution.decide", { institutionId, caseId, interaction: "escalate", decision: "do" })).status).toBe("running");
+    expect((await decide(app, { institutionId, caseId, interaction: "escalate", decision: "do" })).status).toBe("running");
     expect((await moveOn(app, institutionId, caseId)).status).toBe("waiting");
-    expect((await go(app, "institution.decide", { institutionId, caseId, interaction: "settle", decision: "refused", note: "No" })).status).toBe("stopped");
+    expect((await decide(app, { institutionId, caseId, interaction: "settle", decision: "refused", note: "No" })).status).toBe("stopped");
     expect((await go(app, "institution.advance", { institutionId, caseId })).status).toBe("waiting");
   });
 }, 90_000);
@@ -116,7 +117,7 @@ test("J-INSTITUTION: rebind keeps the institution; a running case keeps its revi
     await expect(go(app, "institution.rebind", { institutionId, role: "Engineer", binding: holds("Engineer", "expert", "Ines"), expectedRevision: 1 })).rejects.toThrow("cannot both do");
     const next = await go(app, "institution.rebind", { institutionId, role: "Inspector", binding: holds("Inspector", "expert", "Ingrid"), expectedRevision: 1 });
     expect(next).toMatchObject({ institutionId, revision: 2, worldRef: plant.world_ref });
-    await go(app, "institution.decide", { institutionId, caseId, interaction: "approve", decision: "done" });
+    await decide(app, { institutionId, caseId, interaction: "approve", decision: "done" });
     await moveOn(app, institutionId, caseId);
     const view = await read(app, institutionId);
     expect(byStep(view).escalate).toMatchObject({ participant: "Ines", revision: 1, status: "done" });
@@ -144,7 +145,7 @@ test("J-INSTITUTION: a check needed only at high risk is asked for then, and oth
     await go(app, "institution.activate", { institutionId, expectedDigest: proposed.digest });
     const reached = async (risk: string, n: number) => {
       const { caseId } = await go(app, "institution.open_case", { institutionId, facts: { risk }, text: `Lot at ${risk} risk` });
-      await go(app, "institution.decide", { institutionId, caseId, interaction: "decide-lot", decision: "done" });
+      await decide(app, { institutionId, caseId, interaction: "decide-lot", decision: "done" });
       const now = byStep(await read(app, institutionId), n);
       return [now["approve-lot"].status, now["move-lot"].status];
     };
@@ -177,7 +178,7 @@ test("J-INSTITUTION: a stage given out just before a stop is found again, though
     expect([cut, await roots()]).toEqual([1, 1]);
 
     const { caseId } = (await read(app, institutionId)).cases[0];
-    await go(app, "institution.decide", { institutionId, caseId, interaction: "note-lot", decision: "done", note: "Noted" });
+    await decide(app, { institutionId, caseId, interaction: "note-lot", decision: "done", note: "Noted" });
     const moved = await moveOn(app, institutionId, caseId);
     expect([moved.status, moved.reason, await roots()]).toEqual(["waiting", "Waiting for you: Cas to do move-lot", 1]);
   });

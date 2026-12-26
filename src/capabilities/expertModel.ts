@@ -30,6 +30,8 @@ export interface ExpertModelGenerateOptions {
   readonly getService: () => RuntimeService;
   /** Must confirm run/assignment ownership, active membership, and route against authoritative state. */
   readonly authorize: (ctx: HandlerContext, route: ModelConfig) => Promise<ExpertModelBudget|undefined|void>;
+  /** An answer that follows from what is on record, so that no model is asked. Called only for an authorized run. */
+  readonly known?: (ctx: HandlerContext, assignmentId: string) => Promise<ModelResponse | null>;
   readonly semanticRef?: SemanticRef;
   /** Deterministic provider seam for tests; production defaults to Workbench's published provider adapters. */
   readonly providerFactory?: (route: ModelConfig, secrets: SecretStore) => ModelProvider;
@@ -85,6 +87,9 @@ export function expertModelGenerateComponent(options: ExpertModelGenerateOptions
         // Assignment ownership and the frozen route live in ExpertsService's durable registry,
         // not in the public run input. This callback is the authoritative assignment check.
         const budget = await options.authorize(ctx, input.route) || undefined;
+
+        const own = (run.input as { assignmentId?: string }).assignmentId, known = own && options.known ? await options.known(ctx, own) : null;
+        if (known) return { ...known, accounting: modelAccounting(input.request, known, budget, await tokenizerForRoute(input.route.model, input.route.protocol)) };
 
         // A provider belongs only to this call. Reconfiguration for another Expert cannot alter
         // this run's endpoint, model, credentials, or in-flight provider instance.

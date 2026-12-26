@@ -10,7 +10,6 @@ import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, ran
 import type { HandlerContext } from "@godspeedai/cognate-kernel-api";
 import { canonicalJson } from "../canonicalJson.ts";
 import { text } from "../experts/state.ts";
-import { isUnfinished } from "../experts/types.ts";
 import type { SecretStore } from "../secrets.ts";
 import { readFacts, sha256, words } from "./manifest.ts";
 import { MAX_CHAIN, type InstitutionsService, type Returned } from "./service.ts";
@@ -28,7 +27,7 @@ interface Record_ { readonly schema: 1; guests: Record<string, Guest>; hosts: Re
 export type Said = Returned | { readonly waiting: string } | { readonly refused: string };
 interface Ask { readonly requestId: string; readonly text: string; readonly facts: Facts; readonly doneWhen: readonly string[]; readonly chain: readonly string[] }
 
-const KEY = "institutions:cell-key", FRESH_MS = 5 * 60_000, MAX_BODY = 256 * 1024, JOIN_MS = 60 * 60_000, YEAR_MS = 366 * 86_400_000;
+const KEY = "institutions:cell-key", FRESH_MS = 5 * 60_000, MAX_BODY = 256 * 1024, JOIN_MS = 60 * 60_000, YEAR_MS = 366 * 86_400_000, MAX_WORKERS = 50;
 const cellIdOf = (publicKey: string): string => `cell_${createHash("sha256").update(Buffer.from(publicKey, "base64")).digest("hex").slice(0, 32)}`;
 const keyOf = (publicKey: string) => createPublicKey({ key: Buffer.from(publicKey, "base64"), format: "der", type: "spki" });
 export function verified(message: Signed, publicKey: string): boolean {
@@ -111,16 +110,12 @@ export class Cells {
     if (!found) throw new Error("There is no such cell");
     let stopped = 0;
     if ("limits" in found && found.cellId) for (const caseId of await this.institutions.standing.openCases(ctx.tenant, found.cellId)) {
-      const got = await this.institutions.read<InstitutionCase>(ctx.tenant, caseThread(caseId)), c = got.record;
-      if (!c || c.closed) continue;
-      const { assignments } = await this.institutions.experts.state(ctx.tenant);
-      for (const run of Object.values(c.runs)) { const a = run.assignmentId ? assignments[run.assignmentId] : undefined; if (a && isUnfinished(a)) await this.institutions.experts.command("team.cancel", { assignmentId: a.id, attempt: a.attempt, requestId: `cell-withdrawn:${a.id}` }, ctx); }
-      c.status = "stopped"; c.closed = true; c.reason = "The cell that asked for this may no longer ask"; stopped++;
-      await this.institutions.write(ctx.tenant, caseThread(caseId), c, got.version);
-      await this.institutions.standing.moved((await this.institutions.institution(ctx.tenant, c.institutionId)).record, c, ctx);
+      await this.institutions.standing.close(ctx.tenant, caseId, "The cell that asked for this may no longer ask", ctx); stopped++;
     }
     return { id, status: "withdrawn", stopped };
   }
+
+  async mayAsk(cellId: string): Promise<boolean> { return Object.values((await this.records()).guests).some((g) => g.cellId === cellId && g.status === "active"); }
 
   // ── asking ──
   private async exchange(host: { readonly url: string; readonly cellId: string; readonly publicKey: string }, kind: "join" | "ask", body: Input): Promise<{ answer: Input; receipt: Signed } | null> {
@@ -221,9 +216,10 @@ function readAnswer(a: Input, receipt: Signed, name: string): Said {
   if (a.ok !== true) { const why = String(a.refused ?? "no reason given").slice(0, 300); return a.later === true ? { waiting: `${name} is not taking it now: ${why}` } : { refused: why }; }
   const status = a.status;
   if (typeof a.childId !== "string" || !["running", "waiting", "stopped", "done", "closed"].includes(String(status))) return { waiting: `${name} gave an answer that cannot be read` };
+  if (Array.isArray(a.workers) && a.workers.length > MAX_WORKERS) return { refused: `more than ${MAX_WORKERS} took part, so nobody here can tell whether the work was checked by someone else` };
   return {
     childId: a.childId, status: status as Returned["status"], reason: String(a.reason ?? "").slice(0, 600), output: String(a.output ?? "").slice(0, 4_000), tokens: Number.isSafeInteger(a.tokens) ? (a.tokens as number) : 0,
-    workers: Array.isArray(a.workers) ? a.workers.filter((w): w is string => typeof w === "string").slice(0, 50) : [], ...(status === "done" ? { receipt } : {}),
+    workers: Array.isArray(a.workers) ? a.workers.filter((w): w is string => typeof w === "string") : [], ...(status === "done" ? { receipt } : {}),
   };
 }
 

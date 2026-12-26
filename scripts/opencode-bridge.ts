@@ -6,7 +6,8 @@ import { mkdirSync } from "node:fs";
 const PORT = Number(process.env.BRIDGE_PORT ?? 3199);
 const CWD = process.env.BRIDGE_CWD!;
 mkdirSync(CWD, { recursive: true });
-const isFree = (m: string) => /^opencode\/[\w.-]+-free$/.test(m) || /^openrouter\/[\w./-]+:free$/.test(m) || m === "openrouter/openrouter/free";
+// NVIDIA's own endpoint is free to the owner of this machine, who said so; it names its models without "free".
+const isFree = (m: string) => /^nvidia\/[\w./-]+$/.test(m) || /^opencode\/[\w.-]+-free$/.test(m) || /^openrouter\/[\w./-]+:free$/.test(m) || m === "openrouter/openrouter/free";
 const deny = JSON.stringify({ permission: { "*": "deny" }, agent: { build: { permission: { "*": "deny" } } } });
 
 type Call = { function: { name: string; arguments: string } };

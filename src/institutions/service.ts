@@ -231,6 +231,7 @@ export class InstitutionsService {
       openedAt: now(), openedBy: ctx.actor.id, status: "running", reason: "", ...(ask.origin ? { origin: ask.origin } : {}),
       steps: Object.fromEntries(record.manifest.interactions.map((i) => [i.id, { status: "pending" } as CaseStep])), runs: {},
     };
+    await this.standing.opening(ctx.tenant, c);
     const saved = there?.record ? there.version : await this.write(ctx.tenant, caseThread(caseId), c, 0);
     if (record.caseIds.length >= MAX_CASES) {
       // The oldest finished case leaves the list; its own record stays and can still be read by its name.
@@ -252,6 +253,7 @@ export class InstitutionsService {
     // A person may supply a fact that was missing. What is already on record is not rewritten.
     for (const [key, value] of Object.entries(readFacts(input.facts))) if (!Object.hasOwn(c.facts, key)) c.facts[key] = value;
     if (c.status === "stopped") {
+      if (c.origin?.kind === "mandate") await this.standing.again(ctx.tenant, c);
       // Trying again: what failed goes back to the start, with a new run for a stage.
       const { assignments } = await this.experts.state(ctx.tenant);
       for (const [n, item] of revisionOf(record, c.revision).items.entries()) {
@@ -277,8 +279,7 @@ export class InstitutionsService {
     const interaction = record.manifest.interactions.find((i) => i.id === id);
     const step = interaction && c.steps[id];
     if (!step || step.status !== "waiting") throw new Error("That step is not waiting for you");
-    // Work nobody on this screen opened is answered only for what was shown.
-    if ((c.origin || input.expectedDigest !== undefined) && input.expectedDigest !== decisionDigest(c, id)) throw new Error("This step has changed since it was shown to you. Look again; nothing was decided");
+    if (input.expectedDigest !== decisionDigest(c, id)) throw new Error("This step has changed since it was shown to you. Look again; nothing was decided");
     const revision = revisionOf(record, c.revision), item = revision.items.find((x) => x.interactions.includes(id))!;
     const held = !step.forced && item.when !== null && compare(parseCondition(item.when)!, c.facts) === "unknown";
     if (held) {
@@ -399,7 +400,8 @@ export class InstitutionsService {
     const step = record.manifest.interactions.find((i) => i.id === item.interactions[0])!, participant = revision.bindings.find((b) => b.role === step.performed_by)!.participant;
     const attempt = c.runs[n]?.try ?? 1, chain = [...(c.origin?.chain ?? []), record.institutionId], requestId = `${c.caseId}:${n}:${attempt}`;
     if (chain.includes(participant) || chain.length >= MAX_CHAIN) return { failed: `${step.id} was not handed over: the teams would be handing the same work round in a circle` };
-    const text = c.runs[n]?.message ?? `${brief(step)}\nAsked by ${JSON.stringify(record.title)} for: ${JSON.stringify(c.text)}`.slice(0, MAX_OUTPUT);
+    // What it is for comes first: that line is what the people there will know the case by.
+    const text = c.runs[n]?.message ?? `${(c.text.split("\n")[0] ?? "").slice(0, 120)} (asked by ${record.title})\n${brief(step)}\nThe case it is for: ${JSON.stringify(c.text)}`.slice(0, MAX_OUTPUT);
     if (!c.runs[n]) { c.runs[n] = { try: attempt, message: text, elsewhere: true }; await save(); }
     let got: Returned;
     if (participant.startsWith("cell:")) {

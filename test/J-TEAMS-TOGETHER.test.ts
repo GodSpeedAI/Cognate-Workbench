@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test";
 import { withExpertApp } from "./expert-helpers.ts";
 import { holds, manifest, step } from "./institution-fixtures.ts";
-import { answer, give, go, hear, items, loop, machine, machineHeld, mandateOf, mandates, office, officeHeld, quiet, start } from "./standing-helpers.ts";
+import { decide, answer, give, go, hear, items, loop, machine, machineHeld, mandateOf, mandates, office, officeHeld, quiet, start } from "./standing-helpers.ts";
 
 const asks = (namespace: string) => ({ ...manifest([step("prepare", "Clerk"), step("deliver", "Supplier", { after: ["prepare"] }), step("settle", "Manager", { kind: "settlement", after: ["deliver"] })], { policies: [{ name: "Deliver" }] }), namespace });
 const asking = (supplier: string, manager = holds("Manager", "person", "Theo")) => [holds("Clerk", "program", "facts.present", "shelf"), holds("Supplier", "institution", supplier), manager];
@@ -15,7 +15,8 @@ test("J-TEAMS: a step held by another team is that team's own case, and its sett
     const [item, ...rest] = await items(app);
     expect(rest).toEqual([]);
     expect(item).toMatchObject({ institution: "Supplier", step: "settle" });
-    expect(item!.title).toContain("Step deliver");
+    expect(item!.title).toContain("Fill shelf A (asked by Shop)");
+    expect(item).toMatchObject({ role: "Manager", facts: { shelf: "A" } });
     await expect(go(app, "institution.retire", { institutionId: supplier })).rejects.toThrow("still going on");
     await answer(app, item!, "done", "Two boxes sent");
     await l.turn();
@@ -32,7 +33,7 @@ test("J-TEAMS: whoever did the work in one team cannot settle it in the other; a
     const supplier = await start(app, "Supplier", { ...work, namespace: "s" }, [holds("Maker", "person", "Theo"), holds("Gate", "program", "facts.present", "shelf")]), shop = await start(app, "Shop", asks("shop"), asking(supplier));
     const { caseId } = await go(app, "institution.open_case", { institutionId: shop, facts: { shelf: "A" }, text: "Fill shelf A" });
     await answer(app, (await items(app))[0]!, "done", "Made it"); await l.turn();
-    await go(app, "institution.decide", { institutionId: shop, caseId, interaction: "settle", decision: "done" });
+    await decide(app, { institutionId: shop, caseId, interaction: "settle", decision: "done" });
     const c = (await go(app, "institution.read", { institutionId: shop })).cases[0];
     expect([c.status, c.reason]).toEqual(["stopped", "settle was made by someone who did the work, so the case cannot be settled"]);
 
