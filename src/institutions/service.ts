@@ -339,6 +339,8 @@ export class InstitutionsService {
     if (at.standing === "done") return "";
     const unfinished = Object.values(item.parts!).filter((id) => c.steps[id]!.status !== "done");
     for (const id of unfinished) c.steps[id] = { ...c.steps[id]!, status: "failed" };
+    const refused = Object.values(item.parts!).filter((id) => c.steps[id]!.verdict === "fails");
+    if (refused.length) return `The check did not pass: ${refused.join(", ")}`;
     return `The stage did not finish: ${at.stuck ?? why ?? `not done: ${unfinished.join(", ")}`}`;
   }
 
