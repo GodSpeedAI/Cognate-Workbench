@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { inWords, isGroup, type Part } from "../src/experts/arrangement.ts";
 import { compare, parseCondition } from "../src/institutions/conditions.ts";
-import { MAX_MANIFEST_BYTES, readBindings, readFacts, readManifest } from "../src/institutions/manifest.ts";
+import { MAX_MANIFEST_BYTES, readBinding, readBindings, readFacts, readManifest } from "../src/institutions/manifest.ts";
 import { compilePlan, inexact } from "../src/institutions/plan.ts";
 import { PROGRAMS } from "../src/institutions/programs.ts";
 import { dutiesOf, InstitutionsService, selfSettled } from "../src/institutions/service.ts";
@@ -262,4 +262,11 @@ test("the check of a finished plan names what it orders that was not declared", 
   const linked = manifest([step("a", "A"), step("b", "B", { after: ["a"] })]);
   expect(inexact(linked, bindings, [{ kind: "person", interactions: ["b"], when: null }, { kind: "person", interactions: ["a"], when: null }]).join()).toContain("before something they wait for");
   expect(inexact(m, bindings, [{ kind: "team", interactions: ["a", "b"], when: "x = 1" }]).join()).toContain("another condition");
+});
+
+test("another team holds a role only where a person, an Expert and a program all may", () => {
+  const may = (may_be: string[]) => ({ ...manifest([step("look", "Clerk")]), roles: [{ name: "Clerk", may_be }] }) as unknown as Parameters<typeof readBinding>[1];
+  const team = { role: "Clerk", substrate: "institution", participant: "inst-2" };
+  expect(readBinding(team, may(["person", "expert", "program"])).participant).toBe("inst-2");
+  for (const some of [["person"], ["person", "expert"]]) expect(() => readBinding(team, may(some))).toThrow("may not be held by another team");
 });

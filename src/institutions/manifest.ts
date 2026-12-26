@@ -86,7 +86,10 @@ export function readBinding(raw: unknown, manifest: Manifest): Binding {
   if (!SUBSTRATES.includes(substrate)) throw new Error("A role is held by a person, an expert, a program, another team, or nobody yet");
   const participant = substrate === "unassigned" ? "" : words(b.participant, `Who holds ${role}`, 100);
   const instructions = optional(b.instructions, "instructions", MAX_INSTRUCTIONS), reason = optional(b.reason, "reason", 1_000);
-  if (substrate !== "unassigned" && known.may_be?.length && !known.may_be.includes(substrate)) throw new Error(`${role} may not be held by ${substrate === "expert" ? "an expert" : substrate === "institution" ? "another team" : `a ${substrate}`}`);
+  // Another team is some mix of people, Experts and programs, and which of them does the work cannot be seen from here. So it may
+  // hold a role only where every one of them may.
+  const allowed = !known.may_be?.length || substrate === "unassigned" || (substrate === "institution" ? ["person", "expert", "program"].every((k) => known.may_be!.includes(k)) : known.may_be.includes(substrate));
+  if (!allowed) throw new Error(`${role} may not be held by ${substrate === "expert" ? "an expert" : substrate === "institution" ? "another team" : `a ${substrate}`}`);
   if (substrate === "program") {
     const p = program(participant);
     if (!p) throw new Error(`There is no program called ${participant}`);

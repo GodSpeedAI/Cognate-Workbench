@@ -8,7 +8,7 @@ import { MenuSelect } from "../shell/MenuSelect.tsx";
 import { ArrangementView } from "./ArrangementView.tsx";
 
 interface Listed { readonly institutionId: string; readonly title: string; readonly status: string }
-interface Step { readonly interaction: string; readonly role: string; readonly participant: string; readonly substrate: Substrate; readonly status: string; readonly output: string; readonly verdict: string | null; readonly note: string; readonly assignmentId: string | null; readonly tokens: number | null; readonly answers: readonly string[] }
+interface Step { readonly digest?: string | null; readonly interaction: string; readonly role: string; readonly participant: string; readonly substrate: Substrate; readonly status: string; readonly output: string; readonly verdict: string | null; readonly note: string; readonly assignmentId: string | null; readonly tokens: number | null; readonly answers: readonly string[] }
 interface Case { readonly caseId: string; readonly status: "running" | "waiting" | "stopped" | "done"; readonly reason: string; readonly text: string; readonly revision: number; readonly ready: boolean; readonly steps: readonly Step[] }
 interface View {
   readonly institution: { readonly institutionId: string; readonly title: string; readonly status: "proposed" | "active" | "retired"; readonly revision: number; readonly digest: string; readonly revisions?: readonly { readonly revision: number; readonly bindings: readonly Binding[] }[] };
@@ -198,7 +198,7 @@ function CaseView({ c, institutionId, busy, act, onObserve, live }: { readonly c
           {live && s.answers.length > 0 && c.status !== "stopped" && (
             <div className="inst-form">
               <label>Note<input maxLength={4000} value={note} onChange={(e) => setNote(e.target.value)} /></label>
-              <div className="experts-actions">{s.answers.map((a) => <button key={a} type="button" className="global-panel-btn" disabled={busy} onClick={() => void act("institution.decide", { ...at, interaction: s.interaction, decision: a, note }, "Recorded.").then((ok) => { if (ok) setNote(""); })}>{ANSWER[a]}</button>)}</div>
+              <div className="experts-actions">{s.answers.map((a) => <button key={a} type="button" className="global-panel-btn" disabled={busy} onClick={() => void act("institution.decide", { ...at, interaction: s.interaction, decision: a, note, ...(s.digest ? { expectedDigest: s.digest } : {}) }, "Recorded.").then((ok) => { if (ok) setNote(""); })}>{ANSWER[a]}</button>)}</div>
             </div>
           )}
         </li>
