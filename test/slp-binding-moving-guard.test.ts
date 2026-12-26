@@ -134,7 +134,7 @@ describe("session.task.bind: the D26 guard, bind / rebind / detach", () => {
 });
 
 describe("task.move: the D26 guard", () => {
-  const move = (stub: Stub) => capture(workbenchComponent({ getService: () => stub.service, systemCaller: SYSTEM_CALLER, semanticRefs: {}, getKnownWorkspaceIds: () => new Set(["w1"]) })).get("task.move")!;
+  const move = (stub: Stub) => capture(workbenchComponent({ getService: () => stub.service, systemCaller: SYSTEM_CALLER, semanticRefs: {} })).get("task.move")!;
 
   test("an agent-originated move is refused and recorded; no move and no detach invalidations are recorded", async () => {
     const stub = stubService(baseProjections());
@@ -162,7 +162,7 @@ describe("task.move: the D26 guard", () => {
 });
 
 describe("equivalent governing-context paths carry the same guard", () => {
-  const wb = (stub: Stub) => capture(workbenchComponent({ getService: () => stub.service, systemCaller: SYSTEM_CALLER, semanticRefs: {}, getKnownWorkspaceIds: () => new Set(["w1"]) }));
+  const wb = (stub: Stub) => capture(workbenchComponent({ getService: () => stub.service, systemCaller: SYSTEM_CALLER, semanticRefs: {} }));
 
   test("task.create from inside a run is refused and recorded (a session-scoped create would also bind)", async () => {
     const stub = stubService(baseProjections());
@@ -227,7 +227,7 @@ describe("equivalent governing-context paths carry the same guard", () => {
     const stub = stubService(baseProjections());
     const handlers = capture(workspaceSelectComponent({
       getService: () => stub.service, systemCaller: SYSTEM_CALLER,
-      getKnownWorkspaceIds: () => new Set(), registry: {} as never,
+      registry: {} as never,
     }));
     await expect(handlers.get("workspace.select")!({ path: "/ws" }, inRunAgent)).rejects.toThrow(/only a direct/);
     expectRecordedRefusal(stub, "workspace.select");

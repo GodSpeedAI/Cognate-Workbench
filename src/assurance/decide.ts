@@ -7,6 +7,8 @@ import { authorityPack, hashOf, packKey } from "./pack.ts";
 import { MODES, SCOPES, type Asked, type FactValue, type Finding, type Install, type Outcome, type Pack, type Place, type Rule, type Scope, type Verdict } from "./types.ts";
 
 /** The facts this side gathers, as a person would say them. A pack may name others, which keep their own name. */
+/** What a person can do about it. It is said with the answer and is no part of the pack, which knows nothing of these pages. */
+const REMEDY: Readonly<Record<string, string>> = { "work.unlimited": "Give the Expert a budget, or set a limit for everything in Settings." };
 const FACT_WORDS: Readonly<Record<string, string>> = {
   "person.approved": "whether a person said yes", "run.contained": "whether it runs in a sandbox", "run.touchesRules": "whether it touches files that hold rules",
   "work.goalMissing": "what counts as done", "work.unlimited": "whether spending has a limit", "work.depth": "how often the work was passed on",
@@ -66,7 +68,7 @@ export function ask(p: Pack, off: readonly string[], asked: Asked, facts: readon
       const made = evaluateAuthority(JSON.stringify(environment(p, rule, facts)), request, told), outcome = OUTCOMES[(JSON.parse(made.decisionJson) as { final_decision: string }).final_decision] ?? "ask";
       if (outcome === "allow") return [];
       const unknown = rule.requires_fact.filter((f) => !facts.some((x) => x.path === f.fact_path && f.allowed_source_classes.includes(x.source_class))).map((f) => f.fact_path);
-      return [{ ...about, outcome, trace: made.traceJson, words: `${rule.description}${outcome === "ask" && unknown.length ? ` Not known: ${unknown.map((path) => FACT_WORDS[path] ?? path).join(", ")}.` : ""}` }];
+      return [{ ...about, outcome, trace: made.traceJson, words: `${rule.description}${outcome === "ask" && unknown.length ? ` Not known: ${unknown.map((path) => FACT_WORDS[path] ?? path).join(", ")}.` : ""}${facts.flatMap((f) => (REMEDY[f.path] && f.value === true && rule.when?.[f.path] === true ? [` ${REMEDY[f.path]}`] : [])).join("")}` }];
     } catch (error) {
       // An engine that cannot answer has not said yes.
       return [{ ...about, outcome: "ask", trace: "", words: `This rule could not be applied: ${(error instanceof Error ? error.message : String(error)).slice(0, 300)}` }];

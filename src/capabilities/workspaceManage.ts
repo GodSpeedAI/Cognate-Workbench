@@ -5,11 +5,11 @@
 // `workspace.renamed` / `workspace.deleted` event the projection folds — the durable event log, not
 // component memory, owns the workspace list. Deleting a workspace removes its record (and, if it was
 // current, the current pointer) and archives its sessions (J-WS-delete); their events stay in history untouched.
+import { recordFact } from "../workbench/record.ts";
+import { workspaceKnown } from "./workspaceSelect.ts";
 import { liveRunsIn } from "./containedWorkspace.ts";
-import { randomUUID } from "node:crypto";
 import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
-import { AGENT_CONFIG } from "../agents/agentConfig.ts";
 
 export interface WorkspaceManageInput {
   readonly workspaceId: string;
@@ -19,8 +19,6 @@ export interface WorkspaceManageInput {
 export function workspaceManageComponent(options: {
   readonly getService: () => RuntimeService;
   readonly systemCaller: Caller;
-  /** A deleted workspace is unknown at once: no session starts in it, and choosing its directory again adds it again. */
-  readonly forgetWorkspace?: (workspaceId: string) => void;
   readonly semanticRefs: { readonly rename: SemanticRef | undefined; readonly remove: SemanticRef | undefined };
 }): Component {
   const renameContract = { id: "workspace.rename", version: "1.0.0", semanticRef: options.semanticRefs.rename };
@@ -29,25 +27,17 @@ export function workspaceManageComponent(options: {
     id: "workspace:manage",
     provides: [renameContract, deleteContract],
     activate(fiber) {
-      const knownWorkspaces = async () => {
-        const rows = (await options.getService().readProjection(options.systemCaller, { name: "workspaces" })).rows;
-        return new Set(rows.filter((r) => r.key.startsWith("record/")).map((r) => r.key.slice("record/".length)));
-      };
       fiber.provide(renameContract, async (rawInput) => {
         const input = rawInput as WorkspaceManageInput;
         const title = typeof input.title === "string" ? input.title.trim() : "";
         if (!title) throw new Error("workspace.rename: a non-empty title is required");
-        if (!(await knownWorkspaces()).has(input.workspaceId)) throw new Error(`workspace.rename: unknown workspace ${input.workspaceId}`);
-        await options.getService().startRun(options.systemCaller, {
-          agent: AGENT_CONFIG,
-          input: { kind: "workspace.renamed", workspaceId: input.workspaceId, title },
-          idempotencyKey: randomUUID(),
-        });
+        if (!(await workspaceKnown(options.getService(), options.systemCaller, input.workspaceId))) throw new Error(`workspace.rename: unknown workspace ${input.workspaceId}`);
+        await recordFact(options.getService(), options.systemCaller, { kind: "workspace.renamed", workspaceId: input.workspaceId, title });
         return { ok: true };
       });
       fiber.provide(deleteContract, async (rawInput) => {
         const input = rawInput as WorkspaceManageInput;
-        if (!(await knownWorkspaces()).has(input.workspaceId)) throw new Error(`workspace.delete: unknown workspace ${input.workspaceId}`);
+        if (!(await workspaceKnown(options.getService(), options.systemCaller, input.workspaceId))) throw new Error(`workspace.delete: unknown workspace ${input.workspaceId}`);
         // A run would go on in the folder with nothing left that shows or stops it, also after the folder is added again.
         if ((await liveRunsIn(options.getService(), options.systemCaller, input.workspaceId)).length > 0) {
           throw new Error("workspace.delete: an agent is still working or waiting for your answer in this folder. Stop it first, then remove the workspace.");
@@ -61,12 +51,7 @@ export function workspaceManageComponent(options: {
             return v.workspaceId === input.workspaceId && v.archived !== true;
           })
           .map((r) => r.key.slice(r.key.indexOf("/") + 1));
-        await options.getService().startRun(options.systemCaller, {
-          agent: AGENT_CONFIG,
-          input: { kind: "workspace.deleted", workspaceId: input.workspaceId, archiveSessionIds },
-          idempotencyKey: randomUUID(),
-        });
-        options.forgetWorkspace?.(input.workspaceId);
+        await recordFact(options.getService(), options.systemCaller, { kind: "workspace.deleted", workspaceId: input.workspaceId, archiveSessionIds });
         return { ok: true };
       });
     },

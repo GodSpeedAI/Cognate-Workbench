@@ -4,11 +4,10 @@
 // permitted provider and model, and a confirmation digest bound to both. Refuses when the resolved
 // recipient differs, records a word-free activity entry, and returns the answer only to the caller
 // without ever writing source, question, or answer text into any session history or later prompt.
+import { shownLater, recordFact } from "../workbench/record.ts";
 import { createHash } from "node:crypto";
 import type { ModelProvider } from "@godspeedai/cognate-capabilities";
-import type { Json } from "@godspeedai/cognate-events";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
-import { AGENT_CONFIG } from "../agents/agentConfig.ts";
 import { captureDigest, captureKeyFrom, type CaptureKey, type CaptureOwner, type CaptureRecord } from "../browser/capture.ts";
 import { isKeylessRoute, type ModelConfig } from "../components/providerRegistry.ts";
 import { readProviderKey } from "../components/providerKey.ts";
@@ -206,21 +205,9 @@ export async function recordDisclosureActivity(
   systemCaller: Caller,
   record: DisclosureActivityRecord,
 ): Promise<void> {
-  const { runId } = await service.startRun(systemCaller, {
-    agent: AGENT_CONFIG,
-    input: { kind: "disclosure.recorded", record } as unknown as Json,
-    idempotencyKey: `disclosure:${record.requestId}:${record.outcome}`,
-    correlationId: `disclosure/${record.requestId}`,
-  });
-  for (let attempt = 0; attempt < 400; attempt++) {
-    const { status } = await service.getRun(systemCaller, { runId });
-    if (status === "completed") return;
-    if (status === "failed" || status === "cancelled") {
-      throw new Error(`disclosure: activity record failed (${status})`);
-    }
-    await new Promise((resolve) => setTimeout(resolve, 15));
-  }
-  throw new Error("disclosure: recording activity timed out");
+  await recordFact(service, systemCaller, { kind: "disclosure.recorded", record }, { key: `disclosure:${record.requestId}:${record.outcome}`, correlationId: `disclosure/${record.requestId}` })
+    // On record is what counts here. No page has to show it before the answer goes out, and a request is answered only once.
+    .catch(shownLater);
 }
 
 /** `GET /disclosure/recipients` — list currently callable permitted model routes for explicit operator preview. */

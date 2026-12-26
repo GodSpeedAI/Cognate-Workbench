@@ -11,6 +11,7 @@
 //   affordance.field                  the Case's current/blocked moves, from the one resolver
 //   world.settle                      human-only promotion of a candidate to the settled world
 //   risk.assess                       mediation (Sentinel + RiskPreflight [+ extra mods]) for one operation
+import { recordRun, shownLater } from "../workbench/record.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { cp, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -99,16 +100,6 @@ async function call<I, O>(lease: Lease, input: I, ctx: HandlerContext): Promise<
   throw new Error(`capability ${lease.contract.id} failed: ${failure.kind}`);
 }
 
-async function waitDone(service: RuntimeService, caller: Caller, runId: string): Promise<void> {
-  for (let i = 0; i < 400; i++) {
-    const run = await service.getRun(caller, { runId });
-    if (run.status === "completed") return;
-    if (run.status === "failed" || run.status === "cancelled") throw new Error(`cognitive record failed: run ${runId} ${run.status}`);
-    await new Promise((r) => setTimeout(r, 15));
-  }
-  throw new Error(`cognitive record timed out: ${runId}`);
-}
-
 export function cognitiveComponent(options: CognitiveOptions): Component {
   const ids = ["case.open", "criterion.freeze", "world.freeze", "world.fork", "world.attach", "world.discard", "verification.run", "case.derive", "affordance.field", "world.settle", "risk.assess", "case.observe", "ui.focus.publish", "ui.context", "ui.request", "ui.pending", "experiment.round", "experiment.status", "method.review", "method.accept", "method.active"];
   const contract = (id: string) => ({
@@ -145,8 +136,7 @@ export function cognitiveComponent(options: CognitiveOptions): Component {
 
   async function record(eventType: string, payload: Record<string, unknown>): Promise<void> {
     const service = options.getService();
-    const { runId } = await service.startRun(options.systemCaller, { agent: AGENT_COGNITIVE, input: { eventType, payload } as unknown as Json, idempotencyKey: randomUUID() });
-    await waitDone(service, options.systemCaller, runId);
+    await recordRun(service, options.systemCaller, { agent: AGENT_COGNITIVE, input: { eventType, payload }, idempotencyKey: randomUUID() }, eventType);
   }
   async function events(caller: Caller): Promise<CaseEvent[]> {
     const out: CaseEvent[] = [];
@@ -403,16 +393,8 @@ export function cognitiveComponent(options: CognitiveOptions): Component {
       const queueEnvelope = (surface: SurfaceEnvelope): void => {
         pendingRequests = [...pendingRequests.filter((r) => r.id !== surface.surfaceId), { id: surface.surfaceId, surface }];
       };
-      const recordProposal = async (ctx: HandlerContext, proposal: FocusProposal): Promise<void> => {
-        // Record the proposal durably, attributed to the cognitive recorder. On the client
-        // (page-mediated) path the recording run is awaited; inside a run it is submitted
-        // fire-and-forget, because the outer run already holds the single admission slot.
-        if (ctx.runId) {
-          void options.getService().startRun(options.systemCaller, { agent: AGENT_COGNITIVE, input: { eventType: "ui.focus.proposed", payload: proposal } as unknown as Json, idempotencyKey: randomUUID() }).catch(() => undefined);
-          return;
-        }
-        await record("ui.focus.proposed", proposal as unknown as Record<string, unknown>);
-      };
+      // On record before anyone hears of it, attributed to the cognitive recorder.
+      const recordProposal = (proposal: FocusProposal): Promise<void> => record("ui.focus.proposed", proposal as unknown as Record<string, unknown>);
 
       fiber.provide(contract("ui.focus.publish"), withCtx(async (i: { focus: FocusContext | null }, ctx) => {
         // The operator's own act. Anything else that reaches the publish path is claiming the
@@ -441,7 +423,8 @@ export function cognitiveComponent(options: CognitiveOptions): Component {
           // own act moves focus, and the refusal names the origin the runtime authenticated.
           if (i.origin === "operator") await requireOperator(ctx, "ui.request: focus");
           const proposal = focusStore.propose({ ref: i.ref as FocusProposal["ref"], ...(f?.caseId ? { caseId: f.caseId } : {}), actor: authenticatedFocusActor(ctx), proposedBy: ctx.actor.id, at: new Date().toISOString(), status: "proposed" });
-          await recordProposal(ctx, proposal);
+          // The warning comes from the proposal itself, so it is shown although what reads the record is behind.
+          await recordProposal(proposal).catch(shownLater);
           // Salient, governed-event warning: recorded and visible, but focus never moves.
           queueEnvelope({
             schemaVersion: "cognate.surface/2",

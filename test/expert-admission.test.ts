@@ -9,6 +9,7 @@ import {
   workspaceResourceKey,
   worldResourceKey,
   CONFIGURATION_RESOURCE_KEY,
+  RECORDS_RESOURCE_KEY,
   WORKSPACE_EFFECTS_RESOURCE_KEY,
 } from "../src/experts/admission.ts";
 import type { ExpertsService } from "../src/experts/service.ts";
@@ -132,7 +133,7 @@ describe("J-EXPERT-MODEL-PARALLEL admission", () => {
       getService: async () => fakeService([]),
     });
     const { run } = fixture();
-    expect(await resourceKeys({ ...run, agent: "agent.config", input: { kind: "settings.changed" } })).toEqual([CONFIGURATION_RESOURCE_KEY]);
+    expect(await resourceKeys({ ...run, agent: "agent.config", input: { kind: "settings.changed" } })).toEqual([RECORDS_RESOURCE_KEY]);
     expect(await resourceKeys({ ...run, agent: "agent.coding", input: { workspaceId: "workspace-a" } })).toEqual([WORKSPACE_EFFECTS_RESOURCE_KEY]);
     expect(await resourceKeys({ ...run, agent: "agent.future" })).toEqual([WORKSPACE_EFFECTS_RESOURCE_KEY]);
     expect(readyCalls).toBe(0);
@@ -191,7 +192,7 @@ describe("J-EXPERT-MODEL-PARALLEL admission", () => {
       getService: async () => fakeService(["workspace-a", "workspace-b"]),
     });
     expect(await resourceKeys({ ...run, agent: "agent.config", input: { kind: "workspace.renamed", workspaceId: "workspace-a", title: "Renamed" } }))
-      .toEqual([CONFIGURATION_RESOURCE_KEY, workspaceResourceKey("workspace-a")]);
+      .toEqual([CONFIGURATION_RESOURCE_KEY]); // only what people see
     // Choosing a workspace must not wait for the agent at work in it; deleting it must.
     expect(await resourceKeys({ ...run, agent: "agent.config", input: { kind: "workspace.selected", workspaceId: "workspace-a" } }))
       .toEqual([CONFIGURATION_RESOURCE_KEY]);

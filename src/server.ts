@@ -1,5 +1,5 @@
+import { recordFact, shownLater } from "./workbench/record.ts";
 import { serveNotebooks } from "@godspeedai/cognate-ui-astryx/notebooks";
-import { readable } from "./workbench/readable.ts";
 import { serveArtifacts } from "@godspeedai/cognate-ui-astryx/artifacts";
 import { serveModel } from "@godspeedai/cognate-domainforge";
 import { serveWorkbenchSurfaces } from "./surfaceCatalog.ts";
@@ -90,7 +90,7 @@ import { hostSignerFromEnv } from "./settlement/sxrSigning.ts";
 import { realityTraceFromEnv, type RealityTraceSettings } from "./settlement/realitytrace.ts";
 import { sweSeedFromEnv, type SweSeedSettings } from "./settlement/sweSeed.ts";
 import { expertGovernedService } from "./experts/governance.ts";
-import { agentConfigAgent, AGENT_CONFIG } from "./agents/agentConfig.ts";
+import { AGENT_CONFIG, agentConfigAgent } from "./agents/agentConfig.ts";
 import { AGENT_CODING, createAgentCodingAgent } from "./agents/agentCoding.ts";
 import { createAgentHarness } from "./agents/agentHarness.ts";
 import { withSessionAgent } from "./capabilities/sessionAgentGate.ts";
@@ -150,7 +150,7 @@ import { executionWorldsProjection } from "./projections/executionWorlds.ts";
 import { sandboxedRootsProjection } from "./projections/sandboxedRoots.ts";
 import { cognitiveComponent } from "./capabilities/cognitive.ts";
 import { caseEscalateComponent, containedGauntletRunner, type GauntletRunner } from "./capabilities/caseEscalate.ts";
-import { agentCognitiveAgent } from "./agents/agentCognitive.ts";
+import { AGENT_COGNITIVE, agentCognitiveAgent } from "./agents/agentCognitive.ts";
 import type { MediatorSpec } from "./cognitive/mediation.ts";
 import { workspaceSelectComponent } from "./capabilities/workspaceSelect.ts";
 import { workspaceFilesComponent } from "./capabilities/workspaceFiles.ts";
@@ -1528,7 +1528,6 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   });
   let schedules: SchedulesService;
   let scheduleEvaluator: ScheduleEvaluator;
-  const knownWorkspaceIds = new Set<string>();
   // #222: current settlement-writer mode/epoch per workspace, seeded from the workspaces
   // projection at boot and tracked on every committed boundary event (plus the cutover
   // capability's synchronous callback), so the admission bridge's epoch/mode sources answer
@@ -1585,19 +1584,9 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   const previewService = new PreviewService({
     // Every stop path folds the same durable event (owner-ended cleanup included).
     recordStopped: async (view, reason) => {
-      const { runId } = await getService().startRun(SYSTEM_CALLER, {
-        agent: AGENT_CONFIG,
-        input: { kind: "workbench.recorded", events: [{ type: "workbench.preview.stopped", payload: { previewId: view.previewId, reason } }] } as unknown as import("@godspeedai/cognate-events").Json,
-        idempotencyKey: randomUUID(),
-        correlationId: `preview/${view.previewId}`,
-      });
-      for (let attempt = 0; attempt < 400; attempt++) {
-        const run = await getService().getRun(SYSTEM_CALLER, { runId });
-        if (run.status === "completed") return readable(getService(), SYSTEM_CALLER, runId);
-        if (run.status === "failed" || run.status === "cancelled") throw new Error(`preview: recording the stop failed (${run.status})`);
-        await new Promise(resolve => setTimeout(resolve, 15));
-      }
-      throw new Error("preview: recording the stop timed out");
+      await recordFact(getService(), SYSTEM_CALLER, { kind: "workbench.recorded", events: [{ type: "workbench.preview.stopped", payload: { previewId: view.previewId, reason } }] }, { correlationId: `preview/${view.previewId}` })
+        // Previews are listed from here, not from a view.
+        .catch(shownLater);
     },
   });
   const previewWorldKindFor = (worldId: string): "local" | "ssh" | "wsl" | undefined => {
@@ -1755,7 +1744,9 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     // `run.invocation.ambiguous` and waits for operator reconciliation (`run.invocation.reconcile`).
     // This holds in every run-ownership mode and capacity (ambiguousSteps: "wait").
     execution: {
-      ...(runCapacity > 1 ? { maxConcurrentRuns: runCapacity, resourceKeys: admissionKeys } : {}),
+      // Only these two write things down outside the limit on runs. The runtime lets them do nothing else there.
+      recorders: [AGENT_CONFIG, AGENT_COGNITIVE],
+      maxConcurrentRuns: runCapacity, resourceKeys: admissionKeys,
       runOwnership: { ambiguousSteps: "wait" as const },
     },
     // Usage pass U6 (RealityTrace, Option A): trace-worthy events get an observation intent
@@ -1829,10 +1820,10 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       expertEffectComponent({getRuntime:()=>runtime,getExperts:()=>experts,semanticRef:expertRefs["expert.tool.invoke"],resolveSemanticRef:expertRefs["expert.effect.resolve"]}),
       ambiguousStepComponent({ getService, semanticRef: ambiguousRefs["run.invocation.reconcile"] }),
       governanceComponent({ authority: externalAuthority, pollApprovals: () => pollApprovals?.() ?? Promise.resolve(0), semanticRefs: governanceRefs }),
-      settlementComponent({ getService, systemCaller: SYSTEM_CALLER, getKnownWorkspaceIds: () => knownWorkspaceIds, active: Boolean(externalAuthority && realitytrace), semanticRefs: settlementRefs, sweSeed }),
+      settlementComponent({ getService, systemCaller: SYSTEM_CALLER, active: Boolean(externalAuthority && realitytrace), semanticRefs: settlementRefs, sweSeed }),
       executionWorldsComponent(executionWorlds, { semanticRef: worldBindings.family }),
       executionWorldsManageComponent({ getService, systemCaller: SYSTEM_CALLER, registry: executionWorlds, secrets, semanticRefs: { ...worldBindings, wslList: gapRefs["execution.wsl.list"] }, get containmentConfig() { return containment.current(); }, onShowing: showingSink.onShowing }),
-      containedWorkspaceComponent({ executionPosture, getService, systemCaller: SYSTEM_CALLER, registry: executionWorlds, getKnownWorkspaceIds: () => knownWorkspaceIds, get config() { return containment.current(); }, problem: () => containment.problem(), protectedFiles: containment.configPaths, onShowing: showingSink.onShowing, protectedHome: home, protectedSecrets: [join(dirname(home), "secrets")], semanticRefs: worldBindings }),
+      containedWorkspaceComponent({ executionPosture, getService, systemCaller: SYSTEM_CALLER, registry: executionWorlds, get config() { return containment.current(); }, problem: () => containment.problem(), protectedFiles: containment.configPaths, onShowing: showingSink.onShowing, protectedHome: home, protectedSecrets: [join(dirname(home), "secrets")], semanticRefs: worldBindings }),
       containmentAdminComponent({ host: containment, home, getService, systemCaller: SYSTEM_CALLER, operator: { tenant: LOCAL_OPERATOR.tenant, actorId: LOCAL_OPERATOR.actor.id }, ...(options.containmentMeasure ? { measureOptions: options.containmentMeasure } : {}), onActivated: () => restoreWorlds(), semanticRefs: { measure: worldBindings.containmentMeasure, attest: worldBindings.containmentAttest } }),
       cognitiveComponent({ getService, systemCaller: SYSTEM_CALLER, registry: executionWorlds, extraMediators: options.extraMediators ?? [], semanticRefs: cognitiveRefs, ...(options.experimentAttemptExecutor ? { experimentAttempt: options.experimentAttemptExecutor } : {}), experimentSeaForge: options.experimentSeaForge ?? externalAuthority?.client, ...(casePreviewOptions ? { authorityPreview: casePreviewOptions } : {}), ...(options.experimentAttemptTimeoutMs !== undefined ? { experimentAttemptTimeoutMs: options.experimentAttemptTimeoutMs } : {}) }),
       caseEscalateComponentRef,
@@ -1840,7 +1831,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       identityAdminComponent({ withdrawn, getService, systemCaller: SYSTEM_CALLER, operatorTenant: LOCAL_OPERATOR.tenant, operatorActorId: LOCAL_OPERATOR.actor.id, semanticRefs: t8.identity }),
       connectHorizonComponent({ getService, systemCaller: SYSTEM_CALLER, operatorTenant: LOCAL_OPERATOR.tenant, operatorActorId: LOCAL_OPERATOR.actor.id, secretsDir: join(dirname(home), "secrets"), semanticRef: t8.identity.connectHorizon }),
       sessionHistoryComponent(getService, bindings.sessionHistory.semanticRef),
-      sessionCreateComponent({ getService, systemCaller: SYSTEM_CALLER, getKnownWorkspaceIds: () => knownWorkspaceIds, semanticRef: redRefs["session.create"] }),
+      sessionCreateComponent({ getService, systemCaller: SYSTEM_CALLER, semanticRef: redRefs["session.create"] }),
       steerRecordsComponent({
         getStore: () => runtime.store,
         tenant: LOCAL_OPERATOR.tenant,
@@ -1865,7 +1856,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       subagentStartComponent({ getService, systemActor: SYSTEM_CALLER.actor, semanticRef: subagentBindings.subagentStart.semanticRef }),
       onboardingDismissComponent({ getService, systemCaller: SYSTEM_CALLER, semanticRef: gapRefs["onboarding.dismiss"] }),
       settingsChangeComponent({ getService, systemCaller: SYSTEM_CALLER, semanticRefs: [...usage2.settingsChange, t8.containment, redRefs["settings.changeToolBudget"]], shortcutsSemanticRef: t11["settings.changeShortcuts"] }),
-      workspaceManageComponent({ forgetWorkspace: (workspaceId) => { knownWorkspaceIds.delete(workspaceId); }, getService, systemCaller: SYSTEM_CALLER, semanticRefs: usage3 }),
+      workspaceManageComponent({ getService, systemCaller: SYSTEM_CALLER, semanticRefs: usage3 }),
       workspaceSettlementComponent({
         getService, systemCaller: SYSTEM_CALLER,
         dedicatedReceiptMode: Boolean(receiptRelay),
@@ -1885,7 +1876,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
           if (externalAuthority?.client instanceof CriterionAdmissionAuthority) externalAuthority.client.invalidateWorkspace(workspaceId, epoch);
         },
       }),
-      workbenchComponent({ getService, systemCaller: SYSTEM_CALLER, semanticRefs: workbenchRefs, getKnownWorkspaceIds: () => knownWorkspaceIds }),
+      workbenchComponent({ getService, systemCaller: SYSTEM_CALLER, semanticRefs: workbenchRefs }),
       sessionArchiveComponent({ getService, systemCaller: SYSTEM_CALLER, semanticRef: t11["session.setArchived"], onArchived: (sessionId, archived) => (archived ? previewService.stopForOwner({ sessionId }) : Promise.resolve([])) }),
       trajectoryComponent({ gauntlet: gauntletSource(options.gauntletBinaryPath ? { binary: options.gauntletBinaryPath } : {}), getService, systemCaller: SYSTEM_CALLER, semanticRefs: bindTrajectoryCapabilities(domain) }),
       assurance,
@@ -2105,9 +2096,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     externalAuthority.client.setFenceSource((workspaceId) => workspaceId ? workspaceFence.isHeld(workspaceId) : workspaceFence.anyHeld());
   }
 
-  // Seed `knownWorkspaceIds` from the persisted projection (survives restart).
   for (const row of ((await runtime.service.readProjection(LOCAL_OPERATOR, { name: "workspaces" }))).rows) {
-    if (row.key.startsWith("record/")) knownWorkspaceIds.add(row.key.slice("record/".length));
     // #222: seed the writer mode/epoch maps from the same rows (absent fields = legacy/0).
     const recordId = row.key.startsWith("record/") ? row.key.slice("record/".length) : undefined;
     if (recordId) {
@@ -2181,10 +2170,6 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     workspaceSelectComponent({
       getService,
       systemCaller: SYSTEM_CALLER,
-      getKnownWorkspaceIds: () => knownWorkspaceIds,
-      noteKnownWorkspace: (workspaceId) => {
-        knownWorkspaceIds.add(workspaceId);
-      },
       registry: executionWorlds,
       // SLP default 22: the guard needs the path the store actually lives under, which is derived at boot.
       dataHome: home,
@@ -2311,26 +2296,6 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   await runtime.kernel.mount(
     observationCapabilityComponent({ getService, semanticRefs: { status: gapRefs["observation.status"], record: gapRefs["observation.record"] }, delivery: observations?.delivery, port: observations?.port, operatorCaller: LOCAL_OPERATOR }),
   );
-
-  // Track newly added workspaces (so workspace.select can tell "add" from "reselect") by following
-  // the tenant's event stream live; torn down on `stop()` via AbortController. (T10's `subagent` tool
-  // is fire-and-forget — reference-behavior-matrix.md §6.4 — so there is no parent-side completion
-  // wait/watcher to run here; the child's own events are what the `subagents` projection folds.)
-  const eventsController = new AbortController();
-  void (async () => {
-    try {
-      for await (const event of runtime.service.events(LOCAL_OPERATOR, { follow: true, signal: eventsController.signal })) {
-        if (event.eventType === "workspace.added") {
-          const payload = event.payload as { readonly workspaceId: string };
-          knownWorkspaceIds.add(payload.workspaceId);
-        } else if (event.eventType === "workspace.deleted") {
-          knownWorkspaceIds.delete((event.payload as { readonly workspaceId: string }).workspaceId);
-        }
-      }
-    } catch {
-      // aborted on shutdown
-    }
-  })();
 
   // Connect RuntimeService handled in-process (same Bun.serve as the UI), not via a second
   // `serveRuntime` server proxied by `fetch()` (the pattern in packages/cli/src/index.ts `dev()`) —
@@ -2694,7 +2659,6 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       await browserService.dispose();
       await harnessHost.shutdown();
       await rlmSpawnPort?.dispose();
-      eventsController.abort();
       await scheduleEvaluator.stop();
       await expertBridge.stop();
       live.stop();

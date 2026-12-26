@@ -3,10 +3,10 @@
 import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { expect, test } from "bun:test";
+import { expect, test, setSystemTime } from "bun:test";
 import { createRemoteRuntimeService } from "@godspeedai/cognate-protocol-connect";
 import { connectTransport } from "@godspeedai/cognate-protocol-connect-bun";
-import { accessWithdrawn, ensureIdentity, issueSession, revokeSession, withdrawalPending } from "../src/auth/identity.ts";
+import { accessWithdrawn, ageExpiredSessions, ensureIdentity, issueSession, revokeSession, withdrawalPending } from "../src/auth/identity.ts";
 import { LiveConnections, WITHDRAWN } from "../src/auth/live.ts";
 import { stopAssignmentRun } from "../src/experts/stopRun.ts";
 import { LOCAL_OPERATOR } from "../src/server.ts";
@@ -171,6 +171,9 @@ test("J-REVOKE: work whose access was taken back just before the server died doe
       // A start that gave new access and then died as well changes nothing about that.
       const { id } = await ensureIdentity(app.app.runtime.service, system, { tenant: LOCAL_OPERATOR.tenant, actorId: LOCAL_OPERATOR.actor.id, label: "operator browser session" });
       await issueSession(app.app.runtime.service, system, { identityId: id, cause: "a start that died" }); expect(await withdrawalPending(app.app.runtime.service, system, LOCAL_OPERATOR)).toBe(true);
+      // Nor does time: a month switched off ages every session, and what was taken back is still to be carried out.
+      setSystemTime(new Date(Date.now() + 31 * 86_400_000));
+      try { expect(await ageExpiredSessions(app.app.runtime.service, system)).toBeGreaterThan(0); expect(await withdrawalPending(app.app.runtime.service, system, LOCAL_OPERATOR)).toBe(true); } finally { setSystemTime(); }
       free = true; await app.restart(); expect(await withdrawalPending(app.app.runtime.service, system, LOCAL_OPERATOR)).toBe(false);
       for (const x of [first, second]) await waitForAssignment(app, x.assignmentId, (a) => a.status === "cancelled");
       expect(app.providerCalls.filter((c) => JSON.stringify(c.messages).includes("Work two"))).toEqual([]);

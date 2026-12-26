@@ -215,9 +215,11 @@ export class PreviewService {
     const owned = this.list().filter(
       (entry) => (owner.sessionId && entry.ownerSessionId === owner.sessionId) || (owner.taskId && entry.ownerTaskId === owner.taskId),
     );
-    const stopped: PreviewView[] = [];
-    for (const entry of owned) stopped.push(await this.stop(entry.previewId, "owner ended"));
-    return stopped;
+    // One that fails keeps none of the others running.
+    const stopped = await Promise.allSettled(owned.map((entry) => this.stop(entry.previewId, "owner ended")));
+    const failed = stopped.flatMap((one) => (one.status === "rejected" ? [one.reason instanceof Error ? one.reason.message : String(one.reason)] : []));
+    if (failed.length > 0) throw new Error(failed.join("; "));
+    return stopped.flatMap((one) => (one.status === "fulfilled" ? [one.value] : []));
   }
 
   /** Whether an agent run may stop this preview: it must own it (same registration run). */

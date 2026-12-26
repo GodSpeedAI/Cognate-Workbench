@@ -7,10 +7,9 @@
 // An entry that cannot be verified records itself inert — present, visible, and reported in plain
 // words, never rendered as a working switch. Refusals (unknown id, core infrastructure, already
 // installed) record nothing and return the reason for display.
-import { randomUUID } from "node:crypto";
+import { recordFact } from "../workbench/record.ts";
 import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
-import { AGENT_CONFIG } from "../agents/agentConfig.ts";
 import type { PluginRegistry } from "../components/pluginRegistry.ts";
 import { pluginViews, type PluginRecord, type PluginView } from "../plugins.ts";
 
@@ -82,15 +81,11 @@ export function pluginInstallComponent(options: {
           // returns a structured result rather than throwing.
           return { ok: false as const, message: planned.refused };
         }
-        await options.getService().startRun(options.systemCaller, {
-          agent: AGENT_CONFIG,
-          input: {
+        await recordFact(options.getService(), options.systemCaller, {
             kind: "plugin.installed",
             pluginId: planned.pluginId,
             implementation: planned.activated ? "active" : "inert",
-          },
-          idempotencyKey: randomUUID(),
-        });
+          });
         return {
           ok: true as const,
           pluginId: planned.pluginId,
@@ -110,11 +105,7 @@ export function pluginInstallComponent(options: {
           const entry = options.plugins.entry(input.pluginId);
           return { ok: false as const, message: entry ? `${entry.name} is not installed.` : `${input.pluginId} is not in this deployment's catalog.` };
         }
-        await options.getService().startRun(options.systemCaller, {
-          agent: AGENT_CONFIG,
-          input: { kind: "plugin.uninstalled", pluginId: input.pluginId },
-          idempotencyKey: randomUUID(),
-        });
+        await recordFact(options.getService(), options.systemCaller, { kind: "plugin.uninstalled", pluginId: input.pluginId });
         return { ok: true as const, pluginId: input.pluginId, message: "Removed." };
       });
     },

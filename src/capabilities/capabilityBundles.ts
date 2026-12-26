@@ -6,8 +6,8 @@
 // prune beyond retention, and record `capability.bundle.registered` + `workbench.bundles.pruned`
 // through the normal recording path (§8 matrix). Namespace partition: bundle ids register under
 // owner "bundle" with a version (§4.4); reserved built-in ids are refused at skill.register.
+import { recordFact } from "../workbench/record.ts";
 import type { Component, HandlerContext, SemanticRef, CapabilityContract } from "@godspeedai/cognate-kernel-api";
-import type { Json } from "@godspeedai/cognate-events";
 import type { RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { randomUUID } from "node:crypto";
 import Ajv from "ajv";
@@ -119,13 +119,7 @@ export function capabilityBundlesComponent(options: CapabilityBundlesOptions): C
   const systemCaller = { actor: { id: "system", kind: "system" as const }, tenant: options.tenant };
   type RecordedEvent = { readonly type: string; readonly payload: Record<string, unknown> };
   const record = async (events: readonly RecordedEvent[]): Promise<void> => {
-    const { AGENT_CONFIG } = await import("../agents/agentConfig.ts");
-    await options.getService().startRun(systemCaller, {
-      agent: AGENT_CONFIG,
-      input: { kind: "workbench.recorded", events } as unknown as Json,
-      idempotencyKey: randomUUID(),
-      correlationId: `bundle:${randomUUID()}`,
-    });
+    await recordFact(options.getService(), systemCaller, { kind: "workbench.recorded", events }, { correlationId: `bundle:${randomUUID()}` });
   };
 
   return {

@@ -6,11 +6,9 @@
 // field — the durable event log, not component-local memory, is what the preference is derived
 // from, so every setting survives a reload AND a full runtime restart. The `settings` projection
 // merges the partial patches into its single "current" row (see `src/projections/settings.ts`).
-import { randomUUID } from "node:crypto";
-import type { Json } from "@godspeedai/cognate-events";
+import { recordFact, recordsRefusals } from "../workbench/record.ts";
 import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
-import { AGENT_CONFIG } from "../agents/agentConfig.ts";
 import { requireOperator } from "../workbench/operatorGuard.ts";
 import { isWorkDetailsMode } from "../workDetails.ts";
 import {
@@ -85,13 +83,7 @@ export async function recordSettingChange(
   field: keyof SettingsPatch,
   value: unknown,
 ): Promise<void> {
-  const eventInput: Record<string, unknown> = { kind: "settings.changed" };
-  eventInput[field] = value;
-  await service.startRun(caller, {
-    agent: AGENT_CONFIG,
-    input: eventInput as unknown as Json,
-    idempotencyKey: randomUUID(),
-  });
+  await recordFact(service, caller, { kind: "settings.changed", [field]: value });
 }
 
 export function settingsChangeComponent(options: {
@@ -115,13 +107,7 @@ export function settingsChangeComponent(options: {
       // SLP (default 8): settings are the operator's governing choices — spending ceilings (budget),
       // containment quotas (world policy), permission mode (ceiling) among them. Every settings
       // write is a direct-operator act, refused (and recorded) from inside any run.
-      const recordRefusal = async (event: { readonly type: string; readonly payload: unknown }): Promise<void> => {
-        await options.getService().startRun(options.systemCaller, {
-          agent: AGENT_CONFIG,
-          input: { kind: "workbench.recorded", events: [event] } as never,
-          idempotencyKey: randomUUID(),
-        });
-      };
+      const recordRefusal = recordsRefusals(options.getService, options.systemCaller);
       SETTING_FIELDS.forEach((field, i) => {
         fiber.provide(contract(i), async (rawInput, ctx) => {
           await requireOperator(ctx, field.capability, recordRefusal);
@@ -154,11 +140,7 @@ export function settingsChangeComponent(options: {
         const current = rows.find((r) => r.key === "current" || r.key.endsWith("/current"))?.value as { readonly shortcuts?: unknown } | undefined;
         const problem = shortcutPatchProblem(value, current?.shortcuts);
         if (problem !== undefined) throw new Error(`settings.changeShortcuts: ${problem}`);
-        await service.startRun(options.systemCaller, {
-          agent: AGENT_CONFIG,
-          input: { kind: "settings.changed", shortcuts: value } as unknown as Json,
-          idempotencyKey: randomUUID(),
-        });
+        await recordFact(service, options.systemCaller, { kind: "settings.changed", shortcuts: value });
         return { ok: true, shortcuts: value };
       });
     },

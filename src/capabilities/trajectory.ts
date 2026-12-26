@@ -1,13 +1,11 @@
 // `trajectory.*`: read a piece of work whole, correct how it was understood, and keep what could be used again. Reading
 // changes nothing. A correction and a kept candidate are recorded as events of their own; the records they speak about stay
 // as they were.
-import { readable } from "../workbench/readable.ts";
+import { recordFact } from "../workbench/record.ts";
 import { randomUUID } from "node:crypto";
-import type { Json } from "@godspeedai/cognate-events";
 import type { Component, HandlerContext, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import type { Trajectory } from "@godspeedai/cognate-ui-astryx/trajectory";
-import { AGENT_CONFIG } from "../agents/agentConfig.ts";
 import type { ExpertState } from "../experts/types.ts";
 import { acceptedBy, candidatesOf, standingOf, wasChecked, type Acceptance, type Candidate } from "../trajectory/candidates.ts";
 import { listTrajectories, readStep, readTrajectory, type TrajectoryCorrection } from "../trajectory/read.ts";
@@ -29,14 +27,7 @@ export function trajectoryComponent(options: { readonly gauntlet?: GauntletSourc
   const contracts = TRAJECTORY_CAPABILITY_IDS.map((name) => ({ id: name, version: "1.0.0", semanticRef: options.semanticRefs[name] }));
   const record = async (type: string, payload: unknown): Promise<void> => {
     const service = options.getService();
-    const { runId } = await service.startRun(options.systemCaller, { agent: AGENT_CONFIG, input: { kind: "workbench.recorded", events: [{ type, payload }] } as unknown as Json, idempotencyKey: randomUUID() });
-    for (let i = 0; i < 400; i++) {
-      const run = await service.getRun(options.systemCaller, { runId });
-      if (run.status === "completed") return readable(service, options.systemCaller, runId);
-      if (run.status === "failed" || run.status === "cancelled") throw new Error("This could not be recorded.");
-      await new Promise((go) => setTimeout(go, 15));
-    }
-    throw new Error("It is not known yet whether this was recorded. Reload before you try again.");
+    await recordFact(service, options.systemCaller, { kind: "workbench.recorded", events: [{ type, payload }] });
   };
   let last: { readonly at: string; readonly answer: Promise<unknown>; readonly made: number } | undefined;
   return {

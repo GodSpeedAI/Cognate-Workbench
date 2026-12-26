@@ -5,12 +5,12 @@
 //
 // Human-only decisions (`task.review.decide`, `authority.elevate`) require a `user` actor: an agent
 // run invokes capabilities as a non-user principal, so it cannot accept its own work.
-import { readable } from "../workbench/readable.ts";
+import { recordFact } from "../workbench/record.ts";
+import { workspaceKnown } from "./workspaceSelect.ts";
 import { randomUUID } from "node:crypto";
 import type { Json } from "@godspeedai/cognate-events";
 import type { CapabilityContract, Component, HandlerContext, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
-import { AGENT_CONFIG } from "../agents/agentConfig.ts";
 import { decideRead, decideShell, decideWrite, type Decision } from "../workbench/authority.ts";
 import { advance as advanceAutomation, deliveryReceipt, newAutomation, nextFire, type AutomationRun, type Schedule } from "../workbench/automation.ts";
 import { contractMissing, defaultAuthority } from "../workbench/contract.ts";
@@ -116,9 +116,6 @@ export function workbenchComponent(options: {
   readonly systemCaller: Caller;
   /** One semantic ref per capability id (explicit bindings; see `domain/index.ts`). */
   readonly semanticRefs: Readonly<Record<string, SemanticRef | undefined>>;
-  /** Workspaces this process already knows — the `workspaces` projection fold is asynchronous, so
-   *  existence checks consult it too (J-TASK-scope: task.create right after workspace.select). */
-  readonly getKnownWorkspaceIds?: () => ReadonlySet<string>;
 }): Component {
   const contracts: CapabilityContract[] = WORKBENCH_CAPABILITY_IDS.map((id) => ({ id, version: "1.0.0", semanticRef: options.semanticRefs[id] }));
   const contractOf = (id: WorkbenchCapabilityId): CapabilityContract => contracts.find((c) => c.id === id) as CapabilityContract;
@@ -132,12 +129,7 @@ export function workbenchComponent(options: {
     return rows.find((r) => r.key === key)?.value as T | undefined;
   };
   const record = async (events: readonly RecordedEvent[]): Promise<void> => {
-    await options.getService().startRun(options.systemCaller, {
-      agent: AGENT_CONFIG,
-      // Pure-module results may carry `undefined` fields; the event envelope requires strict JSON.
-      input: { kind: "workbench.recorded", events: JSON.parse(JSON.stringify(events)) as Json },
-      idempotencyKey: randomUUID(),
-    });
+    await recordFact(options.getService(), options.systemCaller, { kind: "workbench.recorded", events: events });
   };
   // J-TASK-scope: like `record`, but waits for the deterministic recording run to settle before
   // the capability returns. Used ONLY by client-invoked capabilities (task.create) whose result
@@ -145,31 +137,13 @@ export function workbenchComponent(options: {
   // agent run could invoke, which would deadlock the single admission slot on its own child run.
   const recordAndWait = async (events: readonly RecordedEvent[], correlationId?: string): Promise<void> => {
     const service = options.getService();
-    const { runId } = await service.startRun(options.systemCaller, {
-      agent: AGENT_CONFIG,
-      input: { kind: "workbench.recorded", events: JSON.parse(JSON.stringify(events)) as Json },
-      idempotencyKey: randomUUID(),
-      ...(correlationId ? { correlationId } : {}),
-    });
-    for (let i = 0; i < 400; i++) {
-      const run = await service.getRun(options.systemCaller, { runId });
-      if (run.status === "completed") return readable(service, options.systemCaller, runId, ["workbench", "session-task-bindings"]);
-      if (run.status === "failed" || run.status === "cancelled") throw new Error(`workbench: recording failed (${run.status})`);
-      await new Promise((resolve) => setTimeout(resolve, 15));
-    }
-    throw new Error("workbench: it is not known yet whether this was recorded. Reload before you try again.");
+    const runId = await recordFact(service, options.systemCaller, { kind: "workbench.recorded", events: events }, { ...(correlationId ? { correlationId } : {}) });
   };
   // J-TASK-scope/link: session-surface events (task bindings, binding invalidations) recorded by
   // validated workbench mutations, through the same deterministic `agent.config` seam. Correlated
   // to the session so event history answers "which task did this conversation serve".
   const recordSessionEvents = async (sessionId: string, events: readonly RecordedEvent[]): Promise<void> => {
-    await options.getService().startRun(options.systemCaller, {
-      agent: AGENT_CONFIG,
-      input: { kind: "session.recorded", events: JSON.parse(JSON.stringify(events)) as Json },
-      idempotencyKey: randomUUID(),
-      correlationId: `session:${sessionId}`,
-      scopeId: sessionId,
-    });
+    await recordFact(options.getService(), options.systemCaller, { kind: "session.recorded", events: events }, { correlationId: `session:${sessionId}`, scopeId: sessionId });
   };
   // §1.6.iii: the shared operator guard (kind !== "user" || runId) replaces the kind-only check —
   // the runId leg closes the user-kind masquerade (a run inheriting its starter's user actor).
@@ -212,13 +186,6 @@ export function workbenchComponent(options: {
     return task;
   };
   const evidenceOf = async (taskId: string): Promise<EvidenceEntry[]> => (await readRows(`evidence/${taskId}/`)).map((r) => r.value as EvidenceEntry);
-  /** Workspace existence without the fold race: the projection row, or a workspace this process
-   *  validated through `workspace.select` (which notes ids synchronously). */
-  const workspaceKnown = async (workspaceId: string): Promise<boolean> => {
-    if (options.getKnownWorkspaceIds?.().has(workspaceId)) return true;
-    const workspaces = (await options.getService().readProjection(options.systemCaller, { name: "workspaces" })).rows;
-    return workspaces.some((r) => r.key === `record/${workspaceId}`);
-  };
 
   return {
     id: "workbench:manage",
@@ -234,7 +201,7 @@ export function workbenchComponent(options: {
         await requireUser(ctx, "task.create");
         const title = (input.title ?? "").trim();
         if (!title) throw new Error("task.create: a title is required");
-        if (!(await workspaceKnown(input.workspaceId))) throw new Error(`task.create: unknown workspace ${input.workspaceId} — a task must bind to an explicit workspace`);
+        if (!(await workspaceKnown(options.getService(), options.systemCaller, input.workspaceId))) throw new Error(`task.create: unknown workspace ${input.workspaceId} — a task must bind to an explicit workspace`);
         // J-TASK-scope: one Task entity; `scope` is visibility (where the task is available for
         // binding), never an automatic active association. Workspace scope is the default for
         // Workbench-created tasks; session scope requires an existing session of the same
@@ -285,7 +252,7 @@ export function workbenchComponent(options: {
 
       // ---- Task visibility and movement (J-TASK-scope / J-TASK-move) ----------------------------
       provide("task.list", async (input: { workspaceId: string; sessionId?: string }) => {
-        if (!(await workspaceKnown(input.workspaceId))) throw new Error(`task.list: unknown workspace ${input.workspaceId}`);
+        if (!(await workspaceKnown(options.getService(), options.systemCaller, input.workspaceId))) throw new Error(`task.list: unknown workspace ${input.workspaceId}`);
         const all = (await readRows("task/")).map((r) => r.value as ScopedTaskRecord);
         // A workspace task is available from every session of its workspace (but is never
         // auto-bound); a session task only from its owning session. Legacy tasks without a scope
@@ -312,7 +279,7 @@ export function workbenchComponent(options: {
         let toScope: ScopedTaskRecord["scope"];
         let toSessionId: string | undefined;
         if (hasWorkspace) {
-          if (!(await workspaceKnown(destination.workspaceId as string))) throw new Error(`task.move: unknown workspace ${destination.workspaceId} — a task can only move to an existing workspace`);
+          if (!(await workspaceKnown(options.getService(), options.systemCaller, destination.workspaceId as string))) throw new Error(`task.move: unknown workspace ${destination.workspaceId} — a task can only move to an existing workspace`);
           toWorkspaceId = destination.workspaceId as string;
           // A cross-workspace move promotes a session task to workspace scope: its owning
           // session belongs to the old workspace and cannot follow. A same-workspace move keeps

@@ -90,7 +90,6 @@ describe("workspace.proof.current", () => {
         throw new Error("the service must not be reached from a run");
       },
       systemCaller: LOCAL_OPERATOR,
-      getKnownWorkspaceIds: () => new Set(["w"]),
       active: false,
     });
     component.activate({

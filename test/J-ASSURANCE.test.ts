@@ -70,6 +70,22 @@ test("J-ASSURANCE-GOVERN: a destructive command waits for a person, and a no is 
   });
 }, 60_000);
 
+test("J-ASSURANCE-GOVERN: work needs a limit on spending, its own or the one for everything, and the refusal says where to set it", async () => {
+  // Its model has a price and its own work no limit.
+  const priced = async (app: ExpertTestApp) => { const e = (await app.state()).experts.builder!; await go(app, "expert.save", { expertId: "builder", name: e.name, ...e.definition, budget: { contextTokens: 32_000, maxOutputTokens: 400, prices: { inputUsdPerMillion: 1, outputUsdPerMillion: 2 } } }); };
+  const once = (): FakeResponder => { let n = 0; return async (route) => (n++ === 0 ? run(route.model, "touch made.txt") : say(route.model, "Done.")); };
+  await withExpertApp(once(), async (app) => {
+    await configureDefaultRoutes(app); await priced(app); await go(app, "assurance.change", install({ off: ["contained-execution"] }));
+    const first = await ask(app, "Make a file.", { acceptance: ["There is a file"] }); await ended(app, first.assignmentId);
+    expect(heard(app)).toContain("Settings"); expect(heard(app)).toContain("blocked by a rule");
+  });
+  await withExpertApp(once(), async (app) => {
+    await configureDefaultRoutes(app); await priced(app); await go(app, "assurance.change", install({ off: ["contained-execution"] })); await go(app, "settings.changeSpending", { spending: { globalUsd: 5 } });
+    const second = await ask(app, "Make a file.", { acceptance: ["There is a file"] }); await ended(app, second.assignmentId);
+    expect(heard(app)).not.toContain("blocked by a rule");
+  });
+}, 60_000);
+
 test("J-ASSURANCE-GOVERN: work is not given out before the person a rule asks for has answered", async () => {
   let lead = 0;
   const give = (model: string): ModelResponse => ({ message: { role: "assistant", content: "" }, toolCalls: [{ id: crypto.randomUUID(), name: "team_delegate", arguments: { expertId: "builder", purpose: "Build it", acceptance: ["It holds"] } }], finishReason: "tool_calls", model }) as never;

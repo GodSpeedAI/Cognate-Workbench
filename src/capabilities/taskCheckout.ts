@@ -13,13 +13,11 @@
 // event log, never component memory, owns the association. Mutating capabilities are
 // operator-only (the containedWorkspace precedent): an agent run cannot merge or remove its own
 // checkout, and `task.checkout.resolve` — the one an agent run may invoke — is a pure read.
-import { readable } from "../workbench/readable.ts";
-import { randomUUID } from "node:crypto";
+import { recordFact, recordsRefusals } from "../workbench/record.ts";
 import type { ExecutionWorldRegistry } from "@godspeedai/cognate-execution";
 import type { Json } from "@godspeedai/cognate-events";
 import type { Component, HandlerContext, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
-import { AGENT_CONFIG } from "../agents/agentConfig.ts";
 import { requireOperator } from "../workbench/operatorGuard.ts";
 import {
   checkoutBranchName, createWorktree, isRepository, listBranches, mergeWorktree, MergeConflictError,
@@ -48,13 +46,7 @@ export interface CheckoutAttachInput {
 
 // SLP (default 8): the shared operator guard (same predicate as the local check this replaces),
 // recording the refusal through the `agent.config` seam like every other governing-context guard.
-const recordRefusal = (options: TaskCheckoutOptions) => async (event: { readonly type: string; readonly payload: unknown }): Promise<void> => {
-  await options.getService().startRun(options.systemCaller, {
-    agent: AGENT_CONFIG,
-    input: { kind: "workbench.recorded", events: [event] } as Json,
-    idempotencyKey: randomUUID(),
-  });
-};
+const recordRefusal = (options: TaskCheckoutOptions) => recordsRefusals(options.getService, options.systemCaller);
 const operatorOnly = async (ctx: HandlerContext, capability: string, options: TaskCheckoutOptions): Promise<void> =>
   requireOperator(ctx, capability, recordRefusal(options));
 
@@ -97,19 +89,7 @@ export function taskCheckoutComponent(options: TaskCheckoutOptions): Component {
   // is validated immediately against the folded projection, so the deterministic recording run
   // must settle before the capability returns. Never called from an agent-reachable path.
   const recordAndWait = async (events: readonly { readonly type: string; readonly payload: Json }[], correlationId: string): Promise<void> => {
-    const { runId } = await service().startRun(options.systemCaller, {
-      agent: AGENT_CONFIG,
-      input: { kind: "workbench.recorded", events: JSON.parse(JSON.stringify(events)) as Json },
-      idempotencyKey: randomUUID(),
-      correlationId,
-    });
-    for (let attempt = 0; attempt < 400; attempt++) {
-      const run = await service().getRun(options.systemCaller, { runId });
-      if (run.status === "completed") return readable(service(), options.systemCaller, runId, ["workbench", "task-checkout-bindings"]);
-      if (run.status === "failed" || run.status === "cancelled") throw new Error(`git.checkout: recording failed (${run.status})`);
-      await new Promise(resolve => setTimeout(resolve, 15));
-    }
-    throw new Error("git.checkout: recording timed out");
+    await recordFact(service(), options.systemCaller, { kind: "workbench.recorded", events: events }, { correlationId });
   };
 
   return {

@@ -5,11 +5,11 @@
 // The root is canonicalized and validated by the world's provider, not by this handler — so a
 // remote root is a POSIX path the provider owns, and an unknown/unreachable world fails the select
 // rather than silently falling back to the local machine.
-import { createHash, randomUUID } from "node:crypto";
+import { recordFact, recordsRefusals } from "../workbench/record.ts";
+import { createHash } from "node:crypto";
 import type { ExecutionWorldRegistry } from "@godspeedai/cognate-execution";
 import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
-import { AGENT_CONFIG } from "../agents/agentConfig.ts";
 import { requireOperator } from "../workbench/operatorGuard.ts";
 
 export interface WorkspaceSelectInput {
@@ -26,6 +26,11 @@ export function workspaceIdFor(worldId: string, root: string): string {
 }
 
 /** The open workspace on this folder whose world `accepts` takes; the exact world is preferred by the caller's order. */
+/** Whether a workspace is there: the view says so, and nothing else keeps a list of its own. */
+export async function workspaceKnown(service: RuntimeService, caller: Caller, workspaceId: string): Promise<boolean> {
+  return (await service.readProjection(caller, { name: "workspaces" })).rows.some((row) => row.key === `record/${workspaceId}`);
+}
+
 export async function workspaceForRoot(
   service: RuntimeService,
   caller: Caller,
@@ -49,11 +54,6 @@ function titleFor(root: string, worldId: string): string {
 export function workspaceSelectComponent(options: {
   readonly getService: () => RuntimeService;
   readonly systemCaller: Caller;
-  readonly getKnownWorkspaceIds: () => ReadonlySet<string>;
-  /** Synchronously note a validated workspace id the moment it is selected — the projection fold
-   *  is asynchronous, so this keeps "does this workspace exist?" answerable without a race for
-   *  capabilities invoked immediately after a select (J-SESSION-draft's session.create). */
-  readonly noteKnownWorkspace?: (workspaceId: string) => void;
   /** The execution worlds this app can place a workspace in. */
   readonly registry: ExecutionWorldRegistry;
   /** The app's own data home (where the event store lives). A workspace that overlaps it is refused: the containment
@@ -74,13 +74,7 @@ export function workspaceSelectComponent(options: {
         // governing-context act (the contained-workspace select is guarded the same way). Refused
         // (and recorded) from inside any run.
         const service = options.getService();
-        await requireOperator(ctx, "workspace.select", async (event) => {
-          await service.startRun(options.systemCaller, {
-            agent: AGENT_CONFIG,
-            input: { kind: "workbench.recorded", events: [event] } as never,
-            idempotencyKey: randomUUID(),
-          });
-        });
+        await requireOperator(ctx, "workspace.select", recordsRefusals(() => service, options.systemCaller));
         const input = rawInput as WorkspaceSelectInput;
         if (!input.path) throw new Error("workspace.select: path is required");
         const worldId = input.worldId ?? "local";
@@ -106,17 +100,10 @@ export function workspaceSelectComponent(options: {
         const keepContained = moved && worldId === "local" && options.localIsReadOnly !== true;
         const selectedWorldId = keepContained ? row.executionWorldId : worldId;
         const workspaceId = row?.id ?? workspaceIdFor(worldId, root);
-        // Order matters: decide "add vs reselect" from the set BEFORE noting the id, or every
-        // select would look like a reselect and never record `workspace.added`.
-        const isNew = !options.getKnownWorkspaceIds().has(workspaceId) || (moved && !keepContained);
-        options.noteKnownWorkspace?.(workspaceId);
-        const { runId: choiceId } = await service.startRun(options.systemCaller, {
-          agent: AGENT_CONFIG,
-          input: isNew
+        const isNew = !row || (moved && !keepContained);
+        const choiceId = await recordFact(service, options.systemCaller, isNew
             ? { kind: "workspace.added", workspaceId, root, title: titleFor(root, worldId), executionWorldId: worldId }
-            : { kind: "workspace.selected", workspaceId },
-          idempotencyKey: randomUUID(),
-        });
+            : { kind: "workspace.selected", workspaceId });
         return { ok: true, workspaceId, root, executionWorldId: selectedWorldId, choiceId };
       });
     },

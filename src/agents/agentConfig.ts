@@ -55,7 +55,7 @@ export type AgentConfigInput =
    *  names where that root lives (see `@godspeedai/cognate-execution`). */
   | { readonly kind: "workspace.added"; readonly workspaceId: string; readonly root: string; readonly title: string; readonly executionWorldId: string }
   /** One replay-safe typed configuration run records the preflighted world and workspace. */
-  | { readonly kind: "workspace.contained.added"; readonly requestId: string; readonly workspaceId: string; readonly root: string; readonly title: string; readonly executionWorldId: string; readonly worldLabel: string; readonly worldMetadata: Readonly<Record<string, string>>; readonly connection: Json }
+  | { readonly kind: "workspace.contained.added"; readonly workspaceId: string; readonly root: string; readonly title: string; readonly executionWorldId: string; readonly worldLabel: string; readonly worldMetadata: Readonly<Record<string, string>>; readonly connection: Json }
   | { readonly kind: "workspace.selected"; readonly workspaceId: string }
   /** Usage pass U3: the sidebar's per-workspace Rename action (reference-behavior-matrix.md §12). */
   | { readonly kind: "workspace.renamed"; readonly workspaceId: string; readonly title: string }
@@ -110,6 +110,7 @@ export const AGENT_CONFIG = "agent.config";
 export const agentConfigAgent: AgentDefinition = {
   id: AGENT_CONFIG,
   version: "1.0.0",
+  records: true,
   async run(input, ctx) {
     const command = input as AgentConfigInput;
     switch (command.kind) {
@@ -125,7 +126,7 @@ export const agentConfigAgent: AgentDefinition = {
         return { ok: true };
       }
       case "workspace.contained.added": {
-        const { kind: _kind, requestId: _requestId, workspaceId, root, title, executionWorldId, worldLabel, worldMetadata, connection } = command;
+        const { kind: _kind, workspaceId, root, title, executionWorldId, worldLabel, worldMetadata, connection } = command;
         await ctx.emit("execution.world.connected", {
           worldId: executionWorldId,
           worldKind: "linux-bubblewrap",

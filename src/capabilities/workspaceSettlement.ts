@@ -14,11 +14,10 @@
 // bump (cached bridge admissions are epoch-tagged and evicted; queued dispatch re-resolves
 // fresh authority at start). Hard blockers (non-bubblewrap world R3, dedicated receipt mode
 // R4) refuse regardless: no per-workspace override this slice.
-import { randomUUID } from "node:crypto";
+import { recordFact } from "../workbench/record.ts";
 import type { Component, HandlerContext, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import type { Json, StoredEvent } from "@godspeedai/cognate-events";
-import { AGENT_CONFIG } from "../agents/agentConfig.ts";
 import { requireOperator } from "../workbench/operatorGuard.ts";
 import {
   CUTOVER_EVENT,
@@ -263,18 +262,7 @@ export function workspaceSettlementComponent(options: SettlementCutoverOptions):
   }
 
   async function recordBoundary(kind: typeof CUTOVER_EVENT | typeof PAUSED_EVENT, workspaceId: string, epoch: number): Promise<void> {
-    const { runId } = await service().startRun(options.systemCaller, {
-      agent: AGENT_CONFIG,
-      input: { kind, workspaceId, epoch },
-      idempotencyKey: randomUUID(),
-    });
-    for (let i = 0; i < 2000; i++) {
-      const run = await service().getRun(options.systemCaller, { runId });
-      if (run.status === "completed") return;
-      if (run.status === "failed" || run.status === "cancelled") throw new Error(`${kind}: recording failed (${run.status})`);
-      await new Promise((resolve) => setTimeout(resolve, 15));
-    }
-    throw new Error(`${kind}: recording timed out`);
+    await recordFact(service(), options.systemCaller, { kind, workspaceId, epoch });
   }
 
   function parseWorkspaceId(raw: unknown, cap: string): string {

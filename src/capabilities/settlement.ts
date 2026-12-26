@@ -15,13 +15,12 @@
 //   a summaries/identifiers-only allowlist result, records it as `workbench.evidence.lookup.recorded`
 //   beside the original, and dedupes retries by the client-minted lookupId. It carries no narration:
 //   a later model interpretation must arrive as a communication-class record of its own (AC7).
-import { readable } from "../workbench/readable.ts";
-import { randomUUID } from "node:crypto";
+import { recordFact } from "../workbench/record.ts";
+import { workspaceKnown } from "./workspaceSelect.ts";
 import type { Component, HandlerContext, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { isDirectOperator, operatorOnly, requireOperator } from "../workbench/operatorGuard.ts";
 import type { Json, StoredEvent } from "@godspeedai/cognate-events";
-import { AGENT_CONFIG } from "../agents/agentConfig.ts";
 import { PROOF_DECLARED, SETTLEMENT_EVIDENCE, SETTLEMENT_RECORDED, workspaceRoot } from "../settlement/orchestrator.ts";
 import { ENV_PROOF_SOURCE, exportSweSeedProof, normaliseSha256, type SweSeedSettings } from "../settlement/sweSeed.ts";
 import { normCriterionId, normTaskId, standingClassOf, type TaskOutcomeRow } from "../workbench/outcomeProjection.ts";
@@ -35,19 +34,7 @@ export const EVIDENCE_WHY = "evidence.why";
 
 /** Durably record workbench.* events through the replay-safe configuration agent, and wait until committed. */
 export async function recordWorkbenchEvents(service: RuntimeService, caller: Caller, events: readonly { readonly type: string; readonly payload: Json }[], correlationId?: string): Promise<void> {
-  const { runId } = await service.startRun(caller, {
-    agent: AGENT_CONFIG,
-    input: { kind: "workbench.recorded", events: JSON.parse(JSON.stringify(events)) as Json },
-    idempotencyKey: randomUUID(),
-    ...(correlationId ? { correlationId } : {}),
-  });
-  for (let i = 0; i < 2000; i++) {
-    const run = await service.getRun(caller, { runId });
-    if (run.status === "completed") return readable(service, caller, runId, ["workbench", "task-outcomes"]);
-    if (run.status === "failed" || run.status === "cancelled") throw new Error(`settlement: recording failed (${run.status})`);
-    await new Promise((resolve) => setTimeout(resolve, 15));
-  }
-  throw new Error("settlement: recording timed out");
+  await recordFact(service, caller, { kind: "workbench.recorded", events: events }, { ...(correlationId ? { correlationId } : {}) });
 }
 
 const SAFE_ARG = (v: unknown): v is string => typeof v === "string" && v.length > 0 && v.length <= 4096 && !v.includes("\0");
@@ -109,7 +96,6 @@ function whyMatchesAll(rec: Record<string, unknown>, ids: WhyIds): boolean {
 export function settlementComponent(options: {
   readonly getService: () => RuntimeService;
   readonly systemCaller: Caller;
-  readonly getKnownWorkspaceIds: () => ReadonlySet<string>;
   /** Whether a settlement orchestrator runs (SEA-Forge governance and RealityTrace configured). */
   readonly active: boolean;
   readonly semanticRefs?: Readonly<Record<string, SemanticRef | undefined>>;
@@ -143,14 +129,14 @@ export function settlementComponent(options: {
         await operatorOnly(ctx, PROOF_DECLARE);
         if (mode === "swe_seed") throw new Error(`${PROOF_DECLARE}: refused under ${ENV_PROOF_SOURCE}=swe_seed; declare the proof from a SWE_SEED contract with ${PROOF_DECLARE_CONTRACT}`);
         const proof = validateProof(raw);
-        if (!options.getKnownWorkspaceIds().has(proof.workspaceId)) throw new Error(`${PROOF_DECLARE}: unknown workspace ${proof.workspaceId}`);
+        if (!(await workspaceKnown(options.getService(), options.systemCaller, proof.workspaceId))) throw new Error(`${PROOF_DECLARE}: unknown workspace ${proof.workspaceId}`);
         await recordWorkbenchEvents(options.getService(), options.systemCaller, [{ type: PROOF_DECLARED, payload: { ...proof, declaredBy: ctx.actor.id } }], `proof:${proof.workspaceId}`);
         return { ...proof, appliesTo: "runs that start after this declaration" };
       });
       fiber.provide(declareContract, async (raw, ctx) => {
         await operatorOnly(ctx, PROOF_DECLARE_CONTRACT);
         const input = validateProofContract(raw);
-        if (!options.getKnownWorkspaceIds().has(input.workspaceId)) throw new Error(`${PROOF_DECLARE_CONTRACT}: unknown workspace ${input.workspaceId}`);
+        if (!(await workspaceKnown(options.getService(), options.systemCaller, input.workspaceId))) throw new Error(`${PROOF_DECLARE_CONTRACT}: unknown workspace ${input.workspaceId}`);
         const bin = options.sweSeed?.bin;
         if (!bin) throw new Error(`${PROOF_DECLARE_CONTRACT}: SWE_SEED is not configured (COGNATE_SWE_SEED_BIN)`);
         const root = await workspaceRoot(options.getService(), options.systemCaller, input.workspaceId);
@@ -167,7 +153,7 @@ export function settlementComponent(options: {
         // Without a workspace the answer is the settlement configuration alone (declared: null).
         if (v.workspaceId !== undefined && (typeof v.workspaceId !== "string" || !v.workspaceId)) throw new Error(`${PROOF_CURRENT}: workspaceId must be a non-empty string`);
         const workspaceId = v.workspaceId as string | undefined;
-        if (workspaceId !== undefined && !options.getKnownWorkspaceIds().has(workspaceId)) throw new Error(`${PROOF_CURRENT}: unknown workspace ${workspaceId}`);
+        if (workspaceId !== undefined && !(await workspaceKnown(options.getService(), options.systemCaller, workspaceId))) throw new Error(`${PROOF_CURRENT}: unknown workspace ${workspaceId}`);
         // The latest declaration for the workspace is the proof that judges the runs that start from now on.
         let declared: Json | null = null;
         if (workspaceId !== undefined) {

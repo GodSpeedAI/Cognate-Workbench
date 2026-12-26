@@ -9,11 +9,11 @@
 // that same identity) guarantees the recording run executes exactly once — one `session.created`
 // event per request identity, never a duplicate row. No inference, model or credential is needed
 // to create a draft; the first submitted turn simply reuses the identity.
-import type { Json } from "@godspeedai/cognate-events";
+import { recordFact } from "../workbench/record.ts";
+import { workspaceKnown } from "./workspaceSelect.ts";
 import { createHash } from "node:crypto";
 import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
-import { AGENT_CONFIG } from "../agents/agentConfig.ts";
 import { turnsToFork } from "./sessionRuns.ts";
 
 export interface SessionCreateInput {
@@ -39,7 +39,6 @@ export function sessionCreateComponent(options: {
   readonly systemCaller: Caller;
   /** Workspaces this process already knows (selected this boot or seeded from the projection) —
    *  the projection fold is asynchronous, so existence checks consult both to stay race-free. */
-  readonly getKnownWorkspaceIds: () => ReadonlySet<string>;
   readonly semanticRef?: SemanticRef;
 }): Component {
   return {
@@ -52,10 +51,7 @@ export function sessionCreateComponent(options: {
         if (!requestId) throw new Error("session.create: a requestId is required (the + action's idempotency identity)");
         if (requestId.length > 200) throw new Error("session.create: requestId is too long (max 200 characters)");
         const service = options.getService();
-        const workspaces = (await service.readProjection(options.systemCaller, { name: "workspaces" })).rows;
-        const known =
-          workspaces.some((r) => r.key === `record/${input.workspaceId}`) || options.getKnownWorkspaceIds().has(input.workspaceId);
-        if (!known) {
+        if (!(await workspaceKnown(service, options.systemCaller, input.workspaceId))) {
           throw new Error(`session.create: unknown workspace ${input.workspaceId} — a session must live in an existing workspace`);
         }
         const sessionId = sessionIdFor(input.workspaceId, requestId);
@@ -67,23 +63,7 @@ export function sessionCreateComponent(options: {
           if (origin?.workspaceId !== input.workspaceId) throw new Error("session.create: the conversation to fork is not in this workspace");
           fork = { title: `${origin.title.replace(/ \(fork\)$/, "")} (fork)`, forkedFrom: await turnsToFork(service, options.systemCaller, origin.id, input.from.beforeRunId) };
         }
-        const { runId } = await service.startRun(options.systemCaller, {
-          agent: AGENT_CONFIG,
-          input: { kind: "session.created", sessionId, workspaceId: input.workspaceId, title: DRAFT_SESSION_TITLE, ...fork } as unknown as Json,
-          idempotencyKey: `session-create:${sessionId}`,
-          correlationId: `session:${sessionId}`,
-          scopeId: sessionId,
-        });
-        // Wait for the recording run to settle: the invoke's contract is "the draft exists now"
-        // (J-SESSION-draft's settlement reads the event history immediately after create). A
-        // duplicate request replays the same run — polling returns the same settled result.
-        for (let i = 0; i < 400; i++) {
-          const run = await service.getRun(options.systemCaller, { runId });
-          // What is done with the session next looks it up in the list of sessions, which follows the record.
-          if (run.status === "completed" && (await service.readProjection(options.systemCaller, { name: "sessions" })).rows.some((row) => (row.value as { readonly id?: unknown }).id === sessionId)) break;
-          if (run.status === "failed" || run.status === "cancelled") throw new Error(`session.create: recording failed (${run.status})`);
-          await new Promise((resolve) => setTimeout(resolve, 15));
-        }
+        await recordFact(service, options.systemCaller, { kind: "session.created", sessionId, workspaceId: input.workspaceId, title: DRAFT_SESSION_TITLE, ...fork }, { key: `session-create:${sessionId}`, correlationId: `session:${sessionId}`, scopeId: sessionId });
         return { sessionId, workspaceId: input.workspaceId, title: DRAFT_SESSION_TITLE };
       });
     },

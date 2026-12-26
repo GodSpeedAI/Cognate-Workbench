@@ -190,61 +190,19 @@ test("J-EXPERT-MODEL-PARALLEL: forged workspace and collaboration calls fail bef
   }, { runCapacity: 2 });
 });
 
-test("J-EXPERT-MODEL-PARALLEL: workspace rename waits behind an active tool-bearing Expert", async () => {
+test("J-EXPERT-MODEL-PARALLEL: opening and renaming a workspace do not wait for the Expert at work in it", async () => {
   const gate = gatedResponder();
   await withExpertApp(gate.responder, async (app) => {
     await saveProfile(app, "builder", ["read"]);
     const started = await startTurn(app, "builder", "rename-admission");
     try {
       await waitUntil(() => gate.entered.length === 1, "tool-bearing Expert provider call");
-      const beforeRows = (await app.app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "workspaces" })).rows;
-      const beforeTitle = (beforeRows.find((row) => row.key.endsWith(`record/${app.workspaceId}`))?.value as { title?: string } | undefined)?.title;
-      // Opening a workspace is not held up by the agent at work in it.
-      const root = (beforeRows.find((row) => row.key.endsWith(`record/${app.workspaceId}`))?.value as { root: string }).root;
-      expect(await invoke(app, "workspace.select", { path: root })).toMatchObject({ workspaceId: app.workspaceId });
-      expect(gate.entered).toHaveLength(1);
-      const rename = invoke(app, "workspace.rename", { workspaceId: app.workspaceId, title: "Serialized Rename" });
-
-      let renameRun: Awaited<ReturnType<typeof app.app.runtime.service.getRun>> | undefined;
-      const deadline = Date.now() + 5_000;
-      while (!renameRun) {
-        const runs = await app.app.runtime.service.listRuns(LOCAL_OPERATOR, { agent: "agent.config" });
-        renameRun = runs.find((run) => {
-          const input = run.input as { kind?: string; workspaceId?: string; title?: string };
-          return input.kind === "workspace.renamed" && input.workspaceId === app.workspaceId && input.title === "Serialized Rename";
-        });
-        if (renameRun) break;
-        if (Date.now() >= deadline) throw new Error("Timed out waiting for the workspace rename run to be admitted");
-        await Bun.sleep(10);
-      }
-
-      // The RuntimeService may expose the durable execution intent as `running` before the
-      // executor acquires its serialized resource key. The projection/event must remain untouched
-      // until the active workspace-effect reader releases that key.
-      expect(["queued", "running"]).toContain(renameRun.status);
-      let observedRenameRun = renameRun;
-      const holdUntil = Date.now() + 750;
-      while (Date.now() < holdUntil && observedRenameRun.status !== "completed") {
-        observedRenameRun = await app.app.runtime.service.getRun(LOCAL_OPERATOR, { runId: renameRun.runId });
-        if (observedRenameRun.status !== "completed") await Bun.sleep(10);
-      }
-      expect(observedRenameRun.status).not.toBe("completed");
-      const whileHeld = (await app.app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "workspaces" })).rows;
-      expect((whileHeld.find((row) => row.key.endsWith(`record/${app.workspaceId}`))?.value as { title?: string } | undefined)?.title).toBe(beforeTitle);
-      expect(gate.entered).toHaveLength(1);
-
+      const record = async () => (await app.app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "workspaces" })).rows.find((row) => row.key.endsWith(`record/${app.workspaceId}`))?.value as unknown as { root: string; title?: string };
+      expect(await invoke(app, "workspace.select", { path: (await record()).root })).toMatchObject({ workspaceId: app.workspaceId });
+      // The new name can be read back as soon as the answer is there, with the Expert still at work.
+      await invoke(app, "workspace.rename", { workspaceId: app.workspaceId, title: "Another name" });
+      expect((await record()).title).toBe("Another name"); expect(gate.entered).toHaveLength(1);
       gate.release();
-      await rename;
-      const renamedRun = await waitForRun(app, renameRun.runId);
-      expect(renamedRun.status).toBe("completed");
-      await app.app.runtime.idle();
-      const afterRows = (await app.app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "workspaces" })).rows;
-      expect((afterRows.find((row) => row.key.endsWith(`record/${app.workspaceId}`))?.value as { title?: string } | undefined)?.title).toBe("Serialized Rename");
-      const renameEvents = [];
-      for await (const event of app.app.runtime.service.events(LOCAL_OPERATOR, { runId: renameRun.runId })) {
-        if (event.eventType === "workspace.renamed") renameEvents.push(event);
-      }
-      expect(renameEvents).toHaveLength(1);
       const assignment = await waitForAssignment(app, started.assignmentId, (current) => !!current.handoff && !["queued", "running", "waiting"].includes(current.status));
       expect(assignment.runId).not.toBeNull();
     } finally {

@@ -84,11 +84,12 @@ describe("J-COG-focus-authority", () => {
         return await context.invoke("affordance.field", { caseId: "C1", directOperator: true }) as Json;
       },
     };
-    let runtime: Runtime | undefined;
+    let runtime: Runtime | undefined, behind = false;
     const component = cognitiveComponent({
       getService: () => {
         if (!runtime) throw new Error("runtime not initialized");
-        return runtime.service;
+        // A view that has stopped on an error still answers, and says so.
+        return behind ? { ...runtime.service, readProjection: async () => ({ rows: [], checkpoint: { position: 0, status: "error" } }) } as unknown as Runtime["service"] : runtime.service;
       },
       systemCaller: SYSTEM,
       registry: createExecutionWorldRegistry([localExecutionWorld()]),
@@ -97,7 +98,7 @@ describe("J-COG-focus-authority", () => {
       store: ":memory:",
       policy: allowCapabilities("focus-authority-test", FOCUS_CAPABILITIES),
       actions: { authorize: () => ({ allow: true, reason: "test" }) },
-      agents: [proposingAgent, inspectingAgent, agentCognitiveAgent],
+      agents: [proposingAgent, inspectingAgent, agentCognitiveAgent], execution: { recorders: ["agent.cognitive"] },
       components: [stubDependencies(), component],
     });
 
@@ -144,6 +145,12 @@ describe("J-COG-focus-authority", () => {
       expect(await focused()).toBe("evidence:5");
 
       // AC5 — opening a view leaves focus unchanged.
+      // The warning comes from the proposal, not from the view of it, so it is shown although that view is behind.
+      behind = true;
+      await invoke(runtime, OPERATOR, "ui.request", { op: "focus", ref: "evidence:8" });
+      behind = false;
+      expect(JSON.stringify(await invoke(runtime, OPERATOR, "ui.pending", {}))).toContain("ui:focus-proposal:evidence:8");
+
       await invoke(runtime, OPERATOR, "ui.request", { op: "inspect", ref: "evidence:5" });
       expect(await focused()).toBe("evidence:5");
 

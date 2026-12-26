@@ -1,0 +1,17 @@
+name: Retry jobs that got no machine
+
+# Starts jobs again for which GitHub found no Mac. A run in which anything really
+# failed is left alone. The rule is SEA-Forge's; this only says for which workflows.
+on:
+  workflow_run:
+    workflows: [package, tauri]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  retry:
+    permissions:
+      actions: write
+      checks: read
+    uses: GodSpeedAI/SEA-Forge/.github/workflows/retry-unassigned.yml@0fd7277aa49ffd94d12eff97c02cac9cb8aa13aa

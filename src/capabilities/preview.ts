@@ -3,12 +3,10 @@
 // the Workbench answers whether the port is actually reachable. Stopping follows ownership:
 // an agent may stop only a preview its own run registered; the operator may stop any. The
 // durable record is workbench.preview.* metadata folded into the workbench projection.
-import { readable } from "../workbench/readable.ts";
-import { randomUUID } from "node:crypto";
+import { recordFact } from "../workbench/record.ts";
 import type { Component, HandlerContext, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Json } from "@godspeedai/cognate-events";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
-import { AGENT_CONFIG } from "../agents/agentConfig.ts";
 import { openSecretStore } from "../secrets.ts";
 import type { SshConnectionFacts } from "../terminal/ssh.ts";
 import type { PreviewService } from "../preview/service.ts";
@@ -29,19 +27,7 @@ export function previewComponent(options: PreviewCapabilityOptions): Component {
   const ref = (id: string) => options.semanticRefs[id];
 
   const recordAndWait = async (events: readonly { readonly type: string; readonly payload: Json }[], correlationId: string): Promise<void> => {
-    const { runId } = await options.getService().startRun(options.systemCaller, {
-      agent: AGENT_CONFIG,
-      input: { kind: "workbench.recorded", events: JSON.parse(JSON.stringify(events)) as Json },
-      idempotencyKey: randomUUID(),
-      correlationId,
-    });
-    for (let attempt = 0; attempt < 400; attempt++) {
-      const run = await options.getService().getRun(options.systemCaller, { runId });
-      if (run.status === "completed") return readable(options.getService(), options.systemCaller, runId);
-      if (run.status === "failed" || run.status === "cancelled") throw new Error(`preview: recording failed (${run.status})`);
-      await new Promise(resolve => setTimeout(resolve, 15));
-    }
-    throw new Error("preview: recording timed out");
+    await recordFact(options.getService(), options.systemCaller, { kind: "workbench.recorded", events: events }, { correlationId });
   };
 
   /** The SSH world's connection facts — the terminal's exact recipe, reused verbatim. */

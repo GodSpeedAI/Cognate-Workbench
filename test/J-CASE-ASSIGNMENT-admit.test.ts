@@ -126,7 +126,7 @@ type AdmitHandler = (input: unknown, ctx: never) => Promise<unknown>;
 async function bootHarness(admission: ReturnType<typeof fakeAdmission> | null = fakeAdmission(), expertIds: readonly string[] = []) {
   const rt = await createRuntime({
     store: ":memory:",
-    agents: [agentConfigAgent],
+    agents: [agentConfigAgent], execution: { recorders: [AGENT_CONFIG] },
     policy: { authorize: () => ({ allow: true, policyId: "t", reason: "ok" }) } as never,
     actions: buildActionPolicy(),
     projections: [

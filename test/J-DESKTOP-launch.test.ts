@@ -66,15 +66,18 @@ describe.skipIf(process.platform === "win32")("J-DESKTOP-launch launch (fake bro
   test("opens the app window, quits with it, and a second launch reuses the running instance", async () => {
     const dir = await mkdtemp(join(tmpdir(), "launch-"));
     const port = await freePort();
+    const started: { kill(signal: "SIGTERM"): void; readonly exited: Promise<number> }[] = [];
     try {
       const record = join(dir, "argv.txt");
       const browser = join(dir, "fake-browser");
-      // Records argv, fetches /health from the --app URL, then stays open for MS milliseconds like a window.
-      await writeFile(browser, `#!${process.execPath}\nimport { appendFileSync } from "node:fs";\nconst url = process.argv.find((a) => a.startsWith("--app="))!.slice(6);\nconst health = await fetch(url + "/health").then((r) => r.status).catch(() => "down");\nappendFileSync(process.env.RECORD!, JSON.stringify({ argv: process.argv.slice(2), health }) + "\\n");\nawait Bun.sleep(Number(process.env.MS ?? 0));\n`);
+      // Records argv, fetches /health from the --app URL, then stays open like a window, for as long as the file OPEN_WHILE is there.
+      await writeFile(browser, `#!${process.execPath}\nimport { appendFileSync, existsSync } from "node:fs";\nconst url = process.argv.find((a) => a.startsWith("--app="))!.slice(6);\nconst health = await fetch(url + "/health").then((r) => r.status).catch(() => "down");\nappendFileSync(process.env.RECORD!, JSON.stringify({ argv: process.argv.slice(2), health }) + "\\n");\nwhile (process.env.OPEN_WHILE && existsSync(process.env.OPEN_WHILE)) await Bun.sleep(50);\n`);
       await chmod(browser, 0o755);
-      const env = { ...process.env, COGNATE_APP_BROWSER: browser, COGNATE_WORKBENCH_HOME: join(dir, "home"), PORT: String(port), RECORD: record, MS: "3500" };
+      const open = join(dir, "window-is-open");
+      const env = { ...process.env, COGNATE_APP_BROWSER: browser, COGNATE_WORKBENCH_HOME: join(dir, "home"), PORT: String(port), RECORD: record, OPEN_WHILE: open };
+      await writeFile(open, "");
       const first = Bun.spawn([process.execPath, cli, "launch"], { env, stdout: "pipe", stderr: "pipe" });
-
+      started.push(first);
       let lines: string[] = [];
       const deadline = Date.now() + 60_000;
       while (Date.now() < deadline) {
@@ -87,18 +90,23 @@ describe.skipIf(process.platform === "win32")("J-DESKTOP-launch launch (fake bro
       expect(seen.health).toBe(200);
 
       // Second launch while the first window is still open: reuses the instance, opens a window, exits 0.
-      const second = Bun.spawn([process.execPath, cli, "launch"], { env: { ...env, MS: "0" }, stdout: "pipe", stderr: "pipe" });
+      const second = Bun.spawn([process.execPath, cli, "launch"], { env: { ...env, OPEN_WHILE: "" }, stdout: "pipe", stderr: "pipe" });
+      started.push(second);
       expect(await second.exited).toBe(0);
       const all = (await readFile(record, "utf8")).trim().split("\n");
       expect(all.length).toBe(2);
       expect(JSON.parse(all[1]!).argv).toContain(`--app=http://127.0.0.1:${port}`);
       expect(await portOpen(port)).toBe(true);
 
+      await rm(open);
       // The first window closes; the launcher shuts the server down by itself.
       expect(await Promise.race([first.exited, Bun.sleep(30_000).then(() => "timeout")])).toBe(0);
       expect(await portOpen(port)).toBe(false);
       expect(existsSync(join(dir, "home", "server.lock"))).toBe(false);
     } finally {
+      // When something failed, the program is still there: it must be gone before its folder is.
+      for (const one of started) one.kill("SIGTERM");
+      await Promise.all(started.map((one) => one.exited));
       await rm(dir, { recursive: true, force: true });
     }
   }, 120_000);
