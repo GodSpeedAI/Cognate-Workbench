@@ -3,6 +3,7 @@
 // the Workbench answers whether the port is actually reachable. Stopping follows ownership:
 // an agent may stop only a preview its own run registered; the operator may stop any. The
 // durable record is workbench.preview.* metadata folded into the workbench projection.
+import { readable } from "../workbench/readable.ts";
 import { randomUUID } from "node:crypto";
 import type { Component, HandlerContext, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Json } from "@godspeedai/cognate-events";
@@ -36,7 +37,7 @@ export function previewComponent(options: PreviewCapabilityOptions): Component {
     });
     for (let attempt = 0; attempt < 400; attempt++) {
       const run = await options.getService().getRun(options.systemCaller, { runId });
-      if (run.status === "completed") return;
+      if (run.status === "completed") return readable(options.getService(), options.systemCaller, runId);
       if (run.status === "failed" || run.status === "cancelled") throw new Error(`preview: recording failed (${run.status})`);
       await new Promise(resolve => setTimeout(resolve, 15));
     }

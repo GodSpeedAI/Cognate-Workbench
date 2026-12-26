@@ -46,6 +46,7 @@ function stubService(projections: Record<string, readonly { key: string; value: 
     readProjection: async (_caller: unknown, q: { name: string }) => ({ rows: projections[q.name] ?? [] }),
     startRun: async (_caller: unknown, req: { input?: never }) => { starts.push(req as never); return { runId: "run-recording" }; },
     getRun: async () => ({ status: "completed" }),
+    events: async function* () {}, // nothing to wait for
     listRuns: async () => [],
   } as never;
   return {

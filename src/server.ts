@@ -1,4 +1,5 @@
 import { serveNotebooks } from "@godspeedai/cognate-ui-astryx/notebooks";
+import { readable } from "./workbench/readable.ts";
 import { serveArtifacts } from "@godspeedai/cognate-ui-astryx/artifacts";
 import { serveModel } from "@godspeedai/cognate-domainforge";
 import { serveWorkbenchSurfaces } from "./surfaceCatalog.ts";
@@ -1592,7 +1593,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       });
       for (let attempt = 0; attempt < 400; attempt++) {
         const run = await getService().getRun(SYSTEM_CALLER, { runId });
-        if (run.status === "completed") return;
+        if (run.status === "completed") return readable(getService(), SYSTEM_CALLER, runId);
         if (run.status === "failed" || run.status === "cancelled") throw new Error(`preview: recording the stop failed (${run.status})`);
         await new Promise(resolve => setTimeout(resolve, 15));
       }

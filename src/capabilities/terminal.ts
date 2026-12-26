@@ -10,6 +10,7 @@
 // the operator's standing authority, so local-world terminals stay available under `contained`.
 // This is the J-TERMINAL model's stated distinction, not a widened grant: the capability layer
 // refuses every non-operator caller before any process exists.
+import { readable } from "../workbench/readable.ts";
 import { randomBytes, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import type { ExecutionWorldRegistry } from "@godspeedai/cognate-execution";
@@ -78,7 +79,7 @@ export function terminalComponent(options: TerminalCapabilityOptions): Component
     });
     for (let attempt = 0; attempt < 400; attempt++) {
       const run = await service().getRun(options.systemCaller, { runId });
-      if (run.status === "completed") return;
+      if (run.status === "completed") return readable(service(), options.systemCaller, runId);
       if (run.status === "failed" || run.status === "cancelled") throw new Error(`terminal: recording failed (${run.status})`);
       await new Promise(resolve => setTimeout(resolve, 15));
     }

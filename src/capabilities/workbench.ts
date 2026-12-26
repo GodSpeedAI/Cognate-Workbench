@@ -5,6 +5,7 @@
 //
 // Human-only decisions (`task.review.decide`, `authority.elevate`) require a `user` actor: an agent
 // run invokes capabilities as a non-user principal, so it cannot accept its own work.
+import { readable } from "../workbench/readable.ts";
 import { randomUUID } from "node:crypto";
 import type { Json } from "@godspeedai/cognate-events";
 import type { CapabilityContract, Component, HandlerContext, SemanticRef } from "@godspeedai/cognate-kernel-api";
@@ -152,7 +153,7 @@ export function workbenchComponent(options: {
     });
     for (let i = 0; i < 400; i++) {
       const run = await service.getRun(options.systemCaller, { runId });
-      if (run.status === "completed") return;
+      if (run.status === "completed") return readable(service, options.systemCaller, runId, ["workbench", "session-task-bindings"]);
       if (run.status === "failed" || run.status === "cancelled") throw new Error(`workbench: recording failed (${run.status})`);
       await new Promise((resolve) => setTimeout(resolve, 15));
     }
