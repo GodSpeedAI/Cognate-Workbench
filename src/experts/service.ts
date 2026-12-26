@@ -547,9 +547,9 @@ export class ExpertsService {
     let selectedRoute: ModelConfig | undefined;
     if (["expert.converse","team.converse","team.delegate"].includes(capability)) {
       const state = (await readExpertsScope(this.service,this.caller(ctx.tenant),["experts","teams"])).state as ExpertState;
-      const eId = capability === "team.converse" ? team(state,input.teamId,true).members.find(m => m.role === "orchestrator")!.expertId : input.expertId;
+      const eId = capability === "team.converse" ? team(state,input.teamId,true).members.find(m => m.role === "orchestrator")!.expertId : text(input.expertId,"expertId",200);
       // A lead that hands work to an id nobody has gets no route here; the write below refuses it and says who is open.
-      if (capability !== "team.delegate" || state.experts[String(eId)]?.lifecycle === "active") {
+      if (capability !== "team.delegate" || state.experts[eId]?.lifecycle === "active") {
         const named = expert(state,eId).definition.route;
         selectedRoute = named ? await this.withSavedAuth(ctx.tenant,named) : await this.defaultRoute(ctx.tenant);
       }
