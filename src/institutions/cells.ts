@@ -27,7 +27,7 @@ interface Record_ { readonly schema: 1; guests: Record<string, Guest>; hosts: Re
 export type Said = Returned | { readonly waiting: string } | { readonly refused: string };
 interface Ask { readonly requestId: string; readonly text: string; readonly facts: Facts; readonly doneWhen: readonly string[]; readonly chain: readonly string[] }
 
-const KEY = "institutions:cell-key", FRESH_MS = 5 * 60_000, MAX_BODY = 256 * 1024, JOIN_MS = 60 * 60_000, YEAR_MS = 366 * 86_400_000, MAX_WORKERS = 50;
+const KEY = "institutions:cell-key", FRESH_MS = 5 * 60_000, MAX_BODY = 256 * 1024, JOIN_MS = 60 * 60_000, YEAR_MS = 366 * 86_400_000, MAX_WORKERS = 50, MAX_GUESTS = 500;
 const cellIdOf = (publicKey: string): string => `cell_${createHash("sha256").update(Buffer.from(publicKey, "base64")).digest("hex").slice(0, 32)}`;
 const keyOf = (publicKey: string) => createPublicKey({ key: Buffer.from(publicKey, "base64"), format: "der", type: "spki" });
 export function verified(message: Signed, publicKey: string): boolean {
@@ -88,7 +88,13 @@ export class Cells {
     if (!Number.isFinite(until) || until <= this.now() || until > this.now() + YEAR_MS) throw new Error("Say until when, at most a year ahead");
     const secret = randomBytes(32).toString("base64url"), id = `guest-${randomBytes(8).toString("hex")}`, url = address(input.url);
     const guest: Guest = { id, name: words(input.name, "name", 100), cellId: null, publicKey: null, secretDigest: sha256(secret), joinBy: new Date(this.now() + JOIN_MS).toISOString(), institutionId: record.institutionId, workspaceId: text(input.workspaceId, "workspaceId", 200), limits: { open: whole(limits.open, "Cases open at once", 20), perDay: whole(limits.perDay, "Cases a day", 500) }, expiresAt: new Date(until).toISOString(), by: ctx.actor.id, status: "invited", opened: { day: "", count: 0 } };
-    await this.change((r) => { r.guests[id] = guest; });
+    await this.change((r) => {
+      // The oldest that can no longer ask make room. One that is asked for again then gets no answer, like a stranger.
+      const over = Object.values(r.guests).filter((g) => g.status === "withdrawn" || (g.status === "invited" && g.joinBy <= this.iso())).slice(0, Math.max(0, Object.keys(r.guests).length + 1 - MAX_GUESTS));
+      for (const g of over) delete r.guests[g.id];
+      if (Object.keys(r.guests).length >= MAX_GUESTS) throw new Error(`${MAX_GUESTS} cells may ask here already. Withdraw one first`);
+      r.guests[id] = guest;
+    });
     return { id, code: Buffer.from(JSON.stringify({ v: 1, url, cellId, publicKey, id, secret, institution: record.title, worldRef: record.worldRef, expiresAt: guest.expiresAt })).toString("base64url"), joinBy: guest.joinBy };
   }
   private async join(input: Input, ctx: HandlerContext) {
@@ -126,7 +132,7 @@ export class Cells {
       if (said.length > MAX_BODY) return null;
       const receipt = JSON.parse(said) as Signed, e = receipt.envelope;
       // Only the invited cell can say anything about this request. Everything else counts as silence.
-      if (!verified(receipt, host.publicKey) || e.kind !== "answer" || e.to !== me.cellId || e.re !== sha256(message.envelope)) return null;
+      if (!verified(receipt, host.publicKey) || e.v !== 1 || e.kind !== "answer" || e.to !== me.cellId || e.re !== sha256(message.envelope)) return null;
       return { answer: e.body, receipt };
     } catch { return null; }
   }
@@ -218,8 +224,8 @@ function readAnswer(a: Input, receipt: Signed, name: string): Said {
   if (typeof a.childId !== "string" || !["running", "waiting", "stopped", "done", "closed"].includes(String(status))) return { waiting: `${name} gave an answer that cannot be read` };
   if (Array.isArray(a.workers) && a.workers.length > MAX_WORKERS) return { refused: `more than ${MAX_WORKERS} took part, so nobody here can tell whether the work was checked by someone else` };
   return {
-    childId: a.childId, status: status as Returned["status"], reason: String(a.reason ?? "").slice(0, 600), output: String(a.output ?? "").slice(0, 4_000), tokens: Number.isSafeInteger(a.tokens) ? (a.tokens as number) : 0,
-    workers: Array.isArray(a.workers) ? a.workers.filter((w): w is string => typeof w === "string") : [], ...(status === "done" ? { receipt } : {}),
+    childId: a.childId, status: status as Returned["status"], reason: String(a.reason ?? "").slice(0, 600), output: String(a.output ?? "").slice(0, 4_000), tokens: Number.isSafeInteger(a.tokens) && (a.tokens as number) > 0 ? (a.tokens as number) : 0,
+    workers: Array.isArray(a.workers) ? a.workers.filter((w): w is string => typeof w === "string").map((w) => w.toLowerCase().replace(/\s+/g, " ")) : [], ...(status === "done" ? { receipt } : {}),
   };
 }
 

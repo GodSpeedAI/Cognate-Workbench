@@ -3,6 +3,7 @@
 // but one index record. Each case is an ordinary one, settled by the institution's own rules, so whoever did the work never
 // settles it here either. `ScheduleEvaluator` calls `evaluate`; there is no second timer.
 import { randomUUID } from "node:crypto";
+import type { ExecutionWorldProvider } from "@godspeedai/cognate-execution";
 import type { HandlerContext } from "@godspeedai/cognate-kernel-api";
 import { canonicalJson } from "../canonicalJson.ts";
 import { isUnfinished } from "../experts/types.ts";
@@ -10,6 +11,7 @@ import { text } from "../experts/state.ts";
 import { nextOccurrenceAfter } from "../schedules/evaluator.ts";
 import { recurrence } from "../schedules/service.ts";
 import type { ScheduleRecurrence } from "../schedules/types.ts";
+import { runGit } from "../workbench/gitOps.ts";
 import { compare, parseCondition } from "./conditions.ts";
 import { readFacts, sha256, words } from "./manifest.ts";
 import { decisionDigest, MAX_CHAIN, tokensOf, type InstitutionsService } from "./service.ts";
@@ -61,7 +63,7 @@ export interface AttentionItem {
   readonly evidence: readonly { readonly step: string; readonly by: string; readonly verdict: "holds" | "fails" | null; readonly output: string; readonly assignmentId: string | null }[]; readonly digest: string;
 }
 
-const MAX_WATCHES = 8, KEEP_EPISODES = 50, KEEP_HEARD = 100, MAX_WAITING = 500, MAX_WAITING_CHARS = 400_000, MAX_UNDELIVERED = 100, RECHECK_MS = 60_000, MAX_YEARS_MS = 366 * 86_400_000;
+const MAX_WATCHES = 8, KEEP_EPISODES = 50, KEEP_HEARD = 100, MAX_WAITING = 500, MAX_WAITING_CHARS = 400_000, MAX_UNDELIVERED = 100, MAX_BEFORE = 1_000, RECHECK_MS = 60_000, MAX_YEARS_MS = 366 * 86_400_000;
 const NAME = /^[A-Za-z0-9][\w.:/-]{0,119}$/;
 const hash = (v: unknown): string => sha256(v).slice(7, 47);
 const whole = (v: unknown, what: string, min: number, max: number): number => { if (!Number.isInteger(v) || (v as number) < min || (v as number) > max) throw new Error(`${what} is a whole number from ${min} to ${max}`); return v as number; };
@@ -71,16 +73,14 @@ const name = (v: unknown, what: string): string => { if (typeof v !== "string" |
 const asPerson = (tenant: string, id: string): HandlerContext => ({ tenant, actor: { id, kind: "user" } }) as unknown as HandlerContext;
 const hears = (t: Terms): string[] => t.watches.flatMap((w) => (w.kind === "event" ? [`${w.source}\n${w.type}`] : []));
 
-async function headOf(folder: string): Promise<string | null> {
-  try {
-    const git = Bun.spawn(["git", "-C", folder, "rev-parse", "HEAD"], { stdout: "pipe", stderr: "ignore", env: { PATH: process.env.PATH ?? "", GIT_OPTIONAL_LOCKS: "0" } });
-    const said = (await new Response(git.stdout).text()).trim();
-    return (await git.exited) === 0 && /^[0-9a-f]{40,64}$/.test(said) ? said : null;
-  } catch { return null; }
-}
+/** The commit a folder stands at, read through the app's one door for Git. */
+export const headIn = (world: ExecutionWorldProvider) => async (folder: string): Promise<string | null> => {
+  const said = await runGit(world, folder, ["rev-parse", "--verify", "--quiet", "HEAD"], { limitBytes: 4096, timeoutMs: 10_000, env: { GIT_OPTIONAL_LOCKS: "0" } }).catch(() => undefined), commit = said?.ok ? said.stdout.trim() : "";
+  return /^[0-9a-f]{40,64}$/.test(commit) ? commit : null;
+};
 
 export class StandingWork {
-  constructor(readonly institutions: InstitutionsService, readonly now: () => number = Date.now, readonly head: (folder: string) => Promise<string | null> = headOf) {}
+  constructor(readonly institutions: InstitutionsService, readonly now: () => number = Date.now, readonly head: (folder: string) => Promise<string | null> = async () => null) {}
   private iso(at = this.now()): string { return new Date(at).toISOString(); }
   /** Tenants whose records are known to agree, and when each was last gone over. */
   readonly #agreed = new Set<string>(); readonly #checked = new Map<string, number>();
@@ -91,14 +91,16 @@ export class StandingWork {
    * after any error, goes over what is open and sets the index right from the cases and mandates themselves. Every step of it
    * may be done twice. Then it passes on what was taken in and not yet delivered, in order.
    */
-  private async settle(tenant: string): Promise<void> {
-    if (!this.#agreed.has(tenant) && this.now() - (this.#checked.get(tenant) ?? -Infinity) >= RECHECK_MS) {
+  private async settle(tenant: string, must = false): Promise<void> {
+    if (!this.#agreed.has(tenant) && (must || this.now() - (this.#checked.get(tenant) ?? -Infinity) >= RECHECK_MS)) {
       this.#checked.set(tenant, this.now()); this.#agreed.add(tenant);
       for (const [id] of await this.duties(tenant)) await this.alone(tenant, id, async () => this.entered(tenant, (await this.mandate(tenant, id)).record, true));
       for (const [id, open] of Object.entries((await this.work(tenant)).open)) await this.alone(tenant, id, () => this.recheck(tenant, id, open));
     }
     for (const s of Object.values((await this.work(tenant)).signals)) await this.alone(tenant, s.key, () => this.deliver(tenant, s));
   }
+  /** The index may no longer say what the records say. */
+  doubt(tenant: string): void { this.#agreed.delete(tenant); }
   /** One thing that cannot be done never keeps the others waiting. */
   private async alone(tenant: string, what: string, fn: () => Promise<unknown>): Promise<void> {
     try { await fn(); } catch (error) { this.#agreed.delete(tenant); console.warn(`[standing] ${what}: ${error instanceof Error ? error.message : String(error)}`); }
@@ -107,13 +109,19 @@ export class StandingWork {
     const got = await this.institutions.read<InstitutionCase>(tenant, caseThread(caseId)), c = got.record;
     // Named, but never opened. Whoever wanted it asks again under the same name.
     if (!c) return this.index(tenant, (w) => { delete w.open[caseId]; });
-    const ctx = asPerson(tenant, open.by), parent = open.parent ? (await this.institutions.read<InstitutionCase>(tenant, caseThread(open.parent))).record : undefined;
-    if (parent?.closed) return this.close(tenant, caseId, "The team that asked for this no longer wants it", ctx);
-    if (open.cell && this.institutions.cells && !(await this.institutions.cells.mayAsk(open.cell))) return this.close(tenant, caseId, "The cell that asked for this may no longer ask", ctx);
+    const ctx = asPerson(tenant, open.by), unwanted = await this.unwanted(tenant, open);
+    if (unwanted) return this.close(tenant, caseId, unwanted, ctx);
     if (c.status === "stopped" && c.origin?.kind === "mandate") await this.ended(tenant, c, false);
-    const there = (await this.institutions.institution(tenant, c.institutionId)).record;
+    const { record: there, version } = await this.institutions.institution(tenant, c.institutionId);
+    await this.institutions.enrol(tenant, there, version, caseId);
     if ((c.origin || Object.values(c.runs).some((r) => r.elsewhere === true)) && c.status === "running" && there.status === "active") return this.institutions.advance(there, c, got.version, ctx, canonicalJson(c));
     return this.moved(there, c, ctx);
+  }
+  /** Why work asked for by others is no longer to be done, when that is so. */
+  private async unwanted(tenant: string, open: OpenCase): Promise<string | undefined> {
+    if (open.parent && (await this.institutions.read<InstitutionCase>(tenant, caseThread(open.parent))).record?.closed) return "The team that asked for this no longer wants it";
+    if (open.cell && this.institutions.cells && !(await this.institutions.cells.mayAsk(open.cell))) return "The cell that asked for this may no longer ask";
+    return undefined;
   }
   /** Gives a case up, with what is still being done for it here: its Teams, and the cases other teams opened for it. */
   async close(tenant: string, caseId: string, reason: string, ctx: HandlerContext): Promise<void> {
@@ -303,7 +311,9 @@ export class StandingWork {
     const source = name(input.source, "source"), type = name(input.type, "type"), eventId = words(input.eventId, "eventId", 200);
     if (source.startsWith("institution:")) throw new Error("How a case ended is reported by Workbench itself");
     const s: Signal = { key: hash({ source, eventId }), source, type, facts: readFacts(input.facts), chain: [], at: this.iso() };
-    await this.settle(ctx.tenant);
+    await this.settle(ctx.tenant, true);
+    // While the lists may be wrong nobody can say that no one listens.
+    if (!this.#agreed.has(ctx.tenant)) throw new Error("Workbench is still putting its records right. This one was not taken; send it again later");
     if (Object.keys((await this.work(ctx.tenant)).signals).length >= MAX_UNDELIVERED) throw new Error("Earlier events could not be passed on yet. This one was not taken; send it again later");
     // Whoever sent it still has it, and is told to keep it. An event taken in and then dropped would be lost without a word.
     for (const id of await this.listed(ctx.tenant, `${source}\n${type}`)) {
@@ -320,10 +330,10 @@ export class StandingWork {
     return { heardBy: await this.deliver(tenant, s), repeated: false };
   }
   private async deliver(tenant: string, s: Signal): Promise<number> {
-    let count = 0;
+    let count = 0, failed: unknown;
     if (s.ended) { const c = (await this.institutions.read<InstitutionCase>(tenant, caseThread(s.ended))).record; if (c?.origin?.kind === "mandate") await this.ended(tenant, c, s.type === "settled"); }
     if ((await this.institutions.read(tenant, signalThread(s.key))).record) { await this.index(tenant, (w) => { delete w.signals[s.key]; }); return 0; }
-    for (const id of await this.listed(tenant, `${s.source}\n${s.type}`)) {
+    for (const id of await this.listed(tenant, `${s.source}\n${s.type}`)) try {
       // What a mandate itself set in motion never sets it off again.
       if (s.chain.includes(id) || s.chain.length >= MAX_CHAIN) continue;
       const { record: m, version } = await this.mandate(tenant, id);
@@ -332,7 +342,9 @@ export class StandingWork {
       m.heard = [...m.heard, s.key].slice(-KEEP_HEARD);
       if (watch) { this.hold(m, { key: s.key, why: `${s.type} from ${s.source.startsWith("institution:") ? s.facts.organization ?? "another team" : s.source}`, facts: s.facts, chain: s.chain, since: s.at }); count++; }
       await this.keep(tenant, m, version);
-    }
+    } catch (error) { failed = error; }
+    // It stays queued until everyone has it. Those who had it already know its name.
+    if (failed !== undefined) throw failed;
     await this.institutions.write(tenant, signalThread(s.key), { schema: 1, ...s, heardBy: count }, 0);
     await this.index(tenant, (w) => { delete w.signals[s.key]; });
     return count;
@@ -366,6 +378,7 @@ export class StandingWork {
     m.used += tokensOf(c) - e.tokens; e.tokens = tokensOf(c); e.status = good ? "settled" : "stopped"; e.endedAt = this.iso();
     if (good) { m.settled++; m.failures = 0; } else { m.stopped++; m.failures++; }
     if (m.status === "active" && !good && m.failures >= m.terms.failuresBeforePause) this.pause(m, "failures", `${m.failures} cases in a row did not pass. The last: ${c.reason}`.slice(0, 600));
+    else if (m.status === "active" && m.used >= m.allowed) this.pause(m, "tokens", `${m.used} of ${m.allowed} tokens are used`);
     await this.keep(tenant, m, version);
   }
   /** A person wants a stopped case tried again. What they allowed still holds: it needs its place, its room and its tokens back. */
@@ -373,6 +386,8 @@ export class StandingWork {
     await this.settle(tenant);
     const { record: m, version } = await this.mandate(tenant, c.origin!.id), e = m.episodes.find((x) => x.caseId === c.caseId);
     if (e?.status === "open") return;
+    if (m.status === "ended" || m.expiresAt <= this.iso()) throw new Error(`${JSON.stringify(m.terms.title)} has ended, and nothing more is done under it. Open a case yourself instead`);
+    this.ownerOf((await this.institutions.institution(tenant, m.institutionId)).record, m.terms);
     if (m.episodes.filter((x) => x.status === "open").length >= m.terms.limits.open) throw new Error(`${JSON.stringify(m.terms.title)} has as many cases open as you allowed. Try this one again when one of them has ended`);
     if ((await this.spent(tenant, m)) >= m.allowed) throw new Error(`The tokens you allowed for ${JSON.stringify(m.terms.title)} are used up. Allow more first`);
     if (!(await this.room(tenant, m, new Map()))) throw new Error(`${m.wait!.resource} is not free now. Try again when it is`);
@@ -382,9 +397,15 @@ export class StandingWork {
     // Running from here on, with its room taken, so that how this try ends is seen as an end of its own.
     await this.index(tenant, (w) => { w.open[c.caseId] = { ...(w.open[c.caseId] ?? { ...entryOf(c), auto: true, ...(m.terms.claims.length ? { claims: m.terms.claims } : {}) }), status: "running", moving: true }; });
   }
+  /** Asked before any work of a case is given out, and nowhere else, so that no way round it can be forgotten. Work under way is not cut off. */
+  async usedUp(tenant: string, c: InstitutionCase): Promise<boolean> {
+    if (c.origin?.kind !== "mandate") return false;
+    const { record: m } = await this.mandate(tenant, c.origin.id);
+    return (await this.spent(tenant, m, c)) >= m.allowed;
+  }
   /** What a mandate has used so far, with the cases that are still open. */
-  private async spent(tenant: string, m: Mandate): Promise<number> {
-    const open = await Promise.all(m.episodes.filter((e) => e.status === "open").map(async (e) => { const c = (await this.institutions.read<InstitutionCase>(tenant, caseThread(e.caseId))).record; return c ? Math.max(0, tokensOf(c) - e.tokens) : 0; }));
+  private async spent(tenant: string, m: Mandate, now?: InstitutionCase): Promise<number> {
+    const open = await Promise.all(m.episodes.filter((e) => e.status === "open").map(async (e) => { const c = now?.caseId === e.caseId ? now : (await this.institutions.read<InstitutionCase>(tenant, caseThread(e.caseId))).record; return c ? Math.max(0, tokensOf(c) - e.tokens) : 0; }));
     return m.used + open.reduce((a, b) => a + b, 0);
   }
   /** Cases nobody has finished, by name. */
@@ -418,16 +439,8 @@ export class StandingWork {
   private async push(tenant: string, caseId: string, open: OpenCase): Promise<void> {
     const got = await this.institutions.read<InstitutionCase>(tenant, caseThread(caseId)), there = await this.institutions.institution(tenant, open.institutionId);
     if (!got.record || there.record.status !== "active") return;
-    const kept = canonicalJson(got.record), ctx = asPerson(tenant, open.by);
-    if (open.mandateId) {
-      const { record: m } = await this.mandate(tenant, open.mandateId);
-      // Checked between stages. A Team already at work is not cut off in the middle; its own limits hold there.
-      if ((await this.spent(tenant, m)) >= m.allowed && !Object.values(got.record.steps).some((s) => s.status === "working" && s.assignmentId)) {
-        got.record.status = "stopped"; got.record.reason = "The tokens allowed for this responsibility are used up";
-        await this.institutions.write(tenant, caseThread(caseId), got.record, got.version);
-        return this.moved(there.record, got.record, ctx);
-      }
-    }
+    const kept = canonicalJson(got.record), ctx = asPerson(tenant, open.by), unwanted = await this.unwanted(tenant, open);
+    if (unwanted) return this.close(tenant, caseId, unwanted, ctx);
     await this.institutions.advance(there.record, got.record, got.version, ctx, kept);
   }
   /** Reads what a mandate watches. Returns it when something should start. */
@@ -455,17 +468,17 @@ export class StandingWork {
       const { record: m, version } = await this.mandate(tenant, id), p = m.pending[0], today = this.iso().slice(0, 10), before = canonicalJson(m);
       if (!p || m.status !== "active") return;
       const caseId = `case-${hash({ mandate: id, key: p.key })}`, known = m.episodes.some((e) => e.caseId === caseId);
-      // Stopped after the episode was written and before anything was set aside for it: the room is looked for again.
-      const unreserved = known && !(await this.work(tenant)).open[caseId] && !(await this.institutions.read(tenant, caseThread(caseId))).record;
       const save = async () => { if (canonicalJson(m) !== before) await this.keep(tenant, m, version); };
       if (m.opened.day !== today) m.opened = { day: today, count: 0 };
       const { record: institution, version: at } = await this.institutions.institution(tenant, m.institutionId);
+      // Its name settles whether this was done before, however long ago that was.
+      const earlier = (await this.institutions.read<InstitutionCase>(tenant, caseThread(caseId))).record;
+      if (earlier && (earlier.status === "done" || earlier.status === "stopped")) { m.pending = m.pending.filter((x) => x.key !== p.key); await save(); continue; }
+      // Stopped after the episode was written and before anything was set aside for it: the room is looked for again.
+      const unreserved = known && !(await this.work(tenant)).open[caseId] && !earlier;
       if (!known) {
         if (m.episodes.filter((e) => e.status === "open").length >= m.terms.limits.open || m.opened.count >= m.terms.limits.perDay) return save();
         try { this.ownerOf(institution, m.terms); } catch (error) { this.pause(m, "owner", (error as Error).message); return save(); }
-        // Its name settles whether this was done before, however long ago that was.
-        const earlier = (await this.institutions.read<InstitutionCase>(tenant, caseThread(caseId))).record;
-        if (earlier && (earlier.status === "done" || earlier.status === "stopped")) { m.pending = m.pending.filter((x) => x.key !== p.key); await save(); continue; }
         const most = Math.max(0, ...m.episodes.map((e) => e.tokens)), spent = await this.spent(tenant, m), running = m.episodes.filter((e) => e.status === "open").length;
         if (spent + most >= m.allowed) { this.pause(m, "tokens", `${spent} of ${m.allowed} tokens are used, and a case has taken up to ${most}`); return save(); }
         // What is already going may still need as much as the largest so far. This one waits until that is known.
@@ -550,9 +563,9 @@ export class StandingWork {
     else if (choice === "more") { m.allowed += m.terms.limits.tokens; await this.resume(ctx.tenant, m); }
     else if (choice === "renew") { m.expiresAt = this.iso(this.now() + (Date.parse(m.terms.expiresAt) - Date.parse(m.at))); await this.resume(ctx.tenant, m); }
     else if (choice === "raise") { const w = m.wait!; await this.setResource({ resource: w.resource, amount: w.amount, why: `Raised for ${m.terms.title}` }, ctx); m.wait = null; }
-    else if (choice === "first") { m.before = [...new Set([...m.before, ...m.wait!.others])]; m.wait = null; }
+    else if (choice === "first") { m.before = [...new Set([...m.before, ...m.wait!.others])].slice(-MAX_BEFORE); m.wait = null; }
     else if (choice === "after") {
-      for (const other of m.wait!.others) { const o = await this.mandate(ctx.tenant, other); o.record.before = [...new Set([...o.record.before, m.mandateId])]; await this.keep(ctx.tenant, o.record, o.version); }
+      for (const other of m.wait!.others) { const o = await this.mandate(ctx.tenant, other); o.record.before = [...new Set([...o.record.before, m.mandateId])].slice(-MAX_BEFORE); await this.keep(ctx.tenant, o.record, o.version); }
       m.wait = null;
     }
     await this.keep(ctx.tenant, m, version);

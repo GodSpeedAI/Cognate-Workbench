@@ -58,7 +58,7 @@ import { SCHEDULES_THREAD } from "./schedules/types.ts";
 import { createAgentExpert } from "./agents/agentExpert.ts";
 import { expertsComponent, ExpertsService } from "./experts/service.ts";
 import { institutionsComponent, InstitutionsService } from "./institutions/service.ts";
-import { StandingWork } from "./institutions/mandates.ts";
+import { headIn, StandingWork } from "./institutions/mandates.ts";
 import { Cells, serveCells } from "./institutions/cells.ts";
 import { INSTITUTIONS_THREAD_PREFIX } from "./institutions/store.ts";
 import { ExpertCompletionBridge } from "./experts/bridge.ts";
@@ -1541,7 +1541,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   });
   let schedules: SchedulesService;
   let institutions: InstitutionsService | undefined;
-  const theInstitutions = (): InstitutionsService => { if (!institutions) { institutions = new InstitutionsService(experts); institutions.standing = new StandingWork(institutions); institutions.cells = new Cells(institutions, secrets, LOCAL_OPERATOR.tenant); } return institutions; };
+  const theInstitutions = (): InstitutionsService => { if (!institutions) { institutions = new InstitutionsService(experts); institutions.standing = new StandingWork(institutions, Date.now, headIn(containedLocalWorld())); institutions.cells = new Cells(institutions, secrets, LOCAL_OPERATOR.tenant); } return institutions; };
   let scheduleEvaluator: ScheduleEvaluator;
   // #222: current settlement-writer mode/epoch per workspace, seeded from the workspaces
   // projection at boot and tracked on every committed boundary event (plus the cutover

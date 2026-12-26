@@ -47,8 +47,10 @@ export class InstitutionsService {
   exclusive<T>(fn: () => Promise<T>): Promise<T> { return this.#queue.run(fn); }
 
   get store() { return this.experts.service; }
-  read<T>(tenant: string, thread: string) { return readRecord<T>(this.store, this.experts.caller(tenant), thread); }
-  write(tenant: string, thread: string, record: unknown, version: number) { return writeRecord(this.store, this.experts.caller(tenant), thread, record, version); }
+  // Any of these may fail in the middle of a change that touches several records. From then on the index is in doubt.
+  read<T>(tenant: string, thread: string) { return this.sure(tenant, () => readRecord<T>(this.store, this.experts.caller(tenant), thread)); }
+  write(tenant: string, thread: string, record: unknown, version: number) { return this.sure(tenant, () => writeRecord(this.store, this.experts.caller(tenant), thread, record, version)); }
+  private async sure<T>(tenant: string, fn: () => Promise<T>): Promise<T> { try { return await fn(); } catch (error) { this.standing.doubt(tenant); throw error; } }
 
   async institution(tenant: string, raw: unknown): Promise<{ record: Institution; version: number }> {
     const id = text(raw, "institutionId", 100);
@@ -233,16 +235,22 @@ export class InstitutionsService {
     };
     await this.standing.opening(ctx.tenant, c);
     const saved = there?.record ? there.version : await this.write(ctx.tenant, caseThread(caseId), c, 0);
+    await this.enrol(ctx.tenant, record, version, caseId);
+    await this.advance(record, c, saved, ctx);
+    return c;
+  }
+
+  /** Puts a case on its institution's list. */
+  async enrol(tenant: string, record: Institution, version: number, caseId: string): Promise<void> {
+    if (record.caseIds.includes(caseId)) return;
     if (record.caseIds.length >= MAX_CASES) {
       // The oldest finished case leaves the list; its own record stays and can still be read by its name.
-      const open = await this.standing.openCases(ctx.tenant), old = record.caseIds.findIndex((id) => !open.has(id));
+      const open = await this.standing.openCases(tenant), old = record.caseIds.findIndex((id) => !open.has(id));
       if (old < 0) throw new Error(`${MAX_CASES} cases are open here. Finish some before opening another`);
       record.caseIds.splice(old, 1);
     }
     record.caseIds.push(caseId);
-    await this.write(ctx.tenant, institutionThread(record.institutionId), record, version);
-    await this.advance(record, c, saved, ctx);
-    return c;
+    await this.write(tenant, institutionThread(record.institutionId), record, version);
   }
 
   async advanceCall(input: Input, ctx: HandlerContext) {
@@ -361,6 +369,7 @@ export class InstitutionsService {
       // repeats nothing even when a person has done another step since.
       const team = (await this.experts.state(ctx.tenant)).teams[item.teamId!];
       if (team?.lifecycle !== "active" || canonicalJson(team.arrangement) !== canonicalJson(item.arrangement)) { stop("The Team of this stage was changed or switched off in Teams. Put it back, or change who holds a role and open a new case"); return save(); }
+      if (await this.standing.usedUp(ctx.tenant, c)) { stop(USED_UP); return save(); }
       const attempt = run?.try ?? 1;
       const message = run?.message ?? messageFor(record, revision, c, item);
       c.runs[n] = { try: attempt, message };
@@ -403,11 +412,13 @@ export class InstitutionsService {
     // What it is for comes first: that line is what the people there will know the case by.
     const text = c.runs[n]?.message ?? `${(c.text.split("\n")[0] ?? "").slice(0, 120)} (asked by ${record.title})\n${brief(step)}\nThe case it is for: ${JSON.stringify(c.text)}`.slice(0, MAX_OUTPUT);
     if (!c.runs[n]) { c.runs[n] = { try: attempt, message: text, elsewhere: true }; await save(); }
+    if (!c.runs[n]!.childId && await this.standing.usedUp(ctx.tenant, c)) return { failed: USED_UP };
     let got: Returned;
     if (participant.startsWith("cell:")) {
       if (!this.cells) return { failed: `${step.id} is held by another cell, and this Workbench is not connected to any` };
       const said = await this.cells.ask(participant, { requestId, text, facts: c.facts, doneWhen: c.doneWhen, chain });
       if ("waiting" in said) return said;
+      if ("refused" in said) this.cells.forget(requestId);
       if ("refused" in said) return { failed: `${step.id} was refused: ${said.refused}` };
       got = said;
     } else {
@@ -416,6 +427,7 @@ export class InstitutionsService {
       got = await this.returned(ctx.tenant, await this.open(there.record, there.version, { facts: c.facts, text, doneWhen: c.doneWhen, workspaceId: c.workspaceId, caseId: `case-${short(requestId)}${short({ requestId })}`, origin: { kind: "institution", id: c.caseId, step: step.id, chain } }, ctx));
     }
     if (c.runs[n]!.childId !== got.childId) c.runs[n] = { ...c.runs[n]!, childId: got.childId };
+    if (got.status === "closed") this.cells?.forget(requestId);
     if (got.status === "closed") return { failed: `${step.id} was given up by the team that holds it${got.reason ? `: ${got.reason}` : ""}` };
     if (got.status !== "done") return { waiting: got.status === "running" ? `${participant.startsWith("cell:") ? "The other cell" : "The other team"} is working on it` : `The other team is waiting: ${got.reason}`.slice(0, 600) };
     const review = step.kind === "review" || step.reviews !== null;
@@ -517,6 +529,8 @@ export class InstitutionsService {
   }
 }
 
+const USED_UP = "The tokens allowed for this responsibility are used up";
+
 /** The parts of an arrangement that say whether the work before them holds. */
 const checkersIn = (part: Part): string[] => (!isGroup(part) ? [] : [...(part.pattern === "verify" ? [part.parts.at(-1)!.id] : []), ...part.parts.flatMap(checkersIn)]);
 
@@ -569,9 +583,10 @@ export function selfSettled(manifest: Manifest, bindings: readonly Binding[], c:
   if (missing) return `Step ${missing.id} has no record`;
   // Every settlement and check is held to this, so whichever comes last is too.
   for (const check of made.filter((i) => i.kind === "settlement" || i.reviews)) {
-    const by = who(check);
+    // A check another team made was made by everyone who worked on it there.
+    const by = [who(check), ...(c.steps[check.id]!.workers ?? [])];
     const doers = made.filter((i) => (check.kind === "settlement" ? i.kind === "work" : i.id === check.reviews)).flatMap((i) => [who(i), ...(c.steps[i.id]!.workers ?? [])]);
-    if (by !== undefined && doers.includes(by)) return `${check.id} was made by someone who did the work, so the case cannot be settled`;
+    if (by.some((b) => b !== undefined && doers.includes(b))) return `${check.id} was made by someone who did the work, so the case cannot be settled`;
   }
   return undefined;
 }

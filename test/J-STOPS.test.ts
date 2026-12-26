@@ -1,6 +1,12 @@
 // A stop between any two writes. Whatever was half done is finished or done again, once, inside what a person allowed.
 import { expect, test } from "bun:test";
 import { withExpertApp } from "./expert-helpers.ts";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { headIn } from "../src/institutions/mandates.ts";
+import { containedLocalWorld } from "../src/localContainment.ts";
+import { selfSettled } from "../src/institutions/service.ts";
 import { holds } from "./institution-fixtures.ts";
 import { answer, give, go, items, loop, machine, machineHeld, mandateOf, office, officeHeld, quiet, start, type Any } from "./standing-helpers.ts";
 
@@ -112,3 +118,59 @@ test("J-STOPS: a case tried again takes no place beyond the ones allowed", async
     expect((await mandateOf(app, id)).episodes.map((e: Any) => e.status).sort()).toEqual(["open", "stopped"]);
   });
 }, 60_000);
+
+test("J-STOPS: an activation that fails half way, with no restart, never makes an event unheard without a word", async () => {
+  await withExpertApp(quiet, async (app) => {
+    const warn = console.warn; console.warn = () => {};
+    try {
+      const l = loop(app), at = breaker(app.app.runtime.service as never), inst = await start(app, "Machine", machine(), machineHeld); await l.turn();
+      const p = await go(app, "mandate.propose", { institutionId: inst, title: "t", direction: "Keep going", serves: { kind: "policy", name: "Keep the shelves full" }, owner: "Manager", watches: [{ kind: "event", source: "s", type: "x" }], doneWhen: ["It was looked at"], facts: { stock: 1, shelf: "A" }, workspaceId: app.workspaceId, limits: { open: 1, perDay: 5, tokens: 100_000 }, expiresAt: new Date(Date.now() + 86_400_000).toISOString() });
+      at.left = 2; at.after = true;
+      await expect(l.institutions.command("mandate.activate", { mandateId: p.mandateId, expectedDigest: p.digest }, person)).rejects.toThrow();
+      const send = () => l.institutions.command("mandate.observe", { source: "s", type: "x", eventId: "e", facts: {} }, person);
+      await expect(send()).rejects.toThrow(); // still down: refused, so the sender keeps it
+      at.left = Infinity; at.down = false;
+      expect(await send()).toMatchObject({ heardBy: 1 });
+      await l.turn();
+      expect((await mandateOf(app, p.mandateId)).settled).toBe(1);
+    } finally { console.warn = warn; }
+  });
+}, 60_000);
+
+test("J-STOPS: with the tokens used up no further work is given out, whoever moves the case, and a person is asked", async () => {
+  await withExpertApp(quiet, async (app) => {
+    const other = await start(app, "Helper", machine("helper"), machineHeld), l = loop(app);
+    const two = { ...office("two"), roles: [{ name: "Clerk" }, { name: "Lead" }, { name: "Manager" }], interactions: [{ ...office().interactions[1]!, id: "allow", kind: "work", performed_by: "Lead", after: [] }, { ...office().interactions[0]!, id: "make", after: ["allow"] }, { ...office().interactions[1]!, id: "settle", after: ["make"] }] };
+    const inst = await start(app, "Two", two as never, [holds("Clerk", "institution", other), holds("Lead", "person", "Ana"), holds("Manager", "person", "Mara")]);
+    const id = await give(app, inst, { facts: { shelf: "A", stock: 1 }, startNow: true }); await l.turn();
+    const thread = `institutions:mandate:${id}`, got = await l.institutions.read<Any>("local", thread);
+    expect(got.record).toBeDefined();
+    await l.institutions.write("local", thread, { ...got.record, used: 100_000 }, got.version);
+    const [step] = await items(app);
+    await answer(app, step!, "done");
+    expect((await go(app, "institution.read", { institutionId: other })).cases).toEqual([]);
+    const now = await items(app);
+    expect(now.map((i) => i.kind).sort()).toEqual(["paused", "stopped"]);
+    await expect(answer(app, now.find((i) => i.kind === "stopped")!, "again")).rejects.toThrow("Allow more first");
+    await answer(app, now.find((i) => i.kind === "paused")!, "more");
+    await answer(app, (await items(app)).find((i) => i.kind === "stopped")!, "again"); await l.turn(); await l.turn();
+    expect((await go(app, "institution.read", { institutionId: other })).cases).toHaveLength(1);
+  });
+}, 60_000);
+
+test("a check another team made does not count when someone there did the work", () => {
+  const m = machine("m"), done = (more: object = {}) => ({ status: "done", ...more }), held = [holds("Clerk", "person", "Mara"), holds("Gate", "institution", "inst-2")];
+  const m2 = { ...m, interactions: m.interactions } as never;
+  expect(selfSettled(m2, held, { steps: { look: done(), settle: done({ workers: ["theo"] }) } } as never)).toBeUndefined();
+  expect(selfSettled(m2, held, { steps: { look: done(), settle: done({ workers: ["theo", "mara"] }) } } as never)).toContain("someone who did the work");
+});
+
+test("a commit is read from a real folder, and a folder without one says so", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "standing-head-")), git = (...args: string[]) => Bun.spawnSync(["git", "-C", folder, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args]).stdout.toString().trim();
+  try {
+    const head = headIn(containedLocalWorld());
+    expect(await head(folder)).toBeNull();
+    git("init", "-q"); git("commit", "-q", "--allow-empty", "-m", "one");
+    expect(await head(folder)).toBe(git("rev-parse", "HEAD"));
+  } finally { rmSync(folder, { recursive: true, force: true }); }
+});
