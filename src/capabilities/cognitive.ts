@@ -11,7 +11,7 @@
 //   affordance.field                  the Case's current/blocked moves, from the one resolver
 //   world.settle                      human-only promotion of a candidate to the settled world
 //   risk.assess                       mediation (Sentinel + RiskPreflight [+ extra mods]) for one operation
-import { recordRun } from "../workbench/record.ts";
+import { recordRun, shownLater } from "../workbench/record.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { cp, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -423,7 +423,8 @@ export function cognitiveComponent(options: CognitiveOptions): Component {
           // own act moves focus, and the refusal names the origin the runtime authenticated.
           if (i.origin === "operator") await requireOperator(ctx, "ui.request: focus");
           const proposal = focusStore.propose({ ref: i.ref as FocusProposal["ref"], ...(f?.caseId ? { caseId: f.caseId } : {}), actor: authenticatedFocusActor(ctx), proposedBy: ctx.actor.id, at: new Date().toISOString(), status: "proposed" });
-          await recordProposal(proposal);
+          // The warning comes from the proposal itself, so it is shown although what reads the record is behind.
+          await recordProposal(proposal).catch(shownLater);
           // Salient, governed-event warning: recorded and visible, but focus never moves.
           queueEnvelope({
             schemaVersion: "cognate.surface/2",

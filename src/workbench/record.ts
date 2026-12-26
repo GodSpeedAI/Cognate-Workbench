@@ -30,7 +30,9 @@ export type Recordable = { readonly kind: AgentConfigInput["kind"]; readonly [fi
 /** It is on record. Only what reads it is behind. */
 export class NotShownYet extends Error {}
 /** Nothing of it is on record, and nothing will be. It is safe to try again. */
-export class NotSaved extends Error {}
+export class NotSaved extends Error {
+  constructor(message: string, /** When this try began. */ readonly began?: number) { super(message); }
+}
 /** Part of it is on record, or it cannot be known yet. Trying again could do it twice, so a person looks first. */
 export class SavedInDoubt extends Error {}
 /** For whoever only needs it on record, and shows nothing of it: `recordFact(…).catch(shownLater)`. */
@@ -48,10 +50,11 @@ export async function recordFact(service: RuntimeService, caller: Caller, input:
   const { key, ...rest } = about;
   const under = (idempotencyKey: string) => recordRun(service, caller, { agent: AGENT_CONFIG, input, idempotencyKey, ...rest }, input.kind);
   if (key === undefined) return under(randomUUID());
-  // A key also brings back a try that came to nothing, and would do so for ever. Those are passed over, and one more is made.
-  for (let again = 0, end = Date.now() + PATIENCE; ; again++) {
+  // A key also brings back a try that came to nothing, and would do so for ever. Those are passed over, however many there are,
+  // and one more is made. That one ends it: a later call passes over it too, so a key never runs out of tries.
+  for (let again = 0, asked = Date.now(); ; again++) {
     try { return await under(again === 0 ? key : `${key}:again${again}`); }
-    catch (error) { if (!(error instanceof NotSaved) || again >= 16 || Date.now() >= end) throw error; }
+    catch (error) { if (!(error instanceof NotSaved) || error.began === undefined || error.began >= asked) throw error; }
   }
 }
 
@@ -80,10 +83,17 @@ async function onRecord(service: RuntimeService, caller: Caller, runId: string, 
   }
   if (status !== "completed") {
     // Calling it off can fail, and a run can stop halfway. Only a run that ended without writing anything was not saved.
-    const wrote = async () => { for await (const e of service.events(caller, { runId })) if (VIEWS.some(([start]) => e.eventType.startsWith(start))) return true; return false; };
+    let began: number | undefined;
+    const wrote = async () => {
+      for await (const e of service.events(caller, { runId })) {
+        if (VIEWS.some(([start]) => e.eventType.startsWith(start))) return true;
+        if (e.eventType === "run.started") began = Date.parse(e.occurredAt);
+      }
+      return false;
+    };
     if (!ENDED.has(status ?? "")) throw new SavedInDoubt(inDoubt(what));
     if (await wrote().catch(() => true)) throw new SavedInDoubt(`Only part of this may have been saved (${what}). Reload and look before you try again.`);
-    throw new NotSaved(status === "cancelled" ? `This was not saved, because something at work still holds it (${what}). Try again when that is done.` : `This was not saved (${what}).`);
+    throw new NotSaved(status === "cancelled" ? `This was not saved, because something at work still holds it (${what}). Try again when that is done.` : `This was not saved (${what}).`, began);
   }
   // From here on it is on record, and whatever goes wrong is only about showing it.
   const behind = "This was saved, but it does not show yet. Reload before you go on.";
