@@ -604,7 +604,7 @@ function caseItems(institution: Institution, c: InstitutionCase): AttentionItem[
   const bindings = institution.revisions.find((r) => r.revision === c.revision)!.bindings, who = (role: string) => bindings.find((b) => b.role === role)!.participant;
   const base = { institutionId: institution.institutionId, institution: institution.title, worldRef: institution.worldRef, mandateId: c.origin?.kind === "mandate" ? c.origin.id : null, caseId: c.caseId, role: null, facts: c.facts };
   const evidence = institution.manifest.interactions.flatMap((i) => { const s = c.steps[i.id]!; return s.status === "done" || s.status === "failed" ? [{ step: i.id, by: s.by ?? who(i.performed_by), verdict: s.verdict ?? null, output: (s.output ?? "").slice(0, 2_000), assignmentId: s.assignmentId ?? null }] : []; });
-  const title = c.text.split("\n")[0]!.slice(0, 160);
+  const line = c.text.split("\n")[0]!, title = line.length > 600 ? `${line.slice(0, 599)}…` : line;
   if (c.status === "stopped") return c.closed ? [] : [{
     ...base, id: `stopped:${c.caseId}`, kind: "stopped", at: c.openedAt, step: null, title, asks: "Try again, or leave it?", because: c.reason, evidence, recommend: null,
     choices: [{ id: "again", label: "Try again", then: "What did not pass is done once more" }, { id: "close", label: "Leave it", then: "The case is closed as not done" }], digest: sha256({ stopped: c.caseId, reason: c.reason, runs: c.runs, steps: evidence }),
