@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
 import { createRuntime } from "@godspeedai/cognate-runtime-bun";
 import type { AgentDefinition } from "@godspeedai/cognate-runtime-api";
 import { expect, test } from "bun:test";
@@ -43,5 +44,15 @@ test("with an agent at work in the only slot, what is written down can be read b
     expect(Math.max(...took)).toBeLessThan(2_000);
     // What cannot be written down says so, and does not count as done.
     await expect(recordFact(runtime.service, SYSTEM_CALLER, { kind: "workbench.recorded", events: [{ type: "workbench.nonsense", payload: {} }] })).rejects.toThrow("This was not saved");
+    // What someone at work really holds is called off, says so, and is not written later either, when it is free again.
+    const added = () => recordFact(runtime.service, SYSTEM_CALLER, { kind: "workspace.added", workspaceId: "w", title: "W", root: tmpdir(), executionWorldId: "world.local" });
+    const shown = async () => (await runtime.service.readProjection(SYSTEM_CALLER, { name: "workspaces" })).rows.some((r) => r.key.endsWith("record/w"));
+    await expect(added()).rejects.toThrow("This was not saved, because something at work still holds it");
+    free(); for (let i = 0; i < 500 && (await runtime.service.getRun(SYSTEM_CALLER, { runId })).status === "running"; i++) await Bun.sleep(10);
+    await Bun.sleep(300);
+    const tries = (await runtime.service.listRuns(SYSTEM_CALLER, { agent: "agent.config" })).filter((r) => (r.input as { kind?: string }).kind === "workspace.added");
+    expect(tries.map((r) => r.status)).toEqual(["cancelled"]); expect(await shown()).toBe(false);
+    for (const { runId: id } of tries) for await (const e of runtime.service.events(SYSTEM_CALLER, { runId: id })) expect(e.eventType).not.toStartWith("workspace.");
+    await added(); expect(await shown()).toBe(true);
   } finally { free(); await runtime.close(); }
-});
+}, 30_000);

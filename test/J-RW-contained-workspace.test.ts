@@ -398,7 +398,7 @@ integrationTest("J-RW-contained-workspace: a launcher copied into the writable r
   }
 }, 60_000);
 
-integrationTest("J-RW-contained-workspace: queued contained configuration is cancelled before it can commit after a slow Expert releases admission", async () => {
+integrationTest("J-RW-contained-workspace: a contained workspace opens while a slow Expert holds the only slot, and is recorded once", async () => {
   const fixture = await mkdtemp(join(tmpdir(), "workbench-contained-queued-cancel-"));
   const home = join(fixture, "app-home");
   const localWorkspace = join(fixture, "local-workspace");
@@ -421,7 +421,7 @@ integrationTest("J-RW-contained-workspace: queued contained configuration is can
       port: 0,
       home,
       containmentConfig: config,
-      runCapacity: 1, // one run at a time, so the new workspace has to queue behind the held Expert
+      runCapacity: 1, // one run at a time: only a recording can get past the held Expert
       expertProviderFactory(route) {
         return {
           id: route.providerId,
@@ -469,14 +469,8 @@ integrationTest("J-RW-contained-workspace: queued contained configuration is can
     }) as { assignmentId: string };
     await entered;
 
-    let containedFailure: unknown;
-    try {
-      await client.invoke("workspace.contained.select", { path: containedWorkspace });
-    } catch (error) {
-      containedFailure = error;
-    }
-    expect(containedFailure).toBeDefined();
-    expect(String(containedFailure)).toMatch(/timed out and was cancelled|cancelled/i);
+    // What is called off and never written later is in record.test.ts.
+    await client.invoke("workspace.contained.select", { path: containedWorkspace });
     expect(providerSignal?.aborted).toBe(false);
 
     releaseProvider();
@@ -504,16 +498,15 @@ integrationTest("J-RW-contained-workspace: queued contained configuration is can
       return input?.root === containedWorkspace;
     });
     expect(latestConfigRun).toBeDefined();
-    expect(["failed", "cancelled"]).toContain(latestConfigRun!.status);
+    expect(latestConfigRun!.status).toBe("completed");
 
     const eventRows = await events(app);
     const configEffects = eventRows.filter((raw) => {
       const event = raw as { readonly runId?: string; readonly eventType?: string };
       return event.runId === latestConfigRun!.runId && ["execution.world.connected", "workspace.added"].includes(event.eventType ?? "");
     });
-    expect(configEffects).toEqual([]);
-    expect((await app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "workspaces" })).rows.some(row => JSON.stringify(row).includes(containedWorkspace))).toBe(false);
-    expect((await app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "execution-worlds" })).rows.some(row => JSON.stringify(row).includes(containedWorkspace))).toBe(false);
+    expect(configEffects.map((raw) => (raw as { eventType: string }).eventType).sort()).toEqual(["execution.world.connected", "workspace.added"]);
+    expect((await app.runtime.service.readProjection(LOCAL_OPERATOR, { name: "workspaces" })).rows.filter(row => row.key !== "current" && JSON.stringify(row).includes(containedWorkspace)).length).toBe(1);
     expect(await Bun.file(join(containedWorkspace, "must-not-fallback")).exists()).toBe(false);
   } finally {
     releaseProvider();
