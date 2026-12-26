@@ -180,6 +180,24 @@ test("J-TEAM-ARRANGE: a lead who answers while a step is open is told so, twice 
   });
 }, 30_000);
 
+test("J-TEAM-ARRANGE: a lead who names an expert by name is told the id, and nothing goes out on the name", async () => {
+  let asked = 0, named = "Builder";
+  await withExpertApp(async (route) => route.model === "pm-model" && asked++ === 0 ? call(route.model, give(named)) : say(route.model, "All done."), async (app) => {
+    await configureDefaultRoutes(app);
+    await arrange(app, looped);
+    const { assignmentId } = await begin(app);
+    await settle(app, assignmentId);
+    const heard = JSON.stringify(app.providerCalls[1]!.messages.filter((m) => m.role === "tool"));
+    expect(heard).toContain("Use the expertId, not the name. Open now: Builder (expertId builder");
+    expect(kids(await app.state(), assignmentId)).toEqual([]);
+    // Spaces around a real id do not matter.
+    asked = 0; named = " builder ";
+    const again = await begin(app);
+    await settle(app, again.assignmentId);
+    expect(kids(await app.state(), again.assignmentId).map((a) => a.expertId)).toEqual(["builder"]);
+  });
+}, 30_000);
+
 test("J-TEAM-ARRANGE: a check around a group that goes round is told which work it checks, and only the last check speaks for everything", () => {
   const a = (id: string, stepId: string, verdict?: "holds" | "fails") => ({ id, stepId, expertId: stepId.split("/").at(-1)!, status: "completed", handoff: { disposition: "result" }, ...(verdict ? { verdict } : {}) }) as never;
   const plan = { id: "all", pattern: "verify", rounds: 1, parts: [{ id: "talk", pattern: "debate", rounds: 1, parts: [{ id: "x", expertId: "x" }, { id: "y", expertId: "y" }] }, { id: "check", expertId: "check" }] } as never;
