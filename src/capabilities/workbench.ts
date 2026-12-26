@@ -5,12 +5,11 @@
 //
 // Human-only decisions (`task.review.decide`, `authority.elevate`) require a `user` actor: an agent
 // run invokes capabilities as a non-user principal, so it cannot accept its own work.
-import { readable } from "../workbench/readable.ts";
+import { recordFact } from "../workbench/record.ts";
 import { randomUUID } from "node:crypto";
 import type { Json } from "@godspeedai/cognate-events";
 import type { CapabilityContract, Component, HandlerContext, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
-import { AGENT_CONFIG } from "../agents/agentConfig.ts";
 import { decideRead, decideShell, decideWrite, type Decision } from "../workbench/authority.ts";
 import { advance as advanceAutomation, deliveryReceipt, newAutomation, nextFire, type AutomationRun, type Schedule } from "../workbench/automation.ts";
 import { contractMissing, defaultAuthority } from "../workbench/contract.ts";
@@ -132,12 +131,7 @@ export function workbenchComponent(options: {
     return rows.find((r) => r.key === key)?.value as T | undefined;
   };
   const record = async (events: readonly RecordedEvent[]): Promise<void> => {
-    await options.getService().startRun(options.systemCaller, {
-      agent: AGENT_CONFIG,
-      // Pure-module results may carry `undefined` fields; the event envelope requires strict JSON.
-      input: { kind: "workbench.recorded", events: JSON.parse(JSON.stringify(events)) as Json },
-      idempotencyKey: randomUUID(),
-    });
+    await recordFact(options.getService(), options.systemCaller, { kind: "workbench.recorded", events: events });
   };
   // J-TASK-scope: like `record`, but waits for the deterministic recording run to settle before
   // the capability returns. Used ONLY by client-invoked capabilities (task.create) whose result
@@ -145,31 +139,13 @@ export function workbenchComponent(options: {
   // agent run could invoke, which would deadlock the single admission slot on its own child run.
   const recordAndWait = async (events: readonly RecordedEvent[], correlationId?: string): Promise<void> => {
     const service = options.getService();
-    const { runId } = await service.startRun(options.systemCaller, {
-      agent: AGENT_CONFIG,
-      input: { kind: "workbench.recorded", events: JSON.parse(JSON.stringify(events)) as Json },
-      idempotencyKey: randomUUID(),
-      ...(correlationId ? { correlationId } : {}),
-    });
-    for (let i = 0; i < 400; i++) {
-      const run = await service.getRun(options.systemCaller, { runId });
-      if (run.status === "completed") return readable(service, options.systemCaller, runId, ["workbench", "session-task-bindings"]);
-      if (run.status === "failed" || run.status === "cancelled") throw new Error(`workbench: recording failed (${run.status})`);
-      await new Promise((resolve) => setTimeout(resolve, 15));
-    }
-    throw new Error("workbench: it is not known yet whether this was recorded. Reload before you try again.");
+    const runId = await recordFact(service, options.systemCaller, { kind: "workbench.recorded", events: events }, { ...(correlationId ? { correlationId } : {}) });
   };
   // J-TASK-scope/link: session-surface events (task bindings, binding invalidations) recorded by
   // validated workbench mutations, through the same deterministic `agent.config` seam. Correlated
   // to the session so event history answers "which task did this conversation serve".
   const recordSessionEvents = async (sessionId: string, events: readonly RecordedEvent[]): Promise<void> => {
-    await options.getService().startRun(options.systemCaller, {
-      agent: AGENT_CONFIG,
-      input: { kind: "session.recorded", events: JSON.parse(JSON.stringify(events)) as Json },
-      idempotencyKey: randomUUID(),
-      correlationId: `session:${sessionId}`,
-      scopeId: sessionId,
-    });
+    await recordFact(options.getService(), options.systemCaller, { kind: "session.recorded", events: events }, { correlationId: `session:${sessionId}`, scopeId: sessionId });
   };
   // §1.6.iii: the shared operator guard (kind !== "user" || runId) replaces the kind-only check —
   // the runId leg closes the user-kind masquerade (a run inheriting its starter's user actor).

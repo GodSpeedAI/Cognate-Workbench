@@ -1,10 +1,8 @@
 // `containment.measure` (read) and `containment.attest` (act): the person looks at the sandbox program Workbench found
 // and says they trust it. Both are a direct act of the one operator; no agent, run or other identity may call them.
-import { randomUUID } from "node:crypto";
+import { recordFact } from "../workbench/record.ts";
 import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
-import type { Json } from "@godspeedai/cognate-events";
-import { AGENT_CONFIG } from "../agents/agentConfig.ts";
 import { operatorOnly } from "../workbench/operatorGuard.ts";
 import { writeContainmentConfig, type ContainmentHost } from "../containment/host.ts";
 import { configFor, measureContainment, type MeasureOptions, type Measurement } from "../containment/measure.ts";
@@ -52,18 +50,7 @@ export function containmentAdminComponent(options: {
 
   async function record(payload: Record<string, unknown>): Promise<void> {
     const service = options.getService();
-    const { runId } = await service.startRun(options.systemCaller, {
-      agent: AGENT_CONFIG,
-      input: { kind: "containment.attested", attestation: payload } as unknown as Json,
-      idempotencyKey: randomUUID(),
-    });
-    for (let i = 0; i < 400; i++) {
-      const run = await service.getRun(options.systemCaller, { runId });
-      if (run.status === "completed") return;
-      if (run.status === "failed" || run.status === "cancelled") break;
-      await Bun.sleep(15);
-    }
-    throw new Error("containment.attest: the attestation could not be recorded, so nothing was changed");
+    await recordFact(service, options.systemCaller, { kind: "containment.attested", attestation: payload });
   }
 
   let attesting = false;

@@ -5,11 +5,11 @@
 // The root is canonicalized and validated by the world's provider, not by this handler — so a
 // remote root is a POSIX path the provider owns, and an unknown/unreachable world fails the select
 // rather than silently falling back to the local machine.
-import { createHash, randomUUID } from "node:crypto";
+import { recordFact, recordsRefusals } from "../workbench/record.ts";
+import { createHash } from "node:crypto";
 import type { ExecutionWorldRegistry } from "@godspeedai/cognate-execution";
 import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
-import { AGENT_CONFIG } from "../agents/agentConfig.ts";
 import { requireOperator } from "../workbench/operatorGuard.ts";
 
 export interface WorkspaceSelectInput {
@@ -74,13 +74,7 @@ export function workspaceSelectComponent(options: {
         // governing-context act (the contained-workspace select is guarded the same way). Refused
         // (and recorded) from inside any run.
         const service = options.getService();
-        await requireOperator(ctx, "workspace.select", async (event) => {
-          await service.startRun(options.systemCaller, {
-            agent: AGENT_CONFIG,
-            input: { kind: "workbench.recorded", events: [event] } as never,
-            idempotencyKey: randomUUID(),
-          });
-        });
+        await requireOperator(ctx, "workspace.select", recordsRefusals(() => service, options.systemCaller));
         const input = rawInput as WorkspaceSelectInput;
         if (!input.path) throw new Error("workspace.select: path is required");
         const worldId = input.worldId ?? "local";
@@ -110,13 +104,9 @@ export function workspaceSelectComponent(options: {
         // select would look like a reselect and never record `workspace.added`.
         const isNew = !options.getKnownWorkspaceIds().has(workspaceId) || (moved && !keepContained);
         options.noteKnownWorkspace?.(workspaceId);
-        const { runId: choiceId } = await service.startRun(options.systemCaller, {
-          agent: AGENT_CONFIG,
-          input: isNew
+        const choiceId = await recordFact(service, options.systemCaller, isNew
             ? { kind: "workspace.added", workspaceId, root, title: titleFor(root, worldId), executionWorldId: worldId }
-            : { kind: "workspace.selected", workspaceId },
-          idempotencyKey: randomUUID(),
-        });
+            : { kind: "workspace.selected", workspaceId });
         return { ok: true, workspaceId, root, executionWorldId: selectedWorldId, choiceId };
       });
     },

@@ -11,6 +11,7 @@
 //   affordance.field                  the Case's current/blocked moves, from the one resolver
 //   world.settle                      human-only promotion of a candidate to the settled world
 //   risk.assess                       mediation (Sentinel + RiskPreflight [+ extra mods]) for one operation
+import { onRecord } from "../workbench/record.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { cp, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -99,16 +100,6 @@ async function call<I, O>(lease: Lease, input: I, ctx: HandlerContext): Promise<
   throw new Error(`capability ${lease.contract.id} failed: ${failure.kind}`);
 }
 
-async function waitDone(service: RuntimeService, caller: Caller, runId: string): Promise<void> {
-  for (let i = 0; i < 400; i++) {
-    const run = await service.getRun(caller, { runId });
-    if (run.status === "completed") return;
-    if (run.status === "failed" || run.status === "cancelled") throw new Error(`cognitive record failed: run ${runId} ${run.status}`);
-    await new Promise((r) => setTimeout(r, 15));
-  }
-  throw new Error(`cognitive record timed out: ${runId}`);
-}
-
 export function cognitiveComponent(options: CognitiveOptions): Component {
   const ids = ["case.open", "criterion.freeze", "world.freeze", "world.fork", "world.attach", "world.discard", "verification.run", "case.derive", "affordance.field", "world.settle", "risk.assess", "case.observe", "ui.focus.publish", "ui.context", "ui.request", "ui.pending", "experiment.round", "experiment.status", "method.review", "method.accept", "method.active"];
   const contract = (id: string) => ({
@@ -146,7 +137,7 @@ export function cognitiveComponent(options: CognitiveOptions): Component {
   async function record(eventType: string, payload: Record<string, unknown>): Promise<void> {
     const service = options.getService();
     const { runId } = await service.startRun(options.systemCaller, { agent: AGENT_COGNITIVE, input: { eventType, payload } as unknown as Json, idempotencyKey: randomUUID() });
-    await waitDone(service, options.systemCaller, runId);
+    await onRecord(service, options.systemCaller, runId, "cognitive");
   }
   async function events(caller: Caller): Promise<CaseEvent[]> {
     const out: CaseEvent[] = [];

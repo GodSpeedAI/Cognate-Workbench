@@ -8,10 +8,9 @@
 // "seen" state is derived from; a fresh `COGNATE_HARNESS_HOME` (no `onboarding.dismissed` events for
 // either step) is exactly what makes the dialog pair reappear, matching the reference's per-`DSH_HOME`
 // persistence.
-import { randomUUID } from "node:crypto";
+import { recordFact } from "../workbench/record.ts";
 import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
-import { AGENT_CONFIG } from "../agents/agentConfig.ts";
 
 export type OnboardingStep = "notice" | "apikey";
 
@@ -32,11 +31,7 @@ export function onboardingDismissComponent(options: {
         const input = rawInput as OnboardingDismissInput;
         if (input.step !== "notice" && input.step !== "apikey") throw new Error("onboarding.dismiss: step must be 'notice' or 'apikey'");
         const service = options.getService();
-        await service.startRun(options.systemCaller, {
-          agent: AGENT_CONFIG,
-          input: { kind: "onboarding.dismissed", step: input.step },
-          idempotencyKey: randomUUID(),
-        });
+        await recordFact(service, options.systemCaller, { kind: "onboarding.dismissed", step: input.step });
         return { ok: true };
       });
     },

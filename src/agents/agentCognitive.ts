@@ -37,6 +37,7 @@ export interface AgentCognitiveInput {
 export const agentCognitiveAgent: AgentDefinition = {
   id: AGENT_COGNITIVE,
   version: "1.0.0",
+  records: true,
   async run(input, ctx) {
     const { eventType, payload } = input as unknown as AgentCognitiveInput;
     if (!COGNITIVE_EVENT_TYPES.has(eventType)) throw new Error(`agent.cognitive: not a cognitive event type: ${eventType}`);

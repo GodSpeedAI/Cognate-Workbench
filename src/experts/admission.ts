@@ -19,6 +19,8 @@ export const WORKSPACE_EFFECTS_RESOURCE_KEY = "workbench:workspace-effects";
  * They serialize with each other and with workspace/world mutators, but never block model-only
  * Expert work. */
 export const CONFIGURATION_RESOURCE_KEY = "workbench:configuration";
+/** Facts that are only written down keep their order among themselves. */
+export const RECORDS_RESOURCE_KEY = "workbench:records";
 
 export const workspaceResourceKey = (workspaceId: string): string => `workbench:workspace:${workspaceId}`;
 export const worldResourceKey = (worldId: string): string => `workbench:world:${worldId}`;
@@ -114,7 +116,9 @@ export async function configurationEffectKeys(service: RuntimeService, tenant: s
     // not hold it up; the configuration key keeps it in order with adding, renaming and deleting.
     case "workspace.selected":
       return (await workspaceRecordFor(service, tenant, command.workspaceId)) ? [CONFIGURATION_RESOURCE_KEY] : [WORKSPACE_EFFECTS_RESOURCE_KEY];
+    // A name is what people see. Nothing at work there is touched by it.
     case "workspace.renamed":
+      return [CONFIGURATION_RESOURCE_KEY];
     case "workspace.deleted": {
       const record = await workspaceRecordFor(service, tenant, command.workspaceId);
       if (!record) return [WORKSPACE_EFFECTS_RESOURCE_KEY];
@@ -127,8 +131,9 @@ export async function configurationEffectKeys(service: RuntimeService, tenant: s
       const placed = await workspaceIdsInWorld(service, tenant, worldId);
       return bounded([CONFIGURATION_RESOURCE_KEY, worldResourceKey(worldId), ...placed.map(workspaceResourceKey)]);
     }
+    // Everything else is only written down. It keeps its own order, and does not queue behind a workspace that waits to be deleted.
     default:
-      return [CONFIGURATION_RESOURCE_KEY];
+      return [RECORDS_RESOURCE_KEY];
   }
 }
 

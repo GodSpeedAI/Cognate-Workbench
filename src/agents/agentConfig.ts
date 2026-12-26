@@ -110,6 +110,7 @@ export const AGENT_CONFIG = "agent.config";
 export const agentConfigAgent: AgentDefinition = {
   id: AGENT_CONFIG,
   version: "1.0.0",
+  records: true,
   async run(input, ctx) {
     const command = input as AgentConfigInput;
     switch (command.kind) {

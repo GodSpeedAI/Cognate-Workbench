@@ -9,6 +9,7 @@
 // stored for that providerId and never clears it; only a non-empty `apiKey` replaces it. Switching
 // model (or base URL) on the same provider therefore needs no key. `auth: "none"` marks a keyless
 // route (any protocol) and also removes nothing already stored.
+import { recordsRefusals } from "../workbench/record.ts";
 import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import type { ModelAuthKind, ModelConfig, ModelWireProtocol, ProviderRegistry } from "../components/providerRegistry.ts";
@@ -17,8 +18,6 @@ import { addressOf, changeProviders, keyIsElsewhere, readProviderKey, writeProvi
 import { isKeylessRoute } from "../components/providerRegistry.ts";
 import { useProvider } from "./providerSwitch.ts";
 import { requireOperator } from "../workbench/operatorGuard.ts";
-import { AGENT_CONFIG } from "../agents/agentConfig.ts";
-import { randomUUID } from "node:crypto";
 import { parseBillingPrices } from "../experts/billing.ts";
 
 export interface ModelConfigureInput {
@@ -52,13 +51,7 @@ export function modelConfigureComponent(options: {
         // SLP (default 8): reconfiguring the model provider (secrets included) is a direct-operator
         // act — the policy already withholds it from agent principals; this closes the user-kind-
         // inside-a-run hole at the handler and records the refusal.
-        await requireOperator(ctx, "model.configure", async (event) => {
-          await options.getService().startRun(options.systemCaller, {
-            agent: AGENT_CONFIG,
-            input: { kind: "workbench.recorded", events: [event] } as never,
-            idempotencyKey: randomUUID(),
-          });
-        });
+        await requireOperator(ctx, "model.configure", recordsRefusals(options.getService, options.systemCaller));
         const input = rawInput as ModelConfigureInput;
         if (!input.providerId || !input.baseURL || !input.model) throw new Error("model.configure: providerId, baseURL, and model are required");
         const address = addressOf(input.baseURL);

@@ -9,10 +9,9 @@
 // the session, and folded by the public `session-task-bindings` projection. Availability is not
 // authority: binding never widens the task's contract — `authority.check` still governs every
 // tool call at run time.
-import { randomUUID } from "node:crypto";
+import { recordFact, recordsRefusals } from "../workbench/record.ts";
 import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
-import { AGENT_CONFIG } from "../agents/agentConfig.ts";
 import { requireOperator } from "../workbench/operatorGuard.ts";
 import type { ScopedTaskRecord } from "../workbench/state.ts";
 
@@ -38,26 +37,14 @@ export function sessionTaskBindComponent(options: {
         // operator ceiling — so this is a direct-operator act, refused (and recorded) from inside
         // any run. The refusal records through the same `agent.config` seam as the binding itself;
         // the kernel injects no `emit` into handler contexts (0.16.0), so ctx.emit would be inert.
-        await requireOperator(ctx, "session.task.bind", async (event) => {
-          await service.startRun(options.systemCaller, {
-            agent: AGENT_CONFIG,
-            input: { kind: "workbench.recorded", events: [event] } as never,
-            idempotencyKey: randomUUID(),
-          });
-        });
+        await requireOperator(ctx, "session.task.bind", recordsRefusals(() => service, options.systemCaller));
         const input = rawInput as SessionTaskBindInput;
         if (typeof input.sessionId !== "string" || !input.sessionId.trim()) throw new Error("session.task.bind: a sessionId is required");
         const sessionRows = (await service.readProjection(options.systemCaller, { name: "sessions" })).rows;
         const session = sessionRows.find((r) => r.key === input.sessionId)?.value as { readonly workspaceId: string } | undefined;
         if (!session) throw new Error(`session.task.bind: unknown session ${input.sessionId}`);
         if (input.taskId === null || input.taskId === undefined) {
-          await service.startRun(options.systemCaller, {
-            agent: AGENT_CONFIG,
-            input: { kind: "session.recorded", events: [{ type: "session.task.bound", payload: { sessionId: input.sessionId, workspaceId: session.workspaceId, taskId: null } }] },
-            idempotencyKey: randomUUID(),
-            correlationId: `session:${input.sessionId}`,
-            scopeId: input.sessionId,
-          });
+          await recordFact(service, options.systemCaller, { kind: "session.recorded", events: [{ type: "session.task.bound", payload: { sessionId: input.sessionId, workspaceId: session.workspaceId, taskId: null } }] }, { correlationId: `session:${input.sessionId}`, scopeId: input.sessionId });
           return { sessionId: input.sessionId, workspaceId: session.workspaceId, taskId: null };
         }
         if (typeof input.taskId !== "string" || !input.taskId.trim()) throw new Error("session.task.bind: taskId must be a task id or null");
@@ -70,13 +57,7 @@ export function sessionTaskBindComponent(options: {
         if (task.scope === "session" && task.sessionId !== input.sessionId) {
           throw new Error(`session.task.bind: task ${task.id} is session-scoped to another session — promote or move it before binding it here`);
         }
-        await service.startRun(options.systemCaller, {
-          agent: AGENT_CONFIG,
-          input: { kind: "session.recorded", events: [{ type: "session.task.bound", payload: { sessionId: input.sessionId, workspaceId: session.workspaceId, taskId: task.id } }] },
-          idempotencyKey: randomUUID(),
-          correlationId: `session:${input.sessionId}`,
-          scopeId: input.sessionId,
-        });
+        await recordFact(service, options.systemCaller, { kind: "session.recorded", events: [{ type: "session.task.bound", payload: { sessionId: input.sessionId, workspaceId: session.workspaceId, taskId: task.id } }] }, { correlationId: `session:${input.sessionId}`, scopeId: input.sessionId });
         return { sessionId: input.sessionId, workspaceId: session.workspaceId, taskId: task.id };
       });
     },

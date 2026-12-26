@@ -25,6 +25,7 @@
 // delegate == caller); the local operator may admit for a delegate principal. No `HandoffSource`
 // is involved: that deferral stands. Establishment creates no session and no task binding —
 // those stay the operator's existing acts, exactly as for a hand-off.
+import { recordFact } from "../workbench/record.ts";
 import { currentRouteOf } from "../assignments/frozenRoute.ts";
 import { DEFINITION_CHANGED, DEFINITION_REQUIRED, delegateDefinition } from "../experts/definition.ts";
 import { caseStepOf, stepTakenBy, STEP_ALREADY_STARTED } from "../assignments/caseStep.ts";
@@ -36,7 +37,6 @@ import type { Json } from "@godspeedai/cognate-events";
 import { isLocalOperator, startAssignedRun } from "../assignments/assignmentBinding.ts";
 import { handoffCandidateView, type HandoffCandidate, type HandoffSource } from "../assignments/handoffSource.ts";
 import { AGENT_CODING, type AgentCodingInput } from "../agents/agentCoding.ts";
-import { AGENT_CONFIG } from "../agents/agentConfig.ts";
 import { operatorOnly } from "../workbench/operatorGuard.ts";
 import { createRuntimeMutex } from "../workbench/runtimeMutex.ts";
 import { currentTraceparent } from "../workbench/requestTrace.ts";
@@ -320,32 +320,10 @@ export function sessionCaseAssignmentComponent(options: {
           // polling, so admission must not return before the row it promises is visible. The wait
           // runs inside the mutex, so a concurrent admit cannot check conflicts against a
           // projection that has not folded this row yet.
-          const recording = await service.startRun(options.systemCaller, {
-            agent: AGENT_CONFIG,
-            input: {
+          await recordFact(service, options.systemCaller, {
               kind: "session.recorded",
               events: [{ type: "session.assignment.bound", payload: { sessionId, assignmentId: ref.assignmentId, workspaceId, ...(frozenTask ? { taskId: frozenTask } : {}), ...(route ? { route: { ...route } } : {}), admittedBy: ctx.actor.id, ...(origin ? { origin } : {}) } }],
-            } as unknown as Json,
-            idempotencyKey: `session-assignment-admit:${ref.assignmentId}:${sessionId}`,
-            correlationId: `session:${sessionId}`,
-            scopeId: sessionId,
-            ...(traceparent ? { traceparent } : {}),
-          });
-          // The step stays held while the write is under way: let go earlier, another start could claim it and both would run.
-          let deadline: number | undefined;
-          for (;;) {
-            const rows = (await service.readProjection(options.systemCaller, { name: "session-assignment-bindings" })).rows;
-            const folded = rows.some((r) => {
-              const v = r.value as { readonly sessionId?: string; readonly assignmentId?: string };
-              return v?.sessionId === sessionId && v?.assignmentId === ref.assignmentId;
-            });
-            if (folded) break;
-            const { status } = await service.getRun(options.systemCaller, { runId: recording.runId });
-            if (status === "failed" || status === "cancelled") throw new Error(`${cap}: the admission could not be recorded, so nothing was admitted`);
-            if (status === "completed") deadline ??= Date.now() + 5_000;
-            if (deadline !== undefined && Date.now() >= deadline) throw new Error(`${cap}: establishment recorded but the binding row has not folded yet; retry the admit (it is idempotent)`);
-            await new Promise((resolve) => setTimeout(resolve, 15));
-          }
+            }, { key: `session-assignment-admit:${ref.assignmentId}:${sessionId}`, correlationId: `session:${sessionId}`, scopeId: sessionId, ...(traceparent ? { traceparent } : {}) });
           return result(false, null);
         }));
       });

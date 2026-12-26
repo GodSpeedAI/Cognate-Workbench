@@ -1,10 +1,9 @@
 // Observed captures (Horizon REQ-SRC-001..003): one complete paragraph this server read from the
 // page itself, kept as a durable record and opened again by its exact ids. The client names an
 // observation; it never supplies the text, the address or the element.
+import { recordFact } from "../workbench/record.ts";
 import { createHash } from "node:crypto";
-import type { Json } from "@godspeedai/cognate-events";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
-import { AGENT_CONFIG } from "../agents/agentConfig.ts";
 
 export const CAPTURE_EVENT = "workbench.browser.captured";
 export const CAPTURE_MAX_CODE_POINTS = 200;
@@ -104,21 +103,8 @@ export function captureRecordFrom(payload: unknown): CaptureRecord | undefined {
 
 /** Record a capture and return its reference. The same capture always lands on the same run. */
 export async function recordCapture(service: RuntimeService, systemCaller: Caller, record: CaptureRecord): Promise<CaptureReference> {
-  const { runId } = await service.startRun(systemCaller, {
-    agent: AGENT_CONFIG,
-    input: { kind: "browser.captured", capture: record } as unknown as Json,
-    idempotencyKey: `browser-capture:${record.captureId}`,
-    correlationId: `browser/${record.browserSessionId}`,
-  });
-  for (let attempt = 0; attempt < 400; attempt++) {
-    const { status } = await service.getRun(systemCaller, { runId });
-    if (status === "completed") {
-      return { runId, browserSessionId: record.browserSessionId, captureId: record.captureId, digest: record.digest, observedAt: record.observedAt };
-    }
-    if (status === "failed" || status === "cancelled") throw new Error(`browser: the capture was not recorded (${status})`);
-    await new Promise((resolve) => setTimeout(resolve, 15));
-  }
-  throw new Error("browser: recording the capture timed out");
+  const runId = await recordFact(service, systemCaller, { kind: "browser.captured", capture: record }, { key: `browser-capture:${record.captureId}`, correlationId: `browser/${record.browserSessionId}` });
+    return { runId, browserSessionId: record.browserSessionId, captureId: record.captureId, digest: record.digest, observedAt: record.observedAt };
 }
 
 export interface CaptureKey { readonly runId: string; readonly browserSessionId: string; readonly captureId: string; readonly digest: string }

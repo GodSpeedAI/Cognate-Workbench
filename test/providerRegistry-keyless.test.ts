@@ -96,11 +96,11 @@ describe("J-CFG-model-provider keyless routes", () => {
     modelConfigureComponent({ registry: registry as never, secrets, getService: () => service as never, systemCaller: { actor: { id: "system", kind: "system" }, tenant: "local" } as never })
       .activate({ provide: (_: unknown, handler: typeof configure) => { configure = handler; }, effects: { register() {} } } as never);
     const operator = { actor: { id: "operator", kind: "user" }, tenant: "local" };
-    await expect(configure({ ...working, model: "other", apiKey: "sk-typo" }, operator)).rejects.toThrow(/recording failed/);
+    await expect(configure({ ...working, model: "other", apiKey: "sk-typo" }, operator)).rejects.toThrow(/not saved/);
     expect(await readProviderKey(secrets, working)).toBe("sk-works");
     expect(current).toBe(working);
     // Switching to another stored provider that cannot be recorded leaves the one in use as well.
-    await expect(useProvider({ registry: registry as never, secrets, getService: () => service as never, systemCaller: {} as never }, { ...working, providerId: "q" })).rejects.toThrow(/recording failed/);
+    await expect(useProvider({ registry: registry as never, secrets, getService: () => service as never, systemCaller: {} as never }, { ...working, providerId: "q" })).rejects.toThrow(/not saved/);
     expect(current).toBe(working);
     // Slow, and finished just before it could be cancelled: it is recorded, so nothing is undone. No view can be read.
     let cancelled = false;
@@ -111,7 +111,7 @@ describe("J-CFG-model-provider keyless routes", () => {
     for (const baseURL of ["https:///user:hidden@a.invalid/v1", "https://user@a.invalid", "file:///etc/passwd", "nonsense"]) {
       await expect(configure({ ...working, baseURL }, operator)).rejects.toThrow(/base ?URL/);
     }
-  });
+  }, 15_000);
 
   test("two providers changed at the same time are changed one after the other: both keys are kept", async () => {
     const m = store();

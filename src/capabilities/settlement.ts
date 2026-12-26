@@ -15,13 +15,11 @@
 //   a summaries/identifiers-only allowlist result, records it as `workbench.evidence.lookup.recorded`
 //   beside the original, and dedupes retries by the client-minted lookupId. It carries no narration:
 //   a later model interpretation must arrive as a communication-class record of its own (AC7).
-import { readable } from "../workbench/readable.ts";
-import { randomUUID } from "node:crypto";
+import { recordFact } from "../workbench/record.ts";
 import type { Component, HandlerContext, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { isDirectOperator, operatorOnly, requireOperator } from "../workbench/operatorGuard.ts";
 import type { Json, StoredEvent } from "@godspeedai/cognate-events";
-import { AGENT_CONFIG } from "../agents/agentConfig.ts";
 import { PROOF_DECLARED, SETTLEMENT_EVIDENCE, SETTLEMENT_RECORDED, workspaceRoot } from "../settlement/orchestrator.ts";
 import { ENV_PROOF_SOURCE, exportSweSeedProof, normaliseSha256, type SweSeedSettings } from "../settlement/sweSeed.ts";
 import { normCriterionId, normTaskId, standingClassOf, type TaskOutcomeRow } from "../workbench/outcomeProjection.ts";
@@ -35,19 +33,7 @@ export const EVIDENCE_WHY = "evidence.why";
 
 /** Durably record workbench.* events through the replay-safe configuration agent, and wait until committed. */
 export async function recordWorkbenchEvents(service: RuntimeService, caller: Caller, events: readonly { readonly type: string; readonly payload: Json }[], correlationId?: string): Promise<void> {
-  const { runId } = await service.startRun(caller, {
-    agent: AGENT_CONFIG,
-    input: { kind: "workbench.recorded", events: JSON.parse(JSON.stringify(events)) as Json },
-    idempotencyKey: randomUUID(),
-    ...(correlationId ? { correlationId } : {}),
-  });
-  for (let i = 0; i < 2000; i++) {
-    const run = await service.getRun(caller, { runId });
-    if (run.status === "completed") return readable(service, caller, runId, ["workbench", "task-outcomes"]);
-    if (run.status === "failed" || run.status === "cancelled") throw new Error(`settlement: recording failed (${run.status})`);
-    await new Promise((resolve) => setTimeout(resolve, 15));
-  }
-  throw new Error("settlement: recording timed out");
+  await recordFact(service, caller, { kind: "workbench.recorded", events: events }, { ...(correlationId ? { correlationId } : {}) });
 }
 
 const SAFE_ARG = (v: unknown): v is string => typeof v === "string" && v.length > 0 && v.length <= 4096 && !v.includes("\0");

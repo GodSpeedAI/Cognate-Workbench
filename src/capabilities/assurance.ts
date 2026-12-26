@@ -1,13 +1,13 @@
 // `assurance.*`: which rules are in force where, what they said, and what was checked. A rule can hold an action up or
 // refuse it; it can never allow what another check refuses. Only a person changes what is in force. Anyone may suggest a
 // change, and whoever suggested it cannot be the one who accepts it.
-import { readable } from "../workbench/readable.ts";
+import { readSpendingCeilings } from "../experts/billing.ts";
+import { recordFact } from "../workbench/record.ts";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { Json } from "@godspeedai/cognate-events";
 import type { Component, HandlerContext, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
-import { AGENT_CONFIG } from "../agents/agentConfig.ts";
 import { ask, clashes, decide, inForce, softens, strictest, folder } from "../assurance/decide.ts";
 import { assessmentResults, componentDefinition, OSCAL_VERSION } from "../assurance/oscal.ts";
 import { authorityPack, comparePacks, hashOf, packKey, readPack, seaOf, shippedPacks } from "../assurance/pack.ts";
@@ -45,20 +45,11 @@ export function assuranceComponent(options: {
 }): Component & { readonly judge: Judge } {
   let judge: Judge = async () => ({ verdict: null });
   const contracts = ASSURANCE_CAPABILITY_IDS.map((name) => ({ id: name, version: "1.0.0", semanticRef: options.semanticRefs[name] })), { tools } = options;
-  const record = async (type: string, payload: unknown): Promise<string> => {
-    const service = options.getService(), { runId } = await service.startRun(options.systemCaller, { agent: AGENT_CONFIG, input: { kind: "workbench.recorded", events: [{ type, payload }] } as unknown as Json, idempotencyKey: randomUUID() });
-    for (let i = 0; i < 800; i++) {
-      const run = await service.getRun(options.systemCaller, { runId });
-      if (run.status === "completed") return runId;
-      if (run.status === "failed" || run.status === "cancelled") throw new Error("This could not be recorded, so it did not happen.");
-      await new Promise((go) => setTimeout(go, 15));
-    }
-    throw new Error("It is not known yet whether this was recorded. Reload before you try again.");
-  };
+  const record = (type: string, payload: unknown): Promise<string> => recordFact(options.getService(), options.systemCaller, { kind: "workbench.recorded", events: [{ type, payload }] });
   /** What is large is kept whole in the log first. The page then gets a short row that says where to read it. */
   const keep = async (kind: string, id: string, value: object | null, whole?: object): Promise<void> => {
     const runId = whole ? await record("workbench.assurance.kept", { kind, id, whole }) : undefined;
-    await readable(options.getService(), options.systemCaller, await record("workbench.assurance.recorded", { kind, id, value: value && runId ? { ...value, runId } : value }));
+    await record("workbench.assurance.recorded", { kind, id, value: value && runId ? { ...value, runId } : value });
   };
   const whole = async <T,>(caller: Caller, runId: string): Promise<T> => {
     for await (const e of options.getService().events(caller, { runId })) if (e.eventType === "workbench.assurance.kept") return (e.payload as unknown as { whole: T }).whole;
@@ -286,13 +277,15 @@ export function assuranceComponent(options: {
         const home = raw.root === undefined && raw.workspaceId ? (await options.getService().readProjection(caller, { name: "workspaces" })).rows.find((r) => r.key === `record/${String(raw.workspaceId)}`)?.value as { readonly root?: string; readonly executionWorldId?: string } | undefined : undefined;
         const i: Record<string, unknown> = { ...raw, ...(home ? { root: home.root, worldId: home.executionWorldId } : {}) }, typed = i.tool === "terminal";
         const at = new Date().toISOString(), state = i.assignmentId ? await experts(caller) : undefined, a = state?.assignments[String(i.assignmentId)], tool = String(i.tool), root = a && state ? state.assignments[rootOf(state, a.id)] : undefined;
+        // The limit for everything holds each piece of work too: it is kept in the billing record, and refuses what has no price.
+        const ceiling = a ? (await readSpendingCeilings(options.getService(), caller))?.globalUsd : undefined;
         const facts = observed({
           "run.contained": i.contained === true ? true : tool === "bash" || tool === "run_code" ? await options.contained(String(i.worldId)).catch(() => undefined) : undefined,
           "run.touchesRules": touchesRules(tool, (i.args ?? {}) as Record<string, unknown>),
           "run.destructive": typeof i.destructive === "boolean" ? i.destructive : undefined,
           // An assignment that cannot be found leaves these unknown. Nothing is assumed in its place.
           "work.byExpert": i.assignmentId !== undefined,
-          ...(typed ? {} : a ? { "work.depth": a.depth, "work.goalMissing": a.parentId ? !a.acceptance.length : !a.asked?.length, "work.unlimited": a.execution.budget?.totalTokens === undefined && a.execution.budget?.maxCostUsd === undefined } : i.assignmentId ? {} : { "work.depth": 0, "work.goalMissing": false, "work.unlimited": false }),
+          ...(typed ? {} : a ? { "work.depth": a.depth, "work.goalMissing": a.parentId ? !a.acceptance.length : !a.asked?.length, "work.unlimited": a.execution.budget?.totalTokens === undefined && a.execution.budget?.maxCostUsd === undefined && ceiling === undefined } : i.assignmentId ? {} : { "work.depth": 0, "work.goalMissing": false, "work.unlimited": false }),
           "person.approved": typeof i.approved === "boolean" ? i.approved : undefined,
         }, at);
         const place: Place = { ...(i.workspaceId ? { workspace: String(i.workspaceId) } : {}), ...(i.root ? { project: String(i.root) } : {}), ...(a?.teamId ? { team: a.teamId } : {}), ...(a ? { expert: a.expertId } : {}), ...(root?.arrangement ? { workflow: root.arrangement.plan.pattern } : {}) };

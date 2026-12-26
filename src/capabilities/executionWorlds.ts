@@ -10,8 +10,8 @@
 // provider refuses any other key. Secrets (passwords, key passphrases) live only in the 0600 secret
 // store; events, projections and metadata carry safe facts. Providers are rebuilt from the durable
 // records at boot, connecting lazily on first use; nothing ever falls back to local execution.
-import { readable } from "../workbench/readable.ts";
-import { createHash, randomUUID } from "node:crypto";
+import { recordFact, type Recordable, recordsRefusals } from "../workbench/record.ts";
+import { createHash } from "node:crypto";
 import { readFile, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -21,7 +21,6 @@ import { wslExecutionWorld } from "@godspeedai/cognate-execution-wsl";
 import type { Json } from "@godspeedai/cognate-events";
 import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
-import { AGENT_CONFIG } from "../agents/agentConfig.ts";
 import type { WorldRecord } from "../projections/executionWorlds.ts";
 import { requireOperator } from "../workbench/operatorGuard.ts";
 import type { SecretStore } from "../secrets.ts";
@@ -181,16 +180,9 @@ export function executionWorldsManageComponent(options: ExecutionWorldsOptions):
   const contract = (id: string, name: keyof NonNullable<ExecutionWorldsOptions["semanticRefs"]>) => ({ id, version: "1.0.0", semanticRef: ref(name) });
   const knownHostsPath = options.knownHostsPath ?? join(homedir(), ".ssh", "known_hosts");
 
-  async function record(input: Record<string, unknown>): Promise<void> {
+  async function record(input: Recordable): Promise<void> {
     const service = options.getService();
-    const { runId } = await service.startRun(options.systemCaller, { agent: AGENT_CONFIG, input: input as unknown as Json, idempotencyKey: randomUUID() });
-    for (let i = 0; i < 400; i++) {
-      const run = await service.getRun(options.systemCaller, { runId });
-      if (run.status === "completed") return readable(service, options.systemCaller, runId, ["execution-worlds"]);
-      if (run.status === "failed" || run.status === "cancelled") throw new Error(`execution.world: recording failed (${run.status})`);
-      await new Promise((r) => setTimeout(r, 15));
-    }
-    throw new Error("execution.world: recording timed out");
+    await recordFact(service, options.systemCaller, input);
   }
 
   const home = async (provider: ExecutionWorldProvider): Promise<string> => {
@@ -254,13 +246,7 @@ export function executionWorldsManageComponent(options: ExecutionWorldsOptions):
       // situated in — governing context. Direct-operator acts, refused (and recorded) from inside
       // any run; the recording is fire-and-forget so a refused in-run call cannot stall on the
       // recording run's admission. Probe/check stay readable: they establish no world record.
-      const recordRefusal = async (event: { readonly type: string; readonly payload: unknown }): Promise<void> => {
-        await options.getService().startRun(options.systemCaller, {
-          agent: AGENT_CONFIG,
-          input: { kind: "workbench.recorded", events: [event] } as unknown as Json,
-          idempotencyKey: randomUUID(),
-        });
-      };
+      const recordRefusal = recordsRefusals(options.getService, options.systemCaller);
 
       fiber.provide(connect, async (raw, ctx) => {
         await requireOperator(ctx, "execution.world.connect", recordRefusal);

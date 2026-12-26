@@ -3,10 +3,9 @@
 // projection, then start a deterministic `agent.config` run whose `session.pinned` event the
 // projection folds — the event log owns the flag, not component memory. Pinning is pure
 // view-ordering: no turn, run or event is touched, and Unpin restores the ordinary sort.
-import { randomUUID } from "node:crypto";
+import { recordFact } from "../workbench/record.ts";
 import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
-import { AGENT_CONFIG } from "../agents/agentConfig.ts";
 
 export interface SessionPinInput {
   readonly sessionId: string;
@@ -36,11 +35,7 @@ export function sessionPinComponent(options: {
         if (!known.has(input.sessionId)) {
           throw new Error(`session.setPinned: unknown session ${input.sessionId}`);
         }
-        await options.getService().startRun(options.systemCaller, {
-          agent: AGENT_CONFIG,
-          input: { kind: "session.pinned", sessionId: input.sessionId, pinned: input.pinned },
-          idempotencyKey: randomUUID(),
-        });
+        await recordFact(options.getService(), options.systemCaller, { kind: "session.pinned", sessionId: input.sessionId, pinned: input.pinned });
         return { ok: true, sessionId: input.sessionId, pinned: input.pinned };
       });
     },

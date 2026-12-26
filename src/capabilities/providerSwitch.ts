@@ -7,15 +7,13 @@
 // `isCurrent` server-side. Keys live only in the SecretStore: none of these capabilities returns,
 // logs or records one. Activation re-mounts a stored route and records `model.configured` again, so
 // `model-config` `current` follows and the choice survives a restart.
+import { NotShownYet, recordFact, type Recordable } from "../workbench/record.ts";
 import { operatorOnly } from "../workbench/operatorGuard.ts";
-import { randomUUID } from "node:crypto";
-import type { Json } from "@godspeedai/cognate-events";
 import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { isKeylessRoute, type ModelAuthKind, type ModelConfig, type ModelWireProtocol, type ProviderRegistry } from "../components/providerRegistry.ts";
 import type { SecretStore } from "../secrets.ts";
 import { addressOf, changeProviders, keyIsElsewhere, readProviderKey } from "../components/providerKey.ts";
-import { AGENT_CONFIG } from "../agents/agentConfig.ts";
 import { catalogRequest, requestModelList } from "../modelCatalog.ts";
 
 
@@ -56,26 +54,10 @@ export interface ProviderTestResult {
   readonly message: string;
 }
 
-/** Starts the deterministic `agent.config` run that records a provider fact and waits for it to
- *  complete, so the `provider-routes` / `model-config` projections already reflect it when the
- *  capability returns (a following activate/delete/list must not race the projection). */
-export async function recordProviderFact(service: RuntimeService, caller: Caller, input: Record<string, unknown>): Promise<void> {
-  const { runId } = await service.startRun(caller, { agent: AGENT_CONFIG, input: input as unknown as Json, idempotencyKey: randomUUID() });
-  // Whether it was recorded has to be certain: the caller undoes what it did when it was not. A run that takes
-  // too long is therefore cancelled first, and counts as recorded if it finished before that.
-  const statusOf = async () => (await service.getRun(caller, { runId }).catch(() => undefined))?.status;
-  let status = await statusOf();
-  for (let i = 0; i < 400 && status !== "completed" && status !== "failed" && status !== "cancelled"; i++) {
-    await new Promise((r) => setTimeout(r, 10));
-    status = await statusOf();
-  }
-  if (status !== "completed" && status !== "failed" && status !== "cancelled") {
-    await service.cancelRun(caller, { runId, reason: "recording took too long", idempotencyKey: randomUUID() }).catch(() => {});
-    status = await statusOf();
-  }
-  if (status !== "completed") throw new Error(`provider: recording failed (${status ?? "no answer"})`);
-  // It is recorded; a view that cannot be read right now does not change that.
-  await awaitRoutesReflect(service, caller, input).catch(() => {});
+/** Records a provider fact. When this throws, it was not recorded, and the caller undoes what it did. A view that is behind does
+ *  not change that it was. */
+export async function recordProviderFact(service: RuntimeService, caller: Caller, input: Recordable): Promise<void> {
+  await recordFact(service, caller, input).catch((error) => { if (!(error instanceof NotShownYet)) throw error; });
 }
 
 /** Makes a provider the live one and records it. When it cannot be recorded, the one before stays live. */
@@ -94,24 +76,6 @@ export async function useProvider(
   } catch (error) {
     await (before ? options.registry.swap(before, options.secrets) : options.registry.clear("the provider could not be recorded")).catch(() => {});
     throw error;
-  }
-}
-
-/** A completed run is not yet a folded projection. Wait until `provider-routes` shows the fact, so the
- *  caller's next read (provider.test, provider.activate, provider.list) sees its own write. */
-async function awaitRoutesReflect(service: RuntimeService, caller: Caller, fact: Record<string, unknown>): Promise<void> {
-  const providerId = typeof fact.providerId === "string" ? fact.providerId : undefined;
-  if (!providerId) return;
-  const reflected = (routes: readonly ModelConfig[]): boolean => {
-    const row = routes.find((r) => r.providerId === providerId);
-    if (fact.kind === "provider.deleted") return row === undefined;
-    if (fact.kind === "model.configured") return row !== undefined && row.baseURL === fact.baseURL && row.model === fact.model && row.protocol === fact.protocol && row.auth === fact.auth && row.apiVersion === fact.apiVersion;
-    return true;
-  };
-  const deadline = Date.now() + 5000;
-  while (Date.now() < deadline) {
-    if (reflected(await readStoredRoutes(service, caller))) return;
-    await new Promise((r) => setTimeout(r, 10));
   }
 }
 

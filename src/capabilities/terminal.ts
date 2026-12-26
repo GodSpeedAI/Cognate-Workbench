@@ -10,14 +10,13 @@
 // the operator's standing authority, so local-world terminals stay available under `contained`.
 // This is the J-TERMINAL model's stated distinction, not a widened grant: the capability layer
 // refuses every non-operator caller before any process exists.
-import { readable } from "../workbench/readable.ts";
-import { randomBytes, randomUUID } from "node:crypto";
+import { recordFact } from "../workbench/record.ts";
+import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import type { ExecutionWorldRegistry } from "@godspeedai/cognate-execution";
 import type { Json } from "@godspeedai/cognate-events";
 import type { Component, HandlerContext, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
-import { AGENT_CONFIG } from "../agents/agentConfig.ts";
 import { openSecretStore } from "../secrets.ts";
 import { localTerminalPort, wslTerminalPort } from "../terminal/local.ts";
 import { sshTerminalPort, type SshConnectionFacts } from "../terminal/ssh.ts";
@@ -71,19 +70,7 @@ export function terminalComponent(options: TerminalCapabilityOptions): Component
   };
 
   const recordAndWait = async (events: readonly { readonly type: string; readonly payload: Json }[], correlationId: string): Promise<void> => {
-    const { runId } = await service().startRun(options.systemCaller, {
-      agent: AGENT_CONFIG,
-      input: { kind: "workbench.recorded", events: JSON.parse(JSON.stringify(events)) as Json },
-      idempotencyKey: randomUUID(),
-      correlationId,
-    });
-    for (let attempt = 0; attempt < 400; attempt++) {
-      const run = await service().getRun(options.systemCaller, { runId });
-      if (run.status === "completed") return readable(service(), options.systemCaller, runId);
-      if (run.status === "failed" || run.status === "cancelled") throw new Error(`terminal: recording failed (${run.status})`);
-      await new Promise(resolve => setTimeout(resolve, 15));
-    }
-    throw new Error("terminal: recording timed out");
+    await recordFact(service(), options.systemCaller, { kind: "workbench.recorded", events: events }, { correlationId });
   };
 
   // The service notifies this hook when a process ends on its own (exit or idle reap):

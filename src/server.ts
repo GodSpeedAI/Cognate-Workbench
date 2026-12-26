@@ -1,5 +1,5 @@
+import { recordFact } from "./workbench/record.ts";
 import { serveNotebooks } from "@godspeedai/cognate-ui-astryx/notebooks";
-import { readable } from "./workbench/readable.ts";
 import { serveArtifacts } from "@godspeedai/cognate-ui-astryx/artifacts";
 import { serveModel } from "@godspeedai/cognate-domainforge";
 import { serveWorkbenchSurfaces } from "./surfaceCatalog.ts";
@@ -90,7 +90,7 @@ import { hostSignerFromEnv } from "./settlement/sxrSigning.ts";
 import { realityTraceFromEnv, type RealityTraceSettings } from "./settlement/realitytrace.ts";
 import { sweSeedFromEnv, type SweSeedSettings } from "./settlement/sweSeed.ts";
 import { expertGovernedService } from "./experts/governance.ts";
-import { agentConfigAgent, AGENT_CONFIG } from "./agents/agentConfig.ts";
+import { agentConfigAgent } from "./agents/agentConfig.ts";
 import { AGENT_CODING, createAgentCodingAgent } from "./agents/agentCoding.ts";
 import { createAgentHarness } from "./agents/agentHarness.ts";
 import { withSessionAgent } from "./capabilities/sessionAgentGate.ts";
@@ -1585,19 +1585,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   const previewService = new PreviewService({
     // Every stop path folds the same durable event (owner-ended cleanup included).
     recordStopped: async (view, reason) => {
-      const { runId } = await getService().startRun(SYSTEM_CALLER, {
-        agent: AGENT_CONFIG,
-        input: { kind: "workbench.recorded", events: [{ type: "workbench.preview.stopped", payload: { previewId: view.previewId, reason } }] } as unknown as import("@godspeedai/cognate-events").Json,
-        idempotencyKey: randomUUID(),
-        correlationId: `preview/${view.previewId}`,
-      });
-      for (let attempt = 0; attempt < 400; attempt++) {
-        const run = await getService().getRun(SYSTEM_CALLER, { runId });
-        if (run.status === "completed") return readable(getService(), SYSTEM_CALLER, runId);
-        if (run.status === "failed" || run.status === "cancelled") throw new Error(`preview: recording the stop failed (${run.status})`);
-        await new Promise(resolve => setTimeout(resolve, 15));
-      }
-      throw new Error("preview: recording the stop timed out");
+      await recordFact(getService(), SYSTEM_CALLER, { kind: "workbench.recorded", events: [{ type: "workbench.preview.stopped", payload: { previewId: view.previewId, reason } }] }, { correlationId: `preview/${view.previewId}` });
     },
   });
   const previewWorldKindFor = (worldId: string): "local" | "ssh" | "wsl" | undefined => {
@@ -1755,7 +1743,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     // `run.invocation.ambiguous` and waits for operator reconciliation (`run.invocation.reconcile`).
     // This holds in every run-ownership mode and capacity (ambiguousSteps: "wait").
     execution: {
-      ...(runCapacity > 1 ? { maxConcurrentRuns: runCapacity, resourceKeys: admissionKeys } : {}),
+      maxConcurrentRuns: runCapacity, resourceKeys: admissionKeys,
       runOwnership: { ambiguousSteps: "wait" as const },
     },
     // Usage pass U6 (RealityTrace, Option A): trace-worthy events get an observation intent

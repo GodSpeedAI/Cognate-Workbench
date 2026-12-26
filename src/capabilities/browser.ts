@@ -4,14 +4,13 @@
 // service and the same control-ownership rule (a read never conflicts; a write requires
 // control). Untrusted page content flows back as data — an accessibility snapshot or an
 // evaluation result is never treated as instructions.
-import { readable } from "../workbench/readable.ts";
+import { recordFact } from "../workbench/record.ts";
 import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { Component, HandlerContext, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Json } from "@godspeedai/cognate-events";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
-import { AGENT_CONFIG } from "../agents/agentConfig.ts";
 import type { BrowserService } from "../browser/service.ts";
 import { CAPTURE_REFUSALS, recordCapture, recordOf } from "../browser/capture.ts";
 import { operatorOnly } from "../workbench/operatorGuard.ts";
@@ -45,19 +44,7 @@ export function browserComponent(options: BrowserCapabilityOptions): Component {
   const ref = (id: string) => options.semanticRefs[id];
 
   const recordAndWait = async (events: readonly { readonly type: string; readonly payload: Json }[], correlationId: string): Promise<void> => {
-    const { runId } = await service().startRun(options.systemCaller, {
-      agent: AGENT_CONFIG,
-      input: { kind: "workbench.recorded", events: JSON.parse(JSON.stringify(events)) as Json },
-      idempotencyKey: randomUUID(),
-      correlationId,
-    });
-    for (let attempt = 0; attempt < 400; attempt++) {
-      const run = await service().getRun(options.systemCaller, { runId });
-      if (run.status === "completed") return readable(service(), options.systemCaller, runId);
-      if (run.status === "failed" || run.status === "cancelled") throw new Error(`browser: recording failed (${run.status})`);
-      await new Promise(resolve => setTimeout(resolve, 15));
-    }
-    throw new Error("browser: recording timed out");
+    await recordFact(service(), options.systemCaller, { kind: "workbench.recorded", events: events }, { correlationId });
   };
 
   return {

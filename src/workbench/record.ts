@@ -1,0 +1,81 @@
+import { randomUUID } from "node:crypto";
+import type { Json } from "@godspeedai/cognate-events";
+import { ServiceError, type Caller, type RuntimeService } from "@godspeedai/cognate-runtime-api";
+import { COGNITIVE_EVENT_TYPES } from "../agents/agentCognitive.ts";
+import { AGENT_CONFIG, type AgentConfigInput } from "../agents/agentConfig.ts";
+
+/** The views that show an event, by the start of its type. All that fit count. An empty list says that it is read from the log. */
+export const VIEWS: readonly (readonly [string, readonly string[]])[] = [
+  ["workbench.", ["workbench"]], ["authority.", ["workbench"]], ["capability.", ["workbench"]],
+  ["workbench.checkout.", ["task-checkout-bindings"]],
+  ...["workbench.evidence.", "workbench.settlement.", "workbench.review.", "workbench.proof.", "workbench.worker.", "workbench.task.", "session.task."].map((start) => [start, ["task-outcomes"]] as const),
+  ["session.", ["sessions"]], ["session.task.", ["session-task-bindings"]], ["session.harness.", ["session-harness-bindings"]], ["session.assignment.", ["session-assignment-bindings"]],
+  ["workspace.", ["workspaces"]], ["execution.world.", ["execution-worlds"]],
+  ["model.configured", ["provider-routes", "model-config"]], ["provider.deleted", ["provider-routes", "model-config"]],
+  ["plugin.", ["plugins"]], ["settings.", ["settings"]], ["onboarding.", ["onboarding"]],
+  ...[...COGNITIVE_EVENT_TYPES].map((type) => [type, ["cognitive"]] as const),
+  ["browser.", []], ["containment.", []], ["disclosure.", []],
+];
+export const viewsOf = (types: Iterable<string>): string[] => [...new Set([...types].flatMap((t) => VIEWS.filter(([start]) => t.startsWith(start)).flatMap(([, v]) => v)))];
+
+const pause = (ms: number) => new Promise((go) => setTimeout(go, ms)), ENDED = new Set(["completed", "failed", "cancelled"]);
+/** How long a recording may take. It does no work, so it is only this slow when something else holds what it is about. */
+const PATIENCE = 6_000;
+
+/** What `agent.config` takes. It checks every field itself, so callers need not dress theirs up as JSON. */
+export type Recordable = { readonly kind: AgentConfigInput["kind"]; readonly [field: string]: unknown };
+
+/** It is on record. Only what reads it is behind. */
+export class NotShownYet extends Error {}
+
+/** The one way in which Workbench writes something down. When it returns, the fact is on record and can be read back, so no page
+ *  and no rule that comes next goes by what was there before. When it throws, the message says which of the two is missing.
+ *  Recordings have a lane of their own in the runtime (`records` in agentConfig.ts): they never wait for an agent at work, and a
+ *  run may record too. */
+export async function recordFact(service: RuntimeService, caller: Caller, input: Recordable, about: {
+  /** The same key is the same record, however often it is sent. */
+  readonly key?: string; readonly correlationId?: string; readonly scopeId?: string; readonly traceparent?: string;
+} = {}): Promise<string> {
+  const { key, ...rest } = about;
+  // What comes from pure code can carry `undefined`, which the log does not take.
+  const { runId } = await service.startRun(caller, { agent: AGENT_CONFIG, input: JSON.parse(JSON.stringify(input)) as Json, idempotencyKey: key ?? randomUUID(), ...rest });
+  await onRecord(service, caller, runId, input.kind);
+  return runId;
+}
+
+/** Waits until what a recording run writes is on record and shown. */
+export async function onRecord(service: RuntimeService, caller: Caller, runId: string, what: string): Promise<void> {
+  const statusOf = async () => (await service.getRun(caller, { runId }).catch(() => undefined))?.status;
+  let status = await statusOf();
+  for (const end = Date.now() + PATIENCE; !ENDED.has(status ?? "") && Date.now() < end; status = await statusOf()) await pause(10);
+  if (!ENDED.has(status ?? "")) {
+    // Whoever asked has to know whether it was written down. So it is called off, and counts when it was quicker than that.
+    await service.cancelRun(caller, { runId, reason: "recording took too long", idempotencyKey: randomUUID() }).catch(() => {});
+    status = await statusOf();
+  }
+  if (status !== "completed") throw new Error(status === "cancelled" ? `This was not saved, because something at work still holds it (${what}). Try again when that is done.` : `This was not saved (${what}: ${status ?? "no answer"}).`);
+  // From here on it is on record, and whatever goes wrong is only about showing it.
+  const behind = "This was saved, but it does not show yet. Reload before you go on.";
+  try {
+    let at = 0; const types = new Set<string>();
+    for await (const e of service.events(caller, { runId })) { at = e.position; types.add(e.eventType); }
+    await Promise.all(viewsOf(types).map(async (name) => {
+      for (const end = Date.now() + PATIENCE; Date.now() < end; await pause(10)) {
+        // A runtime without this view has nothing that could be behind.
+        const read = await service.readProjection(caller, { name }).catch((e: unknown) => { if (e instanceof ServiceError && e.code === "not_found") return undefined; throw e; });
+        if (!read) return;
+        const seen = read.checkpoint as { readonly position?: number; readonly status?: string } | null;
+        // A view that has stopped on an error says so itself. Waiting does not mend it.
+        if ((seen?.position ?? 0) >= at || seen?.status === "error") return;
+      }
+      throw new NotShownYet(behind);
+    }));
+  } catch (error) {
+    throw error instanceof NotShownYet ? error : new NotShownYet(behind, { cause: error });
+  }
+}
+
+/** For `requireOperator`: what a run was refused goes on record as well. */
+export const recordsRefusals = (service: () => RuntimeService, caller: Caller) => async (event: { readonly type: string; readonly payload: unknown }): Promise<void> => {
+  await recordFact(service(), caller, { kind: "workbench.recorded", events: [event] });
+};

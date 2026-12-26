@@ -9,13 +9,12 @@
 // hostProcess.ts) because the Cognate execution port cannot stream or accept stdin. Workspaces in
 // remote, contained, SSH or WSL worlds are refused with a reason. See
 // .agents/reports/ui-production-readiness/framework-gap-streaming-process.md.
-import { randomUUID } from "node:crypto";
+import { recordFact, recordsRefusals } from "../workbench/record.ts";
 import type { ExecutionWorldRegistry } from "@godspeedai/cognate-execution";
 import type { Json } from "@godspeedai/cognate-events";
 import type { CapabilityContract, Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import { operatorOnly, requireOperator } from "../workbench/operatorGuard.ts";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
-import { AGENT_CONFIG } from "../agents/agentConfig.ts";
 import { giveUp, inSessionTurn, nowUses } from "./sessionAgentGate.ts";
 import { findHarness, isPermissionMode, postureFor, type HarnessPermissionMode } from "../agents/harness/catalog.ts";
 import type { HarnessDetector } from "../agents/harness/detect.ts";
@@ -112,26 +111,6 @@ export function harnessComponent(options: {
     return runs.some((r) => r.status === "running" || r.status === "waiting");
   };
 
-  /** The bindings follow the record. The next start reads them, so the change is over only once they show it. */
-  const shows = async (sessionId: string, harnessId: string | null): Promise<void> => {
-    for (const deadline = Date.now() + 10_000; ; await Bun.sleep(5)) {
-      const { rows } = await options.getService().readProjection(options.systemCaller, { name: "session-harness-bindings" });
-      const row = rows.find((r) => r.key === sessionId || r.key.endsWith(`/${sessionId}`))?.value as { readonly harnessId?: string | null } | null | undefined;
-      if ((row?.harnessId ?? null) === harnessId) return;
-      if (Date.now() > deadline) throw new Error("session.harness.bind: the change of agent is recorded but not shown yet. Look at the session's agent before you send.");
-    }
-  };
-
-  const finished = async (runId: string): Promise<void> => {
-    for (const deadline = Date.now() + 10_000; ; await Bun.sleep(5)) {
-      const run = await options.getService().getRun(options.systemCaller, { runId });
-      if (run.status === "completed") return;
-      if (run.status !== "running") throw new Error("session.harness.bind: the change of agent could not be recorded. Try again.");
-      // It may still be recorded later. A turn checks the agent again when it runs, so it cannot reach another one.
-      if (Date.now() > deadline) throw new Error("session.harness.bind: it is not known yet whether the agent was changed. Look at the session's agent before you send.");
-    }
-  };
-
   return {
     id: "harness",
     provides: contracts,
@@ -182,13 +161,7 @@ export function harnessComponent(options: {
         // which harness executes — a human act, refused (and recorded) from inside any run.
         // SLP: the refusal records through the `agent.config` seam — the kernel injects no `emit`
         // into handler contexts (Cognate 0.16.0), so an emit-cast recorder would silently drop it.
-        await requireOperator(ctx, "session.harness.bind", async (event) => {
-          await options.getService().startRun(options.systemCaller, {
-            agent: AGENT_CONFIG,
-            input: { kind: "workbench.recorded", events: [event] } as never,
-            idempotencyKey: randomUUID(),
-          });
-        });
+        await requireOperator(ctx, "session.harness.bind", recordsRefusals(options.getService, options.systemCaller));
         const input = raw as HarnessBindInput;
         if (typeof input.sessionId !== "string" || !input.sessionId.trim()) throw new Error("session.harness.bind: a sessionId is required");
         // A turn that is starting and this change take turns, see sessionAgentGate.
@@ -197,16 +170,7 @@ export function harnessComponent(options: {
           if (!session) throw new Error(`session.harness.bind: unknown session ${input.sessionId}`);
           if (await activeRun(input.sessionId)) throw new Error("session.harness.bind: a run is active in this session — stop it or wait for it to finish before changing the agent");
           const record = async (payload: Record<string, Json>): Promise<void> => {
-            const { runId } = await options.getService().startRun(options.systemCaller, {
-              agent: AGENT_CONFIG,
-              input: { kind: "session.recorded", events: [{ type: "session.harness.bound", payload: { sessionId: input.sessionId, workspaceId: session.workspaceId, ...payload } }] },
-              idempotencyKey: randomUUID(),
-              correlationId: `session:${input.sessionId}`,
-              scopeId: input.sessionId,
-            });
-            // In the record before this turn ends, so the next start reads it.
-            await finished(runId);
-            await shows(input.sessionId, (payload.harnessId as string | null | undefined) ?? null);
+            await recordFact(options.getService(), options.systemCaller, { kind: "session.recorded", events: [{ type: "session.harness.bound", payload: { sessionId: input.sessionId, workspaceId: session.workspaceId, ...payload } }] }, { correlationId: `session:${input.sessionId}`, scopeId: input.sessionId });
           };
           if (input.harnessId === null || input.harnessId === undefined) {
             await record({ harnessId: null });

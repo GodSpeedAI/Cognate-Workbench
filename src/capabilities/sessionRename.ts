@@ -2,10 +2,9 @@
 // `session.setArchived` / `workspace.rename`: validate against the live `sessions` projection, then start a
 // deterministic `agent.config` run whose `session.renamed` event the projection folds. The event log owns the
 // title; turns, runs and events are untouched. A later first prompt never overwrites a renamed title.
-import { randomUUID } from "node:crypto";
+import { recordFact } from "../workbench/record.ts";
 import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
-import { AGENT_CONFIG } from "../agents/agentConfig.ts";
 
 export interface SessionRenameInput {
   readonly sessionId: string;
@@ -35,11 +34,7 @@ export function sessionRenameComponent(options: {
         const rows = (await options.getService().readProjection(options.systemCaller, { name: "sessions" })).rows;
         const known = new Set(rows.map((r) => r.key.slice(r.key.indexOf("/") + 1)));
         if (!known.has(input.sessionId)) throw new Error(`session.rename: unknown session ${input.sessionId}`);
-        await options.getService().startRun(options.systemCaller, {
-          agent: AGENT_CONFIG,
-          input: { kind: "session.renamed", sessionId: input.sessionId, title },
-          idempotencyKey: randomUUID(),
-        });
+        await recordFact(options.getService(), options.systemCaller, { kind: "session.renamed", sessionId: input.sessionId, title });
         return { ok: true, sessionId: input.sessionId, title };
       });
     },

@@ -53,6 +53,17 @@ test("J-ASSURANCE-GOVERN: an outside agent that asks first hears no from a rule,
   });
 }, 60_000);
 
+test("J-ASSURANCE-GOVERN: a step that a person says no to is not shown as done", async () => {
+  await outside(async ({ app, client, sessionId, turn }) => {
+    const runId = await turn("ask, then edit hello.txt"), question = await openApproval(app, runId);
+    await app.runtime.service.resolveContinuation(LOCAL_OPERATOR, { continuationId: question.id, action: "resume", input: { approved: false }, idempotencyKey: randomUUID() });
+    await waitRun(app, runId);
+    const { things } = (await go(client, "trajectory.read", { id: `session:${sessionId}` })).trajectory as { things: Any[] };
+    const steps = things.filter((x) => x.kind === "tool");
+    expect(steps).toHaveLength(1); expect(steps[0].facts).toContainEqual(["Not done", "Refused"]);
+  });
+}, 60_000);
+
 test("J-ASSURANCE-GOVERN: an outside agent that goes ahead against a rule is stopped, and that is not shown as allowed", async () => {
   await outside(async ({ app, client, sessionId, turn }) => {
     // Without rules nothing changes, and the chain says that nothing judged the step.
