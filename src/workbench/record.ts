@@ -42,11 +42,17 @@ export const shownLater = (error: unknown): void => { if (!(error instanceof Not
  *  Recordings have a lane of their own in the runtime (`records` in agentConfig.ts): they never wait for an agent at work, and a
  *  run may record too. */
 export async function recordFact(service: RuntimeService, caller: Caller, input: Recordable, about: {
-  /** The same key is the same record, however often it is sent. */
+  /** The same key is the same record, however often it is sent, also after a restart. */
   readonly key?: string; readonly correlationId?: string; readonly scopeId?: string; readonly traceparent?: string;
 } = {}): Promise<string> {
   const { key, ...rest } = about;
-  return recordRun(service, caller, { agent: AGENT_CONFIG, input, idempotencyKey: key ?? randomUUID(), ...rest }, input.kind);
+  const under = (idempotencyKey: string) => recordRun(service, caller, { agent: AGENT_CONFIG, input, idempotencyKey, ...rest }, input.kind);
+  if (key === undefined) return under(randomUUID());
+  // A key also brings back a try that came to nothing, and would do so for ever. Those are passed over, and one more is made.
+  for (let again = 0, end = Date.now() + PATIENCE; ; again++) {
+    try { return await under(again === 0 ? key : `${key}:again${again}`); }
+    catch (error) { if (!(error instanceof NotSaved) || again >= 16 || Date.now() >= end) throw error; }
+  }
 }
 
 /** The same for either of the two agents that record. */

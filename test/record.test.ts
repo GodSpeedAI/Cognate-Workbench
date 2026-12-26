@@ -69,16 +69,16 @@ test("only what writes things down may run outside the limit", async () => {
 });
 
 test("what is said about a recording is never more than is certain", async () => {
-  type Way = { status: string; wrote?: boolean; unread?: boolean; stuck?: boolean; quicker?: boolean; view?: { position: number; status: string }; lost?: number; refused?: boolean };
+  type Way = { status: string; wrote?: boolean; unread?: boolean; stuck?: boolean; quicker?: boolean; view?: { position: number; status: string }; lost?: number; refused?: boolean; dead?: number; key?: string };
   const say = async (way: Way) => {
     const asked: unknown[] = []; let status = way.status;
     const service = {
-      startRun: async (_caller: unknown, request: { idempotencyKey: string }) => { asked.push(request.idempotencyKey); if (asked.length <= (way.lost ?? 0)) throw way.refused ? new ServiceError("invalid_argument", "no") : new Error("the answer got lost"); return { runId: "r" }; }, getRun: async () => ({ status }),
+      startRun: async (_caller: unknown, request: { idempotencyKey: string }) => { asked.push(request.idempotencyKey); if (asked.length <= (way.lost ?? 0)) throw way.refused ? new ServiceError("invalid_argument", "no") : new Error("the answer got lost"); return { runId: "r" }; }, getRun: async () => ({ status: asked.length <= (way.dead ?? 0) ? "failed" : status }),
       cancelRun: async () => { if (way.stuck) throw new Error("the store is busy"); status = way.quicker ? "completed" : "cancelled"; },
-      events: async function* () { if (way.unread) throw new Error("no answer"); yield { position: 1, eventType: "run.started" }; if (way.wrote) yield { position: 2, eventType: "workspace.selected" }; },
+      events: async function* () { if (way.unread) throw new Error("no answer"); yield { position: 1, eventType: "run.started" }; if (way.wrote && asked.length > (way.dead ?? 0)) yield { position: 2, eventType: "workspace.selected" }; },
       readProjection: async () => ({ rows: [], checkpoint: way.view ?? { position: 2, status: "active" } }),
     };
-    const error = await recordFact(service as never, SYSTEM_CALLER, { kind: "workspace.selected", workspaceId: "w" }).then(() => undefined, (e: Error) => e);
+    const error = await recordFact(service as never, SYSTEM_CALLER, { kind: "workspace.selected", workspaceId: "w" }, way.key ? { key: way.key } : {}).then(() => undefined, (e: Error) => e);
     return [error?.constructor, asked.length, new Set(asked).size] as const;
   };
   expect(await say({ status: "completed", wrote: true })).toEqual([undefined, 1, 1]);
@@ -95,6 +95,9 @@ test("what is said about a recording is never more than is certain", async () =>
   expect(await say({ status: "running" })).toEqual([NotSaved, 1, 1]);
   expect(await say({ status: "running", wrote: true })).toEqual([SavedInDoubt, 1, 1]);
   expect(await say({ status: "running", wrote: true, quicker: true })).toEqual([undefined, 1, 1]);
+  // Under a key of its own, a try that came to nothing is passed over. One that may have written something is not.
+  expect(await say({ status: "completed", wrote: true, dead: 2, key: "k" })).toEqual([undefined, 3, 3]);
+  expect(await say({ status: "failed", wrote: true, key: "k" })).toEqual([SavedInDoubt, 1, 1]);
   // The answer to the request got lost. The same request is sent once more, and never a second one.
   expect(await say({ status: "completed", wrote: true, lost: 1 })).toEqual([undefined, 2, 1]);
   expect(await say({ status: "completed", wrote: true, lost: 2 })).toEqual([SavedInDoubt, 2, 1]);

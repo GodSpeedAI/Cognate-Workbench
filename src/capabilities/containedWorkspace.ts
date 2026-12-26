@@ -223,7 +223,7 @@ export function containedWorkspaceComponent(options: ContainedWorkspaceOptions):
           choiceId = await recordFact(service, options.systemCaller, {
             kind: "workspace.selected", workspaceId,
           }, { correlationId });
-        } else if ((moved && durableWorldAlreadyRecorded) || (await service.readProjection(options.systemCaller, { name: "workspaces" })).rows.some(entry => entry.key === `deleted/${workspaceId}`)) {
+        } else if (durableWorldAlreadyRecorded || (await service.readProjection(options.systemCaller, { name: "workspaces" })).rows.some(entry => entry.key === `deleted/${workspaceId}`)) {
           // Its world is still recorded. The receipt of the first addition would only be answered again, adding nothing.
           choiceId = await recordFact(service, options.systemCaller, {
             kind: "workspace.added", workspaceId, root, title, executionWorldId: worldId,
@@ -233,7 +233,7 @@ export function containedWorkspaceComponent(options: ContainedWorkspaceOptions):
             kind: "workspace.contained.added", workspaceId, root, title,
             executionWorldId: worldId, worldLabel: `Contained: ${basename(root)}`,
             worldMetadata: metadata, connection,
-          }, { correlationId });
+          }, { correlationId, key: `contained:${worldId}` });
         }
         // What began while the folder was moving may still have been given the old place.
         if (moves) for (const runId of await liveRunsIn(service, options.systemCaller, workspaceId)) {
