@@ -1,0 +1,193 @@
+// Institutions: who holds each role, the order of the work, and the cases going through it. Everything shown is what the
+// service answered, and every button is a person's own act. A case never moves by itself.
+import { useCallback, useEffect, useState } from "react";
+import { useCognate } from "@godspeedai/cognate-react";
+import type { ExpertState } from "../../experts/types.ts";
+import type { Binding, Substrate } from "../../institutions/types.ts";
+import { MenuSelect } from "../shell/MenuSelect.tsx";
+import { ArrangementView } from "./ArrangementView.tsx";
+
+interface Listed { readonly institutionId: string; readonly title: string; readonly status: string }
+interface Step { readonly interaction: string; readonly role: string; readonly participant: string; readonly substrate: Substrate; readonly status: string; readonly output: string; readonly verdict: string | null; readonly note: string; readonly assignmentId: string | null; readonly tokens: number | null; readonly answers: readonly string[] }
+interface Case { readonly caseId: string; readonly status: "running" | "waiting" | "stopped" | "done"; readonly reason: string; readonly text: string; readonly revision: number; readonly ready: boolean; readonly steps: readonly Step[] }
+interface View {
+  readonly institution: { readonly institutionId: string; readonly title: string; readonly status: "proposed" | "active" | "retired"; readonly revision: number; readonly digest: string };
+  readonly plan: {
+    readonly roles: readonly { readonly role: string; readonly substrate: Substrate; readonly participant: string; readonly why: string; readonly steps: readonly string[] }[];
+    readonly stages: readonly { readonly kind: "team" | "person" | "program"; readonly interactions: readonly string[]; readonly when: string | null; readonly teamId?: string }[];
+    readonly blockers: readonly string[];
+  };
+  readonly cases: readonly Case[];
+}
+
+const HOLDER: Readonly<Record<Substrate, string>> = { person: "A person", expert: "An Expert", program: "A program", unassigned: "Nobody yet" };
+const STATUS: Readonly<Record<string, string>> = { proposed: "Not active yet", active: "Active", retired: "Retired" };
+const CASE: Readonly<Record<Case["status"], string>> = { running: "Working", waiting: "Waiting for you", stopped: "Stopped", done: "Done" };
+const STEP: Readonly<Record<string, string>> = { pending: "Not yet", waiting: "Waiting for you", working: "Working", done: "Done", skipped: "Skipped", failed: "Did not pass" };
+const ANSWER: Readonly<Record<string, string>> = { done: "Done", refused: "Refuse", holds: "It holds", fails: "It does not hold", do: "Do this step", skip: "Skip it" };
+const PROGRAM_HELP = "facts.present takes the names of facts. facts.compare takes one comparison, such as amount <= 100.";
+
+export function InstitutionsView({ state, workspaceId, onObserve }: { readonly state: ExpertState | undefined; readonly workspaceId: string | undefined; readonly onObserve: (trajectoryId: string) => void }) {
+  const client = useCognate();
+  const [list, setList] = useState<readonly Listed[]>(), [chosen, setChosen] = useState<string>(), [view, setView] = useState<View>();
+  const [busy, setBusy] = useState(false), [problem, setProblem] = useState(""), [said, setSaid] = useState(""), [tick, setTick] = useState(0);
+  const [adding, setAdding] = useState(false), [title, setTitle] = useState(""), [manifest, setManifest] = useState("");
+  const invoke = useCallback(async <T,>(capability: string, input: object): Promise<T> => (await client.invoke(capability, input as never)) as unknown as T, [client]);
+  const fail = (e: unknown) => setProblem(e instanceof Error ? e.message : String(e));
+
+  useEffect(() => { let on = true; invoke<{ institutions: Listed[] }>("institution.list", {}).then((r) => on && setList(r.institutions), (e) => on && fail(e)); return () => { on = false; }; }, [invoke, tick]);
+  // Asked again when work moves (the Experts records change) and after each act here.
+  useEffect(() => {
+    if (!chosen) return;
+    let on = true;
+    invoke<View>("institution.read", { institutionId: chosen }).then((r) => on && setView(r), (e) => on && fail(e));
+    return () => { on = false; };
+  }, [invoke, chosen, tick, state?.revision]);
+
+  const act = async (capability: string, input: object, done: string) => {
+    setBusy(true); setProblem(""); setSaid("");
+    try { const result = await invoke<{ institutionId?: string }>(capability, input); setSaid(done); return result; }
+    catch (e) { fail(e); return undefined; }
+    finally { setBusy(false); setTick((n) => n + 1); }
+  };
+  const add = async () => {
+    let parsed: unknown;
+    try { parsed = JSON.parse(manifest); } catch { setProblem("That is not a readable institution.json file."); return; }
+    const made = await act("institution.propose", { title, manifest: parsed, bindings: [] }, "Added. Choose who holds each role.");
+    if (made?.institutionId) { setChosen(made.institutionId); setAdding(false); setTitle(""); setManifest(""); }
+  };
+  const shown = view && view.institution.institutionId === chosen ? view : undefined;
+
+  return (
+    <div className="experts-layout">
+      <aside className="experts-roster" aria-label="Institutions">
+        <div className="experts-roster-heading"><h2>Institutions</h2><button type="button" className="global-panel-btn" aria-expanded={adding} onClick={() => setAdding(!adding)}>Add</button></div>
+        {!list ? <p className="experts-empty">Loading institutions…</p> : list.length === 0 ? <p className="experts-empty">No institutions yet. Add one from a reviewed institution.json file.</p> : (
+          <ul className="experts-list">{list.map((i) => <li key={i.institutionId}><button type="button" className={i.institutionId === chosen ? "experts-row selected" : "experts-row"} aria-pressed={i.institutionId === chosen} onClick={() => { setChosen(i.institutionId); setProblem(""); setSaid(""); setAdding(false); }}><span>{i.title}</span><small>{STATUS[i.status]}</small></button></li>)}</ul>
+        )}
+      </aside>
+      <div className="experts-detail">
+        {problem && <p role="alert" className="experts-notice error">{problem}</p>}
+        {said && !problem && <p role="status" className="experts-notice">{said}</p>}
+        {adding ? (
+          <section className="experts-section inst-form" aria-label="Add an institution">
+            <h2>Add an institution</h2>
+            <p className="experts-muted">Paste a reviewed institution.json. Nothing is made until you activate it.</p>
+            <label>Name<input value={title} maxLength={100} onChange={(e) => setTitle(e.target.value)} /></label>
+            <label>institution.json<textarea rows={10} value={manifest} onChange={(e) => setManifest(e.target.value)} /></label>
+            <div className="experts-actions"><button type="button" className="global-panel-btn primary" disabled={busy || !title.trim() || !manifest.trim()} onClick={() => void add()}>{busy ? "Adding…" : "Add"}</button></div>
+          </section>
+        ) : !chosen ? <p className="experts-empty">Choose an institution to see who holds each role and how its work goes.</p>
+          : !shown ? <p className="experts-empty">Loading this institution…</p>
+          : <One view={shown} state={state} workspaceId={workspaceId} busy={busy} act={act} onObserve={onObserve} />}
+      </div>
+    </div>
+  );
+}
+
+type Act = (capability: string, input: object, done: string) => Promise<unknown>;
+
+function One({ view, state, workspaceId, busy, act, onObserve }: { readonly view: View; readonly state: ExpertState | undefined; readonly workspaceId: string | undefined; readonly busy: boolean; readonly act: Act; readonly onObserve: (trajectoryId: string) => void }) {
+  const { institution, plan, cases } = view, institutionId = institution.institutionId;
+  const [editing, setEditing] = useState<Binding>();
+  const [text, setText] = useState(""), [facts, setFacts] = useState(""), [doneWhen, setDoneWhen] = useState("");
+  const readFacts = () => Object.fromEntries(facts.split("\n").flatMap((line) => {
+    const at = line.indexOf("=");
+    if (at < 1) return [];
+    const value = line.slice(at + 1).trim();
+    return [[line.slice(0, at).trim(), value === "true" || value === "false" ? value === "true" : value !== "" && Number.isFinite(Number(value)) ? Number(value) : value]];
+  }));
+  const open = async () => {
+    const done = doneWhen.split("\n").map((l) => l.trim()).filter(Boolean);
+    if (await act("institution.open_case", { institutionId, facts: readFacts(), text, ...(done.length ? { doneWhen: done } : {}), ...(workspaceId ? { workspaceId } : {}) }, "Case opened.")) { setText(""); setFacts(""); setDoneWhen(""); }
+  };
+  return (
+    <>
+      <section className="experts-section">
+        <div className="experts-section-head">
+          <div><p className="experts-eyebrow">{STATUS[institution.status]} · version {institution.revision}</p><h2>{institution.title}</h2></div>
+          <div className="experts-actions">
+            {institution.status === "proposed" && <button type="button" className="global-panel-btn primary" disabled={busy || plan.blockers.length > 0} onClick={() => void act("institution.activate", { institutionId, expectedDigest: institution.digest }, "Activated.")}>Activate</button>}
+            {institution.status !== "retired" && <button type="button" className="global-panel-btn" disabled={busy} onClick={() => void act("institution.retire", { institutionId }, "Retired.")}>Retire</button>}
+          </div>
+        </div>
+        {plan.blockers.length > 0 && <div className="experts-blocker"><p>This cannot be activated yet:</p><ul>{plan.blockers.map((b) => <li key={b}>{b}</li>)}</ul></div>}
+      </section>
+
+      <section className="experts-section" aria-label="Who holds each role">
+        <h3>Who holds each role</h3>
+        <ul className="inst-rows">{plan.roles.map((r) => (
+          <li key={r.role}>
+            <div><b>{r.role}</b><span>{r.substrate === "unassigned" ? "Nobody holds this role yet" : `${HOLDER[r.substrate]}: ${r.participant}`}</span><small>{r.steps.join(", ")}</small></div>
+            {institution.status !== "retired" && <button type="button" className="global-panel-btn" aria-expanded={editing?.role === r.role} onClick={() => setEditing(editing?.role === r.role ? undefined : { role: r.role, substrate: r.substrate, participant: r.participant, instructions: "", reason: "" })}>Change</button>}
+            {editing?.role === r.role && (
+              <div className="inst-form">
+                <MenuSelect variant="field" placement="down" ariaLabel={`Who holds ${r.role}`} value={editing.substrate} onPick={(v) => setEditing({ ...editing, substrate: v as Substrate })} options={(Object.keys(HOLDER) as Substrate[]).map((v) => ({ value: v, label: HOLDER[v] }))} />
+                {editing.substrate !== "unassigned" && <>
+                  <label>{editing.substrate === "program" ? "Program name" : "Name"}<input maxLength={100} value={editing.participant} onChange={(e) => setEditing({ ...editing, participant: e.target.value })} /></label>
+                  <label>{editing.substrate === "program" ? "What it checks" : "Instructions (optional)"}<textarea rows={2} maxLength={2000} value={editing.instructions} onChange={(e) => setEditing({ ...editing, instructions: e.target.value })} /></label>
+                  {editing.substrate === "program" && <p className="experts-muted">{PROGRAM_HELP}</p>}
+                </>}
+                <div className="experts-actions"><button type="button" className="global-panel-btn primary" disabled={busy} onClick={() => void act("institution.rebind", { institutionId, role: r.role, binding: editing, expectedRevision: institution.revision }, "Changed. Cases already open keep who they started with.").then((ok) => { if (ok) setEditing(undefined); })}>Save</button></div>
+              </div>
+            )}
+          </li>
+        ))}</ul>
+      </section>
+
+      <section className="experts-section" aria-label="Order of work">
+        <h3>Order of work</h3>
+        <ol className="inst-stages">{plan.stages.map((s, n) => {
+          const team = s.teamId ? state?.teams[s.teamId] : undefined;
+          return (
+            <li key={s.interactions.join()}>
+              <b>{`Stage ${n + 1}: ${s.interactions.join(", ")}`}</b>
+              <small>{s.kind === "team" ? "Experts" : s.kind === "person" ? "A person" : "A program"}{s.when ? `, only when ${s.when}` : ""}</small>
+              {team && state && <ArrangementView fixed team={team} state={state} busy={busy} onObserve={onObserve} onCheck={() => {}} onSave={() => Promise.resolve()} onOpenExpert={() => {}} />}
+            </li>
+          );
+        })}</ol>
+      </section>
+
+      <section className="experts-section" aria-label="Cases">
+        <h3>Cases</h3>
+        {institution.status === "active" && (
+          <div className="inst-form">
+            <label>What is this case about?<textarea rows={2} maxLength={4000} value={text} onChange={(e) => setText(e.target.value)} /></label>
+            <label>Facts, one per line as name = value<textarea rows={2} value={facts} onChange={(e) => setFacts(e.target.value)} /></label>
+            <label>Done when (optional, one per line)<textarea rows={2} value={doneWhen} onChange={(e) => setDoneWhen(e.target.value)} /></label>
+            <div className="experts-actions"><button type="button" className="global-panel-btn primary" disabled={busy || !text.trim()} onClick={() => void open()}>Open a case</button></div>
+          </div>
+        )}
+        {cases.length === 0 && <p className="experts-empty">{institution.status === "active" ? "No cases yet." : "Cases can be opened once this is active."}</p>}
+        {[...cases].reverse().map((c) => <CaseView key={c.caseId} c={c} institutionId={institutionId} busy={busy} act={act} onObserve={onObserve} live={institution.status === "active"} />)}
+      </section>
+    </>
+  );
+}
+
+function CaseView({ c, institutionId, busy, act, onObserve, live }: { readonly c: Case; readonly institutionId: string; readonly busy: boolean; readonly act: Act; readonly onObserve: (trajectoryId: string) => void; readonly live: boolean }) {
+  const [note, setNote] = useState("");
+  const at = { institutionId, caseId: c.caseId };
+  return (
+    <article className="inst-case">
+      <header><b>{c.text.slice(0, 120)}</b><small>{CASE[c.status]} · version {c.revision}</small></header>
+      {c.reason && <p role="status">{c.reason}</p>}
+      {live && c.status === "stopped" && <button type="button" className="global-panel-btn" disabled={busy} onClick={() => void act("institution.advance", at, "Trying again.")}>Try again</button>}
+      {live && c.status === "running" && <p>{c.ready ? "The Team has finished." : "The Team is working."} <button type="button" className="global-panel-btn" disabled={busy} onClick={() => void act("institution.advance", at, "Up to date.")}>{c.ready ? "Continue" : "Check for results"}</button></p>}
+      <ul className="inst-rows">{c.steps.map((s) => (
+        <li key={s.interaction}>
+          <div><b>{s.interaction}</b><span>{s.substrate === "unassigned" ? "Nobody holds this role yet" : s.participant}</span><small>{STEP[s.status]}{s.verdict ? (s.verdict === "holds" ? ", it holds" : ", it does not hold") : ""}{s.tokens ? `, ${s.tokens} tokens` : ""}</small></div>
+          {(s.output || s.note) && <p>{s.output || s.note}</p>}
+          {s.assignmentId && <button type="button" className="global-panel-btn" onClick={() => onObserve(`assignment:${s.assignmentId}`)}>See how it was done</button>}
+          {live && s.answers.length > 0 && c.status !== "stopped" && (
+            <div className="inst-form">
+              <label>Note<input maxLength={4000} value={note} onChange={(e) => setNote(e.target.value)} /></label>
+              <div className="experts-actions">{s.answers.map((a) => <button key={a} type="button" className="global-panel-btn" disabled={busy} onClick={() => void act("institution.decide", { ...at, interaction: s.interaction, decision: a, note }, "Recorded.").then((ok) => { if (ok) setNote(""); })}>{ANSWER[a]}</button>)}</div>
+            </div>
+          )}
+        </li>
+      ))}</ul>
+    </article>
+  );
+}

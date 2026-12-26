@@ -72,3 +72,13 @@ semantic anchors are the IDM in `.sea/interaction/interaction-model.sea`, loaded
 - Run (from repo root): `bun test test` — targeted suites include `test/expert-admission.test.ts`, `test/expert-economics.test.ts`, `test/expert-governance.test.ts`, `test/J-CONTEXT-BUDGET-billing.test.ts`, `test/J-MEMORY-migration.test.ts`, `test/J-MEMORY-pagination.test.ts`, `test/J-EXPERT-inbox.test.ts`, `test/E2E-experts.test.ts` (each verified to import from this directory).
 - Typecheck: `just typecheck`
 - Full gate: `just verify`
+
+## Institutions
+
+`src/institutions` turns a reviewed DomainForge `institution.json` and role bindings into these same Experts and Teams:
+one Expert per expert-bound participant (no tools), one coordinator, and one Team per stage whose arrangement is the graph
+drawn exactly, or the plan refuses. It keeps only the revision a case started with, where the case stands, and what a
+person or a program did (`institutions:*` shared-state threads). Stage work is given out with `team.converse`. A case moves
+only when a person calls `institution.advance`, opens it, or records a decision. `institution.*` is for a person only.
+Limits: a check must be drawable inside one stage (same condition, no person or program in between); retiring switches the
+Teams off and leaves the Experts.

@@ -1,0 +1,27 @@
+// Institution and case records, each in its own tenant-partitioned shared-state thread of the store the Experts use.
+// Only the system caller writes them (the app policy refuses anyone else).
+import { ServiceError, type Caller, type RuntimeService } from "@godspeedai/cognate-runtime-api";
+import { fingerprint, json } from "../experts/state.ts";
+
+export const INSTITUTIONS_THREAD_PREFIX = "institutions:";
+export const registryThread = `${INSTITUTIONS_THREAD_PREFIX}registry`;
+export const institutionThread = (id: string): string => `${INSTITUTIONS_THREAD_PREFIX}record:${id}`;
+export const caseThread = (id: string): string => `${INSTITUTIONS_THREAD_PREFIX}case:${id}`;
+/** Under the 1 MiB event envelope, with room for its metadata. */
+const MAX_RECORD_BYTES = 900 * 1024;
+
+export async function readRecord<T>(service: RuntimeService, caller: Caller, threadId: string): Promise<{ record: T | undefined; version: number }> {
+  const got = await service.readSharedState(caller, { threadId });
+  return { record: got.version === 0 ? undefined : (structuredClone(got.state) as unknown as T), version: got.version };
+}
+
+export async function writeRecord(service: RuntimeService, caller: Caller, threadId: string, record: unknown, expectedVersion: number): Promise<number> {
+  const snapshot = json(record);
+  if (Buffer.byteLength(JSON.stringify(snapshot)) > MAX_RECORD_BYTES) throw new Error("This record has grown too large to keep. Retire it and propose a new one");
+  try {
+    return (await service.updateSharedState(caller, { threadId, update: { snapshot }, expectedVersion, idempotencyKey: `${threadId}:${expectedVersion}:${fingerprint(snapshot)}` })).version;
+  } catch (error) {
+    if (error instanceof ServiceError && error.code === "failed_precondition") throw new ServiceError("failed_precondition", "This changed while you were working on it. Look at it again; nothing was saved.");
+    throw error;
+  }
+}

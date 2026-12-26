@@ -8,6 +8,7 @@ import type { ModelConfig } from "../../components/providerRegistry.ts";
 import { SharedSurface } from "../SharedSurface.tsx";
 import { type Assignment, type Conversation, type Expert, type ExpertMemory, type ExpertState, type ExpertTool, type Team } from "../../experts/types.ts";
 import { canonicalJson } from "../../canonicalJson.ts";
+import { InstitutionsView } from "./InstitutionsView.tsx";
 import { ExpertEditor } from "./ExpertEditor.tsx";
 import { TeamEditor, type TeamDraft } from "./TeamEditor.tsx";
 import { ArrangementView, ExpertRecord } from "./ArrangementView.tsx";
@@ -290,12 +291,14 @@ export function ExpertsTeamsPanel({ workspaceId, onObserve, onCheck, onOpenSetti
 
   const visibleTeam = team;
   const selectedConversation: Conversation | undefined = conversation;
+  const [showInstitutions, setShowInstitutions] = useState(false);
   return (
     <section className="experts-panel" aria-label="Experts and Teams">
       <header className="experts-panel-head">
         <div>
           <h1>Experts &amp; Teams</h1>
         </div>
+        <button type="button" className="global-panel-btn" aria-pressed={showInstitutions} onClick={()=>{setShowInstitutions(value=>!value);setEditor(undefined);}}>Institutions</button>
         <button type="button" className="global-panel-btn" aria-expanded={showSchedules} onClick={()=>setShowSchedules(value=>!value)}>Schedules</button>
       </header>
 
@@ -311,7 +314,9 @@ export function ExpertsTeamsPanel({ workspaceId, onObserve, onCheck, onOpenSetti
         setConversationId(occurrence.conversationId);setShowSchedules(false);
       }} />}
 
-      {editor === "expert" ? (
+      {showInstitutions ? (
+        <InstitutionsView state={state} workspaceId={workspaceId} onObserve={onObserve} />
+      ) : editor === "expert" ? (
         <ExpertEditor initial={editingExpertId ? state?.experts[editingExpertId] : undefined} copying={copying} defaultRoute={configuredRoute} routes={configuredRoutes} busy={busy} onCancel={() => { setEditor(undefined); setCopying(false); setEditingExpertId(undefined); }} onSave={(draft) => void createExpert(draft)} onOpenSettings={onOpenSettings} />
       ) : editor === "team" ? (
         <TeamEditor initial={editingTeamId ? { ...state?.teams[editingTeamId]!, ...(copying ? { name: `${state?.teams[editingTeamId]?.name ?? "Team"} copy` } : {}) } : undefined} busy={busy} onCancel={() => { setEditor(undefined); setCopying(false); setEditingTeamId(undefined); }} onSave={(draft) => void saveTeam(draft)} />
