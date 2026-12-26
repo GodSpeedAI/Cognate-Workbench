@@ -58,6 +58,7 @@ import { SCHEDULES_THREAD } from "./schedules/types.ts";
 import { createAgentExpert } from "./agents/agentExpert.ts";
 import { expertsComponent, ExpertsService } from "./experts/service.ts";
 import { institutionsComponent, InstitutionsService } from "./institutions/service.ts";
+import { StandingWork } from "./institutions/mandates.ts";
 import { INSTITUTIONS_THREAD_PREFIX } from "./institutions/store.ts";
 import { ExpertCompletionBridge } from "./experts/bridge.ts";
 import { reconcileBilling, runInvocationInspector } from "./experts/billing.ts";
@@ -1534,6 +1535,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   });
   let schedules: SchedulesService;
   let institutions: InstitutionsService | undefined;
+  const theInstitutions = (): InstitutionsService => { if (!institutions) { institutions = new InstitutionsService(experts); institutions.standing = new StandingWork(institutions); } return institutions; };
   let scheduleEvaluator: ScheduleEvaluator;
   // #222: current settlement-writer mode/epoch per workspace, seeded from the workspaces
   // projection at boot and tracked on every committed boundary event (plus the cutover
@@ -1808,7 +1810,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       runtimeExecutionComponent({ configuredCapacity: runCapacity, semanticRef: runtimeExecutionRef }),
       schedulesComponent({getSchedules:()=>schedules,getEvaluator:()=>scheduleEvaluator,semanticRefs:scheduleRefs}),
       expertsComponent({getExperts:()=>experts,semanticRefs:expertRefs}),
-      institutionsComponent({getInstitutions:()=>(institutions ??= new InstitutionsService(experts)),semanticRefs:institutionRefs}),
+      institutionsComponent({getInstitutions:()=>theInstitutions(),semanticRefs:institutionRefs}),
       governedRlmComponent({
         // Governance off and posture uncontained-local (Cognate defaults). The spawn port exists only when the host sets
         // ServerOptions.rlmContainedPort; the child run that uses it sits behind rlmGuard, which this component feeds.
@@ -2234,6 +2236,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   schedules=new SchedulesService(experts);
   if (unfinishedWithdrawal) await withdrawn(undefined, LOCAL_OPERATOR);
   scheduleEvaluator=new ScheduleEvaluator(schedules,experts);
+  scheduleEvaluator.also=(tenant)=>theInstitutions().standing.evaluate(tenant);
   await scheduleEvaluator.reconcile(LOCAL_OPERATOR.tenant);
   const expertBridge = new ExpertCompletionBridge(experts,LOCAL_OPERATOR.tenant);
   await expertBridge.start();

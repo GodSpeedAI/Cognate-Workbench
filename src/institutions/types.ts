@@ -2,7 +2,8 @@
 // work with the Experts, Teams, arrangements and Assignments that already exist. Nothing here is another registry of agents.
 import type { Arrangement } from "../experts/arrangement.ts";
 
-export const SUBSTRATES = ["person", "expert", "program", "unassigned"] as const;
+/** `institution`: the role is held by another team, here or in another cell. Its step is a case of that team. */
+export const SUBSTRATES = ["person", "expert", "program", "institution", "unassigned"] as const;
 export type Substrate = (typeof SUBSTRATES)[number];
 export type Facts = Record<string, string | number | boolean>;
 
@@ -24,7 +25,7 @@ export interface Manifest {
 
 /** What stands in the order of work: a stage carried by a Team, or one step a person or a program does. */
 export interface PlanItem {
-  readonly kind: "team" | "person" | "program";
+  readonly kind: "team" | "person" | "program" | "institution";
   readonly interactions: readonly string[];
   readonly when: string | null;
   /** For a stage: the arrangement, where an Expert's place is taken by the participant's key until the Experts exist. */
@@ -42,6 +43,7 @@ export interface Institution {
   status: "proposed" | "active" | "retired";
   revision: number; revisions: Revision[];
   expertIds: string[]; teamIds: string[];
+  /** The cases shown. Finished ones beyond the limit leave this list and keep their own record. */
   caseIds: string[];
 }
 
@@ -51,7 +53,11 @@ export interface CaseStep {
   output?: string; verdict?: "holds" | "fails" | null; tokens?: number | null; note?: string; by?: string;
   /** A person said to do a step whose condition could not be read. */
   forced?: boolean;
+  /** Who did the work inside another team, so that nobody settles here what they did there. */
+  workers?: readonly string[];
 }
+/** What opened a case when no person did. `chain` names every mandate and institution before it, so that none starts itself. */
+export interface Origin { readonly kind: "mandate" | "institution" | "cell"; readonly id: string; readonly step?: string; readonly chain: readonly string[] }
 export interface InstitutionCase {
   readonly schema: 1;
   readonly caseId: string; readonly institutionId: string;
@@ -62,5 +68,8 @@ export interface InstitutionCase {
   steps: Record<string, CaseStep>;
   /** The Team run that carries each stage, by its place in the plan. */
   /** What a stage was given out with. The message is kept until the hand-over is on record, so asking again asks the same. */
-  runs: Record<string, { try: number; message?: string; assignmentId?: string }>;
+  runs: Record<string, { try: number; message?: string; assignmentId?: string; childId?: string }>;
+  readonly origin?: Origin;
+  /** A stopped case nobody will take up again. */
+  closed?: boolean;
 }

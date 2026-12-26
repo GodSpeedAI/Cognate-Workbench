@@ -7,6 +7,11 @@ export const INSTITUTIONS_THREAD_PREFIX = "institutions:";
 export const registryThread = `${INSTITUTIONS_THREAD_PREFIX}registry`;
 export const institutionThread = (id: string): string => `${INSTITUTIONS_THREAD_PREFIX}record:${id}`;
 export const caseThread = (id: string): string => `${INSTITUTIONS_THREAD_PREFIX}case:${id}`;
+export const mandateThread = (id: string): string => `${INSTITUTIONS_THREAD_PREFIX}mandate:${id}`;
+export const signalThread = (key: string): string => `${INSTITUTIONS_THREAD_PREFIX}signal:${key}`;
+/** What is open or due, so that looking for something to do never means reading every institution. */
+export const workThread = `${INSTITUTIONS_THREAD_PREFIX}work`;
+export const resourcesThread = `${INSTITUTIONS_THREAD_PREFIX}resources`;
 /** Under the 1 MiB event envelope, with room for its metadata. */
 const MAX_RECORD_BYTES = 900 * 1024;
 

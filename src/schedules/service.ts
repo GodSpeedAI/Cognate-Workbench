@@ -13,7 +13,7 @@ function object(value: unknown): Input {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Expected an object");
   return value as Input;
 }
-function recurrence(value: unknown): ScheduleRecurrence {
+export function recurrence(value: unknown): ScheduleRecurrence {
   const input = object(value);
   if (input.kind === "once") {
     if (typeof input.at !== "string" || !/(Z|[+-]\d\d:\d\d)$/.test(input.at) || !Number.isFinite(Date.parse(input.at))) throw new Error("One-time schedule requires an offset-bearing instant");

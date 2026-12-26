@@ -42,7 +42,8 @@ export function waitsOn(manifest: Manifest, items: readonly PlanItem[], n: numbe
   return items.flatMap((item, j) => (j !== n && item.interactions.some((id) => wanted.has(id)) ? [j] : []));
 }
 
-const waitsForAPerson = (b: Binding): boolean => b.substrate === "person" || b.substrate === "unassigned";
+/** Another team may have a person in it, so waiting for it is held to the same rule. */
+const waitsForAPerson = (b: Binding): boolean => b.substrate === "person" || b.substrate === "unassigned" || b.substrate === "institution";
 
 export function compilePlan(manifest: Manifest, bindings: readonly Binding[]): Plan {
   const blockers: string[] = [];
@@ -67,7 +68,8 @@ export function compilePlan(manifest: Manifest, bindings: readonly Binding[]): P
   while (left.length) {
     const manual = left.find((i) => ready(i) && holder(i).substrate !== "expert");
     if (manual) {
-      stages.push({ kind: holder(manual).substrate === "program" ? "program" : "person", interactions: [manual.id], when: manual.when });
+      const by = holder(manual).substrate;
+      stages.push({ kind: by === "program" || by === "institution" ? by : "person", interactions: [manual.id], when: manual.when });
       done.add(manual.id); left = left.filter((i) => i !== manual);
       continue;
     }

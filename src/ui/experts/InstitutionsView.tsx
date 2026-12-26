@@ -20,7 +20,7 @@ interface View {
   readonly cases: readonly Case[];
 }
 
-const HOLDER: Readonly<Record<Substrate, string>> = { person: "A person", expert: "An Expert", program: "A program", unassigned: "Nobody yet" };
+const HOLDER: Readonly<Record<Substrate, string>> = { person: "A person", expert: "An Expert", program: "A program", institution: "Another team", unassigned: "Nobody yet" };
 const STATUS: Readonly<Record<string, string>> = { proposed: "Not active yet", active: "Active", retired: "Retired" };
 const CASE: Readonly<Record<Case["status"], string>> = { running: "Working", waiting: "Waiting for you", stopped: "Stopped", done: "Done" };
 const STEP: Readonly<Record<string, string>> = { pending: "Not yet", waiting: "Waiting for you", working: "Working", done: "Done", skipped: "Skipped", failed: "Did not pass" };
