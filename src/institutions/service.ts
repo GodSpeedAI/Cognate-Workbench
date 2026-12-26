@@ -188,6 +188,7 @@ export class InstitutionsService {
     if (doneWhen.length > 12) throw new Error("Give at most 12 things that show the work is done");
     const rows = (await this.store.readProjection(this.experts.caller(ctx.tenant), { name: "workspaces" })).rows;
     const current = rows.find((r) => r.key === "current" || r.key === `${ctx.tenant}/current`)?.value;
+    if (input.workspaceId === undefined && !current) throw new Error("Choose a folder in Workbench first. Cases are worked in it");
     const workspaceId = text(input.workspaceId ?? current, "workspaceId", 200);
     const caseId = `case-${randomUUID()}`;
     const c: InstitutionCase = {

@@ -131,7 +131,8 @@ export function inexact(manifest: Manifest, bindings: readonly Binding[], items:
     }
     if (!i.reviews) continue;
     const work = step.get(i.reviews)!;
-    if (work.when !== i.when) found.push(`The check ${i.id} has another condition than ${work.id}, so one could happen without the other`);
+    // Work that always happens may be checked only sometimes: "if the risk is high, a manager approves".
+    if (work.when !== null && work.when !== i.when) found.push(`The check ${i.id} has another condition than ${work.id}, so one could happen without the other`);
     if (holder(i.id).substrate === "expert" && holder(work.id).substrate === "expert" && !checked.has(`${work.id}\n${i.id}`)) found.push(`The check ${i.id} would not directly follow ${work.id}`);
   }
   return found;

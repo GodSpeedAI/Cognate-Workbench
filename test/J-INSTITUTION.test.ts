@@ -5,7 +5,7 @@ import type { ModelResponse } from "@godspeedai/cognate-capabilities";
 import { progress } from "../src/experts/arrangement.ts";
 import { stepsGiven } from "../src/experts/service.ts";
 import { invoke, waitForState, withExpertApp, type ExpertTestApp, type FakeResponder } from "./expert-helpers.ts";
-import { holds, plant, plantBindings } from "./institution-fixtures.ts";
+import { holds, manifest, plant, plantBindings, step } from "./institution-fixtures.ts";
 
 type Any = Record<string, any>;
 const say = (content: string): ModelResponse => ({ message: { role: "assistant", content }, toolCalls: [], finishReason: "stop", model: "m" });
@@ -132,3 +132,23 @@ test("J-INSTITUTION: rebind keeps the institution; a running case keeps its revi
     }
   });
 }, 90_000);
+
+test("J-INSTITUTION: a check needed only at high risk is asked for then, and otherwise work goes on without it", async () => {
+  const w = world({ now: "holds" });
+  await withExpertApp(w.responder, async (app) => {
+    w.attach(app);
+    const steps = [step("decide-lot", "Engineer", { kind: "decision" }), step("approve-lot", "Manager", { kind: "review", reviews: "decide-lot", after: ["decide-lot"], when: "risk = high" }), step("move-lot", "Clerk", { after: ["approve-lot"] })];
+    const proposed = await go(app, "institution.propose", { title: "Lots", manifest: manifest(steps), bindings: [holds("Engineer", "person", "Eve"), holds("Manager", "person", "Mia"), holds("Clerk", "person", "Cas")] });
+    expect(proposed.plan.blockers).toEqual([]);
+    const { institutionId } = proposed;
+    await go(app, "institution.activate", { institutionId, expectedDigest: proposed.digest });
+    const reached = async (risk: string, n: number) => {
+      const { caseId } = await go(app, "institution.open_case", { institutionId, facts: { risk }, text: `Lot at ${risk} risk` });
+      await go(app, "institution.decide", { institutionId, caseId, interaction: "decide-lot", decision: "done" });
+      const now = byStep(await read(app, institutionId), n);
+      return [now["approve-lot"].status, now["move-lot"].status];
+    };
+    expect(await reached("low", 0)).toEqual(["skipped", "waiting"]);
+    expect(await reached("high", 1)).toEqual(["waiting", "pending"]);
+  });
+}, 60_000);

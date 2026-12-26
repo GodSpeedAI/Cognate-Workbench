@@ -94,13 +94,14 @@ describe("a plan is exact or refused", () => {
     return compilePlan(m, steps.map((s) => holds(s.performed_by, held[s.performed_by] ?? "expert", s.performed_by, "x")));
   };
 
-  test("a check has the condition of its work, whoever holds either", () => {
-    for (const substrate of ["person", "program"] as const) {
-      const plan = mixed([step("a", "A"), step("r", "R", { kind: "review", reviews: "a", when: "risk = high" })], { R: substrate });
-      expect(plan.blockers.join()).toContain("condition");
-    }
-    expect(mixed([step("a", "A", { when: "risk = high" }), step("r", "R", { kind: "review", reviews: "a" })], { A: "person", R: "person" }).blockers.join()).toContain("condition");
-    expect(mixed([step("a", "A", { when: "risk = high" }), step("r", "R", { kind: "review", reviews: "a", when: "risk = high" })], { R: "person" }).blockers).toEqual([]);
+  test("work that always happens may be checked only sometimes; work that happens sometimes is checked on its own condition", () => {
+    const check = (when: string | null, work: string | null, held: Record<string, Binding["substrate"]>) => mixed([step("a", "A", { when: work }), step("r", "R", { kind: "review", reviews: "a", when })], held).blockers.join();
+    for (const substrate of ["person", "program"] as const) expect(check("risk = high", null, { R: substrate })).toBe("");
+    // An Expert's check is drawn together with the work it follows, so there it keeps the work's condition.
+    expect(check("risk = high", null, {})).toContain("its condition differs");
+    expect(check(null, "risk = high", { A: "person", R: "person" })).toContain("another condition");
+    expect(check("risk = low", "risk = high", { A: "person", R: "person" })).toContain("another condition");
+    expect(check("risk = high", "risk = high", { R: "person" })).toBe("");
   });
 
   test("a stage never waits for a person one of its steps does not wait for", () => {
@@ -166,7 +167,8 @@ describe("a plan is exact or refused", () => {
           expect(held[at] === "expert" || held[at] === "program", `${why}: ${s.id} waits for the person step ${x}`).toBe(true);
           expect(condition === null || condition === s.when || steps.some((y) => need(s.id).has(y.id) && y.when === condition), `${why}: ${s.id} waits on the condition of ${x}`).toBe(true);
         }
-        if (s.reviews) expect(s.when, why).toBe(steps.find((x) => x.id === s.reviews)!.when);
+        const work = steps.find((x) => x.id === s.reviews);
+        if (work && work.when !== null) expect(s.when, why).toBe(work.when);
       }
     }
     expect(accepted).toBeGreaterThan(800);
