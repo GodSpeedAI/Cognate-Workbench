@@ -441,6 +441,19 @@ export function expertCapabilityBindings(domain: Domain): readonly CapabilityBin
   }));
 }
 
+/** A reviewed institution made to work with Experts and Teams. It adds no concept of its own: it arranges Teams. */
+export const INSTITUTION_CAPABILITY_ANCHORS: Readonly<Record<string, string>> = {
+  "institution.propose": "Team", "institution.activate": "Team", "institution.rebind": "TeamMembership", "institution.retire": "Team",
+  "institution.open_case": "Conversation", "institution.decide": "Assignment", "institution.advance": "Assignment",
+  "institution.read": "Team", "institution.list": "Team",
+};
+export function bindInstitutionCapabilities(domain: Domain): Readonly<Record<string, CapabilityContract["semanticRef"]>> {
+  const bindings = Object.entries(INSTITUTION_CAPABILITY_ANCHORS).map(([id, entity]) => ({ semanticId: domain.semanticId(entity), capability: { id, version: "1.0.0" } }));
+  const contracts = bindCapabilities(domain.projection, bindings);
+  if (contracts.length !== bindings.length) throw new Error(`domain: expected ${bindings.length} institution contracts, got ${contracts.length}`);
+  return Object.fromEntries(contracts.map((contract) => [contract.id, contract.semanticRef]));
+}
+
 /** Reading, correcting and reusing a trajectory (J-TRAJECTORY-OBSERVE, J-TRAJECTORY-REUSE, J-TRAJECTORY-EXPORT). */
 export const TRAJECTORY_CAPABILITY_ANCHORS: Readonly<Record<string, string>> = {
   "trajectory.list": "Trajectory", "trajectory.read": "Trajectory", "trajectory.step": "Trajectory", "trajectory.chains": "WorkChain",

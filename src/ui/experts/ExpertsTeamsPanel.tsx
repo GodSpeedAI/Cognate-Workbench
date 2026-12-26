@@ -8,6 +8,7 @@ import type { ModelConfig } from "../../components/providerRegistry.ts";
 import { SharedSurface } from "../SharedSurface.tsx";
 import { type Assignment, type Conversation, type Expert, type ExpertMemory, type ExpertState, type ExpertTool, type Team } from "../../experts/types.ts";
 import { canonicalJson } from "../../canonicalJson.ts";
+import { InstitutionsView } from "./InstitutionsView.tsx";
 import { ExpertEditor } from "./ExpertEditor.tsx";
 import { TeamEditor, type TeamDraft } from "./TeamEditor.tsx";
 import { ArrangementView, ExpertRecord } from "./ArrangementView.tsx";
@@ -71,6 +72,7 @@ export function ExpertsTeamsPanel({ workspaceId, onObserve, onCheck, onOpenSetti
   const [notice, setNotice] = useState<{ readonly kind: "status" | "error"; readonly text: string }>();
   const [busy, setBusy] = useState(false);
   const [showSchedules,setShowSchedules]=useState(false);
+  const [showInstitutions, setShowInstitutions] = useState(false);
 
   // A conversation asked for from outside the panel: a step handed over, opened by its link or from the list.
   const asked = openConversationId ? state?.conversations[openConversationId] : undefined;
@@ -80,6 +82,7 @@ export function ExpertsTeamsPanel({ workspaceId, onObserve, onCheck, onOpenSetti
     if (asked.teamId) { setSelectedTeamId(asked.teamId); setDetailMode("team"); }
     else if (asked.expertId) { setSelectedExpertId(asked.expertId); setDetailMode("expert"); }
     setConversationId(asked.id);
+    setShowInstitutions(false);
     onConversationOpened?.();
   }, [asked?.id]);
 
@@ -296,6 +299,7 @@ export function ExpertsTeamsPanel({ workspaceId, onObserve, onCheck, onOpenSetti
         <div>
           <h1>Experts &amp; Teams</h1>
         </div>
+        <button type="button" className="global-panel-btn" aria-pressed={showInstitutions} onClick={()=>{setShowInstitutions(value=>!value);setEditor(undefined);}}>Institutions</button>
         <button type="button" className="global-panel-btn" aria-expanded={showSchedules} onClick={()=>setShowSchedules(value=>!value)}>Schedules</button>
       </header>
 
@@ -308,10 +312,12 @@ export function ExpertsTeamsPanel({ workspaceId, onObserve, onCheck, onOpenSetti
         setConversationScope(target ? "team":"solo");
         if(target){setSelectedTeamId(target);setDetailMode("team");}
         else if(assignment){setSelectedExpertId(assignment.expertId);setDetailMode("expert");}
-        setConversationId(occurrence.conversationId);setShowSchedules(false);
+        setConversationId(occurrence.conversationId);setShowSchedules(false);setShowInstitutions(false);
       }} />}
 
-      {editor === "expert" ? (
+      {showInstitutions ? (
+        <InstitutionsView state={state} workspaceId={workspaceId} onObserve={onObserve} onOpenExpert={expertId => { setSelectedExpertId(expertId); setDetailMode("expert"); setConversationId(undefined); setConversationScope(undefined); setShowInstitutions(false); }} />
+      ) : editor === "expert" ? (
         <ExpertEditor initial={editingExpertId ? state?.experts[editingExpertId] : undefined} copying={copying} defaultRoute={configuredRoute} routes={configuredRoutes} busy={busy} onCancel={() => { setEditor(undefined); setCopying(false); setEditingExpertId(undefined); }} onSave={(draft) => void createExpert(draft)} onOpenSettings={onOpenSettings} />
       ) : editor === "team" ? (
         <TeamEditor initial={editingTeamId ? { ...state?.teams[editingTeamId]!, ...(copying ? { name: `${state?.teams[editingTeamId]?.name ?? "Team"} copy` } : {}) } : undefined} busy={busy} onCancel={() => { setEditor(undefined); setCopying(false); setEditingTeamId(undefined); }} onSave={(draft) => void saveTeam(draft)} />

@@ -13,7 +13,9 @@ const CHANGES = new Set(["edit", "bash", "run_code"]);
 
 /** Cannot be the name of a part, so a specialist called Lead is never taken for the lead. */
 const LEAD = "@lead";
-export function ArrangementView({ team, state, busy, onSave, onObserve, onCheck, onOpenExpert }: {
+export function ArrangementView({ team, state, busy, onSave, onObserve, onCheck, onOpenExpert, fixed }: {
+  /** Shown only: whoever owns this Team sets how it works. */
+  readonly fixed?: boolean;
   readonly team: Team; readonly state: ExpertState; readonly busy: boolean;
   readonly onSave: (arrangement: Arrangement | null) => Promise<unknown>;
   readonly onObserve: (trajectoryId: string) => void;
@@ -65,8 +67,8 @@ export function ArrangementView({ team, state, busy, onSave, onObserve, onCheck,
         <h3>How this Team works</h3>
         {objectives.length > 0 && !editing && <MenuSelect variant="field" placement="down" ariaLabel="Show" value={live ? live.id : "design"} onPick={(v) => { setWatch(v); setPicked(undefined); }} options={[{ value: "design", label: "As set up" }, ...objectives.map((a) => ({ value: a.id, label: `${a.purpose.replace(/\s+/g, " ").slice(0, 60)} (${STATUS[a.status].toLowerCase()})`, group: "At work" }))]} />}
         {live && !editing && <button type="button" className="global-panel-btn" onClick={() => onObserve(`assignment:${live.id}`)}>See its trajectory</button>}
-        {!editing && specialists.length > 0 && <button type="button" className="global-panel-btn" onClick={() => onCheck(live ? `work:${live.id}` : `team:${team.id}`)}>{live ? "Check this work" : "Check it"}</button>}
-        {!editing && !live && <button type="button" className="global-panel-btn" disabled={busy || specialists.length === 0} onClick={() => { setDraft(saved); setPicked(undefined); }}>{saved ? "Change" : "Arrange"}</button>}
+        {!fixed && !editing && specialists.length > 0 && <button type="button" className="global-panel-btn" onClick={() => onCheck(live ? `work:${live.id}` : `team:${team.id}`)}>{live ? "Check this work" : "Check it"}</button>}
+        {!fixed && !editing && !live && <button type="button" className="global-panel-btn" disabled={busy || specialists.length === 0} onClick={() => { setDraft(saved); setPicked(undefined); }}>{saved ? "Change" : "Arrange"}</button>}
         {editing && <><button type="button" className="global-panel-btn" onClick={() => { setDraft(undefined); setPicked(undefined); }}>Discard</button><button type="button" className="global-panel-btn primary" disabled={busy || !!wrong || draft === saved} onClick={() => void onSave(draft).then(() => { setDraft((now) => (now === draft ? undefined : now)); setPicked(undefined); }, () => {})}>{busy ? "Saving…" : "Save"}</button></>}
       </header>
       {editing && (

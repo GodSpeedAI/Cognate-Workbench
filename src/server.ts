@@ -33,7 +33,7 @@ import { createConnectRouter } from "@connectrpc/connect";
 import { createFetchHandler } from "@connectrpc/connect/protocol";
 import { cobaltCss, compositionCss, explorerCss, trajectoryCss, stylesheetPaths } from "@godspeedai/cognate-ui-astryx/styles";
 
-import { bindAssuranceCapabilities, bindRuntimeExecution, bindScheduleCapabilities, SCHEDULE_CAPABILITY_ANCHORS, bindCognitiveCapabilities, bindExpertCapabilities, EXPERT_CAPABILITY_ANCHORS, bindRlmCapabilities, RLM_CAPABILITY_ANCHORS, bindAmbiguousCapabilities, AMBIGUOUS_CAPABILITY_ANCHORS, bindGovernanceCapabilities, GOVERNANCE_CAPABILITY_ANCHORS, bindSettlementCapabilities, SETTLEMENT_CAPABILITY_ANCHORS, bindExecutionWorlds, bindWorkbench, bindTranche5, bindTranche7, bindTranche9, bindTranche10, bindSessionPin, bindTranche11, bindUsage2, bindUsage3, bindT8Identity, bindRedJourneys, bindCheckoutCapabilities, bindHarnessCapabilities, bindSurfaceCapabilities, SURFACES_CAPABILITY_ANCHORS, bindProviderCapabilities, bindConformanceGaps, loadDomain, bindCapabilityRuntime, bindCaseAssignment, bindWorkspaceGitCapabilities, bindTrajectoryCapabilities } from "../domain/index.ts";
+import { bindAssuranceCapabilities, bindRuntimeExecution, bindScheduleCapabilities, SCHEDULE_CAPABILITY_ANCHORS, bindCognitiveCapabilities, bindExpertCapabilities, EXPERT_CAPABILITY_ANCHORS, bindRlmCapabilities, RLM_CAPABILITY_ANCHORS, bindAmbiguousCapabilities, AMBIGUOUS_CAPABILITY_ANCHORS, bindGovernanceCapabilities, GOVERNANCE_CAPABILITY_ANCHORS, bindSettlementCapabilities, SETTLEMENT_CAPABILITY_ANCHORS, bindExecutionWorlds, bindWorkbench, bindTranche5, bindTranche7, bindTranche9, bindTranche10, bindSessionPin, bindTranche11, bindUsage2, bindUsage3, bindT8Identity, bindRedJourneys, bindCheckoutCapabilities, bindHarnessCapabilities, bindSurfaceCapabilities, SURFACES_CAPABILITY_ANCHORS, bindProviderCapabilities, bindConformanceGaps, loadDomain, bindCapabilityRuntime, bindCaseAssignment, bindWorkspaceGitCapabilities, bindTrajectoryCapabilities, bindInstitutionCapabilities, INSTITUTION_CAPABILITY_ANCHORS } from "../domain/index.ts";
 import { trajectoryComponent, TRAJECTORY_CAPABILITY_IDS } from "./capabilities/trajectory.ts";
 import { gauntletSource } from "./trajectory/gauntletSource.ts";
 import { assuranceComponent, assuranceScratch, ASSURANCE_CAPABILITY_IDS, ASSURANCE_OPERATOR_IDS } from "./capabilities/assurance.ts";
@@ -57,6 +57,8 @@ import { ScheduleEvaluator } from "./schedules/evaluator.ts";
 import { SCHEDULES_THREAD } from "./schedules/types.ts";
 import { createAgentExpert } from "./agents/agentExpert.ts";
 import { expertsComponent, ExpertsService } from "./experts/service.ts";
+import { institutionsComponent, InstitutionsService } from "./institutions/service.ts";
+import { INSTITUTIONS_THREAD_PREFIX } from "./institutions/store.ts";
 import { ExpertCompletionBridge } from "./experts/bridge.ts";
 import { reconcileBilling, runInvocationInspector } from "./experts/billing.ts";
 import { EXPERT_AGENT, EXPERTS_THREAD } from "./experts/types.ts";
@@ -494,6 +496,7 @@ const GRANTED_CAPABILITIES = [
   RUNTIME_EXECUTION_INSPECT,
   ...Object.keys(SCHEDULE_CAPABILITY_ANCHORS),
   ...Object.keys(EXPERT_CAPABILITY_ANCHORS),
+  ...Object.keys(INSTITUTION_CAPABILITY_ANCHORS),
   // J-RLM-CHILD-RUN: granted to the operator, system and agent principals. `rlm.providers` is operator-only
   // in the policy (it exposes the registry); invoke/inspect/cancel are not, because the governed handlers
   // enforce standing themselves and must refuse with a typed `rlm-*` code (a top-level or out-of-scope
@@ -659,6 +662,8 @@ export function buildPolicy(): Policy {
     ...SETTING_FIELDS.map((f) => f.capability), "settings.changeShortcuts",
   ]);
   const OPERATOR_ONLY_POLICY_IDS: ReadonlySet<string> = new Set([
+    // An agent neither shapes an institution nor decides for a person in it.
+    ...Object.keys(INSTITUTION_CAPABILITY_ANCHORS),
     "harness.patch.show", "harness.recovery.list", "harness.recovery.remove", "harness.recovery.settle",
     "governance.approval.resolve", "governance.approvals.list",
     "session.compact",
@@ -1216,7 +1221,7 @@ export function buildActionPolicy(): ActionPolicy {
         };
       }
       if (request.action === "run.start" && request.resource === EXPERT_AGENT && !expertBridgeCaller) return {allow:false,reason:"Expert runs start only from authorized durable Assignments"};
-      if (request.action === "thread.state.update" && (request.resource === EXPERTS_THREAD || request.resource.startsWith("experts:partition:") || request.resource === SCHEDULES_THREAD) && (request.caller.actor.kind !== "system" || request.caller.actor.id !== SYSTEM_CALLER.actor.id)) return {allow:false,reason:"Experts and schedule state mutations require validated capabilities"};
+      if (request.action === "thread.state.update" && (request.resource === EXPERTS_THREAD || request.resource.startsWith("experts:partition:") || request.resource === SCHEDULES_THREAD || request.resource.startsWith(INSTITUTIONS_THREAD_PREFIX)) && (request.caller.actor.kind !== "system" || request.caller.actor.id !== SYSTEM_CALLER.actor.id)) return {allow:false,reason:"Experts and schedule state mutations require validated capabilities"};
       // T8: the identity/session ledger and the aggregate containment ledger are system-owned
       // truth. A session (or any non-system caller) writing them directly could forge an operator
       // session, revive a revoked one, or free containment slots by hand — refused here; the
@@ -1444,6 +1449,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   const governanceRefs = bindGovernanceCapabilities(domain);
   const settlementRefs = bindSettlementCapabilities(domain);
   const scheduleRefs = bindScheduleCapabilities(domain);
+  const institutionRefs = bindInstitutionCapabilities(domain);
   const runtimeExecutionRef = bindRuntimeExecution(domain);
   // T8: identity-administration capabilities (session issue/revoke/inspect) and the aggregate
   // containment quota setting. The containment semanticRef sits at SETTING_FIELDS index 11
@@ -1527,6 +1533,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     },
   });
   let schedules: SchedulesService;
+  let institutions: InstitutionsService | undefined;
   let scheduleEvaluator: ScheduleEvaluator;
   // #222: current settlement-writer mode/epoch per workspace, seeded from the workspaces
   // projection at boot and tracked on every committed boundary event (plus the cutover
@@ -1801,6 +1808,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       runtimeExecutionComponent({ configuredCapacity: runCapacity, semanticRef: runtimeExecutionRef }),
       schedulesComponent({getSchedules:()=>schedules,getEvaluator:()=>scheduleEvaluator,semanticRefs:scheduleRefs}),
       expertsComponent({getExperts:()=>experts,semanticRefs:expertRefs}),
+      institutionsComponent({getInstitutions:()=>(institutions ??= new InstitutionsService(experts)),semanticRefs:institutionRefs}),
       governedRlmComponent({
         // Governance off and posture uncontained-local (Cognate defaults). The spawn port exists only when the host sets
         // ServerOptions.rlmContainedPort; the child run that uses it sits behind rlmGuard, which this component feeds.
