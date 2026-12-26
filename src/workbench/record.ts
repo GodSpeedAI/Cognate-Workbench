@@ -9,6 +9,8 @@ export const VIEWS: readonly (readonly [string, readonly string[]])[] = [
   ["workbench.", ["workbench"]], ["authority.", ["workbench"]], ["capability.", ["workbench"]],
   ["workbench.checkout.", ["task-checkout-bindings"]],
   ...["workbench.evidence.", "workbench.settlement.", "workbench.review.", "workbench.proof.", "workbench.worker.", "workbench.task.", "session.task."].map((start) => [start, ["task-outcomes"]] as const),
+  // The conversation shows these where the work was asked for.
+  ...["workbench.evidence.", "workbench.settlement.", "workbench.review."].map((start) => [start, ["conversation"]] as const),
   ["session.", ["sessions"]], ["session.task.", ["session-task-bindings"]], ["session.harness.", ["session-harness-bindings"]], ["session.assignment.", ["session-assignment-bindings"]],
   ["workspace.", ["workspaces"]], ["execution.world.", ["execution-worlds"]],
   ["model.configured", ["provider-routes", "model-config"]], ["provider.deleted", ["provider-routes", "model-config"]],
@@ -27,24 +29,31 @@ export type Recordable = { readonly kind: AgentConfigInput["kind"]; readonly [fi
 
 /** It is on record. Only what reads it is behind. */
 export class NotShownYet extends Error {}
+/** Nothing of it is on record, and nothing will be. It is safe to try again. */
+export class NotSaved extends Error {}
+/** Part of it is on record, or it cannot be known yet. Trying again could do it twice, so a person looks first. */
+export class SavedInDoubt extends Error {}
 
 /** The one way in which Workbench writes something down. When it returns, the fact is on record and can be read back, so no page
- *  and no rule that comes next goes by what was there before. When it throws, the message says which of the two is missing.
+ *  and no rule that comes next goes by what was there before. When it throws, it says what is certain: `NotSaved`,
+ *  `NotShownYet`, or `SavedInDoubt` when neither is.
  *  Recordings have a lane of their own in the runtime (`records` in agentConfig.ts): they never wait for an agent at work, and a
  *  run may record too. */
 export async function recordFact(service: RuntimeService, caller: Caller, input: Recordable, about: {
   /** The same key is the same record, however often it is sent. */
   readonly key?: string; readonly correlationId?: string; readonly scopeId?: string; readonly traceparent?: string;
+  /** What has to follow once it is on record, also when it does not show yet. */
+  readonly saved?: () => unknown;
 } = {}): Promise<string> {
-  const { key, ...rest } = about;
+  const { key, saved, ...rest } = about;
   // What comes from pure code can carry `undefined`, which the log does not take.
   const { runId } = await service.startRun(caller, { agent: AGENT_CONFIG, input: JSON.parse(JSON.stringify(input)) as Json, idempotencyKey: key ?? randomUUID(), ...rest });
-  await onRecord(service, caller, runId, input.kind);
+  await onRecord(service, caller, runId, input.kind, saved);
   return runId;
 }
 
 /** Waits until what a recording run writes is on record and shown. */
-export async function onRecord(service: RuntimeService, caller: Caller, runId: string, what: string): Promise<void> {
+export async function onRecord(service: RuntimeService, caller: Caller, runId: string, what: string, saved?: () => unknown): Promise<void> {
   const statusOf = async () => (await service.getRun(caller, { runId }).catch(() => undefined))?.status;
   let status = await statusOf();
   for (const end = Date.now() + PATIENCE; !ENDED.has(status ?? "") && Date.now() < end; status = await statusOf()) await pause(10);
@@ -53,8 +62,15 @@ export async function onRecord(service: RuntimeService, caller: Caller, runId: s
     await service.cancelRun(caller, { runId, reason: "recording took too long", idempotencyKey: randomUUID() }).catch(() => {});
     status = await statusOf();
   }
-  if (status !== "completed") throw new Error(status === "cancelled" ? `This was not saved, because something at work still holds it (${what}). Try again when that is done.` : `This was not saved (${what}: ${status ?? "no answer"}).`);
+  if (status !== "completed") {
+    // Calling it off can fail, and a run can stop halfway. Only a run that ended without writing anything was not saved.
+    const wrote = async () => { for await (const e of service.events(caller, { runId })) if (VIEWS.some(([start]) => e.eventType.startsWith(start))) return true; return false; };
+    if (!ENDED.has(status ?? "")) throw new SavedInDoubt(`It is not certain yet whether this was saved (${what}). Reload and look before you try again.`);
+    if (await wrote().catch(() => true)) throw new SavedInDoubt(`Only part of this may have been saved (${what}). Reload and look before you try again.`);
+    throw new NotSaved(status === "cancelled" ? `This was not saved, because something at work still holds it (${what}). Try again when that is done.` : `This was not saved (${what}).`);
+  }
   // From here on it is on record, and whatever goes wrong is only about showing it.
+  await saved?.();
   const behind = "This was saved, but it does not show yet. Reload before you go on.";
   try {
     let at = 0; const types = new Set<string>();
@@ -65,8 +81,9 @@ export async function onRecord(service: RuntimeService, caller: Caller, runId: s
         const read = await service.readProjection(caller, { name }).catch((e: unknown) => { if (e instanceof ServiceError && e.code === "not_found") return undefined; throw e; });
         if (!read) return;
         const seen = read.checkpoint as { readonly position?: number; readonly status?: string } | null;
-        // A view that has stopped on an error says so itself. Waiting does not mend it.
-        if ((seen?.position ?? 0) >= at || seen?.status === "error") return;
+        if ((seen?.position ?? 0) >= at) return;
+        // A view that has stopped on an error still answers, with what it had before. Waiting does not mend it.
+        if (seen?.status === "error") break;
       }
       throw new NotShownYet(behind);
     }));

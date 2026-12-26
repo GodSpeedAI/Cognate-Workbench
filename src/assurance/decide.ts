@@ -68,7 +68,7 @@ export function ask(p: Pack, off: readonly string[], asked: Asked, facts: readon
       const made = evaluateAuthority(JSON.stringify(environment(p, rule, facts)), request, told), outcome = OUTCOMES[(JSON.parse(made.decisionJson) as { final_decision: string }).final_decision] ?? "ask";
       if (outcome === "allow") return [];
       const unknown = rule.requires_fact.filter((f) => !facts.some((x) => x.path === f.fact_path && f.allowed_source_classes.includes(x.source_class))).map((f) => f.fact_path);
-      return [{ ...about, outcome, trace: made.traceJson, words: `${rule.description}${outcome === "ask" && unknown.length ? ` Not known: ${unknown.map((path) => FACT_WORDS[path] ?? path).join(", ")}.` : ""}${Object.keys(rule.when ?? {}).flatMap((path) => (REMEDY[path] ? [` ${REMEDY[path]}`] : [])).join("")}` }];
+      return [{ ...about, outcome, trace: made.traceJson, words: `${rule.description}${outcome === "ask" && unknown.length ? ` Not known: ${unknown.map((path) => FACT_WORDS[path] ?? path).join(", ")}.` : ""}${facts.flatMap((f) => (REMEDY[f.path] && f.value === true && rule.when?.[f.path] === true ? [` ${REMEDY[f.path]}`] : [])).join("")}` }];
     } catch (error) {
       // An engine that cannot answer has not said yes.
       return [{ ...about, outcome: "ask", trace: "", words: `This rule could not be applied: ${(error instanceof Error ? error.message : String(error)).slice(0, 300)}` }];

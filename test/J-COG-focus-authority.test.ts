@@ -97,7 +97,7 @@ describe("J-COG-focus-authority", () => {
       store: ":memory:",
       policy: allowCapabilities("focus-authority-test", FOCUS_CAPABILITIES),
       actions: { authorize: () => ({ allow: true, reason: "test" }) },
-      agents: [proposingAgent, inspectingAgent, agentCognitiveAgent],
+      agents: [proposingAgent, inspectingAgent, agentCognitiveAgent], execution: { recorders: ["agent.cognitive"] },
       components: [stubDependencies(), component],
     });
 

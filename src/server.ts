@@ -90,7 +90,7 @@ import { hostSignerFromEnv } from "./settlement/sxrSigning.ts";
 import { realityTraceFromEnv, type RealityTraceSettings } from "./settlement/realitytrace.ts";
 import { sweSeedFromEnv, type SweSeedSettings } from "./settlement/sweSeed.ts";
 import { expertGovernedService } from "./experts/governance.ts";
-import { agentConfigAgent } from "./agents/agentConfig.ts";
+import { AGENT_CONFIG, agentConfigAgent } from "./agents/agentConfig.ts";
 import { AGENT_CODING, createAgentCodingAgent } from "./agents/agentCoding.ts";
 import { createAgentHarness } from "./agents/agentHarness.ts";
 import { withSessionAgent } from "./capabilities/sessionAgentGate.ts";
@@ -150,7 +150,7 @@ import { executionWorldsProjection } from "./projections/executionWorlds.ts";
 import { sandboxedRootsProjection } from "./projections/sandboxedRoots.ts";
 import { cognitiveComponent } from "./capabilities/cognitive.ts";
 import { caseEscalateComponent, containedGauntletRunner, type GauntletRunner } from "./capabilities/caseEscalate.ts";
-import { agentCognitiveAgent } from "./agents/agentCognitive.ts";
+import { AGENT_COGNITIVE, agentCognitiveAgent } from "./agents/agentCognitive.ts";
 import type { MediatorSpec } from "./cognitive/mediation.ts";
 import { workspaceSelectComponent } from "./capabilities/workspaceSelect.ts";
 import { workspaceFilesComponent } from "./capabilities/workspaceFiles.ts";
@@ -1743,6 +1743,8 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     // `run.invocation.ambiguous` and waits for operator reconciliation (`run.invocation.reconcile`).
     // This holds in every run-ownership mode and capacity (ambiguousSteps: "wait").
     execution: {
+      // Only these two write things down outside the limit on runs. The runtime lets them do nothing else there.
+      recorders: [AGENT_CONFIG, AGENT_COGNITIVE],
       maxConcurrentRuns: runCapacity, resourceKeys: admissionKeys,
       runOwnership: { ambiguousSteps: "wait" as const },
     },

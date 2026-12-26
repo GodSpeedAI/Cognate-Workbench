@@ -92,7 +92,7 @@ describe("J-CFG-model-provider keyless routes", () => {
     let current: ModelConfig | undefined = working;
     const registry = { get current() { return current; }, swap: async (c: ModelConfig) => { current = c; }, clear: async () => { current = undefined; } };
     let configure!: (input: unknown, ctx: unknown) => Promise<unknown>;
-    const service = { startRun: async () => ({ runId: "r" }), getRun: async () => ({ status: "failed" }) };
+    const service = { startRun: async () => ({ runId: "r" }), getRun: async () => ({ status: "failed" }), events: async function* () { yield { position: 1, eventType: "run.started" }; } };
     modelConfigureComponent({ registry: registry as never, secrets, getService: () => service as never, systemCaller: { actor: { id: "system", kind: "system" }, tenant: "local" } as never })
       .activate({ provide: (_: unknown, handler: typeof configure) => { configure = handler; }, effects: { register() {} } } as never);
     const operator = { actor: { id: "operator", kind: "user" }, tenant: "local" };

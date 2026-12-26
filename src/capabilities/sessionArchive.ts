@@ -39,8 +39,9 @@ export function sessionArchiveComponent(options: {
         if (!known.has(input.sessionId)) {
           throw new Error(`session.setArchived: unknown session ${input.sessionId}`);
         }
-        await recordFact(options.getService(), options.systemCaller, { kind: "session.archived", sessionId: input.sessionId, archived: input.archived });
-        if (input.archived) await options.onArchived?.(input.sessionId, true);
+        await recordFact(options.getService(), options.systemCaller, { kind: "session.archived", sessionId: input.sessionId, archived: input.archived },
+          // What the session had running ends once it is on record, whether that shows already or not.
+          { saved: () => (input.archived ? options.onArchived?.(input.sessionId as string, true) : undefined) });
         return { ok: true, sessionId: input.sessionId, archived: input.archived };
       });
     },

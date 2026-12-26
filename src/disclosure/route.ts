@@ -4,7 +4,7 @@
 // permitted provider and model, and a confirmation digest bound to both. Refuses when the resolved
 // recipient differs, records a word-free activity entry, and returns the answer only to the caller
 // without ever writing source, question, or answer text into any session history or later prompt.
-import { recordFact } from "../workbench/record.ts";
+import { NotShownYet, recordFact } from "../workbench/record.ts";
 import { createHash } from "node:crypto";
 import type { ModelProvider } from "@godspeedai/cognate-capabilities";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
@@ -205,7 +205,9 @@ export async function recordDisclosureActivity(
   systemCaller: Caller,
   record: DisclosureActivityRecord,
 ): Promise<void> {
-  await recordFact(service, systemCaller, { kind: "disclosure.recorded", record }, { key: `disclosure:${record.requestId}:${record.outcome}`, correlationId: `disclosure/${record.requestId}` });
+  await recordFact(service, systemCaller, { kind: "disclosure.recorded", record }, { key: `disclosure:${record.requestId}:${record.outcome}`, correlationId: `disclosure/${record.requestId}` })
+    // On record is what counts here. No page has to show it before the answer goes out, and a request is answered only once.
+    .catch((error: unknown) => { if (!(error instanceof NotShownYet)) throw error; });
 }
 
 /** `GET /disclosure/recipients` — list currently callable permitted model routes for explicit operator preview. */

@@ -22,6 +22,8 @@ function harness() {
     },
     getRun: async () => ({ status: "completed" }),
     events: async function* () { for (const e of log) yield e; },
+    // The view is as far as the log.
+    readProjection: async () => ({ rows: [], checkpoint: { position: log.length, status: "active" } }),
   };
   const handlers = new Map<string, (input: unknown, ctx: Ctx) => Promise<any>>();
   cognitiveComponent({ getService: () => service as never, systemCaller: { actor: { id: "system", kind: "system" }, tenant: "local" } as never, registry: {} as never })

@@ -100,13 +100,13 @@ export function workspaceSelectComponent(options: {
         const keepContained = moved && worldId === "local" && options.localIsReadOnly !== true;
         const selectedWorldId = keepContained ? row.executionWorldId : worldId;
         const workspaceId = row?.id ?? workspaceIdFor(worldId, root);
-        // Order matters: decide "add vs reselect" from the set BEFORE noting the id, or every
-        // select would look like a reselect and never record `workspace.added`.
+        // Known is what is on record: an id noted before that would turn the next try, after a failure, into a reselect of
+        // a workspace that was never added.
         const isNew = !options.getKnownWorkspaceIds().has(workspaceId) || (moved && !keepContained);
-        options.noteKnownWorkspace?.(workspaceId);
         const choiceId = await recordFact(service, options.systemCaller, isNew
             ? { kind: "workspace.added", workspaceId, root, title: titleFor(root, worldId), executionWorldId: worldId }
-            : { kind: "workspace.selected", workspaceId });
+            : { kind: "workspace.selected", workspaceId },
+          { saved: () => options.noteKnownWorkspace?.(workspaceId) });
         return { ok: true, workspaceId, root, executionWorldId: selectedWorldId, choiceId };
       });
     },

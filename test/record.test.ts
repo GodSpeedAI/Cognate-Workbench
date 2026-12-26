@@ -3,12 +3,12 @@ import { tmpdir } from "node:os";
 import { createRuntime } from "@godspeedai/cognate-runtime-bun";
 import type { AgentDefinition } from "@godspeedai/cognate-runtime-api";
 import { expect, test } from "bun:test";
-import { COGNITIVE_EVENT_TYPES } from "../src/agents/agentCognitive.ts";
+import { agentCognitiveAgent, COGNITIVE_EVENT_TYPES } from "../src/agents/agentCognitive.ts";
 import { agentConfigAgent, SESSION_EVENTS } from "../src/agents/agentConfig.ts";
 import { configurationEffectKeys } from "../src/experts/admission.ts";
 import { PROJECTION_REGISTRY } from "../src/server.ts";
 import { WORKBENCH_EVENTS } from "../src/workbench/types.ts";
-import { recordFact, VIEWS, viewsOf } from "../src/workbench/record.ts";
+import { NotSaved, NotShownYet, recordFact, SavedInDoubt, VIEWS, viewsOf } from "../src/workbench/record.ts";
 
 const SYSTEM_CALLER = { tenant: "local", actor: { id: "system", kind: "system" } } as const;
 
@@ -34,7 +34,7 @@ test("with an agent at work in the only slot, what is written down can be read b
   const runtime = await createRuntime({
     store: ":memory:", agents: [agentConfigAgent, worker], policy: { authorize: () => ({ allow: true, policyId: "t", reason: "ok" }) } as never,
     actions: { authorize: () => ({ allow: true }) } as never, projections: [...PROJECTION_REGISTRY],
-    execution: { maxConcurrentRuns: 1, resourceKeys: async (run) => run.agent === "agent.worker" ? ["workbench:workspace:w"] : configurationEffectKeys(runtime.service, run.tenant, run.input) },
+    execution: { maxConcurrentRuns: 1, recorders: ["agent.config"], resourceKeys: async (run) => run.agent === "agent.worker" ? ["workbench:workspace:w"] : configurationEffectKeys(runtime.service, run.tenant, run.input) },
   });
   try {
     const { runId } = await runtime.service.startRun(SYSTEM_CALLER, { agent: "agent.worker", input: {}, idempotencyKey: "w" });
@@ -56,3 +56,39 @@ test("with an agent at work in the only slot, what is written down can be read b
     await added(); expect(await shown()).toBe(true);
   } finally { free(); await runtime.close(); }
 }, 30_000);
+
+test("only what writes things down may run outside the limit", async () => {
+  const server = await Bun.file(new URL("../src/server.ts", import.meta.url)).text();
+  expect(server.match(/recorders: \[(.*?)\]/)?.[1]).toBe("AGENT_CONFIG, AGENT_COGNITIVE");
+  // The runtime refuses them steps, capabilities, remote offers and waiting. What is left is to write down what they are given.
+  for (const agent of [agentConfigAgent, agentCognitiveAgent]) {
+    expect(agent.records).toBe(true);
+    expect([...new Set([...agent.run.toString().matchAll(/\bctx\.(\w+)/g)].map((m) => m[1]))].filter((what) => what !== "actor")).toEqual(["emit"]);
+    expect(agent.run.toString()).not.toMatch(/\b(fetch|spawn|writeFile|readFile|import)\s*\(/);
+  }
+});
+
+test("what is said about a recording is never more than is certain", async () => {
+  type Way = { status: string; wrote?: boolean; unread?: boolean; stuck?: boolean; view?: { position: number; status: string } };
+  const say = async (way: Way) => {
+    let followed = 0, status = way.status;
+    const service = {
+      startRun: async () => ({ runId: "r" }), getRun: async () => ({ status }),
+      cancelRun: async () => { if (way.stuck) throw new Error("the store is busy"); status = "cancelled"; },
+      events: async function* () { if (way.unread) throw new Error("no answer"); yield { position: 1, eventType: "run.started" }; if (way.wrote) yield { position: 2, eventType: "workspace.selected" }; },
+      readProjection: async () => ({ rows: [], checkpoint: way.view ?? { position: 2, status: "active" } }),
+    };
+    const error = await recordFact(service as never, SYSTEM_CALLER, { kind: "workspace.selected", workspaceId: "w" }, { saved: () => { followed++; } }).then(() => undefined, (e: Error) => e);
+    return [error?.constructor, followed] as const;
+  };
+  expect(await say({ status: "completed", wrote: true })).toEqual([undefined, 1]);
+  expect(await say({ status: "failed" })).toEqual([NotSaved, 0]);
+  // It stopped halfway, or nobody can tell.
+  expect(await say({ status: "failed", wrote: true })).toEqual([SavedInDoubt, 0]);
+  expect(await say({ status: "failed", unread: true })).toEqual([SavedInDoubt, 0]);
+  // A view that has stopped still answers with what it had before. What has to follow the record follows all the same.
+  expect(await say({ status: "completed", wrote: true, view: { position: 1, status: "error" } })).toEqual([NotShownYet, 1]);
+  expect(await say({ status: "completed", wrote: true, view: { position: 2, status: "error" } })).toEqual([undefined, 1]);
+  // Calling it off did not work either.
+  expect(await say({ status: "running", stuck: true })).toEqual([SavedInDoubt, 0]);
+}, 20_000);

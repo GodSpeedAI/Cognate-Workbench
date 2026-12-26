@@ -465,15 +465,18 @@ describe("#218 review gate (live app)", () => {
         let workbenchReads = 0;
         let shown = 0;
         let approving: Promise<unknown> | undefined;
+        // Only what reads after the approval is on record gets the old outcome. Recording it reads the views as well.
+        let approved = false;
         (service as { readProjection: typeof read }).readProjection = async (caller, request) => {
           if (request.name === "workbench" && ++workbenchReads === 2) {
             const before = await read(caller, request);
             approving = approveForTest(client, third, "ac-1", { approvalRef: "approval:E", materialRevision: "rev-2", criterionRevision: "rev-2" });
-            await Bun.sleep(1500);
+            await approving;
+            approved = true;
             return before;
           }
           // The decision reads the outcome as it was before that approval.
-          return request.name === "task-outcomes" && approving && !shown++ ? settled : read(caller, request);
+          return request.name === "task-outcomes" && approved && !shown++ ? settled : read(caller, request);
         };
         await expect(inv(client, "task.review.decide", { taskId: third, decision: "accept", decisionId: "dec-mid" }))
           // Refused either way: before it is recorded when the approval is already seen, or after.
