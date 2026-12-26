@@ -9,8 +9,13 @@ export const institutionThread = (id: string): string => `${INSTITUTIONS_THREAD_
 export const caseThread = (id: string): string => `${INSTITUTIONS_THREAD_PREFIX}case:${id}`;
 export const mandateThread = (id: string): string => `${INSTITUTIONS_THREAD_PREFIX}mandate:${id}`;
 export const signalThread = (key: string): string => `${INSTITUTIONS_THREAD_PREFIX}signal:${key}`;
-/** What is open or due, so that looking for something to do never means reading every institution. */
+/** What is open, waited for or due next. It grows with the work under way, never with the number of teams. */
 export const workThread = `${INSTITUTIONS_THREAD_PREFIX}work`;
+/** The mandates, spread over a fixed number of records, so that changing one rewrites few others. */
+export const DUTY_SHARDS = 64;
+export const dutiesThread = (shard: number | string): string => `${INSTITUTIONS_THREAD_PREFIX}duties:${shard}`;
+/** Who listens for one event, or serves one purpose. */
+export const listedThread = (key: string): string => `${INSTITUTIONS_THREAD_PREFIX}listed:${key}`;
 /** The cells this one may ask, and those that may ask it. */
 export const cellsThread = `${INSTITUTIONS_THREAD_PREFIX}cells`;
 export const resourcesThread = `${INSTITUTIONS_THREAD_PREFIX}resources`;

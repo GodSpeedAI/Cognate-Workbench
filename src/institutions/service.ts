@@ -144,6 +144,8 @@ export class InstitutionsService {
       if (!record.expertIds.includes(id)) record.expertIds.push(id);
       return id;
     };
+    // Without a stage of Experts there is nothing to coordinate, and no reason to add to everybody's list of Experts.
+    if (!revision.bindings.some((b) => b.substrate === "expert")) return;
     const lead = await expert(`inst-${tag}-lead`, `${record.title} coordinator`.slice(0, 100), "Gives out the work of a stage in the order it is arranged",
       "You coordinate one stage of work. Give each step to its Expert with team_delegate, in the order the Team is arranged. Do none of the work yourself. When every step has returned, say in a few lines what came back and what is still unresolved.", ["team_delegate"]);
     const places = new Map<string, string>();

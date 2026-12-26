@@ -12,7 +12,7 @@ import type { ScheduleRecurrence } from "../schedules/types.ts";
 import { compare, parseCondition } from "./conditions.ts";
 import { readFacts, sha256, words } from "./manifest.ts";
 import { decisionDigest, MAX_CHAIN, tokensOf, type InstitutionsService } from "./service.ts";
-import { caseThread, institutionThread, mandateThread, resourcesThread, signalThread, workThread } from "./store.ts";
+import { caseThread, institutionThread, DUTY_SHARDS, dutiesThread, listedThread, mandateThread, resourcesThread, signalThread, workThread } from "./store.ts";
 import type { Facts, Institution, InstitutionCase } from "./types.ts";
 
 type Input = Record<string, unknown>;
@@ -42,7 +42,10 @@ export interface Mandate {
 }
 interface OpenCase { readonly institutionId: string; status: InstitutionCase["status"]; moving: boolean; auto: boolean; readonly by: string; readonly mandateId?: string; readonly cell?: string; readonly claims?: readonly Claim[]; readonly tokens?: number }
 interface Signal { readonly key: string; readonly source: string; readonly type: string; readonly facts: Facts; readonly chain: readonly string[]; readonly at: string }
-interface Work { readonly schema: 1; open: Record<string, OpenCase>; mandates: Record<string, { institutionId: string; status: Mandate["status"]; dueAt: string | null; hears: string[] }>; signals: Record<string, Signal> }
+/** `due`: for each shard of duties the earliest time something in it is to be looked at. `asks`: mandates a person owes an answer. */
+interface Work { readonly schema: 1; open: Record<string, OpenCase>; due: Record<string, string>; asks: Record<string, true>; signals: Record<string, Signal> }
+interface Duties { readonly schema: 1; mandates: Record<string, { institutionId: string; status: Mandate["status"]; dueAt: string | null }> }
+interface Listed { readonly schema: 1; ids: string[] }
 interface Resources { readonly schema: 1; readonly capacity: Record<string, { readonly amount: number; readonly why: string; readonly by: string; readonly at: string }> }
 export interface Choice { readonly id: string; readonly label: string; readonly then: string }
 /** One matter a person has to settle. The digest covers what they were shown; an answer to anything else is refused. */
@@ -92,11 +95,28 @@ export class StandingWork {
   /** Saves a mandate and what the index needs of it: when to look at it next, and what it listens for. */
   private async keep(tenant: string, m: Mandate, version: number): Promise<void> {
     await this.institutions.write(tenant, mandateThread(m.mandateId), m, version);
-    await this.index(tenant, (work) => {
-      if (m.status === "ended") { delete work.mandates[m.mandateId]; return; }
-      const times = m.status !== "active" ? [] : [...Object.values(m.next), m.expiresAt, ...(m.pending.length ? [this.dueAgain(m)] : [])];
-      work.mandates[m.mandateId] = { institutionId: m.institutionId, status: m.status, dueAt: times.sort()[0] ?? null, hears: m.status === "active" ? hears(m.terms) : [] };
+    const times = m.status !== "active" ? [] : [...Object.values(m.next), m.expiresAt, ...(m.pending.length ? [this.dueAgain(m)] : [])], shard = shardOf(m.mandateId);
+    const { was, first } = await this.change(tenant, dutiesThread(shard), emptyDuties, (d) => {
+      const was = d.mandates[m.mandateId]?.status;
+      if (m.status === "ended") delete d.mandates[m.mandateId]; else d.mandates[m.mandateId] = { institutionId: m.institutionId, status: m.status, dueAt: times.sort()[0] ?? null };
+      return { was, first: Object.values(d.mandates).flatMap((x) => (x.status === "active" && x.dueAt ? [x.dueAt] : [])).sort()[0] };
     });
+    await this.index(tenant, (work) => {
+      if (first) work.due[shard] = first; else delete work.due[shard];
+      if ((m.status === "paused" && m.paused?.why !== "person") || (m.status === "active" && m.wait && m.wait.kind !== "behind")) work.asks[m.mandateId] = true; else delete work.asks[m.mandateId];
+    });
+    if (was !== m.status) {
+      for (const h of new Set(hears(m.terms))) await this.enlist(tenant, h, m.mandateId, m.status === "active");
+      if (m.status === "active" || m.status === "ended") await this.enlist(tenant, await this.purpose(tenant, m), m.mandateId, m.status === "active");
+    }
+  }
+  private async enlist(tenant: string, key: string, id: string, on: boolean): Promise<void> {
+    await this.change<Listed, void>(tenant, listedThread(hash(key)), () => ({ schema: 1, ids: [] }), (l) => { l.ids = on ? [...new Set([...l.ids, id])] : l.ids.filter((x) => x !== id); });
+  }
+  private async listed(tenant: string, key: string): Promise<readonly string[]> { return (await this.institutions.read<Listed>(tenant, listedThread(hash(key)))).record?.ids ?? []; }
+  private async purpose(tenant: string, m: Mandate): Promise<string> { return purposeOf((await this.institutions.read<Institution>(tenant, institutionThread(m.institutionId))).record!, m.terms); }
+  private async duties(tenant: string, shards: readonly (string | number)[] = Array.from({ length: DUTY_SHARDS }, (_, n) => n)): Promise<[string, Duties["mandates"][string]][]> {
+    return (await Promise.all(shards.map(async (s) => Object.entries((await this.institutions.read<Duties>(tenant, dutiesThread(s))).record?.mandates ?? {})))).flat();
   }
   /** Something is waiting to start: at once, or tomorrow when today's number is used up. */
   private dueAgain(m: Mandate): string {
@@ -139,15 +159,10 @@ export class StandingWork {
   /** Who already looks after the same thing: the same purpose of the same model, or the same event. */
   private async overlaps(tenant: string, institution: Institution, terms: Terms): Promise<{ mandateId: string; title: string; institution: string; same: string }[]> {
     const mine = hears(terms), found: { mandateId: string; title: string; institution: string; same: string }[] = [];
-    for (const [id, entry] of Object.entries((await this.work(tenant)).mandates)) {
-      if (entry.status !== "active" && entry.status !== "paused") continue;
-      const heard = entry.hears.find((h) => mine.includes(h));
-      if (entry.institutionId !== institution.institutionId && !heard) {
-        const other = (await this.institutions.read<Institution>(tenant, institutionThread(entry.institutionId))).record;
-        if (other?.manifest.namespace !== institution.manifest.namespace) continue;
-      }
-      const m = (await this.mandate(tenant, id)).record, same = m.terms.serves.kind === terms.serves.kind && m.terms.serves.name === terms.serves.name;
-      if (!same && !heard) continue;
+    const serving = await this.listed(tenant, purposeOf(institution, terms)), hearing = await Promise.all(mine.map(async (h) => [h, await this.listed(tenant, h)] as const));
+    for (const id of new Set([...serving, ...hearing.flatMap(([, ids]) => ids)])) {
+      const m = (await this.mandate(tenant, id)).record, same = serving.includes(id), heard = hearing.find(([, ids]) => ids.includes(id))?.[0];
+      if (m.status !== "active" && m.status !== "paused") continue;
       const there = (await this.institutions.read<Institution>(tenant, institutionThread(m.institutionId))).record;
       found.push({ mandateId: id, title: m.terms.title, institution: there?.title ?? "", same: same ? `Both serve ${terms.serves.name}` : `Both act on ${heard!.replace("\n", " ")}` });
     }
@@ -217,8 +232,8 @@ export class StandingWork {
   }
 
   async list(tenant: string) {
-    const work = await this.work(tenant), held = heldOf(work), capacity = await this.resources(tenant);
-    const mandates = await Promise.all(Object.keys(work.mandates).map(async (id) => (await this.mandate(tenant, id)).record));
+    const held = heldOf(await this.work(tenant)), capacity = await this.resources(tenant);
+    const mandates = await Promise.all((await this.duties(tenant)).map(async ([id]) => (await this.mandate(tenant, id)).record));
     return {
       mandates: await Promise.all(mandates.map(async (m) => {
         const institution = (await this.institutions.read<Institution>(tenant, institutionThread(m.institutionId))).record!, overlaps = m.status === "proposed" ? await this.overlaps(tenant, institution, m.terms) : [];
@@ -237,17 +252,16 @@ export class StandingWork {
   }
   /** Kept first, then passed on, then marked as seen, so that a stop in between loses nothing and repeats nothing. */
   private async signal(tenant: string, s: Signal): Promise<{ heardBy: number; repeated: boolean }> {
-    const work = await this.work(tenant);
-    if (!Object.values(work.mandates).some((m) => m.hears.includes(`${s.source}\n${s.type}`))) return { heardBy: 0, repeated: false };
+    if (!(await this.listed(tenant, `${s.source}\n${s.type}`)).length) return { heardBy: 0, repeated: false };
     if ((await this.institutions.read(tenant, signalThread(s.key))).record) return { heardBy: 0, repeated: true };
     await this.index(tenant, (w) => { w.signals[s.key] = s; });
     return { heardBy: await this.deliver(tenant, s), repeated: false };
   }
   private async deliver(tenant: string, s: Signal): Promise<number> {
     let count = 0;
-    for (const [id, entry] of Object.entries((await this.work(tenant)).mandates)) {
+    for (const id of await this.listed(tenant, `${s.source}\n${s.type}`)) {
       // What a mandate itself set in motion never sets it off again.
-      if (!entry.hears.includes(`${s.source}\n${s.type}`) || s.chain.includes(id) || s.chain.length >= MAX_CHAIN) continue;
+      if (s.chain.includes(id) || s.chain.length >= MAX_CHAIN) continue;
       const { record: m, version } = await this.mandate(tenant, id);
       if (m.status !== "active" || m.heard.includes(s.key)) continue;
       const watch = m.terms.watches.find((w) => w.kind === "event" && w.source === s.source && w.type === s.type && (w.when === null || compare(parseCondition(w.when)!, s.facts) === true));
@@ -299,17 +313,18 @@ export class StandingWork {
   async retired(tenant: string, institutionId: string): Promise<void> {
     const work = await this.work(tenant);
     if (Object.values(work.open).some((c) => c.institutionId === institutionId && c.auto && c.status !== "stopped")) throw new Error("Work nobody here opened is still going on. Finish it or close it first");
-    for (const [id, entry] of Object.entries(work.mandates)) if (entry.institutionId === institutionId) { const { record: m, version } = await this.mandate(tenant, id); m.status = "ended"; m.pending = []; m.wait = null; await this.keep(tenant, m, version); }
+    for (const [id, entry] of await this.duties(tenant)) if (entry.institutionId === institutionId) { const { record: m, version } = await this.mandate(tenant, id); m.status = "ended"; m.pending = []; m.wait = null; await this.keep(tenant, m, version); }
   }
 
   // ── the loop's turn ──
   /** Does what is due. With nothing due it reads one record and writes none. */
   async evaluate(tenant: string): Promise<void> {
     const work = await this.work(tenant), now = this.iso();
-    const cases = Object.entries(work.open).filter(([, c]) => c.auto && c.moving), due = Object.entries(work.mandates).filter(([, m]) => m.status === "active" && m.dueAt !== null && m.dueAt <= now);
-    if (!cases.length && !due.length && !Object.keys(work.signals).length) return;
+    const cases = Object.entries(work.open).filter(([, c]) => c.auto && c.moving), shards = Object.entries(work.due).flatMap(([s, at]) => (at <= now ? [s] : []));
+    if (!cases.length && !shards.length && !Object.keys(work.signals).length) return;
     await this.institutions.exclusive(async () => {
       for (const s of Object.values((await this.work(tenant)).signals)) await this.deliver(tenant, s);
+      const due = shards.length ? (await this.duties(tenant, shards)).filter(([, m]) => m.status === "active" && m.dueAt !== null && m.dueAt <= now) : [];
       for (const [caseId, open] of cases) await this.push(tenant, caseId, open);
       const ready: Mandate[] = [];
       for (const [id] of due) { const m = await this.look(tenant, id); if (m) ready.push(m); }
@@ -417,10 +432,14 @@ export class StandingWork {
       const c = (await this.institutions.read<InstitutionCase>(tenant, caseThread(caseId))).record, institution = await at(open.institutionId);
       if (c && institution.status === "active") items.push(...caseItems(institution, c));
     }
-    const mandates = new Map<string, Mandate>();
-    for (const [id, entry] of Object.entries(work.mandates)) if (entry.status === "paused" || entry.status === "active") mandates.set(id, (await this.mandate(tenant, id)).record);
+    const mandates = new Map<string, Mandate>(), asking: Mandate[] = [];
+    for (const id of Object.keys(work.asks)) {
+      const m = (await this.mandate(tenant, id)).record;
+      asking.push(m); mandates.set(id, m);
+      for (const other of m.wait?.others ?? []) if (!mandates.has(other)) mandates.set(other, (await this.mandate(tenant, other)).record);
+    }
     const capacity = await this.resources(tenant);
-    for (const m of mandates.values()) { const item = mandateItem(m, await at(m.institutionId), mandates, capacity); if (item) items.push(item); }
+    for (const m of asking) { const item = mandateItem(m, await at(m.institutionId), mandates, capacity); if (item) items.push(item); }
     return { items: items.sort((a, b) => a.at.localeCompare(b.at)) };
   }
 
@@ -456,7 +475,9 @@ export class StandingWork {
   }
 }
 
-const emptyWork = (): Work => ({ schema: 1, open: {}, mandates: {}, signals: {} });
+const emptyWork = (): Work => ({ schema: 1, open: {}, due: {}, asks: {}, signals: {} }), emptyDuties = (): Duties => ({ schema: 1, mandates: {} });
+const shardOf = (id: string): number => parseInt(hash(id).slice(0, 8), 16) % DUTY_SHARDS;
+const purposeOf = (i: Institution, t: Terms): string => `serves\n${i.manifest.namespace}\n${t.serves.kind}\n${t.serves.name}`;
 /** What is in use now. A case that stopped gives back what it held. */
 function heldOf(work: Work): Map<string, number> {
   const held = new Map<string, number>();
