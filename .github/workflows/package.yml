@@ -39,6 +39,12 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
+      # sandbox-exec exists only here, so this is where the wall around the checkers can be tried on a Mac.
+      - name: Nothing gets out of the wall around the checkers (macOS)
+        if: runner.os == 'macOS'
+        env: { REQUIRE_ASSURANCE_WALL: '1' }
+        run: bun test test/assurance-wall.test.ts
+
       - name: Browser for the UI qualification
         shell: bash
         run: |
