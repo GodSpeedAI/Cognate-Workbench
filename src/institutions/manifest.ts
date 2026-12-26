@@ -1,6 +1,7 @@
 // Reads what a caller sent. The manifest and the bindings are data: nothing in them is run, and nothing grants a tool.
 import { createHash } from "node:crypto";
 import { canonicalJson } from "../canonicalJson.ts";
+import { parseCondition } from "./conditions.ts";
 import { program } from "./programs.ts";
 import { SUBSTRATES, type Binding, type Facts, type Interaction, type Manifest, type Substrate } from "./types.ts";
 
@@ -30,42 +31,51 @@ export function readManifest(raw: unknown): Manifest {
   const m = object(raw, "The manifest");
   if (Buffer.byteLength(canonicalJson(m)) > MAX_MANIFEST_BYTES) throw new Error("The manifest is larger than 512 KB");
   if (m.schema_version !== "domainforge-institution/v1") throw new Error("The manifest is not a domainforge-institution/v1 document");
-  words(m.namespace, "namespace", 200); words(m.world_ref, "world_ref", 300);
+  // What was checked is what is kept: each name is read once, here, and the raw one is not used again.
+  const namespace = words(m.namespace, "namespace", 200), world_ref = words(m.world_ref, "world_ref", 300);
   const names = new Set<string>();
-  for (const raw of list(m.roles, "roles", MAX_PARTS)) {
+  const roles = list(m.roles, "roles", MAX_PARTS).map((raw) => {
     const r = object(raw, "A role"), name = words(r.name, "A role name", 100);
     if (names.has(name)) throw new Error(`The role ${name} appears twice`);
     names.add(name);
-    strings(r.independent_of, "independent_of"); strings(r.may_be, "may_be"); strings(r.units, "units");
-  }
-  const all = list(m.interactions, "interactions", MAX_PARTS) as Any[];
+    return { ...r, name, independent_of: strings(r.independent_of, "independent_of"), may_be: strings(r.may_be, "may_be"), units: strings(r.units, "units") };
+  });
+  const role = (name: string, where: string): string => {
+    if (!names.has(name)) throw new Error(`${where} names a role the manifest does not have: ${name}`);
+    return name;
+  };
+  for (const r of roles) for (const other of r.independent_of) role(other, `The role ${r.name}`);
+  const all = list(m.interactions, "interactions", MAX_PARTS);
   if (!all.length) throw new Error("The manifest has no steps");
   const ids = new Set<string>();
-  for (const raw of all) {
+  const interactions = all.map((raw) => {
     const i = object(raw, "A step"), id = words(i.id, "A step id", 64);
     if (!SLUG.test(id) || id === "__proto__" || id === "constructor" || id === "prototype" || ids.has(id)) throw new Error(`Each step needs its own short id; ${id} cannot be used`);
     ids.add(id);
-    words(i.semantic_ref, "semantic_ref", 300);
-    if (!names.has(words(i.performed_by, "performed_by", 100))) throw new Error(`Step ${id} is performed by a role the manifest does not name`);
+    const performed_by = words(i.performed_by, "performed_by", 100);
+    if (!names.has(performed_by)) throw new Error(`Step ${id} is performed by a role the manifest does not name`);
     if (!KINDS.includes(String(i.kind))) throw new Error(`Step ${id} has an unknown kind`);
-    strings(i.after, "after", MAX_PARTS);
-    optional(i.reviews, "reviews", 64); optional(i.when, "when", 200); optional(i.evidence, "evidence", 2_000);
+    const when = optional(i.when, "when", 200) || null;
+    if (when !== null && !parseCondition(when)) throw new Error(`The condition of step ${id} cannot be read: ${when}`);
+    return {
+      ...structuredClone(i), id, performed_by, semantic_ref: words(i.semantic_ref, "semantic_ref", 300), after: strings(i.after, "after", MAX_PARTS),
+      reviews: optional(i.reviews, "reviews", 64) || null, when, evidence: optional(i.evidence, "evidence", 2_000) || null,
+      requires_person: i.requires_person === true,
+    } as unknown as Interaction;
+  });
+  for (const i of interactions) for (const ref of [...i.after, ...(i.reviews ? [i.reviews] : [])]) {
+    if (!ids.has(ref) || ref === i.id) throw new Error(`Step ${i.id} refers to a step that is not there: ${ref}`);
   }
-  for (const i of all) for (const ref of [...((i.after as string[] | null) ?? []), ...(i.reviews ? [i.reviews as string] : [])]) {
-    if (!ids.has(ref) || ref === i.id) throw new Error(`Step ${String(i.id)} refers to a step that is not there: ${ref}`);
-  }
-  for (const raw of list(m.policies, "policies", 100)) {
-    const p = object(raw, "A rule");
-    words(p.name, "A rule name", 200);
-    strings(p.tags, "tags"); strings(p.separates, "separates");
+  const policies = list(m.policies, "policies", 100).map((raw) => {
+    const p = object(raw, "A rule"), name = words(p.name, "A rule name", 200);
+    const separates = strings(p.separates, "separates");
+    if (separates.length && separates.length !== 2) throw new Error(`The rule ${name} must keep exactly two roles apart`);
+    for (const r of separates) role(r, `The rule ${name}`);
     optional(p.rationale, "rationale", 4_000);
-  }
-  for (const raw of list(m.gaps, "gaps", 200)) { const g = object(raw, "A gap"); words(g.meaning, "A gap", 1_000); }
-  return {
-    ...(structuredClone(m) as unknown as Manifest),
-    roles: (m.roles ?? []) as Manifest["roles"], policies: (m.policies ?? []) as Manifest["policies"], gaps: (m.gaps ?? []) as Manifest["gaps"],
-    interactions: all.map((i) => ({ ...(structuredClone(i) as unknown as Interaction), after: ((i.after as string[] | null) ?? []), reviews: (i.reviews as string | null) || null, when: (i.when as string | null) || null, requires_person: i.requires_person === true, evidence: (i.evidence as string | null) ?? null })),
-  };
+    return { ...p, name, tags: strings(p.tags, "tags"), separates };
+  });
+  const gaps = list(m.gaps, "gaps", 200).map((raw) => { const g = object(raw, "A gap"); return { ...g, meaning: words(g.meaning, "A gap", 1_000) }; });
+  return { ...structuredClone(m), namespace, world_ref, roles, interactions, policies, gaps } as unknown as Manifest;
 }
 
 export function readBinding(raw: unknown, manifest: Manifest): Binding {

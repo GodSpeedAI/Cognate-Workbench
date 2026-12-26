@@ -72,6 +72,7 @@ export function ExpertsTeamsPanel({ workspaceId, onObserve, onCheck, onOpenSetti
   const [notice, setNotice] = useState<{ readonly kind: "status" | "error"; readonly text: string }>();
   const [busy, setBusy] = useState(false);
   const [showSchedules,setShowSchedules]=useState(false);
+  const [showInstitutions, setShowInstitutions] = useState(false);
 
   // A conversation asked for from outside the panel: a step handed over, opened by its link or from the list.
   const asked = openConversationId ? state?.conversations[openConversationId] : undefined;
@@ -81,6 +82,7 @@ export function ExpertsTeamsPanel({ workspaceId, onObserve, onCheck, onOpenSetti
     if (asked.teamId) { setSelectedTeamId(asked.teamId); setDetailMode("team"); }
     else if (asked.expertId) { setSelectedExpertId(asked.expertId); setDetailMode("expert"); }
     setConversationId(asked.id);
+    setShowInstitutions(false);
     onConversationOpened?.();
   }, [asked?.id]);
 
@@ -291,7 +293,6 @@ export function ExpertsTeamsPanel({ workspaceId, onObserve, onCheck, onOpenSetti
 
   const visibleTeam = team;
   const selectedConversation: Conversation | undefined = conversation;
-  const [showInstitutions, setShowInstitutions] = useState(false);
   return (
     <section className="experts-panel" aria-label="Experts and Teams">
       <header className="experts-panel-head">
@@ -311,11 +312,11 @@ export function ExpertsTeamsPanel({ workspaceId, onObserve, onCheck, onOpenSetti
         setConversationScope(target ? "team":"solo");
         if(target){setSelectedTeamId(target);setDetailMode("team");}
         else if(assignment){setSelectedExpertId(assignment.expertId);setDetailMode("expert");}
-        setConversationId(occurrence.conversationId);setShowSchedules(false);
+        setConversationId(occurrence.conversationId);setShowSchedules(false);setShowInstitutions(false);
       }} />}
 
       {showInstitutions ? (
-        <InstitutionsView state={state} workspaceId={workspaceId} onObserve={onObserve} />
+        <InstitutionsView state={state} workspaceId={workspaceId} onObserve={onObserve} onOpenExpert={expertId => { setSelectedExpertId(expertId); setDetailMode("expert"); setConversationId(undefined); setConversationScope(undefined); setShowInstitutions(false); }} />
       ) : editor === "expert" ? (
         <ExpertEditor initial={editingExpertId ? state?.experts[editingExpertId] : undefined} copying={copying} defaultRoute={configuredRoute} routes={configuredRoutes} busy={busy} onCancel={() => { setEditor(undefined); setCopying(false); setEditingExpertId(undefined); }} onSave={(draft) => void createExpert(draft)} onOpenSettings={onOpenSettings} />
       ) : editor === "team" ? (

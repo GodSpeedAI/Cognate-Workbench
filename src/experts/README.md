@@ -80,5 +80,6 @@ one Expert per expert-bound participant (no tools), one coordinator, and one Tea
 drawn exactly, or the plan refuses. It keeps only the revision a case started with, where the case stands, and what a
 person or a program did (`institutions:*` shared-state threads). Stage work is given out with `team.converse`. A case moves
 only when a person calls `institution.advance`, opens it, or records a decision. `institution.*` is for a person only.
-Limits: a check must be drawable inside one stage (same condition, no person or program in between); retiring switches the
+A stage starts when what its steps declare they wait for is over, so several may be working or waiting at once.
+Limits: a check has the condition of its work; an Expert's check must be drawable with its work in one stage; retiring switches the
 Teams off and leaves the Experts.

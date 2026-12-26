@@ -91,7 +91,7 @@ test("J-INSTITUTION: a failed check stops the case and it can be tried again; a 
     const { caseId } = await go(app, "institution.open_case", { institutionId, facts: { lot: "L2" }, text: "Check lot L2" });
     const failed = await moveOn(app, institutionId, caseId);
     expect(failed.status).toBe("stopped");
-    expect(failed.reason).toContain("did not hold");
+    expect(failed.reason).toBe("The check did not pass: check");
     verdict.now = "holds";
     expect((await go(app, "institution.advance", { institutionId, caseId })).status).toBe("running");
     expect((await moveOn(app, institutionId, caseId)).status).toBe("waiting");

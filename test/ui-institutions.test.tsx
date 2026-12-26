@@ -25,7 +25,7 @@ test("institutions view: empty, nobody yet, waiting for you, and a refusal in wo
       return view;
     } };
     const host = document.body.appendChild(document.createElement("div")), root = createRoot(host);
-    const show = async (key: string) => act(async () => { root.render(<CognateProvider key={key} client={client as never}><InstitutionsView state={undefined} workspaceId="w" onObserve={() => {}} /></CognateProvider>); await Bun.sleep(20); });
+    const show = async (key: string) => act(async () => { root.render(<CognateProvider key={key} client={client as never}><InstitutionsView state={undefined} workspaceId="w" onObserve={() => {}} onOpenExpert={() => {}} /></CognateProvider>); await Bun.sleep(20); });
     const press = async (label: string) => act(async () => { [...host.querySelectorAll("button")].find((b) => b.textContent?.startsWith(label))!.click(); await Bun.sleep(20); });
     await show("a");
     expect(host.textContent).toContain("No institutions yet");
@@ -36,6 +36,106 @@ test("institutions view: empty, nobody yet, waiting for you, and a refusal in wo
     await press("Done");
     expect(calls).toContainEqual(["institution.decide", { institutionId: "inst-1", caseId: "case-1", interaction: "approve", decision: "done", note: "" }]);
     expect(host.querySelector('[role="alert"]')?.textContent).toBe("That step is not waiting for you");
+    await act(async () => root.unmount());
+  } finally {
+    await GlobalRegistrator.unregister();
+  }
+});
+
+/** The view over a fake service: what it sends is recorded, and nothing else is pretended. */
+async function mounted(view: unknown, run: (at: { host: HTMLElement; calls: [string, unknown][]; press: (label: string) => Promise<void>; type: (label: string, value: string) => Promise<void> }) => Promise<void>, props: Record<string, unknown> = {}) {
+  GlobalRegistrator.register();
+  try {
+    const { act } = await import("react");
+    const { createRoot } = await import("react-dom/client");
+    const { CognateProvider } = await import("@godspeedai/cognate-react");
+    const { InstitutionsView } = await import("../src/ui/experts/InstitutionsView.tsx");
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const calls: [string, unknown][] = [];
+    const client = { invoke: async (capability: string, input: unknown) => { calls.push([capability, input]); return capability === "institution.list" ? { institutions: [{ institutionId: "inst-1", title: "Plant", status: "active" }] } : view; } };
+    const host = document.body.appendChild(document.createElement("div")), root = createRoot(host);
+    await act(async () => { root.render(<CognateProvider client={client as never}><InstitutionsView state={undefined} workspaceId="w" onObserve={() => {}} onOpenExpert={() => {}} {...props} /></CognateProvider>); await Bun.sleep(20); });
+    const press = async (label: string) => act(async () => { [...host.querySelectorAll("button")].find((b) => b.textContent?.startsWith(label))!.click(); await Bun.sleep(20); });
+    const type = async (label: string, value: string) => act(async () => {
+      const field = [...host.querySelectorAll("label")].find((l) => l.textContent?.startsWith(label))!.querySelector("input, textarea") as HTMLTextAreaElement;
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value")!.set!.call(field, value);
+      field.dispatchEvent(new (window as any).Event("input", { bubbles: true }));
+      await Bun.sleep(20);
+    });
+    await press("Plant");
+    await run({ host, calls, press, type });
+    await act(async () => root.unmount());
+  } finally {
+    await GlobalRegistrator.unregister();
+  }
+}
+const active = (more: object = {}) => ({
+  institution: { institutionId: "inst-1", title: "Plant", status: "active", revision: 2, digest: "d", revisions: [
+    { revision: 1, bindings: [{ role: "Gate", substrate: "program", participant: "facts.present", instructions: "old", reason: "" }] },
+    { revision: 2, bindings: [{ role: "Gate", substrate: "program", participant: "facts.present", instructions: "lot", reason: "Counted" }] },
+  ] },
+  plan: { roles: [{ role: "Gate", substrate: "program", participant: "facts.present", why: "Counted", steps: ["receive"] }], stages: [], blockers: [] },
+  cases: [], ...more,
+});
+
+test("changing a holder starts from who holds the role now", () => mounted(active(), async ({ calls, press }) => {
+  await press("Change");
+  await press("Save");
+  expect(calls).toContainEqual(["institution.rebind", { institutionId: "inst-1", role: "Gate", expectedRevision: 2, binding: { role: "Gate", substrate: "program", participant: "facts.present", instructions: "lot", reason: "Counted" } }]);
+}));
+
+test("a missing fact can be given before trying again, and text stays as it was typed", () => mounted(
+  active({ cases: [{ caseId: "case-1", status: "stopped", reason: "receive did not pass: Missing facts: lot", text: "Lot", revision: 2, ready: false, steps: [] }] }),
+  async ({ calls, press, type }) => {
+    await type("Facts to add", "lot = 0x10\nurgent = true");
+    await press("Try again");
+    expect(calls).toContainEqual(["institution.advance", { institutionId: "inst-1", caseId: "case-1", facts: { lot: "0x10", urgent: true } }]);
+  }));
+
+test("a stage that is working can be checked while another step waits for you", () => mounted(
+  active({ cases: [{ caseId: "case-1", status: "waiting", reason: "Waiting for you: Ana to do receive", text: "Lot", revision: 2, ready: true, steps: [{ interaction: "make", role: "Worker", participant: "M", substrate: "expert", status: "working", output: "", verdict: null, note: "", assignmentId: null, tokens: null, answers: [] }] }] }),
+  async ({ calls, press }) => {
+    await press("Continue");
+    expect(calls).toContainEqual(["institution.advance", { institutionId: "inst-1", caseId: "case-1" }]);
+  }));
+
+test("Open the Expert opens that Expert", () => {
+  const opened: string[] = [];
+  const state = {
+    experts: { e1: { id: "e1", name: "Ines", definition: { tools: [], specialization: "" } } }, assignments: {}, conversations: {},
+    teams: { t1: { id: "t1", name: "Stage", tools: [], limits: { maxConcurrentRuns: 1 }, lifecycle: "active", members: [{ expertId: "e1", role: "specialist", tools: [] }], arrangement: { id: "work", pattern: "sequence", parts: [{ id: "s1", expertId: "e1" }] } } },
+  };
+  return mounted(active({ plan: { roles: [], stages: [{ kind: "team", interactions: ["inspect"], when: null, teamId: "t1" }], blockers: [] } }), async ({ press }) => {
+    await press("Ines");
+    await press("Open the Expert");
+    expect(opened).toEqual(["e1"]);
+  }, { state, onOpenExpert: (id: string) => opened.push(id) });
+});
+
+test("opening a conversation leaves Institutions", async () => {
+  GlobalRegistrator.register();
+  try {
+    const { act } = await import("react");
+    const { createRoot } = await import("react-dom/client");
+    const { CognateProvider } = await import("@godspeedai/cognate-react");
+    const { ExpertsTeamsPanel } = await import("../src/ui/experts/ExpertsTeamsPanel.tsx");
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const state = { experts: {}, teams: {}, assignments: {}, messages: {}, revision: 1, conversations: { c1: { id: "c1", workspaceId: "w", expertId: "e1", assignmentIds: [], messageIds: [] } } };
+    const rows: Record<string, unknown[]> = { experts: [{ key: "current", value: state }] };
+    const stores = new Map<string, unknown>();
+    const client = {
+      projection: (name: string) => { if (!stores.has(name)) { const value = rows[name] ?? []; stores.set(name, { subscribe: () => () => {}, get: () => value }); } return stores.get(name); },
+      // Nothing else the panel asks for matters here, so it is never answered.
+      invoke: (capability: string) => (capability === "institution.list" ? Promise.resolve({ institutions: [] }) : new Promise(() => {})),
+      subscribe: () => () => {},
+    };
+    const host = document.body.appendChild(document.createElement("div")), root = createRoot(host);
+    const show = async (openConversationId?: string) => act(async () => { root.render(<CognateProvider client={client as never}><ExpertsTeamsPanel workspaceId="w" onObserve={() => {}} onCheck={() => {}} onOpenSettings={() => {}} openConversationId={openConversationId} /></CognateProvider>); await Bun.sleep(20); });
+    await show();
+    await act(async () => { [...host.querySelectorAll("button")].find((b) => b.textContent === "Institutions")!.click(); await Bun.sleep(20); });
+    expect(host.textContent).toContain("No institutions yet");
+    await show("c1");
+    expect(host.textContent).not.toContain("No institutions yet");
     await act(async () => root.unmount());
   } finally {
     await GlobalRegistrator.unregister();

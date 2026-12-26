@@ -1,6 +1,7 @@
 // The institution capabilities. Work is done by the existing Experts and Teams through `team.converse`; this keeps only
 // which revision a case started with, where it stands, and the records of the steps a person or a program did.
-// Nothing here runs on a timer: a case moves when a person calls it or records a decision.
+// Nothing here runs on a timer: a case moves when a person calls it or records a decision. A stage starts when what it
+// declares it waits for is over, so several may be working or waiting at once.
 import { randomUUID } from "node:crypto";
 import type { Component, HandlerContext, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import { canonicalJson } from "../canonicalJson.ts";
@@ -12,7 +13,7 @@ import { createRuntimeMutex } from "../workbench/runtimeMutex.ts";
 import { INSTITUTION_CAPABILITY_ANCHORS } from "../../domain/index.ts";
 import { compare, parseCondition } from "./conditions.ts";
 import { identity, MAX_FACT_CHARS, readBindings, readFacts, readManifest, sha256, words } from "./manifest.ts";
-import { brief, compilePlan, placeOf, type Plan } from "./plan.ts";
+import { brief, compilePlan, placeOf, waitsOn, type Plan } from "./plan.ts";
 import { program } from "./programs.ts";
 import { caseThread, institutionThread, readRecord, registryThread, writeRecord } from "./store.ts";
 import type { Binding, CaseStep, Institution, InstitutionCase, Interaction, Manifest, PlanItem, Revision } from "./types.ts";
@@ -209,8 +210,12 @@ export class InstitutionsService {
     for (const [key, value] of Object.entries(readFacts(input.facts))) if (!Object.hasOwn(c.facts, key)) c.facts[key] = value;
     if (c.status === "stopped") {
       // Trying again: what failed goes back to the start, with a new run for a stage.
+      const { assignments } = await this.experts.state(ctx.tenant);
       for (const [n, item] of revisionOf(record, c.revision).items.entries()) {
         if (!stepsOf(item, c).some((s) => s.status === "failed")) continue;
+        // A Team still at work is waited for, never given the stage a second time.
+        const root = assignments[c.runs[n]?.assignmentId ?? ""];
+        if (root && isUnfinished(root)) continue;
         for (const id of item.interactions) c.steps[id] = { status: "pending", ...(c.steps[id]!.forced ? { forced: true } : {}) };
         if (c.runs[n]) c.runs[n] = { try: c.runs[n]!.try + 1 };
       }
@@ -254,16 +259,19 @@ export class InstitutionsService {
     if (c.status === "done" || c.status === "stopped") return save();
     const revision = revisionOf(record, c.revision);
     const stop = (reason: string) => { c.status = "stopped"; c.reason = reason; };
+    const waiting: string[] = [];
+    let working = false;
     const wait = (item: PlanItem, reason: string) => {
       for (const id of item.interactions) c.steps[id] = { ...c.steps[id]!, status: "waiting", startedAt: c.steps[id]!.startedAt ?? now() };
-      c.status = "waiting"; c.reason = reason;
+      waiting.push(reason);
     };
     for (const [n, item] of revision.items.entries()) {
-      if (stepsOf(item, c).every(settled)) continue;
+      const over = (at: PlanItem) => stepsOf(at, c).every(settled);
+      if (over(item) || !waitsOn(record.manifest, revision.items, n).every((j) => over(revision.items[j]!))) continue;
       const run = c.runs[n];
       if (item.kind === "team" && run?.assignmentId) {
         const stuck = await this.harvest(ctx.tenant, c, item, run.assignmentId);
-        if (stuck === null) { c.status = "running"; c.reason = ""; return save(); }
+        if (stuck === null) { working = true; continue; }
         if (stuck) { stop(stuck); return save(); }
         continue;
       }
@@ -277,12 +285,12 @@ export class InstitutionsService {
           for (const id of item.interactions) c.steps[id] = { status: "skipped", note, startedAt: now(), endedAt: now() };
           continue;
         }
-        if (condition === "unknown") { wait(item, `Waiting for you: a fact is missing, so nobody can tell whether ${item.when} applies`); return save(); }
+        if (condition === "unknown") { wait(item, `Waiting for you: a fact is missing, so nobody can tell whether ${item.when} applies`); continue; }
       }
       if (item.kind === "person") {
         const role = first.performed_by, binding = revision.bindings.find((b) => b.role === role)!;
         wait(item, binding.substrate === "unassigned" ? `Nobody holds the role ${role} yet. Waiting for you: ${first.id}` : `Waiting for you: ${binding.participant} to do ${first.id}`);
-        return save();
+        continue;
       }
       if (item.kind === "program") {
         const binding = revision.bindings.find((b) => b.role === first.performed_by)!;
@@ -310,12 +318,17 @@ export class InstitutionsService {
       } catch (error) {
         for (const id of item.interactions) c.steps[id] = { ...c.steps[id]!, status: "failed" };
         stop(`The work could not be given out: ${error instanceof Error ? error.message : String(error)}`);
+        return save();
       }
-      return save();
+      working = true;
     }
-    const self = selfSettled(record.manifest, revision.bindings, c);
-    if (self) stop(self);
-    else { c.status = "done"; c.reason = ""; }
+    if (waiting.length) { c.status = "waiting"; c.reason = waiting.join("; "); }
+    else if (working) { c.status = "running"; c.reason = ""; }
+    else {
+      const self = selfSettled(record.manifest, revision.bindings, c);
+      if (self) stop(self);
+      else { c.status = "done"; c.reason = ""; }
+    }
     return save();
   }
 
@@ -324,14 +337,16 @@ export class InstitutionsService {
     const state = await this.experts.state(tenant), root = state.assignments[rootId];
     if (!root) return "The Team's work for this stage is no longer on record";
     const given = stepsGiven(state, root), at = progress(item.arrangement!, given);
+    const checkers = new Set(checkersIn(item.arrangement!));
     const over = !isUnfinished(root);
     const why = root.handoff?.failures[0];
     for (const [part, id] of Object.entries(item.parts!)) {
       const a = given.findLast((x) => x.stepId?.split("/").at(-1) === part);
       if (!a) { c.steps[id] = { ...c.steps[id]!, status: over ? "failed" : "pending" }; continue; }
-      const ok = a.handoff?.disposition === "result" && !isUnfinished(a);
+      // A check is done only when it said the work holds.
+      const ok = a.handoff?.disposition === "result" && (checkers.has(part) ? a.verdict === "holds" : a.verdict !== "fails");
       c.steps[id] = {
-        ...c.steps[id]!, status: isUnfinished(a) ? "working" : ok && a.verdict !== "fails" ? "done" : "failed", assignmentId: a.id,
+        ...c.steps[id]!, status: isUnfinished(a) || (ok && !over) ? "working" : ok ? "done" : "failed", assignmentId: a.id,
         output: (a.handoff?.output ?? "").slice(0, MAX_OUTPUT), verdict: a.verdict ?? null, ...(await this.timing(tenant, a)),
       };
     }
@@ -368,7 +383,7 @@ export class InstitutionsService {
       let ready = false;
       for (const [n, item] of used.items.entries()) {
         const rootId = c.runs[n]?.assignmentId;
-        if (c.status === "running" && item.kind === "team" && rootId && !stepsOf(item, c).every(settled)) ready = (await this.harvest(tenant, c, item, rootId)) !== null;
+        if ((c.status === "running" || c.status === "waiting") && item.kind === "team" && rootId && !stepsOf(item, c).every(settled)) ready = (await this.harvest(tenant, c, item, rootId)) !== null || ready;
       }
       const steps = record.manifest.interactions.map((i) => {
         const b = used.bindings.find((x) => x.role === i.performed_by)!, s = c.steps[i.id]!;
@@ -392,6 +407,9 @@ export class InstitutionsService {
     };
   }
 }
+
+/** The parts of an arrangement that say whether the work before them holds. */
+const checkersIn = (part: Part): string[] => (!isGroup(part) ? [] : [...(part.pattern === "verify" ? [part.parts.at(-1)!.id] : []), ...part.parts.flatMap(checkersIn)]);
 
 function placed(arrangement: Arrangement, places: ReadonlyMap<string, string>): Arrangement {
   const put = (part: Part): Part => (isGroup(part) ? { ...part, parts: part.parts.map(put) } : { ...part, expertId: places.get(part.expertId) ?? part.expertId });

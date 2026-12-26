@@ -11,7 +11,7 @@ interface Listed { readonly institutionId: string; readonly title: string; reado
 interface Step { readonly interaction: string; readonly role: string; readonly participant: string; readonly substrate: Substrate; readonly status: string; readonly output: string; readonly verdict: string | null; readonly note: string; readonly assignmentId: string | null; readonly tokens: number | null; readonly answers: readonly string[] }
 interface Case { readonly caseId: string; readonly status: "running" | "waiting" | "stopped" | "done"; readonly reason: string; readonly text: string; readonly revision: number; readonly ready: boolean; readonly steps: readonly Step[] }
 interface View {
-  readonly institution: { readonly institutionId: string; readonly title: string; readonly status: "proposed" | "active" | "retired"; readonly revision: number; readonly digest: string };
+  readonly institution: { readonly institutionId: string; readonly title: string; readonly status: "proposed" | "active" | "retired"; readonly revision: number; readonly digest: string; readonly revisions?: readonly { readonly revision: number; readonly bindings: readonly Binding[] }[] };
   readonly plan: {
     readonly roles: readonly { readonly role: string; readonly substrate: Substrate; readonly participant: string; readonly why: string; readonly steps: readonly string[] }[];
     readonly stages: readonly { readonly kind: "team" | "person" | "program"; readonly interactions: readonly string[]; readonly when: string | null; readonly teamId?: string }[];
@@ -27,7 +27,15 @@ const STEP: Readonly<Record<string, string>> = { pending: "Not yet", waiting: "W
 const ANSWER: Readonly<Record<string, string>> = { done: "Done", refused: "Refuse", holds: "It holds", fails: "It does not hold", do: "Do this step", skip: "Skip it" };
 const PROGRAM_HELP = "facts.present takes the names of facts. facts.compare takes one comparison, such as amount <= 100.";
 
-export function InstitutionsView({ state, workspaceId, onObserve }: { readonly state: ExpertState | undefined; readonly workspaceId: string | undefined; readonly onObserve: (trajectoryId: string) => void }) {
+/** Facts as typed, one per line. Text stays text: what counts as a number is for the service to say. */
+const factsFrom = (typed: string) => Object.fromEntries(typed.split("\n").flatMap((line) => {
+  const at = line.indexOf("=");
+  if (at < 1) return [];
+  const value = line.slice(at + 1).trim();
+  return [[line.slice(0, at).trim(), value === "true" || value === "false" ? value === "true" : value]];
+}));
+
+export function InstitutionsView({ state, workspaceId, onObserve, onOpenExpert }: { readonly state: ExpertState | undefined; readonly workspaceId: string | undefined; readonly onObserve: (trajectoryId: string) => void; readonly onOpenExpert: (expertId: string) => void }) {
   const client = useCognate();
   const [list, setList] = useState<readonly Listed[]>(), [chosen, setChosen] = useState<string>(), [view, setView] = useState<View>();
   const [busy, setBusy] = useState(false), [problem, setProblem] = useState(""), [said, setSaid] = useState(""), [tick, setTick] = useState(0);
@@ -79,7 +87,7 @@ export function InstitutionsView({ state, workspaceId, onObserve }: { readonly s
           </section>
         ) : !chosen ? <p className="experts-empty">Choose an institution to see who holds each role and how its work goes.</p>
           : !shown ? <p className="experts-empty">Loading this institution…</p>
-          : <One view={shown} state={state} workspaceId={workspaceId} busy={busy} act={act} onObserve={onObserve} />}
+          : <One view={shown} state={state} workspaceId={workspaceId} busy={busy} act={act} onObserve={onObserve} onOpenExpert={onOpenExpert} />}
       </div>
     </div>
   );
@@ -87,19 +95,20 @@ export function InstitutionsView({ state, workspaceId, onObserve }: { readonly s
 
 type Act = (capability: string, input: object, done: string) => Promise<unknown>;
 
-function One({ view, state, workspaceId, busy, act, onObserve }: { readonly view: View; readonly state: ExpertState | undefined; readonly workspaceId: string | undefined; readonly busy: boolean; readonly act: Act; readonly onObserve: (trajectoryId: string) => void }) {
+function One({ view, state, workspaceId, busy, act, onObserve, onOpenExpert }: { readonly onOpenExpert: (expertId: string) => void; readonly view: View; readonly state: ExpertState | undefined; readonly workspaceId: string | undefined; readonly busy: boolean; readonly act: Act; readonly onObserve: (trajectoryId: string) => void }) {
   const { institution, plan, cases } = view, institutionId = institution.institutionId;
   const [editing, setEditing] = useState<Binding>();
   const [text, setText] = useState(""), [facts, setFacts] = useState(""), [doneWhen, setDoneWhen] = useState("");
-  const readFacts = () => Object.fromEntries(facts.split("\n").flatMap((line) => {
-    const at = line.indexOf("=");
-    if (at < 1) return [];
-    const value = line.slice(at + 1).trim();
-    return [[line.slice(0, at).trim(), value === "true" || value === "false" ? value === "true" : value !== "" && Number.isFinite(Number(value)) ? Number(value) : value]];
-  }));
+  const held = (role: string): Binding => {
+    const now = institution.revisions?.find((r) => r.revision === institution.revision)?.bindings.find((b) => b.role === role);
+    const shown = plan.roles.find((r) => r.role === role)!;
+    return now ?? { role, substrate: shown.substrate, participant: shown.participant, instructions: "", reason: "" };
+  };
+  /** Another kind of holder has other instructions; going back to the present kind brings the present ones back. */
+  const holderKind = (role: string, substrate: Substrate): Binding => (substrate === held(role).substrate ? held(role) : { role, substrate, participant: editing?.participant ?? "", instructions: "", reason: "" });
   const open = async () => {
     const done = doneWhen.split("\n").map((l) => l.trim()).filter(Boolean);
-    if (await act("institution.open_case", { institutionId, facts: readFacts(), text, ...(done.length ? { doneWhen: done } : {}), ...(workspaceId ? { workspaceId } : {}) }, "Case opened.")) { setText(""); setFacts(""); setDoneWhen(""); }
+    if (await act("institution.open_case", { institutionId, facts: factsFrom(facts), text, ...(done.length ? { doneWhen: done } : {}), ...(workspaceId ? { workspaceId } : {}) }, "Case opened.")) { setText(""); setFacts(""); setDoneWhen(""); }
   };
   return (
     <>
@@ -119,10 +128,10 @@ function One({ view, state, workspaceId, busy, act, onObserve }: { readonly view
         <ul className="inst-rows">{plan.roles.map((r) => (
           <li key={r.role}>
             <div><b>{r.role}</b><span>{r.substrate === "unassigned" ? "Nobody holds this role yet" : `${HOLDER[r.substrate]}: ${r.participant}`}</span><small>{r.steps.join(", ")}</small></div>
-            {institution.status !== "retired" && <button type="button" className="global-panel-btn" aria-expanded={editing?.role === r.role} onClick={() => setEditing(editing?.role === r.role ? undefined : { role: r.role, substrate: r.substrate, participant: r.participant, instructions: "", reason: "" })}>Change</button>}
+            {institution.status !== "retired" && <button type="button" className="global-panel-btn" aria-expanded={editing?.role === r.role} onClick={() => setEditing(editing?.role === r.role ? undefined : held(r.role))}>Change</button>}
             {editing?.role === r.role && (
               <div className="inst-form">
-                <MenuSelect variant="field" placement="down" ariaLabel={`Who holds ${r.role}`} value={editing.substrate} onPick={(v) => setEditing({ ...editing, substrate: v as Substrate })} options={(Object.keys(HOLDER) as Substrate[]).map((v) => ({ value: v, label: HOLDER[v] }))} />
+                <MenuSelect variant="field" placement="down" ariaLabel={`Who holds ${r.role}`} value={editing.substrate} onPick={(v) => setEditing(holderKind(r.role, v as Substrate))} options={(Object.keys(HOLDER) as Substrate[]).map((v) => ({ value: v, label: HOLDER[v] }))} />
                 {editing.substrate !== "unassigned" && <>
                   <label>{editing.substrate === "program" ? "Program name" : "Name"}<input maxLength={100} value={editing.participant} onChange={(e) => setEditing({ ...editing, participant: e.target.value })} /></label>
                   <label>{editing.substrate === "program" ? "What it checks" : "Instructions (optional)"}<textarea rows={2} maxLength={2000} value={editing.instructions} onChange={(e) => setEditing({ ...editing, instructions: e.target.value })} /></label>
@@ -137,13 +146,14 @@ function One({ view, state, workspaceId, busy, act, onObserve }: { readonly view
 
       <section className="experts-section" aria-label="Order of work">
         <h3>Order of work</h3>
+        <p className="experts-muted">A stage starts when what it waits for is done, so several can be under way at once.</p>
         <ol className="inst-stages">{plan.stages.map((s, n) => {
           const team = s.teamId ? state?.teams[s.teamId] : undefined;
           return (
             <li key={s.interactions.join()}>
               <b>{`Stage ${n + 1}: ${s.interactions.join(", ")}`}</b>
               <small>{s.kind === "team" ? "Experts" : s.kind === "person" ? "A person" : "A program"}{s.when ? `, only when ${s.when}` : ""}</small>
-              {team && state && <ArrangementView fixed team={team} state={state} busy={busy} onObserve={onObserve} onCheck={() => {}} onSave={() => Promise.resolve()} onOpenExpert={() => {}} />}
+              {team && state && <ArrangementView fixed team={team} state={state} busy={busy} onObserve={onObserve} onCheck={() => {}} onSave={() => Promise.resolve()} onOpenExpert={onOpenExpert} />}
             </li>
           );
         })}</ol>
@@ -167,14 +177,19 @@ function One({ view, state, workspaceId, busy, act, onObserve }: { readonly view
 }
 
 function CaseView({ c, institutionId, busy, act, onObserve, live }: { readonly c: Case; readonly institutionId: string; readonly busy: boolean; readonly act: Act; readonly onObserve: (trajectoryId: string) => void; readonly live: boolean }) {
-  const [note, setNote] = useState("");
+  const [note, setNote] = useState(""), [more, setMore] = useState("");
   const at = { institutionId, caseId: c.caseId };
   return (
     <article className="inst-case">
       <header><b>{c.text.slice(0, 120)}</b><small>{CASE[c.status]} · version {c.revision}</small></header>
       {c.reason && <p role="status">{c.reason}</p>}
-      {live && c.status === "stopped" && <button type="button" className="global-panel-btn" disabled={busy} onClick={() => void act("institution.advance", at, "Trying again.")}>Try again</button>}
-      {live && c.status === "running" && <p>{c.ready ? "The Team has finished." : "The Team is working."} <button type="button" className="global-panel-btn" disabled={busy} onClick={() => void act("institution.advance", at, "Up to date.")}>{c.ready ? "Continue" : "Check for results"}</button></p>}
+      {live && c.status === "stopped" && (
+        <div className="inst-form">
+          <label>Facts to add, one per line as name = value (optional)<textarea rows={2} value={more} onChange={(e) => setMore(e.target.value)} /></label>
+          <div className="experts-actions"><button type="button" className="global-panel-btn" disabled={busy} onClick={() => void act("institution.advance", { ...at, ...(more.trim() ? { facts: factsFrom(more) } : {}) }, "Trying again.").then((ok) => { if (ok) setMore(""); })}>Try again</button></div>
+        </div>
+      )}
+      {live && (c.status === "running" || (c.status === "waiting" && c.steps.some((s) => s.status === "working"))) && <p>{c.ready ? "The Team has finished." : "The Team is working."} <button type="button" className="global-panel-btn" disabled={busy} onClick={() => void act("institution.advance", at, "Up to date.")}>{c.ready ? "Continue" : "Check for results"}</button></p>}
       <ul className="inst-rows">{c.steps.map((s) => (
         <li key={s.interaction}>
           <div><b>{s.interaction}</b><span>{s.substrate === "unassigned" ? "Nobody holds this role yet" : s.participant}</span><small>{STEP[s.status]}{s.verdict ? (s.verdict === "holds" ? ", it holds" : ", it does not hold") : ""}{s.tokens ? `, ${s.tokens} tokens` : ""}</small></div>
