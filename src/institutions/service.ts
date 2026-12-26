@@ -355,7 +355,11 @@ export class InstitutionsService {
     const unfinished = Object.values(item.parts!).filter((id) => c.steps[id]!.status !== "done");
     for (const id of unfinished) c.steps[id] = { ...c.steps[id]!, status: "failed" };
     const refused = Object.values(item.parts!).filter((id) => c.steps[id]!.verdict === "fails");
-    if (refused.length) return `The check did not pass: ${refused.join(", ")}`;
+    // A person reads which check refused, and why when it said so.
+    if (refused.length) return refused.map((id) => {
+      const why = c.steps[id]!.output?.replace(/\s+/g, " ").trim().slice(0, 600);
+      return `${id} did not pass${why ? `: ${why}` : ""}`;
+    }).join("; ");
     return `The stage did not finish: ${at.stuck ?? why ?? `not done: ${unfinished.join(", ")}`}`;
   }
 

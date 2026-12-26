@@ -200,12 +200,12 @@ describe("what a case records", () => {
   });
 
   /** A Team stage of work and its check, as the records stand. */
-  const harvest = async (rootStatus: string, verdict: "holds" | undefined) => {
+  const harvest = async (rootStatus: string, verdict: "holds" | "fails" | undefined, output = "ok") => {
     const m = manifest([step("a", "A"), step("r", "R", { kind: "review", reviews: "a" })]);
     const item = compilePlan(m, readBindings([holds("A", "expert"), holds("R", "expert")], m)).stages[0]!;
     const [work, check] = Object.keys(item.parts!);
     const child = (id: string, stepId: string, more = {}) => ({ id, parentId: "root", stepId, status: "completed", handoff: { disposition: "result", output: "ok", failures: [] }, ...more });
-    const assignments = { root: { id: "root", conversationId: "c", attempt: 1, status: rootStatus }, w: child("w", `check-${work}~1/${work}`), k: child("k", `check-${work}~1/${check}`, verdict ? { verdict } : {}) };
+    const assignments = { root: { id: "root", conversationId: "c", attempt: 1, status: rootStatus }, w: child("w", `check-${work}~1/${work}`), k: child("k", `check-${work}~1/${check}`, { handoff: { disposition: "result", output, failures: [] }, ...(verdict ? { verdict } : {}) }) };
     const state = { assignments, conversations: { c: { assignmentIds: ["root", "w", "k"] } } };
     const service = new InstitutionsService({ state: async () => state } as never);
     const c = { steps: { a: { status: "working" }, r: { status: "working" } } };
@@ -224,6 +224,11 @@ describe("what a case records", () => {
     const got = await harvest("completed", undefined);
     expect(got.said).toContain("did not");
     expect(got.steps).toEqual(["done", "failed"]);
+  });
+
+  test("a refusing check is named, with its reason when it gave one", async () => {
+    expect((await harvest("completed", "fails", "The value\nis out of range.")).said).toBe("r did not pass: The value is out of range.");
+    expect((await harvest("completed", "fails", "")).said).toBe("r did not pass");
   });
 
   test("a step waits only for what it declares, not for what is listed before it", async () => {
