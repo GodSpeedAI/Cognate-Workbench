@@ -54,7 +54,7 @@ test("J-MANDATE: a flood makes as many cases as allowed; the rest waits, and a d
     for (let n = 0; n < 30; n++) await hear(app, `e${n}`);
     for (let n = 0; n < 5; n++) await l.turn();
     const m = await mandateOf(app, id);
-    expect([m.settled, m.waiting, m.state]).toEqual([3, 17, "held"]);
+    expect([m.settled, m.waiting, m.state]).toEqual([3, 27, "held"]);
     l.clock.now += DAY; await l.turn();
     expect((await mandateOf(app, id)).settled).toBe(6);
   });
@@ -126,3 +126,17 @@ test("J-MANDATE: a role nobody answers for stops it before a case is opened; age
       await expect(app.app.runtime.service.invoke(agent, { capability, input: { mandateId: id } })).rejects.toThrow();
   });
 }, 60_000);
+
+test("J-MANDATE: a flood loses nothing: every event is worked with its own facts, and one too many is refused to its sender", async () => {
+  await withExpertApp(quiet, async (app) => {
+    const l = loop(app), id = await start(app, "Machine", machine(), machineHeld), duty = await give(app, id, { limits: { open: 1, perDay: 200, tokens: 1_000_000 } });
+    for (let n = 0; n < 30; n++) await hear(app, `flood-${n}`, { shelf: `S${n}`, stock: n });
+    for (const end = Date.now() + 40_000; Date.now() < end && (await mandateOf(app, duty)).settled < 30; ) { l.clock.now += 1_000; await l.turn(); }
+    const cases = (await go(app, "institution.read", { institutionId: id })).cases as { facts: { shelf: string } }[];
+    expect(cases.map((c) => c.facts.shelf).sort()).toEqual(Array.from({ length: 30 }, (_, n) => `S${n}`).sort());
+    // Fill it while nothing is worked: the sender of the one that does not fit is told, and can send it again later.
+    for (let n = 0; n < 500; n++) await hear(app, `full-${n}`, { shelf: "A", stock: 1 });
+    await expect(hear(app, "one-more", { shelf: "B", stock: 1 })).rejects.toThrow("was not taken");
+    expect((await mandateOf(app, duty)).waiting).toBe(500);
+  });
+}, 90_000);

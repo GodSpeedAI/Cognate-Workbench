@@ -23,7 +23,7 @@ export type Watch =
   /** A new commit in the folder the work is done in. */
   | { readonly kind: "repository"; readonly everyMinutes: number };
 export interface Claim { readonly resource: string; readonly amount: number }
-interface Pending { readonly key: string; readonly why: string; readonly facts: Facts; readonly chain: readonly string[]; readonly since: string; count: number }
+interface Pending { readonly key: string; readonly why: string; readonly facts: Facts; readonly chain: readonly string[]; readonly since: string }
 interface Episode { readonly caseId: string; readonly why: string; readonly at: string; status: "open" | "settled" | "stopped"; endedAt?: string; tokens: number }
 export interface Terms {
   readonly title: string; readonly direction: string; readonly serves: { readonly kind: "policy" | "measure" | "step"; readonly name: string }; readonly owner: string;
@@ -33,7 +33,7 @@ export interface Terms {
 }
 export interface Mandate {
   readonly schema: 1; readonly mandateId: string; readonly institutionId: string; readonly terms: Terms; readonly by: string; readonly at: string;
-  status: "proposed" | "active" | "paused" | "ended"; paused: { readonly why: "failures" | "tokens" | "expired" | "owner" | "person"; readonly words: string; readonly at: string } | null;
+  status: "proposed" | "active" | "paused" | "ended"; paused: { readonly why: "failures" | "tokens" | "expired" | "owner" | "person" | "flooded"; readonly words: string; readonly at: string } | null;
   next: Record<string, string>; commits: Record<string, string>; pending: Pending[]; heard: string[];
   failures: number; used: number; allowed: number; expiresAt: string; opened: { day: string; count: number }; episodes: Episode[]; settled: number; stopped: number;
   /** Mandates a person said this one goes before. Kept, so that the same two never ask twice. */
@@ -56,7 +56,7 @@ export interface AttentionItem {
   readonly evidence: readonly { readonly step: string; readonly by: string; readonly verdict: "holds" | "fails" | null; readonly output: string; readonly assignmentId: string | null }[]; readonly digest: string;
 }
 
-const MAX_WATCHES = 8, KEEP_EPISODES = 50, KEEP_HEARD = 100, MAX_WAITING = 20, MAX_YEARS_MS = 366 * 86_400_000;
+const MAX_WATCHES = 8, KEEP_EPISODES = 50, KEEP_HEARD = 100, MAX_WAITING = 500, MAX_YEARS_MS = 366 * 86_400_000;
 const NAME = /^[A-Za-z0-9][\w.:/-]{0,119}$/;
 const hash = (v: unknown): string => sha256(v).slice(7, 47);
 const whole = (v: unknown, what: string, min: number, max: number): number => { if (!Number.isInteger(v) || (v as number) < min || (v as number) > max) throw new Error(`${what} is a whole number from ${min} to ${max}`); return v as number; };
@@ -189,7 +189,7 @@ export class StandingWork {
     if (overlaps.length && input.alongside !== true) throw new Error(`${overlaps[0]!.institution} already looks after this (${overlaps[0]!.title}). Say that both should, or give it to them`);
     this.ownerOf(institution, m.terms);
     m.status = "active";
-    if (m.terms.startNow) m.pending.push({ key: "start", why: "It was given this responsibility", facts: {}, chain: [], since: this.iso(), count: 1 });
+    if (m.terms.startNow) m.pending.push({ key: "start", why: "It was given this responsibility", facts: {}, chain: [], since: this.iso() });
     await this.setNext(ctx.tenant, m);
     await this.keep(ctx.tenant, m, version);
     return { mandateId: m.mandateId, status: m.status, next: Object.values(m.next).sort()[0] ?? null };
@@ -248,7 +248,13 @@ export class StandingWork {
   async observe(input: Input, ctx: HandlerContext) {
     const source = name(input.source, "source"), type = name(input.type, "type"), eventId = words(input.eventId, "eventId", 200);
     if (source.startsWith("institution:")) throw new Error("How a case ended is reported by Workbench itself");
-    return this.signal(ctx.tenant, { key: hash({ source, eventId }), source, type, facts: readFacts(input.facts), chain: [], at: this.iso() });
+    const s: Signal = { key: hash({ source, eventId }), source, type, facts: readFacts(input.facts), chain: [], at: this.iso() };
+    // Whoever sent it still has it, and is told to keep it. An event taken in and then dropped would be lost without a word.
+    for (const id of await this.listed(ctx.tenant, `${source}\n${type}`)) {
+      const { record: m } = await this.mandate(ctx.tenant, id);
+      if (m.pending.length >= MAX_WAITING && !m.heard.includes(s.key) && watchOf(m, s)) throw new Error(`${JSON.stringify(m.terms.title)} has ${MAX_WAITING} events waiting already. This one was not taken; send it again later`);
+    }
+    return this.signal(ctx.tenant, s);
   }
   /** Kept first, then passed on, then marked as seen, so that a stop in between loses nothing and repeats nothing. */
   private async signal(tenant: string, s: Signal): Promise<{ heardBy: number; repeated: boolean }> {
@@ -264,21 +270,20 @@ export class StandingWork {
       if (s.chain.includes(id) || s.chain.length >= MAX_CHAIN) continue;
       const { record: m, version } = await this.mandate(tenant, id);
       if (m.status !== "active" || m.heard.includes(s.key)) continue;
-      const watch = m.terms.watches.find((w) => w.kind === "event" && w.source === s.source && w.type === s.type && (w.when === null || compare(parseCondition(w.when)!, s.facts) === true));
+      const watch = watchOf(m, s);
       m.heard = [...m.heard, s.key].slice(-KEEP_HEARD);
-      if (watch) { this.hold(m, { key: s.key, why: `${s.type} from ${s.source.startsWith("institution:") ? s.facts.organization ?? "another team" : s.source}`, facts: s.facts, chain: s.chain, since: s.at, count: 1 }); count++; }
+      if (watch) { this.hold(m, { key: s.key, why: `${s.type} from ${s.source.startsWith("institution:") ? s.facts.organization ?? "another team" : s.source}`, facts: s.facts, chain: s.chain, since: s.at }); count++; }
       await this.keep(tenant, m, version);
     }
     await this.institutions.write(tenant, signalThread(s.key), { schema: 1, ...s, heardBy: count }, 0).catch(async (error) => { if (!(await this.institutions.read(tenant, signalThread(s.key))).record) throw error; });
     await this.index(tenant, (w) => { delete w.signals[s.key]; });
     return count;
   }
-  /** What cannot start yet waits. Beyond the limit the newest takes in the rest, so that a flood makes one case and not a thousand. */
+  /** What cannot start yet waits, each with its own facts. When no more fits, the mandate stops and a person is told. */
   private hold(m: Mandate, p: Pending): void {
     if (m.pending.some((x) => x.key === p.key)) return;
     if (m.pending.length < MAX_WAITING) { m.pending.push(p); return; }
-    const last = m.pending.at(-1)!;
-    m.pending[m.pending.length - 1] = { ...p, count: last.count + 1 };
+    this.pause(m, "flooded", `${MAX_WAITING} things are waiting for it already, and one more came that it could not take: ${p.why}`.slice(0, 600));
   }
 
   /** A case moved. Keeps the index, and tells whoever waits for its end. */
@@ -358,11 +363,11 @@ export class StandingWork {
       const w = m.terms.watches[Number(n)]!;
       if (w.kind === "calendar") {
         // However long Workbench was off, what was missed is done once.
-        this.hold(m, { key: `${n}:${at}`, why: `It was due at ${at.slice(0, 16).replace("T", " ")} UTC`, facts: {}, chain: [], since: at, count: 1 });
+        this.hold(m, { key: `${n}:${at}`, why: `It was due at ${at.slice(0, 16).replace("T", " ")} UTC`, facts: {}, chain: [], since: at });
         const next = nextOccurrenceAfter(w.recurrence, this.now()); if (next) m.next[n] = next; else delete m.next[n];
       } else if (w.kind === "repository") {
         const commit = await this.head(await this.folder(tenant, m.terms.workspaceId));
-        if (commit && commit !== m.commits[n]) { this.hold(m, { key: `${n}:${commit}`, why: `New commit ${commit.slice(0, 10)}`, facts: { commit }, chain: [], since: now, count: 1 }); m.commits[n] = commit; }
+        if (commit && commit !== m.commits[n]) { this.hold(m, { key: `${n}:${commit}`, why: `New commit ${commit.slice(0, 10)}`, facts: { commit }, chain: [], since: now }); m.commits[n] = commit; }
         m.next[n] = this.iso(this.now() + w.everyMinutes * 60_000);
       }
     }
@@ -392,7 +397,7 @@ export class StandingWork {
       await this.index(tenant, (w) => { w.open[caseId] ??= { institutionId: m.institutionId, status: "running", moving: true, auto: true, by: m.by, mandateId: id, ...(m.terms.claims.length ? { claims: m.terms.claims } : {}) }; });
       await this.institutions.open(institution, at, {
         facts: { ...m.terms.facts, ...p.facts }, doneWhen: m.terms.doneWhen, workspaceId: m.terms.workspaceId, caseId, origin: { kind: "mandate", id, chain: [...p.chain, id] },
-        text: `${m.terms.direction}\n\nWhy now: ${p.why}${p.count > 1 ? `, and ${p.count - 1} more like it` : ""}`,
+        text: `${m.terms.direction}\n\nWhy now: ${p.why}`,
       }, asPerson(tenant, m.by));
       const after = await this.mandate(tenant, id);
       after.record.pending = after.record.pending.filter((x) => x.key !== p.key);
@@ -476,6 +481,7 @@ export class StandingWork {
 }
 
 const emptyWork = (): Work => ({ schema: 1, open: {}, due: {}, asks: {}, signals: {} }), emptyDuties = (): Duties => ({ schema: 1, mandates: {} });
+const watchOf = (m: Mandate, s: Signal) => m.terms.watches.find((w) => w.kind === "event" && w.source === s.source && w.type === s.type && (w.when === null || compare(parseCondition(w.when)!, s.facts) === true));
 const shardOf = (id: string): number => parseInt(hash(id).slice(0, 8), 16) % DUTY_SHARDS;
 const purposeOf = (i: Institution, t: Terms): string => `serves\n${i.manifest.namespace}\n${t.serves.kind}\n${t.serves.name}`;
 /** What is in use now. A case that stopped gives back what it held. */
