@@ -6,6 +6,7 @@
 // Human-only decisions (`task.review.decide`, `authority.elevate`) require a `user` actor: an agent
 // run invokes capabilities as a non-user principal, so it cannot accept its own work.
 import { recordFact } from "../workbench/record.ts";
+import { workspaceKnown } from "./workspaceSelect.ts";
 import { randomUUID } from "node:crypto";
 import type { Json } from "@godspeedai/cognate-events";
 import type { CapabilityContract, Component, HandlerContext, SemanticRef } from "@godspeedai/cognate-kernel-api";
@@ -115,9 +116,6 @@ export function workbenchComponent(options: {
   readonly systemCaller: Caller;
   /** One semantic ref per capability id (explicit bindings; see `domain/index.ts`). */
   readonly semanticRefs: Readonly<Record<string, SemanticRef | undefined>>;
-  /** Workspaces this process already knows — the `workspaces` projection fold is asynchronous, so
-   *  existence checks consult it too (J-TASK-scope: task.create right after workspace.select). */
-  readonly getKnownWorkspaceIds?: () => ReadonlySet<string>;
 }): Component {
   const contracts: CapabilityContract[] = WORKBENCH_CAPABILITY_IDS.map((id) => ({ id, version: "1.0.0", semanticRef: options.semanticRefs[id] }));
   const contractOf = (id: WorkbenchCapabilityId): CapabilityContract => contracts.find((c) => c.id === id) as CapabilityContract;
@@ -188,13 +186,6 @@ export function workbenchComponent(options: {
     return task;
   };
   const evidenceOf = async (taskId: string): Promise<EvidenceEntry[]> => (await readRows(`evidence/${taskId}/`)).map((r) => r.value as EvidenceEntry);
-  /** Workspace existence without the fold race: the projection row, or a workspace this process
-   *  validated through `workspace.select` (which notes ids synchronously). */
-  const workspaceKnown = async (workspaceId: string): Promise<boolean> => {
-    if (options.getKnownWorkspaceIds?.().has(workspaceId)) return true;
-    const workspaces = (await options.getService().readProjection(options.systemCaller, { name: "workspaces" })).rows;
-    return workspaces.some((r) => r.key === `record/${workspaceId}`);
-  };
 
   return {
     id: "workbench:manage",
@@ -210,7 +201,7 @@ export function workbenchComponent(options: {
         await requireUser(ctx, "task.create");
         const title = (input.title ?? "").trim();
         if (!title) throw new Error("task.create: a title is required");
-        if (!(await workspaceKnown(input.workspaceId))) throw new Error(`task.create: unknown workspace ${input.workspaceId} — a task must bind to an explicit workspace`);
+        if (!(await workspaceKnown(options.getService(), options.systemCaller, input.workspaceId))) throw new Error(`task.create: unknown workspace ${input.workspaceId} — a task must bind to an explicit workspace`);
         // J-TASK-scope: one Task entity; `scope` is visibility (where the task is available for
         // binding), never an automatic active association. Workspace scope is the default for
         // Workbench-created tasks; session scope requires an existing session of the same
@@ -261,7 +252,7 @@ export function workbenchComponent(options: {
 
       // ---- Task visibility and movement (J-TASK-scope / J-TASK-move) ----------------------------
       provide("task.list", async (input: { workspaceId: string; sessionId?: string }) => {
-        if (!(await workspaceKnown(input.workspaceId))) throw new Error(`task.list: unknown workspace ${input.workspaceId}`);
+        if (!(await workspaceKnown(options.getService(), options.systemCaller, input.workspaceId))) throw new Error(`task.list: unknown workspace ${input.workspaceId}`);
         const all = (await readRows("task/")).map((r) => r.value as ScopedTaskRecord);
         // A workspace task is available from every session of its workspace (but is never
         // auto-bound); a session task only from its owning session. Legacy tasks without a scope
@@ -288,7 +279,7 @@ export function workbenchComponent(options: {
         let toScope: ScopedTaskRecord["scope"];
         let toSessionId: string | undefined;
         if (hasWorkspace) {
-          if (!(await workspaceKnown(destination.workspaceId as string))) throw new Error(`task.move: unknown workspace ${destination.workspaceId} — a task can only move to an existing workspace`);
+          if (!(await workspaceKnown(options.getService(), options.systemCaller, destination.workspaceId as string))) throw new Error(`task.move: unknown workspace ${destination.workspaceId} — a task can only move to an existing workspace`);
           toWorkspaceId = destination.workspaceId as string;
           // A cross-workspace move promotes a session task to workspace scope: its owning
           // session belongs to the old workspace and cannot follow. A same-workspace move keeps

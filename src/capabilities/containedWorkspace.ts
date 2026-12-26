@@ -1,5 +1,6 @@
 // Opt-in Linux child-process namespace containment. Binary trust and runtime roots are host-owned;
 // a caller can choose only an existing workspace directory, never the sandbox implementation.
+import { NotShownYet, recordFact, SavedInDoubt } from "../workbench/record.ts";
 import type { ExecutionPosture } from "../executionPosture.ts";
 import { randomUUID } from "node:crypto";
 import { readlink, realpath, stat } from "node:fs/promises";
@@ -7,8 +8,7 @@ import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { bubblewrapExecutionWorld, type BubblewrapExecutionWorldOptions, type ContainmentShowing, type ExecutionWorldProvider, type ExecutionWorldRegistry } from "@godspeedai/cognate-execution";
 import type { Json } from "@godspeedai/cognate-events";
 import type { Component, HandlerContext, SemanticRef } from "@godspeedai/cognate-kernel-api";
-import type { Caller, RunView, RuntimeService } from "@godspeedai/cognate-runtime-api";
-import { AGENT_CONFIG } from "../agents/agentConfig.ts";
+import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { AGENT_CODING } from "../agents/agentCoding.ts";
 import { AGENT_HARNESS } from "../agents/agentHarness.ts";
 import { EXPERT_AGENT } from "../experts/types.ts";
@@ -60,7 +60,6 @@ export interface ContainedWorkspaceOptions {
   readonly getService: () => RuntimeService;
   readonly systemCaller: Caller;
   readonly registry: ExecutionWorldRegistry;
-  readonly getKnownWorkspaceIds: () => ReadonlySet<string>;
   /** Read at each use: a server can gain its configuration once, when a person attests. */
   readonly config?: ContainmentConfig | undefined;
   /** Why the configured sandbox is not in force. */
@@ -97,22 +96,6 @@ export interface ContainmentInspection {
   };
 }
 
-export interface ConfigurationRunFailureDetails {
-  readonly runId?: string;
-  readonly safeToRollback: boolean;
-  readonly committedEvents: readonly string[];
-  readonly reconciliationRequired: boolean;
-}
-
-export class ConfigurationRunError extends Error implements ConfigurationRunFailureDetails {
-  override readonly name = "ConfigurationRunError";
-  constructor(message: string, readonly details: ConfigurationRunFailureDetails) { super(message); }
-  get runId(): string | undefined { return this.details.runId; }
-  get safeToRollback(): boolean { return this.details.safeToRollback; }
-  get committedEvents(): readonly string[] { return this.details.committedEvents; }
-  get reconciliationRequired(): boolean { return this.details.reconciliationRequired; }
-}
-
 function inside(root: string, path: string): boolean { return path === root || path.startsWith(root.endsWith(sep) ? root : root + sep); }
 function titleFor(root: string): string { return root.split(sep).filter(Boolean).at(-1) ?? "Contained workspace"; }
 
@@ -125,152 +108,6 @@ function safeInspection(config: ContainmentConfig | undefined, executionPosture:
   if (!checked) return { executionPosture, configured: false, platformSupported, preflightRequired: true, reason: "host containment configuration is invalid", limits };
   if (!platformSupported) return { executionPosture, configured: true, platformSupported: false, preflightRequired: true, reason: "Linux namespace containment is unavailable on this host", limits };
   return { executionPosture, configured: true, platformSupported: true, preflightRequired: true, reason: "select a dedicated root to run native containment preflight", limits };
-}
-
-async function committedConfigEffects(service: RuntimeService, caller: Caller, runId: string): Promise<{ readonly events: string[]; readonly certain: boolean }> {
-  const events: string[] = [];
-  try {
-    for await (const event of service.events(caller, { runId, follow: false })) {
-      if (event.eventType === "execution.world.connected" || event.eventType === "workspace.added") events.push(event.eventType);
-    }
-    return { events, certain: true };
-  } catch {
-    return { events, certain: false };
-  }
-}
-
-/** Wait for the durable configuration run and name it. On deadline, cancel then reread its terminal fold;
- * event evidence controls whether the caller may safely remove the preflighted provider. */
-export async function awaitConfigurationRun(
-  service: RuntimeService,
-  caller: Caller,
-  input: Json,
-  options: { readonly timeoutMs?: number; readonly pollIntervalMs?: number; readonly cancelWaitMs?: number; readonly correlationId?: string } = {},
-): Promise<string> {
-  const timeoutMs = options.timeoutMs ?? 6_000;
-  const pollIntervalMs = options.pollIntervalMs ?? 15;
-  const cancelWaitMs = options.cancelWaitMs ?? 1_000;
-  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || !Number.isSafeInteger(pollIntervalMs) || pollIntervalMs < 1 || !Number.isSafeInteger(cancelWaitMs) || cancelWaitMs < 1) throw new RangeError("configuration wait limits must be positive integers");
-  const correlationId = options.correlationId ?? `contained-config:${randomUUID()}`;
-  const rawRequestId = input && typeof input === "object" && !Array.isArray(input) ? (input as Record<string, Json>).requestId : undefined;
-  const stableInputRequestId = typeof rawRequestId === "string" ? rawRequestId : undefined;
-  const hasStableInputRequestId = stableInputRequestId !== undefined;
-  let requestId = stableInputRequestId ?? randomUUID();
-  let runId: string | undefined;
-  const maxReceiptAttempts = 16;
-
-  const failTerminal = async (terminalRunId: string, run: { readonly status: string; readonly error?: string | null }, timedOut: boolean): Promise<never> => {
-    const scan = await committedConfigEffects(service, caller, terminalRunId);
-    const safeToRollback = scan.certain && scan.events.length === 0;
-    const partial = scan.events.length > 0;
-    const detail = timedOut ? "timed out and was cancelled" : `ended ${run.status}${run.error ? `: ${run.error}` : ""}`;
-    const state = partial
-      ? `committed ${scan.events.join(", ")}; the provider was retained for reconciliation`
-      : safeToRollback
-        ? "no workspace or world event was committed"
-        : "event history could not be verified; the provider was retained for reconciliation";
-    throw new ConfigurationRunError(`configuration run ${runId} ${detail}; ${state}`, {
-      runId: terminalRunId, safeToRollback, committedEvents: scan.events, reconciliationRequired: !safeToRollback,
-    });
-  };
-
-  for (let receiptAttempt = 0; receiptAttempt < maxReceiptAttempts; receiptAttempt++) {
-    const requestInput = structuredClone(input) as Json;
-    if (hasStableInputRequestId && requestInput && typeof requestInput === "object" && !Array.isArray(requestInput)) {
-      (requestInput as Record<string, Json>).requestId = requestId;
-    }
-    const request = { agent: AGENT_CONFIG, input: requestInput, idempotencyKey: `contained-config:${requestId}`, correlationId };
-
-    // A positive exact-input match proves this idempotency receipt predates this selection call.
-    // Absence is never used to infer that a previous startRun did not commit.
-    let priorReceipt: RunView | undefined;
-    if (hasStableInputRequestId) {
-      try {
-        const matches = (await service.listRuns(caller, { correlationId, agent: AGENT_CONFIG }))
-          .filter(run => run.input && typeof run.input === "object" && !Array.isArray(run.input)
-            && (run.input as Record<string, Json>).requestId === requestId);
-        if (matches.length > 1) throw new ConfigurationRunError(
-          `multiple configuration receipts match operation ${requestId}; inspect the runs before retry`,
-          { safeToRollback: false, committedEvents: [], reconciliationRequired: true },
-        );
-        priorReceipt = matches[0];
-      } catch (error) {
-        if (error instanceof ConfigurationRunError) throw error;
-        // The native idempotency receipt remains authoritative. Without a positive prior-run
-        // observation, a terminal result from this call will not trigger another attempt.
-      }
-    }
-
-    let receipt: RunView | undefined;
-    let startError: unknown;
-    for (let startAttempt = 0; startAttempt < 2; startAttempt++) {
-      try {
-        receipt = await service.startRun(caller, request);
-        break;
-      } catch (error) {
-        startError = error;
-      }
-    }
-    if (!receipt) throw new ConfigurationRunError(
-      `configuration acceptance is uncertain; provider retained; inspect correlation ${correlationId} and operation ${requestId}${startError instanceof Error ? ` (${startError.message})` : ""}`,
-      { safeToRollback: false, committedEvents: [], reconciliationRequired: true },
-    );
-    runId = receipt.runId;
-
-    if (receipt.status === "completed") return runId;
-    if (receipt.status === "failed" || receipt.status === "cancelled") {
-      if (priorReceipt?.runId === receipt.runId && hasStableInputRequestId) {
-        const scan = await committedConfigEffects(service, caller, receipt.runId);
-        if (!scan.certain || scan.events.length > 0) return failTerminal(receipt.runId, receipt, false);
-        if (receiptAttempt + 1 < maxReceiptAttempts) {
-          requestId = `${requestId}:retry:${receipt.runId}`;
-          continue;
-        }
-        throw new ConfigurationRunError(`configuration run ${receipt.runId} ended ${receipt.status}; no domain events were committed, but the ${maxReceiptAttempts}-attempt recovery limit was reached`, {
-          runId: receipt.runId, safeToRollback: true, committedEvents: [], reconciliationRequired: false,
-        });
-      }
-      return failTerminal(receipt.runId, receipt, false);
-    }
-    break;
-  }
-  if (!runId) throw new ConfigurationRunError(
-    `configuration acceptance is uncertain; provider retained; inspect correlation ${correlationId} and operation ${requestId}`,
-    { safeToRollback: false, committedEvents: [], reconciliationRequired: true },
-  );
-
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    try {
-      const run = await service.getRun(caller, { runId });
-      if (run.status === "completed") return runId;
-    if (run.status === "failed" || run.status === "cancelled") return failTerminal(runId, run, false);
-    } catch {
-      // A transient read failure is resolved by the cancel + authoritative reread at the deadline.
-    }
-    await new Promise(resolve => setTimeout(resolve, Math.min(pollIntervalMs, Math.max(1, deadline - Date.now()))));
-  }
-
-  const cancellation = Promise.resolve().then(() => service.cancelRun(caller, {
-    runId,
-    reason: "contained workspace configuration deadline exceeded",
-    idempotencyKey: `contained-config-timeout:${runId}`,
-  })).then(() => undefined, () => undefined);
-  await Promise.race([cancellation, new Promise(resolve => setTimeout(resolve, cancelWaitMs))]);
-  try {
-    const run = await service.getRun(caller, { runId });
-    if (run.status === "completed") return runId;
-    if (run.status === "failed" || run.status === "cancelled") return failTerminal(runId, run, true);
-    const scan = await committedConfigEffects(service, caller, runId);
-    throw new ConfigurationRunError(`configuration run ${runId} remains ${run.status}; ${scan.events.length ? `committed ${scan.events.join(", ")}; ` : ""}provider retained; inspect the run and reconcile before retry`, {
-      runId, safeToRollback: false, committedEvents: scan.events, reconciliationRequired: true,
-    });
-  } catch (error) {
-    if (error instanceof ConfigurationRunError) throw error;
-    throw new ConfigurationRunError(`configuration run ${runId} could not be reread after cancellation; provider retained; inspect the run and reconcile before retry`, {
-      runId, safeToRollback: false, committedEvents: [], reconciliationRequired: true,
-    });
-  }
 }
 
 /** Every path that is looked up to reach `file`, links and what they lead to included. */
@@ -382,21 +219,21 @@ export function containedWorkspaceComponent(options: ContainedWorkspaceOptions):
         const correlationId = `contained-config:${workspaceId}`;
         let choiceId: string;
         const moved = row !== undefined && row.executionWorldId !== worldId;
-        if (options.getKnownWorkspaceIds().has(workspaceId) && durableWorldAlreadyRecorded && !moved) {
-          choiceId = await awaitConfigurationRun(service, options.systemCaller, {
+        if (row && durableWorldAlreadyRecorded && !moved) {
+          choiceId = await recordFact(service, options.systemCaller, {
             kind: "workspace.selected", workspaceId,
-          } as unknown as Json, { correlationId });
+          }, { correlationId });
         } else if ((moved && durableWorldAlreadyRecorded) || (await service.readProjection(options.systemCaller, { name: "workspaces" })).rows.some(entry => entry.key === `deleted/${workspaceId}`)) {
           // Its world is still recorded. The receipt of the first addition would only be answered again, adding nothing.
-          choiceId = await awaitConfigurationRun(service, options.systemCaller, {
+          choiceId = await recordFact(service, options.systemCaller, {
             kind: "workspace.added", workspaceId, root, title, executionWorldId: worldId,
-          } as unknown as Json, { correlationId: `${correlationId}:${randomUUID()}` });
+          }, { correlationId: `${correlationId}:${randomUUID()}` });
         } else {
-          choiceId = await awaitConfigurationRun(service, options.systemCaller, {
-            kind: "workspace.contained.added", requestId: worldId, workspaceId, root, title,
+          choiceId = await recordFact(service, options.systemCaller, {
+            kind: "workspace.contained.added", workspaceId, root, title,
             executionWorldId: worldId, worldLabel: `Contained: ${basename(root)}`,
             worldMetadata: metadata, connection,
-          } as unknown as Json, { correlationId });
+          }, { correlationId });
         }
         // What began while the folder was moving may still have been given the old place.
         if (moves) for (const runId of await liveRunsIn(service, options.systemCaller, workspaceId)) {
@@ -404,7 +241,8 @@ export function containedWorkspaceComponent(options: ContainedWorkspaceOptions):
         }
         return { workspaceId, root, executionWorldId: worldId, title, choiceId };
       } catch (error) {
-        const safeToRemoveNewProvider = !(error instanceof ConfigurationRunError) || error.safeToRollback;
+        // What is on record, or may be, needs its sandbox to stay.
+        const safeToRemoveNewProvider = !(error instanceof SavedInDoubt || error instanceof NotShownYet);
         if (registeredHere && !durableWorldAlreadyRecorded && safeToRemoveNewProvider) await options.registry.unregister(worldId).catch(() => {});
         throw error;
       }

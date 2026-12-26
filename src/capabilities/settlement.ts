@@ -16,6 +16,7 @@
 //   beside the original, and dedupes retries by the client-minted lookupId. It carries no narration:
 //   a later model interpretation must arrive as a communication-class record of its own (AC7).
 import { recordFact } from "../workbench/record.ts";
+import { workspaceKnown } from "./workspaceSelect.ts";
 import type { Component, HandlerContext, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { isDirectOperator, operatorOnly, requireOperator } from "../workbench/operatorGuard.ts";
@@ -95,7 +96,6 @@ function whyMatchesAll(rec: Record<string, unknown>, ids: WhyIds): boolean {
 export function settlementComponent(options: {
   readonly getService: () => RuntimeService;
   readonly systemCaller: Caller;
-  readonly getKnownWorkspaceIds: () => ReadonlySet<string>;
   /** Whether a settlement orchestrator runs (SEA-Forge governance and RealityTrace configured). */
   readonly active: boolean;
   readonly semanticRefs?: Readonly<Record<string, SemanticRef | undefined>>;
@@ -129,14 +129,14 @@ export function settlementComponent(options: {
         await operatorOnly(ctx, PROOF_DECLARE);
         if (mode === "swe_seed") throw new Error(`${PROOF_DECLARE}: refused under ${ENV_PROOF_SOURCE}=swe_seed; declare the proof from a SWE_SEED contract with ${PROOF_DECLARE_CONTRACT}`);
         const proof = validateProof(raw);
-        if (!options.getKnownWorkspaceIds().has(proof.workspaceId)) throw new Error(`${PROOF_DECLARE}: unknown workspace ${proof.workspaceId}`);
+        if (!(await workspaceKnown(options.getService(), options.systemCaller, proof.workspaceId))) throw new Error(`${PROOF_DECLARE}: unknown workspace ${proof.workspaceId}`);
         await recordWorkbenchEvents(options.getService(), options.systemCaller, [{ type: PROOF_DECLARED, payload: { ...proof, declaredBy: ctx.actor.id } }], `proof:${proof.workspaceId}`);
         return { ...proof, appliesTo: "runs that start after this declaration" };
       });
       fiber.provide(declareContract, async (raw, ctx) => {
         await operatorOnly(ctx, PROOF_DECLARE_CONTRACT);
         const input = validateProofContract(raw);
-        if (!options.getKnownWorkspaceIds().has(input.workspaceId)) throw new Error(`${PROOF_DECLARE_CONTRACT}: unknown workspace ${input.workspaceId}`);
+        if (!(await workspaceKnown(options.getService(), options.systemCaller, input.workspaceId))) throw new Error(`${PROOF_DECLARE_CONTRACT}: unknown workspace ${input.workspaceId}`);
         const bin = options.sweSeed?.bin;
         if (!bin) throw new Error(`${PROOF_DECLARE_CONTRACT}: SWE_SEED is not configured (COGNATE_SWE_SEED_BIN)`);
         const root = await workspaceRoot(options.getService(), options.systemCaller, input.workspaceId);
@@ -153,7 +153,7 @@ export function settlementComponent(options: {
         // Without a workspace the answer is the settlement configuration alone (declared: null).
         if (v.workspaceId !== undefined && (typeof v.workspaceId !== "string" || !v.workspaceId)) throw new Error(`${PROOF_CURRENT}: workspaceId must be a non-empty string`);
         const workspaceId = v.workspaceId as string | undefined;
-        if (workspaceId !== undefined && !options.getKnownWorkspaceIds().has(workspaceId)) throw new Error(`${PROOF_CURRENT}: unknown workspace ${workspaceId}`);
+        if (workspaceId !== undefined && !(await workspaceKnown(options.getService(), options.systemCaller, workspaceId))) throw new Error(`${PROOF_CURRENT}: unknown workspace ${workspaceId}`);
         // The latest declaration for the workspace is the proof that judges the runs that start from now on.
         let declared: Json | null = null;
         if (workspaceId !== undefined) {

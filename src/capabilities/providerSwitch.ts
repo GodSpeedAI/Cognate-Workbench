@@ -7,7 +7,7 @@
 // `isCurrent` server-side. Keys live only in the SecretStore: none of these capabilities returns,
 // logs or records one. Activation re-mounts a stored route and records `model.configured` again, so
 // `model-config` `current` follows and the choice survives a restart.
-import { NotShownYet, recordFact, type Recordable } from "../workbench/record.ts";
+import { shownLater, recordFact, type Recordable } from "../workbench/record.ts";
 import { operatorOnly } from "../workbench/operatorGuard.ts";
 import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
@@ -57,7 +57,7 @@ export interface ProviderTestResult {
 /** Records a provider fact. When this throws, it was not recorded, and the caller undoes what it did. A view that is behind does
  *  not change that it was. */
 export async function recordProviderFact(service: RuntimeService, caller: Caller, input: Recordable): Promise<void> {
-  await recordFact(service, caller, input).catch((error) => { if (!(error instanceof NotShownYet)) throw error; });
+  await recordFact(service, caller, input).catch(shownLater);
 }
 
 /** Makes a provider the live one and records it. When it cannot be recorded, the one before stays live. */

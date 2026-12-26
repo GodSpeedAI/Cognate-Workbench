@@ -26,6 +26,11 @@ export function workspaceIdFor(worldId: string, root: string): string {
 }
 
 /** The open workspace on this folder whose world `accepts` takes; the exact world is preferred by the caller's order. */
+/** Whether a workspace is there: the view says so, and nothing else keeps a list of its own. */
+export async function workspaceKnown(service: RuntimeService, caller: Caller, workspaceId: string): Promise<boolean> {
+  return (await service.readProjection(caller, { name: "workspaces" })).rows.some((row) => row.key === `record/${workspaceId}`);
+}
+
 export async function workspaceForRoot(
   service: RuntimeService,
   caller: Caller,
@@ -49,11 +54,6 @@ function titleFor(root: string, worldId: string): string {
 export function workspaceSelectComponent(options: {
   readonly getService: () => RuntimeService;
   readonly systemCaller: Caller;
-  readonly getKnownWorkspaceIds: () => ReadonlySet<string>;
-  /** Synchronously note a validated workspace id the moment it is selected — the projection fold
-   *  is asynchronous, so this keeps "does this workspace exist?" answerable without a race for
-   *  capabilities invoked immediately after a select (J-SESSION-draft's session.create). */
-  readonly noteKnownWorkspace?: (workspaceId: string) => void;
   /** The execution worlds this app can place a workspace in. */
   readonly registry: ExecutionWorldRegistry;
   /** The app's own data home (where the event store lives). A workspace that overlaps it is refused: the containment
@@ -100,13 +100,10 @@ export function workspaceSelectComponent(options: {
         const keepContained = moved && worldId === "local" && options.localIsReadOnly !== true;
         const selectedWorldId = keepContained ? row.executionWorldId : worldId;
         const workspaceId = row?.id ?? workspaceIdFor(worldId, root);
-        // Known is what is on record: an id noted before that would turn the next try, after a failure, into a reselect of
-        // a workspace that was never added.
-        const isNew = !options.getKnownWorkspaceIds().has(workspaceId) || (moved && !keepContained);
+        const isNew = !row || (moved && !keepContained);
         const choiceId = await recordFact(service, options.systemCaller, isNew
             ? { kind: "workspace.added", workspaceId, root, title: titleFor(root, worldId), executionWorldId: worldId }
-            : { kind: "workspace.selected", workspaceId },
-          { saved: () => options.noteKnownWorkspace?.(workspaceId) });
+            : { kind: "workspace.selected", workspaceId });
         return { ok: true, workspaceId, root, executionWorldId: selectedWorldId, choiceId };
       });
     },

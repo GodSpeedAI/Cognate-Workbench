@@ -5,7 +5,7 @@
 //
 // Archiving is deliberately *not* deletion: no turn, run or event is removed, and the projection row
 // itself survives, so an archived conversation is fully restorable and its history reopens intact.
-import { recordFact } from "../workbench/record.ts";
+import { NotShownYet, recordFact } from "../workbench/record.ts";
 import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
 
@@ -39,9 +39,15 @@ export function sessionArchiveComponent(options: {
         if (!known.has(input.sessionId)) {
           throw new Error(`session.setArchived: unknown session ${input.sessionId}`);
         }
-        await recordFact(options.getService(), options.systemCaller, { kind: "session.archived", sessionId: input.sessionId, archived: input.archived },
-          // What the session had running ends once it is on record, whether that shows already or not.
-          { saved: () => (input.archived ? options.onArchived?.(input.sessionId as string, true) : undefined) });
+        let behind: NotShownYet | undefined;
+        await recordFact(options.getService(), options.systemCaller, { kind: "session.archived", sessionId: input.sessionId, archived: input.archived })
+          .catch((error: unknown) => { if (!(error instanceof NotShownYet)) throw error; behind = error; });
+        // What the session had running ends once it is on record, whether that shows already or not. That is a matter of its own:
+        // when it fails, the session is archived all the same.
+        if (input.archived) await Promise.resolve(options.onArchived?.(input.sessionId, true)).catch((error: unknown) => {
+          throw new Error(`The session is archived, but not everything it had running could be stopped (${error instanceof Error ? error.message : "unknown reason"}).`, { cause: error });
+        });
+        if (behind) throw behind;
         return { ok: true, sessionId: input.sessionId, archived: input.archived };
       });
     },

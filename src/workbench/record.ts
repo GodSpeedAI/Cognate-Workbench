@@ -33,6 +33,8 @@ export class NotShownYet extends Error {}
 export class NotSaved extends Error {}
 /** Part of it is on record, or it cannot be known yet. Trying again could do it twice, so a person looks first. */
 export class SavedInDoubt extends Error {}
+/** For whoever only needs it on record, and shows nothing of it: `recordFact(…).catch(shownLater)`. */
+export const shownLater = (error: unknown): void => { if (!(error instanceof NotShownYet)) throw error; };
 
 /** The one way in which Workbench writes something down. When it returns, the fact is on record and can be read back, so no page
  *  and no rule that comes next goes by what was there before. When it throws, it says what is certain: `NotSaved`,
@@ -42,18 +44,26 @@ export class SavedInDoubt extends Error {}
 export async function recordFact(service: RuntimeService, caller: Caller, input: Recordable, about: {
   /** The same key is the same record, however often it is sent. */
   readonly key?: string; readonly correlationId?: string; readonly scopeId?: string; readonly traceparent?: string;
-  /** What has to follow once it is on record, also when it does not show yet. */
-  readonly saved?: () => unknown;
 } = {}): Promise<string> {
-  const { key, saved, ...rest } = about;
-  // What comes from pure code can carry `undefined`, which the log does not take.
-  const { runId } = await service.startRun(caller, { agent: AGENT_CONFIG, input: JSON.parse(JSON.stringify(input)) as Json, idempotencyKey: key ?? randomUUID(), ...rest });
-  await onRecord(service, caller, runId, input.kind, saved);
-  return runId;
+  const { key, ...rest } = about;
+  return recordRun(service, caller, { agent: AGENT_CONFIG, input, idempotencyKey: key ?? randomUUID(), ...rest }, input.kind);
 }
 
+/** The same for either of the two agents that record. */
+export async function recordRun(service: RuntimeService, caller: Caller, request: Omit<Parameters<RuntimeService["startRun"]>[1], "input"> & { readonly input: unknown }, what: string): Promise<string> {
+  // What comes from pure code can carry `undefined`, which the log does not take.
+  const start = () => service.startRun(caller, { ...request, input: JSON.parse(JSON.stringify(request.input)) as Json });
+  const refused = (error: unknown) => error instanceof ServiceError && error.code !== "unavailable" && error.code !== "deadline_exceeded";
+  // The answer can be lost after it was accepted. The same key asks for the same run, so asking twice writes nothing twice.
+  const { runId } = await start().catch((error: unknown) => { if (refused(error)) throw error; return start(); })
+    .catch((error: unknown) => { if (refused(error)) throw error; throw new SavedInDoubt(inDoubt(what), { cause: error }); });
+  await onRecord(service, caller, runId, what);
+  return runId;
+}
+const inDoubt = (what: string) => `It is not certain yet whether this was saved (${what}). Reload and look before you try again.`;
+
 /** Waits until what a recording run writes is on record and shown. */
-export async function onRecord(service: RuntimeService, caller: Caller, runId: string, what: string, saved?: () => unknown): Promise<void> {
+async function onRecord(service: RuntimeService, caller: Caller, runId: string, what: string): Promise<void> {
   const statusOf = async () => (await service.getRun(caller, { runId }).catch(() => undefined))?.status;
   let status = await statusOf();
   for (const end = Date.now() + PATIENCE; !ENDED.has(status ?? "") && Date.now() < end; status = await statusOf()) await pause(10);
@@ -65,12 +75,11 @@ export async function onRecord(service: RuntimeService, caller: Caller, runId: s
   if (status !== "completed") {
     // Calling it off can fail, and a run can stop halfway. Only a run that ended without writing anything was not saved.
     const wrote = async () => { for await (const e of service.events(caller, { runId })) if (VIEWS.some(([start]) => e.eventType.startsWith(start))) return true; return false; };
-    if (!ENDED.has(status ?? "")) throw new SavedInDoubt(`It is not certain yet whether this was saved (${what}). Reload and look before you try again.`);
+    if (!ENDED.has(status ?? "")) throw new SavedInDoubt(inDoubt(what));
     if (await wrote().catch(() => true)) throw new SavedInDoubt(`Only part of this may have been saved (${what}). Reload and look before you try again.`);
     throw new NotSaved(status === "cancelled" ? `This was not saved, because something at work still holds it (${what}). Try again when that is done.` : `This was not saved (${what}).`);
   }
   // From here on it is on record, and whatever goes wrong is only about showing it.
-  await saved?.();
   const behind = "This was saved, but it does not show yet. Reload before you go on.";
   try {
     let at = 0; const types = new Set<string>();

@@ -218,9 +218,9 @@ integrationTest("J-RW-contained-workspace: lost configuration start acknowledgme
     service.startRun = async (caller, request) => {
       const receipt = await realStartRun(caller, request);
       const input = request.input && typeof request.input === "object" && !Array.isArray(request.input)
-        ? request.input as { readonly kind?: unknown; readonly requestId?: unknown }
+        ? request.input as { readonly kind?: unknown }
         : undefined;
-      if (request.agent === AGENT_CONFIG && input?.kind === "workspace.contained.added" && input.requestId === expectedWorldId) {
+      if (request.agent === AGENT_CONFIG && input?.kind === "workspace.contained.added") {
         containedStartCalls++;
         if (droppedAcknowledgments < 2) {
           droppedAcknowledgments++;
@@ -236,7 +236,7 @@ integrationTest("J-RW-contained-workspace: lost configuration start acknowledgme
     } catch (error) {
       uncertain = error;
     }
-    expect(String(uncertain)).toMatch(/configuration acceptance is uncertain/i);
+    expect(String(uncertain)).toMatch(/not certain yet whether this was saved/);
     expect(droppedAcknowledgments).toBe(2);
     expect(containedStartCalls).toBe(2);
 
@@ -252,9 +252,9 @@ integrationTest("J-RW-contained-workspace: lost configuration start acknowledgme
     const configRuns = await service.listRuns(LOCAL_OPERATOR, { agent: AGENT_CONFIG });
     const acceptedRuns = configRuns.filter(run => {
       const input = run.input && typeof run.input === "object" && !Array.isArray(run.input)
-        ? run.input as { readonly kind?: unknown; readonly requestId?: unknown; readonly root?: unknown }
+        ? run.input as { readonly kind?: unknown; readonly root?: unknown }
         : undefined;
-      return input?.kind === "workspace.contained.added" && input.requestId === expectedWorldId && input.root === workspace;
+      return input?.kind === "workspace.contained.added" && input.root === workspace;
     });
     expect(acceptedRuns).toHaveLength(1);
     const acceptedRunId = acceptedRuns[0]!.runId;

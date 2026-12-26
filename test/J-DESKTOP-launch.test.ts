@@ -66,6 +66,7 @@ describe.skipIf(process.platform === "win32")("J-DESKTOP-launch launch (fake bro
   test("opens the app window, quits with it, and a second launch reuses the running instance", async () => {
     const dir = await mkdtemp(join(tmpdir(), "launch-"));
     const port = await freePort();
+    const started: { kill(signal: "SIGTERM"): void; readonly exited: Promise<number> }[] = [];
     try {
       const record = join(dir, "argv.txt");
       const browser = join(dir, "fake-browser");
@@ -76,7 +77,7 @@ describe.skipIf(process.platform === "win32")("J-DESKTOP-launch launch (fake bro
       const env = { ...process.env, COGNATE_APP_BROWSER: browser, COGNATE_WORKBENCH_HOME: join(dir, "home"), PORT: String(port), RECORD: record, OPEN_WHILE: open };
       await writeFile(open, "");
       const first = Bun.spawn([process.execPath, cli, "launch"], { env, stdout: "pipe", stderr: "pipe" });
-
+      started.push(first);
       let lines: string[] = [];
       const deadline = Date.now() + 60_000;
       while (Date.now() < deadline) {
@@ -90,6 +91,7 @@ describe.skipIf(process.platform === "win32")("J-DESKTOP-launch launch (fake bro
 
       // Second launch while the first window is still open: reuses the instance, opens a window, exits 0.
       const second = Bun.spawn([process.execPath, cli, "launch"], { env: { ...env, OPEN_WHILE: "" }, stdout: "pipe", stderr: "pipe" });
+      started.push(second);
       expect(await second.exited).toBe(0);
       const all = (await readFile(record, "utf8")).trim().split("\n");
       expect(all.length).toBe(2);
@@ -102,7 +104,9 @@ describe.skipIf(process.platform === "win32")("J-DESKTOP-launch launch (fake bro
       expect(await portOpen(port)).toBe(false);
       expect(existsSync(join(dir, "home", "server.lock"))).toBe(false);
     } finally {
-      // Without its folder the fake window closes as well, also when the test failed.
+      // When something failed, the program is still there: it must be gone before its folder is.
+      for (const one of started) one.kill("SIGTERM");
+      await Promise.all(started.map((one) => one.exited));
       await rm(dir, { recursive: true, force: true });
     }
   }, 120_000);

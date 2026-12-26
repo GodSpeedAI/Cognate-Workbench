@@ -10,6 +10,7 @@
 // event per request identity, never a duplicate row. No inference, model or credential is needed
 // to create a draft; the first submitted turn simply reuses the identity.
 import { recordFact } from "../workbench/record.ts";
+import { workspaceKnown } from "./workspaceSelect.ts";
 import { createHash } from "node:crypto";
 import type { Component, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
@@ -38,7 +39,6 @@ export function sessionCreateComponent(options: {
   readonly systemCaller: Caller;
   /** Workspaces this process already knows (selected this boot or seeded from the projection) —
    *  the projection fold is asynchronous, so existence checks consult both to stay race-free. */
-  readonly getKnownWorkspaceIds: () => ReadonlySet<string>;
   readonly semanticRef?: SemanticRef;
 }): Component {
   return {
@@ -51,10 +51,7 @@ export function sessionCreateComponent(options: {
         if (!requestId) throw new Error("session.create: a requestId is required (the + action's idempotency identity)");
         if (requestId.length > 200) throw new Error("session.create: requestId is too long (max 200 characters)");
         const service = options.getService();
-        const workspaces = (await service.readProjection(options.systemCaller, { name: "workspaces" })).rows;
-        const known =
-          workspaces.some((r) => r.key === `record/${input.workspaceId}`) || options.getKnownWorkspaceIds().has(input.workspaceId);
-        if (!known) {
+        if (!(await workspaceKnown(service, options.systemCaller, input.workspaceId))) {
           throw new Error(`session.create: unknown workspace ${input.workspaceId} — a session must live in an existing workspace`);
         }
         const sessionId = sessionIdFor(input.workspaceId, requestId);

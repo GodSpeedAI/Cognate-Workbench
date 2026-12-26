@@ -70,7 +70,7 @@ const INSTRUMENT = {
 describe("task.criterion.approve", () => {
   test("an approval that could not be recorded is not reported as given", async () => {
     const h = harness(task(), "failed");
-    await expect(h.call("task.criterion.approve", { taskId: "T1", requirementSource: "issue:211", instrument: INSTRUMENT }, USER)).rejects.toThrow(/recording failed/);
+    await expect(h.call("task.criterion.approve", { taskId: "T1", requirementSource: "issue:211", instrument: INSTRUMENT }, USER)).rejects.toThrow(/not saved/);
   });
 
   test("the operator adopts the first required criterion and the recorded snapshot carries its digest and approver", async () => {

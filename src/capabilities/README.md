@@ -200,9 +200,7 @@ returning a Cognate `Component`; many also export their input/result types and c
 - [containedWorkspace.ts:ContainmentConfig] (host-owned bubblewrap options),
   [containedWorkspace.ts:validateContainmentConfig] (structural validation incl. required operator
   provenance: `operatorVerified`, `binarySha256`, `patchedCve202687766`),
-  [containedWorkspace.ts:awaitConfigurationRun] (deadline, cancel, event-evidence rollback decision),
-  [containedWorkspace.ts:ConfigurationRunError] (implements
-  [containedWorkspace.ts:ConfigurationRunFailureDetails]), [containedWorkspace.ts:ContainmentInspection].
+  [containedWorkspace.ts:ContainmentInspection].
 - [executionWorlds.ts:WorldConnection], [executionWorlds.ts:ConnectInput],
   [executionWorlds.ts:containedWorldId] (`contained-<sha256(config, canonicalRoot)[0:16]>`),
   [executionWorlds.ts:parseConnect] (validates untrusted input into a connection descriptor plus the

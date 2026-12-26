@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { createRuntime } from "@godspeedai/cognate-runtime-bun";
-import type { AgentDefinition } from "@godspeedai/cognate-runtime-api";
+import { ServiceError, type AgentDefinition } from "@godspeedai/cognate-runtime-api";
 import { expect, test } from "bun:test";
 import { agentCognitiveAgent, COGNITIVE_EVENT_TYPES } from "../src/agents/agentCognitive.ts";
 import { agentConfigAgent, SESSION_EVENTS } from "../src/agents/agentConfig.ts";
@@ -69,26 +69,34 @@ test("only what writes things down may run outside the limit", async () => {
 });
 
 test("what is said about a recording is never more than is certain", async () => {
-  type Way = { status: string; wrote?: boolean; unread?: boolean; stuck?: boolean; view?: { position: number; status: string } };
+  type Way = { status: string; wrote?: boolean; unread?: boolean; stuck?: boolean; quicker?: boolean; view?: { position: number; status: string }; lost?: number; refused?: boolean };
   const say = async (way: Way) => {
-    let followed = 0, status = way.status;
+    const asked: unknown[] = []; let status = way.status;
     const service = {
-      startRun: async () => ({ runId: "r" }), getRun: async () => ({ status }),
-      cancelRun: async () => { if (way.stuck) throw new Error("the store is busy"); status = "cancelled"; },
+      startRun: async (_caller: unknown, request: { idempotencyKey: string }) => { asked.push(request.idempotencyKey); if (asked.length <= (way.lost ?? 0)) throw way.refused ? new ServiceError("invalid_argument", "no") : new Error("the answer got lost"); return { runId: "r" }; }, getRun: async () => ({ status }),
+      cancelRun: async () => { if (way.stuck) throw new Error("the store is busy"); status = way.quicker ? "completed" : "cancelled"; },
       events: async function* () { if (way.unread) throw new Error("no answer"); yield { position: 1, eventType: "run.started" }; if (way.wrote) yield { position: 2, eventType: "workspace.selected" }; },
       readProjection: async () => ({ rows: [], checkpoint: way.view ?? { position: 2, status: "active" } }),
     };
-    const error = await recordFact(service as never, SYSTEM_CALLER, { kind: "workspace.selected", workspaceId: "w" }, { saved: () => { followed++; } }).then(() => undefined, (e: Error) => e);
-    return [error?.constructor, followed] as const;
+    const error = await recordFact(service as never, SYSTEM_CALLER, { kind: "workspace.selected", workspaceId: "w" }).then(() => undefined, (e: Error) => e);
+    return [error?.constructor, asked.length, new Set(asked).size] as const;
   };
-  expect(await say({ status: "completed", wrote: true })).toEqual([undefined, 1]);
-  expect(await say({ status: "failed" })).toEqual([NotSaved, 0]);
+  expect(await say({ status: "completed", wrote: true })).toEqual([undefined, 1, 1]);
+  expect(await say({ status: "failed" })).toEqual([NotSaved, 1, 1]);
   // It stopped halfway, or nobody can tell.
-  expect(await say({ status: "failed", wrote: true })).toEqual([SavedInDoubt, 0]);
-  expect(await say({ status: "failed", unread: true })).toEqual([SavedInDoubt, 0]);
-  // A view that has stopped still answers with what it had before. What has to follow the record follows all the same.
-  expect(await say({ status: "completed", wrote: true, view: { position: 1, status: "error" } })).toEqual([NotShownYet, 1]);
-  expect(await say({ status: "completed", wrote: true, view: { position: 2, status: "error" } })).toEqual([undefined, 1]);
+  expect(await say({ status: "failed", wrote: true })).toEqual([SavedInDoubt, 1, 1]);
+  expect(await say({ status: "failed", unread: true })).toEqual([SavedInDoubt, 1, 1]);
+  // A view that has stopped still answers with what it had before.
+  expect(await say({ status: "completed", wrote: true, view: { position: 1, status: "error" } })).toEqual([NotShownYet, 1, 1]);
+  expect(await say({ status: "completed", wrote: true, view: { position: 2, status: "error" } })).toEqual([undefined, 1, 1]);
   // Calling it off did not work either.
-  expect(await say({ status: "running", stuck: true })).toEqual([SavedInDoubt, 0]);
-}, 20_000);
+  expect(await say({ status: "running", stuck: true })).toEqual([SavedInDoubt, 1, 1]);
+  // It was called off, before it wrote anything, after it did, or too late.
+  expect(await say({ status: "running" })).toEqual([NotSaved, 1, 1]);
+  expect(await say({ status: "running", wrote: true })).toEqual([SavedInDoubt, 1, 1]);
+  expect(await say({ status: "running", wrote: true, quicker: true })).toEqual([undefined, 1, 1]);
+  // The answer to the request got lost. The same request is sent once more, and never a second one.
+  expect(await say({ status: "completed", wrote: true, lost: 1 })).toEqual([undefined, 2, 1]);
+  expect(await say({ status: "completed", wrote: true, lost: 2 })).toEqual([SavedInDoubt, 2, 1]);
+  expect(await say({ status: "completed", lost: 1, refused: true })).toEqual([ServiceError, 1, 1]);
+}, 40_000);

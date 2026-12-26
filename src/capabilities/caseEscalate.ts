@@ -12,6 +12,7 @@
 // released after launch). Billing settlement, assignment spend writeback and outcome publication
 // are tracked separately: whichever step a crash interrupts, the sweep retries exactly that step
 // with stable identities. The gauntlet outcome is evidence only and never decides anything here.
+import { NotSaved, NotShownYet, recordRun, SavedInDoubt } from "../workbench/record.ts";
 import { createHash } from "node:crypto";
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
@@ -437,71 +438,22 @@ export function caseEscalateComponent(options: CaseEscalateOptions): Component &
    * advances past them within the per-call allocation budget below. */
   const recordAttempts = new Map<string, number>();
 
-  async function waitDoneOutcome(service: RuntimeService, runId: string): Promise<"completed" | "failed" | "ambiguous"> {
-    for (let i = 0; i < 400; i += 1) {
-      const run = await service.getRun(options.systemCaller, { runId });
-      if (run.status === "completed") return "completed";
-      if (run.status === "failed" || run.status === "cancelled") return "failed";
-      await sleep(15);
-    }
-    return "ambiguous";
-  }
-
-  async function eventPresent(service: RuntimeService, eventType: string, payload: Record<string, unknown>): Promise<boolean> {
-    try {
-      const events = await scanEvents(service);
-      return events.some((e) => e.eventType === eventType
-        && e.payload.reservationId === payload.reservationId
-        && (payload.outcome === undefined || e.payload.outcome === payload.outcome)
-        && (payload.writeback === undefined || e.payload.writeback === payload.writeback));
-    } catch {
-      return false;
-    }
-  }
-
   async function record(eventType: string, payload: Record<string, unknown>): Promise<void> {
     const service = options.getService();
     const logicalKey = `case-escalate-record:${eventType}:${String(payload.reservationId)}:${String(payload.outcome ?? "accepted")}${payload.writeback ? `:${String(payload.writeback)}` : ""}`;
-    let allocations = 0;
-    let tries = 0;
-    let lastError: unknown = new Error(`case.escalate record for ${eventType} exhausted recorder attempts`);
-    while (allocations < 4 && tries < 8) {
-      tries += 1;
+    let lastError: unknown;
+    for (let tries = 0, failed = 0; tries < 8 && failed < 4; tries += 1) {
       const attempt = recordAttempts.get(logicalKey) ?? 0;
-      recordAttempts.set(logicalKey, attempt + 1);
-      let runId: string;
       try {
-        ({ runId } = await service.startRun(options.systemCaller, {
-          agent: AGENT_COGNITIVE,
-          input: { eventType, payload } as unknown as Json,
-          idempotencyKey: `${logicalKey}:a${attempt}`,
-        }));
-        allocations += 1;
+        await recordRun(service, options.systemCaller, { agent: AGENT_COGNITIVE, input: { eventType, payload }, idempotencyKey: `${logicalKey}:a${attempt}` }, eventType);
+        return;
       } catch (error) {
-        // Rejected start (no run allocated, key unrecorded): the next attempt key is fresh.
+        if (error instanceof NotShownYet) return;
         lastError = error;
-        continue;
+        // In doubt, the same key asks after the same run. Only one that certainly wrote nothing gives way to a new one.
+        if (!(error instanceof SavedInDoubt)) recordAttempts.set(logicalKey, attempt + 1);
+        if (error instanceof NotSaved) failed += 1;
       }
-      let outcome: "completed" | "failed" | "ambiguous";
-      try {
-        outcome = await waitDoneOutcome(service, runId);
-      } catch (error) {
-        // Status unobservable: ambiguous — reuse this attempt (same key returns the same run).
-        lastError = error;
-        recordAttempts.set(logicalKey, attempt);
-        allocations -= 1;
-        continue;
-      }
-      if (outcome === "completed") return;
-      if (outcome === "ambiguous") {
-        recordAttempts.set(logicalKey, attempt);
-        allocations -= 1;
-        lastError = new Error(`case.escalate record for ${eventType} is ambiguous (run ${runId} still active)`);
-        continue;
-      }
-      // Terminal failure: only a confirmed-absent event may advance to a new attempt.
-      if (await eventPresent(service, eventType, payload)) return;
-      lastError = new Error(`case.escalate record failed: run ${runId} failed before emitting ${eventType}`);
     }
     throw lastError;
   }
