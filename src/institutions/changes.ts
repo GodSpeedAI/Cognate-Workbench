@@ -35,6 +35,8 @@ export interface Change {
   /** What the answers led to: nothing, one case in another team or in this one, or the change itself. */
   outcome: "none" | "case-there" | "case-here" | "change"; because: string; decidedBy: Decider | null;
   settled?: { readonly by: string; readonly at: string; readonly note: string }; effect?: { readonly caseId?: string; readonly institutionId?: string; readonly mandateId?: string };
+  /** How many of the cases it cites its new condition would have started all the same. Not there when it changes no condition, or when a case does not say. */
+  still?: { readonly cases: number; readonly of: number };
   /** What the target looked like when this was worked out, and which version of it that was. Approving it against anything else is refused. */
   base?: string; version?: number;
   /** The duty whose permission covers it. Set when nobody has to be asked, and what is then done is done under that duty or not at all. */
@@ -49,6 +51,18 @@ const MOVED = "What this would change was changed after it was agreed to. It was
 const makes = (i: Institution, what: string): boolean => { const m = worked(i); return !compilePlan(m, bindingsOf(i)).blockers.length && m.interactions.some((x) => x.resource?.toLowerCase() === what.toLowerCase()); };
 const plainly = (error: unknown): string => (error instanceof Error ? error.message : String(error)).slice(0, 600);
 const yes = <T>(value: T, because: string): Answer<T> => ({ value, because });
+const conditionsIn = (terms: Input | undefined): string[] => (Array.isArray(terms?.watches) ? (terms.watches as readonly { when?: unknown }[]) : []).flatMap((w) => (typeof w?.when === "string" && w.when.trim() ? [w.when.trim()] : []));
+/** A person cannot be expected to hold a condition against each case. Only said when every watch has one and every case answers it. */
+function stillStarts(terms: Input | undefined, cases: readonly InstitutionCase[]): Pick<Change, "still"> {
+  // A calendar, a folder or an event without a condition starts cases whatever the numbers are.
+  const read = conditionsIn(terms).map(parseCondition), watches = Array.isArray(terms?.watches) ? (terms.watches as readonly { kind?: unknown }[]) : [];
+  if (!read.length || read.length !== watches.length || watches.some((w) => w?.kind !== "event") || !cases.length) return {};
+  const met = cases.map((c) => read.map((w) => (w ? compare(w, factsOf(c)) : "unknown")));
+  return met.some((all) => all.includes("unknown") && !all.includes(true)) ? {} : { still: { cases: met.filter((all) => all.includes(true)).length, of: cases.length } };
+}
+const PARTS: Readonly<Record<string, string>> = { title: "its name", direction: "what it looks after", watches: "when it starts a case", doneWhen: "what counts as done", owner: "who answers for it", limits: "its limits", priority: "how much it matters", expiresAt: "how long it lasts", claims: "what it needs" };
+/** What a new version of a responsibility changes, in a few words. */
+const changed = (terms: Input | undefined): string => { const given = Object.keys(terms ?? {}), said = [...Object.keys(PARTS).filter((k) => given.includes(k)).map((k) => PARTS[k]!), ...(given.some((k) => !(k in PARTS)) ? ["its other terms"] : [])]; return said.length ? said.join(", ").replace(/, ([^,]*)$/, " and $1") : "it"; };
 const named = (d: Decider): string => (d.holder ? `${d.holder} (${d.role}, ${d.institution})` : `${d.role || "the person who runs"} ${d.institution}`);
 /** Counts that may go down, and nothing else. */
 const fewer = (was: unknown, now: unknown): boolean => typeof was === "number" && typeof now === "number" && now <= was;
@@ -150,7 +164,7 @@ export class Changes {
     const asked = (await this.institutions.read<{ id: string; how: string; until: string }>(tenant, declinedThread(this.gist(shaped)))).record;
     if (asked && asked.id !== c.id && asked.until > this.standing.iso() && ["waiting", "declined"].includes(asked.how)) return refuse(asked.how === "declined" ? `A person said no to this. It is not asked again before ${asked.until.slice(0, 10)}` : "This was proposed already and waits for an answer", { ...shaped });
     // 3. The five questions.
-    const answers = await this.answers(tenant, shaped, by.record, cases), done = { ...shaped, answers };
+    const answers = await this.answers(tenant, shaped, by.record, cases), done = { ...shaped, answers, ...stillStarts(shaped.terms, cases) };
     if (answers.coveredBy.value) return { ...done, status: "refused", outcome: "none", because: answers.coveredBy.because };
     if (c.kind === "duty.new") {
       if (answers.teamsAble.value.length) return { ...done, outcome: "case-there", status: "waiting", because: answers.teamsAble.because, decidedBy: answers.needsAuthority.value };
@@ -436,14 +450,14 @@ export class Changes {
     if (c.status !== "waiting") return null;
     const t = c.target?.title ?? "", d = c.decidedBy ?? { institution: c.by.title, role: "", holder: "" }, one = c.outcome === "case-here" || c.outcome === "case-there";
     const what: Record<ChangeKind, readonly [string, string, string]> = {
-      "duty.new": [`A new standing responsibility for ${t}: ${String(c.terms?.title)}`, "Give it this standing responsibility?", "It starts at once, inside the limits shown"], "duty.revise": [`Change the standing responsibility ${t}`, "Change it?", "Its next steps go by the new words. The old ones stay on record"],
+      "duty.new": [`A new standing responsibility for ${t}: ${String(c.terms?.title)}`, "Give it this standing responsibility?", "It starts at once, inside the limits shown"], "duty.revise": [`Change the standing responsibility ${t}`, `Change ${changed(c.terms)}?`, "Its next steps go by the new words. The old ones stay on record"],
       "duty.reassign": [`Give ${t} to ${c.to?.title}`, "Hand it over?", `${c.to?.title} looks after it from now on`], "duty.retire": [`End the standing responsibility ${t}`, "End it?", "Nobody looks after this any more"], "team.form": [`A team for a while: ${String(c.terms?.title)}`, "Make this team?", `It works until ${String(c.terms?.until).slice(0, 10)}, then it is over`],
       "team.dissolve": [`Dissolve ${t}`, "Dissolve it?", "It starts nothing more, and its record stays"], "routine.change": [`Change how ${t} works`, "Change it?", "New work goes the new way"], "resource.change": [`${String(c.terms?.amount)} of ${t}`, `Make it ${String(c.terms?.amount)}?`, `The limit for everybody becomes ${String(c.terms?.amount)}`],
       "capability.need": [`Somebody else for ${String(c.terms?.role)} in ${t}`, "Give the role to them?", `${String((c.terms?.binding as Binding | undefined)?.participant)} holds it from now on`],
     };
     const [title, asks, then] = c.outcome === "case-there" ? [what[c.kind][0], `Ask ${c.answers!.teamsAble.value[0]!.title} once instead?`, "One case is opened there. No standing responsibility is made"] : one ? [what[c.kind][0], "Do it once instead?", "One case is opened. No standing responsibility is made"] : what[c.kind];
     return {
-      id: `change:${c.id}`, kind: "change", at: c.at, since: c.at, title, asks, because: `${c.reason}${c.because ? `. ${c.because}` : ""}`, institutionId: c.by.institution, institution: c.by.title, worldRef: (await this.there(tenant, c.by.institution))?.worldRef ?? "", mandateId: c.target?.id.startsWith("mandate-") ? c.target.id : null, caseId: c.by.case, step: c.by.step, role: d.role || null, facts: {},
+      id: `change:${c.id}`, kind: "change", at: c.at, since: c.at, title, asks, because: [c.reason, ...(conditionsIn(c.terms).length ? [`The new condition: ${conditionsIn(c.terms).join(", or ")}`] : []), ...(c.still ? [`${c.still.cases} of the ${c.still.of} cases it cites would have started all the same`] : []), ...(c.because ? [c.because] : [])].map((x) => x.replace(/\.$/, "")).join(". "), institutionId: c.by.institution, institution: c.by.title, worldRef: (await this.there(tenant, c.by.institution))?.worldRef ?? "", mandateId: c.target?.id.startsWith("mandate-") ? c.target.id : null, caseId: c.by.case, step: c.by.step, role: d.role || null, facts: {},
       who: { institution: d.institution, holder: d.holder }, stake: c.answers?.standingCheaper.because ?? "How this team works", ifNothing: "Nothing changes", standing: "inferred", recommend: null,
       choices: [{ id: "approve", label: one ? "Open one case" : "Yes", then }, { id: "decline", label: "No", then: "Nothing changes, and it is not asked again for 30 days" }],
       evidence: c.evidence.map((e) => ({ step: e.caseId, by: c.by.holder, verdict: null, output: `${e.status}${e.at ? `, opened ${e.at.slice(0, 16).replace("T", " ")}` : ""}${e.shows && c.shows ? `, ${c.shows}` : ""}`, assignmentId: null })), digest: c.digest,

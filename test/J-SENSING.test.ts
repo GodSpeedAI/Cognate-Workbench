@@ -286,7 +286,21 @@ test("J-SENSING: what an Expert suspects is asked with how sure it is and holds 
     await run("a", thinks("calls", db)); expect(await owed(l, "conflict")).toHaveLength(1);
     const settled = async () => [(await mandateOf(app, da)).settled, (await mandateOf(app, db)).settled];
     expect(await settled()).toEqual([4, 0]); // it held nobody up
-    await reply(l, ask!, "both"); await run("a", thinks("calls", db)); expect(await owed(l, "conflict")).toEqual([]);
+    // Found again in the next case and worded differently, while it waits: one question, which shows both. Another kind of clash is another question.
+    const newer = (await go(app, "institution.open_case", { institutionId: known, facts: always, text: "y" })).caseId;
+    await run("a", thinks("phone calls we would stop", db, { because: "Beta counts them", evidence: [newer] }));
+    const [both, ...second] = await owed(l, "conflict");
+    expect(second).toEqual([]); expect(both!.id).toBe(ask!.id); expect(both!.digest).not.toBe(ask!.digest);
+    expect(both!.because).toContain("Fewer calls here mean more there"); expect(both!.because).toContain("about phone calls we would stop: Beta counts them");
+    expect(both!.evidence.map((e: Any) => e.step)).toEqual([old, newer]);
+    // The same words about another matter are not the same report; the very same report adds nothing.
+    await run("a", thinks("visits as well", db, { because: "Beta counts them" })); await run("a", thinks("visits as well", db, { because: "Beta counts them" }));
+    const [all, ...third] = await owed(l, "conflict"); expect(third).toEqual([]); expect(all!.because.split("visits as well")).toHaveLength(2);
+    await run("a", thinks("calls", db, { class: "duplicate-work" }));
+    const other = (await owed(l, "conflict")).filter((i) => i.id !== ask!.id); expect(other).toHaveLength(1); await reply(l, other[0]!, "both");
+    await reply(l, all!, "both"); await run("a", thinks("calls", db)); expect(await owed(l, "conflict")).toEqual([]);
+    // Once answered, a matter that was not there before is asked about.
+    await run("a", thinks("letters", db)); const [later] = await owed(l, "conflict"); expect(later!.asks).toContain("letters"); await reply(l, later!, "both");
 
     // What two agents say about it is kept for the person. Giving way, or refusing to, settles and orders nothing.
     await run("a", thinks("visits", db, { position: "insist" })); expect(await owed(l, "conflict")).toHaveLength(1);
