@@ -35,7 +35,7 @@ const factsFrom = (typed: string) => Object.fromEntries(typed.split("\n").flatMa
   return [[line.slice(0, at).trim(), value === "true" || value === "false" ? value === "true" : value]];
 }));
 
-export function InstitutionsView({ state, workspaceId, onObserve, onOpenExpert, first, onStanding }: { /** The one to open on. */ readonly first?: string; readonly onStanding?: (at: string) => void; readonly state: ExpertState | undefined; readonly workspaceId: string | undefined; readonly onObserve: (trajectoryId: string) => void; readonly onOpenExpert: (expertId: string) => void }) {
+export function InstitutionsView({ state, workspaceId, onObserve, onOpenExpert, first, ofTeam, onStanding }: { /** Opens on the institution that made this Team. */ readonly ofTeam?: string; /** The one to open on. */ readonly first?: string; readonly onStanding?: (at: string) => void; readonly state: ExpertState | undefined; readonly workspaceId: string | undefined; readonly onObserve: (trajectoryId: string) => void; readonly onOpenExpert: (expertId: string) => void }) {
   const client = useCognate();
   const [list, setList] = useState<readonly Listed[]>(), [chosen, setChosen] = useState<string | undefined>(first), [view, setView] = useState<View>();
   const [busy, setBusy] = useState(false), [problem, setProblem] = useState(""), [said, setSaid] = useState(""), [tick, setTick] = useState(0);
@@ -43,7 +43,7 @@ export function InstitutionsView({ state, workspaceId, onObserve, onOpenExpert, 
   const invoke = useCallback(async <T,>(capability: string, input: object): Promise<T> => (await client.invoke(capability, input as never)) as unknown as T, [client]);
   const fail = (e: unknown) => setProblem(e instanceof Error ? e.message : String(e));
 
-  useEffect(() => { let on = true; invoke<{ institutions: Listed[] }>("institution.list", {}).then((r) => on && setList(r.institutions), (e) => on && fail(e)); return () => { on = false; }; }, [invoke, tick]);
+  useEffect(() => { let on = true; invoke<{ institutions: Listed[] }>("institution.list", {}).then((r) => { if (!on) return; setList(r.institutions); const made = ofTeam?.replace(/-team-.*$/, ""); const owners = made ? r.institutions.filter((i) => i.institutionId.startsWith(made)) : []; /* When two could be meant, the person picks. */ if (owners.length === 1) setChosen((now) => now ?? owners[0]!.institutionId); }, (e) => on && fail(e)); return () => { on = false; }; }, [invoke, tick, ofTeam]);
   // Asked again when work moves (the Experts records change) and after each act here.
   useEffect(() => {
     if (!chosen) return;
