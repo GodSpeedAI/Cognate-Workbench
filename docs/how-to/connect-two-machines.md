@@ -68,15 +68,21 @@ On the machine that works:
     resources: ["cell:cell_<the machine that asks>/institution:inst-<the team>"]
 ```
 
-Then make sure that no other rule lets this work through. A rule that allows every capability also allows this one. Name in that rule whom it is for:
+The first rule that matches wins, and a rule that allows every capability also allows this work. So put a refusal for every other machine after the rules above and before the general one:
 
 ```yaml
+  - name: no-other-machine
+    verdict: deny
+    actor_role: service
+    operation_kind: cognate_capability
+    resource_prefix: "cell:"
   - name: workbench-capabilities
     verdict: allow
     actor_role: service
     operation_kind: cognate_capability
-    subjects: ["actor:local/operator", "actor:local/system"]
 ```
+
+Do not limit the general rule to people (`subjects`): Experts act under their own names, and none of them could work. `resource_prefix` needs SEA-Forge 0.13.0 or later.
 
 Both machines also need the `evidence` and `settlement` rules from [SEA-Forge authority](../sea-forge-authority.md). With `requires_approval: true` in a cell rule, a person decides each time, in **Needs You**. A yes is for that one request, or that one step.
 
