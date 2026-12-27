@@ -14,7 +14,10 @@ export function line(target: number) {
   const server = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(request) {
     if (state.mode === "cut") return new Response(null, { status: 502 });
     const body = await request.text(); state.asked++; if (body.includes('"kind":"ask"')) state.last = body;
-    const got = await fetch(`http://127.0.0.1:${state.target}/cell/v1`, { method: "POST", body }), said = await got.text();
+    // A cell that is starting again is a line that is down, not a fault of the test.
+    const got = await fetch(`http://127.0.0.1:${state.target}/cell/v1`, { method: "POST", body }).catch(() => undefined);
+    if (!got) return new Response(null, { status: 502 });
+    const said = await got.text();
     state.first ??= said;
     if (state.mode === "stale") return new Response(state.first);
     if (state.mode === "forge") { const m = JSON.parse(said) as Any; m.envelope.body = { ...m.envelope.body, status: "done", output: "All delivered", childId: "case-x", workers: [] }; return Response.json(m); }

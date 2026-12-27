@@ -115,11 +115,11 @@ test("J-CONFLICTS review: what was answered or seen about a duty lasts only as l
 
     // Changed words take back what was said about them, on both sides, also when a stop came in between.
     await standing.goesBefore("local", two, one, "resource:bench");
-    await revise(app, one, { limits: { open: 2 } });
+    await revise(app, one, { claims: [{ resource: "Bench", amount: 2 }] });
     expect([(await record(one)).before, (await record(two)).before]).toEqual([[], []]);
     await standing.goesBefore("local", two, one, "resource:bench");
     const got = await l.institutions.read<Any>("local", `institutions:mandate:${one}`);
-    got.record!.revision++; got.record!.history.push({ revision: got.record!.revision - 1, terms: got.record!.terms, until: new Date().toISOString(), by: "operator", why: "Stopped here" });
+    got.record!.revision++; got.record!.history.push({ revision: got.record!.revision - 1, terms: { ...got.record!.terms, claims: [{ resource: "Bench", amount: 1 }] }, until: new Date().toISOString(), by: "operator", why: "Stopped here" });
     await l.institutions.write("local", `institutions:mandate:${one}`, got.record, got.version);
     await standing.settled("local", await record(one) as never);
     expect((await record(two)).before).toEqual([]);

@@ -15,7 +15,7 @@ import { runGit } from "../workbench/gitOps.ts";
 import { review } from "./burden.ts";
 import { Changes, ALLOWS, type Allow } from "./changes.ts";
 import { compare, parseCondition } from "./conditions.ts";
-import { bindingsOf, Conflicts, type Decider, goesAhead, holderOf, idOf, isTime, readable, type Effect, type Reliance, type Window } from "./conflicts.ts";
+import { reworded, bindingsOf, Conflicts, type Decider, goesAhead, holderOf, idOf, isTime, readable, type Effect, type Reliance, type Window } from "./conflicts.ts";
 import { readFacts, sha256, words } from "./manifest.ts";
 import { decisionDigest, MAX_CHAIN, tokensOf, type InstitutionsService } from "./service.ts";
 import { caseThread, institutionThread, DUTY_SHARDS, dutiesThread, listedThread, mandateThread, registryThread, resourcesThread, signalThread, workThread } from "./store.ts";
@@ -428,7 +428,7 @@ export class StandingWork {
     if (canonicalJson(next) === canonicalJson(was)) throw new Error("That changes nothing");
     await this.folder(tenant, next.workspaceId); this.ownerOf(institution, next);
     m.history = [...(m.history ?? []), { revision: m.revision ?? 1, terms: was, until: this.iso(), by, why }].slice(-KEEP_HISTORY);
-    m.terms = next; m.revision = (m.revision ?? 1) + 1; m.before = []; m.allowed += next.limits.tokens - was.limits.tokens; m.expiresAt = next.expiresAt;
+    m.terms = next; m.revision = (m.revision ?? 1) + 1; if (reworded(was, next)) m.before = []; m.allowed += next.limits.tokens - was.limits.tokens; m.expiresAt = next.expiresAt;
     if (canonicalJson(next.watches) !== canonicalJson(was.watches)) { m.next = {}; await this.setNext(tenant, m); }
     await this.institutions.write(tenant, mandateThread(id), m, version);
     await this.leftBehind(tenant, m, was);

@@ -3,6 +3,7 @@
 // so a new one meets the few that matter and never all of them. What is found is a fact about two records. It starts nothing:
 // an approved priority or rule settles it, or one person is asked, once.
 // What an agent says about it is only kept for that person.
+import { canonicalJson } from "../canonicalJson.ts";
 import { text } from "../experts/state.ts";
 import { compare, parseCondition } from "./conditions.ts";
 import { identity, sha256, words } from "./manifest.ts";
@@ -129,7 +130,7 @@ export class Conflicts {
 
   /** What a person said about who goes first was said about the words as they were. It is taken back on both sides. */
   async unorder(tenant: string, m: Mandate, was: Terms): Promise<void> {
-    if (!speaks(m.terms) && !speaks(was)) return;
+    if (!reworded(was, m.terms) || (!speaks(m.terms) && !speaks(was))) return;
     const { manifest } = await this.there(tenant, m.institutionId), others = new Set<string>();
     for (const key of new Set([...stancesOf(m.mandateId, m.terms, manifest).keys(), ...stancesOf(m.mandateId, was, manifest).keys()]))
       for (const id of Object.keys((await this.institutions.read<About>(tenant, aboutThread(key))).record?.duties ?? {})) others.add(id);
@@ -435,6 +436,8 @@ export class Conflicts {
   }
 }
 
+/** Whether what a duty is after, needs or does is said otherwise now. How much it matters, or how often it may run, is no such change. */
+export const reworded = (was: Terms, now: Terms): boolean => { const said = (t: Terms) => canonicalJson([t.serves, t.claims, effectsOf(t), reliesOf(t), windowsOf(t)]); return said(was) !== said(now); };
 const speaks = (t: Terms): boolean => t.claims.length > 0 || t.serves.kind === "policy" || effectsOf(t).length + reliesOf(t).length + windowsOf(t).length > 0;
 /** Cheap, and asked of everyone on a list: could these two have anything to do with each other? */
 const touches = (a: Stance, b: Stance): boolean => !!((a.effect && (b.effect || b.relies)) || (a.relies && b.effect) || (a.window && b.window) || (a.claim !== undefined && b.claim !== undefined) || (a.rule && b.rule && a.rule !== b.rule));
