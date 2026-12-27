@@ -56,7 +56,7 @@ class Records {
     try {
       const [attention, listed, teams, changes] = await patiently(Promise.all([
         this.ask<{ items: Matter[] }>("institution.attention"),
-        whole ? this.ask<{ mandates: Duty[]; resources: Resource[] }>("mandate.list") : undefined,
+        whole ? this.ask<{ mandates: Duty[]; resources: Resource[] }>("mandate.list", { includeEnded: true }) : undefined,
         whole ? this.ask<{ institutions: Team[] }>("institution.list") : undefined,
         whole && !this.noChanges ? this.ask<{ changes: ChangeRecord[] }>("change.list").catch((e: unknown) => { if (!/no eligible provider/.test(errorText(e))) throw e; this.noChanges = true; return undefined; }) : undefined,
       ]));

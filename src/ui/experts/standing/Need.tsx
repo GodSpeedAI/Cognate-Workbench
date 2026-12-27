@@ -1,7 +1,7 @@
 // One matter that waits for a person. The first look says what is asked, what happened, what it rests on and where each choice
 // leads. Who asks, why this person and the earlier work are one step away. The answer goes to the same list Horizon answers.
 import { useState, type ReactNode } from "react";
-import { differences, needWords, asksWords, age, day, doer, readable, sentence, STANDING, type Answers, type Duty, type Matter, type Proposed } from "./words.ts";
+import { differences, needWords, matterWords, age, day, doer, readable, sentence, STANDING, type Answers, type Duty, type Matter, type Proposed } from "./words.ts";
 import { Promised } from "./Promised.tsx";
 
 export type Act = (capability: string, input: object, done: string) => Promise<boolean>;
@@ -11,14 +11,17 @@ export function Need({ m, duty, busy, act, observe, teamName, children, level = 
   const best = m.recommend ? m.choices.find((c) => c.id === m.recommend!.choice) : undefined, facts = Object.entries(m.facts), work = m.evidence.filter((e) => e.by || e.output || e.assignmentId), last = work.length - 1;
   // What a conflict rests on are facts and the ids of what they are about. The ids say nothing to a person, who has the names above.
   const rests = m.evidence.filter((e) => !work.includes(e) && !/^(mandate|inst|case|conflict)-/.test(e.step)).map((e) => e.step);
-  const more: readonly (readonly [string, string | undefined | null])[] = [["Asked by", m.institution], ["Who may answer", m.who?.holder ? `${m.who.holder}${m.role ? ` (${readable(m.role)})` : ""}` : m.role ? readable(m.role) : null], ["What hangs on it", m.stake]];
+  const { name, more, about } = matterWords(m), topic = duty && level === 3 ? duty.terms.title : "";
+  // Who may answer, what hangs on it and what silence leads to: said in one place, each only when it is on record.
+  const bears: readonly (readonly [string, string])[] = [["Who may answer", [m.who?.holder, m.role && readable(m.role)].filter(Boolean).join(", ")], ["What hangs on it", sentence(m.stake ?? "")], ["If nobody answers", sentence(m.ifNothing ?? "")]];
   return (
-    <section className="st-need" aria-label={`Needs You: ${m.title}`}>
-      <p className="st-flag"><b>{needWords(m)}</b> · {[level === 3 && duty && duty.terms.title !== m.title ? duty.terms.title : "", m.institution, m.standing && STANDING[m.standing], age(m.since ?? m.at)].filter(Boolean).join(" · ")}</p>
-      <Title tabIndex={-1}>{m.title}</Title>
-      <p className="st-asks">{asksWords(m)}</p>
+    <section className="st-need" aria-label={`Needs You: ${name}`}>
+      <p className="st-flag"><b>{needWords(m)}</b> · {[about, topic !== m.title ? topic : "", m.institution, m.standing && STANDING[m.standing], age(m.since ?? m.at)].filter(Boolean).join(" · ")}</p>
+      <Title tabIndex={-1}>{name}</Title>
+      {more && <p className="st-asks">{more}</p>}
       <p>{sentence(m.because)}</p>
       {(m.count ?? 1) > 1 && <p>{m.count! - 1} more just like it. One answer settles all {m.count}.</p>}
+      {m.alike && <details className="st-more"><summary>See all {m.alike.length}</summary><ul>{m.alike.map((a) => <li key={a.id}>{a.title}</li>)}</ul></details>}
       {facts.length > 0 && <p className="st-facts">What is known: {facts.map(([k, v]) => `${readable(k).toLowerCase()} ${String(v)}`).join(", ")}</p>}
       {m.proposed && <Proposal p={m.proposed} duty={duty} teamName={teamName} />}
       {rests.length > 0 && <p className="st-facts">It rests on: {rests.join("; ")}</p>}
@@ -33,9 +36,8 @@ export function Need({ m, duty, busy, act, observe, teamName, children, level = 
       <ul className="st-choices" aria-label="Your choices">{m.choices.map((c) => (
         <li key={c.id}><button type="button" className={best === c ? "is-main" : undefined} aria-describedby={`then-${m.id}-${c.id}`} disabled={busy} onClick={() => void act("institution.answer", { item: m.id, choice: c.id, expectedDigest: m.digest, ...(note.trim() ? { note: note.trim() } : {}) }, `Your answer is on record: ${c.label}. ${sentence(c.then)}`)}>{c.label}</button><span id={`then-${m.id}-${c.id}`}>{sentence(c.then)}</span></li>
       ))}</ul>
-      {m.ifNothing && <p className="st-quiet">If you do nothing: {sentence(m.ifNothing)}</p>}
       {(m.kind === "step" || m.kind === "stopped" || m.kind === "change") && <details className="st-more"><summary>Add a note to your answer</summary><textarea rows={2} maxLength={1000} aria-label="Note" value={note} onChange={(e) => setNote(e.target.value)} /></details>}
-      <details className="st-more"><summary>Who asks, and why you</summary><dl className="st-promise">{more.map(([k, v]) => v && <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl></details>
+      {bears.some(([, v]) => v) && <dl className="st-promise st-bears">{bears.map(([k, v]) => v && <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>}
       {children}
     </section>
   );
