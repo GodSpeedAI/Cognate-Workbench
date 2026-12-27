@@ -211,7 +211,7 @@ jobs:
           if-no-files-found: ignore
 
   authority-settlement:
-    # The live SEA-Forge / RealityTrace / SWE_SEED suites (J-SEA-FORGE-AUTHORITY, J-SW01-SETTLEMENT, J-SW02-PROOF-CONTRACT), which carry
+    # The live SEA-Forge / RealityTrace / SWE_SEED suites (J-SEA-FORGE-AUTHORITY, J-SW01-SETTLEMENT, J-CELL-AUTHORITY, J-SW02-PROOF-CONTRACT), which carry
     # ticket #108's end-to-end claims, plus the #221 criterion journeys (probe, S1, B2 AC2/AC3 and the Lane C
     # browser legs with Chromium, writing .tmp/cge221-manifests run evidence), as a REQUIRED run: COGNATE_REQUIRE_SEA_STACK=1 turns a missing binary or opt-in into a failure
     # (test/support/bwrapGate.ts) and scripts/test-authority-settlement.sh asserts zero skips, so they can never silently skip on CI.

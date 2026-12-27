@@ -60,14 +60,14 @@ test("J-CELL-BOUNDARY: another team, other words under the same name, or more th
     // A team that hands the work on to another team here asks again, for that team, and still in the name of the cell it is for.
     const front = await start(plant, "Front", { ...manifest([step("deliver", "Supplier"), step("settle", "Manager", { kind: "settlement", after: ["deliver"], requires_person: true })]), namespace: "front" }, [holds("Supplier", "institution", supplier), holds("Manager", "person", "Mara")]);
     book.policy = (q) => (q.resource.endsWith(supplier) && q.claims.handed_on_from ? "deny" : "allow");
-    const b = await handmade("second").join((await invite({ institutionId: front })).code);
+    const second = handmade("second"), b = await second.join((await invite({ institutionId: front })).code);
     await b.ask("r3"); await turn(); await turn();
     expect((await casesOf(plant, front))[0]).toMatchObject({ status: "stopped", reason: expect.stringContaining("was not handed on") });
     expect(await casesOf(plant, supplier)).toHaveLength(2);
     book.policy = () => "allow";
     await b.ask("r4"); await turn(); await turn();
     expect(await casesOf(plant, supplier)).toHaveLength(3);
-    const steps = book.allowed("cell.work.step").filter((l) => l.resource === `cell:${(await go(plant, "cell.list", {})).mayAskUs[1].cellId}/institution:${supplier}`);
+    const steps = book.allowed("cell.work.step").filter((l) => l.resource === `cell:${second.cellId}/institution:${supplier}`);
     expect(steps.map((l) => l.claims.step)).toEqual(["look", "settle"]);
   });
 }, 90_000);
