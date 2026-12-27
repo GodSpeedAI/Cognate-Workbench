@@ -98,6 +98,9 @@ export interface LiveCell {
   readonly ledgerTrustPath: string;
   /** Run the real `realitytrace` against this cell's homes; returns its JSON. */
   rtRun(args: string[]): unknown;
+  /** Stops the server and leaves its records; `up` starts it again over them. Not with `service`. */
+  down(): Promise<void>;
+  up(): Promise<void>;
   stop(): Promise<void>;
 }
 
@@ -207,13 +210,15 @@ export async function startLiveCell(prefix: string, options: StartLiveCellOption
       process.env.COGNATE_SXR_TRUSTED_EMITTERS = trustedEmittersPath;
       signer = { keyPath, keyId, publicKeyBase64, trustedEmittersPath };
     }
+    const spawn = async () => {
+      server = Bun.spawn([SF!], { env: { ...process.env, SEA_FORGE_ROOT: root, SEA_FORGE_SOCKET: socket }, stdout: "ignore", stderr: process.env.WB_SF_LOG ? Bun.file(process.env.WB_SF_LOG) : "ignore" });
+      await until(async () => existsSync(socket), Boolean, "sea-forge-server socket");
+    };
     if (options.service) {
       await options.service.prepare(root);
       server = await options.service.start({ bin: SF!, root, socket });
-    } else {
-      server = Bun.spawn([SF!], { env: { ...process.env, SEA_FORGE_ROOT: root, SEA_FORGE_SOCKET: socket }, stdout: "ignore", stderr: process.env.WB_SF_LOG ? Bun.file(process.env.WB_SF_LOG) : "ignore" });
-    }
-    await until(async () => existsSync(socket), Boolean, "sea-forge-server socket");
+      await until(async () => existsSync(socket), Boolean, "sea-forge-server socket");
+    } else await spawn();
     let containmentConfig = JSON.parse(await readFile(process.env.COGNATE_BWRAP_TEST_ATTESTATION!, "utf8")) as ContainmentConfig;
     if (options.launcherSharesHostNetwork) {
       const executablePath = join(scratch, "bwrap-shared-network");
@@ -232,6 +237,8 @@ export async function startLiveCell(prefix: string, options: StartLiveCellOption
         expect(p.exitCode, p.stderr.toString()).toBe(0);
         return JSON.parse(p.stdout.toString());
       },
+      down: async () => { if (server && "kill" in server) { server.kill(); await server.exited; } await rm(socket, { force: true }); },
+      up: spawn,
       stop,
     };
   } catch (error) {

@@ -11,7 +11,7 @@ and the one file that is *not* a runtime input.
 | `COGNATE_WORKBENCH_HOME` | `<repo>/.data` | The application data directory. |
 | `COGNATE_HARNESS_HOME` | — | **Legacy** fallback for the home. Still accepted for migration; `COGNATE_WORKBENCH_HOME` wins. |
 | `COGNATE_POSTGRES_URL` | unset | Use an external PostgreSQL instead of pg0. |
-| `COGNATE_CELL_PORT` | unset | Opens the door for other machines on `127.0.0.1` at this port. See [Connect two machines](../how-to/connect-two-machines.md). |
+| `COGNATE_CELL_PORT` | unset | Opens the door for other machines on `127.0.0.1` at this port. Work for them needs SEA-Forge governance and RealityTrace. See [Connect two machines](../how-to/connect-two-machines.md). |
 | `COGNATE_PG0_NAME` | `cognate-dev` | The pg0 instance name. |
 | `SXR_BIN` | unset | Path to a RealityTrace binary. Falls back to the pinned local install. |
 | `MODEL_RETRY_BACKOFF_MS` | unset | Overrides the base model-retry backoff. |

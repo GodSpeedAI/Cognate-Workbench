@@ -59,6 +59,7 @@ import { createAgentExpert } from "./agents/agentExpert.ts";
 import { expertsComponent, ExpertsService } from "./experts/service.ts";
 import { institutionsComponent, InstitutionsService } from "./institutions/service.ts";
 import { headIn, StandingWork } from "./institutions/mandates.ts";
+import { seaForgeWork, type WorkAuthority } from "./institutions/authority.ts";
 import { Cells, serveCells } from "./institutions/cells.ts";
 import { INSTITUTIONS_THREAD_PREFIX } from "./institutions/store.ts";
 import { ExpertCompletionBridge } from "./experts/bridge.ts";
@@ -426,6 +427,8 @@ export interface ServerOptions {
   readonly enableScheduleEvaluation?: boolean;
   /** Loopback port on which other cells may ask this one for work. Not given: they cannot. */
   readonly cellPort?: number;
+  /** Test seam: who decides about work between cells. Not given: SEA-Forge does when it is connected with RealityTrace, and otherwise there is no such work. */
+  readonly workAuthority?: WorkAuthority;
   /** Trusted host configuration only; browser and agent inputs cannot supply binary provenance. */
   readonly containmentConfig?: ContainmentConfig;
   /** Test seam: where to look for the sandbox program and how to check it. Never request-supplied. */
@@ -1544,7 +1547,9 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   });
   let schedules: SchedulesService;
   let institutions: InstitutionsService | undefined;
-  const theInstitutions = (): InstitutionsService => { if (!institutions) { institutions = new InstitutionsService(experts); institutions.standing = new StandingWork(institutions, Date.now, headIn(containedLocalWorld())); institutions.cells = new Cells(institutions, secrets, LOCAL_OPERATOR.tenant); } return institutions; };
+  // Work between machines needs both: SEA-Forge to allow it, and RealityTrace to check how it ended. Without them there is none.
+  const workAuthority = options.workAuthority ?? (externalAuthority?.governance.worldRef && realitytrace ? seaForgeWork({ authority: externalAuthority, realitytrace, containment: () => containment.current(), world: containedLocalWorld(), home }) : undefined);
+  const theInstitutions = (): InstitutionsService => { if (!institutions) { institutions = new InstitutionsService(experts); institutions.standing = new StandingWork(institutions, Date.now, headIn(containedLocalWorld())); institutions.cells = new Cells(institutions, secrets, LOCAL_OPERATOR.tenant, workAuthority); } return institutions; };
   let scheduleEvaluator: ScheduleEvaluator;
   // #222: current settlement-writer mode/epoch per workspace, seeded from the workspaces
   // projection at boot and tracked on every committed boundary event (plus the cutover
@@ -2245,7 +2250,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   schedules=new SchedulesService(experts);
   if (unfinishedWithdrawal) await withdrawn(undefined, LOCAL_OPERATOR);
   scheduleEvaluator=new ScheduleEvaluator(schedules,experts);
-  scheduleEvaluator.also=(tenant)=>theInstitutions().standing.evaluate(tenant);
+  scheduleEvaluator.also=async(tenant)=>{await theInstitutions().standing.evaluate(tenant);await theInstitutions().cells!.turn();};
   await scheduleEvaluator.reconcile(LOCAL_OPERATOR.tenant);
   const expertBridge = new ExpertCompletionBridge(experts,LOCAL_OPERATOR.tenant);
   await expertBridge.start();
@@ -2686,6 +2691,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       await rlmSpawnPort?.dispose();
       await cellDoor?.stop();
       await scheduleEvaluator.stop();
+      await institutions?.cells?.stop();
       await expertBridge.stop();
       live.stop();
       observations?.stop();
