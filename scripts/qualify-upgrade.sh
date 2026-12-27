@@ -6,7 +6,7 @@
 # Install A writes durable state. Install B is a second, separate installation of the same archive, run against
 # the same data home: it must read A's state. A is then removed: the data home, the bundled instance and an
 # unrelated PostgreSQL instance in the same user profile must all survive. This checks the data-preservation
-# contract; a real version-to-version migration needs two builds and is qualified per release.
+# contract; `qualify-release-upgrade.sh` goes from one release to the next.
 set -euo pipefail
 
 ARCHIVE="${1:?usage: qualify-upgrade.sh <archive.tar.gz> <work-dir> [port]}"
