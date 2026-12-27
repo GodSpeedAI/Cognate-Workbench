@@ -80,6 +80,7 @@ import { randomUUID } from "node:crypto";
 import { closeSync, fstatSync } from "node:fs";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import type { ModelEgressPolicy } from "./containedLaunch.ts";
+import type { Release } from "./contextRelease.ts";
 import type { EgressAdmission } from "./rlmAdmissionGuard.ts";
 import { billingSpend, EXPERTS_BILLING_THREAD, isBillingState, parseBillingPrices, readSpendingCeilings, releaseEgressCall, reserveEgressCall, settleEgressCall } from "../experts/billing.ts";
 
@@ -99,6 +100,8 @@ export async function prepareHostEgress(input: {
   readonly caller: Caller;
   readonly credential: (route: { readonly providerId: string; readonly baseURL: string }) => Promise<string | null | undefined>;
   readonly fetch?: typeof fetch;
+  /** Asked before each request leaves. */
+  readonly release: Release;
 }): Promise<PreparedEgress> {
   const policy = structuredClone(input.policy);
   const route = input.admission.route;
@@ -161,6 +164,8 @@ export async function prepareHostEgress(input: {
           };
         },
         forward: async body => {
+          await input.release({ providerId: route.providerId, baseURL: route.baseURL, model: policy.model }, body, { material: "workspace", actor: input.caller.actor, tenant: input.caller.tenant, runId: input.runId })
+            .catch((error: unknown) => { throw new UndispatchedEgressError(error instanceof Error ? error.message : String(error)); });
           if (closed || !input.active()) throw new UndispatchedEgressError("Egress admission ended");
           const headers: Record<string, string> = { "content-type": "application/json" };
           if (credential) headers.authorization = `Bearer ${credential}`;

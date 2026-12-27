@@ -83,6 +83,7 @@ import { createExpertAdmissionResourceKeys, parseExpertAdmissionCapacity } from 
 import { expertEffectComponent } from "./capabilities/expertEffect.ts";
 import { ambiguousStepComponent } from "./capabilities/ambiguousStep.ts";
 import { oneQuestionPerEffect } from "./capabilities/effectAuthority.ts";
+import { contextRelease } from "./capabilities/contextRelease.ts";
 import { artifactCell, externalAuthorityFromEnv, governanceComponent, type ExternalAuthority } from "./capabilities/governance.ts";
 import { CriterionAdmissionAuthority } from "./capabilities/criterionAdmission.ts";
 import { recordWorkbenchEvents, settlementComponent } from "./capabilities/settlement.ts";
@@ -1432,6 +1433,8 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   // #111: with SEA-Forge governance configured the affordance field asks it for a read-only preview (advisory; invocation
   // still goes through `decide`). An unreachable or old server answers indeterminate, so governed moves stay blocked (fail
   // closed). With no SEA-Forge configured there is no authority to ask and the local-label field is unchanged.
+  // One answer to "may this go to that provider", asked at every door a model request leaves by.
+  const release = contextRelease(externalAuthority ? { authority: externalAuthority.client, worldRef: externalAuthority.governance.worldRef } : undefined);
   const casePreviewOptions = externalAuthority?.governance.worldRef
     ? { port: externalAuthority.client, worldRef: externalAuthority.governance.worldRef, actor: SYSTEM_CALLER.actor, tenant: SYSTEM_CALLER.tenant }
     : undefined;
@@ -1440,7 +1443,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     ? profileAuthority
       ? { ...(({ authorize: _ignored, prepareEgress: _ignoredEgress, ...rest }) => rest)(options.rlmContainedPort as ContainedStdioPortConfig),
           authorize: profileAuthorize({ authority: profileAuthority.authority, worldRef: profileAuthority.worldRef, actor: SYSTEM_CALLER.actor, tenant: SYSTEM_CALLER.tenant, record: (a) => { profileAuthorizations.push(a); if (profileAuthorizations.length > 256) profileAuthorizations.shift(); } }),
-          prepareEgress: (policy, admission, run) => prepareHostEgress({ policy, admission, runId: run.runId, active: () => run.active, signal: run.signal, service: getService(), caller: SYSTEM_CALLER, credential: route => readProviderKey(secrets, route) }),
+          prepareEgress: (policy, admission, run) => prepareHostEgress({ policy, admission, runId: run.runId, active: () => run.active, signal: run.signal, service: getService(), caller: SYSTEM_CALLER, release, credential: route => readProviderKey(secrets, route) }),
         }
       : (() => { throw new Error("rlmContainedPort needs SEA-Forge governance (COGNATE_GOVERNANCE=sea-forge) or an rlmProfileAuthority: a contained spawn is never launched without an authority decision"); })()
     : undefined;
@@ -1483,7 +1486,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   // Governed agent CLIs: sandboxed, on a private copy. Needs the operator's bubblewrap pin, as it was when the server started.
   const governedPin = externalAuthority ? containment.current() : undefined;
   const governedHarness = externalAuthority && governedPin
-    ? governedHarnessFor({ authority: externalAuthority, containment: governedPin, home, protected: [home, join(dirname(home), "secrets"), ...containment.configPaths], getService: () => getService(), systemCaller: SYSTEM_CALLER, secrets, ...(options.governedHarness ? { limits: options.governedHarness } : {}) })
+    ? governedHarnessFor({ authority: externalAuthority, containment: governedPin, home, protected: [home, join(dirname(home), "secrets"), ...containment.configPaths], getService: () => getService(), systemCaller: SYSTEM_CALLER, secrets, release, ...(options.governedHarness ? { limits: options.governedHarness } : {}) })
     : undefined;
   const harnessHost = new HarnessSessionHost(harnessDetector, governedHarness);
 
@@ -1832,7 +1835,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
           .find(row=>row.assignmentId===input.assignmentId);
         if(!admitted?.route || fingerprint(admitted.route)!==fingerprint(route))throw new Error("The model route is not the one frozen when this step was admitted");
         return undefined;
-      },known:async(ctx,assignmentId,request)=>conduct(await experts.state(ctx.tenant ?? "local"),assignmentId,request.messages),semanticRef:expertRefs["expert.model.generate"],providerFactory:options.expertProviderFactory}),
+      },known:async(ctx,assignmentId,request)=>conduct(await experts.state(ctx.tenant ?? "local"),assignmentId,request.messages),semanticRef:expertRefs["expert.model.generate"],providerFactory:options.expertProviderFactory,release}),
       expertEffectComponent({getRuntime:()=>runtime,getExperts:()=>experts,semanticRef:expertRefs["expert.tool.invoke"],resolveSemanticRef:expertRefs["expert.effect.resolve"]}),
       ambiguousStepComponent({ getService, semanticRef: ambiguousRefs["run.invocation.reconcile"] }),
       governanceComponent({ authority: externalAuthority, pollApprovals: () => pollApprovals?.() ?? Promise.resolve(0), semanticRefs: governanceRefs }),
@@ -2180,7 +2183,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     systemCaller: LOCAL_OPERATOR,
     prices: () => registry.current?.prices ?? null,
     protocol: () => registry.current?.protocol,
-  });
+  }, release);
   providers = registry;
   await runtime.kernel.mount(
     workspaceSelectComponent({
@@ -2575,6 +2578,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
             }
           },
           buildProvider,
+          release,
           recordActivity: (record: Parameters<typeof recordDisclosureActivity>[2]) =>
             recordDisclosureActivity(governedService, SYSTEM_CALLER, record),
         };
