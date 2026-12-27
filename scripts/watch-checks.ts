@@ -8,15 +8,20 @@
  * failed job was already failing in this workflow on this branch since it last passed, and none of them wrote an error line that was
  * not there before. A log that is gone, or says nothing, is news: nothing is kept from a person for want of a record. No model is asked,
  * and of a log only digests are kept.
+ *
+ * A run for a pull request in which no job ever started says one thing only: nobody let it start. All workflows of that branch say it at
+ * once, so it is told once for the branch until something on it runs again.
  */
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 
-export interface Run { readonly id: number; readonly name: string; readonly head_branch: string; readonly conclusion: string | null; readonly created_at: string; readonly run_attempt: number; readonly html_url?: string; readonly head_repository?: { readonly full_name: string } | null }
+export interface Run { readonly id: number; readonly name: string; readonly head_branch: string; readonly conclusion: string | null; readonly created_at: string; readonly run_attempt: number; readonly event?: string; readonly html_url?: string; readonly head_repository?: { readonly full_name: string } | null }
 /** What one failed job wrote: digests of its error lines, or null when that cannot be known. */
 export type Said = Readonly<Record<string, readonly string[] | null>>;
 export interface Open { readonly jobs: readonly string[]; readonly lines: readonly string[]; readonly runs: number; readonly first: number }
 export type News = "yes" | "no";
+/** What a run says in which no job ever started. */
+export const NEVER_STARTED: Said = { "no job started": ["never started"] };
 
 /**
  * Any line that speaks of something gone wrong, in whatever words the tool uses. Wide on purpose: a line too many makes a repeated failure
@@ -79,7 +84,10 @@ export const github: Github = {
   async said(repo, run) {
     const got = await gh(`repos/${repo}/actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=100`);
     if (got === null) return { "": null };
-    const jobs = (JSON.parse(got) as { jobs: { id: number; name: string; conclusion: string; steps?: { name: string; conclusion: string }[] }[] }).jobs.filter((j) => j.conclusion === "failure" || j.conclusion === "timed_out");
+    const every = (JSON.parse(got) as { jobs: { id: number; name: string; conclusion: string; steps?: { name: string; conclusion: string }[] }[] }).jobs;
+    if (!every.length && run.event === "pull_request") return NEVER_STARTED;
+    const jobs = every.filter((j) => j.conclusion === "failure" || j.conclusion === "timed_out");
+    if (!jobs.length) return { "": null };
     const own = jobs.filter((j) => !j.steps?.some((s) => s.conclusion === "failure" && ECHO.test(s.name)));
     return Object.fromEntries(await Promise.all((own.length ? own : jobs).map(async (j) => { const log = await gh(`repos/${repo}/actions/jobs/${j.id}/logs`); return [j.name, log === null ? null : errorLines(log)]; })));
   },
@@ -94,10 +102,13 @@ export async function look(kept: Kept, repo: string, runs: readonly Run[], from:
   const open = { ...kept.open }, seen = new Set(kept.seen), events: Event[] = [];
   for (const run of [...runs].filter((r) => r.conclusion && !seen.has(tried(r))).sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id - b.id)) {
     // A copy of the repository may have a branch of the same name. What fails there says nothing about this one.
-    const from_ = run.head_repository?.full_name, where = [from_ && from_ !== repo ? `${repo} from ${from_}` : repo, run.name, run.head_branch].join(" ");
-    if (run.conclusion === "success") delete open[where];
+    const from_ = run.head_repository?.full_name, branch = `${from_ && from_ !== repo ? `${repo} from ${from_}` : repo} ${run.head_branch}`;
+    let where = `${branch} ${run.name}`;
+    if (run.conclusion === "success") { delete open[where]; delete open[branch]; }
     else if (run.conclusion === "failure" || run.conclusion === "timed_out") {
-      const said = await from.said(repo, run), before = open[where];
+      const said = await from.said(repo, run);
+      if (said === NEVER_STARTED) where = branch; else delete open[branch];
+      const before = open[where];
       events.push({ source: "github", type: "check.failed", key: `${repo}/${run.id}${run.run_attempt > 1 ? `/${run.run_attempt}` : ""}`, facts: { news: news(before, said), repository: repo, workflow: run.name, branch: run.head_branch, jobs: Object.keys(said).filter(Boolean).slice(0, 5).join(", ") || "not known", since: before ? before.runs : 0, link: run.html_url ?? `https://github.com/${repo}/actions/runs/${run.id}` } });
       open[where] = added(before, run, said);
     }

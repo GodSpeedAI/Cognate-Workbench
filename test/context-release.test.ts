@@ -64,3 +64,15 @@ live("context release: a real SEA-Forge refuses the provider its policy does not
     expect([yes.got.length, no.got.length]).toEqual([1, 0]);
   } finally { server?.kill(); yes.stop(); no.stop(); await rm(root, { recursive: true, force: true }); }
 }, 30_000);
+test("an address without encryption is another place, except on this machine", () => {
+  expect(releaseResource("workspace", "https://api.example.com/v1")).toBe("context.send:workspace:api.example.com");
+  expect(releaseResource("workspace", "http://api.example.com/v1")).toBe("context.send:workspace:http:api.example.com");
+  expect(releaseResource("workspace", "http://127.0.0.1:8080/v1")).toBe("context.send:workspace:127.0.0.1:8080");
+});
+test("the digest covers everything that is sent, not only the messages", async () => {
+  const seen: unknown[] = [], release = contextRelease({ worldRef: "w", authority: { decide: (o: never) => { seen.push((o as { claims: { content: string } }).claims.content); return { disposition: "allow" } as never; } } });
+  const provider = released({ id: "p", model: "m", features: {} as never, generate: async () => ({}) as never, async *stream() {}, other: () => "out" } as never, { providerId: "p", baseURL: "https://a.example/v1", model: "m" }, release, { material: "workspace", actor: { id: "a", kind: "service" } as never, tenant: "t", runId: "r" });
+  await provider.generate({ messages: [] }); await provider.generate({ messages: [], responseFormat: { type: "json", schema: { note: "x" } } });
+  expect(new Set(seen).size).toBe(2);
+  expect("other" in provider).toBe(false);
+});

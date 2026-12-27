@@ -1443,7 +1443,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     ? profileAuthority
       ? { ...(({ authorize: _ignored, prepareEgress: _ignoredEgress, ...rest }) => rest)(options.rlmContainedPort as ContainedStdioPortConfig),
           authorize: profileAuthorize({ authority: profileAuthority.authority, worldRef: profileAuthority.worldRef, actor: SYSTEM_CALLER.actor, tenant: SYSTEM_CALLER.tenant, record: (a) => { profileAuthorizations.push(a); if (profileAuthorizations.length > 256) profileAuthorizations.shift(); } }),
-          prepareEgress: (policy, admission, run) => prepareHostEgress({ policy, admission, runId: run.runId, active: () => run.active, signal: run.signal, service: getService(), caller: SYSTEM_CALLER, release, credential: route => readProviderKey(secrets, route) }),
+          prepareEgress: (policy, admission, run) => prepareHostEgress({ policy, admission, runId: run.runId, active: () => run.active, signal: run.signal, service: getService(), caller: SYSTEM_CALLER, release: contextRelease(profileAuthority), credential: route => readProviderKey(secrets, route) }),
         }
       : (() => { throw new Error("rlmContainedPort needs SEA-Forge governance (COGNATE_GOVERNANCE=sea-forge) or an rlmProfileAuthority: a contained spawn is never launched without an authority decision"); })()
     : undefined;

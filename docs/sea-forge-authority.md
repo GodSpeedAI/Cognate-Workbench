@@ -127,6 +127,7 @@ run resumes and the action runs once. Reject, and it never runs.
 A model call hands material to somebody else. Before each one Workbench asks SEA-Forge about
 `context.send:<material>:<host>`, and sends nothing without a plain allow. A refusal, no answer, or a rule
 that wants an approval all mean nothing leaves. `<host>` is the provider's address with its port, if it has one.
+An address outside this machine without encryption is written `http:<host>`, so a yes for the encrypted one does not cover it.
 
 | Material | What it is |
 | --- | --- |
@@ -136,6 +137,9 @@ that wants an approval all mean nothing leaves. `<host>` is the provider's addre
 SEA-Forge records the provider, the model, the size and a digest of what was sent, never the words.
 `resource_prefix` needs a SEA-Forge that has it (after 0.12.0). Without that rule, a policy that allows
 every capability also allows every provider.
+
+Reading a provider's list of models when you set it up sends your key and nothing else, so it is not asked about.
+Sandboxed agents and recursive runs ask as Workbench itself, as they do when they are started.
 
 ## Settlement: did the authorized work achieve what was expected?
 

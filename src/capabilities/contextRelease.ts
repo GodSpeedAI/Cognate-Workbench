@@ -13,7 +13,11 @@ export interface Sender { readonly material: Material; readonly actor: Principal
 export interface ReleaseAuthority { readonly authority: { decide(operation: GovernedOperation, worldRef: string): Promise<GovernanceDecision> | GovernanceDecision }; readonly worldRef: string | undefined }
 export type Release = (route: { readonly providerId: string; readonly baseURL: string; readonly model: string }, content: unknown, sender: Sender) => Promise<void>;
 
-export const releaseResource = (material: Material, baseURL: string): string => `context.send:${material}:${new URL(baseURL).host}`;
+/** An address outside this machine that is not encrypted is another place than the encrypted one of the same name: `http:api.example.com`. */
+export function releaseResource(material: Material, baseURL: string): string {
+  const { protocol, host, hostname } = new URL(baseURL), open = protocol !== "https:" && !/^(localhost|127\.\d+\.\d+\.\d+|\[::1\])$/.test(hostname);
+  return `context.send:${material}:${open ? protocol : ""}${host}`;
+}
 
 export class ContextNotReleasedError extends Error {
   override readonly name = "ContextNotReleasedError";
@@ -39,13 +43,13 @@ export function contextRelease(options: ReleaseAuthority | undefined): Release {
   };
 }
 
-const carried = (r: ModelRequest) => ({ instructions: r.instructions ?? null, messages: r.messages, tools: r.tools ?? null });
 /** The provider, asking before each call. There is no other way to it from here on. */
 export function released(provider: ModelProvider, route: Parameters<Release>[0], release: Release, sender: Sender): ModelProvider {
   if (release === UNASKED) return provider;
   return {
-    ...provider, features: provider.features,
-    async generate(request, signal) { await release(route, carried(request), sender); return provider.generate(request, signal); },
-    async *stream(request, signal) { await release(route, carried(request), sender); yield* provider.stream(request, signal); },
+    // Named one by one, so nothing a provider may gain later gets past the question.
+    id: provider.id, model: provider.model, features: provider.features,
+    async generate(request, signal) { await release(route, request, sender); return provider.generate(request, signal); },
+    async *stream(request, signal) { await release(route, request, sender); yield* provider.stream(request, signal); },
   };
 }

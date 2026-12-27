@@ -1,6 +1,6 @@
 // The sensor for failing checks: quiet only about what is already known, and never because something could not be read.
 import { expect, test } from "bun:test";
-import { errorLines, look, news, type Run, type Said } from "../scripts/watch-checks.ts";
+import { errorLines, look, NEVER_STARTED, news, type Run, type Said } from "../scripts/watch-checks.ts";
 
 const run = (id: number, conclusion: string, over: Partial<Run> = {}): Run => ({ id, name: "CI", head_branch: "main", conclusion, created_at: `2026-12-01T00:${String(id).padStart(2, "0")}:00Z`, run_attempt: 1, ...over });
 const failing = errorLines("2026-12-01T00:00:01.0Z (fail) adds two numbers [12ms]\n2026-12-01T00:00:01.0Z error TS2322: no\n");
@@ -39,4 +39,9 @@ test("a run that is tried again and passes closes the failure, though its number
 test("a branch of the same name in somebody else's copy is another branch", async () => {
   const s = { test: failing }, theirs = { head_repository: { full_name: "x/r" } };
   expect((await go([run(1, "failure", theirs), run(2, "failure"), run(3, "success", theirs), run(4, "failure")], { 1: s, 2: s, 4: s })).said.map((x) => x[1])).toEqual(["yes", "yes", "no"]);
+});
+test("runs that nobody let start are told once for their branch, until something runs there", async () => {
+  const s = { test: failing }, pr = { event: "pull_request" }, n = NEVER_STARTED;
+  const got = await go([run(1, "failure", pr), run(2, "failure", { ...pr, name: "Lint" }), run(3, "failure", { ...pr, head_branch: "b" }), run(4, "success", { name: "Docs" }), run(5, "failure", pr), run(6, "failure"), run(7, "failure", { ...pr, name: "Lint" })], { 1: n, 2: n, 3: n, 5: n, 6: s, 7: n });
+  expect(got.said.map((x) => x[1])).toEqual(["yes", "no", "yes", "yes", "yes", "yes"]);
 });
