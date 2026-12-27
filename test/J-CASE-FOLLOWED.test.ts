@@ -28,3 +28,15 @@ test("J-CASE-FOLLOWED: a stage looked at before its first step was given out sti
     expect(await read()).toMatchObject({ status: "done" });
   });
 }, 60_000);
+
+test("J-CASE-FOLLOWED: a case a person opened goes on when its Experts are done, and nobody has to come back for it", async () => {
+  const w = crew(() => ({}));
+  await withExpertApp(w.responder, async (app) => {
+    await w.attach(app);
+    const id = await start(app, "Store", machine("store"), [holds("Clerk", "expert", "Ann"), ...machineHeld.slice(1)]), l = loop(app);
+    await go(app, "institution.open_case", { institutionId: id, facts: { shelf: "A", stock: 1 }, text: "Look at it" });
+    await w.idle(app);
+    for (let n = 0; n < 3; n++) await l.turn();
+    expect((await go(app, "institution.read", { institutionId: id })).cases[0]).toMatchObject({ status: "done" });
+  });
+}, 60_000);
