@@ -422,9 +422,24 @@ export const EXPERT_TOOL_DEFS: ToolDefinition[] = [
     inputSchema: { type: "object", properties: { scope: { type: "string", enum: ["personal", "private-team", "team"] }, text: { type: "string" }, sources: { type: "array", items: { type: "string" } }, kind: { type: "string", enum: ["observation", "assertion", "inference", "accepted"] }, pinned: { type: "boolean" } }, required: ["scope", "text", "sources", "kind"], additionalProperties: false },
   },
   {
+    name: "organization_overview",
+    description: "Look at the organization you work in: its teams, what they can do, who has which standing duty, limits, open conflicts, and your own team's recent cases with their ids. Reads only.",
+    inputSchema: { type: "object", properties: { about: { type: "string", description: "Only what has these words in it." }, after: { type: "string", description: "The `more` of the page before." } }, additionalProperties: false },
+  },
+  {
     name: "expert_return",
     description: "Return a typed result, abstention or decline for the current durable Assignment.",
-    inputSchema: { type: "object", properties: { disposition: { type: "string", enum: ["result", "abstained", "declined"] }, output: { type: "string" }, artifacts: { type: "array", items: { type: "string" } }, verdict: { type: "string", enum: ["holds", "fails"], description: "Only when you were asked to check work: whether it holds." }, evidence: { type: "array", items: { type: "string" } }, uncertainties: { type: "array", items: { type: "string" } }, failures: { type: "array", items: { type: "string" } }, followUp: { type: "array", items: { type: "string" } } }, required: ["disposition", "output"], additionalProperties: false },
+    inputSchema: { type: "object", properties: { disposition: { type: "string", enum: ["result", "abstained", "declined"] }, output: { type: "string" }, artifacts: { type: "array", items: { type: "string" } }, verdict: { type: "string", enum: ["holds", "fails"], description: "Only when you were asked to check work: whether it holds." }, evidence: { type: "array", items: { type: "string" } }, uncertainties: { type: "array", items: { type: "string" } }, failures: { type: "array", items: { type: "string" } }, followUp: { type: "array", items: { type: "string" } },
+      proposal: { type: "object", description: "Only when the same trouble keeps coming back: a change to the organization you want considered. It starts nothing; it is checked against the case records, and a person decides unless your team was allowed it beforehand.", properties: {
+        kind: { type: "string", enum: ["duty.new", "duty.revise", "duty.reassign", "duty.retire", "team.form", "team.dissolve", "routine.change", "resource.change", "capability.need"] },
+        reason: { type: "string" }, shows: { type: "string", description: "One comparison that is true of every cited case, over its facts or over case_status, case_failed (the step), case_late, case_tokens. Example: case_failed = check" },
+        evidence: { type: "array", items: { type: "string" }, description: "Ids of at least 3 cases where it happened." }, target: { type: "string", description: "The id of the duty, team or resource to change." }, to: { type: "string", description: "duty.reassign: the id of the team that should have it." },
+        terms: { type: "object", description: "duty.new: title, direction, serves {kind: policy|measure|step, name}, owner (a role), watches [{kind: event, source, type, when}] or [{kind: calendar, recurrence}], doneWhen [..], limits {open, perDay, tokens}, expiresAt. duty.revise and routine.change: only what changes. team.form: title, steps [ids of your own team's steps], purpose, until. resource.change: amount. capability.need: role, tools [..]." },
+      }, required: ["kind", "reason", "shows", "evidence"] },
+      conflict: { type: "object", description: "Only when your work and another team's get in each other's way.", properties: {
+        class: { type: "string", enum: ["competing-resource", "incompatible-state", "conflicting-commitment", "inconsistent-priority", "contradictory-policy", "incompatible-schedule", "downstream-effect", "broken-assumption", "local-gain-global-loss", "conflicting-obligation", "duplicate-work", "missing-owner", "authority-conflict", "unintended-change"] },
+        with: { type: "string", description: "The id of the other duty or team." }, subject: { type: "string" }, because: { type: "string" }, evidence: { type: "array", items: { type: "string" }, description: "Ids of cases that show it." }, certainty: { type: "number", description: "From 0 to 1." }, position: { type: "string", enum: ["yield", "insist"], description: "Whether your team can give way." },
+      }, required: ["class", "subject", "because", "evidence", "certainty"] } }, required: ["disposition", "output"], additionalProperties: false },
   },
 ];
 
@@ -446,8 +461,8 @@ export const RLM_TOOL_DEF: ToolDefinition = {
   },
 };
 
-/** What the model asked for. Some models send a list as its JSON text ("[]"); where the tool takes a list, that text is
- *  read as the list it spells. A file of the workspace is named by its path in it, however the model spelled it, so it is
+/** What the model asked for. Some models send a list or an object as its JSON text ("[]"); where the tool takes one, that text is
+ *  read as what it spells. A file of the workspace is named by its path in it, however the model spelled it, so it is
  *  one file to everything that follows. Anything else reaches the tool as sent, to be checked there. */
 export function toolArguments(call: Pick<ToolCall, "name" | "arguments">, workspace?: WorkspaceRoot): Record<string, unknown> {
   const args = { ...((call.arguments ?? {}) as Record<string, unknown>) };
@@ -456,11 +471,12 @@ export function toolArguments(call: Pick<ToolCall, "name" | "arguments">, worksp
     | { readonly properties?: Readonly<Record<string, { readonly type?: string }>> }
     | undefined;
   for (const [name, value] of Object.entries(args)) {
-    if (typeof value !== "string" || schema?.properties?.[name]?.type !== "array") continue;
+    const type = schema?.properties?.[name]?.type;
+    if (typeof value !== "string" || (type !== "array" && type !== "object")) continue;
     try {
-      const list: unknown = JSON.parse(value);
-      if (Array.isArray(list)) args[name] = list;
-    } catch { /* not a list: the tool says so */ }
+      const read: unknown = JSON.parse(value);
+      if (type === "array" ? Array.isArray(read) : read !== null && typeof read === "object" && !Array.isArray(read)) args[name] = read;
+    } catch { /* not what it takes: the tool says so */ }
   }
   return args;
 }
@@ -480,8 +496,10 @@ export function toolsForExpert(execution: NonNullable<AgentCodingInput["expertEx
     .filter((tool) => allowed.has(tool.name) || (dispatcher && (DISPATCHER_TOOL_NAMES as readonly string[]).includes(tool.name)));
   // Returning this assignment is intrinsic to every Expert run and has no authority outside that
   // run's registered assignment; expose the typed outcome even on older/custom profiles.
-  const returnTool = EXPERT_TOOL_DEFS.find((tool) => tool.name === "expert_return");
-  const withReturn = returnTool && !eligible.some((tool) => tool.name === returnTool.name) ? [...eligible, returnTool] : eligible;
+  const returnTool = EXPERT_TOOL_DEFS.find((tool) => tool.name === "expert_return")!, { proposal: _p, conflict: _c, ...plain } = returnTool.inputSchema.properties as Record<string, unknown>;
+  // Only a case of an organization reads what is proposed, so nobody else is offered it.
+  const offered: ToolDefinition = /^inst-[0-9a-f]{8}-team-/.test(execution.teamId ?? "") ? returnTool : { ...returnTool, inputSchema: { ...returnTool.inputSchema, properties: plain } as ToolDefinition["inputSchema"] };
+  const withReturn = [...eligible.filter((tool) => tool.name !== "expert_return"), offered];
   return execution.rlm ? [...withReturn, RLM_TOOL_DEF] : withReturn;
 }
 
@@ -1169,7 +1187,7 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
             resultText = `Error: ${error instanceof Error ? error.message : String(error)}`;
             await ctx.emit("tool.call.failed", { sessionId, toolCallId: call.id, tool: call.name, error: resultText });
           }
-        } else if (expertExecution && ["team_delegate", "team_message", "expert_memory_read", "expert_memory_write", "expert_return"].includes(call.name)) {
+        } else if (expertExecution && ["team_delegate", "team_message", "expert_memory_read", "expert_memory_write", "organization_overview", "expert_return"].includes(call.name)) {
           // Expert collaboration is available only through the separately authorized capabilities
           // attached to this persisted assignment. The model cannot supply/forge the run identity.
           const capability = {
@@ -1177,6 +1195,7 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
             team_message: "team.message",
             expert_memory_read: "expert.memory.read",
             expert_memory_write: "expert.memory.write",
+            organization_overview: "organization.overview",
             expert_return: "team.handoff",
           }[call.name] as string;
           const capabilityInput = {

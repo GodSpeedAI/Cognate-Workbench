@@ -674,7 +674,8 @@ export function buildPolicy(): Policy {
   ]);
   const OPERATOR_ONLY_POLICY_IDS: ReadonlySet<string> = new Set([
     // An agent neither shapes an institution nor decides for a person in it.
-    ...Object.keys(INSTITUTION_CAPABILITY_ANCHORS),
+    // Looking at the organization is the one of these an Expert may do, and only where its Team allows it: the handler asks.
+    ...Object.keys(INSTITUTION_CAPABILITY_ANCHORS).filter((id) => id !== "organization.overview"),
     "harness.patch.show", "harness.recovery.list", "harness.recovery.remove", "harness.recovery.settle",
     "governance.approval.resolve", "governance.approvals.list",
     "session.compact",

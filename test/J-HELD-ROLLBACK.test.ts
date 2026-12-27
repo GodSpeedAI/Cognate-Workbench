@@ -14,9 +14,9 @@ test("after the terms are taken back a fresh held check asks a person again, and
   const home = await mkdtemp(join(tmpdir(), "held-rollback-")), work = await mkdtemp(join(tmpdir(), "held-rollback-work-"));
   const server = await startServer({ home, port: 0, devAuth: true });
   try {
-    const go = async (capability: string, input: unknown = {}): Promise<Any> => (await server.runtime.service.invoke(LOCAL_OPERATOR, { capability, input })) as Any;
+    const go = async (capability: string, input: unknown = {}): Promise<Any> => (await server.runtime.service.invoke(LOCAL_OPERATOR, { capability, input: input as never })) as Any;
     const { workspaceId } = await go("workspace.select", { path: work });
-    const p = await go("institution.propose", { title: "Releases", manifest: { ...office("releases"), policies: [{ name: "Let releases be checked", modality: "Obligation" }] }, bindings: [{ ...officeHeld[0], instructions: "repository" }, officeHeld[1]] });
+    const p = await go("institution.propose", { title: "Releases", manifest: { ...(office("releases") as Any), policies: [{ name: "Let releases be checked", modality: "Obligation" }] }, bindings: [{ ...officeHeld[0], instructions: "repository" }, officeHeld[1]] });
     await go("institution.activate", { institutionId: p.institutionId, expectedDigest: p.digest });
     const give = async (when?: string): Promise<string> => {
       const t = await go("mandate.propose", { institutionId: p.institutionId, title: "Held checks of releases", direction: "Checks of a release do not wait unseen", serves: { kind: "policy", name: "Let releases be checked" }, owner: "Manager",
