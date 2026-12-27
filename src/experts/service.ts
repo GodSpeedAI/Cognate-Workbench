@@ -44,6 +44,13 @@ function team(state: ExpertState, id: unknown, runnable = false): Team {
 }
 /** A list as a model writes it: one line instead of a list, or "None" for an empty one. */
 const listed = (raw: unknown): string[] => (Array.isArray(raw) ? raw : [raw]).flatMap((x) => (typeof x === "string" && x.trim() && !/^(none|n\/a|nothing|no)\.?$/i.test(x.trim()) ? [x.trim()] : []));
+const MAX_OFFERED = 12_000;
+/** A proposal or a conflict in a typed return: kept as it was said, in bounds. What it asks for is read where the case is settled. */
+function offered(raw: unknown, field: string): Record<string, unknown> {
+  const o = json(record(raw)) as Record<string, unknown>;
+  if (JSON.stringify(o).length > MAX_OFFERED) throw new Error(`${field} is longer than ${MAX_OFFERED} characters. Say it shorter`);
+  return o;
+}
 function strings(raw: unknown, field: string, required = true): string[] {
   if (raw === undefined && !required) return [];
   if (!Array.isArray(raw) || (required && !raw.length) || raw.length > 50) throw new Error(`${field} must be a bounded list`);
@@ -761,7 +768,7 @@ export class ExpertsService {
           const a=state.assignments[invoking.id]!;
           if (!["result","abstained","declined"].includes(String(input.disposition))) throw new Error("Unknown handoff disposition");
           // Evidence references must be actual records; free-text claims remain uncertainties.
-          const h: Handoff={assignmentId:a.id,expertId:a.expertId,runId:ctx.runId!,disposition:input.disposition as Handoff["disposition"],output:text(input.output,"output"),artifacts:strings(input.artifacts,"artifacts",false),evidence:strings(input.evidence,"evidence",false),uncertainties:strings(input.uncertainties,"uncertainties",false),failures:strings(input.failures,"failures",false),followUp:strings(input.followUp,"followUp",false),...(Array.isArray(input.claims) && input.claims.length ? {claims:strings(input.claims,"claims",false)}:{})};
+          const h: Handoff={assignmentId:a.id,expertId:a.expertId,runId:ctx.runId!,disposition:input.disposition as Handoff["disposition"],output:text(input.output,"output"),artifacts:strings(input.artifacts,"artifacts",false),evidence:strings(input.evidence,"evidence",false),uncertainties:strings(input.uncertainties,"uncertainties",false),failures:strings(input.failures,"failures",false),followUp:strings(input.followUp,"followUp",false),...(Array.isArray(input.claims) && input.claims.length ? {claims:strings(input.claims,"claims",false)}:{}),...(input.proposal===undefined ? {}:{proposal:offered(input.proposal,"proposal")}),...(input.conflict===undefined ? {}:{conflict:offered(input.conflict,"conflict")})};
           if(a.stepId && a.reviews && h.disposition==="result"){
             if(input.verdict!=="holds" && input.verdict!=="fails")throw new Error('You were asked to check work. Add verdict "holds" or "fails"');
             a.verdict=input.verdict;

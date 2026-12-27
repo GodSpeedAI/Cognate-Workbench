@@ -448,6 +448,7 @@ export const INSTITUTION_CAPABILITY_ANCHORS: Readonly<Record<string, string>> = 
   "institution.read": "Team", "institution.list": "Team", "institution.attention": "Assignment", "institution.answer": "Assignment",
   "mandate.propose": "Assignment", "mandate.activate": "Assignment", "mandate.manage": "Assignment", "mandate.observe": "Assignment", "mandate.list": "Assignment",
   "resource.set": "Team",
+  "change.list": "Assignment", "change.answer": "Assignment", "organization.overview": "Team",
   "cell.invite": "Team", "cell.join": "Team", "cell.withdraw": "Team", "cell.list": "Team",
 };
 export function bindInstitutionCapabilities(domain: Domain): Readonly<Record<string, CapabilityContract["semanticRef"]>> {
