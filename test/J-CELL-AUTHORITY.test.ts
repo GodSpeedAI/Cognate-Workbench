@@ -14,6 +14,7 @@ const policy = (cells: readonly { readonly resource: string; readonly ask?: true
 rules:
 ${cells.map((c, n) => `  - { name: cell-${n}, verdict: allow, ${c.ask ? "requires_approval: true, " : ""}actor_role: service, operation_kind: cognate_capability, resources: ["${c.resource}"] }`).join("\n")}
   - { name: workbench-capabilities, verdict: allow, actor_role: service, operation_kind: cognate_capability, subjects: ["actor:local/operator", "actor:local/system"] }
+  - { name: workbench-actions, verdict: allow, actor_role: service, operation_kind: cognate_action }
   - { name: evidence, verdict: allow, actor_role: service, operation_kind: evidence_mutation }
   - { name: settlement, verdict: allow, actor_role: service, operation_kind: settlement_declaration }
   - { name: operator-approves, verdict: allow, actor_role: operator, operation_kind: approval_resolution }
@@ -69,7 +70,7 @@ liveSettlementTest("J-CELL-AUTHORITY: refused, asked, approved once, done and se
     await far.down(); await far.up();
     const asked = await items(plant);
     expect(asked).toHaveLength(1);
-    expect(asked[0]).toMatchObject({ kind: "authority", asks: "May Supplier take this on for The shop, on another machine?" });
+    expect(asked[0]).toMatchObject({ kind: "authority", asks: "May Supplier take this on for Shop cell, on another machine?" });
     expect(await casesOf(plant, supplier)).toEqual([]);
     await answer(plant, asked[0]!, "allow");
     await allow.take("yes");
@@ -77,10 +78,11 @@ liveSettlementTest("J-CELL-AUTHORITY: refused, asked, approved once, done and se
     expect(await casesOf(plant, supplier)).toHaveLength(1);
 
     // SEA-Forge is away when the person answers. Nothing is taken on trust, and nothing is lost.
+    const [settle] = await items(plant);
     await far.down();
-    await expect(answer(plant, (await items(plant))[0]!, "done", "Two boxes sent")).rejects.toThrow("cannot be reached");
+    await expect(answer(plant, settle!, "done", "Two boxes sent")).rejects.toThrow(/unreachable|cannot be reached/);
     await far.up();
-    await answer(plant, (await items(plant))[0]!, "done", "Two boxes sent");
+    await answer(plant, settle!, "done", "Two boxes sent");
     await when(async () => (await stepOf(shop, mine)).status === "done", "done and settled there");
     const { caseId } = await last(shop, mine, "A"), refs = (await stepOf(shop, mine)).receipt.envelope.body.references as Any;
     // Everything the answer cites is on record in the other cell's own ledger, about this very operation.
@@ -97,6 +99,18 @@ liveSettlementTest("J-CELL-AUTHORITY: refused, asked, approved once, done and se
     // Both decided about the same request.
     const there = await record(plant, (await casesOf(plant, supplier))[0]!.caseId);
     expect(there.permits.accept.held.question.claims.request).toBe(sent.question.claims.request);
+
+    // What was seen is RealityTrace's to say. One word of it changed on the way, and SEA-Forge does not take it for evidence.
+    await fill(shop, mine, "C");
+    await when(async () => (await items(plant)).some((i) => i.facts.shelf === "C"), "the next one taken on");
+    const c = (await last(plant, supplier, "C")).caseId as string, { institutions } = loop(plant), got = await institutions.read<Any>("local", `institutions:case:${c}`), seen = there.permits.accept.held.seen as Any;
+    const changed = JSON.parse(JSON.stringify(seen).replaceAll(seen.targetDigest, `sha256:${"0".repeat(64)}`)) as Any;
+    expect(changed).not.toEqual(seen);
+    Object.assign(got.record!.permits.accept.held, { found: "anything", seen: changed }); await institutions.write("local", `institutions:case:${c}`, got.record, got.version);
+    await answer(plant, (await items(plant)).find((i) => i.facts.shelf === "C")!, "done", "Sent");
+    for (let n = 0; n < 8; n++) { await tick(plant); await tick(shop); await Bun.sleep(300); }
+    expect((await record(plant, c)).permits.accept.held.settled).toBeUndefined();
+    expect((await last(shop, mine, "C")).steps[0].status).toBe("working");
   });
 }, 280_000);
 

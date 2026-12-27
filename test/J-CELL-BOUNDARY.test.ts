@@ -190,7 +190,7 @@ test("J-CELL-BOUNDARY: each side stopped before the start, during the work and b
     const again = JSON.parse(wire.state.last!) as Any;
     expect((await fetch(`http://127.0.0.1:${plant.app.cellPort}/cell/v1`, { method: "POST", body: JSON.stringify(again) })).status).toBe(200);
     expect(await casesOf(plant, supplier)).toHaveLength(1);
-    expect([books.shop.allowed("cell.work.send").length, books.plant.allowed("cell.work.accept").length, books.plant.allowed("cell.work.step").length]).toEqual([1, 1, 2]);
+    expect([books.shop.allowed("cell.work.send").length, books.plant.allowed("cell.work.accept").length, books.plant.allowed("cell.work.step").length]).toEqual([1, 1, 3]); // two steps, and the answer to one of them
     expect([books.shop.settlements.length, books.plant.settlements.length]).toEqual([1, 1]);
   });
 }, 150_000);

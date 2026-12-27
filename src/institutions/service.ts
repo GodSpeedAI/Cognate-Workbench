@@ -317,17 +317,17 @@ export class InstitutionsService {
       for (const other of item.interactions) c.steps[other] = decision === "do" ? { status: "pending", forced: true, note } : { status: "skipped", note: note || "A person decided it does not apply", by: ctx.actor.id, startedAt: now(), endedAt: now() };
     } else {
       const review = interaction.kind === "review" || interaction.reviews !== null;
+      const allowed = review ? ["holds", "fails"] : ["done", "refused"];
+      if (!allowed.includes(decision)) throw new Error(`Say "${allowed.join('" or "')}" for this step`);
       // It was allowed when the person was asked. That may have been long ago, and what they answer moves the work on.
-      const permit = c.permits?.[stepPermit(item)]?.held, still = permit && ["holds", "done"].includes(decision) ? await this.cells?.still(permit.question) : "yes";
-      if (still === "unknown") throw new Error("SEA-Forge cannot be reached, so nobody can tell whether this may still go on. Nothing was changed. Answer again later");
-      if (still === "no") {
-        c.steps[id] = { ...step, status: "failed", note: "SEA-Forge no longer allows it", by: ctx.actor.id, endedAt: now() };
+      const asked = c.permits?.[stepPermit(item)], may = asked?.held && ["holds", "done"].includes(decision) ? await this.cells?.mayAnswer(c, id, asked.held, asked.try ?? 1) : undefined;
+      if (may && "waiting" in may) throw new Error(`${may.waiting}. Nothing was changed. Give your answer again then`);
+      if (may && "refused" in may) {
+        c.steps[id] = { ...step, status: "failed", note: may.refused, by: ctx.actor.id, endedAt: now() };
         c.status = "stopped"; c.reason = `${id} was not taken: SEA-Forge no longer allows work for the cell that asked`;
         await this.advance(record, c, version, ctx);
         return { institutionId: record.institutionId, caseId: c.caseId, status: c.status, reason: c.reason };
       }
-      const allowed = review ? ["holds", "fails"] : ["done", "refused"];
-      if (!allowed.includes(decision)) throw new Error(`Say "${allowed.join('" or "')}" for this step`);
       const bad = decision === "fails" || decision === "refused";
       c.steps[id] = { ...step, status: bad ? "failed" : "done", output: note, note: decision, by: ctx.actor.id, endedAt: now(), verdict: review ? (decision as "holds" | "fails") : null };
       if (bad) { c.status = "stopped"; c.reason = `${interaction.performed_by} did not pass ${id}${note ? `: ${note}` : ""}`; }
@@ -486,7 +486,7 @@ export class InstitutionsService {
       const to = run.cell, key = `send:${n}:${attempt}`, ask = { requestId, text, facts, doneWhen: c.doneWhen, chain };
       let sent = c.permits?.[key]?.held;
       if (!sent) {
-        const said = await this.cells.maySend(to, ask, step.id, { title, institutionId: record.institutionId, caseId: c.caseId }, asker);
+        const said = await this.cells.maySend(to, ask, step.id, c.openedAt, { title, institutionId: record.institutionId, caseId: c.caseId }, asker);
         if ("waiting" in said) return said;
         if ("refused" in said) return { failed: `${step.id} was not sent: ${said.refused}` };
         (c.permits ??= {})[key] = { held: (sent = said.allowed) };

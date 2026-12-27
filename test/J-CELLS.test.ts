@@ -28,7 +28,8 @@ test("J-CELLS: work given to another cell is settled there, and comes back signe
     expect(there[0].origin.kind).toBe("cell");
     // Both sides asked before it left, before it was taken on and before each step; both have settled their own part.
     expect(books.shop.log.map((l) => [l.op, l.said])).toEqual([["cell.work.send", "allow"]]);
-    expect(books.plant.log.map((l) => [l.op, l.said, l.claims.step ?? null])).toEqual([["cell.work.accept", "allow", null], ["cell.work.step", "allow", "look"], ["cell.work.step", "allow", "settle"]]);
+    expect(books.plant.log.map((l) => [l.op, l.said, l.claims.step ?? null])).toEqual([["cell.work.accept", "allow", null], ["cell.work.step", "allow", "look"], ["cell.work.step", "allow", "settle"], ["cell.work.step", "allow", "settle"]]);
+    expect(books.plant.log.map((l) => l.claims.moment ?? null)).toEqual([null, null, null, "answer"]);
     expect(books.plant.log[0]!.claims.request).toBe(books.shop.log[0]!.claims.request);
     await until(async () => books.shop.settlements.length === 1, turn);
     expect([books.shop.settlements[0]!.status, books.plant.settlements.map((x) => x.status)]).toEqual(["settled", ["settled"]]);

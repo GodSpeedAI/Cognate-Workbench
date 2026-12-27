@@ -37,7 +37,6 @@ export function seaForgeBook(name: string) {
   };
   book.port = {
     rule,
-    still: async (q) => (!book.up ? "unknown" : book.policy(q) === "deny" ? "no" : "yes"),
     standing: async (approval) => { if (!book.up) throw new Error("unreachable: no socket"); return approvals.get(approval)?.state ?? "unknown"; },
     resolve: async (approval, answer) => { const a = approvals.get(approval); if (!book.up) throw new Error("SEA-Forge cannot be reached. Nothing was decided"); if (a?.state !== "pending") throw new Error("It is not waiting for an answer"); a.state = answer; },
     observe: async (held) => {

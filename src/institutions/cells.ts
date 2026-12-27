@@ -252,7 +252,7 @@ export class Cells {
     const said = at.said;
     if (!said) return { waiting: "Waiting for SEA-Forge to say whether this may go ahead" };
     // The same question was put before with something else in it. That one stands, so this has to be asked as a new one.
-    if ("silent" in said && /ledger_integrity/.test(said.silent)) { this.#asked.delete(q.id); return { refused: "it is not what SEA-Forge was asked about before. Try it again" }; }
+    if ("silent" in said && /ledger_integrity|request_id_reused/.test(said.silent)) { this.#asked.delete(q.id); return { refused: "it is not what SEA-Forge was asked about before. Try it again" }; }
     if ("silent" in said) return { waiting: /unreachable/.test(said.silent) ? "Waiting: SEA-Forge cannot be reached, and nothing goes ahead without it" : `Waiting: SEA-Forge gave no answer that can be used (${said.silent})` };
     if ("approval" in said) {
       if (!wait) await this.change((r) => { for (const [id, w] of Object.entries(r.waits ??= {})) if (w.until && Date.parse(w.until) < this.now() - TELL_MS) delete r.waits[id]; r.waits[q.id] = { q, approval: said.approval, until: said.until, since: this.iso(), about }; });
@@ -294,12 +294,10 @@ export class Cells {
     this.#asked.delete(id);
     return { status: choice === "allow" ? "allowed" : "refused" };
   }
-  /** Whether a cell's work may still go on, looked up without a record, just before a person's answer moves it. */
-  async still(q: Question): Promise<"yes" | "no" | "unknown"> { return this.authority ? Promise.race([this.authority.still(q), Bun.sleep(5_000).then(() => "unknown" as const)]) : "unknown"; }
   /** The question about taking on a case for `asker`, here at the edge or when a team here hands it on. */
   accepting(asker: string, about: readonly unknown[], there: Institution, caseId: string, request: string, more: Question["claims"] = {}): { q: Question; expected: string } {
     const expected = expectedOf(there, caseId, request);
-    return { expected, q: question("cell.work.accept", `cell:${asker}/institution:${there.institutionId}`, asker, about, { ...more, request, case: caseId, revision: there.revision, expects: digestOfText(expected) }) };
+    return { expected, q: question("cell.work.accept", `cell:${asker}/institution:${there.institutionId}`, asker, about, there.revisions.at(-1)!.at, { ...more, request, case: caseId, revision: there.revision, expects: digestOfText(expected) }) };
   }
 
   /** Asked before every step of a case that is for another cell, whoever takes the step. */
@@ -307,8 +305,20 @@ export class Cells {
     const asker = cellOf(c)!, mine = Object.values((await this.records()).guests).filter((g) => g.cellId === asker && g.status === "active" && (c.origin?.kind !== "cell" || g.institutionId === c.institutionId)), g = mine.sort((a, b) => b.expiresAt.localeCompare(a.expiresAt))[0];
     if (!g) return { refused: "The cell that asked for this may no longer ask" };
     if (g.expiresAt <= this.iso()) return { refused: `The permission ${g.name} had to ask for this ran out on ${g.expiresAt.slice(0, 10)}. Renew it to go on` };
-    return this.leave(question("cell.work.step", `cell:${asker}/institution:${i.institutionId}`, asker, [c.caseId, step, attempt], { request: c.request ?? "", permission: g.id, expires: g.expiresAt, case: c.caseId, step, try: attempt, ...(c.permits?.accept?.held ? { accepted: c.permits.accept.held.ledgerEntry } : {}) }),
+    return this.leave(question("cell.work.step", `cell:${asker}/institution:${i.institutionId}`, asker, [c.caseId, step, attempt], c.openedAt, { request: c.request ?? "", permission: g.id, expires: g.expiresAt, case: c.caseId, step, try: attempt, ...(c.permits?.accept?.held ? { accepted: c.permits.accept.held.ledgerEntry } : {}) }),
       { title: (c.text.split("\n")[0] ?? "").slice(0, 120), asks: `May ${step} go ahead for ${g.name}, on another machine?`, institutionId: i.institutionId, caseId: c.caseId });
+  }
+
+  /**
+   * Asked again when a person's answer is about to move such a case on: they may have had it for days. A step that a person allowed
+   * by name is not asked about twice.
+   */
+  async mayAnswer(c: InstitutionCase, step: string, permit: Held, attempt: number): ReturnType<Cells["leave"]> {
+    if (permit.approvalId) return { allowed: permit };
+    const { question: q } = permit, again = question(q.operation, q.resource, q.asker, [c.caseId, step, attempt, "answer"], c.openedAt, { ...q.claims, moment: "answer" }), before = this.#asked.get(again.id);
+    // A person who tries again gets a fresh look, not the last silence.
+    if (before?.said && "silent" in before.said && !before.busy) this.#asked.delete(again.id);
+    return this.leave(again, { title: (c.text.split("\n")[0] ?? "").slice(0, 120), asks: `May the answer to ${step} be taken, for a case from another machine?`, institutionId: c.institutionId, caseId: c.caseId });
   }
 
   // ── asking ──
@@ -326,11 +336,11 @@ export class Cells {
   }
   private async host(participant: string): Promise<Host | undefined> { const h = (await this.records()).hosts[participant.slice("cell:".length)]; return h?.status === "active" ? h : undefined; }
   /** SEA-Forge is asked before anything about this work leaves. */
-  async maySend(participant: string, ask: Ask, step: string, about: Omit<About, "asks">, asker?: string): ReturnType<Cells["leave"]> {
+  async maySend(participant: string, ask: Ask, step: string, since: string, about: Omit<About, "asks">, asker?: string): ReturnType<Cells["leave"]> {
     const host = await this.host(participant), me = await this.key();
     if (!host) return { refused: "This machine is no longer connected to the one that holds it" };
     const request = requestOf(ask as unknown as Input), expected = sentExpected(request, host.cellId);
-    const said = await this.leave(question("cell.work.send", `cell:${host.cellId}`, me.cellId, [host.cellId, ask.requestId, request], { request, case: about.caseId ?? "", step, ...(host.permission ? { permission: host.permission } : {}), expires: host.expiresAt, expects: digestOfText(expected), ...(asker ? { for_cell: asker } : {}) }), { ...about, asks: `May this be given to ${host.name}, on another machine?` });
+    const said = await this.leave(question("cell.work.send", `cell:${host.cellId}`, me.cellId, [host.cellId, ask.requestId, request], since, { request, case: about.caseId ?? "", step, ...(host.permission ? { permission: host.permission } : {}), expires: host.expiresAt, expects: digestOfText(expected), ...(asker ? { for_cell: asker } : {}) }), { ...about, asks: `May this be given to ${host.name}, on another machine?` });
     return "allowed" in said ? { allowed: { ...said.allowed, expected } } : said;
   }
   /** Never waits for the network: it says what is known, and asks again in the background when it is time to. */

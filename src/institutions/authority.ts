@@ -21,8 +21,11 @@ import { runGit } from "../workbench/gitOps.ts";
 import { sha256 } from "./manifest.ts";
 
 export type WorkOperation = "cell.work.send" | "cell.work.accept" | "cell.work.step";
-/** One thing that is about to happen. `asker` is the cell the work is for. */
-export interface Question { readonly id: string; readonly operation: WorkOperation; readonly resource: string; readonly asker: string; readonly claims: Readonly<Record<string, string | number>> }
+/**
+ * One thing that is about to happen. `asker` is the cell the work is for. `since` is a time from the records it follows from: SEA-Forge
+ * takes a question for the same one only when every word of it is the same, so it may not carry the moment it happens to be asked.
+ */
+export interface Question { readonly id: string; readonly since: string; readonly operation: WorkOperation; readonly resource: string; readonly asker: string; readonly claims: Readonly<Record<string, string | number>> }
 /** SEA-Forge's record of a permission. */
 export interface Permit { readonly operationId: string; readonly decisionId: string; readonly ledgerEntry: string; readonly worldRef: string; readonly at: string; readonly approvalId?: string }
 export type Ruling = { readonly allowed: Permit } | { readonly refused: string } | { readonly approval: string; readonly until: string | null } | { readonly silent: string };
@@ -35,8 +38,6 @@ export interface Held extends Permit { readonly question: Question; readonly exp
 export interface WorkAuthority {
   /** With `approval`, the escalation of this same question that a person has approved since. */
   rule(q: Question, approval?: string): Promise<Ruling>;
-  /** Whether it would be allowed now. It records nothing and permits nothing: only a "no" is ever acted on. */
-  still(q: Question): Promise<"yes" | "no" | "unknown">;
   standing(approval: string): Promise<ApprovalState>;
   resolve(approval: string, answer: "approved" | "rejected"): Promise<void>;
   observe(held: Held): Promise<Seen>;
@@ -45,7 +46,7 @@ export interface WorkAuthority {
 
 /** The name of a question. Both cells can work it out, so an answer given for another request cannot pass for this one. */
 export const operationId = (operation: WorkOperation, about: readonly unknown[]): string => `op-${operation.replaceAll(".", "-")}-${sha256([operation, ...about]).slice(7, 47)}`;
-export const question = (operation: WorkOperation, resource: string, asker: string, about: readonly unknown[], claims: Question["claims"]): Question => ({ id: operationId(operation, about), operation, resource, asker, claims });
+export const question = (operation: WorkOperation, resource: string, asker: string, about: readonly unknown[], since: string, claims: Question["claims"]): Question => ({ id: operationId(operation, about), since, operation, resource, asker, claims });
 
 /** Set by whoever starts it, and compared line by line: every line that was expected has to be among those that were found. */
 const CHECK = 'set -eu; echo "$1  expected" | sha256sum -c --status; echo "$2  found" | sha256sum -c --status; while IFS= read -r line; do grep -qxF -- "$line" found; done < expected';
@@ -61,7 +62,7 @@ export function seaForgeWork(options: { readonly authority: ExternalAuthority; r
    */
   const envelope = (q: Question, id: string, approval?: string): AuthorityRequestEnvelope => {
     const operation = { kind: "capability", claims: q.claims, request: { operation: "invoke", actor: { id: q.id, kind: "service" }, tenant: q.asker, scopeId: q.asker, capability: { id: q.resource, version: "1.0.0" }, providerId: "institutions:native", correlationId: q.id } } as unknown as GovernedOperation;
-    const built = buildAuthorityRequest(operation, worldRef, new Date(), approval ? { approvalId: approval } : undefined), e = JSON.parse(JSON.stringify(built.envelope).replaceAll(built.operationId, id)) as AuthorityRequestEnvelope;
+    const built = buildAuthorityRequest(operation, worldRef, new Date(q.since), approval ? { approvalId: approval } : undefined), e = JSON.parse(JSON.stringify(built.envelope).replaceAll(built.operationId, id)) as AuthorityRequestEnvelope;
     return { ...e, extensions: { ...e.extensions, "godspeed.authority_request": { ...e.extensions["godspeed.authority_request"], operation_name: q.operation } } };
   };
   const rule: WorkAuthority["rule"] = async (q, approval) => {
@@ -74,10 +75,6 @@ export function seaForgeWork(options: { readonly authority: ExternalAuthority; r
   };
   return {
     rule,
-    async still(q) {
-      const { outcome } = await client.previewAuthority(envelope(q, `${q.id}-look`));
-      return outcome === "would_deny" ? "no" : outcome === "indeterminate" ? "unknown" : "yes";
-    },
     standing: (approval) => client.approvalState(approval),
     async resolve(approval, answer) {
       const got = await client.resolveApproval({ approvalId: approval, resolution: answer, onBehalfOf: operator });
