@@ -20,8 +20,11 @@ export class ContextNotReleasedError extends Error {
   constructor(host: string, why: string) { super(`Nothing was sent to ${host}: ${why}`); }
 }
 
+/** Nothing is asked: SEA-Forge is not the authority here. */
+const UNASKED: Release = async () => {};
+
 export function contextRelease(options: ReleaseAuthority | undefined): Release {
-  if (!options) return async () => {};
+  if (!options) return UNASKED;
   return async (route, content, sender) => {
     const host = new URL(route.baseURL).host, sent = JSON.stringify(content);
     const worldRef = options.worldRef;
@@ -39,8 +42,9 @@ export function contextRelease(options: ReleaseAuthority | undefined): Release {
 const carried = (r: ModelRequest) => ({ instructions: r.instructions ?? null, messages: r.messages, tools: r.tools ?? null });
 /** The provider, asking before each call. There is no other way to it from here on. */
 export function released(provider: ModelProvider, route: Parameters<Release>[0], release: Release, sender: Sender): ModelProvider {
+  if (release === UNASKED) return provider;
   return {
-    ...provider,
+    ...provider, features: provider.features,
     async generate(request, signal) { await release(route, carried(request), sender); return provider.generate(request, signal); },
     async *stream(request, signal) { await release(route, carried(request), sender); yield* provider.stream(request, signal); },
   };
