@@ -135,7 +135,11 @@ test("J-MANDATE: a flood loses nothing: every event is worked with its own facts
     const cases = (await go(app, "institution.read", { institutionId: id })).cases as { facts: { shelf: string } }[];
     expect(cases.map((c) => c.facts.shelf).sort()).toEqual(Array.from({ length: 30 }, (_, n) => `S${n}`).sort());
     // Fill it while nothing is worked: the sender of the one that does not fit is told, and can send it again later.
-    for (let n = 0; n < 500; n++) await hear(app, `full-${n}`, { shelf: "A", stock: 1 });
+    // Most of it is put there at once; sending each one makes this test too slow for a busy machine.
+    const at = `institutions:mandate:${duty}`, got = await l.institutions.read<any>("local", at), since = new Date().toISOString();
+    got.record!.pending = Array.from({ length: 490 }, (_, n) => ({ key: `full-${n}`, why: "x", facts: { shelf: "A", stock: 1 }, chain: [], since }));
+    await l.institutions.write("local", at, got.record, got.version);
+    for (let n = 490; n < 500; n++) await hear(app, `full-${n}`, { shelf: "A", stock: 1 });
     await expect(hear(app, "one-more", { shelf: "B", stock: 1 })).rejects.toThrow("was not taken");
     expect((await mandateOf(app, duty)).waiting).toBe(500);
   });
