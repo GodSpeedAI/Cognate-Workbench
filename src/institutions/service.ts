@@ -240,9 +240,20 @@ export class InstitutionsService {
     const plan = compilePlan(shaped(record.manifest, current), bindings);
     if (record.status === "active" && plan.blockers.length) throw new Error(`That change would stop the institution working: ${plan.blockers.join("; ")}`);
     const next: Revision = { ...current, revision: record.revision + 1, bindings, items: plan.stages, at: this.now(), by: ctx.actor.id };
+    if (record.status === "active" && input.openCases === "move") await this.movable(ctx.tenant, record, next);
     await this.revised(ctx, record, version, next);
     const moved = record.status === "active" && input.openCases === "move" ? await this.over(ctx, record.institutionId) : 0;
     return { institutionId: record.institutionId, worldRef: record.worldRef, revision: record.revision, moved, digest: digestOf(record.manifestDigest, bindings), plan: this.planView(record, next, plan) };
+  }
+  /** Before anything is changed: a case that cannot be moved without doing done work again, or without a new yes, is left for a person. */
+  private async movable(tenant: string, record: Institution, next: Revision): Promise<void> {
+    for (const id of await this.standing.openCases(tenant)) {
+      const c = (await this.read<InstitutionCase>(tenant, caseThread(id))).record;
+      if (!c || c.institutionId !== record.institutionId || c.closed || c.status === "done") continue;
+      const no = (why: string) => new Error(`${id} ${why}. Finish or close it first, or change who holds the role for new cases only`);
+      if (c.permits?.accept) throw no("was accepted from another machine for the team as it was");
+      if (next.items.some((item) => { const done = stepsOf(item, c).filter(settled).length; return done > 0 && done < item.interactions.length; })) throw no("has done part of a stage that would now be one");
+    }
   }
   private async revised(ctx: HandlerContext, record: Institution, version: number, next: Revision): Promise<void> {
     const was = bindingsOf(record).filter((b) => b.substrate === "institution").map((b) => b.participant), active = record.status === "active";
@@ -346,7 +357,7 @@ export class InstitutionsService {
   /** Puts somebody else in a role, for what is open too. */
   async hand(tenant: string, id: string, binding: Binding, ctx: HandlerContext): Promise<void> {
     const { record } = await this.institution(tenant, id), b = bindingsOf(record).find((x) => x.role === binding.role);
-    if (b?.substrate === binding.substrate && b.participant === binding.participant) { await this.over(ctx, id); return; }
+    if (b?.substrate === binding.substrate && b.participant === binding.participant && b.instructions === binding.instructions) { await this.over(ctx, id); return; }
     await this.rebind({ institutionId: id, expectedRevision: record.revision, role: binding.role, binding, openCases: "move" }, { ...ctx, tenant });
   }
   /** Whether this holder may have the role, by the same rules as at the start. Says no with the reason. */
@@ -835,6 +846,8 @@ export class InstitutionsService {
 const UNCONNECTED = "Waiting: this Workbench is not set up to work with other machines now";
 /** In place of a team's name: whichever team can. */
 export const ANY = "any";
+/** The model as this team works it now. */
+export const worked = (i: Institution): Manifest => shaped(i.manifest, revisionOf(i, i.revision));
 /** The approved model as this revision works by it: without the steps left out, and with what came after them waiting for what came before. */
 export function shaped(manifest: Manifest, r: { readonly without?: readonly string[] | undefined }): Manifest {
   if (!r.without?.length) return manifest;

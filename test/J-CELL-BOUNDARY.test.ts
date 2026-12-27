@@ -298,6 +298,8 @@ test("J-CELL-BOUNDARY: the last one of something goes to one cell only, and a lo
     expect(await loser.ask("r1")).toBeDefined();
     const holding = (await casesOf(plant, supplier)).filter((c) => c.status === "waiting").length;
     expect(holding).toBeLessThanOrEqual(1);
+    // And what was freed is used again, not left kept for nobody.
+    expect((await mandateOf(plant, duty)).wait).toBeNull();
   });
 }, 90_000);
 

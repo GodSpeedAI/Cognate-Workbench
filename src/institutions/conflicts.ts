@@ -273,8 +273,8 @@ export class Conflicts {
   }
 
   /** What was found, as others may see it before anything is settled. */
-  async shown(tenant: string, f: Found, standing: Conflict["standing"] = "observed", certainty?: number): Promise<Conflict> {
-    const duties = (await Promise.all(f.between.filter((p) => p.kind === "duty").map((p) => this.duty(tenant, p.id)))).flatMap((m) => m ?? []), older = duties.find((m) => m.mandateId !== f.newer) ?? duties[0];
+  async shown(tenant: string, f: Found, standing: Conflict["standing"] = "observed", certainty?: number, drafts: readonly Mandate[] = []): Promise<Conflict> {
+    const duties = (await Promise.all(f.between.filter((p) => p.kind === "duty").map(async (p) => drafts.find((d) => d.mandateId === p.id) ?? this.duty(tenant, p.id)))).flatMap((m) => m ?? []), older = duties.find((m) => m.mandateId !== f.newer) ?? duties[0];
     const ids = [...duties.map((m) => m.institutionId), ...f.between.flatMap((p) => (p.kind === "team" ? [p.id] : p.kind === "role" ? [p.id.split("/")[0]!] : []))], teams = (await Promise.all([...new Set(ids)].map((id) => this.there(tenant, id)))).filter(Boolean);
     const rate = (m: Mandate) => (m.settled + m.stopped ? m.settled / (m.settled + m.stopped) : 0), [a, b] = duties;
     const best = a && b && rate(a) !== rate(b) ? (rate(a) > rate(b) ? a : b) : undefined;

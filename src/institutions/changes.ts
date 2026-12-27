@@ -11,7 +11,7 @@ import { bindingsOf, effectsOf, holderOf, reliesOf, type Decider } from "./confl
 import { sha256, words } from "./manifest.ts";
 import { factsOf, type AttentionItem, type Mandate, type StandingWork, type Terms, type Watch } from "./mandates.ts";
 import { compilePlan } from "./plan.ts";
-import { shaped, tokensOf } from "./service.ts";
+import { shaped, tokensOf, worked } from "./service.ts";
 import { caseThread, changesThread, changeThread, declinedThread, institutionThread, mandateThread } from "./store.ts";
 import type { Binding, Institution, InstitutionCase, Interaction, Manifest } from "./types.ts";
 
@@ -45,6 +45,8 @@ export interface Change {
 
 const MIN_CASES = 3, REMEMBER_MS = 30 * 86_400_000, KEEP_CHANGES = 500, ONE_SPELL_MS = 2 * 86_400_000, TRY_AGAIN_MS = 60_000, MAX_TEAM_MS = 30 * 86_400_000;
 const hash = (v: unknown): string => createHash("sha256").update(canonicalJson(v)).digest("hex").slice(0, 40);
+const MOVED = "What this would change was changed after it was agreed to. It was not applied, and what is there now stays";
+const makes = (i: Institution, what: string): boolean => { const m = worked(i); return !compilePlan(m, bindingsOf(i)).blockers.length && m.interactions.some((x) => x.resource?.toLowerCase() === what.toLowerCase()); };
 const plainly = (error: unknown): string => (error instanceof Error ? error.message : String(error)).slice(0, 600);
 const yes = <T>(value: T, because: string): Answer<T> => ({ value, because });
 const named = (d: Decider): string => (d.holder ? `${d.holder} (${d.role}, ${d.institution})` : `${d.role || "the person who runs"} ${d.institution}`);
@@ -237,7 +239,7 @@ export class Changes {
     // Which other team its approved model says can bring it about.
     const wanted = !fresh ? [] : [...new Set([...(terms.serves.kind === "step" ? [mine.manifest.interactions.find((i) => i.id === terms.serves.name)?.resource] : []), ...effectsOf(terms).map((e) => e.subject), ...reliesOf(terms).map((r) => r.subject)].filter((x): x is string => !!x))];
     const able: { id: string; title: string }[] = [], what: string[] = [];
-    for (const w of wanted) for (const id of await this.standing.able(tenant, w)) { const i = id === mine.institutionId ? undefined : await this.there(tenant, id); if (i?.status === "active" && !compilePlan(i.manifest, bindingsOf(i)).blockers.length && !able.some((a) => a.id === id)) { able.push(mark(i)); what.push(w); } }
+    for (const w of wanted) for (const id of await this.standing.able(tenant, w)) { const i = id === mine.institutionId ? undefined : await this.there(tenant, id); if (i?.status === "active" && makes(i, w) && !able.some((a) => a.id === id)) { able.push(mark(i)); what.push(w); } }
     const teamsAble = able.length ? yes(able.slice(0, 5), `${able[0]!.title} makes ${what[0]} as part of its approved work, so one case there is enough`) : yes([], wanted.length ? `No other team at work makes ${wanted.join(" or ")}` : "It names nothing another team makes");
     // One spell of one thing is put right once. The same thing at different times, or different things, will come again.
     const times = cases.map((x) => Date.parse(x.openedAt)).sort((a, b) => a - b), one = new Set(cases.map((x) => canonicalJson(x.facts))).size === 1, spell = times.length > 0 && times.at(-1)! - times[0]! <= ONE_SPELL_MS;
@@ -340,13 +342,19 @@ export class Changes {
         return { mandateId, institutionId: at };
       }
       case "duty.revise": case "routine.change": {
-        if (!id.startsWith("mandate-")) { if (await this.mine(tenant, c, terms)) await this.institutions.reshape(tenant, id, terms as { without: string[]; always: string[] }, ctx); return { institutionId: id }; }
+        if (!id.startsWith("mandate-")) { if (!(await this.mine(tenant, c, terms))) throw new Error(MOVED); await this.institutions.reshape(tenant, id, terms as { without: string[]; always: string[] }, ctx); return { institutionId: id }; }
         const m = (await this.duty(tenant, id))!;
         // Its words have moved on since. Either that was this change, before a stop, or a person changed them after it.
-        if ((m.revision ?? 1) === (c.version ?? 1)) await this.standing.revise(tenant, id, terms, ctx.actor.id, why); else await this.standing.settled(tenant, m);
+        if ((m.revision ?? 1) === (c.version ?? 1)) await this.standing.revise(tenant, id, terms, ctx.actor.id, why);
+        else if (m.history?.some((h) => h.revision === (c.version ?? 1) && h.why === why)) await this.standing.settled(tenant, m);
+        else throw new Error(MOVED);
         return { mandateId: id };
       }
-      case "duty.retire": await this.standing.end(tenant, id, why); return { mandateId: id };
+      case "duty.retire": {
+        const m = (await this.duty(tenant, id))!;
+        if (m.status !== "ended" && (m.revision ?? 1) !== (c.version ?? m.revision ?? 1)) throw new Error(MOVED);
+        await this.standing.end(tenant, id, why); return { mandateId: id };
+      }
       case "team.form": {
         const mine = (await this.there(tenant, id))!, institutionId = `inst-${hash({ change: c.id }).slice(0, 32)}`;
         const there = await this.there(tenant, institutionId), made = there ? { manifest: there.manifest, bindings: [...bindingsOf(there)] } : part(mine, terms.steps as string[]);
@@ -357,14 +365,21 @@ export class Changes {
       }
       case "team.dissolve": await this.institutions.dissolve(tenant, id, why, ctx); return { institutionId: id };
       // Set to something else since: by this, before a stop, or by a person after it. Theirs stays.
-      case "resource.change": if (await this.unchanged(tenant, c)) await this.standing.setResource({ resource: id, amount: terms.amount, why: why.slice(0, 300) }, ctx); return {};
-      case "capability.need": if (await this.mine(tenant, c, terms)) await this.institutions.hand(tenant, id, terms.binding as unknown as Binding, ctx); return { institutionId: id };
+      case "resource.change": {
+        if (await this.unchanged(tenant, c)) await this.standing.setResource({ resource: id, amount: terms.amount, why: why.slice(0, 300) }, ctx);
+        else if ((await this.standing.resources(tenant))[id]?.amount !== terms.amount) throw new Error(MOVED);
+        return {};
+      }
+      case "capability.need": {
+        if (!(await this.mine(tenant, c, terms))) throw new Error(MOVED);
+        await this.institutions.hand(tenant, id, terms.binding as unknown as Binding, ctx); return { institutionId: id };
+      }
     }
   }
   /** Whether the team is as it was, or already as this change makes it. Otherwise a person changed it since, and theirs stays. */
   private async mine(tenant: string, c: Change, terms: Input): Promise<boolean> {
     const i = (await this.there(tenant, c.target!.id))!, now = i.revisions.find((r) => r.revision === i.revision)!, b = terms.binding as unknown as Binding | undefined, held = b && now.bindings.find((x) => x.role === b.role);
-    return i.revision === c.version || (b ? held?.substrate === b.substrate && held.participant === b.participant : canonicalJson([now.without ?? [], now.always ?? []]) === canonicalJson([terms.without, terms.always]));
+    return i.revision === c.version || (b ? canonicalJson(held ?? null) === canonicalJson(b) : canonicalJson([now.without ?? [], now.always ?? []]) === canonicalJson([terms.without, terms.always]));
   }
 
   /** The target as it is now, to be held against what the person was shown. */

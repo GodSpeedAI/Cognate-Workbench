@@ -1,5 +1,6 @@
 // Institution and case records, each in its own tenant-partitioned shared-state thread of the store the Experts use.
 // Only the system caller writes them (the app policy refuses anyone else).
+import { createHash } from "node:crypto";
 import { ServiceError, type Caller, type RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { fingerprint, json } from "../experts/state.ts";
 
@@ -17,7 +18,9 @@ export const dutiesThread = (shard: number | string): string => `${INSTITUTIONS_
 /** Who listens for one event, or serves one purpose. */
 export const listedThread = (key: string): string => `${INSTITUTIONS_THREAD_PREFIX}listed:${key}`;
 /** What the duties say about one name of the organization: what they change, count on, need or hold back. */
-export const aboutThread = (key: string): string => `${INSTITUTIONS_THREAD_PREFIX}about:${encodeURIComponent(key.trim().toLowerCase()).slice(0, 200)}`;
+export const aboutThread = (key: string): string => `${INSTITUTIONS_THREAD_PREFIX}about:${bounded(encodeURIComponent(key.trim().toLowerCase()))}`;
+/** Short enough for a name of a record, and still its own: a long one is told by its digest, never cut off. */
+const bounded = (encoded: string): string => (encoded.length <= 200 ? encoded : `sha256-${createHash("sha256").update(encoded).digest("hex")}`);
 export const conflictThread = (id: string): string => `${INSTITUTIONS_THREAD_PREFIX}conflict:${id}`;
 /** A change an agent proposed, the names of the latest ones, and what a person said no to not long ago. */
 export const changeThread = (id: string): string => `${INSTITUTIONS_THREAD_PREFIX}change:${id}`;

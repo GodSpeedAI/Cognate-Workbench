@@ -83,7 +83,7 @@ export async function review(s: InstitutionsService, tenant: string, i: Institut
     if (!middle || passed.length < SAME_WORK) continue;
     // Passing on is all it does: one step, and no settlement or check that would go with it.
     const [only, ...others] = middle.manifest.interactions, end = holders(middle).find((y) => y.role === only?.performed_by);
-    if (end?.substrate === "institution" && only!.kind === "work" && !only!.requires_person && !others.length) out.push({ finding: "unproductive-orchestration", kind: "capability.need", target: i.institutionId, terms: { role: b.role, binding: { role: b.role, substrate: "institution", participant: end.participant, instructions: "", reason: `${middle.title} only passed the work on` } }, reason: `${middle.title} did nothing itself in ${passed.length} cases: it passed the work on`, evidence: passed });
+    if (end?.substrate === "institution" && only!.kind === "work" && !only!.requires_person && only!.when === null && !others.length) out.push({ finding: "unproductive-orchestration", kind: "capability.need", target: i.institutionId, terms: { role: b.role, binding: { role: b.role, substrate: "institution", participant: end.participant, instructions: "", reason: `${middle.title} only passed the work on` } }, reason: `${middle.title} did nothing itself in ${passed.length} cases: it passed the work on`, evidence: passed });
   }
   if (i.temporary && over.every((c) => c.status === "done") && over.length === i.caseIds.length && over.length) out.push({ finding: "not-worth-its-cost", kind: "team.dissolve", target: i.institutionId, reason: `${i.title} was made for one piece of work, and that is done`, evidence: over.map((c) => c.caseId) });
   return out;

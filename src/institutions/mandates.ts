@@ -30,7 +30,7 @@ export type Watch =
   | { readonly kind: "repository"; readonly everyMinutes: number };
 export interface Claim { readonly resource: string; readonly amount: number }
 interface Pending { readonly key: string; readonly why: string; readonly facts: Facts; readonly chain: readonly string[]; readonly since: string }
-interface Episode { readonly caseId: string; readonly why: string; readonly at: string; status: "open" | "settled" | "stopped"; endedAt?: string; tokens: number; /** What it says it pays. */ paid?: number }
+interface Episode { readonly caseId: string; readonly why: string; readonly at: string; status: "open" | "settled" | "stopped"; endedAt?: string; tokens: number; /** What it says it pays. */ late?: readonly string[]; paid?: number }
 export interface Terms {
   readonly title: string; readonly direction: string; readonly serves: { readonly kind: "policy" | "measure" | "step"; readonly name: string }; readonly owner: string;
   readonly watches: readonly Watch[]; readonly doneWhen: readonly string[]; readonly facts: Facts; readonly workspaceId: string; readonly startNow: boolean;
@@ -130,8 +130,9 @@ export class StandingWork {
       for (const [id, open] of Object.entries((await this.work(tenant)).open)) await this.alone(tenant, id, () => this.recheck(tenant, id, open));
       // Teams started before there were such lists are put on them. Those already there cost a look, once in the life of the process.
       if (!this.#tied.has(tenant)) {
-        this.#tied.add(tenant);
-        for (const id of (await this.institutions.read<{ ids: string[] }>(tenant, registryThread)).record?.ids ?? []) { const i = (await this.institutions.read<Institution>(tenant, institutionThread(id))).record; if (i?.status === "active") await this.alone(tenant, id, () => this.tied(tenant, i, true)); }
+        let all = true;
+        for (const id of (await this.institutions.read<{ ids: string[] }>(tenant, registryThread)).record?.ids ?? []) { const i = (await this.institutions.read<Institution>(tenant, institutionThread(id))).record; if (i?.status === "active") await this.alone(tenant, id, async () => { all = false; await this.tied(tenant, i, true); all = true; }); }
+        if (all) this.#tied.add(tenant);
       }
     }
     for (const s of Object.values((await this.work(tenant)).signals)) await this.alone(tenant, s.key, () => this.deliver(tenant, s));
@@ -301,7 +302,7 @@ export class StandingWork {
   /** What a person approves: the exact words, who holds the roles, and what stands in its way as they were shown it. */
   private digest(m: Mandate, institution: Institution, overlaps: readonly { mandateId: string }[], conflicts: readonly { readonly id: string }[]): string { return sha256({ institutionId: m.institutionId, revision: institution.revision, terms: m.terms, overlaps: overlaps.map((o) => o.mandateId).sort(), ...(conflicts.length ? { conflicts: conflicts.map((c) => c.id).sort() } : {}) }); }
   /** What these terms would run into, as a person or an Expert may see it before anything is approved. */
-  async wouldMeet(tenant: string, m: Mandate, overlaps: readonly { mandateId: string; same: string }[], standing: "observed" | "hypothetical" = "observed") { return Promise.all((await this.conflicts.find(tenant, m, overlaps)).map((f) => this.conflicts.shown(tenant, f, standing))); }
+  async wouldMeet(tenant: string, m: Mandate, overlaps: readonly { mandateId: string; same: string }[], standing: "observed" | "hypothetical" = "observed") { return Promise.all((await this.conflicts.find(tenant, m, overlaps)).map((f) => this.conflicts.shown(tenant, f, standing, undefined, [m]))); }
   /** A mandate that is only words so far. */
   draft(institutionId: string, terms: Terms, by: string, mandateId = `mandate-${randomUUID()}`): Mandate {
     return { schema: 1, mandateId, institutionId, terms, by, at: this.iso(), status: "proposed", paused: null, next: {}, commits: {}, pending: [], heard: [], failures: 0, used: 0, allowed: terms.limits.tokens, expiresAt: terms.expiresAt, opened: { day: "", count: 0 }, episodes: [], settled: 0, stopped: 0, before: [], revision: 1, wait: null };
@@ -402,6 +403,17 @@ export class StandingWork {
     const { record, version: at } = await this.institutions.institution(tenant, institutionId);
     await this.institutions.open(record, at, { caseId, facts, text: said, doneWhen: m.terms.doneWhen, workspaceId: m.terms.workspaceId, origin: { kind: "mandate", id, chain: [id] }, duty: m.revision ?? 1 }, asPerson(tenant, m.by));
     return caseId;
+  }
+  /** What a case came to pay after it started counts against what its duty may pay, once, when a person lets it finish. */
+  private async payLate(tenant: string, root: InstitutionCase, c: InstitutionCase): Promise<void> {
+    if (root.origin?.kind !== "mandate" || !paymentOf(c.facts)) return;
+    const { record: m, version } = await this.mandate(tenant, root.origin.id), at = m.episodes.findIndex((e) => e.caseId === root.caseId), e = m.episodes[at];
+    if (!e) return;
+    const own = c.caseId === root.caseId, more = paymentOf(c.facts) - (own ? e.paid ?? 0 : 0);
+    if (more <= 0 || (!own && e.late?.includes(c.caseId))) return;
+    m.episodes[at] = { ...e, paid: (e.paid ?? 0) + more, ...(own ? {} : { late: [...(e.late ?? []), c.caseId] }) };
+    m.paid = (m.paid ?? 0) + more;
+    await this.keep(tenant, m, version);
   }
   private counted(m: Mandate, episode: Mandate["episodes"][number]): void {
     if (episode.paid) m.paid = (m.paid ?? 0) + episode.paid;
@@ -738,7 +750,7 @@ export class StandingWork {
   async evaluate(tenant: string): Promise<void> {
     const { signals, ...seen } = await this.work(tenant), look = (w: Pick<Work, "open" | "due" | "ends">, now: string) => ({ cases: Object.entries(w.open).filter(([, c]) => (c.auto && c.moving) || (c.late !== undefined && c.late <= now)), shards: Object.entries(w.due).flatMap(([s, at]) => (at <= now ? [s] : [])), over: Object.entries(w.ends ?? {}).flatMap(([id, at]) => (at <= now ? [id] : [])) });
     const first = look(seen, this.iso());
-    if (this.#agreed.has(tenant) && !first.cases.length && !first.shards.length && !first.over.length && !Object.keys(signals).length) return;
+    if (this.#agreed.has(tenant) && !first.cases.length && !first.shards.length && !first.over.length && !Object.keys(signals).length && !Object.values(seen.matters ?? {}).some((k) => k !== "change")) return;
     await this.institutions.exclusive(async () => {
       await this.settle(tenant);
       // Read again: what was just set right or passed on counts in this turn already.
@@ -932,6 +944,7 @@ export class StandingWork {
       }
       // The whole piece of work may be finished: the case that asked for this one too.
       const root = await this.root(ctx.tenant, c), all = root?.record ?? c;
+      await this.payLate(ctx.tenant, all, c);
       all.fresh = { by: ctx.actor.id, at: this.iso() };
       await this.institutions.write(ctx.tenant, caseThread(all.caseId), all, root?.version ?? got.version);
       await this.release(ctx.tenant, ctx, c.caseId);
@@ -952,7 +965,7 @@ export class StandingWork {
     else if (choice === "resume") await this.resume(ctx.tenant, m);
     else if (choice === "more") { m.allowed += m.terms.limits.tokens; await this.resume(ctx.tenant, m); }
     else if (choice === "renew") { m.expiresAt = this.iso(this.now() + (Date.parse(m.terms.expiresAt) - Date.parse(m.at))); await this.resume(ctx.tenant, m); }
-    else if (choice === "raise") { const w = m.wait!; await this.setResource({ resource: w.resource, amount: w.amount, why: `Raised for ${m.terms.title}` }, ctx); m.wait = null; }
+    else if (choice === "raise") { const w = m.wait!; if (w.amount > ((await this.resources(ctx.tenant))[w.resource]?.amount ?? 0)) await this.setResource({ resource: w.resource, amount: w.amount, why: `Raised for ${m.terms.title}` }, ctx); m.wait = null; }
     else if (choice === "first") { const w = m.wait!; m.before = [...new Set([...m.before, ...w.others.map((o) => `${o}\n${resourceScope(w.resource)}`)])].slice(-MAX_BEFORE); m.wait = null; }
     else if (choice === "after") {
       for (const other of m.wait!.others) { const o = await this.mandate(ctx.tenant, other); o.record.before = [...new Set([...o.record.before, `${m.mandateId}\n${resourceScope(m.wait!.resource)}`])].slice(-MAX_BEFORE); await this.keep(ctx.tenant, o.record, o.version); }

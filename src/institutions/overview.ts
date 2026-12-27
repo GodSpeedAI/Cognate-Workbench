@@ -3,6 +3,7 @@
 // Expert thinks, and `hypothetical` is what would be if. The last two are never kept or shown as either of the first.
 import { bindingsOf, type Conflict } from "./conflicts.ts";
 import type { Mandate, StandingWork } from "./mandates.ts";
+import { worked } from "./service.ts";
 import { caseThread, institutionThread, registryThread } from "./store.ts";
 import type { Institution, InstitutionCase } from "./types.ts";
 
@@ -29,7 +30,7 @@ export async function overview(standing: StandingWork, tenant: string, input: Re
   const facts = await standing.casesOf(cases);
   return {
     at: standing.iso(), team: mine?.institutionId ?? null, more,
-    teams: teams.map((i) => row("declared", { id: i.institutionId, title: i.title, model: i.worldRef, for_a_while: i.temporary?.until ?? null, roles: i.manifest.roles.map((r) => { const b = bindingsOf(i).find((x) => x.role === r.name); return { role: r.name, held_by: b?.substrate ?? "unassigned", holder: b?.participant ?? "" }; }), can: i.manifest.interactions.map((x) => ({ step: x.id, makes: x.resource ?? null, kind: x.kind })), measures: (i.manifest.measures ?? []).map((m) => m.name), policies: i.manifest.policies.map((p) => p.name) })),
+    teams: teams.map((i) => row("declared", { id: i.institutionId, title: i.title, model: i.worldRef, for_a_while: i.temporary?.until ?? null, roles: i.manifest.roles.map((r) => { const b = bindingsOf(i).find((x) => x.role === r.name); return { role: r.name, held_by: b?.substrate ?? "unassigned", holder: b?.participant ?? "" }; }), can: worked(i).interactions.map((x) => ({ step: x.id, makes: x.resource ?? null, kind: x.kind })), measures: (i.manifest.measures ?? []).map((m) => m.name), policies: i.manifest.policies.map((p) => p.name) })),
     duties: duties.map((m) => row("declared", { id: m.mandateId, team: m.institutionId, title: m.terms.title, serves: m.terms.serves, owner: m.terms.owner, watches: m.terms.watches, limits: m.terms.limits, claims: m.terms.claims, priority: m.terms.priority, effects: m.terms.effects ?? [], relies: m.terms.relies ?? [], windows: m.terms.windows ?? [], allows: m.terms.allows ?? [], until: m.expiresAt })),
     work: [...teams.map((i) => row("observed", { team: i.institutionId, title: titled(i.institutionId), open: open.filter((c) => c.institutionId === i.institutionId && c.status !== "stopped").length })), ...duties.map((m) => row("observed", { duty: m.mandateId, title: m.terms.title, status: m.status, settled: m.settled, stopped: m.stopped, used: m.used, waiting: m.pending.length }))],
     limits: Object.entries(capacity).flatMap(([resource, c]) => [row("declared", { resource, amount: c.amount, why: c.why }), row("observed", { resource, used: open.filter((o) => o.status !== "stopped").flatMap((o) => o.claims ?? []).filter((x) => x.resource === resource).reduce((n, x) => n + x.amount, 0) })]),

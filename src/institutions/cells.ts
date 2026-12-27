@@ -193,6 +193,7 @@ export class Cells {
     const { record } = await this.institutions.institution(ctx.tenant, input.institutionId), expiresAt = this.until(input.expiresAt), { cellId, publicKey } = await this.key();
     if (record.status !== "active") throw new Error("Start the organization before inviting anyone to it");
     const uses = (Array.isArray(input.uses) ? input.uses.slice(0, 8) : []).map((u: Input): Claim => ({ resource: words(u?.resource, "A resource", 120), amount: whole(u?.amount, "The amount", 1_000_000) }));
+    if (new Set(uses.map((u) => u.resource)).size !== uses.length) throw new Error("A resource is named twice");
     const secret = randomBytes(32).toString("base64url"), id = `guest-${randomBytes(8).toString("hex")}`, url = address(input.url);
     const guest: Guest = { id, name: words(input.name, "name", 100), cellId: null, publicKey: null, secretDigest: sha256(secret), joinBy: new Date(this.now() + JOIN_MS).toISOString(), institutionId: record.institutionId, workspaceId: text(input.workspaceId, "workspaceId", 200), limits: limitsIn(input.limits), ...(uses.length ? { uses } : {}), expiresAt, by: ctx.actor.id, status: "invited", opened: { day: "", count: 0 } };
     await this.change((r) => {
@@ -485,8 +486,8 @@ export class Cells {
   }
   private async tell(key: string, owed: Extract<Owed, { tell: unknown }>): Promise<boolean> {
     const r = await this.records(), g = r.guests[owed.tell.guest ?? ""], h = r.hosts[owed.tell.host ?? ""], to = g?.url && g.cellId && g.publicKey ? { url: g.url, cellId: g.cellId, publicKey: g.publicKey } : h;
-    // Any answer will do: it was heard. One that stays silent hears it when it asks next.
-    const over = !to || this.now() - Date.parse(owed.since) > TELL_MS || (await this.exchange(to, "ended", { ...owed.tell.body, permission: h?.permission })) !== null;
+    // Only an answer that says it was taken. One that stays silent, or could not do it, hears it again or when it asks next.
+    const over = !to || this.now() - Date.parse(owed.since) > TELL_MS || (await this.exchange(to, "ended", { ...owed.tell.body, permission: h?.permission }))?.answer.ok === true;
     if (over) await this.institutions.exclusive(() => this.change((x) => { delete x.owed?.[key]; }));
     return over;
   }
