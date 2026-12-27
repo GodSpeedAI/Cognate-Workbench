@@ -627,7 +627,7 @@ export class StandingWork {
     for (const [step, s] of Object.entries(c.steps)) if (s.offer) await taken(`${c.caseId}/${step}`, () => this.changes.take(ctx.tenant, record, c, step));
     const failed = c.status === "stopped" && !c.closed ? Object.entries(c.steps).filter(([, s]) => s.verdict === "fails").map(([id]) => id) : [];
     if (failed.length) await taken(c.caseId, () => this.sense(ctx.tenant, record, "check.failed", { case: c.caseId, runs: c.runs, failed }, { ...few(c.facts), case: c.caseId, step: failed.join(", ").slice(0, 200) }, chainOf(c)));
-    const over = c.status === "done" || c.closed === true, ended = over || c.status === "stopped", moving = !ended && Object.values(c.steps).some((s) => s.status === "working");
+    const over = c.status === "done" || c.closed === true, ended = over || c.status === "stopped", moving = !ended && (Object.values(c.steps).some((s) => s.status === "working") || Object.values(c.runs).some((r) => r.out));
     const type = c.status === "done" ? "settled" : "stopped", source = `institution:${record.institutionId}`, told = c.origin?.kind === "mandate" || (ended && (await this.listed(ctx.tenant, `${source}\n${type}`)).length > 0);
     // Before it leaves the list, so that a stop in between has it looked at again.
     if (over) await this.institutions.cells?.over(c);

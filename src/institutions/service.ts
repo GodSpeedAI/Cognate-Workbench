@@ -556,7 +556,9 @@ export class InstitutionsService {
       const run = c.runs[n];
       if (item.kind === "team" && run?.assignmentId) {
         const stuck = await this.harvest(ctx.tenant, c, item, run.assignmentId);
-        if (stuck === null) { working = true; continue; }
+        // Between two of its steps, and before the first, none of them is being worked on. The stage is under way all the same.
+        if (stuck === null) { run.out = true; working = true; continue; }
+        delete run.out;
         if (stuck) { stop(stuck); return save(); }
         continue;
       }

@@ -87,7 +87,7 @@ export interface InstitutionCase {
   steps: Record<string, CaseStep>;
   /** The Team run that carries each stage, by its place in the plan. */
   /** What a stage was given out with. The message is kept until the hand-over is on record, so asking again asks the same. */
-  runs: Record<string, { try: number; message?: string; assignmentId?: string; childId?: string; /** Given to another team. */ elsewhere?: true; /** What it was asked with, so that asking again asks the same. */ facts?: Facts; /** The cell that was chosen for it. */ cell?: string; /** The team chosen for it, where the role is held by whichever team can. */ to?: string }>;
+  runs: Record<string, { try: number; message?: string; assignmentId?: string; /** The Team has it now, whatever its single steps say. */ out?: true; childId?: string; /** Given to another team. */ elsewhere?: true; /** What it was asked with, so that asking again asks the same. */ facts?: Facts; /** The cell that was chosen for it. */ cell?: string; /** The team chosen for it, where the role is held by whichever team can. */ to?: string }>;
   readonly origin?: Origin;
   /** What tries before this one used. A step that is done again starts from nothing; what it cost stays counted. */
   earlierTokens?: number;
