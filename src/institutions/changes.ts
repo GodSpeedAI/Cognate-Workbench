@@ -101,7 +101,9 @@ export class Changes {
     try { judged = await this.judge(tenant, c, by); }
     catch (error) { if (error instanceof Error && error.name !== "Error") throw error; judged = { ...c, status: "refused", because: plainly(error) }; }
     judged.digest = sha256({ kind: judged.kind, target: judged.target ?? null, to: judged.to ?? null, terms: judged.terms ?? null, evidence: judged.evidence, answers: judged.answers, outcome: judged.outcome, base: judged.base ?? null });
-    if (judged.status === "waiting") { await this.remember(tenant, judged, "waiting"); await this.standing.index(tenant, (w) => { (w.matters ??= {})[id] = "change"; }); }
+    if (judged.status === "waiting") await this.remember(tenant, judged, "waiting");
+    // One that is already allowed is on the list too until it is carried out, so that a stop in between cannot lose it.
+    if (judged.status === "waiting" || judged.status === "approved") { await this.standing.index(tenant, (w) => { (w.matters ??= {})[id] = "change"; }); }
     await this.save(tenant, judged);
     return judged.status === "approved" ? this.finish(tenant, judged, await ctx) : judged;
   }
@@ -167,7 +169,9 @@ export class Changes {
       case "duty.revise": case "routine.change": {
         if (c.kind === "routine.change" && (terms.without !== undefined || terms.always !== undefined)) {
           const i = await team(c.target?.id ?? mine.institutionId), read = (v: unknown): string[] => (Array.isArray(v) ? v : []).map((x) => { const s = i.manifest.interactions.find((y) => y.id === x); if (!s) throw new Error(`${i.title} has no step called ${String(x)}`); if (s.kind === "settlement") throw new Error(`${s.id} settles the work. It cannot be left out`); return s.id; });
-          return { ...c, target: { id: i.institutionId, title: i.title }, terms: { without: read(terms.without), always: read(terms.always) }, base: sha256({ revision: i.revision, status: i.status }) };
+          const to = { without: read(terms.without), always: read(terms.always) };
+          this.institutions.shape(i, to);
+          return { ...c, target: { id: i.institutionId, title: i.title }, terms: to, base: sha256({ revision: i.revision, status: i.status }) };
         }
         const m = await duty(), i = (await this.there(tenant, m.institutionId))!, patch = c.kind === "routine.change" ? { watches: terms.watches } : terms;
         const next = this.standing.revised(m, patch, i);
@@ -195,11 +199,11 @@ export class Changes {
         return { ...c, target: { id: resource, title: resource }, terms: { amount, was: now ?? null }, base: sha256({ now: now ?? null }) };
       }
       case "capability.need": {
-        const role = words(terms.role, "The role", 100), tools = Array.isArray(terms.tools) ? terms.tools.map(String) : [], b = bindingsOf(mine).find((x) => x.role === role);
+        const role = words(terms.role, "The role", 100), b = bindingsOf(mine).find((x) => x.role === role);
         if (!b) throw new Error(`${mine.title} has no role called ${role}`);
-        if (terms.binding) return { ...c, target: { id: mine.institutionId, title: mine.title }, terms: { role, tools, binding: { ...(terms.binding as object), role } }, base: sha256({ revision: mine.revision, status: mine.status }) };
-        const fit = await this.institutions.fit(tenant, mine, role, tools);
-        return { ...c, target: { id: mine.institutionId, title: mine.title }, terms: { role, tools, binding: fit.binding as unknown as Input, chosen: fit.because }, base: sha256({ revision: mine.revision, status: mine.status }) };
+        if (terms.binding) return { ...c, target: { id: mine.institutionId, title: mine.title }, terms: { role, binding: this.institutions.fits(mine, { ...(terms.binding as object), role }).find((x) => x.role === role) as unknown as Input }, base: sha256({ revision: mine.revision, status: mine.status }) };
+        const fit = await this.institutions.fit(tenant, mine, role);
+        return { ...c, target: { id: mine.institutionId, title: mine.title }, terms: { role, binding: fit.binding as unknown as Input, chosen: fit.because }, base: sha256({ revision: mine.revision, status: mine.status }) };
       }
     }
   }

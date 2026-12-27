@@ -18,7 +18,7 @@ import { compare, parseCondition } from "./conditions.ts";
 import { bindingsOf, Conflicts, type Decider, holderOf, isTime, readable, type Effect, type Reliance, type Window } from "./conflicts.ts";
 import { readFacts, sha256, words } from "./manifest.ts";
 import { decisionDigest, MAX_CHAIN, tokensOf, type InstitutionsService } from "./service.ts";
-import { caseThread, institutionThread, DUTY_SHARDS, dutiesThread, listedThread, mandateThread, resourcesThread, signalThread, workThread } from "./store.ts";
+import { caseThread, institutionThread, DUTY_SHARDS, dutiesThread, listedThread, mandateThread, registryThread, resourcesThread, signalThread, workThread } from "./store.ts";
 import type { Facts, Institution, InstitutionCase } from "./types.ts";
 
 type Input = Record<string, unknown>;
@@ -114,7 +114,7 @@ export class StandingWork {
   constructor(readonly institutions: InstitutionsService, readonly now: () => number = Date.now, readonly head: (folder: string) => Promise<string | null> = async () => null) {}
   iso(at = this.now()): string { return new Date(at).toISOString(); }
   /** Tenants whose records are known to agree, and when each was last gone over. */
-  readonly #agreed = new Set<string>(); readonly #checked = new Map<string, number>();
+  readonly #agreed = new Set<string>(); readonly #tied = new Set<string>(); readonly #checked = new Map<string, number>();
   readonly conflicts = new Conflicts(this); readonly changes = new Changes(this);
 
   // ── after a stop ──
@@ -128,6 +128,11 @@ export class StandingWork {
       this.#checked.set(tenant, this.now()); this.#agreed.add(tenant);
       for (const [id] of await this.duties(tenant)) await this.alone(tenant, id, async () => this.entered(tenant, (await this.mandate(tenant, id)).record, true));
       for (const [id, open] of Object.entries((await this.work(tenant)).open)) await this.alone(tenant, id, () => this.recheck(tenant, id, open));
+      // Teams started before there were such lists are put on them. Those already there cost a look, once in the life of the process.
+      if (!this.#tied.has(tenant)) {
+        this.#tied.add(tenant);
+        for (const id of (await this.institutions.read<{ ids: string[] }>(tenant, registryThread)).record?.ids ?? []) { const i = (await this.institutions.read<Institution>(tenant, institutionThread(id))).record; if (i?.status === "active") await this.alone(tenant, id, () => this.tied(tenant, i, true)); }
+      }
     }
     for (const s of Object.values((await this.work(tenant)).signals)) await this.alone(tenant, s.key, () => this.deliver(tenant, s));
     if (must) return;
@@ -168,9 +173,10 @@ export class StandingWork {
     const { assignments } = await this.institutions.experts.state(tenant);
     for (const run of Object.values(c.runs)) { const a = run.assignmentId ? assignments[run.assignmentId] : undefined; if (a && isUnfinished(a)) await this.institutions.experts.command("team.cancel", { assignmentId: a.id, attempt: a.attempt, requestId: `case-closed:${a.id}` }, ctx); }
     if (!c.closed) { c.status = "stopped"; c.closed = true; c.reason = reason; await this.institutions.write(tenant, caseThread(caseId), c, got.version); }
-    for (const [id, open] of Object.entries((await this.work(tenant)).open)) if (open.parent === caseId) await this.alone(tenant, id, () => this.close(tenant, id, "The team that asked for this no longer wants it", ctx));
+    await this.closeChildren(tenant, caseId, "The team that asked for this no longer wants it", ctx);
     await this.moved((await this.institutions.institution(tenant, c.institutionId)).record, c, ctx);
   }
+  async closeChildren(tenant: string, caseId: string, why: string, ctx: HandlerContext): Promise<void> { for (const [id, open] of Object.entries((await this.work(tenant)).open)) if (open.parent === caseId) await this.alone(tenant, id, () => this.close(tenant, id, why, ctx)); }
   /** Named in the index before its record exists, so that a case can never be on record and followed by nobody. */
   async opening(tenant: string, c: InstitutionCase): Promise<void> { await this.index(tenant, (w) => { w.open[c.caseId] ??= { ...entryOf(c), status: "running", moving: true, auto: c.origin !== undefined }; }); }
 
@@ -207,7 +213,13 @@ export class StandingWork {
     if (again || was !== m.status) {
       for (const h of new Set(hears(m.terms))) await this.enlist(tenant, h, m.mandateId, m.status === "active");
       if (m.status !== "proposed") { await this.enlist(tenant, await this.purpose(tenant, m), m.mandateId, m.status !== "ended"); await this.enlist(tenant, `of\n${m.institutionId}`, m.mandateId, m.status !== "ended"); await this.conflicts.enrol(tenant, m, m.status !== "ended"); }
+      await this.looks(tenant, m);
     }
+  }
+  /** Its Experts have the tool to look at the organization while a duty of theirs in force allows it. What they may see is asked again at every look. */
+  private async looks(tenant: string, m: Mandate): Promise<void> {
+    if (m.status === "proposed" || ![m.terms, ...(m.history ?? []).map((h) => h.terms)].some((t) => t.allows?.includes("organization.overview"))) return;
+    await this.alone(tenant, m.mandateId, async () => { const { record } = await this.institutions.institution(tenant, m.institutionId); if (record.status === "active") await this.institutions.mayLook(tenant, record, await this.lets(tenant, m.institutionId, "organization.overview"), asPerson(tenant, m.by)); });
   }
   async enlist(tenant: string, key: string, id: string, on: boolean): Promise<void> {
     await this.change<Listed, void>(tenant, listedThread(hash(key)), () => ({ schema: 1, ids: [] }), (l) => { l.ids = on ? [...new Set([...l.ids, id])] : l.ids.filter((x) => x !== id); });
@@ -650,10 +662,15 @@ export class StandingWork {
       if (role && asks.status === "active") await this.conflicts.raise(tenant, { class: "missing-owner", between: [{ kind: "team", id, title: asks.title, institution: asks.title }], subject: role, because: `${record.title} held ${role} for ${asks.title}, and is no longer at work`, evidence: [id, record.institutionId] });
     });
   }
+  /** Whether a duty of this team that is in force allows it this. */
+  async lets(tenant: string, institutionId: string, what: Allow): Promise<boolean> {
+    for (const id of await this.listed(tenant, `of\n${institutionId}`)) { const m = (await this.institutions.read<Mandate>(tenant, mandateThread(id))).record; if (m?.status === "active" && m.expiresAt > this.iso() && m.terms.allows?.includes(what)) return true; }
+    return false;
+  }
   /** Which teams give work to which, and what a team can be asked for, by name, as its approved model and its holders say. */
   async tied(tenant: string, record: Institution, on: boolean, was: readonly string[] = []): Promise<void> {
     const gives = on ? bindingsOf(record).filter((b) => b.substrate === "institution").map((b) => b.participant) : [];
-    for (const id of new Set([...gives, ...was])) await this.enlist(tenant, `gives\n${id}`, record.institutionId, gives.includes(id));
+    for (const id of new Set([...gives, ...was].filter((x) => x !== "any"))) await this.enlist(tenant, `gives\n${id}`, record.institutionId, gives.includes(id));
     for (const what of new Set(record.manifest.interactions.flatMap((i) => (i.resource ? [i.resource.toLowerCase()] : [])))) await this.enlist(tenant, canKey(what, shardOf(record.institutionId) % CAN_SHARDS), record.institutionId, on && !record.temporary);
   }
   async able(tenant: string, what: string): Promise<string[]> { return (await Promise.all(Array.from({ length: CAN_SHARDS }, (_, n) => this.listed(tenant, canKey(what.toLowerCase(), n))))).flat(); }
