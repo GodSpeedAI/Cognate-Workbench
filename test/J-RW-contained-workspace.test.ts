@@ -259,11 +259,20 @@ integrationTest("J-RW-contained-workspace: lost configuration start acknowledgme
     expect(acceptedRuns).toHaveLength(1);
     const acceptedRunId = acceptedRuns[0]!.runId;
 
+    // The list of folders is a moment behind the list of worlds, as it can be after a lost answer. That is no reason to add it twice.
+    const read = service.readProjection.bind(service);
+    let behind = 2;
+    service.readProjection = async (...args: Parameters<RuntimeService["readProjection"]>) => {
+      const got = await read(...args);
+      return args[1].name === "workspaces" && behind-- > 0 ? { ...got, rows: got.rows.filter((row) => !JSON.stringify(row).includes(workspace)) } : got;
+    };
     const selected = await client.invoke("workspace.contained.select", { path: workspace }) as {
       readonly workspaceId: string;
       readonly root: string;
       readonly executionWorldId: string;
     };
+    service.readProjection = read;
+    expect(behind).toBeLessThanOrEqual(0);
     expect(selected).toMatchObject({ root: workspace, executionWorldId: expectedWorldId });
     // Projection catch-up may let this retry select the known workspace directly, or recover
     // its original receipt. The creation-run and event identities below are the durable contract.

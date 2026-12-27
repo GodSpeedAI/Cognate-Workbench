@@ -8,7 +8,7 @@ import type { Arrangement } from "./arrangement.ts";
 
 export const EXPERTS_THREAD = "experts:registry";
 export const EXPERT_AGENT = "agent.expert";
-export const EXPERT_TOOLS = ["read", "edit", "bash", "run_code", "team_delegate", "team_message", "expert_memory_read", "expert_memory_write", "expert_return"] as const;
+export const EXPERT_TOOLS = ["read", "edit", "bash", "run_code", "team_delegate", "team_message", "expert_memory_read", "expert_memory_write", "organization_overview", "expert_return"] as const;
 export type ExpertTool = typeof EXPERT_TOOLS[number];
 export type AssignmentStatus = "queued" | "running" | "waiting" | "completed" | "failed" | "cancelled" | "reconciliation-required";
 export interface ExpertDefinition {
@@ -65,6 +65,9 @@ export interface Handoff {
   /** J-RLM-CHILD-RUN: the recursive child runs this Assignment's run waited on, as observed on its run
    * stream by the completion bridge; absent for work that delegated none. */
   rlmChildren?: RlmChildOutcome[];
+  /** A change to the organization, or a conflict between duties, that this Expert wants looked at. Words on a record: they
+   *  grant nothing and start nothing. Only a case of an organization reads them (`src/institutions/changes.ts`). */
+  proposal?: Record<string, unknown>; conflict?: Record<string, unknown>;
 }
 /** The terminal outcome of one recursive child run, as the parent observed it. */
 export interface RlmChildOutcome {

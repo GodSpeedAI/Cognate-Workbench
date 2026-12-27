@@ -59,6 +59,7 @@ import { createAgentExpert } from "./agents/agentExpert.ts";
 import { expertsComponent, ExpertsService } from "./experts/service.ts";
 import { institutionsComponent, InstitutionsService } from "./institutions/service.ts";
 import { headIn, StandingWork } from "./institutions/mandates.ts";
+import { seaForgeWork, type WorkAuthority } from "./institutions/authority.ts";
 import { Cells, serveCells } from "./institutions/cells.ts";
 import { INSTITUTIONS_THREAD_PREFIX } from "./institutions/store.ts";
 import { ExpertCompletionBridge } from "./experts/bridge.ts";
@@ -83,6 +84,7 @@ import { createExpertAdmissionResourceKeys, parseExpertAdmissionCapacity } from 
 import { expertEffectComponent } from "./capabilities/expertEffect.ts";
 import { ambiguousStepComponent } from "./capabilities/ambiguousStep.ts";
 import { oneQuestionPerEffect } from "./capabilities/effectAuthority.ts";
+import { contextRelease } from "./capabilities/contextRelease.ts";
 import { artifactCell, externalAuthorityFromEnv, governanceComponent, type ExternalAuthority } from "./capabilities/governance.ts";
 import { CriterionAdmissionAuthority } from "./capabilities/criterionAdmission.ts";
 import { recordWorkbenchEvents, settlementComponent } from "./capabilities/settlement.ts";
@@ -425,6 +427,8 @@ export interface ServerOptions {
   readonly enableScheduleEvaluation?: boolean;
   /** Loopback port on which other cells may ask this one for work. Not given: they cannot. */
   readonly cellPort?: number;
+  /** Test seam: who decides about work between cells. Not given: SEA-Forge does when it is connected with RealityTrace, and otherwise there is no such work. */
+  readonly workAuthority?: WorkAuthority;
   /** Trusted host configuration only; browser and agent inputs cannot supply binary provenance. */
   readonly containmentConfig?: ContainmentConfig;
   /** Test seam: where to look for the sandbox program and how to check it. Never request-supplied. */
@@ -670,7 +674,8 @@ export function buildPolicy(): Policy {
   ]);
   const OPERATOR_ONLY_POLICY_IDS: ReadonlySet<string> = new Set([
     // An agent neither shapes an institution nor decides for a person in it.
-    ...Object.keys(INSTITUTION_CAPABILITY_ANCHORS),
+    // Looking at the organization is the one of these an Expert may do, and only where its Team allows it: the handler asks.
+    ...Object.keys(INSTITUTION_CAPABILITY_ANCHORS).filter((id) => id !== "organization.overview"),
     "harness.patch.show", "harness.recovery.list", "harness.recovery.remove", "harness.recovery.settle",
     "governance.approval.resolve", "governance.approvals.list",
     "session.compact",
@@ -1432,6 +1437,8 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   // #111: with SEA-Forge governance configured the affordance field asks it for a read-only preview (advisory; invocation
   // still goes through `decide`). An unreachable or old server answers indeterminate, so governed moves stay blocked (fail
   // closed). With no SEA-Forge configured there is no authority to ask and the local-label field is unchanged.
+  // One answer to "may this go to that provider", asked at every door a model request leaves by.
+  const release = contextRelease(externalAuthority ? { authority: externalAuthority.client, worldRef: externalAuthority.governance.worldRef } : undefined);
   const casePreviewOptions = externalAuthority?.governance.worldRef
     ? { port: externalAuthority.client, worldRef: externalAuthority.governance.worldRef, actor: SYSTEM_CALLER.actor, tenant: SYSTEM_CALLER.tenant }
     : undefined;
@@ -1440,7 +1447,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     ? profileAuthority
       ? { ...(({ authorize: _ignored, prepareEgress: _ignoredEgress, ...rest }) => rest)(options.rlmContainedPort as ContainedStdioPortConfig),
           authorize: profileAuthorize({ authority: profileAuthority.authority, worldRef: profileAuthority.worldRef, actor: SYSTEM_CALLER.actor, tenant: SYSTEM_CALLER.tenant, record: (a) => { profileAuthorizations.push(a); if (profileAuthorizations.length > 256) profileAuthorizations.shift(); } }),
-          prepareEgress: (policy, admission, run) => prepareHostEgress({ policy, admission, runId: run.runId, active: () => run.active, signal: run.signal, service: getService(), caller: SYSTEM_CALLER, credential: route => readProviderKey(secrets, route) }),
+          prepareEgress: (policy, admission, run) => prepareHostEgress({ policy, admission, runId: run.runId, active: () => run.active, signal: run.signal, service: getService(), caller: SYSTEM_CALLER, release: contextRelease(profileAuthority), credential: route => readProviderKey(secrets, route) }),
         }
       : (() => { throw new Error("rlmContainedPort needs SEA-Forge governance (COGNATE_GOVERNANCE=sea-forge) or an rlmProfileAuthority: a contained spawn is never launched without an authority decision"); })()
     : undefined;
@@ -1483,7 +1490,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   // Governed agent CLIs: sandboxed, on a private copy. Needs the operator's bubblewrap pin, as it was when the server started.
   const governedPin = externalAuthority ? containment.current() : undefined;
   const governedHarness = externalAuthority && governedPin
-    ? governedHarnessFor({ authority: externalAuthority, containment: governedPin, home, protected: [home, join(dirname(home), "secrets"), ...containment.configPaths], getService: () => getService(), systemCaller: SYSTEM_CALLER, secrets, ...(options.governedHarness ? { limits: options.governedHarness } : {}) })
+    ? governedHarnessFor({ authority: externalAuthority, containment: governedPin, home, protected: [home, join(dirname(home), "secrets"), ...containment.configPaths], getService: () => getService(), systemCaller: SYSTEM_CALLER, secrets, release, ...(options.governedHarness ? { limits: options.governedHarness } : {}) })
     : undefined;
   const harnessHost = new HarnessSessionHost(harnessDetector, governedHarness);
 
@@ -1541,7 +1548,9 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   });
   let schedules: SchedulesService;
   let institutions: InstitutionsService | undefined;
-  const theInstitutions = (): InstitutionsService => { if (!institutions) { institutions = new InstitutionsService(experts); institutions.standing = new StandingWork(institutions, Date.now, headIn(containedLocalWorld())); institutions.cells = new Cells(institutions, secrets, LOCAL_OPERATOR.tenant); } return institutions; };
+  // Work between machines needs both: SEA-Forge to allow it, and RealityTrace to check how it ended. Without them there is none.
+  const workAuthority = options.workAuthority ?? (externalAuthority?.governance.worldRef && realitytrace ? seaForgeWork({ authority: externalAuthority, realitytrace, containment: () => containment.current(), world: containedLocalWorld(), home }) : undefined);
+  const theInstitutions = (): InstitutionsService => { if (!institutions) { institutions = new InstitutionsService(experts); institutions.standing = new StandingWork(institutions, Date.now, headIn(containedLocalWorld())); institutions.cells = new Cells(institutions, secrets, LOCAL_OPERATOR.tenant, workAuthority); } return institutions; };
   let scheduleEvaluator: ScheduleEvaluator;
   // #222: current settlement-writer mode/epoch per workspace, seeded from the workspaces
   // projection at boot and tracked on every committed boundary event (plus the cutover
@@ -1832,7 +1841,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
           .find(row=>row.assignmentId===input.assignmentId);
         if(!admitted?.route || fingerprint(admitted.route)!==fingerprint(route))throw new Error("The model route is not the one frozen when this step was admitted");
         return undefined;
-      },known:async(ctx,assignmentId,request)=>conduct(await experts.state(ctx.tenant ?? "local"),assignmentId,request.messages),semanticRef:expertRefs["expert.model.generate"],providerFactory:options.expertProviderFactory}),
+      },known:async(ctx,assignmentId,request)=>conduct(await experts.state(ctx.tenant ?? "local"),assignmentId,request.messages),semanticRef:expertRefs["expert.model.generate"],providerFactory:options.expertProviderFactory,release}),
       expertEffectComponent({getRuntime:()=>runtime,getExperts:()=>experts,semanticRef:expertRefs["expert.tool.invoke"],resolveSemanticRef:expertRefs["expert.effect.resolve"]}),
       ambiguousStepComponent({ getService, semanticRef: ambiguousRefs["run.invocation.reconcile"] }),
       governanceComponent({ authority: externalAuthority, pollApprovals: () => pollApprovals?.() ?? Promise.resolve(0), semanticRefs: governanceRefs }),
@@ -2180,7 +2189,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     systemCaller: LOCAL_OPERATOR,
     prices: () => registry.current?.prices ?? null,
     protocol: () => registry.current?.protocol,
-  });
+  }, release);
   providers = registry;
   await runtime.kernel.mount(
     workspaceSelectComponent({
@@ -2242,7 +2251,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   schedules=new SchedulesService(experts);
   if (unfinishedWithdrawal) await withdrawn(undefined, LOCAL_OPERATOR);
   scheduleEvaluator=new ScheduleEvaluator(schedules,experts);
-  scheduleEvaluator.also=(tenant)=>theInstitutions().standing.evaluate(tenant);
+  scheduleEvaluator.also=async(tenant)=>{await theInstitutions().standing.evaluate(tenant);await theInstitutions().cells!.turn();};
   await scheduleEvaluator.reconcile(LOCAL_OPERATOR.tenant);
   const expertBridge = new ExpertCompletionBridge(experts,LOCAL_OPERATOR.tenant);
   await expertBridge.start();
@@ -2575,6 +2584,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
             }
           },
           buildProvider,
+          release,
           recordActivity: (record: Parameters<typeof recordDisclosureActivity>[2]) =>
             recordDisclosureActivity(governedService, SYSTEM_CALLER, record),
         };
@@ -2682,6 +2692,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       await rlmSpawnPort?.dispose();
       await cellDoor?.stop();
       await scheduleEvaluator.stop();
+      await institutions?.cells?.stop();
       await expertBridge.stop();
       live.stop();
       observations?.stop();

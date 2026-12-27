@@ -98,6 +98,8 @@ export interface RelayOptions {
   readonly route: RelayRoute;
   readonly credential: () => Promise<string | null | undefined>;
   readonly billing: RelayBilling;
+  /** Asked before each request leaves. */
+  readonly release: (route: RelayRoute, content: unknown) => Promise<void>;
   readonly limits?: Partial<RelayLimits>;
   /** The turn cannot go on (budget spent, limit reached): shown to the person. */
   readonly onFatal: (message: string) => void;
@@ -149,6 +151,12 @@ export async function serveRelay(options: RelayOptions): Promise<{ close(): Prom
       options.onFatal(`The turn made more than ${limits.requestsPerTurn} model requests and was stopped.`);
       return refuse(id, 400, "Request limit reached.");
     }
+    try { await options.release(route, body); } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      options.onFatal(message);
+      return refuse(id, 403, message);
+    }
+    if (closed || controller.signal.aborted) return;
     const payload = JSON.stringify(body);
     // A token is at least one byte, so the byte count bounds the input tokens from above.
     const reservedInput = Buffer.byteLength(payload);

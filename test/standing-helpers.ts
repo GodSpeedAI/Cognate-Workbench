@@ -6,7 +6,7 @@ import { ExpertsService, stepsGiven } from "../src/experts/service.ts";
 import { InstitutionsService } from "../src/institutions/service.ts";
 import { StandingWork } from "../src/institutions/mandates.ts";
 import type { Binding, Manifest } from "../src/institutions/types.ts";
-import { invoke, type ExpertTestApp, type FakeResponder } from "./expert-helpers.ts";
+import { invoke, waitForState, type ExpertTestApp, type FakeResponder } from "./expert-helpers.ts";
 import { holds, manifest, step } from "./institution-fixtures.ts";
 
 export type Any = Record<string, any>;
@@ -69,6 +69,22 @@ export function team(verdict: { now: "holds" | "fails" } = { now: "holds" }) {
     return JSON.stringify(request).includes("You check that work") ? call("expert_return", { disposition: "result", output: "Looked at it.", verdict: verdict.now }) : say("Did it.");
   };
   return { responder, attach: async (a: ExpertTestApp) => { app = a; await a.client.invoke("model.configure", { providerId: "fake", baseURL: "https://fake-provider.invalid/v1", protocol: "openai-compatible", model: "m", apiKey: "" } as never); } };
+}
+/** One Expert to a stage. Each looks once with the tool named in `first` when it has it, and then returns what the test says, by typed return. */
+export function crew(says: (request: string) => Any) {
+  const c = {
+    says, first: "", /** What the tools answered. */ saw: [] as string[], /** The tools each call was offered. */ offered: [] as string[][],
+    responder: (async (_route, request) => {
+      const names = (request.tools ?? []).map((t) => t.name), told = request.messages.filter((m) => m.role === "tool").map((m) => String(m.content));
+      c.offered.push(names);
+      if (c.first && !told.length && names.includes(c.first)) return call(c.first, {});
+      c.saw.push(...told);
+      return call("expert_return", { disposition: "result", output: "Looked at it.", ...c.says(JSON.stringify(request.messages)) } as Json);
+    }) as FakeResponder,
+    attach: (a: ExpertTestApp) => team().attach(a),
+    idle: (a: ExpertTestApp) => waitForState(a, (s) => Object.values(s.assignments).every((x) => !["queued", "running", "waiting"].includes(x.status)), "the Experts to be done", 60_000),
+  };
+  return c;
 }
 export const quiet: FakeResponder = async () => { throw new Error("no model may be called here"); };
 /** Answers a step as a person does: for what the screen shows of it now. */

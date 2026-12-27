@@ -15,7 +15,8 @@ import { buildProvider, type ModelConfig } from "../components/providerRegistry.
 import type { SecretStore } from "../secrets.ts";
 import { enforceExpertBudget, estimateRequestTokens, modelAccounting, priorModelConsumption, type ExpertModelBudget, type ModelAccounting } from "../experts/economics.ts";
 import type { FrozenRoute } from "../assignments/frozenRoute.ts";
-import { bookedCostUsd, gauntletBookedForAssignment, readBillingState, readSpendingCeilings, reservationBookedTokens, reserveModelCall, settleModelCall, type BillingPrices } from "../experts/billing.ts";
+import { bookedCostUsd, gauntletBookedForAssignment, readBillingState, readSpendingCeilings, reservationBookedTokens, reserveModelCall, releaseModelCall, settleModelCall, type BillingPrices } from "../experts/billing.ts";
+import { ContextNotReleasedError, released, type Release } from "./contextRelease.ts";
 import { parentAdmissionKey, withAdmissionFence } from "./admissionFence.ts";
 import { tokenizerForRoute } from "../experts/tokenizer.ts";
 import type { StoredEvent } from "@godspeedai/cognate-events";
@@ -35,6 +36,8 @@ export interface ExpertModelGenerateOptions {
   readonly semanticRef?: SemanticRef;
   /** Deterministic provider seam for tests; production defaults to Workbench's published provider adapters. */
   readonly providerFactory?: (route: ModelConfig, secrets: SecretStore) => ModelProvider;
+  /** Asked before anything leaves for a provider. */
+  readonly release: Release;
 }
 
 const ROUTE_PROTOCOLS = new Set<ModelConfig["protocol"]>([
@@ -93,7 +96,7 @@ export function expertModelGenerateComponent(options: ExpertModelGenerateOptions
 
         // A provider belongs only to this call. Reconfiguration for another Expert cannot alter
         // this run's endpoint, model, credentials, or in-flight provider instance.
-        const provider = createProvider(input.route, options.secrets);
+        const provider = released(createProvider(input.route, options.secrets), input.route, options.release, { material: "workspace", actor: ctx.actor, tenant: caller.tenant, runId: ctx.runId });
         const tokenizer = await tokenizerForRoute(input.route.model, input.route.protocol);
         const events = await invocationEvents(service, caller, ctx.runId);
         const runInput = run.input as { assignmentId?: string; attempt?: number };
@@ -187,7 +190,9 @@ export function expertModelGenerateComponent(options: ExpertModelGenerateOptions
         } catch (error) {
           // A failed dispatch still consumes its pessimistic reservation; a crash does not,
           // leaving the reservation blocking until reconciliation resolves it.
-          await settleModelCall(service, caller, bookedReservationId,
+          // Refused by SEA-Forge before anything was sent: nothing was spent.
+          if (error instanceof ContextNotReleasedError) await releaseModelCall(service, caller, bookedReservationId, "host-proven no-dispatch: the content was not released").catch(() => {});
+          else await settleModelCall(service, caller, bookedReservationId,
             { inputTokens, outputTokens: reservedOutputTokens, source: "unreported" },
             "settled conservatively; the provider dispatch failed").catch(() => {});
           throw error;

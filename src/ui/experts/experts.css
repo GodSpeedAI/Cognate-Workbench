@@ -519,3 +519,104 @@
 .inst-rows p, .inst-case p { width: 100%; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .inst-rows small, .inst-stages small, .inst-case small { color: var(--cg-text-muted); }
 .inst-stages .arr { width: 100%; }
+
+/* Standing responsibilities. The frame, the list and the rows are Assurance's (assurance.css); only what differs is here. */
+.as.st .st-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding-bottom: 14px; border-bottom: 1px solid var(--cg-border); }
+.as.st h2:focus, .as.st h3:focus, .as.st h4:focus { outline: none; }
+.as.st .as-count, .st-waiting { color: var(--cg-text); }
+.as.st .st-head p { font-variant-numeric: tabular-nums; }
+.as.st .st-head p[data-said] { color: var(--cg-text); font-weight: 550; }
+.as.st > .as-problem { margin: 10px 20px 0 !important; }
+.as.st .as-problem button { flex: none; align-self: flex-start; color: inherit; }
+.as.st .st-split { grid-template-columns: 296px minmax(0, 1fr); }
+.as.st .as-list h3 { margin: 12px 10px 4px; font-size: 12px; font-weight: 600; color: var(--cg-text-muted); }
+.as.st .as-list > button b > span { min-width: 0; overflow-wrap: anywhere; }
+.as.st .as-list > button > span { overflow-wrap: anywhere; }
+.as.st .st-find { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; padding: 0 4px 6px; }
+.as.st input:not([type="checkbox"]) { width: 100%; height: 32px; box-sizing: border-box; min-width: 0; padding: 0 8px; border: 1px solid var(--cg-border-strong); border-radius: var(--cg-radius-sm); background: var(--cg-surface-raised); color: var(--cg-text); font-size: 13px; }
+.as.st .st-detail { max-width: 820px; }
+.as.st .st-back { display: none; }
+.as.st .st-link { padding: 0; border: 0; background: none; color: var(--cg-text); text-align: left; text-decoration: underline; text-decoration-color: var(--cg-border-strong); text-underline-offset: 3px; cursor: pointer; }
+.as.st .st-link:hover { text-decoration-color: currentColor; }
+.as.st .st-quiet, .as.st .st-flag, .as.st .st-facts { color: var(--cg-text-muted); }
+.as.st .st-flag { font-size: 12px; }
+.as.st .st-flag b { color: var(--cg-text); font-weight: 550; }
+.as.st .st-need, .as.st .st-duty { display: grid; gap: 12px; justify-items: start; }
+.as.st .st-need > *, .as.st .st-duty > * { min-width: 0; max-width: 74ch; }
+.as.st .st-need > h3, .as.st .st-need > h4, .as.st .st-form > h3, .as.st .st-detail section > h3 { font-size: 17px; font-weight: 600; letter-spacing: -0.01em; overflow-wrap: anywhere; }
+.as.st .st-need > p { overflow-wrap: anywhere; }
+.as.st .st-need > h3, .as.st .st-need > h4 { margin-top: -8px; }
+.as.st .st-asks { font-size: 14px; font-weight: 550; }
+.as.st .st-duty > .st-need { width: 100%; box-sizing: border-box; padding: 14px 16px; border: 1px solid var(--cg-border-strong); border-radius: var(--cg-radius-sm); }
+.as.st .st-duty > .st-need > h4 { font-size: 14px; }
+.as.st .st-duty .as-title { margin: 0; }
+.as.st .st-duty .as-title h3 { font-size: 17px; overflow-wrap: anywhere; }
+.as.st .st-duty > h4 { margin-top: 10px; font-size: 13px; font-weight: 600; }
+.as.st .st-work { display: grid; gap: 4px; width: 100%; }
+.as.st .st-work > b { font-weight: 550; }
+.as.st pre { max-height: 32vh; margin: 6px 0; }
+.as.st summary { padding: 3px 0; cursor: pointer; }
+.as.st summary::marker { color: var(--cg-text-muted); }
+.as.st .st-more { width: 100%; }
+.as.st .st-more > summary { color: var(--cg-text-muted); }
+.as.st .st-more > summary b { color: var(--cg-text); font-weight: 550; }
+.as.st .st-choices { display: grid; gap: 8px; margin: 2px 0 0; padding: 0; list-style: none; }
+.as.st .st-choices li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.as.st .st-choices li span { color: var(--cg-text-muted); }
+.as.st .st-choices button, .as.st .as-empty button { min-height: 32px; padding: 0 14px; border: 1px solid var(--cg-border-strong); border-radius: var(--cg-radius-sm); background: var(--cg-surface-raised); cursor: pointer; }
+.as.st .st-choices button { max-width: 100%; text-align: left; }
+.as.st .st-choices button:hover:not(:disabled) { background: var(--cg-hover); }
+.as.st button.is-main { border-color: transparent; background: var(--cg-accent-interactive, var(--cg-accent)); color: var(--cg-accent-interactive-contrast, var(--cg-accent-contrast)); }
+.as.st button.is-main:hover:not(:disabled) { background: var(--cg-accent-interactive, var(--cg-accent)); filter: brightness(1.08); }
+.as.st button.is-danger { border-color: var(--cg-danger); color: var(--cg-danger-text); }
+.as.st .st-choices button:active:not(:disabled), .as.st .as-acts button:active:not(:disabled, .is-main), .as.st .as-list > button:active { background: var(--cg-active); }
+.as.st button.is-main:active:not(:disabled) { filter: brightness(0.94); }
+.as.st button:disabled { opacity: 0.55; cursor: default; }
+.as.st .st-promise { display: grid; width: 100%; margin: 0; }
+.as.st .st-promise > div { display: grid; grid-template-columns: 148px minmax(0, 1fr); gap: 12px; padding: 7px 0; border-bottom: 1px solid var(--cg-border); }
+.as.st .st-promise > div:last-child { border-bottom: 0; }
+.as.st .st-promise dt { color: var(--cg-text-muted); }
+.as.st .st-promise dd { margin: 0; overflow-wrap: anywhere; }
+.as.st .st-raw dd { white-space: pre-wrap; }
+.as.st .st-bears { color: var(--cg-text-muted); font-size: 12.5px; }
+.as.st .st-bears > div { padding: 3px 0; border-bottom: 0; }
+.as.st .st-answered p { overflow-wrap: anywhere; }
+.as.st del { color: var(--cg-text-muted); }
+.as.st ins { text-decoration: none; font-weight: 550; }
+.as.st .st-overlap, .as.st .st-end { display: grid; gap: 8px; padding: 12px 14px; border: 1px solid var(--cg-border-strong); border-radius: var(--cg-radius-sm); }
+.as.st .st-overlap ul, .as.st .st-log, .as.st .st-steps { margin: 0; padding: 0; list-style: none; }
+.as.st .st-log { width: 100%; }
+.as.st .st-log > li { padding: 4px 0; overflow-wrap: anywhere; }
+.as.st .st-log.as-rows > li { padding: 10px 0; }
+.as.st .st-check { display: flex; gap: 8px; align-items: center; }
+.as.st .as-rows { width: 100%; }
+.as.st .st-case { padding: 7px 0; }
+.as.st .st-case > :not(summary) { margin: 6px 0 0 16px; }
+.as.st .st-case b, .as.st .st-steps b, .as.st .st-log b { font-weight: 550; }
+.as.st .st-steps { display: grid; gap: 8px; }
+.as.st .st-form { display: grid; gap: 14px; max-width: 560px; }
+.as.st .st-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; }
+.as.st .st-limits > :not(summary) { margin-top: 12px; }
+.as.st .st-wait i { display: block; height: 34px; margin: 6px 10px; border-radius: var(--cg-radius-sm); background: var(--cg-surface-sunken); }
+.st-waiting { margin-left: auto; padding: 0 6px; border-radius: 8px; background: var(--cg-accent-soft); font-size: 11.5px; font-weight: 600; }
+/* Beside the inspector there is still room for both; Assurance's own pages are wider and fold earlier. */
+@container as (min-width: 601px) and (max-width: 760px) {
+  .as.st .st-split { display: grid; grid-template-columns: 236px minmax(0, 1fr); overflow: hidden; }
+  .as.st .as-list { max-height: none; border-right: 1px solid var(--cg-border); border-bottom: 0; }
+  .as.st .as-main { overflow: auto; }
+  .as.st .st-promise > div { grid-template-columns: 116px minmax(0, 1fr); }
+}
+@container as (max-width: 600px) {
+  .as.st .as-list { max-height: none; border-bottom: 0; }
+  .as.st:not([data-open]) .as-list > button[aria-current]:not(:hover) { background: none; }
+  .as.st:not([data-open]) .as-list > button[aria-current] > span { color: var(--cg-text-muted); }
+  .as.st .st-detail { display: none; }
+  .as.st[data-open] .as-list, .as.st[data-open] .st-head .as-acts { display: none; }
+  .as.st[data-open] .st-head p:not([data-said]) { display: none; }
+  .as.st[data-open] .st-detail { display: block; }
+  .as.st .st-back { display: block; margin-bottom: 14px; }
+  .as.st .st-split { overflow: auto; flex: 1; }
+  .as.st .st-promise > div { grid-template-columns: minmax(0, 1fr); gap: 1px; }
+  .as.st .st-promise > div dt { font-size: 12px; }
+}
+@media (pointer: coarse) { .as.st .st-choices button, .as.st .as-empty button, .as.st .as-list > button, .as.st input:not([type="checkbox"]) { min-height: 44px; } .as.st input:not([type="checkbox"]) { font-size: 16px; } .as.st .st-link, .as.st summary { padding: 8px 0; } }

@@ -72,13 +72,14 @@ async function fixture() {
   return { root, ws, marker, exe, config, profileDigest };
 }
 
-/** The server's #116 authority route, with a stand-in SEA-Forge whose policy lists `allowed` profile digests. */
-function withAuthority(config: ContainedStdioPortConfig, allowed: readonly string[]): { options: { rlmContainedPort: Omit<ContainedStdioPortConfig, "authorize">; rlmProfileAuthority: { authority: ProfileAuthority; worldRef: string } }; asked: string[]; resources: string[] } {
+/** The server's #116 authority route, with a stand-in SEA-Forge whose policy lists `allowed` profile digests and the resources in `may`. */
+function withAuthority(config: ContainedStdioPortConfig, allowed: readonly string[], may: readonly string[] = []): { options: { rlmContainedPort: Omit<ContainedStdioPortConfig, "authorize">; rlmProfileAuthority: { authority: ProfileAuthority; worldRef: string } }; asked: string[]; resources: string[] } {
   const asked: string[] = [];
   const resources: string[] = [];
   const authority = { decide: async (operation: GovernedOperation) => {
     resources.push(operation.kind === "capability" ? operation.request.capability.id : "");
     const digest = String(operation.kind === "capability" ? operation.claims?.execution_profile_digest ?? "" : "");
+    if (operation.kind === "capability" && may.includes(operation.request.capability.id)) return { disposition: "allow" as const, reason: "ok" } as never;
     asked.push(digest);
     return allowed.includes(digest) ? { disposition: "boundary" as const, reason: "ok", constraints: [{ type: "execution_profile", value: digest }], decisionRef: "01HZX3Q7M9K2N4P6R8T0VWXYZ1", ledgerEntry: "01HZX3Q7M9K2N4P6R8T0VWXYZ1" } as never : { disposition: "deny" as const, reason: "no profile rule" };
   } };
@@ -336,7 +337,8 @@ gatedTest({ attestation: false })("J-RLM-egress: governed server invocation reac
   const profilePort = containedStdioSpawnPort(config);
   const digest = (await profilePort.executionProfile(spawnSpec)).digest;
   await profilePort.dispose();
-  const authority = withAuthority(config, [digest]);
+  // What the child sends to the model is asked about by itself, for this one address.
+  const toModel = `context.send:workspace:127.0.0.1:${endpoint.port}`, authority = withAuthority(config, [digest], [toModel]);
   const output: string[] = []; const views = new Map<string, InvocationView>();
   const provider: RlmProvider = {
     id: "fd-fixture",
@@ -360,6 +362,7 @@ gatedTest({ attestation: false })("J-RLM-egress: governed server invocation reac
       cases["egress-server"] = [{ id: "egress-1", args: { purpose: "Inspect the fixture", acceptance: ["Report"], contextRefs: ["assignment"], tools: ["read"], budget: { limit: 0.004001 } } }];
       const started = await invoke(t, "team.converse", { teamId: "cognate-team", workspaceId: t.workspaceId, message: "CASE:egress-server", requestId: "egress-server", rlmProvider: "fd-fixture" }) as { assignmentId: string };
       await waitForAssignment(t, started.assignmentId, a => !!a.handoff && !["queued", "running", "waiting"].includes(a.status), 90_000);
+      expect(authority.resources.filter((id) => id === toModel).length).toBeGreaterThan(0);
       expect(upstream).toBe(1);
       expect(output).toHaveLength(2);
       const replies = output.map(line => JSON.parse(line));

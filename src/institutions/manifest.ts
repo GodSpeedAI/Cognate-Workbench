@@ -99,8 +99,10 @@ export function readBinding(raw: unknown, manifest: Manifest): Binding {
   return { role, substrate, participant, instructions, reason };
 }
 
+/** One name for one doer, however it was written. From here another cell is one doer, whichever of its teams was asked: who does what inside cannot be seen. */
+export const doer = (name: string): string => name.toLowerCase().replace(/\s+/g, " ").replace(/^(cell:cell_[0-9a-f]+)\/.*$/, "$1");
 /** Who a binding names, so that one participant cannot take two sides under two spellings or two kinds. */
-export const identity = (b: Binding | undefined): string | undefined => (!b || b.substrate === "unassigned" ? undefined : b.participant.toLowerCase().replace(/\s+/g, " "));
+export const identity = (b: Binding | undefined): string | undefined => (!b || b.substrate === "unassigned" ? undefined : doer(b.participant));
 
 /** The bindings as a whole, one for every role, refused where they break a rule that no case could get around. */
 export function readBindings(raw: unknown, manifest: Manifest): Binding[] {

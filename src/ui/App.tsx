@@ -19,6 +19,8 @@ import { ExpertsTeamsPanel } from "./experts/ExpertsTeamsPanel.tsx";
 import { Observatory } from "./observatory/Observatory.tsx";
 import { Assurance } from "./assurance/Assurance.tsx";
 import { CheckItem } from "./assurance/Checks.tsx";
+import { Standing } from "./experts/standing/Standing.tsx";
+import { useWaiting } from "./experts/standing/records.ts";
 import type { CheckRow } from "../assurance/standing.ts";
 import { KeptItem, NAME as REUSE_NAME } from "./observatory/Reuse.tsx";
 import type { KeptCandidate } from "../capabilities/trajectory.ts";
@@ -121,6 +123,7 @@ import {
   PaletteIcon,
   SessionIcon,
   ShieldIcon,
+  EyeIcon,
   SunIcon,
   UndoIcon,
   CheckIcon,
@@ -3901,6 +3904,18 @@ function useSessionTrace(sessionId: string | undefined): TraceRow | undefined {
  *  showing this centered landing (logo, heading, "Preview" badge, workspace/mode pills, a centered
  *  composer) with no tab bar or header actions. The session chrome (title bar, Chat/Trajectory
  *  tabs) only appears once the session has an actual message (06-user-message onward). */
+/** The way to the standing responsibilities, with the one quiet count of what waits. It redraws alone when the count moves. */
+function StandingEntry({ active, open }: { readonly active: boolean; readonly open: () => void }) {
+  const waiting = useWaiting();
+  return (
+    <button type="button" className={active ? "global-panel-btn active" : "global-panel-btn"} aria-current={active ? "page" : undefined} onClick={open}>
+      <EyeIcon />
+      Standing responsibilities
+      {waiting > 0 && <span className="st-waiting" aria-label={`${waiting} need you`}>{waiting}</span>}
+    </button>
+  );
+}
+
 function HeroLanding({
   textDraft,
   workspaceLabel,
@@ -4297,8 +4312,10 @@ function AppShell() {
   const [presetOverrides, setPresetOverrides] = useState<Record<string, AgentPreset>>({});
   // Usage pass U5 (§13): the session header's Chat/Trajectory tab strip (gated on the Coding Tools
   // setting) and the Event-details panel's selected row.
-  const [sessionTab, setSessionTab] = useState<"chat" | "trajectory" | "assurance">("chat");
+  const [sessionTab, setSessionTab] = useState<"chat" | "trajectory" | "assurance" | "standing">("chat");
   const [assured, setAssured] = useState<string>();
+  /** What is open among the standing responsibilities, and the institution to show when somebody goes to it from there. */
+  const [standingAt, setStandingAt] = useState<string>(), [institutionAt, setInstitutionAt] = useState<string | null>();
   /** Whose trajectory is open. `null` is the list of all of them. */
   const [observed, setObserved] = useState<string | null>(null);
   const expertRows = useProjection("experts");
@@ -4736,7 +4753,7 @@ function AppShell() {
   useEffect(() => {
     if (!currentWorkspaceId || activeSessionId || newPage || page?.sending) return;
     // A pending link wins over the remembered session.
-    if (/^#(sessions|handoffs|trajectories|assurance)\//.test(window.location.hash)) return;
+    if (/^#(sessions|handoffs|trajectories|assurance|standing)\//.test(window.location.hash)) return;
     let remembered: string | null = null;
     try {
       remembered = localStorage.getItem(`cognate.lastSession.${currentWorkspaceId}`);
@@ -5067,6 +5084,7 @@ function AppShell() {
     });
     items.push({ id: "experts", group: "Actions", label: "Experts & Teams", icon: <BotIcon />, keywords: "agents teams", run: go(() => { closeCenterPanels(); setExpertsPanelOpen(true); }) });
     items.push({ id: "assurance", group: "Actions", label: "Assurance", icon: <ShieldIcon />, keywords: "rules policy governance verify proof compliance", run: go(() => { closeCenterPanels(); setSessionTab("assurance"); setAssured(undefined); }) });
+    items.push({ id: "standing", group: "Actions", label: "Standing responsibilities", icon: <EyeIcon />, keywords: "needs you waiting answer approve duty duties watch monitor recurring repeat every day team teams look after pause propose", run: go(() => { closeCenterPanels(); setSessionTab("standing"); setStandingAt(undefined); }) });
     if (currentWorkspaceId) items.push({ id:"compose",group:"Actions",label:"Canvas",icon:<WorkbenchIcon/>,keywords:"canvas note document diagram",run:go(()=>{closeCenterPanels();setSessionTab("chat");composing(true)}) })
     if (currentWorkspaceId) items.push({ id: "workbench", group: "Actions", label: "Workbench", icon: <WorkbenchIcon />, keywords: "tasks workflows automations", run: go(() => { closeCenterPanels(); setWorkbenchOpen(true); }) });
     items.push({ id: "plugins", group: "Actions", label: "Plugins", icon: <PluginIcon />, keywords: "extensions", run: go(() => { setExpertsPanelOpen(false); setWorkbenchOpen(false); setPluginsPanelOpen(true); }) });
@@ -5684,6 +5702,8 @@ function AppShell() {
       if (view !== "workbench") setOpenedTask(undefined);
       if (view === "conversation" || view === "compose") setSessionTab("chat");
       if (view === "assurance") { setSessionTab("assurance"); setAssured(undefined); }
+      if (view === "standing") { setSessionTab("standing"); setStandingAt(undefined); }
+      if (view !== "experts") setInstitutionAt(undefined);
       if (view === "trajectory") { setSessionTab("trajectory"); setObserved((had) => (inSession && activeSessionId ? `session:${activeSessionId}` : had)); }
     },
     [pluginsPanelOpen, closePluginsPanel, inSession, activeSessionId],
@@ -5693,21 +5713,23 @@ function AppShell() {
   const observe = useCallback((id: string) => { setView("trajectory"); setObserved(id); }, [setView]);
   /** Opens what a rule or a checker said: `decision:<id>` or `check:<id>`. */
   const assure = useCallback((at: string) => { setView("assurance"); setAssured(at); }, [setView]);
+  /** Opens a standing responsibility, or a matter that waits, from wherever it is named. */
+  const lookAfter = useCallback((at: string) => { setView("standing"); setStandingAt(at); }, [setView]);
   // `#trajectories/<id>` opens that piece of work, from Horizon or from a saved link. Each link is opened once.
   const openedWork = useRef("");
   useEffect(() => {
     const apply = () => {
-      const { hash } = window.location, [, page, id] = /^#(trajectories|assurance)\/(.+)$/.exec(hash) ?? [];
+      const { hash } = window.location, [, page, id] = /^#(trajectories|assurance|standing)\/(.+)$/.exec(hash) ?? [];
       if (!id) { openedWork.current = ""; return; }
       if (openedWork.current === hash) return;
       openedWork.current = hash;
-      try { (page === "assurance" ? assure : observe)(decodeURIComponent(id)); } catch { /* not a name: the page stays as it is */ }
+      try { (page === "assurance" ? assure : page === "standing" ? lookAfter : observe)(decodeURIComponent(id)); } catch { /* not a name: the page stays as it is */ }
     };
     apply();
     window.addEventListener("hashchange", apply);
     return () => window.removeEventListener("hashchange", apply);
-  }, [observe, assure]);
-  const viewLabel: Record<CenterView, string> = { conversation: "", compose: "", trajectory: "Trajectory", workbench: "Workbench", experts: "Experts & Teams", assurance: "Assurance", plugins: "Plugins" };
+  }, [observe, assure, lookAfter]);
+  const viewLabel: Record<CenterView, string> = { conversation: "", compose: "", trajectory: "Trajectory", workbench: "Workbench", experts: "Experts & Teams", assurance: "Assurance", standing: "Standing responsibilities", plugins: "Plugins" };
   const crumbs: string[] = [];
   const boundHarnessId = activeSessionId ? harnessBindings.get(activeSessionId)?.harnessId : null;
   const boundHarnessLabel = boundHarnessId ? agentLabel(harnessList.harnesses, boundHarnessId) : undefined;
@@ -6129,6 +6151,10 @@ function AppShell() {
               <BotIcon />
               Experts &amp; Teams
             </button>
+            <StandingEntry active={currentView === "standing"} open={() => {
+              setView("standing");
+              if (window.matchMedia("(max-width: 1023px)").matches) setCollapsed(true);
+            }} />
             <button
               type="button"
               className={currentView === "assurance" ? "global-panel-btn active" : "global-panel-btn"}
@@ -6576,7 +6602,7 @@ function AppShell() {
         {handoffMissing && <p className="handoff-origin" role="alert">{handoffMissing}</p>}
         {currentView==="conversation" && <SessionHandoffOrigin sessionId={activeSessionId} />}
         {expertsPanelOpen ? (
-          <ExpertsTeamsPanel workspaceId={currentWorkspaceId} openConversationId={handoffConversation} onConversationOpened={() => setHandoffConversation(undefined)} onObserve={observe} onCheck={assure} onOpenSettings={() => openSettings("models")} />
+          <ExpertsTeamsPanel workspaceId={currentWorkspaceId} openConversationId={handoffConversation} onConversationOpened={() => setHandoffConversation(undefined)} onObserve={observe} onCheck={assure} openInstitutionId={institutionAt} onStanding={lookAfter} onOpenSettings={() => openSettings("models")} />
         ) : pluginsPanelOpen ? (
           <PluginsPanel
             detailId={detailPluginId}
@@ -6605,6 +6631,8 @@ function AppShell() {
             onFocus={setFocusSelection}
             onClose={() => setWorkbenchOpen(false)}
           />
+        ) : currentView === "standing" ? (
+          <Standing at={standingAt} onAt={setStandingAt} observe={observe} workspaceId={currentWorkspaceId ?? undefined} openTeam={(id) => { setView("experts"); setInstitutionAt(id ?? null); }} />
         ) : currentView === "assurance" ? (
           <Assurance at={assured} onAt={setAssured} observe={observe} workspaceId={currentWorkspaceId ?? undefined} />
         ) : currentView === "trajectory" ? (

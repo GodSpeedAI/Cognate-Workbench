@@ -1,3 +1,4 @@
+import { contextRelease, type Release } from "../capabilities/contextRelease.ts";
 import type { ModelProvider } from "@godspeedai/cognate-capabilities";
 import type { ComponentHandle, Kernel, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import { openAICompatible } from "@godspeedai/cognate-provider-openai-compatible";
@@ -115,8 +116,9 @@ export class ProviderRegistry {
   #handle: ComponentHandle | undefined;
   #current: ModelConfig | undefined;
   #billing: ModelGenerateBilling | undefined;
-  constructor(kernel: Kernel, semanticRef?: SemanticRef, billing?: ModelGenerateBilling) {
-    this.#kernel = kernel; this.#semanticRef = semanticRef; this.#billing = billing;
+  #release: Release;
+  constructor(kernel: Kernel, semanticRef?: SemanticRef, billing?: ModelGenerateBilling, release: Release = contextRelease(undefined)) {
+    this.#kernel = kernel; this.#semanticRef = semanticRef; this.#billing = billing; this.#release = release;
   }
   get current(): ModelConfig | undefined { return this.#current; }
   /** T11 (J-CFG-provider-delete): dismounts whatever is mounted and clears the active route, so a
@@ -130,7 +132,7 @@ export class ProviderRegistry {
   }
   async swap(config: ModelConfig, secrets: SecretStore): Promise<void> {
     const provider = buildProvider(config, secrets);
-    const nextHandle = await this.#kernel.mount(streamingProviderComponent(provider, this.#semanticRef, this.#billing));
+    const nextHandle = await this.#kernel.mount(streamingProviderComponent(provider, this.#semanticRef, this.#billing, { route: config, release: this.#release }));
     try {
       await nextHandle.waitFor("ACTIVE",5000);
     } catch (error) {

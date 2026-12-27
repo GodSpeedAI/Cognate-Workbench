@@ -22,6 +22,7 @@ async function rig(files: Record<string, string>) {
   let during: () => void = () => {};
   const billing = { reserve: async () => ({ settle: async () => {}, release: async () => {} }) };
   const host = new GovernedHarness({
+    release: async () => {},
     directory: join(top, "sandboxes"), launcher: containment.executablePath, ...(containment.bunExecutable ? { runtime: containment.bunExecutable } : {}), protected: [],
     authorize: async () => during(),
     route: async () => ({ providerId: "x", baseURL: "http://127.0.0.1:1/v1", protocol: "openai-compatible", model: "m", auth: "none" }),

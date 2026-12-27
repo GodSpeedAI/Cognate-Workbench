@@ -114,20 +114,25 @@ export class RealityTraceCli {
     const observation = (await this.run(["verify", "run", "--run", sxrRunId]) as { observations: { observation_id: string; exit_code: number | null; target_digest: string; verifier_id: string }[] }).observations[0]!;
     if (observation.verifier_id !== "command") throw new Error(`RealityTrace ran verifier ${observation.verifier_id}, not the declared command`);
     const evidence = await this.run(["evidence", "create", "--run", sxrRunId, "--observation", observation.observation_id, "--derive"]) as { evidence_id: string; ledger_position: { ledger_id: string; append_ordinal: number } };
-    const rows = await this.ledger(repoId);
-    const at = rows.find((r) => r.ledger_id === evidence.ledger_position.ledger_id && r.append_ordinal === evidence.ledger_position.append_ordinal);
-    const item = (at?.payload.evidence as Record<string, unknown>[] | undefined)?.find((e) => e.evidence_id === evidence.evidence_id);
-    if (!at || at.record_kind !== "evidence.created" || !item) throw new Error(`RealityTrace did not record evidence ${evidence.evidence_id} where it said`);
-    const questionRow = rows.find((r) => r.record_kind === "question.declared" && JSON.stringify(r.payload).includes(`"${PROOF_QUESTION.question_id}"`));
-    const question = ((questionRow?.payload.questions as Record<string, unknown>[] | undefined) ?? []).find((q) => q.question_id === PROOF_QUESTION.question_id) ?? { ...PROOF_QUESTION };
+    const kept = await this.recorded(repoId, evidence.evidence_id, evidence.ledger_position);
     return {
       repoId, sxrRunId,
       observationId: observation.observation_id,
       exitCode: observation.exit_code,
       targetDigest: observation.target_digest,
       evidenceId: evidence.evidence_id,
-      row: { evidence: item, position: { ledger_id: at.ledger_id, append_ordinal: at.append_ordinal } } as SxrEvidenceRow,
-      question,
+      ...kept,
     };
+  }
+
+  /** One evidence row, and the question it answers, as RealityTrace has them in its own ledger. */
+  async recorded(repoId: string, evidenceId: string, position: { readonly ledger_id: string; readonly append_ordinal: number }): Promise<Pick<VerifiedProof, "row" | "question">> {
+    const rows = await this.ledger(repoId);
+    const at = rows.find((r) => r.ledger_id === position.ledger_id && r.append_ordinal === position.append_ordinal);
+    const item = (at?.payload.evidence as Record<string, unknown>[] | undefined)?.find((e) => e.evidence_id === evidenceId);
+    if (!at || at.record_kind !== "evidence.created" || !item) throw new Error(`RealityTrace did not record evidence ${evidenceId} where it said`);
+    const questionRow = rows.find((r) => r.record_kind === "question.declared" && JSON.stringify(r.payload).includes(`"${PROOF_QUESTION.question_id}"`));
+    const question = ((questionRow?.payload.questions as Record<string, unknown>[] | undefined) ?? []).find((q) => q.question_id === PROOF_QUESTION.question_id) ?? { ...PROOF_QUESTION };
+    return { row: { evidence: item, position: { ledger_id: at.ledger_id, append_ordinal: at.append_ordinal } } as SxrEvidenceRow, question };
   }
 }

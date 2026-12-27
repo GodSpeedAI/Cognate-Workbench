@@ -9,6 +9,7 @@ import { ledgerBilling, type RelayRoute } from "../agents/harness/governed/relay
 import type { LaunchPlan } from "./containedLaunch.ts";
 import { profileAuthorize } from "./containedProfileAuthority.ts";
 import type { ContainmentConfig } from "./containedWorkspace.ts";
+import type { Release } from "./contextRelease.ts";
 import type { ExternalAuthority } from "./governance.ts";
 
 export type GovernedHarnessLimits = NonNullable<GovernedHarnessOptions["limits"]>;
@@ -25,9 +26,10 @@ export function governedHarnessFor(options: {
   readonly getService: () => RuntimeService;
   readonly systemCaller: Caller;
   readonly secrets: { get(name: string): Promise<string | undefined> };
+  readonly release: Release;
   readonly limits?: GovernedHarnessLimits;
 }): GovernedHarness {
-  const { authority, containment, getService, systemCaller } = options;
+  const { authority, containment, getService, systemCaller, release } = options;
   const authorize = profileAuthorize({ authority: authority.client, worldRef: authority.governance.worldRef, actor: systemCaller.actor, tenant: systemCaller.tenant, capability: HARNESS_SPAWN_CAPABILITY });
   return new GovernedHarness({
     directory: sandboxDirectory(options.home),
@@ -43,6 +45,7 @@ export function governedHarnessFor(options: {
       return rows.find((r) => r.key === "current" || r.key === `${systemCaller.tenant}/current`)?.value as unknown as RelayRoute | undefined;
     },
     credential: (route) => readProviderKey(options.secrets, route),
+    release: (route, content, runId) => release(route, content, { material: "workspace", actor: systemCaller.actor, tenant: systemCaller.tenant, runId }),
     billing: (identity, route) => ledgerBilling(getService(), systemCaller, identity, route),
     ...(options.limits ? { limits: options.limits } : {}),
   });

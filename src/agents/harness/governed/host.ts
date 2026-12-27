@@ -31,6 +31,8 @@ export interface GovernedHarnessOptions {
   readonly route: () => Promise<RelayRoute | undefined>;
   readonly credential: (route: { readonly providerId: string; readonly baseURL: string }) => Promise<string | null | undefined>;
   readonly billing: (identity: { readonly runId: string; readonly sessionId: string }, route: RelayRoute) => RelayBilling;
+  /** Asked before each model request leaves for the provider. */
+  readonly release: (route: RelayRoute, content: unknown, runId: string) => Promise<void>;
   readonly limits?: { readonly sandbox?: Partial<HarnessLimits>; readonly relay?: Partial<RelayLimits>; readonly patch?: Partial<PatchLimits> };
 }
 
@@ -190,6 +192,7 @@ export class GovernedHarness {
         fd: sandbox.relayFd, route,
         credential: () => this.options.credential(route),
         billing: this.options.billing({ runId: input.runId, sessionId: input.sessionId }, route),
+        release: (to, content) => this.options.release(to, content, input.runId),
         ...(this.options.limits?.relay ? { limits: this.options.limits.relay } : {}),
         onFatal: (message) => sandbox.stop(message),
       });
