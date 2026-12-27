@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { conduct } from "../src/institutions/conductor.ts";
 import { inWords, isGroup, type Part } from "../src/experts/arrangement.ts";
 import { compare, parseCondition } from "../src/institutions/conditions.ts";
-import { MAX_MANIFEST_BYTES, readBindings, readFacts, readManifest } from "../src/institutions/manifest.ts";
+import { MAX_MANIFEST_BYTES, readBinding, readBindings, readFacts, readManifest } from "../src/institutions/manifest.ts";
 import { compilePlan, inexact } from "../src/institutions/plan.ts";
 import { PROGRAMS } from "../src/institutions/programs.ts";
 import { dutiesOf, InstitutionsService, selfSettled } from "../src/institutions/service.ts";
@@ -239,6 +240,7 @@ describe("what a case records", () => {
     const items = compilePlan(m, bindings).stages;
     let version = 0;
     const service = new InstitutionsService({ caller: () => ({}), service: { updateSharedState: async () => ({ version: ++version }) } } as never);
+    service.standing = { moved: async () => undefined } as never;
     const c = { caseId: "case-1", revision: 1, facts: { lot: "L" }, status: "running", reason: "", runs: {}, steps: Object.fromEntries(steps.map((s) => [s.id, { status: "pending" }])) };
     await (service as any).advance({ manifest: m, revisions: [{ revision: 1, bindings, items }] }, c, 0, { tenant: "local" });
     expect(Object.values(c.steps).map((s: any) => s.status)).toEqual(["waiting", "waiting", "done", "pending"]);
@@ -261,4 +263,31 @@ test("the check of a finished plan names what it orders that was not declared", 
   const linked = manifest([step("a", "A"), step("b", "B", { after: ["a"] })]);
   expect(inexact(linked, bindings, [{ kind: "person", interactions: ["b"], when: null }, { kind: "person", interactions: ["a"], when: null }]).join()).toContain("before something they wait for");
   expect(inexact(m, bindings, [{ kind: "team", interactions: ["a", "b"], when: "x = 1" }]).join()).toContain("another condition");
+});
+
+test("another team holds a role only where a person, an Expert and a program all may", () => {
+  const may = (may_be: string[]) => ({ ...manifest([step("look", "Clerk")]), roles: [{ name: "Clerk", may_be }] }) as unknown as Parameters<typeof readBinding>[1];
+  const team = { role: "Clerk", substrate: "institution", participant: "inst-2" };
+  expect(readBinding(team, may(["person", "expert", "program"])).participant).toBe("inst-2");
+  for (const some of [["person"], ["person", "expert"]]) expect(() => readBinding(team, may(some))).toThrow("may not be held by another team");
+});
+
+test("the coordinator of a stage gives out what is open, all of it at once, and never says it is finished when it is not", () => {
+  const root = { id: "root", expertId: "inst-0a1b2c3d-lead", teamId: "inst-0a1b2c3d-team-0123456789ab", purpose: "Do it", attempt: 1, conversationId: "c", arrangement: { plan: { id: "work", pattern: "sequence", parts: [{ id: "both", pattern: "parallel", parts: [{ id: "a", expertId: "ea" }, { id: "b", expertId: "eb" }] }, { id: "last", expertId: "ec" }] } } };
+  const child = (id: string, stepId: string, status: string, more: object = {}) => ({ id, parentId: "root", stepId, status, ...(status === "completed" ? { handoff: { disposition: "result", output: "ok", failures: [] } } : {}), ...more });
+  const ask = (children: ReturnType<typeof child>[], said: object[] = [], lead = root) => conduct({ conversations: { c: { assignmentIds: children.map((a) => a.id) } }, assignments: Object.fromEntries([lead, ...children].map((a) => [a.id, a])) } as never, "root", said as never);
+  const first = ask([])!;
+  expect(first.toolCalls.map((c) => (c.arguments as { expertId: string }).expertId)).toEqual(["ea", "eb"]);
+  const [a, b] = first.toolCalls.map((c) => c.id.split("#")[0]!);
+  const waits = ask([child("1", a!, "completed"), child("2", b!, "running")])!;
+  expect([waits.toolCalls, waits.message.content]).toEqual([[], "The stage is not finished. Some steps are still being worked on."]);
+  expect(ask([child("1", a!, "completed"), child("2", b!, "completed")])!.toolCalls.map((c) => (c.arguments as { expertId: string }).expertId)).toEqual(["ec"]);
+  const no = (n: number) => ({ role: "tool", toolCallId: `${a}#${n}`, content: "Error: this Expert is switched off" });
+  expect(ask([child("2", b!, "completed")], [no(0)])!.toolCalls).toHaveLength(1);
+  const gone = ask([child("2", b!, "completed")], [no(0), no(2)])!;
+  expect([gone.toolCalls, gone.message.content]).toEqual([[], expect.stringContaining("not finished")]);
+  expect(gone.message.content).toContain("switched off");
+  // A Team somebody set up by hand keeps the lead they chose for it.
+  expect(ask([], [], { ...root, expertId: "product-manager" })).toBeNull();
+  expect(ask([], [], { ...root, teamId: "my-team" })).toBeNull();
 });

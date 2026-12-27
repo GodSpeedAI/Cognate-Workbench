@@ -81,6 +81,8 @@ export class ScheduleEvaluator {
   #task: Promise<void> | undefined;
   error: string | null = null;
   get status(){return {running:!!this.#task && !this.controller.signal.aborted,error:this.error,mode:"single-process" as const};}
+  /** What else is looked after by this one loop: standing responsibilities. */
+  also?: (tenant: string) => Promise<void>;
   constructor(readonly schedules: SchedulesService, readonly experts: ExpertsService, readonly options: ScheduleEvaluatorOptions = {}) {}
 
   async reconcile(tenant = this.experts.systemCaller.tenant): Promise<void> {
@@ -141,6 +143,7 @@ export class ScheduleEvaluator {
         ({ state } = await this.schedules.read(caller));
       }
     });
+    await this.also?.(tenant);
   }
 
   private async dispatch(caller: Caller, scheduleId: string, occurrenceId: string): Promise<void> {

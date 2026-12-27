@@ -58,6 +58,8 @@ import { SCHEDULES_THREAD } from "./schedules/types.ts";
 import { createAgentExpert } from "./agents/agentExpert.ts";
 import { expertsComponent, ExpertsService } from "./experts/service.ts";
 import { institutionsComponent, InstitutionsService } from "./institutions/service.ts";
+import { headIn, StandingWork } from "./institutions/mandates.ts";
+import { Cells, serveCells } from "./institutions/cells.ts";
 import { INSTITUTIONS_THREAD_PREFIX } from "./institutions/store.ts";
 import { ExpertCompletionBridge } from "./experts/bridge.ts";
 import { reconcileBilling, runInvocationInspector } from "./experts/billing.ts";
@@ -121,6 +123,7 @@ import { resolveGeneralSettings } from "./settings.ts";
 import { modelInfo } from "./agents/modelWindow.ts";
 import { secretPutComponent } from "./capabilities/secretPut.ts";
 import { identityAdminComponent } from "./capabilities/identityAdmin.ts";
+import { conduct } from "./institutions/conductor.ts";
 import { connectHorizonComponent } from "./capabilities/connectHorizon.ts";
 import { aggregateContainedRegistry, CONTAINMENT_THREAD, reconcileContainmentAtBoot } from "./capabilities/aggregateContainment.ts";
 import { readCapture } from "./browser/capture.ts";
@@ -420,6 +423,8 @@ export interface ServerOptions {
   readonly expertProviderFactory?: ExpertModelGenerateOptions["providerFactory"];
   /** Controlled fixture seam; normal application startup always evaluates durable schedules. */
   readonly enableScheduleEvaluation?: boolean;
+  /** Loopback port on which other cells may ask this one for work. Not given: they cannot. */
+  readonly cellPort?: number;
   /** Trusted host configuration only; browser and agent inputs cannot supply binary provenance. */
   readonly containmentConfig?: ContainmentConfig;
   /** Test seam: where to look for the sandbox program and how to check it. Never request-supplied. */
@@ -476,6 +481,8 @@ export interface ServerOptions {
 }
 
 export interface AppServer {
+  /** Where other cells reach this one, when that is switched on. */
+  readonly cellPort?: number;
   readonly url: string;
   readonly runtime: Runtime;
   readonly executionPosture: ExecutionPosture;
@@ -1534,6 +1541,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   });
   let schedules: SchedulesService;
   let institutions: InstitutionsService | undefined;
+  const theInstitutions = (): InstitutionsService => { if (!institutions) { institutions = new InstitutionsService(experts); institutions.standing = new StandingWork(institutions, Date.now, headIn(containedLocalWorld())); institutions.cells = new Cells(institutions, secrets, LOCAL_OPERATOR.tenant); } return institutions; };
   let scheduleEvaluator: ScheduleEvaluator;
   // #222: current settlement-writer mode/epoch per workspace, seeded from the workspaces
   // projection at boot and tracked on every committed boundary event (plus the cutover
@@ -1808,7 +1816,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       runtimeExecutionComponent({ configuredCapacity: runCapacity, semanticRef: runtimeExecutionRef }),
       schedulesComponent({getSchedules:()=>schedules,getEvaluator:()=>scheduleEvaluator,semanticRefs:scheduleRefs}),
       expertsComponent({getExperts:()=>experts,semanticRefs:expertRefs}),
-      institutionsComponent({getInstitutions:()=>(institutions ??= new InstitutionsService(experts)),semanticRefs:institutionRefs}),
+      institutionsComponent({getInstitutions:()=>theInstitutions(),semanticRefs:institutionRefs}),
       governedRlmComponent({
         // Governance off and posture uncontained-local (Cognate defaults). The spawn port exists only when the host sets
         // ServerOptions.rlmContainedPort; the child run that uses it sits behind rlmGuard, which this component feeds.
@@ -1824,7 +1832,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
           .find(row=>row.assignmentId===input.assignmentId);
         if(!admitted?.route || fingerprint(admitted.route)!==fingerprint(route))throw new Error("The model route is not the one frozen when this step was admitted");
         return undefined;
-      },semanticRef:expertRefs["expert.model.generate"],providerFactory:options.expertProviderFactory}),
+      },known:async(ctx,assignmentId,request)=>conduct(await experts.state(ctx.tenant ?? "local"),assignmentId,request.messages),semanticRef:expertRefs["expert.model.generate"],providerFactory:options.expertProviderFactory}),
       expertEffectComponent({getRuntime:()=>runtime,getExperts:()=>experts,semanticRef:expertRefs["expert.tool.invoke"],resolveSemanticRef:expertRefs["expert.effect.resolve"]}),
       ambiguousStepComponent({ getService, semanticRef: ambiguousRefs["run.invocation.reconcile"] }),
       governanceComponent({ authority: externalAuthority, pollApprovals: () => pollApprovals?.() ?? Promise.resolve(0), semanticRefs: governanceRefs }),
@@ -2234,6 +2242,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   schedules=new SchedulesService(experts);
   if (unfinishedWithdrawal) await withdrawn(undefined, LOCAL_OPERATOR);
   scheduleEvaluator=new ScheduleEvaluator(schedules,experts);
+  scheduleEvaluator.also=(tenant)=>theInstitutions().standing.evaluate(tenant);
   await scheduleEvaluator.reconcile(LOCAL_OPERATOR.tenant);
   const expertBridge = new ExpertCompletionBridge(experts,LOCAL_OPERATOR.tenant);
   await expertBridge.start();
@@ -2647,7 +2656,11 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     console.warn(`[cognate-workbench] outer safe mode: journal replay failed (${error instanceof Error ? error.message : String(error)}); boot continues, queued intents retry on the next boot`);
   }
 
+  // Last, so that a port that is taken leaves nothing of it behind.
+  let cellDoor: ReturnType<typeof serveCells> | undefined;
+  try { if (options.cellPort !== undefined) cellDoor = serveCells(theInstitutions().cells!, options.cellPort); } catch (error) { await server.stop(true); throw error; }
   return {
+    ...(cellDoor ? { cellPort: cellDoor.port } : {}),
     url: `http://127.0.0.1:${server.port}`,
     runtime: {...runtime,service:governedService},
     executionPosture,
@@ -2667,6 +2680,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       await browserService.dispose();
       await harnessHost.shutdown();
       await rlmSpawnPort?.dispose();
+      await cellDoor?.stop();
       await scheduleEvaluator.stop();
       await expertBridge.stop();
       live.stop();

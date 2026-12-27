@@ -137,7 +137,9 @@ export async function start(): Promise<Running> {
     } else {
       console.log(`[cognate-workbench] database: SQLite (${sqlitePathFor(home)})`);
     }
-    app = await startServer({ port, home });
+    const cellPort = process.env.COGNATE_CELL_PORT ? Number(process.env.COGNATE_CELL_PORT) : undefined;
+    if (cellPort !== undefined && (!Number.isInteger(cellPort) || cellPort < 1 || cellPort > 65_535)) throw new Error("COGNATE_CELL_PORT is a port number");
+    app = await startServer({ port, home, ...(cellPort === undefined ? {} : { cellPort }) });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     // An occupied port is not a store failure: another service (or a live Workbench) owns it, and

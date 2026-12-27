@@ -83,10 +83,13 @@ export function readBinding(raw: unknown, manifest: Manifest): Binding {
   const known = manifest.roles.find((r) => r.name === role);
   if (!known) throw new Error(`The manifest has no role called ${role}`);
   const substrate = String(b.substrate) as Substrate;
-  if (!SUBSTRATES.includes(substrate)) throw new Error("A role is held by a person, an expert, a program, or nobody yet");
+  if (!SUBSTRATES.includes(substrate)) throw new Error("A role is held by a person, an expert, a program, another team, or nobody yet");
   const participant = substrate === "unassigned" ? "" : words(b.participant, `Who holds ${role}`, 100);
   const instructions = optional(b.instructions, "instructions", MAX_INSTRUCTIONS), reason = optional(b.reason, "reason", 1_000);
-  if (substrate !== "unassigned" && known.may_be?.length && !known.may_be.includes(substrate)) throw new Error(`${role} may not be held by ${substrate === "expert" ? "an expert" : `a ${substrate}`}`);
+  // Another team is some mix of people, Experts and programs, and which of them does the work cannot be seen from here. So it may
+  // hold a role only where every one of them may.
+  const allowed = !known.may_be?.length || substrate === "unassigned" || (substrate === "institution" ? ["person", "expert", "program"].every((k) => known.may_be!.includes(k)) : known.may_be.includes(substrate));
+  if (!allowed) throw new Error(`${role} may not be held by ${substrate === "expert" ? "an expert" : substrate === "institution" ? "another team" : `a ${substrate}`}`);
   if (substrate === "program") {
     const p = program(participant);
     if (!p) throw new Error(`There is no program called ${participant}`);
@@ -112,7 +115,7 @@ export function assertSeparated(bindings: readonly Binding[], manifest: Manifest
   const of = (role: string) => bindings.find((b) => b.role === role);
   for (const i of manifest.interactions) {
     const b = of(i.performed_by)!;
-    if (i.requires_person && (b.substrate === "expert" || b.substrate === "program")) throw new Error(`Step ${i.id} needs a person, so ${i.performed_by} cannot be held by ${b.substrate === "expert" ? "an expert" : "a program"}`);
+    if (i.requires_person && b.substrate !== "person" && b.substrate !== "unassigned") throw new Error(`Step ${i.id} needs a person, so ${i.performed_by} cannot be held by ${b.substrate === "expert" ? "an expert" : b.substrate === "program" ? "a program" : "another team"}`);
     if (!i.reviews) continue;
     const made = manifest.interactions.find((x) => x.id === i.reviews)!, maker = identity(of(made.performed_by));
     if (maker !== undefined && maker === identity(b)) throw new Error(`${b.participant} cannot both do ${made.id} and review it`);

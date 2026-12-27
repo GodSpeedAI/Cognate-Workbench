@@ -1,6 +1,7 @@
 // The institution capabilities. Work is done by the existing Experts and Teams through `team.converse`; this keeps only
 // which revision a case started with, where it stands, and the records of the steps a person or a program did.
-// Nothing here runs on a timer: a case moves when a person calls it or records a decision. A stage starts when what it
+// Nothing here runs on a timer: a case moves when a person calls it or records a decision, or, when a mandate, another
+// team or another cell opened it, when `StandingWork` looks after it. A stage starts when what it
 // declares it waits for is over, so several may be working or waiting at once.
 import { randomUUID } from "node:crypto";
 import type { Component, HandlerContext, SemanticRef } from "@godspeedai/cognate-kernel-api";
@@ -15,37 +16,52 @@ import { compare, parseCondition } from "./conditions.ts";
 import { identity, MAX_FACT_CHARS, readBindings, readFacts, readManifest, sha256, words } from "./manifest.ts";
 import { brief, compilePlan, placeOf, waitsOn, type Plan } from "./plan.ts";
 import { program } from "./programs.ts";
+import type { Cells } from "./cells.ts";
+import type { StandingWork } from "./mandates.ts";
 import { caseThread, institutionThread, readRecord, registryThread, writeRecord } from "./store.ts";
-import type { Binding, CaseStep, Institution, InstitutionCase, Interaction, Manifest, PlanItem, Revision } from "./types.ts";
+import type { Binding, CaseStep, Institution, Facts, InstitutionCase, Interaction, Manifest, Origin, PlanItem, Revision } from "./types.ts";
 
 type Input = Record<string, unknown>;
-const MAX_INSTITUTIONS = 200, MAX_CASES = 200, MAX_REVISIONS = 50, MAX_OUTPUT = 4_000;
+const MAX_INSTITUTIONS = 5_000, MAX_CASES = 200, MAX_REVISIONS = 50, MAX_OUTPUT = 4_000;
 const short = (value: unknown): string => sha256(value).slice(7, 19);
 const now = (): string => new Date().toISOString();
 export const digestOf = (manifestDigest: string, bindings: readonly Binding[]): string => sha256({ manifestDigest, bindings });
 const revisionOf = (i: Institution, n: number): Revision => i.revisions.find((r) => r.revision === n)!;
 const stepsOf = (item: PlanItem, c: InstitutionCase): CaseStep[] => item.interactions.map((id) => c.steps[id]!);
+/** What a person was shown when they were asked. Anything they could have judged by changes it. */
+export const decisionDigest = (c: InstitutionCase, step: string): string => sha256({ caseId: c.caseId, step, revision: c.revision, facts: c.facts, text: c.text, steps: Object.entries(c.steps).map(([id, s]) => [id, s.status, s.verdict ?? null, s.output ?? "", s.note ?? ""]) });
+export const tokensOf = (c: InstitutionCase): number => Object.values(c.steps).reduce((sum, s) => sum + (s.tokens ?? 0), c.earlierTokens ?? 0);
+export const MAX_CHAIN = 8;
 const settled = (s: CaseStep): boolean => s.status === "done" || s.status === "skipped";
+
+/** What another team says about the case it was given. */
+export interface Returned { readonly status: InstitutionCase["status"] | "closed"; readonly reason: string; readonly output: string; readonly tokens: number; readonly workers: readonly string[]; readonly childId: string; readonly receipt?: unknown }
 
 export class InstitutionsService {
   readonly #queue = createRuntimeMutex();
+  /** Mandates, what is open, and the answers a person owes. Set once by whoever makes both. */
+  standing!: StandingWork;
+  /** The other cells. While one cannot be reached its step waits; nothing is done here instead. */
+  cells?: Cells;
   constructor(readonly experts: ExpertsService) {}
+  exclusive<T>(fn: () => Promise<T>): Promise<T> { return this.#queue.run(fn); }
 
-  private get store() { return this.experts.service; }
-  private read<T>(tenant: string, thread: string) { return readRecord<T>(this.store, this.experts.caller(tenant), thread); }
-  private write(tenant: string, thread: string, record: unknown, version: number) { return writeRecord(this.store, this.experts.caller(tenant), thread, record, version); }
+  get store() { return this.experts.service; }
+  // Any of these may fail in the middle of a change that touches several records. From then on the index is in doubt.
+  read<T>(tenant: string, thread: string) { return this.sure(tenant, () => readRecord<T>(this.store, this.experts.caller(tenant), thread)); }
+  write(tenant: string, thread: string, record: unknown, version: number) { return this.sure(tenant, () => writeRecord(this.store, this.experts.caller(tenant), thread, record, version)); }
+  private async sure<T>(tenant: string, fn: () => Promise<T>): Promise<T> { try { return await fn(); } catch (error) { this.standing.doubt(tenant); throw error; } }
 
-  private async institution(tenant: string, raw: unknown): Promise<{ record: Institution; version: number }> {
+  async institution(tenant: string, raw: unknown): Promise<{ record: Institution; version: number }> {
     const id = text(raw, "institutionId", 100);
     const got = await this.read<Institution>(tenant, institutionThread(id));
     if (!got.record) throw new Error("Institution not found");
     return { record: got.record, version: got.version };
   }
-  private async caseOf(tenant: string, institution: Institution, raw: unknown): Promise<{ record: InstitutionCase; version: number }> {
+  async caseOf(tenant: string, institution: Institution, raw: unknown): Promise<{ record: InstitutionCase; version: number }> {
     const id = text(raw, "caseId", 100);
-    if (!institution.caseIds.includes(id)) throw new Error("Case not found");
     const got = await this.read<InstitutionCase>(tenant, caseThread(id));
-    if (!got.record) throw new Error("Case not found");
+    if (!got.record || got.record.institutionId !== institution.institutionId) throw new Error("Case not found");
     return { record: got.record, version: got.version };
   }
 
@@ -64,6 +80,17 @@ export class InstitutionsService {
       case "institution.open_case": return this.#queue.run(() => this.openCase(input, ctx));
       case "institution.decide": return this.#queue.run(() => this.decide(input, ctx));
       case "institution.advance": return this.#queue.run(() => this.advanceCall(input, ctx));
+      case "institution.attention": return this.standing.attention(ctx.tenant);
+      case "institution.answer": return this.#queue.run(() => this.standing.answer(input, ctx));
+      case "mandate.list": return this.standing.list(ctx.tenant);
+      case "mandate.propose": return this.#queue.run(() => this.standing.propose(input, ctx));
+      case "mandate.activate": return this.#queue.run(() => this.standing.activate(input, ctx));
+      case "mandate.manage": return this.#queue.run(() => this.standing.manage(input, ctx));
+      case "mandate.observe": return this.#queue.run(() => this.standing.observe(input, ctx));
+      case "resource.set": return this.#queue.run(() => this.standing.setResource(input, ctx));
+      case "cell.list": case "cell.invite": case "cell.join": case "cell.withdraw":
+        if (!this.cells) throw new Error("Working with other cells is not set up here");
+        return this.cells.command(capability, input, ctx);
       default: throw new Error(`Unsupported institution capability ${capability}`);
     }
   }
@@ -119,6 +146,8 @@ export class InstitutionsService {
       if (!record.expertIds.includes(id)) record.expertIds.push(id);
       return id;
     };
+    // Without a stage of Experts there is nothing to coordinate, and no reason to add to everybody's list of Experts.
+    if (!revision.bindings.some((b) => b.substrate === "expert")) return;
     const lead = await expert(`inst-${tag}-lead`, `${record.title} coordinator`.slice(0, 100), "Gives out the work of a stage in the order it is arranged",
       "You coordinate one stage of work. Give each step to its Expert with team_delegate, in the order the Team is arranged. Do none of the work yourself. When every step has returned, say in a few lines what came back and what is still unresolved.", ["team_delegate"]);
     const places = new Map<string, string>();
@@ -173,6 +202,7 @@ export class InstitutionsService {
     const { record, version } = await this.institution(ctx.tenant, input.institutionId);
     const state = await this.experts.state(ctx.tenant);
     if (Object.values(state.assignments).some((a) => a.teamId && record.teamIds.includes(a.teamId) && isUnfinished(a))) throw new Error("Work is still going on. Wait for it, or stop it in Teams, before retiring");
+    await this.standing.retired(ctx.tenant, record.institutionId);
     for (const teamId of record.teamIds) if (state.teams[teamId]?.lifecycle === "active") await this.experts.command("team.activate", { teamId, active: false, requestId: `institution:retire:${teamId}` }, ctx);
     record.status = "retired";
     await this.write(ctx.tenant, institutionThread(record.institutionId), record, version);
@@ -182,7 +212,6 @@ export class InstitutionsService {
   private async openCase(input: Input, ctx: HandlerContext) {
     const { record, version } = await this.institution(ctx.tenant, input.institutionId);
     if (record.status !== "active") throw new Error("Activate the institution before opening a case");
-    if (record.caseIds.length >= MAX_CASES) throw new Error(`An institution keeps at most ${MAX_CASES} cases`);
     const facts = readFacts(input.facts), said = words(input.text, "text", MAX_OUTPUT);
     const doneWhen = input.doneWhen === undefined || input.doneWhen === "" ? [] : Array.isArray(input.doneWhen) ? input.doneWhen : [input.doneWhen];
     if (doneWhen.length > 12) throw new Error("Give at most 12 things that show the work is done");
@@ -190,26 +219,55 @@ export class InstitutionsService {
     const current = rows.find((r) => r.key === "current" || r.key === `${ctx.tenant}/current`)?.value;
     if (input.workspaceId === undefined && !current) throw new Error("Choose a folder in Workbench first. Cases are worked in it");
     const workspaceId = text(input.workspaceId ?? current, "workspaceId", 200);
-    const caseId = `case-${randomUUID()}`;
-    const c: InstitutionCase = {
-      schema: 1, caseId, institutionId: record.institutionId, revision: record.revision, facts, text: said, doneWhen: doneWhen.map((d) => words(d, "doneWhen", 500)), workspaceId,
-      openedAt: now(), openedBy: ctx.actor.id, status: "running", reason: "",
-      steps: Object.fromEntries(record.manifest.interactions.map((i) => [i.id, { status: "pending" } as CaseStep])), runs: {},
-    };
-    const saved = await this.write(ctx.tenant, caseThread(caseId), c, 0);
-    record.caseIds.push(caseId);
-    await this.write(ctx.tenant, institutionThread(record.institutionId), record, version);
-    await this.advance(record, c, saved, ctx);
-    return { institutionId: record.institutionId, caseId, status: c.status, reason: c.reason };
+    const c = await this.open(record, version, { facts, text: said, doneWhen: doneWhen.map((d) => words(d, "doneWhen", 500)), workspaceId }, ctx);
+    return { institutionId: record.institutionId, caseId: c.caseId, status: c.status, reason: c.reason };
   }
 
-  private async advanceCall(input: Input, ctx: HandlerContext) {
+  /** Opens a case, or finds the one already opened under this name, so asking twice opens one. */
+  async open(record: Institution, version: number, ask: { readonly facts: Facts; readonly text: string; readonly doneWhen: readonly string[]; readonly workspaceId: string; readonly caseId?: string; readonly origin?: Origin }, ctx: HandlerContext): Promise<InstitutionCase> {
+    const caseId = ask.caseId ?? `case-${randomUUID()}`;
+    const there = ask.caseId ? await this.read<InstitutionCase>(ctx.tenant, caseThread(caseId)) : undefined;
+    if (there?.record && record.caseIds.includes(caseId)) return there.record;
+    const c: InstitutionCase = there?.record ?? {
+      schema: 1, caseId, institutionId: record.institutionId, revision: record.revision, facts: ask.facts, text: ask.text, doneWhen: [...ask.doneWhen], workspaceId: ask.workspaceId,
+      openedAt: now(), openedBy: ctx.actor.id, status: "running", reason: "", ...(ask.origin ? { origin: ask.origin } : {}),
+      steps: Object.fromEntries(record.manifest.interactions.map((i) => [i.id, { status: "pending" } as CaseStep])), runs: {},
+    };
+    await this.room(ctx.tenant, record);
+    await this.standing.opening(ctx.tenant, c);
+    const saved = there?.record ? there.version : await this.write(ctx.tenant, caseThread(caseId), c, 0);
+    await this.enrol(ctx.tenant, record, version, caseId);
+    await this.advance(record, c, saved, ctx);
+    return c;
+  }
+
+  /** Makes a place on the list, or says there is none. The oldest finished case leaves it; its own record stays and can still be read by its name. */
+  private async room(tenant: string, record: Institution): Promise<void> {
+    if (record.caseIds.length < MAX_CASES) return;
+    const open = await this.standing.openCases(tenant);
+    for (const [at, id] of record.caseIds.entries()) {
+      if (open.has(id)) continue;
+      const c = (await this.read<InstitutionCase>(tenant, caseThread(id))).record;
+      if (!c || c.closed || c.status === "done") { record.caseIds.splice(at, 1); return; }
+    }
+    throw new Error(`${MAX_CASES} cases are open here. Finish some before opening another`);
+  }
+  /** Puts a case on its institution's list. One that exists already is never kept off it. */
+  async enrol(tenant: string, record: Institution, version: number, caseId: string): Promise<void> {
+    if (record.caseIds.includes(caseId)) return;
+    record.caseIds.push(caseId);
+    await this.write(tenant, institutionThread(record.institutionId), record, version);
+  }
+
+  async advanceCall(input: Input, ctx: HandlerContext) {
     const { record } = await this.institution(ctx.tenant, input.institutionId);
     const { record: c, version } = await this.caseOf(ctx.tenant, record, input.caseId);
     if (record.status !== "active") throw new Error(`This institution is ${record.status}`);
+    if (c.closed) throw new Error("This case was closed. Open a new one");
     // A person may supply a fact that was missing. What is already on record is not rewritten.
     for (const [key, value] of Object.entries(readFacts(input.facts))) if (!Object.hasOwn(c.facts, key)) c.facts[key] = value;
     if (c.status === "stopped") {
+      if (c.origin?.kind === "mandate") await this.standing.again(ctx.tenant, c);
       // Trying again: what failed goes back to the start, with a new run for a stage.
       const { assignments } = await this.experts.state(ctx.tenant);
       for (const [n, item] of revisionOf(record, c.revision).items.entries()) {
@@ -217,6 +275,7 @@ export class InstitutionsService {
         // A Team still at work is waited for, never given the stage a second time.
         const root = assignments[c.runs[n]?.assignmentId ?? ""];
         if (root && isUnfinished(root)) continue;
+        c.earlierTokens = (c.earlierTokens ?? 0) + stepsOf(item, c).reduce((sum, s) => sum + (s.tokens ?? 0), 0);
         for (const id of item.interactions) c.steps[id] = { status: "pending", ...(c.steps[id]!.forced ? { forced: true } : {}) };
         if (c.runs[n]) c.runs[n] = { try: c.runs[n]!.try + 1 };
       }
@@ -226,7 +285,7 @@ export class InstitutionsService {
     return { institutionId: record.institutionId, caseId: c.caseId, status: c.status, reason: c.reason };
   }
 
-  private async decide(input: Input, ctx: HandlerContext) {
+  async decide(input: Input, ctx: HandlerContext) {
     const { record } = await this.institution(ctx.tenant, input.institutionId);
     const { record: c, version } = await this.caseOf(ctx.tenant, record, input.caseId);
     if (record.status !== "active") throw new Error(`This institution is ${record.status}`);
@@ -235,6 +294,7 @@ export class InstitutionsService {
     const interaction = record.manifest.interactions.find((i) => i.id === id);
     const step = interaction && c.steps[id];
     if (!step || step.status !== "waiting") throw new Error("That step is not waiting for you");
+    if (input.expectedDigest !== decisionDigest(c, id)) throw new Error("This step has changed since it was shown to you. Look again; nothing was decided");
     const revision = revisionOf(record, c.revision), item = revision.items.find((x) => x.interactions.includes(id))!;
     const held = !step.forced && item.when !== null && compare(parseCondition(item.when)!, c.facts) === "unknown";
     if (held) {
@@ -254,9 +314,14 @@ export class InstitutionsService {
   }
 
   /** Takes the case as far as it can go now, and saves it. A stage that was given out is waited for, not repeated. */
-  private async advance(record: Institution, c: InstitutionCase, version: number, ctx: HandlerContext): Promise<void> {
-    let at = version;
-    const save = async () => { at = await this.write(ctx.tenant, caseThread(c.caseId), c, at); };
+  async advance(record: Institution, c: InstitutionCase, version: number, ctx: HandlerContext, kept?: string): Promise<void> {
+    await this.move(record, c, version, ctx, kept);
+    await this.standing.moved(record, c, ctx);
+  }
+  private async move(record: Institution, c: InstitutionCase, version: number, ctx: HandlerContext, kept?: string): Promise<void> {
+    let at = version, last = kept;
+    // Looking again at work that has not moved writes nothing.
+    const save = async () => { const next = canonicalJson(c); if (next === last) return; at = await this.write(ctx.tenant, caseThread(c.caseId), c, at); last = next; };
     if (c.status === "done" || c.status === "stopped") return save();
     const revision = revisionOf(record, c.revision);
     const stop = (reason: string) => { c.status = "stopped"; c.reason = reason; };
@@ -301,10 +366,17 @@ export class InstitutionsService {
         if (!verdict.holds) { stop(`${first.id} did not pass: ${verdict.output}`); return save(); }
         continue;
       }
+      if (item.kind === "institution") {
+        const said = await this.elsewhere(record, revision, c, item, n, save, ctx);
+        if (said.waiting !== undefined) { c.steps[first.id] = { ...c.steps[first.id]!, status: "working", startedAt: c.steps[first.id]!.startedAt ?? now(), note: said.waiting }; working = true; continue; }
+        if (said.failed !== undefined) { c.steps[first.id] = { ...c.steps[first.id]!, status: "failed", note: said.failed, endedAt: now() }; stop(said.failed); return save(); }
+        continue;
+      }
       // A stage of Experts. The intent is saved first, words and all, and the hand-over is named after it, so a restart
       // repeats nothing even when a person has done another step since.
       const team = (await this.experts.state(ctx.tenant)).teams[item.teamId!];
       if (team?.lifecycle !== "active" || canonicalJson(team.arrangement) !== canonicalJson(item.arrangement)) { stop("The Team of this stage was changed or switched off in Teams. Put it back, or change who holds a role and open a new case"); return save(); }
+      if (await this.standing.usedUp(ctx.tenant, c)) { stop(USED_UP); return save(); }
       const attempt = run?.try ?? 1;
       const message = run?.message ?? messageFor(record, revision, c, item);
       c.runs[n] = { try: attempt, message };
@@ -334,6 +406,52 @@ export class InstitutionsService {
       else { c.status = "done"; c.reason = ""; }
     }
     return save();
+  }
+
+  /**
+   * A step held by another team. The hand-over is named after this case, stage and try, so a restart or a lost answer asks for
+   * the same case again. What comes back is that team's own settlement; nothing is decided here in its place.
+   */
+  private async elsewhere(record: Institution, revision: Revision, c: InstitutionCase, item: PlanItem, n: number, save: () => Promise<void>, ctx: HandlerContext): Promise<{ readonly waiting?: string; readonly failed?: string }> {
+    const step = record.manifest.interactions.find((i) => i.id === item.interactions[0])!, participant = revision.bindings.find((b) => b.role === step.performed_by)!.participant;
+    const attempt = c.runs[n]?.try ?? 1, chain = [...(c.origin?.chain ?? []), record.institutionId], requestId = `${c.caseId}:${n}:${attempt}`;
+    if (chain.includes(participant) || chain.length >= MAX_CHAIN) return { failed: `${step.id} was not handed over: the teams would be handing the same work round in a circle` };
+    // What it is for comes first: that line is what the people there will know the case by.
+    const text = c.runs[n]?.message ?? `${(c.text.split("\n")[0] ?? "").slice(0, 120)} (asked by ${record.title})\n${brief(step)}\nThe case it is for: ${JSON.stringify(c.text)}`.slice(0, MAX_OUTPUT);
+    if (!c.runs[n]?.elsewhere) { c.runs[n] = { ...c.runs[n], try: attempt, message: text, elsewhere: true }; await save(); }
+    if (!c.runs[n]!.childId && await this.standing.usedUp(ctx.tenant, c)) return { failed: USED_UP };
+    let got: Returned;
+    if (participant.startsWith("cell:")) {
+      if (!this.cells) return { failed: `${step.id} is held by another cell, and this Workbench is not connected to any` };
+      const said = await this.cells.ask(participant, { requestId, text, facts: c.facts, doneWhen: c.doneWhen, chain });
+      if ("waiting" in said) return said;
+      if ("refused" in said) this.cells.forget(requestId);
+      if ("refused" in said) return { failed: `${step.id} was refused: ${said.refused}` };
+      got = said;
+    } else {
+      const there = await this.institution(ctx.tenant, participant).catch(() => undefined);
+      if (there?.record.status !== "active") return { failed: `${step.id} is held by a team that is not at work` };
+      got = await this.returned(ctx.tenant, await this.open(there.record, there.version, { facts: c.facts, text, doneWhen: c.doneWhen, workspaceId: c.workspaceId, caseId: `case-${short(requestId)}${short({ requestId })}`, origin: { kind: "institution", id: c.caseId, step: step.id, chain } }, ctx));
+    }
+    if (c.runs[n]!.childId !== got.childId) c.runs[n] = { ...c.runs[n]!, childId: got.childId };
+    if (got.status === "closed") this.cells?.forget(requestId);
+    if (got.status === "closed") return { failed: `${step.id} was given up by the team that holds it${got.reason ? `: ${got.reason}` : ""}` };
+    if (got.status !== "done") return { waiting: got.status === "running" ? `${participant.startsWith("cell:") ? "The other cell" : "The other team"} is working on it` : `The other team is waiting: ${got.reason}`.slice(0, 600) };
+    const review = step.kind === "review" || step.reviews !== null;
+    c.steps[step.id] = { ...c.steps[step.id]!, status: "done", note: "Settled by the team that holds it", output: got.output, verdict: review ? "holds" : null, by: participant, workers: got.workers, ...(got.receipt ? { receipt: got.receipt } : {}), tokens: got.tokens, endedAt: now(), startedAt: c.steps[step.id]!.startedAt ?? now() };
+    this.cells?.forget(requestId);
+    return {};
+  }
+
+  /** What a case says to whoever asked for it. */
+  async returned(tenant: string, c: InstitutionCase): Promise<Returned> {
+    const { record } = await this.institution(tenant, c.institutionId), bindings = revisionOf(record, c.revision).bindings;
+    const made = record.manifest.interactions.filter((i) => c.steps[i.id]!.status === "done"), told = made.filter((i) => c.steps[i.id]!.output);
+    return {
+      childId: c.caseId, status: c.closed ? "closed" : c.status, reason: c.reason, tokens: tokensOf(c),
+      output: told.map((i) => `${i.id}: ${c.steps[i.id]!.output}`).join("\n").slice(0, MAX_OUTPUT),
+      workers: [...new Set(made.flatMap((i) => [identity(bindings.find((b) => b.role === i.performed_by)) ?? "", ...(c.steps[i.id]!.workers ?? [])]))].filter(Boolean),
+    };
   }
 
   /** Reads what the Team made. Null: still going. A sentence: it failed. Empty: the stage is finished. */
@@ -387,6 +505,8 @@ export class InstitutionsService {
     const cases = await Promise.all(record.caseIds.map(async (id) => {
       const c = (await this.read<InstitutionCase>(tenant, caseThread(id))).record!;
       const used = revisionOf(record, c.revision);
+      // An answer is checked against the case as it is kept, so that is what the digest is of.
+      const digests = Object.fromEntries(record.manifest.interactions.flatMap((i) => (c.steps[i.id]!.status === "waiting" ? [[i.id, decisionDigest(c, i.id)]] : [])));
       // What a Team has done since the case was last moved is shown, and saved only when a person moves the case.
       let ready = false;
       for (const [n, item] of used.items.entries()) {
@@ -400,10 +520,12 @@ export class InstitutionsService {
           status: s.status, startedAt: s.startedAt ?? null, endedAt: s.endedAt ?? null, assignmentId: s.assignmentId ?? null,
           output: s.output ?? "", verdict: s.verdict ?? null, tokens: s.tokens ?? null, note: s.note ?? "",
           // Why a waiting step is waiting decides what a person may answer.
+          receipt: s.receipt ?? null,
+          digest: s.status === "waiting" ? digests[i.id] ?? null : null,
           answers: s.status !== "waiting" ? [] : !s.forced && i.when !== null && compare(parseCondition(i.when)!, c.facts) === "unknown" ? ["do", "skip"] : i.kind === "review" || i.reviews ? ["holds", "fails"] : ["done", "refused"],
         };
       });
-      return { caseId: c.caseId, revision: c.revision, status: c.status, reason: c.reason, facts: c.facts, text: c.text, doneWhen: c.doneWhen, openedAt: c.openedAt, ready, steps };
+      return { origin: c.origin ?? null, closed: c.closed === true, caseId: c.caseId, revision: c.revision, status: c.status, reason: c.reason, facts: c.facts, text: c.text, doneWhen: c.doneWhen, openedAt: c.openedAt, ready, steps };
     }));
     return {
       institution: {
@@ -415,6 +537,8 @@ export class InstitutionsService {
     };
   }
 }
+
+const USED_UP = "The tokens allowed for this responsibility are used up";
 
 /** The parts of an arrangement that say whether the work before them holds. */
 const checkersIn = (part: Part): string[] => (!isGroup(part) ? [] : [...(part.pattern === "verify" ? [part.parts.at(-1)!.id] : []), ...part.parts.flatMap(checkersIn)]);
@@ -468,9 +592,10 @@ export function selfSettled(manifest: Manifest, bindings: readonly Binding[], c:
   if (missing) return `Step ${missing.id} has no record`;
   // Every settlement and check is held to this, so whichever comes last is too.
   for (const check of made.filter((i) => i.kind === "settlement" || i.reviews)) {
-    const by = who(check);
-    const doers = made.filter((i) => (check.kind === "settlement" ? i.kind === "work" : i.id === check.reviews)).map(who);
-    if (by !== undefined && doers.includes(by)) return `${check.id} was made by someone who did the work, so the case cannot be settled`;
+    // A check another team made was made by everyone who worked on it there.
+    const by = [who(check), ...(c.steps[check.id]!.workers ?? [])];
+    const doers = made.filter((i) => (check.kind === "settlement" ? i.kind === "work" : i.id === check.reviews)).flatMap((i) => [who(i), ...(c.steps[i.id]!.workers ?? [])]);
+    if (by.some((b) => b !== undefined && doers.includes(b))) return `${check.id} was made by someone who did the work, so the case cannot be settled`;
   }
   return undefined;
 }

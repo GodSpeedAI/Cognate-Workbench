@@ -78,9 +78,19 @@ semantic anchors are the IDM in `.sea/interaction/interaction-model.sea`, loaded
 `src/institutions` turns a reviewed DomainForge `institution.json` and role bindings into these same Experts and Teams:
 one Expert per expert-bound participant (no tools), one coordinator, and one Team per stage whose arrangement is the graph
 drawn exactly, or the plan refuses. It keeps only the revision a case started with, where the case stands, and what a
-person or a program did (`institutions:*` shared-state threads). Stage work is given out with `team.converse`. A case moves
-only when a person calls `institution.advance`, opens it, or records a decision. `institution.*` is for a person only.
+person or a program did (`institutions:*` shared-state threads). Stage work is given out with `team.converse`. A case a
+person opened moves when that person moves it. One opened by a mandate, another team or another cell is moved by the schedule
+loop. `institution.*`, `mandate.*`, `cell.*` and `resource.set` are for a person only.
 A stage starts when what its steps declare they wait for is over, so several may be working or waiting at once.
+The coordinator of a stage is code (`conductor.ts`): the next step follows from the arrangement, so no model is asked for it.
+
+- `mandates.ts`: a standing responsibility. One approval by digest lets a team open cases itself, inside limits on cases, tokens,
+  shared resources and time. `institution.attention` is the one list of what a person owes an answer.
+- A role may be held by another institution. The step is then a case of that institution, and only its own rules settle it.
+- `cells.ts`: the same between two Workbenches, in signed messages through a door of its own (`COGNATE_CELL_PORT`).
+- Recovery: one change can touch several records. The first turn after a start or an error goes over what is open and sets the
+  index right from the cases themselves (`settle` in `mandates.ts`). `test/J-STOPS.test.ts` stops after every single write.
+
 Limits: when work has a condition, its check has the same one; work that always happens may have a check with a condition of
 its own, by a person or a program; an Expert's check must be drawable with its work in one stage; retiring switches the
 Teams off and leaves the Experts.

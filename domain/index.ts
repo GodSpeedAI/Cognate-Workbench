@@ -445,7 +445,10 @@ export function expertCapabilityBindings(domain: Domain): readonly CapabilityBin
 export const INSTITUTION_CAPABILITY_ANCHORS: Readonly<Record<string, string>> = {
   "institution.propose": "Team", "institution.activate": "Team", "institution.rebind": "TeamMembership", "institution.retire": "Team",
   "institution.open_case": "Conversation", "institution.decide": "Assignment", "institution.advance": "Assignment",
-  "institution.read": "Team", "institution.list": "Team",
+  "institution.read": "Team", "institution.list": "Team", "institution.attention": "Assignment", "institution.answer": "Assignment",
+  "mandate.propose": "Assignment", "mandate.activate": "Assignment", "mandate.manage": "Assignment", "mandate.observe": "Assignment", "mandate.list": "Assignment",
+  "resource.set": "Team",
+  "cell.invite": "Team", "cell.join": "Team", "cell.withdraw": "Team", "cell.list": "Team",
 };
 export function bindInstitutionCapabilities(domain: Domain): Readonly<Record<string, CapabilityContract["semanticRef"]>> {
   const bindings = Object.entries(INSTITUTION_CAPABILITY_ANCHORS).map(([id, entity]) => ({ semanticId: domain.semanticId(entity), capability: { id, version: "1.0.0" } }));

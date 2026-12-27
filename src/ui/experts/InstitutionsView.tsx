@@ -8,19 +8,19 @@ import { MenuSelect } from "../shell/MenuSelect.tsx";
 import { ArrangementView } from "./ArrangementView.tsx";
 
 interface Listed { readonly institutionId: string; readonly title: string; readonly status: string }
-interface Step { readonly interaction: string; readonly role: string; readonly participant: string; readonly substrate: Substrate; readonly status: string; readonly output: string; readonly verdict: string | null; readonly note: string; readonly assignmentId: string | null; readonly tokens: number | null; readonly answers: readonly string[] }
+interface Step { readonly digest?: string | null; readonly interaction: string; readonly role: string; readonly participant: string; readonly substrate: Substrate; readonly status: string; readonly output: string; readonly verdict: string | null; readonly note: string; readonly assignmentId: string | null; readonly tokens: number | null; readonly answers: readonly string[] }
 interface Case { readonly caseId: string; readonly status: "running" | "waiting" | "stopped" | "done"; readonly reason: string; readonly text: string; readonly revision: number; readonly ready: boolean; readonly steps: readonly Step[] }
 interface View {
   readonly institution: { readonly institutionId: string; readonly title: string; readonly status: "proposed" | "active" | "retired"; readonly revision: number; readonly digest: string; readonly revisions?: readonly { readonly revision: number; readonly bindings: readonly Binding[] }[] };
   readonly plan: {
     readonly roles: readonly { readonly role: string; readonly substrate: Substrate; readonly participant: string; readonly why: string; readonly steps: readonly string[] }[];
-    readonly stages: readonly { readonly kind: "team" | "person" | "program"; readonly interactions: readonly string[]; readonly when: string | null; readonly teamId?: string }[];
+    readonly stages: readonly { readonly kind: "team" | "person" | "program" | "institution"; readonly interactions: readonly string[]; readonly when: string | null; readonly teamId?: string }[];
     readonly blockers: readonly string[];
   };
   readonly cases: readonly Case[];
 }
 
-const HOLDER: Readonly<Record<Substrate, string>> = { person: "A person", expert: "An Expert", program: "A program", unassigned: "Nobody yet" };
+const HOLDER: Readonly<Record<Substrate, string>> = { person: "A person", expert: "An Expert", program: "A program", institution: "Another team", unassigned: "Nobody yet" };
 const STATUS: Readonly<Record<string, string>> = { proposed: "Not active yet", active: "Active", retired: "Retired" };
 const CASE: Readonly<Record<Case["status"], string>> = { running: "Working", waiting: "Waiting for you", stopped: "Stopped", done: "Done" };
 const STEP: Readonly<Record<string, string>> = { pending: "Not yet", waiting: "Waiting for you", working: "Working", done: "Done", skipped: "Skipped", failed: "Did not pass" };
@@ -152,7 +152,7 @@ function One({ view, state, workspaceId, busy, act, onObserve, onOpenExpert }: {
           return (
             <li key={s.interactions.join()}>
               <b>{`Stage ${n + 1}: ${s.interactions.join(", ")}`}</b>
-              <small>{s.kind === "team" ? "Experts" : s.kind === "person" ? "A person" : "A program"}{s.when ? `, only when ${s.when}` : ""}</small>
+              <small>{s.kind === "team" ? "Experts" : s.kind === "person" ? "A person" : s.kind === "institution" ? "Another team" : "A program"}{s.when ? `, only when ${s.when}` : ""}</small>
               {team && state && <ArrangementView fixed team={team} state={state} busy={busy} onObserve={onObserve} onCheck={() => {}} onSave={() => Promise.resolve()} onOpenExpert={onOpenExpert} />}
             </li>
           );
@@ -198,7 +198,7 @@ function CaseView({ c, institutionId, busy, act, onObserve, live }: { readonly c
           {live && s.answers.length > 0 && c.status !== "stopped" && (
             <div className="inst-form">
               <label>Note<input maxLength={4000} value={note} onChange={(e) => setNote(e.target.value)} /></label>
-              <div className="experts-actions">{s.answers.map((a) => <button key={a} type="button" className="global-panel-btn" disabled={busy} onClick={() => void act("institution.decide", { ...at, interaction: s.interaction, decision: a, note }, "Recorded.").then((ok) => { if (ok) setNote(""); })}>{ANSWER[a]}</button>)}</div>
+              <div className="experts-actions">{s.answers.map((a) => <button key={a} type="button" className="global-panel-btn" disabled={busy} onClick={() => void act("institution.decide", { ...at, interaction: s.interaction, decision: a, note, ...(s.digest ? { expectedDigest: s.digest } : {}) }, "Recorded.").then((ok) => { if (ok) setNote(""); })}>{ANSWER[a]}</button>)}</div>
             </div>
           )}
         </li>
