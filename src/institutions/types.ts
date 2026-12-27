@@ -1,7 +1,7 @@
 // An institution is a reviewed DomainForge `institution.json` (contract 2) plus who holds each role (contract 3), made to
 // work with the Experts, Teams, arrangements and Assignments that already exist. Nothing here is another registry of agents.
 import type { Arrangement } from "../experts/arrangement.ts";
-import type { Held } from "./authority.ts";
+import type { Slot } from "./authority.ts";
 
 /** `institution`: the role is held by another team, here or in another cell. Its step is a case of that team. */
 export const SUBSTRATES = ["person", "expert", "program", "institution", "unassigned"] as const;
@@ -62,7 +62,7 @@ export interface CaseStep {
   held?: true;
 }
 /** What opened a case when no person did. `chain` names every mandate and institution before it, so that none starts itself. */
-export interface Origin { readonly kind: "mandate" | "institution" | "cell"; readonly id: string; readonly step?: string; readonly chain: readonly string[]; /** The cell it is done for in the end, when a team here handed it on. */ readonly cell?: string }
+export interface Origin { readonly kind: "mandate" | "institution" | "cell"; readonly id: string; readonly step?: string; readonly chain: readonly string[]; /** The cell it is done for in the end, when a team here handed it on. */ readonly cell?: string; /** The very permission that cell asked under, and what its own SEA-Forge wrote down for it. */ readonly permission?: string; readonly under?: string }
 export interface InstitutionCase {
   readonly schema: 1;
   readonly caseId: string; readonly institutionId: string;
@@ -79,8 +79,8 @@ export interface InstitutionCase {
   earlierTokens?: number;
   /** A stopped case nobody will take up again. */
   closed?: boolean;
-  /** What SEA-Forge allowed for this case, by what it was asked about. `try` counts how often a step was asked about anew. */
-  permits?: Record<string, { try?: number; held?: Held }>;
+  /** What SEA-Forge allowed for this case, by what it was asked about. */
+  permits?: Record<string, Slot>;
   /** For another cell: the digest of what it asked, and what the case takes up of the things there is only so much of. */
   readonly request?: string; readonly claims?: readonly { readonly resource: string; readonly amount: number }[];
 }

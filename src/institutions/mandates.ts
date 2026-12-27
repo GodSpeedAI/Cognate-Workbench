@@ -43,7 +43,7 @@ export interface Mandate {
   before: string[];
   wait: { readonly kind: "unset" | "too-little" | "contested" | "behind"; readonly resource: string; readonly amount: number; readonly others: readonly string[]; readonly at: string } | null;
 }
-interface OpenCase { readonly institutionId: string; status: InstitutionCase["status"]; moving: boolean; auto: boolean; readonly by: string; readonly mandateId?: string; readonly cell?: string; readonly parent?: string; readonly claims?: readonly Claim[]; readonly tokens?: number }
+interface OpenCase { readonly institutionId: string; status: InstitutionCase["status"]; moving: boolean; auto: boolean; readonly by: string; readonly mandateId?: string; readonly cell?: string; readonly permission?: string; readonly parent?: string; readonly claims?: readonly Claim[]; readonly tokens?: number }
 interface Signal { readonly key: string; readonly source: string; readonly type: string; readonly facts: Facts; readonly chain: readonly string[]; readonly at: string; /** Who has it already, while others still wait for it. */ readonly had?: readonly string[];
   /** The case whose end this is. Its mandate is told before anybody else. */
   readonly ended?: string }
@@ -120,7 +120,7 @@ export class StandingWork {
   /** Why work asked for by others is no longer to be done, when that is so. */
   private async unwanted(tenant: string, open: OpenCase): Promise<string | undefined> {
     if (open.parent && (await this.institutions.read<InstitutionCase>(tenant, caseThread(open.parent))).record?.closed) return "The team that asked for this no longer wants it";
-    if (open.cell && this.institutions.cells && !(await this.institutions.cells.mayAsk(open.cell, open.institutionId))) return "The cell that asked for this may no longer ask";
+    if (open.cell && this.institutions.cells && !(await this.institutions.cells.mayAsk(open))) return "The cell that asked for this may no longer ask";
     return undefined;
   }
   /** Gives a case up, with what is still being done for it here: its Teams, and the cases other teams opened for it. */
@@ -588,7 +588,7 @@ const emptyWork = (): Work => ({ schema: 1, open: {}, due: {}, asks: {}, signals
 const watchOf = (m: Mandate, s: Signal) => m.terms.watches.find((w) => w.kind === "event" && w.source === s.source && w.type === s.type && (w.when === null || compare(parseCondition(w.when)!, s.facts) === true));
 /** By size as well as by number: what waits is kept in one record, and a record can only be so large. */
 const full = (m: Mandate): boolean => m.pending.length >= MAX_WAITING || canonicalJson(m.pending).length >= MAX_WAITING_CHARS;
-const entryOf = (c: InstitutionCase) => ({ institutionId: c.institutionId, by: c.openedBy, ...(c.origin?.kind === "mandate" ? { mandateId: c.origin.id } : {}), ...(c.origin?.kind === "cell" ? { cell: c.origin.id } : {}), ...(c.origin?.kind === "institution" ? { parent: c.origin.id } : {}), ...(c.claims ? { claims: c.claims } : {}) });
+const entryOf = (c: InstitutionCase) => ({ institutionId: c.institutionId, by: c.openedBy, ...(c.origin?.kind === "mandate" ? { mandateId: c.origin.id } : {}), ...(c.origin?.kind === "cell" ? { cell: c.origin.id, ...(c.origin.permission ? { permission: c.origin.permission } : {}) } : {}), ...(c.origin?.kind === "institution" ? { parent: c.origin.id } : {}), ...(c.claims ? { claims: c.claims } : {}) });
 const shardOf = (id: string): number => parseInt(hash(id).slice(0, 8), 16) % DUTY_SHARDS;
 const purposeOf = (i: Institution, t: Terms): string => `serves\n${i.manifest.namespace}\n${t.serves.kind}\n${t.serves.name}`;
 /** What is in use now. A case that stopped gives back what it held. */

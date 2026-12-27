@@ -91,11 +91,14 @@ liveSettlementTest("J-CELL-AUTHORITY: refused, asked, approved once, done and se
     expect(entry(refs.settlement.ledgerEntry)).toContain(refs.decision.operationId.replace(/-approved$/, ""));
     expect(refs.steps.map((s: Any) => s.step)).toEqual(["look", "settle"]);
     // The asking side settles its own part, on what RealityTrace saw of the signed answer.
-    await when(async () => Object.values<Any>((await record(shop, caseId)).permits).some((p) => p.held?.settled), "settled here");
-    const sent = Object.values<Any>((await record(shop, caseId)).permits).find((p) => p.held?.settled)!.held;
-    expect(sent.settled.status).toBe("settled");
-    expect((await about(near, sent.settled.settlement.ledgerEntry)).length).toBeGreaterThan(0);
-    expect((near.rtRun(["evidence", "show", sent.settled.evidence.evidenceId]) as Any)).toBeDefined();
+    const sends = async () => Object.values<Any>((await record(shop, caseId)).permits).flatMap((p) => (p.held?.settlement ? [p.held] : []));
+    await when(async () => (await sends()).length === 2, "settled here");
+    // What was sent and refused is settled as not done; what was sent and done, as done.
+    expect((await sends()).map((h) => h.settlement.status)).toEqual(["rejected", "settled"]);
+    const sent = (await sends())[1]!;
+    expect((await about(near, sent.settlement.ledgerEntry)).length).toBeGreaterThan(0);
+    const kept = (await readdir(near.rtData, { recursive: true, withFileTypes: true })).filter((f) => f.isFile());
+    expect((await Promise.all(kept.map(async (f) => (await readFile(join(f.parentPath, f.name))).includes(sent.evidence.evidenceId)))).some(Boolean)).toBe(true);
     // Both decided about the same request.
     const there = await record(plant, (await casesOf(plant, supplier))[0]!.caseId);
     expect(there.permits.accept.held.question.claims.request).toBe(sent.question.claims.request);
@@ -103,13 +106,16 @@ liveSettlementTest("J-CELL-AUTHORITY: refused, asked, approved once, done and se
     // What was seen is RealityTrace's to say. One word of it changed on the way, and SEA-Forge does not take it for evidence.
     await fill(shop, mine, "C");
     await when(async () => (await items(plant)).some((i) => i.facts.shelf === "C"), "the next one taken on");
-    const c = (await last(plant, supplier, "C")).caseId as string, { institutions } = loop(plant), got = await institutions.read<Any>("local", `institutions:case:${c}`), seen = there.permits.accept.held.seen as Any;
-    const changed = JSON.parse(JSON.stringify(seen).replaceAll(seen.targetDigest, `sha256:${"0".repeat(64)}`)) as Any;
-    expect(changed).not.toEqual(seen);
-    Object.assign(got.record!.permits.accept.held, { found: "anything", seen: changed }); await institutions.write("local", `institutions:case:${c}`, got.record, got.version);
+    const c = (await last(plant, supplier, "C")).caseId as string, { institutions } = loop(plant);
     await answer(plant, (await items(plant)).find((i) => i.facts.shelf === "C")!, "done", "Sent");
-    for (let n = 0; n < 8; n++) { await tick(plant); await tick(shop); await Bun.sleep(300); }
-    expect((await record(plant, c)).permits.accept.held.settled).toBeUndefined();
+    await far.down();
+    await when(async () => (await record(plant, c)).permits.accept.held.trouble !== undefined, "seen, and not handed in yet");
+    const got = await institutions.read<Any>("local", `institutions:case:${c}`), mine_ = got.record!.permits.accept.held as Any, changed = JSON.parse(JSON.stringify(mine_.seen).replaceAll(mine_.seen.targetDigest, `sha256:${"0".repeat(64)}`)) as Any;
+    expect(changed).not.toEqual(mine_.seen);
+    mine_.seen = changed; await institutions.write("local", `institutions:case:${c}`, got.record, got.version);
+    await far.up();
+    await when(async () => /evidence/.test(String((await record(plant, c)).permits.accept.held.trouble)), "not taken for evidence");
+    expect((await record(plant, c)).permits.accept.held.settlement).toBeUndefined();
     expect((await last(shop, mine, "C")).steps[0].status).toBe("working");
   });
 }, 280_000);
@@ -129,13 +135,13 @@ liveSettlementTest("J-CELL-AUTHORITY: taken back in SEA-Forge, the next step doe
     expect(await answer(plant, await waiting("A"), "done", "Sent")).toMatchObject({ status: "stopped", reason: expect.stringContaining("no longer allows") });
     await when(async () => String((await last(shop, mine, "A")).steps[0].note).includes("no longer allows"), "the asking side says so");
     for (let n = 0; n < 10; n++) { await tick(plant); await tick(shop); await Bun.sleep(300); }
-    expect((await record(plant, b)).permits.accept.held.settled).toBeUndefined();
+    expect((await record(plant, b)).permits.accept.held.settlement).toBeUndefined();
     expect((await last(shop, mine, "B")).steps[0].status).toBe("working");
     // Given up there, told here, and settled as not done on both sides.
     await answer(plant, (await items(plant)).find((i) => i.kind === "stopped")!, "close");
     await when(async () => (await last(shop, mine, "A")).steps[0].status === "failed", "told");
     const a = await last(plant, supplier, "A");
-    await when(async () => (await record(plant, a.caseId)).permits.accept.held.settled?.status === "rejected", "settled as not done");
-    expect((await about(far, (await record(plant, a.caseId)).permits.accept.held.settled.settlement.ledgerEntry)).length).toBeGreaterThan(0);
+    await when(async () => (await record(plant, a.caseId)).permits.accept.held.settlement?.status === "rejected", "settled as not done");
+    expect((await about(far, (await record(plant, a.caseId)).permits.accept.held.settlement.ledgerEntry)).length).toBeGreaterThan(0);
   });
 }, 280_000);

@@ -99,3 +99,4 @@ SEA-Forge reads the policy for every question. Take a rule out and the next step
 - What is settled is the case as it was recorded: that every step was finished, and that nobody checked their own work. This is fixed when the work is allowed. RealityTrace compares it with the record at the end. Whether the boxes really arrived is for the people and checks in the team to say.
 - SEA-Forge knows sending, taking on and going on as three operations. A policy rule cannot tell taking on from going on, because both concern the same team.
 - What a step is already doing when a permission is taken back is not cut off. The next step does not start.
+- While SEA-Forge is stopped, Workbench on that machine cannot show you much either, because reading and writing its own records is governed too. The other machine shows that the work waits.

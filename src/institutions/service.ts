@@ -13,11 +13,11 @@ import { isUnfinished, type Assignment, type ExpertState } from "../experts/type
 import { createRuntimeMutex } from "../workbench/runtimeMutex.ts";
 import { INSTITUTION_CAPABILITY_ANCHORS } from "../../domain/index.ts";
 import { compare, parseCondition } from "./conditions.ts";
-import { identity, MAX_FACT_CHARS, readBindings, readFacts, readManifest, sha256, words } from "./manifest.ts";
+import { doer, identity, MAX_FACT_CHARS, readBindings, readFacts, readManifest, sha256, words } from "./manifest.ts";
 import { brief, compilePlan, placeOf, waitsOn, type Plan } from "./plan.ts";
 import { program } from "./programs.ts";
-import type { Held } from "./authority.ts";
-import { ANY, cellOf, type Cells } from "./cells.ts";
+import type { Slot } from "./authority.ts";
+import { ANY, cellOf, sendKey, type Cells } from "./cells.ts";
 import type { StandingWork } from "./mandates.ts";
 import { caseThread, institutionThread, readRecord, registryThread, writeRecord } from "./store.ts";
 import type { Binding, CaseStep, Institution, Facts, InstitutionCase, Interaction, Manifest, Origin, PlanItem, Revision } from "./types.ts";
@@ -37,8 +37,8 @@ const settled = (s: CaseStep): boolean => s.status === "done" || s.status === "s
 
 /** What SEA-Forge allowed a step under. One question covers what one stage does. */
 const stepPermit = (item: PlanItem): string => `step:${item.interactions[0]!}`;
-/** A permission that was not used this long after it was given is asked for again. */
-const PERMIT_MS = 15 * 60_000;
+/** The case a stage opens with another team here. Named after the request, so that asking twice finds the same one. */
+const childOf = (requestId: string): string => `case-${short(requestId)}${short({ requestId })}`;
 
 /** What another team says about the case it was given. */
 export interface Returned { readonly status: InstitutionCase["status"] | "closed"; readonly reason: string; readonly output: string; readonly tokens: number; readonly workers: readonly string[]; readonly childId: string; readonly receipt?: unknown }
@@ -304,6 +304,7 @@ export class InstitutionsService {
     const { record } = await this.institution(ctx.tenant, input.institutionId);
     const { record: c, version } = await this.caseOf(ctx.tenant, record, input.caseId);
     if (record.status !== "active") throw new Error(`This institution is ${record.status}`);
+    if (c.closed) throw new Error("This case was closed. Nothing more is done for it");
     const id = text(input.interaction, "interaction", 64), decision = words(input.decision, "decision", 20);
     const note = input.note === undefined || input.note === "" ? "" : words(input.note, "note", MAX_OUTPUT);
     const interaction = record.manifest.interactions.find((i) => i.id === id);
@@ -320,7 +321,7 @@ export class InstitutionsService {
       const allowed = review ? ["holds", "fails"] : ["done", "refused"];
       if (!allowed.includes(decision)) throw new Error(`Say "${allowed.join('" or "')}" for this step`);
       // It was allowed when the person was asked. That may have been long ago, and what they answer moves the work on.
-      const asked = c.permits?.[stepPermit(item)], may = asked?.held && ["holds", "done"].includes(decision) ? await this.cells?.mayAnswer(c, id, asked.held, asked.try ?? 1) : undefined;
+      const may = cellOf(c) !== undefined && ["holds", "done"].includes(decision) ? (await this.cells?.mayStep(c, record, id, ((c.permits ??= {})[stepPermit(item)] ??= { try: 1 }), "answer")) ?? { waiting: UNCONNECTED } : undefined;
       if (may && "waiting" in may) throw new Error(`${may.waiting}. Nothing was changed. Give your answer again then`);
       if (may && "refused" in may) {
         c.steps[id] = { ...step, status: "failed", note: may.refused, by: ctx.actor.id, endedAt: now() };
@@ -377,7 +378,7 @@ export class InstitutionsService {
         }
         if (condition === "unknown") { wait(item, `Waiting for you: a fact is missing, so nobody can tell whether ${item.when} applies`); continue; }
       }
-      const may = await this.mayGoOn(record, c, item, n);
+      const may = await this.mayGoOn(record, c, item, n, ctx.tenant);
       if (may !== undefined) {
         // Nothing was started. It says what it waits for, and the loop looks again.
         if ("waiting" in may) { for (const id of item.interactions) c.steps[id] = { ...c.steps[id]!, status: "working", held: true, note: may.waiting }; holding.push(may.waiting); working = true; continue; }
@@ -402,7 +403,11 @@ export class InstitutionsService {
       if (item.kind === "institution") {
         const said = await this.elsewhere(record, revision, c, item, n, save, ctx);
         if (said.waiting !== undefined) { c.steps[first.id] = { ...c.steps[first.id]!, status: "working", startedAt: c.steps[first.id]!.startedAt ?? now(), note: said.waiting }; working = true; continue; }
-        if (said.failed !== undefined) { c.steps[first.id] = { ...c.steps[first.id]!, status: "failed", note: said.failed, endedAt: now() }; stop(said.failed); return save(); }
+        if (said.failed !== undefined) {
+          // Whatever the reason: when another cell may have it already, that cell is told to stop.
+          await this.cells?.letGo(c, String(n), said.failed, save);
+          c.steps[first.id] = { ...c.steps[first.id]!, status: "failed", note: said.failed, endedAt: now() }; stop(said.failed); return save();
+        }
         continue;
       }
       // A stage of Experts. The intent is saved first, words and all, and the hand-over is named after it, so a restart
@@ -442,22 +447,26 @@ export class InstitutionsService {
   }
 
   /**
-   * Whether SEA-Forge lets the next step of a case for another cell begin. Undefined: it does, or nobody has to ask. What it
-   * allowed covers a step that starts now, not one that starts some other day.
+   * Whether SEA-Forge lets the next step of a case for another cell begin. Undefined: it does, or nobody has to ask. Until the step
+   * has begun it is asked each time anew, unless it said yes a moment ago.
    */
-  private async mayGoOn(record: Institution, c: InstitutionCase, item: PlanItem, n: number): Promise<{ readonly waiting: string } | { readonly refused: string } | undefined> {
+  private async mayGoOn(record: Institution, c: InstitutionCase, item: PlanItem, n: number, tenant: string): Promise<{ readonly waiting: string } | { readonly refused: string } | undefined> {
     if (cellOf(c) === undefined) return undefined;
-    const key = stepPermit(item), step = item.interactions[0]!, run = c.runs[n], permits = (c.permits ??= {}), at = permits[key] ?? { try: 1 };
-    const begun = c.steps[step]!.status === "waiting" || run?.message !== undefined || run?.elsewhere === true;
-    if (at.held && !begun && Date.now() - Date.parse(at.held.at) > PERMIT_MS) { at.held = undefined; at.try = (at.try ?? 1) + 1; }
-    permits[key] = at;
-    if (at.held) return undefined;
-    if (!this.cells) return { waiting: "Waiting: this Workbench is not set up to work with other machines now" };
-    const said = await this.cells.mayStep(c, record, step, at.try ?? 1);
+    const slot: Slot = ((c.permits ??= {})[stepPermit(item)] ??= { try: 1 });
+    if (slot.held && (await this.begun(c, item, n, tenant))) return undefined;
+    if (!this.cells) return { waiting: UNCONNECTED };
+    const said = await this.cells.mayStep(c, record, item.interactions[0]!, slot, "start");
     if (!("allowed" in said)) return said;
-    at.held = said.allowed;
-    for (const id of item.interactions) { const { held: _held, note: _note, ...rest } = c.steps[id]!; c.steps[id] = begun ? rest : { ...rest, status: "pending" }; }
+    for (const id of item.interactions) if (c.steps[id]!.held) { const { held: _held, note: _note, ...rest } = c.steps[id]!; c.steps[id] = { ...rest, status: "pending" }; }
     return undefined;
+  }
+  /** Whether somebody has it already. That it was going to be given out is not enough: a stop may have come first. */
+  private async begun(c: InstitutionCase, item: PlanItem, n: number, tenant: string): Promise<boolean> {
+    const run = c.runs[n];
+    if (item.kind === "person") return c.steps[item.interactions[0]!]!.status === "waiting";
+    if (!run || item.kind === "program") return false;
+    if (item.kind === "team") return run.assignmentId !== undefined || (run.message !== undefined && (await this.experts.state(tenant)).assignments[`${c.caseId}-s${n}-t${run.try}`] !== undefined);
+    return run.childId !== undefined || (run.elsewhere === true && !run.cell && (await this.read<InstitutionCase>(tenant, caseThread(childOf(`${c.caseId}:${n}:${run.try}`)))).record !== undefined);
   }
 
   /**
@@ -474,7 +483,7 @@ export class InstitutionsService {
     if (!c.runs[n]?.elsewhere || !c.runs[n]?.facts) { c.runs[n] = { ...c.runs[n], try: attempt, message: text, elsewhere: true, facts: { ...c.facts } }; await save(); }
     const run = c.runs[n]!, facts = run.facts!;
     if (!run.childId && await this.standing.usedUp(ctx.tenant, c)) return { failed: USED_UP };
-    let got: Returned;
+    let got: Returned, ended: ((how: string, receipt?: unknown) => Promise<void>) | undefined;
     if (participant.startsWith("cell:")) {
       if (!this.cells) return { failed: `${step.id} is held by another cell, and this Workbench is not connected to any` };
       if (!run.cell) {
@@ -483,42 +492,44 @@ export class InstitutionsService {
         if (!to) return { waiting: `No connected machine offers ${participant.slice(ANY.length)} with room for this now` };
         run.cell = to; await save();
       }
-      const to = run.cell, key = `send:${n}:${attempt}`, ask = { requestId, text, facts, doneWhen: c.doneWhen, chain };
-      let sent = c.permits?.[key]?.held;
-      if (!sent) {
-        const said = await this.cells.maySend(to, ask, step.id, c.openedAt, { title, institutionId: record.institutionId, caseId: c.caseId }, asker);
+      const to = run.cell, key = sendKey(String(n), attempt), ask = { requestId, text, facts, doneWhen: c.doneWhen, chain }, slot: Slot = ((c.permits ??= {})[key] ??= {}), cells = this.cells;
+      const gone = await cells.left(to);
+      if (gone) return { failed: `${step.id} was given up: ${gone}` };
+      // Every time it is sent, until the other cell has it on record. After that only its answer is asked for.
+      if (!run.childId) {
+        const said = await cells.maySend(to, ask, step.id, c.openedAt, slot, { title, institutionId: record.institutionId, caseId: c.caseId }, asker);
         if ("waiting" in said) return said;
         if ("refused" in said) return { failed: `${step.id} was not sent: ${said.refused}` };
-        (c.permits ??= {})[key] = { held: (sent = said.allowed) };
         await save();
       }
-      const said = await this.cells.ask(to, ask, sent, run.childId);
+      const sent = slot.held!, said = await cells.ask(to, ask, sent, run.childId);
       if ("waiting" in said) return said;
-      const over = async (how: string, receipt?: unknown) => { this.cells!.ended(sent!, to, how, receipt); await this.cells!.owe(c.caseId, key); this.cells!.forget(to, requestId); };
-      if ("refused" in said) { await over("refused", said.receipt); return { failed: `${step.id} was refused: ${said.refused}` }; }
-      if (said.status === "done" || said.status === "closed") await over(said.status === "done" ? "done" : "given up", said.receipt);
+      // How it ended is on record here, with what came of it, before anything is made of that.
+      ended = async (how, receipt) => { cells.ended(sent, to, how, receipt); await save(); await cells.owe(c.caseId, key); cells.forget(to, requestId); };
+      if ("refused" in said) { await ended("refused", said.receipt); return { failed: `${step.id} was refused: ${said.refused}` }; }
+      if (said.status === "closed") await ended("given up", said.receipt);
       got = said;
     } else {
-      const there = await this.institution(ctx.tenant, participant).catch(() => undefined), caseId = `case-${short(requestId)}${short({ requestId })}`;
+      const there = await this.institution(ctx.tenant, participant).catch(() => undefined), caseId = childOf(requestId);
       if (there?.record.status !== "active") return { failed: `${step.id} is held by a team that is not at work` };
-      const request = sha256({ requestId, text, facts, doneWhen: c.doneWhen, chain }), ask = { facts, text, doneWhen: c.doneWhen, workspaceId: c.workspaceId, caseId, origin: { kind: "institution" as const, id: c.caseId, step: step.id, chain, ...(asker ? { cell: asker } : {}) } };
-      let permit: Held | undefined;
+      const request = sha256({ requestId, text, facts, doneWhen: c.doneWhen, chain }), ask = { facts, text, doneWhen: c.doneWhen, workspaceId: c.workspaceId, caseId, origin: { kind: "institution" as const, id: c.caseId, step: step.id, chain, ...(asker ? { cell: asker, ...(c.origin?.permission ? { permission: c.origin.permission } : {}) } : {}) } };
+      let permit: Slot | undefined;
       // Handing it on here does not take it out of SEA-Forge's sight: it is still done for the other cell.
       if (asker && !(await this.read<InstitutionCase>(ctx.tenant, caseThread(caseId))).record) {
-        if (!this.cells) return { waiting: "Waiting: this Workbench is not set up to work with other machines now" };
-        const { q, expected } = this.cells.accepting(asker, [asker, requestId, request], there.record, caseId, request, { handed_on_from: c.caseId }), said = await this.cells.leave(q, { title, asks: `May ${there.record.title} do ${step.id} for another machine?`, institutionId: there.record.institutionId, caseId: c.caseId });
+        if (!this.cells) return { waiting: UNCONNECTED };
+        const { q, expected } = this.cells.accepting(asker, [asker, requestId, request], there.record, caseId, request, { handed_on_from: c.caseId, ...(c.origin?.permission ? { permission: c.origin.permission } : {}) }), slot: Slot = {}, said = await this.cells.use(slot, q, { title, asks: `May ${there.record.title} do ${step.id} for another machine?`, institutionId: there.record.institutionId, caseId: c.caseId });
         if ("waiting" in said) return said;
         if ("refused" in said) return { failed: `${step.id} was not handed on: ${said.refused}` };
-        if (said.allowed.question.claims.expects !== q.claims.expects) return { failed: `${step.id} was not handed on: the team changed while it waited to be allowed. Try it again` };
-        permit = { ...said.allowed, expected };
+        permit = { ...slot, held: { ...said.allowed, expected } };
       }
-      got = await this.returned(ctx.tenant, await this.open(there.record, there.version, { ...ask, ...(asker ? { request } : {}), ...(permit ? { permits: { accept: { held: permit } } } : {}) }, ctx));
+      got = await this.returned(ctx.tenant, await this.open(there.record, there.version, { ...ask, ...(asker ? { request } : {}), ...(permit ? { permits: { accept: permit } } : {}) }, ctx));
     }
     if (run.childId !== got.childId) run.childId = got.childId;
     if (got.status === "closed") return { failed: `${step.id} was given up by the team that holds it${got.reason ? `: ${got.reason}` : ""}` };
     if (got.status !== "done") return { waiting: (got.status === "running" ? got.reason || `${participant.startsWith("cell:") ? "The other cell" : "The other team"} is working on it` : got.status === "stopped" ? `The other team has stopped: ${got.reason}` : `The other team is waiting: ${got.reason}`).slice(0, 600) };
     const review = step.kind === "review" || step.reviews !== null;
     c.steps[step.id] = { ...c.steps[step.id]!, status: "done", note: "Settled by the team that holds it", output: got.output, verdict: review ? "holds" : null, by: run.cell ?? participant, workers: got.workers, ...(got.receipt ? { receipt: got.receipt } : {}), tokens: got.tokens, endedAt: now(), startedAt: c.steps[step.id]!.startedAt ?? now() };
+    if (ended) await ended("done", got.receipt);
     return {};
   }
 
@@ -529,7 +540,7 @@ export class InstitutionsService {
     return {
       childId: c.caseId, status: c.closed ? "closed" : c.status, reason: c.reason, tokens: tokensOf(c),
       output: told.map((i) => `${i.id}: ${c.steps[i.id]!.output}`).join("\n").slice(0, MAX_OUTPUT),
-      workers: [...new Set(made.flatMap((i) => [identity(bindings.find((b) => b.role === i.performed_by)) ?? "", ...(c.steps[i.id]!.workers ?? [])]))].filter(Boolean),
+      workers: [...new Set(made.flatMap((i) => { const who = whoDid(i, bindings, c), by = c.steps[i.id]!.by; return who.length || !by ? who : [doer(by)]; }))],
     };
   }
 
@@ -617,6 +628,7 @@ export class InstitutionsService {
   }
 }
 
+const UNCONNECTED = "Waiting: this Workbench is not set up to work with other machines now";
 const USED_UP = "The tokens allowed for this responsibility are used up";
 
 /** The parts of an arrangement that say whether the work before them holds. */
@@ -664,15 +676,23 @@ function messageFor(record: Institution, revision: Revision, c: InstitutionCase,
 }
 
 /**
+ * Everyone who had a hand in a step. One that another cell did was done by that cell, whatever the role was bound to when it was
+ * given out, and by everyone it says worked on it there.
+ */
+function whoDid(i: Interaction, bindings: readonly Binding[], c: Pick<InstitutionCase, "steps">): string[] {
+  const s = c.steps[i.id], held = s?.by?.startsWith("cell:") ? doer(s.by) : identity(bindings.find((b) => b.role === i.performed_by));
+  return [...new Set([...(held ? [held] : []), ...(s?.workers ?? []).map(doer)])];
+}
+
+/**
  * Every settlement and check, with the work it has to be kept apart from; whichever comes last is held to it too. Given a case,
  * only the pairs that were kept apart in it. Nothing was mixed where one of the two did not happen.
  */
 export function apart(manifest: Manifest, c?: Pick<InstitutionCase, "steps">, bindings: readonly Binding[] = []): string[] {
-  // A step another team took was taken by everyone who worked on it there.
-  const by = (i: Interaction) => [identity(bindings.find((b) => b.role === i.performed_by)), ...(c?.steps[i.id]?.workers ?? [])], done = (i: Interaction) => c?.steps[i.id]?.status === "done";
+  const by = (i: Interaction) => (c ? whoDid(i, bindings, c) : []), done = (i: Interaction) => c?.steps[i.id]?.status === "done";
   return manifest.interactions.filter((i) => i.kind === "settlement" || i.reviews).flatMap((check) => manifest.interactions
     .filter((i) => i.id !== check.id && (check.kind === "settlement" ? i.kind === "work" : i.id === check.reviews))
-    .filter((i) => !c || !done(i) || !done(check) || !by(check).some((b) => b !== undefined && by(i).includes(b)))
+    .filter((i) => !c || !done(i) || !done(check) || !by(check).some((b) => by(i).includes(b)))
     .map((i) => `${check.id} from ${i.id}`));
 }
 

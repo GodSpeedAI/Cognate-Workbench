@@ -201,18 +201,23 @@ test("J-CELL-BOUNDARY: an answer is accepted only with whole references to this 
     await until(async () => (await items(plant)).length === 1, turn);
     await answer(plant, (await items(plant))[0]!, "done", "Sent");
     await until(async () => (await stepOf(shop, mine)).status === "done", turn);
-    const good = (await stepOf(shop, mine)).receipt.envelope.body.references as Any, wanted = { request: good.request as string, accept: good.decision.operationId as string };
-    expect(wrongReferences(good, wanted)).toBeUndefined();
+    const body = (await stepOf(shop, mine)).receipt.envelope.body as Any, good = body.references as Any, wanted = { request: good.request as string, accept: good.decision.operationId as string, caseId: body.childId as string, worlds: [books.plant.port.worldRef] };
+    expect(wrongReferences(body, wanted)).toBeUndefined();
     expect(good.steps.map((s: Any) => s.step)).toEqual(["look", "settle"]);
-    const bad = (more: Any) => wrongReferences({ ...good, ...more }, wanted);
+    const bad = (more: Any) => wrongReferences({ ...body, references: { ...good, ...more } }, wanted), first = good.steps[0] as Any;
     for (const [what, more] of Object.entries<Any>({
       "nothing at all": { decision: undefined }, "no evidence": { evidence: undefined }, "no settlement": { settlement: undefined }, "another request": { request: "sha256:0" },
       "another decision": { decision: { ...good.decision, operationId: "op-cell-work-accept-0" } }, "a broken ledger entry": { settlement: { ...good.settlement, ledgerEntry: "01K" } }, "one entry twice": { settlement: { ...good.settlement, ledgerEntry: good.evidence.ledgerEntry } },
       "evidence of something else": { evidence: { ...good.evidence, envelopeId: "env-evidence_packet-op-x-1" } }, "not settled": { settlement: { ...good.settlement, status: "rejected" } }, "no steps": { steps: undefined }, "a step nobody allowed": { steps: [{ step: "look" }] },
+      "steps that are none": { steps: [] }, "a step left out": { steps: [first] }, "a step of another case": { steps: good.steps.map((s: Any) => ({ ...s, operationId: s.operationId.replace(/step-[0-9a-f]{40}/, `step-${"0".repeat(40)}`), decisionId: s.decisionId.replace(/step-[0-9a-f]{40}/, `step-${"0".repeat(40)}`) })) },
+      "a decision under another name": { steps: good.steps.map((s: Any) => ({ ...s, decisionId: good.decision.decisionId })) }, "evidence in place of the settlement": { settlement: { ...good.settlement, envelopeId: good.evidence.envelopeId } },
+      "the name only somewhere in it": { evidence: { ...good.evidence, envelopeId: `x-${good.evidence.envelopeId}` } }, "other rules": { decision: { ...good.decision, worldRef: `world:far@sha256:${"b".repeat(64)}` } },
     })) expect([what, typeof bad(more)]).toEqual([what, "string"]);
+    for (const more of [{ childId: "case-other" }, { evidence: [] }, { evidence: undefined }]) expect(typeof wrongReferences({ ...body, ...more }, wanted)).toBe("string");
+    expect(typeof wrongReferences(body, { ...wanted, worlds: [] })).toBe("string");
     // Signed by the right cell and still not whole: the step fails in plain words, and what was sent is settled as not done.
-    const settle = books.plant.port.settle;
-    (books.plant.port as Any).settle = async (...x: Parameters<typeof settle>) => { const s = await settle(...x); return { ...s, evidence: { ...s.evidence, envelopeId: "env-evidence_packet-op-other-1" } }; };
+    const submit = books.plant.port.submit;
+    (books.plant.port as Any).submit = async (...x: Parameters<typeof submit>) => ({ ...(await submit(...x)), envelopeId: "env-evidence_packet-op-other-1" });
     await fill(shop, mine, "B");
     await until(async () => (await items(plant)).length === 1, turn);
     await answer(plant, (await items(plant))[0]!, "done", "Sent");
