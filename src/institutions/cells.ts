@@ -255,7 +255,7 @@ export class Cells {
     if ("silent" in said && /ledger_integrity/.test(said.silent)) { this.#asked.delete(q.id); return { refused: "it is not what SEA-Forge was asked about before. Try it again" }; }
     if ("silent" in said) return { waiting: /unreachable/.test(said.silent) ? "Waiting: SEA-Forge cannot be reached, and nothing goes ahead without it" : `Waiting: SEA-Forge gave no answer that can be used (${said.silent})` };
     if ("approval" in said) {
-      if (!wait) await this.change((r) => { (r.waits ??= {})[q.id] = { q, approval: said.approval, until: said.until, since: this.iso(), about }; });
+      if (!wait) await this.change((r) => { for (const [id, w] of Object.entries(r.waits ??= {})) if (w.until && Date.parse(w.until) < this.now() - TELL_MS) delete r.waits[id]; r.waits[q.id] = { q, approval: said.approval, until: said.until, since: this.iso(), about }; });
       return { waiting: "Waiting for a person to allow this" };
     }
     this.#asked.delete(q.id);
@@ -495,7 +495,7 @@ export class Cells {
     const [ours, n, attempt] = requestId.split(":"), c = (await this.institutions.read<InstitutionCase>(this.tenant, caseThread(ours!))).record, run = c?.runs[Number(n)];
     if (run && String(run.try) === attempt && run.cell?.slice("cell:".length).split("/")[0] === e.from) this.#said.set(said(run.cell, requestId), { said: { childId: String(e.body.childId ?? "").slice(0, 100), status: "closed", reason, output: "", tokens: 0, workers: [] }, next: 0, wait: 1_000, asking: false, shape: "" });
     // Given up before it ever came here. Should the request still arrive, it is too late.
-    else await this.change((r) => { const g = Object.values(r.guests).find((x) => x.cellId === e.from && x.status === "active"); if (g && !g.dropped?.includes(requestId)) g.dropped = [...(g.dropped ?? []), requestId].slice(-100); });
+    else await this.change((r) => { for (const [id, w] of Object.entries(r.waits ?? {})) if (w.q.claims.case === caseId) delete r.waits![id]; const g = Object.values(r.guests).find((x) => x.cellId === e.from && x.status === "active"); if (g && !g.dropped?.includes(requestId)) g.dropped = [...(g.dropped ?? []), requestId].slice(-100); });
     return {};
   }
   private async asked(id: string, e: Envelope): Promise<Input> {

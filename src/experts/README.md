@@ -88,6 +88,7 @@ The coordinator of a stage is code (`conductor.ts`): the next step follows from 
   shared resources and time. `institution.attention` is the one list of what a person owes an answer.
 - A role may be held by another institution. The step is then a case of that institution, and only its own rules settle it.
 - `cells.ts`: the same between two Workbenches, in signed messages through a door of its own (`COGNATE_CELL_PORT`).
+- `authority.ts`: the one place where that work is put to SEA-Forge (send, take on, each step) and settled on what RealityTrace compared. Workbench holds no rule of its own about it.
 - Recovery: one change can touch several records. The first turn after a start or an error goes over what is open and sets the
   index right from the cases themselves (`settle` in `mandates.ts`). `test/J-STOPS.test.ts` stops after every single write.
 

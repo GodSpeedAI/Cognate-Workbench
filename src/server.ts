@@ -2691,6 +2691,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       await rlmSpawnPort?.dispose();
       await cellDoor?.stop();
       await scheduleEvaluator.stop();
+      await institutions?.cells?.stop();
       await expertBridge.stop();
       live.stop();
       observations?.stop();
