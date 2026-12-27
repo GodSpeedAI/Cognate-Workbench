@@ -1,0 +1,112 @@
+#!/usr/bin/env bun
+/**
+ * Tells a standing responsibility when a check on GitHub fails, and whether this failure says anything new.
+ *
+ *   bun run scripts/watch-checks.ts --repo OWNER/NAME [--repo ...] --since 2026-12-27T00:00:00Z --keep FILE [--every 120] [--post URL]
+ *
+ * One line of JSON for each failed run: `{source, type, key, facts}`, as `mandate.observe` takes it. `news` is "no" only when every
+ * failed job was already failing in this workflow on this branch since it last passed, and none of them wrote an error line that was
+ * not there before. A log that is gone, or says nothing, is news: nothing is kept from a person for want of a record. No model is asked,
+ * and of a log only digests are kept.
+ */
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+
+export interface Run { readonly id: number; readonly name: string; readonly head_branch: string; readonly conclusion: string | null; readonly created_at: string; readonly run_attempt: number; readonly html_url?: string }
+/** What one failed job wrote: digests of its error lines, or null when that cannot be known. */
+export type Said = Readonly<Record<string, readonly string[] | null>>;
+export interface Open { readonly jobs: readonly string[]; readonly lines: readonly string[]; readonly runs: number; readonly first: number }
+export type News = "yes" | "no";
+
+const ERROR = /##\[error\]|^error(\[|:)|\berror TS\d|\(fail\)|^FAILED|^\s*FAIL\b|panicked at|AssertionError|✗|✘|^E  |not ok \d|Error: |test .* \.\.\. FAILED/i;
+/** A job that only repeats what other jobs said. */
+const ECHO = /^(Evaluate required jobs|Require every verify job to pass)$/;
+
+/** The error lines of a log without what differs from run to run: times, colours, digests, folders of one run, counts. A number inside a word stays (`E0308`). */
+export function errorLines(log: string): string[] {
+  const kept = new Set<string>();
+  for (const raw of log.split(/\r?\n/)) {
+    const line = raw.replace(/^\ufeff?\d{4}-\d\d-\d\dT[\d:.]+Z ?/, "").replace(/\x1b\[[\d;]*m/g, "");
+    if (!ERROR.test(line) || /Process completed with exit code/.test(line)) continue;
+    const plain = line.replace(/\/tmp\/\S+/g, "/tmp").replace(/\b(?=[0-9a-f]*\d)[0-9a-f]{7,64}\b/gi, "#").replace(/(?<![A-Za-z_\d])\d+(?:\.\d+)?(?:ms|s|m)?(?![A-Za-z_\d])/g, "0").replace(/\s+/g, " ").trim().slice(0, 300);
+    if (plain) kept.add(createHash("sha256").update(plain).digest("hex").slice(0, 16));
+  }
+  return [...kept].sort();
+}
+
+export function news(open: Open | undefined, said: Said): News {
+  const jobs = Object.keys(said);
+  if (!open || !jobs.length) return "yes";
+  for (const job of jobs) {
+    const lines = said[job];
+    if (!open.jobs.includes(job) || !lines?.length || lines.some((l) => !open.lines.includes(l))) return "yes";
+  }
+  return "no";
+}
+export const added = (open: Open | undefined, run: Run, said: Said): Open => ({
+  jobs: [...new Set([...(open?.jobs ?? []), ...Object.keys(said)])], lines: [...new Set([...(open?.lines ?? []), ...Object.values(said).flatMap((l) => l ?? [])])], runs: (open?.runs ?? 0) + 1, first: open?.first ?? run.id,
+});
+
+export interface Github { runs(repo: string, since: string): Promise<Run[]>; said(repo: string, run: Run): Promise<Said> }
+async function gh(path: string): Promise<string | null> {
+  const p = Bun.spawn(["gh", "api", "--allow-escape-sequences", path], { stdout: "pipe", stderr: "ignore", timeout: 90_000 });
+  const text = await new Response(p.stdout).text();
+  return (await p.exited) === 0 ? text : null;
+}
+export const github: Github = {
+  async runs(repo, since) {
+    const all: Run[] = [];
+    for (let page = 1; page <= 10; page++) {
+      const got = await gh(`repos/${repo}/actions/runs?per_page=100&page=${page}&created=${encodeURIComponent(`>=${since}`)}`);
+      if (got === null) throw new Error(`GitHub did not answer for ${repo}`);
+      const part = (JSON.parse(got) as { workflow_runs: Run[] }).workflow_runs;
+      all.push(...part);
+      if (part.length < 100) break;
+    }
+    return all;
+  },
+  async said(repo, run) {
+    const got = await gh(`repos/${repo}/actions/runs/${run.id}/attempts/1/jobs?per_page=100`);
+    if (got === null) return { "": null };
+    const jobs = (JSON.parse(got) as { jobs: { id: number; name: string; conclusion: string; steps?: { name: string; conclusion: string }[] }[] }).jobs.filter((j) => j.conclusion === "failure" || j.conclusion === "timed_out");
+    const own = jobs.filter((j) => !j.steps?.some((s) => s.conclusion === "failure" && ECHO.test(s.name)));
+    return Object.fromEntries(await Promise.all((own.length ? own : jobs).map(async (j) => { const log = await gh(`repos/${repo}/actions/jobs/${j.id}/logs`); return [j.name, log === null ? null : errorLines(log)]; })));
+  },
+};
+
+interface Kept { readonly open: Record<string, Open>; readonly seen: number[] }
+export interface Event { readonly source: string; readonly type: string; readonly key: string; readonly facts: Readonly<Record<string, string | number>> }
+/** Goes through finished runs in order of time. A run it has seen is not looked at again, so it can be stopped and started. */
+export async function look(kept: Kept, repo: string, runs: readonly Run[], from: Pick<Github, "said">): Promise<{ readonly kept: Kept; readonly events: Event[] }> {
+  const open = { ...kept.open }, seen = new Set(kept.seen), events: Event[] = [];
+  for (const run of [...runs].filter((r) => r.conclusion && !seen.has(r.id)).sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id - b.id)) {
+    const where = `${repo} ${run.name} ${run.head_branch}`;
+    if (run.conclusion === "success") delete open[where];
+    else if (run.conclusion === "failure" || run.conclusion === "timed_out") {
+      const said = await from.said(repo, run), before = open[where];
+      events.push({ source: "github", type: "check.failed", key: `${repo}/${run.id}`, facts: { news: news(before, said), repository: repo, workflow: run.name, branch: run.head_branch, jobs: Object.keys(said).filter(Boolean).slice(0, 5).join(", ") || "not known", since: before ? before.runs : 0, link: run.html_url ?? `https://github.com/${repo}/actions/runs/${run.id}` } });
+      open[where] = added(before, run, said);
+    }
+    seen.add(run.id);
+  }
+  return { kept: { open, seen: [...seen].slice(-20_000) }, events };
+}
+
+if (import.meta.main) {
+  const all = (name: string): string[] => process.argv.flatMap((a, n) => (a === `--${name}` ? [process.argv[n + 1] ?? ""] : []));
+  const repos = all("repo"), since = all("since")[0], file = all("keep")[0], every = Number(all("every")[0] ?? 0), post = all("post")[0];
+  if (!repos.length || !since || !file) { console.error("usage: watch-checks.ts --repo OWNER/NAME --since TIME --keep FILE [--every SECONDS] [--post URL]"); process.exit(2); }
+  do {
+    let kept: Kept = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : { open: {}, seen: [] };
+    for (const repo of repos) {
+      try {
+        const got = await look(kept, repo, await github.runs(repo, since), github);
+        // Told first, then remembered. Stopped in between, it tells again, and the key makes that one signal.
+        for (const e of got.events) { console.log(JSON.stringify(e)); if (post && !(await fetch(post, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(e) })).ok) throw new Error("Workbench did not take the signal"); }
+        kept = got.kept;
+        writeFileSync(`${file}.new`, JSON.stringify(kept)); renameSync(`${file}.new`, file);
+      } catch (error) { console.error(new Date().toISOString(), repo, error instanceof Error ? error.message : String(error)); }
+    }
+    if (every) await Bun.sleep(every * 1000);
+  } while (every);
+}
