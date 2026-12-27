@@ -4,6 +4,7 @@
 // permitted provider and model, and a confirmation digest bound to both. Refuses when the resolved
 // recipient differs, records a word-free activity entry, and returns the answer only to the caller
 // without ever writing source, question, or answer text into any session history or later prompt.
+import { released, type Release } from "../capabilities/contextRelease.ts";
 import { shownLater, recordFact } from "../workbench/record.ts";
 import { createHash } from "node:crypto";
 import type { ModelProvider } from "@godspeedai/cognate-capabilities";
@@ -68,6 +69,8 @@ export interface DisclosurePorts {
   readonly readCapture: (owner: CaptureOwner, key: CaptureKey) => Promise<CaptureRecord | undefined>;
   readonly reserveRequestId: (requestId: string) => Promise<boolean>;
   readonly buildProvider: (config: ModelConfig, secrets: SecretStore) => ModelProvider;
+  /** Asked before the selected passages leave. */
+  readonly release: Release;
   readonly recordActivity: (record: DisclosureActivityRecord) => Promise<void>;
 }
 
@@ -340,7 +343,7 @@ export async function disclosureAsk(request: Request, ports: DisclosurePorts): P
     ...resolvedBlocks,
   ].join("\n\n");
 
-  const provider = ports.buildProvider(route, ports.secrets);
+  const provider = released(ports.buildProvider(route, ports.secrets), route, ports.release, { material: "selection", actor: user.actor, tenant: user.tenant, runId: parsed.requestId });
   let answerText: string;
   let usage: { readonly inputTokens: number; readonly outputTokens: number } | undefined;
   let actualModel = route.model;

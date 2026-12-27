@@ -15,6 +15,7 @@ import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { estimateRequestTokens } from "../experts/economics.ts";
 import { readSpendingCeilings, reserveModelCall, settleModelCall, type BillingPrices } from "../experts/billing.ts";
 import { tokenizerForRoute } from "../experts/tokenizer.ts";
+import { released, type Release } from "../capabilities/contextRelease.ts";
 import type { StoredEvent } from "@godspeedai/cognate-events";
 
 /** Conservative output reserve when the request names no output limit. */
@@ -35,14 +36,18 @@ function reportedUsageOf(response: ModelResponse): { inputTokens: number; output
     ? { inputTokens: usage.inputTokens, outputTokens: usage.outputTokens } : undefined;
 }
 
-export function streamingProviderComponent(provider: ModelProvider, semanticRef?: SemanticRef, billing?: ModelGenerateBilling): Component {
-  const contract = { ...modelContract(provider), semanticRef };
+export interface Outgoing { readonly route: Parameters<Release>[0]; readonly release: Release }
+
+export function streamingProviderComponent(direct: ModelProvider, semanticRef?: SemanticRef, billing?: ModelGenerateBilling, outgoing?: Outgoing): Component {
+  const contract = { ...modelContract(direct), semanticRef };
   return {
-    id: `model-provider:${provider.id}`,
+    id: `model-provider:${direct.id}`,
     provides: [contract],
     activate(fiber) {
       fiber.provide(contract, async (rawInput, ctx): Promise<ModelResponse> => {
         const request = rawInput as ModelRequest;
+        // Asked before a run is known to have a folder, so everything a session sends counts as work in one.
+        const provider = outgoing ? released(direct, outgoing.route, outgoing.release, { material: "workspace", actor: ctx.actor, tenant: ctx.tenant ?? "local", runId: ctx.runId ?? "none" }) : direct;
         const generate = async (): Promise<ModelResponse> => {
           if (!provider.features.stream || !ctx.progress || request.stream === false) {
             return provider.generate(request, ctx.signal);

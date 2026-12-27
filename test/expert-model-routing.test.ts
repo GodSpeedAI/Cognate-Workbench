@@ -95,7 +95,7 @@ describe("J-EXPERT-SOLO and J-TEAM-DELEGATE model routing", () => {
     const authorize = async (_ctx: HandlerContext, selected: ModelConfig) => {
       if (selected.providerId !== "provider-a" && selected.providerId !== "provider-b") throw new Error("route not in the run snapshot");
     };
-    const component = expertModelGenerateComponent({
+    const component = expertModelGenerateComponent({ release: async () => {},
       secrets,
       getService: () => serviceFor({ "run-a": route("provider-a", "model-a"), "run-b": route("provider-b", "model-b") }),
       authorize,
@@ -123,7 +123,7 @@ describe("J-EXPERT-SOLO and J-TEAM-DELEGATE model routing", () => {
 
   test("route selection is checked against the durable run execution and rejected outside it", async () => {
     const authorized: string[] = [];
-    const invoke = captureHandler(expertModelGenerateComponent({
+    const invoke = captureHandler(expertModelGenerateComponent({ release: async () => {},
       secrets,
       getService: () => serviceFor({ "run-a": route("provider-a", "model-a") }),
       authorize: async (ctx, selected) => {

@@ -39,7 +39,7 @@ test("preconnected child receives only host-routed metered model access", async 
   } as never;
   const policy = { destination: "https://approved.example/v1/chat/completions", model: "m", prices: { inputUsdPerMillion: 1_000_000, outputUsdPerMillion: 1_000_000 }, maxInputTokens: 512, maxOutputTokens: 1, maxRequests: 4, maxRequestBytes: 1024, maxTotalBytes: 4096, maxResponseBytes: 1024 };
   const admission = { root: { key: `sha256:${"c".repeat(64)}`, limitUsd: 10000, lineage: "root:1" }, operation: "op", limitUsd: 513, contextTokens: 513, maxOutputTokens: 1, prices: policy.prices, route: { providerId: "p", baseURL: "https://approved.example/v1", protocol: "openai-compatible" as const, model: "m", auth: "bearer" as const } };
-  const prepared = await prepareHostEgress({ policy, admission, runId: "child", active: () => true, service, caller: { actor: { id: "s", kind: "system" }, tenant: "t" }, credential: async () => "fixture-secret", fetch: (async (url, init) => { calls.push({ url: String(url), auth: new Headers(init?.headers).get("authorization"), body: JSON.parse(String(init?.body)) }); return Response.json({ choices: [] }); }) as typeof fetch });
+  const prepared = await prepareHostEgress({ release: async () => {}, policy, admission, runId: "child", active: () => true, service, caller: { actor: { id: "s", kind: "system" }, tenant: "t" }, credential: async () => "fixture-secret", fetch: (async (url, init) => { calls.push({ url: String(url), auth: new Headers(init?.headers).get("authorization"), body: JSON.parse(String(init?.body)) }); return Response.json({ choices: [] }); }) as typeof fetch });
   const python = `import os,json\nf=os.fdopen(3,'r+b',buffering=0)\nr=json.dumps({'id':'a','messages':[{'role':'user','content':'hello'}],'max_tokens':1}).encode()+b'\\n'\nf.write(r); print(f.readline().decode().strip(),flush=True); f.write(r); print('EOF:'+str(f.readline()==b''),flush=True)`;
   const child = Bun.spawn(["/usr/bin/python3", "-c", python], { stdio: ["ignore", "pipe", "pipe", "socket-fd"] });
   try {
@@ -73,7 +73,7 @@ test("interruption after dispatch leaves conservative spend reserved and unavail
   const caller = { actor: { id: "s", kind: "system" as const }, tenant: "t" };
   const policy = { destination: "https://approved.example/v1/chat/completions", model: "m", prices: { inputUsdPerMillion: 1_000_000, outputUsdPerMillion: 1_000_000 }, maxInputTokens: 512, maxOutputTokens: 1, maxRequests: 4, maxRequestBytes: 1024, maxTotalBytes: 4096, maxResponseBytes: 1024 };
   const admission = { root: { key: `sha256:${"c".repeat(64)}`, limitUsd: 10000, lineage: "root:1" }, operation: "uncertain", limitUsd: 513, contextTokens: 513, maxOutputTokens: 1, prices: policy.prices, route: { providerId: "p", baseURL: "https://approved.example/v1", protocol: "openai-compatible" as const, model: "m", auth: "bearer" as const } };
-  const prepared = await prepareHostEgress({ policy, admission, runId: "r", active: () => true, service, caller, credential: async () => "fixture", fetch: (async (_url, init) => { dispatched(); await new Promise<void>((_resolve, reject) => init!.signal!.addEventListener("abort", () => reject(new Error("interrupted")), { once: true })); return Response.json({}); }) as typeof fetch });
+  const prepared = await prepareHostEgress({ release: async () => {}, policy, admission, runId: "r", active: () => true, service, caller, credential: async () => "fixture", fetch: (async (_url, init) => { dispatched(); await new Promise<void>((_resolve, reject) => init!.signal!.addEventListener("abort", () => reject(new Error("interrupted")), { once: true })); return Response.json({}); }) as typeof fetch });
   const script = `import os,json\nf=os.fdopen(3,'r+b',buffering=0); f.write(json.dumps({'id':'a','messages':[],'max_tokens':1}).encode()+b'\\n'); f.readline()`;
   const child = Bun.spawn(["/usr/bin/python3", "-c", script], { stdio: ["ignore", "ignore", "pipe", "socket-fd"] });
   try {
@@ -91,7 +91,7 @@ test("preflight rejects policy bounds exceeding the frozen context or output bud
   const policy = { destination: "https://approved.example/v1/chat/completions", model: "m", prices: { inputUsdPerMillion: 1, outputUsdPerMillion: 1 }, maxInputTokens: 512, maxOutputTokens: 10, maxRequests: 2, maxRequestBytes: 1024, maxTotalBytes: 2048, maxResponseBytes: 1024 };
   const base = { root: { key: `sha256:${"c".repeat(64)}`, limitUsd: 10000, lineage: "root:1" }, operation: "op", limitUsd: 1, contextTokens: 521, maxOutputTokens: 10, prices: policy.prices, route: { providerId: "p", baseURL: "https://approved.example/v1", protocol: "openai-compatible" as const, model: "m", auth: "none" as const } };
   const service = { async readSharedState() { return { version: 0 }; }, async readProjection() { return { rows: [] }; } } as never;
-  const options = { policy, admission: base, runId: "r", active: () => true, service, caller: { actor: { id: "s", kind: "system" as const }, tenant: "t" }, credential: async () => undefined };
+  const options = { release: async () => {}, policy, admission: base, runId: "r", active: () => true, service, caller: { actor: { id: "s", kind: "system" as const }, tenant: "t" }, credential: async () => undefined };
   await expect(prepareHostEgress(options)).rejects.toThrow();
   await expect(prepareHostEgress({ ...options, admission: { ...base, contextTokens: 522, maxOutputTokens: 9 } })).rejects.toThrow();
   const valid = await prepareHostEgress({ ...options, admission: { ...base, contextTokens: 522 } });
@@ -104,7 +104,7 @@ test("preflight fails closed when a global ceiling has unknown prior spend", asy
   const admission = { root: { key: `sha256:${"c".repeat(64)}`, limitUsd: 10000, lineage: "root:1" }, operation: "op", limitUsd: 1, contextTokens: 522, maxOutputTokens: 10, prices: policy.prices, route: { providerId: "p", baseURL: "https://approved.example/v1", protocol: "openai-compatible" as const, model: "m", auth: "none" as const } };
   const unknown = { id: "old", kind: "expert-model", model: "m", inputTokens: 1, reservedOutputTokens: 1, createdAt: "2026-01-01T00:00:00Z", prices: null, status: "reserved", sessionId: null };
   const service = { async readSharedState() { return { version: 1, state: { schema: 1, reservations: { old: unknown } } }; }, async readProjection() { return { rows: [{ key: "current", value: { spending: { globalUsd: 10 } } }] }; } } as never;
-  await expect(prepareHostEgress({ policy, admission, runId: "r", active: () => true, service, caller: { actor: { id: "s", kind: "system" }, tenant: "t" }, credential: async () => undefined })).rejects.toThrow(/global spend/);
+  await expect(prepareHostEgress({ release: async () => {}, policy, admission, runId: "r", active: () => true, service, caller: { actor: { id: "s", kind: "system" }, tenant: "t" }, credential: async () => undefined })).rejects.toThrow(/global spend/);
 });
 
 test("preflight refuses an unusable credential without exposing it", async () => {
@@ -112,7 +112,7 @@ test("preflight refuses an unusable credential without exposing it", async () =>
   const policy = { destination: "https://approved.example/v1/chat/completions", model: "m", prices: { inputUsdPerMillion: 1, outputUsdPerMillion: 1 }, maxInputTokens: 512, maxOutputTokens: 10, maxRequests: 2, maxRequestBytes: 1024, maxTotalBytes: 2048, maxResponseBytes: 1024 };
   const admission = { root: { key: `sha256:${"c".repeat(64)}`, limitUsd: 10000, lineage: "root:1" }, operation: "op", limitUsd: 1, contextTokens: 522, maxOutputTokens: 10, prices: policy.prices, route: { providerId: "p", baseURL: "https://approved.example/v1", protocol: "openai-compatible" as const, model: "m", auth: "bearer" as const } };
   const service = { async readSharedState() { throw new Error("must not reach ledger"); } } as never;
-  try { await prepareHostEgress({ policy, admission, runId: "r", active: () => true, service, caller: { actor: { id: "s", kind: "system" }, tenant: "t" }, credential: async () => "fixture\nsecret" }); throw new Error("expected refusal"); }
+  try { await prepareHostEgress({ release: async () => {}, policy, admission, runId: "r", active: () => true, service, caller: { actor: { id: "s", kind: "system" }, tenant: "t" }, credential: async () => "fixture\nsecret" }); throw new Error("expected refusal"); }
   catch (error) { expect(String(error)).toContain("unusable"); expect(String(error)).not.toContain("fixture"); }
 });
 
@@ -122,7 +122,7 @@ test("a rejected FD attachment closes the descriptor exactly once", async () => 
   const policy = { destination: "http://127.0.0.1:12345/v1/chat/completions", model: "m", prices: { inputUsdPerMillion: 1, outputUsdPerMillion: 1 }, maxInputTokens: 512, maxOutputTokens: 1, maxRequests: 1, maxRequestBytes: 1024, maxTotalBytes: 1024, maxResponseBytes: 1024 };
   const admission = { root: { key: `sha256:${"c".repeat(64)}`, limitUsd: 10000, lineage: "root:1" }, operation: "op", limitUsd: 1, contextTokens: 513, maxOutputTokens: 1, prices: policy.prices, route: { providerId: "p", baseURL: "http://127.0.0.1:12345/v1", protocol: "openai-compatible" as const, model: "m" } };
   const service = { async readSharedState() { return { version: 0 }; }, async readProjection() { return { rows: [] }; } } as never;
-  const prepared = await prepareHostEgress({ policy, admission, runId: "r", active: () => true, service, caller: { actor: { id: "s", kind: "system" }, tenant: "t" }, credential: async () => undefined });
+  const prepared = await prepareHostEgress({ release: async () => {}, policy, admission, runId: "r", active: () => true, service, caller: { actor: { id: "s", kind: "system" }, tenant: "t" }, credential: async () => undefined });
   const fd = openSync("/dev/null", "r");
   await expect(prepared.attach(fd, "01ARZ3NDEKTSV4RRFFQ69G5FAV", `sha256:${"a".repeat(64)}`)).rejects.toThrow();
   expect(() => fstatSync(fd)).toThrow();
@@ -144,7 +144,7 @@ test("lease termination aborts a dispatched egress request and retains its reser
   try {
     await runInContainedLease({ runId: "r", reach: "host-socket", egress: admission }, async () => {
       const lease = currentLease()!;
-      prepared = await prepareHostEgress({ policy, admission, runId: "r", active: () => lease.active, signal: lease.signal, service, caller: { actor: { id: "s", kind: "system" }, tenant: "t" }, credential: async () => "fixture", fetch: (async (_url, init) => { dispatch(); await new Promise<void>((_resolve, reject) => init!.signal!.addEventListener("abort", () => { interrupted = true; reject(new Error("aborted")); }, { once: true })); return Response.json({}); }) as typeof fetch });
+      prepared = await prepareHostEgress({ release: async () => {}, policy, admission, runId: "r", active: () => lease.active, signal: lease.signal, service, caller: { actor: { id: "s", kind: "system" }, tenant: "t" }, credential: async () => "fixture", fetch: (async (_url, init) => { dispatch(); await new Promise<void>((_resolve, reject) => init!.signal!.addEventListener("abort", () => { interrupted = true; reject(new Error("aborted")); }, { once: true })); return Response.json({}); }) as typeof fetch });
       await prepared.attach(child.stdio[3] as number, "01ARZ3NDEKTSV4RRFFQ69G5FAV", `sha256:${"a".repeat(64)}`);
       await dispatched;
     });
@@ -166,7 +166,7 @@ test("a late transport response after lease expiry cannot settle the reservation
   try {
     await runInContainedLease({ runId: "r", reach: "host-socket", egress: admission }, async () => {
       const lease = currentLease()!;
-      prepared = await prepareHostEgress({ policy, admission, runId: "r", active: () => lease.active, signal: lease.signal, service, caller: { actor: { id: "s", kind: "system" }, tenant: "t" }, credential: async () => "fixture", fetch: (async () => { dispatch(); await late; return Response.json({}); }) as unknown as typeof fetch });
+      prepared = await prepareHostEgress({ release: async () => {}, policy, admission, runId: "r", active: () => lease.active, signal: lease.signal, service, caller: { actor: { id: "s", kind: "system" }, tenant: "t" }, credential: async () => "fixture", fetch: (async () => { dispatch(); await late; return Response.json({}); }) as unknown as typeof fetch });
       await prepared.attach(child.stdio[3] as number, "01ARZ3NDEKTSV4RRFFQ69G5FAV", `sha256:${"a".repeat(64)}`);
       await dispatched;
     });
@@ -194,7 +194,7 @@ test("cancellation during reservation CAS releases the undispatched row and rest
   const child = Bun.spawn(["/usr/bin/python3", "-c", `import os,json\nf=os.fdopen(3,'r+b',buffering=0); f.write(json.dumps({'id':'a','messages':[],'max_tokens':1}).encode()+b'\\n'); f.readline()`], { stdio: ["ignore", "ignore", "pipe", "socket-fd"] });
   let prepared: Awaited<ReturnType<typeof prepareHostEgress>> | undefined;
   try {
-    prepared = await prepareHostEgress({ policy, admission, runId: "r", active: () => active, service, caller: { actor: { id: "s", kind: "system" }, tenant: "t" }, credential: async () => undefined, fetch: (async () => { fetched++; return Response.json({}); }) as unknown as typeof fetch });
+    prepared = await prepareHostEgress({ release: async () => {}, policy, admission, runId: "r", active: () => active, service, caller: { actor: { id: "s", kind: "system" }, tenant: "t" }, credential: async () => undefined, fetch: (async () => { fetched++; return Response.json({}); }) as unknown as typeof fetch });
     await prepared.attach(child.stdio[3] as number, "01ARZ3NDEKTSV4RRFFQ69G5FAV", `sha256:${"a".repeat(64)}`);
     await casCommitted;
     await Bun.sleep(30);
@@ -220,7 +220,7 @@ test("coalesced valid requests in one chunk are split and admitted independently
   const child = Bun.spawn(["/usr/bin/python3", "-c", `import os,sys\nf=os.fdopen(3,'r+b',buffering=0)\nf.write(sys.argv[1].encode())\nfor _ in range(3): print(f.readline().decode(), end='', flush=True)`, lines], { stdio: ["ignore", "pipe", "pipe", "socket-fd"] });
   let prepared: Awaited<ReturnType<typeof prepareHostEgress>> | undefined;
   try {
-    prepared = await prepareHostEgress({ policy, admission, runId: "r", active: () => true, service, caller: { actor: { id: "s", kind: "system" }, tenant: "t" }, credential: async () => undefined, fetch: (async () => { fetches++; return Response.json({ ok: true }); }) as unknown as typeof fetch });
+    prepared = await prepareHostEgress({ release: async () => {}, policy, admission, runId: "r", active: () => true, service, caller: { actor: { id: "s", kind: "system" }, tenant: "t" }, credential: async () => undefined, fetch: (async () => { fetches++; return Response.json({ ok: true }); }) as unknown as typeof fetch });
     await prepared.attach(child.stdio[3] as number, "01ARZ3NDEKTSV4RRFFQ69G5FAV", `sha256:${"a".repeat(64)}`);
     const stdout = await new Response(child.stdout).text();
     const replies = stdout.trim().split("\n").map(line => JSON.parse(line));
@@ -244,7 +244,7 @@ test("terminal framing refusal revokes synchronously before queued forwards disp
   const child = Bun.spawn(["/usr/bin/python3", "-c", `import os,sys\nf=os.fdopen(3,'r+b',buffering=0)\nf.write(sys.argv[1].encode())\nf.readline()`, payload], { stdio: ["ignore", "ignore", "pipe", "socket-fd"] });
   let prepared: Awaited<ReturnType<typeof prepareHostEgress>> | undefined;
   try {
-    prepared = await prepareHostEgress({ policy, admission, runId: "r", active: () => true, service, caller: { actor: { id: "s", kind: "system" }, tenant: "t" }, credential: async () => undefined, fetch: (async () => { fetches++; return Response.json({ ok: true }); }) as unknown as typeof fetch });
+    prepared = await prepareHostEgress({ release: async () => {}, policy, admission, runId: "r", active: () => true, service, caller: { actor: { id: "s", kind: "system" }, tenant: "t" }, credential: async () => undefined, fetch: (async () => { fetches++; return Response.json({ ok: true }); }) as unknown as typeof fetch });
     await prepared.attach(child.stdio[3] as number, "01ARZ3NDEKTSV4RRFFQ69G5FAV", `sha256:${"a".repeat(64)}`);
     await Bun.sleep(20);
     releaseSettings();
@@ -262,7 +262,7 @@ test("response byte limit applies to the complete encoded child reply frame", as
   const child = Bun.spawn(["/usr/bin/python3", "-c", `import os,json\nf=os.fdopen(3,'r+b',buffering=0)\nf.write(json.dumps({'id':'req-1234567890','messages':[],'max_tokens':1}).encode()+b'\\n')\nprint(repr(f.readline()), flush=True)`], { stdio: ["ignore", "pipe", "pipe", "socket-fd"] });
   let prepared: Awaited<ReturnType<typeof prepareHostEgress>> | undefined;
   try {
-    prepared = await prepareHostEgress({ policy, admission, runId: "r", active: () => true, service, caller: { actor: { id: "s", kind: "system" }, tenant: "t" }, credential: async () => undefined, fetch: (async () => new Response(JSON.stringify({ x: "a".repeat(45) }))) as unknown as typeof fetch });
+    prepared = await prepareHostEgress({ release: async () => {}, policy, admission, runId: "r", active: () => true, service, caller: { actor: { id: "s", kind: "system" }, tenant: "t" }, credential: async () => undefined, fetch: (async () => new Response(JSON.stringify({ x: "a".repeat(45) }))) as unknown as typeof fetch });
     await prepared.attach(child.stdio[3] as number, "01ARZ3NDEKTSV4RRFFQ69G5FAV", `sha256:${"a".repeat(64)}`);
     const out = (await new Response(child.stdout).text()).trim();
     expect(out).toBe("b''");
