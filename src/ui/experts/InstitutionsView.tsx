@@ -43,7 +43,7 @@ export function InstitutionsView({ state, workspaceId, onObserve, onOpenExpert, 
   const invoke = useCallback(async <T,>(capability: string, input: object): Promise<T> => (await client.invoke(capability, input as never)) as unknown as T, [client]);
   const fail = (e: unknown) => setProblem(e instanceof Error ? e.message : String(e));
 
-  useEffect(() => { let on = true; invoke<{ institutions: Listed[] }>("institution.list", {}).then((r) => { if (!on) return; setList(r.institutions); const made = ofTeam?.replace(/-team-.*$/, ""); if (made) setChosen((now) => now ?? r.institutions.find((i) => i.institutionId.startsWith(made))?.institutionId); }, (e) => on && fail(e)); return () => { on = false; }; }, [invoke, tick, ofTeam]);
+  useEffect(() => { let on = true; invoke<{ institutions: Listed[] }>("institution.list", {}).then((r) => { if (!on) return; setList(r.institutions); const made = ofTeam?.replace(/-team-.*$/, ""); const owners = made ? r.institutions.filter((i) => i.institutionId.startsWith(made)) : []; /* When two could be meant, the person picks. */ if (owners.length === 1) setChosen((now) => now ?? owners[0]!.institutionId); }, (e) => on && fail(e)); return () => { on = false; }; }, [invoke, tick, ofTeam]);
   // Asked again when work moves (the Experts records change) and after each act here.
   useEffect(() => {
     if (!chosen) return;

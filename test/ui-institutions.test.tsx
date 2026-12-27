@@ -52,7 +52,7 @@ async function mounted(view: unknown, run: (at: { host: HTMLElement; calls: [str
     const { InstitutionsView } = await import("../src/ui/experts/InstitutionsView.tsx");
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     const calls: [string, unknown][] = [];
-    const client = { invoke: async (capability: string, input: unknown) => { calls.push([capability, input]); return capability === "institution.list" ? { institutions: (props.listed as unknown[] | undefined) ?? [{ institutionId: "inst-1", title: "Plant", status: "active" }] } : view; } };
+    const client = { invoke: async (capability: string, input: unknown) => { calls.push([capability, input]); return capability === "institution.list" ? { institutions: [{ institutionId: "inst-1", title: "Plant", status: "active" }] } : view; } };
     const host = document.body.appendChild(document.createElement("div")), root = createRoot(host);
     await act(async () => { root.render(<CognateProvider client={client as never}><InstitutionsView state={undefined} workspaceId="w" onObserve={() => {}} onOpenExpert={() => {}} {...props} /></CognateProvider>); await Bun.sleep(20); });
     const press = async (label: string) => act(async () => { [...host.querySelectorAll("button")].find((b) => b.textContent?.startsWith(label))!.click(); await Bun.sleep(20); });
@@ -142,12 +142,21 @@ test("opening a conversation leaves Institutions", async () => {
   }
 });
 
-test("coming from a Team an institution made, the page opens on that institution, and other Teams have none", async () => {
+test("coming from a Team an institution made, the page opens on that institution by itself, and on none when two could be meant", async () => {
   const { madeFor } = await import("../src/ui/experts/ExpertsTeamsPanel.tsx");
   expect(madeFor("inst-0123abcd-team-99")).toBe("inst-0123abcd"); expect(madeFor("team-1")).toBeUndefined();
-  const listed = [{ institutionId: "inst-ffffffff00", title: "Other", status: "active" }, { institutionId: "inst-0123abcd11", title: "Plant", status: "active" }];
-  await mounted(active(), async ({ calls }) => {
-    const read = calls.filter(([c]) => c === "institution.read").map(([, i]) => (i as { institutionId: string }).institutionId);
-    expect(new Set(read)).toEqual(new Set(["inst-0123abcd11"]));
-  }, { ofTeam: "inst-0123abcd-team-99", listed });
+  GlobalRegistrator.register();
+  try {
+    const { act } = await import("react"), { createRoot } = await import("react-dom/client"), { CognateProvider } = await import("@godspeedai/cognate-react"), { InstitutionsView } = await import("../src/ui/experts/InstitutionsView.tsx");
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const reads = async (ids: readonly string[]): Promise<readonly string[]> => {
+      const read: string[] = [], root = createRoot(document.body.appendChild(document.createElement("div")));
+      const client = { invoke: async (capability: string, input: { institutionId: string }) => { if (capability === "institution.list") return { institutions: ids.map((institutionId) => ({ institutionId, title: institutionId, status: "active" })) }; read.push(input.institutionId); return new Promise(() => {}); } };
+      await act(async () => { root.render(<CognateProvider client={client as never}><InstitutionsView ofTeam="inst-0123abcd-team-99" state={undefined} workspaceId="w" onObserve={() => {}} onOpenExpert={() => {}} /></CognateProvider>); await Bun.sleep(20); });
+      await act(async () => root.unmount());
+      return read;
+    };
+    expect(await reads(["inst-ffffffff00", "inst-0123abcd11"])).toEqual(["inst-0123abcd11"]);
+    expect(await reads(["inst-0123abcd22", "inst-0123abcd11"])).toEqual([]);
+  } finally { await GlobalRegistrator.unregister(); }
 });
