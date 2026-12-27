@@ -15,7 +15,7 @@ import { runGit } from "../workbench/gitOps.ts";
 import { review } from "./burden.ts";
 import { Changes, ALLOWS, type Allow } from "./changes.ts";
 import { compare, parseCondition } from "./conditions.ts";
-import { bindingsOf, Conflicts, type Decider, holderOf, isTime, readable, type Effect, type Reliance, type Window } from "./conflicts.ts";
+import { bindingsOf, Conflicts, type Decider, holderOf, idOf, isTime, readable, type Effect, type Reliance, type Window } from "./conflicts.ts";
 import { readFacts, sha256, words } from "./manifest.ts";
 import { decisionDigest, MAX_CHAIN, tokensOf, type InstitutionsService } from "./service.ts";
 import { caseThread, institutionThread, DUTY_SHARDS, dutiesThread, listedThread, mandateThread, registryThread, resourcesThread, signalThread, workThread } from "./store.ts";
@@ -214,6 +214,7 @@ export class StandingWork {
       for (const h of new Set(hears(m.terms))) await this.enlist(tenant, h, m.mandateId, m.status === "active");
       if (m.status !== "proposed") { await this.enlist(tenant, await this.purpose(tenant, m), m.mandateId, m.status !== "ended"); await this.enlist(tenant, `of\n${m.institutionId}`, m.mandateId, m.status !== "ended"); await this.conflicts.enrol(tenant, m, m.status !== "ended"); }
       await this.looks(tenant, m);
+      if (m.status === "ended") await this.conflicts.outdated(tenant, m, new Set());
     }
   }
   /** Its Experts have the tool to look at the organization while a duty of theirs in force allows it. What they may see is asked again at every look. */
@@ -336,7 +337,9 @@ export class StandingWork {
    */
   async check(tenant: string, id: string): Promise<void> {
     // Two that want more than there is are asked about when it really happens (`room`), and the same duty twice was asked already.
-    for (const f of await this.conflicts.find(tenant, (await this.mandate(tenant, id)).record)) if (f.class !== "competing-resource") await this.conflicts.raise(tenant, f);
+    const found = await this.conflicts.find(tenant, (await this.mandate(tenant, id)).record);
+    for (const f of found) if (f.class !== "competing-resource") await this.conflicts.raise(tenant, f);
+    await this.conflicts.outdated(tenant, (await this.mandate(tenant, id)).record, new Set(found.map(idOf)));
     const { record: m, version } = await this.mandate(tenant, id);
     m.checked = m.revision ?? 1;
     await this.institutions.write(tenant, mandateThread(id), m, version);

@@ -309,7 +309,20 @@ export class Conflicts {
     c.status = "gone";
     await this.institutions.write(tenant, conflictThread(id), c, got.version);
     await this.standing.index(tenant, (w) => { delete w.matters?.[id]; });
-    await this.hold(tenant, c.between[0]?.id, id, c, null);
+    const [a, b] = c.between;
+    if (a?.kind === "duty" && b?.kind === "duty") { await this.hold(tenant, a.id, b.id, c, null); await this.hold(tenant, b.id, a.id, c, null); } else await this.hold(tenant, a?.id, id, c, null);
+  }
+  /** What was found between this duty and others and is no longer so, because the words of one of them changed or it ended. Nobody is asked about it, and nobody waits for it, any more. */
+  async outdated(tenant: string, m: Mandate, still: ReadonlySet<string>): Promise<void> {
+    for (const [id, kind] of Object.entries((await this.standing.work(tenant)).matters ?? {})) {
+      const c = kind === "conflict" && !still.has(id) ? await this.read(tenant, id) : undefined;
+      // What the world itself did is over when the world says so (`saw`), and what an Expert thinks when a person has answered.
+      if (c?.between.some((p) => p.id === m.mandateId) && (c.standing === "observed" && c.between.length > 1 || !activeDuty(m))) await this.over(tenant, id);
+    }
+    for (const other of new Set([...Object.keys(m.against ?? {}), ...m.before])) {
+      const [mine, theirs] = [await this.duty(tenant, m.mandateId), await this.duty(tenant, other)];
+      for (const [one, two] of [[mine, other], [theirs, m.mandateId]] as const) { const a = one?.against?.[two]; if (a && !still.has(a.conflict) && (await this.read(tenant, a.conflict))?.standing === "observed") await this.hold(tenant, one!.mandateId, two, { id: a.conflict, subject: a.subject }, null); }
+    }
   }
 
   /** What an Expert said in its return. It is kept with its evidence and how sure it was, and becomes a question. It never acts. */
