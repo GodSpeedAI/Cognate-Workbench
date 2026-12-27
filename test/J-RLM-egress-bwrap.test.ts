@@ -29,7 +29,7 @@ gatedTest({ attestation: false })("real bwrap gives the child only its metered f
   const ready = new Promise<void>(resolve => { unblock = resolve; });
   const port = containedStdioSpawnPort({ launcher: { path: launcher, sha256: sha(await readFile(launcher)) }, executables: [{ path: python, sha256: sha(await readFile(python)) }], workspaceRoot: workspace, writableRoots: [base], hostSocket: endpoint, modelEgress: policy,
     authorize: async () => "01ARZ3NDEKTSV4RRFFQ69G5FAV",
-    prepareEgress: async (p,a,run) => { const session = await prepareHostEgress({ policy:p, admission:a, runId:run.runId, active:()=>run.active, service, caller:{actor:{id:"s",kind:"system"},tenant:"t"}, credential:async()=>"fixture-secret", fetch:(async()=>{calls++;return Response.json({choices:[]});}) as unknown as typeof fetch }); return { close: () => { closed++; session.close(); }, async attach(...args) { attachmentStarted(); await ready; await session.attach(...args); } }; },
+    prepareEgress: async (p,a,run) => { const session = await prepareHostEgress({ release: async () => {}, policy:p, admission:a, runId:run.runId, active:()=>run.active, service, caller:{actor:{id:"s",kind:"system"},tenant:"t"}, credential:async()=>"fixture-secret", fetch:(async()=>{calls++;return Response.json({choices:[]});}) as unknown as typeof fetch }); return { close: () => { closed++; session.close(); }, async attach(...args) { attachmentStarted(); await ready; await session.attach(...args); } }; },
   });
   try {
     const lines: string[] = [];

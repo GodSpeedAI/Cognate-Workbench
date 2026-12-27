@@ -1210,7 +1210,7 @@ test("expert model admission folds gauntlet and in-flight bookings without doubl
       });
     }
     let providerCalls = 0;
-    const component = expertModelGenerateComponent({
+    const component = expertModelGenerateComponent({ release: async () => {},
       secrets: {} as never,
       getService: () => harness.service,
       authorize: async () => ({ contextTokens: 32000, maxOutputTokens: 400, maxCostUsd: 0.5, prices: { inputUsdPerMillion: 2, outputUsdPerMillion: 4 } }),

@@ -65,6 +65,17 @@ rules:
     actor_role: service
     operation_kind: cognate_capability
     resources: ["tool.edit", "tool.bash", "tool.run_code", "expert.tool.invoke", "plugin.install", "plugin.uninstall"]
+  # Which model provider may get what. Name the ones you allow; the second rule refuses every other.
+  - name: model-providers
+    verdict: allow
+    actor_role: service
+    operation_kind: cognate_capability
+    resources: ["context.send:workspace:api.example.com", "context.send:selection:api.example.com"]
+  - name: no-other-provider
+    verdict: deny
+    actor_role: service
+    operation_kind: cognate_capability
+    resource_prefix: "context.send:"
   - name: workbench-capabilities
     verdict: allow
     actor_role: service
@@ -110,6 +121,21 @@ no SEA presentation occurs.
 When an agent asks for a consequential action, the chat shows **Action awaiting approval**, naming the
 capability and the SEA-Forge approval id, and the session reads "Waiting for approval". Approve, and the
 run resumes and the action runs once. Reject, and it never runs.
+
+## What may go to which model provider
+
+A model call hands material to somebody else. Before each one Workbench asks SEA-Forge about
+`context.send:<material>:<host>`, and sends nothing without a plain allow. A refusal, no answer, or a rule
+that wants an approval all mean nothing leaves. `<host>` is the provider's address with its port, if it has one.
+
+| Material | What it is |
+| --- | --- |
+| `workspace` | Everything a session, an Expert, a sandboxed agent or a recursive run sends |
+| `selection` | Passages a person picked and confirmed for one question |
+
+SEA-Forge records the provider, the model, the size and a digest of what was sent, never the words.
+`resource_prefix` needs a SEA-Forge that has it (after 0.12.0). Without that rule, a policy that allows
+every capability also allows every provider.
 
 ## Settlement: did the authorized work achieve what was expected?
 
