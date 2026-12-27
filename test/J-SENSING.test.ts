@@ -288,13 +288,15 @@ test("J-SENSING: what an Expert suspects is asked with how sure it is and holds 
     expect(await settled()).toEqual([4, 0]); // it held nobody up
     await reply(l, ask!, "both"); await run("a", thinks("calls", db)); expect(await owed(l, "conflict")).toEqual([]);
 
-    // Said with a position it is first between the two. The other hears of it with its next piece of work and gives way.
-    await run("a", thinks("visits", db, { position: "insist" })); expect(await owed(l, "conflict")).toEqual([]);
+    // What two agents say about it is kept for the person. Giving way, or refusing to, settles and orders nothing.
+    await run("a", thinks("visits", db, { position: "insist" })); expect(await owed(l, "conflict")).toHaveLength(1);
     const heard = await run("b", thinks("visits", da, { position: "yield" }));
     expect(heard).toContain("Open between this team and another"); expect(heard).toContain("visits");
-    expect(await owed(l, "conflict")).toEqual([]);
-    expect((await mandateOf(app, db)).against[da]).toMatchObject({ how: "behind", subject: "visits" });
-    // Neither gives way: that is the end of the talk, and one person is asked, once.
+    const [still, ...rest] = await owed(l, "conflict");
+    expect([still!.standing, rest]).toEqual(["inferred", []]);
+    expect((await mandateOf(app, db)).against).toEqual({});
+    await reply(l, still!, "both");
+    // Neither gives way: one person is asked, once.
     const cases_ = (await cases(app, a)).length + (await cases(app, b)).length;
     await run("a", thinks("mails", db, { position: "insist" })); await run("b", thinks("mails", da, { position: "insist" })); await run("a", thinks("mails", db, { position: "insist" }));
     expect(await owed(l, "conflict")).toHaveLength(1);
