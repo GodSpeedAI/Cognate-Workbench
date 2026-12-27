@@ -1,5 +1,5 @@
 import { contextRelease, type Release } from "../capabilities/contextRelease.ts";
-import type { ModelProvider } from "@godspeedai/cognate-capabilities";
+import type { ModelProvider, ModelRequest } from "@godspeedai/cognate-capabilities";
 import type { ComponentHandle, Kernel, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import { openAICompatible } from "@godspeedai/cognate-provider-openai-compatible";
 import { openAIResponses } from "@godspeedai/cognate-provider-openai-responses";
@@ -63,6 +63,17 @@ export function azureFetch(apiVersion: string, key: () => Promise<string>, inner
 }
 
 export function buildProvider(config: ModelConfig, secrets: SecretStore): ModelProvider {
+  const provider = wireProvider(config, secrets);
+  return config.protocol === "openai-responses" ? provider : saysInstructions(provider);
+}
+
+/** Only Responses has a field for `instructions`. The other adapters drop it without a word, so there it goes first in the conversation. */
+function saysInstructions(provider: ModelProvider): ModelProvider {
+  const said = ({ instructions, ...request }: ModelRequest): ModelRequest => (instructions ? { ...request, messages: [{ role: "system", content: instructions }, ...request.messages] } : request);
+  return { ...provider, generate: (request, signal) => provider.generate(said(request), signal), stream: (request, signal) => provider.stream(said(request), signal) };
+}
+
+function wireProvider(config: ModelConfig, secrets: SecretStore): ModelProvider {
   const stored = () => readProviderKey(secrets, config);
   const baseURL = config.baseURL.trim().replace(/\/+$/, "");
   const keyless = isKeylessRoute(config);
