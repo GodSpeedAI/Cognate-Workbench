@@ -114,10 +114,9 @@ export function Standing({ at, onAt, observe, openTeam, workspaceId }: { readonl
   return (
     <div className="as st" ref={root} data-open={picked ? "" : undefined} aria-busy={busy}>
       <header className="as-head st-head">
-        <div><h2 tabIndex={-1}>Standing responsibilities</h2><p>{summary}</p></div>
+        <div><h2 tabIndex={-1}>Standing responsibilities</h2>{/* What an act led to stands where the summary was, so that nothing below it moves under the pointer. */}<p role="status" data-said={said ? "" : undefined}>{busy ? "Putting it on record…" : said || summary}</p></div>
         {duties && !none && here !== "new" && <div className="as-acts"><button type="button" onClick={() => go("new")}>New</button></div>}
       </header>
-      <div className="st-said" aria-live="polite">{said && !trouble && <p className="as-note">{said}</p>}</div>
       {trouble && <p className="as-problem" role="alert">{trouble}<button type="button" onClick={() => { setTrouble(""); void read(); }}>Look again</button></p>}
       {now.problem && duties && !trouble && <p className="as-problem" role="alert">This was read {age(new Date(now.at!).toISOString())} and may be out of date. {sentence(now.problem)} Nothing was changed. It is asked for again by itself.<button type="button" onClick={() => void read()}>Look again</button></p>}
       {!duties || !matters ? (now.problem
