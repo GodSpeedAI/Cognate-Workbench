@@ -255,7 +255,7 @@ export class Changes {
 
   /** What makes two proposals the same one, however they are worded. */
   private gist(c: Change): string {
-    const t = (c.terms ?? {}) as Partial<Terms> & Input, { title: _t, direction: _d, amount: _a, was: _w, chosen: _c, ...rest } = t;
+    const t = (c.terms ?? {}) as Partial<Terms> & Input, { title: _t, amount: _a, was: _w, chosen: _c, ...rest } = t;
     return hash(c.kind === "duty.new" ? { kind: c.kind, team: c.target!.id, serves: t.serves, hears: (t.watches ?? []).map((w) => (w.kind === "event" ? [w.source, w.type] : [w.kind])) } : { kind: c.kind, target: c.target?.id ?? null, to: c.to?.id ?? null, ...(c.kind === "duty.reassign" ? {} : { rest: c.kind === "team.form" ? rest.steps : rest }) });
   }
   private async remember(tenant: string, c: Change, how: "waiting" | "declined" | "over"): Promise<void> {

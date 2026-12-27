@@ -21,7 +21,7 @@ const says = async (l: Loop, institutionId: string, caseId: string, raw: Any): P
   const { record } = await l.institutions.institution("local", institutionId), { record: c } = await l.institutions.caseOf("local", record, caseId);
   return await l.institutions.exclusive(() => l.institutions.standing.changes.propose("local", `change-test-${++nth}`, raw, { record, c, step: "look", holder: "Ann" }));
 };
-const newDuty = (evidence: readonly string[], more: Any = {}, terms: Any = {}) => ({ kind: "duty.new", reason: "It keeps getting dirty", shows: "dirt = yes", evidence, terms: { title: "Cleaning", serves: { kind: "policy", name: "Keep it clean" }, watches: on("dirty"), ...terms }, ...more });
+const newDuty = (evidence: readonly string[], more: Any = {}, terms: Any = {}) => ({ kind: "duty.new", reason: "It keeps getting dirty", shows: "dirt = yes", evidence, terms: { title: "Cleaning", serves: { kind: "policy", name: "Keep it clean" }, watches: on("dirty"), doneWhen: ["It is clean"], ...terms }, ...more });
 const spots = [{ shelf: "A", dirt: "yes" }, { shelf: "B", dirt: "yes" }, { shelf: "C", dirt: "yes" }];
 
 test("J-CHANGES: an Expert's return proposes a duty; it grants nothing, an answer is bound to what was shown, and both answers work", async () => {
@@ -144,7 +144,7 @@ test("J-CHANGES: a duty is changed, handed over and ended on an Expert's word on
     expect((await mandateOf(app, duty)).terms.direction).toBe("New words");
 
     const moved = await propose({ kind: "duty.reassign", target: duty, to: yard }, "approve");
-    expect((await mandateOf(app, duty)).state).toBe("ended");
+    expect(await mandateOf(app, duty)).toBeUndefined(); // no longer among those at work
     expect(await mandateOf(app, moved.effect.mandateId)).toMatchObject({ institutionId: yard });
     await hear(app, "y"); await l.turn();
     expect((await read(app, yard)).cases).toHaveLength(1);
@@ -164,7 +164,7 @@ test("J-CHANGES: a team that was allowed to narrows and ends its own duty by its
     const mine = (await read(app, id)).cases.find((c: Any) => c.origin?.id === duty).caseId, base = { reason: "Less is enough", shows: "dirt = yes", evidence: found };
     const revise = (terms: Any, from = mine, target = duty) => says(l, id, from, { ...base, kind: "duty.revise", target, terms });
     for (const [terms, what] of [
-      [{ limits: { tokens: 2_000 } }, "limits.tokens"], [{ limits: { open: 3 } }, "limits.open"], [{ limits: { perDay: 10 } }, "limits.perDay"], [{ limits: { payment: 5 } }, "limits.payment"], [{ doneWhen: ["Looked at"] }, "doneWhen"], [{ doneWhen: [] }, "doneWhen"],
+      [{ limits: { tokens: 2_000 } }, "limits.tokens"], [{ limits: { open: 3 } }, "limits.open"], [{ limits: { perDay: 10 } }, "limits.perDay"], [{ limits: { payment: 5 } }, "limits.payment"], [{ doneWhen: ["Looked at"] }, "doneWhen"],
       [{ priority: 4 }, "priority"], [{ claims: [{ resource: "crane", amount: 3 }] }, "claims"], [{ allows: [...allows, "team.form"] }, "allows"], [{ watches: [...on("shelf.empty"), ...on("shelf.low"), ...on("price")] }, "watches"], [{ failuresBeforePause: 9 }, "failuresBeforePause"],
       [{ expiresAt: new Date(Date.now() + 60 * DAY).toISOString() }, "expiresAt"], [{ direction: "Do as you like" }, "direction"], [{ effects: [{ subject: "stock", change: "raise" }] }, "effects"], [{ intervene: "stock = 0" }, "intervene"],
     ] as const) {
@@ -172,6 +172,7 @@ test("J-CHANGES: a team that was allowed to narrows and ends its own duty by its
       expect([what, c.status]).toEqual([what, "waiting"]);
       expect(c.because).toContain(what);
     }
+    expect((await revise({ doneWhen: [] })).status).toBe("refused");
     // The same narrowing for a duty that is not its own, and from a case nobody allowed anything: a person opened it.
     expect((await revise({ priority: 1 }, mine, other)).because).toContain("another duty");
     expect((await revise({ priority: 1 }, found[0]!)).status).toBe("waiting");
@@ -184,7 +185,7 @@ test("J-CHANGES: a team that was allowed to narrows and ends its own duty by its
     expect(m.history[0].why).toContain("Less is enough");
     expect((await says(l, id, mine, { ...base, kind: "duty.retire", target: other })).status).toBe("waiting");
     expect((await says(l, id, mine, { ...base, kind: "duty.retire", target: duty })).status).toBe("applied");
-    expect((await mandateOf(app, duty)).state).toBe("ended");
+    expect(await mandateOf(app, duty)).toBeUndefined(); // no longer among those at work
     // Its permission ended with it.
     expect((await says(l, id, mine, { ...base, kind: "duty.revise", target: other, terms: { priority: 1, direction: "x" } })).status).toBe("waiting");
   });
@@ -193,7 +194,7 @@ test("J-CHANGES: a team that was allowed to narrows and ends its own duty by its
 test("J-CHANGES: a team for a while is made without a person inside what was allowed, does real work, is dissolved and starts nothing more", async () => {
   await withExpertApp(quiet, async (app) => {
     const three = shop("store", { interactions: [step("look", "Clerk"), step("count", "Counter", { after: ["look"] }), step("settle", "Gate", { kind: "settlement", after: ["count"] })], roles: [{ name: "Clerk" }, { name: "Counter" }, { name: "Gate" }, { name: "Manager" }] });
-    const id = await start(app, "Store", three, [...machineHeld, holds("Counter", "program", "facts.compare", "stock >= 1")]), l = loop(app), found = await cases(app, id, spots);
+    const id = await start(app, "Store", three, [...machineHeld, holds("Counter", "program", "facts.present", "stock")]), l = loop(app), found = await cases(app, id, spots);
     const duty = await give(app, id, { limits: { open: 3, perDay: 3, tokens: 1_000 }, allows: ["team.form", "team.dissolve"] });
     await hear(app, "one"); await l.turn();
     const mine = (await read(app, id)).cases.find((c: Any) => c.origin?.id === duty).caseId, base = { reason: "One big spill", shows: "dirt = yes", evidence: found };
@@ -238,7 +239,7 @@ test("J-CHANGES: a routine, a limit and who holds a role change by the same way,
     expect([done.status, done.steps.map((s: Any) => s.status)]).toEqual(["done", ["done", "skipped", "done"]]);
 
     await yes({ kind: "resource.change", target: "crane", terms: { amount: 2 } });
-    expect((await go(app, "mandate.list", {})).resources).toMatchObject({ crane: { amount: 2 } });
+    expect((await go(app, "mandate.list", {})).resources).toMatchObject([{ resource: "crane", amount: 2 }]);
     expect((await says(l, id, found[0]!, { ...base, kind: "resource.change", target: "crane", terms: { amount: 2 } })).because).toContain("2 already");
 
     // A role is filled by what a team can do. Those that may not hold it are passed over, and one that is named is refused.
