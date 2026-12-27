@@ -23,8 +23,8 @@ const ROBOT = "github-actions[bot]";
 const TEXT = /(^|\/)CHANGELOG\.md$/;
 /** Files in which a release changes a version and nothing else. Never a workflow or a script. */
 const VERSIONED = /(^|\/)(\.?release-please-manifest\.json|version\.txt|Cargo\.toml|Cargo\.lock|package\.json|package-lock\.json|bun\.lock|pyproject\.toml|uv\.lock|tauri\.conf\.json)$/;
-/** One version standing alone or as the value of a name. Not a range, an address or a path. */
-const VERSION = /(?<![\w.\-/@^~<>*])v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?(?:\+[0-9A-Za-z.]+)?(?![\w.\-/*])/g;
+/** One version that is a whole quoted value or a whole line. Never part of a command, a range, an address or a path. */
+const VERSION = /(?<=")v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?(?:\+[0-9A-Za-z.]+)?(?=")|^\s*v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?(?:\+[0-9A-Za-z.]+)?\s*$/g;
 
 /** Why it is not a familiar one, or null when it is. */
 export function strange(h: Held): string | null {
@@ -48,14 +48,15 @@ export function strange(h: Held): string | null {
 export interface Event { readonly source: string; readonly type: string; readonly key: string; readonly facts: Readonly<Record<string, string | number>> }
 export function told(h: Held): Event {
   const why = strange(h);
-  return { source: "github", type: "checks.held", key: `${h.repo}/${h.number}/${h.sha}`, facts: { familiar: why ? "no" : "yes", why: why ?? "only versions and the changelog", repository: h.repo, request: h.number, commit: h.sha.slice(0, 12), runs: h.runs.length, link: h.link } };
+  return { source: "github", type: "checks.held", key: `${h.repo}/${h.number}/${h.sha}`, facts: { familiar: why ? "no" : "yes", why: (why ?? "only versions and the changelog").slice(0, 200), repository: h.repo, request: h.number, commit: h.sha.slice(0, 12), runs: h.runs.length, link: h.link } };
 }
-/** Whether the terms in force leave familiar ones to this check. */
-export const leaves = (duty: { status?: string; terms?: { watches?: readonly { kind?: string; type?: string; when?: string | null }[]; expiresAt?: string } } | null | undefined): boolean =>
-  duty?.status === "active" && Date.parse(duty.terms?.expiresAt ?? "") > Date.now() && !!duty.terms?.watches?.some((w) => {
-    const c = w.kind === "event" && w.type === "checks.held" && w.when ? parseCondition(w.when) : undefined;
-    return c?.fact === "familiar" && c.op === "=" && c.value === "no";
-  });
+/** Whether the terms in force leave familiar ones to this check. `expiresAt` of the duty itself is the one in force: a renewal moves it, not the one in the terms. */
+export const leaves = (duty: { status?: string; expiresAt?: string; terms?: { watches?: readonly { kind?: string; source?: string; type?: string; when?: string | null }[]; expiresAt?: string } } | null | undefined): boolean => {
+  if (duty?.status !== "active" || !(Date.parse(duty.expiresAt ?? duty.terms?.expiresAt ?? "") > Date.now())) return false;
+  // Watches are alternatives: one that also wakes for a familiar one still has a person asked.
+  const mine = (duty.terms?.watches ?? []).filter((w) => w.kind === "event" && (w.source ?? "github") === "github" && w.type === "checks.held");
+  return mine.length > 0 && mine.every((w) => { const c = w.when ? parseCondition(w.when) : undefined; return c?.fact === "familiar" && c.op === "=" && c.value === "no"; });
+};
 
 async function gh(path: string, ...more: string[]): Promise<unknown> {
   const p = Bun.spawn(["gh", "api", ...more, path], { stdout: "pipe", stderr: "ignore", timeout: 60_000 }), text = await new Response(p.stdout).text();

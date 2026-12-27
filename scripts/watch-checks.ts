@@ -83,9 +83,13 @@ export const github: Github = {
     }
   },
   async said(repo, run) {
-    const got = await gh(`repos/${repo}/actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=100`);
-    if (got === null) return { "": null };
-    const every = (JSON.parse(got) as { jobs: { id: number; name: string; conclusion: string; steps?: { name: string; conclusion: string }[] }[] }).jobs;
+    const every: { id: number; name: string; conclusion: string; steps?: { name: string; conclusion: string }[] }[] = [];
+    for (let page = 1, full = true; full; page++) {
+      const got = await gh(`repos/${repo}/actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=100&page=${page}`);
+      if (got === null) return { "": null };
+      const part = (JSON.parse(got) as { jobs: typeof every }).jobs;
+      every.push(...part); full = part.length === 100;
+    }
     if (!every.length && run.event === "pull_request") return NEVER_STARTED;
     const jobs = every.filter((j) => j.conclusion === "failure" || j.conclusion === "timed_out");
     if (!jobs.length) return { "": null };
@@ -110,12 +114,12 @@ export async function look(kept: Kept, repo: string, runs: readonly Run[], from:
       const said = await from.said(repo, run);
       if (said === NEVER_STARTED) where = branch; else delete open[branch];
       const before = open[where];
-      events.push({ source: "github", type: "check.failed", key: `${repo}/${run.id}${run.run_attempt > 1 ? `/${run.run_attempt}` : ""}`, facts: { news: news(before, said), repository: repo, workflow: run.name, branch: run.head_branch, jobs: Object.keys(said).filter(Boolean).slice(0, 5).join(", ") || "not known", since: before ? before.runs : 0, link: run.html_url ?? `https://github.com/${repo}/actions/runs/${run.id}` } });
+      events.push({ source: "github", type: "check.failed", key: `${repo}/${run.id}${run.run_attempt > 1 ? `/${run.run_attempt}` : ""}`, facts: { news: news(before, said), repository: repo, workflow: run.name.slice(0, 200), branch: run.head_branch.slice(0, 200), jobs: Object.keys(said).filter(Boolean).slice(0, 5).join(", ").slice(0, 200) || "not known", since: before ? before.runs : 0, link: run.html_url ?? `https://github.com/${repo}/actions/runs/${run.id}` } });
       open[where] = added(before, run, said);
     }
     seen.add(tried(run));
   }
-  return { kept: { open, seen: [...seen].slice(-20_000) }, events };
+  return { kept: { open, seen: [...seen] }, events };
 }
 
 if (import.meta.main) {
