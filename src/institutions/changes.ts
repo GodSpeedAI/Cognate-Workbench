@@ -365,11 +365,8 @@ export class Changes {
       }
       case "team.dissolve": await this.institutions.dissolve(tenant, id, why, ctx); return { institutionId: id };
       // Set to something else since: by this, before a stop, or by a person after it. Theirs stays.
-      case "resource.change": {
-        if (await this.unchanged(tenant, c)) await this.standing.setResource({ resource: id, amount: terms.amount, why: why.slice(0, 300) }, ctx);
-        else if ((await this.standing.resources(tenant))[id]?.amount !== terms.amount) throw new Error(MOVED);
-        return {};
-      }
+      // Set to something else since: by this, before a stop, or by a person after it. Theirs stays.
+      case "resource.change": if (await this.unchanged(tenant, c)) await this.standing.setResource({ resource: id, amount: terms.amount, why: why.slice(0, 300) }, ctx); return {};
       case "capability.need": {
         if (!(await this.mine(tenant, c, terms))) throw new Error(MOVED);
         await this.institutions.hand(tenant, id, terms.binding as unknown as Binding, ctx); return { institutionId: id };
