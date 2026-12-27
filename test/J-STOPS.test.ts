@@ -27,13 +27,13 @@ function breaker(service: { updateSharedState: (...a: never[]) => Promise<unknow
   return at;
 }
 
-test("J-STOPS: an event is worked once, and who waits for its end hears of it once, wherever Workbench stops", async () => {
+for (const after of [false, true]) test(`J-STOPS: an event is worked once, and who waits for its end hears of it once, wherever Workbench stops, ${after ? "after" : "before"} a write took effect`, async () => {
   await withExpertApp(quiet, async (app) => {
     const warn = console.warn; console.warn = () => {};
     try {
       const l = loop(app), at = breaker(app.app.runtime.service as never);
       await go(app, "resource.set", { resource: "gpu", amount: 1, why: "One card" });
-      const round = async (n: number, k: number, after: boolean): Promise<number> => {
+      const round = async (n: number, k: number): Promise<number> => {
         const a = await start(app, `A${n}`, machine(`a${n}`), machineHeld), b = await start(app, `B${n}`, machine(`b${n}`), machineHeld), gpu = { claims: [{ resource: "gpu", amount: 1 }], facts: { stock: 1, shelf: "A" } };
         const first = await give(app, a, { ...gpu, watches: [{ kind: "event", source: `s${n}`, type: "x" }] }), next = await give(app, b, { ...gpu, watches: [{ kind: "event", source: `institution:${a}`, type: "settled" }] });
         l.again(); await l.turn();
@@ -50,10 +50,10 @@ test("J-STOPS: an event is worked once, and who waits for its end hears of it on
           .toEqual({ k, after, x: [1, "dormant", 1], y: [1, "dormant", 1], a: ["done"], b: ["done"] });
         return seen;
       };
-      const writes = await round(0, Infinity, false);
+      const writes = await round(0, Infinity);
       expect(writes).toBeGreaterThan(10);
       let n = 1;
-      for (let k = 1; k <= writes; k++) for (const after of [false, true]) await round(n++, k, after);
+      for (let k = 1; k <= writes; k++) await round(n++, k);
       expect((await go(app, "mandate.list", {})).resources).toMatchObject([{ resource: "gpu", used: 0 }]);
     } finally { console.warn = warn; }
   });
@@ -197,7 +197,7 @@ test("J-STOPS: a full team makes room by itself; only the teams it cannot hear w
     const l = loop(app), team = (t: string) => start(app, t, machine(), machineHeld), edit = async (thread: string, change: (r: Any) => void) => { const got = await l.institutions.read<Any>("local", thread); change(got.record!); await l.institutions.write("local", thread, got.record, got.version); };
     const [a, b, c, d] = [await team("A"), await team("B"), await team("C"), await team("D")], many = { open: 1, perDay: 200, tokens: 1_000_000 }, hears = [{ kind: "event", source: `institution:${a}`, type: "settled" }];
     const from = await give(app, a, { limits: many, watches: [{ kind: "event", source: "one", type: "x" }] }), slow = await give(app, b, { limits: { ...many, perDay: 1 }, watches: hears }, true);
-    const other = await give(app, c, { limits: many, watches: [{ kind: "event", source: "two", type: "x" }] }, true), also = await give(app, d, { limits: many, watches: hears }, true);
+    const other = await give(app, c, { limits: many, watches: [{ kind: "event", source: "two", type: "x" }] }, true), also = await give(app, d, { limits: { ...many, perDay: 1 }, watches: hears }, true);
     // B is full, and more of A's ends wait for it than are ever allowed to wait.
     const at = new Date(l.clock.now).toISOString();
     await edit(`institutions:mandate:${slow}`, (m) => { m.pending = Array.from({ length: 500 }, (_, n) => ({ key: `p${n}`, why: "x", facts: { shelf: "A", stock: 1 }, chain: [], since: at })); });
