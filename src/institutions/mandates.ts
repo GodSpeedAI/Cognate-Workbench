@@ -347,16 +347,17 @@ export class StandingWork {
   /** A duty a person said yes to, from a proposal whose exact words they were shown. */
   async begins(tenant: string, d: { readonly institutionId: string; readonly mandateId: string; readonly terms: Input; readonly by: string; readonly follows?: string; readonly over?: string }, ctx: HandlerContext): Promise<void> {
     const { record: institution } = await this.institutions.institution(tenant, d.institutionId), there = (await this.institutions.read<Mandate>(tenant, mandateThread(d.mandateId))).record;
-    if (there) return this.check(tenant, d.mandateId);
+    // A stop may have come between this one being written and the one before being ended.
+    if (there) { if (d.follows) await this.end(tenant, d.follows, d.over ?? "Somebody else looks after this"); return this.check(tenant, d.mandateId); }
     const terms = this.terms(d.terms, institution), m = this.draft(d.institutionId, terms, d.by, d.mandateId);
     await this.folder(tenant, terms.workspaceId); this.ownerOf(institution, terms);
     m.status = "active";
-    // The one it takes over from ends only when nothing stands in the way of this one, so that it is never nobody's.
-    if (d.follows) await this.end(tenant, d.follows, d.over ?? "Somebody else looks after this");
     // What was answered about the one before was answered about its words, not these.
     if (d.follows) m.follows = d.follows;
     await this.setNext(ctx.tenant, m);
     await this.keep(tenant, m, 0);
+    // The one it takes over from ends only once this one is there, so that it is never nobody's.
+    if (d.follows) await this.end(tenant, d.follows, d.over ?? "Somebody else looks after this");
     await this.check(tenant, m.mandateId);
   }
   /**
@@ -384,18 +385,20 @@ export class StandingWork {
     const caseId = `case-${hash({ mandate: id, key })}`, today = this.iso().slice(0, 10);
     if (!(await this.mandate(tenant, id)).record.episodes.some((e) => e.caseId === caseId)) await this.settled(tenant, (await this.mandate(tenant, id)).record);
     const { record: m, version } = await this.mandate(tenant, id);
+    let fits = true;
     if (!m.episodes.some((e) => e.caseId === caseId)) {
-      const full = await this.noPlace(tenant, id, facts), pays = paymentOf(facts);
-      // Of an ended one, what was agreed before is still written down as a case: held before its first step (`mayGo`), so
-      // that a person decides. Nothing of it runs.
-      if (full && m.status !== "ended") throw new Error(full);
-      if (m.status !== "ended" && !(await this.room(tenant, m, new Map()))) throw new Error(`What ${JSON.stringify(m.terms.title)} needs is not free`);
+      const full = (await this.bar(tenant, m.status === "ended" ? { ...m, status: "active", expiresAt: "9999" } : m, facts))?.words, pays = paymentOf(facts);
+      // Of an ended one, what was agreed before is still written down as a case, within its limits: held before its first step
+      // (`mayGo`), so that a person decides. Nothing of it runs, and it takes nothing that is not free.
+      if (full) throw new Error(full);
+      fits = await this.room(tenant, m, new Map());
+      if (!fits && m.status !== "ended") throw new Error(`What ${JSON.stringify(m.terms.title)} needs is not free`);
       if (m.opened.day !== today) m.opened = { day: today, count: 0 };
       m.wait = null; m.opened.count++;
       this.counted(m, { caseId, why: said.split("\n")[0]!.slice(0, 200), at: this.iso(), status: "open", tokens: 0, ...(pays ? { paid: pays } : {}) });
       await this.institutions.write(tenant, mandateThread(id), m, version);
     }
-    await this.index(tenant, (w) => { w.open[caseId] ??= { institutionId, status: "running", moving: true, auto: true, by: m.by, mandateId: id, ...(m.terms.claims.length ? { claims: m.terms.claims } : {}) }; });
+    await this.index(tenant, (w) => { w.open[caseId] ??= { institutionId, status: "running", moving: true, auto: true, by: m.by, mandateId: id, ...(m.terms.claims.length && fits ? { claims: m.terms.claims } : {}) }; });
     const { record, version: at } = await this.institutions.institution(tenant, institutionId);
     await this.institutions.open(record, at, { caseId, facts, text: said, doneWhen: m.terms.doneWhen, workspaceId: m.terms.workspaceId, origin: { kind: "mandate", id, chain: [id] }, duty: m.revision ?? 1 }, asPerson(tenant, m.by));
     return caseId;
@@ -425,19 +428,30 @@ export class StandingWork {
     if (canonicalJson(next) === canonicalJson(was)) throw new Error("That changes nothing");
     await this.folder(tenant, next.workspaceId); this.ownerOf(institution, next);
     m.history = [...(m.history ?? []), { revision: m.revision ?? 1, terms: was, until: this.iso(), by, why }].slice(-KEEP_HISTORY);
-    m.terms = next; m.revision = (m.revision ?? 1) + 1; m.allowed += next.limits.tokens - was.limits.tokens; m.expiresAt = next.expiresAt;
+    m.terms = next; m.revision = (m.revision ?? 1) + 1; m.before = []; m.allowed += next.limits.tokens - was.limits.tokens; m.expiresAt = next.expiresAt;
     if (canonicalJson(next.watches) !== canonicalJson(was.watches)) { m.next = {}; await this.setNext(tenant, m); }
     await this.institutions.write(tenant, mandateThread(id), m, version);
-    for (const h of hears(was)) if (!hears(next).includes(h)) await this.enlist(tenant, h, id, false);
-    const [old, now] = [purposeOf(institution, was), purposeOf(institution, next)];
-    if (old !== now) await this.enlist(tenant, old, id, false);
-    await this.conflicts.enrol(tenant, m, true, was);
+    await this.leftBehind(tenant, m, was);
     await this.entered(tenant, m, true);
     await this.check(tenant, id);
     return (await this.mandate(tenant, id)).record;
   }
   /** Terms changed before a stop are compared with the others now. */
-  async settled(tenant: string, m: Mandate): Promise<void> { if (m.checked !== (m.revision ?? 1)) await this.check(tenant, m.mandateId); }
+  async settled(tenant: string, m: Mandate): Promise<void> {
+    if (m.checked === (m.revision ?? 1)) return;
+    const was = m.history?.at(-1)?.terms;
+    if (was && m.status !== "ended") { await this.leftBehind(tenant, m, was); await this.entered(tenant, m, true); }
+    await this.check(tenant, m.mandateId);
+  }
+  /** Takes a duty off the lists only its former words put it on, and takes back what was said about those words. */
+  private async leftBehind(tenant: string, m: Mandate, was: Terms): Promise<void> {
+    const { record: institution } = await this.institutions.institution(tenant, m.institutionId);
+    for (const h of hears(was)) if (!hears(m.terms).includes(h)) await this.enlist(tenant, h, m.mandateId, false);
+    const old = purposeOf(institution, was);
+    if (old !== purposeOf(institution, m.terms)) await this.enlist(tenant, old, m.mandateId, false);
+    await this.conflicts.unorder(tenant, m, was);
+    await this.conflicts.enrol(tenant, m, true, was);
+  }
   revised(m: Mandate, patch: Input, institution: Institution): Terms {
     return this.terms({ ...m.terms, expiresAt: m.expiresAt, ...patch, limits: { ...m.terms.limits, ...(patch.limits === undefined ? {} : object(patch.limits, "limits")) } }, institution);
   }

@@ -99,3 +99,65 @@ test("J-CONFLICTS review: ended responsibilities are listed only when asked for"
     expect((await go(app, "mandate.list", { includeEnded: true })).mandates.map((m: Any) => [m.mandateId, m.status])).toEqual([[id, "ended"]]);
   });
 }, T);
+
+test("J-CONFLICTS review: what was answered or seen about a duty lasts only as long as it holds", async () => {
+  await withExpertApp(quiet, async (app) => {
+    const a = await team(app, "A"), b = await team(app, "B"), l = loop(app), standing = l.institutions.standing, conflicts = standing.conflicts;
+    const record = async (id: string) => (await l.institutions.read<Any>("local", `institutions:mandate:${id}`)).record! as never as Any;
+    await go(app, "resource.set", { resource: "Bench", amount: 5, why: "Five" });
+    const one = await give(app, a, duty("A", { effects: moves("keep", "stock"), claims: [{ resource: "Bench", amount: 1 }] }));
+    const two = await give(app, b, duty("B", { priority: 3, claims: [{ resource: "Bench", amount: 1 }] }));
+    const party = (id: string, title: string) => ({ kind: "duty" as const, id, title, institution: title });
+
+    // A person's order against the numbers is nothing to ask about while there is room for both, however the name is written.
+    await standing.goesBefore("local", one, two, "resource:bench");
+    expect((await conflicts.find("local", await record(one) as never)).map((f) => f.class)).not.toContain("inconsistent-priority");
+
+    // Changed words take back what was said about them, on both sides, also when a stop came in between.
+    await standing.goesBefore("local", two, one, "resource:bench");
+    await revise(app, one, { limits: { open: 2 } });
+    expect([(await record(one)).before, (await record(two)).before]).toEqual([[], []]);
+    await standing.goesBefore("local", two, one, "resource:bench");
+    const got = await l.institutions.read<Any>("local", `institutions:mandate:${one}`);
+    got.record!.revision++; got.record!.history.push({ revision: got.record!.revision - 1, terms: got.record!.terms, until: new Date().toISOString(), by: "operator", why: "Stopped here" });
+    await l.institutions.write("local", `institutions:mandate:${one}`, got.record, got.version);
+    await standing.settled("local", await record(one) as never);
+    expect((await record(two)).before).toEqual([]);
+
+    // What was seen about one duty is not lifted because a look at its terms cannot find it.
+    const seen = { class: "unintended-change" as const, between: [party(one, "A")], subject: "stock", because: "It changed", evidence: [] };
+    const raised = await conflicts.raise("local", seen);
+    await standing.check("local", one);
+    expect((await conflicts.read("local", raised!.id))!.status).toBe("open");
+
+    // An answer about a suspicion does not swallow what is then seen.
+    const f = { class: "incompatible-state" as const, between: [party(one, "A"), party(two, "B")], subject: "till", because: "Both", evidence: [] };
+    const suspected = await conflicts.raise("local", f, { standing: "inferred", certainty: 0.5 });
+    await conflicts.answer("local", suspected!.id, "both", "operator");
+    expect((await conflicts.raise("local", f))!.standing).toBe("observed");
+
+    // Two roles that nobody holds do not agree.
+    const sides = await Promise.all([a, b].map(async (id) => (await l.institutions.institution("local", id)).record));
+    expect((await conflicts.decider("local", sides, "x", sides.map((i) => ({ i, role: "Nobody" })))).institution).toBe("No team above both");
+  });
+}, T);
+
+test("J-CONFLICTS review: a successor is there before the old one ends, and an ended one gets nothing beyond its limits", async () => {
+  await withExpertApp(quiet, async (app) => {
+    const a = await team(app, "A"), b = await team(app, "B"), l = loop(app), standing = l.institutions.standing, ctx = { tenant: "local", actor: { id: "operator", kind: "user" } } as never;
+    const old = await give(app, a, duty("A")), next = await give(app, b, duty("B"));
+    // Stopped after the successor was written and before the old one was ended.
+    await standing.begins("local", { institutionId: b, mandateId: next, terms: {}, by: "operator", follows: old }, ctx);
+    expect((await l.institutions.read<Any>("local", `institutions:mandate:${old}`)).record!.status).toBe("ended");
+    await expect(l.institutions.exclusive(() => standing.openUnder("local", old, a, "k", "Once more", { payment: 5 }, ctx))).rejects.toThrow("is to pay 5");
+  });
+}, T);
+
+test("J-CONFLICTS review: half a minute is not a whole day", async () => {
+  await withExpertApp(quiet, async (app) => {
+    const a = await team(app, "A"), b = await team(app, "B");
+    await give(app, a, duty("A", { windows: [{ subject: "db", from: "2026-05-01T14:00:00Z", to: "2026-05-01T14:00:30Z", use: "blocks" }] }));
+    await give(app, b, duty("B", { windows: [{ subject: "db", from: "02:00", to: "03:00", use: "needs" }] }));
+    expect(await matters(app)).toEqual([]);
+  });
+}, T);

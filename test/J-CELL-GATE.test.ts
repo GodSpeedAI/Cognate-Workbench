@@ -253,7 +253,7 @@ test("J-CELL-GATE: the other machine's rules are those it joined or renewed unde
 test("J-CELL-GATE: which turn a question is at outlives the slot, so an old turn is not asked again", async () => {
   await host(async ({ plant, book, supplier }) => {
     const l = loop(plant), rule = book.port.rule, asked: string[] = [];
-    (book.port as Any).rule = async (q: Any, approval?: string) => { asked.push(q.id); return rule(q, approval); };
+    (book.port as Any).rule = async (q: Parameters<typeof rule>[0], approval?: string) => { asked.push(q.id); return rule(q, approval); };
     let ahead = 0;
     const cells = new Cells(l.institutions, { get: async () => undefined, put: async () => {}, delete: async () => {} }, "local", book.port, () => Date.now() + ahead);
     const { record } = await l.institutions.institution("local", supplier), { q } = cells.accepting("cell_x", ["r1"], record, "case-x", "request"), about = { title: "t", asks: "?", institutionId: supplier, caseId: null };

@@ -93,7 +93,7 @@ const MINUTE = 60_000, CLOCK = /^([01]\d|2[0-3]):([0-5]\d)$/;
 export const isTime = (v: string): boolean => CLOCK.test(v) || Number.isFinite(Date.parse(v));
 /** Two times of day, or two moments. A time of day comes back every day, so it meets a moment when the clocks agree. */
 function overlap(a: Window, b: Window): boolean {
-  const clock = (v: string): number => { const m = CLOCK.exec(v); if (m) return Number(m[1]) * 60 + Number(m[2]); const d = new Date(v); return d.getUTCHours() * 60 + d.getUTCMinutes(); };
+  const clock = (v: string): number => { const m = CLOCK.exec(v); if (m) return Number(m[1]) * 60 + Number(m[2]); const d = new Date(v); return d.getUTCHours() * 60 + d.getUTCMinutes() + (d.getUTCSeconds() * 1_000 + d.getUTCMilliseconds()) / 60_000; };
   if (!CLOCK.test(a.from) && !CLOCK.test(b.from)) return Date.parse(a.from) < Date.parse(b.to) && Date.parse(b.from) < Date.parse(a.to);
   if ([a, b].some((w) => !CLOCK.test(w.from) && Date.parse(w.to) - Date.parse(w.from) >= 1_440 * MINUTE)) return true;
   const spans = (w: Window): [number, number][] => { const from = clock(w.from), to = clock(w.to); return from < to ? [[from, to]] : [[from, 1_440], [0, to]]; };
@@ -125,6 +125,20 @@ export class Conflicts {
     const { manifest } = await this.there(tenant, m.institutionId), now = on ? stancesOf(m.mandateId, m.terms, manifest) : new Map<string, Stance[]>();
     for (const key of new Set([...stancesOf(m.mandateId, m.terms, manifest).keys(), ...(was ? stancesOf(m.mandateId, was, manifest).keys() : [])]))
       await this.standing.change<About, void>(tenant, aboutThread(key), () => ({ schema: 1, duties: {} }), (a) => { const mine = now.get(key); if (mine) a.duties[m.mandateId] = mine; else delete a.duties[m.mandateId]; });
+  }
+
+  /** What a person said about who goes first was said about the words as they were. It is taken back on both sides. */
+  async unorder(tenant: string, m: Mandate, was: Terms): Promise<void> {
+    if (!speaks(m.terms) && !speaks(was)) return;
+    const { manifest } = await this.there(tenant, m.institutionId), others = new Set<string>();
+    for (const key of new Set([...stancesOf(m.mandateId, m.terms, manifest).keys(), ...stancesOf(m.mandateId, was, manifest).keys()]))
+      for (const id of Object.keys((await this.institutions.read<About>(tenant, aboutThread(key))).record?.duties ?? {})) others.add(id);
+    others.delete(m.mandateId);
+    for (const id of others) {
+      const got = await this.institutions.read<Mandate>(tenant, mandateThread(id)), other = got.record;
+      const before = other?.before.filter((x) => x.split("\n")[0] !== m.mandateId);
+      if (other && other.status !== "ended" && before!.length !== other.before.length) { other.before = before!; await this.standing.keep(tenant, other, got.version); }
+    }
   }
 
   /** Everything these terms would get in the way of. Reads the lists of the names they speak of, and the few duties found there. */
@@ -184,9 +198,8 @@ export class Conflicts {
     }
     if (a.claim !== undefined && b.claim !== undefined) {
       const [p, q] = [x.m.terms.priority, x.other.terms.priority], mineFirst = goesAhead(x.m, x.other.mandateId, `resource:${key}`), theirsFirst = goesAhead(x.other, x.m.mandateId, `resource:${key}`);
-      const room = x.capacity[key]?.amount;
+      const have = x.capacity[key]?.amount ?? x.capacity[x.m.terms.claims.find((c) => low(c.resource) === key)?.resource ?? ""]?.amount, room = have;
       if ((room === undefined || a.claim + b.claim > room) && ((mineFirst && theirsFirst) || (mineFirst && p < q) || (theirsFirst && q < p))) return { class: "inconsistent-priority", subject: key, because: `A person said that ${mineFirst ? A : B} goes first, and the numbers say ${p < q ? B : A}` };
-      const have = x.capacity[key]?.amount ?? x.capacity[x.m.terms.claims.find((c) => low(c.resource) === key)?.resource ?? ""]?.amount;
       return have !== undefined && a.claim + b.claim > have ? { class: "competing-resource", subject: key, because: `${A} needs ${a.claim}, ${B} needs ${b.claim}, and there is ${have}` } : undefined;
     }
     return undefined;
@@ -244,7 +257,7 @@ export class Conflicts {
     const head = !one && over[0] && (over[0].manifest.interactions.find((s) => s.kind === "decision") ?? over[0].manifest.interactions.find((s) => s.kind === "settlement"));
     if (head) return as(over[0]!, head.performed_by);
     const sides = owners.map((o) => as(o.i, o.role));
-    if (sides.length && sides.every((x) => x.holder === sides[0]!.holder) && (one || new Set(owners.map((o) => o.i.institutionId)).size === new Set(teams.map((t) => t.institutionId)).size)) return sides[0]!;
+    if (sides.length && sides.every((x) => x.holder === sides[0]!.holder) && (one || sides[0]!.holder !== "") && (one || new Set(owners.map((o) => o.i.institutionId)).size === new Set(teams.map((t) => t.institutionId)).size)) return sides[0]!;
     return { institution: "No team above both", role: "", holder: "" };
   }
   /** Teams that give work to all of these, directly or through others, and are none of them. */
@@ -277,7 +290,8 @@ export class Conflicts {
     const id = idOf(f), got = await this.institutions.read<Conflict>(tenant, conflictThread(id)), [first, second] = f.between;
     const had = got.record, seenNow = !!had && had.standing === "inferred" && had.status === "open" && !extra.standing;
     // An answer was given about what the two said then. Other words are another question.
-    const changed = !!had && had.status === "settled" && !!f.on && !!had.on && f.on !== had.on;
+    // Nor is an answer about what an agent only suspected an answer about what has now been seen.
+    const changed = !!had && had.status === "settled" && ((had.standing === "inferred" && !extra.standing) || (!!f.on && !!had.on && f.on !== had.on));
     if (had && had.status !== "gone" && !seenNow && !changed) {
       if (had.status === "open") await this.standing.index(tenant, (w) => { (w.matters ??= {})[id] = "conflict"; });
       else if (had.between[1]?.kind === "duty") await this.order(tenant, had, had.answer!.choice);
@@ -364,7 +378,8 @@ export class Conflicts {
         const held = one?.against?.[two];
         for (const x of held ? [held, ...(held.more ?? [])] : []) if (!still.has(x.conflict)) {
           const c = await this.read(tenant, x.conflict);
-          if (c?.standing !== "observed") continue;
+          // What the world itself did about one duty is found by no look at terms. Only the world, or the duty's new words, ends it (above).
+          if (c?.standing !== "observed" || (c.class === "unintended-change" && c.between.length === 1)) continue;
           // Gone, so that the same words met again are a question again.
           await this.lift(tenant, c);
           if (c.status !== "gone") { c.status = "gone"; const got = await this.institutions.read<Conflict>(tenant, conflictThread(c.id)); await this.institutions.write(tenant, conflictThread(c.id), c, got.version); }
