@@ -17,7 +17,7 @@ import { assertSeparated, doer, identity, MAX_FACT_CHARS, readBindings, readFact
 import { brief, compilePlan, placeOf, waitsOn, type Plan } from "./plan.ts";
 import { program } from "./programs.ts";
 import type { Slot } from "./authority.ts";
-import { ANY as ANY_CELL, cellOf, sendKey, type Cells } from "./cells.ts";
+import { ANY as ANY_CELL, cellOf, sendKey, sentUnder, type Cells } from "./cells.ts";
 import { bindingsOf } from "./conflicts.ts";
 import type { StandingWork } from "./mandates.ts";
 import { overview } from "./overview.ts";
@@ -687,15 +687,18 @@ export class InstitutionsService {
       if (gone) return { failed: `${step.id} was given up: ${gone}` };
       // Every time it is sent, until the other cell has it on record. After that only its answer is asked for.
       if (!run.childId) {
+        const before = slot.held;
         const said = await cells.maySend(to, ask, step.id, c.openedAt, slot, { title, institutionId: record.institutionId, caseId: c.caseId }, asker);
         if ("waiting" in said) return said;
         if ("refused" in said) return { failed: `${step.id} was not sent: ${said.refused}` };
+        // The other cell may have the work already, under the one before.
+        if (before?.expected && before.ledgerEntry !== slot.held!.ledgerEntry) c.permits![`${key}#${before.ledgerEntry}`] = { held: before };
         await save();
       }
       const sent = slot.held!, said = await cells.ask(to, ask, sent, run.childId);
       if ("waiting" in said) return said;
       // How it ended is on record here, with what came of it, before anything is made of that.
-      ended = async (how, receipt) => { cells.ended(sent, to, how, receipt); await save(); await cells.owe(c.caseId, key); cells.forget(to, requestId); };
+      ended = async (how, receipt) => { const all = sentUnder(c, key); for (const [, held] of all) cells.ended(held, to, how, receipt); await save(); for (const [k] of all) await cells.owe(c.caseId, k); cells.forget(to, requestId); };
       if ("refused" in said) { await ended("refused", said.receipt); return { failed: `${step.id} was refused: ${said.refused}` }; }
       if (said.status === "closed") await ended("given up", said.receipt);
       got = said;

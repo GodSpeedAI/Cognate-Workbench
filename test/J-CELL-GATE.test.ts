@@ -237,3 +237,48 @@ test("J-CELL-GATE: what waits for a yes takes up room like what runs, so nobody 
     expect(await a.ask("r3")).toMatchObject({ refused: "Waiting for a person to allow this" });
   });
 }, 60_000);
+
+test("J-CELL-GATE: the other machine's rules are those it joined or renewed under; an answer of it never adds to them", async () => {
+  await two(async ({ shop, plant, mine, turn, books }) => {
+    const other = `world:other@sha256:${"b".repeat(64)}`, rule = books.plant.port.rule;
+    (books.plant.port as Any).worldRef = other;
+    (books.plant.port as Any).rule = async (...x: Parameters<typeof rule>) => { const said = await rule(...x) as Any; return "allowed" in said ? { allowed: { ...said.allowed, worldRef: other } } : said; };
+    await fill(shop, mine); await until(async () => (await items(plant)).length === 1, turn);
+    await answer(plant, (await items(plant))[0]!, "done", "Fine");
+    await until(async () => (await stepOf(shop, mine)).status === "failed", turn);
+    expect((await stepOf(shop, mine)).note).toContain("under other rules");
+  });
+}, 60_000);
+
+test("J-CELL-GATE: which turn a question is at outlives the slot, so an old turn is not asked again", async () => {
+  await host(async ({ plant, book, supplier }) => {
+    const l = loop(plant), rule = book.port.rule, asked: string[] = [];
+    (book.port as Any).rule = async (q: Any, approval?: string) => { asked.push(q.id); return rule(q, approval); };
+    let ahead = 0;
+    const cells = new Cells(l.institutions, { get: async () => undefined, put: async () => {}, delete: async () => {} }, "local", book.port, () => Date.now() + ahead);
+    const { record } = await l.institutions.institution("local", supplier), { q } = cells.accepting("cell_x", ["r1"], record, "case-x", "request"), about = { title: "t", asks: "?", institutionId: supplier, caseId: null };
+    expect(await cells.use({}, q, about)).toHaveProperty("allowed");
+    // The yes is old by now. The next turn is asked, and gets no answer; the slot is thrown away each time.
+    ahead = LONG; book.age(LONG);
+    const second = async () => cells.use({}, q, about);
+    (book.port as Any).rule = async (x: Parameters<typeof rule>[0]) => { asked.push(x.id); return x.id === q.id ? rule(x) : { silent: "unreachable" }; };
+    expect(await second()).toHaveProperty("waiting");
+    asked.length = 0; ahead += LONG;
+    expect(await second()).toHaveProperty("waiting");
+    expect(asked).toEqual([`${q.id}-2`]);
+    await cells.stop();
+  });
+}, 60_000);
+
+test("J-CELL-GATE: a permit replaced after the work was sent under it is still settled", async () => {
+  await two(async ({ shop, plant, wire, mine, turn, books }) => {
+    wire.state.mode = "cut";
+    await fill(shop, mine); await turn();
+    await later(shop, books.shop, (await casesOf(shop, mine))[0]!.caseId);
+    wire.state.mode = "open"; await shop.restart();
+    await until(async () => (await items(plant)).length === 1, turn);
+    await answer(plant, (await items(plant))[0]!, "done", "Fine");
+    await until(async () => books.shop.settlements.length === 2, turn);
+    expect(books.shop.allowed("cell.work.send")).toHaveLength(2);
+  });
+}, 90_000);

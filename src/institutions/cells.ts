@@ -36,7 +36,7 @@ export interface About { readonly title: string; readonly asks: string; readonly
 type Matter = AttentionItem & { readonly since: string; readonly who: { readonly institution: string; readonly holder: string }; readonly stake: string; readonly ifNothing: string };
 /** Still to be done after a case has ended: to have it settled, or to tell the other cell. */
 type Owed = { readonly settle: { readonly caseId: string; readonly key: string }; readonly since: string } | { readonly tell: { readonly guest?: string; readonly host?: string; readonly body: Input }; readonly since: string };
-interface Record_ { readonly schema: 1; guests: Record<string, Guest>; hosts: Record<string, Host>; waits?: Record<string, Wait>; owed?: Record<string, Owed> }
+interface Record_ { readonly schema: 1; guests: Record<string, Guest>; hosts: Record<string, Host>; turns?: Record<string, number>; waits?: Record<string, Wait>; owed?: Record<string, Owed> }
 export type Said = Returned | { readonly waiting: string } | { readonly refused: string; readonly receipt?: unknown };
 interface Ask { readonly requestId: string; readonly text: string; readonly facts: Facts; readonly doneWhen: readonly string[]; readonly chain: readonly string[] }
 /** What another cell says it can do for us now. */
@@ -72,6 +72,8 @@ function permissionOf(r: Record_, id: string | undefined, cellId: string | undef
 /** The same question, however often it had to be put. */
 const same = (a: Question, b: Question): boolean => canonicalJson({ ...a, id: "" }) === canonicalJson({ ...b, id: "" });
 /** The rules the other SEA-Forge says it decides under. */
+/** What one request was sent under: the permit in force, and those it replaced, each of which is still to be settled. */
+export const sentUnder = (c: InstitutionCase, key: string): [string, Held][] => Object.entries(c.permits ?? {}).flatMap(([k, p]): [string, Held][] => ((k === key || k.startsWith(`${key}#`)) && p.held ? [[k, p.held]] : []));
 const governsOf = (a: Input): string | undefined => (typeof a.governs === "string" && WORLD.test(a.governs) ? a.governs : undefined);
 const lines = (all: readonly string[]): string => `${all.join("\n")}\n`;
 const cellIdOf = (publicKey: string): string => `cell_${createHash("sha256").update(Buffer.from(publicKey, "base64")).digest("hex").slice(0, 32)}`;
@@ -171,7 +173,9 @@ export class Cells {
         if (!got) { known.tried = this.now() - 55_000; return; }
         known.at = this.now(); known.offer = got.answer.ok === true ? readOffer(got.answer) : null;
         const until = known.offer?.expiresAt;
-        if (until && until !== host.expiresAt) await this.institutions.exclusive(() => this.change((r) => { if (r.hosts[key]) r.hosts[key]!.expiresAt = until; }));
+        // A later time means it was renewed. That, and joining, are the only times its rules are taken note of.
+        const governs = governsOf(got.answer);
+        if (until && until !== host.expiresAt) await this.institutions.exclusive(() => this.change((r) => { const h = r.hosts[key]; if (!h) return; h.expiresAt = until; if (governs && !h.worlds?.includes(governs)) h.worlds = [...(h.worlds ?? []), governs].slice(-20); }));
       }).catch(() => undefined)]);
     }
     return at.offer?.taking && at.offer.expiresAt > this.iso() && this.now() - at.at < OFFER_MS ? at.offer : null;
@@ -271,14 +275,21 @@ export class Cells {
    */
   async use(slot: Slot, asked: Question, about: About): Promise<{ readonly allowed: Held } | { readonly refused: string } | { readonly waiting: string }> {
     if (this.authority && slot.held && same(slot.held.question, asked) && this.fresh(slot.held.at)) return { allowed: slot.held };
+    // Which turn it is stays on record here too: a slot is lost with a refusal to wait or a stop, and an old turn must not be asked again.
+    slot.turn = await this.turnOf(asked.id, slot);
     for (let n = 0; ; n++) {
       if (n > 50) return { waiting: "Waiting: by the clock here every answer of SEA-Forge is an old one. The two clocks do not agree" };
       const said = await this.leave(asked, slot.turn ?? 1, about);
-      if ("stale" in said) { slot.turn = (slot.turn ?? 1) + 1; continue; }
+      if ("stale" in said) {
+        const next = (slot.turn = (slot.turn ?? 1) + 1);
+        await this.change((r) => { r.turns = Object.fromEntries([...Object.entries(r.turns ?? {}).filter(([id]) => id !== asked.id), [asked.id, next]].slice(-500)); });
+        continue;
+      }
       if ("allowed" in said) slot.held = said.allowed;
       return said;
     }
   }
+  private async turnOf(id: string, slot: Slot): Promise<number> { return Math.max(slot.turn ?? 1, (await this.records()).turns?.[id] ?? 1); }
   private fresh(at: string): boolean { return this.now() - Date.parse(at) <= FRESH_YES_MS; }
   /**
    * One question, with one answer however often it is asked. SEA-Forge is waited for only a moment; then the work waits, says so,
@@ -361,7 +372,7 @@ export class Cells {
     if (moment === "start" && g.expiresAt <= this.iso()) return { refused: `The permission ${g.name} had to ask for this ran out on ${g.expiresAt.slice(0, 10)}. Renew it to go on` };
     // A start is retried by itself, further and further apart. A person who answers is there now, so SEA-Forge is asked now.
     const q = question("cell.work.step", `cell:${asker}/institution:${i.institutionId}`, asker, [c.caseId], c.openedAt, { request: c.request ?? "", permission: g.id, expires: g.expiresAt, case: c.caseId, step, ...(moment === "answer" ? { moment } : {}), try: slot.try ?? 1, ...(c.permits?.accept?.held ? { accepted: c.permits.accept.held.ledgerEntry } : {}) });
-    const before = this.#asked.get((slot.turn ?? 1) === 1 ? q.id : `${q.id}-${slot.turn}`);
+    const turn = await this.turnOf(q.id, slot), before = this.#asked.get(turn === 1 ? q.id : `${q.id}-${turn}`);
     if (moment === "answer" && before && !before.busy) before.next = 0;
     return this.use(slot, q,
       { title: (c.text.split("\n")[0] ?? "").slice(0, 120), asks: moment === "start" ? `May ${step} go ahead for ${g.name}, on another machine?` : `May the answer to ${step} be taken, for ${g.name} on another machine?`, institutionId: i.institutionId, caseId: c.caseId });
@@ -403,9 +414,8 @@ export class Cells {
       at.asking = true;
       const { operationId: op, decisionId, ledgerEntry, worldRef } = sent;
       void this.exchange(host, "ask", { ...ask, permission: host.permission, had: childId, decision: { operationId: op, decisionId, ledgerEntry, worldRef } }).then(async (got) => {
-        const me = await this.key(), request = requestOf(ask as unknown as Input), governs = got ? governsOf(got.answer) : undefined;
-        const said = got ? readAnswer(got.answer, got.receipt, host.name, { request, accept: operationId("cell.work.accept", [me.cellId, host.cellId, ask.requestId, request]), caseId: caseFor(me.cellId, ask.requestId), worlds: [...(host.worlds ?? []), ...(governs ? [governs] : [])] }) : { waiting: `${host.name} cannot be reached. Nothing is done here in its place` }, shape = canonicalJson("waiting" in said ? said : { ...said, receipt: null });
-        if (governs && !host.worlds?.includes(governs)) await this.institutions.exclusive(() => this.change((r) => { for (const h of Object.values(r.hosts)) if (h.cellId === host.cellId && !h.worlds?.includes(governs)) h.worlds = [...(h.worlds ?? []), governs].slice(-20); })).catch(() => undefined);
+        const me = await this.key(), request = requestOf(ask as unknown as Input);
+        const said = got ? readAnswer(got.answer, got.receipt, host.name, { request, accept: operationId("cell.work.accept", [me.cellId, host.cellId, ask.requestId, request]), caseId: caseFor(me.cellId, ask.requestId), worlds: host.worlds ?? [] }) : { waiting: `${host.name} cannot be reached. Nothing is done here in its place` }, shape = canonicalJson("waiting" in said ? said : { ...said, receipt: null });
         // The longer nothing changes, the less often it is asked.
         at.wait = shape === at.shape ? Math.min(at.wait * 2, 60_000) : 1_000;
         // Unless it was told meanwhile that the work was given up: that is the last word.
@@ -425,13 +435,14 @@ export class Cells {
    * telling is written down first, so that a stop in between tells it twice and never not at all.
    */
   async letGo(c: InstitutionCase, n: string, reason: string, save: () => Promise<void>): Promise<void> {
-    const run = c.runs[Number(n)], key = sendKey(n, run?.try ?? 1), held = c.permits?.[key]?.held;
-    if (!run?.cell || !held || held.found) return;
+    const run = c.runs[Number(n)], key = sendKey(n, run?.try ?? 1), sent = sentUnder(c, key).filter(([, h]) => !h.found);
+    if (!run?.cell || !sent.length) return;
     const requestId = `${c.caseId}:${n}:${run.try}`;
     await this.change((r) => { (r.owed ??= {})[`tell ${requestId}`] ??= { tell: { host: run.cell!.slice("cell:".length), body: { requestId, reason } }, since: this.iso() }; });
-    this.ended(held, run.cell, "given up here"); this.forget(run.cell, requestId);
+    for (const [, held] of sent) this.ended(held, run.cell, "given up here");
+    this.forget(run.cell, requestId);
     await save();
-    await this.owe(c.caseId, key);
+    for (const [k] of sent) await this.owe(c.caseId, k);
   }
   /** A case ended here. What was allowed for it is settled, and a cell that asked for it, or was asked, and has not heard is told. */
   async over(c: InstitutionCase): Promise<void> {
