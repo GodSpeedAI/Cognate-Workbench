@@ -52,9 +52,9 @@ export function watchWords(w: Watch, teamName: (id: string) => string): string {
   if (w.source.startsWith("institution:")) return `A case of ${teamName(w.source.slice("institution:".length))} is ${w.type}${w.when ? `, when ${w.when}` : ""}`;
   return `“${spoken(w.type)}” is reported by ${spoken(w.source)}${w.when ? `, when ${w.when}` : ""}`;
 }
-/** Why a case was opened, for somebody who never saw how a report is named. */
+/** Why a case was opened, for somebody who never saw how a report is named. What another team was told comes in quotes, and the closing one is left over here. */
 export const whyWords = (why: string): string => {
-  const plain = why.replace(/^New commit /, "The folder changed: ").trim(), event = /^([\w.:/-]+) from ([\w.:/-]+)(.*)$/s.exec(plain);
+  const plain = why.replace(/^New commit /, "The folder changed: ").trim(), event = /^([\w.:/-]+) from ([\w.:/-]+)["”]?(.*)$/s.exec(plain);
   return event ? `${readable(spoken(event[1]!))}, reported by ${spoken(event[2]!)}${event[3]!.replace(/_/g, " ")}` : plain;
 };
 export const shareUsed = (used: number, allowed: number): string => { const part = allowed > 0 ? (used / allowed) * 100 : 0; return used === 0 ? "None used yet" : part < 1 ? "Less than 1% used" : `${Math.round(part)}% used`; };
