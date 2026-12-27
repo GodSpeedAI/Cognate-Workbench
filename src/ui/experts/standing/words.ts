@@ -96,9 +96,24 @@ export const STANDING: Readonly<Record<string, string>> = { declared: "Said by a
 /** The question in words. A step with nothing to judge is asked for by its bare name, which is no question to anybody. */
 export function asksWords(m: Matter): string {
   const name = m.step ? `“${readable(m.step).toLowerCase()}”` : "";
+  const limit = /^How much (.+) is there\?$/.exec(m.asks);
+  if (limit) return `What is the limit on ${spoken(limit[1]!)}?`;
   if (!m.step) return /[.?]$/.test(m.asks) ? m.asks : `${m.asks}.`;
-  if (m.asks === m.step || m.asks.startsWith(`${m.step}. `)) return `Is ${name} done?${m.asks.slice(m.step.length + 1)}`;
+  if (m.asks === m.step || m.asks.startsWith(`${m.step}. `)) return `Is the ${name} step finished?${m.asks.slice(m.step.length + 1)}`;
   return m.asks.replace(` (${m.step})`, "").replace(m.step, name);
+}
+/** A matter is named by what it asks: many cases carry the same words, so those only say what it is about. A change says it in
+ * its own title, and a clash is named by who clashes over what, where the choices and the question say so. */
+export function matterWords(m: Matter): { readonly name: string; readonly more: string; readonly about: string } {
+  const asks = asksWords(m);
+  if (m.kind === "change") return { name: m.title, more: asks, about: "" };
+  if (m.kind === "conflict") {
+    const [a, b] = m.choices, subject = spoken(/^(?:Who goes first on|What about) (.+)\?$/.exec(m.asks)?.[1] ?? "");
+    const pair = a?.id === "first" && b?.id === "after" ? `${a.label.replace(/ first$/, "")} and ${b.label.replace(/ first$/, "")} clash` : "";
+    return { name: !subject ? pair || m.title : pair ? `${pair} over ${subject}` : `${m.title}: ${subject}`, more: asks, about: "" };
+  }
+  const [, name = asks, more = ""] = /^([^?]*\?)\s*(.*)$/s.exec(asks) ?? [];
+  return { name, more, about: m.title };
 }
 /** Whoever did it. A program is not a name anybody knows. */
 export const doer = (by: string): string => (/^(facts|model)\.\w+$/.test(by) ? "a fixed check" : by);

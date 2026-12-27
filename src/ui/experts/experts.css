@@ -578,6 +578,9 @@
 .as.st .st-promise dt { color: var(--cg-text-muted); }
 .as.st .st-promise dd { margin: 0; overflow-wrap: anywhere; }
 .as.st .st-raw dd { white-space: pre-wrap; }
+.as.st .st-bears { color: var(--cg-text-muted); font-size: 12.5px; }
+.as.st .st-bears > div { padding: 3px 0; border-bottom: 0; }
+.as.st .st-answered p { overflow-wrap: anywhere; }
 .as.st del { color: var(--cg-text-muted); }
 .as.st ins { text-decoration: none; font-weight: 550; }
 .as.st .st-overlap, .as.st .st-end { display: grid; gap: 8px; padding: 12px 14px; border: 1px solid var(--cg-border-strong); border-radius: var(--cg-radius-sm); }

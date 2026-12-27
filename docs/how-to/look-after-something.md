@@ -15,7 +15,7 @@ You need a team at work first. Set one up under **Experts & Teams**.
 
 ## Answer what waits for you
 
-**Needs You** stands at the top of the list, and the sidebar shows how many there are. Each one says what is asked, what happened, and where every choice leads. If something changed before you answered, nothing is done and you see what is so now.
+**Needs You** stands at the top of the list, and the sidebar shows how many there are. Each one says what is asked, what happened, and where every choice leads, who may answer and what happens if nobody does. After you answer, the page says what is on record before it shows the next one. If something changed before you answered, nothing is done and you see what is so now.
 
 ## See how it is going
 
@@ -37,7 +37,7 @@ Choose one to read its terms, its cases and what changed. **See how it was done*
 - **Change it** asks for a reason. The words before stay on record.
 - **End it** cannot be taken back, so it asks once more.
 
-An ended one leaves the list. This page has no way to look it up again yet.
+An ended one leaves the list. Choose **Ended** under **Show** to read it again.
 
 ## When something goes wrong
 
