@@ -42,7 +42,7 @@ export async function overview(standing: StandingWork, tenant: string, input: Re
   };
 }
 async function suppose(standing: StandingWork, tenant: string, raw: unknown, shown: (c: Conflict) => object) {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Say which duty to suppose: its team and its terms");
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Say which standing responsibility to suppose: its team and its terms");
   const { institutionId, ...terms } = raw as Record<string, unknown>, { record } = await standing.institutions.institution(tenant, institutionId), m = standing.draft(record.institutionId, standing.terms(terms, record), "nobody", "mandate-supposed");
   return { standing: "hypothetical" as const, conflicts: (await standing.wouldMeet(tenant, m, await standing.overlaps(tenant, record, m.terms), "hypothetical")).map(shown) };
 }

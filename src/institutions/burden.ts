@@ -38,7 +38,7 @@ export async function review(s: InstitutionsService, tenant: string, i: Institut
     if (against && cited(a, b).length >= SAME_WORK) retire("contradictory-instructions", drop, `${a.terms.title} and ${b.terms.title} tell this team opposite things about ${against}. ${keep.terms.title} settled ${keep.settled}, ${drop.terms.title} ${drop.settled}`, cited(a, b));
     const rule = (m: Mandate) => (m.terms.serves.kind === "policy" ? i.manifest.policies.find((p) => p.name === m.terms.serves.name) : undefined), [p, q] = [rule(a), rule(b)], text = (v?: string) => v?.toLowerCase().replace(/\W+/g, " ").trim();
     if (p && q && cited(a, b).length >= SAME_WORK && p.name !== q.name && p.modality === q.modality && canonicalJson([p.kind, p.tags ?? []]) === canonicalJson([q.kind, q.tags ?? []]) && ((p.separates?.length === 2 && canonicalJson([...p.separates].sort()) === canonicalJson([...(q.separates ?? [])].sort())) || (!p.separates?.length && !q.separates?.length && text(p.rationale) && text(p.rationale) === text(q.rationale))))
-      retire("redundant-policies", drop, `${p.name} and ${q.name} are the same rule under two names, and a duty is kept for each`, cited(a, b));
+      retire("redundant-policies", drop, `${p.name} and ${q.name} are the same rule under two names, and a standing responsibility is kept for each`, cited(a, b));
   }
   // Another duty, here or in another team, that did the very same work.
   for (const m of mine) for (const o of await s.standing.overlaps(tenant, i, m.terms)) {

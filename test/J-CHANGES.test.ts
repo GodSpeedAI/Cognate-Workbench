@@ -35,7 +35,7 @@ test("J-CHANGES: an Expert's return proposes a duty; it grants nothing, an answe
     await w.idle(app); await go(app, "institution.advance", { institutionId: id, caseId });
     const [ask, ...more] = await waiting(app);
     expect(more).toEqual([]);
-    expect(ask).toMatchObject({ asks: "Give it this duty?", standing: "inferred", who: { institution: "Store", holder: "Mara" }, proposed: { kind: "duty.new" } });
+    expect(ask).toMatchObject({ asks: "Give it this standing responsibility?", standing: "inferred", who: { institution: "Store", holder: "Mara" }, proposed: { kind: "duty.new" } });
     expect(ask!.evidence).toHaveLength(3);
     expect((await go(app, "mandate.list", {})).mandates).toEqual([]);
     await hear(app, "d1", { shelf: "A" }, { type: "dirty" }); await l.turn();
@@ -166,7 +166,7 @@ test("J-CHANGES: a team that was allowed to narrows and ends its own duty by its
     const revise = (terms: Any, from = mine, target = duty) => says(l, id, from, { ...base, kind: "duty.revise", target, terms });
     for (const [terms, what] of [
       [{ limits: { tokens: 2_000 } }, "limits.tokens"], [{ limits: { open: 3 } }, "limits.open"], [{ limits: { perDay: 10 } }, "limits.perDay"], [{ limits: { payment: 5 } }, "limits.payment"], [{ doneWhen: ["Looked at"] }, "doneWhen"],
-      [{ priority: 4 }, "priority"], [{ claims: [{ resource: "crane", amount: 3 }] }, "claims"], [{ claims: [{ resource: "crane", amount: 1 }] }, "claims"], [{ watches: [...on("shelf.empty"), ...on("shelf.empty")] }, "watches"], [{ allows: [...allows, "team.form"] }, "allows"], [{ watches: [...on("shelf.empty"), ...on("shelf.low"), ...on("price")] }, "watches"], [{ failuresBeforePause: 9 }, "failuresBeforePause"],
+      [{ priority: 4 }, "priority"], [{ claims: [{ resource: "crane", amount: 3 }] }, "claims"], [{ claims: [{ resource: "crane", amount: 1 }] }, "claims"], [{ watches: [...on("shelf.empty"), ...on("shelf.empty")] }, "watches"], [{ allows: [...allows, "team.form"] }, "allows"], [{ watches: [...on("shelf.empty"), ...on("shelf.low"), ...on("shelf.full")] }, "watches"], [{ failuresBeforePause: 9 }, "failuresBeforePause"],
       [{ expiresAt: new Date(Date.now() + 60 * DAY).toISOString() }, "expiresAt"], [{ direction: "Do as you like" }, "direction"], [{ effects: [{ subject: "stock", change: "raise" }] }, "effects"], [{ intervene: "stock = 0" }, "intervene"], [{ endWhen: "stock = 0" }, "endWhen"], [{ startNow: true }, "startNow"], [{ windows: [{ subject: "crane", from: "08:00", to: "09:00", use: "needs" }] }, "windows"], [{ title: "Another" }, "title"],
     ] as const) {
       const c = await revise(terms);
@@ -175,7 +175,7 @@ test("J-CHANGES: a team that was allowed to narrows and ends its own duty by its
     }
     expect((await revise({ doneWhen: [] })).status).toBe("refused");
     // The same narrowing for a duty that is not its own, and from a case nobody allowed anything: a person opened it.
-    expect((await revise({ priority: 1 }, mine, other)).because).toContain("another duty");
+    expect((await revise({ priority: 1 }, mine, other)).because).toContain("another standing responsibility");
     expect((await revise({ priority: 1 }, found[0]!)).status).toBe("waiting");
     expect((await mandateOf(app, duty)).revision).toBe(1);
 
@@ -206,7 +206,8 @@ test("J-CHANGES: a team for a while is made without a person inside what was all
     expect([made.status, made.decidedBy]).toEqual(["applied", null]);
     const team = made.effect.institutionId, [c] = (await read(app, team)).cases;
     expect([c.status, c.origin.id, (await read(app, team)).institution.temporary.of]).toEqual(["done", duty, id]);
-    expect((await mandateOf(app, duty)).settled).toBe(2); // counted with all the others of that duty
+    // Counted with all the others of that duty. The first was settled by the program that also did the counting, so it stopped.
+    expect(await mandateOf(app, duty).then((m) => [m.settled, m.stopped])).toEqual([1, 1]);
     expect((await form(["look", "settle"])).because).toContain("was made for the same steps");
     // What it was made with is all it has: it cannot change the duty of the team it came from.
     expect((await says(l, team, c.caseId, { ...base, kind: "team.dissolve", target: id })).status).toBe("waiting");

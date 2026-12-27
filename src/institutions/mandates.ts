@@ -386,8 +386,10 @@ export class StandingWork {
     const { record: m, version } = await this.mandate(tenant, id);
     if (!m.episodes.some((e) => e.caseId === caseId)) {
       const full = await this.noPlace(tenant, id, facts), pays = paymentOf(facts);
-      if (full) throw new Error(full);
-      if (!(await this.room(tenant, m, new Map()))) throw new Error(`What ${JSON.stringify(m.terms.title)} needs is not free`);
+      // Of an ended one, what was agreed before is still written down as a case: held before its first step (`mayGo`), so
+      // that a person decides. Nothing of it runs.
+      if (full && m.status !== "ended") throw new Error(full);
+      if (m.status !== "ended" && !(await this.room(tenant, m, new Map()))) throw new Error(`What ${JSON.stringify(m.terms.title)} needs is not free`);
       if (m.opened.day !== today) m.opened = { day: today, count: 0 };
       m.wait = null; m.opened.count++;
       this.counted(m, { caseId, why: said.split("\n")[0]!.slice(0, 200), at: this.iso(), status: "open", tokens: 0, ...(pays ? { paid: pays } : {}) });
@@ -861,9 +863,6 @@ export class StandingWork {
       if (open.status !== "waiting" && open.status !== "stopped" && !open.overdue) continue;
       const c = (await this.institutions.read<InstitutionCase>(tenant, caseThread(caseId))).record, institution = await at(open.institutionId);
       if (!c || institution.status !== "active") continue;
-      // Time that ran out on a responsibility is one question about it. Renewing it lets all its held work go on.
-      const under = c.held?.why === "expired" ? [...(c.origin?.chain ?? []), c.origin?.id ?? ""].findLast((x) => x.startsWith("mandate-")) : undefined;
-      if (under && work.asks[under] && (await this.mandate(tenant, under)).record.paused?.why === "expired") continue;
       items.push(...caseItems(institution, c, c.held ? await this.answerable(tenant, c, institution) : undefined));
     }
     const mandates = new Map<string, Mandate>(), asking: Mandate[] = [];

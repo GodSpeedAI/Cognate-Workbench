@@ -166,9 +166,9 @@ export class Changes {
   /** The proposal with its names resolved and its terms read, or the reason they cannot be. */
   private async shape(tenant: string, c: Change, mine: Institution, own: Mandate | undefined, from?: InstitutionCase): Promise<Change> {
     const terms = c.terms ?? {}, need = (id: string | undefined, what: string): string => { if (!id) throw new Error(`It does not say which ${what}`); return id; };
-    const duty = async (): Promise<Mandate> => { const m = await this.duty(tenant, need(c.target?.id ?? own?.mandateId, "duty")); if (!m || m.status === "ended" || m.status === "proposed") throw new Error("The duty it names is not one that is at work"); return m; };
+    const duty = async (): Promise<Mandate> => { const m = await this.duty(tenant, need(c.target?.id ?? own?.mandateId, "duty")); if (!m || m.status === "ended" || m.status === "proposed") throw new Error("The standing responsibility it names is not one that is at work"); return m; };
     const team = async (id: string | undefined): Promise<Institution> => { const i = await this.there(tenant, need(id, "team")); if (!i || i.status !== "active") throw new Error("The team it names is not at work"); return i; };
-    const lasting = (i: Institution): Institution => { if (i.temporary) throw new Error(`${i.title} was made for a while, for one piece of work. It is given no duty and makes no team`); return i; };
+    const lasting = (i: Institution): Institution => { if (i.temporary) throw new Error(`${i.title} was made for a while, for one piece of work. It is given no standing responsibility and makes no team`); return i; };
     const on = (m: Mandate) => ({ target: { id: m.mandateId, title: m.terms.title }, version: m.revision ?? 1, base: sha256({ revision: m.revision ?? 1, status: m.status, terms: m.terms, expiresAt: m.expiresAt }) });
     switch (c.kind) {
       case "duty.new": {
@@ -233,7 +233,7 @@ export class Changes {
     }
     const twin = c.kind === "team.form" ? (await Promise.all((await this.standing.listed(tenant, `parts\n${mine.institutionId}`)).map((id) => this.there(tenant, id)))).find((i) => i?.status === "active" && canonicalJson(i.manifest.interactions.map((x) => x.id)) === canonicalJson(c.terms!.steps)) : undefined;
     const enough = c.kind === "resource.change" && c.terms!.amount === c.terms!.was;
-    const coveredBy = same.length ? yes(same[0]!.institution, `${same[0]!.institution} already looks after this (${same[0]!.title}). ${same[0]!.same}`) : twin ? yes(twin.title, `${twin.title} was made for the same steps and is still at work`) : enough ? yes("the limit in force", `There is ${String(c.terms!.amount)} already`) : yes(null, "No duty in force serves the same purpose or acts on the same events");
+    const coveredBy = same.length ? yes(same[0]!.institution, `${same[0]!.institution} already looks after this (${same[0]!.title}). ${same[0]!.same}`) : twin ? yes(twin.title, `${twin.title} was made for the same steps and is still at work`) : enough ? yes("the limit in force", `There is ${String(c.terms!.amount)} already`) : yes(null, "No standing responsibility in force serves the same purpose or acts on the same events");
     // Which other team its approved model says can bring it about.
     const wanted = !fresh ? [] : [...new Set([...(terms.serves.kind === "step" ? [mine.manifest.interactions.find((i) => i.id === terms.serves.name)?.resource] : []), ...effectsOf(terms).map((e) => e.subject), ...reliesOf(terms).map((r) => r.subject)].filter((x): x is string => !!x))];
     const able: { id: string; title: string }[] = [], what: string[] = [];
@@ -256,11 +256,11 @@ export class Changes {
     const terms = c.terms ?? {};
     let why = "No permission given beforehand covers this";
     if (m && own && (c.kind === "duty.revise" || c.kind === "routine.change") && may(c.kind)) {
-      const more = m.mandateId !== own.mandateId ? ["another duty"] : wider(this.standing.revised(m, {}, mine), this.standing.revised(m, terms, mine));
+      const more = m.mandateId !== own.mandateId ? ["another standing responsibility"] : wider(this.standing.revised(m, {}, mine), this.standing.revised(m, terms, mine));
       if (!more.length) return free(`${own.terms.title} may narrow itself, and this only narrows it`);
       why = `It may narrow itself, and this goes further: ${more.join(", ")}`;
     }
-    if (m && own && c.kind === "duty.retire" && may("duty.retire")) { if (m.mandateId === own.mandateId) return free(`${own.terms.title} may end itself`); why = "It may end its own duty, not another one"; }
+    if (m && own && c.kind === "duty.retire" && may("duty.retire")) { if (m.mandateId === own.mandateId) return free(`${own.terms.title} may end itself`); why = "It may end its own standing responsibility, not another one"; }
     if (own && c.kind === "team.form" && may("team.form")) { const lost = terms.leavesOut as string[], full = lost.length ? `It may make a team for a while, and this one would do without ${lost.join(", ")}, where somebody judges the work` : await this.standing.noPlace(tenant, own.mandateId); if (!full) return free(`${own.terms.title} may make a team for a while, out of its own steps and people`); why = full; }
     if (own && c.kind === "team.dissolve" && may("team.dissolve")) { if ((await this.there(tenant, c.target!.id))?.temporary?.of === mine.institutionId) return free("It made this team itself, for a while"); why = "It may dissolve a team it made, and this is not one"; }
     const about = c.kind === "duty.new" ? [(terms as unknown as Terms).serves.name, ...effectsOf(terms as unknown as Terms).map((e) => e.subject)] : [c.target!.id, ...(m ? [m.terms.serves.name] : [])];
@@ -424,12 +424,12 @@ export class Changes {
     if (c.status !== "waiting") return null;
     const t = c.target?.title ?? "", d = c.decidedBy ?? { institution: c.by.title, role: "", holder: "" }, one = c.outcome === "case-here" || c.outcome === "case-there";
     const what: Record<ChangeKind, readonly [string, string, string]> = {
-      "duty.new": [`A new duty for ${t}: ${String(c.terms?.title)}`, "Give it this duty?", "It starts at once, inside the limits shown"], "duty.revise": [`Change the duty ${t}`, "Change it?", "Its next steps go by the new words. The old ones stay on record"],
-      "duty.reassign": [`Give ${t} to ${c.to?.title}`, "Hand it over?", `${c.to?.title} looks after it from now on`], "duty.retire": [`End the duty ${t}`, "End it?", "Nobody looks after this any more"], "team.form": [`A team for a while: ${String(c.terms?.title)}`, "Make this team?", `It works until ${String(c.terms?.until).slice(0, 10)}, then it is over`],
+      "duty.new": [`A new standing responsibility for ${t}: ${String(c.terms?.title)}`, "Give it this standing responsibility?", "It starts at once, inside the limits shown"], "duty.revise": [`Change the standing responsibility ${t}`, "Change it?", "Its next steps go by the new words. The old ones stay on record"],
+      "duty.reassign": [`Give ${t} to ${c.to?.title}`, "Hand it over?", `${c.to?.title} looks after it from now on`], "duty.retire": [`End the standing responsibility ${t}`, "End it?", "Nobody looks after this any more"], "team.form": [`A team for a while: ${String(c.terms?.title)}`, "Make this team?", `It works until ${String(c.terms?.until).slice(0, 10)}, then it is over`],
       "team.dissolve": [`Dissolve ${t}`, "Dissolve it?", "It starts nothing more, and its record stays"], "routine.change": [`Change how ${t} works`, "Change it?", "New work goes the new way"], "resource.change": [`${String(c.terms?.amount)} of ${t}`, `Make it ${String(c.terms?.amount)}?`, `The limit for everybody becomes ${String(c.terms?.amount)}`],
       "capability.need": [`Somebody else for ${String(c.terms?.role)} in ${t}`, "Give the role to them?", `${String((c.terms?.binding as Binding | undefined)?.participant)} holds it from now on`],
     };
-    const [title, asks, then] = c.outcome === "case-there" ? [what[c.kind][0], `Ask ${c.answers!.teamsAble.value[0]!.title} once instead?`, "One case is opened there. No duty is made"] : one ? [what[c.kind][0], "Do it once instead?", "One case is opened. No duty is made"] : what[c.kind];
+    const [title, asks, then] = c.outcome === "case-there" ? [what[c.kind][0], `Ask ${c.answers!.teamsAble.value[0]!.title} once instead?`, "One case is opened there. No standing responsibility is made"] : one ? [what[c.kind][0], "Do it once instead?", "One case is opened. No standing responsibility is made"] : what[c.kind];
     return {
       id: `change:${c.id}`, kind: "change", at: c.at, since: c.at, title, asks, because: `${c.reason}${c.because ? `. ${c.because}` : ""}`, institutionId: c.by.institution, institution: c.by.title, worldRef: (await this.there(tenant, c.by.institution))?.worldRef ?? "", mandateId: c.target?.id.startsWith("mandate-") ? c.target.id : null, caseId: c.by.case, step: c.by.step, role: d.role || null, facts: {},
       who: { institution: d.institution, holder: d.holder }, stake: c.answers?.standingCheaper.because ?? "How this team works", ifNothing: "Nothing changes", standing: "inferred", recommend: null,

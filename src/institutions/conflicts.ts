@@ -110,7 +110,7 @@ const STAKE: Readonly<Record<ConflictClass, string>> = {
 const TITLE: Readonly<Record<ConflictClass, string>> = {
   "competing-resource": "Two teams want the same thing", "incompatible-state": "Two teams pull in opposite directions", "conflicting-commitment": "Two promises for the same time", "inconsistent-priority": "Two priorities contradict each other",
   "contradictory-policy": "Two rules contradict each other", "incompatible-schedule": "Two schedules get in each other's way", "downstream-effect": "One team's work reaches another's", "broken-assumption": "A team counts on something that is not so",
-  "local-gain-global-loss": "A gain here is a loss for the whole", "conflicting-obligation": "One team has two duties it cannot both keep", "duplicate-work": "Two teams do the same work", "missing-owner": "Nobody answers for this", "authority-conflict": "Two decide the same thing", "unintended-change": "Something changed that nobody asked for",
+  "local-gain-global-loss": "A gain here is a loss for the whole", "conflicting-obligation": "One team has two standing responsibilities it cannot both keep", "duplicate-work": "Two teams do the same work", "missing-owner": "Nobody answers for this", "authority-conflict": "Two decide the same thing", "unintended-change": "Something changed that nobody asked for",
 };
 
 export class Conflicts {
@@ -224,7 +224,7 @@ export class Conflicts {
         }
         // Nobody said they would change it, and it changed.
         if (before !== undefined && !moved && (s.effect?.change === "keep" || low(s.relies?.expects) === "unchanged"))
-          await this.raise(tenant, { class: "unintended-change", between: [me], subject: name, because: `${me.title} counts on ${name} staying as it is. It was ${before} and is now ${value}, and no team has the duty to change it`, evidence: [`${name} = ${value} at ${at}`], key: sha256({ changed: me.id, subject: low(name), from: low(before), to: low(value) }) });
+          await this.raise(tenant, { class: "unintended-change", between: [me], subject: name, because: `${me.title} counts on ${name} staying as it is. It was ${before} and is now ${value}, and no team has a standing responsibility to change it`, evidence: [`${name} = ${value} at ${at}`], key: sha256({ changed: me.id, subject: low(name), from: low(before), to: low(value) }) });
       }
       await this.standing.change<About, void>(tenant, aboutThread(name), () => about, (a) => { a.seen = { value, at }; });
     }
@@ -385,7 +385,7 @@ export class Conflicts {
     const them = named ? await this.duty(tenant, named) : undefined, team = named && !them ? (await this.institutions.read<Institution>(tenant, institutionThread(named))).record : undefined;
     const party = async (m: Mandate): Promise<Party> => ({ kind: "duty", id: m.mandateId, title: m.terms.title, institution: (await this.there(tenant, m.institutionId)).title });
     const between: Party[] = [mine ? await party(mine) : { kind: "team", id: by.record.institutionId, title: by.record.title, institution: by.record.title }, ...(them ? [await party(them)] : team ? [{ kind: "team" as const, id: team.institutionId, title: team.title, institution: team.title }] : [])];
-    if (named && !them && !team) throw new Error("It names no duty and no team that is on record");
+    if (named && !them && !team) throw new Error("It names no standing responsibility and no team that is on record");
     const said: Said = { by: between[0]!.id, position: raw.position === "yield" || raw.position === "insist" ? raw.position : null, words: because, at: this.standing.iso() };
     const f: Found = { class: kind, between, subject, because, evidence: real }, got = await this.institutions.read<Conflict>(tenant, conflictThread(idOf(f)));
     if (!got.record || got.record.status === "gone") { await this.raise(tenant, f, { standing: "inferred", certainty, said }); if (them && said.position) await this.standing.tell(tenant, [them.mandateId], idOf(f)); return; }
