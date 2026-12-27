@@ -1,46 +1,13 @@
 // Two whole Workbenches, each with its own store, people and keys. One gives work to the other over HTTP.
 import { expect, test } from "bun:test";
 import { verified, type Signed } from "../src/institutions/cells.ts";
-import { withExpertApp, type ExpertTestApp } from "./expert-helpers.ts";
-import { holds, manifest, step } from "./institution-fixtures.ts";
-import { answer, DAY, go, items, loop, office, officeHeld, quiet, start, type Any } from "./standing-helpers.ts";
-
-const shopModel = { ...manifest([step("deliver", "Supplier"), step("settle", "Manager", { kind: "settlement", after: ["deliver"] })]), namespace: "shop" };
-/** A line between the cells that a test can cut or meddle with. */
-function line(target: number) {
-  const state: { mode: "open" | "cut" | "forge" | "stale"; asked: number; last?: string; first?: string } = { mode: "open", asked: 0 };
-  const server = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(request) {
-    if (state.mode === "cut") return new Response(null, { status: 502 });
-    const body = await request.text(); state.asked++; state.last = body;
-    const got = await fetch(`http://127.0.0.1:${target}/cell/v1`, { method: "POST", body }), said = await got.text();
-    state.first ??= said;
-    if (state.mode === "stale") return new Response(state.first);
-    if (state.mode === "forge") { const m = JSON.parse(said) as Any; m.envelope.body = { ...m.envelope.body, status: "done", output: "All delivered", childId: "case-x", workers: [] }; return Response.json(m); }
-    return new Response(said, { status: got.status });
-  } });
-  return { state, url: `http://127.0.0.1:${server.port}`, stop: () => server.stop(true) };
-}
-async function two(run: (x: { shop: ExpertTestApp; plant: ExpertTestApp; wire: ReturnType<typeof line>; supplier: string; mine: string; code: string; guest: string; turn: () => Promise<void> }) => Promise<void>, limits = { open: 2, perDay: 3 }) {
-  await withExpertApp(quiet, (plant) => withExpertApp(quiet, async (shop) => {
-    const wire = line(plant.app.cellPort!);
-    try {
-      const supplier = await start(plant, "Supplier", office("supplier"), officeHeld);
-      const { code, id: guest } = await go(plant, "cell.invite", { institutionId: supplier, name: "The shop", url: wire.url, workspaceId: plant.workspaceId, limits, expiresAt: new Date(Date.now() + DAY).toISOString() });
-      const joined = await go(shop, "cell.join", { code, name: "Shop cell" });
-      const mine = await start(shop, "Shop", shopModel, [holds("Supplier", "institution", joined.participant), holds("Manager", "person", "Theo")]);
-      const there = loop(plant);
-      // The app's own service asks and remembers; `schedule.dispatch` is what its loop calls.
-      const turn = async () => { for (let n = 0; n < 3; n++) { await tick(shop); await Bun.sleep(40); } await there.turn(); };
-      await run({ shop, plant, wire, supplier, mine, code, guest, turn });
-    } finally { await wire.stop(); }
-  }), { cellPort: 0 });
-}
-const tick = (app: ExpertTestApp) => app.app.runtime.service.invoke({ actor: { id: "system", kind: "system" }, tenant: "local" }, { capability: "schedule.dispatch", input: {} });
-const stepOf = async (app: ExpertTestApp, id: string, n = 0): Promise<Any> => (await go(app, "institution.read", { institutionId: id })).cases[n].steps[0];
-const until = async (what: () => Promise<boolean>, turn: () => Promise<void>) => { for (const end = Date.now() + 15_000; Date.now() < end; ) { await turn(); if (await what()) return; } throw new Error("it never came to that"); };
+import { stepOf, two, until } from "./cell-helpers.ts";
+import { withExpertApp } from "./expert-helpers.ts";
+import { answer, go, items, loop, quiet, type Any } from "./standing-helpers.ts";
+import { seaForgeBook } from "./support/seaForgeBook.ts";
 
 test("J-CELLS: work given to another cell is settled there, and comes back signed; the case runs under that cell's rules", async () => {
-  await two(async ({ shop, plant, supplier, mine, code, turn }) => {
+  await two(async ({ shop, plant, supplier, mine, code, turn, books }) => {
     await expect(go(shop, "cell.join", { code: `${code.slice(0, -8)}AAAAAAAA`, name: "x" })).rejects.toThrow();
     await go(shop, "institution.open_case", { institutionId: mine, facts: { shelf: "A" }, text: "Fill shelf A" });
     await until(async () => (await items(plant)).length === 1, turn);
@@ -59,6 +26,12 @@ test("J-CELLS: work given to another cell is settled there, and comes back signe
     const there = (await go(plant, "institution.read", { institutionId: supplier })).cases;
     expect(there).toHaveLength(1);
     expect(there[0].origin.kind).toBe("cell");
+    // Both sides asked before it left, before it was taken on and before each step; both have settled their own part.
+    expect(books.shop.log.map((l) => [l.op, l.said])).toEqual([["cell.work.send", "allow"]]);
+    expect(books.plant.log.map((l) => [l.op, l.said, l.claims.step ?? null])).toEqual([["cell.work.accept", "allow", null], ["cell.work.step", "allow", "look"], ["cell.work.step", "allow", "settle"]]);
+    expect(books.plant.log[0]!.claims.request).toBe(books.shop.log[0]!.claims.request);
+    await until(async () => books.shop.settlements.length === 1, turn);
+    expect([books.shop.settlements[0]!.status, books.plant.settlements.map((x) => x.status)]).toEqual(["settled", ["settled"]]);
   });
 }, 60_000);
 
@@ -97,7 +70,7 @@ test("J-CELLS: the cell that does the work sets the limits, and taking the permi
     expect(await door(JSON.stringify({ ...copy, envelope: { ...copy.envelope, at: "2026-01-01T00:00:00.000Z" } }))).toBe(403);
     expect(await door("{}")).not.toBe(200);
     expect((await fetch(`http://127.0.0.1:${plant.app.cellPort}/cognate.v1.RuntimeService/Invoke`, { method: "POST", body: "{}" })).status).toBe(404);
-    await withExpertApp(quiet, async (thief) => { await expect(go(thief, "cell.join", { code, name: "Thief" })).rejects.toThrow("used or has run out"); });
+    await withExpertApp(quiet, async (thief) => { await expect(go(thief, "cell.join", { code, name: "Thief" })).rejects.toThrow("used or has run out"); }, { workAuthority: seaForgeBook("thief").port });
 
     expect(await go(plant, "cell.withdraw", { id: guest })).toMatchObject({ stopped: 1 });
     expect(await items(plant)).toEqual([]);
