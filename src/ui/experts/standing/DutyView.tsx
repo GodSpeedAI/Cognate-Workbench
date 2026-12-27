@@ -41,7 +41,7 @@ export function DutyView({ d, matters, team, teamProblem, resources, changes, bu
   const manage = (action: "pause" | "resume" | "end", done: string) => act("mandate.manage", { mandateId: id, action }, done);
   // Terms are changed where the service can: what is only proposed is proposed again, what is at work needs a service that keeps the old words.
   const changeable = d.status === "proposed" || (d.status !== "ended" && d.revision !== undefined), history = d.history ?? [];
-  const mine = changes.filter((c) => c.target?.id === id);
+  const clashes = (d.conflicts ?? []).filter((c) => c.class !== "duplicate-work"), mine = changes.filter((c) => c.target?.id === id);
   return (
     <article className="st-duty">
       <div className="as-title"><div><h3 tabIndex={-1}>{t.title}</h3>
@@ -49,6 +49,8 @@ export function DutyView({ d, matters, team, teamProblem, resources, changes, bu
       {matters.map((m) => <Need key={m.id} m={m} duty={d} busy={busy} act={act} observe={observe} teamName={teamName} level={4} />)}
       {d.status === "proposed" && <p>Nothing runs until you start it. Read it over first.</p>}
       {d.overlaps.length > 0 && <div className="st-overlap"><ul>{d.overlaps.map((o) => <li key={o.mandateId}>{o.institution} already looks after this ({o.title}). {sentence(o.same)}</li>)}</ul><label className="st-check"><input type="checkbox" checked={alongside} onChange={(e) => setAlongside(e.target.checked)} /> Both should look after it</label></div>}
+      {/* What it would clash with is said before it starts. The same work twice is asked about above. */}
+      {clashes.length > 0 && <div className="st-overlap"><p><b>If you start it, this will need you</b></p><ul>{clashes.map((c) => <li key={c.id}>{sentence(c.because)}</li>)}</ul></div>}
       {d.status !== "ended" && (ending ? (
         <div className="st-end" role="group" aria-label={`End ${t.title}`} onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); setEnding(false); } }}>
           <p>{d.status === "proposed" ? "Take this proposal back? It never starts." : "End this for good? Nobody looks after it any more, and it cannot be started again."}</p>
@@ -66,6 +68,7 @@ export function DutyView({ d, matters, team, teamProblem, resources, changes, bu
       ))}
       <Promised terms={{ ...t, expiresAt: d.expiresAt }} owner={owner} teamName={teamName} resources={resources} more={[
         ["AI allowance", `${shareUsed(d.used, d.allowed)} (${d.used.toLocaleString()} of ${d.allowed.toLocaleString()} tokens)`],
+        ...(t.limits.payment ? [["Paid so far", `${(d.paid ?? 0).toLocaleString()} of ${t.limits.payment.toLocaleString()}`] as const] : []),
         ...(decided.length ? [["A person decides", decided.join(", ")] as const] : []),
       ]} />
       {d.status !== "proposed" && <Cases d={d} team={team} problem={teamProblem} observe={observe} />}

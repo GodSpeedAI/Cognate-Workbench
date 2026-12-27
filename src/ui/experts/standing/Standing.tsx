@@ -96,7 +96,9 @@ export function Standing({ at, onAt, observe, openTeam, workspaceId }: { readonl
   }, [picked]);
 
   const waiting = matters?.length ?? 0;
-  const summary = !duties || !matters ? "Reading the records…" : [waiting ? `${waiting} ${waiting === 1 ? "matter needs" : "matters need"} you` : "Nothing needs you", ...STATES.flatMap(([k, words]) => (k !== "waiting" && count(k) ? [`${count(k)} ${words.toLowerCase()}`] : []))].join(" · ");
+  // While the records cannot be read nobody knows what waits, and a summary that says "nothing" would be a guess.
+  const why = lostContact(now.problem) ? "Workbench could not be reached." : sentence(now.problem);
+  const summary = now.problem ? "What waits for you cannot be told right now" : !duties || !matters ? "Reading the records…" : [waiting ? `${waiting} ${waiting === 1 ? "matter needs" : "matters need"} you` : "Nothing needs you", ...STATES.flatMap(([k, words]) => (k !== "waiting" && count(k) ? [`${count(k)} ${words.toLowerCase()}`] : []))].join(" · ");
   const rows = [...needs.map((m) => m.id), ...shown.map((d) => d.mandateId)], stop = here && rows.includes(here) ? here : rows[0];
   const move = (e: KeyboardEvent<HTMLElement>) => {
     const all = [...e.currentTarget.querySelectorAll<HTMLButtonElement>("button[data-row]")], n = all.indexOf(e.target as HTMLButtonElement), to = e.key === "ArrowDown" ? n + 1 : e.key === "ArrowUp" ? n - 1 : e.key === "Home" ? 0 : e.key === "End" ? all.length - 1 : -1;
@@ -121,9 +123,9 @@ export function Standing({ at, onAt, observe, openTeam, workspaceId }: { readonl
         {duties && !none && here !== "new" && <div className="as-acts"><button type="button" onClick={() => go("new")}>New</button></div>}
       </header>
       {trouble && <p className="as-problem" role="alert">{trouble}<button type="button" onClick={() => { setTrouble(""); void read(); }}>Look again</button></p>}
-      {now.problem && duties && !trouble && <p className="as-problem" role="alert">This was read {age(new Date(now.at!).toISOString())} and may be out of date. {sentence(now.problem)} Nothing was changed. It is asked for again by itself.<button type="button" onClick={() => void read()}>Look again</button></p>}
+      {now.problem && duties && !trouble && <p className="as-problem" role="alert">This was read {age(new Date(now.at!).toISOString())} and may be out of date. {why} Nothing was changed. It is asked for again by itself.<button type="button" onClick={() => void read()}>Look again</button></p>}
       {!duties || !matters ? (now.problem
-        ? <div className="as-empty" role="alert"><b>The records could not be read</b><p>{sentence(now.problem)} Nothing was changed, and work goes on as it was.</p><button type="button" onClick={() => void read()}>Try again</button></div>
+        ? <div className="as-empty" role="alert"><b>The records could not be read</b><p>{why} Nothing was changed, and work goes on as it was.</p><button type="button" onClick={() => void read()}>Try again</button></div>
         : <div className="as-split" role="status" aria-label="Reading the records"><div className="as-list st-wait" aria-hidden="true">{[0, 1, 2, 3].map((n) => <i key={n} />)}</div><div className="as-main st-wait" aria-hidden="true"><i /><i /><i /></div></div>)
         : none && !gone && here !== "new" ? <div className="as-empty"><b>Nothing is looked after yet</b><p>A standing responsibility is something a team keeps an eye on for you, such as a check each morning or each time a folder changes. It opens a case when there is something to do, inside limits you set.</p>
           {teams.some((t) => t.status === "active") ? <button type="button" className="is-main" onClick={() => go("new")}>Propose one</button> : <><p>A team has to be at work first.</p><button type="button" className="is-main" onClick={() => openTeam(undefined)}>Set up a team</button></>}</div>

@@ -102,8 +102,9 @@ describe("standing responsibilities", () => {
     // The door a return of an Expert goes through, without waiting for a model.
     const cases: string[] = []; for (const shelf of ["A", "B", "C"]) cases.push((await go(app, "institution.open_case", { institutionId: id, facts: { stock: 1, shelf, dirt: "yes" }, text: "Look at it" })).caseId);
     const { record } = await l.institutions.institution("local", id), { record: c } = await l.institutions.caseOf("local", record, cases[0]!);
-    const said = await l.institutions.exclusive(() => l.institutions.standing.changes.propose("local", "change-test-1", { kind: "duty.revise", target: { id: moves }, reason: "It keeps getting dirty", shows: "dirt = yes", evidence: cases, terms: { direction: "Lower prices and clean the shelf" } }, { record, c, step: "look", holder: "Ann" }));
+    const said = await l.institutions.exclusive(() => l.institutions.standing.changes.propose("local", "change-test-1", { kind: "duty.revise", target: moves, reason: "It keeps getting dirty", shows: "dirt = yes", evidence: cases, terms: { direction: "Lower prices and clean the shelf" } }, { record, c, step: "look", holder: "Ann" }));
     expect(said.status, said.because).toBe("waiting");
+    await go(app, "mandate.propose", { institutionId: id, ...terms(app, tag("Discount", { effects: [{ subject: "price", change: "lower" }] })) });
 
     await entry(page).click(); await rows(page).filter({ hasText: "Labels" }).first().waitFor();
     const conflict = (await items(app)).find((i) => i.kind === "conflict")!, change = (await items(app)).find((i) => i.kind === "change")!;
@@ -114,6 +115,8 @@ describe("standing responsibilities", () => {
 
     await page.locator(`.as-list [data-row]`, { hasText: conflict.title }).first().click(); await need.getByText(conflict.asks).waitFor(); expect(await need.innerText()).not.toMatch(/case-[0-9a-f]{6}|mandate-|inst-/); expect(await faults(page, PAGE)).toEqual([]); await page.screenshot({ path: `${SHOTS}/conflict.png` });
     await need.getByRole("button", { name: conflict.choices.at(-1).label, exact: true }).click(); await until("the conflict is settled", async () => (await items(app)).every((i) => i.kind !== "conflict")); expect((await mandateOf(app, counts)).status).toBe("active");
+    // A proposal says what it would clash with before anybody starts it.
+    await row(page, "Discount").click(); await heading(page, "Discount").waitFor(); await page.locator(".st-duty").getByText("If you start it, this will need you").waitFor(); await page.locator(".st-duty li", { hasText: "Labels counts on it staying as it is" }).first().waitFor(); await page.screenshot({ path: `${SHOTS}/clash.png` });
   }), 90_000);
 
   test("everything often done takes at most three acts from the start screen", () => desk(async ({ app, page, turn }) => {
@@ -205,7 +208,7 @@ describe("when something goes wrong", () => {
     expect(await page.locator(".st-head p").innerText()).not.toContain("is paused");
     await page.unroute(invoke); await alert.getByRole("button", { name: "Look again" }).click();
     await state(page, "paused").waitFor(); expect((await mandates(app))[0]!.status).toBe("paused");
-    await page.route(invoke, (r) => r.abort("connectionrefused")); await alert.getByText("may be out of date").waitFor({ timeout: 25_000 });
+    await page.route(invoke, (r) => r.abort("connectionrefused")); await alert.getByText("may be out of date").waitFor({ timeout: 25_000 }); expect(await page.locator(".st-head p").innerText()).toBe("What waits for you cannot be told right now");
     await heading(page, "Shelves").waitFor();
     await page.unroute(invoke); await alert.waitFor({ state: "detached", timeout: 25_000 });
   }, async (app, id) => { await give(app, id); }), 90_000);
@@ -213,7 +216,7 @@ describe("when something goes wrong", () => {
   test("records that cannot be read are not shown as none", () => desk(async ({ page }) => {
     await page.route(invoke, async (r) => (asks(r.request().postData(), "mandate.list") ? r.abort("connectionrefused") : r.continue()));
     await entry(page).click(); await page.locator(PAGE).getByText("could not be read").first().waitFor({ timeout: 25_000 }); await page.screenshot({ path: `${SHOTS}/unread.png` });
-    expect(await page.getByText("Nothing is looked after yet").count()).toBe(0); expect(await page.locator(".st-head p").innerText()).not.toContain("Nothing needs you");
+    expect(await page.getByText("Nothing is looked after yet").count()).toBe(0); expect(await page.locator(".st-head p").innerText()).toBe("What waits for you cannot be told right now"); expect(await page.locator(PAGE).innerText()).not.toContain("fetch");
     await page.unroute(invoke); await press(page, "Try again"); await heading(page, "Shelves").waitFor();
   }, async (app, id) => { await give(app, id); }), 60_000);
 

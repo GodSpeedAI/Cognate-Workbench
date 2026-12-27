@@ -13,7 +13,7 @@ export interface Duty {
   readonly episodes: readonly { readonly caseId: string; readonly why: string; readonly at: string; readonly status: "open" | "settled" | "stopped"; readonly endedAt?: string; readonly tokens: number }[];
   readonly overlaps: readonly { readonly mandateId: string; readonly title: string; readonly institution: string; readonly same: string }[]; readonly digest: string | null;
   readonly revision?: number; readonly history?: readonly { readonly revision: number; readonly terms: Terms; readonly until: string; readonly by: string; readonly why: string }[];
-  readonly conflicts?: readonly { readonly id: string; readonly because?: string }[]; readonly paid?: number; readonly over?: string;
+  readonly conflicts?: readonly { readonly id: string; readonly class?: string; readonly because: string }[]; readonly paid?: number; readonly over?: string;
 }
 export interface Resource { readonly resource: string; readonly amount: number; readonly why: string; readonly used: number }
 export interface Proposed { readonly kind: string; readonly target: { readonly id: string; readonly title: string } | null; readonly to: { readonly id: string; readonly title: string } | null; readonly terms: Partial<Terms> | null; readonly answers: Answers | null }
@@ -58,7 +58,7 @@ export const whyWords = (why: string): string => {
   return event ? `${readable(spoken(event[1]!))}, reported by ${spoken(event[2]!)}${event[3]!.replace(/_/g, " ")}` : plain;
 };
 export const shareUsed = (used: number, allowed: number): string => { const part = allowed > 0 ? (used / allowed) * 100 : 0; return used === 0 ? "None used yet" : part < 1 ? "Less than 1% used" : `${Math.round(part)}% used`; };
-export const limitWords = (t: Pick<Terms, "limits">): string => `${t.limits.open === 1 ? "One case" : `${t.limits.open} cases`} at a time, at most ${t.limits.perDay} a day`;
+export const limitWords = (t: Pick<Terms, "limits">): string => `${t.limits.open === 1 ? "One case" : `${t.limits.open} cases`} at a time, at most ${t.limits.perDay} a day${t.limits.payment ? `, paying at most ${t.limits.payment.toLocaleString()} in all` : ""}`;
 
 export type State = "proposed" | "waiting" | "held" | "working" | "dormant" | "paused" | "ended";
 /** The order they stand in: what a person can move comes first. */

@@ -33,7 +33,7 @@ export function Need({ m, duty, busy, act, observe, teamName, children, level = 
       <ul className="st-choices" aria-label="Your choices">{m.choices.map((c) => (
         <li key={c.id}><button type="button" className={best === c ? "is-main" : undefined} aria-describedby={`then-${m.id}-${c.id}`} disabled={busy} onClick={() => void act("institution.answer", { item: m.id, choice: c.id, expectedDigest: m.digest, ...(note.trim() ? { note: note.trim() } : {}) }, `Your answer is on record: ${c.label}. ${sentence(c.then)}`)}>{c.label}</button><span id={`then-${m.id}-${c.id}`}>{sentence(c.then)}</span></li>
       ))}</ul>
-      {m.ifNothing && <p className="st-quiet">If you do nothing: {sentence(m.ifNothing).replace(/^./, (l) => l.toLowerCase())}</p>}
+      {m.ifNothing && <p className="st-quiet">If you do nothing: {sentence(m.ifNothing)}</p>}
       {(m.kind === "step" || m.kind === "stopped" || m.kind === "change") && <details className="st-more"><summary>Add a note to your answer</summary><textarea rows={2} maxLength={1000} aria-label="Note" value={note} onChange={(e) => setNote(e.target.value)} /></details>}
       <details className="st-more"><summary>Who asks, and why you</summary><dl className="st-promise">{more.map(([k, v]) => v && <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl></details>
       {children}
