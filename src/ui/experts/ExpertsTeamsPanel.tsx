@@ -38,6 +38,9 @@ function assignmentLabel(status: Assignment["status"]): string {
   }
 }
 
+/** A Team an institution made for one of its stages: its cases, and why one stopped, are shown with the institution. */
+export const madeFor = (teamId: string): string | undefined => /^(inst-[0-9a-f]{8})-team-/.exec(teamId)?.[1];
+
 export function ExpertsTeamsPanel({ workspaceId, onObserve, onCheck, onOpenSettings, openConversationId, onConversationOpened, openInstitutionId, onStanding }: { /** Given: the page opens on Institutions, at this one when it is named. */ readonly openInstitutionId?: string | null | undefined; readonly onStanding?: (at: string) => void; readonly onObserve: (trajectoryId: string) => void; readonly onCheck: (at: string) => void; readonly openConversationId?: string | undefined; readonly onConversationOpened?: () => void; readonly workspaceId: string | undefined; readonly onClose?: () => void; readonly onOpenNavigation?: () => void; readonly onOpenSettings: () => void }) {
   const client = useCognate();
   const rows = useProjection("experts");
@@ -73,6 +76,8 @@ export function ExpertsTeamsPanel({ workspaceId, onObserve, onCheck, onOpenSetti
   const [busy, setBusy] = useState(false);
   const [showSchedules,setShowSchedules]=useState(false);
   const [showInstitutions, setShowInstitutions] = useState(openInstitutionId !== undefined);
+  /** The Team the person came to Institutions from. */
+  const [ofTeam, setOfTeam] = useState<string>();
 
   // A conversation asked for from outside the panel: a step handed over, opened by its link or from the list.
   const asked = openConversationId ? state?.conversations[openConversationId] : undefined;
@@ -299,7 +304,7 @@ export function ExpertsTeamsPanel({ workspaceId, onObserve, onCheck, onOpenSetti
         <div>
           <h1>Experts &amp; Teams</h1>
         </div>
-        <button type="button" className="global-panel-btn" aria-pressed={showInstitutions} onClick={()=>{setShowInstitutions(value=>!value);setEditor(undefined);}}>Institutions</button>
+        <button type="button" className="global-panel-btn" aria-pressed={showInstitutions} onClick={()=>{setOfTeam(undefined);setShowInstitutions(value=>!value);setEditor(undefined);}}>Institutions</button>
         <button type="button" className="global-panel-btn" aria-expanded={showSchedules} onClick={()=>setShowSchedules(value=>!value)}>Schedules</button>
       </header>
 
@@ -316,7 +321,7 @@ export function ExpertsTeamsPanel({ workspaceId, onObserve, onCheck, onOpenSetti
       }} />}
 
       {showInstitutions ? (
-        <InstitutionsView {...(openInstitutionId ? { first: openInstitutionId } : {})} {...(onStanding ? { onStanding } : {})} state={state} workspaceId={workspaceId} onObserve={onObserve} onOpenExpert={expertId => { setSelectedExpertId(expertId); setDetailMode("expert"); setConversationId(undefined); setConversationScope(undefined); setShowInstitutions(false); }} />
+        <InstitutionsView {...(ofTeam ? { ofTeam } : openInstitutionId ? { first: openInstitutionId } : {})} {...(onStanding ? { onStanding } : {})} state={state} workspaceId={workspaceId} onObserve={onObserve} onOpenExpert={expertId => { setSelectedExpertId(expertId); setDetailMode("expert"); setConversationId(undefined); setConversationScope(undefined); setShowInstitutions(false); }} />
       ) : editor === "expert" ? (
         <ExpertEditor initial={editingExpertId ? state?.experts[editingExpertId] : undefined} copying={copying} defaultRoute={configuredRoute} routes={configuredRoutes} busy={busy} onCancel={() => { setEditor(undefined); setCopying(false); setEditingExpertId(undefined); }} onSave={(draft) => void createExpert(draft)} onOpenSettings={onOpenSettings} />
       ) : editor === "team" ? (
@@ -345,7 +350,7 @@ export function ExpertsTeamsPanel({ workspaceId, onObserve, onCheck, onOpenSetti
           <div className="experts-detail" id="experts-selected-detail">
             {visibleTeam && detailMode === "team" ? (
               <section aria-labelledby="experts-team-heading" className="experts-section">
-                <div className="experts-section-head"><div><p className="experts-eyebrow">Team</p><h2 id="experts-team-heading">{visibleTeam.name}</h2><p>{visibleTeam.lifecycle === "active" ? "Accepts work through its Orchestrator." : "Draft Team. Select one Orchestrator before activation."}</p></div>
+                <div className="experts-section-head"><div><p className="experts-eyebrow">Team</p><h2 id="experts-team-heading">{visibleTeam.name}</h2>{madeFor(visibleTeam.id) && <p>It does one stage of an institution's work. <button type="button" className="global-panel-btn" onClick={() => { setOfTeam(visibleTeam.id); setShowInstitutions(true); }}>See its cases</button></p>}<p>{visibleTeam.lifecycle === "active" ? "Accepts work through its Orchestrator." : "Draft Team. Select one Orchestrator before activation."}</p></div>
                   <div className="experts-actions"><button type="button" className="global-panel-btn primary" disabled={busy || !workspaceId || visibleTeam.lifecycle !== "active"} onClick={() => { setConversationScope("team"); setConversationId(undefined); }}>Open Team conversation</button><button type="button" className="global-panel-btn" onClick={() => { setEditingTeamId(visibleTeam.id); setEditor("team"); setCopying(true); }}>Copy Team</button><button type="button" className="global-panel-btn" onClick={() => { setEditingTeamId(visibleTeam.id); setEditor("team"); setCopying(false); }}>Edit Team</button></div>
                 </div>
                 {state && visibleTeam.members.length > 0 && <ArrangementView key={visibleTeam.id} team={visibleTeam} state={state} busy={busy} onObserve={onObserve} onCheck={onCheck} onOpenExpert={(expertId) => { setSelectedExpertId(expertId); setDetailMode("expert"); }}
