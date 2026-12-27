@@ -2,7 +2,7 @@
 /**
  * Tells a standing responsibility when a check on GitHub fails, and whether this failure says anything new.
  *
- *   bun run scripts/watch-checks.ts --repo OWNER/NAME [--repo ...] --since 2026-12-27T00:00:00Z --keep FILE [--every 120] [--post URL]
+ *   bun run scripts/watch-checks.ts --repo OWNER/NAME [--repo ...] --since 2026-12-27T00:00:00Z --keep FILE [--every 120] [--workbench URL --key FILE]
  *
  * One line of JSON for each failed run: `{source, type, key, facts}`, as `mandate.observe` takes it. `news` is "no" only when every
  * failed job was already failing in this workflow on this branch since it last passed, and none of them wrote an error line that was
@@ -13,6 +13,7 @@
  * once, so it is told once for the branch until something on it runs again.
  */
 import { createHash } from "node:crypto";
+import { openWorkbench } from "./workbench-door.ts";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 
 export interface Run { readonly id: number; readonly name: string; readonly head_branch: string; readonly conclusion: string | null; readonly created_at: string; readonly run_attempt: number; readonly event?: string; readonly html_url?: string; readonly head_repository?: { readonly full_name: string } | null }
@@ -119,19 +120,20 @@ export async function look(kept: Kept, repo: string, runs: readonly Run[], from:
 
 if (import.meta.main) {
   const all = (name: string): string[] => process.argv.flatMap((a, n) => (a === `--${name}` ? [process.argv[n + 1] ?? ""] : []));
-  const repos = all("repo"), since = all("since")[0], file = all("keep")[0], every = Number(all("every")[0] ?? 0), post = all("post")[0];
-  if (!repos.length || !since || !file) { console.error("usage: watch-checks.ts --repo OWNER/NAME --since TIME --keep FILE [--every SECONDS] [--post URL]"); process.exit(2); }
+  const repos = all("repo"), since = all("since")[0], file = all("keep")[0], every = Number(all("every")[0] ?? 0), url = all("workbench")[0], key = all("key")[0], door = url && key ? openWorkbench(url, key) : undefined;
+  if (!repos.length || !since || !file || (url && !key)) { console.error("usage: watch-checks.ts --repo OWNER/NAME --since TIME --keep FILE [--every SECONDS] [--workbench URL --key FILE]"); process.exit(2); }
   do {
     let kept: Kept = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : { open: {}, seen: [] };
     for (const repo of repos) {
       try {
         const got = await look(kept, repo, await github.runs(repo, since), github);
         // Told first, then remembered. Stopped in between, it tells again, and the key makes that one signal.
-        for (const e of got.events) { console.log(JSON.stringify(e)); if (post && !(await fetch(post, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(e) })).ok) throw new Error("Workbench did not take the signal"); }
+        for (const e of got.events) { console.log(JSON.stringify(e)); await door?.observe(e); }
         kept = got.kept;
         writeFileSync(`${file}.new`, JSON.stringify(kept)); renameSync(`${file}.new`, file);
       } catch (error) { console.error(new Date().toISOString(), repo, error instanceof Error ? error.message : String(error)); }
     }
     if (every) await Bun.sleep(every * 1000);
   } while (every);
+  door?.close();
 }
