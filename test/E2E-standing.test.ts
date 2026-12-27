@@ -76,7 +76,7 @@ describe("standing responsibilities", () => {
     await hear(app, "e1"); await turn();
     await page.locator(".st-waiting").getByText("1").waitFor();
     const [item] = await items(app);
-    await page.locator(".st-need").getByRole("heading", { name: "Is the “settle” step finished?" }).waitFor(); await page.getByText("What is known: stock 1, shelf A").waitFor();
+    await page.locator(".st-need").getByRole("heading", { name: "Is the “settle” step finished?" }).waitFor(); await page.getByText("What is known: shelf A, stock 1").waitFor().catch(async () => { throw new Error(`What was shown: ${await page.locator(".st-need").first().innerText()}`); });
     await press(page, "Done");
     await until("the answer is on record there", async () => (await items(app)).length === 0);
     await expect(answer(app, item!, "done")).rejects.toThrow("settled already");

@@ -8,7 +8,7 @@ export type Act = (capability: string, input: object, done: string) => Promise<b
 
 export function Need({ m, duty, busy, act, observe, teamName, children, level = 3 }: { readonly m: Matter; readonly duty: Duty | undefined; readonly busy: boolean; readonly act: Act; readonly observe: (trajectoryId: string) => void; readonly teamName: (id: string) => string; readonly children?: ReactNode; readonly level?: 3 | 4 }) {
   const [note, setNote] = useState(""), Title = level === 3 ? "h3" : "h4";
-  const best = m.recommend ? m.choices.find((c) => c.id === m.recommend!.choice) : undefined, facts = Object.entries(m.facts), work = m.evidence.filter((e) => e.by || e.output || e.assignmentId), last = work.length - 1;
+  const best = m.recommend ? m.choices.find((c) => c.id === m.recommend!.choice) : undefined, facts = Object.entries(m.facts).toSorted(([a], [b]) => a.localeCompare(b)), work = m.evidence.filter((e) => e.by || e.output || e.assignmentId), last = work.length - 1;
   // What a conflict rests on are facts and the ids of what they are about. The ids say nothing to a person, who has the names above.
   const rests = m.evidence.filter((e) => !work.includes(e) && !/^(mandate|inst|case|conflict)-/.test(e.step)).map((e) => e.step);
   const { name, more, about } = matterWords(m), topic = duty && level === 3 ? duty.terms.title : "";
