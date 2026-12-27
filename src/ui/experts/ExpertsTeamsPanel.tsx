@@ -38,7 +38,7 @@ function assignmentLabel(status: Assignment["status"]): string {
   }
 }
 
-export function ExpertsTeamsPanel({ workspaceId, onObserve, onCheck, onOpenSettings, openConversationId, onConversationOpened }: { readonly onObserve: (trajectoryId: string) => void; readonly onCheck: (at: string) => void; readonly openConversationId?: string | undefined; readonly onConversationOpened?: () => void; readonly workspaceId: string | undefined; readonly onClose?: () => void; readonly onOpenNavigation?: () => void; readonly onOpenSettings: () => void }) {
+export function ExpertsTeamsPanel({ workspaceId, onObserve, onCheck, onOpenSettings, openConversationId, onConversationOpened, openInstitutionId, onStanding }: { /** Given: the page opens on Institutions, at this one when it is named. */ readonly openInstitutionId?: string | null | undefined; readonly onStanding?: (at: string) => void; readonly onObserve: (trajectoryId: string) => void; readonly onCheck: (at: string) => void; readonly openConversationId?: string | undefined; readonly onConversationOpened?: () => void; readonly workspaceId: string | undefined; readonly onClose?: () => void; readonly onOpenNavigation?: () => void; readonly onOpenSettings: () => void }) {
   const client = useCognate();
   const rows = useProjection("experts");
   const configRows = useProjection("model-config");
@@ -72,7 +72,7 @@ export function ExpertsTeamsPanel({ workspaceId, onObserve, onCheck, onOpenSetti
   const [notice, setNotice] = useState<{ readonly kind: "status" | "error"; readonly text: string }>();
   const [busy, setBusy] = useState(false);
   const [showSchedules,setShowSchedules]=useState(false);
-  const [showInstitutions, setShowInstitutions] = useState(false);
+  const [showInstitutions, setShowInstitutions] = useState(openInstitutionId !== undefined);
 
   // A conversation asked for from outside the panel: a step handed over, opened by its link or from the list.
   const asked = openConversationId ? state?.conversations[openConversationId] : undefined;
@@ -316,7 +316,7 @@ export function ExpertsTeamsPanel({ workspaceId, onObserve, onCheck, onOpenSetti
       }} />}
 
       {showInstitutions ? (
-        <InstitutionsView state={state} workspaceId={workspaceId} onObserve={onObserve} onOpenExpert={expertId => { setSelectedExpertId(expertId); setDetailMode("expert"); setConversationId(undefined); setConversationScope(undefined); setShowInstitutions(false); }} />
+        <InstitutionsView {...(openInstitutionId ? { first: openInstitutionId } : {})} {...(onStanding ? { onStanding } : {})} state={state} workspaceId={workspaceId} onObserve={onObserve} onOpenExpert={expertId => { setSelectedExpertId(expertId); setDetailMode("expert"); setConversationId(undefined); setConversationScope(undefined); setShowInstitutions(false); }} />
       ) : editor === "expert" ? (
         <ExpertEditor initial={editingExpertId ? state?.experts[editingExpertId] : undefined} copying={copying} defaultRoute={configuredRoute} routes={configuredRoutes} busy={busy} onCancel={() => { setEditor(undefined); setCopying(false); setEditingExpertId(undefined); }} onSave={(draft) => void createExpert(draft)} onOpenSettings={onOpenSettings} />
       ) : editor === "team" ? (
