@@ -103,7 +103,7 @@ liveSettlementTest("J-CELL-AUTHORITY: refused, asked, approved once, done and se
     const there = await record(plant, (await casesOf(plant, supplier))[0]!.caseId);
     expect(there.permits.accept.held.question.claims.request).toBe(sent.question.claims.request);
 
-    // What was seen is RealityTrace's to say. One word of it changed on the way, and SEA-Forge does not take it for evidence.
+    // What was seen is RealityTrace's to say. One word changed in the copy kept with the case, and it is not handed in as evidence.
     await fill(shop, mine, "C");
     await when(async () => (await items(plant)).some((i) => i.facts.shelf === "C"), "the next one taken on");
     const c = (await last(plant, supplier, "C")).caseId as string, { institutions } = loop(plant);
@@ -113,11 +113,11 @@ liveSettlementTest("J-CELL-AUTHORITY: refused, asked, approved once, done and se
     client.submitEvidence = async () => ({ ok: false, errorClass: "unreachable", error: "held back" });
     await answer(plant, (await items(plant)).find((i) => i.facts.shelf === "C")!, "done", "Sent");
     await when(async () => (await record(plant, c)).permits.accept.held.trouble !== undefined, "seen, and not handed in yet");
-    const got = await institutions.read<Any>("local", `institutions:case:${c}`), mine_ = got.record!.permits.accept.held as Any, changed = JSON.parse(JSON.stringify(mine_.seen).replaceAll(mine_.seen.targetDigest, `sha256:${"0".repeat(64)}`)) as Any;
+    const got = await institutions.read<Any>("local", `institutions:case:${c}`), mine_ = got.record!.permits.accept.held as Any, changed = { ...mine_.seen, row: { ...mine_.seen.row, evidence: { ...mine_.seen.row.evidence, direction: "contradicts" } } } as Any;
     expect(changed).not.toEqual(mine_.seen);
     mine_.seen = changed; await institutions.write("local", `institutions:case:${c}`, got.record, got.version);
     client.submitEvidence = submit;
-    await when(async () => /evidence/.test(String((await record(plant, c)).permits.accept.held.trouble)), "not taken for evidence");
+    await when(async () => /not what RealityTrace recorded/.test(String((await record(plant, c)).permits.accept.held.trouble)), "not taken for evidence");
     expect((await record(plant, c)).permits.accept.held.settlement).toBeUndefined();
     expect((await last(shop, mine, "C")).steps[0].status).toBe("working");
   });

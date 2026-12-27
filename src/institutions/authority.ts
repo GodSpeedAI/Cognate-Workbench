@@ -5,6 +5,7 @@
 // Every question has a name made from what it is about, so asking again after a stop is the same question and gets the same
 // answer. When the work has ended, RealityTrace compares what was found with what was expected when it was allowed, and
 // SEA-Forge settles on that. What was expected is fixed in SEA-Forge's own record by the question that was allowed.
+import { canonicalJson } from "../canonicalJson.ts";
 import { mkdir, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -108,6 +109,9 @@ export function seaForgeWork(options: { readonly authority: ExternalAuthority; r
       // Asked again as it was allowed, with what is expected now. SEA-Forge answers only when that is still the same.
       const q = held.question, again = await rule({ ...q, claims: { ...q.claims, expects: digestOfText(held.expected ?? "") } }, held.approvalId);
       if (!("allowed" in again) || again.allowed.ledgerEntry !== held.ledgerEntry) throw new Error(`What was expected is not what SEA-Forge allowed, so it is not settled${"silent" in again ? ` (${again.silent})` : ""}`);
+      // What is kept with the case could have been changed since. Only what RealityTrace itself has goes to SEA-Forge.
+      const row = seen.row as unknown as SxrEvidenceRow, own = await rt.recorded(await rt.ensureRepo(folder), seen.evidenceId, row.position);
+      if (canonicalJson(own) !== canonicalJson({ row: seen.row, question: seen.question })) throw new Error("The evidence kept with this case is not what RealityTrace recorded, so it is not settled");
       const packet = evidencePacketEnvelope({ worldRef: held.worldRef, authority: { operationId: held.operationId, decisionEnvelopeId: held.decisionId }, question: seen.question as Record<string, unknown>, rows: [seen.row as unknown as SxrEvidenceRow], createdAt: new Date(seen.at) });
       const evidence = await client.submitEvidence(packet);
       if (!evidence.ok) throw new Error(`${evidence.errorClass}: ${evidence.error}`);
