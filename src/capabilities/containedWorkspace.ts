@@ -223,8 +223,9 @@ export function containedWorkspaceComponent(options: ContainedWorkspaceOptions):
           choiceId = await recordFact(service, options.systemCaller, {
             kind: "workspace.selected", workspaceId,
           }, { correlationId });
-        } else if (durableWorldAlreadyRecorded || (await service.readProjection(options.systemCaller, { name: "workspaces" })).rows.some(entry => entry.key === `deleted/${workspaceId}`)) {
+        } else if ((durableWorldAlreadyRecorded && moved) || (await service.readProjection(options.systemCaller, { name: "workspaces" })).rows.some(entry => entry.key === `deleted/${workspaceId}`)) {
           // Its world is still recorded. The receipt of the first addition would only be answered again, adding nothing.
+          // Only for a folder that moved or was removed. A world on record without its folder can also mean that the list of folders is behind.
           choiceId = await recordFact(service, options.systemCaller, {
             kind: "workspace.added", workspaceId, root, title, executionWorldId: worldId,
           }, { correlationId: `${correlationId}:${randomUUID()}` });
