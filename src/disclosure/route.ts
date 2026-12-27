@@ -4,7 +4,7 @@
 // permitted provider and model, and a confirmation digest bound to both. Refuses when the resolved
 // recipient differs, records a word-free activity entry, and returns the answer only to the caller
 // without ever writing source, question, or answer text into any session history or later prompt.
-import { released, type Release } from "../capabilities/contextRelease.ts";
+import { ContextNotReleasedError, released, type Release } from "../capabilities/contextRelease.ts";
 import { shownLater, recordFact } from "../workbench/record.ts";
 import { createHash } from "node:crypto";
 import type { ModelProvider } from "@godspeedai/cognate-capabilities";
@@ -85,7 +85,7 @@ export interface DisclosureActivityRecord {
   readonly baseURLOrigin: string;
   readonly itemCount: number;
   readonly captureIds: readonly string[];
-  readonly outcome: "answered" | "provider_failed";
+  readonly outcome: "answered" | "provider_failed" | "release_refused";
   readonly at: string;
 }
 
@@ -359,7 +359,8 @@ export async function disclosureAsk(request: Request, ports: DisclosurePorts): P
     answerText = response.message.content;
     usage = response.usage;
     if (response.model) actualModel = response.model;
-  } catch {
+  } catch (error) {
+    const refused = error instanceof ContextNotReleasedError;
     await ports
       .recordActivity({
         requestId: parsed.requestId,
@@ -371,7 +372,7 @@ export async function disclosureAsk(request: Request, ports: DisclosurePorts): P
         baseURLOrigin: resolvedOrigin,
         itemCount: parsed.items.length,
         captureIds,
-        outcome: "provider_failed",
+        outcome: refused ? "release_refused" : "provider_failed",
         at: parsed.confirmation.confirmedAt,
       })
       .catch(() => {});
@@ -379,7 +380,7 @@ export async function disclosureAsk(request: Request, ports: DisclosurePorts): P
     if (!stillOnError || stillOnError.actor.kind !== "user" || stillOnError.tenant !== user.tenant || stillOnError.actor.id !== user.actor.id) {
       return { status: 401, body: { error: "not_allowed" } };
     }
-    return { status: 502, body: { error: "provider_failed", message: "Model provider request failed." } };
+    return refused ? { status: 403, body: { error: "release_refused", message: error.message } } : { status: 502, body: { error: "provider_failed", message: "Model provider request failed." } };
   }
 
   // 5. Record one word-free activity entry (no source text, no question, no answer).

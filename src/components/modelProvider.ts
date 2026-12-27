@@ -13,9 +13,9 @@ import { modelContract } from "@godspeedai/cognate-capabilities";
 import type { Component, HandlerContext, SemanticRef } from "@godspeedai/cognate-kernel-api";
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { estimateRequestTokens } from "../experts/economics.ts";
-import { readSpendingCeilings, reserveModelCall, settleModelCall, type BillingPrices } from "../experts/billing.ts";
+import { readSpendingCeilings, reserveModelCall, releaseModelCall, settleModelCall, type BillingPrices } from "../experts/billing.ts";
 import { tokenizerForRoute } from "../experts/tokenizer.ts";
-import { released, type Release } from "../capabilities/contextRelease.ts";
+import { ContextNotReleasedError, released, type Release } from "../capabilities/contextRelease.ts";
 import type { StoredEvent } from "@godspeedai/cognate-events";
 
 /** Conservative output reserve when the request names no output limit. */
@@ -97,7 +97,9 @@ export function streamingProviderComponent(direct: ModelProvider, semanticRef?: 
           await settleFrom(response);
           return response;
         } catch (error) {
-          await settleModelCall(service, caller, bookedReservationId,
+          // Refused by SEA-Forge before anything was sent: nothing was spent.
+          if (error instanceof ContextNotReleasedError) await releaseModelCall(service, caller, bookedReservationId, "host-proven no-dispatch: the content was not released").catch(() => {});
+          else await settleModelCall(service, caller, bookedReservationId,
             { inputTokens, outputTokens: reservedOutputTokens, source: "unreported" },
             "settled conservatively; the provider dispatch failed").catch(() => {});
           throw error;
