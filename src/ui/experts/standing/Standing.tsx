@@ -67,23 +67,25 @@ export function Standing({ at, onAt, observe, openTeam, workspaceId }: { readonl
     const was = changing ? duty : undefined;
     if (was && was.status !== "proposed") {
       const { institutionId: _, ...now } = terms, old = was.terms as unknown as Record<string, unknown>, patch = Object.fromEntries(Object.entries({ ...now, expiresAt: now.expiresAt }).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(k === "expiresAt" ? was.expiresAt : old[k])));
-      const ok = await act("mandate.manage", { mandateId: was.mandateId, action: "revise", terms: patch, why }, `${terms.title} was changed. The words before stay on record.`);
-      if (ok) onAt(was.mandateId);
+      const from = moved.current, ok = await act("mandate.manage", { mandateId: was.mandateId, action: "revise", terms: patch, why }, `${terms.title} was changed. The words before stay on record.`);
+      // Saved either way. Someone who has gone to another one in the meantime stays there.
+      if (ok && from === moved.current) onAt(was.mandateId);
       return ok;
     }
     // The answer names the new one, so that a person lands on what they are to read over.
     let made = "";
+    const from = moved.current;
     setBusy(true); setSaid(""); setTrouble(""); acted.current = true;
     try {
       made = (await ask<{ mandateId: string }>("mandate.propose", terms)).mandateId;
       if (was) await ask("mandate.manage", { mandateId: was.mandateId, action: "end" });
-      await read(); setSaid(was ? "Proposed with the new words. The proposal before was taken back." : "Proposed. Read it over, then start it."); onAt(made);
+      await read(); setSaid(was ? "Proposed with the new words. The proposal before was taken back." : "Proposed. Read it over, then start it."); if (from === moved.current) onAt(made);
       return true;
     } catch (e) {
       const words = errorText(e);
       await read();
       setTrouble(!words || lostContact(words) ? `${LOST} What you wrote is still here.` : made ? `The new proposal is on record, but the one before could not be taken back. ${sentence(words)} End it yourself.` : `It was not proposed. ${sentence(words)} What you wrote is still here.`);
-      if (made) onAt(made);
+      if (made && from === moved.current) onAt(made);
       return false;
     } finally { setBusy(false); }
   };
@@ -125,6 +127,7 @@ export function Standing({ at, onAt, observe, openTeam, workspaceId }: { readonl
         {matter.mandateId && duties?.some((d) => d.mandateId === matter.mandateId) ? <p><button type="button" className="st-link" onClick={() => go(matter.mandateId!)}>See the responsibility</button></p> : matter.institutionId ? <p><button type="button" className="st-link" onClick={() => openTeam(matter.institutionId)}>See the team</button></p> : null}
       </Need>
     : duty ? <DutyView key={duty.mandateId} d={duty} matters={asked.get(duty.mandateId) ?? []} team={team} teamProblem={teamProblem} resources={resources} changes={changes} busy={busy} act={(...a) => { if (!picked) onAt(duty.mandateId); return act(...a); }} observe={observe} teamName={teamName} onChange={() => go(`change:${duty.mandateId}`)} openTeam={openTeam} />
+    : picked && now.problem ? <div className="as-empty"><h3 tabIndex={-1}>This cannot be read right now</h3><p>Workbench has not read the records again. It may still be waiting or at work.</p><button type="button" onClick={() => go(undefined)}>See what there is</button></div>
     : picked ? <div className="as-empty"><h3 tabIndex={-1}>This is settled or has ended</h3><p>It is not among what is waiting or at work now. Its record is kept.</p><button type="button" onClick={() => go(undefined)}>See what there is</button></div>
     : <p className="st-quiet">Nothing here has these words. <button type="button" className="st-link" onClick={() => { setFind(""); setOnly("all"); }}>Show all</button></p>;
 

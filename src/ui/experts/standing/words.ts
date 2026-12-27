@@ -49,7 +49,7 @@ export function watchWords(w: Watch, teamName: (id: string) => string): string {
     // The time counts where it was set. Said when that is not here, or it would read as another hour.
     return r.kind === "once" ? `Once, ${when(r.at)}` : `Every ${r.kind === "daily" ? "day" : r.weekdays.map((d) => DAYS[d]).join(", ")} at ${r.time}${r.timezone === Intl.DateTimeFormat().resolvedOptions().timeZone ? "" : ` (${r.timezone.replace(/_/g, " ")})`}`;
   }
-  if (w.source.startsWith("institution:")) return `A case of ${teamName(w.source.slice("institution:".length))} is ${w.type}`;
+  if (w.source.startsWith("institution:")) return `A case of ${teamName(w.source.slice("institution:".length))} is ${w.type}${w.when ? `, when ${w.when}` : ""}`;
   return `“${spoken(w.type)}” is reported by ${spoken(w.source)}${w.when ? `, when ${w.when}` : ""}`;
 }
 /** Why a case was opened, for somebody who never saw how a report is named. */
@@ -122,5 +122,12 @@ export const doer = (by: string): string => (/^(facts|model)\.\w+$/.test(by) ? "
 export function differences(was: Terms, now: Terms, teamName: (id: string) => string): readonly { readonly what: string; readonly was: string; readonly now: string }[] {
   const each = (t: Terms): Readonly<Record<string, string>> => ({ Name: t.title, "Looks after": t.direction, "Starts a case when": t.watches.map((w) => watchWords(w, teamName)).join("; "), "Went well when": t.doneWhen.join("; "), "Answers for it": readable(t.owner), "At a time": String(t.limits.open), "A day": String(t.limits.perDay), "AI allowance": t.limits.tokens.toLocaleString(), Ends: day(t.expiresAt), Serves: readable(t.serves.name), Needs: t.claims.map((c) => `${c.amount} of ${spoken(c.resource)}`).join(", ") || "Nothing shared", Priority: String(t.priority) });
   const a = each(was), b = each(now);
-  return Object.keys(a).filter((k) => a[k] !== b[k]).map((what) => ({ what, was: a[what]!, now: b[what]! }));
+  const rows = Object.keys(a).filter((k) => a[k] !== b[k]).map((what) => ({ what, was: a[what]!, now: b[what]! }));
+  // Every other term somebody would be agreeing to. A yes is never asked for something that is not shown.
+  const said = (v: unknown): string => (v === undefined || v === null || v === "" || (Array.isArray(v) && !v.length) ? "Nothing" : typeof v === "object" ? JSON.stringify(v) : String(v));
+  const more = (t: Terms): Readonly<Record<string, unknown>> => ({ ...(t as unknown as Record<string, unknown>), "May pay in all": t.limits.payment ?? 0 });
+  const x = more(was), y = more(now);
+  for (const [k, what] of [["May pay in all", "May pay in all"], ["allows", "May do without asking"], ["failuresBeforePause", "Pauses after failures"], ["facts", "Facts of each case"], ["workspaceId", "Folder"], ["startNow", "Opens a case at once"], ["effects", "What it changes"], ["relies", "What it counts on"], ["windows", "When it holds back"], ["intervene", "When it steps in"], ["endWhen", "Ends when"]] as const)
+    if (said(x[k]) !== said(y[k])) rows.push({ what, was: said(x[k]), now: said(y[k]) });
+  return rows;
 }

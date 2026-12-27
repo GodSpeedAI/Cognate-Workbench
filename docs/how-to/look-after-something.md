@@ -6,7 +6,7 @@ Open **Standing responsibilities** in the sidebar, or press `Ctrl` `K` and type 
 
 ## Start one
 
-1. Choose **New**. Say which team, a short name, what it looks after, what sets it off and how you know a case went well.
+1. Choose **Propose one** (or **New**, when responsibilities already exist). Say which team, a short name, what it looks after, what sets it off and how you know a case went well.
 2. Look at **Limits and who answers** if the ones shown there do not suit you.
 3. Choose **Propose it**. Nothing runs yet.
 4. Read it over and choose **Start it**.

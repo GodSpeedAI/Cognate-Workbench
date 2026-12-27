@@ -9,7 +9,7 @@ export function Promised({ terms: t, owner, teamName, resources = [], more = [] 
     ...(t.watches?.length ? [["Starts a case when", t.watches.map((w) => watchWords(w, teamName)).join("; ")] as const] : []),
     ...(t.doneWhen?.length ? [["Went well when", t.doneWhen.join("; ")] as const] : []),
     ...(t.owner ? [["Answers for it", owner ? `${owner} (${readable(t.owner)})` : readable(t.owner)] as const] : []),
-    ...(t.limits ? [["Limits", `${limitWords({ limits: t.limits })}${t.expiresAt ? `, until ${day(t.expiresAt)}` : ""}${t.failuresBeforePause ? `. It pauses itself after ${t.failuresBeforePause} that go wrong` : ""}`] as const] : []),
+    ...(t.limits ? [["Limits", `${limitWords({ limits: t.limits })}${t.limits.tokens && !more.some(([k]) => k === "AI allowance") ? `, ${t.limits.tokens.toLocaleString()} tokens in all` : ""}${t.expiresAt ? `, until ${day(t.expiresAt)}` : ""}${t.failuresBeforePause ? `. It pauses itself after ${t.failuresBeforePause} that go wrong` : ""}`] as const] : []),
     ...(t.serves ? [["Serves", readable(t.serves.name)] as const] : []),
     ...(t.claims?.length ? [["Needs", t.claims.map((c) => share(c.resource, c.amount)).join(", ")] as const] : []),
     ...more,

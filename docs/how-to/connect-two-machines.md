@@ -76,7 +76,7 @@ Then make sure that no other rule lets this work through. A rule that allows eve
 
 Both machines also need the `evidence` and `settlement` rules from [SEA-Forge authority](../sea-forge-authority.md). With `requires_approval: true` in a cell rule, a person decides each time, in **Needs You**. A yes is for that one request, or that one step.
 
-SEA-Forge reads the policy for every question. Take a rule out and the next step does not start.
+SEA-Forge reads the policy for every question. Take a rule out and a step still waiting for a `cell:any` destination does not start. A send already allowed is reused for five minutes, so a retry of it can still go out in that time. Withdrawing a permission in Workbench stops a step at once.
 
 ## What holds
 

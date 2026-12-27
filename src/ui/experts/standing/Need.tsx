@@ -47,7 +47,7 @@ const LOOKED: readonly (readonly [string, string])[] = [["coveredBy", "Is it loo
 const yes = (v: unknown): string => (v === true ? "Yes" : v === false ? "No" : "");
 /** What a team asks for: the promise it would make or what would be different, and what was looked up from the records first. */
 function Proposal({ p, duty, teamName }: { readonly p: Proposed; readonly duty: Duty | undefined; readonly teamName: (id: string) => string }) {
-  const now = duty && p.terms ? { ...duty.terms, ...p.terms, limits: { ...duty.terms.limits, ...p.terms.limits } } : undefined, other = duty && now && (p.kind === "duty.revise" || p.kind === "routine.change") ? differences(duty.terms, now, teamName) : [];
+  const now = duty && p.terms ? { ...duty.terms, expiresAt: duty.expiresAt, ...p.terms, limits: { ...duty.terms.limits, ...p.terms.limits } } : undefined, other = duty && now && (p.kind === "duty.revise" || p.kind === "routine.change") ? differences(duty.terms, now, teamName) : [];
   // The other kinds change something else than a promise. A yes is only worth something when it says to what.
   const t = (p.terms ?? {}) as Readonly<Record<string, unknown>>, names = (v: unknown): string => (Array.isArray(v) ? v.map((x) => readable(String(x))).join(", ") : ""), text = (v: unknown): string => (typeof v === "string" || typeof v === "number" ? String(v) : "");
   const held = t.binding as { readonly participant?: string; readonly substrate?: string } | undefined;

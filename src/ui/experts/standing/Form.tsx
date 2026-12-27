@@ -7,14 +7,16 @@ import { bindingsOf, useTeam, type Ask } from "./DutyView.tsx";
 import type { Team } from "./records.ts";
 import { DAYS, day, readable, sentence, spoken, watchWords, type Duty, type Terms, type Watch } from "./words.ts";
 
-const inDays = (days: number): string => new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
+/** The calendar day where the person is, which is what the date field says. */
+const localDay = (at: Date | string | number): string => { const d = new Date(at); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+const inDays = (days: number): string => localDay(Date.now() + days * 86_400_000);
 const NAME = "[A-Za-z0-9][A-Za-z0-9_.:\\/\\-]*";
 interface Draft { team: string; title: string; direction: string; serves: string; owner: string; trigger: string; time: string; weekday: string; minutes: string; source: string; event: string; other: string; outcome: string; done: string; open: string; perDay: string; tokens: string; ends: string; resource: string; amount: string; priority: string; workspace: string; now: boolean; why: string }
 /** Words not sent yet outlive the page, so that looking something up elsewhere loses nothing. */
 const drafts = new Map<string, Draft>();
 const blank = (team: string, workspace: string): Draft => ({ team, title: "", direction: "", serves: "", owner: "", trigger: "daily", time: "09:00", weekday: "1", minutes: "60", source: "", event: "", other: "", outcome: "settled", done: "", open: "1", perDay: "5", tokens: "200000", ends: inDays(90), resource: "", amount: "1", priority: "0", workspace, now: false, why: "" });
 function draftOf(d: Duty): Draft {
-  const t = d.terms, w = t.watches[0], base = { ...blank(d.institutionId, t.workspaceId), title: t.title, direction: t.direction, serves: `${t.serves.kind}:${t.serves.name}`, owner: t.owner, done: t.doneWhen.join("\n"), open: String(t.limits.open), perDay: String(t.limits.perDay), tokens: String(t.limits.tokens), ends: d.expiresAt.slice(0, 10), resource: t.claims[0]?.resource ?? "", amount: String(t.claims[0]?.amount ?? 1), priority: String(t.priority), now: t.startNow };
+  const t = d.terms, w = t.watches[0], base = { ...blank(d.institutionId, t.workspaceId), title: t.title, direction: t.direction, serves: `${t.serves.kind}:${t.serves.name}`, owner: t.owner, done: t.doneWhen.join("\n"), open: String(t.limits.open), perDay: String(t.limits.perDay), tokens: String(t.limits.tokens), ends: localDay(d.expiresAt), resource: t.claims[0]?.resource ?? "", amount: String(t.claims[0]?.amount ?? 1), priority: String(t.priority), now: t.startNow };
   if (t.watches.length !== 1 || !w) return { ...base, trigger: "same" };
   if (w.kind === "repository") return { ...base, trigger: "folder", minutes: String(w.everyMinutes) };
   if (w.kind === "calendar") return w.recurrence.kind === "daily" ? { ...base, trigger: "daily", time: w.recurrence.time } : w.recurrence.kind === "weekly" && w.recurrence.weekdays.length === 1 ? { ...base, trigger: "weekly", time: w.recurrence.time, weekday: String(w.recurrence.weekdays[0]) } : { ...base, trigger: "same" };
@@ -35,7 +37,8 @@ export function Form({ duty, teams, workspaceId, ask, busy, teamName, save, canc
   const area = (label: string, name: keyof Draft, rows: number, hint?: string): ReactNode => <label className="as-field">{label}<textarea required rows={rows} maxLength={2000} placeholder={hint} value={v[name] as string} onChange={(e) => set(name, e.target.value)} /></label>;
   const pick = (label: string, value: string, options: readonly (readonly [string, string])[], onPick: (v: string) => void): ReactNode => <div className="as-field"><span aria-hidden="true">{label}</span><MenuSelect variant="field" placement="down" ariaLabel={label} value={value} options={options.map(([k, l]) => ({ value: k, label: l }))} onPick={onPick} /></div>;
   if (!duty && working.length === 0) return <p>A team has to be at work before it can look after anything. Set one up under Experts &amp; Teams, Institutions.</p>;
-  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  // A time already set counts where it was set; editing something else does not move it.
+  const set0 = duty?.terms.watches[0], zone = set0?.kind === "calendar" && set0.recurrence.kind !== "once" ? set0.recurrence.timezone : Intl.DateTimeFormat().resolvedOptions().timeZone;
   const watch = (): readonly Watch[] => v.trigger === "same" ? duty!.terms.watches : [v.trigger === "daily" ? { kind: "calendar", recurrence: { kind: "daily", time: v.time, timezone: zone } }
     : v.trigger === "weekly" ? { kind: "calendar", recurrence: { kind: "weekly", time: v.time, timezone: zone, weekdays: [Number(v.weekday)] } }
     : v.trigger === "folder" ? { kind: "repository", everyMinutes: Number(v.minutes) }
@@ -45,7 +48,7 @@ export function Form({ duty, teams, workspaceId, ask, busy, teamName, save, canc
     e.preventDefault();
     const [kind, ...name] = servesNow.split(":"), claims = [...(v.resource.trim() ? [{ resource: v.resource.trim(), amount: Number(v.amount) }] : []), ...(duty?.terms.claims.slice(1) ?? [])];
     // The last day counts whole, unless the end was not touched: then the moment on record stays.
-    const expiresAt = duty && v.ends === duty.expiresAt.slice(0, 10) ? duty.expiresAt : new Date(`${v.ends}T23:59:00`).toISOString();
+    const expiresAt = duty && v.ends === localDay(duty.expiresAt) ? duty.expiresAt : new Date(`${v.ends}T23:59:00`).toISOString();
     void save({ ...(duty?.terms ?? { facts: {}, failuresBeforePause: 2 }), institutionId: v.team, title: v.title.trim(), direction: v.direction.trim(), serves: { kind: kind as Terms["serves"]["kind"], name: name.join(":") }, owner: ownerNow, watches: watch(), doneWhen: v.done.split("\n").map((l) => l.trim()).filter(Boolean), limits: { ...duty?.terms.limits, open: Number(v.open), perDay: Number(v.perDay), tokens: Number(v.tokens) }, claims, priority: Number(v.priority), expiresAt, workspaceId: folderNow, startNow: v.now }, v.why.trim()).then((ok) => { if (ok) drafts.delete(key); });
   };
   const running = duty && duty.status !== "proposed";
@@ -73,7 +76,7 @@ export function Form({ duty, teams, workspaceId, ask, busy, teamName, save, canc
         {pick("Who answers for it", ownerNow, people.map((b) => [b.role, `${b.participant} (${readable(b.role)})`]), (x) => set("owner", x))}
         {pick("Which approved rule, measure or step it serves", servesNow, serves.map(([k, n]) => [`${k}:${n}`, `${k === "policy" ? "Rule" : k === "measure" ? "Measure" : "Step"}: ${readable(n)}`]), (x) => set("serves", x))}
         {folders.length > 1 && pick("Folder", folderNow, folders.map((f) => [f.id, f.title || f.id]), (x) => set("workspace", x))}
-        <div className="st-pair">{text("Cases open at once", "open", { type: "number", min: 1, max: 5 })}{text("Cases a day", "perDay", { type: "number", min: 1, max: 200 })}{text("Tokens in all", "tokens", { type: "number", min: 1000, max: 1_000_000_000 })}{text("Ends on", "ends", { type: "date", min: inDays(1), max: inDays(365) })}</div>
+        <div className="st-pair">{text("Cases open at once", "open", { type: "number", min: 1, max: 5 })}{text("Cases a day", "perDay", { type: "number", min: 1, max: 200 })}{text("Tokens in all", "tokens", { type: "number", min: 1000, max: 1_000_000_000 })}{text("Ends on", "ends", { type: "date", min: duty && v.ends === localDay(duty.expiresAt) ? v.ends : inDays(1), max: inDays(365) })}</div>
         <div className="st-pair">{text("Shared resource it needs, if any", "resource", { length: 120, pattern: NAME, need: false })}{v.resource.trim() !== "" && text(`How much ${spoken(v.resource)}`, "amount", { type: "number", min: 1, max: 1_000_000 })}{text("Priority (9 goes first)", "priority", { type: "number", min: 0, max: 9 })}</div>
         {!running && <label className="st-check"><input type="checkbox" checked={v.now} onChange={(e) => set("now", e.target.checked)} /> Open a first case as soon as it starts</label>}
       </details>

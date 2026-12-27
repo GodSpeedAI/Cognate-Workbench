@@ -16,7 +16,7 @@ export async function faults(page: Page, root: string): Promise<string[]> {
     const part = (v: number): number => (v / 255 <= 0.03928 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4);
     const light = (c: Colour): number => 0.2126 * part(c[0]) + 0.7152 * part(c[1]) + 0.0722 * part(c[2]);
     const where = (el: Element): string => `<${el.tagName.toLowerCase()}${typeof el.className === "string" && el.className ? ` class="${el.className}"` : ""}> ${(el.textContent ?? "").trim().slice(0, 50)}`;
-    const named = (el: Element): boolean => !!(el.getAttribute("aria-label")?.trim() || el.getAttribute("aria-labelledby")?.split(/\s+/).some((id) => document.getElementById(id)?.textContent?.trim()) || (el as HTMLInputElement).labels?.length || (!/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) && el.textContent?.trim()));
+    const named = (el: Element): boolean => !!(el.getAttribute("aria-label")?.trim() || el.getAttribute("aria-labelledby")?.split(/\s+/).some((id) => document.getElementById(id)?.textContent?.trim()) || [...((el as HTMLInputElement).labels ?? [])].some((l) => l.textContent?.trim()) || (!/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) && el.textContent?.trim()));
     let level = 0;
     for (const el of top.querySelectorAll<HTMLElement>("*")) {
       if (!el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) continue;
