@@ -90,7 +90,7 @@ export class InstitutionsService {
       case "organization.overview": return overview(this.standing, ctx.tenant, input, typeof input.institutionId === "string" ? input.institutionId : undefined);
       case "change.list": return this.standing.changes.list(ctx.tenant, input);
       case "change.answer": return this.#queue.run(() => this.standing.changes.answerCall(input, ctx));
-      case "mandate.list": return this.standing.list(ctx.tenant);
+      case "mandate.list": return this.standing.list(ctx.tenant, input as Record<string, unknown>);
       case "mandate.propose": return this.#queue.run(() => this.standing.propose(input, ctx));
       case "mandate.activate": return this.#queue.run(() => this.standing.activate(input, ctx));
       case "mandate.manage": return this.#queue.run(() => this.standing.manage(input, ctx));

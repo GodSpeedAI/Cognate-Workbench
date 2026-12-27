@@ -1,7 +1,8 @@
 // Duties that get in each other's way. What a duty changes, relies on and needs at certain times is written in its terms, in
 // the names of the approved model. A duty is put on a list for every such name, and for what the model says follows from it,
 // so a new one meets the few that matter and never all of them. What is found is a fact about two records. It starts nothing:
-// an approved priority or rule settles it, or the two teams do within a few words, or one person is asked, once.
+// an approved priority or rule settles it, or one person is asked, once.
+// What an agent says about it is only kept for that person.
 import { text } from "../experts/state.ts";
 import { compare, parseCondition } from "./conditions.ts";
 import { identity, sha256, words } from "./manifest.ts";
@@ -23,17 +24,18 @@ export interface Conflict {
   readonly schema: 1; readonly id: string; readonly class: ConflictClass; readonly standing: "observed" | "inferred" | "hypothetical";
   readonly between: readonly Party[]; readonly subject: string; readonly because: string; readonly evidence: readonly string[]; readonly certainty?: number;
   readonly decidedBy: Decider; readonly recommend: { readonly choice: string; readonly because: string } | null; readonly at: string;
-  /** `talking`: the two teams may still settle it. `gone`: what was seen is no longer so. */
-  status: "open" | "talking" | "settled" | "gone"; answer?: { readonly choice: string; readonly by: string; readonly at: string }; talk: Said[];
+  /** `gone`: what was seen is no longer so. `on`: a fingerprint of the words it was found in. `holds`: who waits while it is open. */
+  on?: string; holds?: readonly [string, string];
+  status: "open" | "settled" | "gone"; answer?: { readonly choice: string; readonly by: string; readonly at: string }; talk: Said[];
 }
-type Found = Pick<Conflict, "class" | "between" | "subject" | "because" | "evidence"> & { /** The duty that came last. It waits while the question is open. */ readonly newer?: string; readonly key?: string };
+type Found = Pick<Conflict, "class" | "between" | "subject" | "because" | "evidence"> & { /** The duty that came last. It waits while the question is open. */ readonly newer?: string; readonly key?: string; readonly on?: string };
 
 /** What one duty says about one name. `via`: it says it of something else, from which this follows in the model. */
 interface Stance { readonly by: string; readonly effect?: Effect; readonly relies?: Reliance; readonly window?: Window; readonly claim?: number; readonly rule?: string; readonly via?: readonly string[] }
 interface About { readonly schema: 1; duties: Record<string, readonly Stance[]>; seen?: { readonly value: string | number | boolean; readonly at: string } }
 
-/** After so many words, or a day, a person decides. */
-export const MAX_TALK = 4, TALK_MS = 86_400_000;
+/** As many words as are kept of what was said about one question. */
+export const MAX_TALK = 4;
 const MAX_REACH = 40, MAX_FOUND = 20;
 const low = (v: unknown): string => String(v).trim().toLowerCase();
 export const effectsOf = (t: Terms): readonly Effect[] => t.effects ?? [];
@@ -145,7 +147,7 @@ export class Conflicts {
         // The list may be behind the record. Only what the other duty says now counts.
         if (!real.get(key)?.some((s) => sha256(s) === sha256(b))) continue;
         const got = this.clash(a, b, key, { m, mine, other, theirs, capacity: capacity! });
-        if (got) add({ ...got, between: got.between ?? [me, you], evidence: [m.mandateId, id], newer: m.mandateId } as Found);
+        if (got) add({ ...got, between: got.between ?? [me, you], evidence: [m.mandateId, id], newer: m.mandateId, on: sha256([sha256(a), sha256(b)].sort()) } as Found);
       }
     }
     for (const o of same) { const other = (await this.duty(tenant, o.mandateId))!; add({ class: "duplicate-work", between: [me, { kind: "duty", id: o.mandateId, title: other.terms.title, institution: (await this.there(tenant, other.institutionId)).title }], subject: m.terms.serves.name, because: o.same, evidence: [m.mandateId, o.mandateId], newer: m.mandateId }); }
@@ -181,8 +183,9 @@ export class Conflicts {
       return a.window.use === "needs" && one ? { class: "conflicting-commitment", subject: a.window.subject, because: `Both were promised ${a.window.subject} at the same time, and there is one. ${times}` } : undefined;
     }
     if (a.claim !== undefined && b.claim !== undefined) {
-      const [p, q] = [x.m.terms.priority, x.other.terms.priority], mineFirst = x.m.before.includes(x.other.mandateId), theirsFirst = x.other.before.includes(x.m.mandateId);
-      if ((mineFirst && theirsFirst) || (mineFirst && p < q) || (theirsFirst && q < p)) return { class: "inconsistent-priority", subject: key, because: `A person said that ${mineFirst ? A : B} goes first, and the numbers say ${p < q ? B : A}` };
+      const [p, q] = [x.m.terms.priority, x.other.terms.priority], mineFirst = goesAhead(x.m, x.other.mandateId, `resource:${key}`), theirsFirst = goesAhead(x.other, x.m.mandateId, `resource:${key}`);
+      const room = x.capacity[key]?.amount;
+      if ((room === undefined || a.claim + b.claim > room) && ((mineFirst && theirsFirst) || (mineFirst && p < q) || (theirsFirst && q < p))) return { class: "inconsistent-priority", subject: key, because: `A person said that ${mineFirst ? A : B} goes first, and the numbers say ${p < q ? B : A}` };
       const have = x.capacity[key]?.amount ?? x.capacity[x.m.terms.claims.find((c) => low(c.resource) === key)?.resource ?? ""]?.amount;
       return have !== undefined && a.claim + b.claim > have ? { class: "competing-resource", subject: key, because: `${A} needs ${a.claim}, ${B} needs ${b.claim}, and there is ${have}` } : undefined;
     }
@@ -213,6 +216,7 @@ export class Conflicts {
       for (const s of all) {
         const m = await this.duty(tenant, s.by);
         if (!m || !activeDuty(m)) continue;
+        if (!stancesOf(s.by, m.terms, (await this.there(tenant, m.institutionId)).manifest).get(low(name))?.some((x) => sha256(x) === sha256(s))) continue;
         const me: Party = { kind: "duty", id: s.by, title: m.terms.title, institution: (await this.there(tenant, m.institutionId)).title };
         if (s.relies && low(s.relies.expects) !== "unchanged") {
           const f = this.unmet(me, s.relies, value, at);
@@ -226,19 +230,32 @@ export class Conflicts {
     }
   }
 
-  /** Who may settle it: whoever the approved model gives the decision about this name, in the team both are part of, then in either of them. */
-  async decider(tenant: string, teams: readonly Institution[], subject: string, owner?: { readonly i: Institution; readonly role: string }): Promise<Decider> {
-    const over = teams.length > 1 ? await this.above(tenant, teams) : [], right = (i: Institution) => i.manifest.interactions.find((s) => s.kind === "decision" && (low(s.id) === low(subject) || low(s.resource) === low(subject)))?.performed_by;
-    const i = [...over, ...teams].find(right), as = (x: Institution, role: string): Decider => ({ institution: x.title, role, holder: holderOf(x, role) });
+  /**
+   * Who may settle it: whoever the approved model gives the decision in a team above those in conflict. None of the teams in
+   * conflict decides for the others. One team alone is ruled by its own model. With no team above several, it is the person
+   * who answers for every side, and where that is not one person, no team is named.
+   */
+  async decider(tenant: string, teams: readonly Institution[], subject: string, owners: readonly { readonly i: Institution; readonly role: string }[] = []): Promise<Decider> {
+    const over = await this.above(tenant, teams), one = new Set(teams.map((t) => t.institutionId)).size === 1;
+    const right = (i: Institution) => i.manifest.interactions.find((s) => s.kind === "decision" && (low(s.id) === low(subject) || low(s.resource) === low(subject)))?.performed_by;
+    const as = (x: Institution, role: string): Decider => ({ institution: x.title, role, holder: holderOf(x, role) });
+    const i = over.find(right) ?? (one ? teams.find(right) : undefined);
     if (i) return as(i, right(i)!);
-    const head = over[0] && (over[0].manifest.interactions.find((s) => s.kind === "decision") ?? over[0].manifest.interactions.find((s) => s.kind === "settlement"));
+    const head = !one && over[0] && (over[0].manifest.interactions.find((s) => s.kind === "decision") ?? over[0].manifest.interactions.find((s) => s.kind === "settlement"));
     if (head) return as(over[0]!, head.performed_by);
-    return owner ? as(owner.i, owner.role) : { institution: teams[0]?.title ?? "", role: "", holder: "" };
+    const sides = owners.map((o) => as(o.i, o.role));
+    if (sides.length && sides.every((x) => x.holder === sides[0]!.holder) && (one || new Set(owners.map((o) => o.i.institutionId)).size === new Set(teams.map((t) => t.institutionId)).size)) return sides[0]!;
+    return { institution: "No team above both", role: "", holder: "" };
   }
-  /** Teams that give work to all of these. */
+  /** Teams that give work to all of these, directly or through others, and are none of them. */
   private async above(tenant: string, teams: readonly Institution[]): Promise<Institution[]> {
-    const lists = await Promise.all([...new Set(teams.map((t) => t.institutionId))].map(async (id) => new Set([...(await this.standing.listed(tenant, `gives\n${id}`)), id]))), first = lists[0]!;
-    return (await Promise.all([...first].filter((id) => lists.every((l) => l.has(id))).slice(0, 5).map((id) => this.there(tenant, id)))).filter((i) => i?.status === "active");
+    const own = new Set(teams.map((t) => t.institutionId));
+    const lists = await Promise.all([...own].map(async (id) => {
+      const found = new Set<string>(), next = [id];
+      for (let n = 0; n < next.length && n < 20; n++) for (const up of await this.standing.listed(tenant, `gives\n${next[n]}`)) if (!found.has(up)) { found.add(up); next.push(up); }
+      return found;
+    }));
+    return (await Promise.all([...(lists[0] ?? [])].filter((id) => !own.has(id) && lists.every((l) => l.has(id))).slice(0, 5).map((id) => this.there(tenant, id)))).filter((i) => i?.status === "active");
   }
 
   /** What was found, as others may see it before anything is settled. */
@@ -249,7 +266,7 @@ export class Conflicts {
     const best = a && b && rate(a) !== rate(b) ? (rate(a) > rate(b) ? a : b) : undefined;
     return {
       schema: 1, id: idOf(f), class: f.class, standing, between: f.between, subject: f.subject, because: f.because, evidence: f.evidence, ...(certainty === undefined ? {} : { certainty }), at: this.standing.iso(), status: "open", talk: [],
-      decidedBy: await this.decider(tenant, teams, f.subject, older ? { i: teams.find((t) => t.institutionId === older.institutionId)!, role: older.terms.owner } : undefined),
+      decidedBy: await this.decider(tenant, teams, f.subject, (older ? [older, ...duties.filter((m) => m !== older)] : []).map((m) => ({ i: teams.find((t) => t.institutionId === m.institutionId)!, role: m.terms.owner }))),
       // Only what the records show is a reason to recommend anything.
       recommend: best && standing === "observed" ? { choice: best === a ? "first" : "after", because: `More of what ${best.terms.title} started was settled` } : null,
     };
@@ -258,28 +275,49 @@ export class Conflicts {
   /** Writes it down and settles it when something approved already does. Otherwise it waits for one answer. Found again, nothing happens. */
   async raise(tenant: string, f: Found, extra: { readonly standing?: "inferred"; readonly certainty?: number; readonly said?: Said } = {}): Promise<Conflict | undefined> {
     const id = idOf(f), got = await this.institutions.read<Conflict>(tenant, conflictThread(id)), [first, second] = f.between;
-    if (got.record && got.record.status !== "gone") { if (got.record.status === "open" || got.record.status === "talking") await this.standing.index(tenant, (w) => { (w.matters ??= {})[id] = "conflict"; }); return got.record; }
+    const had = got.record, seenNow = !!had && had.standing === "inferred" && had.status === "open" && !extra.standing;
+    // An answer was given about what the two said then. Other words are another question.
+    const changed = !!had && had.status === "settled" && !!f.on && !!had.on && f.on !== had.on;
+    if (had && had.status !== "gone" && !seenNow && !changed) {
+      if (had.status === "open") await this.standing.index(tenant, (w) => { (w.matters ??= {})[id] = "conflict"; });
+      else if (had.between[1]?.kind === "duty") await this.order(tenant, had, had.answer!.choice);
+      return had;
+    }
+    if (changed) await this.lift(tenant, had!);
     const c = await this.shown(tenant, f, extra.standing ?? "observed", extra.certainty), pair = first?.kind === "duty" && second?.kind === "duty";
-    if (extra.said) { c.talk.push(extra.said); if (extra.said.position && pair) c.status = "talking"; }
+    if (f.on) c.on = f.on;
+    if (extra.said) c.talk.push(extra.said);
     if (pair && !extra.standing) {
       const winner = await this.settledBy(tenant, first.id, second.id, f);
       if (winner) { c.status = "settled"; c.answer = { choice: winner.first === first.id ? "first" : "after", by: winner.by, at: this.standing.iso() }; }
     }
-    // Listed before it is written, so that a question on record is never one nobody sees.
-    if (c.status !== "settled") await this.standing.index(tenant, (w) => { (w.matters ??= {})[id] = "conflict"; });
+    // What an agent only suspects holds nobody up.
+    if (c.status === "open" && !extra.standing && f.class !== "duplicate-work") { const who = f.newer ?? (pair ? undefined : first?.id); if (who) c.holds = [who, pair ? (f.newer === first.id ? second.id : first.id) : id]; }
+    // Listed before it is written, and until what follows is done: a stop in between is made good from the list (`finish`).
+    await this.standing.index(tenant, (w) => { (w.matters ??= {})[id] = "conflict"; });
     await this.institutions.write(tenant, conflictThread(id), c, got.version);
-    if (c.status === "settled") await this.order(tenant, c, c.answer!.choice);
-    else {
-      // What an agent only suspects holds nobody up.
-      if (!extra.standing && f.class !== "duplicate-work") await this.hold(tenant, f.newer ?? (pair ? undefined : first?.id), pair ? (f.newer === first.id ? second.id : first.id) : id, c, "open");
-    }
+    await this.finish(tenant, id);
     return c;
+  }
+  /** Does what a conflict on record says is to be done. It may be done twice. */
+  async finish(tenant: string, id: string): Promise<void> {
+    const c = await this.read(tenant, id);
+    if (c?.status === "open") { if (c.holds) await this.hold(tenant, c.holds[0], c.holds[1], c, "open"); return; }
+    if (c?.status === "settled") await this.order(tenant, c, c.answer!.choice);
+    await this.standing.index(tenant, (w) => { delete w.matters?.[id]; });
+  }
+  /** Takes back the order and the waiting that came from one conflict, and nothing that came from another. */
+  private async lift(tenant: string, c: Conflict): Promise<void> {
+    const [a, b] = c.between;
+    if (a?.kind === "duty" && b?.kind === "duty") { await this.hold(tenant, a.id, b.id, c, null); await this.hold(tenant, b.id, a.id, c, null); await this.standing.goesBefore(tenant, a.id, b.id, scopeOf(c), false); }
+    else await this.hold(tenant, a?.id, c.id, c, null);
   }
   /** A number a person gave, an earlier answer, or an approved rule against a mere aim. */
   private async settledBy(tenant: string, one: string, two: string, f: Found): Promise<{ first: string; by: string } | undefined> {
     const [a, b] = [(await this.duty(tenant, one))!, (await this.duty(tenant, two))!];
     if (f.class === "inconsistent-priority") return undefined;
-    if (a.before.includes(two) !== b.before.includes(one)) return { first: a.before.includes(two) ? one : two, by: "an earlier answer" };
+    const scope = scopeOf({ id: idOf(f), class: f.class, subject: f.subject }), [x, y] = [goesAhead(a, two, scope), goesAhead(b, one, scope)];
+    if (x !== y) return { first: x ? one : two, by: "an earlier answer" };
     if (a.terms.priority !== b.terms.priority) return { first: a.terms.priority > b.terms.priority ? one : two, by: "their priorities" };
     const [p, q] = await Promise.all([a, b].map(async (m) => ruleOf(m.terms, (await this.there(tenant, m.institutionId)).manifest)));
     return !p !== !q ? { first: p ? one : two, by: `the rule ${(p ? a : b).terms.serves.name}` } : undefined;
@@ -288,9 +326,11 @@ export class Conflicts {
   private async hold(tenant: string, id: string | undefined, against: string, c: Pick<Conflict, "id" | "subject">, how: "open" | "behind" | null): Promise<void> {
     const got = id ? await this.institutions.read<Mandate>(tenant, mandateThread(id)) : undefined, m = got?.record;
     if (!m || m.status === "ended") return;
-    const all = { ...m.against };
-    if (how) all[against] = { conflict: c.id, how, subject: c.subject }; else delete all[against];
-    if (sha256(all) === sha256(m.against ?? {})) return;
+    const all = { ...m.against }, was = all[against], kept = (was ? [{ conflict: was.conflict, how: was.how, subject: was.subject }, ...(was.more ?? [])] : []).filter((x) => x.conflict !== c.id);
+    // Each conflict between the two keeps its own word. The one that waits longest counts.
+    if (how) kept.push({ conflict: c.id, how, subject: c.subject });
+    const [head, ...more] = kept.toSorted((x, y) => Number(y.how === "open") - Number(x.how === "open"));
+    if (head) all[against] = { ...head, ...(more.length ? { more } : {}) }; else delete all[against];
     m.against = all; if (m.wait?.kind === "conflict") m.wait = null;
     await this.standing.keep(tenant, m, got!.version);
   }
@@ -301,27 +341,35 @@ export class Conflicts {
     if (b?.kind !== "duty") { await this.hold(tenant, a.id, c.id, c, null); if (choice === "pause") await this.standing.stopFor(tenant, a.id, `${TITLE[c.class]}: ${c.because}`); return; }
     const [front, back] = choice === "after" ? [b.id, a.id] : [a.id, b.id];
     await this.hold(tenant, front, back, c, null); await this.hold(tenant, back, front, c, choice === "both" ? null : "behind");
-    if (choice !== "both") await this.standing.goesBefore(tenant, front, back);
+    if (choice !== "both") await this.standing.goesBefore(tenant, front, back, scopeOf(c));
   }
   private async over(tenant: string, id: string): Promise<void> {
     const got = await this.institutions.read<Conflict>(tenant, conflictThread(id)), c = got.record;
     if (!c || c.status === "gone" || c.status === "settled") return;
+    await this.lift(tenant, c);
     c.status = "gone";
     await this.institutions.write(tenant, conflictThread(id), c, got.version);
     await this.standing.index(tenant, (w) => { delete w.matters?.[id]; });
-    const [a, b] = c.between;
-    if (a?.kind === "duty" && b?.kind === "duty") { await this.hold(tenant, a.id, b.id, c, null); await this.hold(tenant, b.id, a.id, c, null); } else await this.hold(tenant, a?.id, id, c, null);
   }
   /** What was found between this duty and others and is no longer so, because the words of one of them changed or it ended. Nobody is asked about it, and nobody waits for it, any more. */
   async outdated(tenant: string, m: Mandate, still: ReadonlySet<string>): Promise<void> {
     for (const [id, kind] of Object.entries((await this.standing.work(tenant)).matters ?? {})) {
       const c = kind === "conflict" && !still.has(id) ? await this.read(tenant, id) : undefined;
       // What the world itself did is over when the world says so (`saw`), and what an Expert thinks when a person has answered.
-      if (c?.between.some((p) => p.id === m.mandateId) && (c.standing === "observed" && c.between.length > 1 || !activeDuty(m))) await this.over(tenant, id);
+      if (c?.between.some((p) => p.id === m.mandateId) && (!activeDuty(m) || c.standing === "observed" && (c.between.length > 1 || c.class === "missing-owner" || c.class === "broken-assumption" || (c.class === "unintended-change" && !staysPut(m.terms, c.subject))))) await this.over(tenant, id);
     }
-    for (const other of new Set([...Object.keys(m.against ?? {}), ...m.before])) {
+    for (const other of new Set([...Object.keys(m.against ?? {}), ...m.before.map((x) => x.split("\n")[0]!)])) {
       const [mine, theirs] = [await this.duty(tenant, m.mandateId), await this.duty(tenant, other)];
-      for (const [one, two] of [[mine, other], [theirs, m.mandateId]] as const) { const a = one?.against?.[two]; if (a && !still.has(a.conflict) && (await this.read(tenant, a.conflict))?.standing === "observed") await this.hold(tenant, one!.mandateId, two, { id: a.conflict, subject: a.subject }, null); }
+      for (const [one, two] of [[mine, other], [theirs, m.mandateId]] as const) {
+        const held = one?.against?.[two];
+        for (const x of held ? [held, ...(held.more ?? [])] : []) if (!still.has(x.conflict)) {
+          const c = await this.read(tenant, x.conflict);
+          if (c?.standing !== "observed") continue;
+          // Gone, so that the same words met again are a question again.
+          await this.lift(tenant, c);
+          if (c.status !== "gone") { c.status = "gone"; const got = await this.institutions.read<Conflict>(tenant, conflictThread(c.id)); await this.institutions.write(tenant, conflictThread(c.id), c, got.version); }
+        }
+      }
     }
   }
 
@@ -342,19 +390,15 @@ export class Conflicts {
     const f: Found = { class: kind, between, subject, because, evidence: real }, got = await this.institutions.read<Conflict>(tenant, conflictThread(idOf(f)));
     if (!got.record || got.record.status === "gone") { await this.raise(tenant, f, { standing: "inferred", certainty, said }); if (them && said.position) await this.standing.tell(tenant, [them.mandateId], idOf(f)); return; }
     const c = got.record;
-    if (c.status === "settled" || c.talk.length >= MAX_TALK || c.talk.some((t) => t.by === said.by && t.position === said.position && t.words === said.words)) return;
+    // What an agent says is kept for whoever decides. It settles nothing, orders nothing, and adds nothing to what was seen.
+    if (c.standing !== "inferred" || c.status !== "open" || c.talk.length >= MAX_TALK || c.talk.some((t) => t.by === said.by && t.position === said.position && t.words === said.words)) return;
     c.talk.push(said);
-    // Giving way costs nobody else anything, so a team may do that by itself. Two that will not are not asked again.
-    const last = (id: string) => c.talk.findLast((t) => t.by === id && t.position)?.position, [a, b] = c.between, gives = c.between.find((p) => p.kind === "duty" && last(p.id) === "yield");
-    if (gives && a && b) { c.status = "settled"; c.answer = { choice: gives.id === a.id ? "after" : "first", by: gives.title, at: this.standing.iso() }; }
-    else if (c.talk.length >= MAX_TALK || (a && b && last(a.id) === "insist" && last(b.id) === "insist")) c.status = "open";
     await this.institutions.write(tenant, conflictThread(c.id), c, got.version);
-    if (c.status === "settled") { await this.standing.index(tenant, (w) => { delete w.matters?.[c.id]; }); await this.order(tenant, c, c.answer!.choice); }
   }
 
   async read(tenant: string, id: string): Promise<Conflict | undefined> { return (await this.institutions.read<Conflict>(tenant, conflictThread(id))).record; }
-  item(c: Conflict, now: number): AttentionItem | null {
-    if (c.status === "settled" || c.status === "gone" || (c.status === "talking" && now - Date.parse(c.at) < TALK_MS)) return null;
+  item(c: Conflict): AttentionItem | null {
+    if (c.status !== "open") return null;
     const [a, b] = c.between, pair = a?.kind === "duty" && b?.kind === "duty";
     return {
       id: `conflict:${c.id}`, kind: "conflict", at: c.at, since: c.at, title: TITLE[c.class], institutionId: "", institution: c.decidedBy.institution, worldRef: "", mandateId: a?.kind === "duty" ? a.id : null, caseId: null, step: null, role: c.decidedBy.role || null, facts: {},
@@ -368,10 +412,10 @@ export class Conflicts {
   }
   async answer(tenant: string, id: string, choice: string, by: string): Promise<unknown> {
     const got = await this.institutions.read<Conflict>(tenant, conflictThread(id)), c = got.record!;
+    if (c.status !== "open") throw new Error("That has been settled already. Nothing was changed");
     c.status = "settled"; c.answer = { choice, by, at: this.standing.iso() };
     await this.institutions.write(tenant, conflictThread(id), c, got.version);
-    await this.order(tenant, c, choice);
-    await this.standing.index(tenant, (w) => { delete w.matters?.[id]; });
+    await this.finish(tenant, id);
     return { conflictId: id, status: c.status, choice };
   }
 }
@@ -382,3 +426,9 @@ const touches = (a: Stance, b: Stance): boolean => !!((a.effect && (b.effect || 
 /** One question for one pair and one name, whichever of the two was looked at first. */
 const keyOf = (f: Found): string => sha256({ class: f.class, between: f.between.map((p) => p.id).sort(), subject: low(f.subject) });
 export const idOf = (f: Found): string => `conflict-${(f.key ?? keyOf(f)).slice(7, 47)}`;
+
+/** What a person's word on who goes first is about: a thing there is only so much of, or else this one conflict. */
+const scopeOf = (c: { readonly id: string; readonly class: ConflictClass; readonly subject: string }): string => (c.class === "competing-resource" || c.class === "inconsistent-priority" ? `resource:${low(c.subject)}` : c.id);
+/** Whether `m` was put before `other` in this matter. A name alone is an order given for no matter in particular. */
+export const goesAhead = (m: Mandate, other: string, scope: string): boolean => m.before.includes(`${other}\n${scope}`) || m.before.includes(other);
+const staysPut = (t: Terms, subject: string): boolean => effectsOf(t).some((e) => e.change === "keep" && low(e.subject) === low(subject)) || reliesOf(t).some((r) => low(r.expects) === "unchanged" && low(r.subject) === low(subject));

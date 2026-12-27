@@ -58,7 +58,7 @@ test("J-SENSING: a promise not kept, a check that failed, a failure that comes b
     expect(await why()).toEqual([]);
     l.clock.now += 31 * 60_000; for (let n = 0; n < 4; n++) await l.turn();
     expect(await why()).toEqual(["commitment.missed"]);
-    expect((await owed(l, "step"))[0].because).toContain("It was due at");
+    expect((await owed(l, "step"))[0]!.because).toContain("It was due at");
     // The one crane is in use, so the next piece of work has to wait for it.
     await act(l, "resource.set", { resource: "crane", amount: 0, why: "Broken" });
     await hear(app, "two"); for (let n = 0; n < 4; n++) await l.turn();
@@ -84,13 +84,13 @@ test("J-SENSING: where nobody listens a late piece of work is asked about once; 
     const [late, ...more] = await owed(l, "ended");
     expect(more).toEqual([]);
     expect(late).toMatchObject({ step: "fetch", asks: "fetch is not back in time. Wait longer?", ifNothing: "It is still waited for" });
-    await reply(l, late, "wait"); await l.turn();
+    await reply(l, late!, "wait"); await l.turn();
     expect(await owed(l, "ended")).toEqual([]);
     l.clock.now += HOUR + 60_000; await l.turn();
     const [again] = await owed(l, "ended");
-    await reply(l, again, "close"); await l.turn();
+    await reply(l, again!, "close"); await l.turn();
     // Both are given up: the case, and the one the other team had for it.
-    expect((await cases(app, id))[0].closed).toBe(true); expect((await cases(app, slow))[0].closed).toBe(true);
+    expect((await cases(app, id))[0]!.closed).toBe(true); expect((await cases(app, slow))[0]!.closed).toBe(true);
     expect(await owed(l)).toEqual([]);
   });
 }, T);
@@ -110,7 +110,7 @@ test("J-SENSING: when what allowed it runs out or is ended, a case under way sta
     await hear(app, "three"); await l.turn(); await l.turn();
     expect(await cases(app, id)).toHaveLength(2);
     await expect(reply(l, { ...ask, digest: "sha256:old" }, "finish")).rejects.toThrow("changed");
-    await reply(l, ask, "finish"); await l.turn();
+    await reply(l, ask!, "finish"); await l.turn();
     expect((await cases(app, id)).find((c) => c.caseId === held.caseId)!.status).toBe("done");
     // That was for one case only. The other is held in its turn, and goes on when all of it is allowed again.
     await look();
@@ -141,8 +141,8 @@ test("J-SENSING: every rule of a duty is needed, and each one is kept", async ()
     const careful = await give(app, id, { ...wide, facts: always, intervene: "risk = high", endWhen: "settled >= 2" });
     await hear(app, "low", { shelf: "A", risk: "low" }); await l.turn();
     const [first] = await owed(l, "step");
-    await expect(reply(l, first, "done")).rejects.toThrow("The number on the box");
-    await reply(l, first, "done", "Box 7"); await l.turn();
+    await expect(reply(l, first!, "done")).rejects.toThrow("The number on the box");
+    await reply(l, first!, "done", "Box 7"); await l.turn();
     expect((await cases(app, id))[0]!.status).toBe("done");
     await hear(app, "high", { shelf: "A", risk: "high" }); await l.turn();
     expect((await cases(app, id))[1]).toMatchObject({ status: "waiting" });
@@ -161,7 +161,7 @@ test("J-SENSING: every rule of a duty is needed, and each one is kept", async ()
     expect((await mandateOf(app, till)).paid).toBe(5);
     const [more] = await owed(l, "paused");
     expect(more).toMatchObject({ asks: "Allow this to be paid?" });
-    await reply(l, more, "more"); await l.turn();
+    await reply(l, more!, "more"); await l.turn();
     expect(await cases(app, paid)).toHaveLength(2);
     // Nothing said about paying means nothing may be paid.
     const none = await start(app, "Free", shop("free"), machineHeld); await give(app, none, { ...wide, title: "Free", facts: { ...always, payment: 1 }, watches: on("shop/gift") });
@@ -184,8 +184,8 @@ test("J-SENSING: the model and what was observed say who gets the work, whether 
     await want(paint); await want(paint); expect(await count()).toEqual([1, 1, 1]);
     await go(app, "resource.set", { resource: `team:${red}`, amount: 1, why: "One at a time" }); await want(paint); expect(await count()).toEqual([1, 2, 1]);
     await go(app, "resource.set", { resource: `team:${blue}`, amount: 2, why: "Two at a time" }); await want(paint); expect(await count()).toEqual([1, 2, 1]);
-    expect(stepOf((await cases(app, paint)).at(-1), "get")).toMatchObject({ status: "working", note: expect.stringContaining("no room") });
-    const [job] = (await owed(l, "step")).filter((i) => i.institution === "Red"); await reply(l, job, "done"); await l.turn(); await l.turn();
+    expect(stepOf((await cases(app, paint)).at(-1)!, "get")).toMatchObject({ status: "working", note: expect.stringContaining("no room") });
+    const [job] = (await owed(l, "step")).filter((i) => i.institution === "Red"); await reply(l, job!, "done"); await l.turn(); await l.turn();
     expect(await count()).toEqual([2, 2, 1]);
 
     // The same two duties want the same thing. Who is asked is whoever the model gives that decision.
@@ -213,19 +213,19 @@ test("J-SENSING: a team of teams of teams splits the work, somebody else checks 
     const duty = await give(app, top, { ...wide, facts: always });
     await hear(app, "one"); await through();
     const [c] = await cases(app, top), [m] = await cases(app, middle), [e] = await cases(app, east);
-    expect([c.status, m.status, e.status]).toEqual(["done", "done", "done"]);
-    expect([c.origin, m.origin, e.origin].map((o) => [o.kind, o.id, o.step])).toEqual([["mandate", duty, undefined], ["institution", c.caseId, "first"], ["institution", m.caseId, "first"]]);
-    expect(e.origin.chain).toEqual([duty, top, middle]);
-    expect(stepOf(c, "first")).toMatchObject({ participant: middle, status: "done", note: "Settled by the team that holds it" });
-    expect(stepOf(c, "check")).toMatchObject({ participant: far, verdict: "holds" });
-    expect(stepOf(c, "first").output).toContain("first");
+    expect([c!.status, m!.status, e!.status]).toEqual(["done", "done", "done"]);
+    expect([c!.origin, m!.origin, e!.origin].map((o) => [o.kind, o.id, o.step])).toEqual([["mandate", duty, undefined], ["institution", c!.caseId, "first"], ["institution", m!.caseId, "first"]]);
+    expect(e!.origin.chain).toEqual([duty, top, middle]);
+    expect(stepOf(c!, "first")).toMatchObject({ participant: middle, status: "done", note: "Settled by the team that holds it" });
+    expect(stepOf(c!, "check")).toMatchObject({ participant: far, verdict: "holds" });
+    expect(stepOf(c!, "first").output).toContain("first");
     expect(await cases(app, west)).toHaveLength(2);
     // A limit of the lowest holds the whole up, and starts nothing in its place.
     await go(app, "resource.set", { resource: `team:${east}`, amount: 0, why: "Closed today" });
     await hear(app, "two"); for (let n = 0; n < 4; n++) await l.turn();
-    expect([(await cases(app, east)).length, (await cases(app, top))[1].status]).toEqual([1, "running"]);
+    expect([(await cases(app, east)).length, (await cases(app, top))[1]!.status]).toEqual([1, "running"]);
     await go(app, "resource.set", { resource: `team:${east}`, amount: 1, why: "Open" }); await through();
-    expect((await cases(app, top))[1].status).toBe("done");
+    expect((await cases(app, top))[1]!.status).toBe("done");
   });
 }, T);
 
@@ -244,24 +244,24 @@ test("J-SENSING: a worker and the lead are replaced half way; the case goes on f
     expect(await rebind("Miller", holds("Miller", "expert", "Bob"))).toMatchObject({ moved: 1 });
     await w.idle(app).catch(() => {}); let_go(); await w.idle(app);
     await go(app, "institution.advance", { institutionId: id, caseId });
-    const [c] = await cases(app, id), ground = stepOf(c, "grind");
-    expect([ground.status, ground.participant, c.revision]).toEqual(["done", "Bob", 2]);
+    const [c] = await cases(app, id), ground = stepOf(c!, "grind");
+    expect([ground.status, ground.participant, c!.revision]).toEqual(["done", "Bob", 2]);
     expect(ground.assignmentId).not.toBe(old.id);
-    expect(stepOf(c, "look").endedAt).toBe(stepOf(before, "look").endedAt); // done once, and kept
+    expect(stepOf(c!, "look").endedAt).toBe(stepOf(before!, "look").endedAt); // done once, and kept
     expect((await app.state()).assignments[old.id]!.status).toBe("cancelled");
     // The one who settles leaves too. What was shown to them is no longer an answer to anything.
     const [mara] = await owed(l, "step");
     await rebind("Manager", holds("Manager", "person", "Nia"));
-    await expect(reply(l, mara, "done")).rejects.toThrow("changed");
+    await expect(reply(l, mara!, "done")).rejects.toThrow("changed");
     const [nia] = await owed(l, "step");
-    expect(nia.who.holder).toBe("Nia");
-    await reply(l, nia, "done");
-    expect((await cases(app, id))[0].status).toBe("done");
+    expect(nia!.who.holder).toBe("Nia");
+    await reply(l, nia!, "done");
+    expect((await cases(app, id))[0]!.status).toBe("done");
     // The next holder is a team, and its own limit counts from now on.
     const slow = await start(app, "Slow", packing("slow"), machineHeld); await go(app, "resource.set", { resource: `team:${slow}`, amount: 0, why: "Full" });
     await rebind("Miller", holds("Miller", "institution", slow));
     await go(app, "institution.open_case", { institutionId: id, facts: always, text: "Again" });
-    expect([(await cases(app, slow)).length, stepOf((await cases(app, id))[1], "grind").note]).toEqual([0, "Slow has no room for grind now"]);
+    expect([(await cases(app, slow)).length, stepOf((await cases(app, id))[1]!, "grind").note]).toEqual([0, "Slow has no room for grind now"]);
   });
 }, T);
 
@@ -282,11 +282,11 @@ test("J-SENSING: what an Expert suspects is asked with how sure it is and holds 
     const [ask, ...none] = await owed(l, "conflict");
     expect(none).toEqual([]);
     expect(ask).toMatchObject({ standing: "inferred", because: expect.stringContaining("60% sure"), ifNothing: "Both go on as they are", recommend: null });
-    expect(ask.evidence.map((e: Any) => e.step)).toEqual([old]);
+    expect(ask!.evidence.map((e: Any) => e.step)).toEqual([old]);
     await run("a", thinks("calls", db)); expect(await owed(l, "conflict")).toHaveLength(1);
     const settled = async () => [(await mandateOf(app, da)).settled, (await mandateOf(app, db)).settled];
     expect(await settled()).toEqual([4, 0]); // it held nobody up
-    await reply(l, ask, "both"); await run("a", thinks("calls", db)); expect(await owed(l, "conflict")).toEqual([]);
+    await reply(l, ask!, "both"); await run("a", thinks("calls", db)); expect(await owed(l, "conflict")).toEqual([]);
 
     // Said with a position it is first between the two. The other hears of it with its next piece of work and gives way.
     await run("a", thinks("visits", db, { position: "insist" })); expect(await owed(l, "conflict")).toEqual([]);

@@ -36,7 +36,7 @@ test("J-CHANGES: an Expert's return proposes a duty; it grants nothing, an answe
     const [ask, ...more] = await waiting(app);
     expect(more).toEqual([]);
     expect(ask).toMatchObject({ asks: "Give it this duty?", standing: "inferred", who: { institution: "Store", holder: "Mara" }, proposed: { kind: "duty.new" } });
-    expect(ask.evidence).toHaveLength(3);
+    expect(ask!.evidence).toHaveLength(3);
     expect((await go(app, "mandate.list", {})).mandates).toEqual([]);
     await hear(app, "d1", { shelf: "A" }, { type: "dirty" }); await l.turn();
     expect((await read(app, id)).cases).toHaveLength(4);
@@ -59,7 +59,7 @@ test("J-CHANGES: an Expert's return proposes a duty; it grants nothing, an answe
     expect((await says(l, id, caseId, cheap("Watch the price"))).status).toBe("waiting");
     expect((await says(l, id, caseId, cheap("Look at prices"))).because).toContain("waits for an answer");
     const [no] = await waiting(app);
-    await answer(app, no, "decline", "We do that by hand");
+    await answer(app, no!, "decline", "We do that by hand");
     expect((await go(app, "mandate.list", {})).mandates).toHaveLength(1);
     const again = await says(l, id, caseId, cheap("Prices, please"));
     expect([again.status, again.because]).toEqual(["refused", expect.stringContaining("said no")]);
@@ -94,7 +94,7 @@ test("J-CHANGES: too few cases, cases that are not there or do not show it, a si
 test("J-CHANGES: each of the five answers leads somewhere else, and only one of them to a duty", async () => {
   await withExpertApp(quiet, async (app) => {
     const id = await start(app, "Store", shop("store"), machineHeld), l = loop(app), found = await cases(app, id, spots);
-    const mandates = async () => (await go(app, "mandate.list", {})).mandates.length, yes = async () => { const [i] = await waiting(app); await answer(app, i, "approve"); };
+    const mandates = async () => (await go(app, "mandate.list", {})).mandates.length, yes = async () => { const [i] = await waiting(app); await answer(app, i!, "approve"); };
     // Another team makes it as part of its approved work: one case there.
     const paint = await start(app, "Painters", shop("painters", { interactions: [step("look", "Clerk", { resource: "Fresh paint" }), step("settle", "Gate", { kind: "settlement", after: ["look"] })] }), machineHeld);
     const able = await says(l, id, found[0]!, newDuty(found, {}, { effects: [{ subject: "Fresh paint", change: "raise" }] }));
@@ -127,7 +127,7 @@ test("J-CHANGES: a duty is changed, handed over and ended on an Expert's word on
   await withExpertApp(quiet, async (app) => {
     const id = await start(app, "Store", shop("store"), machineHeld), yard = await start(app, "Yard", shop("yard"), machineHeld), l = loop(app), found = await cases(app, id, spots);
     const duty = await give(app, id, { direction: "Old words" }), base = { reason: "It is better", shows: "dirt = yes", evidence: found };
-    const propose = async (raw: Any, choice: "approve" | "decline") => { const c = await says(l, id, found[0]!, { ...base, ...raw }); expect([c.status, c.because]).toEqual(["waiting", expect.any(String)]); const [i] = await waiting(app); await answer(app, i, choice); return (await go(app, "change.list", {})).changes.find((x: Any) => x.id === c.id); };
+    const propose = async (raw: Any, choice: "approve" | "decline") => { const c = await says(l, id, found[0]!, { ...base, ...raw }); expect([c.status, c.because]).toEqual(["waiting", expect.any(String)]); const [i] = await waiting(app); await answer(app, i!, choice); return (await go(app, "change.list", {})).changes.find((x: Any) => x.id === c.id); };
     await propose({ kind: "duty.revise", target: duty, terms: { priority: 4 } }, "decline");
     expect((await mandateOf(app, duty)).terms.priority).toBe(0);
     expect((await mandateOf(app, duty)).terms.direction).toBe("Old words");
@@ -140,7 +140,7 @@ test("J-CHANGES: a duty is changed, handed over and ended on an Expert's word on
     // What it would change has changed since: the yes is for something that is not there any more.
     const stale = await says(l, id, found[0]!, { ...base, kind: "duty.revise", target: duty, terms: { direction: "Stale words" } }), [shown] = await waiting(app);
     await go(app, "mandate.manage", { mandateId: duty, action: "revise", terms: { priority: 2 }, why: "x" });
-    await expect(answer(app, shown, "approve")).rejects.toThrow("has changed since");
+    await expect(answer(app, shown!, "approve")).rejects.toThrow("has changed since");
     expect((await go(app, "change.list", {})).changes.find((x: Any) => x.id === stale.id).status).toBe("withdrawn");
     expect((await mandateOf(app, duty)).terms.direction).toBe("New words");
 
@@ -233,7 +233,7 @@ test("J-CHANGES: a routine, a limit and who holds a role change by the same way,
   await withExpertApp(quiet, async (app) => {
     const steps = [step("look", "Clerk"), step("polish", "Clerk", { after: ["look"] }), step("settle", "Gate", { kind: "settlement", after: ["polish"] })];
     const id = await start(app, "Store", shop("store", { interactions: steps }), machineHeld), l = loop(app), found = await cases(app, id, spots), base = { reason: "It is never needed", shows: "dirt = yes", evidence: found };
-    const yes = async (raw: Any) => { const c = await says(l, id, found[0]!, { ...base, ...raw }); expect([c.because, c.status]).toEqual([c.because, "waiting"]); const [i] = await waiting(app); await answer(app, i, "approve"); };
+    const yes = async (raw: Any) => { const c = await says(l, id, found[0]!, { ...base, ...raw }); expect([c.because, c.status]).toEqual([c.because, "waiting"]); const [i] = await waiting(app); await answer(app, i!, "approve"); };
     expect((await says(l, id, found[0]!, { ...base, kind: "routine.change", target: id, terms: { without: ["settle"] } })).because).toContain("cannot be left out");
     await yes({ kind: "routine.change", target: id, terms: { without: ["polish"] } });
     const [one] = await cases(app, id, [{ shelf: "Q" }]), done = (await read(app, id)).cases.find((c: Any) => c.caseId === one);

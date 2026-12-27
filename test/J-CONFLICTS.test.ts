@@ -27,7 +27,7 @@ test("J-CONFLICTS: each class is found from what is declared, and a near case st
       expect([cls, found.map((c) => c.class)]).toEqual([cls, [cls]]);
       expect([cls, silent.map((c) => c.class)]).toEqual([cls, []]);
       expect(found[0]).toMatchObject({ standing: "observed", decidedBy: { holder: "Mara" } });
-      expect(found[0].evidence.length).toBeGreaterThan(0);
+      expect(found[0]!.evidence.length).toBeGreaterThan(0);
       seen.set(cls, true);
     };
     const A = await plain("A"), B = await plain("B", { relations: [{ from: "Discount", to: "Margin" }] });
@@ -94,7 +94,7 @@ test("J-CONFLICTS: two teams that share nothing are found through the model befo
     const promo = { title: "Promotions", serves: { kind: "policy", name: "Sell more" }, watches: listens("promo"), effects: [{ subject: "Promotion", change: "raise" }] };
     const sales = await related("Sales", true), found = await meets(app, sales, promo);
     expect(found.map((c) => [c.class, c.subject])).toEqual([["downstream-effect", "Promotion"]]);
-    expect(found[0].because).toContain("promotion leads to orders leads to picking load");
+    expect(found[0]!.because).toContain("promotion leads to orders leads to picking load");
     // The same terms where the model says nothing about it, and the same model without the effect.
     expect(await meets(app, await related("Kiosk", false), promo)).toEqual([]);
     expect(await meets(app, sales, { ...promo, effects: [] })).toEqual([]);
@@ -130,7 +130,7 @@ test("J-CONFLICTS: a standing priority settles it with no person; an answer is k
     const third = await give(app, b, down({ priority: 5 })), l = loop(app), [ask] = await matters(app);
     expect(await matters(app)).toHaveLength(1);
     await expect(answer(app, { ...ask, digest: "sha256:old" }, "first")).rejects.toThrow("changed");
-    await answer(app, ask, "after"); // the one that was there goes first
+    await answer(app, ask!, "after"); // the one that was there goes first
     expect(await matters(app)).toEqual([]);
     expect((await mandateOf(app, third)).against[first]).toMatchObject({ how: "behind" });
     await go(app, "mandate.manage", { mandateId: third, action: "revise", terms: { direction: "Empty it slowly" }, why: "Slowly" });
