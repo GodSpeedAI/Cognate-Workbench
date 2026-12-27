@@ -19,7 +19,7 @@ export function Standing({ at, onAt, observe, openTeam, workspaceId }: { readonl
   const [busy, setBusy] = useState(false), [said, setSaid] = useState(""), [trouble, setTrouble] = useState("");
   const [find, setFind] = useState(""), [only, setOnly] = useState<State | "all">("all");
   // Ended ones leave the list of the service. The one a person was just looking at stays until they leave it.
-  const seen = useRef(new Map<string, Duty>()), root = useRef<HTMLDivElement>(null), acted = useRef(false);
+  const seen = useRef(new Map<string, Duty>()), root = useRef<HTMLDivElement>(null), acted = useRef(false), held = useRef<string>(undefined);
   for (const d of duties ?? []) seen.current.set(d.mandateId, d);
   const teamName = useCallback((id: string) => teams.find((t) => t.institutionId === id)?.title ?? "another team", [teams]);
   const asked = useMemo(() => { const by = new Map<string, Matter[]>(); for (const m of matters ?? []) if (m.mandateId) by.set(m.mandateId, [...(by.get(m.mandateId) ?? []), m]); return by; }, [matters]);
@@ -32,7 +32,10 @@ export function Standing({ at, onAt, observe, openTeam, workspaceId }: { readonl
   const needs = (matters ?? []).filter((m) => (only === "all" || only === "waiting") && has(find, m.title, m.institution, m.asks, needWords(m), called(m)));
   const rank = (d: Duty): number => STATES.findIndex(([k]) => k === state(d));
   const shown = (duties ?? []).filter((d) => (only === "all" || state(d) === only) && has(find, d.terms.title, d.institution, d.terms.direction, stateWords(d, asked.has(d.mandateId)))).toSorted((a, b) => rank(a) - rank(b) || a.terms.title.localeCompare(b.terms.title));
-  const picked = at && !from ? at : undefined, first = needs[0]?.id ?? shown[0]?.mandateId, here = picked ?? first;
+  const picked = at && !from ? at : undefined, stays = held.current !== undefined && (needs.some((m) => m.id === held.current) || shown.some((d) => d.mandateId === held.current));
+  // What comes first is chosen once. A new matter must not take the place of the one whose button is about to be pressed.
+  const first = stays ? held.current : needs[0]?.id ?? shown[0]?.mandateId, here = picked ?? first;
+  useEffect(() => { held.current = picked ? undefined : first; }, [picked, first]);
   const matter = matters?.find((m) => m.id === here), gone = picked && !matter && duties && !duties.some((d) => d.mandateId === picked) ? seen.current.get(picked) : undefined;
   const changing = here?.startsWith("change:mandate-") ? here.slice(7) : undefined;
   const duty = duties?.find((d) => d.mandateId === (changing ?? here)) ?? (gone && { ...gone, status: "ended" as const, state: "ended" as const });
@@ -107,7 +110,7 @@ export function Standing({ at, onAt, observe, openTeam, workspaceId }: { readonl
     : matter ? <Need key={matter.id} m={matter} duty={duties?.find((d) => d.mandateId === matter.mandateId)} busy={busy} act={async (...a) => { const ok = await act(...a); if (ok) onAt(undefined); return ok; }} observe={observe} teamName={teamName}>
         {matter.mandateId && duties?.some((d) => d.mandateId === matter.mandateId) ? <p><button type="button" className="st-link" onClick={() => go(matter.mandateId!)}>See the responsibility</button></p> : matter.institutionId ? <p><button type="button" className="st-link" onClick={() => openTeam(matter.institutionId)}>See the team</button></p> : null}
       </Need>
-    : duty ? <DutyView key={duty.mandateId} d={duty} matters={asked.get(duty.mandateId) ?? []} team={team} teamProblem={teamProblem} resources={resources} changes={changes} busy={busy} act={act} observe={observe} teamName={teamName} onChange={() => go(`change:${duty.mandateId}`)} openTeam={openTeam} />
+    : duty ? <DutyView key={duty.mandateId} d={duty} matters={asked.get(duty.mandateId) ?? []} team={team} teamProblem={teamProblem} resources={resources} changes={changes} busy={busy} act={(...a) => { if (!picked) onAt(duty.mandateId); return act(...a); }} observe={observe} teamName={teamName} onChange={() => go(`change:${duty.mandateId}`)} openTeam={openTeam} />
     : picked ? <div className="as-empty"><h3 tabIndex={-1}>This is settled or has ended</h3><p>It is not among what is waiting or at work now. Its record is kept.</p><button type="button" onClick={() => go(undefined)}>See what there is</button></div>
     : <p className="st-quiet">Nothing here has these words. <button type="button" className="st-link" onClick={() => { setFind(""); setOnly("all"); }}>Show all</button></p>;
 
@@ -122,7 +125,7 @@ export function Standing({ at, onAt, observe, openTeam, workspaceId }: { readonl
       {!duties || !matters ? (now.problem
         ? <div className="as-empty" role="alert"><b>The records could not be read</b><p>{sentence(now.problem)} Nothing was changed, and work goes on as it was.</p><button type="button" onClick={() => void read()}>Try again</button></div>
         : <div className="as-split" role="status" aria-label="Reading the records"><div className="as-list st-wait" aria-hidden="true">{[0, 1, 2, 3].map((n) => <i key={n} />)}</div><div className="as-main st-wait" aria-hidden="true"><i /><i /><i /></div></div>)
-        : none && here !== "new" ? <div className="as-empty"><b>Nothing is looked after yet</b><p>A standing responsibility is something a team keeps an eye on for you, such as a check each morning or each time a folder changes. It opens a case when there is something to do, inside limits you set.</p>
+        : none && !gone && here !== "new" ? <div className="as-empty"><b>Nothing is looked after yet</b><p>A standing responsibility is something a team keeps an eye on for you, such as a check each morning or each time a folder changes. It opens a case when there is something to do, inside limits you set.</p>
           {teams.some((t) => t.status === "active") ? <button type="button" className="is-main" onClick={() => go("new")}>Propose one</button> : <><p>A team has to be at work first.</p><button type="button" className="is-main" onClick={() => openTeam(undefined)}>Set up a team</button></>}</div>
         : <div className="as-split st-split">
           <nav className="as-list" aria-label="Standing responsibilities" onKeyDown={move}>

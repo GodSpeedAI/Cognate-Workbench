@@ -523,6 +523,7 @@
 /* Standing responsibilities. The frame, the list and the rows are Assurance's (assurance.css); only what differs is here. */
 .as.st .st-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding-bottom: 14px; border-bottom: 1px solid var(--cg-border); }
 .as.st h2:focus, .as.st h3:focus, .as.st h4:focus { outline: none; }
+.as.st .as-count, .st-waiting { color: var(--cg-text); }
 .as.st .st-head p { font-variant-numeric: tabular-nums; }
 .as.st .st-head p[data-said] { color: var(--cg-text); font-weight: 550; }
 .as.st > .as-problem { margin: 10px 20px 0 !important; }
