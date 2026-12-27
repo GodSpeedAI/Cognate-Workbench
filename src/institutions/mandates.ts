@@ -157,7 +157,7 @@ export class StandingWork {
     if (c.status === "stopped" && c.origin?.kind === "mandate") await this.ended(tenant, c, false);
     const { record: there, version } = await this.institutions.institution(tenant, c.institutionId);
     await this.institutions.enrol(tenant, there, version, caseId);
-    if ((c.origin || Object.values(c.runs).some((r) => r.elsewhere === true)) && c.status === "running" && there.status === "active") return this.institutions.advance(there, c, got.version, ctx, canonicalJson(c));
+    if (c.status === "running" && there.status === "active") return this.institutions.advance(there, c, got.version, ctx, canonicalJson(c));
     return this.moved(there, c, ctx);
   }
   /** Why work asked for by others is no longer to be done, when that is so. */
@@ -636,7 +636,7 @@ export class StandingWork {
     const next = ended ? undefined : deadlines(record, c).filter((d) => !c.steps[d.step]!.late).map((d) => d.at).sort()[0], overdue = !ended && Object.values(c.steps).some((s) => s.late && !s.told && s.status === "working");
     const queued = await this.index(ctx.tenant, (work) => {
       const old = work.open[c.caseId];
-      // Nobody at this screen can move work another team holds, so it is followed even when a person opened the case.
+      // Whoever opened it, a case goes on by itself. `auto` says that nobody here opened it, or that another team has part of it.
       // Kept on the list until it was taken in, so that it is read again (`recheck`).
       if (over && !lost) delete work.open[c.caseId]; else work.open[c.caseId] = { ...timeless(old ?? entryOf(c)), status: c.status, moving, auto: c.origin !== undefined || Object.values(c.runs).some((r) => r.elsewhere === true), ...(next ? { late: next } : {}), ...(overdue ? { overdue: true as const } : {}) };
       if (!ended || !told || !old || old.status === c.status) return false;
@@ -748,7 +748,7 @@ export class StandingWork {
   // ── the loop's turn ──
   /** Does what is due. With nothing due it reads one record and writes none. */
   async evaluate(tenant: string): Promise<void> {
-    const { signals, ...seen } = await this.work(tenant), look = (w: Pick<Work, "open" | "due" | "ends">, now: string) => ({ cases: Object.entries(w.open).filter(([, c]) => (c.auto && c.moving) || (c.late !== undefined && c.late <= now)), shards: Object.entries(w.due).flatMap(([s, at]) => (at <= now ? [s] : [])), over: Object.entries(w.ends ?? {}).flatMap(([id, at]) => (at <= now ? [id] : [])) });
+    const { signals, ...seen } = await this.work(tenant), look = (w: Pick<Work, "open" | "due" | "ends">, now: string) => ({ cases: Object.entries(w.open).filter(([, c]) => c.moving || (c.late !== undefined && c.late <= now)), shards: Object.entries(w.due).flatMap(([s, at]) => (at <= now ? [s] : [])), over: Object.entries(w.ends ?? {}).flatMap(([id, at]) => (at <= now ? [id] : [])) });
     const first = look(seen, this.iso());
     if (this.#agreed.has(tenant) && !first.cases.length && !first.shards.length && !first.over.length && !Object.keys(signals).length && !Object.values(seen.matters ?? {}).some((k) => k !== "change")) return;
     await this.institutions.exclusive(async () => {
@@ -780,8 +780,8 @@ export class StandingWork {
       const heard = await this.sense(tenant, there.record, "commitment.missed", { case: caseId, step: d.step, at: d.at }, { ...few(c.facts), case: caseId, step: d.step, due: d.at }, chainOf(c));
       c.steps[d.step] = { ...c.steps[d.step]!, late: d.at, ...(heard ? { told: true as const } : {}) };
     }
-    if (open.auto && open.moving) return this.institutions.advance(there.record, c, got.version, ctx, kept);
-    // A case a person opened goes on when that person moves it. Only that it is late is written down.
+    if (open.moving) return this.institutions.advance(there.record, c, got.version, ctx, kept);
+    // Nothing in it is under way: it waits for a person. Only that it is late is written down.
     if (canonicalJson(c) !== kept) await this.institutions.write(tenant, caseThread(caseId), c, got.version);
     await this.moved(there.record, c, ctx);
   }
