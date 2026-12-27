@@ -330,6 +330,15 @@ export const ShieldIcon = (props: IconProps) =>
     props,
   );
 
+export const EyeIcon = (props: IconProps) =>
+  base(
+    <>
+      <path d="M1.5 8S3.9 3.75 8 3.75 14.5 8 14.5 8 12.1 12.25 8 12.25 1.5 8 1.5 8z" />
+      <circle cx="8" cy="8" r="1.9" />
+    </>,
+    props,
+  );
+
 export const KeyboardIcon = (props: IconProps) =>
   base(
     <>

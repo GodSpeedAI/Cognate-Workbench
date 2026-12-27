@@ -35,9 +35,9 @@ const factsFrom = (typed: string) => Object.fromEntries(typed.split("\n").flatMa
   return [[line.slice(0, at).trim(), value === "true" || value === "false" ? value === "true" : value]];
 }));
 
-export function InstitutionsView({ state, workspaceId, onObserve, onOpenExpert }: { readonly state: ExpertState | undefined; readonly workspaceId: string | undefined; readonly onObserve: (trajectoryId: string) => void; readonly onOpenExpert: (expertId: string) => void }) {
+export function InstitutionsView({ state, workspaceId, onObserve, onOpenExpert, first, onStanding }: { /** The one to open on. */ readonly first?: string; readonly onStanding?: (at: string) => void; readonly state: ExpertState | undefined; readonly workspaceId: string | undefined; readonly onObserve: (trajectoryId: string) => void; readonly onOpenExpert: (expertId: string) => void }) {
   const client = useCognate();
-  const [list, setList] = useState<readonly Listed[]>(), [chosen, setChosen] = useState<string>(), [view, setView] = useState<View>();
+  const [list, setList] = useState<readonly Listed[]>(), [chosen, setChosen] = useState<string | undefined>(first), [view, setView] = useState<View>();
   const [busy, setBusy] = useState(false), [problem, setProblem] = useState(""), [said, setSaid] = useState(""), [tick, setTick] = useState(0);
   const [adding, setAdding] = useState(false), [title, setTitle] = useState(""), [manifest, setManifest] = useState("");
   const invoke = useCallback(async <T,>(capability: string, input: object): Promise<T> => (await client.invoke(capability, input as never)) as unknown as T, [client]);
@@ -87,7 +87,7 @@ export function InstitutionsView({ state, workspaceId, onObserve, onOpenExpert }
           </section>
         ) : !chosen ? <p className="experts-empty">Choose an institution to see who holds each role and how its work goes.</p>
           : !shown ? <p className="experts-empty">Loading this institution…</p>
-          : <One view={shown} state={state} workspaceId={workspaceId} busy={busy} act={act} onObserve={onObserve} onOpenExpert={onOpenExpert} />}
+          : <One {...(onStanding ? { onStanding } : {})} view={shown} state={state} workspaceId={workspaceId} busy={busy} act={act} onObserve={onObserve} onOpenExpert={onOpenExpert} />}
       </div>
     </div>
   );
@@ -95,7 +95,7 @@ export function InstitutionsView({ state, workspaceId, onObserve, onOpenExpert }
 
 type Act = (capability: string, input: object, done: string) => Promise<unknown>;
 
-function One({ view, state, workspaceId, busy, act, onObserve, onOpenExpert }: { readonly onOpenExpert: (expertId: string) => void; readonly view: View; readonly state: ExpertState | undefined; readonly workspaceId: string | undefined; readonly busy: boolean; readonly act: Act; readonly onObserve: (trajectoryId: string) => void }) {
+function One({ view, state, workspaceId, busy, act, onObserve, onOpenExpert, onStanding }: { readonly onStanding?: (at: string) => void; readonly onOpenExpert: (expertId: string) => void; readonly view: View; readonly state: ExpertState | undefined; readonly workspaceId: string | undefined; readonly busy: boolean; readonly act: Act; readonly onObserve: (trajectoryId: string) => void }) {
   const { institution, plan, cases } = view, institutionId = institution.institutionId;
   const [editing, setEditing] = useState<Binding>();
   const [text, setText] = useState(""), [facts, setFacts] = useState(""), [doneWhen, setDoneWhen] = useState("");
@@ -117,6 +117,7 @@ function One({ view, state, workspaceId, busy, act, onObserve, onOpenExpert }: {
           <div><p className="experts-eyebrow">{STATUS[institution.status]} · version {institution.revision}</p><h2>{institution.title}</h2></div>
           <div className="experts-actions">
             {institution.status === "proposed" && <button type="button" className="global-panel-btn primary" disabled={busy || plan.blockers.length > 0} onClick={() => void act("institution.activate", { institutionId, expectedDigest: institution.digest }, "Activated.")}>Activate</button>}
+            {institution.status === "active" && onStanding && <button type="button" className="global-panel-btn" onClick={() => onStanding(`team:${institutionId}`)}>Standing responsibilities</button>}
             {institution.status !== "retired" && <button type="button" className="global-panel-btn" disabled={busy} onClick={() => void act("institution.retire", { institutionId }, "Retired.")}>Retire</button>}
           </div>
         </div>

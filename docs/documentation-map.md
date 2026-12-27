@@ -92,6 +92,7 @@ Each page separates verified design rationale from inference.
 |---|---|
 | [run locally](how-to/run-locally.md) | get a server |
 | [connect two machines](how-to/connect-two-machines.md) | let a team here ask a team on another machine |
+| [have a team look after something](how-to/look-after-something.md) | give a team a standing responsibility, answer what waits, pause, change or end it |
 | [use an existing PostgreSQL](how-to/use-external-postgres.md) | point it at your own database |
 | [add a capability](how-to/add-a-capability.md) | add a governed action |
 | [add an event and a projection](how-to/add-an-event-and-projection.md) | record a fact and expose it |

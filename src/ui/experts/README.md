@@ -34,6 +34,10 @@ holds no domain logic. Presentation styling is `experts.css` (excluded from this
 - `./RuntimeExecutionStatus.tsx:RuntimeExecutionStatus` — read-only host execution-capacity
   display fed by the `inspect` callback prop. Key type:
   `./RuntimeExecutionStatus.tsx:RuntimeExecutionInspection`.
+- `./standing/Standing.tsx:Standing`: the page for standing responsibilities, over `mandate.*`, `change.list` and
+  `institution.attention/answer/read`, the capabilities Horizon calls. `at` names what is open (hash `#standing/<id>`).
+  `./standing/records.ts` holds the one shared reading (`useStanding`, and `useWaiting` for the count in the sidebar);
+  `./standing/words.ts` holds the words, which are the same as in Horizon.
 - `./SpendingStatus.tsx:SpendingStatus` — durable billing/spending inspection over the
   `experts-billing` and `settings` projections (`data-testid="spending-status"`).
 
