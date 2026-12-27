@@ -28,8 +28,8 @@ test("J-CHANGES: an Expert's return proposes a duty; it grants nothing, an answe
   const w = crew(() => ({}));
   await withExpertApp(w.responder, async (app) => {
     await w.attach(app);
-    const programs = await start(app, "Records", shop("records"), machineHeld), found = await cases(app, programs, spots);
-    const id = await start(app, "Store", shop("store"), [holds("Clerk", "expert", "Ann"), ...machineHeld.slice(1)]), l = loop(app);
+    const id = await start(app, "Store", shop("store"), [holds("Clerk", "expert", "Ann"), ...machineHeld.slice(1)]), l = loop(app), found = await cases(app, id, spots);
+    await w.idle(app); for (const caseId of found) await go(app, "institution.advance", { institutionId: id, caseId });
     w.says = () => ({ proposal: newDuty(found) });
     const { caseId } = await go(app, "institution.open_case", { institutionId: id, facts: { shelf: "A", stock: 1 }, text: "Look" });
     await w.idle(app); await go(app, "institution.advance", { institutionId: id, caseId });
@@ -39,7 +39,7 @@ test("J-CHANGES: an Expert's return proposes a duty; it grants nothing, an answe
     expect(ask.evidence).toHaveLength(3);
     expect((await go(app, "mandate.list", {})).mandates).toEqual([]);
     await hear(app, "d1", { shelf: "A" }, { type: "dirty" }); await l.turn();
-    expect((await read(app, id)).cases).toHaveLength(1);
+    expect((await read(app, id)).cases).toHaveLength(4);
 
     const [change] = (await go(app, "change.list", {})).changes;
     expect(change.status).toBe("waiting");
@@ -51,7 +51,7 @@ test("J-CHANGES: an Expert's return proposes a duty; it grants nothing, an answe
     expect(duty.terms).toMatchObject({ title: "Cleaning", owner: "Manager" });
     w.says = () => ({});
     await hear(app, "d2", { shelf: "B" }, { type: "dirty" }); await l.turn();
-    expect((await read(app, id)).cases).toHaveLength(2);
+    expect((await read(app, id)).cases).toHaveLength(5);
     expect(await waiting(app)).toEqual([]);
 
     // The other answer. It is kept for 30 days, however it is worded, and then it may be asked again.
@@ -128,7 +128,8 @@ test("J-CHANGES: a duty is changed, handed over and ended on an Expert's word on
     const id = await start(app, "Store", shop("store"), machineHeld), yard = await start(app, "Yard", shop("yard"), machineHeld), l = loop(app), found = await cases(app, id, spots);
     const duty = await give(app, id, { direction: "Old words" }), base = { reason: "It is better", shows: "dirt = yes", evidence: found };
     const propose = async (raw: Any, choice: "approve" | "decline") => { const c = await says(l, id, found[0]!, { ...base, ...raw }); expect([c.status, c.because]).toEqual(["waiting", expect.any(String)]); const [i] = await waiting(app); await answer(app, i, choice); return (await go(app, "change.list", {})).changes.find((x: Any) => x.id === c.id); };
-    await propose({ kind: "duty.revise", target: duty, terms: { direction: "Other words" } }, "decline");
+    await propose({ kind: "duty.revise", target: duty, terms: { priority: 4 } }, "decline");
+    expect((await mandateOf(app, duty)).terms.priority).toBe(0);
     expect((await mandateOf(app, duty)).terms.direction).toBe("Old words");
     await propose({ kind: "duty.revise", target: duty, terms: { direction: "New words" } }, "approve");
     const m = await mandateOf(app, duty);
@@ -165,8 +166,8 @@ test("J-CHANGES: a team that was allowed to narrows and ends its own duty by its
     const revise = (terms: Any, from = mine, target = duty) => says(l, id, from, { ...base, kind: "duty.revise", target, terms });
     for (const [terms, what] of [
       [{ limits: { tokens: 2_000 } }, "limits.tokens"], [{ limits: { open: 3 } }, "limits.open"], [{ limits: { perDay: 10 } }, "limits.perDay"], [{ limits: { payment: 5 } }, "limits.payment"], [{ doneWhen: ["Looked at"] }, "doneWhen"],
-      [{ priority: 4 }, "priority"], [{ claims: [{ resource: "crane", amount: 3 }] }, "claims"], [{ allows: [...allows, "team.form"] }, "allows"], [{ watches: [...on("shelf.empty"), ...on("shelf.low"), ...on("price")] }, "watches"], [{ failuresBeforePause: 9 }, "failuresBeforePause"],
-      [{ expiresAt: new Date(Date.now() + 60 * DAY).toISOString() }, "expiresAt"], [{ direction: "Do as you like" }, "direction"], [{ effects: [{ subject: "stock", change: "raise" }] }, "effects"], [{ intervene: "stock = 0" }, "intervene"],
+      [{ priority: 4 }, "priority"], [{ claims: [{ resource: "crane", amount: 3 }] }, "claims"], [{ claims: [{ resource: "crane", amount: 1 }] }, "claims"], [{ watches: [...on("shelf.empty"), ...on("shelf.empty")] }, "watches"], [{ allows: [...allows, "team.form"] }, "allows"], [{ watches: [...on("shelf.empty"), ...on("shelf.low"), ...on("price")] }, "watches"], [{ failuresBeforePause: 9 }, "failuresBeforePause"],
+      [{ expiresAt: new Date(Date.now() + 60 * DAY).toISOString() }, "expiresAt"], [{ direction: "Do as you like" }, "direction"], [{ effects: [{ subject: "stock", change: "raise" }] }, "effects"], [{ intervene: "stock = 0" }, "intervene"], [{ endWhen: "stock = 0" }, "endWhen"], [{ startNow: true }, "startNow"], [{ windows: [{ subject: "crane", from: "08:00", to: "09:00", use: "needs" }] }, "windows"], [{ title: "Another" }, "title"],
     ] as const) {
       const c = await revise(terms);
       expect([what, c.status]).toEqual([what, "waiting"]);
@@ -194,9 +195,9 @@ test("J-CHANGES: a team that was allowed to narrows and ends its own duty by its
 test("J-CHANGES: a team for a while is made without a person inside what was allowed, does real work, is dissolved and starts nothing more", async () => {
   await withExpertApp(quiet, async (app) => {
     const three = shop("store", { interactions: [step("look", "Clerk"), step("count", "Counter", { after: ["look"] }), step("settle", "Gate", { kind: "settlement", after: ["count"] })], roles: [{ name: "Clerk" }, { name: "Counter" }, { name: "Gate" }, { name: "Manager" }] });
-    const id = await start(app, "Store", three, [...machineHeld, holds("Counter", "program", "facts.present", "stock")]), l = loop(app), found = await cases(app, id, spots);
+    const id = await start(app, "Store", three, [...machineHeld, holds("Counter", "institution", await start(app, "Counters", shop("counters"), machineHeld))]), l = loop(app), found = await cases(app, id, spots);
     const duty = await give(app, id, { limits: { open: 3, perDay: 3, tokens: 1_000 }, allows: ["team.form", "team.dissolve"] });
-    await hear(app, "one"); await l.turn();
+    await hear(app, "one"); for (let n = 0; n < 4; n++) await l.turn();
     const mine = (await read(app, id)).cases.find((c: Any) => c.origin?.id === duty).caseId, base = { reason: "One big spill", shows: "dirt = yes", evidence: found };
     const form = (steps: string[], from = mine) => says(l, id, from, { ...base, kind: "team.form", terms: { title: "Spill team", steps } });
     expect((await form(["look"])).because).toContain("Nobody in it would check");
@@ -277,5 +278,139 @@ test("J-CHANGES: an Expert looks at the organization only where its team was all
     await go(app, "mandate.manage", { mandateId: seer, action: "revise", terms: { allows: [] }, why: "No longer" });
     expect(await look("a", "3")).not.toContain("Blind duty");
     expect(w.offered.flat()).not.toContain("organization_overview");
+  });
+}, T);
+
+/** Work, a check, an approval and a release: the last two are for people. */
+const gated = (name: string, more: Partial<Manifest> = {}): Manifest => shop(name, { roles: [{ name: "Helper" }, { name: "Clerk" }, { name: "Gate" }, { name: "Manager" }], interactions: [step("look", "Clerk"), step("check", "Gate", { kind: "review", reviews: "look" }), step("approve", "Manager", { kind: "decision", after: ["check"] }), step("publish", "Manager", { kind: "settlement", after: ["approve"], requires_person: true })], policies: [{ name: "Keep the shelves full" }, { name: "Keep it clean" }, { name: "Keep it cheap" }, { name: "Apart", separates: ["Clerk", "Manager"] }], ...more });
+const base = (found: readonly string[], more: Any = {}) => ({ reason: "It is better", shows: "dirt = yes", evidence: found, ...more });
+
+test("J-CHANGES: a team for a while keeps whoever judges its work, or a person is asked; it makes no team, takes no duty and does not act for the one it came from", async () => {
+  await withExpertApp(quiet, async (app) => {
+    const id = await start(app, "Press", gated("press"), [...machineHeld, holds("Helper", "person", "Hal")]), l = loop(app), found = await cases(app, id, spots), wide = { limits: { open: 5, perDay: 20, tokens: 100_000 } };
+    const duty = await give(app, id, { ...wide, allows: ["team.form", "team.dissolve", "duty.revise", "duty.retire", "case.open"] });
+    await hear(app, "one"); await l.turn();
+    const mine = (await read(app, id)).cases.find((c: Any) => c.origin?.id === duty).caseId, form = (title: string, steps: string[]) => says(l, id, mine, base(found, { kind: "team.form", terms: { title, steps } }));
+    for (const [title, steps, lost] of [["No approval", ["look", "check", "publish"], "approve"], ["Nobody", ["look", "check"], "approve, publish"], ["No release", ["look", "check", "approve"], "publish"]] as const) {
+      const c = await form(title, [...steps]);
+      expect([title, c.status]).toEqual([title, "waiting"]);
+      expect(c.because).toContain(`do without ${lost}`);
+    }
+    // The same where a program is the gate before what is kept.
+    const mill = await start(app, "Mill", shop("mill", { roles: [{ name: "Guard" }, { name: "Clerk" }, { name: "Gate" }, { name: "Manager" }], interactions: [step("admit", "Guard"), step("look", "Clerk", { after: ["admit"] }), step("settle", "Gate", { kind: "settlement", after: ["look"] })] }), [...machineHeld, holds("Guard", "program", "facts.present", "shelf")]), milled = await cases(app, mill, spots);
+    const md = await give(app, mill, { ...wide, title: "Mill duty", serves: { kind: "policy", name: "Keep it cheap" }, watches: on("mill"), allows: ["team.form"] }); await hear(app, "m", { shelf: "A" }, { type: "mill" }); await l.turn();
+    const cut = await says(l, mill, (await read(app, mill)).cases.find((c: Any) => c.origin?.id === md).caseId, base(milled, { kind: "team.form", terms: { title: "Unguarded", steps: ["look", "settle"] } }));
+    expect([cut.status, cut.terms.leavesOut]).toEqual(["waiting", ["admit"]]);
+
+    // With all of them it is made at once, and every rule of its team came with it.
+    const made = await form("Whole", ["look", "check", "approve", "publish"]);
+    expect(made.status).toBe("applied");
+    const team = made.effect.institutionId, view = await read(app, team), [work] = view.cases;
+    expect(view.manifest.policies.map((p: Any) => p.name)).toContain("Apart");
+    expect(work.origin.id).toBe(duty);
+    // It works for that duty, and may not do to it what the team that has it may.
+    for (const raw of [{ kind: "duty.revise", target: duty, terms: { priority: 0, limits: { perDay: 1 } } }, { kind: "duty.retire", target: duty }]) expect((await says(l, team, work.caseId, base(found, raw))).status).toBe("waiting");
+    expect((await mandateOf(app, duty)).revision).toBe(1);
+    expect((await says(l, team, work.caseId, base(found, { kind: "team.form", terms: { title: "Again", steps: ["look", "check", "approve", "publish"] } }))).because).toContain("made for a while");
+    expect((await says(l, team, work.caseId, newDuty(found))).because).toContain("made for a while");
+    expect((await says(l, id, mine, base(found, { kind: "duty.reassign", target: duty, to: team }))).because).toContain("made for a while");
+  });
+}, T);
+
+test("J-CHANGES: a yes only goes forward: what cannot be done is tried again from what was agreed, once, and never undoes what a person did after it", async () => {
+  await withExpertApp(quiet, async (app) => {
+    const id = await start(app, "Store", shop("store"), machineHeld), yard = await start(app, "Yard", shop("yard"), machineHeld), l = loop(app), found = await cases(app, id, spots), duty = await give(app, id, { limits: { open: 5, perDay: 20, tokens: 100_000 }, allows: ["case.open"] });
+    const act = async (capability: string, input: Any): Promise<Any> => await l.institutions.command(capability, input, { tenant: "local", actor: { id: "operator", kind: "user" } } as never) as Any;
+    const agree = async (raw: Any) => { const c = await says(l, id, found[0]!, base(found, raw)); expect([c.status, c.because]).toEqual(["waiting", c.because]); return [c.id, await act("change.answer", { changeId: c.id, choice: "approve", expectedDigest: c.digest })] as const; };
+    const stands = async (changeId: string) => (await go(app, "change.list", {})).changes.find((c: Any) => c.id === changeId);
+    /** The next write of this kind does not happen, as when the machine stops there. */
+    const stopAt = (method: "save" | "remember", when: (c: Any) => boolean) => { const changes = l.institutions.standing.changes as Any, real = changes[method].bind(changes); changes[method] = async (t: string, c: Any, ...rest: unknown[]) => { if (when(c)) throw new Error("stopped"); return real(t, c, ...rest); }; };
+
+    // The other team cannot take it now. The one that has it keeps it, and nobody is asked again.
+    const folder = l.institutions.standing as Any, real = folder.folder.bind(folder); folder.folder = async () => { throw new Error("That folder is not open in Workbench"); };
+    const [move, said] = await agree({ kind: "duty.reassign", target: duty, to: yard });
+    expect(said).toMatchObject({ status: "approved", because: expect.stringContaining("folder is not open") });
+    expect((await mandateOf(app, duty)).status).toBe("active");
+    expect((await waiting(app)).map((i) => [i.asks, i.choices.map((c: Any) => c.id)])).toEqual([["Go on trying?", ["leave"]]]);
+    folder.folder = real; l.clock.now += 61_000; await l.turn();
+    expect((await stands(move)).status).toBe("applied");
+    const next = (await stands(move)).effect.mandateId;
+    expect([await mandateOf(app, duty), (await mandateOf(app, next)).institutionId]).toEqual([undefined, yard]);
+    expect(await waiting(app)).toEqual([]);
+
+    // Stopped after it was done and before that was written down; a person then set it to something else. Theirs stays.
+    stopAt("save", (c) => c.status === "applied");
+    const c = await says(l, id, found[0]!, base(found, { kind: "resource.change", target: "crane", terms: { amount: 2 } }));
+    await expect(act("change.answer", { changeId: c.id, choice: "approve", expectedDigest: c.digest })).rejects.toThrow("stopped");
+    expect((await stands(c.id)).status).toBe("approved");
+    await go(app, "resource.set", { resource: "crane", amount: 7, why: "Seven came" });
+    l.again(); await l.turn();
+    expect([(await stands(c.id)).status, (await go(app, "mandate.list", {})).resources[0].amount]).toEqual(["applied", 7]);
+
+    // Stopped after it was written down: the list is put right, and the same may be proposed again.
+    stopAt("remember", (x) => x.status !== "waiting");
+    const r = await says(l, id, found[0]!, base(found, { kind: "resource.change", target: "lift", terms: { amount: 2 } }));
+    await expect(act("change.answer", { changeId: r.id, choice: "approve", expectedDigest: r.digest })).rejects.toThrow("stopped");
+    l.again(); await l.turn();
+    expect((await l.institutions.standing.work("local")).matters ?? {}).toEqual({});
+    expect((await says(l, id, found[0]!, base(found, { kind: "resource.change", target: "lift", terms: { amount: 3 } }))).status).toBe("waiting");
+  });
+}, T);
+
+test("J-CHANGES: a case that a permission allowed is opened under that duty or not at all, also when the duty ended before it could be", async () => {
+  await withExpertApp(quiet, async (app) => {
+    const id = await start(app, "Store", shop("store"), machineHeld), l = loop(app), same = await cases(app, id, [1, 2, 3].map(() => ({ shelf: "Z", dirt: "yes" }))), duty = await give(app, id, { limits: { open: 5, perDay: 20, tokens: 100_000 }, allows: ["case.open"] });
+    await hear(app, "one"); await l.turn();
+    const mine = (await read(app, id)).cases.find((c: Any) => c.origin?.id === duty).caseId, standing = l.institutions.standing as Any;
+    expect((await says(l, id, mine, newDuty(same, {}, { doneWhen: [] }))).status).toBe("refused");
+    const before = (await read(app, id)).cases.length;
+    standing.openUnder = async () => { throw new Error("stopped"); };
+    await expect(says(l, id, mine, newDuty(same))).rejects.toThrow("stopped");
+    await go(app, "mandate.manage", { mandateId: duty, action: "end" });
+    l.again(); await l.turn(); await l.turn();
+    const all = (await read(app, id)).cases, opened = all.at(-1);
+    expect(all).toHaveLength(before + 1);
+    expect([opened.origin.id, opened.held.why, opened.doneWhen, opened.steps.map((s: Any) => s.status)]).toEqual([duty, "ended", ["The shelf was looked at"], ["pending", "pending"]]);
+  });
+}, T);
+
+test("J-CHANGES: a no covers the same thing in other words or another order; cases of others and claims true of any case show nothing; whoever has it already is named for every kind", async () => {
+  await withExpertApp(quiet, async (app) => {
+    const id = await start(app, "Store", shop("store"), machineHeld), yard = await start(app, "Yard", shop("yard"), machineHeld), beta = await start(app, "Beta", shop("beta", { interactions: [step("look", "Clerk", { resource: "Dust" }), step("settle", "Gate", { kind: "settlement", after: ["look"] })] }), machineHeld), l = loop(app), found = await cases(app, id, spots), theirs = await cases(app, yard, spots);
+    const duty = await give(app, id, { watches: [...on("a"), ...on("b"), ...on("c")] }), ask = (raw: Any) => says(l, id, found[0]!, base(found, raw)), steps = shop("three", { interactions: [step("look", "Clerk"), step("one", "Clerk", { after: ["look"] }), step("two", "Clerk", { after: ["one"] }), step("settle", "Gate", { kind: "settlement", after: ["two"] })] });
+    const three = await start(app, "Three", steps, machineHeld), many = await cases(app, three, spots);
+    const no = async (first: Any, again: Any, from = id, all = found) => {
+      const c = await says(l, from, all[0]!, base(all, first)); expect([c.because, c.status]).toEqual([c.because, "waiting"]);
+      await answer(app, (await waiting(app)).find((i) => i.id === `change:${c.id}`)!, "decline");
+      expect((await says(l, from, all[0]!, base(all, again))).because).toContain("said no");
+    };
+    await no({ kind: "duty.revise", target: duty, terms: { direction: "Do it so" } }, { kind: "duty.revise", target: duty, terms: { direction: "Do it so, please" } });
+    await no({ kind: "duty.revise", target: duty, terms: { watches: [...on("a"), ...on("b")] } }, { kind: "duty.revise", target: duty, terms: { watches: [...on("b"), ...on("a")] } });
+    await no({ kind: "routine.change", target: three, terms: { without: ["one", "two"] } }, { kind: "routine.change", target: three, terms: { without: ["two", "one"] } }, three, many);
+    const role = (reason: string) => ({ kind: "capability.need", terms: { role: "Clerk", binding: { substrate: "institution", participant: beta, reason, instructions: reason } } });
+    await no(role("It is good"), role("It is very good"));
+    await no(newDuty(found, {}, { watches: [...on("x"), ...on("y")] }), newDuty(found, {}, { watches: [...on("y"), ...on("x")] }));
+
+    expect((await ask({ kind: "duty.retire", target: duty, evidence: theirs })).because).toContain("cites 0 cases");
+    for (const shows of ["case_tokens >= 0", "case_status = done", "case_late = false"]) expect((await ask({ kind: "duty.retire", target: duty, shows })).because).toContain("any case that went well");
+
+    await give(app, yard, { title: "Yard cleaning", serves: { kind: "policy", name: "Keep it clean" }, watches: on("dirty") });
+    expect((await ask({ kind: "duty.revise", target: duty, terms: { serves: { kind: "policy", name: "Keep it clean" }, watches: on("dirty") } })).answers.coveredBy.value).toBe("Yard");
+    const mine = await give(app, id, { title: "Also cleaning", serves: { kind: "policy", name: "Keep it cheap" }, watches: on("dirty") }, true);
+    expect((await ask({ kind: "duty.reassign", target: mine, to: beta })).answers.coveredBy.value).toBe("Yard");
+  });
+}, T);
+
+test("J-CHANGES: who decides comes from the records, never from the proposal; a team that is dissolved keeps no duty and sees nothing more", async () => {
+  await withExpertApp(quiet, async (app) => {
+    const held = [...machineHeld, holds("Helper", "person", "Hal")], id = await start(app, "Press", gated("press"), held), other = await start(app, "Other", gated("other"), held), l = loop(app), found = await cases(app, id, spots), about = await cases(app, other, spots);
+    const mine = await says(l, id, found[0]!, newDuty(found, {}, { owner: "Helper" }));
+    expect([mine.status, mine.decidedBy]).toEqual(["waiting", { institution: "Press", role: "Manager", holder: "Mara" }]);
+    const duty = await give(app, other, { allows: ["organization.overview"] });
+    expect(await l.institutions.standing.lets("local", other, "organization.overview")).toBe(true);
+    const gone = await says(l, id, found[0]!, base(about, { kind: "team.dissolve", target: other, terms: { owner: "Helper" } }));
+    expect([gone.status, gone.decidedBy, gone.terms]).toEqual(["waiting", { institution: "Other", role: "Manager", holder: "Mara" }, undefined]);
+    await answer(app, (await waiting(app)).find((i) => i.id === `change:${gone.id}`)!, "approve");
+    expect([(await read(app, other)).institution.status, await mandateOf(app, duty), await l.institutions.standing.lets("local", other, "organization.overview")]).toEqual(["retired", undefined, false]);
   });
 }, T);

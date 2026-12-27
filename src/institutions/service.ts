@@ -112,7 +112,7 @@ export class InstitutionsService {
   }
   private async teamOf(tenant: string, teamId: string): Promise<Institution | undefined> {
     const ids = (await this.read<{ ids: string[] }>(tenant, registryThread)).record?.ids ?? [], tag = /^inst-([0-9a-f]{8})-team-/.exec(teamId)?.[1];
-    for (const id of tag ? ids.filter((x) => x.startsWith(`inst-${tag}`)) : []) { const i = (await this.read<Institution>(tenant, institutionThread(id))).record; if (i?.teamIds.includes(teamId)) return i; }
+    for (const id of tag ? ids.filter((x) => x.startsWith(`inst-${tag}`)) : []) { const i = (await this.read<Institution>(tenant, institutionThread(id))).record; if (i?.status === "active" && i.teamIds.includes(teamId)) return i; }
     return undefined;
   }
   /** Gives the Experts of a team the tool to look at the organization, or takes it from their Team again. Work under way keeps what it was given out with, and is asked again at every look. */
@@ -301,12 +301,13 @@ export class InstitutionsService {
     return plan;
   }
   /** Makes a team out of steps and people another one has. Asked twice, it makes one. */
-  async form(tenant: string, t: Pick<Institution, "institutionId" | "title" | "manifest" | "temporary"> & { readonly bindings: Binding[] }, ctx: HandlerContext): Promise<void> {
+  async form(tenant: string, t: Pick<Institution, "institutionId" | "title" | "manifest"> & { readonly bindings: Binding[]; readonly temporary: NonNullable<Institution["temporary"]> }, ctx: HandlerContext): Promise<void> {
     const there = await this.read<Institution>(tenant, institutionThread(t.institutionId));
     if (there.record && there.record.status !== "proposed") return;
-    const plan = compilePlan(t.manifest, t.bindings), manifestDigest = sha256(t.manifest);
-    if (plan.blockers.length) throw new Error(plan.blockers.join("; "));
-    const record: Institution = there.record ?? { schema: 1, institutionId: t.institutionId, title: t.title, worldRef: t.manifest.world_ref, manifestDigest, manifest: t.manifest, status: "proposed", revision: 1, revisions: [{ revision: 1, bindings: t.bindings, items: plan.stages, at: this.now(), by: ctx.actor.id }], expertIds: [], teamIds: [], caseIds: [], ...(t.temporary ? { temporary: t.temporary } : {}) };
+    const { blockers, stages } = compilePlan(t.manifest, t.bindings);
+    if (!there.record && blockers.length) throw new Error(blockers.join("; "));
+    // Once it is on record it is finished as it was written down, whatever its team looks like by then.
+    const record: Institution = there.record ?? { schema: 1, institutionId: t.institutionId, title: t.title, worldRef: t.manifest.world_ref, manifestDigest: sha256(t.manifest), manifest: t.manifest, status: "proposed", revision: 1, revisions: [{ revision: 1, bindings: t.bindings, items: stages, at: this.now(), by: ctx.actor.id }], expertIds: [], teamIds: [], caseIds: [], temporary: t.temporary };
     const version = there.record ? there.version : await this.write(tenant, institutionThread(t.institutionId), record, 0);
     await this.standing.change<{ ids: string[] }, void>(tenant, registryThread, () => ({ ids: [] }), (r) => {
       if (r.ids.includes(t.institutionId)) return;
@@ -314,7 +315,8 @@ export class InstitutionsService {
       r.ids.push(t.institutionId);
     });
     // Its end is written down before it starts, so that it cannot outlive a stop.
-    if (t.temporary) { await this.standing.index(tenant, (w) => { (w.ends ??= {})[t.institutionId] = t.temporary!.until; }); await this.standing.enlist(tenant, `parts\n${t.temporary.of}`, t.institutionId, true); }
+    await this.standing.index(tenant, (w) => { (w.ends ??= {})[t.institutionId] = record.temporary!.until; });
+    await this.standing.enlist(tenant, `parts\n${record.temporary!.of}`, t.institutionId, true);
     await this.materialize(record, revisionOf(record, 1), ctx);
     record.status = "active";
     await this.standing.tied(tenant, record, true);
@@ -325,6 +327,7 @@ export class InstitutionsService {
     const { record } = await this.institution(tenant, id);
     if (record.status === "active") {
       for (const open of await this.standing.openCases(tenant)) if ((await this.read<InstitutionCase>(tenant, caseThread(open))).record?.institutionId === id) await this.standing.close(tenant, open, why, ctx);
+      await this.standing.retired(tenant, id);
       await this.leave(ctx, id);
     }
     if (record.temporary) await this.standing.enlist(tenant, `parts\n${record.temporary.of}`, id, false);
@@ -401,6 +404,7 @@ export class InstitutionsService {
     const caseId = ask.caseId ?? `case-${randomUUID()}`;
     const there = ask.caseId ? await this.read<InstitutionCase>(ctx.tenant, caseThread(caseId)) : undefined;
     if (there?.record && record.caseIds.includes(caseId)) return there.record;
+    if (!there?.record && record.status !== "active") throw new Error(`${record.title} is not at work`);
     const c: InstitutionCase = there?.record ?? {
       schema: 1, caseId, institutionId: record.institutionId, revision: record.revision, facts: ask.facts, text: ask.text, doneWhen: [...ask.doneWhen], workspaceId: ask.workspaceId,
       openedAt: this.now(), openedBy: ctx.actor.id, status: "running", reason: "", ...(ask.origin ? { origin: ask.origin } : {}), ...(ask.duty ? { duty: ask.duty } : {}),
@@ -478,6 +482,8 @@ export class InstitutionsService {
       const allowed = review ? ["holds", "fails"] : ["done", "refused"];
       if (!allowed.includes(decision)) throw new Error(`Say "${allowed.join('" or "')}" for this step`);
       const bad = decision === "fails" || decision === "refused";
+      // The approved model asks for something to show for it. Without that it is not done, whoever says so.
+      if (decision === "done" && interaction.evidence && !note.trim()) throw new Error(`Say what shows it: ${interaction.evidence}`);
       c.steps[id] = { ...step, status: bad ? "failed" : "done", output: note, note: decision, by: ctx.actor.id, endedAt: this.now(), verdict: review ? (decision as "holds" | "fails") : null };
       if (bad) { c.status = "stopped"; c.reason = `${interaction.performed_by} did not pass ${id}${note ? `: ${note}` : ""}`; }
     }
@@ -595,12 +601,13 @@ export class InstitutionsService {
     const step = record.manifest.interactions.find((i) => i.id === item.interactions[0])!, named = revision.bindings.find((b) => b.role === step.performed_by)!.participant;
     const attempt = c.runs[n]?.try ?? 1, chain = [...(c.origin?.chain ?? []), record.institutionId], requestId = `${c.caseId}:${n}:${attempt}`;
     const chosen = named === ANY ? c.runs[n]?.to ?? await this.pick(ctx.tenant, record, revision, step, chain) : named;
-    if (typeof chosen !== "string") return chosen;
+    // It is looked at again until there is room, whoever opened the case.
+    if (typeof chosen !== "string") { if (chosen.waiting) c.runs[n] = { ...c.runs[n], try: attempt, elsewhere: true }; return chosen; }
     const participant = chosen;
     if (chain.includes(participant) || chain.length >= MAX_CHAIN) return { failed: `${step.id} was not handed over: the teams would be handing the same work round in a circle` };
     // What it is for comes first: that line is what the people there will know the case by.
     const text = c.runs[n]?.message ?? `${(c.text.split("\n")[0] ?? "").slice(0, 120)} (asked by ${record.title})\n${brief(step)}\nThe case it is for: ${JSON.stringify(c.text)}`.slice(0, MAX_OUTPUT);
-    if (!c.runs[n]?.elsewhere) { c.runs[n] = { ...c.runs[n], try: attempt, message: text, elsewhere: true, ...(named === ANY ? { to: participant } : {}) }; await save(); }
+    if (!c.runs[n]?.message) { c.runs[n] = { ...c.runs[n], try: attempt, message: text, elsewhere: true, ...(named === ANY ? { to: participant } : {}) }; await save(); }
     if (!c.runs[n]!.childId && await this.standing.usedUp(ctx.tenant, c)) return { failed: USED_UP };
     let got: Returned;
     if (participant.startsWith("cell:")) {
@@ -611,9 +618,10 @@ export class InstitutionsService {
       if ("refused" in said) return { failed: `${step.id} was refused: ${said.refused}` };
       got = said;
     } else {
-      const there = await this.institution(ctx.tenant, participant).catch(() => undefined);
+      const there = await this.institution(ctx.tenant, participant).catch(() => undefined), caseId = `case-${short(requestId)}${short({ requestId })}`;
       if (there?.record.status !== "active") return { failed: `${step.id} is held by a team that is not at work` };
-      got = await this.returned(ctx.tenant, await this.open(there.record, there.version, { facts: c.facts, text, doneWhen: c.doneWhen, workspaceId: c.workspaceId, caseId: `case-${short(requestId)}${short({ requestId })}`, origin: { kind: "institution", id: c.caseId, step: step.id, chain } }, ctx));
+      if (!c.runs[n]!.childId && !(await this.standing.openCases(ctx.tenant)).has(caseId) && (await this.free(ctx.tenant, [participant])).full.length && !(await this.read(ctx.tenant, caseThread(caseId))).record) return { waiting: `${there.record.title} has no room for ${step.id} now` };
+      got = await this.returned(ctx.tenant, await this.open(there.record, there.version, { facts: c.facts, text, doneWhen: c.doneWhen, workspaceId: c.workspaceId, caseId, origin: { kind: "institution", id: c.caseId, step: step.id, chain } }, ctx));
     }
     if (c.runs[n]!.childId !== got.childId) c.runs[n] = { ...c.runs[n]!, childId: got.childId };
     if (got.status === "closed") this.cells?.forget(requestId);
@@ -733,7 +741,7 @@ export class InstitutionsService {
 /** In place of a team's name: whichever team can. */
 export const ANY = "any";
 /** The approved model as this revision works by it: without the steps left out, and with what came after them waiting for what came before. */
-function shaped(manifest: Manifest, r: { readonly without?: readonly string[] | undefined }): Manifest {
+export function shaped(manifest: Manifest, r: { readonly without?: readonly string[] | undefined }): Manifest {
   if (!r.without?.length) return manifest;
   const gone = new Set(r.without), step = new Map(manifest.interactions.map((i) => [i.id, i])), before = (ids: readonly string[], seen: ReadonlySet<string> = new Set()): string[] => [...new Set(ids.flatMap((id) => (!gone.has(id) ? [id] : seen.has(id) ? [] : before([...step.get(id)!.after, ...(step.get(id)!.reviews ? [step.get(id)!.reviews!] : [])], new Set([...seen, id])))))];
   return { ...manifest, interactions: manifest.interactions.filter((i) => !gone.has(i.id)).map((i) => ({ ...i, after: before(i.after) })) };

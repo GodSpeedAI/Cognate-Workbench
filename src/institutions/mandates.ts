@@ -70,7 +70,7 @@ interface Signal { readonly key: string; readonly source: string; readonly type:
   readonly ended?: string }
 /** `due`: for each shard of duties the earliest time something in it is to be looked at. `asks`: mandates a person owes an answer. */
 interface Work { readonly schema: 1; open: Record<string, OpenCase>; due: Record<string, string>; asks: Record<string, true>; signals: Record<string, Signal>;
-  /** Conflicts and changes that wait for an answer. */ matters?: Record<string, "conflict" | "change">;
+  /** Conflicts and changes that wait for an answer, and changes that were agreed to and are not done yet. */ matters?: Record<string, "conflict" | "change" | "approved">;
   /** When teams made for a while are over. */ ends?: Record<string, string> }
 interface Duties { readonly schema: 1; mandates: Record<string, { institutionId: string; status: Mandate["status"]; dueAt: string | null }> }
 interface Listed { readonly schema: 1; ids: string[] }
@@ -136,11 +136,9 @@ export class StandingWork {
     }
     for (const s of Object.values((await this.work(tenant)).signals)) await this.alone(tenant, s.key, () => this.deliver(tenant, s));
     if (must) return;
-    // A yes that was written down and not carried out before a stop is carried out now.
-    for (const [id, kind] of Object.entries((await this.work(tenant)).matters ?? {})) if (kind === "change" && !this.#finished.has(id)) await this.alone(tenant, id, async () => { const c = await this.changes.read(tenant, id); if (c?.status === "approved") await this.changes.finish(tenant, c, asPerson(tenant, c.settled?.by ?? "")); else this.#finished.add(id); });
+    // What was agreed to and is not done yet, because of a stop or because it could not be, is done now.
+    for (const [id, kind] of Object.entries((await this.work(tenant)).matters ?? {})) if (kind === "approved") await this.alone(tenant, id, () => this.changes.resume(tenant, id, (by) => asPerson(tenant, by)));
   }
-  /** Changes looked at since the start that nobody has said yes to yet: from here on an answer is carried out where it is given. */
-  readonly #finished = new Set<string>();
   /** The index may no longer say what the records say. */
   doubt(tenant: string): void { this.#agreed.delete(tenant); }
   /** One thing that cannot be done never keeps the others waiting. */
@@ -345,12 +343,14 @@ export class StandingWork {
     await this.institutions.write(tenant, mandateThread(id), m, version);
   }
   /** A duty a person said yes to, from a proposal whose exact words they were shown. */
-  async begins(tenant: string, d: { readonly institutionId: string; readonly mandateId: string; readonly terms: Input; readonly by: string; readonly follows?: string }, ctx: HandlerContext): Promise<void> {
+  async begins(tenant: string, d: { readonly institutionId: string; readonly mandateId: string; readonly terms: Input; readonly by: string; readonly follows?: string; readonly over?: string }, ctx: HandlerContext): Promise<void> {
     const { record: institution } = await this.institutions.institution(tenant, d.institutionId), there = (await this.institutions.read<Mandate>(tenant, mandateThread(d.mandateId))).record;
     if (there) return this.check(tenant, d.mandateId);
     const terms = this.terms(d.terms, institution), m = this.draft(d.institutionId, terms, d.by, d.mandateId);
     await this.folder(tenant, terms.workspaceId); this.ownerOf(institution, terms);
     m.status = "active";
+    // The one it takes over from ends only when nothing stands in the way of this one, so that it is never nobody's.
+    if (d.follows) await this.end(tenant, d.follows, d.over ?? "Somebody else looks after this");
     if (d.follows) { m.follows = d.follows; m.before = [...(await this.mandate(tenant, d.follows)).record.before]; }
     await this.setNext(ctx.tenant, m);
     await this.keep(tenant, m, 0);
@@ -409,6 +409,8 @@ export class StandingWork {
     await this.check(tenant, id);
     return (await this.mandate(tenant, id)).record;
   }
+  /** Terms changed before a stop are compared with the others now. */
+  async settled(tenant: string, m: Mandate): Promise<void> { if (m.checked !== (m.revision ?? 1)) await this.check(tenant, m.mandateId); }
   revised(m: Mandate, patch: Input, institution: Institution): Terms {
     return this.terms({ ...m.terms, expiresAt: m.expiresAt, ...patch, limits: { ...m.terms.limits, ...(patch.limits === undefined ? {} : object(patch.limits, "limits")) } }, institution);
   }
@@ -588,9 +590,9 @@ export class StandingWork {
     if (m.status === "active" && !good && m.failures >= m.terms.failuresBeforePause) this.pause(m, "failures", `${m.failures} cases in a row did not pass. The last: ${c.reason}`.slice(0, 600));
     else if (m.status === "active" && m.used >= m.allowed) this.pause(m, "tokens", `${m.used} of ${m.allowed} tokens are used`);
     if (m.terms.endWhen && m.status !== "ended" && compare(parseCondition(m.terms.endWhen)!, { ...c.facts, settled: m.settled, stopped: m.stopped, cases: m.settled + m.stopped, used: m.used, paid: m.paid ?? 0 }) === true) { m.status = "ended"; m.pending = []; m.wait = null; m.over = `It was to end when ${m.terms.endWhen}, and that is so`; }
+    // Told before it is written down, under a name that stays the same: a stop in between tells it again, and it is heard once.
+    if (m.status === "paused" && ["failures", "tokens"].includes(m.paused!.why)) await this.sense(tenant, (await this.institutions.institution(tenant, m.institutionId)).record, m.paused!.why === "failures" ? "failure.recurring" : "resource.exhausted", { duty: m.mandateId, case: c.caseId, runs: c.runs }, { duty: m.mandateId, case: c.caseId, ...(m.paused!.why === "tokens" ? { resource: "tokens" } : { failures: m.failures }) }, chainOf(c));
     await this.keep(tenant, m, version);
-    if (m.status !== "paused" || !["failures", "tokens"].includes(m.paused!.why)) return;
-    await this.sense(tenant, (await this.institutions.institution(tenant, m.institutionId)).record, m.paused!.why === "failures" ? "failure.recurring" : "resource.exhausted", { duty: m.mandateId, at: m.paused!.at }, { duty: m.mandateId, case: c.caseId, ...(m.paused!.why === "tokens" ? { resource: "tokens" } : { failures: m.failures }) }, chainOf(c));
   }
   /**
    * Whether what allowed a case still allows its next step. Asked before every step that is started, and nowhere else. Work
@@ -734,8 +736,8 @@ export class StandingWork {
         m.next[n] = this.iso(this.now() + w.everyMinutes * 60_000);
       }
     }
+    if (m.paused?.why === "expired" && canonicalJson(m) !== before) await this.sense(tenant, (await this.institutions.institution(tenant, m.institutionId)).record, "authority.expired", { duty: id, until: m.expiresAt }, { duty: id }, [id]);
     if (canonicalJson(m) !== before) await this.keep(tenant, m, version);
-    if (m.paused?.why === "expired") await this.sense(tenant, (await this.institutions.institution(tenant, m.institutionId)).record, "authority.expired", { duty: id, until: m.expiresAt }, { duty: id }, [id]);
     return m.status === "active" && m.pending.length ? m : null;
   }
   private async begin(tenant: string, id: string, promised: Map<string, Mandate[]>): Promise<void> {
@@ -764,9 +766,8 @@ export class StandingWork {
         if (pays > 0 && (m.paid ?? 0) + pays > may) { this.pause(m, "payment", `The next case is to pay ${pays}. ${m.paid ?? 0} of the ${may} you allowed is paid`); return save(); }
         const waited = m.wait?.at;
         if (!(await this.room(tenant, m, promised))) {
-          await save();
-          if (m.wait!.at !== waited && ["too-little", "contested"].includes(m.wait!.kind)) await this.sense(tenant, institution, "resource.exhausted", { duty: id, resource: m.wait!.resource, at: m.wait!.at }, { duty: id, resource: m.wait!.resource }, [id]);
-          return;
+          if (m.wait!.at !== waited && ["too-little", "contested"].includes(m.wait!.kind)) await this.sense(tenant, institution, "resource.exhausted", { duty: id, resource: m.wait!.resource, work: p.key }, { duty: id, resource: m.wait!.resource }, [id]);
+          return save();
         }
         // Written down before it is opened: after a stop the same case is found again by its name.
         m.wait = null; m.opened.count++;
