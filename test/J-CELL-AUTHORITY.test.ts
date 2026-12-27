@@ -107,13 +107,16 @@ liveSettlementTest("J-CELL-AUTHORITY: refused, asked, approved once, done and se
     await fill(shop, mine, "C");
     await when(async () => (await items(plant)).some((i) => i.facts.shelf === "C"), "the next one taken on");
     const c = (await last(plant, supplier, "C")).caseId as string, { institutions } = loop(plant);
+    // Held back at the door, so that what was seen is on record and not yet handed in. A stopped SEA-Forge would not do: that
+    // side then reads nothing at all, so nothing is looked at either.
+    const client = far.externalAuthority.client as Any, submit = client.submitEvidence;
+    client.submitEvidence = async () => ({ ok: false, errorClass: "unreachable", error: "held back" });
     await answer(plant, (await items(plant)).find((i) => i.facts.shelf === "C")!, "done", "Sent");
-    await far.down();
     await when(async () => (await record(plant, c)).permits.accept.held.trouble !== undefined, "seen, and not handed in yet");
     const got = await institutions.read<Any>("local", `institutions:case:${c}`), mine_ = got.record!.permits.accept.held as Any, changed = JSON.parse(JSON.stringify(mine_.seen).replaceAll(mine_.seen.targetDigest, `sha256:${"0".repeat(64)}`)) as Any;
     expect(changed).not.toEqual(mine_.seen);
     mine_.seen = changed; await institutions.write("local", `institutions:case:${c}`, got.record, got.version);
-    await far.up();
+    client.submitEvidence = submit;
     await when(async () => /evidence/.test(String((await record(plant, c)).permits.accept.held.trouble)), "not taken for evidence");
     expect((await record(plant, c)).permits.accept.held.settlement).toBeUndefined();
     expect((await last(shop, mine, "C")).steps[0].status).toBe("working");
