@@ -1,0 +1,389 @@
+// Changes to the organization that an Expert proposes with its result. A proposal is words: it grants nothing and starts nothing.
+// It is held against the case records first, and five questions are answered from those records, never by whoever asks. Most
+// of them end there. What is left goes to the person the approved model names, bound to its exact words. Only a team that was
+// allowed it beforehand may narrow or end its own duty, or make a team for a while, and nothing here lets it do more to itself.
+import { createHash } from "node:crypto";
+import type { HandlerContext } from "@godspeedai/cognate-kernel-api";
+import { canonicalJson } from "../canonicalJson.ts";
+import { burden, type Burden } from "./burden.ts";
+import { compare, parseCondition } from "./conditions.ts";
+import { bindingsOf, effectsOf, holderOf, reliesOf, type Decider } from "./conflicts.ts";
+import { sha256, words } from "./manifest.ts";
+import { factsOf, type AttentionItem, type Mandate, type StandingWork, type Terms, type Watch } from "./mandates.ts";
+import { compilePlan } from "./plan.ts";
+import { tokensOf } from "./service.ts";
+import { caseThread, changesThread, changeThread, declinedThread, institutionThread, mandateThread } from "./store.ts";
+import type { Binding, Institution, InstitutionCase, Manifest } from "./types.ts";
+
+export const KINDS = ["duty.new", "duty.revise", "duty.reassign", "duty.retire", "team.form", "team.dissolve", "routine.change", "resource.change", "capability.need"] as const;
+export type ChangeKind = (typeof KINDS)[number];
+/** What a person may let a team do by itself. Of the changes, each only so far as it narrows or ends what is the team's own. */
+export const ALLOWS = ["duty.revise", "duty.retire", "routine.change", "team.form", "team.dissolve", "case.open", "organization.overview"] as const;
+export type Allow = (typeof ALLOWS)[number];
+type Input = Record<string, unknown>;
+export interface CaseRef { readonly caseId: string; readonly at: string; readonly status: string; readonly shows: boolean }
+export interface Answer<T> { readonly value: T; readonly because: string }
+export interface Answers {
+  readonly coveredBy: Answer<string | null>; readonly teamsAble: Answer<readonly { readonly id: string; readonly title: string }[]>; readonly temporaryEnough: Answer<boolean>;
+  readonly standingCheaper: Answer<boolean>; readonly needsAuthority: Answer<Decider | null>;
+}
+export interface Change {
+  readonly schema: 1; readonly id: string; readonly kind: ChangeKind; readonly by: { readonly institution: string; readonly title: string; readonly case: string | null; readonly step: string | null; readonly holder: string };
+  readonly target?: { readonly id: string; readonly title: string }; readonly to?: { readonly id: string; readonly title: string }; terms?: Input;
+  readonly reason: string; readonly shows: string; evidence: CaseRef[]; answers: Answers | null; digest: string; readonly at: string;
+  status: "proposed" | "refused" | "waiting" | "approved" | "declined" | "applied" | "withdrawn";
+  /** What the answers led to: nothing, one case in another team or in this one, or the change itself. */
+  outcome: "none" | "case-there" | "case-here" | "change"; because: string; decidedBy: Decider | null;
+  settled?: { readonly by: string; readonly at: string; readonly note: string }; effect?: { readonly caseId?: string; readonly institutionId?: string; readonly mandateId?: string };
+  /** What the target looked like when this was worked out. Approving it against anything else is refused. */
+  base?: string; burden?: { readonly before: Burden };
+}
+
+const MIN_CASES = 3, REMEMBER_MS = 30 * 86_400_000, KEEP_CHANGES = 500, ONE_SPELL_MS = 2 * 86_400_000, MAX_TEAM_MS = 30 * 86_400_000;
+const hash = (v: unknown): string => createHash("sha256").update(canonicalJson(v)).digest("hex").slice(0, 40);
+const plainly = (error: unknown): string => (error instanceof Error ? error.message : String(error)).slice(0, 600);
+const yes = <T>(value: T, because: string): Answer<T> => ({ value, because });
+const named = (d: Decider): string => (d.holder ? `${d.holder} (${d.role}, ${d.institution})` : `${d.role || "the person who runs"} ${d.institution}`);
+/** Nothing in the new terms asks for more, checks less or leaves a question unasked. Anything that cannot be told apart counts as more. */
+export function wider(was: Terms, now: Terms): string[] {
+  const out: string[] = [], differs = (a: unknown, b: unknown) => canonicalJson(a ?? null) !== canonicalJson(b ?? null);
+  for (const key of ["title", "direction", "serves", "owner", "facts", "workspaceId", "startNow", "relies", "windows", "intervene", "endWhen"] as const) if (differs(was[key], now[key])) out.push(key);
+  for (const key of ["open", "perDay", "tokens"] as const) if (now.limits[key] > was.limits[key]) out.push(`limits.${key}`);
+  if ((now.limits.payment ?? 0) > (was.limits.payment ?? 0)) out.push("limits.payment");
+  if (now.failuresBeforePause > was.failuresBeforePause) out.push("failuresBeforePause");
+  if (now.priority > was.priority) out.push("priority");
+  if (now.expiresAt > was.expiresAt) out.push("expiresAt");
+  if (was.doneWhen.some((d) => !now.doneWhen.includes(d))) out.push("doneWhen");
+  if (now.claims.some((c) => c.amount > (was.claims.find((w) => w.resource === c.resource)?.amount ?? 0))) out.push("claims");
+  if (effectsOf(now).some((e) => !effectsOf(was).some((w) => !differs(w, e)))) out.push("effects");
+  if ((now.allows ?? []).some((a) => !(was.allows ?? []).includes(a))) out.push("allows");
+  // Each watch must be one of those it had, or one of those looked at less often.
+  const rarer = (w: Watch): boolean => was.watches.some((old) => !differs(old, w) || (old.kind === "repository" && w.kind === "repository" && w.everyMinutes >= old.everyMinutes) || (old.kind === "calendar" && w.kind === "calendar" && old.recurrence.kind === "daily" && w.recurrence.kind === "weekly" && old.recurrence.time === w.recurrence.time && old.recurrence.timezone === w.recurrence.timezone));
+  if (!now.watches.every(rarer)) out.push("watches");
+  return out;
+}
+
+export class Changes {
+  constructor(readonly standing: StandingWork) {}
+  private get institutions() { return this.standing.institutions; }
+  async read(tenant: string, id: string): Promise<Change | undefined> { return (await this.institutions.read<Change>(tenant, changeThread(id))).record; }
+  private async there(tenant: string, id: string): Promise<Institution | undefined> { return (await this.institutions.read<Institution>(tenant, institutionThread(id))).record; }
+  private async duty(tenant: string, id: string): Promise<Mandate | undefined> { return (await this.institutions.read<Mandate>(tenant, mandateThread(id))).record; }
+  private async save(tenant: string, c: Change): Promise<void> {
+    const got = await this.institutions.read<Change>(tenant, changeThread(c.id));
+    if (canonicalJson(got.record ?? null) !== canonicalJson(c)) await this.institutions.write(tenant, changeThread(c.id), c, got.version);
+  }
+
+  /** What an Expert's return asked for, read once however often the case is looked at. */
+  async take(tenant: string, record: Institution, c: InstitutionCase, step: string): Promise<void> {
+    const s = c.steps[step]!, i = record.manifest.interactions.find((x) => x.id === step)!, holder = record.revisions.find((r) => r.revision === c.revision)!.bindings.find((b) => b.role === i.performed_by)!.participant;
+    if (s.offer?.conflict) try { await this.standing.conflicts.heard(tenant, s.offer.conflict, { record, c, step, holder }); }
+    // It stays on the step as it was said. A model that got it wrong must not stop the case.
+    catch (error) { if (!(error instanceof Error) || error.message === "stopped") throw error; console.warn(`[standing] ${c.caseId}/${step}: a conflict was not taken up: ${error.message}`); }
+    if (s.offer?.proposal) await this.propose(tenant, `change-${hash({ case: c.caseId, step, assignment: s.assignmentId ?? null })}`, s.offer.proposal, { record, c, step, holder });
+  }
+
+  /** `found`: Workbench saw it in the records itself, so what it cites is real and is not held against the wish of an Expert. */
+  async propose(tenant: string, id: string, raw: Input, by: { readonly record: Institution; readonly c?: InstitutionCase; readonly step?: string; readonly holder: string; readonly found?: true }): Promise<Change> {
+    const there = await this.read(tenant, id), ctx = this.asOwner(tenant, by);
+    if (there && there.status !== "proposed" && there.status !== "approved") return there;
+    if (there?.status === "approved") return this.finish(tenant, there, await ctx);
+    const str = (v: unknown, max: number): string => (typeof v === "string" ? v.trim().slice(0, max) : ""), kind = raw.kind as ChangeKind;
+    const c: Change = {
+      schema: 1, id, kind, by: { institution: by.record.institutionId, title: by.record.title, case: by.c?.caseId ?? null, step: by.step ?? null, holder: by.holder }, reason: str(raw.reason, 2_000), shows: str(raw.shows, 200), at: this.standing.iso(),
+      evidence: [...new Set((Array.isArray(raw.evidence) ? raw.evidence : []).map((e) => String(e).slice(0, 100)))].slice(0, 50).map((caseId) => ({ caseId, at: "", status: "", shows: false })), answers: null, digest: "", status: "proposed", outcome: "none", because: "", decidedBy: null,
+      ...(raw.terms && typeof raw.terms === "object" && !Array.isArray(raw.terms) ? { terms: raw.terms as Input } : {}), ...(raw.target ? { target: { id: str(raw.target, 200), title: str(raw.target, 200) } } : {}), ...(raw.to ? { to: { id: str(raw.to, 200), title: str(raw.to, 200) } } : {}),
+    };
+    // Named on the list first: a proposal on record is always one that can be found.
+    await this.standing.change<{ ids: string[] }, void>(tenant, changesThread, () => ({ ids: [] }), (l) => { if (!l.ids.includes(id)) l.ids = [...l.ids, id].slice(-KEEP_CHANGES); });
+    await this.save(tenant, c);
+    let judged: Change;
+    try { judged = await this.judge(tenant, c, by); }
+    catch (error) { if (error instanceof Error && error.name !== "Error") throw error; judged = { ...c, status: "refused", because: plainly(error) }; }
+    judged.digest = sha256({ kind: judged.kind, target: judged.target ?? null, to: judged.to ?? null, terms: judged.terms ?? null, evidence: judged.evidence, answers: judged.answers, outcome: judged.outcome, base: judged.base ?? null });
+    if (judged.status === "waiting") await this.remember(tenant, judged, "waiting");
+    // One that is already allowed is on the list too until it is carried out, so that a stop in between cannot lose it.
+    if (judged.status === "waiting" || judged.status === "approved") { await this.standing.index(tenant, (w) => { (w.matters ??= {})[id] = "change"; }); }
+    await this.save(tenant, judged);
+    return judged.status === "approved" ? this.finish(tenant, judged, await ctx) : judged;
+  }
+  /** Work a team was allowed beforehand is done in the name of whoever allowed it. */
+  private async asOwner(tenant: string, by: { readonly record: Institution; readonly c?: InstitutionCase }): Promise<HandlerContext> {
+    const own = await this.own(tenant, by.c);
+    return { tenant, actor: { id: own?.by ?? by.c?.openedBy ?? by.record.revisions[0]!.by, kind: "user" } } as unknown as HandlerContext;
+  }
+  /** The duty this case runs under, while it is in force. A case that a person, another team or another cell asked for has none. */
+  private async own(tenant: string, c?: InstitutionCase): Promise<Mandate | undefined> {
+    const m = c?.origin?.kind === "mandate" ? await this.duty(tenant, c.origin.id) : undefined;
+    return m && m.status === "active" && m.expiresAt > this.standing.iso() ? m : undefined;
+  }
+
+  private async judge(tenant: string, c: Change, by: { readonly record: Institution; readonly c?: InstitutionCase; readonly found?: true }): Promise<Change> {
+    if (!KINDS.includes(c.kind)) throw new Error("That is no change to an organization");
+    if (!c.reason) throw new Error("It does not say why");
+    const refuse = (because: string, more: Partial<Change> = {}): Change => ({ ...c, ...more, status: "refused", outcome: "none", because });
+    // 1. What it cites has to be on record and has to show what it says.
+    const shows = by.found ? undefined : parseCondition(c.shows);
+    if (!by.found && !shows) return refuse("It does not say, in one comparison, what its cases show");
+    const evidence: CaseRef[] = [], cases: InstitutionCase[] = [];
+    for (const e of c.evidence) {
+      const at = (await this.institutions.read<InstitutionCase>(tenant, caseThread(e.caseId))).record;
+      const ok = !!at && (by.found || compare(shows!, factsOf(at)) === true);
+      evidence.push({ caseId: e.caseId, at: at?.openedAt ?? "", status: at ? (at.closed ? "closed" : at.status) : "not on record", shows: ok });
+      if (at && ok) cases.push(at);
+    }
+    if (cases.length < MIN_CASES && !by.found) return refuse(`It cites ${cases.length} ${cases.length === 1 ? "case" : "cases"} on record that ${cases.length === 1 ? "shows" : "show"} this (${c.shows}). It takes ${MIN_CASES}`, { evidence });
+    const with_: Change = { ...c, evidence }, own = await this.own(tenant, by.c), shaped = await this.shape(tenant, with_, by.record, own, by.c);
+    // 2. Asked already, or answered with no not long ago.
+    const asked = (await this.institutions.read<{ id: string; how: string; until: string }>(tenant, declinedThread(this.gist(shaped)))).record;
+    if (asked && asked.id !== c.id && asked.until > this.standing.iso() && ["waiting", "declined"].includes(asked.how)) return refuse(asked.how === "declined" ? `A person said no to this. It is not asked again before ${asked.until.slice(0, 10)}` : "This was proposed already and waits for an answer", { ...shaped });
+    // 3. The five questions.
+    const answers = await this.answers(tenant, shaped, by.record, cases), done = { ...shaped, answers };
+    if (answers.coveredBy.value) return { ...done, status: "refused", outcome: "none", because: answers.coveredBy.because };
+    if (c.kind === "duty.new") {
+      if (answers.teamsAble.value.length) return { ...done, outcome: "case-there", status: "waiting", because: answers.teamsAble.because, decidedBy: answers.needsAuthority.value };
+      if (answers.temporaryEnough.value) {
+        // One more case under its own duty is work it was given already, if it was let.
+        const mayOpen = own?.terms.allows?.includes("case.open") && !(await this.standing.noPlace(tenant, own.mandateId));
+        return { ...done, outcome: "case-here", status: mayOpen ? "approved" : "waiting", because: answers.temporaryEnough.because, decidedBy: mayOpen ? null : answers.needsAuthority.value };
+      }
+      if (!answers.standingCheaper.value) return { ...done, status: "refused", outcome: "none", because: answers.standingCheaper.because };
+    }
+    const free = answers.needsAuthority.value === null;
+    return { ...done, outcome: "change", status: free ? "approved" : "waiting", because: answers.needsAuthority.because, decidedBy: answers.needsAuthority.value };
+  }
+
+  /** The proposal with its names resolved and its terms read, or the reason they cannot be. */
+  private async shape(tenant: string, c: Change, mine: Institution, own: Mandate | undefined, from?: InstitutionCase): Promise<Change> {
+    const terms = c.terms ?? {}, need = (id: string | undefined, what: string): string => { if (!id) throw new Error(`It does not say which ${what}`); return id; };
+    const duty = async (): Promise<Mandate> => { const m = await this.duty(tenant, need(c.target?.id ?? own?.mandateId, "duty")); if (!m || m.status === "ended" || m.status === "proposed") throw new Error("The duty it names is not one that is at work"); return m; };
+    const team = async (id: string | undefined): Promise<Institution> => { const i = await this.there(tenant, need(id, "team")); if (!i || i.status !== "active") throw new Error("The team it names is not at work"); return i; };
+    const on = (m: Mandate) => ({ target: { id: m.mandateId, title: m.terms.title }, base: sha256({ revision: m.revision ?? 1, status: m.status, terms: m.terms, expiresAt: m.expiresAt }) });
+    switch (c.kind) {
+      case "duty.new": {
+        const people = mine.manifest.roles.map((r) => r.name).filter((r) => bindingsOf(mine).find((b) => b.role === r)?.substrate === "person");
+        // What it left out is filled in from its own case, and the person is shown the whole of it.
+        const full = { owner: own?.terms.owner ?? people[0], doneWhen: from?.doneWhen.length ? [...from.doneWhen] : undefined, facts: {}, limits: { open: 1, perDay: 5, tokens: 100_000 }, expiresAt: this.standing.iso(this.standing.now() + 90 * 86_400_000), direction: c.reason, ...terms, workspaceId: from?.workspaceId ?? terms.workspaceId, startNow: false };
+        return { ...c, target: { id: mine.institutionId, title: mine.title }, terms: this.standing.terms(full, mine) as unknown as Input, base: sha256({ revision: mine.revision, status: mine.status }) };
+      }
+      case "duty.revise": case "routine.change": {
+        if (c.kind === "routine.change" && (terms.without !== undefined || terms.always !== undefined)) {
+          const i = await team(c.target?.id ?? mine.institutionId), read = (v: unknown): string[] => (Array.isArray(v) ? v : []).map((x) => { const s = i.manifest.interactions.find((y) => y.id === x); if (!s) throw new Error(`${i.title} has no step called ${String(x)}`); if (s.kind === "settlement") throw new Error(`${s.id} settles the work. It cannot be left out`); return s.id; });
+          const to = { without: read(terms.without), always: read(terms.always) };
+          this.institutions.shape(i, to);
+          return { ...c, target: { id: i.institutionId, title: i.title }, terms: to, base: sha256({ revision: i.revision, status: i.status }) };
+        }
+        const m = await duty(), i = (await this.there(tenant, m.institutionId))!, patch = c.kind === "routine.change" ? { watches: terms.watches } : terms;
+        const next = this.standing.revised(m, patch, i);
+        if (canonicalJson(next) === canonicalJson({ ...m.terms, expiresAt: next.expiresAt }) && next.expiresAt === m.expiresAt) throw new Error("It changes nothing");
+        return { ...c, terms: patch, ...on(m) };
+      }
+      case "duty.retire": return { ...c, ...on(await duty()) };
+      case "duty.reassign": {
+        const m = await duty(), i = await team(c.to?.id), { without: _w, ...given } = { ...terms } as Input;
+        if (i.institutionId === m.institutionId) throw new Error(`${i.title} has it already`);
+        const roles = i.manifest.roles.map((r) => r.name), owner = given.owner ?? (roles.includes(m.terms.owner) ? m.terms.owner : roles.find((r) => bindingsOf(i).find((b) => b.role === r)?.substrate === "person"));
+        const next = this.standing.terms({ ...m.terms, expiresAt: m.expiresAt, ...given, owner }, i);
+        return { ...c, ...on(m), to: { id: i.institutionId, title: i.title }, terms: next as unknown as Input };
+      }
+      case "team.form": {
+        const ids = Array.isArray(terms.steps) ? terms.steps.map(String) : [], until = typeof terms.until === "string" && Number.isFinite(Date.parse(terms.until)) ? Date.parse(terms.until) : this.standing.now() + 7 * 86_400_000;
+        const made = part(mine, ids), latest = Math.min(this.standing.now() + MAX_TEAM_MS, own ? Date.parse(own.expiresAt) : Infinity);
+        if (until <= this.standing.now()) throw new Error("The team would be over before it starts");
+        return { ...c, target: { id: mine.institutionId, title: mine.title }, terms: { title: words(terms.title ?? `${mine.title}, for a while`, "title", 100), purpose: words(terms.purpose ?? c.reason, "purpose", 2_000), steps: made.manifest.interactions.map((i) => i.id), until: this.standing.iso(Math.min(until, latest)) }, base: sha256({ revision: mine.revision, status: mine.status }) };
+      }
+      case "team.dissolve": { const i = await team(c.target?.id); return { ...c, target: { id: i.institutionId, title: i.title }, base: sha256({ status: i.status }) }; }
+      case "resource.change": {
+        const resource = need(c.target?.id, "resource"), amount = terms.amount, now = (await this.standing.resources(tenant))[resource]?.amount;
+        if (!Number.isInteger(amount) || (amount as number) < 0) throw new Error("It does not say how much there should be");
+        return { ...c, target: { id: resource, title: resource }, terms: { amount, was: now ?? null }, base: sha256({ now: now ?? null }) };
+      }
+      case "capability.need": {
+        const role = words(terms.role, "The role", 100), b = bindingsOf(mine).find((x) => x.role === role);
+        if (!b) throw new Error(`${mine.title} has no role called ${role}`);
+        if (terms.binding) return { ...c, target: { id: mine.institutionId, title: mine.title }, terms: { role, binding: this.institutions.fits(mine, { ...(terms.binding as object), role }).find((x) => x.role === role) as unknown as Input }, base: sha256({ revision: mine.revision, status: mine.status }) };
+        const fit = await this.institutions.fit(tenant, mine, role);
+        return { ...c, target: { id: mine.institutionId, title: mine.title }, terms: { role, binding: fit.binding as unknown as Input, chosen: fit.because }, base: sha256({ revision: mine.revision, status: mine.status }) };
+      }
+    }
+  }
+
+  private async answers(tenant: string, c: Change, mine: Institution, cases: readonly InstitutionCase[]): Promise<Answers> {
+    const terms = c.terms as unknown as Terms, fresh = c.kind === "duty.new", mark = (i: Institution) => ({ id: i.institutionId, title: i.title });
+    // Who has it already.
+    const same = fresh ? await this.standing.overlaps(tenant, mine, terms) : [];
+    const twin = c.kind === "team.form" ? (await Promise.all((await this.standing.listed(tenant, `parts\n${mine.institutionId}`)).map((id) => this.there(tenant, id)))).find((i) => i?.status === "active" && canonicalJson(i.manifest.interactions.map((x) => x.id)) === canonicalJson(c.terms!.steps)) : undefined;
+    const enough = c.kind === "resource.change" && c.terms!.amount === c.terms!.was;
+    const coveredBy = same.length ? yes(same[0]!.institution, `${same[0]!.institution} already looks after this (${same[0]!.title}). ${same[0]!.same}`) : twin ? yes(twin.title, `${twin.title} was made for the same steps and is still at work`) : enough ? yes("the limit in force", `There is ${String(c.terms!.amount)} already`) : yes(null, "No duty in force serves the same purpose or acts on the same events");
+    // Which other team its approved model says can bring it about.
+    const wanted = !fresh ? [] : [...new Set([...(terms.serves.kind === "step" ? [mine.manifest.interactions.find((i) => i.id === terms.serves.name)?.resource] : []), ...effectsOf(terms).map((e) => e.subject), ...reliesOf(terms).map((r) => r.subject)].filter((x): x is string => !!x))];
+    const able: { id: string; title: string }[] = [], what: string[] = [];
+    for (const w of wanted) for (const id of await this.standing.able(tenant, w)) { const i = id === mine.institutionId ? undefined : await this.there(tenant, id); if (i?.status === "active" && !compilePlan(i.manifest, bindingsOf(i)).blockers.length && !able.some((a) => a.id === id)) { able.push(mark(i)); what.push(w); } }
+    const teamsAble = able.length ? yes(able.slice(0, 5), `${able[0]!.title} makes ${what[0]} as part of its approved work, so one case there is enough`) : yes([], wanted.length ? `No other team at work makes ${wanted.join(" or ")}` : "It names nothing another team makes");
+    // One spell of one thing is put right once. The same thing at different times, or different things, will come again.
+    const times = cases.map((x) => Date.parse(x.openedAt)).sort((a, b) => a - b), one = new Set(cases.map((x) => canonicalJson(x.facts))).size === 1, spell = times.length > 0 && times.at(-1)! - times[0]! <= ONE_SPELL_MS;
+    const temporaryEnough = one && spell ? yes(true, `All ${cases.length} cases are about the same thing (${Object.entries(cases[0]!.facts).slice(0, 4).map(([k, v]) => `${k} = ${v}`).join(", ") || "no facts"}) and came within two days. Putting that right once is enough`) : yes(false, one ? `It came back over ${Math.round((times.at(-1)! - times[0]!) / 86_400_000)} days` : `The ${cases.length} cases are about different things`);
+    // What it costs without a duty: a person opens, retries and answers. With one: the same work, once each.
+    const byHand = cases.filter((x) => !x.origin).length + cases.filter((x) => Object.values(x.runs).some((r) => r.try > 1)).length, good = cases.filter((x) => x.status === "done"), used = cases.reduce((n, x) => n + tokensOf(x), 0), each = good.length ? good.reduce((n, x) => n + tokensOf(x), 0) / good.length : 0;
+    const again = Math.round(used - each * cases.length), cheaper = byHand >= MIN_CASES || (good.length > 0 && again > used / 2);
+    const standingCheaper = yes(cheaper, `A person had to step in ${byHand} ${byHand === 1 ? "time" : "times"} for ${cases.length} cases, and they used ${used} tokens${good.length ? `, ${Math.max(0, again)} more than the same number that went well` : ""}. ${cheaper ? "A standing duty saves that" : "A standing duty would cost more than it saves"}`);
+    return { coveredBy, teamsAble, temporaryEnough, standingCheaper, needsAuthority: await this.authority(tenant, c, mine) };
+  }
+
+  /** Null: a permission given beforehand covers it. Otherwise who has to say yes, as the approved model has it. */
+  private async authority(tenant: string, c: Change, mine: Institution): Promise<Answer<Decider | null>> {
+    const own = c.by.case ? await this.own(tenant, (await this.institutions.read<InstitutionCase>(tenant, caseThread(c.by.case))).record) : undefined, may = (a: Allow) => own?.terms.allows?.includes(a) === true;
+    const m = c.kind.startsWith("duty.") || (c.kind === "routine.change" && c.target!.id.startsWith("mandate-")) ? await this.duty(tenant, c.target!.id) : undefined, free = (why: string) => yes(null, why);
+    const terms = c.terms ?? {};
+    let why = "No permission given beforehand covers this";
+    if (m && own && (c.kind === "duty.revise" || c.kind === "routine.change") && may(c.kind)) {
+      const more = m.mandateId !== own.mandateId ? ["another duty"] : wider(m.terms, { ...this.standing.revised(m, terms, mine), ...(terms.expiresAt === undefined ? { expiresAt: m.terms.expiresAt } : {}) });
+      if (!more.length && (terms.expiresAt === undefined || Date.parse(String(terms.expiresAt)) <= Date.parse(m.expiresAt))) return free(`${own.terms.title} may narrow itself, and this only narrows it`);
+      why = `It may narrow itself, and this goes further: ${more.join(", ") || "expiresAt"}`;
+    }
+    if (m && own && c.kind === "duty.retire" && may("duty.retire")) { if (m.mandateId === own.mandateId) return free(`${own.terms.title} may end itself`); why = "It may end its own duty, not another one"; }
+    if (own && c.kind === "team.form" && may("team.form")) { const full = await this.standing.noPlace(tenant, own.mandateId); if (!full) return free(`${own.terms.title} may make a team for a while, out of its own steps and people`); why = full; }
+    if (own && c.kind === "team.dissolve" && may("team.dissolve")) { if ((await this.there(tenant, c.target!.id))?.temporary?.of === mine.institutionId) return free("It made this team itself, for a while"); why = "It may dissolve a team it made, and this is not one"; }
+    const about = c.kind === "duty.new" ? [(terms as unknown as Terms).serves.name, ...effectsOf(terms as unknown as Terms).map((e) => e.subject)] : [c.target!.id, ...(m ? [m.terms.serves.name] : [])];
+    const teams = [m ? (await this.there(tenant, m.institutionId))! : c.kind === "team.dissolve" || (c.kind === "routine.change" && !m) ? (await this.there(tenant, c.target!.id))! : mine, ...(c.to ? [(await this.there(tenant, c.to.id))!] : [])];
+    const people = (i: Institution): string => (m && i === teams[0] ? m.terms.owner : (terms.owner as string | undefined) ?? own?.terms.owner ?? i.manifest.interactions.find((s) => bindingsOf(i).find((b) => b.role === s.performed_by)?.substrate === "person" && ["settlement", "decision"].includes(s.kind))?.performed_by ?? bindingsOf(i).find((b) => b.substrate === "person")?.role ?? "");
+    let decides: Decider | undefined;
+    for (const a of about) { const d = await this.standing.conflicts.decider(tenant, teams, a); if (d.role) { decides = d; break; } }
+    decides ??= { institution: teams[0]!.title, role: people(teams[0]!), holder: holderOf(teams[0]!, people(teams[0]!)) };
+    return yes(decides, `${why}. ${named(decides)} decides`);
+  }
+
+  /** What makes two proposals the same one, however they are worded. */
+  private gist(c: Change): string {
+    const t = (c.terms ?? {}) as Partial<Terms> & Input, { title: _t, direction: _d, amount: _a, was: _w, chosen: _c, ...rest } = t;
+    return hash(c.kind === "duty.new" ? { kind: c.kind, team: c.target!.id, serves: t.serves, hears: (t.watches ?? []).map((w) => (w.kind === "event" ? [w.source, w.type] : [w.kind])) } : { kind: c.kind, target: c.target?.id ?? null, to: c.to?.id ?? null, ...(c.kind === "duty.reassign" ? {} : { rest: c.kind === "team.form" ? rest.steps : rest }) });
+  }
+  private async remember(tenant: string, c: Change, how: "waiting" | "declined" | "over"): Promise<void> {
+    const key = declinedThread(this.gist(c)), got = await this.institutions.read(tenant, key);
+    await this.institutions.write(tenant, key, { id: c.id, how, until: this.standing.iso(this.standing.now() + REMEMBER_MS) }, got.version);
+  }
+
+  /** Does what was approved, and only then calls it done. Done again after a stop, it changes nothing more. */
+  async finish(tenant: string, c: Change, ctx: HandlerContext): Promise<Change> {
+    const i = c.kind === "resource.change" ? undefined : await this.there(tenant, c.by.institution), before = i ? await burden(this.institutions, tenant, i) : undefined;
+    const effect = await this.apply(tenant, c, ctx);
+    const done: Change = { ...c, status: "applied", effect, ...(before ? { burden: { before } } : {}), settled: c.settled ?? { by: ctx.actor.id, at: this.standing.iso(), note: "Allowed beforehand" } };
+    await this.save(tenant, done); await this.remember(tenant, c, "over");
+    await this.standing.index(tenant, (w) => { delete w.matters?.[c.id]; });
+    return done;
+  }
+  private async apply(tenant: string, c: Change, ctx: HandlerContext): Promise<NonNullable<Change["effect"]>> {
+    const why = `${c.by.holder} (${c.by.title}) proposed it: ${c.reason}`.slice(0, 1_000), terms = c.terms ?? {}, id = c.target!.id, from = c.by.case ? (await this.institutions.read<InstitutionCase>(tenant, caseThread(c.by.case))).record : undefined, own = await this.own(tenant, from);
+    if (c.outcome === "case-there" || c.outcome === "case-here") {
+      const at = c.outcome === "case-there" ? c.answers!.teamsAble.value[0]!.id : c.by.institution, text = `${String(terms.title ?? c.kind)}\n${String(terms.direction ?? c.reason)}\nWhat shows it: ${c.shows} in ${c.evidence.filter((e) => e.shows).map((e) => e.caseId).join(", ")}`.slice(0, 4_000), facts = from?.facts ?? {};
+      if (own && c.outcome === "case-here") return { caseId: await this.standing.openUnder(tenant, own.mandateId, at, c.id, text, facts, ctx) };
+      const { record, version } = await this.institutions.institution(tenant, at);
+      return { caseId: (await this.institutions.open(record, version, { caseId: `case-${hash({ change: c.id })}`, facts, text, doneWhen: (terms.doneWhen as string[] | undefined) ?? [], workspaceId: String(terms.workspaceId) }, ctx)).caseId, institutionId: at };
+    }
+    switch (c.kind) {
+      case "duty.new": case "duty.reassign": {
+        const at = c.kind === "duty.new" ? id : c.to!.id, mandateId = `mandate-${hash({ change: c.id }).slice(0, 32)}`;
+        if (c.kind === "duty.reassign") await this.standing.end(tenant, id, `${c.to!.title} looks after this from now on`);
+        await this.standing.begins(tenant, { institutionId: at, mandateId, terms, by: ctx.actor.id, ...(c.kind === "duty.reassign" ? { follows: id } : {}) }, ctx);
+        return { mandateId, institutionId: at };
+      }
+      case "duty.revise": case "routine.change": {
+        if (!id.startsWith("mandate-")) { await this.institutions.reshape(tenant, id, terms as { without: string[]; always: string[] }, ctx); return { institutionId: id }; }
+        const m = (await this.duty(tenant, id))!, i = (await this.there(tenant, m.institutionId))!;
+        if (canonicalJson(this.standing.revised(m, terms, i)) !== canonicalJson(m.terms)) await this.standing.revise(tenant, id, terms, ctx.actor.id, why);
+        return { mandateId: id };
+      }
+      case "duty.retire": await this.standing.end(tenant, id, why); return { mandateId: id };
+      case "team.form": {
+        const mine = (await this.there(tenant, id))!, made = part(mine, terms.steps as string[]), institutionId = `inst-${hash({ change: c.id }).slice(0, 32)}`;
+        await this.institutions.form(tenant, { institutionId, title: String(terms.title), ...made, temporary: { of: id, change: c.id, until: String(terms.until), mandateId: own?.mandateId ?? null } }, ctx);
+        const text = String(terms.purpose), facts = from?.facts ?? {};
+        if (own) return { institutionId, caseId: await this.standing.openUnder(tenant, own.mandateId, institutionId, c.id, text, facts, ctx) };
+        const { record, version } = await this.institutions.institution(tenant, institutionId);
+        return { institutionId, caseId: from ? (await this.institutions.open(record, version, { caseId: `case-${hash({ change: c.id })}`, facts, text, doneWhen: from.doneWhen, workspaceId: from.workspaceId }, ctx)).caseId : undefined } as NonNullable<Change["effect"]>;
+      }
+      case "team.dissolve": await this.institutions.dissolve(tenant, id, why, ctx); return { institutionId: id };
+      case "resource.change": await this.standing.setResource({ resource: id, amount: terms.amount, why: why.slice(0, 300) }, ctx); return {};
+      case "capability.need": await this.institutions.hand(tenant, id, terms.binding as unknown as Binding, ctx); return { institutionId: id };
+    }
+  }
+
+  /** The target as it is now, to be held against what the person was shown. */
+  private async unchanged(tenant: string, c: Change): Promise<boolean> {
+    if (!c.base) return true;
+    if (c.kind === "resource.change") return c.base === sha256({ now: (await this.standing.resources(tenant))[c.target!.id]?.amount ?? null });
+    if (c.target!.id.startsWith("mandate-")) { const m = await this.duty(tenant, c.target!.id); return !!m && c.base === sha256({ revision: m.revision ?? 1, status: m.status, terms: m.terms, expiresAt: m.expiresAt }); }
+    const i = await this.there(tenant, c.target!.id);
+    return !!i && c.base === (c.kind === "team.dissolve" ? sha256({ status: i.status }) : sha256({ revision: i.revision, status: i.status }));
+  }
+  async answer(tenant: string, id: string, choice: string, note: string, ctx: HandlerContext): Promise<unknown> {
+    const c = (await this.read(tenant, id))!, settled = { by: ctx.actor.id, at: this.standing.iso(), note };
+    if (choice === "decline") {
+      await this.remember(tenant, c, "declined");
+      await this.save(tenant, { ...c, status: "declined", settled });
+      await this.standing.index(tenant, (w) => { delete w.matters?.[id]; });
+      return { changeId: id, status: "declined" };
+    }
+    if (!(await this.unchanged(tenant, c))) {
+      await this.save(tenant, { ...c, status: "withdrawn", because: "What it would change has changed since" }); await this.remember(tenant, c, "over");
+      await this.standing.index(tenant, (w) => { delete w.matters?.[id]; });
+      throw new Error("What this would change has changed since it was proposed. It was taken back; nothing else was changed");
+    }
+    const ready: Change = { ...c, status: "approved", settled };
+    // A yes that cannot be carried out is no yes: it stays open with the reason.
+    await this.save(tenant, ready);
+    try { const done = await this.finish(tenant, ready, ctx); return { changeId: id, status: done.status, effect: done.effect }; }
+    catch (error) { await this.save(tenant, c).catch(() => {}); throw error; }
+  }
+  /** `change.answer`: the same as answering it in the list of what a person owes. */
+  async answerCall(input: Input, ctx: HandlerContext): Promise<unknown> {
+    const c = await this.read(ctx.tenant, words(input.changeId, "changeId", 100));
+    if (!c || c.status !== "waiting") throw new Error("That has been settled already. Nothing was changed");
+    if (input.expectedDigest !== c.digest) throw new Error("This has changed since it was shown to you. Look again; nothing was changed");
+    if (input.choice !== "approve" && input.choice !== "decline") throw new Error("Approve or decline it");
+    return this.answer(ctx.tenant, c.id, input.choice, input.note === undefined || input.note === "" ? "" : words(input.note, "note", 1_000), ctx);
+  }
+  async list(tenant: string, input: Input = {}): Promise<{ changes: unknown[] }> {
+    const ids = (await this.institutions.read<{ ids: string[] }>(tenant, changesThread)).record?.ids ?? [], all = (await Promise.all(ids.toReversed().slice(0, 200).map((id) => this.read(tenant, id)))).flatMap((c) => c ?? []);
+    return { changes: await Promise.all(all.filter((c) => (input.status === undefined || c.status === input.status) && (input.institutionId === undefined || c.by.institution === input.institutionId)).map(async (c) => {
+      const i = c.burden && c.settled ? await this.there(tenant, c.by.institution) : undefined;
+      return { ...c, ...(i ? { burden: { ...c.burden, after: await burden(this.institutions, tenant, i, c.settled!.at) } } : {}) };
+    })) };
+  }
+  async item(tenant: string, c: Change): Promise<AttentionItem | null> {
+    if (c.status !== "waiting") return null;
+    const t = c.target?.title ?? "", d = c.decidedBy ?? { institution: c.by.title, role: "", holder: "" }, one = c.outcome === "case-here" || c.outcome === "case-there";
+    const what: Record<ChangeKind, readonly [string, string, string]> = {
+      "duty.new": [`A new duty for ${t}: ${String(c.terms?.title)}`, "Give it this duty?", "It starts at once, inside the limits shown"], "duty.revise": [`Change the duty ${t}`, "Change it?", "Its next steps go by the new words. The old ones stay on record"],
+      "duty.reassign": [`Give ${t} to ${c.to?.title}`, "Hand it over?", `${c.to?.title} looks after it from now on`], "duty.retire": [`End the duty ${t}`, "End it?", "Nobody looks after this any more"], "team.form": [`A team for a while: ${String(c.terms?.title)}`, "Make this team?", `It works until ${String(c.terms?.until).slice(0, 10)}, then it is over`],
+      "team.dissolve": [`Dissolve ${t}`, "Dissolve it?", "It starts nothing more, and its record stays"], "routine.change": [`Change how ${t} works`, "Change it?", "New work goes the new way"], "resource.change": [`${String(c.terms?.amount)} of ${t}`, `Make it ${String(c.terms?.amount)}?`, `The limit for everybody becomes ${String(c.terms?.amount)}`],
+      "capability.need": [`Somebody else for ${String(c.terms?.role)} in ${t}`, "Give the role to them?", `${String((c.terms?.binding as Binding | undefined)?.participant)} holds it from now on`],
+    };
+    const [title, asks, then] = c.outcome === "case-there" ? [what[c.kind][0], `Ask ${c.answers!.teamsAble.value[0]!.title} once instead?`, "One case is opened there. No duty is made"] : one ? [what[c.kind][0], "Do it once instead?", "One case is opened. No duty is made"] : what[c.kind];
+    return {
+      id: `change:${c.id}`, kind: "change", at: c.at, since: c.at, title, asks, because: `${c.reason}${c.because ? `. ${c.because}` : ""}`, institutionId: c.by.institution, institution: c.by.title, worldRef: (await this.there(tenant, c.by.institution))?.worldRef ?? "", mandateId: c.target?.id.startsWith("mandate-") ? c.target.id : null, caseId: c.by.case, step: c.by.step, role: d.role || null, facts: {},
+      who: { institution: d.institution, holder: d.holder }, stake: c.answers?.standingCheaper.because ?? "How this team works", ifNothing: "Nothing changes", standing: "inferred", recommend: null,
+      choices: [{ id: "approve", label: one ? "Open one case" : "Yes", then }, { id: "decline", label: "No", then: "Nothing changes, and it is not asked again for 30 days" }],
+      evidence: c.evidence.map((e) => ({ step: e.caseId, by: c.by.holder, verdict: null, output: `${e.status}${e.at ? `, opened ${e.at.slice(0, 16).replace("T", " ")}` : ""}${e.shows && c.shows ? `, ${c.shows}` : ""}`, assignmentId: null })), digest: c.digest,
+      proposed: { kind: c.kind, target: c.target ?? null, to: c.to ?? null, terms: c.terms ?? null, answers: c.answers },
+    };
+  }
+}
+
+/** Some steps of a team with whoever holds them now, as a team of their own. It has nobody and nothing its team does not have. */
+function part(i: Institution, ids: readonly string[]): { manifest: Manifest; bindings: Binding[] } {
+  const steps = i.manifest.interactions.filter((s) => ids.includes(s.id)), missing = ids.filter((id) => !steps.some((s) => s.id === id)), kept = new Set(steps.map((s) => s.id));
+  if (!steps.length || missing.length) throw new Error(missing.length ? `${i.title} has no step called ${missing.join(", ")}` : "It does not say which steps the team is for");
+  if (steps.some((s) => s.reviews && !kept.has(s.reviews))) throw new Error("A check needs the work it checks");
+  // A step that is checked in the team it comes from keeps its check, and what is made is looked at by somebody else.
+  const unchecked = steps.filter((s) => i.manifest.interactions.some((x) => x.reviews === s.id && !kept.has(x.id)));
+  if (unchecked.length) throw new Error(`${unchecked.map((s) => s.id).join(", ")} would lose its check`);
+  if (!steps.some((s) => s.reviews || s.kind === "settlement")) throw new Error("Nobody in it would check what it makes");
+  const roles = new Set(steps.map((s) => s.performed_by)), manifest: Manifest = {
+    ...i.manifest, interactions: steps.map((s) => ({ ...s, after: s.after.filter((a) => kept.has(a)) })), roles: i.manifest.roles.filter((r) => roles.has(r.name)).map((r) => ({ ...r, independent_of: (r.independent_of ?? []).filter((o) => roles.has(o)) })),
+    policies: i.manifest.policies.filter((p) => !p.separates?.length || p.separates.every((r) => roles.has(r))),
+  };
+  const bindings = bindingsOf(i).filter((b) => roles.has(b.role)), { blockers } = compilePlan(manifest, bindings);
+  if (blockers.length) throw new Error(blockers.join("; "));
+  return { manifest, bindings };
+}

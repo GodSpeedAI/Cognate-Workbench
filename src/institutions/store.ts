@@ -16,6 +16,13 @@ export const DUTY_SHARDS = 64;
 export const dutiesThread = (shard: number | string): string => `${INSTITUTIONS_THREAD_PREFIX}duties:${shard}`;
 /** Who listens for one event, or serves one purpose. */
 export const listedThread = (key: string): string => `${INSTITUTIONS_THREAD_PREFIX}listed:${key}`;
+/** What the duties say about one name of the organization: what they change, count on, need or hold back. */
+export const aboutThread = (key: string): string => `${INSTITUTIONS_THREAD_PREFIX}about:${encodeURIComponent(key.trim().toLowerCase()).slice(0, 200)}`;
+export const conflictThread = (id: string): string => `${INSTITUTIONS_THREAD_PREFIX}conflict:${id}`;
+/** A change an agent proposed, the names of the latest ones, and what a person said no to not long ago. */
+export const changeThread = (id: string): string => `${INSTITUTIONS_THREAD_PREFIX}change:${id}`;
+export const changesThread = `${INSTITUTIONS_THREAD_PREFIX}changes`;
+export const declinedThread = (key: string): string => `${INSTITUTIONS_THREAD_PREFIX}declined:${key}`;
 /** The cells this one may ask, and those that may ask it. */
 export const cellsThread = `${INSTITUTIONS_THREAD_PREFIX}cells`;
 export const resourcesThread = `${INSTITUTIONS_THREAD_PREFIX}resources`;

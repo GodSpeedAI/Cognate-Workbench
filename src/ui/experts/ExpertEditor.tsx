@@ -16,6 +16,7 @@ const TOOL_LABELS: Readonly<Record<ExpertTool, string>> = {
   team_message: "Send addressed messages",
   expert_memory_read: "Read scoped memory",
   expert_memory_write: "Write scoped memory",
+  organization_overview: "Look at the organization: its teams, duties and limits",
   expert_return: "Return result, abstain or decline",
 };
 

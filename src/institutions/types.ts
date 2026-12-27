@@ -20,6 +20,10 @@ export interface Manifest {
   readonly roles: readonly { readonly name: string; readonly semantic_ref?: string; readonly units?: readonly string[]; readonly independent_of?: readonly string[]; readonly may_be?: readonly string[] }[];
   readonly interactions: readonly Interaction[];
   readonly policies: readonly { readonly name: string; readonly kind?: string; readonly modality?: string; readonly rationale?: string; readonly tags?: readonly string[]; readonly separates?: readonly string[] }[];
+  readonly measures?: readonly { readonly name: string; readonly semantic_ref?: string }[];
+  readonly units?: readonly { readonly name: string; readonly roles?: readonly string[] }[];
+  /** What else the model says follows from what, where a projection carries it. */
+  readonly relations?: readonly { readonly from: string; readonly to: string; readonly kind?: string }[];
   readonly gaps: readonly { readonly code: string; readonly element?: string; readonly meaning: string; readonly blocks: boolean }[];
 }
 
@@ -35,7 +39,9 @@ export interface PlanItem {
   teamId?: string;
 }
 
-export interface Revision { readonly revision: number; readonly bindings: readonly Binding[]; readonly items: PlanItem[]; readonly at: string; readonly by: string }
+export interface Revision { readonly revision: number; readonly bindings: readonly Binding[]; readonly items: PlanItem[]; readonly at: string; readonly by: string;
+  /** Steps a person approved to leave out, or to do without asking whether they apply. */
+  readonly without?: readonly string[]; readonly always?: readonly string[] }
 
 export interface Institution {
   readonly schema: 1;
@@ -45,6 +51,8 @@ export interface Institution {
   expertIds: string[]; teamIds: string[];
   /** The cases shown. Finished ones beyond the limit leave this list and keep their own record. */
   caseIds: string[];
+  /** A team made for one piece of work, by the team named here and out of its own steps and people. */
+  readonly temporary?: { readonly of: string; readonly change: string; readonly until: string; readonly mandateId: string | null };
 }
 
 export type StepStatus = "pending" | "waiting" | "working" | "done" | "skipped" | "failed";
@@ -55,6 +63,12 @@ export interface CaseStep {
   forced?: boolean;
   /** Who did the work inside another team, so that nobody settles here what they did there. */
   workers?: readonly string[];
+  /** What the Expert that did it wants looked at. Read once, by its name, and never acted on as it stands. */
+  offer?: { readonly proposal?: Record<string, unknown>; readonly conflict?: Record<string, unknown> };
+  /** The time agreed for it had run out, and that was told once. */
+  late?: string; /** A team that listens for it took it up, so nobody is asked. */ told?: true;
+  /** From when its time counts, when a person gave it the same time again. */
+  from?: string;
   /** The signed answer of the cell that settled it, whole, so that anyone can check it again. */
   receipt?: unknown;
 }
@@ -63,17 +77,23 @@ export interface Origin { readonly kind: "mandate" | "institution" | "cell"; rea
 export interface InstitutionCase {
   readonly schema: 1;
   readonly caseId: string; readonly institutionId: string;
-  /** The revision this case started with and keeps. */
-  readonly revision: number;
-  facts: Facts; readonly text: string; readonly doneWhen: readonly string[]; readonly workspaceId: string; readonly openedAt: string; readonly openedBy: string;
+  /** The revision this case started with. It keeps it, unless a person moves the open cases to whoever holds the role now. */
+  revision: number;
+  facts: Facts; text: string; doneWhen: readonly string[]; readonly workspaceId: string; readonly openedAt: string; readonly openedBy: string;
   status: "running" | "waiting" | "stopped" | "done"; reason: string;
   steps: Record<string, CaseStep>;
   /** The Team run that carries each stage, by its place in the plan. */
   /** What a stage was given out with. The message is kept until the hand-over is on record, so asking again asks the same. */
-  runs: Record<string, { try: number; message?: string; assignmentId?: string; childId?: string; /** Given to another team. */ elsewhere?: true }>;
+  runs: Record<string, { try: number; message?: string; assignmentId?: string; childId?: string; /** Given to another team. */ elsewhere?: true; /** The team chosen for it, where the role is held by whichever team can. */ to?: string }>;
   readonly origin?: Origin;
   /** What tries before this one used. A step that is done again starts from nothing; what it cost stays counted. */
   earlierTokens?: number;
+  /** Why nothing new is started in it: what allowed it has run out, or asks for a person first. */
+  held?: { readonly why: "expired" | "ended" | "asks" | "payment"; readonly words: string; readonly at: string };
+  /** A person let this one case be finished all the same. */
+  fresh?: { readonly by: string; readonly at: string };
+  /** The version of the standing responsibility whose words it is worked by. */
+  duty?: number;
   /** A stopped case nobody will take up again. */
   closed?: boolean;
 }
