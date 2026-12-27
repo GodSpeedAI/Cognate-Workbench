@@ -155,6 +155,25 @@ test("J-CHANGES: a duty is changed, handed over and ended on an Expert's word on
   });
 }, T);
 
+test("J-CHANGES: a person is told what would change, and how many of the cited cases the new condition would have started all the same", async () => {
+  await withExpertApp(quiet, async (app) => {
+    const id = await start(app, "Store", shop("store"), machineHeld), l = loop(app), found = await cases(app, id, [45, 92, 92].map((used) => ({ shelf: "A", dirt: "yes", used })));
+    const duty = await give(app, id, { watches: on("cost") }), when = (w: string | null) => ({ watches: [{ kind: "event", source: "shop", type: "cost", when: w }] });
+    const ask = async (terms: Any) => {
+      const c = await says(l, id, found[0]!, { kind: "duty.revise", target: duty, reason: "The same comes back.", shows: "dirt = yes", evidence: found, terms }), [item] = await waiting(app);
+      expect([c.status, c.because]).toEqual(["waiting", expect.any(String)]); await answer(app, item!, "decline"); return item!;
+    };
+    const some = await ask(when("used >= 90"));
+    expect(some.asks).toBe("Change when it starts a case?");
+    expect(some.because).toContain("The same comes back. The new condition: used >= 90. 2 of the 3 cases it cites would have started all the same.");
+    expect((await ask(when("used < 10"))).because).toContain("0 of the 3 cases");
+    // Nothing is said that the cases do not tell, or that is not about a condition.
+    expect((await ask(when("colour = red"))).because).not.toContain("all the same");
+    const words = await ask({ direction: "New words", priority: 4 });
+    expect(words.asks).toBe("Change what it looks after and how much it matters?"); expect(words.because).not.toContain("condition");
+  });
+}, T);
+
 test("J-CHANGES: a team that was allowed to narrows and ends its own duty by itself; anything wider, looser or not its own asks, by whatever way it comes", async () => {
   await withExpertApp(quiet, async (app) => {
     const id = await start(app, "Store", shop("store"), machineHeld), l = loop(app), found = await cases(app, id, spots), allows = ["duty.revise", "duty.retire", "routine.change"];

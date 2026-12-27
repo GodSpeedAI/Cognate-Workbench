@@ -20,7 +20,7 @@ export interface Window { readonly subject: string; readonly from: string; reado
 export interface Party { readonly kind: "duty" | "team" | "role"; readonly id: string; readonly title: string; readonly institution: string }
 /** Who may settle something, as the approved model has it. */
 export interface Decider { readonly institution: string; readonly role: string; readonly holder: string }
-interface Said { readonly by: string; readonly position: "yield" | "insist" | null; readonly words: string; readonly at: string }
+interface Said { readonly by: string; readonly position: "yield" | "insist" | null; readonly words: string; readonly at: string; /** Said later, in a report that named the matter differently. */ readonly about?: string }
 export interface Conflict {
   readonly schema: 1; readonly id: string; readonly class: ConflictClass; readonly standing: "observed" | "inferred" | "hypothetical";
   readonly between: readonly Party[]; readonly subject: string; readonly because: string; readonly evidence: readonly string[]; readonly certainty?: number;
@@ -403,13 +403,27 @@ export class Conflicts {
     const between: Party[] = [mine ? await party(mine) : { kind: "team", id: by.record.institutionId, title: by.record.title, institution: by.record.title }, ...(them ? [await party(them)] : team ? [{ kind: "team" as const, id: team.institutionId, title: team.title, institution: team.title }] : [])];
     if (named && !them && !team) throw new Error("It names no standing responsibility and no team that is on record");
     const said: Said = { by: between[0]!.id, position: raw.position === "yield" || raw.position === "insist" ? raw.position : null, words: because, at: this.standing.iso() };
-    const f: Found = { class: kind, between, subject, because, evidence: real }, got = await this.institutions.read<Conflict>(tenant, conflictThread(idOf(f)));
+    const f: Found = { class: kind, between, subject, because, evidence: real }, exact = await this.institutions.read<Conflict>(tenant, conflictThread(idOf(f)));
+    const open = !exact.record || exact.record.status === "gone" ? await this.sameQuestion(tenant, f) : undefined, got = open ? await this.institutions.read<Conflict>(tenant, conflictThread(open)) : exact;
     if (!got.record || got.record.status === "gone") { await this.raise(tenant, f, { standing: "inferred", certainty, said }); if (them && said.position) await this.standing.tell(tenant, [them.mandateId], idOf(f)); return; }
     const c = got.record;
     // What an agent says is kept for whoever decides. It settles nothing, orders nothing, and adds nothing to what was seen.
     if (c.standing !== "inferred" || c.status !== "open" || c.talk.length >= MAX_TALK || c.talk.some((t) => t.by === said.by && t.position === said.position && t.words === said.words)) return;
-    c.talk.push(said);
+    c.talk.push(open ? { ...said, about: subject } : said);
     await this.institutions.write(tenant, conflictThread(c.id), c, got.version);
+  }
+  /**
+   * An Expert finds the same clash again in its next case and words it differently. Which of the two goes first is one question, so
+   * while that waits, what is said again is shown with it. When it is full, or answered, the next report is a question of its own.
+   */
+  private async sameQuestion(tenant: string, f: Found): Promise<string | undefined> {
+    const both = (x: readonly Party[]) => x.map((p) => p.id).sort().join("\n");
+    if (f.between.length < 2 || !f.between.every((p) => p.kind === "duty")) return undefined;
+    for (const [id, kind] of Object.entries((await this.standing.work(tenant)).matters ?? {})) {
+      const c = kind === "conflict" ? await this.read(tenant, id) : undefined;
+      if (c?.standing === "inferred" && c.status === "open" && c.class === f.class && c.talk.length < MAX_TALK && both(c.between) === both(f.between)) return id;
+    }
+    return undefined;
   }
 
   async read(tenant: string, id: string): Promise<Conflict | undefined> { return (await this.institutions.read<Conflict>(tenant, conflictThread(id))).record; }
@@ -418,7 +432,7 @@ export class Conflicts {
     const [a, b] = c.between, pair = a?.kind === "duty" && b?.kind === "duty";
     return {
       id: `conflict:${c.id}`, kind: "conflict", at: c.at, since: c.at, title: TITLE[c.class], institutionId: "", institution: c.decidedBy.institution, worldRef: "", mandateId: a?.kind === "duty" ? a.id : null, caseId: null, step: null, role: c.decidedBy.role || null, facts: {},
-      asks: pair ? `Who goes first on ${c.subject}?` : `What about ${c.subject}?`, because: c.standing === "inferred" ? `${c.because} (an Expert thinks so, ${Math.round((c.certainty ?? 0) * 100)}% sure)` : c.because,
+      asks: pair ? `Who goes first on ${c.subject}?` : `What about ${c.subject}?`, because: c.standing === "inferred" ? `${c.because} (an Expert thinks so, ${Math.round((c.certainty ?? 0) * 100)}% sure)${c.talk.flatMap((t) => (t.about ? [` Reported again, about ${t.about}: ${t.words}`] : [])).join("")}` : c.because,
       who: { institution: c.decidedBy.institution, holder: c.decidedBy.holder }, stake: STAKE[c.class], standing: c.standing, recommend: c.recommend,
       ifNothing: c.standing === "inferred" ? "Both go on as they are" : pair ? `${a.title} starts nothing until this is settled` : `${a?.title ?? "It"} starts nothing until this is settled`,
       choices: pair ? [{ id: "first", label: `${a.title} first`, then: `From now on ${b.title} waits while it is at work` }, { id: "after", label: `${b.title} first`, then: `From now on ${a.title} waits while it is at work` }, { id: "both", label: "Both go on", then: "Neither waits, and this is not asked again" }]
