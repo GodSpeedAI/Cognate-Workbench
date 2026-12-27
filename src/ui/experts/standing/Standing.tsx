@@ -31,7 +31,7 @@ export function Standing({ at, onAt, observe, openTeam, workspaceId }: { readonl
   const state = (d: Duty): State => stateOf(d, asked.has(d.mandateId));
   const needs = (matters ?? []).filter((m) => (only === "all" || only === "waiting") && has(find, m.title, m.institution, m.asks, needWords(m), called(m)));
   const rank = (d: Duty): number => STATES.findIndex(([k]) => k === state(d));
-  const shown = (duties ?? []).filter((d) => (only === "all" || state(d) === only) && has(find, d.terms.title, d.institution, d.terms.direction, stateWords(d, asked.has(d.mandateId)))).toSorted((a, b) => rank(a) - rank(b) || a.terms.title.localeCompare(b.terms.title));
+  const shown = (duties ?? []).filter((d) => (only === "all" || state(d) === only) && has(find, d.terms.title, d.institution, d.terms.direction, stateWords(d, asked.has(d.mandateId)))).toSorted((a, b) => rank(a) - rank(b) || a.terms.title.localeCompare(b.terms.title, undefined, { numeric: true }));
   const picked = at && !from ? at : undefined, stays = held.current !== undefined && (needs.some((m) => m.id === held.current) || shown.some((d) => d.mandateId === held.current));
   // What comes first is chosen once. A new matter must not take the place of the one whose button is about to be pressed.
   const first = stays ? held.current : needs[0]?.id ?? shown[0]?.mandateId, here = picked ?? first;
@@ -136,7 +136,7 @@ export function Standing({ at, onAt, observe, openTeam, workspaceId }: { readonl
             {needs.length > 0 && <h3>Needs You <span className="as-count">{needs.length}</span></h3>}
             {needs.map((m) => <button key={m.id} type="button" data-row tabIndex={m.id === stop ? 0 : -1} aria-current={m.id === here || undefined} onClick={() => go(m.id)}><b><i className="as-dot is-due" aria-hidden="true" /><span>{m.title}</span></b><span>{needWords(m)} · {called(m) ?? m.institution}</span></button>)}
             {shown.length > 0 && needs.length > 0 && <h3>Looked after</h3>}
-            {shown.map((d) => <button key={d.mandateId} type="button" data-row tabIndex={d.mandateId === stop ? 0 : -1} aria-current={d.mandateId === (changing ?? here) || undefined} onClick={() => go(d.mandateId)}><b><i className={`as-dot ${DOT[state(d)]}`} aria-hidden="true" /><span>{d.terms.title}</span></b><span>{stateWords(d, asked.has(d.mandateId))} · {d.institution}</span></button>)}
+            {shown.map((d) => <button key={d.mandateId} type="button" data-row tabIndex={d.mandateId === stop ? 0 : -1} aria-current={d.mandateId === (changing ?? here) || undefined} onClick={() => go(d.mandateId)}><b><i className={`as-dot ${DOT[state(d)]}`} aria-hidden="true" /><span>{d.terms.title}</span></b><span>{stateWords(d, asked.has(d.mandateId)).replace(" until something happens", "")} · {d.institution}</span></button>)}
             {rows.length === 0 && <p>Nothing here has these words.</p>}
             {changes.length > 0 && <button type="button" className="as-quiet" aria-current={here === "changes" || undefined} onClick={() => go("changes")}>What teams asked to change</button>}
           </nav>

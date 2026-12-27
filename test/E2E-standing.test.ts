@@ -139,6 +139,16 @@ describe("standing responsibilities", () => {
     await go(app, "mandate.propose", { institutionId: await start(app, "Depot", machine("depot"), machineHeld), ...terms(app, { title: "Window", watches: [{ kind: "event", source: "shop", type: "window.dirty" }] }) });
   }), 90_000);
 
+  test("what a person is reading stays put when something new needs them", () => desk(async ({ app, page, turn }) => {
+    await entry(page).click(); await heading(page, "Window").waitFor();
+    // It goes to the top of the list. The button under the pointer must still be the one that was read.
+    await hear(app, "e1"); await turn(); await row(page, "Keep the shelves full").waitFor();
+    await heading(page, "Window").waitFor(); await press(page, "Start it"); await until("the one that was read started", async () => (await mandates(app)).find((m) => m.terms.title === "Window")!.status === "active");
+  }, async (app, id) => {
+    await give(app, id);
+    await go(app, "mandate.propose", { institutionId: await start(app, "Depot", machine("depot"), machineHeld), ...terms(app, { title: "Window", watches: [{ kind: "event", source: "shop", type: "window.dirty" }] }) });
+  }), 60_000);
+
   test("keyboard alone: found by intention, answered, read, paused, and the focus never falls off the page", () => desk(async ({ app, page, turn }) => {
     await hear(app, "e1"); await turn();
     const key = (k: string) => page.keyboard.press(k), at = () => page.evaluate(() => document.activeElement?.textContent?.trim() ?? ""), inside = () => page.evaluate((p) => !!document.activeElement?.closest(p), PAGE);
@@ -179,7 +189,7 @@ describe("standing responsibilities", () => {
   }, async (app, id) => { await give(app, id); await go(app, "mandate.propose", { institutionId: id, ...terms(app, { title: "Window" }) }); }, { reducedMotion: "reduce" }), 110_000);
 
   test("two hundred of them: the one meant is found by its words, and only its state is shown when asked", () => desk(async ({ page }) => {
-    await entry(page).click(); await rows(page).nth(199).waitFor({ state: "attached", timeout: 30_000 });
+    await entry(page).click(); await rows(page).nth(199).waitFor({ state: "attached", timeout: 30_000 }); expect((await rows(page).locator("b").allInnerTexts()).slice(0, 3).map((t) => t.trim())).toEqual(["Shelf 1 in hall 1", "Shelf 2 in hall 2", "Shelf 3 in hall 3"]);
     await page.getByRole("searchbox").fill("shelf 187"); await until("one is left", async () => (await rows(page).count()) === 1); await heading(page, "Shelf 187 in hall 7").waitFor();
     await page.getByRole("searchbox").fill("nobody"); await page.locator(PAGE).getByText("Nothing here has these words").first().waitFor();
   }, async (app, id) => { for (let n = 1; n <= 200; n++) await go(app, "mandate.propose", { institutionId: id, ...terms(app, { title: `Shelf ${n} in hall ${n % 9 || 9}` }) }); }), 110_000);
