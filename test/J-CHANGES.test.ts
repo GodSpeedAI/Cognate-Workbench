@@ -211,7 +211,7 @@ test("J-CHANGES: a team for a while is made without a person inside what was all
     expect((await form(["look", "settle"])).because).toContain("was made for the same steps");
     // What it was made with is all it has: it cannot change the duty of the team it came from.
     expect((await says(l, team, c.caseId, { ...base, kind: "team.dissolve", target: id })).status).toBe("waiting");
-    expect((await says(l, id, mine, { ...base, kind: "team.dissolve", target: team })).status).toBe("applied");
+    const ended = await says(l, id, mine, { ...base, kind: "team.dissolve", target: team }); expect(`${ended.status}: ${ended.because}`).toStartWith("applied");
     expect((await read(app, team)).institution.status).toBe("retired");
     await expect(go(app, "institution.open_case", { institutionId: team, facts: {}, text: "x" })).rejects.toThrow("Activate");
     await expect(go(app, "mandate.propose", { institutionId: team, title: "x" })).rejects.toThrow();

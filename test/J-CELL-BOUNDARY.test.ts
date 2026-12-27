@@ -371,7 +371,8 @@ test("J-CELL-BOUNDARY: a flood is held back; after a long break what waited on b
     expect((await casesOf(plant, supplier)).map((c) => c.facts.shelf).sort()).toEqual(["A", "B", "C", "T"]);
     expect((await third.ask("T")).output).toContain("Sent T");
     // Faster than anybody needs to: it gets no more answers for a while, and the others still do.
-    let held = 0; for (let n = 0; n < 700 && !held; n++) if ((await third.offers()).http === 429) held = n;
+    // 600 in a minute by the clock: a new minute may begin on the way, so up to twice that may pass.
+    let held = 0; for (let n = 0; n < 1300 && !held; n++) if ((await third.offers()).http === 429) held = n;
     expect(held).toBeGreaterThan(500);
     await fill(shop, mine, "D"); await until(async () => (await items(plant)).length === 1, turn);
   }, { open: 3, perDay: 9 });
