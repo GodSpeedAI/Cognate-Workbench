@@ -14,13 +14,22 @@ PROPOSE="${4:-$HERE/qualify-release-upgrade.json}"
 source "$HERE/qualify-lib.sh"
 install_archive "$OLD" "$WORK_DIR"
 # A run that fails must not leave a server behind: the next one would speak to it.
-trap 'for f in "$WORK"/*.pid; do kill "$(cat "$f")" 2>/dev/null || true; done; stop_pg0' EXIT
+cleanup() {
+  local f pid
+  for f in "$WORK"/*.pid; do
+    [ -f "$f" ] || continue; pid="$(cat "$f")"
+    kill "$pid" 2>/dev/null || continue
+    wait_exit "$pid" || kill -9 "$pid" 2>/dev/null || true
+  done
+  stop_pg0
+}
+trap cleanup EXIT
 # /health may be answered by somebody else on this port.
 begin() { start_server "$1" "$PORT"; sleep 1; kill -0 "$(pid_of "$1")" 2>/dev/null || { echo "FAIL: another program answers on port $PORT"; exit 1; }; TOKEN="$(boot_token "$PORT")"; }
 field() { sed -n "s/.*\"$1\":\"\([^\"]*\)\".*/\1/p" | head -1; }
 ask() { local out; out="$(rpc "$PORT" "$TOKEN" Invoke "$1")"; [ "$(tail -n 1 <<<"$out")" = 200 ] || { echo "FAIL: $2: $(head -c 400 <<<"$out")" >&2; return 1; }; sed '$d' <<<"$out"; }
 open_case() { ask "{\"capability\":\"institution.open_case\",\"input\":{\"institutionId\":\"$TEAM\",\"facts\":{\"shelf\":\"$1\",\"stock\":1},\"text\":\"Look at shelf $1\"}}" "open case $1"; }
-settled() { ask "{\"capability\":\"institution.read\",\"input\":{\"institutionId\":\"$TEAM\"}}" read | grep -o '"caseId":"[^"]*","revision":[0-9]*,"status":"done"' | wc -l; }
+settled() { ask "{\"capability\":\"institution.read\",\"input\":{\"institutionId\":\"$TEAM\"}}" read | grep -o '"caseId":"[^"]*","revision":[0-9]*,"status":"done"' | wc -l | tr -d ' '; }
 
 begin old
 mkdir -p "$WORK/folder"; ask "{\"capability\":\"workspace.select\",\"input\":{\"path\":\"$WORK/folder\"}}" "choose a folder" >/dev/null
