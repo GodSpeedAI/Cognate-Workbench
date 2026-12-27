@@ -169,7 +169,8 @@ test("J-CHANGES: a person is told what would change, and how many of the cited c
     expect((await ask(when("used < 10"))).because).toContain("0 of the 3 cases");
     // Nothing is said that the cases do not tell, or that is not about a condition.
     expect((await ask(when("colour = red"))).because).not.toContain("all the same");
-    const words = await ask({ direction: "New words", priority: 4 });
+    expect((await ask({ watches: [...when("used < 10").watches, { kind: "calendar", recurrence: { kind: "daily", time: "04:00", timezone: "UTC" } }] })).because).not.toContain("all the same");
+    const words = await ask({ priority: 4, direction: "New words" });
     expect(words.asks).toBe("Change what it looks after and how much it matters?"); expect(words.because).not.toContain("condition");
   });
 }, T);

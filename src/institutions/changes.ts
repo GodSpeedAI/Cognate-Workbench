@@ -54,14 +54,15 @@ const yes = <T>(value: T, because: string): Answer<T> => ({ value, because });
 const conditionsIn = (terms: Input | undefined): string[] => (Array.isArray(terms?.watches) ? (terms.watches as readonly { when?: unknown }[]) : []).flatMap((w) => (typeof w?.when === "string" && w.when.trim() ? [w.when.trim()] : []));
 /** A person cannot be expected to hold a condition against each case. Only said when every watch has one and every case answers it. */
 function stillStarts(terms: Input | undefined, cases: readonly InstitutionCase[]): Pick<Change, "still"> {
-  const read = conditionsIn(terms).map(parseCondition), events = (Array.isArray(terms?.watches) ? (terms.watches as readonly { kind?: unknown }[]) : []).filter((w) => w?.kind === "event");
-  if (!read.length || read.length !== events.length || !cases.length) return {};
+  // A calendar, a folder or an event without a condition starts cases whatever the numbers are.
+  const read = conditionsIn(terms).map(parseCondition), watches = Array.isArray(terms?.watches) ? (terms.watches as readonly { kind?: unknown }[]) : [];
+  if (!read.length || read.length !== watches.length || watches.some((w) => w?.kind !== "event") || !cases.length) return {};
   const met = cases.map((c) => read.map((w) => (w ? compare(w, factsOf(c)) : "unknown")));
   return met.some((all) => all.includes("unknown") && !all.includes(true)) ? {} : { still: { cases: met.filter((all) => all.includes(true)).length, of: cases.length } };
 }
 const PARTS: Readonly<Record<string, string>> = { title: "its name", direction: "what it looks after", watches: "when it starts a case", doneWhen: "what counts as done", owner: "who answers for it", limits: "its limits", priority: "how much it matters", expiresAt: "how long it lasts", claims: "what it needs" };
 /** What a new version of a responsibility changes, in a few words. */
-const changed = (terms: Input | undefined): string => { const all = Object.keys(terms ?? {}).map((k) => PARTS[k] ?? "its other terms"), said = [...new Set(all)]; return said.length ? said.join(", ").replace(/, ([^,]*)$/, " and $1") : "it"; };
+const changed = (terms: Input | undefined): string => { const given = Object.keys(terms ?? {}), said = [...Object.keys(PARTS).filter((k) => given.includes(k)).map((k) => PARTS[k]!), ...(given.some((k) => !(k in PARTS)) ? ["its other terms"] : [])]; return said.length ? said.join(", ").replace(/, ([^,]*)$/, " and $1") : "it"; };
 const named = (d: Decider): string => (d.holder ? `${d.holder} (${d.role}, ${d.institution})` : `${d.role || "the person who runs"} ${d.institution}`);
 /** Counts that may go down, and nothing else. */
 const fewer = (was: unknown, now: unknown): boolean => typeof was === "number" && typeof now === "number" && now <= was;

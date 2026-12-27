@@ -20,7 +20,7 @@ export interface Window { readonly subject: string; readonly from: string; reado
 export interface Party { readonly kind: "duty" | "team" | "role"; readonly id: string; readonly title: string; readonly institution: string }
 /** Who may settle something, as the approved model has it. */
 export interface Decider { readonly institution: string; readonly role: string; readonly holder: string }
-interface Said { readonly by: string; readonly position: "yield" | "insist" | null; readonly words: string; readonly at: string; /** Said later, in a report that named the matter differently. */ readonly about?: string }
+interface Said { readonly by: string; readonly position: "yield" | "insist" | null; readonly words: string; readonly at: string; /** Said later, in a report that named the matter differently. */ readonly about?: string; /** The cases that report cited. */ readonly evidence?: readonly string[] }
 export interface Conflict {
   readonly schema: 1; readonly id: string; readonly class: ConflictClass; readonly standing: "observed" | "inferred" | "hypothetical";
   readonly between: readonly Party[]; readonly subject: string; readonly because: string; readonly evidence: readonly string[]; readonly certainty?: number;
@@ -408,8 +408,8 @@ export class Conflicts {
     if (!got.record || got.record.status === "gone") { await this.raise(tenant, f, { standing: "inferred", certainty, said }); if (them && said.position) await this.standing.tell(tenant, [them.mandateId], idOf(f)); return; }
     const c = got.record;
     // What an agent says is kept for whoever decides. It settles nothing, orders nothing, and adds nothing to what was seen.
-    if (c.standing !== "inferred" || c.status !== "open" || c.talk.length >= MAX_TALK || c.talk.some((t) => t.by === said.by && t.position === said.position && t.words === said.words)) return;
-    c.talk.push(open ? { ...said, about: subject } : said);
+    if (c.standing !== "inferred" || c.status !== "open" || c.talk.length >= MAX_TALK || c.talk.some((t) => t.by === said.by && t.position === said.position && t.words === said.words && low(t.about ?? c.subject) === low(subject))) return;
+    c.talk.push({ ...said, evidence: real, ...(open && low(subject) !== low(c.subject) ? { about: subject } : {}) });
     await this.institutions.write(tenant, conflictThread(c.id), c, got.version);
   }
   /**
@@ -437,7 +437,7 @@ export class Conflicts {
       ifNothing: c.standing === "inferred" ? "Both go on as they are" : pair ? `${a.title} starts nothing until this is settled` : `${a?.title ?? "It"} starts nothing until this is settled`,
       choices: pair ? [{ id: "first", label: `${a.title} first`, then: `From now on ${b.title} waits while it is at work` }, { id: "after", label: `${b.title} first`, then: `From now on ${a.title} waits while it is at work` }, { id: "both", label: "Both go on", then: "Neither waits, and this is not asked again" }]
         : [{ id: "accept", label: "It is all right", then: "Work goes on, and this is not asked again" }, ...(a?.kind === "duty" ? [{ id: "pause", label: `Pause ${a.title}`, then: "It starts nothing until you say so" }] : [])],
-      evidence: c.evidence.map((e) => ({ step: e, by: "", verdict: null, output: "", assignmentId: null })), digest: sha256({ conflict: c.id, status: c.status, because: c.because, talk: c.talk.length }),
+      evidence: [...new Set([...c.evidence, ...c.talk.flatMap((t) => t.evidence ?? [])])].map((e) => ({ step: e, by: "", verdict: null, output: "", assignmentId: null })), digest: sha256({ conflict: c.id, status: c.status, because: c.because, talk: c.talk.length }),
     };
   }
   async answer(tenant: string, id: string, choice: string, by: string): Promise<unknown> {
