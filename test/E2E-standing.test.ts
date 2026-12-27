@@ -181,7 +181,7 @@ describe("standing responsibilities", () => {
     const back = async () => { const b = page.getByRole("button", { name: "Back to the list" }); if (await b.isVisible()) await b.click(); };
     for (const appearance of ["light", "dark"]) {
       await go(app, "settings.changeAppearance", { appearance }); await page.waitForFunction((t) => document.querySelector(".app-shell")?.getAttribute("data-theme") === t, appearance);
-      for (const [width, height] of [[1280, 820], [390, 844]] as const) {
+      for (const [width, height] of [[1280, 820], [380, 844]] as const) {
         await page.setViewportSize({ width, height });
         for (const [name, show] of [["list", async () => {}], ["need", () => row(page, "Keep the shelves full").click()], ["duty", () => row(page, "Shelves").click()], ["proposed", () => row(page, "Window").click()], ["new", () => press(page, "New")]] as const) {
           await back(); await show(); await page.waitForTimeout(150);
