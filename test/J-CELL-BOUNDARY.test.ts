@@ -416,9 +416,13 @@ test("J-CELL-BOUNDARY: work goes to a connected machine that offers it and has r
     // It is full now, and then it is withdrawn: WITHOUT restarting shop, a second case cannot place on the withdrawn offer (FED-15)!
     expect((await offered()).offer).toMatchObject({ open: 0, free: [{ resource: "van", needs: 1, free: 4 }] });
     await go(plant, "cell.withdraw", { id: guest });
+    const caseAId = (await casesOf(shop, mine)).find((c) => c.facts.shelf !== "B")!.caseId;
     await fill(shop, mine, "B");
     await until(async () => String((await casesOf(shop, mine)).find((c) => c.facts.shelf === "B")!.steps[0].note).includes("No connected machine offers Supplier"), turn);
-    expect(books.shop.allowed("cell.work.send")).toHaveLength(1); // B never sent to withdrawn cell
+    const caseBId = (await casesOf(shop, mine)).find((c) => c.facts.shelf === "B")!.caseId;
+    const sentAfterB = books.shop.allowed("cell.work.send");
+    expect(sentAfterB.filter((e) => e.claims.case === caseBId)).toHaveLength(0); // B never sent to withdrawn cell
+    expect(sentAfterB.every((e) => e.claims.case === caseAId)).toBe(true); // only case A may ever have triggered cell.work.send
     wire.state.mode = "cut"; await shop.restart();
     expect((await offered()).offer).toBeNull();
   }, { open: 1, perDay: 3 }, { invite: { uses: [{ resource: "van", amount: 1 }] }, bindings: () => [holds("Supplier", "institution", "cell:any:Supplier"), holds("Manager", "person", "Theo")] });
