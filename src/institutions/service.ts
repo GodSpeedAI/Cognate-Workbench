@@ -19,8 +19,8 @@ import { program } from "./programs.ts";
 import type { Slot } from "./authority.ts";
 import { ANY as ANY_CELL, cellOf, sendKey, sentUnder, type Cells } from "./cells.ts";
 import { bindingsOf } from "./conflicts.ts";
-import { mandateEvidenceMet, type StandingWork } from "./mandates.ts";
-import { overview } from "./overview.ts";
+import { mandateEvidenceMet, type Mandate, type StandingWork } from "./mandates.ts";
+import { deriveTeamObservedFacts, overview } from "./overview.ts";
 import { caseThread, institutionThread, readRecord, registryThread, writeRecord } from "./store.ts";
 import type { Binding, CaseStep, Institution, Facts, InstitutionCase, Interaction, Manifest, Origin, PlanItem, Revision } from "./types.ts";
 
@@ -235,7 +235,7 @@ export class InstitutionsService {
     const input = (raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {}) as Input, a = await this.experts.invocation(ctx, input.assignmentId);
     const own = a.teamId ? await this.teamOf(ctx.tenant, a.teamId) : undefined;
     if (!own || !a.execution.tools.includes("organization_overview") || !(await this.standing.lets(ctx.tenant, own.institutionId, "organization.overview"))) throw new Error("Your team may not look at the organization. A person has to allow it");
-    return overview(this.standing, ctx.tenant, { about: input.about, after: input.after }, own.institutionId);
+    return overview(this.standing, ctx.tenant, { about: input.about, after: input.after, ...(input.suppose === undefined ? {} : { suppose: input.suppose }) }, own.institutionId);
   }
   private async teamOf(tenant: string, teamId: string): Promise<Institution | undefined> {
     const ids = (await this.read<{ ids: string[] }>(tenant, registryThread)).record?.ids ?? [], tag = /^inst-([0-9a-f]{8})-team-/.exec(teamId)?.[1];
@@ -353,6 +353,25 @@ export class InstitutionsService {
     const role = words(input.role, "role", 100), current = revisionOf(record, record.revision);
     if (!record.manifest.roles.some((r) => r.name === role)) throw new Error(`The manifest has no role called ${role}`);
     if (!input.binding || typeof input.binding !== "object") throw new Error("Say who holds the role");
+    const relationsUpdated = input.relations !== undefined;
+    let oldDuties: Mandate[] = [];
+    if (relationsUpdated) {
+      if (!Array.isArray(input.relations)) throw new Error("relations must be a list of { from, to, kind? }");
+      const nextRelations = input.relations.map((r) => {
+        if (!r || typeof r !== "object" || Array.isArray(r)) throw new Error("Each relation must be an object");
+        const o = r as Record<string, unknown>;
+        return { from: words(o.from, "relation.from", 200), to: words(o.to, "relation.to", 200), ...(o.kind !== undefined ? { kind: words(o.kind, "relation.kind", 100) } : {}) };
+      });
+      if (record.status === "active") {
+        for (const id of await this.standing.listed(ctx.tenant, `of\n${record.institutionId}`)) {
+          const m = (await this.standing.mandate(ctx.tenant, id)).record;
+          oldDuties.push(m);
+          await this.standing.conflicts.enrol(ctx.tenant, m, false);
+        }
+      }
+      record.manifest = { ...record.manifest, relations: nextRelations };
+      record.manifestDigest = sha256(record.manifest);
+    }
     const bindings = readBindings(current.bindings.map((b) => (b.role === role ? { ...(input.binding as object), role } : b)), record.manifest);
     if (input.openCases !== undefined && input.openCases !== "keep" && input.openCases !== "move") throw new Error("Open cases are kept by whoever has them, or moved to whoever holds the role now");
     const plan = compilePlan(shaped(record.manifest, current), bindings);
@@ -360,6 +379,12 @@ export class InstitutionsService {
     const next: Revision = { ...current, revision: record.revision + 1, bindings, items: plan.stages, at: this.now(), by: ctx.actor.id };
     if (record.status === "active" && input.openCases === "move") await this.movable(ctx.tenant, record, next);
     await this.revised(ctx, record, version, next);
+    if (relationsUpdated && record.status === "active") {
+      for (const m of oldDuties) {
+        await this.standing.conflicts.enrol(ctx.tenant, m, m.status !== "ended");
+        if (m.status === "active") await this.standing.check(ctx.tenant, m.mandateId);
+      }
+    }
     const moved = record.status === "active" && input.openCases === "move" ? await this.over(ctx, record.institutionId) : 0;
     return { institutionId: record.institutionId, worldRef: record.worldRef, revision: record.revision, moved, digest: digestOf(record.manifestDigest, bindings), plan: this.planView(record, next, plan) };
   }
@@ -935,8 +960,10 @@ export class InstitutionsService {
   private async view(tenant: string, record: Institution) {
     const revision = revisionOf(record, record.revision);
     const plan = compilePlan(shaped(record.manifest, revision), revision.bindings);
-    const cases = await Promise.all(record.caseIds.map(async (id) => {
-      const c = (await this.read<InstitutionCase>(tenant, caseThread(id))).record!;
+    const rawCases = (await Promise.all(record.caseIds.map(async (id) => (await this.read<InstitutionCase>(tenant, caseThread(id))).record))).flatMap((c) => c ?? []);
+    const work = await this.standing.work(tenant);
+    const derived = deriveTeamObservedFacts(record, rawCases, Object.values(work.open));
+    const cases = await Promise.all(rawCases.map(async (c) => {
       const used = revisionOf(record, c.revision);
       // An answer is checked against the case as it is kept, so that is what the digest is of.
       const digests = Object.fromEntries(record.manifest.interactions.flatMap((i) => (c.steps[i.id]!.status === "waiting" ? [[i.id, decisionDigest(c, i.id)]] : [])));
@@ -949,6 +976,7 @@ export class InstitutionsService {
       const steps = record.manifest.interactions.map((i) => {
         const b = used.bindings.find((x) => x.role === i.performed_by)!, s = c.steps[i.id]!;
         return {
+          standing: "observed" as const,
           interaction: i.id, semantic_ref: i.semantic_ref, role: i.performed_by, participant: b.participant, substrate: b.substrate, revision: c.revision,
           status: s.status, startedAt: s.startedAt ?? null, endedAt: s.endedAt ?? null, assignmentId: s.assignmentId ?? null,
           output: s.output ?? "", verdict: s.verdict ?? null, tokens: s.tokens ?? null, note: s.note ?? "",
@@ -958,15 +986,16 @@ export class InstitutionsService {
           answers: s.status !== "waiting" ? [] : !s.forced && i.when !== null && compare(parseCondition(i.when)!, c.facts) === "unknown" ? ["do", "skip"] : i.kind === "review" || i.reviews ? ["holds", "fails"] : ["done", "refused"],
         };
       });
-      return { origin: c.origin ?? null, held: c.held ?? null, closed: c.closed === true, caseId: c.caseId, revision: c.revision, status: c.status, reason: c.reason, facts: c.facts, text: c.text, doneWhen: c.doneWhen, openedAt: c.openedAt, ready, steps };
+      return { standing: "observed" as const, origin: c.origin ?? null, held: c.held ?? null, closed: c.closed === true, caseId: c.caseId, revision: c.revision, status: c.status, reason: c.reason, facts: c.facts, text: c.text, doneWhen: c.doneWhen, openedAt: c.openedAt, ready, steps };
     }));
     return {
       institution: {
+        standing: "declared" as const,
         institutionId: record.institutionId, title: record.title, status: record.status, worldRef: record.worldRef, revision: record.revision,
         manifestDigest: record.manifestDigest, digest: digestOf(record.manifestDigest, revision.bindings), expertIds: record.expertIds, teamIds: record.teamIds,
         revisions: record.revisions.map((r) => ({ revision: r.revision, at: r.at, by: r.by, bindings: r.bindings, without: r.without ?? [], always: r.always ?? [] })), temporary: record.temporary ?? null,
       },
-      manifest: record.manifest, plan: this.planView(record, revision, plan), cases,
+      manifest: record.manifest, plan: this.planView(record, revision, plan), derived, cases,
     };
   }
 }

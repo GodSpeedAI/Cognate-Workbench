@@ -28,6 +28,8 @@ export interface Conflict {
   /** `gone`: what was seen is no longer so. `on`: a fingerprint of the words it was found in. `holds`: who waits while it is open. */
   on?: string; holds?: readonly [string, string];
   status: "open" | "settled" | "gone"; answer?: { readonly choice: string; readonly by: string; readonly at: string }; talk: Said[];
+  /** Bounded inter-team negotiation state (CONF-6): stops at `talkLimit` and escalates or settles once. */
+  talkLimit?: number; negotiation?: "negotiating" | "settled" | "escalated"; escalatedAt?: string;
 }
 type Found = Pick<Conflict, "class" | "between" | "subject" | "because" | "evidence"> & { /** The duty that came last. It waits while the question is open. */ readonly newer?: string; readonly key?: string; readonly on?: string };
 
@@ -37,6 +39,241 @@ interface About { readonly schema: 1; duties: Record<string, readonly Stance[]>;
 
 /** As many words as are kept of what was said about one question. */
 export const MAX_TALK = 4;
+
+/** TWIN-3: simulated (`hypothetical`) or agent-suspected (`inferred`) facts can never be stored or promoted as `observed` or `settled`. */
+export function assertCannotPromoteStanding(
+  from: "declared" | "observed" | "inferred" | "hypothetical",
+  to: "observed" | "settled",
+): void {
+  if (from === "hypothetical" || from === "inferred") {
+    throw new Error(`Cannot promote ${from} organizational fact to ${to}`);
+  }
+}
+
+/**
+ * Pure deterministic bounded inter-team negotiation step (CONF-4 / CONF-6).
+ * Enforces duplicate filtering, the stated `limit` (default `MAX_TALK = 4`), and a single terminal
+ * transition to `escalated` at the limit so further or reworded reports open no new matters and start no extra agents.
+ */
+export function stepBoundedNegotiation(
+  current: {
+    readonly subject: string;
+    readonly status: Conflict["status"];
+    readonly standing: Conflict["standing"];
+    readonly talk: readonly Said[];
+    readonly negotiation?: Conflict["negotiation"];
+    readonly escalatedAt?: string;
+  },
+  incoming: Said,
+  subject: string,
+  nowIso: string,
+  limit = MAX_TALK,
+): {
+  readonly accepted: boolean;
+  readonly escalatedNow: boolean;
+  readonly talk: Said[];
+  readonly negotiation: "negotiating" | "settled" | "escalated";
+  readonly escalatedAt?: string;
+} {
+  const existing = [...current.talk];
+  const curNeg = current.negotiation ?? (existing.length >= limit ? "escalated" : "negotiating");
+  if (current.standing !== "inferred" || current.status !== "open" || curNeg === "escalated" || curNeg === "settled" || existing.length >= limit) {
+    return {
+      accepted: false,
+      escalatedNow: false,
+      talk: existing,
+      negotiation: curNeg === "settled" ? "settled" : "escalated",
+      ...(current.escalatedAt ? { escalatedAt: current.escalatedAt } : {}),
+    };
+  }
+  const dup = existing.some((t) => t.by === incoming.by && t.position === incoming.position && t.words === incoming.words && low(t.about ?? current.subject) === low(subject));
+  if (dup) {
+    return {
+      accepted: false,
+      escalatedNow: false,
+      talk: existing,
+      negotiation: curNeg,
+      ...(current.escalatedAt ? { escalatedAt: current.escalatedAt } : {}),
+    };
+  }
+  existing.push(incoming);
+  if (existing.length >= limit) {
+    return {
+      accepted: true,
+      escalatedNow: true,
+      talk: existing,
+      negotiation: "escalated",
+      escalatedAt: nowIso,
+    };
+  }
+  return {
+    accepted: true,
+    escalatedNow: false,
+    talk: existing,
+    negotiation: "negotiating",
+  };
+}
+
+/**
+ * Pure deterministic inferred-conflict evaluator (CONF-4).
+ * Validates evidence and certainty bounds, enforces strict passivity (never holds, never auto-settles by priority,
+ * never orders even when an agent yields), handles repeated reports via `stepBoundedNegotiation`, and preserves
+ * observed conflicts on collision without allowing inferred->observed promotion.
+ */
+export function evaluateInferredConflict(input: {
+  readonly class: ConflictClass;
+  readonly subject: string;
+  readonly because: string;
+  readonly certainty: unknown;
+  readonly evidence: readonly string[];
+  readonly knownCaseIds: ReadonlySet<string>;
+  readonly between: readonly Party[];
+  readonly priorities?: readonly [number, number];
+  readonly position?: "yield" | "insist" | null;
+  readonly existing?: {
+    readonly standing: "observed" | "inferred";
+    readonly status: "open" | "settled" | "gone";
+    readonly holds?: readonly [string, string];
+    readonly talk: readonly Said[];
+    readonly talkLimit?: number;
+    readonly negotiation?: "negotiating" | "settled" | "escalated";
+    readonly escalatedAt?: string;
+  };
+  readonly nowIso: string;
+}): {
+  readonly ok: true;
+  readonly standing: "observed" | "inferred";
+  readonly status: "open" | "settled" | "gone";
+  readonly certainty?: number;
+  readonly evidence: readonly string[];
+  readonly holds: readonly [string, string] | undefined;
+  readonly ordered: boolean;
+  readonly negotiation?: "negotiating" | "settled" | "escalated";
+  readonly talk: readonly Said[];
+  readonly collisionPreservedObserved?: boolean;
+} | { readonly ok: false; readonly error: string } {
+  if (!CLASSES.includes(input.class)) return { ok: false, error: "That is no kind of conflict" };
+  if (typeof input.certainty !== "number" || !(input.certainty >= 0 && input.certainty <= 1)) {
+    return { ok: false, error: "Say how sure you are, from 0 to 1" };
+  }
+  const real = [...new Set(input.evidence)].filter((id) => input.knownCaseIds.has(id));
+  if (!real.length) return { ok: false, error: "It names no case on record" };
+
+  // Collision with an observed conflict: inferred report never overwrites, holds, settles, or downgrades observed state.
+  if (input.existing && input.existing.standing === "observed") {
+    return {
+      ok: true,
+      standing: "observed",
+      status: input.existing.status,
+      evidence: real,
+      holds: input.existing.holds,
+      ordered: false,
+      talk: [...input.existing.talk],
+      collisionPreservedObserved: true,
+    };
+  }
+
+  const said: Said = {
+    by: input.between[0]?.id ?? "unknown",
+    position: input.position === "yield" || input.position === "insist" ? input.position : null,
+    words: input.because,
+    at: input.nowIso,
+    evidence: real,
+  };
+
+  if (input.existing && input.existing.standing === "inferred" && input.existing.status === "open") {
+    const stepped = stepBoundedNegotiation(
+      { ...input.existing, subject: input.subject },
+      said,
+      input.subject,
+      input.nowIso,
+      input.existing.talkLimit ?? MAX_TALK,
+    );
+    return {
+      ok: true,
+      standing: "inferred",
+      status: "open",
+      certainty: input.certainty,
+      evidence: real,
+      holds: undefined,
+      ordered: false,
+      negotiation: stepped.negotiation,
+      talk: stepped.talk,
+    };
+  }
+
+  // Fresh inferred conflict: always passive (no holds, no auto-order, even when priorities differ or agent yields).
+  return {
+    ok: true,
+    standing: "inferred",
+    status: "open",
+    certainty: input.certainty,
+    evidence: real,
+    holds: undefined,
+    ordered: false,
+    negotiation: "negotiating",
+    talk: [said],
+  };
+}
+
+/**
+ * Pure deterministic twin-relation conflict evaluator (CONF-2).
+ * Evaluates two teams' duties and manifests (including DomainForge-projected `manifest.relations`)
+ * without any server or storage, returning incompatible-effect / downstream-effect clashes with traceable evidence.
+ */
+export function evaluateTwinRelationClash(
+  a: { readonly dutyId: string; readonly title: string; readonly institutionId: string; readonly institutionTitle: string; readonly terms: Terms; readonly manifest: Manifest },
+  b: { readonly dutyId: string; readonly title: string; readonly institutionId: string; readonly institutionTitle: string; readonly terms: Terms; readonly manifest: Manifest },
+): { readonly class: ConflictClass; readonly subject: string; readonly because: string; readonly via?: readonly string[]; readonly evidence: readonly string[] }[] {
+  const mergedRelations = [...(a.manifest.relations ?? []), ...(b.manifest.relations ?? [])];
+  const manifestA: Manifest = { ...a.manifest, relations: mergedRelations };
+  const manifestB: Manifest = { ...b.manifest, relations: mergedRelations };
+  const sa = stancesOf(a.dutyId, a.terms, manifestA);
+  const sb = stancesOf(b.dutyId, b.terms, manifestB);
+  const findings: { readonly class: ConflictClass; readonly subject: string; readonly because: string; readonly via?: readonly string[]; readonly evidence: readonly string[] }[] = [];
+  const seen = new Set<string>();
+  for (const [key, listA] of sa) {
+    const listB = sb.get(key);
+    if (!listB) continue;
+    for (const x of listA) {
+      for (const y of listB) {
+        if (x.effect && y.effect && !(x.via && y.via) && opposite(x.effect, y.effect)) {
+          const way = x.via ?? y.via;
+          const k = `${a.dutyId}|${b.dutyId}|${key}|${way?.join(">") ?? ""}`;
+          if (seen.has(k)) continue;
+          seen.add(k);
+          const because = way
+            ? `${a.title} ${say(x.effect)}, and ${b.title} ${say(y.effect)}. In the approved model ${way.join(" leads to ")}`
+            : `${a.title} ${say(x.effect)}, and ${b.title} ${say(y.effect)}`;
+          findings.push({
+            class: way ? "downstream-effect" : "incompatible-state",
+            subject: x.effect.subject,
+            because,
+            ...(way ? { via: way } : {}),
+            evidence: [a.dutyId, b.dutyId, ...(way ? [`relation:${way.join("->")}`] : [])],
+          });
+        }
+        const [e, r, doer, builder] = x.effect && y.relies ? [x, y, a.title, b.title] : y.effect && x.relies ? [y, x, b.title, a.title] : [];
+        if (e && r && e.effect!.change !== "keep" && !(e.via && r.via)) {
+          const way = e.via ?? r.via;
+          if (way) {
+            const k = `${a.dutyId}|${b.dutyId}|rel|${key}|${way.join(">")}`;
+            if (seen.has(k)) continue;
+            seen.add(k);
+            findings.push({
+              class: "downstream-effect",
+              subject: e.effect!.subject,
+              because: `${doer} ${say(e.effect!)}. ${builder} counts on ${r.relies!.subject} (${r.relies!.expects}). In the approved model ${way.join(" leads to ")}`,
+              via: way,
+              evidence: [a.dutyId, b.dutyId, `relation:${way.join("->")}`],
+            });
+          }
+        }
+      }
+    }
+  }
+  return findings;
+}
 const MAX_REACH = 40, MAX_FOUND = 20;
 const low = (v: unknown): string => String(v).trim().toLowerCase();
 export const effectsOf = (t: Terms): readonly Effect[] => t.effects ?? [];
@@ -181,8 +418,10 @@ export class Conflicts {
   /** Two things said about one name. Undefined: they go together. */
   private clash(a: Stance, b: Stance, key: string, x: { m: Mandate; mine: Institution; other: Mandate; theirs: Institution; capacity: Awaited<ReturnType<StandingWork["resources"]>> }): (Pick<Found, "class" | "subject" | "because"> & { between?: readonly Party[] }) | undefined {
     const A = x.m.terms.title, B = x.other.terms.title;
-    if (a.effect && b.effect && !a.via && !b.via && opposite(a.effect, b.effect)) {
+    if (a.effect && b.effect && !(a.via && b.via) && opposite(a.effect, b.effect)) {
       const because = `${A} ${say(a.effect)}, and ${B} ${say(b.effect)}`, inside = (p: Institution, q: Institution) => bindingsOf(p).some((s) => s.substrate === "institution" && s.participant === q.institutionId);
+      const way = a.via ?? b.via;
+      if (way) return { class: "downstream-effect", subject: a.effect.subject, because: `${because}. In the approved model ${way.join(" leads to ")}` };
       if (a.rule && b.rule && a.rule !== b.rule) return { class: "contradictory-policy", subject: a.effect.subject, because: `${because}. ${x.m.terms.serves.name} is a rule that ${a.rule === "Obligation" ? "asks for" : "forbids"} something, and ${x.other.terms.serves.name} one that ${b.rule === "Obligation" ? "asks for" : "forbids"} it` };
       if (x.m.institutionId === x.other.institutionId) return { class: "conflicting-obligation", subject: a.effect.subject, because: `${x.mine.title} has both: ${because}` };
       if (inside(x.mine, x.theirs) || inside(x.theirs, x.mine)) { const [whole, part] = inside(x.mine, x.theirs) ? [x.mine, x.theirs] : [x.theirs, x.mine]; return { class: "local-gain-global-loss", subject: a.effect.subject, because: `${because}. ${part.title} works for ${whole.title}` }; }
@@ -303,6 +542,16 @@ export class Conflicts {
     // Nor is an answer about what an agent only suspected an answer about what has now been seen.
     const changed = !!had && had.status === "settled" && ((had.standing === "inferred" && !extra.standing) || (!!f.on && !!had.on && f.on !== had.on));
     if (had && had.status !== "gone" && !seenNow && !changed) {
+      if (had.status === "open" && had.standing === "inferred" && extra.standing === "inferred" && extra.said) {
+        const stepped = stepBoundedNegotiation(had, extra.said, f.subject, extra.said.at, had.talkLimit ?? MAX_TALK);
+        had.talkLimit = MAX_TALK;
+        had.talk = [...stepped.talk];
+        had.negotiation = stepped.negotiation;
+        if (stepped.escalatedAt && !had.escalatedAt) had.escalatedAt = stepped.escalatedAt;
+        await this.standing.index(tenant, (w) => { (w.matters ??= {})[id] = "conflict"; });
+        await this.institutions.write(tenant, conflictThread(id), had, got.version);
+        return had;
+      }
       if (had.status === "open") await this.standing.index(tenant, (w) => { (w.matters ??= {})[id] = "conflict"; });
       else if (had.between[1]?.kind === "duty") await this.order(tenant, had, had.answer!.choice);
       return had;
@@ -310,7 +559,12 @@ export class Conflicts {
     if (changed) await this.lift(tenant, had!);
     const c = await this.shown(tenant, f, extra.standing ?? "observed", extra.certainty), pair = first?.kind === "duty" && second?.kind === "duty";
     if (f.on) c.on = f.on;
-    if (extra.said) c.talk.push(extra.said);
+    if (extra.said) {
+      c.talk.push(extra.said);
+      c.talkLimit = MAX_TALK;
+      c.negotiation = c.talk.length >= MAX_TALK ? "escalated" : "negotiating";
+      if (c.negotiation === "escalated") c.escalatedAt = this.standing.iso();
+    }
     if (pair && !extra.standing) {
       const winner = await this.settledBy(tenant, first.id, second.id, f);
       if (winner) { c.status = "settled"; c.answer = { choice: winner.first === first.id ? "first" : "after", by: winner.by, at: this.standing.iso() }; }
@@ -417,20 +671,27 @@ export class Conflicts {
     if (!got.record || got.record.status === "gone") { await this.raise(tenant, f, { standing: "inferred", certainty, said }); if (them && said.position) await this.standing.tell(tenant, [them.mandateId], idOf(f)); return; }
     const c = got.record;
     // What an agent says is kept for whoever decides. It settles nothing, orders nothing, and adds nothing to what was seen.
-    if (c.standing !== "inferred" || c.status !== "open" || c.talk.length >= MAX_TALK || c.talk.some((t) => t.by === said.by && t.position === said.position && t.words === said.words && low(t.about ?? c.subject) === low(subject))) return;
-    c.talk.push({ ...said, evidence: real, ...(open && low(subject) !== low(c.subject) ? { about: subject } : {}) });
+    // Bounded negotiation (CONF-6): stops at MAX_TALK and transitions to escalated once; repeated/reworded reports never open a new matter.
+    const nextEntry: Said = { ...said, evidence: real, ...(open && low(subject) !== low(c.subject) ? { about: subject } : {}) };
+    const stepped = stepBoundedNegotiation(c, nextEntry, subject, this.standing.iso(), c.talkLimit ?? MAX_TALK);
+    if (!stepped.accepted) return;
+    c.talk = stepped.talk;
+    c.talkLimit = c.talkLimit ?? MAX_TALK;
+    c.negotiation = stepped.negotiation;
+    if (stepped.escalatedAt) c.escalatedAt = stepped.escalatedAt;
     await this.institutions.write(tenant, conflictThread(c.id), c, got.version);
   }
   /**
    * An Expert finds the same clash again in its next case and words it differently. Which of the two goes first is one question, so
-   * while that waits, what is said again is shown with it. When it is full, or answered, the next report is a question of its own.
+   * while that waits — including after it reaches MAX_TALK and escalates — repeated or reworded reports stay attached to the same
+   * conflict and never spawn a second matter (CONF-6).
    */
   private async sameQuestion(tenant: string, f: Found): Promise<string | undefined> {
     const both = (x: readonly Party[]) => x.map((p) => p.id).sort().join("\n");
     if (f.between.length < 2 || !f.between.every((p) => p.kind === "duty")) return undefined;
     for (const [id, kind] of Object.entries((await this.standing.work(tenant)).matters ?? {})) {
       const c = kind === "conflict" ? await this.read(tenant, id) : undefined;
-      if (c?.standing === "inferred" && c.status === "open" && c.class === f.class && c.talk.length < MAX_TALK && both(c.between) === both(f.between)) return id;
+      if (c?.standing === "inferred" && c.status === "open" && c.class === f.class && both(c.between) === both(f.between)) return id;
     }
     return undefined;
   }

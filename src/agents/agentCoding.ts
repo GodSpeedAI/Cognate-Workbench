@@ -423,8 +423,8 @@ export const EXPERT_TOOL_DEFS: ToolDefinition[] = [
   },
   {
     name: "organization_overview",
-    description: "Look at the organization you work in: its teams, what they can do, who has which standing duty, limits, open conflicts, and your own team's recent cases with their ids. Reads only.",
-    inputSchema: { type: "object", properties: { about: { type: "string", description: "Only what has these words in it." }, after: { type: "string", description: "The `more` of the page before." } }, additionalProperties: false },
+    description: "Look at the organization you work in: its teams, what they can do, who has which standing duty, limits, open conflicts, your own team's recent cases with their ids, and optional read-only `suppose` simulations. Reads only.",
+    inputSchema: { type: "object", properties: { about: { type: "string", description: "Only what has these words in it." }, after: { type: "string", description: "The `more` of the page before." }, suppose: { type: "object", description: "Optional hypothetical standing responsibility change to simulate against current model and observed state without modifying live records." } }, additionalProperties: false },
   },
   {
     name: "expert_return",

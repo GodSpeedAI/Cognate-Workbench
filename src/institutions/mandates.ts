@@ -320,7 +320,8 @@ export class StandingWork {
   /** What a person approves: the exact words, who holds the roles, and what stands in its way as they were shown it. */
   private digest(m: Mandate, institution: Institution, overlaps: readonly { mandateId: string }[], conflicts: readonly { readonly id: string }[]): string { return sha256({ institutionId: m.institutionId, revision: institution.revision, terms: m.terms, overlaps: overlaps.map((o) => o.mandateId).sort(), ...(conflicts.length ? { conflicts: conflicts.map((c) => c.id).sort() } : {}) }); }
   /** What these terms would run into, as a person or an Expert may see it before anything is approved. */
-  async wouldMeet(tenant: string, m: Mandate, overlaps: readonly { mandateId: string; same: string }[], standing: "observed" | "hypothetical" = "observed") { return Promise.all((await this.conflicts.find(tenant, m, overlaps)).map((f) => this.conflicts.shown(tenant, f, standing, undefined, [m]))); }
+  /** Predicted conflicts on unapproved or supposed terms carry `"hypothetical"` standing by default (TWIN-3), never `"observed"`. */
+  async wouldMeet(tenant: string, m: Mandate, overlaps: readonly { mandateId: string; same: string }[], standing: "observed" | "hypothetical" = "hypothetical") { return Promise.all((await this.conflicts.find(tenant, m, overlaps)).map((f) => this.conflicts.shown(tenant, f, standing, undefined, [m]))); }
   /** A mandate that is only words so far. */
   draft(institutionId: string, terms: Terms, by: string, mandateId = `mandate-${randomUUID()}`): Mandate {
     return { schema: 1, mandateId, institutionId, terms, by, at: this.iso(), status: "proposed", paused: null, next: {}, commits: {}, pending: [], heard: [], failures: 0, used: 0, allowed: terms.limits.tokens, expiresAt: terms.expiresAt, opened: { day: "", count: 0 }, episodes: [], settled: 0, stopped: 0, before: [], revision: 1, wait: null };
@@ -594,9 +595,9 @@ export class StandingWork {
       mandates: await Promise.all(mandates.map(async (m) => {
         const institution = (await this.institutions.read<Institution>(tenant, institutionThread(m.institutionId))).record!, overlaps = m.status === "proposed" ? await this.overlaps(tenant, institution, m.terms) : [], conflicts = m.status === "proposed" ? await this.wouldMeet(tenant, m, overlaps) : [];
         const open = m.episodes.filter((e) => e.status === "open").length, fullHistory = await this.historyOf(tenant, m);
-        return { mandateId: m.mandateId, institutionId: m.institutionId, institution: institution.title, worldRef: institution.worldRef, terms: m.terms, by: m.by, at: m.at, status: m.status, state: m.status !== "active" ? m.status : open ? "working" : m.pending.length ? "held" : "dormant", over: m.over ?? null, paused: m.paused, wait: m.wait, next: Object.values(m.next).sort()[0] ?? null, expiresAt: m.expiresAt, used: m.used, allowed: m.allowed, paid: m.paid ?? 0, revision: m.revision ?? 1, history: fullHistory.toReversed(), against: m.against ?? {}, conflicts, settled: m.settled, stopped: m.stopped, waiting: m.pending.length, dispositions: m.dispositions ?? [], episodes: m.episodes.toReversed(), overlaps, digest: m.status === "proposed" ? this.digest(m, institution, overlaps, conflicts) : null };
+        return { standing: (m.status === "proposed" ? "hypothetical" : "declared") as "hypothetical" | "declared", mandateId: m.mandateId, institutionId: m.institutionId, institution: institution.title, worldRef: institution.worldRef, terms: m.terms, by: m.by, at: m.at, status: m.status, state: m.status !== "active" ? m.status : open ? "working" : m.pending.length ? "held" : "dormant", over: m.over ?? null, paused: m.paused, wait: m.wait, next: Object.values(m.next).sort()[0] ?? null, expiresAt: m.expiresAt, used: m.used, allowed: m.allowed, paid: m.paid ?? 0, revision: m.revision ?? 1, history: fullHistory.toReversed(), against: m.against ?? {}, conflicts, settled: m.settled, stopped: m.stopped, waiting: m.pending.length, dispositions: m.dispositions ?? [], episodes: m.episodes.toReversed().map((e) => ({ ...e, standing: "observed" as const })), overlaps, digest: m.status === "proposed" ? this.digest(m, institution, overlaps, conflicts) : null };
       })),
-      resources: Object.entries(capacity).map(([resource, c]) => ({ resource, ...c, used: held.get(resource) ?? 0 })),
+      resources: Object.entries(capacity).map(([resource, c]) => ({ standing: "declared" as const, usedStanding: "observed" as const, resource, ...c, used: held.get(resource) ?? 0 })),
     };
   }
 
@@ -1161,6 +1162,37 @@ const entryOf = (c: InstitutionCase): OpenCase => ({ status: c.status, moving: f
 const entryBase = (c: InstitutionCase) => ({ institutionId: c.institutionId, by: c.openedBy, ...(c.origin?.kind === "mandate" ? { mandateId: c.origin.id } : {}), ...(c.origin?.kind === "cell" ? { cell: c.origin.id, ...(c.origin.permission ? { permission: c.origin.permission } : {}) } : {}), ...(c.origin?.kind === "institution" ? { parent: c.origin.id } : {}), ...(c.claims ? { claims: c.claims } : {}) });
 const shardOf = (id: string): number => parseInt(hash(id).slice(0, 8), 16) % DUTY_SHARDS;
 const purposeOf = (i: Institution, t: Terms): string => `serves\n${i.manifest.namespace}\n${t.serves.kind}\n${t.serves.name}`;
+/**
+ * Pure deterministic resource-contention evaluator (CONF-1).
+ * Given fixed claims, resource capacity, and authority records, produces at most one resource
+ * matter naming the exact decision holder from the approved hierarchy/owners.
+ */
+export function evaluateResourceContention(input: {
+  readonly resource: string;
+  readonly capacity: number;
+  readonly claimants: readonly { readonly dutyId: string; readonly title: string; readonly institution: string; readonly amount: number; readonly ownerHolder: string; readonly ownerRole: string; readonly parentDecider?: Decider }[];
+}): { readonly matters: readonly { readonly kind: "resource"; readonly resource: string; readonly totalClaimed: number; readonly capacity: number; readonly contenders: readonly string[]; readonly decider: Decider }[] } {
+  const totalClaimed = input.claimants.reduce((sum, c) => sum + c.amount, 0);
+  if (input.claimants.length < 2 || totalClaimed <= input.capacity) return { matters: [] };
+  const sharedParent = input.claimants[0]?.parentDecider && input.claimants.every((c) => c.parentDecider?.institution === input.claimants[0]!.parentDecider!.institution && c.parentDecider?.holder === input.claimants[0]!.parentDecider!.holder)
+    ? input.claimants[0]!.parentDecider
+    : undefined;
+  const sharedOwner = input.claimants.every((c) => c.ownerHolder && c.ownerHolder === input.claimants[0]!.ownerHolder)
+    ? { institution: input.claimants[0]!.institution, role: input.claimants[0]!.ownerRole, holder: input.claimants[0]!.ownerHolder }
+    : undefined;
+  const decider: Decider = sharedParent ?? sharedOwner ?? { institution: "No team above both", role: "", holder: "" };
+  return {
+    matters: [{
+      kind: "resource",
+      resource: input.resource,
+      totalClaimed,
+      capacity: input.capacity,
+      contenders: input.claimants.map((c) => c.dutyId),
+      decider,
+    }],
+  };
+}
+
 /** What is in use now. A case that stopped gives back what it held. */
 export function heldOf(work: Pick<Work, "open">): Map<string, number> {
   const held = new Map<string, number>();

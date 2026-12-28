@@ -8,6 +8,18 @@ import { caseThread, institutionThread, registryThread } from "./store.ts";
 import type { Institution, InstitutionCase } from "./types.ts";
 
 export type Standing = "declared" | "observed" | "inferred" | "hypothetical";
+
+/** Pure deterministic permission rule for agent organization overview reads (TWIN-5). */
+export function canAgentReadOrganizationOverview(input: {
+  readonly hasInstitution: boolean;
+  readonly hasToolGrant: boolean;
+  readonly mandateAllowsOverview: boolean;
+}): { readonly allowed: boolean; readonly reason?: string } {
+  if (!input.hasInstitution || !input.hasToolGrant || !input.mandateAllowsOverview) {
+    return { allowed: false, reason: "Your team may not look at the organization. A person has to allow it" };
+  }
+  return { allowed: true };
+}
 const PAGE = 50, CASES = 20;
 
 export async function overview(standing: StandingWork, tenant: string, input: Record<string, unknown>, own?: string) {
@@ -24,26 +36,158 @@ export async function overview(standing: StandingWork, tenant: string, input: Re
   for (const i of teams) for (const id of await standing.listed(tenant, `of\n${i.institutionId}`)) duties.push((await standing.mandate(tenant, id)).record);
   const row = <T extends object>(how: Standing, x: T) => ({ ...x, standing: how }), titled = (id: string) => teams.find((i) => i.institutionId === id)?.title ?? "";
   const conflicts = (await Promise.all(Object.entries(work.matters ?? {}).filter(([, k]) => k === "conflict").slice(0, PAGE).map(([id]) => standing.conflicts.read(tenant, id)))).flatMap((c) => (c?.status === "open" ? [c] : []));
-  const conflict = (c: Conflict) => ({ id: c.id, class: c.class, between: c.between, subject: c.subject, because: c.because, evidence: c.evidence, ...(c.certainty === undefined ? {} : { certainty: c.certainty }), decidedBy: c.decidedBy, standing: c.standing });
+  const conflict = (c: Conflict) => ({
+    id: c.id, class: c.class, between: c.between, subject: c.subject, because: c.because, evidence: c.evidence,
+    ...(c.certainty === undefined ? {} : { certainty: c.certainty }),
+    ...(c.talk.length ? { talk: c.talk } : {}),
+    ...(c.talkLimit === undefined ? {} : { talkLimit: c.talkLimit }),
+    ...(c.negotiation ? { negotiation: c.negotiation } : {}),
+    ...(c.escalatedAt ? { escalatedAt: c.escalatedAt } : {}),
+    decidedBy: c.decidedBy, standing: c.standing,
+  });
   const changes = (await Promise.all(Object.entries(work.matters ?? {}).filter(([, k]) => k === "change").slice(0, PAGE).map(([id]) => standing.changes.read(tenant, id)))).flatMap((c) => (c?.status === "waiting" ? [c] : []));
   const mine = own ? teams.find((i) => i.institutionId === own) ?? (await s.institution(tenant, own)).record : undefined, cases = mine ? (await Promise.all(mine.caseIds.slice(-CASES).map(async (id) => (await s.read<InstitutionCase>(tenant, caseThread(id))).record))).flatMap((c) => c ?? []) : [];
+  const allTeamCases = new Map<string, InstitutionCase[]>();
+  for (const i of teams) {
+    const list = (await Promise.all(i.caseIds.slice(-CASES).map(async (id) => (await s.read<InstitutionCase>(tenant, caseThread(id))).record))).flatMap((c) => c ?? []);
+    allTeamCases.set(i.institutionId, list);
+  }
   const facts = await standing.casesOf(cases);
+  const teamDerived = teams.map((i) => deriveTeamObservedFacts(i, allTeamCases.get(i.institutionId) ?? [], open));
   return {
     at: standing.iso(), team: mine?.institutionId ?? null, more,
-    teams: teams.map((i) => row("declared", { id: i.institutionId, title: i.title, model: i.worldRef, for_a_while: i.temporary?.until ?? null, roles: i.manifest.roles.map((r) => { const b = bindingsOf(i).find((x) => x.role === r.name); return { role: r.name, held_by: b?.substrate ?? "unassigned", holder: b?.participant ?? "" }; }), can: worked(i).interactions.map((x) => ({ step: x.id, makes: x.resource ?? null, kind: x.kind })), measures: (i.manifest.measures ?? []).map((m) => m.name), policies: i.manifest.policies.map((p) => p.name) })),
+    teams: teams.map((i) => row("declared", { id: i.institutionId, title: i.title, model: i.worldRef, for_a_while: i.temporary?.until ?? null, roles: i.manifest.roles.map((r) => { const b = bindingsOf(i).find((x) => x.role === r.name); return { role: r.name, held_by: b?.substrate ?? "unassigned", holder: b?.participant ?? "" }; }), can: worked(i).interactions.map((x) => ({ step: x.id, makes: x.resource ?? null, kind: x.kind })), measures: (i.manifest.measures ?? []).map((m) => m.name), policies: i.manifest.policies.map((p) => p.name), relations: i.manifest.relations ?? [] })),
     duties: duties.map((m) => row("declared", { id: m.mandateId, team: m.institutionId, title: m.terms.title, serves: m.terms.serves, owner: m.terms.owner, watches: m.terms.watches, limits: m.terms.limits, claims: m.terms.claims, priority: m.terms.priority, effects: m.terms.effects ?? [], relies: m.terms.relies ?? [], windows: m.terms.windows ?? [], allows: m.terms.allows ?? [], until: m.expiresAt })),
     work: [...teams.map((i) => row("observed", { team: i.institutionId, title: titled(i.institutionId), open: open.filter((c) => c.institutionId === i.institutionId && c.status !== "stopped").length })), ...duties.map((m) => row("observed", { duty: m.mandateId, title: m.terms.title, status: m.status, settled: m.settled, stopped: m.stopped, used: m.used, waiting: m.pending.length }))],
+    // TWIN-2: execution-derived observed state, commitments, attributable per-team resource use, settlements, and history.
+    derived: teamDerived,
     limits: Object.entries(capacity).flatMap(([resource, c]) => [row("declared", { resource, amount: c.amount, why: c.why }), row("observed", { resource, used: open.filter((o) => o.status !== "stopped").flatMap((o) => o.claims ?? []).filter((x) => x.resource === resource).reduce((n, x) => n + x.amount, 0) })]),
     cases: facts.map((c) => row("observed", c)),
     conflicts: conflicts.map(conflict),
     // A proposal is what an Expert thinks should be. Nothing of it is in force.
     proposals: changes.map((c) => row("inferred", { id: c.id, kind: c.kind, target: c.target ?? null, reason: c.reason, by: c.by })),
     // Worked out for the question asked and kept nowhere.
-    ...(input.suppose === undefined ? {} : { supposed: await suppose(standing, tenant, input.suppose, conflict) }),
+    ...(input.suppose === undefined ? {} : { supposed: await suppose(standing, tenant, input.suppose, conflict, allTeamCases) }),
   };
 }
-async function suppose(standing: StandingWork, tenant: string, raw: unknown, shown: (c: Conflict) => object) {
+
+/**
+ * Pure derivation of a team's observed state, execution-derived commitments, attributable resource use,
+ * settlements, and history strictly from persisted case and evidence records (TWIN-2).
+ */
+export function deriveTeamObservedFacts(
+  team: Pick<Institution, "institutionId" | "title" | "manifest">,
+  cases: readonly InstitutionCase[],
+  openIndex: readonly { readonly institutionId: string; readonly status: string; readonly claims?: readonly { readonly resource: string; readonly amount: number }[] }[] = [],
+) {
+  let openCount = 0, waitingCount = 0, stoppedCount = 0, settledCount = 0, totalTokens = 0;
+  const resourceTotals = new Map<string, number>();
+  const commitments: { readonly caseId: string; readonly target: string; readonly status: "open" | "fulfilled" | "stopped"; readonly standing: "observed" }[] = [];
+  const settlements: { readonly caseId: string; readonly interaction: string; readonly status: string; readonly settledAt: string | null; readonly standing: "observed" }[] = [];
+  const history: { readonly caseId: string; readonly status: InstitutionCase["status"]; readonly openedAt: string; readonly tokens: number; readonly standing: "observed" }[] = [];
+
+  for (const c of cases) {
+    const caseTokens = Object.values(c.steps).reduce((sum, s) => sum + (s.tokens ?? 0), c.earlierTokens ?? 0);
+    totalTokens += caseTokens;
+    if (c.status === "done") settledCount++;
+    else if (c.status === "stopped" || c.closed) stoppedCount++;
+    else if (c.status === "waiting") waitingCount++;
+    else openCount++;
+
+    for (const claim of c.claims ?? []) {
+      resourceTotals.set(claim.resource, (resourceTotals.get(claim.resource) ?? 0) + claim.amount);
+    }
+    for (const run of Object.values(c.runs)) {
+      if (run.childId || run.cell || run.to) {
+        commitments.push({
+          caseId: c.caseId,
+          target: run.cell ?? run.to ?? run.childId!,
+          status: c.status === "done" ? "fulfilled" : c.status === "stopped" || c.closed ? "stopped" : "open",
+          standing: "observed",
+        });
+      }
+    }
+    if (c.origin?.kind === "institution" || c.origin?.kind === "cell") {
+      commitments.push({
+        caseId: c.caseId,
+        target: `${c.origin.kind}:${c.origin.id}`,
+        status: c.status === "done" ? "fulfilled" : c.status === "stopped" || c.closed ? "stopped" : "open",
+        standing: "observed",
+      });
+    }
+    for (const i of team.manifest.interactions) {
+      if (i.kind !== "settlement") continue;
+      const step = c.steps[i.id];
+      if (step && step.status === "done") {
+        settlements.push({ caseId: c.caseId, interaction: i.id, status: step.status, settledAt: step.endedAt ?? null, standing: "observed" });
+      }
+    }
+    history.push({ caseId: c.caseId, status: c.status, openedAt: c.openedAt, tokens: caseTokens, standing: "observed" });
+  }
+
+  for (const o of openIndex) {
+    if (o.institutionId !== team.institutionId || o.status === "stopped") continue;
+    for (const claim of o.claims ?? []) {
+      if (!resourceTotals.has(claim.resource)) resourceTotals.set(claim.resource, claim.amount);
+    }
+  }
+
+  return {
+    standing: "observed" as const,
+    team: team.institutionId,
+    title: team.title,
+    observedState: { standing: "observed" as const, open: openCount, waiting: waitingCount, stopped: stoppedCount, settled: settledCount, totalCases: cases.length },
+    commitments,
+    resourceUse: {
+      standing: "observed" as const,
+      tokens: totalTokens,
+      resources: [...resourceTotals.entries()].map(([resource, amount]) => ({ resource, amount, standing: "observed" as const })),
+    },
+    settlements,
+    history,
+  };
+}
+
+async function suppose(
+  standing: StandingWork,
+  tenant: string,
+  raw: unknown,
+  shown: (c: Conflict) => object,
+  teamCases?: ReadonlyMap<string, InstitutionCase[]>,
+) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Say which standing responsibility to suppose: its team and its terms");
   const { institutionId, ...terms } = raw as Record<string, unknown>, { record } = await standing.institutions.institution(tenant, institutionId), m = standing.draft(record.institutionId, standing.terms(terms, record), "nobody", "mandate-supposed");
-  return { standing: "hypothetical" as const, conflicts: (await standing.wouldMeet(tenant, m, await standing.overlaps(tenant, record, m.terms), "hypothetical")).map(shown) };
+  const overlaps = await standing.overlaps(tenant, record, m.terms);
+  const conflicts = (await standing.wouldMeet(tenant, m, overlaps, "hypothetical")).map(shown);
+  // TWIN-4: derive hypothetical consequences from BOTH the current model and observed execution history without mutating live state.
+  const cases = teamCases?.get(record.institutionId)
+    ?? (await Promise.all(record.caseIds.slice(-CASES).map(async (id) => (await standing.institutions.read<InstitutionCase>(tenant, caseThread(id))).record))).flatMap((c) => c ?? []);
+  const settledCases = cases.filter((c) => c.status === "done").length;
+  const stoppedCases = cases.filter((c) => c.status === "stopped" || c.closed).length;
+  const observedTokens = cases.reduce((sum, c) => sum + Object.values(c.steps).reduce((s, x) => s + (x.tokens ?? 0), c.earlierTokens ?? 0), 0);
+  const avgTokensPerCase = cases.length ? Math.round(observedTokens / cases.length) : 0;
+  const projectedDailyTokens = avgTokensPerCase * m.terms.limits.perDay;
+  const failureRate = cases.length ? Number((stoppedCases / cases.length).toFixed(3)) : 0;
+  return {
+    standing: "hypothetical" as const,
+    conflicts,
+    overlaps: overlaps.map((o) => ({ ...o, standing: "hypothetical" as const })),
+    observedContext: {
+      standing: "observed" as const,
+      totalCases: cases.length,
+      settledCases,
+      stoppedCases,
+      observedTokens,
+      avgTokensPerCase,
+      failureRate,
+    },
+    consequences: {
+      standing: "hypothetical" as const,
+      conflictCount: conflicts.length,
+      overlapCount: overlaps.length,
+      projectedDailyTokens,
+      exceedsTokenBudgetInOneDay: projectedDailyTokens > m.terms.limits.tokens,
+      elevatedStopRisk: stoppedCases > 0 && failureRate >= 0.5,
+    },
+  };
 }
