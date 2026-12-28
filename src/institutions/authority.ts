@@ -226,7 +226,10 @@ export function seaForgeWork(options: { readonly authority: ExternalAuthority; r
         const outcome = asObj(status?.outcome);
         decEnv = asObj(outcome?.envelope);
         proof = asObj(outcome?.proof);
-      } catch { /* proof stays absent and fails verification downstream */ }
+      } catch (err) {
+        return { silent: `decision_proof_unavailable: ${err instanceof Error ? err.message : String(err)}`.slice(0, 300) };
+      }
+      if (!decEnv || !proof) return { silent: "decision_proof_unavailable: missing decision envelope or proof" };
     }
     return { allowed: { operationId: d.authority.operationId, decisionId: d.authority.decisionEnvelopeId, ledgerEntry: d.ledgerEntry, worldRef, at: writtenAt(d.ledgerEntry), ...(approval ? { approvalId: approval } : {}), ...(decEnv && proof ? { envelope: decEnv, requestEnvelope: reqEnv as unknown as Record<string, unknown>, proof } : {}) } };
   };
@@ -288,13 +291,11 @@ export function seaForgeWork(options: { readonly authority: ExternalAuthority; r
       if (!got.final || got.status === "unsettled") throw new Error("SEA-Forge has not settled it");
       let receipt: Record<string, unknown> | undefined, proof: Record<string, unknown> | undefined;
       if (ledgerTrust) {
-        try {
-          const body = asObj(await exchange(socketPath, { verb: "settlement_proof_get", actor: service, operation_id: held.operationId }, timeoutMs, 2 * 1024 * 1024, "fail"));
-          if (body?.ok === true) {
-            receipt = asObj(body.receipt);
-            proof = asObj(body.proof);
-          }
-        } catch { /* proof stays absent and fails verification downstream */ }
+        const body = asObj(await exchange(socketPath, { verb: "settlement_proof_get", actor: service, operation_id: held.operationId }, timeoutMs, 2 * 1024 * 1024, "fail"));
+        if (body?.ok !== true) throw new Error("settlement_proof_unavailable: server did not return settlement proof");
+        receipt = asObj(body.receipt);
+        proof = asObj(body.proof);
+        if (!receipt || !proof) throw new Error("settlement_proof_unavailable: missing receipt or proof");
       }
       return { status: got.status, envelopeId: String(got.envelope.envelope_id), ledgerEntry: got.ledgerEntry, packet: got.envelope, ...(receipt && proof ? { receipt, proof } : {}) };
     },

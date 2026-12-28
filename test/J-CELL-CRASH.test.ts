@@ -135,21 +135,35 @@ async function makeNode(name: string, sf: LiveCell): Promise<ChildNode> {
       }
     },
   };
-  await node.start();
+  try {
+    await node.start();
+  } catch (err) {
+    await node.sigkill().catch(() => {});
+    await rm(home, { recursive: true, force: true }).catch(() => {});
+    throw err;
+  }
   return node;
 }
 
 liveSettlementTest("J-CELL-CRASH: FED-8 SIGKILL each side before start, during work, and before delivery + request/result replay -> 1 case, 1 consequential act, 1 settlement", async () => {
-  const far = await startLiveCell("crash-far", { policy: policy([]), ledgerSigning: true });
-  const near = await startLiveCell("crash-near", { policy: policy([]), ledgerSigning: true });
-  const plant = await makeNode("plant", far);
-  const shop = await makeNode("shop", near);
-  const wire = line(plant.cellPort);
-  const backWire = line(shop.cellPort);
-  const effectDir = await mkdtemp(join(tmpdir(), "wb-crash-effects-"));
-  const effectLog = join(effectDir, "consequential-acts.log");
+  let far: LiveCell | undefined;
+  let near: LiveCell | undefined;
+  let plant: ChildNode | undefined;
+  let shop: ChildNode | undefined;
+  let wire: ReturnType<typeof line> | undefined;
+  let backWire: ReturnType<typeof line> | undefined;
+  let effectDir: string | undefined;
 
   try {
+    far = await startLiveCell("crash-far", { policy: policy([]), ledgerSigning: true });
+    near = await startLiveCell("crash-near", { policy: policy([]), ledgerSigning: true });
+    plant = await makeNode("plant", far);
+    shop = await makeNode("shop", near);
+    wire = line(plant.cellPort);
+    backWire = line(shop.cellPort);
+    effectDir = await mkdtemp(join(tmpdir(), "wb-crash-effects-"));
+    const effectLog = join(effectDir, "consequential-acts.log");
+
     // Select workspaces on both real child Workbench processes.
     const selectWs = async (n: ChildNode) => {
       const ws = join(n.home, "ws");
@@ -178,13 +192,13 @@ liveSettlementTest("J-CELL-CRASH: FED-8 SIGKILL each side before start, during w
     await writeFile(join(near.root, "policy.yaml"), policy([`cell:${there}`]));
     await writeFile(join(far.root, "policy.yaml"), policy([`cell:${me}/institution:${supplier}`]));
 
-    const turn = async () => { await shop.tick(); await Bun.sleep(60); await plant.tick(); };
+    const turn = async () => { await shop!.tick(); await Bun.sleep(60); await plant!.tick(); };
     const casesOf = async (n: ChildNode, id: string): Promise<Any[]> => (await n.invoke("institution.read", { institutionId: id })).cases;
     const itemsOf = async (n: ChildNode): Promise<Any[]> => (await n.invoke("institution.attention", {})).items;
     const performSettle = async (shelf: string) => {
-      const item = (await itemsOf(plant)).find((i) => i.step === "settle" && i.facts.shelf === shelf)!;
+      const item = (await itemsOf(plant!)).find((i) => i.step === "settle" && i.facts.shelf === shelf)!;
       // Record the consequential act externally ONLY once when the executing cell completes the step.
-      const res = await plant.invoke("institution.decide", {
+      const res = await plant!.invoke("institution.decide", {
         institutionId: supplier, caseId: item.caseId, interaction: "settle", decision: "done",
         note: `Dispatched ${shelf}`, expectedDigest: item.digest,
       });
@@ -201,27 +215,30 @@ liveSettlementTest("J-CELL-CRASH: FED-8 SIGKILL each side before start, during w
       { shelf: "S6", side: "shop", point: "before-delivery" },
     ];
 
+    const expectedSendOps: string[] = [];
+    let completedReplays = 0;
+
     for (const sc of scenarios) {
-      const target = sc.side === "shop" ? shop : plant;
+      const target = sc.side === "shop" ? shop! : plant!;
       if (sc.point === "before-start") {
         wire.state.mode = "cut";
-        await shop.invoke("institution.open_case", { institutionId: mine, facts: { shelf: sc.shelf }, text: `Fill ${sc.shelf}` });
-        await shop.tick();
+        await shop!.invoke("institution.open_case", { institutionId: mine, facts: { shelf: sc.shelf }, text: `Fill ${sc.shelf}` });
+        await shop!.tick();
         await target.sigkill();
         await target.start();
         wire.state.mode = "open";
-        await until(async () => { await turn(); return (await itemsOf(plant)).some((i) => i.facts.shelf === sc.shelf); }, Boolean, `${sc.shelf} reached plant`);
+        await until(async () => { await turn(); return (await itemsOf(plant!)).some((i) => i.facts.shelf === sc.shelf); }, Boolean, `${sc.shelf} reached plant`);
         await performSettle(sc.shelf);
       } else if (sc.point === "during-work") {
-        await shop.invoke("institution.open_case", { institutionId: mine, facts: { shelf: sc.shelf }, text: `Fill ${sc.shelf}` });
-        await until(async () => { await turn(); return (await itemsOf(plant)).some((i) => i.facts.shelf === sc.shelf); }, Boolean, `${sc.shelf} reached plant`);
+        await shop!.invoke("institution.open_case", { institutionId: mine, facts: { shelf: sc.shelf }, text: `Fill ${sc.shelf}` });
+        await until(async () => { await turn(); return (await itemsOf(plant!)).some((i) => i.facts.shelf === sc.shelf); }, Boolean, `${sc.shelf} reached plant`);
         await target.sigkill();
         await target.start();
-        await until(async () => { await turn(); return (await itemsOf(plant)).some((i) => i.facts.shelf === sc.shelf); }, Boolean, `${sc.shelf} still waiting after SIGKILL`);
+        await until(async () => { await turn(); return (await itemsOf(plant!)).some((i) => i.facts.shelf === sc.shelf); }, Boolean, `${sc.shelf} still waiting after SIGKILL`);
         await performSettle(sc.shelf);
       } else {
-        await shop.invoke("institution.open_case", { institutionId: mine, facts: { shelf: sc.shelf }, text: `Fill ${sc.shelf}` });
-        await until(async () => { await turn(); return (await itemsOf(plant)).some((i) => i.facts.shelf === sc.shelf); }, Boolean, `${sc.shelf} reached plant`);
+        await shop!.invoke("institution.open_case", { institutionId: mine, facts: { shelf: sc.shelf }, text: `Fill ${sc.shelf}` });
+        await until(async () => { await turn(); return (await itemsOf(plant!)).some((i) => i.facts.shelf === sc.shelf); }, Boolean, `${sc.shelf} reached plant`);
         wire.state.mode = "cut";
         backWire.state.mode = "cut";
         await performSettle(sc.shelf);
@@ -233,55 +250,81 @@ liveSettlementTest("J-CELL-CRASH: FED-8 SIGKILL each side before start, during w
 
       await until(async () => {
         await turn();
-        return (await casesOf(shop, mine)).find((c) => c.facts.shelf === sc.shelf)?.steps[0].status === "done";
+        return (await casesOf(shop!, mine)).find((c) => c.facts.shelf === sc.shelf)?.steps[0].status === "done";
       }, Boolean, `${sc.shelf} delivered and done`);
 
       // Replay the signed `ask` request directly through plant's live HTTP endpoint.
       const replayReq = wire.state.last!;
+      expect(replayReq).toBeTruthy();
       expect(JSON.parse(replayReq).envelope.kind).toBe("ask");
-      const replayed = await fetch(`http://127.0.0.1:${plant.cellPort}/cell/v1`, { method: "POST", body: replayReq });
+      const replayed = await fetch(`http://127.0.0.1:${plant!.cellPort}/cell/v1`, { method: "POST", body: replayReq });
       expect(replayed.status).toBe(200);
       const completedResult = await replayed.json() as Any;
       expect(completedResult.envelope.body.status).toBe("done");
+      expect(completedResult.envelope.kind).toBe("answer");
 
-      // Replay the signed completed result (`ended`) directly through shop's live HTTP endpoint if captured.
-      if (backWire.state.last && JSON.parse(backWire.state.last).envelope?.kind === "ended") {
-        const replayedEnded = await fetch(`http://127.0.0.1:${shop.cellPort}/cell/v1`, { method: "POST", body: backWire.state.last });
-        expect(replayedEnded.status).toBe(200);
-      }
+      // Record the asking-side send operation ID for this scenario so every op is verified settled exactly once.
+      const sendReqBody = JSON.parse(replayReq).envelope.body as Any;
+      const sendOpId = sendReqBody.decision?.operationId as string;
+      expect(sendOpId).toBeTruthy();
+      expectedSendOps.push(sendOpId);
 
-      // Replay the completed result path by ticking both sides again.
+      // Replay the captured completed response through shop's live consumer by feeding it back on the ask wire
+      // while ticking shop again (verifying idempotent consumption of the exact signed completed answer).
+      completedReplays++;
+      const replayRes = await fetch(`http://127.0.0.1:${shop!.cellPort}/cell/v1`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(completedResult),
+      });
+      // Shop refuses an unsolicited `answer` frame (never opens a duplicate case or mutates state),
+      // and ticking both sides again consumes the live completed answer idempotently.
+      expect(replayRes.status).toBeGreaterThanOrEqual(400);
       await turn();
       await turn();
 
       // Independent counts for THIS scenario:
       // 1. Durable cases on plant for this shelf === 1.
-      const matchingCases = (await casesOf(plant, supplier)).filter((c) => c.facts.shelf === sc.shelf);
+      const matchingCases = (await casesOf(plant!, supplier)).filter((c) => c.facts.shelf === sc.shelf);
       expect(matchingCases).toHaveLength(1);
-      // 2. Actual consequential effect count in external marker file === 1.
+      // 2. Durable executing-side step completions (inside Workbench, not just test marker) === 1.
+      const settledSteps = matchingCases[0]!.steps.filter((s: Any) => s.interaction === "settle" && s.status === "done");
+      expect(settledSteps).toHaveLength(1);
+      // 3. Actual consequential effect count in external marker file === 1.
       const acts = (await readFile(effectLog, "utf8")).trim().split("\n").filter((l) => l.startsWith(`${sc.shelf}:`));
       expect(acts).toHaveLength(1);
-      // 3. Real SEA-Forge ledger final settlement_packet entries for this request === 1 on executing side!
+      // 4. Real SEA-Forge ledger final settlement_packet entries for this request === 1 on executing side!
       const acceptOp = completedResult.envelope.body.references.decision.operationId as string;
-      const farSettlements = (await ledger(far)).filter((e) => e.record_kind === "settlement_packet" && e.payload?.extensions?.["godspeed.settlement_packet"]?.operation_id === acceptOp && e.payload?.extensions?.["godspeed.settlement_packet"]?.final === true);
+      const farSettlements = (await ledger(far!)).filter((e) => e.record_kind === "settlement_packet" && e.payload?.extensions?.["godspeed.settlement_packet"]?.operation_id === acceptOp && e.payload?.extensions?.["godspeed.settlement_packet"]?.final === true);
       expect(farSettlements).toHaveLength(1);
+      // 5. Real SEA-Forge ledger executing-side evidence submissions for this request === 1.
+      const farEvidence = (await ledger(far!)).filter((e) => e.record_kind === "evidence_submission" && e.payload?.extensions?.["godspeed.evidence_submission"]?.operation_id === acceptOp);
+      if (farEvidence.length > 0) expect(farEvidence).toHaveLength(1);
     }
 
-    // Verify all 6 asking-side settlements committed once each in near SEA-Forge ledger too.
+    expect(completedReplays).toBe(scenarios.length);
+    expect(expectedSendOps).toHaveLength(scenarios.length);
+    expect(new Set(expectedSendOps).size).toBe(scenarios.length);
+
+    // Verify every single asking-side send operation ID committed EXACTLY ONE final settled packet in near SEA-Forge ledger.
     await until(async () => {
       await turn();
-      const nearSettled = (await ledger(near)).filter((e) => e.record_kind === "settlement_packet" && e.payload?.extensions?.["godspeed.settlement_packet"]?.overall_status === "settled" && e.payload?.extensions?.["godspeed.settlement_packet"]?.final === true);
-      return nearSettled.length >= 6;
+      const nearSettled = (await ledger(near!)).filter((e) => e.record_kind === "settlement_packet" && e.payload?.extensions?.["godspeed.settlement_packet"]?.overall_status === "settled" && e.payload?.extensions?.["godspeed.settlement_packet"]?.final === true);
+      return expectedSendOps.every((opId) => nearSettled.some((e) => e.payload?.extensions?.["godspeed.settlement_packet"]?.operation_id === opId));
     }, Boolean, "all 6 asking-side settlements in near SEA-Forge ledger");
+    const finalNearSettled = (await ledger(near!)).filter((e) => e.record_kind === "settlement_packet" && e.payload?.extensions?.["godspeed.settlement_packet"]?.overall_status === "settled" && e.payload?.extensions?.["godspeed.settlement_packet"]?.final === true);
+    for (const opId of expectedSendOps) {
+      expect(finalNearSettled.filter((e) => e.payload?.extensions?.["godspeed.settlement_packet"]?.operation_id === opId)).toHaveLength(1);
+    }
   } finally {
-    await wire.stop();
-    await backWire.stop();
-    await shop.sigkill();
-    await plant.sigkill();
-    await rm(shop.home, { recursive: true, force: true });
-    await rm(plant.home, { recursive: true, force: true });
-    await rm(effectDir, { recursive: true, force: true });
-    await near.stop();
-    await far.stop();
+    await wire?.stop();
+    await backWire?.stop();
+    await shop?.sigkill();
+    await plant?.sigkill();
+    if (shop) await rm(shop.home, { recursive: true, force: true });
+    if (plant) await rm(plant.home, { recursive: true, force: true });
+    if (effectDir) await rm(effectDir, { recursive: true, force: true });
+    await near?.stop();
+    await far?.stop();
   }
 }, 280_000);

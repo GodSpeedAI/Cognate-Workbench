@@ -402,12 +402,12 @@ export class Cells {
    * move it on: they may have had it for days. It is asked under the very permission the case came in by. Once that has run out no
    * step begins; one that a person already has may still be finished.
    */
-  async mayStep(c: InstitutionCase, i: Institution, step: string, slot: Slot, moment: "start" | "answer"): ReturnType<Cells["use"]> {
+  async mayStep(c: InstitutionCase, i: Institution, step: string, slot: Slot, moment: "start" | "answer", stageSteps?: readonly string[]): ReturnType<Cells["use"]> {
     const asker = cellOf(c)!, g = permissionOf(await this.records(), c.origin?.permission, asker, c.origin?.kind === "cell" ? c.institutionId : undefined);
     if (g?.status !== "active") return { refused: "The cell that asked for this may no longer ask" };
     if (moment === "start" && g.expiresAt <= this.iso()) return { refused: `The permission ${g.name} had to ask for this ran out on ${g.expiresAt.slice(0, 10)}. Renew it to go on` };
     // A start is retried by itself, further and further apart. A person who answers is there now, so SEA-Forge is asked now.
-    const q = question("cell.work.step", `cell:${asker}/institution:${i.institutionId}`, asker, [c.caseId], c.openedAt, { request: c.request ?? "", permission: g.id, expires: g.expiresAt, case: c.caseId, step, ...(moment === "answer" ? { moment } : {}), try: slot.try ?? 1, ...(c.permits?.accept?.held ? { accepted: c.permits.accept.held.ledgerEntry } : {}) });
+    const q = question("cell.work.step", `cell:${asker}/institution:${i.institutionId}`, asker, [c.caseId], c.openedAt, { request: c.request ?? "", permission: g.id, expires: g.expiresAt, case: c.caseId, step, ...(stageSteps && stageSteps.length > 1 ? { steps: stageSteps.join(",") } : {}), ...(moment === "answer" ? { moment } : {}), try: slot.try ?? 1, ...(c.permits?.accept?.held ? { accepted: c.permits.accept.held.ledgerEntry } : {}) });
     const turn = await this.turnOf(q.id, slot), before = this.#asked.get(turn === 1 ? q.id : `${q.id}-${turn}`);
     if (moment === "answer" && before && !before.busy) before.next = 0;
     return this.use(slot, q,
@@ -795,7 +795,7 @@ export function wrongReferences(a: Input, wanted: Wanted): string | undefined {
   const badAccept = verifyDecisionRecord(d, "cell.work.accept", (c) => c.request === wanted.request && c.case === wanted.caseId);
   if (badAccept) return badAccept;
   for (const x of steps as Input[]) {
-    const badStep = verifyDecisionRecord(x, "cell.work.step", (c) => c.request === wanted.request && c.case === wanted.caseId && c.step === x.step);
+    const badStep = verifyDecisionRecord(x, "cell.work.step", (c) => c.request === wanted.request && c.case === wanted.caseId && (c.step === x.step || (typeof c.steps === "string" && c.steps.split(",").includes(String(x.step)))));
     if (badStep) return badStep;
   }
   if (!isObj(s.receipt) || !isObj(s.proof) || !isObj(s.packet)) return "it does not carry a verifiable SEA-Forge settlement proof";

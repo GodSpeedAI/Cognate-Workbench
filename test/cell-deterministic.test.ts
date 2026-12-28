@@ -816,3 +816,86 @@ describe("FED deterministic (service-free)", () => {
     await shop.stop();
   });
 });
+
+describe("PR #139 CodeRabbit regressions: multi-step stage permits, unconfirmed openings, and proof-less refusal", () => {
+  test("single stage permit with claims.steps covers every interaction in the stage and rejects unlisted steps", async () => {
+    const book = seaForgeBook("stage");
+    const asker = "cell_stage_asker";
+    const reqHash = digestOfText("stage-req");
+    const caseId = "case-stage-1";
+    const acceptOp = operationId("cell.work.accept", [asker, "cell_22222222222222222222222222222222", "req-stage", reqHash]);
+    const stepOp = `${operationId("cell.work.step", [caseId])}-abcdef012345`;
+    const since = new Date(BASE_TIME).toISOString();
+
+    const qAcc: Question = { id: acceptOp, since, operation: "cell.work.accept", resource: `cell:${asker}/institution:i1`, asker, claims: { request: reqHash, case: caseId, expects: digestOfText("ok\n") } };
+    const qStep: Question = { id: stepOp, since, operation: "cell.work.step", resource: `cell:${asker}/institution:i1`, asker, claims: { request: reqHash, case: caseId, step: "look", steps: "look,pack", try: 1 } };
+    const acc = await book.port.rule(qAcc);
+    const stp = await book.port.rule(qStep);
+    if (!("allowed" in acc) || !("allowed" in stp)) throw new Error("expected allow");
+
+    const heldAcc = { ...acc.allowed, question: qAcc, expected: "ok\n", found: "ok\n" };
+    const seen = await book.port.observe(heldAcc);
+    const ev = await book.port.submit(heldAcc, seen);
+    const settled = await book.port.settle(heldAcc);
+
+    const citeStep = (name: string) => ({
+      step: name, operationId: stp.allowed.operationId, decisionId: stp.allowed.decisionId,
+      ledgerEntry: stp.allowed.ledgerEntry, worldRef: stp.allowed.worldRef,
+      envelope: stp.allowed.envelope, requestEnvelope: stp.allowed.requestEnvelope, proof: stp.allowed.proof,
+    });
+    const wanted = { request: reqHash, accept: acceptOp, caseId, worlds: [book.port.worldRef], asker, ledgerTrust: book.ledgerTrust };
+    const mk = (taken: string[]) => ({
+      ok: true,
+      childId: caseId,
+      status: "done",
+      workers: ["operator"],
+      evidence: taken.map((step) => ({ step, kind: "work", by: "operator", verdict: null, digest: "sha256:1" })),
+      references: {
+        request: reqHash,
+        decision: { operationId: heldAcc.operationId, decisionId: heldAcc.decisionId, ledgerEntry: heldAcc.ledgerEntry, worldRef: heldAcc.worldRef, envelope: heldAcc.envelope, requestEnvelope: heldAcc.requestEnvelope, proof: heldAcc.proof },
+        steps: taken.map(citeStep),
+        evidence: { ...ev },
+        settlement: { ...settled },
+      },
+    });
+
+    // Both interactions covered by the stage permit succeed.
+    expect(wrongReferences(mk(["look", "pack"]), wanted)).toBeUndefined();
+    // An interaction outside the stage's bound `steps` claim is rejected.
+    expect(typeof wrongReferences(mk(["look", "other"]), wanted)).toBe("string");
+    // Proof-less decision or settlement is rejected when ledgerTrust is pinned.
+    const noDecProof = mk(["look", "pack"]);
+    delete (noDecProof.references.decision as Record<string, unknown>).proof;
+    expect(typeof wrongReferences(noDecProof, wanted)).toBe("string");
+    const noSettleProof = mk(["look", "pack"]);
+    delete (noSettleProof.references.settlement as Record<string, unknown>).proof;
+    expect(typeof wrongReferences(noSettleProof, wanted)).toBe("string");
+  });
+
+  test("StandingWork.recheck calls cells.lost only for confirmed accepted cases, leaving unconfirmed openings retryable", async () => {
+    const { StandingWork } = await import("../src/institutions/mandates.ts");
+    const lostCalls: string[] = [];
+    const svc = makeMemoryService([]);
+    const unconfirmed = { institutionId: "inst-1", status: "running" as const, moving: true, auto: true, by: "operator", cell: "cell_asker", requestId: "req-1" };
+    const confirmed = { institutionId: "inst-1", status: "running" as const, moving: true, auto: true, confirmed: true as const, by: "operator", cell: "cell_asker", requestId: "req-2" };
+    const workState = {
+      schema: 1 as const,
+      open: { "case-unconfirmed": unconfirmed, "case-confirmed": confirmed },
+      due: {},
+      asks: {},
+      signals: {},
+    };
+    await svc.write("local", workThread, workState, 0);
+    (svc as unknown as { cells: { lost: (id: string) => Promise<void> } }).cells = {
+      lost: async (id: string) => { lostCalls.push(id); },
+    };
+    const standing = new StandingWork(svc as unknown as InstitutionsService, () => BASE_TIME);
+    const recheck = (standing as unknown as { recheck(t: string, id: string, o: Record<string, unknown>): Promise<void> }).recheck.bind(standing);
+    await recheck("local", "case-unconfirmed", unconfirmed);
+    await recheck("local", "case-confirmed", confirmed);
+    expect(lostCalls).toEqual(["case-confirmed"]);
+    const after = (await svc.read<typeof workState>("local", workThread)).record!;
+    expect(after.open["case-unconfirmed"]).toBeUndefined();
+    expect(after.open["case-confirmed"]).toBeUndefined();
+  });
+});

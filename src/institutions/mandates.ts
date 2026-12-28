@@ -81,7 +81,7 @@ export interface Mandate {
   paid?: number; morePay?: number;
   wait: { readonly kind: "unset" | "too-little" | "contested" | "behind" | "conflict"; readonly resource: string; readonly amount: number; readonly others: readonly string[]; readonly at: string } | null;
 }
-interface OpenCase { readonly institutionId: string; status: InstitutionCase["status"]; settlement?: CaseSettlementState; moving: boolean; auto: boolean; readonly by: string; readonly mandateId?: string; readonly cell?: string; readonly permission?: string; readonly requestId?: string; readonly remote?: readonly { readonly host: string; readonly requestId: string }[]; readonly parent?: string; readonly claims?: readonly Claim[]; readonly tokens?: number;
+interface OpenCase { readonly institutionId: string; status: InstitutionCase["status"]; settlement?: CaseSettlementState; moving: boolean; auto: boolean; confirmed?: true; readonly by: string; readonly mandateId?: string; readonly cell?: string; readonly permission?: string; readonly requestId?: string; readonly remote?: readonly { readonly host: string; readonly requestId: string }[]; readonly parent?: string; readonly claims?: readonly Claim[]; readonly tokens?: number;
   /** The next moment a step given out runs past the time agreed for it. */ late?: string; /** One has, and nobody took that up. */ overdue?: true }
 interface Signal { readonly key: string; readonly source: string; readonly type: string; readonly facts: Facts; readonly chain: readonly string[]; readonly at: string; /** Who has it already, while others still wait for it. */ readonly had?: readonly string[];
   /** The case whose end this is. Its mandate is told before anybody else. */
@@ -168,9 +168,9 @@ export class StandingWork {
   }
   private async recheck(tenant: string, caseId: string, open: OpenCase): Promise<void> {
     const got = await this.institutions.read<InstitutionCase>(tenant, caseThread(caseId)), c = got.record;
-    // Named, but never opened — or its record was lost. Notify any remote peer before clearing the open index.
+    // Named, but never opened — or its confirmed record was lost. Notify any remote peer only for confirmed accepted cases so unfinished openings stay retryable.
     if (!c) {
-      await this.institutions.cells?.lost(caseId, open);
+      if (open.confirmed === true) await this.institutions.cells?.lost(caseId, open);
       return this.index(tenant, (w) => { delete w.open[caseId]; });
     }
     const ctx = asPerson(tenant, open.by), unwanted = await this.unwanted(tenant, open);
@@ -733,7 +733,7 @@ export class StandingWork {
       // Kept on the list until it was taken in, so that it is read again (`recheck`).
       if (over && !lost) delete work.open[c.caseId]; else {
         const { remote: _oldRemote, ...base } = timeless(old ?? entryOf(c));
-        work.open[c.caseId] = { ...base, status: c.status, settlement, moving, auto: c.origin !== undefined || Object.values(c.runs).some((r) => r.elsewhere === true), ...(remotes.length ? { remote: remotes } : {}), ...(next ? { late: next } : {}), ...(overdue ? { overdue: true as const } : {}) };
+        work.open[c.caseId] = { ...base, status: c.status, settlement, moving, confirmed: true as const, auto: c.origin !== undefined || Object.values(c.runs).some((r) => r.elsewhere === true), ...(remotes.length ? { remote: remotes } : {}), ...(next ? { late: next } : {}), ...(overdue ? { overdue: true as const } : {}) };
       }
       if (!ended || !told || !old || (old.status === c.status && (old.settlement ?? "none") === settlement)) return false;
       work.signals[signal.key] = signal;
