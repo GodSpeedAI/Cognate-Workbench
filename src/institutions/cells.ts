@@ -710,7 +710,14 @@ function readAnswer(a: Input, receipt: Signed, name: string, wanted: Wanted): Sa
     workers: Array.isArray(workers)
       ? workers
           .filter((w): w is string => typeof w === "string")
-          .map((w) => (w.startsWith("actor:") ? `cell:${receipt.envelope.from}/actor:${w.slice("actor:".length).trim()}` : w.includes("/actor:") ? w : doer(w)))
+          .map((w) => {
+            if (w.startsWith("actor:")) {
+              const id = w.slice("actor:".length).trim();
+              // Machine-local default "operator" belongs to the remote cell; explicit actor IDs remain federated across cells (EVID-1).
+              return id === "operator" ? `cell:${receipt.envelope.from}/actor:${id}` : `actor:${id}`;
+            }
+            return w.includes("/actor:") ? w : doer(w);
+          })
       : [], ...(status === "done" || status === "closed" ? { receipt } : {}),
   };
 }

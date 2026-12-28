@@ -31,7 +31,7 @@ test("J-EVIDENCE: EVID-1 cross-machine overlapping worker refuses self-settlemen
       world_ref: "world:evid1-far-overlap@sha256:1",
     };
     const supplierOverlap = await start(plant, "SupplierOverlap", plantOverlapModel, [
-      holds("Maker", "person", "Alice Remote"),
+      holds("Maker", "person", "Alice Remote", "", "actor:shared-alice"),
       holds("Gate", "program", "facts.present", "shelf"),
     ]);
     const supplierDistinct = await start(plant, "SupplierDistinct", {
@@ -70,21 +70,21 @@ test("J-EVIDENCE: EVID-1 cross-machine overlapping worker refuses self-settlemen
     });
     const shopOverlap = await start(shop, "ShopOverlap", shopM("shop-overlap"), [
       holds("Supplier", "institution", joinedOverlap.participant),
-      holds("Manager", "person", "Boss Local"),
+      holds("Manager", "person", "Boss Local", "", "actor:shared-alice"),
     ]);
     const shopDistinct = await start(shop, "ShopDistinct", shopM("shop-distinct"), [
       holds("Supplier", "institution", joinedDistinct.participant),
       holds("Manager", "person", "Boss Local"),
     ]);
 
-    // Case 1 (NEGATIVE): Same authenticated human ("operator") answers work on Plant under "Alice Remote",
+    // Case 1 (NEGATIVE): Same federated human ("actor:shared-alice") works on Plant under "Alice Remote",
     // then tries to settle on Shop under different role label "Boss Local" -> REFUSED across machines!
     const { caseId: overlapCase } = await go(shop, "institution.open_case", { institutionId: shopOverlap, facts: { shelf: "OVERLAP" }, text: "Overlap" });
     await until(async () => { await tick(shop); await tick(plant); return (await go(plant, "institution.read", { institutionId: supplierOverlap })).cases.length === 1; }, Boolean, "plant received overlap case");
     const plantCase1 = (await go(plant, "institution.read", { institutionId: supplierOverlap })).cases[0];
-    await decide(plant, { institutionId: supplierOverlap, caseId: plantCase1.caseId, interaction: "make", decision: "done", note: "made by operator on plant" });
+    await decide(plant, { institutionId: supplierOverlap, caseId: plantCase1.caseId, interaction: "make", decision: "done", note: "made by shared-alice on plant" });
     await until(async () => { await tick(plant); await tick(shop); return (await stepOf(shop, shopOverlap)).status === "done"; }, Boolean, "shop received overlap work");
-    const overlapResult = await decide(shop, { institutionId: shopOverlap, caseId: overlapCase, interaction: "settle", decision: "done", note: "operator self-settle" });
+    const overlapResult = await decide(shop, { institutionId: shopOverlap, caseId: overlapCase, interaction: "settle", decision: "done", note: "shared-alice self-settle" });
     expect(overlapResult.status).toBe("stopped");
     expect(overlapResult.reason).toContain("someone who did the work");
 
