@@ -82,16 +82,25 @@ export async function assertReducedMotion(page: Page, root: string): Promise<str
       return 0;
     };
     const maxSec = (list: string): number => Math.max(0, ...list.split(",").map(toSeconds).filter((n) => Number.isFinite(n)));
-    for (const el of [top, ...top.querySelectorAll<HTMLElement>("*")]) {
-      if (!el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) continue;
-      const cs = getComputedStyle(el);
+    const checkStyle = (label: string, cs: CSSStyleDeclaration): void => {
       const transMax = maxSec(cs.transitionDuration);
       if (transMax > 0.01) {
-        out.push(`Transition duration ${cs.transitionDuration} > 0.01s on <${el.tagName.toLowerCase()}>`);
+        out.push(`Transition duration ${cs.transitionDuration} > 0.01s on ${label}`);
       }
       const animMax = maxSec(cs.animationDuration);
       if (cs.animationName !== "none" && animMax > 0.01) {
-        out.push(`Animation ${cs.animationName} (${cs.animationDuration}) > 0.01s on <${el.tagName.toLowerCase()}>`);
+        out.push(`Animation ${cs.animationName} (${cs.animationDuration}) > 0.01s on ${label}`);
+      }
+    };
+    for (const el of [top, ...top.querySelectorAll<HTMLElement>("*")]) {
+      if (!el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) continue;
+      const tag = `<${el.tagName.toLowerCase()}>`;
+      checkStyle(tag, getComputedStyle(el));
+      for (const pseudo of ["::before", "::after"] as const) {
+        const ps = getComputedStyle(el, pseudo);
+        if (ps.content && ps.content !== "none" && ps.content !== "normal" && ps.content !== '""' && ps.content !== "''") {
+          checkStyle(`${tag}${pseudo}`, ps);
+        }
       }
     }
     return out;

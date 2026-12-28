@@ -6,6 +6,8 @@
     "bg": "oklch(0.965 0.006 250)",
     "color": "oklch(0.24 0.02 258)",
     "hasHeading": true,
+    "headingText": "Is the “settle” step finished?",
+    "controlsCount": 9,
     "pngWidth": 1280,
     "pngHeight": 820
   },
@@ -16,6 +18,8 @@
     "bg": "oklch(0.965 0.006 250)",
     "color": "oklch(0.24 0.02 258)",
     "hasHeading": true,
+    "headingText": "Is the “settle” step finished?",
+    "controlsCount": 9,
     "pngWidth": 1280,
     "pngHeight": 820
   },
@@ -26,6 +30,8 @@
     "bg": "oklch(0.965 0.006 250)",
     "color": "oklch(0.24 0.02 258)",
     "hasHeading": true,
+    "headingText": "Shelves",
+    "controlsCount": 12,
     "pngWidth": 1280,
     "pngHeight": 820
   },
@@ -36,6 +42,8 @@
     "bg": "oklch(0.965 0.006 250)",
     "color": "oklch(0.24 0.02 258)",
     "hasHeading": true,
+    "headingText": "Window",
+    "controlsCount": 11,
     "pngWidth": 1280,
     "pngHeight": 820
   },
@@ -46,6 +54,8 @@
     "bg": "oklch(0.965 0.006 250)",
     "color": "oklch(0.24 0.02 258)",
     "hasHeading": true,
+    "headingText": "New standing responsibility",
+    "controlsCount": 12,
     "pngWidth": 1280,
     "pngHeight": 820
   },
@@ -56,6 +66,8 @@
     "bg": "oklch(0.965 0.006 250)",
     "color": "oklch(0.24 0.02 258)",
     "hasHeading": true,
+    "headingText": "Looked after",
+    "controlsCount": 6,
     "pngWidth": 380,
     "pngHeight": 844
   },
@@ -66,6 +78,8 @@
     "bg": "oklch(0.965 0.006 250)",
     "color": "oklch(0.24 0.02 258)",
     "hasHeading": true,
+    "headingText": "Is the “settle” step finished?",
+    "controlsCount": 4,
     "pngWidth": 380,
     "pngHeight": 844
   },
@@ -76,6 +90,8 @@
     "bg": "oklch(0.965 0.006 250)",
     "color": "oklch(0.24 0.02 258)",
     "hasHeading": true,
+    "headingText": "Shelves",
+    "controlsCount": 7,
     "pngWidth": 380,
     "pngHeight": 844
   },
@@ -86,6 +102,8 @@
     "bg": "oklch(0.965 0.006 250)",
     "color": "oklch(0.24 0.02 258)",
     "hasHeading": true,
+    "headingText": "Window",
+    "controlsCount": 6,
     "pngWidth": 380,
     "pngHeight": 844
   },
@@ -96,6 +114,8 @@
     "bg": "oklch(0.965 0.006 250)",
     "color": "oklch(0.24 0.02 258)",
     "hasHeading": true,
+    "headingText": "New standing responsibility",
+    "controlsCount": 8,
     "pngWidth": 380,
     "pngHeight": 844
   },
@@ -106,6 +126,8 @@
     "bg": "oklch(0.14 0.01 258)",
     "color": "oklch(0.94 0.008 258)",
     "hasHeading": true,
+    "headingText": "Is the “settle” step finished?",
+    "controlsCount": 9,
     "pngWidth": 1280,
     "pngHeight": 820
   },
@@ -116,6 +138,8 @@
     "bg": "oklch(0.14 0.01 258)",
     "color": "oklch(0.94 0.008 258)",
     "hasHeading": true,
+    "headingText": "Is the “settle” step finished?",
+    "controlsCount": 9,
     "pngWidth": 1280,
     "pngHeight": 820
   },
@@ -126,6 +150,8 @@
     "bg": "oklch(0.14 0.01 258)",
     "color": "oklch(0.94 0.008 258)",
     "hasHeading": true,
+    "headingText": "Shelves",
+    "controlsCount": 12,
     "pngWidth": 1280,
     "pngHeight": 820
   },
@@ -136,6 +162,8 @@
     "bg": "oklch(0.14 0.01 258)",
     "color": "oklch(0.94 0.008 258)",
     "hasHeading": true,
+    "headingText": "Window",
+    "controlsCount": 11,
     "pngWidth": 1280,
     "pngHeight": 820
   },
@@ -146,6 +174,8 @@
     "bg": "oklch(0.14 0.01 258)",
     "color": "oklch(0.94 0.008 258)",
     "hasHeading": true,
+    "headingText": "New standing responsibility",
+    "controlsCount": 12,
     "pngWidth": 1280,
     "pngHeight": 820
   },
@@ -156,6 +186,8 @@
     "bg": "oklch(0.14 0.01 258)",
     "color": "oklch(0.94 0.008 258)",
     "hasHeading": true,
+    "headingText": "Looked after",
+    "controlsCount": 6,
     "pngWidth": 380,
     "pngHeight": 844
   },
@@ -166,6 +198,8 @@
     "bg": "oklch(0.14 0.01 258)",
     "color": "oklch(0.94 0.008 258)",
     "hasHeading": true,
+    "headingText": "Is the “settle” step finished?",
+    "controlsCount": 4,
     "pngWidth": 380,
     "pngHeight": 844
   },
@@ -176,6 +210,8 @@
     "bg": "oklch(0.14 0.01 258)",
     "color": "oklch(0.94 0.008 258)",
     "hasHeading": true,
+    "headingText": "Shelves",
+    "controlsCount": 7,
     "pngWidth": 380,
     "pngHeight": 844
   },
@@ -186,6 +222,8 @@
     "bg": "oklch(0.14 0.01 258)",
     "color": "oklch(0.94 0.008 258)",
     "hasHeading": true,
+    "headingText": "Window",
+    "controlsCount": 6,
     "pngWidth": 380,
     "pngHeight": 844
   },
@@ -196,6 +234,8 @@
     "bg": "oklch(0.14 0.01 258)",
     "color": "oklch(0.94 0.008 258)",
     "hasHeading": true,
+    "headingText": "New standing responsibility",
+    "controlsCount": 8,
     "pngWidth": 380,
     "pngHeight": 844
   }

@@ -1288,6 +1288,6 @@ tokens from `src/ui/app.css` with no second design system.
 | `R4` pause & resume | `src/ui/experts/standing/DutyView.tsx` | `test/E2E-standing.test.ts` (pure keyboard-only) |
 | `R5` change terms | `src/ui/experts/standing/Form.tsx` | `test/E2E-standing.test.ts` |
 | `R7` recover stopped / lost connection | `src/ui/experts/standing/Standing.tsx` | `test/E2E-standing.test.ts` |
-| `R9` link decision to team, work & evidence | `src/ui/experts/standing/Need.tsx`, `DutyView.tsx` | `test/E2E-standing.test.ts` |
+| `R9` link decision to team, work & evidence | `src/ui/experts/standing/Need.tsx`, `DutyView.tsx` | Decision text covered by `test/E2E-standing.test.ts`; interactive team/"See how it was done" navigation jump not yet exercised in E2E |
 | `A`–`G` scale, search, switching, delayed-route & idle | `src/ui/experts/standing/Standing.tsx` | `test/E2E-standing.test.ts` (200+ responsibilities, `< 100 ms` p95 typing/switching, delayed unrelated route, 8s idle) |
 | Design-system continuity | `src/ui/experts/**`, `src/ui/app.css` | `test/design-system-continuity.test.ts` (normal `bun test` suite) |

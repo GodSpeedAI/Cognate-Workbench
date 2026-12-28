@@ -15,7 +15,7 @@ const SHOTS = shotsDir("screenshots/standing");
 const VISUAL_BASELINE_PATH = join(import.meta.dir, "fixtures/standing-visual-baseline.json");
 const PAGE = ".as.st";
 const p95 = (xs: readonly number[]): number => { const s = [...xs].sort((a, b) => a - b); return Number((s[Math.min(s.length - 1, Math.ceil(s.length * 0.95) - 1)] ?? 0).toFixed(2)); };
-interface VisualSignature { readonly width: number; readonly height: number; readonly overflowX: number; readonly bg: string; readonly color: string; readonly hasHeading: boolean; readonly pngWidth: number; readonly pngHeight: number }
+interface VisualSignature { readonly width: number; readonly height: number; readonly overflowX: number; readonly bg: string; readonly color: string; readonly hasHeading: boolean; readonly headingText: string; readonly controlsCount: number; readonly pngWidth: number; readonly pngHeight: number }
 const pngSize = (buf: Uint8Array): { pngWidth: number; pngHeight: number } => {
   const v = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
   return { pngWidth: v.getUint32(16, false), pngHeight: v.getUint32(20, false) };
@@ -27,6 +27,8 @@ const compareVisual = (actual: VisualSignature, expected: VisualSignature): stri
   if (actual.bg !== expected.bg) diffs.push(`bg ${actual.bg} !== ${expected.bg}`);
   if (actual.color !== expected.color) diffs.push(`color ${actual.color} !== ${expected.color}`);
   if (actual.hasHeading !== expected.hasHeading) diffs.push(`hasHeading ${actual.hasHeading} !== ${expected.hasHeading}`);
+  if (actual.headingText !== expected.headingText) diffs.push(`headingText ${actual.headingText} !== ${expected.headingText}`);
+  if (actual.controlsCount !== expected.controlsCount) diffs.push(`controlsCount ${actual.controlsCount} !== ${expected.controlsCount}`);
   return diffs;
 };
 interface Desk { readonly app: ExpertTestApp; readonly page: Page; readonly office: string; readonly turn: () => Promise<unknown> }
@@ -179,7 +181,7 @@ describe("standing responsibilities", () => {
   test("keyboard alone: found by intention, answered, read, paused, resumed, and the focus never falls off the page", () => desk(async ({ app, page, turn }) => {
     await hear(app, "e1"); await turn();
     const key = (k: string) => page.keyboard.press(k), at = () => page.evaluate(() => document.activeElement?.textContent?.trim() ?? ""), inside = () => page.evaluate((p) => !!document.activeElement?.closest(p), PAGE);
-    const hasVisibleFocus = () => page.evaluate(() => { const el = document.activeElement; if (!el) return false; const s = getComputedStyle(el); return (s.outlineStyle !== "none" && parseFloat(s.outlineWidth) >= 1) || s.boxShadow !== "none"; });
+    const hasVisibleFocus = () => page.evaluate(() => { const el = document.activeElement; if (!el) return false; const s = getComputedStyle(el); return s.outlineStyle !== "none" && parseFloat(s.outlineWidth) >= 1; });
     const tabTo = async (name: string, dir: "Tab" | "Shift+Tab" = "Tab"): Promise<void> => {
       for (let n = 0; n < 80; n++) { await key(dir); if ((await at()) === name && (await inside())) return; }
       throw new Error(`${dir} never reached ${name}`);
@@ -230,7 +232,8 @@ describe("standing responsibilities", () => {
   test("readable by everybody: both themes, wide and narrow, every part, reduced motion, visual baseline, and broken screen caught", () => desk(async ({ app, page, turn }) => {
     await hear(app, "e1"); await turn(); await entry(page).click(); await page.locator(".st-need").waitFor();
     const back = async () => { const b = page.getByRole("button", { name: "Back to the list" }); if (await b.isVisible()) await b.click(); };
-    const updateBaseline = process.env.UPDATE_VISUAL_BASELINE === "1" || !existsSync(VISUAL_BASELINE_PATH);
+    const updateBaseline = process.env.UPDATE_VISUAL_BASELINE === "1";
+    if (!updateBaseline && !existsSync(VISUAL_BASELINE_PATH)) throw new Error(`missing visual baseline: ${VISUAL_BASELINE_PATH}`);
     const baseline: Record<string, VisualSignature> = updateBaseline ? {} : JSON.parse(readFileSync(VISUAL_BASELINE_PATH, "utf8"));
     const captured: Record<string, VisualSignature> = {};
     for (const appearance of ["light", "dark"]) {
@@ -247,11 +250,16 @@ describe("standing responsibilities", () => {
             const el = document.querySelector<HTMLElement>(sel)!;
             const cs = getComputedStyle(el);
             const shell = getComputedStyle(document.querySelector<HTMLElement>(".app-shell") ?? el);
+            const visibleHeadings = [...el.querySelectorAll<HTMLElement>("h1, h2, h3")].filter((h) => h.checkVisibility());
+            const heading = visibleHeadings[visibleHeadings.length - 1] ?? null;
+            const controlsCount = [...el.querySelectorAll<HTMLElement>("button, input, textarea, select")].filter((c) => c.checkVisibility()).length;
             return {
               overflowX: Math.max(0, document.documentElement.scrollWidth - innerWidth),
               bg: cs.backgroundColor === "rgba(0, 0, 0, 0)" ? shell.backgroundColor : cs.backgroundColor,
               color: cs.color,
-              hasHeading: !!el.querySelector("h1, h2, h3"),
+              hasHeading: !!heading,
+              headingText: (heading?.textContent ?? "").trim(),
+              controlsCount,
             };
           }, PAGE);
           const sig: VisualSignature = { width, height, ...metrics, ...pngSize(shotBuf) };
@@ -265,6 +273,7 @@ describe("standing responsibilities", () => {
       }
     }
     expect(captured["list-light-1280"]!.bg).not.toBe(captured["list-dark-1280"]!.bg);
+    expect(compareVisual(captured["duty-light-1280"]!, captured["list-light-1280"]!).length).toBeGreaterThanOrEqual(1);
     if (updateBaseline) {
       mkdirSync(join(import.meta.dir, "fixtures"), { recursive: true });
       writeFileSync(VISUAL_BASELINE_PATH, JSON.stringify(captured, null, 2) + "\n", "utf8");
@@ -281,15 +290,37 @@ describe("standing responsibilities", () => {
   }, async (app, id) => { await give(app, id); await go(app, "mandate.propose", { institutionId: id, ...terms(app, { title: "Window" }) }); }, { reducedMotion: "reduce" }), 180_000);
 
   test("two hundred of them: fast typing and switching under load, independent of delayed routes, and idle near zero", () => desk(async ({ page }) => {
+    const STANDING_POLL_CAPABILITIES = new Set(["institution.attention", "mandate.list", "institution.list", "change.list"]);
+    const capabilityOf = (raw: string | null): string => {
+      if (!raw) return "";
+      try {
+        const parsed = JSON.parse(raw) as { capability?: unknown; name?: unknown };
+        return typeof parsed.capability === "string" ? parsed.capability : (typeof parsed.name === "string" ? parsed.name : "");
+      } catch {
+        return "";
+      }
+    };
     await entry(page).click(); await rows(page).nth(199).waitFor({ state: "attached", timeout: 30_000 }); expect((await rows(page).locator("b").allInnerTexts()).slice(0, 3).map((t) => t.trim())).toEqual(["Shelf 1 in hall 1", "Shelf 2 in hall 2", "Shelf 3 in hall 3"]);
-    // Delay unrelated RPC traffic by 2,500ms to prove local search & switching do not wait on slow unrelated/model calls.
+    // Keep one real unrelated Invoke request pending across the typing and switching loops to prove independence.
+    let delayedCount = 0;
+    let routeActive = true;
     await page.route("**/cognate.v1.RuntimeService/Invoke", async (r) => {
-      const data = r.request().postData() ?? "";
-      if (!data.includes("mandate.") && !data.includes("institution.")) {
+      const cap = capabilityOf(r.request().postData());
+      if (cap && !STANDING_POLL_CAPABILITIES.has(cap)) {
+        delayedCount++;
         await Bun.sleep(2500);
       }
-      await r.continue();
+      if (!routeActive) return;
+      await r.continue().catch(() => undefined);
     });
+    const pendingUnrelated = page.evaluate(() =>
+      fetch("/cognate.v1.RuntimeService/Invoke", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ capability: "settings.list", input: {} }),
+      }).catch(() => null),
+    );
+    await until("delayed unrelated request intercepted", async () => delayedCount >= 1);
     const typeTimes: number[] = [];
     let typed = "";
     for (const ch of "shelf 187 in hall 7") {
@@ -299,6 +330,17 @@ describe("standing responsibilities", () => {
         const t0 = performance.now();
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, v);
         input.dispatchEvent(new Event("input", { bubbles: true }));
+        const normWords = v.trim().toLowerCase().split(/\s+/).filter(Boolean);
+        while (true) {
+          const shownRows = [...document.querySelectorAll<HTMLElement>("[data-row]")];
+          const allMatch = shownRows.length > 0 && shownRows.every((el) => {
+            const text = (el.textContent ?? "").toLowerCase();
+            return normWords.every((w) => text.includes(w));
+          });
+          if (allMatch) break;
+          if (performance.now() - t0 > 5000) throw new Error(`search never rendered matches for ${v}`);
+          await new Promise(requestAnimationFrame);
+        }
         await new Promise(requestAnimationFrame);
         return performance.now() - t0;
       }, typed);
@@ -311,28 +353,34 @@ describe("standing responsibilities", () => {
     for (let i = 0; i < 12; i++) {
       const ms = await page.evaluate(async (idx) => {
         const btn = document.querySelectorAll<HTMLElement>("[data-row]")[idx % 10]!;
+        const want = (btn.querySelector("b")?.textContent ?? "").trim();
         const t0 = performance.now();
         btn.click();
+        while ((document.querySelector(".st-detail h3")?.textContent ?? "").trim() !== want) {
+          if (performance.now() - t0 > 5000) throw new Error(`detail never showed ${want}`);
+          await new Promise(requestAnimationFrame);
+        }
         await new Promise(requestAnimationFrame);
         return performance.now() - t0;
       }, i);
       switchTimes.push(ms);
     }
-    // Comprehensive 8-second idle measurement across ALL URLs (standing polls every NEAR_MS = 4s with 4 RPCs; zero unrelated idle traffic allowed).
+    expect(delayedCount).toBeGreaterThanOrEqual(1);
+    await pendingUnrelated;
+    // Comprehensive 8-second idle measurement across ALL URLs (standing polls exact 4 capabilities every NEAR_MS = 4s; zero other idle traffic allowed).
+    routeActive = false;
     await page.unroute("**/cognate.v1.RuntimeService/Invoke");
     await page.waitForTimeout(300);
     let idleRequests = 0, nonStandingIdleRequests = 0;
     const onReq = (r: { postData(): string | null }) => {
       idleRequests++;
-      const data = r.postData() ?? "";
-      if (!data.includes("mandate.") && !data.includes("institution.") && !data.includes("change.")) {
-        nonStandingIdleRequests++;
-      }
+      const cap = capabilityOf(r.postData());
+      if (!STANDING_POLL_CAPABILITIES.has(cap)) nonStandingIdleRequests++;
     };
     page.on("request", onReq);
     await page.waitForTimeout(8000);
     page.off("request", onReq);
-    const metrics = { count: 200, typingP95Ms: p95(typeTimes), switchingP95Ms: p95(switchTimes), idleRequests8s: idleRequests, nonStandingIdleRequests8s: nonStandingIdleRequests };
+    const metrics = { count: 200, delayedUnrelatedCount: delayedCount, typingP95Ms: p95(typeTimes), switchingP95Ms: p95(switchTimes), idleRequests8s: idleRequests, nonStandingIdleRequests8s: nonStandingIdleRequests };
     console.log("WB_UX10_METRICS", JSON.stringify(metrics));
     expect(metrics.typingP95Ms).toBeLessThan(100);
     expect(metrics.switchingP95Ms).toBeLessThan(100);
