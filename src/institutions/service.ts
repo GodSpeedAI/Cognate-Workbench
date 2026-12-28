@@ -1142,8 +1142,15 @@ export function casePermissionState(record: Pick<Institution, "status">, c: Pick
   return record.status === "active" ? "allowed" : "refused";
 }
 
-/** Preserve exact case for opaque authenticated actor IDs (`actor:<id>`) while normalizing display/cell names. */
-const normalizeWorker = (worker: string): string => (worker.startsWith("actor:") ? `actor:${worker.slice("actor:".length).trim()}` : doer(worker));
+/** Preserve exact case for opaque authenticated actor IDs (`actor:<id>` and remote `cell:<id>/actor:<id>`) while normalizing display/cell names. */
+const normalizeWorker = (worker: string): string => {
+  if (worker.startsWith("actor:")) return `actor:${worker.slice("actor:".length).trim()}`;
+  const remoteIdx = worker.indexOf("/actor:");
+  if (worker.startsWith("cell:") && remoteIdx > 0) {
+    return `${doer(worker.slice(0, remoteIdx))}/actor:${worker.slice(remoteIdx + "/actor:".length).trim()}`;
+  }
+  return doer(worker);
+};
 
 /**
  * Everyone who had a hand in a step: declared participant, case-preserving authenticated human actor (`actor:<id>`),

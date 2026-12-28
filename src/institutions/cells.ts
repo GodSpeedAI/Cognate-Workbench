@@ -707,7 +707,11 @@ function readAnswer(a: Input, receipt: Signed, name: string, wanted: Wanted): Sa
   if (wrong) return { refused: `the answer from ${name} cannot be accepted: ${wrong}`, receipt };
   return {
     childId: wanted.caseId, status: status as Returned["status"], reason: String(a.reason ?? "").slice(0, 600), output: String(a.output ?? "").slice(0, 4_000), tokens: Number.isSafeInteger(a.tokens) && (a.tokens as number) > 0 ? (a.tokens as number) : 0,
-    workers: Array.isArray(workers) ? workers.filter((w): w is string => typeof w === "string").map(doer) : [], ...(status === "done" || status === "closed" ? { receipt } : {}),
+    workers: Array.isArray(workers)
+      ? workers
+          .filter((w): w is string => typeof w === "string")
+          .map((w) => (w.startsWith("actor:") ? `cell:${receipt.envelope.from}/actor:${w.slice("actor:".length).trim()}` : w.includes("/actor:") ? w : doer(w)))
+      : [], ...(status === "done" || status === "closed" ? { receipt } : {}),
   };
 }
 /** What another cell offers, or nothing when it cannot be read. */
