@@ -14,9 +14,11 @@ import { holds, step } from "./institution-fixtures.ts";
 import { type Any, give, go, hear, items, loop, machine, machineHeld, mandateOf, quiet, start, terms } from "./standing-helpers.ts";
 import { DOMAINFORGE_BIN } from "./support/domainforge.ts";
 
-const hasDomainForge = (() => {
+const hasInstitutionProjector = (() => {
   try {
-    return Bun.spawnSync([DOMAINFORGE_BIN, "--version"]).exitCode === 0;
+    if (Bun.spawnSync([DOMAINFORGE_BIN, "--version"]).exitCode !== 0) return false;
+    const help = Bun.spawnSync([DOMAINFORGE_BIN, "project", "--help"]);
+    return help.exitCode === 0 && help.stdout.toString().includes("institution");
   } catch {
     return false;
   }
@@ -120,7 +122,7 @@ describe("TWIN-1 + CONF-2: real .sea projection, relation-bridged clash, and wit
       { from: "batch_size", to: "queue_latency", kind: "drives_queue" },
     ];
 
-    if (hasDomainForge) {
+    if (hasInstitutionProjector) {
       const dir = mkdtempSync(join(tmpdir(), "wb-twin1-"));
       try {
         const goodPath = join(dir, "twin.sea");
@@ -148,7 +150,7 @@ describe("TWIN-1 + CONF-2: real .sea projection, relation-bridged clash, and wit
         rmSync(dir, { recursive: true, force: true });
       }
     } else {
-      console.warn("[TWIN-1] external domainforge binary not available in PATH; running manifest/rebind/withdrawal checks only");
+      console.warn("[TWIN-1] domainforge binary with --format institution not available; running manifest/rebind/withdrawal checks only");
     }
 
     await withExpertApp(quiet, async (app) => {
