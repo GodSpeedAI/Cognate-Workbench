@@ -11,7 +11,7 @@ import { readBindings, readManifest } from "../src/institutions/manifest.ts";
 import { compilePlan } from "../src/institutions/plan.ts";
 import type { Facts } from "../src/institutions/types.ts";
 
-const PIN = "9c6ee8b0c2ebfaa7e35358f7365b99d271d15391e5317475aaa9215a3d41aeb0"; // The same value stands in every repository's test.
+const PIN = "da12b9934240467a7b288f2fe26530e4c030b6c985494b180ad2a35368a82b8a"; // The same value stands in every repository's test.
 const file = (name: string): string => readFileSync(join(import.meta.dir, "fixtures/institution-conformance", name), "utf8");
 const sha = (text: string): string => createHash("sha256").update(text).digest("hex");
 interface Readings {
@@ -21,6 +21,13 @@ interface Readings {
   readonly unreadable_conditions: readonly string[];
   readonly cases: readonly { readonly facts: Facts; readonly applies: readonly string[]; readonly does_not_apply: readonly string[]; readonly cannot_tell: readonly string[] }[];
   readonly holders: readonly { readonly name: string; readonly holds: Readonly<Record<string, readonly [string, string]>>; readonly refused: "kept_apart" | "needs_person" | null }[];
+  readonly actors?: readonly { readonly id: string; readonly role: string; readonly unit: string; readonly substrate: string }[];
+  readonly relations?: readonly { readonly name: string; readonly from: string; readonly to: string; readonly kind: string }[];
+  readonly resources?: readonly string[];
+  readonly capacities?: readonly { readonly id: string; readonly resource: string; readonly holder: string; readonly amount: number }[];
+  readonly duties?: readonly { readonly id: string; readonly unit: string; readonly owner: string; readonly serves: string; readonly watch: string }[];
+  readonly commitments?: readonly string[];
+  readonly evidence_rules?: readonly string[];
 }
 const readings = JSON.parse(file("readings.json")) as Readings, manifest = readManifest(JSON.parse(file("institution.json")));
 const bindings = (holds: Readings["holders"][number]["holds"]) => Object.entries(holds).map(([role, [substrate, participant]]) => ({ role, substrate, participant }));
@@ -37,6 +44,17 @@ describe("the shared organization, as Workbench reads it", () => {
     const read = manifest.interactions.map((i) => ({ id: i.id, role: i.performed_by, kind: i.kind, waits_for: i.after, checks: i.reviews, when: i.when, needs_person: i.requires_person }));
     const byId = (a: { id: string }, b: { id: string }) => a.id.localeCompare(b.id);
     expect(read.sort(byId)).toEqual([...readings.steps].sort(byId) as typeof read);
+  });
+  test("TWIN-1 + CONF-2: Workbench preserves and reads all 12 checked organizational kinds from the DomainForge manifest", () => {
+    const raw = manifest as unknown as Record<string, unknown>;
+    expect((raw.actors as { id: string }[]).map((a) => a.id)).toEqual(readings.actors!.map((a) => a.id));
+    expect((manifest.relations ?? []).map((r) => [r.from, r.to, r.kind])).toEqual(readings.relations!.map((r) => [r.from, r.to, r.kind]));
+    expect((raw.resources as { name: string }[]).map((r) => r.name)).toEqual([...readings.resources!]);
+    expect((raw.capacities as { id: string; amount: number }[]).map((c) => [c.id, c.amount])).toEqual(readings.capacities!.map((c) => [c.id, c.amount]));
+    expect((raw.duties as { id: string; owner: string }[]).map((d) => [d.id, d.owner])).toEqual(readings.duties!.map((d) => [d.id, d.owner]));
+    expect((raw.commitments as { id: string }[]).map((c) => c.id)).toEqual([...readings.commitments!]);
+    expect((raw.evidence_rules as { interaction: string }[]).map((e) => e.interaction)).toEqual([...readings.evidence_rules!]);
+    for (const i of manifest.interactions) expect(i.evidence && i.evidence.trim().length > 0).toBe(true);
   });
   test("a condition means the same here as everywhere", () => {
     for (const c of readings.conditions) expect([c.when, c.facts, applies(c.when, c.facts)]).toEqual([c.when, c.facts, c.applies]);

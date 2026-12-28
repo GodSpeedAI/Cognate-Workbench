@@ -26,7 +26,8 @@ test("J-CONFLICTS: each class is found from what is declared, and a near case st
       const found = await meets(app, id, bad), silent = await meets(app, id, near);
       expect([cls, found.map((c) => c.class)]).toEqual([cls, [cls]]);
       expect([cls, silent.map((c) => c.class)]).toEqual([cls, []]);
-      expect(found[0]).toMatchObject({ standing: "observed", decidedBy: { holder: "Mara" } });
+      // TWIN-3: conflicts computed for unapproved proposed terms carry "hypothetical" standing, never "observed".
+      expect(found[0]).toMatchObject({ standing: "hypothetical", decidedBy: { holder: "Mara" } });
       expect(found[0]!.evidence.length).toBeGreaterThan(0);
       seen.set(cls, true);
     };
