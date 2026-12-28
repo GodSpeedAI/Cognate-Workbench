@@ -1273,3 +1273,21 @@ Notes: `J-DESKTOP-launch` is a host-surface journey: it governs the process arou
 and `J-UI-inspector` are UI-surface journeys that are pure projections of other journeys (no
 capability of their own, no authority). They exist so a downstream agent can see which surfaces
 are contractually thin.
+
+## Standing responsibilities and organization experience (`UX-10`, `UX-11`, `UX-16`)
+
+These journeys extend the existing Experts / Standing UI in place (`src/ui/experts/standing/*`,
+`src/ui/experts/experts.css`, `src/ui/experts/arrangement.css`) using the shared `--cg-*` design
+tokens from `src/ui/app.css` with no second design system.
+
+| Journey | Shared surface | Executable verification |
+| --- | --- | --- |
+| `R1` answer a standing need | `src/ui/experts/standing/Need.tsx`, `Standing.tsx` | `test/E2E-standing.test.ts` (pointer, pure keyboard-only, unconditional `axe-core`, reduced motion, visual baseline) |
+| `R2` propose & start a standing responsibility | `src/ui/experts/standing/Form.tsx`, `Promised.tsx` | `test/E2E-standing.test.ts` |
+| `R3` inspect responsibility health & episodes | `src/ui/experts/standing/DutyView.tsx` | `test/E2E-standing.test.ts` |
+| `R4` pause & resume | `src/ui/experts/standing/DutyView.tsx` | `test/E2E-standing.test.ts` (pure keyboard-only) |
+| `R5` change terms | `src/ui/experts/standing/Form.tsx` | `test/E2E-standing.test.ts` |
+| `R7` recover stopped / lost connection | `src/ui/experts/standing/Standing.tsx` | `test/E2E-standing.test.ts` |
+| `R9` link decision to team, work & evidence | `src/ui/experts/standing/Need.tsx`, `DutyView.tsx` | `test/E2E-standing.test.ts` |
+| `A`–`G` scale, search, switching, delayed-route & idle | `src/ui/experts/standing/Standing.tsx` | `test/E2E-standing.test.ts` (200+ responsibilities, `< 100 ms` p95 typing/switching, delayed unrelated route, 8s idle) |
+| Design-system continuity | `src/ui/experts/**`, `src/ui/app.css` | `test/design-system-continuity.test.ts` (normal `bun test` suite) |

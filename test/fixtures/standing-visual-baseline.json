@@ -1,0 +1,202 @@
+{
+  "list-light-1280": {
+    "width": 1280,
+    "height": 820,
+    "overflowX": 0,
+    "bg": "oklch(0.965 0.006 250)",
+    "color": "oklch(0.24 0.02 258)",
+    "hasHeading": true,
+    "pngWidth": 1280,
+    "pngHeight": 820
+  },
+  "need-light-1280": {
+    "width": 1280,
+    "height": 820,
+    "overflowX": 0,
+    "bg": "oklch(0.965 0.006 250)",
+    "color": "oklch(0.24 0.02 258)",
+    "hasHeading": true,
+    "pngWidth": 1280,
+    "pngHeight": 820
+  },
+  "duty-light-1280": {
+    "width": 1280,
+    "height": 820,
+    "overflowX": 0,
+    "bg": "oklch(0.965 0.006 250)",
+    "color": "oklch(0.24 0.02 258)",
+    "hasHeading": true,
+    "pngWidth": 1280,
+    "pngHeight": 820
+  },
+  "proposed-light-1280": {
+    "width": 1280,
+    "height": 820,
+    "overflowX": 0,
+    "bg": "oklch(0.965 0.006 250)",
+    "color": "oklch(0.24 0.02 258)",
+    "hasHeading": true,
+    "pngWidth": 1280,
+    "pngHeight": 820
+  },
+  "new-light-1280": {
+    "width": 1280,
+    "height": 820,
+    "overflowX": 0,
+    "bg": "oklch(0.965 0.006 250)",
+    "color": "oklch(0.24 0.02 258)",
+    "hasHeading": true,
+    "pngWidth": 1280,
+    "pngHeight": 820
+  },
+  "list-light-380": {
+    "width": 380,
+    "height": 844,
+    "overflowX": 0,
+    "bg": "oklch(0.965 0.006 250)",
+    "color": "oklch(0.24 0.02 258)",
+    "hasHeading": true,
+    "pngWidth": 380,
+    "pngHeight": 844
+  },
+  "need-light-380": {
+    "width": 380,
+    "height": 844,
+    "overflowX": 0,
+    "bg": "oklch(0.965 0.006 250)",
+    "color": "oklch(0.24 0.02 258)",
+    "hasHeading": true,
+    "pngWidth": 380,
+    "pngHeight": 844
+  },
+  "duty-light-380": {
+    "width": 380,
+    "height": 844,
+    "overflowX": 0,
+    "bg": "oklch(0.965 0.006 250)",
+    "color": "oklch(0.24 0.02 258)",
+    "hasHeading": true,
+    "pngWidth": 380,
+    "pngHeight": 844
+  },
+  "proposed-light-380": {
+    "width": 380,
+    "height": 844,
+    "overflowX": 0,
+    "bg": "oklch(0.965 0.006 250)",
+    "color": "oklch(0.24 0.02 258)",
+    "hasHeading": true,
+    "pngWidth": 380,
+    "pngHeight": 844
+  },
+  "new-light-380": {
+    "width": 380,
+    "height": 844,
+    "overflowX": 0,
+    "bg": "oklch(0.965 0.006 250)",
+    "color": "oklch(0.24 0.02 258)",
+    "hasHeading": true,
+    "pngWidth": 380,
+    "pngHeight": 844
+  },
+  "list-dark-1280": {
+    "width": 1280,
+    "height": 820,
+    "overflowX": 0,
+    "bg": "oklch(0.14 0.01 258)",
+    "color": "oklch(0.94 0.008 258)",
+    "hasHeading": true,
+    "pngWidth": 1280,
+    "pngHeight": 820
+  },
+  "need-dark-1280": {
+    "width": 1280,
+    "height": 820,
+    "overflowX": 0,
+    "bg": "oklch(0.14 0.01 258)",
+    "color": "oklch(0.94 0.008 258)",
+    "hasHeading": true,
+    "pngWidth": 1280,
+    "pngHeight": 820
+  },
+  "duty-dark-1280": {
+    "width": 1280,
+    "height": 820,
+    "overflowX": 0,
+    "bg": "oklch(0.14 0.01 258)",
+    "color": "oklch(0.94 0.008 258)",
+    "hasHeading": true,
+    "pngWidth": 1280,
+    "pngHeight": 820
+  },
+  "proposed-dark-1280": {
+    "width": 1280,
+    "height": 820,
+    "overflowX": 0,
+    "bg": "oklch(0.14 0.01 258)",
+    "color": "oklch(0.94 0.008 258)",
+    "hasHeading": true,
+    "pngWidth": 1280,
+    "pngHeight": 820
+  },
+  "new-dark-1280": {
+    "width": 1280,
+    "height": 820,
+    "overflowX": 0,
+    "bg": "oklch(0.14 0.01 258)",
+    "color": "oklch(0.94 0.008 258)",
+    "hasHeading": true,
+    "pngWidth": 1280,
+    "pngHeight": 820
+  },
+  "list-dark-380": {
+    "width": 380,
+    "height": 844,
+    "overflowX": 0,
+    "bg": "oklch(0.14 0.01 258)",
+    "color": "oklch(0.94 0.008 258)",
+    "hasHeading": true,
+    "pngWidth": 380,
+    "pngHeight": 844
+  },
+  "need-dark-380": {
+    "width": 380,
+    "height": 844,
+    "overflowX": 0,
+    "bg": "oklch(0.14 0.01 258)",
+    "color": "oklch(0.94 0.008 258)",
+    "hasHeading": true,
+    "pngWidth": 380,
+    "pngHeight": 844
+  },
+  "duty-dark-380": {
+    "width": 380,
+    "height": 844,
+    "overflowX": 0,
+    "bg": "oklch(0.14 0.01 258)",
+    "color": "oklch(0.94 0.008 258)",
+    "hasHeading": true,
+    "pngWidth": 380,
+    "pngHeight": 844
+  },
+  "proposed-dark-380": {
+    "width": 380,
+    "height": 844,
+    "overflowX": 0,
+    "bg": "oklch(0.14 0.01 258)",
+    "color": "oklch(0.94 0.008 258)",
+    "hasHeading": true,
+    "pngWidth": 380,
+    "pngHeight": 844
+  },
+  "new-dark-380": {
+    "width": 380,
+    "height": 844,
+    "overflowX": 0,
+    "bg": "oklch(0.14 0.01 258)",
+    "color": "oklch(0.94 0.008 258)",
+    "hasHeading": true,
+    "pngWidth": 380,
+    "pngHeight": 844
+  }
+}

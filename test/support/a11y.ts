@@ -1,7 +1,18 @@
 // What a screen reader, a keyboard or weak eyes would trip over in one part of a page, worked out in the browser itself: names,
-// labels, roles, headings, ids, and the contrast of every piece of text against what is really painted behind it. With AXE_CORE
-// set to the path of an axe.min.js, axe is asked as well.
+// labels, roles, headings, ids, and the contrast of every piece of text against what is really painted behind it. axe-core runs
+// unconditionally on every check (using AXE_CORE when overridden, otherwise the installed axe-core devDependency).
+import { createRequire } from "node:module";
 import type { Page } from "playwright-core";
+
+const require = createRequire(import.meta.url);
+const defaultAxePath = (): string => require.resolve("axe-core/axe.min.js");
+
+let cachedAxeSource: string | null = null;
+async function axeSource(): Promise<string> {
+  if (process.env.AXE_CORE) return Bun.file(process.env.AXE_CORE).text();
+  if (cachedAxeSource === null) cachedAxeSource = await Bun.file(defaultAxePath()).text();
+  return cachedAxeSource;
+}
 
 export async function faults(page: Page, root: string): Promise<string[]> {
   const own = await page.evaluate((selector) => {
@@ -38,11 +49,51 @@ export async function faults(page: Page, root: string): Promise<string[]> {
     if (document.documentElement.scrollWidth > innerWidth) out.push(`The page is ${document.documentElement.scrollWidth - innerWidth}px wider than the window`);
     return out;
   }, root);
-  if (!process.env.AXE_CORE) return own;
-  await page.evaluate(await Bun.file(process.env.AXE_CORE).text());
+  const src = await axeSource();
+  await page.evaluate((code) => {
+    if (!(window as unknown as { axe?: unknown }).axe) (0, eval)(code);
+  }, src);
   const axe = await page.evaluate(async (selector) => {
     const run = (window as unknown as { axe: { run: (at: string, o: object) => Promise<{ violations: { id: string; impact: string; nodes: { html: string; failureSummary: string }[] }[] }> } }).axe.run;
-    return (await run(selector, { resultTypes: ["violations"] })).violations.filter((v) => v.impact === "serious" || v.impact === "critical").map((v) => `axe ${v.id}: ${v.nodes[0]!.html.slice(0, 160)} ${v.nodes[0]!.failureSummary.slice(0, 200)}`);
+    return (await run(selector, { resultTypes: ["violations"] })).violations
+      .filter((v) => v.impact === "serious" || v.impact === "critical")
+      .map((v) => `axe ${v.id}: ${v.nodes[0]!.html.slice(0, 160)} ${v.nodes[0]!.failureSummary.slice(0, 200)}`);
   }, root);
   return [...own, ...axe];
+}
+
+/** Verifies reduced-motion preference is active and no visible element under `root` animates or transitions beyond 10ms. */
+export async function assertReducedMotion(page: Page, root: string): Promise<string[]> {
+  return page.evaluate((selector) => {
+    const out: string[] = [];
+    if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      out.push("prefers-reduced-motion: reduce media feature is not active");
+    }
+    const top = document.querySelector<HTMLElement>(selector);
+    if (!top) return [...out, `There is no ${selector}`];
+    const running = top.getAnimations({ subtree: true });
+    if (running.length > 0) {
+      out.push(`Found ${running.length} active animation(s) under ${selector}`);
+    }
+    const toSeconds = (token: string): number => {
+      const t = token.trim();
+      if (t.endsWith("ms")) return parseFloat(t) / 1000;
+      if (t.endsWith("s")) return parseFloat(t);
+      return 0;
+    };
+    const maxSec = (list: string): number => Math.max(0, ...list.split(",").map(toSeconds).filter((n) => Number.isFinite(n)));
+    for (const el of [top, ...top.querySelectorAll<HTMLElement>("*")]) {
+      if (!el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) continue;
+      const cs = getComputedStyle(el);
+      const transMax = maxSec(cs.transitionDuration);
+      if (transMax > 0.01) {
+        out.push(`Transition duration ${cs.transitionDuration} > 0.01s on <${el.tagName.toLowerCase()}>`);
+      }
+      const animMax = maxSec(cs.animationDuration);
+      if (cs.animationName !== "none" && animMax > 0.01) {
+        out.push(`Animation ${cs.animationName} (${cs.animationDuration}) > 0.01s on <${el.tagName.toLowerCase()}>`);
+      }
+    }
+    return out;
+  }, root);
 }

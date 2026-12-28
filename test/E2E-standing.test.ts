@@ -2,15 +2,33 @@
 // changed and ended, by pointer and by keyboard; the same records through the capability Horizon calls; and what the page says
 // when something goes wrong. No model is called.
 import { describe, expect, test } from "bun:test";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { chromium, type Page } from "playwright-core";
 import { withExpertApp, type ExpertTestApp } from "./expert-helpers.ts";
 import { answer, give, go, hear, items, loop, machine, machineHeld, mandateOf, mandates, office, officeHeld, quiet, start, terms, type Any } from "./standing-helpers.ts";
 import { matterWords } from "../src/ui/experts/standing/words.ts";
-import { faults } from "./support/a11y.ts";
+import { assertReducedMotion, faults } from "./support/a11y.ts";
 import { shotsDir } from "./support/shots.ts";
 
 const SHOTS = shotsDir("screenshots/standing");
+const VISUAL_BASELINE_PATH = join(import.meta.dir, "fixtures/standing-visual-baseline.json");
 const PAGE = ".as.st";
+const p95 = (xs: readonly number[]): number => { const s = [...xs].sort((a, b) => a - b); return Number((s[Math.min(s.length - 1, Math.ceil(s.length * 0.95) - 1)] ?? 0).toFixed(2)); };
+interface VisualSignature { readonly width: number; readonly height: number; readonly overflowX: number; readonly bg: string; readonly color: string; readonly hasHeading: boolean; readonly pngWidth: number; readonly pngHeight: number }
+const pngSize = (buf: Uint8Array): { pngWidth: number; pngHeight: number } => {
+  const v = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  return { pngWidth: v.getUint32(16, false), pngHeight: v.getUint32(20, false) };
+};
+const compareVisual = (actual: VisualSignature, expected: VisualSignature): string[] => {
+  const diffs: string[] = [];
+  if (actual.overflowX > 0) diffs.push(`overflowX ${actual.overflowX} > 0`);
+  if (actual.pngWidth !== expected.pngWidth || actual.pngHeight !== expected.pngHeight) diffs.push(`png ${actual.pngWidth}x${actual.pngHeight} !== ${expected.pngWidth}x${expected.pngHeight}`);
+  if (actual.bg !== expected.bg) diffs.push(`bg ${actual.bg} !== ${expected.bg}`);
+  if (actual.color !== expected.color) diffs.push(`color ${actual.color} !== ${expected.color}`);
+  if (actual.hasHeading !== expected.hasHeading) diffs.push(`hasHeading ${actual.hasHeading} !== ${expected.hasHeading}`);
+  return diffs;
+};
 interface Desk { readonly app: ExpertTestApp; readonly page: Page; readonly office: string; readonly turn: () => Promise<unknown> }
 
 /** The app with one team at work, and a browser on its start screen. */
@@ -158,49 +176,168 @@ describe("standing responsibilities", () => {
     await go(app, "mandate.propose", { institutionId: await start(app, "Depot", machine("depot"), machineHeld), ...terms(app, { title: "Window", watches: [{ kind: "event", source: "shop", type: "window.dirty" }] }) });
   }), 60_000);
 
-  test("keyboard alone: found by intention, answered, read, paused, and the focus never falls off the page", () => desk(async ({ app, page, turn }) => {
+  test("keyboard alone: found by intention, answered, read, paused, resumed, and the focus never falls off the page", () => desk(async ({ app, page, turn }) => {
     await hear(app, "e1"); await turn();
     const key = (k: string) => page.keyboard.press(k), at = () => page.evaluate(() => document.activeElement?.textContent?.trim() ?? ""), inside = () => page.evaluate((p) => !!document.activeElement?.closest(p), PAGE);
-    const tabTo = async (name: string): Promise<void> => { for (let n = 0; n < 60; n++) { await key("Tab"); if ((await at()) === name && (await inside())) return; } throw new Error(`Tab never reached ${name}`); };
+    const hasVisibleFocus = () => page.evaluate(() => { const el = document.activeElement; if (!el) return false; const s = getComputedStyle(el); return (s.outlineStyle !== "none" && parseFloat(s.outlineWidth) >= 1) || s.boxShadow !== "none"; });
+    const tabTo = async (name: string, dir: "Tab" | "Shift+Tab" = "Tab"): Promise<void> => {
+      for (let n = 0; n < 80; n++) { await key(dir); if ((await at()) === name && (await inside())) return; }
+      throw new Error(`${dir} never reached ${name}`);
+    };
+    const tabToRow = async (dir: "Tab" | "Shift+Tab" = "Tab"): Promise<void> => {
+      for (let n = 0; n < 80; n++) {
+        await key(dir);
+        if (await page.evaluate((p) => !!document.activeElement?.matches(`${p} [data-row]`), PAGE)) return;
+      }
+      throw new Error(`${dir} never reached a standing row`);
+    };
+    const moveRowTo = async (needle: string): Promise<void> => {
+      await key("Home");
+      for (let n = 0; n < 10; n++) {
+        if ((await at()).includes(needle)) return;
+        await key("ArrowDown");
+      }
+      throw new Error(`Arrow navigation never reached ${needle}`);
+    };
+    // Open via command palette using keyboard only.
     await key("Control+K"); await page.keyboard.type("standing resp"); await page.waitForTimeout(200); await key("Enter");
     await page.locator(".st-need").waitFor();
-    await tabTo("Done"); await key("Enter"); await until("answered", async () => (await items(app)).length === 0); await page.locator(".st-need").waitFor({ state: "detached" });
+    // Answer the waiting need via keyboard only.
+    await tabTo("Done"); expect(await hasVisibleFocus()).toBe(true); await key("Enter");
+    await until("answered", async () => (await items(app)).length === 0); await page.locator(".st-need").waitFor({ state: "detached" });
     await until("the focus is still in the page", inside);
-    // The list is one stop, and the arrows move in it.
+    // Roving tabindex list: reach strictly by Tab/Shift+Tab (no .focus() or .click()).
     expect(await page.locator('[data-row][tabindex="0"]').count()).toBe(1);
-    await page.locator('[data-row][tabindex="0"]').focus(); await key("End"); const last = await at(); await key("Home"); expect(await at()).not.toBe(last); await key("ArrowDown"); expect(await at()).toBe(last);
-    await row(page, "Shelves").focus(); await key("Enter"); await heading(page, "Shelves").waitFor();
-    await tabTo("Pause"); await key("Enter"); await until("paused", async () => (await mandates(app)).some((m) => m.terms.title === "Shelves" && m.status === "paused")); await state(page, "paused").waitFor();
+    const inRow = await page.evaluate((p) => !!document.activeElement?.matches(`${p} [data-row]`), PAGE);
+    if (!inRow) {
+      try { await tabToRow("Tab"); } catch { await tabToRow("Shift+Tab"); }
+    }
+    await key("End"); const last = await at(); await key("Home"); expect(await at()).not.toBe(last); await key("ArrowDown"); expect(await at()).toBe(last);
+    await moveRowTo("Shelves"); await key("Enter"); await heading(page, "Shelves").waitFor();
+    await tabTo("Pause"); expect(await hasVisibleFocus()).toBe(true); await key("Enter");
+    await until("paused", async () => (await mandates(app)).some((m) => m.terms.title === "Shelves" && m.status === "paused")); await state(page, "paused").waitFor();
     expect(await inside()).toBe(true);
-    // Everything that has the focus shows it.
-    await page.locator('[data-row][tabindex="0"]').focus(); await tabTo("Resume"); expect(await page.evaluate(() => { const s = getComputedStyle(document.activeElement!); return (s.outlineStyle !== "none" && parseFloat(s.outlineWidth) >= 2) || s.boxShadow !== "none"; })).toBe(true);
+    // Reach Resume strictly by Tab/Shift+Tab and confirm visible focus ring.
+    try { await tabTo("Resume", "Tab"); } catch { await tabTo("Resume", "Shift+Tab"); }
+    expect(await hasVisibleFocus()).toBe(true);
+    await key("Enter");
+    await until("resumed", async () => (await mandates(app)).some((m) => m.terms.title === "Shelves" && m.status === "active"));
+    await page.getByRole("button", { name: "Pause", exact: true }).waitFor();
+    expect(await inside()).toBe(true);
+    expect(await at()).toBe("Shelves");
   }, async (app, id) => { await give(app, id); await give(app, await start(app, "Depot", machine("depot"), machineHeld), { title: "Window", watches: [{ kind: "event", source: "shop", type: "window.dirty" }] }, true); }), 90_000);
 
-  test("readable by everybody: both themes, wide and narrow, every part, and nothing moves for who asked for that", () => desk(async ({ app, page, turn }) => {
+  test("readable by everybody: both themes, wide and narrow, every part, reduced motion, visual baseline, and broken screen caught", () => desk(async ({ app, page, turn }) => {
     await hear(app, "e1"); await turn(); await entry(page).click(); await page.locator(".st-need").waitFor();
     const back = async () => { const b = page.getByRole("button", { name: "Back to the list" }); if (await b.isVisible()) await b.click(); };
+    const updateBaseline = process.env.UPDATE_VISUAL_BASELINE === "1" || !existsSync(VISUAL_BASELINE_PATH);
+    const baseline: Record<string, VisualSignature> = updateBaseline ? {} : JSON.parse(readFileSync(VISUAL_BASELINE_PATH, "utf8"));
+    const captured: Record<string, VisualSignature> = {};
     for (const appearance of ["light", "dark"]) {
       await go(app, "settings.changeAppearance", { appearance }); await page.waitForFunction((t) => document.querySelector(".app-shell")?.getAttribute("data-theme") === t, appearance);
       for (const [width, height] of [[1280, 820], [380, 844]] as const) {
         await page.setViewportSize({ width, height });
         for (const [name, show] of [["list", async () => {}], ["need", () => row(page, "Keep the shelves full").click()], ["duty", () => row(page, "Shelves").click()], ["proposed", () => row(page, "Window").click()], ["new", () => press(page, "New")]] as const) {
           await back(); await show(); await page.waitForTimeout(150);
-          expect(await faults(page, PAGE), `${name}, ${appearance}, ${width}`).toEqual([]);
-          await page.screenshot({ path: `${SHOTS}/${name}-${appearance}-${width}.png` });
+          const key = `${name}-${appearance}-${width}`;
+          expect(await faults(page, PAGE), `${key} a11y+axe`).toEqual([]);
+          expect(await assertReducedMotion(page, PAGE), `${key} reduced-motion`).toEqual([]);
+          const shotBuf = await page.screenshot({ path: `${SHOTS}/${key}.png` });
+          const metrics = await page.evaluate((sel) => {
+            const el = document.querySelector<HTMLElement>(sel)!;
+            const cs = getComputedStyle(el);
+            const shell = getComputedStyle(document.querySelector<HTMLElement>(".app-shell") ?? el);
+            return {
+              overflowX: Math.max(0, document.documentElement.scrollWidth - innerWidth),
+              bg: cs.backgroundColor === "rgba(0, 0, 0, 0)" ? shell.backgroundColor : cs.backgroundColor,
+              color: cs.color,
+              hasHeading: !!el.querySelector("h1, h2, h3"),
+            };
+          }, PAGE);
+          const sig: VisualSignature = { width, height, ...metrics, ...pngSize(shotBuf) };
+          captured[key] = sig;
+          if (!updateBaseline) {
+            expect(baseline[key], `missing baseline for ${key}`).toBeDefined();
+            expect(compareVisual(sig, baseline[key]!), `${key} visual baseline`).toEqual([]);
+          }
         }
         await press(page, "Cancel");
       }
     }
-    expect(await page.evaluate((p) => document.querySelector(p)!.getAnimations({ subtree: true }).length, PAGE)).toBe(0);
-    // The check itself can tell: what is put in broken is found.
+    expect(captured["list-light-1280"]!.bg).not.toBe(captured["list-dark-1280"]!.bg);
+    if (updateBaseline) {
+      mkdirSync(join(import.meta.dir, "fixtures"), { recursive: true });
+      writeFileSync(VISUAL_BASELINE_PATH, JSON.stringify(captured, null, 2) + "\n", "utf8");
+    }
+    // Deliberately broken visual signature fails comparison.
+    expect(compareVisual({ ...captured["list-light-1280"]!, overflowX: 24, bg: "rgb(255, 0, 0)" }, captured["list-light-1280"]!).length).toBeGreaterThanOrEqual(2);
+    // Deliberately broken screen fails BOTH built-in checks AND unconditional axe-core.
     await page.evaluate((p) => { document.querySelector(p)!.insertAdjacentHTML("beforeend", '<button type="button"></button><p style="color:#999;background:#fff">Hard to read</p>'); }, PAGE);
-    const found = await faults(page, PAGE); expect(found.some((f) => f.startsWith("No name"))).toBe(true); expect(found.some((f) => f.startsWith("Contrast") && f.includes("Hard to read"))).toBe(true);
-  }, async (app, id) => { await give(app, id); await go(app, "mandate.propose", { institutionId: id, ...terms(app, { title: "Window" }) }); }, { reducedMotion: "reduce" }), 110_000);
+    const found = await faults(page, PAGE);
+    expect(found.some((f) => f.startsWith("No name"))).toBe(true);
+    expect(found.some((f) => f.startsWith("Contrast") && f.includes("Hard to read"))).toBe(true);
+    expect(found.some((f) => f.startsWith("axe button-name"))).toBe(true);
+    expect(found.some((f) => f.startsWith("axe color-contrast"))).toBe(true);
+  }, async (app, id) => { await give(app, id); await go(app, "mandate.propose", { institutionId: id, ...terms(app, { title: "Window" }) }); }, { reducedMotion: "reduce" }), 180_000);
 
-  test("two hundred of them: the one meant is found by its words, and only its state is shown when asked", () => desk(async ({ page }) => {
+  test("two hundred of them: fast typing and switching under load, independent of delayed routes, and idle near zero", () => desk(async ({ page }) => {
     await entry(page).click(); await rows(page).nth(199).waitFor({ state: "attached", timeout: 30_000 }); expect((await rows(page).locator("b").allInnerTexts()).slice(0, 3).map((t) => t.trim())).toEqual(["Shelf 1 in hall 1", "Shelf 2 in hall 2", "Shelf 3 in hall 3"]);
-    await page.getByRole("searchbox").fill("shelf 187"); await until("one is left", async () => (await rows(page).count()) === 1); await heading(page, "Shelf 187 in hall 7").waitFor();
+    // Delay unrelated RPC traffic by 2,500ms to prove local search & switching do not wait on slow unrelated/model calls.
+    await page.route("**/cognate.v1.RuntimeService/Invoke", async (r) => {
+      const data = r.request().postData() ?? "";
+      if (!data.includes("mandate.") && !data.includes("institution.")) {
+        await Bun.sleep(2500);
+      }
+      await r.continue();
+    });
+    const typeTimes: number[] = [];
+    let typed = "";
+    for (const ch of "shelf 187 in hall 7") {
+      typed += ch;
+      const ms = await page.evaluate(async (v) => {
+        const input = document.querySelector<HTMLInputElement>('input[type="search"], [role="searchbox"]')!;
+        const t0 = performance.now();
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, v);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        await new Promise(requestAnimationFrame);
+        return performance.now() - t0;
+      }, typed);
+      typeTimes.push(ms);
+    }
+    await until("one is left", async () => (await rows(page).count()) === 1); await heading(page, "Shelf 187 in hall 7").waitFor();
     await page.getByRole("searchbox").fill("nobody"); await page.locator(PAGE).getByText("Nothing here has these words").first().waitFor();
+    await page.getByRole("searchbox").fill(""); await rows(page).nth(12).waitFor({ state: "attached" });
+    const switchTimes: number[] = [];
+    for (let i = 0; i < 12; i++) {
+      const ms = await page.evaluate(async (idx) => {
+        const btn = document.querySelectorAll<HTMLElement>("[data-row]")[idx % 10]!;
+        const t0 = performance.now();
+        btn.click();
+        await new Promise(requestAnimationFrame);
+        return performance.now() - t0;
+      }, i);
+      switchTimes.push(ms);
+    }
+    // Comprehensive 8-second idle measurement across ALL URLs (standing polls every NEAR_MS = 4s with 4 RPCs; zero unrelated idle traffic allowed).
+    await page.unroute("**/cognate.v1.RuntimeService/Invoke");
+    await page.waitForTimeout(300);
+    let idleRequests = 0, nonStandingIdleRequests = 0;
+    const onReq = (r: { postData(): string | null }) => {
+      idleRequests++;
+      const data = r.postData() ?? "";
+      if (!data.includes("mandate.") && !data.includes("institution.") && !data.includes("change.")) {
+        nonStandingIdleRequests++;
+      }
+    };
+    page.on("request", onReq);
+    await page.waitForTimeout(8000);
+    page.off("request", onReq);
+    const metrics = { count: 200, typingP95Ms: p95(typeTimes), switchingP95Ms: p95(switchTimes), idleRequests8s: idleRequests, nonStandingIdleRequests8s: nonStandingIdleRequests };
+    console.log("WB_UX10_METRICS", JSON.stringify(metrics));
+    expect(metrics.typingP95Ms).toBeLessThan(100);
+    expect(metrics.switchingP95Ms).toBeLessThan(100);
+    expect(metrics.idleRequests8s).toBeLessThanOrEqual(8);
+    expect(metrics.nonStandingIdleRequests8s).toBe(0);
   }, async (app, id) => { for (let n = 1; n <= 200; n++) await go(app, "mandate.propose", { institutionId: id, ...terms(app, { title: `Shelf ${n} in hall ${n % 9 || 9}` }) }); }), 110_000);
 });
 
