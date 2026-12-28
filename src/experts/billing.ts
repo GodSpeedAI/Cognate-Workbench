@@ -32,6 +32,8 @@ export interface BillingReservation {
   readonly inputTokens: number;
   readonly reservedOutputTokens: number;
   readonly prices: BillingPrices | null;
+  /** Standing responsibility and root case owning this reservation, for live cross-assignment spending ceilings. */
+  readonly mandate?: { readonly mandateId: string; readonly caseId: string };
   /** Host-derived operation and descendant identity; absent on older billing records. */
   readonly egress?: { readonly operation: string; readonly lineage: string; readonly root?: { readonly key: string; readonly limitUsd: number; readonly maxRequests: number; readonly maxTotalBytes: number }; readonly profileDigest: string; readonly decisionRef: string; readonly destination: string; readonly bodyDigest: string; readonly limitUsd: number; readonly bookedNanodollars: string; readonly requestBytes: number; readonly maxRequests: number; readonly maxTotalBytes: number };
   status: BillingStatus;
@@ -54,7 +56,7 @@ export interface BillingState { schema: 1; reservations: Record<string, BillingR
 
 export interface SpendingCeilings { sessionUsd?: number; globalUsd?: number }
 
-export type BillingReservationInput = Pick<BillingReservation, "kind" | "runId" | "assignmentId" | "attempt" | "sessionId" | "model" | "inputTokens" | "reservedOutputTokens" | "prices"> & {
+export type BillingReservationInput = Pick<BillingReservation, "kind" | "runId" | "assignmentId" | "attempt" | "sessionId" | "model" | "inputTokens" | "reservedOutputTokens" | "prices" | "mandate"> & {
   readonly id: string;
 };
 
@@ -195,6 +197,25 @@ export function reservationBookedTokens(reservation: BillingReservation): number
   if (reservation.status === "released") return 0;
   if (reservation.usage) return reservation.usage.inputTokens + reservation.usage.outputTokens;
   return reservation.inputTokens + reservation.reservedOutputTokens;
+}
+
+/** Tokens currently booked (reserved, settled, or reconciled-unknown) for a standing mandate's open/in-flight cases.
+ * Excludes settled rows belonging to already-closed episodes (which are already rolled into `m.used`), while always
+ * counting still-reserved rows so concurrent and delegated calls can never overrun the mandate ceiling. */
+export function mandateBookedTokens(
+  state: BillingState,
+  mandateId: string,
+  closedCaseIds: ReadonlySet<string>,
+  excludeId?: string,
+): number {
+  let tokens = 0;
+  for (const reservation of Object.values(state.reservations)) {
+    if (reservation.id === excludeId || reservation.status === "released") continue;
+    if (reservation.mandate?.mandateId !== mandateId) continue;
+    if (reservation.status !== "reserved" && closedCaseIds.has(reservation.mandate.caseId)) continue;
+    tokens += reservationBookedTokens(reservation);
+  }
+  return tokens;
 }
 
 /** Gauntlet reservation identity (thread 11): a length-prefixed tuple encoding so distinct
@@ -485,6 +506,7 @@ export async function reserveModelCall(service: RuntimeService, caller: Caller, 
       const reservation: BillingReservation = {
         id: generationId, kind: input.kind, runId: input.runId, assignmentId: input.assignmentId, attempt: input.attempt, sessionId: input.sessionId,
         model: input.model, inputTokens: input.inputTokens, reservedOutputTokens: input.reservedOutputTokens, prices: input.prices ?? null,
+        ...(input.mandate ? { mandate: { ...input.mandate } } : {}),
         status: "reserved", costUsd: null, cause: `recovery generation ${generation + 1} of ${input.id}`, createdAt: new Date().toISOString(),
       };
       reservation.costUsd = conservativeCost(reservation);
@@ -502,6 +524,7 @@ export async function reserveModelCall(service: RuntimeService, caller: Caller, 
     const reservation: BillingReservation = {
       id: input.id, kind: input.kind, runId: input.runId, assignmentId: input.assignmentId, attempt: input.attempt, sessionId: input.sessionId,
       model: input.model, inputTokens: input.inputTokens, reservedOutputTokens: input.reservedOutputTokens, prices: input.prices ?? null,
+      ...(input.mandate ? { mandate: { ...input.mandate } } : {}),
       status: "reserved", costUsd: null, cause: null, createdAt: new Date().toISOString(),
     };
     reservation.costUsd = conservativeCost(reservation);

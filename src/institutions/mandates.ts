@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import type { ExecutionWorldProvider } from "@godspeedai/cognate-execution";
 import type { HandlerContext } from "@godspeedai/cognate-kernel-api";
 import { canonicalJson } from "../canonicalJson.ts";
+import { mandateBookedTokens, readBillingState } from "../experts/billing.ts";
 import { isUnfinished } from "../experts/types.ts";
 import { text } from "../experts/state.ts";
 import { nextOccurrenceAfter } from "../schedules/evaluator.ts";
@@ -30,6 +31,20 @@ export type Watch =
   | { readonly kind: "repository"; readonly everyMinutes: number };
 export interface Claim { readonly resource: string; readonly amount: number }
 interface Pending { readonly key: string; readonly why: string; readonly facts: Facts; readonly chain: readonly string[]; readonly since: string }
+export interface SignalDisposition {
+  readonly mandateId: string;
+  readonly outcome: "queued" | "skipped_cycle" | "skipped_depth" | "skipped_inactive" | "skipped_duplicate" | "skipped_no_match";
+  readonly at: string;
+  readonly reason?: string;
+}
+export interface PendingDisposition {
+  readonly key: string;
+  readonly why: string;
+  readonly outcome: "opened" | "cancelled_mandate_ended" | "declined_by_person" | "already_resolved";
+  readonly at: string;
+  readonly caseId?: string;
+  readonly reason?: string;
+}
 interface Episode { readonly caseId: string; readonly why: string; readonly at: string; status: "open" | "settled" | "stopped"; endedAt?: string; tokens: number; /** What it says it pays. */ late?: readonly string[]; paid?: number }
 export interface Terms {
   readonly title: string; readonly direction: string; readonly serves: { readonly kind: "policy" | "measure" | "step"; readonly name: string }; readonly owner: string;
@@ -48,6 +63,8 @@ export interface Mandate {
   readonly schema: 1; readonly mandateId: string; readonly institutionId: string; terms: Terms; readonly by: string; readonly at: string;
   status: "proposed" | "active" | "paused" | "ended"; paused: { readonly why: "failures" | "tokens" | "payment" | "expired" | "owner" | "person"; readonly words: string; readonly at: string } | null;
   next: Record<string, string>; commits: Record<string, string>; pending: Pending[]; heard: string[];
+  /** Individual recorded dispositions for pending events that were opened, declined, or cleared on mandate end (NERV-2). */
+  dispositions?: PendingDisposition[];
   failures: number; used: number; allowed: number; expiresAt: string; opened: { day: string; count: number }; episodes: Episode[]; settled: number; stopped: number;
   /** Mandates a person said this one goes before. Kept, so that the same two never ask twice. */
   before: string[];
@@ -501,8 +518,16 @@ export class StandingWork {
   async end(tenant: string, id: string, why: string): Promise<void> {
     const { record: m, version } = await this.mandate(tenant, id);
     if (m.status === "ended") return;
-    m.status = "ended"; m.pending = []; m.wait = null; m.over = why; m.endedAt = this.iso();
+    this.endMandate(m, why);
     await this.keep(tenant, m, version);
+  }
+  private recordDisposition(m: Mandate, entry: PendingDisposition): void {
+    m.dispositions = [...(m.dispositions ?? []), entry].slice(-200);
+  }
+  private endMandate(m: Mandate, why: string): void {
+    const at = this.iso();
+    for (const p of m.pending) this.recordDisposition(m, { key: p.key, why: p.why, outcome: "cancelled_mandate_ended", at, reason: why });
+    m.status = "ended"; m.pending = []; m.wait = null; m.over = why; m.endedAt = at;
   }
   async stopFor(tenant: string, id: string, why: string): Promise<void> { const { record: m, version } = await this.mandate(tenant, id); if (m.status === "active") { this.pause(m, "person", why); await this.keep(tenant, m, version); } }
   /** Kept on both, so that no later look finds two orders. */
@@ -536,9 +561,9 @@ export class StandingWork {
   }
   private async folder(tenant: string, workspaceId: string): Promise<string> {
     const rows = (await this.institutions.store.readProjection(this.institutions.experts.caller(tenant), { name: "workspaces" })).rows;
-    const row = rows.map((r) => r.value as { id?: string; path?: string } | null).find((v) => v?.id === workspaceId);
+    const row = rows.map((r) => r.value as { id?: string; root?: string; path?: string } | null).find((v) => v?.id === workspaceId);
     if (!row) throw new Error("That folder is not open in Workbench");
-    return row.path ?? "";
+    return row.root ?? row.path ?? "";
   }
 
   async manage(input: Input, ctx: HandlerContext) {
@@ -547,7 +572,7 @@ export class StandingWork {
     if (action === "revise") { const now = await this.revise(ctx.tenant, m.mandateId, object(input.terms, "What changes"), ctx.actor.id, words(input.why, "why", 1_000)); return { mandateId: now.mandateId, status: now.status, revision: now.revision }; }
     if (action === "pause") { if (m.status !== "active") throw new Error("It is not at work"); this.pause(m, "person", "Paused by a person"); }
     else if (action === "resume") { if (m.status !== "paused" || m.paused?.why === "expired" || m.paused?.why === "tokens") throw new Error("Answer what it is waiting for instead"); await this.resume(ctx.tenant, m); }
-    else if (action === "end") { m.status = "ended"; m.pending = []; m.wait = null; m.over = "Ended by a person"; m.endedAt = this.iso(); }
+    else if (action === "end") { this.endMandate(m, "Ended by a person"); }
     else throw new Error("Pause, resume, revise or end");
     await this.keep(ctx.tenant, m, version);
     return { mandateId: m.mandateId, status: m.status };
@@ -569,7 +594,7 @@ export class StandingWork {
       mandates: await Promise.all(mandates.map(async (m) => {
         const institution = (await this.institutions.read<Institution>(tenant, institutionThread(m.institutionId))).record!, overlaps = m.status === "proposed" ? await this.overlaps(tenant, institution, m.terms) : [], conflicts = m.status === "proposed" ? await this.wouldMeet(tenant, m, overlaps) : [];
         const open = m.episodes.filter((e) => e.status === "open").length, fullHistory = await this.historyOf(tenant, m);
-        return { mandateId: m.mandateId, institutionId: m.institutionId, institution: institution.title, worldRef: institution.worldRef, terms: m.terms, by: m.by, at: m.at, status: m.status, state: m.status !== "active" ? m.status : open ? "working" : m.pending.length ? "held" : "dormant", over: m.over ?? null, paused: m.paused, wait: m.wait, next: Object.values(m.next).sort()[0] ?? null, expiresAt: m.expiresAt, used: m.used, allowed: m.allowed, paid: m.paid ?? 0, revision: m.revision ?? 1, history: fullHistory.toReversed(), against: m.against ?? {}, conflicts, settled: m.settled, stopped: m.stopped, waiting: m.pending.length, episodes: m.episodes.toReversed(), overlaps, digest: m.status === "proposed" ? this.digest(m, institution, overlaps, conflicts) : null };
+        return { mandateId: m.mandateId, institutionId: m.institutionId, institution: institution.title, worldRef: institution.worldRef, terms: m.terms, by: m.by, at: m.at, status: m.status, state: m.status !== "active" ? m.status : open ? "working" : m.pending.length ? "held" : "dormant", over: m.over ?? null, paused: m.paused, wait: m.wait, next: Object.values(m.next).sort()[0] ?? null, expiresAt: m.expiresAt, used: m.used, allowed: m.allowed, paid: m.paid ?? 0, revision: m.revision ?? 1, history: fullHistory.toReversed(), against: m.against ?? {}, conflicts, settled: m.settled, stopped: m.stopped, waiting: m.pending.length, dispositions: m.dispositions ?? [], episodes: m.episodes.toReversed(), overlaps, digest: m.status === "proposed" ? this.digest(m, institution, overlaps, conflicts) : null };
       })),
       resources: Object.entries(capacity).map(([resource, c]) => ({ resource, ...c, used: held.get(resource) ?? 0 })),
     };
@@ -619,17 +644,23 @@ export class StandingWork {
   private async deliver(tenant: string, s: Signal): Promise<number> {
     let count = 0, failed: unknown, held = false;
     const had: string[] = [];
+    const dispositions: SignalDisposition[] = [];
+    const at = this.iso();
     if (s.ended) { const c = (await this.institutions.read<InstitutionCase>(tenant, caseThread(s.ended))).record; if (c?.origin?.kind === "mandate") await this.ended(tenant, c, s.type === "settled"); }
     if ((await this.institutions.read(tenant, signalThread(s.key))).record) { await this.index(tenant, (w) => { delete w.signals[s.key]; }); return 0; }
     for (const id of await this.listed(tenant, `${s.source}\n${s.type}`)) try {
-      // What a mandate itself set in motion never sets it off again.
-      if (s.chain.includes(id) || s.chain.length >= MAX_CHAIN || s.had?.includes(id)) continue;
+      // What a mandate itself set in motion never sets it off again. Every skipped recipient gets an explicit disposition.
+      if (s.had?.includes(id)) continue;
+      if (s.chain.includes(id)) { dispositions.push({ mandateId: id, outcome: "skipped_cycle", at, reason: "Mandate already appears in event chain" }); continue; }
+      if (s.chain.length >= MAX_CHAIN) { dispositions.push({ mandateId: id, outcome: "skipped_depth", at, reason: `Event chain reached maximum depth ${MAX_CHAIN}` }); continue; }
       const { record: m, version } = await this.mandate(tenant, id);
-      if (m.status !== "active" || m.heard.includes(s.key)) continue;
+      if (m.status !== "active") { dispositions.push({ mandateId: id, outcome: "skipped_inactive", at, reason: `Mandate status is ${m.status}` }); continue; }
+      if (m.heard.includes(s.key)) { dispositions.push({ mandateId: id, outcome: "skipped_duplicate", at, reason: "Signal key already heard by mandate" }); continue; }
       const watch = watchOf(m, s);
       // Full: it stays in the queue until there is a place. Until then the team it came from starts nothing new (`evaluate`).
       if (watch && !this.hold(m, { key: s.key, why: `${s.type} from ${s.source.startsWith("institution:") ? s.facts.organization ?? "another team" : s.source}`, facts: s.facts, chain: s.chain, since: s.at })) { held = true; continue; }
-      if (watch) count++;
+      if (watch) { count++; dispositions.push({ mandateId: id, outcome: "queued", at }); }
+      else { dispositions.push({ mandateId: id, outcome: "skipped_no_match", at, reason: "Watch condition did not match event facts" }); }
       m.heard = [...m.heard, s.key].slice(-KEEP_HEARD);
       await this.keep(tenant, m, version);
       had.push(id);
@@ -638,9 +669,13 @@ export class StandingWork {
     if ((failed !== undefined || held) && had.length) await this.index(tenant, (w) => { const kept = w.signals[s.key]; if (kept) w.signals[s.key] = { ...kept, had: [...(kept.had ?? []), ...had] }; });
     if (failed !== undefined) throw failed;
     if (held) return count;
-    await this.institutions.write(tenant, signalThread(s.key), { schema: 1, ...s, heardBy: count }, 0);
+    await this.institutions.write(tenant, signalThread(s.key), { schema: 1, ...s, heardBy: count, dispositions }, 0);
     await this.index(tenant, (w) => { delete w.signals[s.key]; });
     return count;
+  }
+  /** Read the durable delivery and per-mandate disposition record for an accepted signal key (NERV-2). */
+  async signalRecord(tenant: string, key: string): Promise<(Signal & { readonly heardBy: number; readonly dispositions?: readonly SignalDisposition[] }) | undefined> {
+    return (await this.institutions.read<Signal & { readonly heardBy: number; readonly dispositions?: readonly SignalDisposition[] }>(tenant, signalThread(key))).record;
   }
   /** What cannot start yet waits, each with its own facts. False when there is no place for one more. */
   private hold(m: Mandate, p: Pending): boolean {
@@ -685,7 +720,7 @@ export class StandingWork {
     if (good) { m.settled++; m.failures = 0; } else { m.stopped++; m.failures++; }
     if (m.status === "active" && !good && m.failures >= m.terms.failuresBeforePause) this.pause(m, "failures", `${m.failures} cases in a row did not pass. The last: ${c.reason}`.slice(0, 600));
     else if (m.status === "active" && m.used >= m.allowed) this.pause(m, "tokens", `${m.used} of ${m.allowed} tokens are used`);
-    if (m.terms.endWhen && m.status !== "ended" && compare(parseCondition(m.terms.endWhen)!, { ...c.facts, settled: m.settled, stopped: m.stopped, cases: m.settled + m.stopped, used: m.used, paid: m.paid ?? 0 }) === true) { m.status = "ended"; m.pending = []; m.wait = null; m.over = `It was to end when ${m.terms.endWhen}, and that is so`; m.endedAt = this.iso(); }
+    if (m.terms.endWhen && m.status !== "ended" && compare(parseCondition(m.terms.endWhen)!, { ...c.facts, settled: m.settled, stopped: m.stopped, cases: m.settled + m.stopped, used: m.used, paid: m.paid ?? 0 }) === true) { this.endMandate(m, `It was to end when ${m.terms.endWhen}, and that is so`); }
     // Told before it is written down, under a name that stays the same: a stop in between tells it again, and it is heard once.
     if (m.status === "paused" && ["failures", "tokens"].includes(m.paused!.why)) await this.sense(tenant, (await this.institutions.institution(tenant, m.institutionId)).record, m.paused!.why === "failures" ? "failure.recurring" : "resource.exhausted", { duty: m.mandateId, case: c.caseId, runs: c.runs }, { duty: m.mandateId, case: c.caseId, ...(m.paused!.why === "tokens" ? { resource: "tokens" } : { failures: m.failures }) }, chainOf(c));
     await this.keep(tenant, m, version);
@@ -740,16 +775,50 @@ export class StandingWork {
     // Running from here on, with its room taken, so that how this try ends is seen as an end of its own.
     await this.index(tenant, (w) => { w.open[c.caseId] = { ...(w.open[c.caseId] ?? { ...entryOf(c), auto: true, ...(m.terms.claims.length ? { claims: m.terms.claims } : {}) }), status: "running", moving: true }; });
   }
-  /** Asked before any work of a case is given out, and nowhere else, so that no way round it can be forgotten. Work under way is not cut off. */
+  /** Asked before any work of a case (including delegated child cases) is given out, so no branch bypasses the mandate ceiling. */
   async usedUp(tenant: string, c: InstitutionCase): Promise<boolean> {
-    if (c.origin?.kind !== "mandate") return false;
-    const { record: m } = await this.mandate(tenant, c.origin.id);
+    const id = mandateIdOfCase(c);
+    if (!id) return false;
+    const { record: m } = await this.mandate(tenant, id);
     return (await this.spent(tenant, m, c)) >= m.allowed;
   }
-  /** What a mandate has used so far, with the cases that are still open. */
+  /** Owning standing mandate and root mandate case ID for a case or its delegated descendant (NERV-2). */
+  async mandateOwnerOf(tenant: string, c: InstitutionCase): Promise<{ readonly mandateId: string; readonly caseId: string } | undefined> {
+    const mandateId = mandateIdOfCase(c);
+    if (!mandateId) return undefined;
+    const root = await this.root(tenant, c);
+    return { mandateId, caseId: root?.record.caseId ?? c.caseId };
+  }
+  /** Live mandate spending allowance for an Expert assignment (including delegated and concurrent children) checked before every model dispatch. */
+  async tokenAllowance(tenant: string, assignmentId: string): Promise<{
+    readonly mandateId: string;
+    readonly caseId: string;
+    readonly allowed: number;
+    readonly closedUsed: number;
+    readonly closedCaseIds: ReadonlySet<string>;
+  } | undefined> {
+    const state = await this.institutions.experts.state(tenant);
+    const ref = state.assignments[assignmentId]?.execution.mandate;
+    if (!ref) return undefined;
+    const m = (await this.institutions.read<Mandate>(tenant, mandateThread(ref.mandateId))).record;
+    if (!m) return undefined;
+    const closedCaseIds = new Set(m.episodes.filter((e) => e.status !== "open").map((e) => e.caseId));
+    return { mandateId: m.mandateId, caseId: ref.caseId, allowed: m.allowed, closedUsed: m.used, closedCaseIds };
+  }
+  /** What a mandate has used so far, combining closed episodes, open case tokens, and live in-flight billing reservations. */
   private async spent(tenant: string, m: Mandate, now?: InstitutionCase): Promise<number> {
     const open = await Promise.all(m.episodes.filter((e) => e.status === "open").map(async (e) => { const c = now?.caseId === e.caseId ? now : (await this.institutions.read<InstitutionCase>(tenant, caseThread(e.caseId))).record; return c ? Math.max(0, tokensOf(c) - e.tokens) : 0; }));
-    return m.used + open.reduce((a, b) => a + b, 0);
+    const openCaseTokens = open.reduce((a, b) => a + b, 0);
+    let billedLive = 0;
+    const svc = this.institutions.experts.service;
+    if (svc && typeof svc.readSharedState === "function") {
+      try {
+        const { state: billing } = await readBillingState(svc, this.institutions.experts.caller(tenant));
+        const closedCaseIds = new Set(m.episodes.filter((e) => e.status !== "open").map((e) => e.caseId));
+        billedLive = mandateBookedTokens(billing, m.mandateId, closedCaseIds);
+      } catch { /* billing thread unavailable in minimal test doubles */ }
+    }
+    return m.used + Math.max(openCaseTokens, billedLive);
   }
   /** Cases nobody has finished, by name. */
   async openCases(tenant: string, cell?: string): Promise<ReadonlySet<string>> { return new Set(Object.entries((await this.work(tenant)).open).flatMap(([id, c]) => (cell === undefined || c.cell === cell ? [id] : []))); }
@@ -850,7 +919,7 @@ export class StandingWork {
       const { record: institution, version: at } = await this.institutions.institution(tenant, m.institutionId);
       // Its name settles whether this was done before, however long ago that was.
       const earlier = (await this.institutions.read<InstitutionCase>(tenant, caseThread(caseId))).record;
-      if (earlier && (earlier.status === "done" || earlier.status === "stopped")) { m.pending = m.pending.filter((x) => x.key !== p.key); await save(); continue; }
+      if (earlier && (earlier.status === "done" || earlier.status === "stopped")) { this.recordDisposition(m, { key: p.key, why: p.why, outcome: "already_resolved", at: this.iso(), caseId }); m.pending = m.pending.filter((x) => x.key !== p.key); await save(); continue; }
       // Stopped after the episode was written and before anything was set aside for it: the room is looked for again.
       const unreserved = known && !(await this.work(tenant)).open[caseId] && !earlier;
       if (!known) {
@@ -879,6 +948,7 @@ export class StandingWork {
         text: `${m.terms.direction}${WHY_NOW}${p.why}`,
       }, asPerson(tenant, m.by));
       const after = await this.mandate(tenant, id);
+      this.recordDisposition(after.record, { key: p.key, why: p.why, outcome: "opened", at: this.iso(), caseId });
       after.record.pending = after.record.pending.filter((x) => x.key !== p.key);
       await this.keep(tenant, after.record, after.version);
     }
@@ -996,8 +1066,8 @@ export class StandingWork {
       return { caseId: c.caseId, status: "closed" };
     }
     const { record: m, version } = await this.mandate(ctx.tenant, item.mandateId);
-    if (choice === "end") { m.status = "ended"; m.pending = []; m.wait = null; m.over = "Ended by a person"; m.endedAt = this.iso(); }
-    else if (choice === "leave") { m.pending.shift(); await this.resume(ctx.tenant, m); }
+    if (choice === "end") { this.endMandate(m, "Ended by a person"); }
+    else if (choice === "leave") { const dropped = m.pending.shift(); if (dropped) this.recordDisposition(m, { key: dropped.key, why: dropped.why, outcome: "declined_by_person", at: this.iso(), reason: "Left out by a person" }); await this.resume(ctx.tenant, m); }
     else if (choice === "more" && m.paused?.why === "payment") { m.morePay = (m.paid ?? 0) + paymentOf({ ...m.terms.facts, ...m.pending[0]?.facts }) - (m.terms.limits.payment ?? 0); await this.resume(ctx.tenant, m); }
     else if (choice === "pause") this.pause(m, "person", "Paused by a person");
     else if (choice === "resume") await this.resume(ctx.tenant, m);
@@ -1042,6 +1112,48 @@ const paymentOf = (facts: Facts): number => { const n = Number(Object.hasOwn(fac
 /** When each step that is under way has to be back, where the approved model gives it so many minutes. */
 const deadlines = (i: Institution, c: InstitutionCase): { step: string; at: string }[] => i.manifest.interactions.flatMap((x) => { const s = c.steps[x.id], from = s?.from ?? s?.startedAt; return x.within_minutes && from && (s!.status === "working" || s!.status === "waiting") ? [{ step: x.id, at: new Date(Date.parse(from) + x.within_minutes * 60_000).toISOString() }] : []; });
 const watchOf = (m: Mandate, s: Signal) => m.terms.watches.find((w) => w.kind === "event" && w.source === s.source && w.type === s.type && (w.when === null || compare(parseCondition(w.when)!, s.facts) === true));
+/** Pure deterministic event watch matcher (NERV-1). */
+export function matchEventWatch(
+  watches: readonly Watch[],
+  event: { readonly source: string; readonly type: string; readonly facts: Facts },
+): Extract<Watch, { kind: "event" }> | undefined {
+  return watches.find((w): w is Extract<Watch, { kind: "event" }> =>
+    w.kind === "event" && w.source === event.source && w.type === event.type && (w.when === null || compare(parseCondition(w.when)!, event.facts) === true),
+  );
+}
+/** Deterministic signal deduplication key for external observations (NERV-1). */
+export const signalDedupKey = (source: string, eventId: string): string => hash({ source, eventId });
+/** Deterministic deduplication key for internally sensed conditions (NERV-3). */
+export const senseEventKey = (
+  type: "commitment.missed" | "check.failed" | "authority.expired" | "resource.exhausted" | "failure.recurring" | "team.changed" | "team.retired",
+  what: unknown,
+): string => hash({ sensed: type, what });
+/** Pure deterministic evaluation of the three non-numeric sensing rules + deduplication (NERV-3). */
+export function evaluateNonNumericSensing(input: {
+  readonly nowIso: string;
+  readonly heardKeys: ReadonlySet<string>;
+  readonly commitment?: { readonly caseId: string; readonly step: string; readonly startedAt: string; readonly withinMinutes: number; readonly status: "working" | "waiting" | "done" };
+  readonly authority?: { readonly mandateId: string; readonly expiresAt: string; readonly status: Mandate["status"] };
+  readonly resource?: { readonly mandateId: string; readonly resource: string; readonly used: number; readonly allowed: number };
+}): readonly { readonly type: "commitment.missed" | "authority.expired" | "resource.exhausted"; readonly key: string; readonly duplicate: boolean; readonly facts: Facts }[] {
+  const found: { readonly type: "commitment.missed" | "authority.expired" | "resource.exhausted"; readonly key: string; readonly duplicate: boolean; readonly facts: Facts }[] = [];
+  if (input.commitment && (input.commitment.status === "working" || input.commitment.status === "waiting")) {
+    const deadlineMs = Date.parse(input.commitment.startedAt) + input.commitment.withinMinutes * 60_000;
+    if (Date.parse(input.nowIso) >= deadlineMs) {
+      const key = senseEventKey("commitment.missed", { case: input.commitment.caseId, step: input.commitment.step, startedAt: input.commitment.startedAt });
+      found.push({ type: "commitment.missed", key, duplicate: input.heardKeys.has(key), facts: { case: input.commitment.caseId, step: input.commitment.step } });
+    }
+  }
+  if (input.authority && input.authority.status === "active" && input.authority.expiresAt <= input.nowIso) {
+    const key = senseEventKey("authority.expired", { duty: input.authority.mandateId, expiresAt: input.authority.expiresAt });
+    found.push({ type: "authority.expired", key, duplicate: input.heardKeys.has(key), facts: { duty: input.authority.mandateId } });
+  }
+  if (input.resource && input.resource.used >= input.resource.allowed) {
+    const key = senseEventKey("resource.exhausted", { duty: input.resource.mandateId, resource: input.resource.resource, allowed: input.resource.allowed });
+    found.push({ type: "resource.exhausted", key, duplicate: input.heardKeys.has(key), facts: { duty: input.resource.mandateId, resource: input.resource.resource } });
+  }
+  return found;
+}
 /** By size as well as by number: what waits is kept in one record, and a record can only be so large. */
 const full = (m: Mandate): boolean => m.pending.length >= MAX_WAITING || canonicalJson(m.pending).length >= MAX_WAITING_CHARS;
 const timeless = ({ late: _l, overdue: _o, ...entry }: OpenCase): OpenCase => entry;

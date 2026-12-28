@@ -15,7 +15,18 @@ import { InstitutionsService } from "../src/institutions/service.ts";
 
 const participants = Number(process.argv[2] ?? 30), events = Number(process.argv[3] ?? 30), size = Math.min(10, participants), teams = Math.max(1, Math.round(participants / size));
 const root = await mkdtemp(join(tmpdir(), "standing-scale-"));
-const app = await startServer({ executionPosture: "uncontained-local", devAuth: true, port: 0, home: join(root, "home"), enableScheduleEvaluation: false });
+let modelCalls = 0;
+const app = await startServer({
+  executionPosture: "uncontained-local",
+  devAuth: true,
+  port: 0,
+  home: join(root, "home"),
+  enableScheduleEvaluation: false,
+  expertProviderFactory: () => ({
+    features: { context_limit: 128_000, supports_tools: true },
+    generate: async () => { modelCalls++; throw new Error("Unexpected model call during program-only scale run"); },
+  } as never),
+});
 try {
   const service = app.runtime.service, count = { reads: 0, writes: 0, bytes: 0 };
   await mkdir(join(root, "work"));
@@ -37,7 +48,7 @@ try {
   const setUp = async (n: number) => {
     const p = await go("institution.propose", { title: `Team ${n}`, manifest: model(n), bindings });
     await go("institution.activate", { institutionId: p.institutionId, expectedDigest: p.digest });
-    const m = await go("mandate.propose", { institutionId: p.institutionId, title: `Duty ${n}`, direction: "Answer", serves: { kind: "policy", name: "duty" }, owner: "Owner", watches: [{ kind: "event", source: `s${n}`, type: "t" }], doneWhen: ["ok"], facts: {}, workspaceId, limits: { open: 1, perDay: 200, tokens: 1_000_000 }, expiresAt: new Date(Date.now() + 864e5).toISOString() });
+    const m = await go("mandate.propose", { institutionId: p.institutionId, title: `Duty ${n}`, direction: "Answer", serves: { kind: "policy", name: "duty" }, owner: "Owner", watches: [{ kind: "event", source: `s${n}`, type: "t" }], doneWhen: ["ok"], facts: {}, workspaceId, limits: { open: 1, perDay: 200, tokens: 1_000_000, payment: 0 }, intervene: "risk = high", endWhen: "settled >= 100000", evidence: "evidence_recorded = true", expiresAt: new Date(Date.now() + 864e5).toISOString() });
     await go("mandate.activate", { mandateId: m.mandateId, expectedDigest: m.digest });
   };
   const last = Math.min(20, teams);
@@ -52,6 +63,6 @@ try {
   for (let n = 0; n < 20; n++) await service.invoke({ actor: { id: "wb-agent:x", kind: "agent" }, tenant: "local" }, { capability: "mandate.observe", input: { source: "s0", type: "t", eventId: `bad${n}`, facts: {} } }).catch(() => { refused++; });
   const attention = await measured(() => go("institution.attention", {}), 1);
   const mandates = (await go("mandate.list", {})).mandates as { settled: number }[], sorted = latencies.sort((a, b) => a - b);
-  console.log(JSON.stringify({ participants: teams * size, teams, joining, asleep, settled: { ...settled, p50: +sorted[Math.floor(events * 0.5)]!.toFixed(1), p95: +sorted[Math.floor(events * 0.95)]!.toFixed(1) }, attention, events, settledCases: mandates.reduce((s, m) => s + m.settled, 0), repeatedOnRedelivery: mandates.reduce((s, m) => s + m.settled, 0) - events, unauthorizedAdmitted: 20 - refused, modelCalls: 0 }));
+  console.log(JSON.stringify({ participants: teams * size, teams, joining, asleep, settled: { ...settled, p50: +sorted[Math.floor(events * 0.5)]!.toFixed(1), p95: +sorted[Math.floor(events * 0.95)]!.toFixed(1) }, attention, events, settledCases: mandates.reduce((s, m) => s + m.settled, 0), repeatedOnRedelivery: mandates.reduce((s, m) => s + m.settled, 0) - events, unauthorizedAdmitted: 20 - refused, modelCalls }));
 } finally { await app.stop(); await rm(root, { recursive: true, force: true }); }
 process.exit(0);
