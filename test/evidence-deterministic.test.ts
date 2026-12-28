@@ -25,8 +25,10 @@ import {
   InstitutionsService,
   isCaseSettled,
   selfSettled,
+  selfSettledDetail,
   whoDid,
 } from "../src/institutions/service.ts";
+import { ObservationMissingError } from "../src/settlement/realitytrace.ts";
 import { caseThread } from "../src/institutions/store.ts";
 import type { Binding, InstitutionCase, Manifest } from "../src/institutions/types.ts";
 import { holds, manifest, step } from "./institution-fixtures.ts";
@@ -498,5 +500,123 @@ describe("EVID-4: CEP evaluation criterion commitment and independent mutation d
         "send:0:1": { refused: "denied by authority" },
       },
     })).toBe("refused");
+  });
+
+  test("regression coverage for PR #141 review findings", async () => {
+    // 1. Malformed required_lines returns typed criterion failure instead of throwing TypeError.
+    const expected = "result=pass\n";
+    const validCrit = buildEvaluationCriterion({
+      caseId: "case-reg",
+      operation: "cell.work.send",
+      revision: 1,
+      expected,
+      committedAt: "2026-12-27T12:00:00.000Z",
+    });
+    const q = question("cell.work.send", "cell:b", "cell:a", ["reg"], "2026-12-27T12:00:00.000Z", {
+      expects: validCrit.expected_digest,
+      criterion_id: validCrit.criterion_id,
+      criterion_revision: validCrit.revision,
+      criterion_digest: criterionDigest(validCrit),
+    });
+    for (const bad of [undefined, null, "not-an-array", [123]]) {
+      const res = verifyCriterionIntegrity({
+        question: q,
+        expected,
+        criterion: { ...validCrit, required_lines: bad as never },
+      });
+      expect(res).toMatchObject({ ok: false, code: "criterion_claim_mismatch" });
+    }
+
+    // 2. ObservationMissingError is distinct from generic CLI/transport errors.
+    const missingErr = new ObservationMissingError("ev-missing");
+    expect(missingErr).toBeInstanceOf(ObservationMissingError);
+    expect(missingErr.message).toContain("ev-missing");
+
+    // 3. A -> B -> A return-to-origin cell-qualified operator matches local operator on origin cell A, not cell B.
+    const m: Manifest = {
+      ...manifest([
+        step("work", "Vendor", { kind: "work" }),
+        step("settle", "Boss", { kind: "settlement", after: ["work"], requires_person: true }),
+      ]),
+      roles: [{ name: "Vendor" }, { name: "Boss" }],
+      namespace: "evid-reg",
+    };
+    const bindings: Binding[] = [holds("Vendor", "institution", "cell:cell-b"), { ...holds("Boss", "person", "Operator"), actorId: "operator" }];
+    const originLoop = selfSettledDetail(m, bindings, {
+      steps: {
+        work: { status: "done", by: "cell:cell-b", workers: ["cell:cell-a/actor:operator"] },
+        settle: { status: "done", by: "operator" },
+      },
+    }, "cell-a");
+    expect(originLoop?.stepId).toBe("settle");
+    expect(originLoop?.reason).toContain("someone who did the work");
+    expect(selfSettled(m, bindings, {
+      steps: {
+        work: { status: "done", by: "cell:cell-b", workers: ["cell:cell-b/actor:operator"] },
+        settle: { status: "done", by: "operator" },
+      },
+    }, "cell-a")).toBeUndefined();
+
+    // 4. Terminal "done" episodes (not awaiting settlement) are pruned past KEEP_EPISODES, while awaitingSettlement episodes are kept.
+    const h = makeMemory();
+    const counted = (h.standing as unknown as { counted: (m: Record<string, unknown>, ep: Record<string, unknown>) => void }).counted.bind(h.standing);
+    const fakeMandate: { paid?: number; episodes: Record<string, unknown>[] } = { episodes: [] };
+    for (let i = 0; i < 60; i++) {
+      counted(fakeMandate, { caseId: `done-${i}`, why: "work", at: "2026-12-27T00:00:00.000Z", status: "done", tokens: 0 });
+    }
+    expect(fakeMandate.episodes.length).toBe(50);
+    const withPending: { paid?: number; episodes: Record<string, unknown>[] } = {
+      episodes: Array.from({ length: 55 }, (_, i) => ({ caseId: `pend-${i}`, why: "work", at: "2026-12-27T00:00:00.000Z", status: "done", awaitingSettlement: true, tokens: 0 })),
+    };
+    counted(withPending, { caseId: "pend-55", why: "work", at: "2026-12-27T00:00:00.000Z", status: "done", awaitingSettlement: true, tokens: 0 });
+    expect(withPending.episodes.length).toBe(56);
+
+    // 5. Answer-stage authority refusal persisted on step slot classifies permission as "refused".
+    expect(casePermissionState({ status: "active" }, {
+      runs: { "0": { try: 1 } },
+      permits: {
+        accept: { held: { ledgerEntry: "le-acc" } as never },
+        "step:1": { held: { ledgerEntry: "le-step" } as never, refused: "revoked on answer" },
+      },
+    })).toBe("refused");
+
+    // 6. Refused self-settlement marks the offending settlement step failed so advanceCall resets it for a distinct human.
+    const localM: Manifest = {
+      ...manifest([
+        step("do-work", "Worker", { kind: "work", requires_person: true }),
+        step("settle-work", "Settler", { kind: "settlement", after: ["do-work"], requires_person: true }),
+      ]),
+      roles: [{ name: "Worker" }, { name: "Settler" }],
+      namespace: "evid-retry",
+    };
+    const localId = await startTeam(h, "Retry Team", localM, [
+      { ...holds("Worker", "person", "Alice"), actorId: "alice" },
+      { ...holds("Settler", "person", "Bob"), actorId: "bob" },
+    ]);
+    // Open case and put alice on both steps via direct case record update (simulating propagated/aliased self-settlement refusal).
+    const opened = await h.cmd<{ caseId: string }>("institution.open_case", { institutionId: localId, text: "retry check", facts: {} }, "mara");
+    const cGot = await h.institutions.read<InstitutionCase>("local", caseThread(opened.caseId));
+    const cRec = cGot.record!;
+    cRec.status = "running";
+    cRec.steps["do-work"] = { status: "done", by: "alice", workers: ["actor:alice"] };
+    cRec.steps["settle-work"] = { status: "done", by: "alice", workers: ["actor:alice"] };
+    await h.institutions.write("local", caseThread(opened.caseId), cRec, cGot.version);
+    const stopped = await h.cmd<{ status: string; reason: string }>("institution.advance", { institutionId: localId, caseId: opened.caseId }, "mara");
+    expect(stopped.status).toBe("stopped");
+    const afterStop = (await h.institutions.read<InstitutionCase>("local", caseThread(opened.caseId))).record!;
+    expect(afterStop.steps["settle-work"]?.status).toBe("failed");
+    const retried = await h.cmd<{ status: string }>("institution.advance", { institutionId: localId, caseId: opened.caseId }, "mara");
+    expect(retried.status).toBe("waiting");
+    const waitingCase = (await h.institutions.read<InstitutionCase>("local", caseThread(opened.caseId))).record!;
+    expect(waitingCase.steps["settle-work"]?.status).toBe("waiting");
+    const settled = await h.cmd<{ status: string }>("institution.decide", {
+      institutionId: localId,
+      caseId: opened.caseId,
+      interaction: "settle-work",
+      decision: "done",
+      note: "bob checked",
+      expectedDigest: decisionDigest(waitingCase, "settle-work"),
+    }, "bob");
+    expect(settled.status).toBe("done");
   });
 });

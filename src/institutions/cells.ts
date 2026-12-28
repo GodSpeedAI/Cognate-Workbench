@@ -127,6 +127,7 @@ export class Cells {
 
   /** Made once, however many ask for it at the same moment. */
   private key(): Promise<Key> { return (this.#key ??= this.makeKey().catch((e: unknown) => { this.#key = undefined; throw e; })); }
+  async selfCellId(): Promise<string> { return (await this.key()).cellId; }
   private async makeKey(): Promise<Key> {
     let pem = await this.secrets.get(KEY);
     if (!pem) { pem = generateKeyPairSync("ed25519").privateKey.export({ format: "pem", type: "pkcs8" }) as string; await this.secrets.put(KEY, pem); }
@@ -520,10 +521,12 @@ export class Cells {
       const settlement = await port.settle(at.held!);
       // What RealityTrace saw is in its own ledger. Here its name is enough from now on.
       at = await keep((h) => { h.settlement = settlement; delete h.trouble; const { row: _row, question: _question, world: _world, ...seen } = h.seen!; h.seen = seen; });
-      if (at.c) {
-        const { record } = await this.institutions.institution(this.tenant, at.c.institutionId);
-        await this.institutions.standing.moved(record, at.c, asPerson(this.tenant, at.c.openedBy));
-      }
+      await this.institutions.exclusive(async () => {
+        const fresh = (await this.institutions.read<InstitutionCase>(this.tenant, caseThread(caseId))).record;
+        if (!fresh) return;
+        const { record } = await this.institutions.institution(this.tenant, fresh.institutionId);
+        await this.institutions.standing.moved(record, fresh, asPerson(this.tenant, fresh.openedBy));
+      });
       return drop();
     } catch (error) {
       const said = (error instanceof Error ? error.message : String(error)).slice(0, 300), since = (await this.records()).owed?.[name]?.since, late = since !== undefined && this.now() - Date.parse(since) > TELL_MS;
@@ -532,10 +535,12 @@ export class Cells {
         if (at.held && !at.held.settlement) {
           at = await keep((h) => { h.settlement = { status: "rejected", envelopeId: "", ledgerEntry: "" }; });
         }
-        if (at.c) {
-          const { record } = await this.institutions.institution(this.tenant, at.c.institutionId);
-          await this.institutions.standing.moved(record, at.c, asPerson(this.tenant, at.c.openedBy));
-        }
+        await this.institutions.exclusive(async () => {
+          const fresh = (await this.institutions.read<InstitutionCase>(this.tenant, caseThread(caseId))).record;
+          if (!fresh) return;
+          const { record } = await this.institutions.institution(this.tenant, fresh.institutionId);
+          await this.institutions.standing.moved(record, fresh, asPerson(this.tenant, fresh.openedBy));
+        });
         return drop();
       }
       throw error;

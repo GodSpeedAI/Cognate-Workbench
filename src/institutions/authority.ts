@@ -17,7 +17,7 @@ import type { ContainmentConfig } from "../capabilities/containedWorkspace.ts";
 import type { ExternalAuthority } from "../capabilities/governance.ts";
 import { containedVerifierLauncher } from "../settlement/launcher.ts";
 import { containedProvenance } from "../settlement/producingWorld.ts";
-import { RealityTraceCli, type RealityTraceSettings } from "../settlement/realitytrace.ts";
+import { ObservationMissingError, RealityTraceCli, type RealityTraceSettings } from "../settlement/realitytrace.ts";
 import { runGit } from "../workbench/gitOps.ts";
 import { sha256 } from "./manifest.ts";
 
@@ -125,6 +125,9 @@ export function verifyCriterionIntegrity(held: Pick<Held, "question" | "expected
   if (c.cep_version !== "1.0.0" || c.profile_id !== "godspeed.evaluation_criterion") {
     return { ok: false, code: "criterion_claim_mismatch", reason: "CEP evaluation criterion profile is invalid" };
   }
+  if (!Array.isArray(c.required_lines) || !c.required_lines.every((l) => typeof l === "string")) {
+    return { ok: false, code: "criterion_claim_mismatch", reason: "CEP evaluation criterion required_lines must be an array of strings" };
+  }
   if (c.expected_digest !== expectedDigest || c.required_lines.join("\n") !== expected.split("\n").filter((l) => l.length > 0).join("\n")) {
     return { ok: false, code: "criterion_expected_mismatch", reason: "CEP evaluation criterion lines or expected_digest disagree with expected text" };
   }
@@ -219,7 +222,14 @@ export function seaForgeWork(options: { readonly authority: ExternalAuthority; r
       const q = held.question, again = await rule({ ...q, claims: { ...q.claims, expects: digestOfText(held.expected ?? ""), ...(held.criterion ? { criterion_id: held.criterion.criterion_id, criterion_revision: held.criterion.revision, criterion_digest: criterionDigest(held.criterion) } : {}) } }, held.approvalId);
       if (!("allowed" in again) || again.allowed.ledgerEntry !== held.ledgerEntry) throw new Error(`What was expected is not what SEA-Forge allowed, so it is not settled${"silent" in again ? ` (${again.silent})` : ""}`);
       // What is kept with the case could have been changed since. Only what RealityTrace itself has goes to SEA-Forge.
-      const row = seen.row as unknown as SxrEvidenceRow, own = await rt.recorded(await rt.ensureRepo(folder), seen.evidenceId, row.position);
+      const row = seen.row as unknown as SxrEvidenceRow;
+      let own: { readonly row: unknown; readonly question: unknown } | null;
+      try {
+        own = await rt.recorded(await rt.ensureRepo(folder), seen.evidenceId, row.position);
+      } catch (error) {
+        if (error instanceof ObservationMissingError) own = null;
+        else throw error;
+      }
       const obsCheck = verifyObservationIntegrity(own, { row: seen.row, question: seen.question }, seen.targetDigest);
       if (!obsCheck.ok) throw new Error(`The evidence kept with this case is not what RealityTrace recorded, so it is not settled (${obsCheck.code})`);
       const basePacket = evidencePacketEnvelope({ worldRef: held.worldRef, authority: { operationId: held.operationId, decisionEnvelopeId: held.decisionId }, question: seen.question as Record<string, unknown>, rows: [seen.row as unknown as SxrEvidenceRow], createdAt: new Date(seen.at) });

@@ -59,6 +59,13 @@ export interface VerifiedProof {
 
 type Row = { readonly ledger_id: string; readonly append_ordinal: number; readonly record_kind: string; readonly payload: Record<string, unknown> };
 
+export class ObservationMissingError extends Error {
+  constructor(evidenceId: string) {
+    super(`RealityTrace did not record evidence ${evidenceId} where it said`);
+    this.name = "ObservationMissingError";
+  }
+}
+
 export class RealityTraceCli {
   constructor(private readonly settings: RealityTraceSettings) {}
 
@@ -130,7 +137,7 @@ export class RealityTraceCli {
     const rows = await this.ledger(repoId);
     const at = rows.find((r) => r.ledger_id === position.ledger_id && r.append_ordinal === position.append_ordinal);
     const item = (at?.payload.evidence as Record<string, unknown>[] | undefined)?.find((e) => e.evidence_id === evidenceId);
-    if (!at || at.record_kind !== "evidence.created" || !item) throw new Error(`RealityTrace did not record evidence ${evidenceId} where it said`);
+    if (!at || at.record_kind !== "evidence.created" || !item) throw new ObservationMissingError(evidenceId);
     const questionRow = rows.find((r) => r.record_kind === "question.declared" && JSON.stringify(r.payload).includes(`"${PROOF_QUESTION.question_id}"`));
     const question = ((questionRow?.payload.questions as Record<string, unknown>[] | undefined) ?? []).find((q) => q.question_id === PROOF_QUESTION.question_id) ?? { ...PROOF_QUESTION };
     return { row: { evidence: item, position: { ledger_id: at.ledger_id, append_ordinal: at.append_ordinal } } as SxrEvidenceRow, question };

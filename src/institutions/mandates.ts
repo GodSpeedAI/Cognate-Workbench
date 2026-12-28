@@ -45,7 +45,7 @@ export interface PendingDisposition {
   readonly caseId?: string;
   readonly reason?: string;
 }
-interface Episode { readonly caseId: string; readonly why: string; readonly at: string; status: "open" | "done" | "settled" | "stopped" | "rejected"; endedAt?: string; tokens: number; /** What it says it pays. */ late?: readonly string[]; paid?: number }
+interface Episode { readonly caseId: string; readonly why: string; readonly at: string; status: "open" | "done" | "settled" | "stopped" | "rejected"; awaitingSettlement?: true; endedAt?: string; tokens: number; /** What it says it pays. */ late?: readonly string[]; paid?: number }
 export interface Terms {
   readonly title: string; readonly direction: string; readonly serves: { readonly kind: "policy" | "measure" | "step"; readonly name: string }; readonly owner: string;
   readonly watches: readonly Watch[]; readonly doneWhen: readonly string[]; readonly facts: Facts; readonly workspaceId: string; readonly startNow: boolean;
@@ -437,7 +437,7 @@ export class StandingWork {
   private counted(m: Mandate, episode: Mandate["episodes"][number]): void {
     if (episode.paid) m.paid = (m.paid ?? 0) + episode.paid;
     m.episodes = [...m.episodes, episode];
-    while (m.episodes.length > KEEP_EPISODES) { const old = m.episodes.findIndex((e) => e.status !== "open" && e.status !== "done"); if (old < 0) break; m.episodes.splice(old, 1); }
+    while (m.episodes.length > KEEP_EPISODES) { const old = m.episodes.findIndex((e) => e.status !== "open" && !(e.status === "done" && e.awaitingSettlement)); if (old < 0) break; m.episodes.splice(old, 1); }
   }
   /** Cases as an Expert may cite them. */
   casesOf(cases: readonly InstitutionCase[], institution?: Pick<Institution, "status" | "manifest">) {
@@ -653,7 +653,14 @@ export class StandingWork {
     const had: string[] = [];
     const dispositions: SignalDisposition[] = [];
     const at = this.iso();
-    if (s.ended) { const c = (await this.institutions.read<InstitutionCase>(tenant, caseThread(s.ended))).record; if (c?.origin?.kind === "mandate") await this.ended(tenant, c, s.type === "settled" ? "settled" : s.type === "done" ? "done" : s.type === "rejected" ? "rejected" : "stopped"); }
+    if (s.ended) {
+      const c = (await this.institutions.read<InstitutionCase>(tenant, caseThread(s.ended))).record;
+      if (c?.origin?.kind === "mandate") {
+        const outcome = s.type === "settled" ? "settled" : s.type === "done" ? "done" : s.type === "rejected" ? "rejected" : "stopped";
+        const awaitingSettlement = outcome === "done" && caseSettlementState((await this.institutions.institution(tenant, c.institutionId)).record.manifest, c) === "pending";
+        await this.ended(tenant, c, outcome, awaitingSettlement);
+      }
+    }
     if ((await this.institutions.read(tenant, signalThread(s.key))).record) { await this.index(tenant, (w) => { delete w.signals[s.key]; }); return 0; }
     for (const id of await this.listed(tenant, `${s.source}\n${s.type}`)) try {
       // What a mandate itself set in motion never sets it off again. Every skipped recipient gets an explicit disposition.
@@ -728,14 +735,16 @@ export class StandingWork {
     // Now and then, by the name of the case, so that it costs the same however many teams there are.
     if (over && parseInt(hash(c.caseId).slice(0, 4), 16) % LOOK_BACK === 0) await this.alone(ctx.tenant, c.caseId, () => this.review(ctx.tenant, record.institutionId));
   }
-  private async ended(tenant: string, c: InstitutionCase, outcome: "settled" | "done" | "stopped" | "rejected"): Promise<void> {
+  private async ended(tenant: string, c: InstitutionCase, outcome: "settled" | "done" | "stopped" | "rejected", awaitingSettlement = false): Promise<void> {
     const { record: m, version } = await this.mandate(tenant, c.origin!.id), e = m.episodes.find((x) => x.caseId === c.caseId);
     if (!e || (e.status !== "open" && e.status !== "done")) return;
-    if (e.status === "done" && outcome === "done") return;
+    if (e.status === "done" && outcome === "done" && Boolean(e.awaitingSettlement) === awaitingSettlement) return;
     const wasDone = e.status === "done";
     m.used += Math.max(0, tokensOf(c) - e.tokens); e.tokens = tokensOf(c); e.status = outcome; e.endedAt = this.iso();
+    if (outcome === "done" && awaitingSettlement) e.awaitingSettlement = true;
+    else delete e.awaitingSettlement;
     if (outcome === "done") {
-      m.completed = (m.completed ?? 0) + 1;
+      if (!wasDone) m.completed = (m.completed ?? 0) + 1;
     } else if (outcome === "settled") {
       if (wasDone && (m.completed ?? 0) > 0) m.completed = (m.completed ?? 0) - 1;
       m.settled++; m.failures = 0;

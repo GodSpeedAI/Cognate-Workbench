@@ -662,14 +662,18 @@ export class InstitutionsService {
       const allowed = review ? ["holds", "fails"] : ["done", "refused"];
       if (!allowed.includes(decision)) throw new Error(`Say "${allowed.join('" or "')}" for this step`);
       // It was allowed when the person was asked. That may have been long ago, and what they answer moves the work on.
-      const may = cellOf(c) !== undefined && ["holds", "done"].includes(decision) ? (await this.cells?.mayStep(c, record, id, ((c.permits ??= {})[stepPermit(item)] ??= { try: 1 }), "answer")) ?? { waiting: UNCONNECTED } : undefined;
+      const askPermit = cellOf(c) !== undefined && ["holds", "done"].includes(decision);
+      const slot: Slot | undefined = askPermit ? ((c.permits ??= {})[stepPermit(item)] ??= { try: 1 }) : undefined;
+      const may = askPermit ? (await this.cells?.mayStep(c, record, id, slot!, "answer")) ?? { waiting: UNCONNECTED } : undefined;
       if (may && "waiting" in may) throw new Error(`${may.waiting}. Nothing was changed. Give your answer again then`);
       if (may && "refused" in may) {
+        if (slot) slot.refused = may.refused;
         c.steps[id] = { ...step, status: "failed", note: may.refused, by: ctx.actor.id, endedAt: this.now() };
         c.status = "stopped"; c.reason = `${id} was not taken: SEA-Forge no longer allows work for the cell that asked`;
         await this.advance(record, c, version, ctx);
         return { institutionId: record.institutionId, caseId: c.caseId, status: c.status, reason: c.reason };
       }
+      if (may && "allowed" in may && slot) delete slot.refused;
       const bad = decision === "fails" || decision === "refused";
       // The approved model asks for something to show for it. Without that it is not done, whoever says so.
       if (decision === "done" && interaction.evidence && !note.trim()) throw new Error(`Say what shows it: ${interaction.evidence}`);
@@ -792,9 +796,14 @@ export class InstitutionsService {
     if (waiting.length) { c.status = "waiting"; c.reason = waiting.join("; "); }
     else if (working) { c.status = "running"; c.reason = holding.join("; "); }
     else {
-      const self = selfSettled(record.manifest, revision.bindings, c);
-      if (self) stop(self);
-      else {
+      const selfCellId = this.cells ? await this.cells.selfCellId() : undefined;
+      const self = selfSettledDetail(record.manifest, revision.bindings, c, selfCellId);
+      if (self) {
+        if (self.stepId && c.steps[self.stepId]) {
+          c.steps[self.stepId] = { ...c.steps[self.stepId]!, status: "failed", note: self.reason };
+        }
+        stop(self.reason);
+      } else {
         await this.standing.syncCaseTerms(ctx.tenant, c);
         const ev = mandateEvidenceMet(c, record.manifest);
         if (!ev.ok) stop(ev.reason!);
@@ -1142,9 +1151,12 @@ export function casePermissionState(record: Pick<Institution, "status">, c: Pick
   return record.status === "active" ? "allowed" : "refused";
 }
 
-/** Preserve exact case for opaque authenticated actor IDs (`actor:<id>` and remote `cell:<id>/actor:<id>`) while normalizing display/cell names. */
-const normalizeWorker = (worker: string): string => {
-  if (worker.startsWith("actor:")) return `actor:${worker.slice("actor:".length).trim()}`;
+/** Preserve exact case for opaque authenticated actor IDs (`actor:<id>` and remote `cell:<id>/actor:<id>`) while normalizing machine-local `actor:operator` to its origin cell. */
+const normalizeWorker = (worker: string, selfCellId?: string): string => {
+  if (worker.startsWith("actor:")) {
+    const id = worker.slice("actor:".length).trim();
+    return id === "operator" && selfCellId ? `cell:${selfCellId.trim().toLowerCase()}/actor:operator` : `actor:${id}`;
+  }
   const remoteIdx = worker.indexOf("/actor:");
   if (worker.startsWith("cell:") && remoteIdx > 0) {
     return `${doer(worker.slice(0, remoteIdx))}/actor:${worker.slice(remoteIdx + "/actor:".length).trim()}`;
@@ -1157,33 +1169,41 @@ const normalizeWorker = (worker: string): string => {
  * bound `actorId`, remote cell, and propagated workers. Also attributes a person who completes a conditional step
  * under an unassigned role so separation cannot be bypassed.
  */
-export function whoDid(i: Interaction, bindings: readonly Binding[], c: Pick<InstitutionCase, "steps">): string[] {
+export function whoDid(i: Interaction, bindings: readonly Binding[], c: Pick<InstitutionCase, "steps">, selfCellId?: string): string[] {
   const s = c.steps[i.id], b = bindings.find((x) => x.role === i.performed_by);
   const held = s?.by?.startsWith("cell:") ? doer(s.by) : identity(b);
-  const actor = (b?.substrate === "person" || b?.substrate === "unassigned") && s?.by && !s.by.startsWith("cell:") ? `actor:${s.by.trim()}` : undefined;
-  const boundActor = b?.substrate === "person" && b.actorId ? `actor:${b.actorId.trim()}` : undefined;
-  return [...new Set([...(held ? [held] : []), ...(actor ? [actor] : []), ...(boundActor ? [boundActor] : []), ...(s?.workers ?? []).map(normalizeWorker)])];
+  const actor = (b?.substrate === "person" || b?.substrate === "unassigned") && s?.by && !s.by.startsWith("cell:") ? normalizeWorker(`actor:${s.by.trim()}`, selfCellId) : undefined;
+  const boundActor = b?.substrate === "person" && b.actorId ? normalizeWorker(`actor:${b.actorId.trim()}`, selfCellId) : undefined;
+  return [...new Set([...(held ? [held] : []), ...(actor ? [actor] : []), ...(boundActor ? [boundActor] : []), ...(s?.workers ?? []).map((w) => normalizeWorker(w, selfCellId))])];
 }
 
 /**
  * Every settlement and check, with the work it has to be kept apart from; whichever comes last is held to it too. Given a case,
  * only the pairs that were kept apart in it. Nothing was mixed where one of the two did not happen.
  */
-export function apart(manifest: Manifest, c?: Pick<InstitutionCase, "steps">, bindings: readonly Binding[] = []): string[] {
-  const by = (i: Interaction) => (c ? whoDid(i, bindings, c) : []), done = (i: Interaction) => c?.steps[i.id]?.status === "done";
+export function apart(manifest: Manifest, c?: Pick<InstitutionCase, "steps">, bindings: readonly Binding[] = [], selfCellId?: string): string[] {
+  const by = (i: Interaction) => (c ? whoDid(i, bindings, c, selfCellId) : []), done = (i: Interaction) => c?.steps[i.id]?.status === "done";
   return manifest.interactions.filter((i) => i.kind === "settlement" || i.reviews).flatMap((check) => manifest.interactions
     .filter((i) => i.id !== check.id && (check.kind === "settlement" ? i.kind === "work" : i.id === check.reviews))
     .filter((i) => !c || !done(i) || !done(check) || !by(check).some((b) => by(i).includes(b)))
     .map((i) => `${check.id} from ${i.id}`));
 }
 
-/** A case is not done when a settlement or check in it was made by whoever did the work. */
-export function selfSettled(manifest: Manifest, bindings: readonly Binding[], c: Pick<InstitutionCase, "steps">): string | undefined {
+/** Detailed self-settlement refusal including the settlement/check step that must be retried by a distinct actor. */
+export function selfSettledDetail(manifest: Manifest, bindings: readonly Binding[], c: Pick<InstitutionCase, "steps">, selfCellId?: string): { readonly stepId?: string; readonly reason: string } | undefined {
   const missing = manifest.interactions.find((i) => !["done", "skipped"].includes(c.steps[i.id]?.status ?? ""));
-  if (missing) return `Step ${missing.id} has no record`;
-  const kept = new Set(apart(manifest, c, bindings)), broken = apart(manifest).find((pair) => !kept.has(pair));
-  if (broken) return `${broken.split(" from ")[0]} was made by someone who did the work, so the case cannot be settled`;
+  if (missing) return { reason: `Step ${missing.id} has no record` };
+  const kept = new Set(apart(manifest, c, bindings, selfCellId)), broken = apart(manifest).find((pair) => !kept.has(pair));
+  if (broken) {
+    const stepId = broken.split(" from ")[0]!;
+    return { stepId, reason: `${stepId} was made by someone who did the work, so the case cannot be settled` };
+  }
   return undefined;
+}
+
+/** A case is not done when a settlement or check in it was made by whoever did the work. */
+export function selfSettled(manifest: Manifest, bindings: readonly Binding[], c: Pick<InstitutionCase, "steps">, selfCellId?: string): string | undefined {
+  return selfSettledDetail(manifest, bindings, c, selfCellId)?.reason;
 }
 
 export function institutionsComponent(options: { getInstitutions: () => InstitutionsService; semanticRefs: Readonly<Record<string, SemanticRef | undefined>> }): Component {
