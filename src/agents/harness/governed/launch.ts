@@ -58,8 +58,11 @@ export function sandboxEnv(): Record<string, string> {
   return {
     HOME: "/home/agent",
     PATH: "/usr/bin:/bin",
+    XDG_CONFIG_HOME: "/state/config",
     XDG_DATA_HOME: "/state/data",
     SEA_EGRESS_FD: String(RELAY_FD),
+    OPENCODE_DISABLE_CLAUDE_CODE: "1",
+    OPENCODE_DISABLE_PROJECT_CONFIG: "1",
     OPENCODE_DISABLE_MODELS_FETCH: "1",
     OPENCODE_DISABLE_AUTOUPDATE: "1",
     OPENCODE_CONFIG_CONTENT: JSON.stringify(config),

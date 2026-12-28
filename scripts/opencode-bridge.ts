@@ -41,14 +41,26 @@ const callerPaths = (input: object) =>
     return [name, inside ? value.slice(CWD.length + 1) || "." : value];
   }));
 
-// Nothing of the person at this machine goes along: no plugin (one may add their earlier sessions), no personal rules, no skills.
-// The sign-in is kept elsewhere and still works.
-const ALONE = { XDG_CONFIG_HOME: CWD, OPENCODE_DISABLE_CLAUDE_CODE: "1", OPENCODE_SERVER_PASSWORD: crypto.randomUUID() };
+// Nothing of the person at this machine goes along: no plugin (one may add their earlier sessions), no personal rules, no skills,
+// and no OPENCODE_CONFIG / OPENCODE_CONFIG_DIR override inherited from the host environment.
+// The sign-in is kept elsewhere (XDG_DATA_HOME) and still works.
+const ALONE = {
+  XDG_CONFIG_HOME: CWD,
+  OPENCODE_DISABLE_CLAUDE_CODE: "1",
+  OPENCODE_DISABLE_PROJECT_CONFIG: "1",
+  OPENCODE_SERVER_PASSWORD: crypto.randomUUID(),
+};
+const isolatedEnv = (): Record<string, string | undefined> => {
+  const env: Record<string, string | undefined> = { ...process.env, PWD: CWD, OPENCODE_CONFIG_CONTENT: deny, ...ALONE };
+  delete env.OPENCODE_CONFIG;
+  delete env.OPENCODE_CONFIG_DIR;
+  return env;
+};
 
 /** One private server for all calls: starting one for each costs more than many an answer does. */
 let running: Promise<string> | undefined;
 const server = (): Promise<string> => (running ??= (async () => {
-  const p = Bun.spawn(["opencode", "serve", "--hostname", "127.0.0.1", "--port", String(PORT + 1)], { cwd: CWD, stdin: "ignore", stdout: "ignore", stderr: "ignore", env: { ...process.env, PWD: CWD, OPENCODE_CONFIG_CONTENT: deny, ...ALONE } });
+  const p = Bun.spawn(["opencode", "serve", "--hostname", "127.0.0.1", "--port", String(PORT + 1)], { cwd: CWD, stdin: "ignore", stdout: "ignore", stderr: "ignore", env: isolatedEnv() });
   void p.exited.then(() => { running = undefined; });
   for (const at of ["exit", "SIGINT", "SIGTERM"] as const) process.once(at, () => { p.kill(); if (at !== "exit") process.exit(0); });
   const url = `http://127.0.0.1:${PORT + 1}`;
@@ -60,7 +72,7 @@ const server = (): Promise<string> => (running ??= (async () => {
 async function ask(model: string, messages: Msg[], tools: Tool[]): Promise<Answer> {
   const p = Bun.spawn(["opencode", "run", "--server", await server(), "--format", "json", "-m", model], {
     // The conversation goes in on stdin: one argument cannot hold a long one.
-    cwd: CWD, stdin: new Blob([promptFor(messages, tools)]), stdout: "pipe", stderr: "pipe", env: { ...process.env, PWD: CWD, OPENCODE_CONFIG_CONTENT: deny, ...ALONE }, timeout: 115_000,
+    cwd: CWD, stdin: new Blob([promptFor(messages, tools)]), stdout: "pipe", stderr: "pipe", env: isolatedEnv(), timeout: 115_000,
   });
   const err = new Response(p.stderr).text();
   const decoder = new TextDecoder();

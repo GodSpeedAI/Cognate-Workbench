@@ -7,7 +7,7 @@ import { discoverModels, modelId } from "./models.ts";
 // with a 2 s timeout. It starts no model and performs no login. Results are cached for 60 s.
 // With `execute: false` (SEA-Forge governance) it runs nothing at all: a CLI is untrusted until it is
 // inside an approved sandbox.
-import { constants, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { constants, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { access, open, realpath, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
@@ -131,6 +131,22 @@ const ALLOWED_ENV = [
   "NVM_DIR", "VOLTA_HOME", "BUN_INSTALL",
 ];
 
+/** Inventory of every model-invocation path in Workbench and its context/config isolation boundary (PRIV-2). */
+export const MODEL_PATH_INVENTORY = [
+  { id: "direct-http", location: "src/components/providerRegistry.ts + src/capabilities/contextRelease.ts", loadsExternalConfig: false, contextReleaseGated: true },
+  { id: "governed-harness:opencode", location: "src/agents/harness/governed/launch.ts", loadsExternalConfig: false, contextReleaseGated: true },
+  { id: "direct-harness:opencode", location: "src/agents/harness/catalog.ts + detect.ts + sessions.ts", loadsExternalConfig: false, contextReleaseGated: false },
+  { id: "opencode-bridge", location: "scripts/opencode-bridge.ts", loadsExternalConfig: false, contextReleaseGated: false },
+] as const;
+
+/** Empty, Workbench-owned config directory so an isolated CLI never reads personal plugins, rules, or skills from ~/.config. */
+export function isolatedConfigDir(harnessId: string): string {
+  const safe = harnessId.replace(/[^A-Za-z0-9._-]/g, "_");
+  const dir = join(tmpdir(), "cognate-isolated-config", safe);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return dir;
+}
+
 export function buildHarnessEnv(
   entry: HarnessCatalogEntry,
   host: HarnessHostEnv = {},
@@ -138,11 +154,15 @@ export function buildHarnessEnv(
 ): Record<string, string> {
   const source = host.env ?? process.env;
   const out: Record<string, string> = {};
+  const blocked = new Set(entry.blockedEnv ?? []);
   const extraNames = (source.COGNATE_HARNESS_ENV_PASSTHROUGH ?? "").split(",").map((s) => s.trim()).filter((s) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(s));
   for (const name of [...ALLOWED_ENV, ...entry.ownEnv, ...extraNames]) {
+    if (blocked.has(name)) continue;
+    if (entry.isolateConfig && name === "XDG_CONFIG_HOME") continue;
     const value = source[name];
     if (typeof value === "string") out[name] = value;
   }
+  if (entry.isolateConfig) out.XDG_CONFIG_HOME = isolatedConfigDir(entry.id);
   for (const [name, value] of Object.entries(extra)) out[name] = value;
   return out;
 }
