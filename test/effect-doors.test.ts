@@ -243,7 +243,7 @@ const OPERATOR = "behind `operatorOnly`, which refuses every run; the test below
 const KNOWN: Record<string, readonly [Partial<Record<"process" | "file" | "server" | "agent", number>>, string]> = {
   "effectGate.ts": [{ process: 2, file: 1 }, "the registry's door"],
   "localContainment.ts": [{ file: 6 }, "the file door, asked inside each write"],
-  "institutions/authority.ts": [{ file: 3 }, "Workbench's own folder for comparing what was expected with what came back; no agent names a path or writes here"],
+  "institutions/authority.ts": [{ file: 4 }, "Workbench's own folder for comparing what was expected (plus its CEP criterion) with what came back; no agent names a path or writes here"],
   "capabilities/fileReplace.ts": [{ file: 6 }, "shared replacement; a session reaches it only through the file door"],
   "capabilities/fileMoves.ts": [{ file: 6 }, "shared moves; a session reaches them only through the file door"],
   "mcp/client.ts": [{ server: 2 }, "the server door; the other match is the method's own name"],
