@@ -55,7 +55,8 @@ test("J-CHANGES: an Expert's return proposes a duty; it grants nothing, an answe
     expect(await waiting(app)).toEqual([]);
 
     // The other answer. It is kept for 30 days, however it is worded, and then it may be asked again.
-    const cheap = (words: string) => newDuty(found, { reason: words }, { title: words, serves: { kind: "policy", name: "Keep it cheap" }, watches: on("price") });
+    const priced = await cases(app, id, [{ shelf: "P1", price: 90 }, { shelf: "P2", price: 95 }, { shelf: "P3", price: 99 }]);
+    const cheap = (words: string) => newDuty(priced, { reason: words, shows: "price > 50" }, { title: words, serves: { kind: "policy", name: "Keep it cheap" }, watches: on("price") });
     expect((await says(l, id, caseId, cheap("Watch the price"))).status).toBe("waiting");
     expect((await says(l, id, caseId, cheap("Look at prices"))).because).toContain("waits for an answer");
     const [no] = await waiting(app);
@@ -71,11 +72,15 @@ test("J-CHANGES: an Expert's return proposes a duty; it grants nothing, an answe
 test("J-CHANGES: too few cases, cases that are not there or do not show it, a silly kind and a duty somebody has are refused without a person", async () => {
   await withExpertApp(quiet, async (app) => {
     const id = await start(app, "Store", shop("store"), machineHeld), other = await start(app, "Yard", shop("yard"), machineHeld), l = loop(app), found = await cases(app, id, spots), clean = await cases(app, id, [{ shelf: "D", dirt: "no" }, { shelf: "E", dirt: "no" }]);
-    const no = async (raw: Any) => { const c = await says(l, id, found[0]!, raw); expect(c.status).toBe("refused"); expect(await waiting(app)).toEqual([]); return c.because as string; };
+    const no = async (raw: Any) => { const c = await says(l, id, found[0]!, raw); expect(c.status).toBe("refused"); expect(c.answers).not.toBeNull(); expect(await waiting(app)).toEqual([]); return c.because as string; };
     expect(await no(newDuty(found.slice(0, 2)))).toContain("It takes 3");
     expect(await no(newDuty([found[0]!, found[0]!, found[0]!]))).toContain("cites 1 case");
     expect(await no(newDuty([found[0]!, "case-made-up", "case-also"]))).toContain("cites 1 case");
     expect(await no(newDuty([found[0]!, ...clean]))).toContain("cites 1 case");
+    // MAND-7: mixed evidence with 3 qualifying cases PLUS a nonexistent or mismatched citation is still refused, and unrelated comparison is refused.
+    expect(await no(newDuty([...found, "case-not-real"]))).toContain("not on record");
+    expect(await no(newDuty([...found, clean[0]!]))).toContain("do not match");
+    expect(await no(newDuty(found, { shows: "shelf != Z" }))).toContain("does not support");
     expect(await no(newDuty(found, { shows: "" }))).toContain("one comparison");
     expect(await no(newDuty(found, { reason: "" }))).toContain("why");
     expect(await no({ ...newDuty(found), kind: "duty.everything" })).toContain("no change");
@@ -86,7 +91,8 @@ test("J-CHANGES: too few cases, cases that are not there or do not show it, a si
     const covered = await says(l, id, found[0]!, newDuty(found));
     expect([covered.status, covered.answers.coveredBy.value]).toEqual(["refused", "Yard"]);
     expect(covered.because).toContain("Yard already looks after this (Yard cleaning)");
-    expect((await go(app, "change.list", { status: "refused" })).changes.length).toBe(10);
+    expect((await go(app, "change.list", { status: "refused" })).changes.length).toBe(13);
+    expect((await go(app, "change.list", { status: "refused" })).changes.every((x: Any) => x.answers !== null)).toBe(true);
     expect((await go(app, "mandate.list", {})).mandates).toHaveLength(1);
   });
 }, T);
@@ -205,8 +211,17 @@ test("J-CHANGES: a team that was allowed to narrows and ends its own duty by its
     expect([m.terms.limits.perDay, m.terms.watches.length, m.terms.doneWhen.length, m.history.length]).toEqual([4, 1, 3, 1]);
     expect(m.history[0].why).toContain("Less is enough");
     expect((await says(l, id, mine, { ...base, kind: "duty.retire", target: other })).status).toBe("waiting");
-    expect((await says(l, id, mine, { ...base, kind: "duty.retire", target: duty })).status).toBe("applied");
+    const retired = await says(l, id, mine, { ...base, kind: "duty.retire", target: duty });
+    expect([retired.status, retired.decidedBy, retired.answers.needsAuthority.value]).toEqual(["applied", null, null]);
+    expect(retired.settled).toMatchObject({ note: "Allowed beforehand" });
     expect(await mandateOf(app, duty)).toBeUndefined(); // no longer among those at work
+    // MAND-9: read back persisted ended mandate status, reason, and change approval record.
+    const endedRecord = (await go(app, "mandate.list", { includeEnded: true })).mandates.find((x: Any) => x.mandateId === duty);
+    expect(endedRecord).toMatchObject({ status: "ended", over: expect.stringContaining("Less is enough") });
+    const persistedRetire = (await go(app, "change.list", {})).changes.find((x: Any) => x.id === retired.id);
+    expect(persistedRetire).toMatchObject({ status: "applied", decidedBy: null, settled: expect.objectContaining({ note: "Allowed beforehand" }) });
+    // Wider change on `other` remains unapplied pending a person's answer.
+    expect((await mandateOf(app, other)).status).toBe("active");
     // Its permission ended with it.
     expect((await says(l, id, mine, { ...base, kind: "duty.revise", target: other, terms: { priority: 1, direction: "x" } })).status).toBe("waiting");
   });
@@ -385,8 +400,12 @@ test("J-CHANGES: a case that a permission allowed is opened under that duty or n
     const mine = (await read(app, id)).cases.find((c: Any) => c.origin?.id === duty).caseId, standing = l.institutions.standing as Any;
     expect((await says(l, id, mine, newDuty(same, {}, { doneWhen: [] }))).status).toBe("refused");
     const before = (await read(app, id)).cases.length;
+    // MAND-8: delegated temporary case.open sets answers.needsAuthority.value === null agreeing with approved/decidedBy=null.
     standing.openUnder = async () => { throw new Error("stopped"); };
     await expect(says(l, id, mine, newDuty(same))).rejects.toThrow("stopped");
+    const savedDelegated = (await go(app, "change.list", {})).changes.find((x: Any) => x.outcome === "case-here");
+    expect(savedDelegated.answers.needsAuthority.value).toBeNull();
+    expect(savedDelegated.decidedBy).toBeNull();
     await go(app, "mandate.manage", { mandateId: duty, action: "end" });
     l.again(); await l.turn(); await l.turn();
     const all = (await read(app, id)).cases, opened = all.at(-1);

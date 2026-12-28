@@ -29,7 +29,13 @@ export async function start(app: ExpertTestApp, title: string, m: Manifest, bind
 }
 export const terms = (app: ExpertTestApp, more: Any = {}): Any => ({
   title: "Shelves", direction: "Keep the shelves full", serves: { kind: "policy", name: "Keep the shelves full" }, owner: "Manager", watches: [{ kind: "event", source: "shop", type: "shelf.empty" }],
-  doneWhen: ["The shelf was looked at"], facts: { stock: 1 }, workspaceId: app.workspaceId, limits: { open: 1, perDay: 5, tokens: 100_000 }, expiresAt: new Date(Date.now() + 30 * DAY).toISOString(), ...more,
+  doneWhen: ["The shelf was looked at"], facts: { stock: 1 }, workspaceId: app.workspaceId,
+  intervene: "risk = high", endWhen: "settled >= 1000", evidence: "evidence_recorded = true",
+  expiresAt: new Date(Date.now() + 30 * DAY).toISOString(),
+  ...more,
+  limits: more.limits && typeof more.limits === "object" && !Array.isArray(more.limits)
+    ? { open: 1, perDay: 5, tokens: 100_000, payment: 0, ...more.limits }
+    : more.limits ?? { open: 1, perDay: 5, tokens: 100_000, payment: 0 },
 });
 export async function give(app: ExpertTestApp, institutionId: string, more: Any = {}, alongside = false): Promise<string> {
   const p = await go(app, "mandate.propose", { institutionId, ...terms(app, more) });

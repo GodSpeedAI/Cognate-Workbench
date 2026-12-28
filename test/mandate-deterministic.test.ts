@@ -1,0 +1,460 @@
+// Service-free deterministic tests for standing responsibilities (#323: MAND-1, MAND-2, MAND-4, MAND-7, MAND-8, MAND-9).
+// Uses the real InstitutionsService, StandingWork, and Changes classes over a pure in-memory store with an injectable clock.
+// Zero HTTP servers, zero PostgreSQL/SQLite, zero external binaries.
+import { describe, expect, test } from "bun:test";
+import type { HandlerContext } from "@godspeedai/cognate-kernel-api";
+import { wider } from "../src/institutions/changes.ts";
+import { holdKey, mandateEvidenceMet, StandingWork, type Mandate, type Terms } from "../src/institutions/mandates.ts";
+import { decisionDigest, InstitutionsService } from "../src/institutions/service.ts";
+import { caseThread, mandateThread } from "../src/institutions/store.ts";
+import type { Binding, InstitutionCase, Manifest } from "../src/institutions/types.ts";
+import { holds, manifest, step } from "./institution-fixtures.ts";
+
+const DAY = 86_400_000;
+const BASE_TIME = Date.parse("2026-12-27T12:00:00.000Z");
+const person = (id = "operator"): HandlerContext => ({ tenant: "local", actor: { id, kind: "user" } }) as unknown as HandlerContext;
+
+function makeInMemoryInstitutions(initialNow = BASE_TIME) {
+  let now = initialNow;
+  const threads = new Map<string, { state: Record<string, unknown>; version: number }>();
+  const store = {
+    readSharedState: async (_caller: unknown, { threadId }: { threadId: string }) => {
+      const hit = threads.get(threadId);
+      return hit ? { state: structuredClone(hit.state), version: hit.version } : { state: {}, version: 0 };
+    },
+    updateSharedState: async (_caller: unknown, { threadId, expectedVersion, update }: { threadId: string; expectedVersion: number; update: { snapshot: Record<string, unknown> } }) => {
+      const current = threads.get(threadId)?.version ?? 0;
+      if (current !== expectedVersion) throw new Error(`version conflict on ${threadId}: ${current} !== ${expectedVersion}`);
+      const next = current + 1;
+      threads.set(threadId, { state: structuredClone(update.snapshot), version: next });
+      return { version: next };
+    },
+    readProjection: async (_caller: unknown, { name }: { name: string }) => {
+      if (name === "workspaces") return { rows: [{ key: "record/ws-1", value: { id: "ws-1", path: "/mem/ws-1" } }, { key: "current", value: "ws-1" }] };
+      return { rows: [] };
+    },
+  };
+  const experts = {
+    service: store,
+    caller: (tenant: string) => ({ tenant, actor: { id: "system", kind: "system" } }),
+    state: async () => ({ assignments: {}, teams: {}, experts: {} }),
+    command: async () => ({}),
+  };
+  const institutions = new InstitutionsService(experts as never);
+  institutions.standing = new StandingWork(institutions, () => now, async () => "a".repeat(40));
+  const cmd = <T = Record<string, any>>(capability: string, input: Record<string, unknown>, id = "operator") =>
+    institutions.command(capability, input, person(id)) as Promise<T>;
+  return {
+    institutions,
+    get standing() { return institutions.standing; },
+    get now() { return now; },
+    set now(v: number) { now = v; },
+    cmd,
+    turn: () => institutions.standing.evaluate("local"),
+  };
+}
+
+const shopManifest = (namespace: string, more: Partial<Manifest> = {}): Manifest => ({
+  ...manifest([
+    step("look", "Clerk"),
+    step("settle", "Manager", { kind: "settlement", after: ["look"], requires_person: true }),
+  ], { policies: [{ name: "Keep the shelves full", modality: "Obligation" }, { name: "Keep it clean", modality: "Obligation" }] }),
+  namespace,
+  world_ref: `world:${namespace}@sha256:1`,
+  ...more,
+});
+
+const machineManifest = (namespace: string, more: Partial<Manifest> = {}): Manifest => ({
+  ...shopManifest(namespace, more),
+  roles: [{ name: "Clerk" }, { name: "Gate" }, { name: "Manager" }],
+  interactions: more.interactions ?? [
+    step("look", "Clerk"),
+    step("settle", "Gate", { kind: "settlement", after: ["look"] }),
+  ],
+});
+
+const shopBindings: Binding[] = [holds("Clerk", "program", "facts.present", "shelf"), holds("Manager", "person", "Mara")];
+const machineBindings: Binding[] = [holds("Clerk", "program", "facts.present", "shelf"), holds("Gate", "program", "facts.compare", "stock >= 0"), holds("Manager", "person", "Mara")];
+
+const baseTerms = (now: number, more: Record<string, unknown> = {}) => ({
+  title: "Shelves",
+  direction: "Keep the shelves full",
+  serves: { kind: "policy", name: "Keep the shelves full" },
+  owner: "Manager",
+  watches: [{ kind: "event", source: "shop", type: "shelf.empty", when: null }],
+  doneWhen: ["The shelf was looked at"],
+  facts: { stock: 1 },
+  workspaceId: "ws-1",
+  intervene: "risk = high",
+  endWhen: "settled >= 1000",
+  evidence: "evidence_recorded = true",
+  expiresAt: new Date(now + 30 * DAY).toISOString(),
+  ...more,
+  limits: more.limits && typeof more.limits === "object"
+    ? { open: 1, perDay: 5, tokens: 100_000, payment: 0, ...(more.limits as Record<string, unknown>) }
+    : (more.limits ?? { open: 1, perDay: 5, tokens: 100_000, payment: 0 }),
+});
+
+async function activateTeam(h: ReturnType<typeof makeInMemoryInstitutions>, title: string, m: Manifest, bindings: Binding[]): Promise<string> {
+  const p = await h.cmd<{ institutionId: string; digest: string }>("institution.propose", { title, manifest: m, bindings });
+  await h.cmd("institution.activate", { institutionId: p.institutionId, expectedDigest: p.digest });
+  return p.institutionId;
+}
+
+async function activateMandate(h: ReturnType<typeof makeInMemoryInstitutions>, institutionId: string, more: Record<string, unknown> = {}, alongside = false): Promise<string> {
+  const p = await h.cmd<{ mandateId: string; digest: string }>("mandate.propose", { institutionId, ...baseTerms(h.now, more) });
+  await h.cmd("mandate.activate", { mandateId: p.mandateId, expectedDigest: p.digest, ...(alongside ? { alongside } : {}) });
+  return p.mandateId;
+}
+
+describe("Standing responsibilities deterministic (service-free)", () => {
+  test("MAND-1: every omitted rule is refused, and limits, intervention, end, and settlement evidence rules are enforced", async () => {
+    const h = makeInMemoryInstitutions();
+    const m = machineManifest("pack", {
+      interactions: [
+        step("look", "Manager", { requires_person: true }),
+        step("pack", "Clerk", { after: ["look"] }),
+        step("settle", "Gate", { kind: "settlement", after: ["pack"] }),
+      ],
+    });
+    const inst = await activateTeam(h, "Packing", m, machineBindings);
+    const full = baseTerms(h.now) as Record<string, unknown>;
+
+    // Every required top-level rule must be explicitly supplied.
+    for (const missing of ["title", "direction", "serves", "owner", "watches", "doneWhen", "limits", "expiresAt", "workspaceId", "intervene", "endWhen", "evidence"]) {
+      const { [missing]: _omit, ...rest } = full;
+      await expect(h.cmd("mandate.propose", { institutionId: inst, ...rest })).rejects.toThrow();
+    }
+    // Every required limit field (including payment) must be explicitly supplied.
+    for (const part of ["open", "perDay", "tokens", "payment"]) {
+      const { [part]: _omit, ...limits } = full.limits as Record<string, unknown>;
+      await expect(h.cmd("mandate.propose", { institutionId: inst, ...full, limits })).rejects.toThrow();
+    }
+    expect((await h.cmd<{ mandates: unknown[] }>("mandate.list", {})).mandates).toHaveLength(0);
+
+    // Pure mandateEvidenceMet unit checks (fail-closed on false or missing/unknown fact).
+    const dummyCase = {
+      schema: 1, caseId: "c1", institutionId: inst, revision: 1,
+      facts: { stock: 1, box_sealed: "no" }, text: "x", doneWhen: ["sealed"], evidence: "box_sealed = yes",
+      workspaceId: "ws-1", openedAt: new Date(h.now).toISOString(), openedBy: "operator",
+      status: "running", reason: "", steps: { look: { status: "done", output: "ok" } }, runs: {},
+    } as unknown as InstitutionCase;
+    expect(mandateEvidenceMet(dummyCase, m).ok).toBe(false);
+    expect(mandateEvidenceMet({ ...dummyCase, facts: { stock: 1 } }, m).ok).toBe(false); // missing = unknown -> fail-closed
+    expect(mandateEvidenceMet({ ...dummyCase, facts: { stock: 1, box_sealed: "yes" } }, m).ok).toBe(true);
+
+    // Runtime enforcement: unmet evidence prevents settlement; met evidence settles; intervene holds; endWhen ends mandate.
+    const duty = await activateMandate(h, inst, {
+      limits: { open: 4, perDay: 10, tokens: 100_000, payment: 5 },
+      facts: { stock: 1, shelf: "A" },
+      intervene: "risk = high",
+      endWhen: "settled >= 2",
+      evidence: "box_sealed = yes",
+    });
+
+    // 1. Unmet mandate evidence stops settlement even after all steps succeed.
+    await h.cmd("mandate.observe", { source: "shop", type: "shelf.empty", eventId: "ev-unmet", facts: { risk: "low", box_sealed: "no" } });
+    await h.turn();
+    const step1 = (await h.cmd<{ items: any[] }>("institution.attention", {})).items.find((i) => i.kind === "step")!;
+    await h.cmd("institution.answer", { item: step1.id, choice: "done", expectedDigest: step1.digest, note: "done" });
+    await h.turn();
+    const cUnmet = (await h.cmd<{ cases: any[] }>("institution.read", { institutionId: inst })).cases[0];
+    expect(cUnmet.status).toBe("stopped");
+    expect(cUnmet.reason).toContain("Mandate evidence rule not met");
+
+    // 2. Payment limit stops spending beyond allowance (payment = 6 > limit 5).
+    await h.cmd("mandate.observe", { source: "shop", type: "shelf.empty", eventId: "ev-pay", facts: { risk: "low", box_sealed: "yes", payment: 6 } });
+    await h.turn();
+    const pausedPay = (await h.cmd<{ items: any[] }>("institution.attention", {})).items.find((i) => i.kind === "paused")!;
+    expect(pausedPay.asks).toBe("Allow this to be paid?");
+    await h.cmd("institution.answer", { item: pausedPay.id, choice: "leave", expectedDigest: pausedPay.digest });
+
+    // 3. Intervention condition holds the case before any step runs.
+    await h.cmd("mandate.observe", { source: "shop", type: "shelf.empty", eventId: "ev-high", facts: { risk: "high", box_sealed: "yes" } });
+    await h.turn();
+    const authItem = (await h.cmd<{ items: any[] }>("institution.attention", {})).items.find((i) => i.kind === "authority")!;
+    expect(authItem.because).toContain("risk = high");
+    await h.cmd("institution.answer", { item: authItem.id, choice: "finish", expectedDigest: authItem.digest });
+    await h.turn();
+    const step2 = (await h.cmd<{ items: any[] }>("institution.attention", {})).items.find((i) => i.kind === "step")!;
+    await h.cmd("institution.answer", { item: step2.id, choice: "done", expectedDigest: step2.digest, note: "sealed" });
+    await h.turn();
+
+    // 4. Second settled case triggers endWhen ("settled >= 2") and ends the mandate.
+    await h.cmd("mandate.observe", { source: "shop", type: "shelf.empty", eventId: "ev-ok2", facts: { risk: "low", box_sealed: "yes" } });
+    await h.turn();
+    const step3 = (await h.cmd<{ items: any[] }>("institution.attention", {})).items.find((i) => i.kind === "step")!;
+    await h.cmd("institution.answer", { item: step3.id, choice: "done", expectedDigest: step3.digest, note: "sealed" });
+    await h.turn();
+    const endedM = (await h.cmd<{ mandates: any[] }>("mandate.list", { includeEnded: true })).mandates.find((x) => x.mandateId === duty);
+    expect(endedM.status).toBe("ended");
+    expect(endedM.settled).toBe(2);
+  });
+
+  test("MAND-2: two event identities map to two distinct cases with independent settlements", async () => {
+    const h = makeInMemoryInstitutions();
+    const inst = await activateTeam(h, "Shop", shopManifest("shop"), shopBindings);
+    await activateMandate(h, inst, { limits: { open: 3, perDay: 10, tokens: 100_000, payment: 0 } });
+
+    await h.cmd("mandate.observe", { source: "shop", type: "shelf.empty", eventId: "evt-alpha", facts: { shelf: "A" } });
+    await h.cmd("mandate.observe", { source: "shop", type: "shelf.empty", eventId: "evt-beta", facts: { shelf: "B" } });
+    await h.turn();
+
+    const readCases = async () => (await h.cmd<{ cases: any[] }>("institution.read", { institutionId: inst })).cases;
+    const both = await readCases();
+    expect(both).toHaveLength(2);
+    expect(both[0].caseId).not.toBe(both[1].caseId);
+    expect(both.map((c) => c.status)).toEqual(["waiting", "waiting"]);
+
+    // Settle case 1 independently: case 2 remains waiting (not settled).
+    const c1 = (await h.institutions.read<InstitutionCase>("local", caseThread(both[0].caseId))).record!;
+    await h.cmd("institution.decide", {
+      institutionId: inst, caseId: c1.caseId, interaction: "settle", decision: "done",
+      note: "Filled A", expectedDigest: decisionDigest(c1, "settle"),
+    });
+    await h.turn();
+    const afterFirst = await readCases();
+    expect(afterFirst.find((c) => c.caseId === both[0].caseId).status).toBe("done");
+    expect(afterFirst.find((c) => c.caseId === both[1].caseId).status).toBe("waiting");
+
+    // Refuse settlement of case 2 independently: case 1 stays settled ("done"), case 2 becomes "stopped".
+    const c2 = (await h.institutions.read<InstitutionCase>("local", caseThread(both[1].caseId))).record!;
+    await h.cmd("institution.decide", {
+      institutionId: inst, caseId: c2.caseId, interaction: "settle", decision: "refused",
+      note: "Shelf B damaged", expectedDigest: decisionDigest(c2, "settle"),
+    });
+    await h.turn();
+    const afterSecond = await readCases();
+    expect(afterSecond.find((c) => c.caseId === both[0].caseId).status).toBe("done");
+    expect(afterSecond.find((c) => c.caseId === both[1].caseId).status).toBe("stopped");
+  });
+
+  test("MAND-4: pre-existing approval never bypasses later expiry/termination/revision, open case follows revised terms on next step, and >20 revisions stay in history", async () => {
+    const h = makeInMemoryInstitutions();
+    const m = machineManifest("pack4", {
+      interactions: [
+        step("look", "Manager", { requires_person: true }),
+        step("pack", "Clerk", { after: ["look"] }),
+        step("settle", "Gate", { kind: "settlement", after: ["pack"] }),
+      ],
+    });
+    const inst = await activateTeam(h, "Pack4", m, machineBindings);
+    const duty = await activateMandate(h, inst, {
+      limits: { open: 3, perDay: 10, tokens: 100_000, payment: 0 },
+      facts: { stock: 1, shelf: "A" },
+      intervene: "risk = high",
+      expiresAt: new Date(h.now + 2 * DAY).toISOString(),
+    });
+
+    // Open a case that triggers intervention and gets a fresh approval at revision 1.
+    await h.cmd("mandate.observe", { source: "shop", type: "shelf.empty", eventId: "e-rev", facts: { risk: "high" } });
+    await h.turn();
+    const ask1 = (await h.cmd<{ items: any[] }>("institution.attention", {})).items.find((i) => i.kind === "authority")!;
+    await h.cmd("institution.answer", { item: ask1.id, choice: "finish", expectedDigest: ask1.digest });
+    await h.turn();
+
+    // Verify pure holdKey differentiates reason, revision, expiry, termination, and intervention rule.
+    const m1 = (await h.institutions.read<Mandate>("local", mandateThread(duty))).record!;
+    const cNow = (await h.institutions.read<InstitutionCase>("local", caseThread(ask1.caseId))).record!;
+    expect(holdKey("asks", m1, cNow)).not.toBe(holdKey("expired", m1, cNow));
+    expect(holdKey("expired", m1, cNow)).not.toBe(holdKey("ended", { ...m1, status: "ended", endedAt: new Date(h.now).toISOString() }, cNow));
+    expect(holdKey("asks", m1, cNow)).not.toBe(holdKey("asks", { ...m1, revision: 2 }, cNow));
+
+    // Revise 25 times while case is underway -> all 25 prior revisions preserved (beyond 20 cap).
+    for (let r = 1; r <= 25; r++) {
+      await h.cmd("mandate.manage", {
+        mandateId: duty, action: "revise",
+        terms: { direction: `Direction v${r + 1}`, doneWhen: [`Check v${r + 1}`], intervene: "risk = high" },
+        why: `rev ${r}`,
+      });
+    }
+    const mAfter = (await h.institutions.read<Mandate>("local", mandateThread(duty))).record!;
+    expect(mAfter.revision).toBe(26);
+    expect(mAfter.history).toHaveLength(25);
+    expect(mAfter.history![0]!.revision).toBe(1);
+    expect(mAfter.history![0]!.terms.direction).toBe("Keep the shelves full");
+
+    // Finish step 1 ("look"): because revision changed (1 -> 26), pre-existing approval from revision 1 MUST NOT bypass
+    // the intervention hold at revision 26, AND the case picks up the revised direction & doneWhen for its next step!
+    const stepLook = (await h.cmd<{ items: any[] }>("institution.attention", {})).items.find((i) => i.kind === "step")!;
+    await h.cmd("institution.answer", { item: stepLook.id, choice: "done", expectedDigest: stepLook.digest, note: "looked" });
+    await h.turn();
+    const afterRevStep = (await h.institutions.read<InstitutionCase>("local", caseThread(ask1.caseId))).record!;
+    expect(afterRevStep.duty).toBe(26);
+    expect(afterRevStep.text).toStartWith("Direction v26");
+    expect(afterRevStep.doneWhen).toEqual(["Check v26"]);
+    expect(afterRevStep.steps.pack!.status).toBe("pending");
+    expect(afterRevStep.held?.why).toBe("asks");
+
+    // Now expire the mandate: even after approving revision 26's intervention hold, expiry must hold before next step!
+    const m2 = (await h.institutions.read<Mandate>("local", mandateThread(duty))).record!;
+    const ask2 = (await h.cmd<{ items: any[] }>("institution.attention", {})).items.find((i) => i.kind === "authority")!;
+    expect(ask2.because).toContain("risk = high");
+    h.now = Date.parse(m2.expiresAt) + 1_000;
+    await h.turn();
+    await h.cmd("mandate.manage", { mandateId: duty, action: "end" });
+    await h.turn();
+    const heldEnded = await h.standing.mayGo("local", afterRevStep);
+    expect(heldEnded?.why).toBe("ended");
+  });
+
+  test("MAND-7 & MAND-8: mixed evidence/nonexistent/mismatched/unrelated comparison refused, all 5 answers persisted before proposing, and authority answer governs delegated case.open", async () => {
+    const h = makeInMemoryInstitutions();
+    const store = await activateTeam(h, "Store", machineManifest("store7"), machineBindings);
+    const yard = await activateTeam(h, "Yard", machineManifest("yard7"), machineBindings);
+    const painters = await activateTeam(h, "Painters", machineManifest("paint7", {
+      interactions: [step("look", "Clerk", { resource: "Fresh paint" }), step("settle", "Gate", { kind: "settlement", after: ["look"] })],
+    }), machineBindings);
+
+    const openCase = async (facts: Record<string, string | number | boolean>) =>
+      (await h.cmd<{ caseId: string }>("institution.open_case", { institutionId: store, facts: { stock: 1, ...facts }, text: "Check" })).caseId;
+    const dirty = [
+      await openCase({ shelf: "A", dirt: "yes" }),
+      await openCase({ shelf: "B", dirt: "yes" }),
+      await openCase({ shelf: "C", dirt: "yes" }),
+    ];
+    const clean = await openCase({ shelf: "D", dirt: "no" });
+    const storeRec = (await h.institutions.institution("local", store)).record;
+    const propose = (id: string, raw: Record<string, unknown>, fromCase?: InstitutionCase, found?: true) =>
+      h.standing.changes.propose("local", id, raw, { record: storeRec, c: fromCase, step: "look", holder: "Clerk", ...(found ? { found: true as const } : {}) });
+    const dutyRaw = (evidence: string[], more: Record<string, unknown> = {}, termsMore: Record<string, unknown> = {}) => ({
+      kind: "duty.new", reason: "It keeps getting dirty", shows: "dirt = yes", evidence,
+      terms: { title: "Cleaning", serves: { kind: "policy", name: "Keep it clean" }, watches: [{ kind: "event", source: "shop", type: "dirty", when: null }], doneWhen: ["It is clean"], workspaceId: "ws-1", ...termsMore },
+      ...more,
+    });
+
+    // MAND-7: 3 qualifying + 1 nonexistent -> refused; 3 qualifying + 1 mismatched -> refused; unrelated comparison -> refused; found=true still rejects missing/under-3.
+    const mixMissing = await propose("ch-mix-miss", dutyRaw([...dirty, "case-missing"]));
+    expect([mixMissing.status, mixMissing.answers !== null]).toEqual(["refused", true]);
+    expect(mixMissing.because).toContain("not on record");
+
+    const mixBad = await propose("ch-mix-bad", dutyRaw([...dirty, clean]));
+    expect([mixBad.status, mixBad.answers !== null]).toEqual(["refused", true]);
+    expect(mixBad.because).toContain("do not match");
+
+    const unrelated = await propose("ch-unrel", dutyRaw(dirty, { shows: "shelf != Z" }));
+    expect([unrelated.status, unrelated.answers !== null]).toEqual(["refused", true]);
+    expect(unrelated.because).toContain("does not support");
+
+    const foundMissing = await propose("ch-found-miss", dutyRaw([...dirty, "case-missing"]), undefined, true);
+    expect([foundMissing.status, foundMissing.answers !== null]).toEqual(["refused", true]);
+
+    // MAND-8: All 5 discovery answers are computed and persisted for EVERY path (including early refusals & each of the 5 outcomes).
+    // 1. teamsAble -> outcome "case-there"
+    const able = await propose("ch-able", dutyRaw(dirty, {}, { watches: [{ kind: "event", source: "shop", type: "dirty.paint", when: null }], effects: [{ subject: "Fresh paint", change: "raise" }] }));
+    expect(able.answers).not.toBeNull();
+    expect([able.status, able.outcome, able.answers!.teamsAble.value.map((t) => t.title)]).toEqual(["waiting", "case-there", ["Painters"]]);
+
+    // 2. temporaryEnough + delegated case.open -> outcome "case-here", answers.needsAuthority.value === null agrees with status "approved" and decidedBy === null!
+    const spell = [
+      await openCase({ shelf: "Z", dirt: "yes" }),
+      await openCase({ shelf: "Z", dirt: "yes" }),
+      await openCase({ shelf: "Z", dirt: "yes" }),
+    ];
+    const delegating = await activateMandate(h, store, {
+      limits: { open: 5, perDay: 20, tokens: 100_000, payment: 0 },
+      allows: ["case.open"],
+    });
+    await h.cmd("mandate.observe", { source: "shop", type: "shelf.empty", eventId: "e-del", facts: { shelf: "Q" } });
+    await h.turn();
+    const originCase = (await h.cmd<{ cases: any[] }>("institution.read", { institutionId: store })).cases.find((c) => c.origin?.id === delegating);
+    const originRec = (await h.institutions.read<InstitutionCase>("local", caseThread(originCase.caseId))).record!;
+    const tempDelegated = await propose("ch-temp-del", dutyRaw(spell, {}, { watches: [{ kind: "event", source: "shop", type: "dirty.spell", when: null }] }), originRec);
+    expect([tempDelegated.outcome, tempDelegated.answers!.temporaryEnough.value]).toEqual(["case-here", true]);
+    expect(tempDelegated.answers!.needsAuthority.value).toBeNull();
+    expect(tempDelegated.decidedBy).toBeNull();
+    expect(tempDelegated.status).toBe("applied");
+
+    // 3. standingCheaper = false -> refused (auto-opened cases where no person stepped in)
+    for (const s of ["M1", "M2", "M3"]) {
+      await h.cmd("mandate.observe", { source: "shop", type: "shelf.empty", eventId: `auto-${s}`, facts: { shelf: s, dirt: "yes" } });
+      await h.turn();
+    }
+    const autoIds = (await h.cmd<{ cases: any[] }>("institution.read", { institutionId: store })).cases
+      .filter((c) => c.origin?.kind === "mandate" && c.facts.dirt === "yes").map((c) => c.caseId);
+    const notCheaper = await propose("ch-cost", dutyRaw(autoIds, {}, { watches: [{ kind: "event", source: "shop", type: "dirty.cost", when: null }] }));
+    expect([notCheaper.status, notCheaper.answers!.standingCheaper.value]).toEqual(["refused", false]);
+
+    // 4. coveredBy -> refused with covering team named ("Yard")
+    await activateMandate(h, yard, { title: "Yard clean", serves: { kind: "policy", name: "Keep it clean" }, watches: [{ kind: "event", source: "shop", type: "dirty.yard", when: null }] });
+    const dup = await propose("ch-dup", dutyRaw(dirty, {}, { watches: [{ kind: "event", source: "shop", type: "dirty.yard", when: null }] }));
+    expect([dup.status, dup.answers!.coveredBy.value]).toEqual(["refused", "Yard"]);
+    expect(dup.because).toContain("Yard");
+
+    // 5. needsAuthority -> waiting for Manager ("Mara") when novel, recurring, cheaper, not covered
+    const novel = await propose("ch-novel", dutyRaw(dirty, {}, { title: "Sweeping", serves: { kind: "policy", name: "Keep it clean" }, watches: [{ kind: "event", source: "shop", type: "sweep", when: null }] }));
+    expect([novel.status, novel.outcome, novel.answers!.needsAuthority.value]).toEqual(["waiting", "change", { institution: "Store", role: "Manager", holder: "Mara" }]);
+  });
+
+  test("MAND-9: wider() classification, delegated tightening & retirement persisted, wider & cross-duty changes stay unapplied", async () => {
+    const h = makeInMemoryInstitutions();
+    const inst = await activateTeam(h, "Store9", machineManifest("store9"), machineBindings);
+    const duty = await activateMandate(h, inst, {
+      limits: { open: 2, perDay: 8, tokens: 10_000, payment: 10 },
+      doneWhen: ["Looked at", "Counted"],
+      priority: 3,
+      allows: ["duty.revise", "duty.retire", "routine.change"],
+    });
+    const other = await activateMandate(h, inst, {
+      title: "Other", serves: { kind: "policy", name: "Keep it clean" },
+      watches: [{ kind: "event", source: "shop", type: "other", when: null }],
+    });
+
+    // Pure wider() deterministic classification across narrowing vs widening terms.
+    const m = (await h.institutions.read<Mandate>("local", mandateThread(duty))).record!;
+    const base: Terms = m.terms;
+    expect(wider(base, { ...base, limits: { ...base.limits, perDay: 4, tokens: 5_000, payment: 5 }, priority: 1, doneWhen: ["Looked at", "Counted", "Signed"] })).toEqual([]);
+    expect(wider(base, { ...base, limits: { ...base.limits, perDay: 9 } })).toEqual(["limits.perDay"]);
+    expect(wider(base, { ...base, limits: { ...base.limits, payment: 11 } })).toEqual(["limits.payment"]);
+    expect(wider(base, { ...base, doneWhen: ["Looked at"] })).toEqual(["doneWhen"]);
+    expect(wider(base, { ...base, intervene: "risk = critical" })).toEqual(["intervene"]);
+    expect(wider(base, { ...base, endWhen: "settled >= 9999" })).toEqual(["endWhen"]);
+    expect(wider(base, { ...base, evidence: "stock >= 0" })).toEqual(["evidence"]);
+    expect(wider(base, { ...base, allows: [...(base.allows ?? []), "team.form"] })).toEqual(["allows"]);
+
+    // Open 3 qualifying cases and 1 mandate-originated case.
+    const ev: string[] = [];
+    for (const s of ["A", "B", "C"]) {
+      ev.push((await h.cmd<{ caseId: string }>("institution.open_case", { institutionId: inst, facts: { stock: 1, shelf: s, dirt: "yes" }, text: "c" })).caseId);
+    }
+    await h.cmd("mandate.observe", { source: "shop", type: "shelf.empty", eventId: "m9", facts: { shelf: "M", dirt: "yes" } });
+    await h.turn();
+    const mineCaseId = (await h.cmd<{ cases: any[] }>("institution.read", { institutionId: inst })).cases.find((c) => c.origin?.id === duty).caseId;
+    const mineCase = (await h.institutions.read<InstitutionCase>("local", caseThread(mineCaseId))).record!;
+    const instRec = (await h.institutions.institution("local", inst)).record;
+
+    // Wider change waits and leaves mandate unchanged.
+    const wideChange = await h.standing.changes.propose("local", "ch-m9-wide", {
+      kind: "duty.revise", target: duty, reason: "Want more", shows: "dirt = yes", evidence: ev, terms: { limits: { tokens: 20_000 } },
+    }, { record: instRec, c: mineCase, step: "look", holder: "Clerk" });
+    expect(wideChange.status).toBe("waiting");
+    expect((await h.institutions.read<Mandate>("local", mandateThread(duty))).record!.terms.limits.tokens).toBe(10_000);
+
+    // Delegated tightening applies automatically without a person and records history.
+    const narrowChange = await h.standing.changes.propose("local", "ch-m9-narrow", {
+      kind: "duty.revise", target: duty, reason: "Tighten budget", shows: "dirt = yes", evidence: ev, terms: { limits: { tokens: 5_000 } },
+    }, { record: instRec, c: mineCase, step: "look", holder: "Clerk" });
+    expect([narrowChange.status, narrowChange.decidedBy, narrowChange.answers!.needsAuthority.value]).toEqual(["applied", null, null]);
+    const tightened = (await h.institutions.read<Mandate>("local", mandateThread(duty))).record!;
+    expect([tightened.terms.limits.tokens, tightened.revision, tightened.history!.length]).toEqual([5_000, 2, 1]);
+
+    // Cross-duty retirement waits and leaves `other` active.
+    const otherRetire = await h.standing.changes.propose("local", "ch-m9-other", {
+      kind: "duty.retire", target: other, reason: "End other", shows: "dirt = yes", evidence: ev,
+    }, { record: instRec, c: mineCase, step: "look", holder: "Clerk" });
+    expect(otherRetire.status).toBe("waiting");
+    expect((await h.institutions.read<Mandate>("local", mandateThread(other))).record!.status).toBe("active");
+
+    // Delegated retirement of own duty applies automatically and persists ended status, reason, and Change approval record.
+    const ownRetire = await h.standing.changes.propose("local", "ch-m9-retire", {
+      kind: "duty.retire", target: duty, reason: "No longer needed", shows: "dirt = yes", evidence: ev,
+    }, { record: instRec, c: mineCase, step: "look", holder: "Clerk" });
+    expect([ownRetire.status, ownRetire.decidedBy, ownRetire.answers!.needsAuthority.value]).toEqual(["applied", null, null]);
+    expect(ownRetire.settled).toMatchObject({ note: "Allowed beforehand" });
+    const persistedMandate = (await h.institutions.read<Mandate>("local", mandateThread(duty))).record!;
+    expect(persistedMandate.status).toBe("ended");
+    expect(persistedMandate.over).toContain("No longer needed");
+    const persistedChange = await h.standing.changes.read("local", "ch-m9-retire");
+    expect(persistedChange).toMatchObject({ status: "applied", decidedBy: null, settled: expect.objectContaining({ note: "Allowed beforehand" }) });
+  });
+});

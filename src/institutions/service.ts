@@ -19,7 +19,7 @@ import { program } from "./programs.ts";
 import type { Slot } from "./authority.ts";
 import { ANY as ANY_CELL, cellOf, sendKey, sentUnder, type Cells } from "./cells.ts";
 import { bindingsOf } from "./conflicts.ts";
-import type { StandingWork } from "./mandates.ts";
+import { mandateEvidenceMet, type StandingWork } from "./mandates.ts";
 import { overview } from "./overview.ts";
 import { caseThread, institutionThread, readRecord, registryThread, writeRecord } from "./store.ts";
 import type { Binding, CaseStep, Institution, Facts, InstitutionCase, Interaction, Manifest, Origin, PlanItem, Revision } from "./types.ts";
@@ -421,13 +421,13 @@ export class InstitutionsService {
   }
 
   /** Opens a case, or finds the one already opened under this name, so asking twice opens one. */
-  async open(record: Institution, version: number, ask: { readonly facts: Facts; readonly text: string; readonly doneWhen: readonly string[]; readonly workspaceId: string; readonly caseId?: string; readonly origin?: Origin; readonly duty?: number } & Pick<InstitutionCase, "request" | "permits" | "claims">, ctx: HandlerContext): Promise<InstitutionCase> {
+  async open(record: Institution, version: number, ask: { readonly facts: Facts; readonly text: string; readonly doneWhen: readonly string[]; readonly evidence?: string; readonly workspaceId: string; readonly caseId?: string; readonly origin?: Origin; readonly duty?: number } & Pick<InstitutionCase, "request" | "permits" | "claims">, ctx: HandlerContext): Promise<InstitutionCase> {
     const caseId = ask.caseId ?? `case-${randomUUID()}`;
     const there = ask.caseId ? await this.read<InstitutionCase>(ctx.tenant, caseThread(caseId)) : undefined;
     if (there?.record && record.caseIds.includes(caseId)) return there.record;
     if (!there?.record && record.status !== "active") throw new Error(`${record.title} is not at work`);
     const c: InstitutionCase = there?.record ?? {
-      schema: 1, caseId, institutionId: record.institutionId, revision: record.revision, facts: ask.facts, text: ask.text, doneWhen: [...ask.doneWhen], workspaceId: ask.workspaceId,
+      schema: 1, caseId, institutionId: record.institutionId, revision: record.revision, facts: ask.facts, text: ask.text, doneWhen: [...ask.doneWhen], ...(ask.evidence ? { evidence: ask.evidence } : {}), workspaceId: ask.workspaceId,
       openedAt: this.now(), openedBy: ctx.actor.id, status: "running", reason: "", ...(ask.origin ? { origin: ask.origin } : {}), ...(ask.request ? { request: ask.request } : {}), ...(ask.permits ? { permits: ask.permits } : {}), ...(ask.claims ? { claims: ask.claims } : {}), ...(ask.duty ? { duty: ask.duty } : {}),
       steps: Object.fromEntries(record.manifest.interactions.map((i) => [i.id, { status: "pending" } as CaseStep])), runs: {},
     };
@@ -640,7 +640,11 @@ export class InstitutionsService {
     else {
       const self = selfSettled(record.manifest, revision.bindings, c);
       if (self) stop(self);
-      else { c.status = "done"; c.reason = ""; }
+      else {
+        const ev = mandateEvidenceMet(c, record.manifest);
+        if (!ev.ok) stop(ev.reason!);
+        else { c.status = "done"; c.reason = ""; }
+      }
     }
     return save();
   }

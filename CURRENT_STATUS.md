@@ -1,29 +1,33 @@
 # Current status
 
-**Status revision:** 143
+**Status revision:** 144
 
-**Stage:** Federation closure #329 (BUR-1, BUR-2, BUR-3): decider identity authorization, 10-kind bureaucracy review proofs, and recorded agreement check
+**Stage:** Federation closure #323 (MAND-1..MAND-9): standing responsibilities enforcement, history retention, proposal justification, and discovery answers
 
-**Summary:** Linked person role bindings to authenticated actor identities (`Binding.actorId`) and enforced decider authorization (`isAuthorizedDecider` / `changes.assertAuthorized`) on both `change.answer` and `institution.answer` paths; added `recordedAgreement()` rejecting unanswered items in `scripts/watch-held.ts`; added service-free deterministic tests (`test/burden-deterministic.test.ts`) covering all 10 `FINDINGS` (positive + near-cases + 1 proposal + before/after burden drop), BUR-2 widening/criteria/safeguard blocks across standing permission/team/cell + unauthorized human rejection, and BUR-3 agreement/adoption/reversal, plus live integration test `test/J-BURDEN.test.ts`.
+**Summary:** Required explicit payment, intervention, end, and evidence rules on every mandate and enforced mandate evidence rules at settlement; bound fresh approvals to exact hold/revision/expiry/termination state and paged full mandate history outside the 900 KiB record; rejected mixed nonexistent/mismatched/unrelated proposal citations (including `found=true`); computed and persisted all five discovery answers before recording proposals with delegated `case.open` reflected in `needsAuthority`; added service-free deterministic and integration tests.
 
 **Verified:**
 
 - `just typecheck`
-- `bun test test/burden-deterministic.test.ts` (3 pass, 117 assertions, service-free)
-- `bun test test/J-BURDEN.test.ts` (1 pass, 14 assertions)
-- `bun test test/J-CHANGES.test.ts` (14 pass, 222 assertions), `test/watch-held.test.ts` (3 pass), `test/J-CONFLICTS.test.ts` (5 pass)
+- `bun test test/mandate-deterministic.test.ts` (5 pass, 86 assertions, service-free)
+- `bun test test/J-MANDATE.test.ts` (9 pass, including MAND-3 measured dormancy with model-capable team)
+- `bun test test/J-SENSING.test.ts`, `test/J-CHANGES.test.ts` (14 pass), `test/J-STOPS.test.ts` (11 pass), `test/J-HELD-ROLLBACK.test.ts` (1 pass), `test/J-CONFLICTS.test.ts` (5 pass), `test/J-REVIEW-128.test.ts` (12 pass)
+- `bun test test/E2E-standing.test.ts` (16 pass)
+- `bun test test/J-TEAMS-TOGETHER.test.ts test/J-CELLS.test.ts test/J-CELL-GATE.test.ts`
 
 **Limits:**
 
-- BUR-3 also requires a revision-identified live sensor run connecting GitHub held checks through adoption and reversal.
+- MAND-3 also requires a live-model run (#313) on the published release.
 - Independent re-check under `verify/README.md` runs after merge and release.
 
-**Next:** Wait for CI green and zero open review comments, merge PRs in order, and proceed to #327 (evidence) and #333 (privacy).
+**Next:** Wait for CI green and zero open review comments, merge PR #138, and proceed through the remaining federation closure tickets in HANDOFF order.
 
 **Evidence:**
 
-- test/burden-deterministic.test.ts
-- test/J-BURDEN.test.ts
-- scripts/watch-held.ts
+- test/mandate-deterministic.test.ts
+- test/J-MANDATE.test.ts
+- test/J-SENSING.test.ts
+- test/J-CHANGES.test.ts
+- test/E2E-standing.test.ts
 
-**Spec:** https://github.com/GodSpeedAI/SEA-Forge/issues/329
+**Spec:** https://github.com/GodSpeedAI/SEA-Forge/issues/323

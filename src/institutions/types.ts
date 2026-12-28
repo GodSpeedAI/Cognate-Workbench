@@ -82,7 +82,7 @@ export interface InstitutionCase {
   readonly caseId: string; readonly institutionId: string;
   /** The revision this case started with. It keeps it, unless a person moves the open cases to whoever holds the role now. */
   revision: number;
-  facts: Facts; text: string; doneWhen: readonly string[]; readonly workspaceId: string; readonly openedAt: string; readonly openedBy: string;
+  facts: Facts; text: string; doneWhen: readonly string[]; evidence?: string; readonly workspaceId: string; readonly openedAt: string; readonly openedBy: string;
   status: "running" | "waiting" | "stopped" | "done"; reason: string;
   steps: Record<string, CaseStep>;
   /** The Team run that carries each stage, by its place in the plan. */
@@ -93,8 +93,8 @@ export interface InstitutionCase {
   earlierTokens?: number;
   /** Why nothing new is started in it: what allowed it has run out, or asks for a person first. */
   held?: { readonly why: "expired" | "ended" | "asks" | "payment"; readonly words: string; readonly at: string };
-  /** A person let this one case be finished all the same. */
-  fresh?: { readonly by: string; readonly at: string };
+  /** A person let this one case be finished all the same, bound to the exact hold/revision/expiry/termination it approved. */
+  fresh?: { readonly by: string; readonly at: string; readonly for?: string };
   /** The version of the standing responsibility whose words it is worked by. */
   duty?: number;
   /** A stopped case nobody will take up again. */
