@@ -533,7 +533,8 @@ export class ExpertsService {
             const assignments=assignmentIds.map(id=>assignmentRecords.get(id)).filter((a): a is Assignment => !!a).map(a => ({...a,execution:{...a.execution,context:[]}}));
             const chronological=items.reverse();
             const {humanMessages,agentMessages}=partitionConversationMessages(chronological);
-            return {conversation:{...c,messageIds:[],assignmentIds:[]},messageCount:input.includeAgentMessages===true ? c.messageIds.length : humanMessages.length,messages:input.includeAgentMessages===true ? chronological : humanMessages,agentMessages,agentMessageCount:agentMessages.length,...(nextCursor?{nextCursor}:{}),assignments};
+            const pagedMessageCount = input.includeAgentMessages===true ? c.messageIds.length : Math.max(humanMessages.length, c.messageIds.length - agentMessages.length);
+            return {conversation:{...c,messageIds:[],assignmentIds:[]},messageCount:pagedMessageCount,messages:input.includeAgentMessages===true ? chronological : humanMessages,agentMessages,agentMessageCount:agentMessages.length,...(nextCursor?{nextCursor}:{}),assignments};
           }
           const {state,version}=await readExperts(this.service,this.caller(ctx.tenant));
           const c=state.conversations[conversationId];
