@@ -56,6 +56,20 @@ function strings(raw: unknown, field: string, required = true): string[] {
   if (!Array.isArray(raw) || (required && !raw.length) || raw.length > 50) throw new Error(`${field} must be a bounded list`);
   return raw.map(v => text(v,field,4000));
 }
+/** Whether a message is internal agent-to-agent traffic that must stay out of human conversation transcripts. */
+export const isAgentToAgentMessage = (m: Pick<ExpertMessage, "sender" | "visibility">): boolean =>
+  m.sender.kind === "expert" && m.visibility === "addressed";
+
+/** Separate human-facing conversation transcript from internal agent-to-agent messages (which remain inspectable). */
+export function partitionConversationMessages<T extends Pick<ExpertMessage, "sender" | "visibility">>(
+  messages: readonly T[],
+): { readonly humanMessages: T[]; readonly agentMessages: T[] } {
+  const humanMessages: T[] = [];
+  const agentMessages: T[] = [];
+  for (const m of messages) (isAgentToAgentMessage(m) ? agentMessages : humanMessages).push(m);
+  return { humanMessages, agentMessages };
+}
+
 function unreadCount(state:ExpertState,conversation:Conversation):number {
   return conversation.messageIds.reduce((count,id)=>count+(["queued","pending"].includes(state.messages[id]?.inboxStatus ?? state.messages[id]?.delivery ?? "") ? 1:0),0);
 }
@@ -340,7 +354,7 @@ export class ExpertsService {
     }
     return {messages,ids};
   }
-  makeAssignment(state: ExpertState, input: {id:string; e:Expert; conversation:Conversation; purpose:string; acceptance:string[]; model:ModelConfig; parent?:Assignment; mode:string; authorityTools:ExpertTool[]; taskId?:string | null; reviews?:string | null; caseContext?:CaseContext; assertedBy?:string; worldCorroboration?:"verified" | "asserted"; rlm?:{providerId:string}; traceparent?:string; origin?:ExpertExecution["origin"]}): Assignment {
+  makeAssignment(state: ExpertState, input: {id:string; e:Expert; conversation:Conversation; purpose:string; acceptance:string[]; model:ModelConfig; parent?:Assignment; mode:string; authorityTools:ExpertTool[]; taskId?:string | null; reviews?:string | null; caseContext?:CaseContext; assertedBy?:string; worldCorroboration?:"verified" | "asserted"; rlm?:{providerId:string}; traceparent?:string; origin?:ExpertExecution["origin"]; mandate?:ExpertExecution["mandate"]}): Assignment {
     if (state.assignments[input.id]) throw new Error("Assignment identity already exists");
     const {e,conversation,parent} = input;
     const t = conversation.teamId ? team(state,conversation.teamId,true) : undefined;
@@ -382,6 +396,8 @@ export class ExpertsService {
       ...(input.origin !== undefined ? {origin:input.origin} : {}),
       // J-RLM-CHILD-RUN: the operator's provider selection is frozen here; a delegated child inherits its parent's frozen selection.
       ...((input.rlm ?? parent?.execution.rlm) ? {rlm:{providerId:(input.rlm ?? parent!.execution.rlm)!.providerId}} : {}),
+      // NERV-2: standing mandate ownership is frozen here and inherited by delegated children for live spending ceilings.
+      ...((input.mandate ?? parent?.execution.mandate) ? {mandate:{...(input.mandate ?? parent!.execution.mandate)!}} : {}),
     };
     const a: Assignment = {id:input.id,expertId:e.id,conversationId:conversation.id,teamId:t?.id ?? null,parentId:parent?.id ?? null,parentAttempt:parent?.attempt ?? null,
       purpose:input.purpose,acceptance:input.acceptance,depth,attempt:1,status:"queued",workspaceId:conversation.workspaceId,mode:input.mode,
@@ -515,19 +531,24 @@ export class ExpertsService {
             const assignmentIds=c.assignmentIds.slice(-100);
             const assignmentRecords=await readExpertRecords(this.service,this.caller(ctx.tenant),root.manifest,"assignments",assignmentIds);
             const assignments=assignmentIds.map(id=>assignmentRecords.get(id)).filter((a): a is Assignment => !!a).map(a => ({...a,execution:{...a.execution,context:[]}}));
-            return {conversation:{...c,messageIds:[],assignmentIds:[]},messageCount:c.messageIds.length,messages:items.reverse(),...(nextCursor?{nextCursor}:{}),assignments};
+            const chronological=items.reverse();
+            const {humanMessages,agentMessages}=partitionConversationMessages(chronological);
+            return {conversation:{...c,messageIds:[],assignmentIds:[]},messageCount:input.includeAgentMessages===true ? c.messageIds.length : humanMessages.length,messages:input.includeAgentMessages===true ? chronological : humanMessages,agentMessages,agentMessageCount:agentMessages.length,...(nextCursor?{nextCursor}:{}),assignments};
           }
           const {state,version}=await readExperts(this.service,this.caller(ctx.tenant));
           const c=state.conversations[conversationId];
           if(!c)throw new Error("Conversation not found");
-          const messages=c.messageIds.map(id=>state.messages[id]!).filter(Boolean);
-          const page=pageExpertRows({rows:messages,limit,cursor:input.cursor,kind:"conversation-messages",version,scope:c.id,descending:true,key:m=>[String(m.sequence ?? 0).padStart(16,"0"),m.id]});
-          return {conversation:{...c,messageIds:[],assignmentIds:[]},messageCount:c.messageIds.length,messages:page.items.reverse(),...(page.nextCursor?{nextCursor:page.nextCursor}:{}),assignments:c.assignmentIds.slice(-100).map(id=>state.assignments[id]!).filter(Boolean).map(a=>({...a,execution:{...a.execution,context:[]}}))};
+          const allMessages=c.messageIds.map(id=>state.messages[id]!).filter(Boolean);
+          const {humanMessages:allHuman,agentMessages:allAgent}=partitionConversationMessages(allMessages);
+          const sourceMessages=input.includeAgentMessages===true ? allMessages : allHuman;
+          const page=pageExpertRows({rows:sourceMessages,limit,cursor:input.cursor,kind:"conversation-messages",version,scope:c.id,descending:true,key:m=>[String(m.sequence ?? 0).padStart(16,"0"),m.id]});
+          return {conversation:{...c,messageIds:[],assignmentIds:[]},messageCount:sourceMessages.length,messages:page.items.reverse(),agentMessages:allAgent,agentMessageCount:allAgent.length,...(page.nextCursor?{nextCursor:page.nextCursor}:{}),assignments:c.assignmentIds.slice(-100).map(id=>state.assignments[id]!).filter(Boolean).map(a=>({...a,execution:{...a.execution,context:[]}}))};
         }
         const snapshot=await this.conversationSnapshot(ctx.tenant,conversationId);
         const c=snapshot.conversation;
         if(!c)throw new Error("Conversation not found");
-        return {conversation:c,messages:snapshot.messages,assignments:snapshot.assignments};
+        const {humanMessages,agentMessages}=partitionConversationMessages(snapshot.messages);
+        return {conversation:c,messages:input.includeAgentMessages===true ? snapshot.messages : humanMessages,agentMessages,agentMessageCount:agentMessages.length,assignments:snapshot.assignments};
       }
       if(typeof input.query === "string"){
         const snapshot=await this.conversationSnapshot(ctx.tenant,invoking.conversationId);
@@ -713,7 +734,10 @@ export class ExpertsService {
           const purpose=text(input.message,"message");
           const messageId=`message:${id}`;
           state.messages[messageId]={id:messageId,conversationId:c.id,assignmentId:id,sender:{kind:"human",id:ctx.actor.id},recipientId:e.id,text:purpose,correlationId:`expert:${id}:1`,causationId:ctx.causationId ?? null,delivery:"queued",replyTo:null};c.messageIds.push(messageId);
-          const a=this.makeAssignment(state,{id,e,conversation:c,purpose,acceptance:[...asked(input.acceptance),"Answer the human's objective with attributable evidence and disclose unresolved conditions"],model:selectedRoute!,mode:input.mode === "workspace-write" ? "workspace-write" : "read-only",authorityTools:t?.tools ?? [...EXPERT_TOOLS],...(namedTaskId?{taskId:namedTaskId}:{}),...(handoffContext?{caseContext:handoffContext}:{}),...(handoffAssertedBy!==undefined?{assertedBy:handoffAssertedBy}:{}),...(handoffCorroboration?{worldCorroboration:handoffCorroboration}:{}),...(handoffTraceparent?{traceparent:handoffTraceparent}:{}),...(input.reviews!==undefined&&input.reviews!==null?{reviews:text(input.reviews,"reviews",200)}:{}),...(selectedRlm?{rlm:selectedRlm}:{}),...(origin ? {origin:{...origin}} : {})});
+          const mandateInput = input.mandate && typeof input.mandate === "object" && !Array.isArray(input.mandate)
+            ? { mandateId: text((input.mandate as Record<string, unknown>).mandateId, "mandate.mandateId", 200), caseId: text((input.mandate as Record<string, unknown>).caseId, "mandate.caseId", 200) }
+            : undefined;
+          const a=this.makeAssignment(state,{id,e,conversation:c,purpose,acceptance:[...asked(input.acceptance),"Answer the human's objective with attributable evidence and disclose unresolved conditions"],model:selectedRoute!,mode:input.mode === "workspace-write" ? "workspace-write" : "read-only",authorityTools:t?.tools ?? [...EXPERT_TOOLS],...(namedTaskId?{taskId:namedTaskId}:{}),...(handoffContext?{caseContext:handoffContext}:{}),...(handoffAssertedBy!==undefined?{assertedBy:handoffAssertedBy}:{}),...(handoffCorroboration?{worldCorroboration:handoffCorroboration}:{}),...(handoffTraceparent?{traceparent:handoffTraceparent}:{}),...(input.reviews!==undefined&&input.reviews!==null?{reviews:text(input.reviews,"reviews",200)}:{}),...(selectedRlm?{rlm:selectedRlm}:{}),...(origin ? {origin:{...origin}} : {}),...(mandateInput ? {mandate:mandateInput} : {})});
           const wanted=asked(input.acceptance);
           if(wanted.length)a.asked=wanted;
           if(t?.arrangement && capability==="team.converse"){

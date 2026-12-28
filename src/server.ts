@@ -425,6 +425,8 @@ export interface ServerOptions {
   readonly expertProviderFactory?: ExpertModelGenerateOptions["providerFactory"];
   /** Controlled fixture seam; normal application startup always evaluates durable schedules. */
   readonly enableScheduleEvaluation?: boolean;
+  /** Optional schedule evaluator polling interval in milliseconds (defaults to ScheduleEvaluator's production interval). */
+  readonly scheduleIntervalMs?: number;
   /** Loopback port on which other cells may ask this one for work. Not given: they cannot. */
   readonly cellPort?: number;
   /** Test seam: who decides about work between cells. Not given: SEA-Forge does when it is connected with RealityTrace, and otherwise there is no such work. */
@@ -1841,7 +1843,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
           .find(row=>row.assignmentId===input.assignmentId);
         if(!admitted?.route || fingerprint(admitted.route)!==fingerprint(route))throw new Error("The model route is not the one frozen when this step was admitted");
         return undefined;
-      },known:async(ctx,assignmentId,request)=>conduct(await experts.state(ctx.tenant ?? "local"),assignmentId,request.messages),semanticRef:expertRefs["expert.model.generate"],providerFactory:options.expertProviderFactory,release}),
+      },known:async(ctx,assignmentId,request)=>conduct(await experts.state(ctx.tenant ?? "local"),assignmentId,request.messages),mandateAllowance:async(ctx,assignmentId)=>theInstitutions().standing.tokenAllowance(ctx.tenant ?? "local",assignmentId),semanticRef:expertRefs["expert.model.generate"],providerFactory:options.expertProviderFactory,release}),
       expertEffectComponent({getRuntime:()=>runtime,getExperts:()=>experts,semanticRef:expertRefs["expert.tool.invoke"],resolveSemanticRef:expertRefs["expert.effect.resolve"]}),
       ambiguousStepComponent({ getService, semanticRef: ambiguousRefs["run.invocation.reconcile"] }),
       governanceComponent({ authority: externalAuthority, pollApprovals: () => pollApprovals?.() ?? Promise.resolve(0), semanticRefs: governanceRefs }),
@@ -2250,7 +2252,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   experts.standing = async (tenant) => !(await accessWithdrawn(getService(), SYSTEM_CALLER, { ...LOCAL_OPERATOR, tenant }));
   schedules=new SchedulesService(experts);
   if (unfinishedWithdrawal) await withdrawn(undefined, LOCAL_OPERATOR);
-  scheduleEvaluator=new ScheduleEvaluator(schedules,experts);
+  scheduleEvaluator=new ScheduleEvaluator(schedules,experts,options.scheduleIntervalMs!==undefined?{intervalMs:options.scheduleIntervalMs}:undefined);
   scheduleEvaluator.also=async(tenant)=>{await theInstitutions().standing.evaluate(tenant);await theInstitutions().cells!.turn();};
   await scheduleEvaluator.reconcile(LOCAL_OPERATOR.tenant);
   const expertBridge = new ExpertCompletionBridge(experts,LOCAL_OPERATOR.tenant);

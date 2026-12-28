@@ -401,10 +401,11 @@ async function readAssignment(b: Builder, service: RuntimeService, caller: Calle
     if (a.review) { const vid = b.thing({ id: `decision:review:${a.id}`, kind: "decision", title: { accept: "Reviewed: accept", revision: "Reviewed: needs changes", escalate: "Reviewed: passed on" }[a.review.verdict], state: a.review.verdict === "accept" ? "done" : "failed", actor: by(a.review.by), note: line(a.review.rationale) }); b.link(vid, "decided", id, "observed"); for (const ref of a.review.evidence) { const to = b.things.has(ref) ? ref : `run:${ref.replace(/^run:/, "")}`; if (b.things.has(to)) b.link(vid, "cites", to, "observed"); } }
     if (a.settlement) { const sid = b.thing({ id: `settlement:${a.id}`, kind: "settlement", title: a.settlement.decision === "accepted" ? "Accepted" : "Sent back", state: a.settlement.decision === "accepted" ? "done" : "failed", actor: by(a.settlement.by), note: line(a.settlement.rationale) }); b.link(sid, "settled", id, "observed"); if (a.settlement.decision === "accepted") for (const q of reqs) b.link(sid, "settled", q, "observed"); }
   }
-  for (const m of Object.values(state.messages).filter((x) => x.targetAssignmentId && work.some((a) => a.id === x.targetAssignmentId))) {
+  for (const m of Object.values(state.messages).filter((x) => work.some((a) => (x.targetAssignmentId && a.id === x.targetAssignmentId) || (x.visibility === "addressed" && x.assignmentId && a.id === x.assignmentId)))) {
     const from = m.sender.kind === "human" ? person : `expert:${m.sender.id}`;
-    const mid = b.thing({ id: `message:${m.id}`, kind: "message", title: line(m.text, 90), sent: cut(m.text), actor: from, state: m.inboxStatus === "incorporated" ? "done" : m.inboxStatus === "pending" || m.inboxStatus === "queued" ? "waiting" : "stopped", note: m.inboxStatus === "incorporated" ? "Read by the expert" : m.inboxStatus === "late" ? "Arrived after the work had ended" : undefined });
-    b.link(mid, "told", `assignment:${m.targetAssignmentId}`, "observed");
+    const mid = b.thing({ id: `message:${m.id}`, kind: "message", title: line(m.text, 90), sent: cut(m.text), actor: from, state: m.inboxStatus === "incorporated" ? "done" : m.inboxStatus === "pending" || m.inboxStatus === "queued" ? "waiting" : "stopped", note: m.inboxStatus === "incorporated" ? "Read by the expert" : m.inboxStatus === "late" ? "Arrived after the work had ended" : m.visibility === "addressed" ? `Addressed to ${state.experts[m.recipientId]?.name ?? m.recipientId}` : undefined });
+    const target = m.targetAssignmentId && work.some((a) => a.id === m.targetAssignmentId) ? `assignment:${m.targetAssignmentId}` : m.assignmentId && work.some((a) => a.id === m.assignmentId) ? `assignment:${m.assignmentId}` : undefined;
+    if (target) b.link(mid, "told", target, "observed");
   }
 }
 /** Eight at a time: enough to be quick, few enough not to crowd out a running agent. */
@@ -428,7 +429,8 @@ async function putStarted(b: Builder, r: Records, s: StartedRun, inside: string,
 
 export async function readTrajectory(service: RuntimeService, caller: Caller, id: string, gauntlet?: GauntletSource): Promise<Trajectory> {
   const r = await records(service, caller), b = new Builder();
-  const [kind, key] = [id.slice(0, id.indexOf(":")), id.slice(id.indexOf(":") + 1)];
+  const colon = id.indexOf(":");
+  const [kind, key] = colon >= 0 ? [id.slice(0, colon), id.slice(colon + 1)] : (r.experts?.assignments[id] ? ["assignment", id] : ["", id]);
   const state = r.experts, purpose = "purpose", models = new Set<string>();
   const assignments = Object.values(state?.assignments ?? {});
   let overall: ThingState | undefined, title = "", root: Assignment | undefined, acceptance: readonly string[] = [], workspace: string | undefined, mode: string | undefined;

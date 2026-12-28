@@ -13,9 +13,9 @@ import type { Component, HandlerContext, SemanticRef } from "@godspeedai/cognate
 import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { buildProvider, type ModelConfig } from "../components/providerRegistry.ts";
 import type { SecretStore } from "../secrets.ts";
-import { enforceExpertBudget, estimateRequestTokens, modelAccounting, priorModelConsumption, type ExpertModelBudget, type ModelAccounting } from "../experts/economics.ts";
+import { enforceExpertBudget, estimateRequestTokens, modelAccounting, ModelBudgetError, priorModelConsumption, type ExpertModelBudget, type ModelAccounting } from "../experts/economics.ts";
 import type { FrozenRoute } from "../assignments/frozenRoute.ts";
-import { bookedCostUsd, gauntletBookedForAssignment, readBillingState, readSpendingCeilings, reservationBookedTokens, reserveModelCall, releaseModelCall, settleModelCall, type BillingPrices } from "../experts/billing.ts";
+import { bookedCostUsd, gauntletBookedForAssignment, mandateBookedTokens, readBillingState, readSpendingCeilings, reservationBookedTokens, reserveModelCall, releaseModelCall, settleModelCall, type BillingPrices } from "../experts/billing.ts";
 import { ContextNotReleasedError, released, type Release } from "./contextRelease.ts";
 import { parentAdmissionKey, withAdmissionFence } from "./admissionFence.ts";
 import { tokenizerForRoute } from "../experts/tokenizer.ts";
@@ -38,6 +38,14 @@ export interface ExpertModelGenerateOptions {
   readonly providerFactory?: (route: ModelConfig, secrets: SecretStore) => ModelProvider;
   /** Asked before anything leaves for a provider. */
   readonly release: Release;
+  /** Standing mandate token ceiling for an institutional assignment (including delegated/concurrent children). */
+  readonly mandateAllowance?: (ctx: HandlerContext, assignmentId: string) => Promise<{
+    readonly mandateId: string;
+    readonly caseId: string;
+    readonly allowed: number;
+    readonly closedUsed: number;
+    readonly closedCaseIds: ReadonlySet<string>;
+  } | undefined>;
 }
 
 const ROUTE_PROTOCOLS = new Set<ModelConfig["protocol"]>([
@@ -108,11 +116,14 @@ export function expertModelGenerateComponent(options: ExpertModelGenerateOptions
         // reservation and fails closed instead of double-dispatching.
         const invocationIndex = events.filter(event => event.eventType === "run.invocation" && event.metadata?.capability === "expert.model.generate").length;
         const reservationId = `${ctx.runId}:expert-model:${invocationIndex}`;
+        const mandate = assignmentId && options.mandateAllowance ? await options.mandateAllowance(ctx, assignmentId) : undefined;
         let request=input.request;
         let inputTokens = 0;
         let reservedOutputTokens = DEFAULT_RESERVED_OUTPUT_TOKENS;
         let reservation!: Awaited<ReturnType<typeof reserveModelCall>>;
         const admit = async (): Promise<void> => {
+          const billingNeeded = Boolean(budget && assignmentId) || Boolean(mandate);
+          const billing = billingNeeded ? (await readBillingState(service, caller)).state : undefined;
           if(budget){
             let prior = priorModelConsumption(events,budget,tokenizer);
             // Thread 29: the same per-attempt admission also folds gauntlet bookings and
@@ -121,8 +132,7 @@ export function expertModelGenerateComponent(options: ExpertModelGenerateOptions
             // events and are NOT counted again; only still-reserved rows are. The check and
             // the reservation commit run inside the shared parent fence (released before the
             // provider dispatch below), so a gauntlet claim cannot interleave between them.
-            if (assignmentId) {
-              const { state: billing } = await readBillingState(service, caller);
+            if (assignmentId && billing) {
               const gauntlet = gauntletBookedForAssignment(billing, assignmentId, expertRunId, attempt);
               let inflightTokens = 0;
               let inflightUsd = 0;
@@ -143,16 +153,33 @@ export function expertModelGenerateComponent(options: ExpertModelGenerateOptions
           }
           inputTokens = estimateRequestTokens(request, tokenizer);
           reservedOutputTokens = request.maxTokens ?? budget?.maxOutputTokens ?? DEFAULT_RESERVED_OUTPUT_TOKENS;
+          if (mandate && billing) {
+            const liveBooked = mandateBookedTokens(billing, mandate.mandateId, mandate.closedCaseIds, reservationId);
+            const alreadyBooked = mandate.closedUsed + liveBooked;
+            const remaining = mandate.allowed - alreadyBooked;
+            if (remaining <= 0 || inputTokens + 1 > remaining) {
+              throw new ModelBudgetError(`Mandate token ceiling exhausted before model invocation (${alreadyBooked} of ${mandate.allowed} tokens booked; request needs at least ${inputTokens + 1})`);
+            }
+            if (inputTokens + reservedOutputTokens > remaining) {
+              reservedOutputTokens = Math.max(1, remaining - inputTokens);
+              request = { ...request, maxTokens: reservedOutputTokens };
+            }
+          }
           // An admitted step has no Expert budget: its spend is reserved at the prices frozen with its route.
           const prices: BillingPrices | null = budget?.prices ?? (input.route as FrozenRoute).prices ?? null;
           reservation = await reserveModelCall(service, caller, {
             id: reservationId, kind: "expert-model", runId: expertRunId, assignmentId, attempt,
             sessionId: (run.input as { sessionId?: string }).sessionId ?? null, model: input.route.model,
             inputTokens, reservedOutputTokens, prices,
+            ...(mandate ? { mandate: { mandateId: mandate.mandateId, caseId: mandate.caseId } } : {}),
           }, await readSpendingCeilings(service, caller));
         };
-        if (budget && assignmentId) {
-          await withAdmissionFence([parentAdmissionKey(assignmentId)], admit);
+        const fenceKeys = [
+          ...(mandate ? [`mandate:${mandate.mandateId}`] : []),
+          ...(budget && assignmentId ? [parentAdmissionKey(assignmentId)] : []),
+        ];
+        if (fenceKeys.length) {
+          await withAdmissionFence(fenceKeys, admit);
         } else {
           await admit();
         }

@@ -114,6 +114,8 @@ export interface ExpertExecution {
   traceparent?: string;
   /** Where a handed-over step came from, in the sender's words: shown to a person, never given to the model. */
   origin?: { caseTitle: string; stepTitle: string; returnUrl?: string };
+  /** Standing responsibility owning this institutional case, inherited by delegated children for live spending enforcement. */
+  mandate?: { mandateId: string; caseId: string };
 }
 export interface Assignment {
   id: string; expertId: string; conversationId: string; teamId: string | null; parentId: string | null;

@@ -34,6 +34,124 @@ const stepsOf = (item: PlanItem, c: InstitutionCase): CaseStep[] => item.interac
 export const decisionDigest = (c: InstitutionCase, step: string): string => sha256({ caseId: c.caseId, step, revision: c.revision, facts: c.facts, text: c.text, steps: Object.entries(c.steps).map(([id, s]) => [id, s.status, s.verdict ?? null, s.output ?? "", s.note ?? ""]) });
 export const tokensOf = (c: InstitutionCase): number => Object.values(c.steps).reduce((sum, s) => sum + (s.tokens ?? 0), c.earlierTokens ?? 0);
 export const MAX_CHAIN = 8;
+/** Pure cycle and depth check for inter-team delegation and event chains (NERV-2). */
+export function chainDecision(
+  chain: readonly string[],
+  nextId: string,
+  maxChain: number = MAX_CHAIN,
+): { readonly ok: true } | { readonly ok: false; readonly reason: "cycle" | "depth" } {
+  if (chain.includes(nextId)) return { ok: false, reason: "cycle" };
+  if (chain.length >= maxChain) return { ok: false, reason: "depth" };
+  return { ok: true };
+}
+
+/** Canonical inter-team requests, commitments, and settlements reconstructed solely from durable case records (NERV-4). */
+export interface CanonicalInterTeamState {
+  readonly requests: readonly {
+    readonly parentCaseId: string;
+    readonly childCaseId: string;
+    readonly fromInstitutionId: string;
+    readonly toInstitutionId: string;
+    readonly stepId: string;
+    readonly text: string;
+    readonly facts: Facts;
+    readonly doneWhen: readonly string[];
+    readonly chain: readonly string[];
+  }[];
+  readonly commitments: readonly {
+    readonly parentCaseId: string;
+    readonly childCaseId: string;
+    readonly providerInstitutionId: string;
+    readonly stepId: string;
+    readonly status: "open" | "fulfilled" | "stopped";
+    readonly openedAt: string;
+    readonly withinMinutes: number | null;
+  }[];
+  readonly settlements: readonly {
+    readonly parentCaseId: string;
+    readonly childCaseId: string;
+    readonly providerInstitutionId: string;
+    readonly stepId: string;
+    readonly output: string;
+    readonly verdict: "holds" | "fails" | null;
+    readonly workers: readonly string[];
+    readonly receipt: unknown;
+    readonly settledAt: string | null;
+  }[];
+}
+
+/** Reconstruct inter-team requests, commitments, and settlements purely from InstitutionCase records with zero message reads. */
+export function reconstructInterTeamState(
+  cases: readonly InstitutionCase[],
+  institutions: ReadonlyMap<string, Pick<Institution, "institutionId" | "manifest">>,
+): CanonicalInterTeamState {
+  const byId = new Map(cases.map((c) => [c.caseId, c] as const));
+  const requests: CanonicalInterTeamState["requests"][number][] = [];
+  const commitments: CanonicalInterTeamState["commitments"][number][] = [];
+  const settlements: CanonicalInterTeamState["settlements"][number][] = [];
+
+  for (const child of cases) {
+    if (child.origin?.kind !== "institution") continue;
+    const parent = byId.get(child.origin.id);
+    const stepId = child.origin.step ?? "";
+    const fromInstitutionId = parent?.institutionId ?? child.origin.chain.at(-1) ?? "";
+    const toInstitutionId = child.institutionId;
+    requests.push({
+      parentCaseId: child.origin.id,
+      childCaseId: child.caseId,
+      fromInstitutionId,
+      toInstitutionId,
+      stepId,
+      text: child.text,
+      facts: child.facts,
+      doneWhen: child.doneWhen,
+      chain: child.origin.chain,
+    });
+
+    const parentInst = parent ? institutions.get(parent.institutionId) : undefined;
+    const parentStepDef = parentInst?.manifest.interactions.find((i) => i.id === stepId);
+    const parentStep = parent?.steps[stepId];
+    const childDone = child.status === "done" && !child.closed;
+    const childStopped = child.status === "stopped" || child.closed === true;
+    const commitmentStatus: "open" | "fulfilled" | "stopped" =
+      parentStep?.status === "done" || childDone ? "fulfilled" : childStopped || parentStep?.status === "failed" ? "stopped" : "open";
+    commitments.push({
+      parentCaseId: child.origin.id,
+      childCaseId: child.caseId,
+      providerInstitutionId: toInstitutionId,
+      stepId,
+      status: commitmentStatus,
+      openedAt: child.openedAt,
+      withinMinutes: parentStepDef?.within_minutes ?? null,
+    });
+
+    if (parentStep?.status === "done" || childDone) {
+      const childInst = institutions.get(toInstitutionId);
+      const childOutputs = childInst
+        ? childInst.manifest.interactions
+            .filter((i) => child.steps[i.id]?.status === "done" && child.steps[i.id]?.output)
+            .map((i) => `${i.id}: ${child.steps[i.id]!.output}`)
+            .join("\n")
+        : Object.entries(child.steps)
+            .filter(([, s]) => s.status === "done" && s.output)
+            .map(([id, s]) => `${id}: ${s.output}`)
+            .join("\n");
+      settlements.push({
+        parentCaseId: child.origin.id,
+        childCaseId: child.caseId,
+        providerInstitutionId: toInstitutionId,
+        stepId,
+        output: parentStep?.output ?? childOutputs,
+        verdict: parentStep?.verdict ?? null,
+        workers: parentStep?.workers ?? [],
+        receipt: parentStep?.receipt ?? null,
+        settledAt: parentStep?.endedAt ?? null,
+      });
+    }
+  }
+  return { requests, commitments, settlements };
+}
+
 const settled = (s: CaseStep): boolean => s.status === "done" || s.status === "skipped";
 
 /** What SEA-Forge allowed a step under. One question covers what one stage does. */
@@ -619,10 +737,12 @@ export class InstitutionsService {
       c.status = "running"; c.reason = "";
       await save();
       const key = `${c.caseId}:${n}:${attempt}`;
+      const mandate = await this.standing.mandateOwnerOf(ctx.tenant, c);
       try {
         const given = await this.experts.command("team.converse", {
           id: `${c.caseId}-s${n}-t${attempt}`, requestId: `institution:${key}`, teamId: item.teamId, workspaceId: c.workspaceId, mode: "read-only",
           message, ...(c.doneWhen.length ? { acceptance: [...c.doneWhen] } : {}),
+          ...(mandate ? { mandate } : {}),
         }, ctx) as { assignmentId: string };
         c.runs[n] = { try: attempt, assignmentId: given.assignmentId };
         for (const id of item.interactions) c.steps[id] = { ...c.steps[id]!, status: "working", startedAt: this.now() };
@@ -684,7 +804,8 @@ export class InstitutionsService {
     // It is looked at again until there is room, whoever opened the case.
     if (typeof chosen !== "string") { if (chosen.waiting) c.runs[n] = { ...c.runs[n], try: attempt, elsewhere: true }; return chosen; }
     const participant = chosen;
-    if (chain.includes(participant) || chain.length >= MAX_CHAIN) return { failed: `${step.id} was not handed over: the teams would be handing the same work round in a circle` };
+    const depthCheck = chainDecision(chain, participant, MAX_CHAIN);
+    if (!depthCheck.ok) return { failed: depthCheck.reason === "cycle" ? `${step.id} was not handed over: the teams would be handing the same work round in a circle` : `${step.id} was not handed over: delegation chain reached the maximum depth of ${MAX_CHAIN}` };
     // What it is for comes first: that line is what the people there will know the case by.
     const title = (c.text.split("\n")[0] ?? "").slice(0, 120), text = c.runs[n]?.message ?? `${title} (asked by ${record.title})\n${brief(step)}\nThe case it is for: ${JSON.stringify(c.text)}`.slice(0, MAX_OUTPUT);
     // The words and facts it was asked with are kept: a fact that is added later does not make it another request.

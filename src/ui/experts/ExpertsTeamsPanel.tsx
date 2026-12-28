@@ -65,8 +65,8 @@ export function ExpertsTeamsPanel({ workspaceId, onObserve, onCheck, onOpenSetti
   const [historyCursor, setHistoryCursor] = useState<string>();
   const [historyScope,setHistoryScope]=useState<string>();
   const [historyBusy, setHistoryBusy] = useState(false);
-  const [privateRead, setPrivateRead] = useState<{ conversation: Conversation; messages: NonNullable<ExpertState["messages"][string]>[]; assignments: Assignment[] }>();
-  const [messagePage, setMessagePage] = useState<{ conversationId?:string; messages: NonNullable<ExpertState["messages"][string]>[]; nextCursor?: string }>({ messages: [] });
+  const [privateRead, setPrivateRead] = useState<{ conversation: Conversation; messages: NonNullable<ExpertState["messages"][string]>[]; agentMessages?: NonNullable<ExpertState["messages"][string]>[]; assignments: Assignment[] }>();
+  const [messagePage, setMessagePage] = useState<{ conversationId?:string; messages: NonNullable<ExpertState["messages"][string]>[]; agentMessages: NonNullable<ExpertState["messages"][string]>[]; nextCursor?: string }>({ messages: [], agentMessages: [] });
   const [messageBusy, setMessageBusy] = useState(false);
   const [allDoneWhen, setAllDoneWhen] = useState<Readonly<Record<string, string>>>({});
   const [mayChange, setMayChange] = useState(false);
@@ -108,6 +108,7 @@ export function ExpertsTeamsPanel({ workspaceId, onObserve, onCheck, onOpenSetti
   const doneWhen = allDoneWhen[draftKey] ?? "", setDoneWhen = (next: string) => setAllDoneWhen((current) => ({ ...current, [draftKey]: next }));
   const setMessage = (next: string | ((current: string) => string)) => setDrafts((current) => ({ ...current, [draftKey]: typeof next === "function" ? next(current[draftKey] ?? "") : next }));
   const messages = messagePage.conversationId===conversationId ? messagePage.messages:[];
+  const agentMessages = messagePage.conversationId===conversationId ? messagePage.agentMessages:[];
   const projectedAssignments = useMemo(() => Object.values(state?.assignments ?? {})
     .filter((item) => conversation ? item.conversationId === conversation.id : false)
     .sort((a, b) => a.id.localeCompare(b.id)), [state, conversation]);
@@ -192,11 +193,11 @@ export function ExpertsTeamsPanel({ workspaceId, onObserve, onCheck, onOpenSetti
   }, [state, teams, experts, selectedTeamId, selectedExpertId, pendingTeamSelection, pendingExpertSelection]);
 
   useEffect(() => {
-    if (!conversationId || !conversationScope) { setMessagePage({ messages: [] }); setPrivateRead(undefined); return; }
+    if (!conversationId || !conversationScope) { setMessagePage({ messages: [], agentMessages: [] }); setPrivateRead(undefined); return; }
     let stopped = false;
     setMessageBusy(true);
-    void invoke<{ conversation: Conversation; messages: NonNullable<ExpertState["messages"][string]>[]; assignments: Assignment[]; nextCursor?: string }>("expert.context", { conversationId, limit: 100 })
-      .then((result) => { if (!stopped) { setPrivateRead(result); setMessagePage({ conversationId:result.conversation.id,messages: result.messages, nextCursor: result.nextCursor }); } })
+    void invoke<{ conversation: Conversation; messages: NonNullable<ExpertState["messages"][string]>[]; agentMessages?: NonNullable<ExpertState["messages"][string]>[]; assignments: Assignment[]; nextCursor?: string }>("expert.context", { conversationId, limit: 100 })
+      .then((result) => { if (!stopped) { setPrivateRead(result); setMessagePage({ conversationId:result.conversation.id,messages: result.messages, agentMessages: result.agentMessages ?? [], nextCursor: result.nextCursor }); } })
       .catch((error: unknown) => { if (!stopped) setNotice({ kind: "error", text: error instanceof Error ? error.message : String(error) }); })
       .finally(() => { if (!stopped) setMessageBusy(false); });
     return () => { stopped = true; };
@@ -206,9 +207,9 @@ export function ExpertsTeamsPanel({ workspaceId, onObserve, onCheck, onOpenSetti
     if (!conversationId || !messagePage.nextCursor || messageBusy) return;
     setMessageBusy(true);
     try {
-      const result = await invoke<{ conversation: Conversation; messages: NonNullable<ExpertState["messages"][string]>[]; assignments: Assignment[]; nextCursor?: string }>("expert.context", { conversationId, limit: 100, cursor: messagePage.nextCursor });
+      const result = await invoke<{ conversation: Conversation; messages: NonNullable<ExpertState["messages"][string]>[]; agentMessages?: NonNullable<ExpertState["messages"][string]>[]; assignments: Assignment[]; nextCursor?: string }>("expert.context", { conversationId, limit: 100, cursor: messagePage.nextCursor });
       setPrivateRead(result);
-      setMessagePage(current => current.conversationId===conversationId ? ({ conversationId,messages: [...result.messages, ...current.messages], nextCursor: result.nextCursor }):current);
+      setMessagePage(current => current.conversationId===conversationId ? ({ conversationId,messages: [...result.messages, ...current.messages], agentMessages: [...(result.agentMessages ?? []), ...current.agentMessages].filter((m, idx, arr) => arr.findIndex((x) => x.id === m.id) === idx), nextCursor: result.nextCursor }):current);
     } catch (error) { setNotice({ kind: "error", text: error instanceof Error ? error.message : String(error) }); }
     finally { setMessageBusy(false); }
   };
@@ -387,7 +388,7 @@ export function ExpertsTeamsPanel({ workspaceId, onObserve, onCheck, onOpenSetti
             ) : <p className="experts-empty">Choose a Team or Expert to inspect its membership and work.</p>}
 
             {conversationScope && (
-              <ConversationPane doneWhen={doneWhen} onDoneWhen={setDoneWhen} mayChange={mayChange} onMayChange={setMayChange} scope={conversationScope} conversation={selectedConversation} history={visibleHistory} historyBusy={historyBusy} historyCursor={visibleHistoryCursor} onLoadMoreHistory={() => void refreshHistory(conversationScope, expert?.id, team?.id, visibleHistoryCursor)} onSelectConversation={(id) => { setConversationId(id); setPrivateRead(undefined); }} messages={messages} messageCursor={messagePage.conversationId===conversationId ? messagePage.nextCursor:undefined} messageBusy={messageBusy} onLoadOlderMessages={() => void loadOlderMessages()} assignments={assignments} experts={state?.experts ?? {}} specialists={team?.members.filter((member) => member.role === "specialist") ?? []} value={message} busy={busy} workspaceAvailable={Boolean(selectedConversation?.workspaceId ?? workspaceId)} activeWorkspaceId={workspaceId} onChange={setMessage} onMention={(id) => { const person = state?.experts[id]; if (person) setMessage((current) => `${current}${current && !/\s$/.test(current) ? " " : ""}@${person.name} `); }} onSubmit={startConversation} onLiveInbox={(assignmentId, text) => run(() => invoke("team.inbox.send", { assignmentId, text }), "Live update queued for the recipient's next model decision.")} onCancelInbox={(messageId) => void run(() => invoke("team.inbox.cancel", { messageId }), "Pending live update cancelled.")} onCancel={(id, attempt) => run(() => invoke("team.cancel", { assignmentId: id, attempt }), "Cancellation requested.")} onRetry={(id, attempt) => void run(() => invoke("team.retry", { assignmentId: id, attempt, surface: "workbench" }), "Retry queued.")} onReview={(assignmentId, verdict, rationale, evidence) => void run(() => invoke("team.review", { assignmentId, verdict, rationale, evidence }), "Human review recorded.")} onSettle={(assignmentId, decision, rationale) => void run(() => invoke("team.settle", { assignmentId, decision, rationale }), decision === "accepted" ? "Human acceptance recorded." : "Revision requested.")} onResolveEffect={(assignmentId, toolCallId, outcome, reason) => void run(() => invoke("expert.effect.resolve", { assignmentId, toolCallId, outcome, reason }), "Effect reconciliation recorded by the operator.")} />
+              <ConversationPane doneWhen={doneWhen} onDoneWhen={setDoneWhen} mayChange={mayChange} onMayChange={setMayChange} scope={conversationScope} conversation={selectedConversation} history={visibleHistory} historyBusy={historyBusy} historyCursor={visibleHistoryCursor} onLoadMoreHistory={() => void refreshHistory(conversationScope, expert?.id, team?.id, visibleHistoryCursor)} onSelectConversation={(id) => { setConversationId(id); setPrivateRead(undefined); }} messages={messages} agentMessages={agentMessages} messageCursor={messagePage.conversationId===conversationId ? messagePage.nextCursor:undefined} messageBusy={messageBusy} onLoadOlderMessages={() => void loadOlderMessages()} assignments={assignments} experts={state?.experts ?? {}} specialists={team?.members.filter((member) => member.role === "specialist") ?? []} value={message} busy={busy} workspaceAvailable={Boolean(selectedConversation?.workspaceId ?? workspaceId)} activeWorkspaceId={workspaceId} onChange={setMessage} onMention={(id) => { const person = state?.experts[id]; if (person) setMessage((current) => `${current}${current && !/\s$/.test(current) ? " " : ""}@${person.name} `); }} onSubmit={startConversation} onLiveInbox={(assignmentId, text) => run(() => invoke("team.inbox.send", { assignmentId, text }), "Live update queued for the recipient's next model decision.")} onCancelInbox={(messageId) => void run(() => invoke("team.inbox.cancel", { messageId }), "Pending live update cancelled.")} onCancel={(id, attempt) => run(() => invoke("team.cancel", { assignmentId: id, attempt }), "Cancellation requested.")} onRetry={(id, attempt) => void run(() => invoke("team.retry", { assignmentId: id, attempt, surface: "workbench" }), "Retry queued.")} onReview={(assignmentId, verdict, rationale, evidence) => void run(() => invoke("team.review", { assignmentId, verdict, rationale, evidence }), "Human review recorded.")} onSettle={(assignmentId, decision, rationale) => void run(() => invoke("team.settle", { assignmentId, decision, rationale }), decision === "accepted" ? "Human acceptance recorded." : "Revision requested.")} onResolveEffect={(assignmentId, toolCallId, outcome, reason) => void run(() => invoke("expert.effect.resolve", { assignmentId, toolCallId, outcome, reason }), "Effect reconciliation recorded by the operator.")} />
             )}
           </div>
         </div>
@@ -401,6 +402,49 @@ export function ExpertsTeamsPanel({ workspaceId, onObserve, onCheck, onOpenSetti
   );
 }
 
+/** Pure human conversation transcript + separate agent-to-agent inspection drawer (NERV-5). */
+export function ConversationTranscriptView({ scope, messages, agentMessages = [], experts, busy = false, onCancelInbox = () => undefined }: {
+  readonly scope: "solo" | "team" | "private-team";
+  readonly messages: readonly NonNullable<ExpertState["messages"][string]>[];
+  readonly agentMessages?: readonly NonNullable<ExpertState["messages"][string]>[];
+  readonly experts: Readonly<Record<string, Expert>>;
+  readonly busy?: boolean;
+  readonly onCancelInbox?: (messageId: string) => void;
+}) {
+  const human = messages.filter((item) => !(item.sender.kind === "expert" && item.visibility === "addressed"));
+  return <>
+    <ol className="experts-transcript" aria-label="Conversation messages">
+      {human.map((item) => <li key={item.id}><strong>{item.sender.kind === "human" ? "You" : experts[item.sender.id]?.name ?? item.sender.id}</strong><span className="experts-status">Message{item.sequence === undefined ? "" : ` #${item.sequence}`} · {item.inboxStatus ?? item.delivery}</span><p>{item.text}</p>{scope === "team" && item.sender.kind === "human" && ["queued","pending"].includes(item.inboxStatus ?? item.delivery) && <button type="button" className="global-panel-btn" disabled={busy} onClick={() => onCancelInbox(item.id)}>Cancel pending update</button>}</li>)}
+      {human.length === 0 && <li className="experts-empty">No messages yet. Send a task to start this conversation.</li>}
+    </ol>
+    <AgentMessagesDrawer agentMessages={agentMessages} messages={messages} experts={experts} />
+  </>;
+}
+
+function AgentMessagesDrawer({ agentMessages, messages, experts }: {
+  readonly agentMessages: readonly NonNullable<ExpertState["messages"][string]>[];
+  readonly messages: readonly NonNullable<ExpertState["messages"][string]>[];
+  readonly experts: Readonly<Record<string, Expert>>;
+}) {
+  const internal = [...agentMessages, ...messages.filter((item) => item.sender.kind === "expert" && item.visibility === "addressed")].filter((m, idx, arr) => arr.findIndex((x) => x.id === m.id) === idx);
+  if (internal.length === 0) return null;
+  return <details className="experts-agent-messages" data-agent-messages>
+    <summary>Inspect agent-to-agent messages ({internal.length})</summary>
+    <ol aria-label="Agent-to-agent messages">
+      {internal.map((item) => {
+        const targetId = item.targetAssignmentId ?? item.assignmentId;
+        return <li key={item.id} data-agent-message-id={item.id}>
+          <strong>{experts[item.sender.id]?.name ?? item.sender.id}</strong>
+          <span> → {experts[item.recipientId]?.name ?? item.recipientId}</span>
+          <span className="experts-status">Message{item.sequence === undefined ? "" : ` #${item.sequence}`} · {item.inboxStatus ?? item.delivery}</span>
+          <p>{item.text}</p>
+          {targetId && <a href={`#trajectories/${encodeURIComponent(`assignment:${targetId}`)}`}>Inspect trajectory</a>}
+        </li>;
+      })}
+    </ol>
+  </details>;
+}
+
 /** The open conversation is listed by its title even when the loaded history does not reach it, never by its id. */
 export function historyOptions(open: { readonly id: string; readonly title: string } | undefined, history: readonly { readonly id: string; readonly title: string; readonly messageCount: number }[]): { value: string; label: string }[] {
   return [
@@ -410,7 +454,7 @@ export function historyOptions(open: { readonly id: string; readonly title: stri
   ];
 }
 
-function ConversationPane({ doneWhen, onDoneWhen, mayChange, onMayChange, scope, conversation, history, historyBusy, historyCursor, onLoadMoreHistory, onSelectConversation, messages, messageCursor, messageBusy, onLoadOlderMessages, assignments, experts, specialists, value, busy, workspaceAvailable, activeWorkspaceId, onChange, onMention, onSubmit, onLiveInbox, onCancelInbox, onCancel, onRetry, onReview, onSettle, onResolveEffect }: {
+export function ConversationPane({ doneWhen, onDoneWhen, mayChange, onMayChange, scope, conversation, history, historyBusy, historyCursor, onLoadMoreHistory, onSelectConversation, messages, agentMessages = [], messageCursor, messageBusy, onLoadOlderMessages, assignments, experts, specialists, value, busy, workspaceAvailable, activeWorkspaceId, onChange, onMention, onSubmit, onLiveInbox, onCancelInbox, onCancel, onRetry, onReview, onSettle, onResolveEffect }: {
   readonly doneWhen: string;
   readonly onDoneWhen: (value: string) => void;
   readonly mayChange: boolean;
@@ -423,6 +467,7 @@ function ConversationPane({ doneWhen, onDoneWhen, mayChange, onMayChange, scope,
   readonly onLoadMoreHistory: () => void;
   readonly onSelectConversation: (id: string | undefined) => void;
   readonly messages: readonly NonNullable<ExpertState["messages"][string]>[];
+  readonly agentMessages?: readonly NonNullable<ExpertState["messages"][string]>[];
   readonly messageCursor: string | undefined;
   readonly messageBusy: boolean;
   readonly onLoadOlderMessages: () => void;
@@ -468,9 +513,10 @@ function ConversationPane({ doneWhen, onDoneWhen, mayChange, onMayChange, scope,
     {messageCursor && <button type="button" className="global-panel-btn" disabled={messageBusy} onClick={onLoadOlderMessages}>Load older messages</button>}
     {messageBusy && <p role="status" className="experts-muted">Loading conversation history…</p>}
     <ol className="experts-transcript" aria-label="Conversation messages">
-      {messages.map((item) => <li key={item.id}><strong>{item.sender.kind === "human" ? "You" : experts[item.sender.id]?.name ?? item.sender.id}</strong><span className="experts-status">Message{item.sequence === undefined ? "" : ` #${item.sequence}`} · {item.inboxStatus ?? item.delivery}</span><p>{item.text}</p>{scope === "team" && item.sender.kind === "human" && ["queued","pending"].includes(item.inboxStatus ?? item.delivery) && <button type="button" className="global-panel-btn" disabled={busy} onClick={() => onCancelInbox(item.id)}>Cancel pending update</button>}</li>)}
-      {messages.length === 0 && <li className="experts-empty">No messages yet. Send a task to start this conversation.</li>}
+      {messages.filter((item) => !(item.sender.kind === "expert" && item.visibility === "addressed")).map((item) => <li key={item.id}><strong>{item.sender.kind === "human" ? "You" : experts[item.sender.id]?.name ?? item.sender.id}</strong><span className="experts-status">Message{item.sequence === undefined ? "" : ` #${item.sequence}`} · {item.inboxStatus ?? item.delivery}</span><p>{item.text}</p>{scope === "team" && item.sender.kind === "human" && ["queued","pending"].includes(item.inboxStatus ?? item.delivery) && <button type="button" className="global-panel-btn" disabled={busy} onClick={() => onCancelInbox(item.id)}>Cancel pending update</button>}</li>)}
+      {messages.filter((item) => !(item.sender.kind === "expert" && item.visibility === "addressed")).length === 0 && <li className="experts-empty">No messages yet. Send a task to start this conversation.</li>}
     </ol>
+    <AgentMessagesDrawer agentMessages={agentMessages} messages={messages} experts={experts} />
     {assignments.length > 0 && <section className="experts-assignments" aria-labelledby="experts-assignments-heading"><h3 id="experts-assignments-heading">Assignments</h3><ol>{assignments.map((assignment) => <li key={assignment.id} id={`assignment-${assignment.id}`}><div><strong>{experts[assignment.expertId]?.name ?? assignment.expertId}</strong><span className="experts-status">{isStopping(assignment) ? "Stopping" : assignmentLabel(assignment.status)}</span><p>{assignment.purpose}</p></div>
       {scope === "team" && ["running", "waiting"].includes(assignment.status) && assignment.execution.liveInboxClosed !== true && <LiveInboxForm assignment={assignment} busy={busy} onSend={onLiveInbox} />}
       {assignment.handoff && <details><summary>Handoff and evidence</summary><p>{assignment.handoff.output || "No output returned."}</p>{assignment.handoff.evidence.length > 0 && <ul>{assignment.handoff.evidence.map((item) => <li key={item}>{item}</li>)}</ul>}{assignment.handoff.uncertainties.length > 0 && <p>Uncertainty: {assignment.handoff.uncertainties.join("; ")}</p>}</details>}
