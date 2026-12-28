@@ -6,7 +6,7 @@ export const manifest = (interactions: Interaction[], more: Partial<Manifest> = 
   schema_version: "domainforge-institution/v1", namespace: "plant", world_ref: "world:plant@sha256:abc",
   roles: [...new Set(interactions.map((i) => i.performed_by))].map((name) => ({ name })), interactions, policies: [], gaps: [], ...more,
 });
-export const holds = (role: string, substrate: Binding["substrate"], participant = role, instructions = ""): Binding => ({ role, substrate, participant: substrate === "unassigned" ? "" : participant, instructions, reason: "" });
+export const holds = (role: string, substrate: Binding["substrate"], participant = role, instructions = "", actorId?: string): Binding => ({ role, substrate, participant: substrate === "unassigned" ? "" : participant, ...(actorId ? { actorId } : {}), instructions, reason: "" });
 
 /** Receive (program), inspect and check (Experts), approve (a person), release when the risk is high, settle (a person). */
 export const plant = manifest([

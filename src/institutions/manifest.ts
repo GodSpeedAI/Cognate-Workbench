@@ -85,6 +85,8 @@ export function readBinding(raw: unknown, manifest: Manifest): Binding {
   const substrate = String(b.substrate) as Substrate;
   if (!SUBSTRATES.includes(substrate)) throw new Error("A role is held by a person, an expert, a program, another team, or nobody yet");
   const participant = substrate === "unassigned" ? "" : words(b.participant, `Who holds ${role}`, 100);
+  const actorId = substrate === "person" ? optional(b.actorId, "actorId", 100) : "";
+  if (substrate !== "person" && b.actorId !== undefined && b.actorId !== "") throw new Error("Only a person role binding may specify an actorId");
   const instructions = optional(b.instructions, "instructions", MAX_INSTRUCTIONS), reason = optional(b.reason, "reason", 1_000);
   // Another team is some mix of people, Experts and programs, and which of them does the work cannot be seen from here. So it may
   // hold a role only where every one of them may.
@@ -96,7 +98,7 @@ export function readBinding(raw: unknown, manifest: Manifest): Binding {
     const wrong = p.check(instructions);
     if (wrong) throw new Error(wrong);
   }
-  return { role, substrate, participant, instructions, reason };
+  return { role, substrate, participant, ...(actorId ? { actorId } : {}), instructions, reason };
 }
 
 /** One name for one doer, however it was written. From here another cell is one doer, whichever of its teams was asked: who does what inside cannot be seen. */

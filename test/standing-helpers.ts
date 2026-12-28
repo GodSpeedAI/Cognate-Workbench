@@ -17,10 +17,10 @@ export const DAY = 86_400_000;
 export const office = (namespace = "office"): Manifest => ({ ...manifest([
   step("look", "Clerk", { kind: "work" }), step("settle", "Manager", { kind: "settlement", after: ["look"], requires_person: true }),
 ], { policies: [{ name: "Keep the shelves full", modality: "Obligation" }] }), namespace, world_ref: `world:${namespace}@sha256:1` });
-export const officeHeld: Binding[] = [holds("Clerk", "program", "facts.present", "shelf"), holds("Manager", "person", "Mara")];
+export const officeHeld: Binding[] = [holds("Clerk", "program", "facts.present", "shelf"), holds("Manager", "person", "Mara", "", "operator")];
 /** The same without a person: a program does it and another one settles it. */
 export const machine = (namespace = "machine"): Manifest => ({ ...office(namespace), interactions: [step("look", "Clerk"), step("settle", "Gate", { kind: "settlement", after: ["look"] })], roles: [{ name: "Clerk" }, { name: "Gate" }, { name: "Manager" }] });
-export const machineHeld: Binding[] = [holds("Clerk", "program", "facts.present", "shelf"), holds("Gate", "program", "facts.compare", "stock >= 0"), holds("Manager", "person", "Mara")];
+export const machineHeld: Binding[] = [holds("Clerk", "program", "facts.present", "shelf"), holds("Gate", "program", "facts.compare", "stock >= 0"), holds("Manager", "person", "Mara", "", "operator")];
 
 export async function start(app: ExpertTestApp, title: string, m: Manifest, bindings: readonly Binding[]): Promise<string> {
   const p = await go(app, "institution.propose", { title, manifest: m, bindings });

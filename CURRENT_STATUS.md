@@ -1,40 +1,29 @@
 # Current status
 
-**Status revision:** 137
+**Status revision:** 143
 
-**Stage:** OpenCode under SEA-Forge governance on branch dd/governed-cli (issue #97); apply and removal now use the shared host-file moves from dd/files-pr; awaiting review
+**Stage:** Federation closure #329 (BUR-1, BUR-2, BUR-3): decider identity authorization, 10-kind bureaucracy review proofs, and recorded agreement check
 
-**Summary:** With governance on, OpenCode runs in a sandbox on a private copy of the workspace; model calls go through a host relay and each turn's changes are applied only after SEA-Forge allows them.
+**Summary:** Linked person role bindings to authenticated actor identities (`Binding.actorId`) and enforced decider authorization (`isAuthorizedDecider` / `changes.assertAuthorized`) on both `change.answer` and `institution.answer` paths; added `recordedAgreement()` rejecting unanswered items in `scripts/watch-held.ts`; added service-free deterministic tests (`test/burden-deterministic.test.ts`) covering all 10 `FINDINGS` (positive + near-cases + 1 proposal + before/after burden drop), BUR-2 widening/criteria/safeguard blocks across standing permission/team/cell + unauthorized human rejection, and BUR-3 agreement/adoption/reversal, plus live integration test `test/J-BURDEN.test.ts`.
 
 **Verified:**
 
-- test/harness-host-files.test.ts: link change sets refused, recovery, moved folder, drive without hard links, stops mid-move, removal records, directory limits.
-- test/J-HARNESS-governed.test.ts (7 cases) and harness-sandbox-start.test.ts: real bubblewrap (and sea-forge-server, OpenCode, a scripted model for the first).
-- test/harness-tree, harness-patch, harness-guard, harness-recovery: links, secrets, names that are not text, saves during an apply, killed applies, recovery, listing and removing kept versions.
-- test/E2E-harness.test.ts and E2E-harness-recovery.test.ts 6/6.
-- One real browser run: OpenCode, a free OpenRouter model, approval, restart, apply, removal of the kept versions.
+- `just typecheck`
+- `bun test test/burden-deterministic.test.ts` (3 pass, 117 assertions, service-free)
+- `bun test test/J-BURDEN.test.ts` (1 pass, 14 assertions)
+- `bun test test/J-CHANGES.test.ts` (14 pass, 222 assertions), `test/watch-held.test.ts` (3 pass), `test/J-CONFLICTS.test.ts` (5 pass)
 
 **Limits:**
 
-- A drive that can neither link nor rename without replacing gets no changes: the apply is refused.
-- A folder moved away after the last check of a file takes that file with it.
-- Workbench does not apply new or retargeted symbolic links: a change set with one is refused as a whole.
-- Of file permissions only the executable bit is applied; a replaced file loses the special bits and is a new file (owner, hard links, extended attributes and ACLs are not carried over).
-- The live tests need OpenCode, bubblewrap and sea-forge-server on the host; CI does not run them.
-- Originals an apply replaces or deletes are kept until the person removes them in Settings, Agents; nothing limits their size.
-- Dependency folders are mounted live: a secret added while the sandbox runs is visible to it.
-- Secrets are recognised by file name only.
-- Memory and disk limits are watchdogs, not quotas. The sandbox has no .git and no ignored files.
-- A first copy of 99,000 files took minutes on a loaded machine.
-- A SEA-Forge policy needs a boundary rule for workbench.harness.contained-spawn and, to ask a person, a requires_approval rule for harness.patch.apply ahead of broad allows.
+- BUR-3 also requires a revision-identified live sensor run connecting GitHub held checks through adoption and reversal.
+- Independent re-check under `verify/README.md` runs after merge and release.
 
-**Next:** Adversarial re-review, then merge.
+**Next:** Wait for CI green and zero open review comments, merge PRs in order, and proceed to #327 (evidence) and #333 (privacy).
 
 **Evidence:**
 
-- test/J-HARNESS-governed.test.ts
-- test/harness-recovery.test.ts
-- test/harness-guard.test.ts
-- src/agents/harness/governed/
+- test/burden-deterministic.test.ts
+- test/J-BURDEN.test.ts
+- scripts/watch-held.ts
 
-**Spec:** Cognate surface/2 and existing host contracts, no normative revision
+**Spec:** https://github.com/GodSpeedAI/SEA-Forge/issues/329

@@ -58,6 +58,22 @@ export const leaves = (duty: { status?: string; expiresAt?: string; terms?: { wa
   return mine.length > 0 && mine.every((w) => { const c = w.when ? parseCondition(w.when) : undefined; return c?.fact === "familiar" && c.op === "=" && c.value === "no"; });
 };
 
+/** Evaluates recorded human answers against the fixed check before delegating: unanswered items never count as agreement. */
+export function recordedAgreement(
+  history: readonly { readonly held: Held; readonly humanDecision?: "approve" | "decline" | null }[],
+  minAnswered = 10,
+): { readonly answered: number; readonly agreed: number; readonly disagreed: number; readonly sufficient: boolean } {
+  let answered = 0, agreed = 0, disagreed = 0;
+  for (const row of history) {
+    if (row.humanDecision !== "approve" && row.humanDecision !== "decline") continue;
+    answered++;
+    const familiar = strange(row.held) === null;
+    if ((familiar && row.humanDecision === "approve") || (!familiar && row.humanDecision === "decline")) agreed++;
+    else disagreed++;
+  }
+  return { answered, agreed, disagreed, sufficient: answered >= minAnswered && disagreed === 0 };
+}
+
 async function gh(path: string, ...more: string[]): Promise<unknown> {
   const p = Bun.spawn(["gh", "api", ...more, path], { stdout: "pipe", stderr: "ignore", timeout: 60_000 }), text = await new Response(p.stdout).text();
   if ((await p.exited) !== 0) return null;
