@@ -7,7 +7,7 @@ import { discoverModels, modelId } from "./models.ts";
 // with a 2 s timeout. It starts no model and performs no login. Results are cached for 60 s.
 // With `execute: false` (SEA-Forge governance) it runs nothing at all: a CLI is untrusted until it is
 // inside an approved sandbox.
-import { constants, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { constants, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { access, open, realpath, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
@@ -139,12 +139,10 @@ export const MODEL_PATH_INVENTORY = [
   { id: "opencode-bridge", location: "scripts/opencode-bridge.ts", loadsExternalConfig: false, contextReleaseGated: false },
 ] as const;
 
-/** Empty, Workbench-owned config directory so an isolated CLI never reads personal plugins, rules, or skills from ~/.config. */
+/** Isolated, Workbench-owned config directory path so an isolated CLI never reads personal plugins, rules, or skills from ~/.config. */
 export function isolatedConfigDir(harnessId: string): string {
   const safe = harnessId.replace(/[^A-Za-z0-9._-]/g, "_");
-  const dir = join(tmpdir(), "cognate-isolated-config", safe);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  return dir;
+  return join(tmpdir(), "cognate-isolated-config", safe);
 }
 
 export function buildHarnessEnv(
