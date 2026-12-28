@@ -15,6 +15,38 @@ import { shaped, tokensOf, worked } from "./service.ts";
 import { caseThread, changesThread, changeThread, declinedThread, institutionThread, mandateThread, registryThread } from "./store.ts";
 import type { Binding, Institution, InstitutionCase, Interaction, Manifest } from "./types.ts";
 
+/** Pure deterministic authority rule for orchestrator formation and dissolution of temporary working groups (ORCH-5). */
+export function evaluateTemporaryTeamAuthority(
+  kind: "team.form" | "team.dissolve",
+  input: {
+    readonly title: string;
+    readonly allows: readonly Allow[];
+    readonly leavesOut?: readonly string[];
+    readonly mandateNoPlace?: string;
+    readonly isOwnTemporaryTeam?: boolean;
+  },
+): { readonly authorizedWithoutPerson: boolean; readonly reason: string } {
+  if (kind === "team.form") {
+    if (!input.allows.includes("team.form")) {
+      return { authorizedWithoutPerson: false, reason: "No permission given beforehand covers this" };
+    }
+    if (input.leavesOut && input.leavesOut.length > 0) {
+      return { authorizedWithoutPerson: false, reason: `It may make a team for a while, and this one would do without ${input.leavesOut.join(", ")}, where somebody judges the work` };
+    }
+    if (input.mandateNoPlace) {
+      return { authorizedWithoutPerson: false, reason: input.mandateNoPlace };
+    }
+    return { authorizedWithoutPerson: true, reason: `${input.title} may make a team for a while, out of its own steps and people` };
+  }
+  if (!input.allows.includes("team.dissolve")) {
+    return { authorizedWithoutPerson: false, reason: "No permission given beforehand covers this" };
+  }
+  if (!input.isOwnTemporaryTeam) {
+    return { authorizedWithoutPerson: false, reason: "It may dissolve a team it made, and this is not one" };
+  }
+  return { authorizedWithoutPerson: true, reason: "It made this team itself, for a while" };
+}
+
 export const KINDS = ["duty.new", "duty.revise", "duty.reassign", "duty.retire", "team.form", "team.dissolve", "routine.change", "resource.change", "capability.need"] as const;
 export type ChangeKind = (typeof KINDS)[number];
 /** What a person may let a team do by itself. Of the changes, each only so far as it narrows or ends what is the team's own. */
@@ -106,6 +138,20 @@ export class Changes {
     if (s.offer?.proposal) await this.propose(tenant, `change-${hash({ case: c.caseId, step, assignment: s.assignmentId ?? null })}`, s.offer.proposal, { record, c, step, holder });
   }
 
+  /** What a Team's coordinator asked for in its own return, read once however often the case is looked at (ORCH-5). */
+  async takeCoordinator(
+    tenant: string,
+    record: Institution,
+    c: InstitutionCase,
+    stage: string,
+    offer: { readonly assignmentId: string; readonly holder: string; readonly proposal?: Record<string, unknown>; readonly conflict?: Record<string, unknown> },
+  ): Promise<void> {
+    const step = `stage:${stage}`;
+    if (offer.conflict) try { await this.standing.conflicts.heard(tenant, offer.conflict, { record, c, step, holder: offer.holder }); }
+    catch (error) { if (!(error instanceof Error) || error.message === "stopped") throw error; console.warn(`[standing] ${c.caseId}/${step}: a conflict was not taken up: ${error.message}`); }
+    if (offer.proposal) await this.propose(tenant, `change-${hash({ case: c.caseId, step, assignment: offer.assignmentId })}`, offer.proposal, { record, c, step, holder: offer.holder });
+  }
+
   /** `found`: Workbench saw it in the records itself, so what it cites is real and is not held against the wish of an Expert. */
   async propose(tenant: string, id: string, raw: Input, by: { readonly record: Institution; readonly c?: InstitutionCase; readonly step?: string; readonly holder: string; readonly found?: true }): Promise<Change> {
     const there = await this.read(tenant, id), ctx = this.asOwner(tenant, by);
@@ -167,7 +213,7 @@ export class Changes {
       evidence.push({ caseId: e.caseId, at: at?.openedAt ?? "", status: at ? (at.closed ? "closed" : at.status) : "not on record", shows: ok });
       if (at && ok) cases.push(at);
     }
-    const minRequired = by.found && c.kind === "team.dissolve" ? 1 : MIN_CASES;
+    const minRequired = c.kind === "team.dissolve" ? 1 : MIN_CASES;
     const missing = evidence.filter((e) => e.status === "not on record");
     const mismatched = evidence.filter((e) => e.status !== "not on record" && !e.shows);
     if (cases.length < minRequired) return refuseWith(`It cites ${cases.length} ${cases.length === 1 ? "case" : "cases"} on record that ${cases.length === 1 ? "shows" : "show"} this (${c.shows}). It takes ${minRequired}`, cases, { evidence });
@@ -192,8 +238,13 @@ export class Changes {
     // 2. Answer the five discovery questions from records BEFORE deciding or recording any outcome.
     const answers = await this.answers(tenant, shaped, by.record, cases, own), done = { ...shaped, answers, ...stillStarts(shaped.terms, cases) };
     // 3. Asked already, or answered with no not long ago.
+    // A human decline blocks re-proposal regardless of authority; a merely waiting escalation
+    // never blocks a pre-authorized caller (`answers.needsAuthority.value === null`) such as
+    // an orchestrator dissolving its own temporary team (ORCH-5 / ticket-307).
     const asked = (await this.institutions.read<{ id: string; how: string; until: string }>(tenant, declinedThread(this.gist(shaped)))).record;
-    if (asked && asked.id !== c.id && asked.until > this.standing.iso() && ["waiting", "declined"].includes(asked.how)) return { ...done, status: "refused", outcome: "none", because: asked.how === "declined" ? `A person said no to this. It is not asked again before ${asked.until.slice(0, 10)}` : "This was proposed already and waits for an answer" };
+    if (asked && asked.id !== c.id && asked.until > this.standing.iso() && (asked.how === "declined" || (asked.how === "waiting" && answers.needsAuthority.value !== null))) {
+      return { ...done, status: "refused", outcome: "none", because: asked.how === "declined" ? `A person said no to this. It is not asked again before ${asked.until.slice(0, 10)}` : "This was proposed already and waits for an answer" };
+    }
     // 4. The five answers govern the outcome.
     if (answers.coveredBy.value) return { ...done, status: "refused", outcome: "none", because: answers.coveredBy.because };
     if (c.kind === "duty.new") {
@@ -328,8 +379,25 @@ export class Changes {
       why = `It may narrow itself, and this goes further: ${more.join(", ")}`;
     }
     if (m && own && c.kind === "duty.retire" && may("duty.retire")) { if (m.mandateId === own.mandateId) return free(`${own.terms.title} may end itself`); why = "It may end its own standing responsibility, not another one"; }
-    if (own && c.kind === "team.form" && may("team.form")) { const lost = terms.leavesOut as string[], full = lost.length ? `It may make a team for a while, and this one would do without ${lost.join(", ")}, where somebody judges the work` : await this.standing.noPlace(tenant, own.mandateId); if (!full) return free(`${own.terms.title} may make a team for a while, out of its own steps and people`); why = full; }
-    if (own && c.kind === "team.dissolve" && may("team.dissolve")) { if ((await this.there(tenant, c.target!.id))?.temporary?.of === mine.institutionId) return free("It made this team itself, for a while"); why = "It may dissolve a team it made, and this is not one"; }
+    if (own && c.kind === "team.form") {
+      const verdict = evaluateTemporaryTeamAuthority("team.form", {
+        title: own.terms.title,
+        allows: own.terms.allows ?? [],
+        leavesOut: terms.leavesOut as string[],
+        mandateNoPlace: await this.standing.noPlace(tenant, own.mandateId),
+      });
+      if (verdict.authorizedWithoutPerson) return free(verdict.reason);
+      why = verdict.reason;
+    }
+    if (own && c.kind === "team.dissolve") {
+      const verdict = evaluateTemporaryTeamAuthority("team.dissolve", {
+        title: own.terms.title,
+        allows: own.terms.allows ?? [],
+        isOwnTemporaryTeam: (await this.there(tenant, c.target!.id))?.temporary?.of === mine.institutionId,
+      });
+      if (verdict.authorizedWithoutPerson) return free(verdict.reason);
+      why = verdict.reason;
+    }
     const about = c.kind === "duty.new" ? [(terms as unknown as Terms).serves.name, ...effectsOf(terms as unknown as Terms).map((e) => e.subject)] : [c.target!.id, ...(m ? [m.terms.serves.name] : [])];
     const teams = [m ? (await this.there(tenant, m.institutionId))! : c.kind === "team.dissolve" || (c.kind === "routine.change" && !m) ? (await this.there(tenant, c.target!.id))! : mine, ...(c.to ? [(await this.there(tenant, c.to.id))!] : [])];
     // From what is on record, never from the words of whoever asks: they would choose their own judge.

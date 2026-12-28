@@ -152,6 +152,11 @@ export function reconstructInterTeamState(
   return { requests, commitments, settlements };
 }
 
+/** Current-holder authority check for human step decisions, independent of digest freshness (ORCH-3). */
+export function isAuthorizedStepDecider(binding: Binding | undefined, actorId: string): boolean {
+  if (!binding || binding.substrate !== "person" || !binding.actorId) return true;
+  return binding.actorId.trim() === actorId.trim();
+}
 const settled = (s: CaseStep): boolean => s.status === "done" || s.status === "skipped";
 
 /** What SEA-Forge allowed a step under. One question covers what one stage does. */
@@ -620,6 +625,10 @@ export class InstitutionsService {
     if (input.expectedDigest !== decisionDigest(c, id)) throw new Error("This step has changed since it was shown to you. Look again; nothing was decided");
     const revision = revisionOf(record, c.revision), item = revision.items.find((x) => x.interactions.includes(id))!;
     const held = !step.forced && item.when !== null && compare(parseCondition(item.when)!, c.facts) === "unknown";
+    const holderBinding = revision.bindings.find((b) => b.role === interaction.performed_by);
+    if (!held && !isAuthorizedStepDecider(holderBinding, ctx.actor.id)) {
+      throw new Error(`Only ${holderBinding!.participant} (actor ${holderBinding!.actorId}), who currently holds ${interaction.performed_by}, may decide ${id}; ${ctx.actor.id} is not authorized`);
+    }
     if (held) {
       if (decision !== "do" && decision !== "skip") throw new Error('Say "do" or "skip" for this step');
       for (const other of item.interactions) c.steps[other] = decision === "do" ? { status: "pending", forced: true, note } : { status: "skipped", note: note || "A person decided it does not apply", by: ctx.actor.id, startedAt: this.now(), endedAt: this.now() };
@@ -673,7 +682,7 @@ export class InstitutionsService {
       if (over(item) || !waitsOn(manifest, revision.items, n).every((j) => over(revision.items[j]!))) continue;
       const run = c.runs[n];
       if (item.kind === "team" && run?.assignmentId) {
-        const stuck = await this.harvest(ctx.tenant, c, item, run.assignmentId);
+        const stuck = await this.harvest(ctx.tenant, c, item, run.assignmentId, run);
         // Between two of its steps, and before the first, none of them is being worked on. The stage is under way all the same.
         if (stuck === null) { run.out = true; working = true; continue; }
         delete run.out;
@@ -888,13 +897,21 @@ export class InstitutionsService {
   }
 
   /** Reads what the Team made. Null: still going. A sentence: it failed. Empty: the stage is finished. */
-  private async harvest(tenant: string, c: InstitutionCase, item: PlanItem, rootId: string): Promise<string | null> {
+  private async harvest(tenant: string, c: InstitutionCase, item: PlanItem, rootId: string, run?: InstitutionCase["runs"][string]): Promise<string | null> {
     const state = await this.experts.state(tenant), root = state.assignments[rootId];
     if (!root) return "The Team's work for this stage is no longer on record";
     const given = stepsGiven(state, root), at = progress(item.arrangement!, given);
     const checkers = new Set(checkersIn(item.arrangement!));
     const over = !isUnfinished(root);
     const why = root.handoff?.failures[0];
+    if (run && over && root.handoff && (root.handoff.proposal || root.handoff.conflict)) {
+      run.offer = {
+        assignmentId: root.id,
+        holder: state.experts[root.expertId]?.name ?? root.expertId,
+        ...(root.handoff.proposal ? { proposal: root.handoff.proposal } : {}),
+        ...(root.handoff.conflict ? { conflict: root.handoff.conflict } : {}),
+      };
+    }
     for (const [part, id] of Object.entries(item.parts!)) {
       const a = given.findLast((x) => x.stepId?.split("/").at(-1) === part);
       if (!a) { c.steps[id] = { ...c.steps[id]!, status: over ? "failed" : "pending" }; continue; }
