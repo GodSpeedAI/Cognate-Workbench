@@ -707,12 +707,19 @@ export class ExpertsService {
         }
         case "team.replaceOrchestrator": {
           const t=team(state,input.teamId);const e=expert(state,input.expertId);
-          if (Object.values(state.assignments).some(a => a.teamId===t.id && isUnfinished(a))) throw new Error("Wait for or cancel Team work before transferring orchestration");
+          const unfinished=Object.values(state.assignments).filter(a => a.teamId===t.id && isUnfinished(a));
+          if (unfinished.length && input.transferWhileActive !== true) throw new Error("Wait for or cancel Team work before transferring orchestration");
           if (t.arrangement && partsIn(t.arrangement).some(part=>part.expertId===e.id)) throw new Error(`${e.name} has a part in how this Team works. The lead gives out the work, so take that part out first`);
+          const cancelledAssignmentIds: string[] = [];
+          for (const active of unfinished) {
+            active.status = "cancelled";
+            active.execution.liveInboxClosed = true;
+            cancelledAssignmentIds.push(active.id);
+          }
           let member=t.members.find(m=>m.expertId===e.id);
           if (!member) {member={expertId:e.id,role:"specialist",tools:[...EXPERT_TOOLS]};t.members.push(member);}
           for (const m of t.members) m.role=m.expertId===e.id ? "orchestrator" : "specialist";
-          assertTeamInvariant(state,t);return {ok:true};
+          assertTeamInvariant(state,t);return {ok:true,...(cancelledAssignmentIds.length ? {cancelledAssignmentIds}:{})};
         }
         case "expert.converse":
         case "team.converse": {
@@ -791,6 +798,8 @@ export class ExpertsService {
         case "team.handoff": {
           if (!invoking) throw new Error("Handoff requires its own Expert run");
           const a=state.assignments[invoking.id]!;
+          if (!isUnfinished(a)) throw new Error(`Assignment ${a.id} is already ${a.status}; late handoff refused`);
+          if (a.teamId && !state.teams[a.teamId]?.members.some(m => m.expertId === a.expertId)) throw new Error("Former Team member may not submit a handoff");
           if (!["result","abstained","declined"].includes(String(input.disposition))) throw new Error("Unknown handoff disposition");
           // Evidence references must be actual records; free-text claims remain uncertainties.
           const h: Handoff={assignmentId:a.id,expertId:a.expertId,runId:ctx.runId!,disposition:input.disposition as Handoff["disposition"],output:text(input.output,"output"),artifacts:strings(input.artifacts,"artifacts",false),evidence:strings(input.evidence,"evidence",false),uncertainties:strings(input.uncertainties,"uncertainties",false),failures:strings(input.failures,"failures",false),followUp:strings(input.followUp,"followUp",false),...(Array.isArray(input.claims) && input.claims.length ? {claims:strings(input.claims,"claims",false)}:{}),...(input.proposal===undefined ? {}:{proposal:offered(input.proposal,"proposal")}),...(input.conflict===undefined ? {}:{conflict:offered(input.conflict,"conflict")})};
@@ -803,7 +812,9 @@ export class ExpertsService {
         case "team.message": {
           if (state.messages[id]) throw new Error("Message identity already exists");
           if (!invoking || !invoking.teamId || !invoking.execution.tools.includes("team_message")) throw new Error("Addressed messaging is not authorized");
-          const a=state.assignments[invoking.id]!;const t=team(state,a.teamId,true);const recipient=expert(state,input.recipientId);
+          const a=state.assignments[invoking.id]!;
+          if (!isUnfinished(a)) throw new Error(`Assignment ${a.id} is already ${a.status}; late message refused`);
+          const t=team(state,a.teamId,true);const recipient=expert(state,input.recipientId);
           if (!t.members.some(m=>m.expertId===recipient.id)) throw new Error("Recipient is not in this Team");
           if (recipient.id===a.expertId) throw new Error("Self messaging is not permitted");
           const c=state.conversations[a.conversationId]!;
@@ -942,6 +953,18 @@ export class ExpertsService {
       throw new ServiceError("unavailable", `The run was told to stop, but the step could not be saved as cancelled: ${error instanceof Error ? error.message : String(error)}. Waiting work under it may still start. Stopping it again is safe.`);
     });
     if (capability === "team.cancel") await this.stopSaved(input, ctx);
+    if (capability === "team.replaceOrchestrator" && result && typeof result === "object" && Array.isArray((result as { cancelledAssignmentIds?: unknown }).cancelledAssignmentIds)) {
+      const ids = new Set((result as { cancelledAssignmentIds: string[] }).cancelledAssignmentIds);
+      if (ids.size > 0) {
+        const assignments = await this.assignmentsNow(ctx.tenant);
+        const cancelled = Object.values(assignments).filter((a) => ids.has(a.id) && a.status === "cancelled");
+        if (cancelled.length > 0) {
+          await stopAssignmentRuns(this.service, this.caller(ctx.tenant), cancelled).catch((error: unknown) => {
+            throw new ServiceError("unavailable", `The orchestrator was replaced and active work cancelled, but its run has not confirmed the stop: ${error instanceof Error ? error.message : String(error)}.`);
+          });
+        }
+      }
+    }
     return result;
   }
 }

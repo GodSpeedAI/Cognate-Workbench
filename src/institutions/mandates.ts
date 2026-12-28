@@ -691,6 +691,7 @@ export class StandingWork {
     let lost = false;
     const taken = async (what: string, fn: () => Promise<unknown>) => { let done = false; await this.alone(ctx.tenant, what, async () => { await fn(); done = true; }); lost ||= !done; };
     for (const [step, s] of Object.entries(c.steps)) if (s.offer) await taken(`${c.caseId}/${step}`, () => this.changes.take(ctx.tenant, record, c, step));
+    for (const [stage, run] of Object.entries(c.runs)) if (run.offer) await taken(`${c.caseId}/stage:${stage}`, () => this.changes.takeCoordinator(ctx.tenant, record, c, stage, run.offer!));
     const failed = c.status === "stopped" && !c.closed ? Object.entries(c.steps).filter(([, s]) => s.verdict === "fails").map(([id]) => id) : [];
     if (failed.length) await taken(c.caseId, () => this.sense(ctx.tenant, record, "check.failed", { case: c.caseId, runs: c.runs, failed }, { ...few(c.facts), case: c.caseId, step: failed.join(", ").slice(0, 200) }, chainOf(c)));
     const over = c.status === "done" || c.closed === true, ended = over || c.status === "stopped", moving = !ended && (Object.values(c.steps).some((s) => s.status === "working") || Object.values(c.runs).some((r) => r.out));
