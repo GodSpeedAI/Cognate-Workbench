@@ -494,13 +494,20 @@ describe("BUR-3: Recorded agreement threshold, governed adoption, unfamiliar esc
     const insufficient = recordedAgreement(mostlyUnanswered, 10);
     expect([insufficient.answered, insufficient.sufficient]).toEqual([2, false]);
 
-    // 10 explicitly answered agreements (9 familiar approved + 1 unfamiliar declined) qualify.
+    // 10 explicitly answered familiar approvals qualify; conservative escalation does not inflate delegatedAnswered.
     const agreedHistory = [
-      ...Array.from({ length: 9 }, (_, i) => ({ held: familiarHeld(i + 1), humanDecision: "approve" as const })),
+      ...Array.from({ length: 10 }, (_, i) => ({ held: familiarHeld(i + 1), humanDecision: "approve" as const })),
       { held: strangeHeld, humanDecision: "decline" as const },
     ];
     const sufficient = recordedAgreement(agreedHistory, 10);
-    expect([sufficient.answered, sufficient.agreed, sufficient.disagreed, sufficient.sufficient]).toEqual([10, 10, 0, true]);
+    expect([
+      sufficient.answered,
+      sufficient.delegatedAnswered,
+      sufficient.agreed,
+      sufficient.disagreed,
+      sufficient.escalated,
+      sufficient.sufficient,
+    ]).toEqual([11, 10, 10, 0, 1, true]);
     expect(strange(familiarHeld(1))).toBeNull();
     expect(strange(strangeHeld)).toContain(".github/workflows/release.yml");
 

@@ -64,22 +64,67 @@ test("evaluateAdoption requires human approval, matching digest, active unexpire
   expect(evaluateAdoption({ ...good, expiresAt: "2020-01-01T00:00:00Z" }).adopted).toBe(false);
   expect(evaluateAdoption({ ...good, terms: { watches: [{ kind: "event", source: "github", type: "checks.held" }] } }).adopted).toBe(false);
 });
-test("recordedAgreement distinguishes answered approvals and declines from unanswered requests", () => {
+test("recordedAgreement separates delegation agreement from conservative escalations and unanswered requests", () => {
   const fam = held({ sha: "f1", newest: "f1" });
-  const unfam = held({ sha: "u1", newest: "u1", files: [file("scripts/ci.sh", "-a\n+b")] });
-  // Unanswered rows never count as agreement or toward minAnswered.
-  const onlyUnanswered = Array.from({ length: 12 }, (_, i) => ({ held: held({ sha: `x${i}`, newest: `x${i}` }), humanDecision: null }));
-  expect(recordedAgreement(onlyUnanswered, 10)).toEqual({ answered: 0, agreed: 0, disagreed: 0, sufficient: false });
-  // 10 matching answered decisions pass.
+  const unfamRs = held({ sha: "u1", newest: "u1", files: [file("domainforge-core/tests/golden.rs", "-a\n+b")] });
+  const unfamSh = held({ sha: "u2", newest: "u2", files: [file("scripts/ci.sh", "-a\n+b")] });
+  // 1. Unanswered rows (null/undefined) never count toward answered, delegatedAnswered, agreed, or minAnswered.
+  const onlyUnanswered = Array.from({ length: 12 }, (_, i) => ({
+    held: held({ sha: `x${i}`, newest: `x${i}` }),
+    humanDecision: i % 2 === 0 ? null : undefined,
+  }));
+  expect(recordedAgreement(onlyUnanswered, 10)).toEqual({
+    answered: 0,
+    unanswered: 12,
+    delegatedAnswered: 0,
+    agreed: 0,
+    disagreed: 0,
+    escalated: 0,
+    sufficient: false,
+  });
+  // 2. 10 familiar approvals + 1 unfamiliar approval (conservative escalation) + 1 unfamiliar decline + 3 unanswered.
   const ok = [
-    ...Array.from({ length: 8 }, (_, i) => ({ held: held({ sha: `a${i}`, newest: `a${i}` }), humanDecision: "approve" as const })),
-    { held: unfam, humanDecision: "decline" as const },
+    ...Array.from({ length: 9 }, (_, i) => ({ held: held({ sha: `a${i}`, newest: `a${i}` }), humanDecision: "approve" as const })),
     { held: fam, humanDecision: "approve" as const },
+    { held: unfamRs, humanDecision: "approve" as const },
+    { held: unfamSh, humanDecision: "decline" as const },
     ...onlyUnanswered.slice(0, 3),
   ];
-  expect(recordedAgreement(ok, 10)).toEqual({ answered: 10, agreed: 10, disagreed: 0, sufficient: true });
-  // A single disagreement fails sufficiency.
-  expect(recordedAgreement([...ok, { held: unfam, humanDecision: "approve" as const }], 10)).toEqual({ answered: 11, agreed: 10, disagreed: 1, sufficient: false });
+  expect(recordedAgreement(ok, 10)).toEqual({
+    answered: 12,
+    unanswered: 3,
+    delegatedAnswered: 10,
+    agreed: 10,
+    disagreed: 0,
+    escalated: 2,
+    sufficient: true,
+  });
+  // 3. Conservative escalations cannot satisfy minAnswered.
+  const tooFewDelegated = [
+    ...Array.from({ length: 9 }, (_, i) => ({ held: held({ sha: `b${i}`, newest: `b${i}` }), humanDecision: "approve" as const })),
+    { held: unfamRs, humanDecision: "approve" as const },
+    { held: unfamSh, humanDecision: "decline" as const },
+    { held: unfamSh, humanDecision: "approve" as const },
+  ];
+  expect(recordedAgreement(tooFewDelegated, 10)).toEqual({
+    answered: 12,
+    unanswered: 0,
+    delegatedAnswered: 9,
+    agreed: 9,
+    disagreed: 0,
+    escalated: 3,
+    sufficient: false,
+  });
+  // 4. A single familiar decline (false auto-start) fails sufficiency.
+  expect(recordedAgreement([...ok, { held: held({ sha: "f2", newest: "f2" }), humanDecision: "decline" as const }], 10)).toEqual({
+    answered: 13,
+    unanswered: 3,
+    delegatedAnswered: 11,
+    agreed: 10,
+    disagreed: 1,
+    escalated: 2,
+    sufficient: false,
+  });
 });
 test("buildRunReport records revision, adoption receipt, burden counts, settlement outcomes, and rollback", () => {
   const report = buildRunReport({

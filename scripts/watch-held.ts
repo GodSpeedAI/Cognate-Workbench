@@ -160,20 +160,43 @@ export function buildRunReport(input: {
   };
 }
 
-/** Evaluates recorded human answers against the fixed check before delegating: unanswered items never count as agreement. */
+/** Evaluates recorded human answers against the fixed check before delegating: unanswered items never count as agreement, and conservative escalations never count as delegation disagreements or inflate delegatedAnswered. */
 export function recordedAgreement(
   history: readonly { readonly held: Held; readonly humanDecision?: "approve" | "decline" | null }[],
   minAnswered = 10,
-): { readonly answered: number; readonly agreed: number; readonly disagreed: number; readonly sufficient: boolean } {
-  let answered = 0, agreed = 0, disagreed = 0;
+): {
+  readonly answered: number;
+  readonly unanswered: number;
+  readonly delegatedAnswered: number;
+  readonly agreed: number;
+  readonly disagreed: number;
+  readonly escalated: number;
+  readonly sufficient: boolean;
+} {
+  let answered = 0, unanswered = 0, delegatedAnswered = 0, agreed = 0, disagreed = 0, escalated = 0;
   for (const row of history) {
-    if (row.humanDecision !== "approve" && row.humanDecision !== "decline") continue;
+    if (row.humanDecision !== "approve" && row.humanDecision !== "decline") {
+      unanswered++;
+      continue;
+    }
     answered++;
-    const familiar = strange(row.held) === null;
-    if ((familiar && row.humanDecision === "approve") || (!familiar && row.humanDecision === "decline")) agreed++;
-    else disagreed++;
+    if (strange(row.held) === null) {
+      delegatedAnswered++;
+      if (row.humanDecision === "approve") agreed++;
+      else disagreed++;
+    } else {
+      escalated++;
+    }
   }
-  return { answered, agreed, disagreed, sufficient: answered >= minAnswered && disagreed === 0 };
+  return {
+    answered,
+    unanswered,
+    delegatedAnswered,
+    agreed,
+    disagreed,
+    escalated,
+    sufficient: delegatedAnswered >= minAnswered && disagreed === 0,
+  };
 }
 
 async function gh(path: string, ...more: string[]): Promise<unknown> {
