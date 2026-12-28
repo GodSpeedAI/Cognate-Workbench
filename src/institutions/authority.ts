@@ -17,7 +17,7 @@ import type { ContainmentConfig } from "../capabilities/containedWorkspace.ts";
 import type { ExternalAuthority } from "../capabilities/governance.ts";
 import { containedVerifierLauncher } from "../settlement/launcher.ts";
 import { containedProvenance } from "../settlement/producingWorld.ts";
-import { RealityTraceCli, type RealityTraceSettings } from "../settlement/realitytrace.ts";
+import { ObservationMissingError, RealityTraceCli, type RealityTraceSettings } from "../settlement/realitytrace.ts";
 import { runGit } from "../workbench/gitOps.ts";
 import { sha256 } from "./manifest.ts";
 
@@ -34,10 +34,24 @@ export type Ruling = { readonly allowed: Permit } | { readonly refused: string }
 export interface Seen { readonly evidenceId: string; readonly observationId: string; readonly targetDigest: string; readonly exitCode: number | null; readonly at: string; readonly row?: Json; readonly question?: Json; readonly world?: Json }
 export interface Evidence { readonly evidenceId: string; readonly envelopeId: string; readonly ledgerEntry: string }
 export interface Settlement { readonly status: "settled" | "rejected"; readonly envelopeId: string; readonly ledgerEntry: string }
+/** Case-specific evaluation criterion in CEP form, committed before work begins and preserved through observation and settlement. */
+export interface CepEvaluationCriterion {
+  readonly cep_version: "1.0.0";
+  readonly profile_id: "godspeed.evaluation_criterion";
+  readonly profile_version: "1.0.0";
+  readonly criterion_id: string;
+  readonly revision: number;
+  readonly case_id: string;
+  readonly operation: WorkOperation;
+  readonly expected_digest: string;
+  readonly required_lines: readonly string[];
+  readonly committed_at: string;
+}
+
 /** A question that was allowed, kept with the case, and every stage of settling it, each written down before the next. `trouble`: why that has not worked. */
-export interface Held extends Permit { readonly question: Question; readonly expected?: string; found?: string; seen?: Seen; evidence?: Evidence; settlement?: Settlement; trouble?: string }
+export interface Held extends Permit { readonly question: Question; readonly expected?: string; readonly criterion?: CepEvaluationCriterion; found?: string; seen?: Seen; evidence?: Evidence; settlement?: Settlement; trouble?: string }
 /** The place for one permission on a case. `try`: how often a person had it tried again. `turn`: how often it had to be asked about anew because the last yes was old. */
-export interface Slot { try?: number; turn?: number; held?: Held }
+export interface Slot { try?: number; turn?: number; held?: Held; refused?: string }
 
 export interface WorkAuthority {
   readonly worldRef: string;
@@ -59,9 +73,99 @@ const DIGITS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 /** When a ledger entry was written. Its name begins with the time. */
 export const writtenAt = (entry: string): string => new Date([...entry.slice(0, 10)].reduce((n, c) => n * 32 + DIGITS.indexOf(c), 0)).toISOString();
 
-/** Set by whoever starts it, and compared line by line: every line that was expected has to be among those that were found. */
-const CHECK = 'set -eu; echo "$1  expected" | sha256sum -c --status; echo "$2  found" | sha256sum -c --status; while IFS= read -r line; do grep -qxF -- "$line" found; done < expected';
+/** Set by whoever starts it, and compared line by line: every line that was expected has to be among those that were found, and the CEP criterion file must match its pre-work digest. */
+const CHECK = 'set -eu; echo "$1  expected" | sha256sum -c --status; echo "$2  found" | sha256sum -c --status; if [ -n "${3:-}" ]; then echo "$3  criterion.json" | sha256sum -c --status; fi; while IFS= read -r line; do grep -qxF -- "$line" found; done < expected';
 export const digestOfText = (text: string): string => new Bun.CryptoHasher("sha256").update(text).digest("hex");
+
+/** Canonical SHA-256 digest of a CEP evaluation criterion. */
+export const criterionDigest = (criterion: CepEvaluationCriterion): string => digestOfText(canonicalJson(criterion));
+
+/** Build a deterministic, case-specific CEP evaluation criterion before work starts. */
+export function buildEvaluationCriterion(input: {
+  readonly caseId: string;
+  readonly operation: WorkOperation;
+  readonly revision: number;
+  readonly expected: string;
+  readonly committedAt: string;
+}): CepEvaluationCriterion {
+  const required_lines = input.expected.split("\n").filter((line) => line.length > 0);
+  const expected_digest = digestOfText(input.expected);
+  return {
+    cep_version: "1.0.0",
+    profile_id: "godspeed.evaluation_criterion",
+    profile_version: "1.0.0",
+    criterion_id: `crit-${input.operation.replaceAll(".", "-")}-${sha256([input.caseId, input.operation, input.revision, expected_digest]).slice(7, 31)}`,
+    revision: input.revision,
+    case_id: input.caseId,
+    operation: input.operation,
+    expected_digest,
+    required_lines,
+    committed_at: input.committedAt,
+  };
+}
+
+export type CriterionIntegrityResult =
+  | { readonly ok: true; readonly criterionDigest: string; readonly expectedDigest: string }
+  | { readonly ok: false; readonly code: "criterion_missing" | "criterion_expected_mismatch" | "criterion_digest_mismatch" | "criterion_claim_mismatch"; readonly reason: string };
+
+/** Verify that a case's CEP evaluation criterion and expected text still match what was committed before work began. */
+export function verifyCriterionIntegrity(held: Pick<Held, "question" | "expected" | "criterion">): CriterionIntegrityResult {
+  const expected = held.expected ?? "";
+  const expectedDigest = digestOfText(expected);
+  if (held.question.claims.expects !== expectedDigest) {
+    return { ok: false, code: "criterion_expected_mismatch", reason: "Expected text digest no longer matches the pre-work authority claim" };
+  }
+  const c = held.criterion;
+  if (!c) {
+    if (held.question.claims.criterion_digest !== undefined) {
+      return { ok: false, code: "criterion_missing", reason: "CEP evaluation criterion was removed after admission" };
+    }
+    return { ok: true, criterionDigest: "", expectedDigest };
+  }
+  if (c.cep_version !== "1.0.0" || c.profile_id !== "godspeed.evaluation_criterion") {
+    return { ok: false, code: "criterion_claim_mismatch", reason: "CEP evaluation criterion profile is invalid" };
+  }
+  if (!Array.isArray(c.required_lines) || !c.required_lines.every((l) => typeof l === "string")) {
+    return { ok: false, code: "criterion_claim_mismatch", reason: "CEP evaluation criterion required_lines must be an array of strings" };
+  }
+  if (c.expected_digest !== expectedDigest || c.required_lines.join("\n") !== expected.split("\n").filter((l) => l.length > 0).join("\n")) {
+    return { ok: false, code: "criterion_expected_mismatch", reason: "CEP evaluation criterion lines or expected_digest disagree with expected text" };
+  }
+  const actualDigest = criterionDigest(c);
+  if (held.question.claims.criterion_digest !== actualDigest) {
+    return { ok: false, code: "criterion_digest_mismatch", reason: "CEP evaluation criterion was modified after pre-work commitment" };
+  }
+  if (held.question.claims.criterion_id !== c.criterion_id || held.question.claims.criterion_revision !== c.revision) {
+    return { ok: false, code: "criterion_claim_mismatch", reason: "CEP evaluation criterion id or revision disagrees with pre-work authority claim" };
+  }
+  return { ok: true, criterionDigest: actualDigest, expectedDigest };
+}
+
+export type ObservationIntegrityResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly code: "observation_missing" | "observation_tampered" | "observation_target_mismatch"; readonly reason: string };
+
+/** Verify that a cached or submitted observation matches RealityTrace's own authoritative record and target digest. */
+export function verifyObservationIntegrity(
+  recorded: { readonly row: unknown; readonly question: unknown } | null | undefined,
+  claimed: { readonly row: unknown; readonly question: unknown },
+  expectedTargetDigest?: string,
+): ObservationIntegrityResult {
+  if (!recorded || !recorded.row) {
+    return { ok: false, code: "observation_missing", reason: "RealityTrace has no matching recorded observation" };
+  }
+  if (canonicalJson(recorded) !== canonicalJson(claimed)) {
+    return { ok: false, code: "observation_tampered", reason: "Observation or evidence record differs from RealityTrace's authoritative ledger" };
+  }
+  if (expectedTargetDigest !== undefined) {
+    const recRow = recorded.row as { readonly evidence?: { readonly target_digest?: unknown; readonly provenance?: { readonly target_digest?: unknown } } };
+    const foundTarget = recRow.evidence?.target_digest ?? recRow.evidence?.provenance?.target_digest;
+    if (typeof foundTarget === "string" && foundTarget !== expectedTargetDigest) {
+      return { ok: false, code: "observation_target_mismatch", reason: "Recorded observation target digest no longer matches the verified target" };
+    }
+  }
+  return { ok: true };
+}
 
 /** SEA-Forge and RealityTrace themselves, through the clients the rest of Workbench uses. */
 export function seaForgeWork(options: { readonly authority: ExternalAuthority; readonly realitytrace: RealityTraceSettings; readonly containment: () => ContainmentConfig | undefined; readonly world: ExecutionWorldProvider; readonly home: string }): WorkAuthority {
@@ -95,24 +199,43 @@ export function seaForgeWork(options: { readonly authority: ExternalAuthority; r
       const next = one.then(async (): Promise<Seen> => {
         const containment = options.containment();
         if (!containment || !held.expected || !held.found) throw new Error("There is nothing to compare, or nowhere safe to compare it");
+        const critCheck = verifyCriterionIntegrity(held);
+        if (!critCheck.ok) throw new Error(`Criterion mismatch (${critCheck.code}): ${critCheck.reason}`);
         await mkdir(folder, { recursive: true });
         if (!existsSync(join(folder, ".git"))) { const made = await runGit(options.world, folder, ["init", "--quiet"]); if (!made.ok) throw new Error(`The folder for evidence could not be made: ${made.stderr}`); }
         await writeFile(join(folder, "expected"), held.expected); await writeFile(join(folder, "found"), held.found);
+        const critJson = held.criterion ? canonicalJson(held.criterion) : undefined;
+        if (critJson) await writeFile(join(folder, "criterion.json"), critJson);
         const launcher = await containedVerifierLauncher(containment, folder);
-        const got = await rt.verify({ root: folder, snapshot: `cell:${held.operationId}`, launcher, proof: { argv: ["/usr/bin/sh", "-c", CHECK, "check", digestOfText(held.expected), digestOfText(held.found)], cwd: ".", timeoutS: 60 } });
+        const argv = ["/usr/bin/sh", "-c", CHECK, "check", digestOfText(held.expected), digestOfText(held.found), ...(critJson ? [digestOfText(critJson)] : [])];
+        const got = await rt.verify({ root: folder, snapshot: `cell:${held.operationId}`, launcher, proof: { argv, cwd: ".", timeoutS: 60 } });
         return { evidenceId: got.evidenceId, observationId: got.observationId, targetDigest: got.targetDigest, exitCode: got.exitCode, at: new Date().toISOString(), row: got.row as unknown as Json, question: got.question as Json, world: containedProvenance(containment, launcher, new Date().toISOString()) as unknown as Json };
       });
       one = next.catch(() => undefined);
       return next;
     },
     async submit(held, seen) {
+      // Verify CEP evaluation criterion and expected text still match what was committed before work began.
+      const critCheck = verifyCriterionIntegrity(held);
+      if (!critCheck.ok) throw new Error(`Criterion mismatch (${critCheck.code}): ${critCheck.reason}`);
       // Asked again as it was allowed, with what is expected now. SEA-Forge answers only when that is still the same.
-      const q = held.question, again = await rule({ ...q, claims: { ...q.claims, expects: digestOfText(held.expected ?? "") } }, held.approvalId);
+      const q = held.question, again = await rule({ ...q, claims: { ...q.claims, expects: digestOfText(held.expected ?? ""), ...(held.criterion ? { criterion_id: held.criterion.criterion_id, criterion_revision: held.criterion.revision, criterion_digest: criterionDigest(held.criterion) } : {}) } }, held.approvalId);
       if (!("allowed" in again) || again.allowed.ledgerEntry !== held.ledgerEntry) throw new Error(`What was expected is not what SEA-Forge allowed, so it is not settled${"silent" in again ? ` (${again.silent})` : ""}`);
       // What is kept with the case could have been changed since. Only what RealityTrace itself has goes to SEA-Forge.
-      const row = seen.row as unknown as SxrEvidenceRow, own = await rt.recorded(await rt.ensureRepo(folder), seen.evidenceId, row.position);
-      if (canonicalJson(own) !== canonicalJson({ row: seen.row, question: seen.question })) throw new Error("The evidence kept with this case is not what RealityTrace recorded, so it is not settled");
-      const packet = evidencePacketEnvelope({ worldRef: held.worldRef, authority: { operationId: held.operationId, decisionEnvelopeId: held.decisionId }, question: seen.question as Record<string, unknown>, rows: [seen.row as unknown as SxrEvidenceRow], createdAt: new Date(seen.at) });
+      const row = seen.row as unknown as SxrEvidenceRow;
+      let own: { readonly row: unknown; readonly question: unknown } | null;
+      try {
+        own = await rt.recorded(await rt.ensureRepo(folder), seen.evidenceId, row.position);
+      } catch (error) {
+        if (error instanceof ObservationMissingError) own = null;
+        else throw error;
+      }
+      const obsCheck = verifyObservationIntegrity(own, { row: seen.row, question: seen.question }, seen.targetDigest);
+      if (!obsCheck.ok) throw new Error(`The evidence kept with this case is not what RealityTrace recorded, so it is not settled (${obsCheck.code})`);
+      const basePacket = evidencePacketEnvelope({ worldRef: held.worldRef, authority: { operationId: held.operationId, decisionEnvelopeId: held.decisionId }, question: seen.question as Record<string, unknown>, rows: [seen.row as unknown as SxrEvidenceRow], createdAt: new Date(seen.at) });
+      const packet = held.criterion
+        ? { ...basePacket, extensions: { ...(basePacket.extensions as Record<string, unknown>), "godspeed.evaluation_criterion": held.criterion } }
+        : basePacket;
       const evidence = await client.submitEvidence(packet);
       if (!evidence.ok) throw new Error(`${evidence.errorClass}: ${evidence.error}`);
       return { evidenceId: seen.evidenceId, envelopeId: evidence.envelopeId, ledgerEntry: evidence.ledgerEntry };

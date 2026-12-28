@@ -662,18 +662,23 @@ export class InstitutionsService {
       const allowed = review ? ["holds", "fails"] : ["done", "refused"];
       if (!allowed.includes(decision)) throw new Error(`Say "${allowed.join('" or "')}" for this step`);
       // It was allowed when the person was asked. That may have been long ago, and what they answer moves the work on.
-      const may = cellOf(c) !== undefined && ["holds", "done"].includes(decision) ? (await this.cells?.mayStep(c, record, id, ((c.permits ??= {})[stepPermit(item)] ??= { try: 1 }), "answer")) ?? { waiting: UNCONNECTED } : undefined;
+      const askPermit = cellOf(c) !== undefined && ["holds", "done"].includes(decision);
+      const slot: Slot | undefined = askPermit ? ((c.permits ??= {})[stepPermit(item)] ??= { try: 1 }) : undefined;
+      const may = askPermit ? (await this.cells?.mayStep(c, record, id, slot!, "answer")) ?? { waiting: UNCONNECTED } : undefined;
       if (may && "waiting" in may) throw new Error(`${may.waiting}. Nothing was changed. Give your answer again then`);
       if (may && "refused" in may) {
+        if (slot) slot.refused = may.refused;
         c.steps[id] = { ...step, status: "failed", note: may.refused, by: ctx.actor.id, endedAt: this.now() };
         c.status = "stopped"; c.reason = `${id} was not taken: SEA-Forge no longer allows work for the cell that asked`;
         await this.advance(record, c, version, ctx);
         return { institutionId: record.institutionId, caseId: c.caseId, status: c.status, reason: c.reason };
       }
+      if (may && "allowed" in may && slot) delete slot.refused;
       const bad = decision === "fails" || decision === "refused";
       // The approved model asks for something to show for it. Without that it is not done, whoever says so.
       if (decision === "done" && interaction.evidence && !note.trim()) throw new Error(`Say what shows it: ${interaction.evidence}`);
-      c.steps[id] = { ...step, status: bad ? "failed" : "done", output: note, note: decision, by: ctx.actor.id, endedAt: this.now(), verdict: review ? (decision as "holds" | "fails") : null };
+      const workers = [...new Set([...(step.workers ?? []), `actor:${ctx.actor.id.trim()}`])];
+      c.steps[id] = { ...step, status: bad ? "failed" : "done", output: note, note: decision, by: ctx.actor.id, workers, endedAt: this.now(), verdict: review ? (decision as "holds" | "fails") : null };
       if (bad) { c.status = "stopped"; c.reason = `${interaction.performed_by} did not pass ${id}${note ? `: ${note}` : ""}`; }
     }
     if (c.status !== "stopped") { c.status = "running"; c.reason = ""; }
@@ -792,9 +797,14 @@ export class InstitutionsService {
     if (waiting.length) { c.status = "waiting"; c.reason = waiting.join("; "); }
     else if (working) { c.status = "running"; c.reason = holding.join("; "); }
     else {
-      const self = selfSettled(record.manifest, revision.bindings, c);
-      if (self) stop(self);
-      else {
+      const selfCellId = this.cells ? await this.cells.selfCellId() : undefined;
+      const self = selfSettledDetail(record.manifest, revision.bindings, c, selfCellId);
+      if (self) {
+        if (self.stepId && c.steps[self.stepId]) {
+          c.steps[self.stepId] = { ...c.steps[self.stepId]!, status: "failed", note: self.reason };
+        }
+        stop(self.reason);
+      } else {
         await this.standing.syncCaseTerms(ctx.tenant, c);
         const ev = mandateEvidenceMet(c, record.manifest);
         if (!ev.ok) stop(ev.reason!);
@@ -814,7 +824,11 @@ export class InstitutionsService {
     if (slot.held && (await this.begun(c, item, n, tenant))) return undefined;
     if (!this.cells) return { waiting: UNCONNECTED };
     const said = await this.cells.mayStep(c, record, item.interactions[0]!, slot, "start");
-    if (!("allowed" in said)) return said;
+    if (!("allowed" in said)) {
+      if ("refused" in said) slot.refused = said.refused;
+      return said;
+    }
+    delete slot.refused;
     for (const id of item.interactions) if (c.steps[id]!.held) { const { held: _held, note: _note, ...rest } = c.steps[id]!; c.steps[id] = { ...rest, status: "pending" }; }
     return undefined;
   }
@@ -863,7 +877,8 @@ export class InstitutionsService {
         const before = slot.held;
         const said = await cells.maySend(to, ask, step.id, c.openedAt, slot, { title, institutionId: record.institutionId, caseId: c.caseId }, asker);
         if ("waiting" in said) return said;
-        if ("refused" in said) return { failed: `${step.id} was not sent: ${said.refused}` };
+        if ("refused" in said) { slot.refused = said.refused; await save(); return { failed: `${step.id} was not sent: ${said.refused}` }; }
+        delete slot.refused;
         // The other cell may have the work already, under the one before.
         if (before?.expected && before.ledgerEntry !== slot.held!.ledgerEntry) c.permits![`${key}#${before.ledgerEntry}`] = { held: before };
         await save();
@@ -884,10 +899,10 @@ export class InstitutionsService {
       // Handing it on here does not take it out of SEA-Forge's sight: it is still done for the other cell.
       if (asker && !(await this.read<InstitutionCase>(ctx.tenant, caseThread(caseId))).record) {
         if (!this.cells) return { waiting: UNCONNECTED };
-        const { q, expected } = this.cells.accepting(asker, [asker, requestId, request], there.record, caseId, request, { handed_on_from: c.caseId, ...(c.origin?.permission ? { permission: c.origin.permission } : {}) }), slot: Slot = {}, said = await this.cells.use(slot, q, { title, asks: `May ${there.record.title} do ${step.id} for another machine?`, institutionId: there.record.institutionId, caseId: c.caseId });
+        const { q, expected, criterion } = this.cells.accepting(asker, [asker, requestId, request], there.record, caseId, request, { handed_on_from: c.caseId, ...(c.origin?.permission ? { permission: c.origin.permission } : {}) }), slot: Slot = {}, said = await this.cells.use(slot, q, { title, asks: `May ${there.record.title} do ${step.id} for another machine?`, institutionId: there.record.institutionId, caseId: c.caseId });
         if ("waiting" in said) return said;
         if ("refused" in said) return { failed: `${step.id} was not handed on: ${said.refused}` };
-        permit = { ...slot, held: { ...said.allowed, expected } };
+        permit = { ...slot, held: { ...said.allowed, expected, criterion } };
       }
       got = await this.returned(ctx.tenant, await this.open(there.record, there.version, { ...ask, ...(asker ? { request } : {}), ...(permit ? { permits: { accept: permit } } : {}) }, ctx));
     }
@@ -917,7 +932,7 @@ export class InstitutionsService {
     return {
       childId: c.caseId, status: c.closed ? "closed" : c.status, reason: c.reason, tokens: tokensOf(c),
       output: told.map((i) => `${i.id}: ${c.steps[i.id]!.output}`).join("\n").slice(0, MAX_OUTPUT),
-      workers: [...new Set(made.flatMap((i) => { const who = whoDid(i, bindings, c), by = c.steps[i.id]!.by; return who.length || !by ? who : [doer(by)]; }))],
+      workers: [...new Set(made.flatMap((i) => { const who = whoDid(i, bindings, c), by = c.steps[i.id]!.by; return who.length || !by ? who : [by.startsWith("cell:") ? doer(by) : `actor:${by.trim()}`]; }))],
     };
   }
 
@@ -1003,7 +1018,12 @@ export class InstitutionsService {
           answers: s.status !== "waiting" ? [] : !s.forced && i.when !== null && compare(parseCondition(i.when)!, c.facts) === "unknown" ? ["do", "skip"] : i.kind === "review" || i.reviews ? ["holds", "fails"] : ["done", "refused"],
         };
       });
-      return { standing: "observed" as const, origin: c.origin ?? null, held: c.held ?? null, closed: c.closed === true, caseId: c.caseId, revision: c.revision, status: c.status, reason: c.reason, facts: c.facts, text: c.text, doneWhen: c.doneWhen, openedAt: c.openedAt, ready, steps };
+      return {
+        standing: "observed" as const,
+        origin: c.origin ?? null, held: c.held ?? null, closed: c.closed === true, caseId: c.caseId, revision: c.revision,
+        status: c.status, settlement: caseSettlementState(record.manifest, c), accepted: caseAcceptanceState(record.manifest, c), permission: casePermissionState(record, c),
+        reason: c.reason, facts: c.facts, text: c.text, doneWhen: c.doneWhen, openedAt: c.openedAt, ready, steps,
+      };
     }));
     return {
       institution: {
@@ -1075,34 +1095,116 @@ function messageFor(record: Institution, revision: Revision, c: InstitutionCase,
   ].join("\n").slice(0, 20_000);
 }
 
+/** Settlement standing of a case, kept strictly apart from work completion (`done`), acceptance, and permission. */
+export type CaseSettlementState = "none" | "pending" | "settled" | "rejected";
+/** Explicit review/decision acceptance standing of a case, independent of settlement. */
+export type CaseAcceptanceState = "none" | "pending" | "accepted" | "rejected";
+/** Authority/permission standing of a case, independent of completion, settlement, and acceptance. */
+export type CasePermissionState = "proposed" | "allowed" | "held" | "refused";
+
+/** Filter out superseded historical send permits (`send:<stage>:<oldTry>`) while preserving current run permits for status classification. */
+function currentPermitsOf(c: Pick<InstitutionCase, "permits" | "runs">): Slot[] {
+  const runs = c.runs ?? {};
+  const active: Slot[] = [];
+  for (const [key, slot] of Object.entries(c.permits ?? {})) {
+    const m = /^send:([^:#]+):(\d+)(?:#.*)?$/.exec(key);
+    if (m) {
+      const stageRun = runs[m[1]!];
+      if (stageRun !== undefined && Number(m[2]) !== stageRun.try) continue;
+    }
+    active.push(slot);
+  }
+  return active;
+}
+
+/** Whether a case's settlement actually succeeded (never assumed merely from `c.status === "done"`). */
+export function caseSettlementState(manifest: Manifest, c: Pick<InstitutionCase, "status" | "steps" | "permits"> & Partial<Pick<InstitutionCase, "runs">>): CaseSettlementState {
+  const permits = currentPermitsOf({ permits: c.permits, runs: c.runs ?? {} });
+  if (permits.some((slot) => slot.held?.settlement?.status === "rejected")) return "rejected";
+  const acceptHeld = c.permits?.accept?.held;
+  if (acceptHeld && !acceptHeld.settlement) return "pending";
+  if (permits.some((slot) => (slot.held?.found !== undefined || (c.status === "done" && slot.held?.expected !== undefined)) && !slot.held.settlement)) return "pending";
+  if (acceptHeld?.settlement?.status === "settled") return "settled";
+  const settles = manifest.interactions.filter((i) => i.kind === "settlement");
+  if (!settles.length) return "none";
+  if (settles.some((i) => c.steps[i.id]?.status === "failed")) return "rejected";
+  if (c.status === "done") return settles.some((i) => c.steps[i.id]?.status === "done") ? "settled" : "none";
+  return "pending";
+}
+
+export const isCaseSettled = (manifest: Manifest, c: Pick<InstitutionCase, "status" | "steps" | "permits"> & Partial<Pick<InstitutionCase, "runs">>): boolean =>
+  c.status === "done" && caseSettlementState(manifest, c) === "settled";
+
+export function caseAcceptanceState(manifest: Manifest, c: Pick<InstitutionCase, "steps">): CaseAcceptanceState {
+  const checks = manifest.interactions.filter((i) => i.kind === "review" || i.kind === "decision" || i.reviews !== null);
+  if (!checks.length) return "none";
+  if (checks.some((i) => c.steps[i.id]?.status === "failed" || c.steps[i.id]?.verdict === "fails")) return "rejected";
+  if (checks.some((i) => ["pending", "working", "waiting"].includes(c.steps[i.id]?.status ?? "pending"))) return "pending";
+  return checks.some((i) => c.steps[i.id]?.status === "done") ? "accepted" : "none";
+}
+
+export function casePermissionState(record: Pick<Institution, "status">, c: Pick<InstitutionCase, "held" | "permits"> & Partial<Pick<InstitutionCase, "runs">>): CasePermissionState {
+  if (record.status === "proposed") return "proposed";
+  const permits = currentPermitsOf({ permits: c.permits, runs: c.runs ?? {} });
+  if (permits.some((slot) => Boolean(slot.refused))) return "refused";
+  if (c.held) return "held";
+  if (permits.some((slot) => slot.held?.ledgerEntry)) return "allowed";
+  return record.status === "active" ? "allowed" : "refused";
+}
+
+/** Preserve exact case for opaque authenticated actor IDs (`actor:<id>` and remote `cell:<id>/actor:<id>`) while normalizing machine-local `actor:operator` to its origin cell. */
+const normalizeWorker = (worker: string, selfCellId?: string): string => {
+  if (worker.startsWith("actor:")) {
+    const id = worker.slice("actor:".length).trim();
+    return id === "operator" && selfCellId ? `cell:${selfCellId.trim().toLowerCase()}/actor:operator` : `actor:${id}`;
+  }
+  const remoteIdx = worker.indexOf("/actor:");
+  if (worker.startsWith("cell:") && remoteIdx > 0) {
+    return `${doer(worker.slice(0, remoteIdx))}/actor:${worker.slice(remoteIdx + "/actor:".length).trim()}`;
+  }
+  return doer(worker);
+};
+
 /**
- * Everyone who had a hand in a step. One that another cell did was done by that cell, whatever the role was bound to when it was
- * given out, and by everyone it says worked on it there.
+ * Everyone who had a hand in a step: declared participant, case-preserving authenticated human actor (`actor:<id>`),
+ * bound `actorId`, remote cell, and propagated workers. Also attributes a person who completes a conditional step
+ * under an unassigned role so separation cannot be bypassed.
  */
-function whoDid(i: Interaction, bindings: readonly Binding[], c: Pick<InstitutionCase, "steps">): string[] {
-  const s = c.steps[i.id], held = s?.by?.startsWith("cell:") ? doer(s.by) : identity(bindings.find((b) => b.role === i.performed_by));
-  return [...new Set([...(held ? [held] : []), ...(s?.workers ?? []).map(doer)])];
+export function whoDid(i: Interaction, bindings: readonly Binding[], c: Pick<InstitutionCase, "steps">, selfCellId?: string): string[] {
+  const s = c.steps[i.id], b = bindings.find((x) => x.role === i.performed_by);
+  const held = s?.by?.startsWith("cell:") ? doer(s.by) : identity(b);
+  const actor = (b?.substrate === "person" || b?.substrate === "unassigned") && s?.by && !s.by.startsWith("cell:") ? normalizeWorker(`actor:${s.by.trim()}`, selfCellId) : undefined;
+  const boundActor = b?.substrate === "person" && b.actorId ? normalizeWorker(`actor:${b.actorId.trim()}`, selfCellId) : undefined;
+  return [...new Set([...(held ? [held] : []), ...(actor ? [actor] : []), ...(boundActor ? [boundActor] : []), ...(s?.workers ?? []).map((w) => normalizeWorker(w, selfCellId))])];
 }
 
 /**
  * Every settlement and check, with the work it has to be kept apart from; whichever comes last is held to it too. Given a case,
  * only the pairs that were kept apart in it. Nothing was mixed where one of the two did not happen.
  */
-export function apart(manifest: Manifest, c?: Pick<InstitutionCase, "steps">, bindings: readonly Binding[] = []): string[] {
-  const by = (i: Interaction) => (c ? whoDid(i, bindings, c) : []), done = (i: Interaction) => c?.steps[i.id]?.status === "done";
+export function apart(manifest: Manifest, c?: Pick<InstitutionCase, "steps">, bindings: readonly Binding[] = [], selfCellId?: string): string[] {
+  const by = (i: Interaction) => (c ? whoDid(i, bindings, c, selfCellId) : []), done = (i: Interaction) => c?.steps[i.id]?.status === "done";
   return manifest.interactions.filter((i) => i.kind === "settlement" || i.reviews).flatMap((check) => manifest.interactions
     .filter((i) => i.id !== check.id && (check.kind === "settlement" ? i.kind === "work" : i.id === check.reviews))
     .filter((i) => !c || !done(i) || !done(check) || !by(check).some((b) => by(i).includes(b)))
     .map((i) => `${check.id} from ${i.id}`));
 }
 
-/** A case is not done when a settlement or check in it was made by whoever did the work. */
-export function selfSettled(manifest: Manifest, bindings: readonly Binding[], c: Pick<InstitutionCase, "steps">): string | undefined {
+/** Detailed self-settlement refusal including the settlement/check step that must be retried by a distinct actor. */
+export function selfSettledDetail(manifest: Manifest, bindings: readonly Binding[], c: Pick<InstitutionCase, "steps">, selfCellId?: string): { readonly stepId?: string; readonly reason: string } | undefined {
   const missing = manifest.interactions.find((i) => !["done", "skipped"].includes(c.steps[i.id]?.status ?? ""));
-  if (missing) return `Step ${missing.id} has no record`;
-  const kept = new Set(apart(manifest, c, bindings)), broken = apart(manifest).find((pair) => !kept.has(pair));
-  if (broken) return `${broken.split(" from ")[0]} was made by someone who did the work, so the case cannot be settled`;
+  if (missing) return { reason: `Step ${missing.id} has no record` };
+  const kept = new Set(apart(manifest, c, bindings, selfCellId)), broken = apart(manifest).find((pair) => !kept.has(pair));
+  if (broken) {
+    const stepId = broken.split(" from ")[0]!;
+    return { stepId, reason: `${stepId} was made by someone who did the work, so the case cannot be settled` };
+  }
   return undefined;
+}
+
+/** A case is not done when a settlement or check in it was made by whoever did the work. */
+export function selfSettled(manifest: Manifest, bindings: readonly Binding[], c: Pick<InstitutionCase, "steps">, selfCellId?: string): string | undefined {
+  return selfSettledDetail(manifest, bindings, c, selfCellId)?.reason;
 }
 
 export function institutionsComponent(options: { getInstitutions: () => InstitutionsService; semanticRefs: Readonly<Record<string, SemanticRef | undefined>> }): Component {

@@ -53,10 +53,15 @@ export function compilePlan(manifest: Manifest, bindings: readonly Binding[]): P
     if (i.when !== null && !parseCondition(i.when)) blockers.push(`The condition of step ${i.id} cannot be read: ${i.when}`);
     if (i.when === null && holder(i).substrate === "unassigned") blockers.push(`Nobody holds the role ${i.performed_by}, which performs ${i.id} in every case`);
   }
-  // Nobody settles their own work.
-  const doers = new Set(manifest.interactions.filter((i) => i.kind === "work").map((i) => identity(holder(i))).filter(Boolean));
+  // Nobody settles their own work (checked by declared participant identity and case-preserving authenticated actorId).
+  const idsOf = (b: Binding): string[] => {
+    const id = identity(b);
+    const actor = b.substrate === "person" && b.actorId ? `actor:${b.actorId.trim()}` : undefined;
+    return [id, actor].filter((x): x is string => Boolean(x));
+  };
+  const doers = new Set(manifest.interactions.filter((i) => i.kind === "work").flatMap((i) => idsOf(holder(i))));
   for (const i of manifest.interactions) {
-    if (i.kind === "settlement" && doers.has(identity(holder(i)))) blockers.push(`${holder(i).participant} does the work and also settles it at ${i.id}; settlement needs someone else`);
+    if (i.kind === "settlement" && idsOf(holder(i)).some((id) => doers.has(id))) blockers.push(`${holder(i).participant} does the work and also settles it at ${i.id}; settlement needs someone else`);
   }
 
   const stages: PlanItem[] = [], done = new Set<string>(), before = ancestors(manifest);

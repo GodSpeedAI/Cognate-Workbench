@@ -15,9 +15,9 @@ const cases = async (app: ExpertTestApp, id: string): Promise<Any[]> => (await r
 const stepOf = (c: Any, id: string): Any => c.steps.find((s: Any) => s.interaction === id);
 type Loop = ReturnType<typeof loop>;
 /** A person's act at the time the test has set. */
-const act = async (l: Loop, capability: string, input: Any): Promise<Any> => await l.institutions.command(capability, input, { tenant: "local", actor: { id: "operator", kind: "user" } } as never) as Any;
+const act = async (l: Loop, capability: string, input: Any, actorId = "operator"): Promise<Any> => await l.institutions.command(capability, input, { tenant: "local", actor: { id: actorId, kind: "user" } } as never) as Any;
 const owed = async (l: Loop, kind?: string): Promise<Any[]> => ((await act(l, "institution.attention", {})).items as Any[]).filter((i) => !kind || i.kind === kind);
-const reply = (l: Loop, i: Any, choice: string, note = "") => act(l, "institution.answer", { item: i.id, choice, expectedDigest: i.digest, ...(note ? { note } : {}) });
+const reply = (l: Loop, i: Any, choice: string, note = "", actorId?: string) => act(l, "institution.answer", { item: i.id, choice, expectedDigest: i.digest, ...(note ? { note } : {}) }, actorId ?? "operator");
 const wide = { limits: { open: 5, perDay: 50, tokens: 1_000_000, payment: 0 } }, always = { stock: 1, shelf: "A" };
 /** A person looks, a program packs, another program settles. */
 const packing = (name: string, more: Any = {}) => shop(name, { interactions: [step("look", "Manager", { requires_person: true, ...more }), step("pack", "Clerk", { after: ["look"] }), step("settle", "Gate", { kind: "settlement", after: ["pack"] })] });
@@ -244,7 +244,7 @@ test("J-SENSING: a team of teams of teams splits the work, somebody else checks 
     const level = (name: string) => shop(name, { roles: [{ name: "One" }, { name: "Two" }, { name: "Check" }, { name: "Gate" }, { name: "Manager" }], interactions: [step("first", "One"), step("second", "Two"), step("check", "Check", { kind: "review", reviews: "first" }), step("settle", "Gate", { kind: "settlement", after: ["check", "second"], requires_person: true })] });
     const held = (one: string, two: string, check: string, last = "Mo") => [holds("One", "institution", one), holds("Two", "institution", two), holds("Check", "institution", check), holds("Gate", "person", last), holds("Manager", "person", last)];
     /** Every person answers what they are asked, and the work goes on until nobody is. */
-    const through = async () => { for (let n = 0; n < 12; n++) { await l.turn(); for (const i of await owed(l, "step")) await reply(l, i, i.choices[0].id); } };
+    const through = async () => { for (let n = 0; n < 12; n++) { await l.turn(); for (const i of await owed(l, "step")) await reply(l, i, i.choices[0].id, "", i.who?.holder || "operator"); } };
     await expect(start(app, "Self", level("self"), held(east, west, east))).rejects.toThrow("cannot both do first and review it");
     const middle = await start(app, "Middle", level("middle"), held(east, west, near)), top = await start(app, "Top", level("top"), held(middle, west, far, "Tea"));
     const duty = await give(app, top, { ...wide, facts: always });
