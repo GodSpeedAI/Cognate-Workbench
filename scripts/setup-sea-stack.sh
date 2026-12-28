@@ -12,7 +12,7 @@
 # No credentials are used: the sources are public and fetched anonymously. To bump a pin, change the version and digest together.
 set -euo pipefail
 
-SEA_FORGE_REV=069f7194539ef55fce5b2a198710385504b7c716   # SEA-Forge 0.8.3
+SEA_FORGE_REV=5016653ef4be8b1b2045639753834915887f2dce   # SEA-Forge PR #339 (settlement_proof_get inspect verb)
 REALITYTRACE_VERSION=0.6.2
 DOMAINFORGE_VERSION=0.23.0                                                              # the stack lockstep (test/support/domainforge.ts)
 SWE_SEED_REV=a783e87525e28514d7f79257821113f6929b47fe   # SWE_SEED 0.2.0

@@ -7,12 +7,12 @@
 // SEA-Forge settles on that. What was expected is fixed in SEA-Forge's own record by the question that was allowed.
 import { canonicalJson } from "../canonicalJson.ts";
 import { mkdir, writeFile } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ExecutionWorldProvider } from "@godspeedai/cognate-execution";
 import type { Json } from "@godspeedai/cognate-events";
 import { evidencePacketEnvelope, type SxrEvidenceRow } from "@godspeedai/cognate-realitytrace";
-import { buildAuthorityRequest, type ApprovalState, type AuthorityRequestEnvelope, type GovernedOperation } from "@godspeedai/cognate-runtime-bun";
+import { buildAuthorityRequest, exchange, type ApprovalState, type AuthorityRequestEnvelope, type GovernedOperation, type LedgerTrust } from "@godspeedai/cognate-runtime-bun";
 import type { ContainmentConfig } from "../capabilities/containedWorkspace.ts";
 import type { ExternalAuthority } from "../capabilities/governance.ts";
 import { containedVerifierLauncher } from "../settlement/launcher.ts";
@@ -28,12 +28,29 @@ export type WorkOperation = "cell.work.send" | "cell.work.accept" | "cell.work.s
  */
 export interface Question { readonly id: string; readonly since: string; readonly operation: WorkOperation; readonly resource: string; readonly asker: string; readonly claims: Readonly<Record<string, string | number>> }
 /** SEA-Forge's record of a permission. `at` is when SEA-Forge decided, also when it only repeats itself. */
-export interface Permit { readonly operationId: string; readonly decisionId: string; readonly ledgerEntry: string; readonly worldRef: string; readonly at: string; readonly approvalId?: string }
+export interface Permit {
+  readonly operationId: string;
+  readonly decisionId: string;
+  readonly ledgerEntry: string;
+  readonly worldRef: string;
+  readonly at: string;
+  readonly approvalId?: string;
+  readonly envelope?: Record<string, unknown>;
+  readonly requestEnvelope?: Record<string, unknown>;
+  readonly proof?: Record<string, unknown>;
+}
 export type Ruling = { readonly allowed: Permit } | { readonly refused: string } | { readonly approval: string; readonly until: string | null } | { readonly silent: string };
 /** What RealityTrace recorded, exactly as it recorded it. */
 export interface Seen { readonly evidenceId: string; readonly observationId: string; readonly targetDigest: string; readonly exitCode: number | null; readonly at: string; readonly row?: Json; readonly question?: Json; readonly world?: Json }
 export interface Evidence { readonly evidenceId: string; readonly envelopeId: string; readonly ledgerEntry: string }
-export interface Settlement { readonly status: "settled" | "rejected"; readonly envelopeId: string; readonly ledgerEntry: string }
+export interface Settlement {
+  readonly status: "settled" | "rejected";
+  readonly envelopeId: string;
+  readonly ledgerEntry: string;
+  readonly receipt?: Record<string, unknown>;
+  readonly proof?: Record<string, unknown>;
+  readonly packet?: Record<string, unknown>;
+}
 /** Case-specific evaluation criterion in CEP form, committed before work begins and preserved through observation and settlement. */
 export interface CepEvaluationCriterion {
   readonly cep_version: "1.0.0";
@@ -47,7 +64,6 @@ export interface CepEvaluationCriterion {
   readonly required_lines: readonly string[];
   readonly committed_at: string;
 }
-
 /** A question that was allowed, kept with the case, and every stage of settling it, each written down before the next. `trouble`: why that has not worked. */
 export interface Held extends Permit { readonly question: Question; readonly expected?: string; readonly criterion?: CepEvaluationCriterion; found?: string; seen?: Seen; evidence?: Evidence; settlement?: Settlement; trouble?: string }
 /** The place for one permission on a case. `try`: how often a person had it tried again. `turn`: how often it had to be asked about anew because the last yes was old. */
@@ -55,6 +71,8 @@ export interface Slot { try?: number; turn?: number; held?: Held; refused?: stri
 
 export interface WorkAuthority {
   readonly worldRef: string;
+  /** The gateway's published Ed25519 ledger signing key, when `ledger_signing` is enabled in SEA-Forge. */
+  readonly ledgerTrust?: LedgerTrust;
   /** With `approval`, the escalation of this same question that a person has approved since. */
   rule(q: Question, approval?: string): Promise<Ruling>;
   standing(approval: string): Promise<ApprovalState>;
@@ -166,10 +184,24 @@ export function verifyObservationIntegrity(
   }
   return { ok: true };
 }
+const HEX64 = /^[0-9a-f]{64}$/;
+function readLedgerTrust(socketPath: string): LedgerTrust | undefined {
+  const path = `${socketPath}.ledger-trust.json`;
+  if (!existsSync(path)) return undefined;
+  try {
+    const raw = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+    if (typeof raw.key_id === "string" && raw.key_id && raw.algorithm === "ed25519" && typeof raw.public_key === "string" && HEX64.test(raw.public_key)) {
+      return { key_id: raw.key_id, algorithm: "ed25519", public_key: raw.public_key };
+    }
+  } catch { /* ignore unreadable trust file */ }
+  return undefined;
+}
+const asObj = (v: unknown): Record<string, unknown> | undefined => (typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined);
 
 /** SEA-Forge and RealityTrace themselves, through the clients the rest of Workbench uses. */
 export function seaForgeWork(options: { readonly authority: ExternalAuthority; readonly realitytrace: RealityTraceSettings; readonly containment: () => ContainmentConfig | undefined; readonly world: ExecutionWorldProvider; readonly home: string }): WorkAuthority {
-  const { authority: { client, governance, operator } } = options, worldRef = governance.worldRef!, rt = new RealityTraceCli(options.realitytrace), folder = join(options.home, "cells", "evidence");
+  const { authority: { client, governance, operator, service, socketPath, timeoutMs = 30_000 } } = options, worldRef = governance.worldRef!, rt = new RealityTraceCli(options.realitytrace), folder = join(options.home, "cells", "evidence");
+  const ledgerTrust = readLedgerTrust(socketPath);
   let one: Promise<unknown> = Promise.resolve();
   /**
    * The envelope the shared client builds, under the question's own name. The cell and the question are its subject, because
@@ -181,15 +213,28 @@ export function seaForgeWork(options: { readonly authority: ExternalAuthority; r
     return { ...e, extensions: { ...e.extensions, "godspeed.authority_request": { ...e.extensions["godspeed.authority_request"], operation_name: q.operation } } };
   };
   const rule: WorkAuthority["rule"] = async (q, approval) => {
-    const d = await client.requestDecision(envelope(q, approval ? `${q.id}-approved` : q.id, approval));
+    const id = approval ? `${q.id}-approved` : q.id, reqEnv = envelope(q, id, approval);
+    const d = await client.requestDecision(reqEnv);
     if (d.disposition === "escalate" && d.escalation) return { approval: d.escalation.approvalId, until: d.escalation.expiresAt ? new Date(d.escalation.expiresAt).toISOString() : null };
     if (d.disposition === "deny") return { refused: "SEA-Forge does not allow it" };
     if (d.disposition === "unknown") return { silent: d.reason.slice(0, 300) };
     if (d.disposition !== "allow" || !d.authority || !d.ledgerEntry) return { refused: "SEA-Forge allows it only under conditions that Workbench cannot keep" };
-    return { allowed: { operationId: d.authority.operationId, decisionId: d.authority.decisionEnvelopeId, ledgerEntry: d.ledgerEntry, worldRef, at: writtenAt(d.ledgerEntry), ...(approval ? { approvalId: approval } : {}) } };
+    let decEnv: Record<string, unknown> | undefined, proof: Record<string, unknown> | undefined;
+    if (ledgerTrust) {
+      try {
+        const status = asObj(await exchange(socketPath, { verb: "request_get_status", actor: service, request_id: id }, timeoutMs, 2 * 1024 * 1024, "fail"));
+        const outcome = asObj(status?.outcome);
+        decEnv = asObj(outcome?.envelope);
+        proof = asObj(outcome?.proof);
+      } catch (err) {
+        return { silent: `decision_proof_unavailable: ${err instanceof Error ? err.message : String(err)}`.slice(0, 300) };
+      }
+      if (!decEnv || !proof) return { silent: "decision_proof_unavailable: missing decision envelope or proof" };
+    }
+    return { allowed: { operationId: d.authority.operationId, decisionId: d.authority.decisionEnvelopeId, ledgerEntry: d.ledgerEntry, worldRef, at: writtenAt(d.ledgerEntry), ...(approval ? { approvalId: approval } : {}), ...(decEnv && proof ? { envelope: decEnv, requestEnvelope: reqEnv as unknown as Record<string, unknown>, proof } : {}) } };
   };
   return {
-    worldRef, rule,
+    worldRef, ...(ledgerTrust ? { ledgerTrust } : {}), rule,
     standing: (approval) => client.approvalState(approval),
     async resolve(approval, answer) {
       const got = await client.resolveApproval({ approvalId: approval, resolution: answer, onBehalfOf: operator });
@@ -244,7 +289,15 @@ export function seaForgeWork(options: { readonly authority: ExternalAuthority; r
       const got = await client.settle(held.operationId, held.worldRef);
       if (!got.ok) throw new Error(`${got.errorClass}: ${got.error}`);
       if (!got.final || got.status === "unsettled") throw new Error("SEA-Forge has not settled it");
-      return { status: got.status, envelopeId: String(got.envelope.envelope_id), ledgerEntry: got.ledgerEntry };
+      let receipt: Record<string, unknown> | undefined, proof: Record<string, unknown> | undefined;
+      if (ledgerTrust) {
+        const body = asObj(await exchange(socketPath, { verb: "settlement_proof_get", actor: service, operation_id: held.operationId }, timeoutMs, 2 * 1024 * 1024, "fail"));
+        if (body?.ok !== true) throw new Error("settlement_proof_unavailable: server did not return settlement proof");
+        receipt = asObj(body.receipt);
+        proof = asObj(body.proof);
+        if (!receipt || !proof) throw new Error("settlement_proof_unavailable: missing receipt or proof");
+      }
+      return { status: got.status, envelopeId: String(got.envelope.envelope_id), ledgerEntry: got.ledgerEntry, packet: got.envelope, ...(receipt && proof ? { receipt, proof } : {}) };
     },
   };
 }

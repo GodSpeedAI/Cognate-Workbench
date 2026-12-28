@@ -664,7 +664,7 @@ export class InstitutionsService {
       // It was allowed when the person was asked. That may have been long ago, and what they answer moves the work on.
       const askPermit = cellOf(c) !== undefined && ["holds", "done"].includes(decision);
       const slot: Slot | undefined = askPermit ? ((c.permits ??= {})[stepPermit(item)] ??= { try: 1 }) : undefined;
-      const may = askPermit ? (await this.cells?.mayStep(c, record, id, slot!, "answer")) ?? { waiting: UNCONNECTED } : undefined;
+      const may = askPermit ? (await this.cells?.mayStep(c, record, id, slot!, "answer", item.interactions)) ?? { waiting: UNCONNECTED } : undefined;
       if (may && "waiting" in may) throw new Error(`${may.waiting}. Nothing was changed. Give your answer again then`);
       if (may && "refused" in may) {
         if (slot) slot.refused = may.refused;
@@ -823,7 +823,7 @@ export class InstitutionsService {
     const slot: Slot = ((c.permits ??= {})[stepPermit(item)] ??= { try: 1 });
     if (slot.held && (await this.begun(c, item, n, tenant))) return undefined;
     if (!this.cells) return { waiting: UNCONNECTED };
-    const said = await this.cells.mayStep(c, record, item.interactions[0]!, slot, "start");
+    const said = await this.cells.mayStep(c, record, item.interactions[0]!, slot, "start", item.interactions);
     if (!("allowed" in said)) {
       if ("refused" in said) slot.refused = said.refused;
       return said;

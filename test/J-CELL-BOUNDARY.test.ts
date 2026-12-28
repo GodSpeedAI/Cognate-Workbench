@@ -1,14 +1,40 @@
 // SEA-Forge is in charge of work between machines, on each side its own. Here it is the one kept in memory; everything else is real:
 // the apps, their stores, their signatures and the line between them. `J-CELL-AUTHORITY` does the main paths with the real one.
 import { expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { Cells, LOST_MS, wrongReferences } from "../src/institutions/cells.ts";
+import { schemaFor, sqlitePathFor } from "../src/store.ts";
 import { withExpertApp } from "./expert-helpers.ts";
-import { handmade, host, stepOf, two, until } from "./cell-helpers.ts";
+import { handmade, host, shopModel, stepOf, tick, two, until } from "./cell-helpers.ts";
 import { holds, manifest, step } from "./institution-fixtures.ts";
 import { answer, DAY, give, go, hear, items, loop, machine, machineHeld, mandateOf, office, officeHeld, quiet, start, type Any } from "./standing-helpers.ts";
+import { seaForgeBook } from "./support/seaForgeBook.ts";
 
 const casesOf = async (app: Parameters<typeof go>[0], id: string): Promise<Any[]> => (await go(app, "institution.read", { institutionId: id })).cases;
 const fill = (app: Parameters<typeof go>[0], id: string, shelf = "A") => go(app, "institution.open_case", { institutionId: id, facts: { shelf }, text: `Fill ${shelf}` });
+
+/** Actually removes a previously accepted case record from the underlying SQLite or PostgreSQL store (FED-11 fault injection). */
+async function eraseCaseRecord(app: { home: string }, caseId: string): Promise<void> {
+  const streamId = `thread-state:local:${encodeURIComponent(`institutions:case:${caseId}`)}`;
+  if (process.env.COGNATE_POSTGRES_URL) {
+    const schema = schemaFor(app.home, "harness");
+    const sql = new Bun.SQL(process.env.COGNATE_POSTGRES_URL, { max: 1 });
+    try {
+      await sql.unsafe(`DROP TRIGGER IF EXISTS events_append_only_delete ON "${schema}".events`);
+      await sql.unsafe(`DELETE FROM "${schema}".payloads WHERE event_id IN (SELECT event_id FROM "${schema}".events WHERE stream_id = $1)`, [streamId]);
+      await sql.unsafe(`DELETE FROM "${schema}".events WHERE stream_id = $1`, [streamId]);
+      await sql.unsafe(`DELETE FROM "${schema}".streams WHERE stream_id = $1`, [streamId]);
+    } finally { await sql.close(); }
+  } else {
+    const db = new Database(sqlitePathFor(app.home));
+    try {
+      db.exec("DROP TRIGGER IF EXISTS events_append_only_delete");
+      db.query("DELETE FROM payloads WHERE event_id IN (SELECT event_id FROM events WHERE stream_id = ?)").run(streamId);
+      db.query("DELETE FROM events WHERE stream_id = ?").run(streamId);
+      db.query("DELETE FROM event_streams WHERE stream_id = ?").run(streamId);
+    } finally { db.close(); }
+  }
+}
 
 test("J-CELL-BOUNDARY: without SEA-Forge no machine is invited or joined, and it says how to turn it on; one machine alone goes on", async () => {
   await withExpertApp(quiet, async (app) => {
@@ -50,9 +76,10 @@ test("J-CELL-BOUNDARY: another team, other words under the same name, or more th
     const other = await start(plant, "Other", office("other"), officeHeld), shop = handmade("shop"), a = await shop.join((await invite()).code);
     expect((await a.ask("r1")).status).toBe("waiting");
     expect(await a.ask("r1", { text: "Empty the shelf" })).toMatchObject({ ok: false, refused: expect.stringContaining("something else was asked under the same name") });
-    // It names another team and is still given only the one it was invited to.
-    await a.ask("r2", { institutionId: other });
-    expect([(await casesOf(plant, other)).length, (await casesOf(plant, supplier)).length]).toEqual([0, 2]);
+    // It names another team -> explicitly refused WITHOUT opening any case on either team (FED-4).
+    expect(await a.ask("r2", { institutionId: other })).toMatchObject({ ok: false, refused: expect.stringContaining("not for that team") });
+    expect(await a.ask("r2b", { institution: "Other" })).toMatchObject({ ok: false, refused: expect.stringContaining("not for that team") });
+    expect([(await casesOf(plant, other)).length, (await casesOf(plant, supplier)).length]).toEqual([0, 1]);
     // A stranger with a key of its own learns nothing at all.
     expect(await handmade("stranger").tell(a.to, "ask", { requestId: "r1" })).toEqual({ http: 403 });
     expect(await handmade("stranger").tell(a.to, "offers", {})).toEqual({ http: 403 });
@@ -63,10 +90,10 @@ test("J-CELL-BOUNDARY: another team, other words under the same name, or more th
     const second = handmade("second"), b = await second.join((await invite({ institutionId: front })).code);
     await b.ask("r3"); await turn(); await turn();
     expect((await casesOf(plant, front))[0]).toMatchObject({ status: "stopped", reason: expect.stringContaining("was not handed on") });
-    expect(await casesOf(plant, supplier)).toHaveLength(2);
+    expect(await casesOf(plant, supplier)).toHaveLength(1);
     book.policy = () => "allow";
     await b.ask("r4"); await turn(); await turn();
-    expect(await casesOf(plant, supplier)).toHaveLength(3);
+    expect(await casesOf(plant, supplier)).toHaveLength(2);
     const steps = book.allowed("cell.work.step").filter((l) => l.resource === `cell:${second.cellId}/institution:${supplier}`);
     expect(steps.map((l) => l.claims.step)).toEqual(["look", "settle"]);
   });
@@ -184,14 +211,16 @@ test("J-CELL-BOUNDARY: each side stopped before the start, during the work and b
     await answer(plant, (await items(plant))[0]!, "done", "Sent");
     await back("plant"); await back("shop"); wire.state.mode = "open";
     await until(async () => (await stepOf(shop, mine)).status === "done", turn);
-    await until(async () => books.shop.settlements.length === 1, turn);
+    await until(async () => books.shop.settlements.length >= 1 && books.plant.settlements.length === 1, turn);
     await back("shop"); await back("plant"); await turn(); await turn();
     // The very message that asked, sent again: the same answer, and nothing new.
     const again = JSON.parse(wire.state.last!) as Any;
     expect((await fetch(`http://127.0.0.1:${plant.app.cellPort}/cell/v1`, { method: "POST", body: JSON.stringify(again) })).status).toBe(200);
     expect(await casesOf(plant, supplier)).toHaveLength(1);
-    expect([books.shop.allowed("cell.work.send").length, books.plant.allowed("cell.work.accept").length, books.plant.allowed("cell.work.step").length]).toEqual([1, 1, 3]); // two steps, and the answer to one of them
-    expect([books.shop.settlements.length, books.plant.settlements.length]).toEqual([1, 1]);
+    expect([books.plant.allowed("cell.work.accept").length, books.plant.allowed("cell.work.step").length]).toEqual([1, 3]); // two steps, and the answer to one of them
+    expect(books.plant.settlements).toHaveLength(1);
+    // Asking side re-asked SEA-Forge fresh after restarting before transmission (FED-5), and settled every issued send permit cleanly.
+    expect(books.shop.settlements).toHaveLength(books.shop.allowed("cell.work.send").length);
   });
 }, 150_000);
 
@@ -201,7 +230,7 @@ test("J-CELL-BOUNDARY: an answer is accepted only with whole references to this 
     await until(async () => (await items(plant)).length === 1, turn);
     await answer(plant, (await items(plant))[0]!, "done", "Sent");
     await until(async () => (await stepOf(shop, mine)).status === "done", turn);
-    const body = (await stepOf(shop, mine)).receipt.envelope.body as Any, good = body.references as Any, wanted = { request: good.request as string, accept: good.decision.operationId as string, caseId: body.childId as string, worlds: [books.plant.port.worldRef] };
+    const body = (await stepOf(shop, mine)).receipt.envelope.body as Any, good = body.references as Any, wanted = { request: good.request as string, accept: good.decision.operationId as string, caseId: body.childId as string, worlds: [books.plant.port.worldRef], ledgerTrust: books.plant.ledgerTrust };
     expect(wrongReferences(body, wanted)).toBeUndefined();
     expect(good.steps.map((s: Any) => s.step)).toEqual(["look", "settle"]);
     const bad = (more: Any) => wrongReferences({ ...body, references: { ...good, ...more } }, wanted), first = good.steps[0] as Any;
@@ -212,6 +241,10 @@ test("J-CELL-BOUNDARY: an answer is accepted only with whole references to this 
       "steps that are none": { steps: [] }, "a step left out": { steps: [first] }, "a step of another case": { steps: good.steps.map((s: Any) => ({ ...s, operationId: s.operationId.replace(/step-[0-9a-f]{40}/, `step-${"0".repeat(40)}`), decisionId: s.decisionId.replace(/step-[0-9a-f]{40}/, `step-${"0".repeat(40)}`) })) },
       "a decision under another name": { steps: good.steps.map((s: Any) => ({ ...s, decisionId: good.decision.decisionId })) }, "evidence in place of the settlement": { settlement: { ...good.settlement, envelopeId: good.evidence.envelopeId } },
       "the name only somewhere in it": { evidence: { ...good.evidence, envelopeId: `x-${good.evidence.envelopeId}` } }, "other rules": { decision: { ...good.decision, worldRef: `world:far@sha256:${"b".repeat(64)}` } },
+      "syntactically valid nonexistent evidence ULID": { evidence: { ...good.evidence, ledgerEntry: "01KZZZZZZZZZZZZZZZZZZZZZZZ" } },
+      "syntactically valid altered evidenceId": { evidence: { ...good.evidence, evidenceId: "sxr-forged" } },
+      "missing decision proof": { decision: { ...good.decision, proof: undefined } },
+      "missing settlement proof": { settlement: { ...good.settlement, proof: undefined } },
     })) expect([what, typeof bad(more)]).toEqual([what, "string"]);
     for (const more of [{ childId: "case-other" }, { evidence: [] }, { evidence: undefined }]) expect(typeof wrongReferences({ ...body, ...more }, wanted)).toBe("string");
     expect(typeof wrongReferences(body, { ...wanted, worlds: [] })).toBe("string");
@@ -272,7 +305,29 @@ test("J-CELL-BOUNDARY: given up or lost on one side is told to the other, once o
     expect((await a.ask("r4")).status).toBe("waiting");
     expect((await casesOf(plant, supplier)).map((c) => c.facts.shelf).sort()).toEqual(["r1", "r4"]);
   });
-}, 150_000);
+  // FED-11: Actually delete previously accepted case records on EACH side and verify the peer Workbench durably records the loss.
+  await two(async ({ shop, plant, wire, supplier, mine, turn }) => {
+    // 1. Working side loses its accepted case record -> notifies asking side -> asking side durably records loss.
+    await fill(shop, mine, "L1");
+    await until(async () => (await items(plant)).length === 1 && /waiting/.test(String((await stepOf(shop, mine)).note)), turn);
+    const workingCaseId = (await casesOf(plant, supplier))[0]!.caseId as string;
+    await eraseCaseRecord(plant, workingCaseId);
+    await plant.restart(); // restart triggers standing recheck over work.open -> detects missing record -> calls cells.lost()
+    wire.state.target = plant.app.cellPort!;
+    await until(async () => (await stepOf(shop, mine)).status === "failed", turn);
+    expect((await stepOf(shop, mine)).note).toContain("lost its record of the case");
+
+    // 2. Asking side loses its accepted case record -> notifies working side -> working side durably closes and records loss.
+    await fill(shop, mine, "L2");
+    await until(async () => (await items(plant)).length === 1, turn);
+    const askingCaseId = (await casesOf(shop, mine)).find((c) => c.facts.shelf === "L2")!.caseId as string;
+    await eraseCaseRecord(shop, askingCaseId);
+    await shop.restart(); // restart triggers standing recheck over work.open -> detects missing record -> notifies plant
+    await until(async () => (await items(plant)).length === 0, turn);
+    const closedThere = (await casesOf(plant, supplier)).find((c) => c.facts.shelf === "L2")!;
+    expect(closedThere).toMatchObject({ closed: true, status: "stopped", reason: expect.stringContaining("lost its record of the case") });
+  }, undefined, { url: true });
+}, 180_000);
 
 test("J-CELL-BOUNDARY: the last one of something goes to one cell only, and a lost cell gives it back after a day, never twice", async () => {
   await host(async ({ plant, book, supplier, invite, turn }) => {
@@ -294,12 +349,17 @@ test("J-CELL-BOUNDARY: the last one of something goes to one cell only, and a lo
     l.clock.now = Date.now() + LOST_MS + 60_000; await l.institutions.cells!.turn(); await l.institutions.cells!.stop();
     expect(await winner.ask("r1")).toMatchObject({ status: "closed", reason: expect.stringContaining("has not been heard from for a day") });
     await turn();
-    // Free again, and again for one only: this machine's own work had waited longest.
-    expect(await loser.ask("r1")).toBeDefined();
-    const holding = (await casesOf(plant, supplier)).filter((c) => c.status === "waiting").length;
-    expect(holding).toBeLessThanOrEqual(1);
-    // And what was freed is used again, not left kept for nobody.
+    // Free again, and again for one only: local duty took the van and completed, then competing reacquisition gives it to exactly one cell!
     expect((await mandateOf(plant, duty)).wait).toBeNull();
+    // FED-12: Competing reacquisition between returning former holder (`winner`) and `loser` grants to AT MOST ONE, and total active holders across local + remote is strictly 1.
+    const reacquired = await Promise.all([loser.ask("r1"), winner.ask("r2")]);
+    expect(reacquired.filter((x) => x.ok === true)).toHaveLength(1);
+    expect(reacquired.find((x) => x.ok === false)).toMatchObject({ later: true, refused: "van is all in use" });
+    const remoteHolding = (await casesOf(plant, supplier)).filter((c) => !c.closed && c.status !== "stopped" && c.status !== "done").length;
+    const localHolding = (await mandateOf(plant, duty)).episodes.filter((e: Any) => e.status === "open").length;
+    expect(remoteHolding + localHolding).toBe(1); // never held twice across local + remote
+    // A second request from the returning former holder is refused while the lease is held.
+    expect(await winner.ask("r3")).toMatchObject({ ok: false, later: true, refused: "van is all in use" });
   });
 }, 90_000);
 
@@ -313,22 +373,32 @@ test("J-CELL-BOUNDARY: one team on two machines, two teams on one, and a role mo
     await fill(shop, mine); await until(async () => (await items(plant)).length === 1, turn);
     // The next case goes to the other machine's other team. The model and the case under way stay as they are.
     const before = await go(shop, "institution.read", { institutionId: mine });
+    expect(before.institution.worldRef).toMatch(/^world:[^\s@]+@sha256:/);
+    expect(before.institution.manifestDigest).toMatch(/^sha256:/);
     await go(shop, "institution.rebind", { institutionId: mine, role: "Supplier", binding: holds("Supplier", "institution", second.participant), expectedRevision: 1 });
     await fill(shop, mine, "B"); await until(async () => (await items(plant)).length === 2, turn);
     expect((await items(plant)).map((i) => i.institution).sort()).toEqual(["Packer", "Supplier"]);
-    const now = await go(shop, "institution.read", { institutionId: mine });
-    expect([now.worldRef, now.manifestDigest]).toEqual([before.worldRef, before.manifestDigest]);
-    // And the same team on a second machine.
-    const far = handmade("far"), served = far.serve(() => ({ ok: false, refused: "busy", later: true }));
-    try {
-      const third = await go(shop, "cell.join", { name: "Shop cell", code: served.code("Supplier") });
+    const afterTwoTeams = await go(shop, "institution.read", { institutionId: mine });
+    expect([afterTwoTeams.institution.worldRef, afterTwoTeams.institution.manifestDigest]).toEqual([before.institution.worldRef, before.institution.manifestDigest]);
+    // FED-14: A real second executing Workbench cell hosting the same Supplier team; role moves to it and executes & settles there!
+    const plant2Book = seaForgeBook("plant2");
+    await withExpertApp(quiet, async (plant2) => {
+      const sup2 = await start(plant2, "Supplier", office("supplier"), officeHeld);
+      const inv2 = await go(plant2, "cell.invite", { institutionId: sup2, name: "The shop", url: `http://127.0.0.1:${plant2.app.cellPort}`, workspaceId: plant2.workspaceId, limits: { open: 2, perDay: 5 }, expiresAt });
+      const third = await go(shop, "cell.join", { name: "Shop cell", code: inv2.code });
       await go(shop, "institution.rebind", { institutionId: mine, role: "Supplier", binding: holds("Supplier", "institution", third.participant), expectedRevision: 2 });
-      await fill(shop, mine, "C"); await until(async () => served.heard.some((h) => h.kind === "ask"), turn);
-      expect(served.heard.find((h) => h.kind === "ask")!.body.facts).toEqual({ shelf: "C" });
+      const turnAll = async () => { await turn(); await tick(plant2); };
+      await fill(shop, mine, "C");
+      await until(async () => (await items(plant2)).length === 1, turnAll);
+      await answer(plant2, (await items(plant2))[0]!, "done", "Sent from cell 2");
+      await until(async () => (await casesOf(shop, mine)).find((c) => c.facts.shelf === "C")!.steps[0].status === "done", turnAll);
+      expect((await casesOf(shop, mine)).find((c) => c.facts.shelf === "C")!.steps[0].output).toContain("Sent from cell 2");
       expect(await items(plant)).toHaveLength(2);
-    } finally { await served.stop(); }
+      const afterMove = await go(shop, "institution.read", { institutionId: mine });
+      expect([afterMove.institution.worldRef, afterMove.institution.manifestDigest]).toEqual([before.institution.worldRef, before.institution.manifestDigest]);
+    }, { cellPort: 0, workAuthority: plant2Book.port });
   });
-}, 120_000);
+}, 150_000);
 
 test("J-CELL-BOUNDARY: work goes to a connected machine that offers it and has room; one that is full, gone or withdrawn is not used", async () => {
   await two(async ({ shop, plant, wire, guest, mine, turn, books }) => {
@@ -338,15 +408,21 @@ test("J-CELL-BOUNDARY: work goes to a connected machine that offers it and has r
     await until(async () => String((await stepOf(shop, mine)).note).includes("No connected machine offers Supplier"), turn);
     expect(books.shop.log).toEqual([]); // nobody was asked, so nothing was allowed or sent
     await go(plant, "resource.set", { resource: "van", amount: 5, why: "Five vans" });
-    await shop.restart(); // what was offered is asked for anew, not remembered
+    // Live placement refreshes without restarting shop!
     await until(async () => (await items(plant)).length === 1, turn);
     expect((await stepOf(shop, mine)).status).toBe("working");
     await shop.restart(); await turn();
     expect(await items(plant)).toHaveLength(1);
-    // It is full now, and then it is withdrawn.
+    // It is full now, and then it is withdrawn: WITHOUT restarting shop, a second case cannot place on the withdrawn offer (FED-15)!
     expect((await offered()).offer).toMatchObject({ open: 0, free: [{ resource: "van", needs: 1, free: 4 }] });
-    await go(plant, "cell.withdraw", { id: guest }); await shop.restart();
-    expect((await offered()).offer).toBeNull();
+    await go(plant, "cell.withdraw", { id: guest });
+    const caseAId = (await casesOf(shop, mine)).find((c) => c.facts.shelf !== "B")!.caseId;
+    await fill(shop, mine, "B");
+    await until(async () => String((await casesOf(shop, mine)).find((c) => c.facts.shelf === "B")!.steps[0].note).includes("No connected machine offers Supplier"), turn);
+    const caseBId = (await casesOf(shop, mine)).find((c) => c.facts.shelf === "B")!.caseId;
+    const sentAfterB = books.shop.allowed("cell.work.send");
+    expect(sentAfterB.filter((e) => e.claims.case === caseBId)).toHaveLength(0); // B never sent to withdrawn cell
+    expect(sentAfterB.every((e) => e.claims.case === caseAId)).toBe(true); // only case A may ever have triggered cell.work.send
     wire.state.mode = "cut"; await shop.restart();
     expect((await offered()).offer).toBeNull();
   }, { open: 1, perDay: 3 }, { invite: { uses: [{ resource: "van", amount: 1 }] }, bindings: () => [holds("Supplier", "institution", "cell:any:Supplier"), holds("Manager", "person", "Theo")] });
@@ -354,31 +430,50 @@ test("J-CELL-BOUNDARY: work goes to a connected machine that offers it and has r
 
 test("J-CELL-BOUNDARY: a flood is held back; after a long break what waited on both sides comes through once, for three cells", async () => {
   await two(async ({ shop, plant, wire, supplier, mine, turn }) => {
-    const third = await handmade("third").join((await go(plant, "cell.invite", { institutionId: supplier, name: "Third", url: wire.url, workspaceId: plant.workspaceId, limits: { open: 2, perDay: 9 }, expiresAt: new Date(Date.now() + DAY).toISOString() })).code);
-    await fill(shop, mine, "A"); await until(async () => (await items(plant)).length === 1, turn);
-    wire.state.mode = "cut";
-    // Work goes on being asked for here and being finished there, and neither side knows.
-    await fill(shop, mine, "B"); await fill(shop, mine, "C");
-    await answer(plant, (await items(plant))[0]!, "done", "Sent A");
-    for (let n = 0; n < 5; n++) await turn();
-    expect((await casesOf(shop, mine)).map((c) => c.steps[0].status)).toEqual(["working", "working", "working"]);
-    wire.state.mode = "open";
-    expect((await third.ask("T")).status).toBe("waiting");
-    await until(async () => (await items(plant)).length === 3, turn);
-    for (const i of await items(plant)) await answer(plant, i, "done", `Sent ${i.facts.shelf}`);
-    await until(async () => (await casesOf(shop, mine)).every((c) => c.steps[0].status === "done"), turn);
-    for (const c of await casesOf(shop, mine)) expect(c.steps[0].output).toContain(`Sent ${c.facts.shelf}`);
-    expect((await casesOf(plant, supplier)).map((c) => c.facts.shelf).sort()).toEqual(["A", "B", "C", "T"]);
-    expect((await third.ask("T")).output).toContain("Sent T");
-    // Faster than anybody needs to: it gets no more answers for a while, and the others still do.
-    // 600 in a minute by the clock. A new minute may begin on the way, and then it is counted anew.
-    let held = 0, minute = 0, got = 0;
-    for (let n = 0; n < 1300 && !held; n++) {
-      const now = Math.floor(Date.now() / 60_000); if (now !== minute) { minute = now; got = 0; }
-      if ((await third.offers()).http === 429) held = got; else got++;
-    }
-    expect(held).toBeGreaterThan(500); expect(held).toBeLessThanOrEqual(601);
-    await fill(shop, mine, "D"); await until(async () => (await items(plant)).length === 1, turn);
+    // FED-16: Real third running Workbench cell on real HTTP transport (in addition to shop and plant).
+    const thirdBook = seaForgeBook("third");
+    await withExpertApp(quiet, async (thirdApp) => {
+      const inv3 = await go(plant, "cell.invite", { institutionId: supplier, name: "Third cell", url: wire.url, workspaceId: plant.workspaceId, limits: { open: 2, perDay: 9 }, expiresAt: new Date(Date.now() + DAY).toISOString() });
+      const joined3 = await go(thirdApp, "cell.join", { code: inv3.code, name: "Third cell" });
+      const thirdInst = await start(thirdApp, "ThirdShop", shopModel, [holds("Supplier", "institution", joined3.participant), holds("Manager", "person", "Nora")]);
+      const turnAll = async () => { await turn(); await tick(thirdApp); };
+
+      await fill(shop, mine, "A");
+      await until(async () => (await items(plant)).length === 1, turnAll);
+      // Sustained disconnection with independently verified queued work on BOTH sides before reconnecting.
+      const cutStartedAt = Date.now();
+      wire.state.mode = "cut";
+      await fill(shop, mine, "B"); await fill(shop, mine, "C");
+      await fill(thirdApp, thirdInst, "T");
+      await answer(plant, (await items(plant))[0]!, "done", "Sent A");
+      // Wait across a sustained cut (>= 2.5s elapsed, multiple retry ticks) while verifying queues on BOTH sides.
+      while (Date.now() - cutStartedAt < 2_500) { await turnAll(); await Bun.sleep(200); }
+      const cutElapsedMs = Date.now() - cutStartedAt;
+      expect(cutElapsedMs).toBeGreaterThanOrEqual(2_500);
+      // Asking queues: shop has A/B/C waiting (3), thirdApp has T waiting (1); working side has A done+settled awaiting delivery and B/C/T not yet arrived.
+      expect((await casesOf(shop, mine)).map((c) => c.steps[0].status)).toEqual(["working", "working", "working"]);
+      expect((await casesOf(thirdApp, thirdInst)).map((c) => c.steps[0].status)).toEqual(["working"]);
+      expect((await casesOf(plant, supplier)).filter((c) => c.status === "done")).toHaveLength(1);
+      expect(await casesOf(plant, supplier)).toHaveLength(1);
+
+      wire.state.mode = "open";
+      await until(async () => (await items(plant)).length === 3, turnAll);
+      for (const i of await items(plant)) await answer(plant, i, "done", `Sent ${i.facts.shelf}`);
+      await until(async () => (await casesOf(shop, mine)).every((c) => c.steps[0].status === "done") && (await stepOf(thirdApp, thirdInst)).status === "done", turnAll);
+      for (const c of await casesOf(shop, mine)) expect(c.steps[0].output).toContain(`Sent ${c.facts.shelf}`);
+      expect((await stepOf(thirdApp, thirdInst)).output).toContain("Sent T");
+      expect((await casesOf(plant, supplier)).map((c) => c.facts.shelf).sort()).toEqual(["A", "B", "C", "T"]);
+
+      // Backpressure flood: one peer flooding hits HTTP 429 while shop and thirdApp continue unaffected.
+      const flooder = await handmade("flooder").join((await go(plant, "cell.invite", { institutionId: supplier, name: "Flooder", url: wire.url, workspaceId: plant.workspaceId, limits: { open: 2, perDay: 9 }, expiresAt: new Date(Date.now() + DAY).toISOString() })).code);
+      let held = 0, minute = 0, got = 0;
+      for (let n = 0; n < 1300 && !held; n++) {
+        const now = Math.floor(Date.now() / 60_000); if (now !== minute) { minute = now; got = 0; }
+        if ((await flooder.offers()).http === 429) held = got; else got++;
+      }
+      expect(held).toBeGreaterThan(500); expect(held).toBeLessThanOrEqual(601);
+      await fill(shop, mine, "D"); await until(async () => (await items(plant)).length === 1, turnAll);
+    }, { cellPort: 0, workAuthority: thirdBook.port });
   }, { open: 3, perDay: 9 });
 }, 180_000);
 
