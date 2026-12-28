@@ -411,7 +411,7 @@ export class Changes {
         const m = (await this.duty(tenant, id))!;
         // Its words have moved on since. Either that was this change, before a stop, or a person changed them after it.
         if ((m.revision ?? 1) === (c.version ?? 1)) await this.standing.revise(tenant, id, terms, ctx.actor.id, why);
-        else if ((await this.standing.historyOf(tenant, m)).some((h) => h.revision === (c.version ?? 1) && h.why === why)) await this.standing.settled(tenant, m);
+        else if ((this.standing.historyOf ? await this.standing.historyOf(tenant, m) : m.history ?? []).some((h) => h.revision === (c.version ?? 1) && h.why === why)) await this.standing.settled(tenant, m);
         else throw new Error(MOVED);
         return { mandateId: id };
       }
