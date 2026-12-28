@@ -7,12 +7,12 @@ import type { HandlerContext } from "@godspeedai/cognate-kernel-api";
 import { canonicalJson } from "../canonicalJson.ts";
 import { burden, type Burden } from "./burden.ts";
 import { compare, parseCondition } from "./conditions.ts";
-import { bindingsOf, effectsOf, holderOf, reliesOf, type Decider } from "./conflicts.ts";
+import { bindingsOf, effectsOf, holderOf, isAuthorizedDecider, reliesOf, type Decider } from "./conflicts.ts";
 import { sha256, words } from "./manifest.ts";
 import { factsOf, type AttentionItem, type Mandate, type StandingWork, type Terms, type Watch } from "./mandates.ts";
 import { compilePlan } from "./plan.ts";
 import { shaped, tokensOf, worked } from "./service.ts";
-import { caseThread, changesThread, changeThread, declinedThread, institutionThread, mandateThread } from "./store.ts";
+import { caseThread, changesThread, changeThread, declinedThread, institutionThread, mandateThread, registryThread } from "./store.ts";
 import type { Binding, Institution, InstitutionCase, Interaction, Manifest } from "./types.ts";
 
 export const KINDS = ["duty.new", "duty.revise", "duty.reassign", "duty.retire", "team.form", "team.dissolve", "routine.change", "resource.change", "capability.need"] as const;
@@ -401,13 +401,42 @@ export class Changes {
     const i = await this.there(tenant, c.target!.id);
     return !!i && c.base === (c.kind === "team.dissolve" ? sha256({ status: i.status }) : sha256({ revision: i.revision, status: i.status }));
   }
+  /** Enforces that the authenticated human caller holds the authorized deciding role selected from the approved model. */
+  private async assertAuthorized(tenant: string, c: Change, actorId: string): Promise<void> {
+    if (!c.decidedBy || !c.decidedBy.role || !c.decidedBy.holder) {
+      throw new Error("No authorized decider is bound to this change; nothing was changed");
+    }
+    const candidates = new Set<string>([c.by.institution, ...(c.target?.id && !c.target.id.startsWith("mandate-") ? [c.target.id] : []), ...(c.to?.id ? [c.to.id] : [])]);
+    if (c.target?.id.startsWith("mandate-")) {
+      const m = await this.duty(tenant, c.target.id);
+      if (m) candidates.add(m.institutionId);
+    }
+    let deciding: Institution | undefined;
+    for (const id of candidates) {
+      const inst = await this.there(tenant, id);
+      if (inst?.status === "active" && inst.title === c.decidedBy.institution) { deciding = inst; break; }
+    }
+    if (!deciding) {
+      const ids = (await this.institutions.read<{ ids: string[] }>(tenant, registryThread)).record?.ids ?? [];
+      for (const id of ids) {
+        if (candidates.has(id)) continue;
+        const inst = await this.there(tenant, id);
+        if (inst?.status === "active" && inst.title === c.decidedBy.institution) { deciding = inst; break; }
+      }
+    }
+    if (!deciding || !isAuthorizedDecider(c.decidedBy, bindingsOf(deciding), actorId)) {
+      throw new Error(`Only ${named(c.decidedBy)} may answer this change; ${actorId} is not authorized`);
+    }
+  }
   async answer(tenant: string, id: string, choice: string, note: string, ctx: HandlerContext): Promise<unknown> {
     const c = (await this.read(tenant, id))!, settled = { by: ctx.actor.id, at: this.standing.iso(), note };
     if (choice === "leave") {
+      if (c.decidedBy) await this.assertAuthorized(tenant, c, ctx.actor.id);
       await this.save(tenant, { ...c, status: "withdrawn", because: `It could not be done: ${c.stuck!.words}` }); await this.remember(tenant, c, "over");
       await this.standing.index(tenant, (w) => { delete w.matters?.[id]; });
       return { changeId: id, status: "withdrawn" };
     }
+    await this.assertAuthorized(tenant, c, ctx.actor.id);
     if (choice === "decline") {
       await this.remember(tenant, c, "declined");
       await this.save(tenant, { ...c, status: "declined", settled });

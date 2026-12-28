@@ -9,7 +9,7 @@ import { compare, parseCondition } from "./conditions.ts";
 import { identity, sha256, words } from "./manifest.ts";
 import type { AttentionItem, Mandate, StandingWork, Terms } from "./mandates.ts";
 import { aboutThread, caseThread, conflictThread, institutionThread, mandateThread } from "./store.ts";
-import type { Facts, Institution, InstitutionCase, Manifest } from "./types.ts";
+import type { Binding, Facts, Institution, InstitutionCase, Manifest } from "./types.ts";
 
 export const CLASSES = ["competing-resource", "incompatible-state", "conflicting-commitment", "inconsistent-priority", "contradictory-policy", "incompatible-schedule", "downstream-effect",
   "broken-assumption", "local-gain-global-loss", "conflicting-obligation", "duplicate-work", "missing-owner", "authority-conflict", "unintended-change"] as const;
@@ -45,6 +45,15 @@ export const windowsOf = (t: Terms): readonly Window[] => t.windows ?? [];
 export const bindingsOf = (i: Institution) => i.revisions.find((r) => r.revision === i.revision)!.bindings;
 /** Unlike `holder` in a plan this never fails: a role may be named that nobody holds. */
 export const holderOf = (i: Institution, role: string): string => bindingsOf(i).find((b) => b.role === role)?.participant ?? "";
+/** Whether authenticated `actorId` is authorized to answer on behalf of `decider` given the deciding institution's current bindings. */
+export function isAuthorizedDecider(decider: Decider | null | undefined, bindings: readonly Binding[], actorId: string): boolean {
+  if (!decider || !decider.role || !decider.holder) return false;
+  const binding = bindings.find((b) => b.role === decider.role);
+  if (!binding || binding.substrate !== "person") return false;
+  const expected = (binding.actorId || binding.participant).trim().toLowerCase();
+  const actual = actorId.trim().toLowerCase();
+  return expected !== "" && actual === expected;
+}
 export const activeDuty = (m: Mandate): boolean => m.status === "active" || m.status === "paused";
 
 /** What follows from what in an approved model: a step from those it waits for, and a step's result from the step. */

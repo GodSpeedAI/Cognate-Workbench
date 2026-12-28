@@ -8,7 +8,7 @@ export const SUBSTRATES = ["person", "expert", "program", "institution", "unassi
 export type Substrate = (typeof SUBSTRATES)[number];
 export type Facts = Record<string, string | number | boolean>;
 
-export interface Binding { readonly role: string; readonly substrate: Substrate; readonly participant: string; readonly instructions: string; readonly reason: string }
+export interface Binding { readonly role: string; readonly substrate: Substrate; readonly participant: string; readonly actorId?: string; readonly instructions: string; readonly reason: string }
 
 export interface Interaction {
   readonly id: string; readonly semantic_ref: string; readonly resource?: string; readonly from?: string; readonly to?: string;
