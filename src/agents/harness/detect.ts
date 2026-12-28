@@ -131,6 +131,20 @@ const ALLOWED_ENV = [
   "NVM_DIR", "VOLTA_HOME", "BUN_INSTALL",
 ];
 
+/** Inventory of every model-invocation path in Workbench and its context/config isolation boundary (PRIV-2). */
+export const MODEL_PATH_INVENTORY = [
+  { id: "direct-http", location: "src/components/providerRegistry.ts + src/capabilities/contextRelease.ts", loadsExternalConfig: false, contextReleaseGated: true },
+  { id: "governed-harness:opencode", location: "src/agents/harness/governed/launch.ts", loadsExternalConfig: false, contextReleaseGated: true },
+  { id: "direct-harness:opencode", location: "src/agents/harness/catalog.ts + detect.ts + sessions.ts", loadsExternalConfig: false, contextReleaseGated: false },
+  { id: "opencode-bridge", location: "scripts/opencode-bridge.ts", loadsExternalConfig: false, contextReleaseGated: false },
+] as const;
+
+/** Isolated, Workbench-owned config directory path so an isolated CLI never reads personal plugins, rules, or skills from ~/.config. */
+export function isolatedConfigDir(harnessId: string): string {
+  const safe = harnessId.replace(/[^A-Za-z0-9._-]/g, "_");
+  return join(tmpdir(), "cognate-isolated-config", safe);
+}
+
 export function buildHarnessEnv(
   entry: HarnessCatalogEntry,
   host: HarnessHostEnv = {},
@@ -138,11 +152,15 @@ export function buildHarnessEnv(
 ): Record<string, string> {
   const source = host.env ?? process.env;
   const out: Record<string, string> = {};
+  const blocked = new Set(entry.blockedEnv ?? []);
   const extraNames = (source.COGNATE_HARNESS_ENV_PASSTHROUGH ?? "").split(",").map((s) => s.trim()).filter((s) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(s));
   for (const name of [...ALLOWED_ENV, ...entry.ownEnv, ...extraNames]) {
+    if (blocked.has(name)) continue;
+    if (entry.isolateConfig && name === "XDG_CONFIG_HOME") continue;
     const value = source[name];
     if (typeof value === "string") out[name] = value;
   }
+  if (entry.isolateConfig) out.XDG_CONFIG_HOME = isolatedConfigDir(entry.id);
   for (const [name, value] of Object.entries(extra)) out[name] = value;
   return out;
 }

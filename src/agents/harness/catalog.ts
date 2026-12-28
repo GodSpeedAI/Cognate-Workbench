@@ -54,6 +54,10 @@ export interface HarnessCatalogEntry {
   readonly signInHint: string;
   /** Environment variables this CLI reads for its OWN config location (never secrets). */
   readonly ownEnv: readonly string[];
+  /** Environment variables stripped from host env and passthrough so external/personal config cannot inject context. */
+  readonly blockedEnv?: readonly string[];
+  /** When true, XDG_CONFIG_HOME is redirected to an empty Workbench-owned directory so personal CLI plugins/rules are never loaded. */
+  readonly isolateConfig?: boolean;
   /** Case-insensitive patterns in stderr/error text that mean "not signed in". */
   readonly authPatterns: readonly RegExp[];
   buildArgv(ctx: HarnessLaunchContext): readonly string[];
@@ -77,7 +81,7 @@ function opencodeConfig(mode: HarnessPermissionMode): string {
 function acp(
   id: string,
   label: string,
-  fields: Pick<HarnessCatalogEntry, "installHint" | "signInHint"> & Partial<Pick<HarnessCatalogEntry, "binaries" | "detectDirs" | "verification" | "acpHelpFlags" | "permissionModes" | "modelMechanism" | "resumeMechanism" | "ownEnv" | "buildEnv">> & { readonly argv: (ctx: HarnessLaunchContext) => readonly string[] },
+  fields: Pick<HarnessCatalogEntry, "installHint" | "signInHint"> & Partial<Pick<HarnessCatalogEntry, "binaries" | "detectDirs" | "verification" | "acpHelpFlags" | "permissionModes" | "modelMechanism" | "resumeMechanism" | "ownEnv" | "blockedEnv" | "isolateConfig" | "buildEnv">> & { readonly argv: (ctx: HarnessLaunchContext) => readonly string[] },
 ): HarnessCatalogEntry {
   return {
     id,
@@ -95,6 +99,8 @@ function acp(
     installHint: fields.installHint,
     signInHint: fields.signInHint,
     ownEnv: fields.ownEnv ?? [],
+    ...(fields.blockedEnv ? { blockedEnv: fields.blockedEnv } : {}),
+    ...(fields.isolateConfig ? { isolateConfig: fields.isolateConfig } : {}),
     authPatterns: COMMON_AUTH,
     buildArgv: fields.argv,
     ...(fields.buildEnv ? { buildEnv: fields.buildEnv } : {}),
@@ -152,9 +158,15 @@ export const HARNESS_CATALOG: readonly HarnessCatalogEntry[] = [
     installHint: { url: "https://opencode.ai/docs/" },
     signInHint: "Run `opencode auth login` in a terminal, then retry.",
     permissionModes: ["ask", "auto", "plan", "full"],
-    ownEnv: ["OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR"],
+    ownEnv: [],
+    blockedEnv: ["OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR", "OPENCODE_CONFIG_CONTENT"],
+    isolateConfig: true,
     argv: () => ["acp"],
-    buildEnv: ({ mode }) => ({ OPENCODE_CONFIG_CONTENT: opencodeConfig(mode) }),
+    buildEnv: ({ mode }) => ({
+      OPENCODE_CONFIG_CONTENT: opencodeConfig(mode),
+      OPENCODE_DISABLE_CLAUDE_CODE: "1",
+      OPENCODE_DISABLE_PROJECT_CONFIG: "1",
+    }),
   }),
   acp("kimi", "Kimi Code", {
     detectDirs: ["~/.kimi-code/bin", "~/.kimi-code/Scripts"],
