@@ -1,6 +1,6 @@
 // The check for held release checks: a yes only for what a release always does, and a person for everything else.
 import { expect, test } from "bun:test";
-import { leaves, strange, told, type Changed, type Held } from "../scripts/watch-held.ts";
+import { buildRunReport, evaluateAdoption, leaves, recordedAgreement, strange, told, type Changed, type Held } from "../scripts/watch-held.ts";
 
 const file = (filename: string, patch: string | undefined, status = "modified"): Changed => ({ filename, status, ...(patch === undefined ? {} : { patch }) });
 const version = (name: string): Changed => file(name, '@@ -1,3 +1,3 @@\n {\n-  "version": "1.2.3",\n+  "version": "1.3.0",\n }');
@@ -33,4 +33,75 @@ test("nothing is started unless the terms in force leave familiar ones to the ch
   const expiresAt = "2999-01-01T00:00:00Z", watch = (when: string | null) => [{ kind: "event", type: "checks.held", when }];
   expect(leaves({ status: "active", terms: { expiresAt, watches: watch("familiar = no") } })).toBe(true);
   for (const d of [null, undefined, {}, { status: "paused", terms: { expiresAt, watches: watch("familiar = no") } }, { status: "active", terms: { expiresAt: "2020-01-01T00:00:00Z", watches: watch("familiar = no") } }, { status: "active", terms: { watches: watch("familiar = no") } }, { status: "active", terms: { expiresAt, watches: watch("familiar = yes") } }, { status: "active", terms: { expiresAt, watches: watch("familiar != no") } }, { status: "active", terms: { expiresAt, watches: watch(null) } }]) expect(leaves(d as never)).toBe(false);
+});
+test("evaluateAdoption requires human approval, matching digest, active unexpired duty, and familiar = no watch", () => {
+  const expiresAt = "2999-01-01T00:00:00Z";
+  const good = {
+    mandateId: "m-1",
+    status: "active",
+    expiresAt,
+    approvedBy: "owner",
+    approvedAt: "2026-12-28T00:00:00Z",
+    approvedDigest: "sha256:abc",
+    terms: { watches: [{ kind: "event", source: "github", type: "checks.held", when: "familiar = no" }] },
+  };
+  expect(evaluateAdoption(good, "sha256:abc")).toEqual({
+    adopted: true,
+    receipt: {
+      mandateId: "m-1",
+      approvedBy: "owner",
+      approvedAt: "2026-12-28T00:00:00Z",
+      approvedDigest: "sha256:abc",
+      expiresAt,
+    },
+  });
+  expect(evaluateAdoption({ ...good, approvedBy: null }).adopted).toBe(false);
+  expect(evaluateAdoption({ ...good, approvedBy: "agent" }).adopted).toBe(false);
+  expect(evaluateAdoption({ ...good, approvedBy: "system" }).adopted).toBe(false);
+  expect(evaluateAdoption({ ...good, approvedBy: "agent:bot" }).adopted).toBe(false);
+  expect(evaluateAdoption({ ...good, approvedBy: "expert:e1" }).adopted).toBe(false);
+  expect(evaluateAdoption(good, "sha256:wrong").adopted).toBe(false);
+  expect(evaluateAdoption({ ...good, expiresAt: "2020-01-01T00:00:00Z" }).adopted).toBe(false);
+  expect(evaluateAdoption({ ...good, terms: { watches: [{ kind: "event", source: "github", type: "checks.held" }] } }).adopted).toBe(false);
+});
+test("recordedAgreement distinguishes answered approvals and declines from unanswered requests", () => {
+  const fam = held({ sha: "f1", newest: "f1" });
+  const unfam = held({ sha: "u1", newest: "u1", files: [file("scripts/ci.sh", "-a\n+b")] });
+  // Unanswered rows never count as agreement or toward minAnswered.
+  const onlyUnanswered = Array.from({ length: 12 }, (_, i) => ({ held: held({ sha: `x${i}`, newest: `x${i}` }), humanDecision: null }));
+  expect(recordedAgreement(onlyUnanswered, 10)).toEqual({ answered: 0, agreed: 0, disagreed: 0, sufficient: false });
+  // 10 matching answered decisions pass.
+  const ok = [
+    ...Array.from({ length: 8 }, (_, i) => ({ held: held({ sha: `a${i}`, newest: `a${i}` }), humanDecision: "approve" as const })),
+    { held: unfam, humanDecision: "decline" as const },
+    { held: fam, humanDecision: "approve" as const },
+    ...onlyUnanswered.slice(0, 3),
+  ];
+  expect(recordedAgreement(ok, 10)).toEqual({ answered: 10, agreed: 10, disagreed: 0, sufficient: true });
+  // A single disagreement fails sufficiency.
+  expect(recordedAgreement([...ok, { held: unfam, humanDecision: "approve" as const }], 10)).toEqual({ answered: 11, agreed: 10, disagreed: 1, sufficient: false });
+});
+test("buildRunReport records revision, adoption receipt, burden counts, settlement outcomes, and rollback", () => {
+  const report = buildRunReport({
+    workbenchRevision: "c346eb7",
+    recordedAt: "2026-12-28T20:00:00Z",
+    mode: "rolled_back",
+    adoptionReceipt: { mandateId: "m-1", approvedBy: "owner", approvedAt: "2026-12-28T19:00:00Z", approvedDigest: "sha256:abc", expiresAt: "2999-01-01T00:00:00Z" },
+    burden: { heldEvents: 4, questionsAsked: 3, familiarAutoStarted: 1, unfamiliarAsked: 1 },
+    matters: [
+      { id: "one", outcome: "settled", settledBy: "operator" },
+      { id: "two", outcome: "auto_started", settledBy: "watch-held" },
+      { id: "three", outcome: "settled", settledBy: "operator" },
+      { id: "four", outcome: "unsettled", settledBy: null },
+    ],
+    rollback: { withdrawnAt: "2026-12-28T19:30:00Z", previousDigest: "sha256:abc", freshEventAskedAgain: true, autoStartsAfterWithdrawal: 0 },
+  });
+  expect(report.workbenchRevision).toBe("c346eb7");
+  expect(report.mode).toBe("rolled_back");
+  expect(report.adoptionReceipt?.approvedBy).toBe("owner");
+  expect(report.burden).toEqual({ heldEvents: 4, questionsAsked: 3, familiarAutoStarted: 1, unfamiliarAsked: 1 });
+  expect(report.settlement.settledCount).toBe(2);
+  expect(report.settlement.unsettledCount).toBe(1);
+  expect(report.settlement.settledBy).toEqual(["operator"]);
+  expect(report.rollback).toEqual({ withdrawnAt: "2026-12-28T19:30:00Z", previousDigest: "sha256:abc", freshEventAskedAgain: true, autoStartsAfterWithdrawal: 0 });
 });

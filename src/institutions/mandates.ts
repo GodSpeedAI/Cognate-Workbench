@@ -79,6 +79,8 @@ export interface Mandate {
   follows?: string; over?: string; endedAt?: string;
   /** Paid by its cases so far, and how much more than its terms a person allowed. */
   paid?: number; morePay?: number;
+  /** Who approved activating these exact terms, when, and under which digest (IMP-4). */
+  approvedBy?: string; approvedAt?: string; approvedDigest?: string;
   wait: { readonly kind: "unset" | "too-little" | "contested" | "behind" | "conflict"; readonly resource: string; readonly amount: number; readonly others: readonly string[]; readonly at: string } | null;
 }
 interface OpenCase { readonly institutionId: string; status: InstitutionCase["status"]; settlement?: CaseSettlementState; moving: boolean; auto: boolean; confirmed?: true; readonly by: string; readonly mandateId?: string; readonly cell?: string; readonly permission?: string; readonly requestId?: string; readonly remote?: readonly { readonly host: string; readonly requestId: string }[]; readonly parent?: string; readonly claims?: readonly Claim[]; readonly tokens?: number;
@@ -349,6 +351,9 @@ export class StandingWork {
     if (overlaps.length && input.alongside !== true) throw new Error(`${overlaps[0]!.institution} already looks after this (${overlaps[0]!.title}). Say that both should, or give it to them`);
     this.ownerOf(institution, m.terms);
     m.status = "active";
+    m.approvedBy = ctx.actor.id;
+    m.approvedAt = this.iso();
+    m.approvedDigest = String(input.expectedDigest);
     if (m.terms.startNow) m.pending.push({ key: "start", why: "It was given this responsibility", facts: {}, chain: [], since: this.iso() });
     await this.setNext(ctx.tenant, m);
     await this.keep(ctx.tenant, m, version);
@@ -605,7 +610,7 @@ export class StandingWork {
       mandates: await Promise.all(mandates.map(async (m) => {
         const institution = (await this.institutions.read<Institution>(tenant, institutionThread(m.institutionId))).record!, overlaps = m.status === "proposed" ? await this.overlaps(tenant, institution, m.terms) : [], conflicts = m.status === "proposed" ? await this.wouldMeet(tenant, m, overlaps) : [];
         const open = m.episodes.filter((e) => e.status === "open").length, fullHistory = await this.historyOf(tenant, m);
-        return { standing: (m.status === "proposed" ? "hypothetical" : "declared") as "hypothetical" | "declared", mandateId: m.mandateId, institutionId: m.institutionId, institution: institution.title, worldRef: institution.worldRef, terms: m.terms, by: m.by, at: m.at, status: m.status, state: m.status !== "active" ? m.status : open ? "working" : m.pending.length ? "held" : "dormant", over: m.over ?? null, paused: m.paused, wait: m.wait, next: Object.values(m.next).sort()[0] ?? null, expiresAt: m.expiresAt, used: m.used, allowed: m.allowed, paid: m.paid ?? 0, revision: m.revision ?? 1, history: fullHistory.toReversed(), against: m.against ?? {}, conflicts, completed: m.completed ?? 0, settled: m.settled, stopped: m.stopped, waiting: m.pending.length, dispositions: m.dispositions ?? [], episodes: m.episodes.toReversed().map((e) => ({ ...e, standing: "observed" as const })), overlaps, digest: m.status === "proposed" ? this.digest(m, institution, overlaps, conflicts) : null };
+        return { standing: (m.status === "proposed" ? "hypothetical" : "declared") as "hypothetical" | "declared", mandateId: m.mandateId, institutionId: m.institutionId, institution: institution.title, worldRef: institution.worldRef, terms: m.terms, by: m.by, at: m.at, status: m.status, state: m.status !== "active" ? m.status : open ? "working" : m.pending.length ? "held" : "dormant", over: m.over ?? null, paused: m.paused, wait: m.wait, next: Object.values(m.next).sort()[0] ?? null, expiresAt: m.expiresAt, approvedBy: m.approvedBy ?? null, approvedAt: m.approvedAt ?? null, approvedDigest: m.approvedDigest ?? null, used: m.used, allowed: m.allowed, paid: m.paid ?? 0, revision: m.revision ?? 1, history: fullHistory.toReversed(), against: m.against ?? {}, conflicts, completed: m.completed ?? 0, settled: m.settled, stopped: m.stopped, waiting: m.pending.length, dispositions: m.dispositions ?? [], episodes: m.episodes.toReversed().map((e) => ({ ...e, standing: "observed" as const })), overlaps, digest: m.status === "proposed" ? this.digest(m, institution, overlaps, conflicts) : null };
       })),
       resources: Object.entries(capacity).map(([resource, c]) => ({ standing: "declared" as const, usedStanding: "observed" as const, resource, ...c, used: held.get(resource) ?? 0 })),
     };
