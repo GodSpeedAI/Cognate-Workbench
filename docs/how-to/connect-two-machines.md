@@ -8,7 +8,7 @@ SEA-Forge decides about that work, on each machine its own: before it is sent, b
 
 - Workbench on both machines. From a checkout, `bun install` and then `bun src/cli.ts start` is the same as `cognate-workbench`.
 - SEA-Forge and RealityTrace switched on for both, as [SEA-Forge authority](../sea-forge-authority.md) describes: the contained posture, `COGNATE_GOVERNANCE=sea-forge` and the `COGNATE_REALITYTRACE_` settings. Without them an invitation is refused and says so. One machine by itself needs none of this.
-- On each machine its own SEA-Forge server, started before Workbench: `SEA_FORGE_ROOT=<cell folder> SEA_FORGE_SOCKET=<socket> sea-forge-server`. The cell folder holds `server.yaml`, `policy.yaml` and `worlds/interaction-model.sea` (from `.sea/interaction/` in Workbench). `server.yaml` needs the `realitytrace` block of that page too, with the same two folders as `COGNATE_REALITYTRACE_DATA_HOME` and `_STATE_HOME`.
+- On each machine its own SEA-Forge server, started before Workbench: `SEA_FORGE_ROOT=<cell folder> SEA_FORGE_SOCKET=<socket> sea-forge-server`. The cell folder holds `server.yaml`, `policy.yaml` and `worlds/interaction-model.sea` (from `.sea/interaction/` in Workbench). `server.yaml` needs the `realitytrace` block of that page too, with the same two folders as `COGNATE_REALITYTRACE_DATA_HOME` and `_STATE_HOME`, and `ledger_signing` (`key_dir` and `key_id`) so SEA-Forge signs verifiable MMR inclusion proofs for decisions and settlements.
 - A folder chosen in Workbench on both machines. Without one a case is refused: `Choose a folder in Workbench first. Cases are worked in it`.
 - An address the asking machine can reach over HTTPS. [Tailscale](https://tailscale.com) is the simplest way.
 - A started organization on the machine that will do the work, and on the asking machine one with a role for the other machine (see below). Start one in Horizon, or with `institution.propose` followed by `institution.activate {institutionId, expectedDigest}`, using the `institutionId` and `digest` that `propose` returns.
@@ -86,7 +86,7 @@ Do not limit the general rule to people (`subjects`): Experts act under their ow
 
 Both machines also need the `evidence` and `settlement` rules from [SEA-Forge authority](../sea-forge-authority.md). With `requires_approval: true` in a cell rule, a person decides each time, in **Needs You**. A yes is for that one request, or that one step.
 
-SEA-Forge reads the policy for every question, so a changed `policy.yaml` needs no restart. Take a rule out and a step still waiting for a `cell:any` destination does not start. A send already allowed is reused for five minutes, so a retry of it can still go out in that time. Withdrawing a permission in Workbench stops a step at once.
+SEA-Forge reads the policy for every question, so a changed `policy.yaml` needs no restart. A rule may carry `expires_at` (RFC 3339) so SEA-Forge itself refuses new steps once it passes. Take a rule out (or let `expires_at` pass) and an unstarted step or unsent retry asks SEA-Forge anew on a fresh turn rather than reusing an earlier permit. Withdrawing a permission in Workbench stops a step at once.
 
 ## What holds
 
@@ -106,7 +106,7 @@ SEA-Forge reads the policy for every question, so a changed `policy.yaml` needs 
 
 ## Limits
 
-- The signature proves which machine said something, not that it is true. The asking machine checks that what is cited is whole and about its request. It cannot read the other one's ledger.
+- The asking machine pins the executing cell's SEA-Forge ledger signing key (`ledgerTrust`) when joining or discovering offers, and cryptographically verifies the executing SEA-Forge's Ed25519 checkpoint signatures, MMR inclusion proofs, decision bindings, settlement packet hash, and evidence ledger entries before accepting any completed result. Results with missing, nonexistent, altered, or substituted records are refused even inside a validly cell-signed envelope.
 - What is settled is the case as it was recorded: that every step was finished, and that nobody checked their own work. This is fixed when the work is allowed. RealityTrace compares it with the record at the end. Whether the boxes really arrived is for the people and checks in the team to say.
 - SEA-Forge knows sending, taking on and going on as three operations. A policy rule cannot tell taking on from going on, because both concern the same team.
 - What a step is already doing when a permission is taken back is not cut off. The next step does not start.

@@ -14,6 +14,7 @@ import { recurrence } from "../schedules/service.ts";
 import type { ScheduleRecurrence } from "../schedules/types.ts";
 import { runGit } from "../workbench/gitOps.ts";
 import { review } from "./burden.ts";
+import { sendKey } from "./cells.ts";
 import { Changes, ALLOWS, type Allow } from "./changes.ts";
 import { compare, parseCondition } from "./conditions.ts";
 import { reworded, bindingsOf, Conflicts, type Decider, goesAhead, holderOf, idOf, isTime, readable, type Effect, type Reliance, type Window } from "./conflicts.ts";
@@ -80,7 +81,7 @@ export interface Mandate {
   paid?: number; morePay?: number;
   wait: { readonly kind: "unset" | "too-little" | "contested" | "behind" | "conflict"; readonly resource: string; readonly amount: number; readonly others: readonly string[]; readonly at: string } | null;
 }
-interface OpenCase { readonly institutionId: string; status: InstitutionCase["status"]; settlement?: CaseSettlementState; moving: boolean; auto: boolean; readonly by: string; readonly mandateId?: string; readonly cell?: string; readonly permission?: string; readonly parent?: string; readonly claims?: readonly Claim[]; readonly tokens?: number;
+interface OpenCase { readonly institutionId: string; status: InstitutionCase["status"]; settlement?: CaseSettlementState; moving: boolean; auto: boolean; readonly by: string; readonly mandateId?: string; readonly cell?: string; readonly permission?: string; readonly requestId?: string; readonly remote?: readonly { readonly host: string; readonly requestId: string }[]; readonly parent?: string; readonly claims?: readonly Claim[]; readonly tokens?: number;
   /** The next moment a step given out runs past the time agreed for it. */ late?: string; /** One has, and nobody took that up. */ overdue?: true }
 interface Signal { readonly key: string; readonly source: string; readonly type: string; readonly facts: Facts; readonly chain: readonly string[]; readonly at: string; /** Who has it already, while others still wait for it. */ readonly had?: readonly string[];
   /** The case whose end this is. Its mandate is told before anybody else. */
@@ -167,8 +168,11 @@ export class StandingWork {
   }
   private async recheck(tenant: string, caseId: string, open: OpenCase): Promise<void> {
     const got = await this.institutions.read<InstitutionCase>(tenant, caseThread(caseId)), c = got.record;
-    // Named, but never opened. Whoever wanted it asks again under the same name.
-    if (!c) return this.index(tenant, (w) => { delete w.open[caseId]; });
+    // Named, but never opened — or its record was lost. Notify any remote peer before clearing the open index.
+    if (!c) {
+      await this.institutions.cells?.lost(caseId, open);
+      return this.index(tenant, (w) => { delete w.open[caseId]; });
+    }
     const ctx = asPerson(tenant, open.by), unwanted = await this.unwanted(tenant, open);
     if (unwanted) return this.close(tenant, caseId, unwanted, ctx);
     if (c.status === "stopped" && c.origin?.kind === "mandate") await this.ended(tenant, c, "stopped");
@@ -722,11 +726,15 @@ export class StandingWork {
     const facts: Facts = { ...few(c.facts), organization: record.title.slice(0, 200), case: c.caseId };
     const signal: Signal = { key: hash({ caseId: c.caseId, status: c.closed ? "closed" : c.status, type, runs: c.runs, steps: c.steps }), source, type, facts, chain: chainOf(c), at: this.iso(), ended: c.caseId };
     const next = ended ? undefined : deadlines(record, c).filter((d) => !c.steps[d.step]!.late).map((d) => d.at).sort()[0], overdue = !ended && Object.values(c.steps).some((s) => s.late && !s.told && s.status === "working");
+    const remotes = Object.entries(c.runs).flatMap(([n, run]) => (run.cell && !c.permits?.[sendKey(n, run.try)]?.held?.found ? [{ host: run.cell.slice("cell:".length), requestId: `${c.caseId}:${n}:${run.try}` }] : []));
     const queued = await this.index(ctx.tenant, (work) => {
       const old = work.open[c.caseId];
       // Whoever opened it, a case goes on by itself. `auto` says that nobody here opened it, or that another team has part of it.
       // Kept on the list until it was taken in, so that it is read again (`recheck`).
-      if (over && !lost) delete work.open[c.caseId]; else work.open[c.caseId] = { ...timeless(old ?? entryOf(c)), status: c.status, settlement, moving, auto: c.origin !== undefined || Object.values(c.runs).some((r) => r.elsewhere === true), ...(next ? { late: next } : {}), ...(overdue ? { overdue: true as const } : {}) };
+      if (over && !lost) delete work.open[c.caseId]; else {
+        const { remote: _oldRemote, ...base } = timeless(old ?? entryOf(c));
+        work.open[c.caseId] = { ...base, status: c.status, settlement, moving, auto: c.origin !== undefined || Object.values(c.runs).some((r) => r.elsewhere === true), ...(remotes.length ? { remote: remotes } : {}), ...(next ? { late: next } : {}), ...(overdue ? { overdue: true as const } : {}) };
+      }
       if (!ended || !told || !old || (old.status === c.status && (old.settlement ?? "none") === settlement)) return false;
       work.signals[signal.key] = signal;
       return true;
@@ -1192,7 +1200,7 @@ export function evaluateNonNumericSensing(input: {
 const full = (m: Mandate): boolean => m.pending.length >= MAX_WAITING || canonicalJson(m.pending).length >= MAX_WAITING_CHARS;
 const timeless = ({ late: _l, overdue: _o, ...entry }: OpenCase): OpenCase => entry;
 const entryOf = (c: InstitutionCase): OpenCase => ({ status: c.status, moving: false, auto: c.origin !== undefined, ...entryBase(c) });
-const entryBase = (c: InstitutionCase) => ({ institutionId: c.institutionId, by: c.openedBy, ...(c.origin?.kind === "mandate" ? { mandateId: c.origin.id } : {}), ...(c.origin?.kind === "cell" ? { cell: c.origin.id, ...(c.origin.permission ? { permission: c.origin.permission } : {}) } : {}), ...(c.origin?.kind === "institution" ? { parent: c.origin.id } : {}), ...(c.claims ? { claims: c.claims } : {}) });
+const entryBase = (c: InstitutionCase) => ({ institutionId: c.institutionId, by: c.openedBy, ...(c.origin?.kind === "mandate" ? { mandateId: c.origin.id } : {}), ...(c.origin?.kind === "cell" ? { cell: c.origin.id, ...(c.origin.permission ? { permission: c.origin.permission } : {}), ...(c.origin.step ? { requestId: c.origin.step } : {}) } : {}), ...(c.origin?.kind === "institution" ? { parent: c.origin.id } : {}), ...(c.claims ? { claims: c.claims } : {}) });
 const shardOf = (id: string): number => parseInt(hash(id).slice(0, 8), 16) % DUTY_SHARDS;
 const purposeOf = (i: Institution, t: Terms): string => `serves\n${i.manifest.namespace}\n${t.serves.kind}\n${t.serves.name}`;
 /**
