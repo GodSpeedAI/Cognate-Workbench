@@ -48,7 +48,7 @@ export function collaborationResponder(route: ModelConfig, request: ModelRequest
   return Promise.resolve(completed(route.model, `${route.model} completed the objective.`));
 }
 
-export async function withExpertApp<T>(responder: FakeResponder, fn: (testApp: ExpertTestApp) => Promise<T>, options: { readonly cellPort?: number; readonly workAuthority?: import("../src/institutions/authority.ts").WorkAuthority; readonly containmentConfig?: import("../src/capabilities/containedWorkspace.ts").ContainmentConfig; readonly realitytrace?: import("../src/settlement/realitytrace.ts").RealityTraceSettings; readonly runCapacity?: 1 | 2 | 4 | 8; readonly rlmProviders?: readonly import("../src/capabilities/rlmGoverned.ts").WorkbenchRlmProviderRegistration[]; readonly rlmContainedPort?: Omit<ContainedStdioPortConfig, "authorize">; readonly rlmProfileAuthority?: { readonly authority: import("../src/capabilities/containedProfileAuthority.ts").ProfileAuthority; readonly worldRef: string }; readonly executionPosture?: "contained" | "uncontained-local"; readonly externalAuthority?: import("../src/capabilities/governance.ts").ExternalAuthority; readonly seaAssignmentAdmission?: AssignmentAdmission | null; readonly gauntletRunner?: import("../src/capabilities/caseEscalate.ts").GauntletRunner; readonly gauntletPollMs?: number } = {}): Promise<T> {
+export async function withExpertApp<T>(responder: FakeResponder, fn: (testApp: ExpertTestApp) => Promise<T>, options: { readonly cellPort?: number; readonly operatorId?: string; readonly workAuthority?: import("../src/institutions/authority.ts").WorkAuthority; readonly containmentConfig?: import("../src/capabilities/containedWorkspace.ts").ContainmentConfig; readonly realitytrace?: import("../src/settlement/realitytrace.ts").RealityTraceSettings; readonly runCapacity?: 1 | 2 | 4 | 8; readonly rlmProviders?: readonly import("../src/capabilities/rlmGoverned.ts").WorkbenchRlmProviderRegistration[]; readonly rlmContainedPort?: Omit<ContainedStdioPortConfig, "authorize">; readonly rlmProfileAuthority?: { readonly authority: import("../src/capabilities/containedProfileAuthority.ts").ProfileAuthority; readonly worldRef: string }; readonly executionPosture?: "contained" | "uncontained-local"; readonly externalAuthority?: import("../src/capabilities/governance.ts").ExternalAuthority; readonly seaAssignmentAdmission?: AssignmentAdmission | null; readonly gauntletRunner?: import("../src/capabilities/caseEscalate.ts").GauntletRunner; readonly gauntletPollMs?: number } = {}): Promise<T> {
   const home = await mkdtemp(join(tmpdir(), "cognate-experts-test-"));
   const calls: { model: string; toolNames: readonly string[]; messages: readonly ModelMessage[] }[] = [];
   const providerFactory = (route: ModelConfig): ModelProvider => ({
@@ -67,7 +67,7 @@ export async function withExpertApp<T>(responder: FakeResponder, fn: (testApp: E
   try {
     const launch = async () => {
       app = await startServer({ executionPosture: "uncontained-local", devAuth: true, port: 0, home, expertProviderFactory: providerFactory, enableScheduleEvaluation: false, ...options, runCapacity: options.runCapacity ?? 1 });
-      const caller = LOCAL_OPERATOR;
+      const caller = options.operatorId ? { tenant: LOCAL_OPERATOR.tenant, actor: { id: options.operatorId, kind: "user" as const } } : LOCAL_OPERATOR;
       const service = createRemoteRuntimeService(connectTransport(app.url), () => devToken(caller));
       client = createClient({ service, caller });
     };
@@ -79,7 +79,7 @@ export async function withExpertApp<T>(responder: FakeResponder, fn: (testApp: E
     // so wait until it holds the new row before handing the app to a test.
     const deadline = Date.now() + 10_000;
     for (;;) {
-      const rows = (await app!.runtime.service.readProjection(LOCAL_OPERATOR, { name: "workspaces" })).rows;
+      const rows = (await app!.runtime.service.readProjection(options.operatorId ? { tenant: LOCAL_OPERATOR.tenant, actor: { id: options.operatorId, kind: "user" as const } } : LOCAL_OPERATOR, { name: "workspaces" })).rows;
       if (rows.some((row) => (row.value as { id?: string } | null)?.id === selected.workspaceId)) break;
       if (Date.now() > deadline) throw new Error(`workspaces projection never showed ${selected.workspaceId}`);
       await Bun.sleep(20);

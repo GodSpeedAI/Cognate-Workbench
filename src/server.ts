@@ -439,6 +439,8 @@ export interface ServerOptions {
    *  dev/test opt-in re-arms the legacy client-claimed `Bearer <tenant>:<actorId>` format for the
    *  test harness; a production deployment never sets it (default COGNATE_DEV_AUTH, unset). */
   readonly devAuth?: boolean;
+  /** Trusted boot-time operator actor id (defaults to LOCAL_OPERATOR.actor.id); never request-supplied. */
+  readonly operatorId?: string;
   /** #141 S6/R4: public base path this server is mounted under by Horizon's `/workbench`
    *  proxy (e.g. "/workbench"). Trusted host configuration only — never a request input. The
    *  server keeps serving root paths on loopback (the proxy strips the prefix); the value only
@@ -654,7 +656,7 @@ const GRANTED_CAPABILITIES = [
   "capability.bundle.resume",
 ];
 
-export function buildPolicy(): Policy {
+export function buildPolicy(operator: typeof LOCAL_OPERATOR = LOCAL_OPERATOR): Policy {
   // Capability-bundles tranche P (§1.6.v): agent principals (kind "agent") are the responsible
   // actors for expert and subagent runs. The branch allows the granted set minus the surfaces
   // that are human decisions by construction — the fine-grained gate is the shared operator
@@ -726,8 +728,8 @@ export function buildPolicy(): Policy {
           return { allow: true, policyId: "deepseek-harness-app", reason: `system may invoke ${request.capability.id}` };
         }
         if (request.actor.kind === "user"
-          && request.tenant === LOCAL_OPERATOR.tenant
-          && request.actor.id === LOCAL_OPERATOR.actor.id
+          && request.tenant === operator.tenant
+          && request.actor.id === operator.actor.id
           && GRANTED_CAPABILITIES.includes(request.capability.id)) {
           return { allow: true, policyId: "deepseek-harness-app", reason: `operator may invoke ${request.capability.id}` };
         }
@@ -742,7 +744,7 @@ export function buildPolicy(): Policy {
           return { allow: false, policyId: "slp-governing-context", reason: `${request.capability.id} changes the governing context a run is evaluated against: only an operator may do this` };
         }
         if (request.actor.kind === "agent"
-          && request.tenant === LOCAL_OPERATOR.tenant
+          && request.tenant === operator.tenant
           && GRANTED_CAPABILITIES.includes(request.capability.id)
           && !OPERATOR_ONLY_POLICY_IDS.has(request.capability.id)) {
           return { allow: true, policyId: "deepseek-harness-app", reason: `agent principal may invoke ${request.capability.id}` };
@@ -1346,6 +1348,7 @@ export function indexHtml(publicBasePath: string = ""): string {
 }
 
 export async function startServer(options: ServerOptions): Promise<AppServer> {
+  const operatorCaller = options.operatorId ? { tenant: LOCAL_OPERATOR.tenant, actor: { id: options.operatorId, kind: "user" as const } } : LOCAL_OPERATOR;
   const home = options.home;
   // The mode is still parsed (invalid COGNATE_RUN_OWNERSHIP fails boot); every mode now waits for
   // operator reconciliation of an interrupted effect, so the value no longer changes runtime options.
@@ -1552,7 +1555,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   let institutions: InstitutionsService | undefined;
   // Work between machines needs both: SEA-Forge to allow it, and RealityTrace to check how it ended. Without them there is none.
   const workAuthority = options.workAuthority ?? (externalAuthority?.governance.worldRef && realitytrace ? seaForgeWork({ authority: externalAuthority, realitytrace, containment: () => containment.current(), world: containedLocalWorld(), home }) : undefined);
-  const theInstitutions = (): InstitutionsService => { if (!institutions) { institutions = new InstitutionsService(experts); institutions.standing = new StandingWork(institutions, Date.now, headIn(containedLocalWorld())); institutions.cells = new Cells(institutions, secrets, LOCAL_OPERATOR.tenant, workAuthority); } return institutions; };
+  const theInstitutions = (): InstitutionsService => { if (!institutions) { institutions = new InstitutionsService(experts); institutions.standing = new StandingWork(institutions, Date.now, headIn(containedLocalWorld())); institutions.cells = new Cells(institutions, secrets, operatorCaller.tenant, workAuthority); } return institutions; };
   let scheduleEvaluator: ScheduleEvaluator;
   // #222: current settlement-writer mode/epoch per workspace, seeded from the workspaces
   // projection at boot and tracked on every committed boundary event (plus the cutover
@@ -1596,7 +1599,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     const stopped = await Promise.allSettled(open.map((r) => service.cancelRun({ actor: SYSTEM_CALLER.actor, tenant: nobody.tenant }, { runId: r.runId, reason: WITHDRAWN, idempotencyKey: `withdrawn:${r.runId}` })));
     // Only the operator gives work to experts and sets schedules, so only their going ends it. Schedules first: a pass that is
     // under way then finishes, and what it still started is stopped with the rest.
-    const theirs = nobody.tenant === LOCAL_OPERATOR.tenant && nobody.actor.id === LOCAL_OPERATOR.actor.id;
+    const theirs = nobody.tenant === operatorCaller.tenant && nobody.actor.id === operatorCaller.actor.id;
     const paused = theirs ? await schedules.pauseAll(nobody) : 0, given = theirs ? await experts.stopAll(nobody) : 0;
     const terminals = await terminalService.endAll({ tenant: nobody.tenant, actorId: nobody.actor.id });
     // Looked at again, and not taken from the answers above. As long as something is left, nothing new starts, and it is tried again
@@ -1691,7 +1694,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   // dependencies are lazy: it is constructed before the runtime exists.
   const postureRecords = new Map((options.executionPostureRecords ?? []).map((r) => [r.worldId, r] as const));
   const mcpSupervisor: McpSupervisor = createMcpSupervisor({
-    tenant: LOCAL_OPERATOR.tenant,
+    tenant: operatorCaller.tenant,
     getRecorder: () => capabilityRuntimeRecorder,
     getIndex: () => capabilityRuntimeIndex,
     isEnabled: async () => isCapabilityRuntimeEnabled(),
@@ -1734,7 +1737,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   const seaAssignmentAdmissionRaw = resolveSeaAssignmentAdmission(options, process.env);
   // SEA-Forge#145 thread 20: held by reference so the boot sweep can run after the service is
   // published (component activation happens before `serviceRef.current` exists).
-  const caseEscalateComponentRef = caseEscalateComponent({ getService, systemCaller: SYSTEM_CALLER, operatorCaller: LOCAL_OPERATOR, getAssignments: () => getRuntime().assignments, getExperts: () => experts, runner: gauntletRunner, ...(options.gauntletPollMs !== undefined ? { pollMs: options.gauntletPollMs } : {}), ...(options.gauntletTrackTimeoutMs !== undefined ? { trackTimeoutMs: options.gauntletTrackTimeoutMs } : {}) });
+  const caseEscalateComponentRef = caseEscalateComponent({ getService, systemCaller: SYSTEM_CALLER, operatorCaller: operatorCaller, getAssignments: () => getRuntime().assignments, getExperts: () => experts, runner: gauntletRunner, ...(options.gauntletPollMs !== undefined ? { pollMs: options.gauntletPollMs } : {}), ...(options.gauntletTrackTimeoutMs !== undefined ? { trackTimeoutMs: options.gauntletTrackTimeoutMs } : {}) });
   // Runs of an earlier process resume while this one is still booting. Their steps read through the service, so they
   // wait for it: a step refused because Workbench was not up yet would fail the run for good.
   const onceServing = <A extends { run(input: never, ctx: never): Promise<unknown> }>(agent: A): A => ({
@@ -1779,7 +1782,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     // committed atomically with the event (the runtime's generic hook — no runtime dependency on
     // RealityTrace; the adapter only drains the outbox).
     outboxFor: observationOutboxFor,
-    policy: buildPolicy(),
+    policy: buildPolicy(operatorCaller),
     actions: buildActionPolicy(),
     agents: [agentConfigAgent, onceServing(capabilityAwareCoding), onceServing(createAgentHarness({
       accessChoices: (tenant, sessionId) => readAccessChoices(getService(), SYSTEM_CALLER, tenant, sessionId),
@@ -1832,7 +1835,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
         // Governance off and posture uncontained-local (Cognate defaults). The spawn port exists only when the host sets
         // ServerOptions.rlmContainedPort; the child run that uses it sits behind rlmGuard, which this component feeds.
         base: createRlmComponent({ registry: rlmRegistry, getService, getStore: () => getRuntime().store, getStartChild: () => getRuntime().startRlmChild, getAdmitAndStart: () => getRuntime().admitAndStartRlmChild, semanticRef: rlmRefs["rlm.invoke"] }),
-        registry: rlmRegistry, containedPort: rlmSpawnPort !== undefined, ...(rlmGuard ? { onAdmit: rlmGuard.admit } : {}), getExperts: () => experts, operator: LOCAL_OPERATOR.actor, operatorTenant: LOCAL_OPERATOR.tenant, system: SYSTEM_CALLER.actor,
+        registry: rlmRegistry, containedPort: rlmSpawnPort !== undefined, ...(rlmGuard ? { onAdmit: rlmGuard.admit } : {}), getExperts: () => experts, operator: operatorCaller.actor, operatorTenant: operatorCaller.tenant, system: SYSTEM_CALLER.actor,
       }),
       expertModelGenerateComponent({secrets,getService,authorize:async(ctx,route)=>{
         const run=await getService().getRun({actor:ctx.actor!,tenant:ctx.tenant ?? "local"},{runId:ctx.runId!});
@@ -1851,18 +1854,18 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       executionWorldsComponent(executionWorlds, { semanticRef: worldBindings.family }),
       executionWorldsManageComponent({ getService, systemCaller: SYSTEM_CALLER, registry: executionWorlds, secrets, semanticRefs: { ...worldBindings, wslList: gapRefs["execution.wsl.list"] }, get containmentConfig() { return containment.current(); }, onShowing: showingSink.onShowing }),
       containedWorkspaceComponent({ executionPosture, getService, systemCaller: SYSTEM_CALLER, registry: executionWorlds, get config() { return containment.current(); }, problem: () => containment.problem(), protectedFiles: containment.configPaths, onShowing: showingSink.onShowing, protectedHome: home, protectedSecrets: [join(dirname(home), "secrets")], semanticRefs: worldBindings }),
-      containmentAdminComponent({ host: containment, home, getService, systemCaller: SYSTEM_CALLER, operator: { tenant: LOCAL_OPERATOR.tenant, actorId: LOCAL_OPERATOR.actor.id }, ...(options.containmentMeasure ? { measureOptions: options.containmentMeasure } : {}), onActivated: () => restoreWorlds(), semanticRefs: { measure: worldBindings.containmentMeasure, attest: worldBindings.containmentAttest } }),
+      containmentAdminComponent({ host: containment, home, getService, systemCaller: SYSTEM_CALLER, operator: { tenant: operatorCaller.tenant, actorId: operatorCaller.actor.id }, ...(options.containmentMeasure ? { measureOptions: options.containmentMeasure } : {}), onActivated: () => restoreWorlds(), semanticRefs: { measure: worldBindings.containmentMeasure, attest: worldBindings.containmentAttest } }),
       cognitiveComponent({ getService, systemCaller: SYSTEM_CALLER, registry: executionWorlds, extraMediators: options.extraMediators ?? [], semanticRefs: cognitiveRefs, ...(options.experimentAttemptExecutor ? { experimentAttempt: options.experimentAttemptExecutor } : {}), experimentSeaForge: options.experimentSeaForge ?? externalAuthority?.client, ...(casePreviewOptions ? { authorityPreview: casePreviewOptions } : {}), ...(options.experimentAttemptTimeoutMs !== undefined ? { experimentAttemptTimeoutMs: options.experimentAttemptTimeoutMs } : {}) }),
       caseEscalateComponentRef,
       secretPutComponent(secrets, bindings.secretPut.semanticRef),
-      identityAdminComponent({ withdrawn, getService, systemCaller: SYSTEM_CALLER, operatorTenant: LOCAL_OPERATOR.tenant, operatorActorId: LOCAL_OPERATOR.actor.id, semanticRefs: t8.identity }),
-      connectHorizonComponent({ getService, systemCaller: SYSTEM_CALLER, operatorTenant: LOCAL_OPERATOR.tenant, operatorActorId: LOCAL_OPERATOR.actor.id, secretsDir: join(dirname(home), "secrets"), semanticRef: t8.identity.connectHorizon }),
+      identityAdminComponent({ withdrawn, getService, systemCaller: SYSTEM_CALLER, operatorTenant: operatorCaller.tenant, operatorActorId: operatorCaller.actor.id, semanticRefs: t8.identity }),
+      connectHorizonComponent({ getService, systemCaller: SYSTEM_CALLER, operatorTenant: operatorCaller.tenant, operatorActorId: operatorCaller.actor.id, secretsDir: join(dirname(home), "secrets"), semanticRef: t8.identity.connectHorizon }),
       sessionHistoryComponent(getService, bindings.sessionHistory.semanticRef),
       sessionCreateComponent({ getService, systemCaller: SYSTEM_CALLER, semanticRef: redRefs["session.create"] }),
       steerRecordsComponent({
         getStore: () => runtime.store,
-        tenant: LOCAL_OPERATOR.tenant,
-        runStatus: (runId) => getService().getRun(LOCAL_OPERATOR, { runId }).then((run) => run.status, () => undefined),
+        tenant: operatorCaller.tenant,
+        runStatus: (runId) => getService().getRun(operatorCaller, { runId }).then((run) => run.status, () => undefined),
         refs: redRefs,
       }),
       sessionTaskBindComponent({ getService, systemCaller: SYSTEM_CALLER, semanticRef: redRefs["session.task.bind"] }),
@@ -1911,7 +1914,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       sessionPinComponent({ getService, systemCaller: SYSTEM_CALLER, semanticRef: pinRefs["session.setPinned"] }),
       sessionCaseAssignmentComponent({ caseStepGate, expertAssignmentIds: async (tenant: string) => Object.keys((await (await expertsBoot).state(tenant)).assignments), getService, systemCaller: SYSTEM_CALLER, handoffSource: options.handoffSource, seaAssignmentAdmission: seaAssignmentAdmissionRaw, candidatesRef: caseAssignmentRefs["session.caseAssignment.candidates"], handoffRef: caseAssignmentRefs["session.caseAssignment.handoff"], admitRef: caseAssignmentRefs["session.caseAssignment.admit"] }),
       assignmentControlsComponent({ getAssignments: () => runtime.assignments, refs: caseAssignmentRefs }),
-      caseHandoffStatusComponent({ getService, systemCaller: SYSTEM_CALLER, operator: { tenant: LOCAL_OPERATOR.tenant, actorId: LOCAL_OPERATOR.actor.id }, getExperts: async (tenant) => (await expertsBoot).handoffScope(tenant), arriving: (step) => experts?.isArriving(step) === true, semanticRef: caseAssignmentRefs["case.handoff.status"] }),
+      caseHandoffStatusComponent({ getService, systemCaller: SYSTEM_CALLER, operator: { tenant: operatorCaller.tenant, actorId: operatorCaller.actor.id }, getExperts: async (tenant) => (await expertsBoot).handoffScope(tenant), arriving: (step) => experts?.isArriving(step) === true, semanticRef: caseAssignmentRefs["case.handoff.status"] }),
       configPathComponent({ home, getService, systemCaller: SYSTEM_CALLER, semanticRef: t11["config.path"] }),
       secretsBackendDescribeComponent({ describe: () => secretsBackend, semanticRef: t11["secrets.backend.describe"] }),
       configFileComponent({ home, getService, systemCaller: SYSTEM_CALLER, readSemanticRef: t11["config.file.read"], applySemanticRef: t11["config.file.apply"] }),
@@ -1927,7 +1930,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
         mutex: capabilityMutex,
         getStore: () => runtime.store,
         getIndex: () => capabilityRuntimeIndex,
-        tenant: LOCAL_OPERATOR.tenant,
+        tenant: operatorCaller.tenant,
         isRemediationVerified,
         storeKind: capabilityStoreKind,
         semanticRefs: capabilityRuntimeRefs,
@@ -1943,7 +1946,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
         lifecycleRecorder: () => capabilityRuntimeRecorder,
         authorityIndex: () => capabilityRuntimeIndex,
         home,
-        tenant: LOCAL_OPERATOR.tenant,
+        tenant: operatorCaller.tenant,
         getRegistry: () => executionWorlds,
         // §4.2.3 GC reference rule: any version an activation row names is never pruned.
         referencedVersions: (capabilityId) => new Set([...capabilityRuntimeIndex.activations.values()].filter((row) => row.capabilityId === capabilityId && row.state !== "retired").map((row) => row.version).concat([...capabilityVersionRegistry.liveVersions(capabilityId)])),
@@ -1955,7 +1958,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
         getKernel: () => runtime.kernel,
         getService,
         getRootScope: () => (runtime.kernel as unknown as { root: import("@godspeedai/cognate-kernel-api").Scope }).root,
-        tenant: LOCAL_OPERATOR.tenant,
+        tenant: operatorCaller.tenant,
         getRecorder: () => capabilityRuntimeRecorder,
         getIndex: () => capabilityRuntimeIndex,
         isEnabled: isCapabilityRuntimeEnabled,
@@ -1976,7 +1979,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
         isEnabled: isCapabilityRuntimeEnabled,
         deploymentOk: capabilityDeploymentOk,
         getService: () => governedService,
-        tenant: LOCAL_OPERATOR.tenant,
+        tenant: operatorCaller.tenant,
         getIndex: () => capabilityRuntimeIndex,
         readRows: async () => (await governedService.readProjection(SYSTEM_CALLER, { name: "workbench" })).rows,
         semanticRefs: capabilityRuntimeRefs,
@@ -2001,7 +2004,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   const bootExtensionIds = ((await runtime.service.readProjection(SYSTEM_CALLER, { name: "workbench" })).rows)
     .filter((row) => row.key.startsWith("bundle/") && !(row.value as { uninstalled?: boolean } | undefined)?.uninstalled)
     .map((row) => row.key.slice("bundle/".length));
-  const safeMode = await SafeModeController.boot(runtime.store, LOCAL_OPERATOR.tenant, bootExtensionIds);
+  const safeMode = await SafeModeController.boot(runtime.store, operatorCaller.tenant, bootExtensionIds);
   safeModeController = safeMode;
   const expertService = expertGovernedService(runtime.service, SYSTEM_CALLER);
   // WP-23 (#120, PR #70): externally authenticated agent principals (durable agent-kind delegate
@@ -2028,8 +2031,8 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   // Capability-bundles tranche T1: the runtime exists — build the index over the store and the
   // recorder over the same store, then rebuild the index from the workbench fold (boot-time read)
   // and seed the operator root grant (idempotent).
-  capabilityRuntimeIndex = new AuthorityIndex(runtime.store, LOCAL_OPERATOR.tenant, { awaitInitialRebuild: true });
-  capabilityRuntimeRecorder = new LifecycleRecorder(runtime.store, LOCAL_OPERATOR.tenant);
+  capabilityRuntimeIndex = new AuthorityIndex(runtime.store, operatorCaller.tenant, { awaitInitialRebuild: true });
+  capabilityRuntimeRecorder = new LifecycleRecorder(runtime.store, operatorCaller.tenant);
   // Fire-and-forget: boot must not carry the extra awaited reads (full-suite parallelism tips
   // per-test timeouts); handlers await `index.ready`, so readiness is deterministic, and the
   // fail-closed contract covers the pre-ready window. The rebuild/seed retries the transient
@@ -2071,11 +2074,11 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   // own status becomes truthful), and issues exactly one fresh session for THIS boot's browser
   // entry — a restart therefore invalidates the previous browser token, and the operator can
   // revoke it live. The cleartext token exists in memory and the generated entry only.
-  const operatorIdentity = await ensureIdentity(governedService, SYSTEM_CALLER, { tenant: LOCAL_OPERATOR.tenant, actorId: LOCAL_OPERATOR.actor.id, label: "operator browser session" });
+  const operatorIdentity = await ensureIdentity(governedService, SYSTEM_CALLER, { tenant: operatorCaller.tenant, actorId: operatorCaller.actor.id, label: "operator browser session" });
   // The process may have ended between taking access back and stopping what depended on it. That is made good below, before
   // anything goes on: the access this start gives is new, and does not bring back what the old one had begun. It is looked at
   // before old sessions leave the ledger, because after a long stop the one that was taken back is among them.
-  const unfinishedWithdrawal = await accessWithdrawn(governedService, SYSTEM_CALLER, LOCAL_OPERATOR);
+  const unfinishedWithdrawal = await accessWithdrawn(governedService, SYSTEM_CALLER, operatorCaller);
   await ageExpiredSessions(governedService, SYSTEM_CALLER);
   await supersedeBootSessions(governedService, SYSTEM_CALLER, operatorIdentity.id);
   const operatorSession = await issueSession(governedService, SYSTEM_CALLER, { identityId: operatorIdentity.id, ttlMs: OPERATOR_SESSION_TTL_MS, cause: BOOT_SESSION_CAUSE });
@@ -2123,7 +2126,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     externalAuthority.client.setFenceSource((workspaceId) => workspaceId ? workspaceFence.isHeld(workspaceId) : workspaceFence.anyHeld());
   }
 
-  for (const row of ((await runtime.service.readProjection(LOCAL_OPERATOR, { name: "workspaces" }))).rows) {
+  for (const row of ((await runtime.service.readProjection(operatorCaller, { name: "workspaces" }))).rows) {
     // #222: seed the writer mode/epoch maps from the same rows (absent fields = legacy/0).
     const recordId = row.key.startsWith("record/") ? row.key.slice("record/".length) : undefined;
     if (recordId) {
@@ -2188,7 +2191,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   // the registry's current configuration at dispatch time, never from run input.
   const registry: ProviderRegistry = new ProviderRegistry(runtime.kernel, bindings.modelGenerate.semanticRef, {
     getService: () => runtime.service,
-    systemCaller: LOCAL_OPERATOR,
+    systemCaller: operatorCaller,
     prices: () => registry.current?.prices ?? null,
     protocol: () => registry.current?.protocol,
   }, release);
@@ -2235,7 +2238,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   // itself durable state, only the fact `model.configured` is (via `model-config`) — a run resumed
   // after a restart (e.g. one paused on an open approval continuation) needs a live provider before
   // it can call `model.generate` again.
-  const modelConfigRows = ((await runtime.service.readProjection(LOCAL_OPERATOR, { name: "model-config" }))).rows;
+  const modelConfigRows = ((await runtime.service.readProjection(operatorCaller, { name: "model-config" }))).rows;
   const currentModelConfig = modelConfigRows.find((r) => r.key === "current")?.value as
     | { readonly providerId: string; readonly baseURL: string; readonly protocol: "openai-compatible"; readonly model: string; readonly prices?: { inputUsdPerMillion: number; outputUsdPerMillion: number }; readonly auth?: "bearer" | "none" | "api-key"; readonly apiVersion?: string; readonly displayName?: string }
     | undefined;
@@ -2248,14 +2251,14 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
 
   // Restore the legacy model route before feature initialization: recovered ordinary coding
   // runs must not spend their provider-retry budget waiting for unrelated seed work.
-  await experts.seed(LOCAL_OPERATOR.tenant);
-  experts.standing = async (tenant) => !(await accessWithdrawn(getService(), SYSTEM_CALLER, { ...LOCAL_OPERATOR, tenant }));
+  await experts.seed(operatorCaller.tenant);
+  experts.standing = async (tenant) => !(await accessWithdrawn(getService(), SYSTEM_CALLER, { ...operatorCaller, tenant }));
   schedules=new SchedulesService(experts);
-  if (unfinishedWithdrawal) await withdrawn(undefined, LOCAL_OPERATOR);
+  if (unfinishedWithdrawal) await withdrawn(undefined, operatorCaller);
   scheduleEvaluator=new ScheduleEvaluator(schedules,experts,options.scheduleIntervalMs!==undefined?{intervalMs:options.scheduleIntervalMs}:undefined);
   scheduleEvaluator.also=async(tenant)=>{await theInstitutions().standing.evaluate(tenant);await theInstitutions().cells!.turn();};
-  await scheduleEvaluator.reconcile(LOCAL_OPERATOR.tenant);
-  const expertBridge = new ExpertCompletionBridge(experts,LOCAL_OPERATOR.tenant);
+  await scheduleEvaluator.reconcile(operatorCaller.tenant);
+  const expertBridge = new ExpertCompletionBridge(experts,operatorCaller.tenant);
   await expertBridge.start();
 
   // J-CONTEXT-BUDGET: reconcile reservations whose owner died between reservation and outcome.
@@ -2263,7 +2266,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   // unknown — never zero, never blindly repeated. Reconciliation failure never blocks boot: the
   // reserved entries themselves fail closed until a later reconciliation resolves them.
   try {
-    const reconciled = await reconcileBilling(runtime.service, LOCAL_OPERATOR, runInvocationInspector(runtime.service, LOCAL_OPERATOR));
+    const reconciled = await reconcileBilling(runtime.service, operatorCaller, runInvocationInspector(runtime.service, operatorCaller));
     if (reconciled.settled + reconciled.released + reconciled.unknown > 0) {
       console.warn(`[cognate-workbench] billing: reconciled ${reconciled.settled} settled, ${reconciled.released} released, ${reconciled.unknown} unknown reservation(s)`);
     }
@@ -2304,7 +2307,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
         // fail-closed: observations queue (at-least-once) and deliver once the plugin enables.
         enabled: async () => {
           try {
-            const rows = (await getService().readProjection(LOCAL_OPERATOR, { name: "settings" })).rows;
+            const rows = (await getService().readProjection(operatorCaller, { name: "settings" })).rows;
             const current = rows.find((row) => row.key === "current")?.value as { plugins?: Record<string, boolean> } | undefined;
             return current?.plugins?.realitytrace === true;
           } catch {
@@ -2322,7 +2325,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   // The read side is mounted unconditionally: the inspector shows honest queued states when no SXR
   // target is configured, instead of erroring.
   await runtime.kernel.mount(
-    observationCapabilityComponent({ getService, semanticRefs: { status: gapRefs["observation.status"], record: gapRefs["observation.record"] }, delivery: observations?.delivery, port: observations?.port, operatorCaller: LOCAL_OPERATOR }),
+    observationCapabilityComponent({ getService, semanticRefs: { status: gapRefs["observation.status"], record: gapRefs["observation.record"] }, delivery: observations?.delivery, port: observations?.port, operatorCaller: operatorCaller }),
   );
 
   // Connect RuntimeService handled in-process (same Bun.serve as the UI), not via a second
@@ -2394,7 +2397,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     // It carries this server's own session: a name of its own, so that two servers started from one checkout never
     // build each other's page, and gone once the page is built.
     const entryPath = join(generatedDir, `entry-${randomUUID()}.tsx`);
-    await writeFile(entryPath, BROWSER_ENTRY_TEMPLATE({ tenant: LOCAL_OPERATOR.tenant, actorId: LOCAL_OPERATOR.actor.id }, operatorSession.token, shellKindForEnv(), publicBasePath));
+    await writeFile(entryPath, BROWSER_ENTRY_TEMPLATE({ tenant: operatorCaller.tenant, actorId: operatorCaller.actor.id }, operatorSession.token, shellKindForEnv(), publicBasePath));
     try { bundleJs = await bundleBrowser(entryPath); }
     finally { await rm(entryPath, { force: true }); }
   }
@@ -2417,7 +2420,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   // Horizon's authenticated `/workbench` proxy (operator-role); there is no WB-side phone
   // endpoint, pairing surface, or second listener on any port.
 
-  if(options.enableScheduleEvaluation!==false)await scheduleEvaluator.start(LOCAL_OPERATOR.tenant);
+  if(options.enableScheduleEvaluation!==false)await scheduleEvaluator.start(operatorCaller.tenant);
   // T8 deployment hardening: every response carries the browser hardening headers (the Connect
   // API replies with application/json content-type, which is not CORS-safelisted, so a hostile page
   // cannot make the browser send a credentialed preflightable request that would execute; no CORS
@@ -2519,7 +2522,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       if (url.pathname === "/artifacts") {
         const user = await authenticate(request.headers);
         // Only the operator SEA-Forge knows may ask for a change; its policy then decides. An agent has no route here.
-        const reply = !user || user.actor.kind !== "user" || user.actor.id !== LOCAL_OPERATOR.actor.id || user.tenant !== LOCAL_OPERATOR.tenant ? new Response(null, { status: 403 })
+        const reply = !user || user.actor.kind !== "user" || user.actor.id !== operatorCaller.actor.id || user.tenant !== operatorCaller.tenant ? new Response(null, { status: 403 })
           : !externalAuthority ? Response.json({ ok: false, code: "not_connected", message: "This workspace runs without SEA-Forge, so work cannot be registered here." }, { status: 409 })
           : await serveArtifacts(request, { ask: artifactCell(externalAuthority) });
         for (const [k, v] of Object.entries(hardened({ "cache-control": "no-store" }))) reply.headers.set(k, v);
@@ -2555,8 +2558,8 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
             if (
               !caller ||
               caller.actor.kind !== "user" ||
-              caller.tenant !== LOCAL_OPERATOR.tenant ||
-              caller.actor.id !== LOCAL_OPERATOR.actor.id
+              caller.tenant !== operatorCaller.tenant ||
+              caller.actor.id !== operatorCaller.actor.id
             ) {
               return undefined;
             }
@@ -2659,7 +2662,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     // normal online invoke path (`governedService.invoke` via clients/Connect) is never wrapped,
     // so online behaviour is byte-identical, governance off included (R3/R7).
     const replayInvoke = withOuterSafeModeAdmissionGate(async (kind, payload, idempotencyKey) =>
-      governedService.invoke(LOCAL_OPERATOR, { capability: kind, input: payload as unknown as Json, idempotencyKey }));
+      governedService.invoke(operatorCaller, { capability: kind, input: payload as unknown as Json, idempotencyKey }));
     const replay = await replaySafeModeIntents(home, replayInvoke);
     if (replay.replayed > 0 || replay.refused > 0 || replay.needsOperator > 0 || replay.malformed > 0) {
       console.warn(`[cognate-workbench] outer safe mode: replayed ${replay.replayed} queued intent(s), refused ${replay.refused}, ${replay.needsOperator} need operator completion online, ${replay.malformed} malformed journal line(s) skipped (see ${SAFE_MODE_AUDIT_FILE} in the data home)`);

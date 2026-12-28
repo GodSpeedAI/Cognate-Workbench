@@ -31,7 +31,7 @@ test("J-EVIDENCE: EVID-1 cross-machine overlapping worker refuses self-settlemen
       world_ref: "world:evid1-far-overlap@sha256:1",
     };
     const supplierOverlap = await start(plant, "SupplierOverlap", plantOverlapModel, [
-      holds("Maker", "person", "Alice Remote", "", "actor:shared-alice"),
+      holds("Maker", "person", "Alice Remote", "", "shared-alice"),
       holds("Gate", "program", "facts.present", "shelf"),
     ]);
     const supplierDistinct = await start(plant, "SupplierDistinct", {
@@ -70,7 +70,7 @@ test("J-EVIDENCE: EVID-1 cross-machine overlapping worker refuses self-settlemen
     });
     const shopOverlap = await start(shop, "ShopOverlap", shopM("shop-overlap"), [
       holds("Supplier", "institution", joinedOverlap.participant),
-      holds("Manager", "person", "Boss Local", "", "actor:shared-alice"),
+      holds("Manager", "person", "Boss Local", "", "shared-alice"),
     ]);
     const shopDistinct = await start(shop, "ShopDistinct", shopM("shop-distinct"), [
       holds("Supplier", "institution", joinedDistinct.participant),
@@ -104,7 +104,7 @@ test("J-EVIDENCE: EVID-1 cross-machine overlapping worker refuses self-settlemen
       "shop distinct case settlement committed",
     );
     expect(finalView).toMatchObject({ status: "done", settlement: "settled", accepted: "none", permission: "allowed" });
-  }, { cellPort: 0, workAuthority: nearAuth.port }), { cellPort: 0, workAuthority: farAuth.port });
+  }, { cellPort: 0, workAuthority: nearAuth.port, operatorId: "shared-alice" }), { cellPort: 0, workAuthority: farAuth.port, operatorId: "shared-alice" });
 }, 60_000);
 
 const policy = (resources: readonly string[]): string => `version: "0.1"
