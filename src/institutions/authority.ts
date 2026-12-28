@@ -51,7 +51,7 @@ export interface CepEvaluationCriterion {
 /** A question that was allowed, kept with the case, and every stage of settling it, each written down before the next. `trouble`: why that has not worked. */
 export interface Held extends Permit { readonly question: Question; readonly expected?: string; readonly criterion?: CepEvaluationCriterion; found?: string; seen?: Seen; evidence?: Evidence; settlement?: Settlement; trouble?: string }
 /** The place for one permission on a case. `try`: how often a person had it tried again. `turn`: how often it had to be asked about anew because the last yes was old. */
-export interface Slot { try?: number; turn?: number; held?: Held }
+export interface Slot { try?: number; turn?: number; held?: Held; refused?: string }
 
 export interface WorkAuthority {
   readonly worldRef: string;

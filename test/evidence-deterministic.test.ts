@@ -13,9 +13,11 @@ import {
   type Held,
 } from "../src/institutions/authority.ts";
 import { StandingWork } from "../src/institutions/mandates.ts";
+import { readBindings, readManifest } from "../src/institutions/manifest.ts";
 import { overview } from "../src/institutions/overview.ts";
 import { compilePlan } from "../src/institutions/plan.ts";
 import {
+  apart,
   caseAcceptanceState,
   casePermissionState,
   caseSettlementState,
@@ -419,5 +421,82 @@ describe("EVID-4: CEP evaluation criterion commitment and independent mutation d
 
     // Missing underlying observation -> detected.
     expect(verifyObservationIntegrity(null, recorded, "sha256:target-1")).toMatchObject({ ok: false, code: "observation_missing" });
+  });
+
+  test("PR #141 review regressions: actorId case sensitivity, unassigned step attribution, superseded/pending permits, and refused send permission", () => {
+    const manifest = readManifest({
+      schema_version: "domainforge-institution/v1",
+      namespace: "regressions",
+      world_ref: "world:regressions@sha256:0",
+      roles: [{ name: "Worker" }, { name: "Settler" }],
+      gaps: [],
+      policies: [],
+      interactions: [
+        { id: "do-work", semantic_ref: "r::work", performed_by: "Worker", kind: "work", after: [], reviews: null, when: "flag = yes", requires_person: false, evidence: null },
+        { id: "settle-work", semantic_ref: "r::settle", performed_by: "Settler", kind: "settlement", after: ["do-work"], reviews: null, when: null, requires_person: true, evidence: null },
+      ],
+    });
+
+    // 1. Opaque authenticated actorIds preserve case: "Alice" and "alice" are distinct identities.
+    const distinctCaseBindings = readBindings([
+      { role: "Worker", substrate: "person", participant: "Alice Upper", actorId: "Alice" },
+      { role: "Settler", substrate: "person", participant: "Alice Lower", actorId: "alice" },
+    ], manifest);
+    expect(compilePlan(manifest, distinctCaseBindings).blockers).toEqual([]);
+    expect(whoDid(manifest.interactions[0]!, distinctCaseBindings, { steps: { "do-work": { status: "done", by: "Alice" } } })).toContain("actor:Alice");
+    expect(whoDid(manifest.interactions[1]!, distinctCaseBindings, { steps: { "settle-work": { status: "done", by: "alice" } } })).toContain("actor:alice");
+    expect(apart(manifest, {
+      steps: {
+        "do-work": { status: "done", by: "Alice" },
+        "settle-work": { status: "done", by: "alice" },
+      },
+    }, distinctCaseBindings)).toEqual(["settle-work from do-work"]);
+
+    // 2. Human completing a conditional step under an unassigned role is attributed and blocked from settling.
+    const unassignedWorkBindings = readBindings([
+      { role: "Worker", substrate: "unassigned", participant: "" },
+      { role: "Settler", substrate: "person", participant: "Sam", actorId: "user-Sam" },
+    ], manifest);
+    const unassignedCase = {
+      steps: {
+        "do-work": { status: "done" as const, by: "user-Sam", forced: true },
+        "settle-work": { status: "done" as const, by: "user-Sam" },
+      },
+    };
+    expect(whoDid(manifest.interactions[0]!, unassignedWorkBindings, unassignedCase)).toContain("actor:user-Sam");
+    expect(apart(manifest, unassignedCase, unassignedWorkBindings)).toEqual([]);
+
+    // 3. Superseded earlier rejected send permit does not poison a settled retry on try 2.
+    const retried = {
+      status: "done" as const,
+      runs: { "0": { try: 2 } },
+      steps: { "do-work": { status: "done" as const }, "settle-work": { status: "done" as const } },
+      permits: {
+        "send:0:1": { held: { ledgerEntry: "le-1", settlement: { status: "rejected" as const, why: "first try refused", at: "2026-12-28T00:00:00Z" } } as never },
+        "send:0:2": { held: { ledgerEntry: "le-2", expected: "x", settlement: { status: "settled" as const, at: "2026-12-28T00:01:00Z" } } as never },
+      },
+    };
+    expect(caseSettlementState(manifest, retried)).toBe("settled");
+
+    // 4. Settled accept permit does NOT bypass an unsettled current send permit.
+    const acceptSettledSendPending = {
+      status: "done" as const,
+      runs: { "0": { try: 1 } },
+      steps: { "do-work": { status: "done" as const }, "settle-work": { status: "done" as const } },
+      permits: {
+        accept: { held: { ledgerEntry: "le-acc", expected: "a", settlement: { status: "settled" as const, at: "2026-12-28T00:00:00Z" } } as never },
+        "send:0:1": { held: { ledgerEntry: "le-send", expected: "s" } as never },
+      },
+    };
+    expect(caseSettlementState(manifest, acceptSettledSendPending)).toBe("pending");
+
+    // 5. Refused send permit classifies permission as "refused" even on an active institution with another held ledgerEntry.
+    expect(casePermissionState({ status: "active" }, {
+      runs: { "0": { try: 1 } },
+      permits: {
+        accept: { held: { ledgerEntry: "le-acc" } as never },
+        "send:0:1": { refused: "denied by authority" },
+      },
+    })).toBe("refused");
   });
 });

@@ -437,7 +437,7 @@ export class StandingWork {
   private counted(m: Mandate, episode: Mandate["episodes"][number]): void {
     if (episode.paid) m.paid = (m.paid ?? 0) + episode.paid;
     m.episodes = [...m.episodes, episode];
-    while (m.episodes.length > KEEP_EPISODES) { const old = m.episodes.findIndex((e) => e.status !== "open"); if (old < 0) break; m.episodes.splice(old, 1); }
+    while (m.episodes.length > KEEP_EPISODES) { const old = m.episodes.findIndex((e) => e.status !== "open" && e.status !== "done"); if (old < 0) break; m.episodes.splice(old, 1); }
   }
   /** Cases as an Expert may cite them. */
   casesOf(cases: readonly InstitutionCase[], institution?: Pick<Institution, "status" | "manifest">) {

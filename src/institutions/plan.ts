@@ -53,10 +53,10 @@ export function compilePlan(manifest: Manifest, bindings: readonly Binding[]): P
     if (i.when !== null && !parseCondition(i.when)) blockers.push(`The condition of step ${i.id} cannot be read: ${i.when}`);
     if (i.when === null && holder(i).substrate === "unassigned") blockers.push(`Nobody holds the role ${i.performed_by}, which performs ${i.id} in every case`);
   }
-  // Nobody settles their own work (checked by declared participant identity and authenticated actorId).
+  // Nobody settles their own work (checked by declared participant identity and case-preserving authenticated actorId).
   const idsOf = (b: Binding): string[] => {
     const id = identity(b);
-    const actor = b.substrate === "person" && b.actorId ? `actor:${b.actorId.trim().toLowerCase()}` : undefined;
+    const actor = b.substrate === "person" && b.actorId ? `actor:${b.actorId.trim()}` : undefined;
     return [id, actor].filter((x): x is string => Boolean(x));
   };
   const doers = new Set(manifest.interactions.filter((i) => i.kind === "work").flatMap((i) => idsOf(holder(i))));

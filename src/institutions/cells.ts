@@ -528,7 +528,16 @@ export class Cells {
     } catch (error) {
       const said = (error instanceof Error ? error.message : String(error)).slice(0, 300), since = (await this.records()).owed?.[name]?.since, late = since !== undefined && this.now() - Date.parse(since) > TELL_MS;
       if (at.held && at.held.trouble !== said) await keep((h) => { h.trouble = said; });
-      if (late) return drop();
+      if (late) {
+        if (at.held && !at.held.settlement) {
+          at = await keep((h) => { h.settlement = { status: "rejected", envelopeId: "", ledgerEntry: "" }; });
+        }
+        if (at.c) {
+          const { record } = await this.institutions.institution(this.tenant, at.c.institutionId);
+          await this.institutions.standing.moved(record, at.c, asPerson(this.tenant, at.c.openedBy));
+        }
+        return drop();
+      }
       throw error;
     }
   }

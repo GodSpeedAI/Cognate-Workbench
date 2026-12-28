@@ -187,20 +187,24 @@ liveSettlementTest("J-EVIDENCE: EVID-4 correlated pre-work CEP criterion -> Real
       Buffer.from('"refuted!"').copy(mutatedBuf, idx);
       await writeFile(rtMatch!.file, mutatedBuf);
       try {
-        let detected = false;
+        let rowsAfter: Awaited<ReturnType<typeof rt.ledger>> | null = null;
+        let ledgerError: unknown = null;
         try {
-          const rowsAfter = await rt.ledger(repoId);
-          const evRowAfter = rowsAfter.find((r) => r.record_kind === "evidence.created" && JSON.stringify(r.payload).includes(heldA.seen.evidenceId));
+          rowsAfter = await rt.ledger(repoId);
+        } catch (err) {
+          // RealityTrace itself rejected the tampered underlying ledger file with an integrity/parse error.
+          ledgerError = err;
+        }
+        if (ledgerError !== null) {
+          expect(ledgerError instanceof Error ? ledgerError.message : String(ledgerError)).toMatch(/corrupt|integrity|hash|digest|invalid|json|parse|signature|tamper|mismatch|failed|exit/i);
+        } else {
+          const evRowAfter = rowsAfter!.find((r) => r.record_kind === "evidence.created" && JSON.stringify(r.payload).includes(heldA.seen.evidenceId));
           const evItemAfter = (evRowAfter?.payload.evidence as Any[] | undefined)?.find((e) => e.evidence_id === heldA.seen.evidenceId);
           const recordedAfter = evRowAfter && evItemAfter ? { row: { evidence: evItemAfter, position: { ledger_id: evRowAfter.ledger_id, append_ordinal: evRowAfter.append_ordinal } }, question: {} } : null;
           const check = verifyObservationIntegrity(recordedAfter, recordedBefore, heldA.seen.targetDigest);
           expect(check.ok).toBe(false);
-          detected = !check.ok;
-        } catch {
-          // RealityTrace itself rejected the tampered underlying ledger file with an integrity error.
-          detected = true;
+          if (!check.ok) expect(check.code).toMatch(/observation_tampered|observation_missing/);
         }
-        expect(detected).toBe(true);
       } finally {
         await writeFile(rtMatch!.file, originalBuf);
       }

@@ -814,7 +814,11 @@ export class InstitutionsService {
     if (slot.held && (await this.begun(c, item, n, tenant))) return undefined;
     if (!this.cells) return { waiting: UNCONNECTED };
     const said = await this.cells.mayStep(c, record, item.interactions[0]!, slot, "start");
-    if (!("allowed" in said)) return said;
+    if (!("allowed" in said)) {
+      if ("refused" in said) slot.refused = said.refused;
+      return said;
+    }
+    delete slot.refused;
     for (const id of item.interactions) if (c.steps[id]!.held) { const { held: _held, note: _note, ...rest } = c.steps[id]!; c.steps[id] = { ...rest, status: "pending" }; }
     return undefined;
   }
@@ -863,7 +867,8 @@ export class InstitutionsService {
         const before = slot.held;
         const said = await cells.maySend(to, ask, step.id, c.openedAt, slot, { title, institutionId: record.institutionId, caseId: c.caseId }, asker);
         if ("waiting" in said) return said;
-        if ("refused" in said) return { failed: `${step.id} was not sent: ${said.refused}` };
+        if ("refused" in said) { slot.refused = said.refused; await save(); return { failed: `${step.id} was not sent: ${said.refused}` }; }
+        delete slot.refused;
         // The other cell may have the work already, under the one before.
         if (before?.expected && before.ledgerEntry !== slot.held!.ledgerEntry) c.permits![`${key}#${before.ledgerEntry}`] = { held: before };
         await save();
@@ -917,7 +922,7 @@ export class InstitutionsService {
     return {
       childId: c.caseId, status: c.closed ? "closed" : c.status, reason: c.reason, tokens: tokensOf(c),
       output: told.map((i) => `${i.id}: ${c.steps[i.id]!.output}`).join("\n").slice(0, MAX_OUTPUT),
-      workers: [...new Set(made.flatMap((i) => { const who = whoDid(i, bindings, c), by = c.steps[i.id]!.by; return who.length || !by ? who : [doer(by)]; }))],
+      workers: [...new Set(made.flatMap((i) => { const who = whoDid(i, bindings, c), by = c.steps[i.id]!.by; return who.length || !by ? who : [by.startsWith("cell:") ? doer(by) : `actor:${by.trim()}`]; }))],
     };
   }
 
@@ -1087,16 +1092,29 @@ export type CaseAcceptanceState = "none" | "pending" | "accepted" | "rejected";
 /** Authority/permission standing of a case, independent of completion, settlement, and acceptance. */
 export type CasePermissionState = "proposed" | "allowed" | "held" | "refused";
 
+/** Filter out superseded historical send permits (`send:<stage>:<oldTry>`) while preserving current run permits for status classification. */
+function currentPermitsOf(c: Pick<InstitutionCase, "permits" | "runs">): Slot[] {
+  const runs = c.runs ?? {};
+  const active: Slot[] = [];
+  for (const [key, slot] of Object.entries(c.permits ?? {})) {
+    const m = /^send:([^:#]+):(\d+)(?:#.*)?$/.exec(key);
+    if (m) {
+      const stageRun = runs[m[1]!];
+      if (stageRun !== undefined && Number(m[2]) !== stageRun.try) continue;
+    }
+    active.push(slot);
+  }
+  return active;
+}
+
 /** Whether a case's settlement actually succeeded (never assumed merely from `c.status === "done"`). */
-export function caseSettlementState(manifest: Manifest, c: Pick<InstitutionCase, "status" | "steps" | "permits">): CaseSettlementState {
-  const permits = Object.values(c.permits ?? {});
+export function caseSettlementState(manifest: Manifest, c: Pick<InstitutionCase, "status" | "steps" | "permits"> & Partial<Pick<InstitutionCase, "runs">>): CaseSettlementState {
+  const permits = currentPermitsOf({ permits: c.permits, runs: c.runs ?? {} });
   if (permits.some((slot) => slot.held?.settlement?.status === "rejected")) return "rejected";
   const acceptHeld = c.permits?.accept?.held;
-  if (acceptHeld) {
-    if (acceptHeld.settlement?.status === "settled") return "settled";
-    return "pending";
-  }
-  if (permits.some((slot) => slot.held?.found !== undefined && !slot.held.settlement)) return "pending";
+  if (acceptHeld && !acceptHeld.settlement) return "pending";
+  if (permits.some((slot) => (slot.held?.found !== undefined || (c.status === "done" && slot.held?.expected !== undefined)) && !slot.held.settlement)) return "pending";
+  if (acceptHeld?.settlement?.status === "settled") return "settled";
   const settles = manifest.interactions.filter((i) => i.kind === "settlement");
   if (!settles.length) return "none";
   if (settles.some((i) => c.steps[i.id]?.status === "failed")) return "rejected";
@@ -1104,7 +1122,7 @@ export function caseSettlementState(manifest: Manifest, c: Pick<InstitutionCase,
   return "pending";
 }
 
-export const isCaseSettled = (manifest: Manifest, c: Pick<InstitutionCase, "status" | "steps" | "permits">): boolean =>
+export const isCaseSettled = (manifest: Manifest, c: Pick<InstitutionCase, "status" | "steps" | "permits"> & Partial<Pick<InstitutionCase, "runs">>): boolean =>
   c.status === "done" && caseSettlementState(manifest, c) === "settled";
 
 export function caseAcceptanceState(manifest: Manifest, c: Pick<InstitutionCase, "steps">): CaseAcceptanceState {
@@ -1115,24 +1133,29 @@ export function caseAcceptanceState(manifest: Manifest, c: Pick<InstitutionCase,
   return checks.some((i) => c.steps[i.id]?.status === "done") ? "accepted" : "none";
 }
 
-export function casePermissionState(record: Pick<Institution, "status">, c: Pick<InstitutionCase, "held" | "permits">): CasePermissionState {
+export function casePermissionState(record: Pick<Institution, "status">, c: Pick<InstitutionCase, "held" | "permits"> & Partial<Pick<InstitutionCase, "runs">>): CasePermissionState {
   if (record.status === "proposed") return "proposed";
+  const permits = currentPermitsOf({ permits: c.permits, runs: c.runs ?? {} });
+  if (permits.some((slot) => Boolean(slot.refused))) return "refused";
   if (c.held) return "held";
-  if (c.permits && Object.values(c.permits).some((slot) => slot.held?.ledgerEntry)) return "allowed";
+  if (permits.some((slot) => slot.held?.ledgerEntry)) return "allowed";
   return record.status === "active" ? "allowed" : "refused";
 }
 
+/** Preserve exact case for opaque authenticated actor IDs (`actor:<id>`) while normalizing display/cell names. */
+const normalizeWorker = (worker: string): string => (worker.startsWith("actor:") ? `actor:${worker.slice("actor:".length).trim()}` : doer(worker));
+
 /**
- * Everyone who had a hand in a step: declared participant, authenticated human actor (`actor:<id>`), bound `actorId`,
- * remote cell, and propagated workers. Ensures the same authenticated human cannot do work under one named role and
- * settle or review it under another role locally, across teams, or across machines.
+ * Everyone who had a hand in a step: declared participant, case-preserving authenticated human actor (`actor:<id>`),
+ * bound `actorId`, remote cell, and propagated workers. Also attributes a person who completes a conditional step
+ * under an unassigned role so separation cannot be bypassed.
  */
 export function whoDid(i: Interaction, bindings: readonly Binding[], c: Pick<InstitutionCase, "steps">): string[] {
   const s = c.steps[i.id], b = bindings.find((x) => x.role === i.performed_by);
   const held = s?.by?.startsWith("cell:") ? doer(s.by) : identity(b);
-  const actor = b?.substrate === "person" && s?.by && !s.by.startsWith("cell:") ? `actor:${doer(s.by)}` : undefined;
-  const boundActor = b?.substrate === "person" && b.actorId ? `actor:${doer(b.actorId)}` : undefined;
-  return [...new Set([...(held ? [held] : []), ...(actor ? [actor] : []), ...(boundActor ? [boundActor] : []), ...(s?.workers ?? []).map(doer)])];
+  const actor = (b?.substrate === "person" || b?.substrate === "unassigned") && s?.by && !s.by.startsWith("cell:") ? `actor:${s.by.trim()}` : undefined;
+  const boundActor = b?.substrate === "person" && b.actorId ? `actor:${b.actorId.trim()}` : undefined;
+  return [...new Set([...(held ? [held] : []), ...(actor ? [actor] : []), ...(boundActor ? [boundActor] : []), ...(s?.workers ?? []).map(normalizeWorker)])];
 }
 
 /**
