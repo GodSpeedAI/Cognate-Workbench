@@ -13,7 +13,7 @@ import type { HandlerContext } from "@godspeedai/cognate-kernel-api";
 import { canonicalJson } from "../canonicalJson.ts";
 import { text } from "../experts/state.ts";
 import type { SecretStore } from "../secrets.ts";
-import { digestOfText, operationId, question, type Held, type Question, type Ruling, type Slot, type WorkAuthority } from "./authority.ts";
+import { buildEvaluationCriterion, criterionDigest, digestOfText, operationId, question, type CepEvaluationCriterion, type Held, type Question, type Ruling, type Slot, type WorkAuthority } from "./authority.ts";
 import { doer, readFacts, sha256, words } from "./manifest.ts";
 import { heldOf, type AttentionItem, type Claim, type Resources, type Work } from "./mandates.ts";
 import { apart, digestOf, MAX_CHAIN, type InstitutionsService, type Returned } from "./service.ts";
@@ -358,9 +358,16 @@ export class Cells {
     return { status: choice === "allow" ? "allowed" : "refused" };
   }
   /** The question about taking on a case for `asker`, here at the edge or when a team here hands it on. */
-  accepting(asker: string, about: readonly unknown[], there: Institution, caseId: string, request: string, more: Question["claims"] = {}): { q: Question; expected: string } {
-    const expected = expectedOf(there, caseId, request);
-    return { expected, q: question("cell.work.accept", `cell:${asker}/institution:${there.institutionId}`, asker, about, there.revisions.at(-1)!.at, { ...more, request, case: caseId, revision: there.revision, team: teamOf(there, there.revision), expects: digestOfText(expected) }) };
+  accepting(asker: string, about: readonly unknown[], there: Institution, caseId: string, request: string, more: Question["claims"] = {}): { q: Question; expected: string; criterion: CepEvaluationCriterion } {
+    const expected = expectedOf(there, caseId, request), committedAt = there.revisions.at(-1)!.at;
+    const criterion = buildEvaluationCriterion({ caseId, operation: "cell.work.accept", revision: there.revision, expected, committedAt });
+    return {
+      expected, criterion,
+      q: question("cell.work.accept", `cell:${asker}/institution:${there.institutionId}`, asker, about, committedAt, {
+        ...more, request, case: caseId, revision: there.revision, team: teamOf(there, there.revision),
+        expects: criterion.expected_digest, criterion_id: criterion.criterion_id, criterion_revision: criterion.revision, criterion_digest: criterionDigest(criterion),
+      }),
+    };
   }
   /**
    * Asked before every step of a case that is for another cell, whoever takes the step, and again when a person's answer is about to
@@ -400,8 +407,9 @@ export class Cells {
     const host = await this.host(participant), me = await this.key();
     if (!host) return { refused: LEFT };
     const request = requestOf(ask as unknown as Input), expected = sentExpected(request, host.cellId);
-    const said = await this.use(slot, question("cell.work.send", `cell:${host.cellId}`, me.cellId, [host.cellId, ask.requestId, request], since, { request, case: about.caseId ?? "", step, ...(host.permission ? { permission: host.permission } : {}), expires: host.expiresAt, expects: digestOfText(expected), ...(asker ? { for_cell: asker } : {}) }), { ...about, asks: `May this be given to ${host.name}, on another machine?` });
-    return "allowed" in said ? { allowed: slot.held = { ...said.allowed, expected } } : said;
+    const criterion = buildEvaluationCriterion({ caseId: about.caseId ?? "", operation: "cell.work.send", revision: 1, expected, committedAt: since });
+    const said = await this.use(slot, question("cell.work.send", `cell:${host.cellId}`, me.cellId, [host.cellId, ask.requestId, request], since, { request, case: about.caseId ?? "", step, ...(host.permission ? { permission: host.permission } : {}), expires: host.expiresAt, expects: criterion.expected_digest, criterion_id: criterion.criterion_id, criterion_revision: criterion.revision, criterion_digest: criterionDigest(criterion), ...(asker ? { for_cell: asker } : {}) }), { ...about, asks: `May this be given to ${host.name}, on another machine?` });
+    return "allowed" in said ? { allowed: slot.held = { ...said.allowed, expected, criterion } } : said;
   }
   /** Never waits for the network: it says what is known, and asks again in the background when it is time to. */
   async ask(participant: string, ask: Ask, sent: Held, childId?: string): Promise<Said> {
@@ -511,7 +519,11 @@ export class Cells {
       if (!at.held!.evidence) { const evidence = await port.submit(at.held!, at.held!.seen!); at = await keep((h) => { h.evidence = evidence; }); }
       const settlement = await port.settle(at.held!);
       // What RealityTrace saw is in its own ledger. Here its name is enough from now on.
-      await keep((h) => { h.settlement = settlement; delete h.trouble; const { row: _row, question: _question, world: _world, ...seen } = h.seen!; h.seen = seen; });
+      at = await keep((h) => { h.settlement = settlement; delete h.trouble; const { row: _row, question: _question, world: _world, ...seen } = h.seen!; h.seen = seen; });
+      if (at.c) {
+        const { record } = await this.institutions.institution(this.tenant, at.c.institutionId);
+        await this.institutions.standing.moved(record, at.c, asPerson(this.tenant, at.c.openedBy));
+      }
       return drop();
     } catch (error) {
       const said = (error instanceof Error ? error.message : String(error)).slice(0, 300), since = (await this.records()).owed?.[name]?.since, late = since !== undefined && this.now() - Date.parse(since) > TELL_MS;
@@ -616,12 +628,12 @@ export class Cells {
       const claims = guest.uses ?? [], short = await this.short(claims);
       if (short) throw new Refused(short, true);
       const facts = readFacts(e.body.facts), text = words(e.body.text, "text", 4_000), doneWhen = Array.isArray(e.body.doneWhen) ? e.body.doneWhen.slice(0, 12).map((d) => words(d, "doneWhen", 500)) : [];
-      const under = (e.body.decision ?? {}) as Input, { q, expected } = this.accepting(e.from, [e.from, me.cellId, requestId, request], record, caseId, request, { permission: guest.id, expires: guest.expiresAt }), slot: Slot = {};
+      const under = (e.body.decision ?? {}) as Input, { q, expected, criterion } = this.accepting(e.from, [e.from, me.cellId, requestId, request], record, caseId, request, { permission: guest.id, expires: guest.expiresAt }), slot: Slot = {};
       const said = await this.use(slot, q, { title: (text.split("\n")[0] ?? "").slice(0, 120), asks: `May ${record.title} take this on for ${guest.name}, on another machine?`, institutionId: record.institutionId, caseId: null });
       if ("waiting" in said) throw new Refused(said.waiting, true);
       if ("refused" in said) throw new Refused(said.refused);
       await this.change((r) => { const g = r.guests[id]!; g.opened = g.opened.day === today ? { day: today, count: g.opened.count + 1 } : { day: today, count: 1 }; });
-      c = await this.institutions.open(record, version, { facts, text, doneWhen, workspaceId: guest.workspaceId, caseId, origin: { kind: "cell", id: e.from, step: requestId, chain, permission: guest.id, ...(typeof under.ledgerEntry === "string" && ULID.test(under.ledgerEntry) ? { under: under.ledgerEntry } : {}) }, request, permits: { accept: { ...slot, held: { ...said.allowed, expected } } }, ...(claims.length ? { claims } : {}) }, asPerson(this.tenant, guest.by));
+      c = await this.institutions.open(record, version, { facts, text, doneWhen, workspaceId: guest.workspaceId, caseId, origin: { kind: "cell", id: e.from, step: requestId, chain, permission: guest.id, ...(typeof under.ledgerEntry === "string" && ULID.test(under.ledgerEntry) ? { under: under.ledgerEntry } : {}) }, request, permits: { accept: { ...slot, held: { ...said.allowed, expected, criterion } } }, ...(claims.length ? { claims } : {}) }, asPerson(this.tenant, guest.by));
     }
     const told = await this.institutions.returned(this.tenant, c), held = c.permits?.accept?.held;
     if (c.status === "done" && !held) throw new Refused("it was done before SEA-Forge decided about work between machines, so nobody can settle it");

@@ -12,6 +12,7 @@ suites=(
   "test/J-SW01-SETTLEMENT.test.ts:1:J-SW01-SETTLEMENT"
   "test/J-CELL-AUTHORITY.test.ts:2:J-CELL-AUTHORITY"
   "test/context-release.test.ts:4:context release"
+  "test/J-EVIDENCE.test.ts:2:J-EVIDENCE"
   "test/J-SW02-PROOF-CONTRACT.test.ts:1:J-SW02-PROOF-CONTRACT"
   "test/J-CGE-verifier-settlement.test.ts:25:J-CGE-verifier-settlement (live)"
   "test/J-T6-trace-correlation.test.ts:8:#142 S7 (live)"

@@ -884,10 +884,10 @@ export class InstitutionsService {
       // Handing it on here does not take it out of SEA-Forge's sight: it is still done for the other cell.
       if (asker && !(await this.read<InstitutionCase>(ctx.tenant, caseThread(caseId))).record) {
         if (!this.cells) return { waiting: UNCONNECTED };
-        const { q, expected } = this.cells.accepting(asker, [asker, requestId, request], there.record, caseId, request, { handed_on_from: c.caseId, ...(c.origin?.permission ? { permission: c.origin.permission } : {}) }), slot: Slot = {}, said = await this.cells.use(slot, q, { title, asks: `May ${there.record.title} do ${step.id} for another machine?`, institutionId: there.record.institutionId, caseId: c.caseId });
+        const { q, expected, criterion } = this.cells.accepting(asker, [asker, requestId, request], there.record, caseId, request, { handed_on_from: c.caseId, ...(c.origin?.permission ? { permission: c.origin.permission } : {}) }), slot: Slot = {}, said = await this.cells.use(slot, q, { title, asks: `May ${there.record.title} do ${step.id} for another machine?`, institutionId: there.record.institutionId, caseId: c.caseId });
         if ("waiting" in said) return said;
         if ("refused" in said) return { failed: `${step.id} was not handed on: ${said.refused}` };
-        permit = { ...slot, held: { ...said.allowed, expected } };
+        permit = { ...slot, held: { ...said.allowed, expected, criterion } };
       }
       got = await this.returned(ctx.tenant, await this.open(there.record, there.version, { ...ask, ...(asker ? { request } : {}), ...(permit ? { permits: { accept: permit } } : {}) }, ctx));
     }
@@ -1003,7 +1003,12 @@ export class InstitutionsService {
           answers: s.status !== "waiting" ? [] : !s.forced && i.when !== null && compare(parseCondition(i.when)!, c.facts) === "unknown" ? ["do", "skip"] : i.kind === "review" || i.reviews ? ["holds", "fails"] : ["done", "refused"],
         };
       });
-      return { standing: "observed" as const, origin: c.origin ?? null, held: c.held ?? null, closed: c.closed === true, caseId: c.caseId, revision: c.revision, status: c.status, reason: c.reason, facts: c.facts, text: c.text, doneWhen: c.doneWhen, openedAt: c.openedAt, ready, steps };
+      return {
+        standing: "observed" as const,
+        origin: c.origin ?? null, held: c.held ?? null, closed: c.closed === true, caseId: c.caseId, revision: c.revision,
+        status: c.status, settlement: caseSettlementState(record.manifest, c), accepted: caseAcceptanceState(record.manifest, c), permission: casePermissionState(record, c),
+        reason: c.reason, facts: c.facts, text: c.text, doneWhen: c.doneWhen, openedAt: c.openedAt, ready, steps,
+      };
     }));
     return {
       institution: {
@@ -1075,13 +1080,59 @@ function messageFor(record: Institution, revision: Revision, c: InstitutionCase,
   ].join("\n").slice(0, 20_000);
 }
 
+/** Settlement standing of a case, kept strictly apart from work completion (`done`), acceptance, and permission. */
+export type CaseSettlementState = "none" | "pending" | "settled" | "rejected";
+/** Explicit review/decision acceptance standing of a case, independent of settlement. */
+export type CaseAcceptanceState = "none" | "pending" | "accepted" | "rejected";
+/** Authority/permission standing of a case, independent of completion, settlement, and acceptance. */
+export type CasePermissionState = "proposed" | "allowed" | "held" | "refused";
+
+/** Whether a case's settlement actually succeeded (never assumed merely from `c.status === "done"`). */
+export function caseSettlementState(manifest: Manifest, c: Pick<InstitutionCase, "status" | "steps" | "permits">): CaseSettlementState {
+  const permits = Object.values(c.permits ?? {});
+  if (permits.some((slot) => slot.held?.settlement?.status === "rejected")) return "rejected";
+  const acceptHeld = c.permits?.accept?.held;
+  if (acceptHeld) {
+    if (acceptHeld.settlement?.status === "settled") return "settled";
+    return "pending";
+  }
+  if (permits.some((slot) => slot.held?.found !== undefined && !slot.held.settlement)) return "pending";
+  const settles = manifest.interactions.filter((i) => i.kind === "settlement");
+  if (!settles.length) return "none";
+  if (settles.some((i) => c.steps[i.id]?.status === "failed")) return "rejected";
+  if (c.status === "done") return settles.some((i) => c.steps[i.id]?.status === "done") ? "settled" : "none";
+  return "pending";
+}
+
+export const isCaseSettled = (manifest: Manifest, c: Pick<InstitutionCase, "status" | "steps" | "permits">): boolean =>
+  c.status === "done" && caseSettlementState(manifest, c) === "settled";
+
+export function caseAcceptanceState(manifest: Manifest, c: Pick<InstitutionCase, "steps">): CaseAcceptanceState {
+  const checks = manifest.interactions.filter((i) => i.kind === "review" || i.kind === "decision" || i.reviews !== null);
+  if (!checks.length) return "none";
+  if (checks.some((i) => c.steps[i.id]?.status === "failed" || c.steps[i.id]?.verdict === "fails")) return "rejected";
+  if (checks.some((i) => ["pending", "working", "waiting"].includes(c.steps[i.id]?.status ?? "pending"))) return "pending";
+  return checks.some((i) => c.steps[i.id]?.status === "done") ? "accepted" : "none";
+}
+
+export function casePermissionState(record: Pick<Institution, "status">, c: Pick<InstitutionCase, "held" | "permits">): CasePermissionState {
+  if (record.status === "proposed") return "proposed";
+  if (c.held) return "held";
+  if (c.permits && Object.values(c.permits).some((slot) => slot.held?.ledgerEntry)) return "allowed";
+  return record.status === "active" ? "allowed" : "refused";
+}
+
 /**
- * Everyone who had a hand in a step. One that another cell did was done by that cell, whatever the role was bound to when it was
- * given out, and by everyone it says worked on it there.
+ * Everyone who had a hand in a step: declared participant, authenticated human actor (`actor:<id>`), bound `actorId`,
+ * remote cell, and propagated workers. Ensures the same authenticated human cannot do work under one named role and
+ * settle or review it under another role locally, across teams, or across machines.
  */
-function whoDid(i: Interaction, bindings: readonly Binding[], c: Pick<InstitutionCase, "steps">): string[] {
-  const s = c.steps[i.id], held = s?.by?.startsWith("cell:") ? doer(s.by) : identity(bindings.find((b) => b.role === i.performed_by));
-  return [...new Set([...(held ? [held] : []), ...(s?.workers ?? []).map(doer)])];
+export function whoDid(i: Interaction, bindings: readonly Binding[], c: Pick<InstitutionCase, "steps">): string[] {
+  const s = c.steps[i.id], b = bindings.find((x) => x.role === i.performed_by);
+  const held = s?.by?.startsWith("cell:") ? doer(s.by) : identity(b);
+  const actor = b?.substrate === "person" && s?.by && !s.by.startsWith("cell:") ? `actor:${doer(s.by)}` : undefined;
+  const boundActor = b?.substrate === "person" && b.actorId ? `actor:${doer(b.actorId)}` : undefined;
+  return [...new Set([...(held ? [held] : []), ...(actor ? [actor] : []), ...(boundActor ? [boundActor] : []), ...(s?.workers ?? []).map(doer)])];
 }
 
 /**

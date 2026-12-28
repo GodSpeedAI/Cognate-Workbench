@@ -1,0 +1,423 @@
+// Service-free deterministic tests for #327 (EVID-1, EVID-3, EVID-4).
+// Uses real InstitutionsService, StandingWork, compilePlan, overview, and authority criterion/observation
+// verifiers over a pure in-memory store. Zero HTTP servers, zero databases, zero external binaries.
+import { describe, expect, test } from "bun:test";
+import type { HandlerContext } from "@godspeedai/cognate-kernel-api";
+import {
+  buildEvaluationCriterion,
+  criterionDigest,
+  digestOfText,
+  question,
+  verifyCriterionIntegrity,
+  verifyObservationIntegrity,
+  type Held,
+} from "../src/institutions/authority.ts";
+import { StandingWork } from "../src/institutions/mandates.ts";
+import { overview } from "../src/institutions/overview.ts";
+import { compilePlan } from "../src/institutions/plan.ts";
+import {
+  caseAcceptanceState,
+  casePermissionState,
+  caseSettlementState,
+  decisionDigest,
+  InstitutionsService,
+  isCaseSettled,
+  selfSettled,
+  whoDid,
+} from "../src/institutions/service.ts";
+import { caseThread } from "../src/institutions/store.ts";
+import type { Binding, InstitutionCase, Manifest } from "../src/institutions/types.ts";
+import { holds, manifest, step } from "./institution-fixtures.ts";
+
+const DAY = 86_400_000;
+const BASE_TIME = Date.parse("2026-12-27T12:00:00.000Z");
+const person = (id: string): HandlerContext => ({ tenant: "local", actor: { id, kind: "user" } }) as unknown as HandlerContext;
+
+function makeMemory(initialNow = BASE_TIME) {
+  let now = initialNow;
+  const threads = new Map<string, { state: Record<string, unknown>; version: number }>();
+  const service = {
+    readSharedState: async (_caller: unknown, { threadId }: { threadId: string }) => {
+      const hit = threads.get(threadId);
+      return hit ? { state: structuredClone(hit.state), version: hit.version } : { state: {}, version: 0 };
+    },
+    updateSharedState: async (_caller: unknown, { threadId, expectedVersion, update }: { threadId: string; expectedVersion: number; update: { snapshot: Record<string, unknown> } }) => {
+      const current = threads.get(threadId)?.version ?? 0;
+      if (current !== expectedVersion) throw new Error(`version conflict on ${threadId}: ${current} !== ${expectedVersion}`);
+      const next = current + 1;
+      threads.set(threadId, { state: structuredClone(update.snapshot), version: next });
+      return { version: next };
+    },
+    readProjection: async (_caller: unknown, { name }: { name: string }) => {
+      if (name === "workspaces") return { rows: [{ key: "record/ws-1", value: { id: "ws-1", path: "/mem/ws-1" } }, { key: "current", value: "ws-1" }] };
+      return { rows: [] };
+    },
+  };
+  const experts = {
+    service,
+    caller: (tenant: string) => ({ tenant, actor: { id: "system", kind: "system" } }),
+    state: async () => ({ assignments: {}, teams: {}, experts: {} }),
+    command: async () => ({}),
+  };
+  const institutions = new InstitutionsService(experts as never);
+  institutions.standing = new StandingWork(institutions, () => now, async () => "a".repeat(40));
+  const cmd = <T = Record<string, any>>(capability: string, input: Record<string, unknown>, actorId = "mara") =>
+    institutions.command(capability, input, person(actorId)) as Promise<T>;
+  return {
+    institutions,
+    get standing() { return institutions.standing; },
+    get now() { return now; },
+    set now(v: number) { now = v; },
+    cmd,
+    turn: () => institutions.standing.evaluate("local"),
+  };
+}
+
+async function startTeam(h: ReturnType<typeof makeMemory>, title: string, m: Manifest, bindings: Binding[], actorId = "mara"): Promise<string> {
+  const p = await h.cmd<{ institutionId: string; digest: string }>("institution.propose", { title, manifest: m, bindings }, actorId);
+  await h.cmd("institution.activate", { institutionId: p.institutionId, expectedDigest: p.digest }, actorId);
+  return p.institutionId;
+}
+
+describe("EVID-1: Separation of work and settlement by authenticated human identity (local, cross-team, cross-machine)", () => {
+  test("static compilePlan rejects two differently-named roles sharing the same authenticated actorId", () => {
+    const m: Manifest = {
+      ...manifest([
+        step("do_work", "Worker", { kind: "work", requires_person: true }),
+        step("settle", "Settler", { kind: "settlement", after: ["do_work"], requires_person: true }),
+      ]),
+      roles: [{ name: "Worker" }, { name: "Settler" }],
+      namespace: "evid1-plan",
+      world_ref: "world:evid1-plan@sha256:1",
+    };
+    const sameActorPlan = compilePlan(m, [
+      holds("Worker", "person", "Alice Alias", "", "user-shared-42"),
+      holds("Settler", "person", "Bob Alias", "", "user-shared-42"),
+    ]);
+    expect(sameActorPlan.blockers.some((b) => b.includes("does the work and also settles it"))).toBe(true);
+
+    const distinctActorPlan = compilePlan(m, [
+      holds("Worker", "person", "Alice Alias", "", "user-alice"),
+      holds("Settler", "person", "Bob Alias", "", "user-bob"),
+    ]);
+    expect(distinctActorPlan.blockers).toEqual([]);
+  });
+
+  test("same authenticated human cannot work and settle under differently-named roles in one team; distinct human can", async () => {
+    const h = makeMemory();
+    const m: Manifest = {
+      ...manifest([
+        step("do_work", "Worker", { kind: "work", requires_person: true }),
+        step("settle", "Settler", { kind: "settlement", after: ["do_work"], requires_person: true }),
+      ]),
+      roles: [{ name: "Worker" }, { name: "Settler" }],
+      namespace: "evid1-one",
+      world_ref: "world:evid1-one@sha256:1",
+    };
+    // Roles have different display names and no static actorId overlap: runtime authenticated actor must still enforce separation.
+    const inst = await startTeam(h, "OneTeam", m, [
+      holds("Worker", "person", "Alice Label"),
+      holds("Settler", "person", "Bob Label"),
+    ], "alice");
+
+    // Negative: same authenticated actor ("alice") answers BOTH do_work and settle -> refused (stopped)!
+    const { caseId: badId } = await h.cmd<{ caseId: string }>("institution.open_case", { institutionId: inst, facts: { shelf: "A" }, text: "Bad case" }, "alice");
+    const badCase = (await h.institutions.read<InstitutionCase>("local", caseThread(badId))).record!;
+    await h.cmd("institution.decide", { institutionId: inst, caseId: badId, interaction: "do_work", decision: "done", note: "did it", expectedDigest: decisionDigest(badCase, "do_work") }, "alice");
+    const badAfterWork = (await h.institutions.read<InstitutionCase>("local", caseThread(badId))).record!;
+    const badFinal = await h.cmd<{ status: string; reason: string }>("institution.decide", { institutionId: inst, caseId: badId, interaction: "settle", decision: "done", note: "self settled", expectedDigest: decisionDigest(badAfterWork, "settle") }, "alice");
+    expect(badFinal.status).toBe("stopped");
+    expect(badFinal.reason).toContain("someone who did the work");
+
+    // Positive: "alice" does do_work, distinct human "bob" answers settle -> done & settled!
+    const { caseId: goodId } = await h.cmd<{ caseId: string }>("institution.open_case", { institutionId: inst, facts: { shelf: "B" }, text: "Good case" }, "alice");
+    const goodCase = (await h.institutions.read<InstitutionCase>("local", caseThread(goodId))).record!;
+    await h.cmd("institution.decide", { institutionId: inst, caseId: goodId, interaction: "do_work", decision: "done", note: "did it", expectedDigest: decisionDigest(goodCase, "do_work") }, "alice");
+    const goodAfterWork = (await h.institutions.read<InstitutionCase>("local", caseThread(goodId))).record!;
+    const goodFinal = await h.cmd<{ status: string; reason: string }>("institution.decide", { institutionId: inst, caseId: goodId, interaction: "settle", decision: "done", note: "settled by bob", expectedDigest: decisionDigest(goodAfterWork, "settle") }, "bob");
+    expect(goodFinal.status).toBe("done");
+    expect(goodFinal.reason).toBe("");
+  });
+
+  test("same authenticated human cannot do work in sub-team under one label and settle in parent team under another; cross-machine worker propagation refuses overlap and allows distinct", async () => {
+    const h = makeMemory();
+    const subManifest: Manifest = {
+      ...manifest([
+        step("build", "Maker", { kind: "work", resource: "widget", requires_person: true }),
+        step("verify", "SubGate", { kind: "settlement", after: ["build"] }),
+      ]),
+      roles: [{ name: "Maker" }, { name: "SubGate" }],
+      namespace: "evid1-sub",
+      world_ref: "world:evid1-sub@sha256:1",
+    };
+    const subId = await startTeam(h, "SubTeam", subManifest, [
+      holds("Maker", "person", "Eve SubLabel"),
+      holds("SubGate", "program", "facts.present", "shelf"),
+    ], "alice");
+
+    const parentManifest: Manifest = {
+      ...manifest([
+        step("deliver", "Vendor", { kind: "work", resource: "widget" }),
+        step("settle", "Boss", { kind: "settlement", after: ["deliver"], requires_person: true }),
+      ]),
+      roles: [{ name: "Vendor" }, { name: "Boss" }],
+      namespace: "evid1-parent",
+      world_ref: "world:evid1-parent@sha256:1",
+    };
+    const parentId = await startTeam(h, "ParentTeam", parentManifest, [
+      holds("Vendor", "institution", subId),
+      holds("Boss", "person", "Zed ParentLabel"),
+    ], "alice");
+
+    // Open parent case -> delegates to sub team; authenticated actor "alice" completes sub-team work as "Eve SubLabel".
+    const { caseId: parentCase1 } = await h.cmd<{ caseId: string }>("institution.open_case", { institutionId: parentId, facts: { shelf: "X" }, text: "Cross-team 1" }, "alice");
+    const subCases1 = (await h.cmd<{ cases: any[] }>("institution.read", { institutionId: subId }, "alice")).cases;
+    const subCase1Id = subCases1[0].caseId as string;
+    const subRec1 = (await h.institutions.read<InstitutionCase>("local", caseThread(subCase1Id))).record!;
+    await h.cmd("institution.decide", { institutionId: subId, caseId: subCase1Id, interaction: "build", decision: "done", note: "built", expectedDigest: decisionDigest(subRec1, "build") }, "alice");
+    // Advance parent case to pick up sub-team result.
+    await h.cmd("institution.advance", { institutionId: parentId, caseId: parentCase1 }, "alice");
+    const p1 = (await h.institutions.read<InstitutionCase>("local", caseThread(parentCase1))).record!;
+    // Sub-team propagated actual human actor "actor:alice" into parent step workers!
+    expect(p1.steps.deliver!.workers).toContain("actor:alice");
+    // Negative: "alice" tries to settle parent case under "Zed ParentLabel" -> REFUSED!
+    const p1Settled = await h.cmd<{ status: string; reason: string }>("institution.decide", { institutionId: parentId, caseId: parentCase1, interaction: "settle", decision: "done", note: "ok", expectedDigest: decisionDigest(p1, "settle") }, "alice");
+    expect(p1Settled.status).toBe("stopped");
+    expect(p1Settled.reason).toContain("someone who did the work");
+
+    // Positive: "alice" does sub-team work, distinct human "carol" settles parent case -> DONE!
+    const { caseId: parentCase2 } = await h.cmd<{ caseId: string }>("institution.open_case", { institutionId: parentId, facts: { shelf: "Y" }, text: "Cross-team 2" }, "alice");
+    const subCases2 = (await h.cmd<{ cases: any[] }>("institution.read", { institutionId: subId }, "alice")).cases;
+    const subCase2Id = subCases2.find((c) => c.caseId !== subCase1Id).caseId as string;
+    const subRec2 = (await h.institutions.read<InstitutionCase>("local", caseThread(subCase2Id))).record!;
+    await h.cmd("institution.decide", { institutionId: subId, caseId: subCase2Id, interaction: "build", decision: "done", note: "built2", expectedDigest: decisionDigest(subRec2, "build") }, "alice");
+    await h.cmd("institution.advance", { institutionId: parentId, caseId: parentCase2 }, "alice");
+    const p2 = (await h.institutions.read<InstitutionCase>("local", caseThread(parentCase2))).record!;
+    const p2Settled = await h.cmd<{ status: string; reason: string }>("institution.decide", { institutionId: parentId, caseId: parentCase2, interaction: "settle", decision: "done", note: "carol ok", expectedDigest: decisionDigest(p2, "settle") }, "carol");
+    expect(p2Settled.status).toBe("done");
+
+    // Cross-machine deterministic check: remote cell returned workers including actor:alice.
+    const remoteBindings: Binding[] = [holds("Vendor", "institution", "cell:far-cell"), holds("Boss", "person", "Zed")];
+    const remoteOverlap = selfSettled(parentManifest, remoteBindings, {
+      steps: {
+        deliver: { status: "done", by: "cell:far-cell", workers: ["cell:far-cell", "person:eve", "actor:alice"] },
+        settle: { status: "done", by: "alice" },
+      },
+    });
+    expect(remoteOverlap).toContain("someone who did the work");
+    const remoteDistinct = selfSettled(parentManifest, remoteBindings, {
+      steps: {
+        deliver: { status: "done", by: "cell:far-cell", workers: ["cell:far-cell", "person:eve", "actor:alice"] },
+        settle: { status: "done", by: "carol" },
+      },
+    });
+    expect(remoteDistinct).toBeUndefined();
+    expect(whoDid(parentManifest.interactions[1]!, remoteBindings, { steps: { settle: { status: "done", by: "carol" } } })).toContain("actor:carol");
+  });
+});
+
+describe("EVID-3: Proposed, allowed, done, settled, and accepted stay strictly distinct across records and views", () => {
+  test("every state pair is independently representable and never conflated in mandates, overview, or case views", async () => {
+    const h = makeMemory();
+    const withSettle: Manifest = {
+      ...manifest([
+        step("work", "Clerk", { kind: "work" }),
+        step("settle", "Gate", { kind: "settlement", after: ["work"] }),
+      ], { policies: [{ name: "Keep full", modality: "Obligation" }] }),
+      roles: [{ name: "Clerk" }, { name: "Gate" }, { name: "Manager" }],
+      namespace: "evid3-settle",
+      world_ref: "world:evid3-settle@sha256:1",
+    };
+    const withReviewAndSettle: Manifest = {
+      ...manifest([
+        step("work", "Clerk", { kind: "work" }),
+        step("review", "Manager", { kind: "review", reviews: "work", after: ["work"], requires_person: true }),
+        step("settle", "Gate", { kind: "settlement", after: ["review"] }),
+      ], { policies: [{ name: "Keep full", modality: "Obligation" }] }),
+      roles: [{ name: "Clerk" }, { name: "Gate" }, { name: "Manager" }],
+      namespace: "evid3-review",
+      world_ref: "world:evid3-review@sha256:1",
+    };
+    const workOnly: Manifest = {
+      ...manifest([
+        step("work", "Clerk", { kind: "work" }),
+      ], { policies: [{ name: "Keep full", modality: "Obligation" }] }),
+      roles: [{ name: "Clerk" }, { name: "Manager" }],
+      namespace: "evid3-workonly",
+      world_ref: "world:evid3-workonly@sha256:1",
+    };
+    const bindings: Binding[] = [
+      holds("Clerk", "program", "facts.present", "shelf"),
+      holds("Gate", "program", "facts.compare", "stock >= 0"),
+      holds("Manager", "person", "Mara", "", "mara"),
+    ];
+
+    // 1. PROPOSED: unactivated institution and unactivated mandate stay proposed (not allowed/done/settled).
+    const propInst = await h.cmd<{ institutionId: string; digest: string }>("institution.propose", { title: "DraftTeam", manifest: withSettle, bindings });
+    expect((await h.cmd<{ institution: any }>("institution.read", { institutionId: propInst.institutionId })).institution.status).toBe("proposed");
+    const activeInst = await startTeam(h, "ActiveTeam", withSettle, bindings);
+    const propMandate = await h.cmd<{ mandateId: string; digest: string }>("mandate.propose", {
+      institutionId: activeInst, title: "DraftDuty", direction: "Stock", serves: { kind: "policy", name: "Keep full" },
+      owner: "Manager", watches: [{ kind: "event", source: "shop", type: "shelf.empty", when: null }],
+      doneWhen: ["Checked"], facts: { stock: 1 }, workspaceId: "ws-1",
+      limits: { open: 3, perDay: 10, tokens: 10_000, payment: 0 }, intervene: "stock < 0", endWhen: "settled >= 100", evidence: "stock >= 0", expiresAt: new Date(h.now + 7 * DAY).toISOString(),
+    });
+    const proposedList = (await h.cmd<{ mandates: any[] }>("mandate.list", {})).mandates.find((m) => m.mandateId === propMandate.mandateId);
+    expect(proposedList).toMatchObject({ status: "proposed", completed: 0, settled: 0, stopped: 0 });
+
+    // 2. ALLOWED WITHOUT COMPLETION: active mandate + permit granted, case still waiting (not done/settled/accepted).
+    const reviewInst = await startTeam(h, "ReviewTeam", withReviewAndSettle, bindings);
+    const { caseId: waitingCaseId } = await h.cmd<{ caseId: string }>("institution.open_case", { institutionId: reviewInst, facts: { shelf: "W", stock: 1 }, text: "Waiting review" });
+    const waitingView = (await h.cmd<{ cases: any[] }>("institution.read", { institutionId: reviewInst })).cases.find((c) => c.caseId === waitingCaseId);
+    expect(waitingView).toMatchObject({ status: "waiting", settlement: "pending", accepted: "pending", permission: "allowed" });
+
+    // 3. DONE WITH PENDING SETTLEMENT (external permit awaiting SEA-Forge settlement): NOT marked settled!
+    await h.cmd("mandate.activate", { mandateId: propMandate.mandateId, expectedDigest: propMandate.digest });
+    await h.cmd("mandate.observe", { source: "shop", type: "shelf.empty", eventId: "ev-pending", facts: { shelf: "P", stock: 1 } });
+    // Intercept: open a mandate-originated case whose external SEA-Forge accept permit has NO settlement yet.
+    const { record: instRec } = await h.institutions.institution("local", activeInst);
+    const { record: mRec, version: mVer } = await h.standing.mandate("local", propMandate.mandateId);
+    const pendingCase: InstitutionCase = {
+      schema: 1, caseId: "case-done-pending", institutionId: activeInst, revision: 1,
+      facts: { shelf: "P", stock: 1 }, text: "Pending settle", doneWhen: ["Checked"], workspaceId: "ws-1",
+      openedAt: h.standing.iso(), openedBy: "mara", status: "done", reason: "",
+      steps: { work: { status: "done", by: "facts.present" }, settle: { status: "done", by: "facts.compare" } },
+      runs: {}, origin: { kind: "mandate", id: propMandate.mandateId, chain: [] },
+      permits: {
+        accept: {
+          held: {
+            operationId: "op-cell-work-accept-1", decisionId: "env-authority_decision-1", ledgerEntry: "01HZZZZZZZZZZZZZZZZZZZZZZZ",
+            worldRef: withSettle.world_ref, at: h.standing.iso(),
+            question: question("cell.work.accept", "cell:a/institution:b", "a", ["x"], h.standing.iso(), { expects: digestOfText("ok") }),
+            expected: "ok", found: "ok",
+          },
+        },
+      },
+    };
+    await h.institutions.write("local", caseThread(pendingCase.caseId), pendingCase, 0);
+    mRec.episodes.push({ caseId: pendingCase.caseId, why: "event", at: h.standing.iso(), status: "open", tokens: 0 });
+    await h.standing.keep("local", mRec, mVer);
+    // Register in open work first so moved() observes the transition to done+pending.
+    await h.standing.index("local", (w) => { w.open[pendingCase.caseId] = { institutionId: activeInst, status: "running", moving: true, auto: true, by: "mara", mandateId: propMandate.mandateId }; });
+    await h.standing.moved(instRec, pendingCase, person("mara"));
+
+    expect(caseSettlementState(withSettle, pendingCase)).toBe("pending");
+    expect(isCaseSettled(withSettle, pendingCase)).toBe(false);
+    let mAfterPending = (await h.cmd<{ mandates: any[] }>("mandate.list", {})).mandates.find((m) => m.mandateId === propMandate.mandateId);
+    expect(mAfterPending.settled).toBe(0);
+    expect(mAfterPending.completed).toBe(1);
+    expect(mAfterPending.episodes.find((e: any) => e.caseId === pendingCase.caseId).status).toBe("done");
+    const ovPending = await overview(h.standing, "local", {}, activeInst);
+    const workRowPending = ovPending.work.find((w: any) => w.duty === propMandate.mandateId) as any;
+    expect(workRowPending).toMatchObject({ status: "active", completed: 1, settled: 0, stopped: 0 });
+
+    // 4. DONE WITH REJECTED SETTLEMENT: still NEVER counted as settled!
+    pendingCase.permits!.accept!.held!.settlement = { status: "rejected", envelopeId: "env-settlement_packet-1", ledgerEntry: "01HZZZZZZZZZZZZZZZZZZZZZZ1" };
+    await h.institutions.write("local", caseThread(pendingCase.caseId), pendingCase, 1);
+    await h.standing.moved(instRec, pendingCase, person("mara"));
+    expect(caseSettlementState(withSettle, pendingCase)).toBe("rejected");
+    expect(isCaseSettled(withSettle, pendingCase)).toBe(false);
+    const mAfterRejected = (await h.cmd<{ mandates: any[] }>("mandate.list", {})).mandates.find((m) => m.mandateId === propMandate.mandateId);
+    expect(mAfterRejected.settled).toBe(0);
+    expect(mAfterRejected.completed).toBe(0);
+    expect(mAfterRejected.stopped).toBe(1);
+    expect(mAfterRejected.episodes.find((e: any) => e.caseId === pendingCase.caseId).status).toBe("rejected");
+
+    // 5. DONE WITHOUT SETTLEMENT STEP (work-only manifest): done != settled!
+    const workOnlyInst = await startTeam(h, "WorkOnly", workOnly, [holds("Clerk", "program", "facts.present", "shelf"), holds("Manager", "person", "Mara", "", "mara")]);
+    const { caseId: woCaseId } = await h.cmd<{ caseId: string }>("institution.open_case", { institutionId: workOnlyInst, facts: { shelf: "WO" }, text: "Work only" });
+    const woView = (await h.cmd<{ cases: any[] }>("institution.read", { institutionId: workOnlyInst })).cases.find((c) => c.caseId === woCaseId);
+    expect(woView).toMatchObject({ status: "done", settlement: "none", accepted: "none", permission: "allowed" });
+
+    // 6. SETTLED WITHOUT ACCEPTANCE: work + settlement step, no review/decision -> settled === "settled", accepted === "none"!
+    const { caseId: settledNoAcceptId } = await h.cmd<{ caseId: string }>("institution.open_case", { institutionId: activeInst, facts: { shelf: "S", stock: 1 }, text: "Settled without acceptance" });
+    const settledNoAcceptView = (await h.cmd<{ cases: any[] }>("institution.read", { institutionId: activeInst })).cases.find((c) => c.caseId === settledNoAcceptId);
+    expect(settledNoAcceptView).toMatchObject({ status: "done", settlement: "settled", accepted: "none", permission: "allowed" });
+    const ovSettled = await overview(h.standing, "local", {}, activeInst);
+    const ovCase = ovSettled.cases.find((c: any) => c.id === settledNoAcceptId) as any;
+    expect(ovCase).toMatchObject({ status: "done", settlement: "settled", accepted: "none", permission: "allowed" });
+
+    // 7. ACCEPTED + SETTLED vs REJECTED REVIEW: review holds -> accepted+settled; review fails -> rejected!
+    const wRec = (await h.institutions.read<InstitutionCase>("local", caseThread(waitingCaseId))).record!;
+    await h.cmd("institution.decide", { institutionId: reviewInst, caseId: waitingCaseId, interaction: "review", decision: "holds", note: "verified", expectedDigest: decisionDigest(wRec, "review") }, "mara");
+    const acceptedView = (await h.cmd<{ cases: any[] }>("institution.read", { institutionId: reviewInst })).cases.find((c) => c.caseId === waitingCaseId);
+    expect(acceptedView).toMatchObject({ status: "done", settlement: "settled", accepted: "accepted", permission: "allowed" });
+    expect(caseAcceptanceState(withReviewAndSettle, (await h.institutions.read<InstitutionCase>("local", caseThread(waitingCaseId))).record!)).toBe("accepted");
+    expect(casePermissionState({ status: "proposed" }, wRec)).toBe("proposed");
+  });
+});
+
+describe("EVID-4: CEP evaluation criterion commitment and independent mutation detection for criterion and observation", () => {
+  test("CEP evaluation criterion binds expectations before work, and mutating criterion or observation afterwards is detected with typed codes", () => {
+    const expected = "request=sha256:abc\ncase=case-evid4\nstatus=done\nsteps=look,settle\n";
+    const committedAt = "2026-12-27T12:00:00.000Z";
+    const criterion = buildEvaluationCriterion({
+      caseId: "case-evid4",
+      operation: "cell.work.accept",
+      revision: 1,
+      expected,
+      committedAt,
+    });
+    expect(criterion.cep_version).toBe("1.0.0");
+    expect(criterion.profile_id).toBe("godspeed.evaluation_criterion");
+    expect(criterion.criterion_id).toStartWith("crit-cell-work-accept-");
+    expect(criterion.expected_digest).toBe(digestOfText(expected));
+    expect(criterion.required_lines).toHaveLength(4);
+
+    const cDigest = criterionDigest(criterion);
+    const q = question("cell.work.accept", "cell:shop/institution:sup", "shop", ["case-evid4"], committedAt, {
+      expects: criterion.expected_digest,
+      criterion_id: criterion.criterion_id,
+      criterion_revision: criterion.revision,
+      criterion_digest: cDigest,
+    });
+    const held: Held = {
+      operationId: q.id,
+      decisionId: `env-authority_decision-${q.id}`,
+      ledgerEntry: "01HZZZZZZZZZZZZZZZZZZZZZZZ",
+      worldRef: "world:sup@sha256:1",
+      at: committedAt,
+      question: q,
+      expected,
+      criterion,
+    };
+
+    // Intact criterion passes.
+    expect(verifyCriterionIntegrity(held)).toEqual({ ok: true, criterionDigest: cDigest, expectedDigest: criterion.expected_digest });
+
+    // Mutation 1: changing CEP criterion revision afterwards is explicitly detected.
+    expect(verifyCriterionIntegrity({ ...held, criterion: { ...criterion, revision: 2 } })).toMatchObject({ ok: false, code: "criterion_digest_mismatch" });
+
+    // Mutation 2: changing CEP criterion required_lines afterwards is explicitly detected.
+    expect(verifyCriterionIntegrity({ ...held, criterion: { ...criterion, required_lines: [...criterion.required_lines, "extra=1"] } })).toMatchObject({ ok: false, code: "criterion_expected_mismatch" });
+
+    // Mutation 3: changing expected text afterwards is explicitly detected.
+    expect(verifyCriterionIntegrity({ ...held, expected: `${expected}tampered=1\n` })).toMatchObject({ ok: false, code: "criterion_expected_mismatch" });
+
+    // Mutation 4: stripping the CEP criterion after admission is explicitly detected.
+    expect(verifyCriterionIntegrity({ ...held, criterion: undefined })).toMatchObject({ ok: false, code: "criterion_missing" });
+
+    // Observation integrity verification: intact vs tampered cached row vs tampered underlying observation.
+    const recorded = {
+      row: {
+        evidence: { evidence_id: "ev-1", direction: "supports", target_digest: "sha256:target-1", observation_id: "obs-1" },
+        position: { ledger_id: "l-1", append_ordinal: 4 },
+      },
+      question: { question_id: "workbench-task-proof", cep_criterion: criterion },
+    };
+    expect(verifyObservationIntegrity(recorded, structuredClone(recorded), "sha256:target-1")).toEqual({ ok: true });
+
+    // Tampered cached observation direction -> detected.
+    const tamperedCached = structuredClone(recorded);
+    tamperedCached.row.evidence.direction = "contradicts";
+    expect(verifyObservationIntegrity(recorded, tamperedCached, "sha256:target-1")).toMatchObject({ ok: false, code: "observation_tampered" });
+
+    // Tampered underlying observation target_digest -> detected even if cached copy is re-synced to tampered row.
+    const tamperedUnderlying = structuredClone(recorded);
+    tamperedUnderlying.row.evidence.target_digest = "sha256:forged-target";
+    expect(verifyObservationIntegrity(tamperedUnderlying, structuredClone(tamperedUnderlying), "sha256:target-1")).toMatchObject({ ok: false, code: "observation_target_mismatch" });
+
+    // Missing underlying observation -> detected.
+    expect(verifyObservationIntegrity(null, recorded, "sha256:target-1")).toMatchObject({ ok: false, code: "observation_missing" });
+  });
+});

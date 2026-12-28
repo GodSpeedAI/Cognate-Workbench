@@ -18,7 +18,7 @@ import { Changes, ALLOWS, type Allow } from "./changes.ts";
 import { compare, parseCondition } from "./conditions.ts";
 import { reworded, bindingsOf, Conflicts, type Decider, goesAhead, holderOf, idOf, isTime, readable, type Effect, type Reliance, type Window } from "./conflicts.ts";
 import { readFacts, sha256, words } from "./manifest.ts";
-import { decisionDigest, MAX_CHAIN, tokensOf, type InstitutionsService } from "./service.ts";
+import { caseAcceptanceState, casePermissionState, caseSettlementState, decisionDigest, MAX_CHAIN, tokensOf, type CaseSettlementState, type InstitutionsService } from "./service.ts";
 import { caseThread, institutionThread, DUTY_SHARDS, dutiesThread, listedThread, mandateHistoryThread, mandateThread, registryThread, resourcesThread, signalThread, workThread } from "./store.ts";
 import type { Facts, Institution, InstitutionCase } from "./types.ts";
 
@@ -45,7 +45,7 @@ export interface PendingDisposition {
   readonly caseId?: string;
   readonly reason?: string;
 }
-interface Episode { readonly caseId: string; readonly why: string; readonly at: string; status: "open" | "settled" | "stopped"; endedAt?: string; tokens: number; /** What it says it pays. */ late?: readonly string[]; paid?: number }
+interface Episode { readonly caseId: string; readonly why: string; readonly at: string; status: "open" | "done" | "settled" | "stopped" | "rejected"; endedAt?: string; tokens: number; /** What it says it pays. */ late?: readonly string[]; paid?: number }
 export interface Terms {
   readonly title: string; readonly direction: string; readonly serves: { readonly kind: "policy" | "measure" | "step"; readonly name: string }; readonly owner: string;
   readonly watches: readonly Watch[]; readonly doneWhen: readonly string[]; readonly facts: Facts; readonly workspaceId: string; readonly startNow: boolean;
@@ -65,7 +65,7 @@ export interface Mandate {
   next: Record<string, string>; commits: Record<string, string>; pending: Pending[]; heard: string[];
   /** Individual recorded dispositions for pending events that were opened, declined, or cleared on mandate end (NERV-2). */
   dispositions?: PendingDisposition[];
-  failures: number; used: number; allowed: number; expiresAt: string; opened: { day: string; count: number }; episodes: Episode[]; settled: number; stopped: number;
+  failures: number; used: number; allowed: number; expiresAt: string; opened: { day: string; count: number }; episodes: Episode[]; completed?: number; settled: number; stopped: number;
   /** Mandates a person said this one goes before. Kept, so that the same two never ask twice. */
   before: string[];
   /** What it waits for because the two get in each other's way: the other duty, or the question itself. */
@@ -80,7 +80,7 @@ export interface Mandate {
   paid?: number; morePay?: number;
   wait: { readonly kind: "unset" | "too-little" | "contested" | "behind" | "conflict"; readonly resource: string; readonly amount: number; readonly others: readonly string[]; readonly at: string } | null;
 }
-interface OpenCase { readonly institutionId: string; status: InstitutionCase["status"]; moving: boolean; auto: boolean; readonly by: string; readonly mandateId?: string; readonly cell?: string; readonly permission?: string; readonly parent?: string; readonly claims?: readonly Claim[]; readonly tokens?: number;
+interface OpenCase { readonly institutionId: string; status: InstitutionCase["status"]; settlement?: CaseSettlementState; moving: boolean; auto: boolean; readonly by: string; readonly mandateId?: string; readonly cell?: string; readonly permission?: string; readonly parent?: string; readonly claims?: readonly Claim[]; readonly tokens?: number;
   /** The next moment a step given out runs past the time agreed for it. */ late?: string; /** One has, and nobody took that up. */ overdue?: true }
 interface Signal { readonly key: string; readonly source: string; readonly type: string; readonly facts: Facts; readonly chain: readonly string[]; readonly at: string; /** Who has it already, while others still wait for it. */ readonly had?: readonly string[];
   /** The case whose end this is. Its mandate is told before anybody else. */
@@ -171,7 +171,7 @@ export class StandingWork {
     if (!c) return this.index(tenant, (w) => { delete w.open[caseId]; });
     const ctx = asPerson(tenant, open.by), unwanted = await this.unwanted(tenant, open);
     if (unwanted) return this.close(tenant, caseId, unwanted, ctx);
-    if (c.status === "stopped" && c.origin?.kind === "mandate") await this.ended(tenant, c, false);
+    if (c.status === "stopped" && c.origin?.kind === "mandate") await this.ended(tenant, c, "stopped");
     const { record: there, version } = await this.institutions.institution(tenant, c.institutionId);
     await this.institutions.enrol(tenant, there, version, caseId);
     if (c.status === "running" && there.status === "active") return this.institutions.advance(there, c, got.version, ctx, canonicalJson(c));
@@ -440,7 +440,13 @@ export class StandingWork {
     while (m.episodes.length > KEEP_EPISODES) { const old = m.episodes.findIndex((e) => e.status !== "open"); if (old < 0) break; m.episodes.splice(old, 1); }
   }
   /** Cases as an Expert may cite them. */
-  casesOf(cases: readonly InstitutionCase[]) { return cases.map((c) => ({ id: c.caseId, opened: c.openedAt, about: c.text.split("\n")[0]!.slice(0, 200), reason: c.reason.slice(0, 300), facts: factsOf(c) })); }
+  casesOf(cases: readonly InstitutionCase[], institution?: Pick<Institution, "status" | "manifest">) {
+    return cases.map((c) => ({
+      id: c.caseId, opened: c.openedAt, about: c.text.split("\n")[0]!.slice(0, 200), reason: c.reason.slice(0, 300), facts: factsOf(c),
+      status: c.status,
+      ...(institution ? { settlement: caseSettlementState(institution.manifest, c), accepted: caseAcceptanceState(institution.manifest, c), permission: casePermissionState(institution, c) } : {}),
+    }));
+  }
   /** Looks for what this team does for nothing, and proposes to stop it. What was proposed before is not proposed again. */
   async review(tenant: string, institutionId: string): Promise<{ readonly finding: string; readonly changeId: string; readonly status: string }[]> {
     const { record } = await this.institutions.institution(tenant, institutionId), out: { finding: string; changeId: string; status: string }[] = [];
@@ -595,7 +601,7 @@ export class StandingWork {
       mandates: await Promise.all(mandates.map(async (m) => {
         const institution = (await this.institutions.read<Institution>(tenant, institutionThread(m.institutionId))).record!, overlaps = m.status === "proposed" ? await this.overlaps(tenant, institution, m.terms) : [], conflicts = m.status === "proposed" ? await this.wouldMeet(tenant, m, overlaps) : [];
         const open = m.episodes.filter((e) => e.status === "open").length, fullHistory = await this.historyOf(tenant, m);
-        return { standing: (m.status === "proposed" ? "hypothetical" : "declared") as "hypothetical" | "declared", mandateId: m.mandateId, institutionId: m.institutionId, institution: institution.title, worldRef: institution.worldRef, terms: m.terms, by: m.by, at: m.at, status: m.status, state: m.status !== "active" ? m.status : open ? "working" : m.pending.length ? "held" : "dormant", over: m.over ?? null, paused: m.paused, wait: m.wait, next: Object.values(m.next).sort()[0] ?? null, expiresAt: m.expiresAt, used: m.used, allowed: m.allowed, paid: m.paid ?? 0, revision: m.revision ?? 1, history: fullHistory.toReversed(), against: m.against ?? {}, conflicts, settled: m.settled, stopped: m.stopped, waiting: m.pending.length, dispositions: m.dispositions ?? [], episodes: m.episodes.toReversed().map((e) => ({ ...e, standing: "observed" as const })), overlaps, digest: m.status === "proposed" ? this.digest(m, institution, overlaps, conflicts) : null };
+        return { standing: (m.status === "proposed" ? "hypothetical" : "declared") as "hypothetical" | "declared", mandateId: m.mandateId, institutionId: m.institutionId, institution: institution.title, worldRef: institution.worldRef, terms: m.terms, by: m.by, at: m.at, status: m.status, state: m.status !== "active" ? m.status : open ? "working" : m.pending.length ? "held" : "dormant", over: m.over ?? null, paused: m.paused, wait: m.wait, next: Object.values(m.next).sort()[0] ?? null, expiresAt: m.expiresAt, used: m.used, allowed: m.allowed, paid: m.paid ?? 0, revision: m.revision ?? 1, history: fullHistory.toReversed(), against: m.against ?? {}, conflicts, completed: m.completed ?? 0, settled: m.settled, stopped: m.stopped, waiting: m.pending.length, dispositions: m.dispositions ?? [], episodes: m.episodes.toReversed().map((e) => ({ ...e, standing: "observed" as const })), overlaps, digest: m.status === "proposed" ? this.digest(m, institution, overlaps, conflicts) : null };
       })),
       resources: Object.entries(capacity).map(([resource, c]) => ({ standing: "declared" as const, usedStanding: "observed" as const, resource, ...c, used: held.get(resource) ?? 0 })),
     };
@@ -647,7 +653,7 @@ export class StandingWork {
     const had: string[] = [];
     const dispositions: SignalDisposition[] = [];
     const at = this.iso();
-    if (s.ended) { const c = (await this.institutions.read<InstitutionCase>(tenant, caseThread(s.ended))).record; if (c?.origin?.kind === "mandate") await this.ended(tenant, c, s.type === "settled"); }
+    if (s.ended) { const c = (await this.institutions.read<InstitutionCase>(tenant, caseThread(s.ended))).record; if (c?.origin?.kind === "mandate") await this.ended(tenant, c, s.type === "settled" ? "settled" : s.type === "done" ? "done" : s.type === "rejected" ? "rejected" : "stopped"); }
     if ((await this.institutions.read(tenant, signalThread(s.key))).record) { await this.index(tenant, (w) => { delete w.signals[s.key]; }); return 0; }
     for (const id of await this.listed(tenant, `${s.source}\n${s.type}`)) try {
       // What a mandate itself set in motion never sets it off again. Every skipped recipient gets an explicit disposition.
@@ -695,19 +701,26 @@ export class StandingWork {
     for (const [stage, run] of Object.entries(c.runs)) if (run.offer) await taken(`${c.caseId}/stage:${stage}`, () => this.changes.takeCoordinator(ctx.tenant, record, c, stage, run.offer!));
     const failed = c.status === "stopped" && !c.closed ? Object.entries(c.steps).filter(([, s]) => s.verdict === "fails").map(([id]) => id) : [];
     if (failed.length) await taken(c.caseId, () => this.sense(ctx.tenant, record, "check.failed", { case: c.caseId, runs: c.runs, failed }, { ...few(c.facts), case: c.caseId, step: failed.join(", ").slice(0, 200) }, chainOf(c)));
-    const over = c.status === "done" || c.closed === true, ended = over || c.status === "stopped", moving = !ended && (Object.values(c.steps).some((s) => s.status === "working") || Object.values(c.runs).some((r) => r.out));
-    const type = c.status === "done" ? "settled" : "stopped", source = `institution:${record.institutionId}`, told = c.origin?.kind === "mandate" || (ended && (await this.listed(ctx.tenant, `${source}\n${type}`)).length > 0);
+    const settlement = caseSettlementState(record.manifest, c);
+    const settledNow = c.status === "done" && settlement === "settled";
+    const awaitingSettlement = c.status === "done" && settlement === "pending";
+    const settlementRejected = settlement === "rejected";
+    const over = (c.status === "done" && !awaitingSettlement) || c.closed === true;
+    const ended = over || c.status === "stopped" || awaitingSettlement;
+    const moving = !ended && (Object.values(c.steps).some((s) => s.status === "working") || Object.values(c.runs).some((r) => r.out));
+    const type = settledNow ? "settled" : settlementRejected ? "rejected" : c.status === "done" ? "done" : "stopped";
+    const source = `institution:${record.institutionId}`, told = c.origin?.kind === "mandate" || (ended && (await this.listed(ctx.tenant, `${source}\n${type}`)).length > 0);
     // Before it leaves the list, so that a stop in between has it looked at again.
-    if (over) await this.institutions.cells?.over(c);
+    if (c.status === "done" || c.closed === true) await this.institutions.cells?.over(c);
     const facts: Facts = { ...few(c.facts), organization: record.title.slice(0, 200), case: c.caseId };
-    const signal: Signal = { key: hash({ caseId: c.caseId, status: c.closed ? "closed" : c.status, runs: c.runs, steps: c.steps }), source, type, facts, chain: chainOf(c), at: this.iso(), ended: c.caseId };
+    const signal: Signal = { key: hash({ caseId: c.caseId, status: c.closed ? "closed" : c.status, settlement, runs: c.runs, steps: c.steps }), source, type, facts, chain: chainOf(c), at: this.iso(), ended: c.caseId };
     const next = ended ? undefined : deadlines(record, c).filter((d) => !c.steps[d.step]!.late).map((d) => d.at).sort()[0], overdue = !ended && Object.values(c.steps).some((s) => s.late && !s.told && s.status === "working");
     const queued = await this.index(ctx.tenant, (work) => {
       const old = work.open[c.caseId];
       // Whoever opened it, a case goes on by itself. `auto` says that nobody here opened it, or that another team has part of it.
       // Kept on the list until it was taken in, so that it is read again (`recheck`).
-      if (over && !lost) delete work.open[c.caseId]; else work.open[c.caseId] = { ...timeless(old ?? entryOf(c)), status: c.status, moving, auto: c.origin !== undefined || Object.values(c.runs).some((r) => r.elsewhere === true), ...(next ? { late: next } : {}), ...(overdue ? { overdue: true as const } : {}) };
-      if (!ended || !told || !old || old.status === c.status) return false;
+      if (over && !lost) delete work.open[c.caseId]; else work.open[c.caseId] = { ...timeless(old ?? entryOf(c)), status: c.status, settlement, moving, auto: c.origin !== undefined || Object.values(c.runs).some((r) => r.elsewhere === true), ...(next ? { late: next } : {}), ...(overdue ? { overdue: true as const } : {}) };
+      if (!ended || !told || !old || (old.status === c.status && (old.settlement ?? "none") === settlement)) return false;
       work.signals[signal.key] = signal;
       return true;
     });
@@ -715,14 +728,24 @@ export class StandingWork {
     // Now and then, by the name of the case, so that it costs the same however many teams there are.
     if (over && parseInt(hash(c.caseId).slice(0, 4), 16) % LOOK_BACK === 0) await this.alone(ctx.tenant, c.caseId, () => this.review(ctx.tenant, record.institutionId));
   }
-  private async ended(tenant: string, c: InstitutionCase, good: boolean): Promise<void> {
+  private async ended(tenant: string, c: InstitutionCase, outcome: "settled" | "done" | "stopped" | "rejected"): Promise<void> {
     const { record: m, version } = await this.mandate(tenant, c.origin!.id), e = m.episodes.find((x) => x.caseId === c.caseId);
-    if (!e || e.status !== "open") return;
-    m.used += tokensOf(c) - e.tokens; e.tokens = tokensOf(c); e.status = good ? "settled" : "stopped"; e.endedAt = this.iso();
-    if (good) { m.settled++; m.failures = 0; } else { m.stopped++; m.failures++; }
-    if (m.status === "active" && !good && m.failures >= m.terms.failuresBeforePause) this.pause(m, "failures", `${m.failures} cases in a row did not pass. The last: ${c.reason}`.slice(0, 600));
+    if (!e || (e.status !== "open" && e.status !== "done")) return;
+    if (e.status === "done" && outcome === "done") return;
+    const wasDone = e.status === "done";
+    m.used += Math.max(0, tokensOf(c) - e.tokens); e.tokens = tokensOf(c); e.status = outcome; e.endedAt = this.iso();
+    if (outcome === "done") {
+      m.completed = (m.completed ?? 0) + 1;
+    } else if (outcome === "settled") {
+      if (wasDone && (m.completed ?? 0) > 0) m.completed = (m.completed ?? 0) - 1;
+      m.settled++; m.failures = 0;
+    } else {
+      if (wasDone && (m.completed ?? 0) > 0) m.completed = (m.completed ?? 0) - 1;
+      m.stopped++; m.failures++;
+    }
+    if (m.status === "active" && (outcome === "stopped" || outcome === "rejected") && m.failures >= m.terms.failuresBeforePause) this.pause(m, "failures", `${m.failures} cases in a row did not pass. The last: ${c.reason}`.slice(0, 600));
     else if (m.status === "active" && m.used >= m.allowed) this.pause(m, "tokens", `${m.used} of ${m.allowed} tokens are used`);
-    if (m.terms.endWhen && m.status !== "ended" && compare(parseCondition(m.terms.endWhen)!, { ...c.facts, settled: m.settled, stopped: m.stopped, cases: m.settled + m.stopped, used: m.used, paid: m.paid ?? 0 }) === true) { this.endMandate(m, `It was to end when ${m.terms.endWhen}, and that is so`); }
+    if (m.terms.endWhen && m.status !== "ended" && compare(parseCondition(m.terms.endWhen)!, { ...c.facts, completed: m.completed ?? 0, settled: m.settled, stopped: m.stopped, cases: m.settled + m.stopped + (m.completed ?? 0), used: m.used, paid: m.paid ?? 0 }) === true) { this.endMandate(m, `It was to end when ${m.terms.endWhen}, and that is so`); }
     // Told before it is written down, under a name that stays the same: a stop in between tells it again, and it is heard once.
     if (m.status === "paused" && ["failures", "tokens"].includes(m.paused!.why)) await this.sense(tenant, (await this.institutions.institution(tenant, m.institutionId)).record, m.paused!.why === "failures" ? "failure.recurring" : "resource.exhausted", { duty: m.mandateId, case: c.caseId, runs: c.runs }, { duty: m.mandateId, case: c.caseId, ...(m.paused!.why === "tokens" ? { resource: "tokens" } : { failures: m.failures }) }, chainOf(c));
     await this.keep(tenant, m, version);
