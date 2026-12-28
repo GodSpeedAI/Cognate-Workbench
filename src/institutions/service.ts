@@ -641,6 +641,7 @@ export class InstitutionsService {
       const self = selfSettled(record.manifest, revision.bindings, c);
       if (self) stop(self);
       else {
+        await this.standing.syncCaseTerms(ctx.tenant, c);
         const ev = mandateEvidenceMet(c, record.manifest);
         if (!ev.ok) stop(ev.reason!);
         else { c.status = "done"; c.reason = ""; }

@@ -152,7 +152,7 @@ describe("Standing responsibilities deterministic (service-free)", () => {
       evidence: "box_sealed = yes",
     });
 
-    // 1. Unmet mandate evidence stops settlement even after all steps succeed.
+    // 1. Unmet mandate evidence stops settlement even after all steps succeed; revising evidence rule and retrying via institution.advance recovers it.
     await h.cmd("mandate.observe", { source: "shop", type: "shelf.empty", eventId: "ev-unmet", facts: { risk: "low", box_sealed: "no" } });
     await h.turn();
     const step1 = (await h.cmd<{ items: any[] }>("institution.attention", {})).items.find((i) => i.kind === "step")!;
@@ -161,6 +161,12 @@ describe("Standing responsibilities deterministic (service-free)", () => {
     const cUnmet = (await h.cmd<{ cases: any[] }>("institution.read", { institutionId: inst })).cases[0];
     expect(cUnmet.status).toBe("stopped");
     expect(cUnmet.reason).toContain("Mandate evidence rule not met");
+    // Revise evidence rule to match and explicitly retry settlement -> refreshes c.evidence and settles!
+    await h.cmd("mandate.manage", { mandateId: duty, action: "revise", terms: { evidence: "box_sealed = no" }, why: "relax for test retry" });
+    const retried = await h.cmd<{ status: string }>("institution.advance", { institutionId: inst, caseId: cUnmet.caseId });
+    expect(retried.status).toBe("done");
+    // Restore strict evidence rule for remaining assertions.
+    await h.cmd("mandate.manage", { mandateId: duty, action: "revise", terms: { evidence: "box_sealed = yes", endWhen: "settled >= 3" }, why: "restore strict evidence" });
 
     // 2. Payment limit stops spending beyond allowance (payment = 6 > limit 5).
     await h.cmd("mandate.observe", { source: "shop", type: "shelf.empty", eventId: "ev-pay", facts: { risk: "low", box_sealed: "yes", payment: 6 } });
@@ -188,7 +194,7 @@ describe("Standing responsibilities deterministic (service-free)", () => {
     await h.turn();
     const endedM = (await h.cmd<{ mandates: any[] }>("mandate.list", { includeEnded: true })).mandates.find((x) => x.mandateId === duty);
     expect(endedM.status).toBe("ended");
-    expect(endedM.settled).toBe(2);
+    expect(endedM.settled).toBe(3);
   });
 
   test("MAND-2: two event identities map to two distinct cases with independent settlements", async () => {
@@ -260,7 +266,7 @@ describe("Standing responsibilities deterministic (service-free)", () => {
     expect(holdKey("expired", m1, cNow)).not.toBe(holdKey("ended", { ...m1, status: "ended", endedAt: new Date(h.now).toISOString() }, cNow));
     expect(holdKey("asks", m1, cNow)).not.toBe(holdKey("asks", { ...m1, revision: 2 }, cNow));
 
-    // Revise 25 times while case is underway -> all 25 prior revisions preserved (beyond 20 cap).
+    // Revise 25 times while case is underway -> all 25 prior revisions preserved across archived pages (beyond 20 cap, without bloating main mandate record).
     for (let r = 1; r <= 25; r++) {
       await h.cmd("mandate.manage", {
         mandateId: duty, action: "revise",
@@ -270,9 +276,11 @@ describe("Standing responsibilities deterministic (service-free)", () => {
     }
     const mAfter = (await h.institutions.read<Mandate>("local", mandateThread(duty))).record!;
     expect(mAfter.revision).toBe(26);
-    expect(mAfter.history).toHaveLength(25);
-    expect(mAfter.history![0]!.revision).toBe(1);
-    expect(mAfter.history![0]!.terms.direction).toBe("Keep the shelves full");
+    expect(mAfter.historyPages).toBe(1);
+    const fullHist = await h.standing.historyOf("local", mAfter);
+    expect(fullHist).toHaveLength(25);
+    expect(fullHist[0]!.revision).toBe(1);
+    expect(fullHist[0]!.terms.direction).toBe("Keep the shelves full");
 
     // Finish step 1 ("look"): because revision changed (1 -> 26), pre-existing approval from revision 1 MUST NOT bypass
     // the intervention hold at revision 26, AND the case picks up the revised direction & doneWhen for its next step!
@@ -286,10 +294,14 @@ describe("Standing responsibilities deterministic (service-free)", () => {
     expect(afterRevStep.steps.pack!.status).toBe("pending");
     expect(afterRevStep.held?.why).toBe("asks");
 
-    // Now expire the mandate: even after approving revision 26's intervention hold, expiry must hold before next step!
-    const m2 = (await h.institutions.read<Mandate>("local", mandateThread(duty))).record!;
+    // Stale authority prompt digest is rejected if the mandate is revised while the prompt is open!
     const ask2 = (await h.cmd<{ items: any[] }>("institution.attention", {})).items.find((i) => i.kind === "authority")!;
     expect(ask2.because).toContain("risk = high");
+    await h.cmd("mandate.manage", { mandateId: duty, action: "revise", terms: { direction: "Direction v27" }, why: "rev while prompt open" });
+    await expect(h.cmd("institution.answer", { item: ask2.id, choice: "finish", expectedDigest: ask2.digest })).rejects.toThrow("changed");
+
+    // Now expire and end the mandate: hold reflects ended state.
+    const m2 = (await h.institutions.read<Mandate>("local", mandateThread(duty))).record!;
     h.now = Date.parse(m2.expiresAt) + 1_000;
     await h.turn();
     await h.cmd("mandate.manage", { mandateId: duty, action: "end" });

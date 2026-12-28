@@ -9,6 +9,7 @@ export const registryThread = `${INSTITUTIONS_THREAD_PREFIX}registry`;
 export const institutionThread = (id: string): string => `${INSTITUTIONS_THREAD_PREFIX}record:${id}`;
 export const caseThread = (id: string): string => `${INSTITUTIONS_THREAD_PREFIX}case:${id}`;
 export const mandateThread = (id: string): string => `${INSTITUTIONS_THREAD_PREFIX}mandate:${id}`;
+export const mandateHistoryThread = (id: string, page: number): string => `${INSTITUTIONS_THREAD_PREFIX}mandate-history:${id}:${page}`;
 export const signalThread = (key: string): string => `${INSTITUTIONS_THREAD_PREFIX}signal:${key}`;
 /** What is open, waited for or due next. It grows with the work under way, never with the number of teams. */
 export const workThread = `${INSTITUTIONS_THREAD_PREFIX}work`;

@@ -18,7 +18,7 @@
 **Limits:**
 
 - MAND-3 also requires a live-model run (#313) on the published release.
-- Independent re-check under `verify/README.md` runs after merge and release.
+- Independent re-check under `GodSpeedAI/SEA-Forge:.agents/reports/2026-12-27-federation-closure/verify/README.md` runs after merge and release.
 
 **Next:** Wait for CI green and zero open review comments, merge PR #138, and proceed through the remaining federation closure tickets in HANDOFF order.
 

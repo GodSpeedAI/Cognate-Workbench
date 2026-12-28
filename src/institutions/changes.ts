@@ -182,10 +182,12 @@ export class Changes {
     }
     // Check that the comparison supports the proposed concern (for new duties, domain facts must relate to the concern and not contradict proposed watch conditions).
     if (shows && c.kind === "duty.new" && !shows.fact.startsWith("case_")) {
-      const concernText = [shaped.reason, String(shaped.terms?.title ?? ""), String(shaped.terms?.direction ?? ""), JSON.stringify(shaped.terms?.watches ?? []), JSON.stringify(shaped.terms?.doneWhen ?? []), String(shaped.terms?.intervene ?? ""), String(shaped.terms?.endWhen ?? ""), String(shaped.terms?.evidence ?? ""), JSON.stringify(shaped.terms?.facts ?? {}), JSON.stringify(shaped.terms?.effects ?? []), JSON.stringify(shaped.terms?.relies ?? [])].join(" ").toLowerCase();
+      const servesName = String((shaped.terms?.serves as { name?: unknown } | undefined)?.name ?? "");
+      const concernText = [shaped.reason, String(shaped.terms?.title ?? ""), String(shaped.terms?.direction ?? ""), servesName, JSON.stringify(shaped.terms?.watches ?? []), JSON.stringify(shaped.terms?.doneWhen ?? []), String(shaped.terms?.intervene ?? ""), String(shaped.terms?.endWhen ?? ""), String(shaped.terms?.evidence ?? ""), JSON.stringify(shaped.terms?.facts ?? {}), JSON.stringify(shaped.terms?.effects ?? []), JSON.stringify(shaped.terms?.relies ?? [])].join(" ").toLowerCase();
       if (!concernText.includes(shows.fact.toLowerCase())) return refuseWith(`The comparison (${c.shows}) does not support the proposed concern`, cases, { ...shaped });
+      const watches = Array.isArray(shaped.terms?.watches) ? shaped.terms.watches : [];
       const watchConds = conditionsIn(shaped.terms).map(parseCondition).filter((x): x is NonNullable<typeof x> => Boolean(x));
-      if (watchConds.length && cases.some((k) => watchConds.every((wc) => compare(wc, factsOf(k)) === false))) return refuseWith(`The cited cases contradict the proposed watch condition (${conditionsIn(shaped.terms).join(", ")})`, cases, { ...shaped });
+      if (watches.length > 0 && watchConds.length === watches.length && cases.some((k) => watchConds.every((wc) => compare(wc, factsOf(k)) === false))) return refuseWith(`The cited cases contradict the proposed watch condition (${conditionsIn(shaped.terms).join(", ")})`, cases, { ...shaped });
     }
     // 2. Answer the five discovery questions from records BEFORE deciding or recording any outcome.
     const answers = await this.answers(tenant, shaped, by.record, cases, own), done = { ...shaped, answers, ...stillStarts(shaped.terms, cases) };
@@ -409,7 +411,7 @@ export class Changes {
         const m = (await this.duty(tenant, id))!;
         // Its words have moved on since. Either that was this change, before a stop, or a person changed them after it.
         if ((m.revision ?? 1) === (c.version ?? 1)) await this.standing.revise(tenant, id, terms, ctx.actor.id, why);
-        else if (m.history?.some((h) => h.revision === (c.version ?? 1) && h.why === why)) await this.standing.settled(tenant, m);
+        else if ((await this.standing.historyOf(tenant, m)).some((h) => h.revision === (c.version ?? 1) && h.why === why)) await this.standing.settled(tenant, m);
         else throw new Error(MOVED);
         return { mandateId: id };
       }
