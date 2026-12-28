@@ -677,7 +677,8 @@ export class InstitutionsService {
       const bad = decision === "fails" || decision === "refused";
       // The approved model asks for something to show for it. Without that it is not done, whoever says so.
       if (decision === "done" && interaction.evidence && !note.trim()) throw new Error(`Say what shows it: ${interaction.evidence}`);
-      c.steps[id] = { ...step, status: bad ? "failed" : "done", output: note, note: decision, by: ctx.actor.id, endedAt: this.now(), verdict: review ? (decision as "holds" | "fails") : null };
+      const workers = [...new Set([...(step.workers ?? []), `actor:${ctx.actor.id.trim()}`])];
+      c.steps[id] = { ...step, status: bad ? "failed" : "done", output: note, note: decision, by: ctx.actor.id, workers, endedAt: this.now(), verdict: review ? (decision as "holds" | "fails") : null };
       if (bad) { c.status = "stopped"; c.reason = `${interaction.performed_by} did not pass ${id}${note ? `: ${note}` : ""}`; }
     }
     if (c.status !== "stopped") { c.status = "running"; c.reason = ""; }

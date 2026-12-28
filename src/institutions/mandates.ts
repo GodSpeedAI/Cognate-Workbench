@@ -720,7 +720,7 @@ export class StandingWork {
     // Before it leaves the list, so that a stop in between has it looked at again.
     if (c.status === "done" || c.closed === true) await this.institutions.cells?.over(c);
     const facts: Facts = { ...few(c.facts), organization: record.title.slice(0, 200), case: c.caseId };
-    const signal: Signal = { key: hash({ caseId: c.caseId, status: c.closed ? "closed" : c.status, settlement, runs: c.runs, steps: c.steps }), source, type, facts, chain: chainOf(c), at: this.iso(), ended: c.caseId };
+    const signal: Signal = { key: hash({ caseId: c.caseId, status: c.closed ? "closed" : c.status, type, runs: c.runs, steps: c.steps }), source, type, facts, chain: chainOf(c), at: this.iso(), ended: c.caseId };
     const next = ended ? undefined : deadlines(record, c).filter((d) => !c.steps[d.step]!.late).map((d) => d.at).sort()[0], overdue = !ended && Object.values(c.steps).some((s) => s.late && !s.told && s.status === "working");
     const queued = await this.index(ctx.tenant, (work) => {
       const old = work.open[c.caseId];

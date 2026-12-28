@@ -618,5 +618,56 @@ describe("EVID-4: CEP evaluation criterion commitment and independent mutation d
       expectedDigest: decisionDigest(waitingCase, "settle-work"),
     }, "bob");
     expect(settled.status).toBe("done");
+
+    // 7. Rebinding a completed human work step's role to a program with openCases: "move" preserves human attribution.
+    const rebindM: Manifest = {
+      ...manifest([
+        step("do-work", "Worker", { kind: "work" }),
+        step("settle-work", "Settler", { kind: "settlement", after: ["do-work"], requires_person: true }),
+      ]),
+      roles: [{ name: "Worker" }, { name: "Settler" }],
+      namespace: "evid-rebind-attr",
+    };
+    const rebindId = await startTeam(h, "Rebind Team", rebindM, [
+      { ...holds("Worker", "person", "Alice"), actorId: "alice" },
+      { ...holds("Settler", "person", "Bob"), actorId: "bob" },
+    ]);
+    const rbCase = await h.cmd<{ caseId: string }>("institution.open_case", { institutionId: rebindId, text: "rebind attr", facts: {} }, "mara");
+    const rbWaiting = (await h.institutions.read<InstitutionCase>("local", caseThread(rbCase.caseId))).record!;
+    await h.cmd("institution.decide", {
+      institutionId: rebindId,
+      caseId: rbCase.caseId,
+      interaction: "do-work",
+      decision: "done",
+      note: "alice did work",
+      expectedDigest: decisionDigest(rbWaiting, "do-work"),
+    }, "alice");
+    const rbInst = (await h.institutions.institution("local", rebindId)).record;
+    await h.cmd("institution.rebind", {
+      institutionId: rebindId,
+      expectedRevision: rbInst.revision,
+      role: "Worker",
+      binding: holds("Worker", "program", "facts.present", "x"),
+      openCases: "move",
+    }, "mara");
+    const rbInst2 = (await h.institutions.institution("local", rebindId)).record;
+    await h.cmd("institution.rebind", {
+      institutionId: rebindId,
+      expectedRevision: rbInst2.revision,
+      role: "Settler",
+      binding: { ...holds("Settler", "person", "Alice"), actorId: "alice" },
+      openCases: "move",
+    }, "mara");
+    const rbAfterRebind = (await h.institutions.read<InstitutionCase>("local", caseThread(rbCase.caseId))).record!;
+    const rbSelfSettle = await h.cmd<{ status: string; reason: string }>("institution.decide", {
+      institutionId: rebindId,
+      caseId: rbCase.caseId,
+      interaction: "settle-work",
+      decision: "done",
+      note: "alice tries to settle after rebind",
+      expectedDigest: decisionDigest(rbAfterRebind, "settle-work"),
+    }, "alice");
+    expect(rbSelfSettle.status).toBe("stopped");
+    expect(rbSelfSettle.reason).toContain("someone who did the work");
   });
 });
