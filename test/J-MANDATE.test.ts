@@ -48,6 +48,43 @@ test("J-MANDATE: a sleeping responsibility writes nothing, whatever the loop doe
   });
 }, 60_000);
 
+test("J-MANDATE: MAND-3 model-capable team makes zero model calls over a measured dormant interval, ignores non-matching events, and wakes on matching event", async () => {
+  const t = team();
+  await withExpertApp(t.responder, async (app) => {
+    await t.attach(app);
+    const id = await start(app, "Plant", { ...plant, policies: [...plant.policies, { name: "Keep the shelves full" }] }, plantBindings);
+    const duty = await give(app, id, {
+      title: "Plant watch", direction: "Handle empty shelf", serves: { kind: "policy", name: "Keep the shelves full" }, owner: "Manager",
+      watches: [{ kind: "event", source: "shop", type: "shelf.empty", when: "stock = 0" }],
+      facts: { lot: "L1", risk: "low" },
+    });
+    const l = loop(app);
+    await l.turn();
+    expect(await mandateOf(app, duty)).toMatchObject({ state: "dormant" });
+    // Measure real wall-clock dormant interval (>= 1500ms) with repeated scheduler ticks.
+    const dormantStart = Date.now();
+    const callsAtStart = app.providerCalls.length;
+    for (let i = 0; i < 6; i++) { await Bun.sleep(260); await l.turn(); }
+    const dormantEnd = Date.now();
+    expect(dormantEnd - dormantStart).toBeGreaterThanOrEqual(1_500);
+    expect(app.providerCalls.length - callsAtStart).toBe(0);
+    // Non-matching event (wrong fact value) does not wake the team or call any model.
+    await hear(app, "ignore-1", { shelf: "A", stock: 5 });
+    await l.turn();
+    await Bun.sleep(300);
+    await l.turn();
+    expect(app.providerCalls.length - callsAtStart).toBe(0);
+    expect((await go(app, "institution.read", { institutionId: id })).cases).toHaveLength(0);
+    // Matching event wakes the SAME model-capable team and invokes the model.
+    await hear(app, "wake-1", { shelf: "A", stock: 0 });
+    await l.turn();
+    await waitForState(app, (s) => Object.values(s.assignments).some((a) => !a.parentId && !!a.handoff), "model-capable team wakes and finishes", 30_000);
+    await l.turn();
+    expect(app.providerCalls.length - callsAtStart).toBeGreaterThan(0);
+    expect((await go(app, "institution.read", { institutionId: id })).cases).toHaveLength(1);
+  });
+}, 90_000);
+
 test("J-MANDATE: a flood makes as many cases as allowed; the rest waits, and a day later goes on", async () => {
   await withExpertApp(quiet, async (app) => {
     const id = await give(app, await start(app, "Machine", machine(), machineHeld), { limits: { open: 1, perDay: 3, tokens: 100_000 } }), l = loop(app);

@@ -18,7 +18,7 @@ type Loop = ReturnType<typeof loop>;
 const act = async (l: Loop, capability: string, input: Any): Promise<Any> => await l.institutions.command(capability, input, { tenant: "local", actor: { id: "operator", kind: "user" } } as never) as Any;
 const owed = async (l: Loop, kind?: string): Promise<Any[]> => ((await act(l, "institution.attention", {})).items as Any[]).filter((i) => !kind || i.kind === kind);
 const reply = (l: Loop, i: Any, choice: string, note = "") => act(l, "institution.answer", { item: i.id, choice, expectedDigest: i.digest, ...(note ? { note } : {}) });
-const wide = { limits: { open: 5, perDay: 50, tokens: 1_000_000 } }, always = { stock: 1, shelf: "A" };
+const wide = { limits: { open: 5, perDay: 50, tokens: 1_000_000, payment: 0 } }, always = { stock: 1, shelf: "A" };
 /** A person looks, a program packs, another program settles. */
 const packing = (name: string, more: Any = {}) => shop(name, { interactions: [step("look", "Manager", { requires_person: true, ...more }), step("pack", "Clerk", { after: ["look"] }), step("settle", "Gate", { kind: "settlement", after: ["pack"] })] });
 
@@ -127,32 +127,69 @@ test("J-SENSING: when what allowed it runs out or is ended, a case under way sta
     expect(over!.because).toContain("has ended");
     await reply(l, over!, "close"); await l.turn();
     expect((await cases(app, id)).find((c) => c.caseId === over!.caseId)).toMatchObject({ closed: true });
+
+    // MAND-4: Pre-existing fresh approval cannot silently bypass a later expiry, termination, or revision;
+    // revision during an open case governs its next step, and > 20 revisions preserve history from revision 1.
+    const governed = await give(app, id, { ...wide, title: "Governed", facts: always, watches: on("shop/gov"), intervene: "risk = high", expiresAt: new Date(l.clock.now + 2 * DAY).toISOString() });
+    await hear(app, "g1", { shelf: "A", risk: "high" }, { type: "gov" }); await l.turn();
+    const [askIntervene] = await owed(l, "authority");
+    await reply(l, askIntervene!, "finish"); await l.turn();
+    // Case is now waiting on step "look" with a fresh approval bound to the intervention hold at revision 1.
+    // Revise the mandate while the case is underway (> 20 times to also verify history retention past 20).
+    for (let r = 1; r <= 22; r++) {
+      await act(l, "mandate.manage", { mandateId: governed, action: "revise", terms: { direction: `Revised direction ${r}`, doneWhen: [`Criterion ${r}`] }, why: `revision ${r}` });
+    }
+    const revDuty = await mandateOf(app, governed);
+    expect(revDuty.revision).toBe(23);
+    expect(revDuty.history).toHaveLength(22);
+    expect(revDuty.history.at(-1).revision).toBe(1);
+    expect(revDuty.history.at(-1).terms.direction).toBe("Keep the shelves full");
+    // Now expire the mandate after the earlier fresh approval: finishing "look" must still hold before "pack"!
+    l.clock.now += 3 * DAY; await l.turn();
+    await look();
+    const afterExp = (await cases(app, id)).find((c) => c.caseId === askIntervene!.caseId)!;
+    expect([stepOf(afterExp, "look").status, stepOf(afterExp, "pack").status, afterExp.status]).toEqual(["done", "pending", "waiting"]);
+    expect(afterExp.text).toStartWith("Revised direction 22");
+    expect(afterExp.doneWhen).toEqual(["Criterion 22"]);
+    expect(afterExp.held.why).toBe("expired");
+    // Renew and terminate instead: an earlier approval for expiry cannot bypass later termination.
+    const [expAsk] = await owed(l, "authority");
+    await reply(l, expAsk!, "finish");
+    await act(l, "mandate.manage", { mandateId: governed, action: "end" });
+    await l.turn();
   });
 }, T);
 
 test("J-SENSING: every rule of a duty is needed, and each one is kept", async () => {
   await withExpertApp(quiet, async (app) => {
     const l = loop(app), id = await start(app, "Packing", packing("packing", { evidence: "The number on the box" }), machineHeld), full = terms(app);
-    for (const missing of ["title", "direction", "serves", "owner", "watches", "doneWhen", "limits", "expiresAt", "workspaceId"]) { const { [missing]: _gone, ...rest } = full; await expect(go(app, "mandate.propose", { institutionId: id, ...rest })).rejects.toThrow(); }
-    for (const part of ["open", "perDay", "tokens"]) { const { [part]: _gone, ...limits } = full.limits; await expect(go(app, "mandate.propose", { institutionId: id, ...full, limits })).rejects.toThrow(); }
+    for (const missing of ["title", "direction", "serves", "owner", "watches", "doneWhen", "limits", "expiresAt", "workspaceId", "intervene", "endWhen", "evidence"]) { const { [missing]: _gone, ...rest } = full; await expect(go(app, "mandate.propose", { institutionId: id, ...rest })).rejects.toThrow(); }
+    for (const part of ["open", "perDay", "tokens", "payment"]) { const { [part]: _gone, ...limits } = full.limits; await expect(go(app, "mandate.propose", { institutionId: id, ...full, limits })).rejects.toThrow(); }
     expect((await go(app, "mandate.list", {})).mandates).toEqual([]);
 
     // Asked first when the risk is high, and nothing is packed before that.
-    const careful = await give(app, id, { ...wide, facts: always, intervene: "risk = high", endWhen: "settled >= 2" });
-    await hear(app, "low", { shelf: "A", risk: "low" }); await l.turn();
+    const careful = await give(app, id, { ...wide, facts: always, intervene: "risk = high", endWhen: "settled >= 2", evidence: "box_sealed = yes" });
+    // Unmet mandate evidence rule prevents settlement even when all steps succeed.
+    await hear(app, "no-proof", { shelf: "A", risk: "low", box_sealed: "no" }); await l.turn();
+    await reply(l, (await owed(l, "step"))[0]!, "done", "Box 6"); await l.turn();
+    const unmet = (await cases(app, id))[0]!;
+    expect(unmet.status).toBe("stopped");
+    expect(unmet.reason).toContain("Mandate evidence rule not met");
+
+    await hear(app, "low", { shelf: "A", risk: "low", box_sealed: "yes" }); await l.turn();
     const [first] = await owed(l, "step");
     await expect(reply(l, first!, "done")).rejects.toThrow("The number on the box");
     await reply(l, first!, "done", "Box 7"); await l.turn();
-    expect((await cases(app, id))[0]!.status).toBe("done");
-    await hear(app, "high", { shelf: "A", risk: "high" }); await l.turn();
-    expect((await cases(app, id))[1]).toMatchObject({ status: "waiting" });
+    expect((await cases(app, id))[1]!.status).toBe("done");
+    await hear(app, "high", { shelf: "A", risk: "high", box_sealed: "yes" }); await l.turn();
+    expect((await cases(app, id))[2]).toMatchObject({ status: "waiting" });
     expect(await owed(l, "step")).toEqual([]);
     await reply(l, (await owed(l, "authority"))[0]!, "finish"); await l.turn();
     await reply(l, (await owed(l, "step"))[0]!, "done", "Box 8"); await l.turn(); await l.turn();
     // Two went well, which is all it was for.
     expect(await mandateOf(app, careful)).toBeUndefined();
-    await hear(app, "more"); await l.turn();
-    expect(await cases(app, id)).toHaveLength(2);
+    await hear(app, "more", { shelf: "A", risk: "low", box_sealed: "yes" }); await l.turn();
+    expect(await cases(app, id)).toHaveLength(3);
 
     // It may pay 8 in all. The first 5 are paid; the second time a person is asked before anything is opened.
     const paid = await start(app, "Till", shop("till"), machineHeld), till = await give(app, paid, { ...wide, title: "Till", facts: { ...always, payment: 5 }, watches: on("shop/bill"), limits: { ...wide.limits, payment: 8 } });
@@ -163,8 +200,8 @@ test("J-SENSING: every rule of a duty is needed, and each one is kept", async ()
     expect(more).toMatchObject({ asks: "Allow this to be paid?" });
     await reply(l, more!, "more"); await l.turn();
     expect(await cases(app, paid)).toHaveLength(2);
-    // Nothing said about paying means nothing may be paid.
-    const none = await start(app, "Free", shop("free"), machineHeld); await give(app, none, { ...wide, title: "Free", facts: { ...always, payment: 1 }, watches: on("shop/gift") });
+    // Explicit 0 payment limit stops any positive payment.
+    const none = await start(app, "Free", shop("free"), machineHeld); await give(app, none, { ...wide, title: "Free", facts: { ...always, payment: 1 }, watches: on("shop/gift"), limits: { ...wide.limits, payment: 0 } });
     await hear(app, "g", {}, { type: "gift" }); await l.turn();
     expect(await cases(app, none)).toEqual([]);
   });

@@ -20,7 +20,7 @@ test("after the terms are taken back a fresh held check asks a person again, and
     await go("institution.activate", { institutionId: p.institutionId, expectedDigest: p.digest });
     const give = async (when?: string): Promise<string> => {
       const t = await go("mandate.propose", { institutionId: p.institutionId, title: "Held checks of releases", direction: "Checks of a release do not wait unseen", serves: { kind: "policy", name: "Let releases be checked" }, owner: "Manager",
-        watches: [{ kind: "event", source: "github", type: "checks.held", ...(when ? { when } : {}) }], doneWhen: ["Somebody said whether the checks may start"], facts: {}, workspaceId, limits: { open: 5, perDay: 10, tokens: 1000 }, expiresAt: new Date(Date.now() + 86_400_000).toISOString() });
+        watches: [{ kind: "event", source: "github", type: "checks.held", ...(when ? { when } : {}) }], doneWhen: ["Somebody said whether the checks may start"], facts: {}, workspaceId, limits: { open: 5, perDay: 10, tokens: 1000, payment: 0 }, intervene: "risk = high", endWhen: "settled >= 1000", evidence: "evidence_recorded = true", expiresAt: new Date(Date.now() + 86_400_000).toISOString() });
       await go("mandate.activate", { mandateId: t.mandateId, expectedDigest: t.digest });
       return t.mandateId as string;
     };

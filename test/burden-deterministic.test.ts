@@ -89,6 +89,9 @@ const mandateTerms = (now: number, more: Record<string, unknown> = {}) => ({
   facts: { stock: 1, shelf: "A" },
   workspaceId: "ws-1",
   limits: { open: 5, perDay: 50, tokens: 100_000, payment: 0 },
+  intervene: "stock < 0",
+  endWhen: "settled >= 1000",
+  evidence: "stock >= 0",
   expiresAt: new Date(now + 30 * DAY).toISOString(),
   ...more,
 });

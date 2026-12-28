@@ -117,13 +117,17 @@ export class Changes {
       evidence: [...new Set((Array.isArray(raw.evidence) ? raw.evidence : []).map((e) => String(e).slice(0, 100)))].slice(0, 50).map((caseId) => ({ caseId, at: "", status: "", shows: false })), answers: null, digest: "", status: "proposed", outcome: "none", because: "", decidedBy: null,
       ...(raw.terms && typeof raw.terms === "object" && !Array.isArray(raw.terms) ? { terms: raw.terms as Input } : {}), ...(raw.target ? { target: { id: str(raw.target, 200), title: str(raw.target, 200) } } : {}), ...(raw.to ? { to: { id: str(raw.to, 200), title: str(raw.to, 200) } } : {}),
     };
-    // Named on the list first: a proposal on record is always one that can be found.
-    await this.standing.change<{ ids: string[] }, void>(tenant, changesThread, () => ({ ids: [] }), (l) => { if (!l.ids.includes(id)) l.ids = [...l.ids, id].slice(-KEEP_CHANGES); });
-    await this.save(tenant, c);
+    // Compute all five discovery answers and judge BEFORE persisting any proposal record (no null-answers record is written).
     let judged: Change;
     try { judged = await this.judge(tenant, c, by); }
-    catch (error) { if (error instanceof Error && error.name !== "Error") throw error; judged = { ...c, status: "refused", because: plainly(error) }; }
+    catch (error) {
+      if (error instanceof Error && error.name !== "Error") throw error;
+      const fallback = await this.fallbackAnswers(tenant, c, by.record, [], plainly(error));
+      judged = { ...c, answers: fallback, status: "refused", outcome: "none", because: plainly(error) };
+    }
     judged.digest = sha256({ kind: judged.kind, target: judged.target ?? null, to: judged.to ?? null, terms: judged.terms ?? null, evidence: judged.evidence, answers: judged.answers, outcome: judged.outcome, base: judged.base ?? null });
+    // Named on the list first: a proposal on record is always one that can be found.
+    await this.standing.change<{ ids: string[] }, void>(tenant, changesThread, () => ({ ids: [] }), (l) => { if (!l.ids.includes(id)) l.ids = [...l.ids, id].slice(-KEEP_CHANGES); });
     if (judged.status === "waiting") await this.remember(tenant, judged, "waiting");
     // One that is already allowed is on the list too until it is carried out, so that a stop in between cannot lose it.
     if (judged.status === "waiting" || judged.status === "approved") await this.standing.index(tenant, (w) => { (w.matters ??= {})[id] = judged.status === "approved" ? "approved" : "change"; });
@@ -144,39 +148,86 @@ export class Changes {
   private async judge(tenant: string, c: Change, by: { readonly record: Institution; readonly c?: InstitutionCase; readonly found?: true }): Promise<Change> {
     if (!KINDS.includes(c.kind)) throw new Error("That is no change to an organization");
     if (!c.reason) throw new Error("It does not say why");
-    const refuse = (because: string, more: Partial<Change> = {}): Change => ({ ...c, ...more, status: "refused", outcome: "none", because });
-    // 1. What it cites has to be on record and has to show what it says.
+    const refuseWith = async (because: string, cases: readonly InstitutionCase[], more: Partial<Change> = {}): Promise<Change> => {
+      const answers = more.answers ?? await this.fallbackAnswers(tenant, { ...c, ...more }, by.record, cases, because);
+      return { ...c, ...more, answers, status: "refused", outcome: "none", because };
+    };
+    // 1. What it cites has to be on record and has to show what it says — no missing or mismatched citations are ignored.
     const shows = by.found ? undefined : parseCondition(c.shows);
-    if (!by.found && !shows) return refuse("It does not say, in one comparison, what its cases show");
-    if (shows && compare(shows, { case_status: "done", case_tokens: 0, case_late: false, case_failed: "none" }) === true) return refuse(`That is so of any case that went well (${c.shows}). It shows nothing`);
+    if (!by.found && !shows) return refuseWith("It does not say, in one comparison, what its cases show", []);
+    if (shows && compare(shows, { case_status: "done", case_tokens: 0, case_late: false, case_failed: "none" }) === true) return refuseWith(`That is so of any case that went well (${c.shows}). It shows nothing`, []);
     // Its own cases, or those of the team it speaks of. Others may be fine or not for reasons of their own.
-    const about = by.found ? undefined : new Set([by.record.institutionId, by.record.temporary?.of, c.target?.id, c.to?.id, ...(c.target?.id.startsWith("mandate-") ? [(await this.duty(tenant, c.target.id))?.institutionId] : [])]);
+    const targetDuty = c.target?.id.startsWith("mandate-") ? await this.duty(tenant, c.target.id) : undefined;
+    const about = new Set([by.record.institutionId, by.record.temporary?.of, c.target?.id, c.to?.id, targetDuty?.institutionId]);
     const evidence: CaseRef[] = [], cases: InstitutionCase[] = [];
     for (const e of c.evidence) {
       const at = (await this.institutions.read<InstitutionCase>(tenant, caseThread(e.caseId))).record;
-      const ok = !!at && (!about || (about.has(at.institutionId) && compare(shows!, factsOf(at)) === true));
+      const inScope = !!at && (by.found ? about.has(at.institutionId) || (targetDuty !== undefined && at.origin?.kind === "mandate" && at.origin.id === targetDuty.mandateId) : about.has(at.institutionId));
+      const ok = inScope && (!shows || compare(shows, factsOf(at!)) === true);
       evidence.push({ caseId: e.caseId, at: at?.openedAt ?? "", status: at ? (at.closed ? "closed" : at.status) : "not on record", shows: ok });
       if (at && ok) cases.push(at);
     }
-    if (cases.length < MIN_CASES && !by.found) return refuse(`It cites ${cases.length} ${cases.length === 1 ? "case" : "cases"} on record that ${cases.length === 1 ? "shows" : "show"} this (${c.shows}). It takes ${MIN_CASES}`, { evidence });
-    const with_: Change = { ...c, evidence }, own = await this.own(tenant, by.c), shaped = await this.shape(tenant, with_, by.record, own, by.c);
-    // 2. Asked already, or answered with no not long ago.
+    const minRequired = by.found && c.kind === "team.dissolve" ? 1 : MIN_CASES;
+    const missing = evidence.filter((e) => e.status === "not on record");
+    const mismatched = evidence.filter((e) => e.status !== "not on record" && !e.shows);
+    if (cases.length < minRequired) return refuseWith(`It cites ${cases.length} ${cases.length === 1 ? "case" : "cases"} on record that ${cases.length === 1 ? "shows" : "show"} this (${c.shows}). It takes ${minRequired}`, cases, { evidence });
+    if (missing.length > 0) return refuseWith(`It cites ${missing.length} ${missing.length === 1 ? "occurrence" : "occurrences"} not on record (${missing.map((e) => e.caseId).join(", ")})`, cases, { evidence });
+    if (mismatched.length > 0) return refuseWith(`It cites ${mismatched.length} ${mismatched.length === 1 ? "occurrence" : "occurrences"} that do not match the concern (${c.shows || "finding"}): ${mismatched.map((e) => e.caseId).join(", ")}`, cases, { evidence });
+    const with_: Change = { ...c, evidence }, own = await this.own(tenant, by.c);
+    let shaped: Change;
+    try { shaped = await this.shape(tenant, with_, by.record, own, by.c); }
+    catch (error) {
+      if (error instanceof Error && error.name !== "Error") throw error;
+      return refuseWith(plainly(error), cases, { evidence });
+    }
+    // Check that the comparison supports the proposed concern (for new duties, domain facts must relate to the concern and not contradict proposed watch conditions).
+    if (shows && c.kind === "duty.new" && !shows.fact.startsWith("case_")) {
+      const servesName = String((shaped.terms?.serves as { name?: unknown } | undefined)?.name ?? "");
+      const concernText = [shaped.reason, String(shaped.terms?.title ?? ""), String(shaped.terms?.direction ?? ""), servesName, JSON.stringify(shaped.terms?.watches ?? []), JSON.stringify(shaped.terms?.doneWhen ?? []), String(shaped.terms?.intervene ?? ""), String(shaped.terms?.endWhen ?? ""), String(shaped.terms?.evidence ?? ""), JSON.stringify(shaped.terms?.facts ?? {}), JSON.stringify(shaped.terms?.effects ?? []), JSON.stringify(shaped.terms?.relies ?? [])].join(" ").toLowerCase();
+      if (!concernText.includes(shows.fact.toLowerCase())) return refuseWith(`The comparison (${c.shows}) does not support the proposed concern`, cases, { ...shaped });
+      const watches = Array.isArray(shaped.terms?.watches) ? shaped.terms.watches : [];
+      const watchConds = conditionsIn(shaped.terms).map(parseCondition).filter((x): x is NonNullable<typeof x> => Boolean(x));
+      if (watches.length > 0 && watchConds.length === watches.length && cases.some((k) => watchConds.every((wc) => compare(wc, factsOf(k)) === false))) return refuseWith(`The cited cases contradict the proposed watch condition (${conditionsIn(shaped.terms).join(", ")})`, cases, { ...shaped });
+    }
+    // 2. Answer the five discovery questions from records BEFORE deciding or recording any outcome.
+    const answers = await this.answers(tenant, shaped, by.record, cases, own), done = { ...shaped, answers, ...stillStarts(shaped.terms, cases) };
+    // 3. Asked already, or answered with no not long ago.
     const asked = (await this.institutions.read<{ id: string; how: string; until: string }>(tenant, declinedThread(this.gist(shaped)))).record;
-    if (asked && asked.id !== c.id && asked.until > this.standing.iso() && ["waiting", "declined"].includes(asked.how)) return refuse(asked.how === "declined" ? `A person said no to this. It is not asked again before ${asked.until.slice(0, 10)}` : "This was proposed already and waits for an answer", { ...shaped });
-    // 3. The five questions.
-    const answers = await this.answers(tenant, shaped, by.record, cases), done = { ...shaped, answers, ...stillStarts(shaped.terms, cases) };
+    if (asked && asked.id !== c.id && asked.until > this.standing.iso() && ["waiting", "declined"].includes(asked.how)) return { ...done, status: "refused", outcome: "none", because: asked.how === "declined" ? `A person said no to this. It is not asked again before ${asked.until.slice(0, 10)}` : "This was proposed already and waits for an answer" };
+    // 4. The five answers govern the outcome.
     if (answers.coveredBy.value) return { ...done, status: "refused", outcome: "none", because: answers.coveredBy.because };
     if (c.kind === "duty.new") {
       if (answers.teamsAble.value.length) return { ...done, outcome: "case-there", status: "waiting", because: answers.teamsAble.because, decidedBy: answers.needsAuthority.value };
       if (answers.temporaryEnough.value) {
-        // One more case under its own duty is work it was given already, if it was let.
-        const mayOpen = own?.terms.allows?.includes("case.open") && !(await this.standing.noPlace(tenant, own.mandateId));
-        return { ...done, outcome: "case-here", status: mayOpen ? "approved" : "waiting", ...(mayOpen ? { under: own!.mandateId } : {}), because: answers.temporaryEnough.because, decidedBy: mayOpen ? null : answers.needsAuthority.value };
+        const free = answers.needsAuthority.value === null;
+        return { ...done, outcome: "case-here", status: free ? "approved" : "waiting", ...(free && own ? { under: own.mandateId } : {}), because: answers.temporaryEnough.because, decidedBy: answers.needsAuthority.value };
       }
       if (!answers.standingCheaper.value) return { ...done, status: "refused", outcome: "none", because: answers.standingCheaper.because };
     }
     const free = answers.needsAuthority.value === null;
-    return { ...done, outcome: "change", status: free ? "approved" : "waiting", ...(free ? { under: own!.mandateId } : {}), because: answers.needsAuthority.because, decidedBy: answers.needsAuthority.value };
+    return { ...done, outcome: "change", status: free ? "approved" : "waiting", ...(free && own ? { under: own.mandateId } : {}), because: answers.needsAuthority.because, decidedBy: answers.needsAuthority.value };
+  }
+
+  /** Derives all five discovery answers even when validation/shaping fails early, so no proposal is ever persisted with null answers. */
+  private async fallbackAnswers(tenant: string, c: Change, mine: Institution, cases: readonly InstitutionCase[], why: string): Promise<Answers> {
+    const { temporaryEnough, standingCheaper } = this.caseAnswers(cases);
+    const role = mine.manifest.interactions.find((x) => bindingsOf(mine).find((b) => b.role === x.performed_by)?.substrate === "person" && ["settlement", "decision"].includes(x.kind))?.performed_by ?? bindingsOf(mine).find((b) => b.substrate === "person")?.role ?? "";
+    const decides: Decider = { institution: mine.title, role, holder: holderOf(mine, role) };
+    return {
+      coveredBy: yes(null, `Not covered: ${why}`),
+      teamsAble: yes([], `Not routed to another team: ${why}`),
+      temporaryEnough,
+      standingCheaper,
+      needsAuthority: yes(decides, `Refused before approval (${why}). ${named(decides)} would decide`),
+    };
+  }
+  private caseAnswers(cases: readonly InstitutionCase[]): Pick<Answers, "temporaryEnough" | "standingCheaper"> {
+    const times = cases.map((x) => Date.parse(x.openedAt)).sort((a, b) => a - b), one = new Set(cases.map((x) => canonicalJson(x.facts))).size === 1, spell = times.length > 0 && times.at(-1)! - times[0]! <= ONE_SPELL_MS;
+    const temporaryEnough = cases.length === 0 ? yes(false, "No qualifying cases on record") : one && spell ? yes(true, `All ${cases.length} cases are about the same thing (${Object.entries(cases[0]!.facts).slice(0, 4).map(([k, v]) => `${k} = ${v}`).join(", ") || "no facts"}) and came within two days. Putting that right once is enough`) : yes(false, one ? `It came back over ${Math.round((times.at(-1)! - times[0]!) / 86_400_000)} days` : `The ${cases.length} cases are about different things`);
+    const byHand = cases.filter((x) => !x.origin).length + cases.filter((x) => Object.values(x.runs).some((r) => r.try > 1)).length, good = cases.filter((x) => x.status === "done"), used = cases.reduce((n, x) => n + tokensOf(x), 0), each = good.length ? good.reduce((n, x) => n + tokensOf(x), 0) / good.length : 0;
+    const again = Math.round(used - each * cases.length), cheaper = cases.length >= MIN_CASES && (byHand >= MIN_CASES || (good.length > 0 && again > used / 2));
+    const standingCheaper = yes(cheaper, `A person had to step in ${byHand} ${byHand === 1 ? "time" : "times"} for ${cases.length} cases, and they used ${used} tokens${good.length ? `, ${Math.max(0, again)} more than the same number that went well` : ""}. ${cheaper ? "A standing duty saves that" : "A standing duty would cost more than it saves"}`);
+    return { temporaryEnough, standingCheaper };
   }
 
   /** The proposal with its names resolved and its terms read, or the reason they cannot be. */
@@ -191,7 +242,7 @@ export class Changes {
         lasting(mine);
         const people = mine.manifest.roles.map((r) => r.name).filter((r) => bindingsOf(mine).find((b) => b.role === r)?.substrate === "person");
         // What it left out is filled in from its own case, and the person is shown the whole of it.
-        const full = { owner: own?.terms.owner ?? people[0], doneWhen: from?.doneWhen.length ? [...from.doneWhen] : undefined, facts: {}, limits: { open: 1, perDay: 5, tokens: 100_000 }, expiresAt: this.standing.iso(this.standing.now() + 90 * 86_400_000), direction: c.reason, ...terms, workspaceId: from?.workspaceId ?? terms.workspaceId, startNow: false };
+        const full = { owner: own?.terms.owner ?? people[0], doneWhen: from?.doneWhen.length ? [...from.doneWhen] : undefined, facts: {}, limits: { open: 1, perDay: 5, tokens: 100_000, payment: 0, ...((terms.limits && typeof terms.limits === "object" && !Array.isArray(terms.limits)) ? terms.limits as Input : {}) }, expiresAt: this.standing.iso(this.standing.now() + 90 * 86_400_000), intervene: own?.terms.intervene ?? "risk = high", endWhen: own?.terms.endWhen ?? "settled >= 1000", evidence: own?.terms.evidence ?? "evidence_recorded = true", direction: c.reason, ...terms, ...(terms.limits && typeof terms.limits === "object" && !Array.isArray(terms.limits) ? { limits: { open: 1, perDay: 5, tokens: 100_000, payment: 0, ...(terms.limits as Input) } } : {}), workspaceId: from?.workspaceId ?? terms.workspaceId, startNow: false };
         return { ...c, target: { id: mine.institutionId, title: mine.title }, terms: this.standing.terms(full, mine) as unknown as Input, base: sha256({ revision: mine.revision, status: mine.status }) };
       }
       case "duty.revise": case "routine.change": {
@@ -236,7 +287,7 @@ export class Changes {
     }
   }
 
-  private async answers(tenant: string, c: Change, mine: Institution, cases: readonly InstitutionCase[]): Promise<Answers> {
+  private async answers(tenant: string, c: Change, mine: Institution, cases: readonly InstitutionCase[], own?: Mandate): Promise<Answers> {
     const terms = c.terms as unknown as Terms, fresh = c.kind === "duty.new", mark = (i: Institution) => ({ id: i.institutionId, title: i.title });
     // Who has it already.
     const others = async (i: Institution, t: Terms) => (await this.standing.overlaps(tenant, i, t)).filter((o) => o.mandateId !== c.target!.id);
@@ -255,22 +306,22 @@ export class Changes {
     const able: { id: string; title: string }[] = [], what: string[] = [];
     for (const w of wanted) for (const id of await this.standing.able(tenant, w)) { const i = id === mine.institutionId ? undefined : await this.there(tenant, id); if (i?.status === "active" && makes(i, w) && !able.some((a) => a.id === id)) { able.push(mark(i)); what.push(w); } }
     const teamsAble = able.length ? yes(able.slice(0, 5), `${able[0]!.title} makes ${what[0]} as part of its approved work, so one case there is enough`) : yes([], wanted.length ? `No other team at work makes ${wanted.join(" or ")}` : "It names nothing another team makes");
-    // One spell of one thing is put right once. The same thing at different times, or different things, will come again.
-    const times = cases.map((x) => Date.parse(x.openedAt)).sort((a, b) => a - b), one = new Set(cases.map((x) => canonicalJson(x.facts))).size === 1, spell = times.length > 0 && times.at(-1)! - times[0]! <= ONE_SPELL_MS;
-    const temporaryEnough = one && spell ? yes(true, `All ${cases.length} cases are about the same thing (${Object.entries(cases[0]!.facts).slice(0, 4).map(([k, v]) => `${k} = ${v}`).join(", ") || "no facts"}) and came within two days. Putting that right once is enough`) : yes(false, one ? `It came back over ${Math.round((times.at(-1)! - times[0]!) / 86_400_000)} days` : `The ${cases.length} cases are about different things`);
-    // What it costs without a duty: a person opens, retries and answers. With one: the same work, once each.
-    const byHand = cases.filter((x) => !x.origin).length + cases.filter((x) => Object.values(x.runs).some((r) => r.try > 1)).length, good = cases.filter((x) => x.status === "done"), used = cases.reduce((n, x) => n + tokensOf(x), 0), each = good.length ? good.reduce((n, x) => n + tokensOf(x), 0) / good.length : 0;
-    const again = Math.round(used - each * cases.length), cheaper = byHand >= MIN_CASES || (good.length > 0 && again > used / 2);
-    const standingCheaper = yes(cheaper, `A person had to step in ${byHand} ${byHand === 1 ? "time" : "times"} for ${cases.length} cases, and they used ${used} tokens${good.length ? `, ${Math.max(0, again)} more than the same number that went well` : ""}. ${cheaper ? "A standing duty saves that" : "A standing duty would cost more than it saves"}`);
-    return { coveredBy, teamsAble, temporaryEnough, standingCheaper, needsAuthority: await this.authority(tenant, c, mine) };
+    const { temporaryEnough, standingCheaper } = this.caseAnswers(cases);
+    const temporaryHere = fresh && !coveredBy.value && !teamsAble.value.length && temporaryEnough.value;
+    return { coveredBy, teamsAble, temporaryEnough, standingCheaper, needsAuthority: await this.authority(tenant, c, mine, own, temporaryHere) };
   }
 
   /** Null: a permission given beforehand covers it. Otherwise who has to say yes, as the approved model has it. */
-  private async authority(tenant: string, c: Change, mine: Institution): Promise<Answer<Decider | null>> {
-    const own = c.by.case ? await this.own(tenant, (await this.institutions.read<InstitutionCase>(tenant, caseThread(c.by.case))).record) : undefined, may = (a: Allow) => own?.terms.allows?.includes(a) === true;
+  private async authority(tenant: string, c: Change, mine: Institution, ownGiven?: Mandate, temporaryHere = false): Promise<Answer<Decider | null>> {
+    const own = ownGiven ?? (c.by.case ? await this.own(tenant, (await this.institutions.read<InstitutionCase>(tenant, caseThread(c.by.case))).record) : undefined), may = (a: Allow) => own?.terms.allows?.includes(a) === true;
     const m = c.kind.startsWith("duty.") || (c.kind === "routine.change" && c.target!.id.startsWith("mandate-")) ? await this.duty(tenant, c.target!.id) : undefined, free = (why: string) => yes(null, why);
     const terms = c.terms ?? {};
     let why = "No permission given beforehand covers this";
+    if (temporaryHere && own && may("case.open")) {
+      const full = await this.standing.noPlace(tenant, own.mandateId);
+      if (!full) return free(`${own.terms.title} may open one case under its own duty without asking`);
+      why = full;
+    }
     if (m && own && (c.kind === "duty.revise" || c.kind === "routine.change") && may(c.kind)) {
       const more = m.mandateId !== own.mandateId ? ["another standing responsibility"] : wider(this.standing.revised(m, {}, mine), this.standing.revised(m, terms, mine));
       if (!more.length) return free(`${own.terms.title} may narrow itself, and this only narrows it`);
@@ -360,7 +411,7 @@ export class Changes {
         const m = (await this.duty(tenant, id))!;
         // Its words have moved on since. Either that was this change, before a stop, or a person changed them after it.
         if ((m.revision ?? 1) === (c.version ?? 1)) await this.standing.revise(tenant, id, terms, ctx.actor.id, why);
-        else if (m.history?.some((h) => h.revision === (c.version ?? 1) && h.why === why)) await this.standing.settled(tenant, m);
+        else if ((this.standing.historyOf ? await this.standing.historyOf(tenant, m) : m.history ?? []).some((h) => h.revision === (c.version ?? 1) && h.why === why)) await this.standing.settled(tenant, m);
         else throw new Error(MOVED);
         return { mandateId: id };
       }

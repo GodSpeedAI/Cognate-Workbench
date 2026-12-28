@@ -65,7 +65,7 @@ test("J-STOPS: a responsibility approved just before a stop still hears, and one
     try {
       const l = loop(app), at = breaker(app.app.runtime.service as never), inst = await start(app, "Machine", machine(), machineHeld);
       for (let k = 1; k <= 5; k++) {
-        const source = `src${k}`, p = await go(app, "mandate.propose", { institutionId: inst, title: source, direction: "Keep going", serves: { kind: "policy", name: "Keep the shelves full" }, owner: "Manager", watches: [{ kind: "event", source, type: "x" }], doneWhen: ["It was looked at"], facts: { stock: 1, shelf: "A" }, workspaceId: app.workspaceId, limits: { open: 1, perDay: 5, tokens: 100_000 }, expiresAt: new Date(Date.now() + 86_400_000).toISOString() });
+        const source = `src${k}`, p = await go(app, "mandate.propose", { institutionId: inst, title: source, direction: "Keep going", serves: { kind: "policy", name: "Keep the shelves full" }, owner: "Manager", watches: [{ kind: "event", source, type: "x" }], doneWhen: ["It was looked at"], facts: { stock: 1, shelf: "A" }, workspaceId: app.workspaceId, limits: { open: 1, perDay: 5, tokens: 100_000, payment: 0 }, intervene: "risk = high", endWhen: "settled >= 1000", evidence: "evidence_recorded = true", expiresAt: new Date(Date.now() + 86_400_000).toISOString() });
         l.again(); await l.turn();
         at.left = k; at.after = true; at.down = false;
         await l.institutions.command("mandate.activate", { mandateId: p.mandateId, expectedDigest: p.digest, alongside: true }, person).catch(() => {});
@@ -124,7 +124,7 @@ test("J-STOPS: an activation that fails half way, with no restart, never makes a
     const warn = console.warn; console.warn = () => {};
     try {
       const l = loop(app), at = breaker(app.app.runtime.service as never), inst = await start(app, "Machine", machine(), machineHeld); await l.turn();
-      const p = await go(app, "mandate.propose", { institutionId: inst, title: "t", direction: "Keep going", serves: { kind: "policy", name: "Keep the shelves full" }, owner: "Manager", watches: [{ kind: "event", source: "s", type: "x" }], doneWhen: ["It was looked at"], facts: { stock: 1, shelf: "A" }, workspaceId: app.workspaceId, limits: { open: 1, perDay: 5, tokens: 100_000 }, expiresAt: new Date(Date.now() + 86_400_000).toISOString() });
+      const p = await go(app, "mandate.propose", { institutionId: inst, title: "t", direction: "Keep going", serves: { kind: "policy", name: "Keep the shelves full" }, owner: "Manager", watches: [{ kind: "event", source: "s", type: "x" }], doneWhen: ["It was looked at"], facts: { stock: 1, shelf: "A" }, workspaceId: app.workspaceId, limits: { open: 1, perDay: 5, tokens: 100_000, payment: 0 }, intervene: "risk = high", endWhen: "settled >= 1000", evidence: "evidence_recorded = true", expiresAt: new Date(Date.now() + 86_400_000).toISOString() });
       at.left = 2; at.after = true;
       await expect(l.institutions.command("mandate.activate", { mandateId: p.mandateId, expectedDigest: p.digest }, person)).rejects.toThrow();
       const send = () => l.institutions.command("mandate.observe", { source: "s", type: "x", eventId: "e", facts: {} }, person);

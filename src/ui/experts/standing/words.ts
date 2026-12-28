@@ -127,7 +127,7 @@ export function differences(was: Terms, now: Terms, teamName: (id: string) => st
   const said = (v: unknown): string => (v === undefined || v === null || v === "" || (Array.isArray(v) && !v.length) ? "Nothing" : typeof v === "object" ? JSON.stringify(v) : String(v));
   const more = (t: Terms): Readonly<Record<string, unknown>> => ({ ...(t as unknown as Record<string, unknown>), "May pay in all": t.limits.payment ?? 0 });
   const x = more(was), y = more(now);
-  for (const [k, what] of [["May pay in all", "May pay in all"], ["allows", "May do without asking"], ["failuresBeforePause", "Pauses after failures"], ["facts", "Facts of each case"], ["workspaceId", "Folder"], ["startNow", "Opens a case at once"], ["effects", "What it changes"], ["relies", "What it counts on"], ["windows", "When it holds back"], ["intervene", "When it steps in"], ["endWhen", "Ends when"]] as const)
+  for (const [k, what] of [["May pay in all", "May pay in all"], ["allows", "May do without asking"], ["failuresBeforePause", "Pauses after failures"], ["facts", "Facts of each case"], ["workspaceId", "Folder"], ["startNow", "Opens a case at once"], ["effects", "What it changes"], ["relies", "What it counts on"], ["windows", "When it holds back"], ["intervene", "When it steps in"], ["endWhen", "Ends when"], ["evidence", "Evidence rule"]] as const)
     if (said(x[k]) !== said(y[k])) rows.push({ what, was: said(x[k]), now: said(y[k]) });
   return rows;
 }
