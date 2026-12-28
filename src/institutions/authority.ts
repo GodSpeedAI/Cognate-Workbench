@@ -12,7 +12,7 @@ import { join } from "node:path";
 import type { ExecutionWorldProvider } from "@godspeedai/cognate-execution";
 import type { Json } from "@godspeedai/cognate-events";
 import { evidencePacketEnvelope, type SxrEvidenceRow } from "@godspeedai/cognate-realitytrace";
-import { buildAuthorityRequest, exchange, interpretDecision, interpretSettlement, type ApprovalState, type AuthorityRequestEnvelope, type GovernedOperation, type LedgerTrust } from "@godspeedai/cognate-runtime-bun";
+import { buildAuthorityRequest, exchange, type ApprovalState, type AuthorityRequestEnvelope, type GovernedOperation, type LedgerTrust } from "@godspeedai/cognate-runtime-bun";
 import type { ContainmentConfig } from "../capabilities/containedWorkspace.ts";
 import type { ExternalAuthority } from "../capabilities/governance.ts";
 import { containedVerifierLauncher } from "../settlement/launcher.ts";
@@ -214,18 +214,20 @@ export function seaForgeWork(options: { readonly authority: ExternalAuthority; r
   };
   const rule: WorkAuthority["rule"] = async (q, approval) => {
     const id = approval ? `${q.id}-approved` : q.id, reqEnv = envelope(q, id, approval);
-    let raw: unknown;
-    try {
-      raw = await exchange(socketPath, { verb: "authority_request", actor: service, envelope: reqEnv, request_id: `workbench:${id}` }, timeoutMs, 2 * 1024 * 1024, "fail");
-    } catch (error) {
-      return { silent: `unreachable: ${error instanceof Error ? error.message : String(error)}`.slice(0, 300) };
-    }
-    const d = interpretDecision(raw, { envelope: reqEnv, operationId: id }, worldRef);
+    const d = await client.requestDecision(reqEnv);
     if (d.disposition === "escalate" && d.escalation) return { approval: d.escalation.approvalId, until: d.escalation.expiresAt ? new Date(d.escalation.expiresAt).toISOString() : null };
     if (d.disposition === "deny") return { refused: "SEA-Forge does not allow it" };
     if (d.disposition === "unknown") return { silent: d.reason.slice(0, 300) };
     if (d.disposition !== "allow" || !d.authority || !d.ledgerEntry) return { refused: "SEA-Forge allows it only under conditions that Workbench cannot keep" };
-    const body = asObj(raw), decEnv = asObj(body?.envelope), proof = asObj(body?.proof);
+    let decEnv: Record<string, unknown> | undefined, proof: Record<string, unknown> | undefined;
+    if (ledgerTrust) {
+      try {
+        const status = asObj(await exchange(socketPath, { verb: "request_get_status", actor: service, request_id: id }, timeoutMs, 2 * 1024 * 1024, "fail"));
+        const outcome = asObj(status?.outcome);
+        decEnv = asObj(outcome?.envelope);
+        proof = asObj(outcome?.proof);
+      } catch { /* proof stays absent and fails verification downstream */ }
+    }
     return { allowed: { operationId: d.authority.operationId, decisionId: d.authority.decisionEnvelopeId, ledgerEntry: d.ledgerEntry, worldRef, at: writtenAt(d.ledgerEntry), ...(approval ? { approvalId: approval } : {}), ...(decEnv && proof ? { envelope: decEnv, requestEnvelope: reqEnv as unknown as Record<string, unknown>, proof } : {}) } };
   };
   return {
@@ -281,16 +283,19 @@ export function seaForgeWork(options: { readonly authority: ExternalAuthority; r
       return { evidenceId: seen.evidenceId, envelopeId: evidence.envelopeId, ledgerEntry: evidence.ledgerEntry };
     },
     async settle(held) {
-      let raw: unknown;
-      try {
-        raw = await exchange(socketPath, { verb: "authority_settle", actor: service, operation_id: held.operationId, request_id: `workbench:settle:${held.operationId}` }, timeoutMs, 2 * 1024 * 1024, "fail");
-      } catch (error) {
-        throw new Error(`unreachable: ${error instanceof Error ? error.message : String(error)}`);
-      }
-      const got = interpretSettlement(raw, held.operationId, held.worldRef);
+      const got = await client.settle(held.operationId, held.worldRef);
       if (!got.ok) throw new Error(`${got.errorClass}: ${got.error}`);
       if (!got.final || got.status === "unsettled") throw new Error("SEA-Forge has not settled it");
-      const body = asObj(raw), receipt = asObj(body?.receipt), proof = asObj(body?.proof);
+      let receipt: Record<string, unknown> | undefined, proof: Record<string, unknown> | undefined;
+      if (ledgerTrust) {
+        try {
+          const body = asObj(await exchange(socketPath, { verb: "settlement_proof_get", actor: service, operation_id: held.operationId }, timeoutMs, 2 * 1024 * 1024, "fail"));
+          if (body?.ok === true) {
+            receipt = asObj(body.receipt);
+            proof = asObj(body.proof);
+          }
+        } catch { /* proof stays absent and fails verification downstream */ }
+      }
       return { status: got.status, envelopeId: String(got.envelope.envelope_id), ledgerEntry: got.ledgerEntry, packet: got.envelope, ...(receipt && proof ? { receipt, proof } : {}) };
     },
   };
