@@ -94,7 +94,15 @@ test("J-EVIDENCE: EVID-1 cross-machine overlapping worker refuses self-settlemen
     const distinctResult = await decide(shop, { institutionId: shopDistinct, caseId: distinctCase, interaction: "settle", decision: "done", note: "settled by distinct human" });
     expect(String(distinctResult.status)).toBe("done");
     expect(distinctResult.reason).toBe("");
-    const finalView = (await go(shop, "institution.read", { institutionId: shopDistinct })).cases.find((c: Any) => c.caseId === distinctCase);
+    // Wait for Shop's background send-permit settlement to commit before asserting settled (EVID-3).
+    const finalView = await until(
+      async () => {
+        await tick(shop);
+        return (await go(shop, "institution.read", { institutionId: shopDistinct })).cases.find((c: Any) => c.caseId === distinctCase);
+      },
+      (c: Any) => c?.settlement === "settled",
+      "shop distinct case settlement committed",
+    );
     expect(finalView).toMatchObject({ status: "done", settlement: "settled", accepted: "none", permission: "allowed" });
   }, { cellPort: 0, workAuthority: nearAuth.port }), { cellPort: 0, workAuthority: farAuth.port });
 }, 60_000);
