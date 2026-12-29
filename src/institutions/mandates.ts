@@ -91,7 +91,10 @@ interface Signal { readonly key: string; readonly source: string; readonly type:
 /** `due`: for each shard of duties the earliest time something in it is to be looked at. `asks`: mandates a person owes an answer. */
 export interface Work { readonly schema: 1; open: Record<string, OpenCase>; due: Record<string, string>; asks: Record<string, true>; signals: Record<string, Signal>;
   /** Conflicts and changes that wait for an answer, and changes that were agreed to and are not done yet. */ matters?: Record<string, "conflict" | "change" | "approved">;
-  /** When teams made for a while are over. */ ends?: Record<string, string> }
+  /** When teams made for a while are over. */ ends?: Record<string, string>;
+  /** Mandates written before their index entry finished updating, so restart recovery reconciles only those. */ dirtyMandates?: Record<string, true>;
+  /** Set once legacy duty shards and active-institution indexes have been synchronized on this store. */ dutiesSynced?: true;
+  tiedBackfilled?: true }
 interface Duties { readonly schema: 1; mandates: Record<string, { institutionId: string; status: Mandate["status"]; dueAt: string | null }> }
 interface Listed { readonly schema: 1; ids: string[] }
 export interface Resources { readonly schema: 1; readonly capacity: Record<string, { readonly amount: number; readonly why: string; readonly by: string; readonly at: string }> }
@@ -134,7 +137,7 @@ export class StandingWork {
   constructor(readonly institutions: InstitutionsService, readonly now: () => number = Date.now, readonly head: (folder: string) => Promise<string | null> = async () => null) {}
   iso(at = this.now()): string { return new Date(at).toISOString(); }
   /** Tenants whose records are known to agree, and when each was last gone over. */
-  readonly #agreed = new Set<string>(); readonly #tied = new Set<string>(); readonly #checked = new Map<string, number>();
+  readonly #agreed = new Set<string>(); readonly #tied = new Set<string>(); readonly #doubted = new Set<string>(); readonly #checked = new Map<string, number>();
   readonly conflicts = new Conflicts(this); readonly changes = new Changes(this);
 
   // ── after a stop ──
@@ -146,27 +149,46 @@ export class StandingWork {
   private async settle(tenant: string, must = false): Promise<void> {
     if (!this.#agreed.has(tenant) && (must || this.now() - (this.#checked.get(tenant) ?? -Infinity) >= RECHECK_MS)) {
       this.#checked.set(tenant, this.now()); this.#agreed.add(tenant);
-      for (const [id] of await this.duties(tenant)) await this.alone(tenant, id, async () => this.entered(tenant, (await this.mandate(tenant, id)).record, true));
-      for (const [id, open] of Object.entries((await this.work(tenant)).open)) await this.alone(tenant, id, () => this.recheck(tenant, id, open));
-      // Teams started before there were such lists are put on them. Those already there cost a look, once in the life of the process.
+      const doubted = this.#doubted.delete(tenant);
+      const work = await this.work(tenant);
+      const needFullDuties = doubted || !work.dutiesSynced;
+      if (needFullDuties) {
+        for (const [id] of await this.duties(tenant)) await this.alone(tenant, id, async () => this.entered(tenant, (await this.mandate(tenant, id)).record, true));
+      } else {
+        for (const id of Object.keys(work.dirtyMandates ?? {})) await this.alone(tenant, id, async () => this.entered(tenant, (await this.mandate(tenant, id)).record, true));
+      }
+      for (const [id, open] of Object.entries(work.open)) await this.alone(tenant, id, () => this.recheck(tenant, id, open));
+      // Teams started before there were such lists are put on them once per store; thereafter only newly activated teams call tied().
+      let didBackfillTied = false;
       if (!this.#tied.has(tenant)) {
-        let all = true;
-        for (const id of (await this.institutions.read<{ ids: string[] }>(tenant, registryThread)).record?.ids ?? []) { const i = (await this.institutions.read<Institution>(tenant, institutionThread(id))).record; if (i?.status === "active") await this.alone(tenant, id, async () => { all = false; await this.tied(tenant, i, true); all = true; }); }
-        if (all) this.#tied.add(tenant);
+        if (work.tiedBackfilled) {
+          this.#tied.add(tenant);
+        } else {
+          let all = true;
+          for (const id of (await this.institutions.read<{ ids: string[] }>(tenant, registryThread)).record?.ids ?? []) { const i = (await this.institutions.read<Institution>(tenant, institutionThread(id))).record; if (i?.status === "active") await this.alone(tenant, id, async () => { all = false; await this.tied(tenant, i, true); all = true; }); }
+          if (all) { this.#tied.add(tenant); didBackfillTied = true; }
+        }
+      }
+      if (!work.dutiesSynced || didBackfillTied) {
+        await this.index(tenant, (w) => {
+          if (!work.dutiesSynced) w.dutiesSynced = true;
+          if (didBackfillTied) w.tiedBackfilled = true;
+        });
       }
     }
-    for (const s of Object.values((await this.work(tenant)).signals)) await this.alone(tenant, s.key, () => this.deliver(tenant, s));
+    const post = await this.work(tenant);
+    for (const s of Object.values(post.signals)) await this.alone(tenant, s.key, () => this.deliver(tenant, s));
     if (must) return;
     // A stop can fall between an answer, or a finding, and what follows from it.
-    for (const [id, kind] of Object.entries((await this.work(tenant)).matters ?? {})) if (kind === "conflict") await this.alone(tenant, id, () => this.conflicts.finish(tenant, id));
+    for (const [id, kind] of Object.entries(post.matters ?? {})) if (kind === "conflict") await this.alone(tenant, id, () => this.conflicts.finish(tenant, id));
     // What was agreed to and is not done yet, because of a stop or because it could not be, is done now.
-    for (const [id, kind] of Object.entries((await this.work(tenant)).matters ?? {})) if (kind === "approved") await this.alone(tenant, id, () => this.changes.resume(tenant, id, (by) => asPerson(tenant, by)));
+    for (const [id, kind] of Object.entries(post.matters ?? {})) if (kind === "approved") await this.alone(tenant, id, () => this.changes.resume(tenant, id, (by) => asPerson(tenant, by)));
   }
   /** The index may no longer say what the records say. */
-  doubt(tenant: string): void { this.#agreed.delete(tenant); }
+  doubt(tenant: string): void { this.#agreed.delete(tenant); this.#doubted.add(tenant); }
   /** One thing that cannot be done never keeps the others waiting. */
   async alone(tenant: string, what: string, fn: () => Promise<unknown>): Promise<void> {
-    try { await fn(); } catch (error) { this.#agreed.delete(tenant); console.warn(`[standing] ${what}: ${error instanceof Error ? error.message : String(error)}`); }
+    try { await fn(); } catch (error) { this.#agreed.delete(tenant); this.#doubted.add(tenant); console.warn(`[standing] ${what}: ${error instanceof Error ? error.message : String(error)}`); }
   }
   private async recheck(tenant: string, caseId: string, open: OpenCase): Promise<void> {
     const got = await this.institutions.read<InstitutionCase>(tenant, caseThread(caseId)), c = got.record;
@@ -220,6 +242,7 @@ export class StandingWork {
   }
   /** Saves a mandate and what the index needs of it: when to look at it next, and what it listens for. */
   async keep(tenant: string, m: Mandate, version: number): Promise<void> {
+    await this.index(tenant, (work) => { (work.dirtyMandates ??= {})[m.mandateId] = true; });
     await this.institutions.write(tenant, mandateThread(m.mandateId), m, version);
     await this.entered(tenant, m);
   }
@@ -230,15 +253,26 @@ export class StandingWork {
       if (m.status === "ended") delete d.mandates[m.mandateId]; else d.mandates[m.mandateId] = { institutionId: m.institutionId, status: m.status, dueAt: times.sort()[0] ?? null };
       return { was, first: Object.values(d.mandates).flatMap((x) => (x.status === "active" && x.dueAt ? [x.dueAt] : [])).sort()[0] };
     });
+    const needsEnlist = again || was !== m.status;
     await this.index(tenant, (work) => {
       if (first) work.due[shard] = first; else delete work.due[shard];
       if ((m.status === "paused" && m.paused?.why !== "person") || (m.status === "active" && m.wait && m.wait.kind !== "behind" && m.wait.kind !== "conflict")) work.asks[m.mandateId] = true; else delete work.asks[m.mandateId];
+      if (!needsEnlist && work.dirtyMandates) {
+        delete work.dirtyMandates[m.mandateId];
+        if (Object.keys(work.dirtyMandates).length === 0) delete work.dirtyMandates;
+      }
     });
-    if (again || was !== m.status) {
+    if (needsEnlist) {
       for (const h of new Set(hears(m.terms))) await this.enlist(tenant, h, m.mandateId, m.status === "active");
       if (m.status !== "proposed") { await this.enlist(tenant, await this.purpose(tenant, m), m.mandateId, m.status !== "ended"); await this.enlist(tenant, `of\n${m.institutionId}`, m.mandateId, m.status !== "ended"); await this.conflicts.enrol(tenant, m, m.status !== "ended"); }
       await this.looks(tenant, m);
       if (m.status === "ended") { await this.enlist(tenant, ENDED, m.mandateId, true); await this.conflicts.outdated(tenant, m, new Set()); }
+      await this.index(tenant, (work) => {
+        if (work.dirtyMandates) {
+          delete work.dirtyMandates[m.mandateId];
+          if (Object.keys(work.dirtyMandates).length === 0) delete work.dirtyMandates;
+        }
+      });
     }
   }
   /** Its Experts have the tool to look at the organization while a duty of theirs in force allows it. What they may see is asked again at every look. */
@@ -485,6 +519,7 @@ export class StandingWork {
     }
     m.terms = next; m.revision = (m.revision ?? 1) + 1; if (reworded(was, next)) m.before = []; m.allowed += next.limits.tokens - was.limits.tokens; m.expiresAt = next.expiresAt;
     if (canonicalJson(next.watches) !== canonicalJson(was.watches)) { m.next = {}; await this.setNext(tenant, m); }
+    await this.index(tenant, (work) => { (work.dirtyMandates ??= {})[id] = true; });
     await this.institutions.write(tenant, mandateThread(id), m, version);
     await this.leftBehind(tenant, m, was);
     await this.entered(tenant, m, true);
@@ -1152,7 +1187,7 @@ export function mandateEvidenceMet(c: InstitutionCase, manifest: Pick<import("./
   const evalFacts: Facts = { ...factsOf(c), evidence_recorded: evidenceRecorded, settlement_note: settleNote };
   return compare(cond, evalFacts) === true ? { ok: true } : { ok: false, reason: `Mandate evidence rule not met (${rule}); case was not settled` };
 }
-const emptyWork = (): Work => ({ schema: 1, open: {}, due: {}, asks: {}, signals: {} }), emptyDuties = (): Duties => ({ schema: 1, mandates: {} });
+const emptyWork = (): Work => ({ schema: 1, open: {}, due: {}, asks: {}, signals: {}, dutiesSynced: true, tiedBackfilled: true }), emptyDuties = (): Duties => ({ schema: 1, mandates: {} });
 const ENDED = "ended", WHY_NOW = "\n\nWhy now: ", CAN_SHARDS = 8, canKey = (what: string, shard: number): string => `can\n${what}\n${shard}`;
 const few = (facts: Facts): Facts => Object.fromEntries(Object.entries(facts).slice(0, 40)), chainOf = (c: InstitutionCase): readonly string[] => [...(c.origin?.chain ?? []), ...(c.origin?.kind === "mandate" ? [c.origin.id] : [])];
 const paymentOf = (facts: Facts): number => { const n = Number(Object.hasOwn(facts, "payment") ? facts.payment : 0); return Number.isFinite(n) && n > 0 ? n : 0; };
