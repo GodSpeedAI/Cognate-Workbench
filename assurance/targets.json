@@ -1,6 +1,6 @@
 {
  "about": "What each DomainForge projection keeps and loses. `status` is DomainForge's own word from scripts/verify/projection-targets/contracts; absent where it gives none.",
- "domainforge": "0.23.0",
+ "domainforge": "0.25.0",
  "targets": [
   {
    "format": "rego",
@@ -258,6 +258,19 @@
    ],
    "check": "none",
    "status": "proven"
+  },
+  {
+   "format": "institution",
+   "title": "Institution",
+   "family": "Run",
+   "says": "A proposed institution manifest and event map.",
+   "keeps": [
+    "units, unbound roles, @interaction steps, policies, metrics, and declared event names"
+   ],
+   "loses": [
+    "role bindings are left unbound and unsettled items are reported as gaps"
+   ],
+   "check": "none"
   },
   {
    "format": "dagger",

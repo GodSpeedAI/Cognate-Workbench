@@ -33,7 +33,7 @@
         "@godspeedai/cognate-store-postgres": "0.32.1",
         "@godspeedai/cognate-store-sqlite": "0.32.1",
         "@godspeedai/cognate-ui-astryx": "0.32.1",
-        "@godspeedai/domainforge": "0.23.0",
+        "@godspeedai/domainforge": "0.25.0",
         "@modelcontextprotocol/sdk": "1.32.2",
         "@xterm/addon-fit": "^0.11",
         "@xterm/xterm": "^6",
@@ -211,17 +211,17 @@
 
     "@godspeedai/cognate-ui-astryx": ["@godspeedai/cognate-ui-astryx@0.32.1", "", { "dependencies": { "@astryxdesign/core": "0.7.28", "@astryxdesign/theme-neutral": "0.7.28", "@godspeedai/cognate-client": "^0.32.1", "@godspeedai/cognate-events": "^0.32.1", "@godspeedai/cognate-kernel-api": "^0.32.1", "@godspeedai/cognate-react": "^0.32.1", "@godspeedai/cognate-runtime-api": "^0.32.1" }, "peerDependencies": { "react": "19.3.0", "react-dom": "19.3.0" } }, "sha512-kDL20Sg8xGX5Tu4GAJAyh+ufkNs2TpE40wLGT97dQNiWppydSJL+aD9OW1jmO/SZ6SQ9zpPT4xgTQHEj49WlGA=="],
 
-    "@godspeedai/domainforge": ["@godspeedai/domainforge@0.23.0", "", { "optionalDependencies": { "@godspeedai/domainforge-darwin-arm64": "0.23.0", "@godspeedai/domainforge-darwin-x64": "0.23.0", "@godspeedai/domainforge-linux-arm64-gnu": "0.23.0", "@godspeedai/domainforge-linux-x64-gnu": "0.23.0", "@godspeedai/domainforge-win32-x64-msvc": "0.23.0" } }, "sha512-PDlYlfKp1nsTgpjHx7p/FWoAL8bVvWBvpBUQdhs81Y2HtoYA+j14Ypm6YOOdOfDOwpjmHOtcChJz+3IPGYthJQ=="],
+    "@godspeedai/domainforge": ["@godspeedai/domainforge@0.25.0", "", { "optionalDependencies": { "@godspeedai/domainforge-darwin-arm64": "0.25.0", "@godspeedai/domainforge-darwin-x64": "0.25.0", "@godspeedai/domainforge-linux-arm64-gnu": "0.25.0", "@godspeedai/domainforge-linux-x64-gnu": "0.25.0", "@godspeedai/domainforge-win32-x64-msvc": "0.25.0" } }, "sha512-SNegI0mZj7AOZ9VuXfj79+iZaLwlkft5bw8uSLswoBq3gvsyFlcW7ZJSLvS4iBHCa8M0rFZkeV1AVUXHd3IBEA=="],
 
-    "@godspeedai/domainforge-darwin-arm64": ["@godspeedai/domainforge-darwin-arm64@0.23.0", "", { "os": "darwin", "cpu": "arm64" }, "sha512-HMn2GrYtlkjVpNd8uwSpe8hv4PnashoXIVSZV9qBjwZ41UQY1XNZEAb21jxZDpvoIK4JgWtdmAn1TYvtmrXo/g=="],
+    "@godspeedai/domainforge-darwin-arm64": ["@godspeedai/domainforge-darwin-arm64@0.25.0", "", { "os": "darwin", "cpu": "arm64" }, "sha512-568VsOtgVlC4gI6/zaHi4Q5Pu9iPjXu8M63h3iQCKPS8uOdKkjwcPk4XDMF8vjap1l6wiVmdQX4LlsRyK6RJLg=="],
 
-    "@godspeedai/domainforge-darwin-x64": ["@godspeedai/domainforge-darwin-x64@0.23.0", "", { "os": "darwin", "cpu": "x64" }, "sha512-jC5xg3UxOgeVmlzb86c7BfLCuasLbmC2pdJsm7NxbGCpdiv3SMyWbDlMEArThgvoKpQfoV5toMRabNjZqP6eDw=="],
+    "@godspeedai/domainforge-darwin-x64": ["@godspeedai/domainforge-darwin-x64@0.25.0", "", { "os": "darwin", "cpu": "x64" }, "sha512-Hxo9nc3utq7yj7XE438+3A8N3xnlp7WPXtwGcODAG0r1mQbggt5rXsrgGfZvliVJx5JFTlDBbxYHpdge05v8LQ=="],
 
-    "@godspeedai/domainforge-linux-arm64-gnu": ["@godspeedai/domainforge-linux-arm64-gnu@0.23.0", "", { "os": "linux", "cpu": "arm64" }, "sha512-/8kA7gaavy5iCnwZUwYATJR61y6gBsDDlVd0YsJwTd5Oa22VcrsFTY3W6Tr696pjJa9cFJuOUj/zt+GdHCE5Kw=="],
+    "@godspeedai/domainforge-linux-arm64-gnu": ["@godspeedai/domainforge-linux-arm64-gnu@0.25.0", "", { "os": "linux", "cpu": "arm64" }, "sha512-wevbMpt/CevPR9QOa0EvdaJtLEzFucTyhhW9YM3kEKt2S8fqzGn7/qtyeG7fh78msAX3BfhfRJW6sBa7YE0tfg=="],
 
-    "@godspeedai/domainforge-linux-x64-gnu": ["@godspeedai/domainforge-linux-x64-gnu@0.23.0", "", { "os": "linux", "cpu": "x64" }, "sha512-DGa2r/6CoibXCMVXNdlpMEbUsnEDNsbNAlcY4zq6OaIct8vGcmJV9oABuF+mZSd/v9bKC4LKRzoAbN76vzBTNg=="],
+    "@godspeedai/domainforge-linux-x64-gnu": ["@godspeedai/domainforge-linux-x64-gnu@0.25.0", "", { "os": "linux", "cpu": "x64" }, "sha512-X98HTr8zOXZQnzJG2j8uO3TA665xoD2RfWEw7x2xifJqXlna1TaM5wSkIJe56DghQr+U8HhKBjG4DemoFhGuag=="],
 
-    "@godspeedai/domainforge-win32-x64-msvc": ["@godspeedai/domainforge-win32-x64-msvc@0.23.0", "", { "os": "win32", "cpu": "x64" }, "sha512-3pZkQYH3pCFecDZOIYQONpcSZuKbEY8SRamO1Vd8OevQ5DR+QvF7RXxwqgQ70CA+9Yfj60fqECT6/wKfqcYyow=="],
+    "@godspeedai/domainforge-win32-x64-msvc": ["@godspeedai/domainforge-win32-x64-msvc@0.25.0", "", { "os": "win32", "cpu": "x64" }, "sha512-sY9fJEjkAt0HU6hS/ew03L3z2Wh9io0cRYUwJ+YcqfbUTNWnF5fuxdFtPFtidaDiQwgDjVXIj4Zf2AD6B4lLRw=="],
 
     "@happy-dom/global-registrator": ["@happy-dom/global-registrator@20.14.5", "", { "dependencies": { "@types/node": ">=20.0.0", "happy-dom": "^20.14.5" } }, "sha512-B05ID9DhSwLs6mlm1fzlkAtTIvB3duCvjJjfr19LBrlTK7VZtRjDqoTRIVv13GuYuNdhByu8LSZgThwV3Rkj7g=="],
 
@@ -589,6 +589,8 @@
 
     "@ag-ui/proto/zod": ["zod@3.25.76", "", {}, "sha512-gzUt/qt81nXsFGKIFcC3YnfEAx5NkunCfnDlvuBSSFS02bcXu4Lmea0AFIUwbLWxWPx3d9p8S5QoaujKcNQxcQ=="],
 
+    "@godspeedai/cognate-domainforge/@godspeedai/domainforge": ["@godspeedai/domainforge@0.23.0", "", { "optionalDependencies": { "@godspeedai/domainforge-darwin-arm64": "0.23.0", "@godspeedai/domainforge-darwin-x64": "0.23.0", "@godspeedai/domainforge-linux-arm64-gnu": "0.23.0", "@godspeedai/domainforge-linux-x64-gnu": "0.23.0", "@godspeedai/domainforge-win32-x64-msvc": "0.23.0" } }, "sha512-PDlYlfKp1nsTgpjHx7p/FWoAL8bVvWBvpBUQdhs81Y2HtoYA+j14Ypm6YOOdOfDOwpjmHOtcChJz+3IPGYthJQ=="],
+
     "@happy-dom/global-registrator/@types/node": ["@types/node@26.6.11", "", { "dependencies": { "undici-types": "~8.9.0" } }, "sha512-uUyQ2XLEz+EXh34lmS3GhKrkqn/8FU7KUiKRpk347At2bmnMVWss45yz8b4FG/tUtmV1tV/+TVkITItPROyeeQ=="],
 
     "@types/ssh2/@types/node": ["@types/node@18.19.130", "", { "dependencies": { "undici-types": "~5.26.4" } }, "sha512-GRaXQx6jGfL8sKfaIDD6OupbIHBr9jv7Jnaml9tB7l4v068PAOXqfcujMMo5PhbIs6ggR1XODELqahT2R8v0fg=="],
@@ -608,6 +610,16 @@
     "negotiator/content-type": ["content-type@2.1.0", "", {}, "sha512-mj7UPXE0jaqaOsukNZRUEfEi2AcL7C/vwmwcHV0O97eO1E1pxBZuyjlZrx5seTaNBg1U6+o35wpa35Qfcc+7ag=="],
 
     "type-is/content-type": ["content-type@2.1.0", "", {}, "sha512-mj7UPXE0jaqaOsukNZRUEfEi2AcL7C/vwmwcHV0O97eO1E1pxBZuyjlZrx5seTaNBg1U6+o35wpa35Qfcc+7ag=="],
+
+    "@godspeedai/cognate-domainforge/@godspeedai/domainforge/@godspeedai/domainforge-darwin-arm64": ["@godspeedai/domainforge-darwin-arm64@0.23.0", "", { "os": "darwin", "cpu": "arm64" }, "sha512-HMn2GrYtlkjVpNd8uwSpe8hv4PnashoXIVSZV9qBjwZ41UQY1XNZEAb21jxZDpvoIK4JgWtdmAn1TYvtmrXo/g=="],
+
+    "@godspeedai/cognate-domainforge/@godspeedai/domainforge/@godspeedai/domainforge-darwin-x64": ["@godspeedai/domainforge-darwin-x64@0.23.0", "", { "os": "darwin", "cpu": "x64" }, "sha512-jC5xg3UxOgeVmlzb86c7BfLCuasLbmC2pdJsm7NxbGCpdiv3SMyWbDlMEArThgvoKpQfoV5toMRabNjZqP6eDw=="],
+
+    "@godspeedai/cognate-domainforge/@godspeedai/domainforge/@godspeedai/domainforge-linux-arm64-gnu": ["@godspeedai/domainforge-linux-arm64-gnu@0.23.0", "", { "os": "linux", "cpu": "arm64" }, "sha512-/8kA7gaavy5iCnwZUwYATJR61y6gBsDDlVd0YsJwTd5Oa22VcrsFTY3W6Tr696pjJa9cFJuOUj/zt+GdHCE5Kw=="],
+
+    "@godspeedai/cognate-domainforge/@godspeedai/domainforge/@godspeedai/domainforge-linux-x64-gnu": ["@godspeedai/domainforge-linux-x64-gnu@0.23.0", "", { "os": "linux", "cpu": "x64" }, "sha512-DGa2r/6CoibXCMVXNdlpMEbUsnEDNsbNAlcY4zq6OaIct8vGcmJV9oABuF+mZSd/v9bKC4LKRzoAbN76vzBTNg=="],
+
+    "@godspeedai/cognate-domainforge/@godspeedai/domainforge/@godspeedai/domainforge-win32-x64-msvc": ["@godspeedai/domainforge-win32-x64-msvc@0.23.0", "", { "os": "win32", "cpu": "x64" }, "sha512-3pZkQYH3pCFecDZOIYQONpcSZuKbEY8SRamO1Vd8OevQ5DR+QvF7RXxwqgQ70CA+9Yfj60fqECT6/wKfqcYyow=="],
 
     "@happy-dom/global-registrator/@types/node/undici-types": ["undici-types@8.9.0", "", {}, "sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg=="],
 
