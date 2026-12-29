@@ -4,7 +4,7 @@
 # (the ARM64 remote worker): the released RealityTrace and DomainForge assets carry one digest per architecture, selected below.
 #   - SEA-Forge: built from the pinned full commit SHA (the checkout is refused unless HEAD equals it) with `--locked`. It must be
 #     built, not downloaded: the world-ref digest includes the DomainForge producer version, so a released server built on an older
-#     domainforge-core answers `cep_world_refused: unknown world` to a world a 0.23.0 CLI derived. Building the pinned source keeps the
+#     domainforge-core answers `cep_world_refused: unknown world` to a world a 0.25.0 CLI derived. Building the pinned source keeps the
 #     server on the same lockstep as test/support/domainforge.ts.
 #   - RealityTrace, DomainForge: the published GitHub release asset, accepted only if its SHA-256 equals the digest committed below.
 #   - SWE_SEED publishes no release: built from the pinned full commit SHA (the checkout is refused unless HEAD equals it) with `--locked`.
@@ -12,24 +12,24 @@
 # No credentials are used: the sources are public and fetched anonymously. To bump a pin, change the version and digest together.
 set -euo pipefail
 
-SEA_FORGE_REV=5016653ef4be8b1b2045639753834915887f2dce   # SEA-Forge PR #339 (settlement_proof_get inspect verb)
+SEA_FORGE_REV=f87f9f8fd2f97d20d555d844596fc9e3b3641130   # SEA-Forge v0.14.0
 REALITYTRACE_VERSION=0.6.2
-DOMAINFORGE_VERSION=0.23.0                                                              # the stack lockstep (test/support/domainforge.ts)
+DOMAINFORGE_VERSION=0.25.0                                                              # the stack lockstep (test/support/domainforge.ts)
 SWE_SEED_REV=a783e87525e28514d7f79257821113f6929b47fe   # SWE_SEED 0.2.0
 
-# One digest per architecture, from the release's SHA256SUMS (RT 0.6.2, DF 0.23.0).
+# One digest per architecture, from the release's SHA256SUMS (RT 0.6.2, DF 0.25.0).
 case "$(uname -m)" in
   x86_64|amd64)
     RT_ARCH=x86_64-unknown-linux-gnu
     RT_SHA256=e2ad4135d8b950ff1fc376c7b1297813579442e909c839f99d5ff4e5459e743e   # realitytrace-0.6.2-x86_64-unknown-linux-gnu.tar.gz
     DF_ARCH=x86_64-unknown-linux-gnu
-    DF_SHA256=d3cfa34b3ca10dafefabcf5175af68fdd05fea33912ee562b6f5dbfc6761c114   # domainforge-0.23.0-x86_64-unknown-linux-gnu.tar.gz
+    DF_SHA256=cacfc25cd28892262a007d3f7c10c97394ee963c44950e584f14e79a0fc3ed75   # domainforge-0.25.0-x86_64-unknown-linux-gnu.tar.gz
     ;;
   aarch64|arm64)
     RT_ARCH=aarch64-unknown-linux-gnu
     RT_SHA256=5da5a5b82e9be345f68ac54b2a30b00c839581515156cf8b9e42d11b592d5d70   # realitytrace-0.6.2-aarch64-unknown-linux-gnu.tar.gz
     DF_ARCH=aarch64-unknown-linux-gnu
-    DF_SHA256=bd156dc1de710321213b190b94cfcd4b2a7f4575a8f8b25e642ff7bc20e63f3d   # domainforge-0.23.0-aarch64-unknown-linux-gnu.tar.gz
+    DF_SHA256=9d65433d98a69dbd9cd2dd71c49eaf2d0d700e5019feea3c3d14be2cc4661f09   # domainforge-0.25.0-aarch64-unknown-linux-gnu.tar.gz
     ;;
   *) echo "setup-sea-stack: unsupported architecture $(uname -m)" >&2; exit 1 ;;
 esac
