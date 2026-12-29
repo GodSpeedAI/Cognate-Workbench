@@ -21,7 +21,7 @@ import { ANY as ANY_CELL, cellOf, sendKey, sentUnder, type Cells } from "./cells
 import { bindingsOf } from "./conflicts.ts";
 import { mandateEvidenceMet, type Mandate, type StandingWork } from "./mandates.ts";
 import { deriveTeamObservedFacts, overview } from "./overview.ts";
-import { caseThread, institutionThread, readRecord, registryThread, writeRecord } from "./store.ts";
+import { caseThread, institutionThread, readRecord, registryThread, workThread, writeRecord } from "./store.ts";
 import type { Binding, CaseStep, Institution, Facts, InstitutionCase, Interaction, Manifest, Origin, PlanItem, Revision } from "./types.ts";
 
 type Input = Record<string, unknown>;
@@ -304,6 +304,13 @@ export class InstitutionsService {
     // On the lists before it is at work: a stop in between leaves a name that leads to a team not yet at work, and that is left out.
     await this.standing.tied(ctx.tenant, record, true);
     await this.write(ctx.tenant, institutionThread(record.institutionId), record, version);
+    const workGot = await this.read<Record<string, unknown>>(ctx.tenant, workThread);
+    if (!workGot.record) {
+      const reg = (await this.read<{ ids: string[] }>(ctx.tenant, registryThread)).record?.ids ?? [];
+      if (reg.length <= 1 && (reg.length === 0 || reg[0] === record.institutionId)) {
+        await this.standing.index(ctx.tenant, (w) => { w.tiedBackfilled = true; });
+      }
+    }
     return { institutionId: record.institutionId, status: record.status, revision: record.revision, expertIds: record.expertIds, teamIds: record.teamIds };
   }
 
@@ -549,8 +556,14 @@ export class InstitutionsService {
     const { record, version } = await this.institution(ctx.tenant, id), state = await this.experts.state(ctx.tenant);
     for (const teamId of record.teamIds) if (state.teams[teamId]?.lifecycle === "active") await this.experts.command("team.activate", { teamId, active: false, requestId: `institution:retire:${teamId}` }, ctx);
     record.status = "retired";
+    await this.standing.index(ctx.tenant, (work) => { (work.dirtyInstitutions ??= {})[record.institutionId] = true; });
     await this.standing.tied(ctx.tenant, record, false, bindingsOf(record).filter((b) => b.substrate === "institution").map((b) => b.participant));
     await this.write(ctx.tenant, institutionThread(record.institutionId), record, version);
+    await this.standing.index(ctx.tenant, (work) => {
+      if (!work.dirtyInstitutions) return;
+      delete work.dirtyInstitutions[record.institutionId];
+      if (Object.keys(work.dirtyInstitutions).length === 0) delete work.dirtyInstitutions;
+    });
     await this.standing.told(ctx.tenant, record, "team.retired");
   }
 

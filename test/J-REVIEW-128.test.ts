@@ -58,7 +58,7 @@ test("an agreed change is not recorded as applied over what a person changed sin
 
 test("an agreed change that waits to be tried again wakes the turn", async () => {
   let turns = 0, matters: Record<string, string> = {};
-  const standing = new (StandingWork as unknown as new (institutions: unknown) => StandingWork)({ read: async () => ({ record: { ids: [] } }), exclusive: async () => { turns++; } });
+  const standing = new (StandingWork as unknown as new (institutions: unknown) => StandingWork)({ read: async () => ({ record: { ids: [] }, version: 0 }), write: async () => 1, exclusive: async () => { turns++; } });
   Object.assign(standing, { duties: async () => [], work: async () => ({ signals: {}, open: {}, due: {}, ends: {}, matters }) });
   // Once its records agree, a turn with nothing due does nothing; one with a yes still to be carried out does.
   await (standing as unknown as { settle(t: string, must: boolean): Promise<void> }).settle("local", true);

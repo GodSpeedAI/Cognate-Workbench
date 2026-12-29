@@ -64,16 +64,30 @@ test("J-STOPS: a responsibility approved just before a stop still hears, and one
     const warn = console.warn; console.warn = () => {};
     try {
       const l = loop(app), at = breaker(app.app.runtime.service as never), inst = await start(app, "Machine", machine(), machineHeld);
-      for (let k = 1; k <= 5; k++) {
+      let postCommitRecovered = 0;
+      for (let k = 1; k <= 7; k++) {
         const source = `src${k}`, p = await go(app, "mandate.propose", { institutionId: inst, title: source, direction: "Keep going", serves: { kind: "policy", name: "Keep the shelves full" }, owner: "Manager", watches: [{ kind: "event", source, type: "x" }], doneWhen: ["It was looked at"], facts: { stock: 1, shelf: "A" }, workspaceId: app.workspaceId, limits: { open: 1, perDay: 5, tokens: 100_000, payment: 0 }, intervene: "risk = high", endWhen: "settled >= 1000", evidence: "evidence_recorded = true", expiresAt: new Date(Date.now() + 86_400_000).toISOString() });
         l.again(); await l.turn();
         at.left = k; at.after = true; at.down = false;
         await l.institutions.command("mandate.activate", { mandateId: p.mandateId, expectedDigest: p.digest, alongside: true }, person).catch(() => {});
         at.left = Infinity; at.down = false; l.again();
+        const afterCrash = await mandateOf(app, p.mandateId);
+        if (afterCrash.status === "proposed") {
+          // Crash occurred after write-ahead dirty marker and before activation committed: must stay inactive and clear dirtyMandates.
+          await l.turn();
+          expect([k, (await mandateOf(app, p.mandateId)).settled]).toEqual([k, 0]);
+          const w = (await l.institutions.read<Any>("local", "institutions:work")).record!;
+          expect(w.dirtyMandates?.[p.mandateId]).toBeUndefined();
+          await l.institutions.command("mandate.activate", { mandateId: p.mandateId, expectedDigest: p.digest, alongside: true }, person);
+        } else {
+          expect(afterCrash.status).toBe("active");
+          postCommitRecovered++;
+        }
         await l.institutions.command("mandate.observe", { source, type: "x", eventId: "e", facts: {} }, person);
         await l.turn(); await l.turn();
         expect([k, (await mandateOf(app, p.mandateId)).settled]).toEqual([k, 1]);
       }
+      expect(postCommitRecovered).toBeGreaterThanOrEqual(6);
       const ids = [await give(app, inst, { title: "one", watches: [{ kind: "event", source: "both", type: "x" }] }, true), await give(app, inst, { title: "two", watches: [{ kind: "event", source: "both", type: "x" }] }, true)];
       const read = l.institutions.read.bind(l.institutions);
       l.institutions.read = (async (tenant: string, thread: string) => { if (thread.includes(ids[0]!) && l.clock.commit === "bad") throw new Error("cannot be read"); return read(tenant, thread); }) as never;
