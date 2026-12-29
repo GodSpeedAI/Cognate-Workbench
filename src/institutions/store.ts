@@ -6,6 +6,9 @@ import { fingerprint, json } from "../experts/state.ts";
 
 export const INSTITUTIONS_THREAD_PREFIX = "institutions:";
 export const registryThread = `${INSTITUTIONS_THREAD_PREFIX}registry`;
+/** Fixed-size pages for incremental institution registration so writes stay O(page) instead of O(total teams). */
+export const REGISTRY_PAGE_SIZE = 32;
+export const registryPageThread = (page: number): string => `${INSTITUTIONS_THREAD_PREFIX}registry-page:${page}`;
 export const institutionThread = (id: string): string => `${INSTITUTIONS_THREAD_PREFIX}record:${id}`;
 export const caseThread = (id: string): string => `${INSTITUTIONS_THREAD_PREFIX}case:${id}`;
 export const mandateThread = (id: string): string => `${INSTITUTIONS_THREAD_PREFIX}mandate:${id}`;

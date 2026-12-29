@@ -20,7 +20,7 @@ import { compare, parseCondition } from "./conditions.ts";
 import { reworded, bindingsOf, Conflicts, type Decider, goesAhead, holderOf, idOf, isTime, readable, type Effect, type Reliance, type Window } from "./conflicts.ts";
 import { readFacts, sha256, words } from "./manifest.ts";
 import { caseAcceptanceState, casePermissionState, caseSettlementState, decisionDigest, MAX_CHAIN, tokensOf, type CaseSettlementState, type InstitutionsService } from "./service.ts";
-import { caseThread, institutionThread, DUTY_SHARDS, dutiesThread, listedThread, mandateHistoryThread, mandateThread, registryThread, resourcesThread, signalThread, workThread } from "./store.ts";
+import { caseThread, institutionThread, DUTY_SHARDS, dutiesThread, listedThread, mandateHistoryThread, mandateThread, resourcesThread, signalThread, workThread } from "./store.ts";
 import type { Facts, Institution, InstitutionCase } from "./types.ts";
 
 type Input = Record<string, unknown>;
@@ -195,7 +195,7 @@ export class StandingWork {
           this.#tied.add(tenant);
         } else {
           let all = true;
-          for (const id of (await this.institutions.read<{ ids: string[] }>(tenant, registryThread)).record?.ids ?? []) {
+          for (const id of await this.institutions.registryIds(tenant)) {
             const i = (await this.institutions.read<Institution>(tenant, institutionThread(id))).record;
             if (i?.status === "active") {
               let ok = false;

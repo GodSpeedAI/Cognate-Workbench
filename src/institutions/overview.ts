@@ -4,7 +4,7 @@
 import { bindingsOf, type Conflict } from "./conflicts.ts";
 import type { Mandate, StandingWork } from "./mandates.ts";
 import { worked } from "./service.ts";
-import { caseThread, institutionThread, registryThread } from "./store.ts";
+import { caseThread, institutionThread } from "./store.ts";
 import type { Institution, InstitutionCase } from "./types.ts";
 
 export type Standing = "declared" | "observed" | "inferred" | "hypothetical";
@@ -24,7 +24,7 @@ const PAGE = 50, CASES = 20;
 
 export async function overview(standing: StandingWork, tenant: string, input: Record<string, unknown>, own?: string) {
   const s = standing.institutions, about = typeof input.about === "string" ? input.about.trim().toLowerCase() : "", after = typeof input.after === "string" ? input.after : "";
-  const ids = (await s.read<{ ids: string[] }>(tenant, registryThread)).record?.ids ?? [], from = after ? ids.indexOf(after) + 1 : 0, teams: Institution[] = [];
+  const ids = await s.registryIds(tenant), from = after ? ids.indexOf(after) + 1 : 0, teams: Institution[] = [];
   let more: string | null = null;
   for (const id of ids.slice(from)) {
     const i = (await s.read<Institution>(tenant, institutionThread(id))).record;

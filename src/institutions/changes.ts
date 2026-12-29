@@ -12,7 +12,7 @@ import { sha256, words } from "./manifest.ts";
 import { factsOf, type AttentionItem, type Mandate, type StandingWork, type Terms, type Watch } from "./mandates.ts";
 import { compilePlan } from "./plan.ts";
 import { shaped, tokensOf, worked } from "./service.ts";
-import { caseThread, changesThread, changeThread, declinedThread, institutionThread, mandateThread, registryThread } from "./store.ts";
+import { caseThread, changesThread, changeThread, declinedThread, institutionThread, mandateThread } from "./store.ts";
 import type { Binding, Institution, InstitutionCase, Interaction, Manifest } from "./types.ts";
 
 /** Pure deterministic authority rule for orchestrator formation and dissolution of temporary working groups (ORCH-5). */
@@ -536,7 +536,7 @@ export class Changes {
       if (inst?.status === "active" && inst.title === c.decidedBy.institution) { deciding = inst; break; }
     }
     if (!deciding) {
-      const ids = (await this.institutions.read<{ ids: string[] }>(tenant, registryThread)).record?.ids ?? [];
+      const ids = await this.institutions.registryIds(tenant);
       for (const id of ids) {
         if (candidates.has(id)) continue;
         const inst = await this.there(tenant, id);

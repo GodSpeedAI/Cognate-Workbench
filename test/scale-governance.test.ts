@@ -6,7 +6,7 @@ import {
   verifyEventLedger,
   workloadSignature,
 } from "../scripts/standing-scale-lib.ts";
-import { institutionThread, mandateThread, workThread } from "../src/institutions/store.ts";
+import { institutionThread, mandateThread, REGISTRY_PAGE_SIZE, registryPageThread, registryThread, workThread } from "../src/institutions/store.ts";
 import { invoke, withExpertApp } from "./expert-helpers.ts";
 import { step } from "./institution-fixtures.ts";
 import { give, hear, loop, machine, machineHeld, mandateOf, start } from "./standing-helpers.ts";
@@ -327,4 +327,71 @@ describe("StandingWork restart/recovery scaling & safety (SCALE-3, SCALE-5, SCAL
       expect(await l.institutions.standing.able("local", "shelf")).toContain(instId);
     });
   }, 30_000);
+
+  test("paged registry preserves legacy inline ids in order without growing registryThread", async () => {
+    await withExpertApp(async () => { throw new Error("unexpected model call"); }, async (app) => {
+      const l = loop(app);
+      const legacyIds = ["inst-legacy-1", "inst-legacy-2"];
+      await l.institutions.write("local", registryThread, { ids: legacyIds }, 0);
+
+      const p1 = await invoke(app, "institution.propose", { title: "New 1", manifest: machine("leg1"), bindings: machineHeld }) as { institutionId: string };
+      const p2 = await invoke(app, "institution.propose", { title: "New 2", manifest: machine("leg2"), bindings: machineHeld }) as { institutionId: string };
+
+      const head = (await l.institutions.read<{ ids?: string[]; pages?: number }>("local", registryThread)).record!;
+      expect(head.ids).toEqual(legacyIds);
+      expect(head.pages).toBe(1);
+      expect(await l.institutions.registryIds("local")).toEqual([...legacyIds, p1.institutionId, p2.institutionId]);
+      const page0 = (await l.institutions.read<{ ids: string[] }>("local", registryPageThread(0))).record!;
+      expect(page0.ids).toEqual([p1.institutionId, p2.institutionId]);
+    });
+  }, 30_000);
+
+  test("paged registry recovers cleanly from a crash after bumping head.pages before writing the page", async () => {
+    await withExpertApp(async () => { throw new Error("unexpected model call"); }, async (app) => {
+      const l = loop(app);
+      // Simulate crash between writing registryThread { pages: 1 } and writing registry-page:0.
+      await l.institutions.write("local", registryThread, { pages: 1 }, 0);
+      expect(await l.institutions.registryIds("local")).toEqual([]);
+      expect((await l.institutions.read("local", registryPageThread(0))).record).toBeUndefined();
+
+      const p = await invoke(app, "institution.propose", { title: "After Crash", manifest: machine("rec"), bindings: machineHeld }) as { institutionId: string };
+      const head = (await l.institutions.read<{ pages?: number }>("local", registryThread)).record!;
+      expect(head.pages).toBe(1);
+      expect(await l.institutions.registryIds("local")).toEqual([p.institutionId]);
+      expect((await l.institutions.read<{ ids: string[] }>("local", registryPageThread(0))).record!.ids).toEqual([p.institutionId]);
+    });
+  }, 30_000);
+
+  test("paged registry bounds single-write payload across 100 proposals (< 4 KB)", async () => {
+    await withExpertApp(async () => { throw new Error("unexpected model call"); }, async (app) => {
+      const l = loop(app);
+      const service = app.app.runtime.service;
+      const origWrite = service.updateSharedState.bind(service);
+      let maxBytes = 0;
+      let headWrites = 0;
+      let pageWrites = 0;
+      service.updateSharedState = (caller, input) => {
+        if (input.threadId === registryThread) headWrites++;
+        if (input.threadId.startsWith("institutions:registry-page:")) pageWrites++;
+        if (input.threadId.startsWith("institutions:registry")) {
+          maxBytes = Math.max(maxBytes, Buffer.byteLength(JSON.stringify(input.update)));
+        }
+        return origWrite(caller, input);
+      };
+      const count = 100;
+      const created: string[] = [];
+      try {
+        for (let i = 0; i < count; i++) {
+          const p = await invoke(app, "institution.propose", { title: `Paged ${i}`, manifest: machine(`pg${i}`), bindings: machineHeld }) as { institutionId: string };
+          created.push(p.institutionId);
+        }
+      } finally {
+        service.updateSharedState = origWrite;
+      }
+      expect(await l.institutions.registryIds("local")).toEqual(created);
+      expect(pageWrites).toBe(count);
+      expect(headWrites).toBe(Math.ceil(count / REGISTRY_PAGE_SIZE));
+      expect(maxBytes).toBeLessThan(4096);
+    });
+  }, 60_000);
 });
