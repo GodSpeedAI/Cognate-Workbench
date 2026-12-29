@@ -21,8 +21,11 @@ import { ANY as ANY_CELL, cellOf, sendKey, sentUnder, type Cells } from "./cells
 import { bindingsOf } from "./conflicts.ts";
 import { mandateEvidenceMet, type Mandate, type StandingWork } from "./mandates.ts";
 import { deriveTeamObservedFacts, overview } from "./overview.ts";
-import { caseThread, institutionThread, readRecord, registryThread, workThread, writeRecord } from "./store.ts";
+import { caseThread, institutionThread, readRecord, REGISTRY_PAGE_SIZE, registryPageThread, registryThread, workThread, writeRecord } from "./store.ts";
 import type { Binding, CaseStep, Institution, Facts, InstitutionCase, Interaction, Manifest, Origin, PlanItem, Revision } from "./types.ts";
+
+interface RegistryHead { ids?: string[]; pages?: number }
+interface RegistryPage { ids: string[] }
 
 type Input = Record<string, unknown>;
 const MAX_INSTITUTIONS = 5_000, MAX_CASES = 200, MAX_REVISIONS = 50, MAX_OUTPUT = 4_000;
@@ -242,8 +245,54 @@ export class InstitutionsService {
     if (!own || !a.execution.tools.includes("organization_overview") || !(await this.standing.lets(ctx.tenant, own.institutionId, "organization.overview"))) throw new Error("Your team may not look at the organization. A person has to allow it");
     return overview(this.standing, ctx.tenant, { about: input.about, after: input.after, ...(input.suppose === undefined ? {} : { suppose: input.suppose }) }, own.institutionId);
   }
+  /** Reads all registered institution IDs in insertion order across legacy inline `ids` and incremental pages. */
+  async registryIds(tenant: string): Promise<string[]> {
+    const head = (await this.read<RegistryHead>(tenant, registryThread)).record;
+    const base = head?.ids ?? [];
+    const pages = head?.pages ?? 0;
+    if (pages <= 0) return base;
+    const pageRecords = await Promise.all(
+      Array.from({ length: pages }, (_, p) => this.read<RegistryPage>(tenant, registryPageThread(p))),
+    );
+    return [...base, ...pageRecords.flatMap((p) => p.record?.ids ?? [])];
+  }
+  /** Fast O(1) registry count from legacy head + tail page without scanning every page. */
+  private async registryCount(tenant: string): Promise<number> {
+    const head = (await this.read<RegistryHead>(tenant, registryThread)).record;
+    const legacy = head?.ids?.length ?? 0;
+    const pages = head?.pages ?? 0;
+    if (pages <= 0) return legacy;
+    const tail = (await this.read<RegistryPage>(tenant, registryPageThread(pages - 1))).record;
+    return legacy + (pages - 1) * REGISTRY_PAGE_SIZE + (tail?.ids.length ?? 0);
+  }
+  /** Appends an institution ID to the tail registry page in O(page) bytes while preserving legacy `head.ids` untouched. */
+  private async registerInstitution(tenant: string, institutionId: string, dedup = false): Promise<void> {
+    if (dedup && (await this.registryIds(tenant)).includes(institutionId)) return;
+    const headGot = await this.read<RegistryHead>(tenant, registryThread);
+    const head: RegistryHead = headGot.record ?? {};
+    const legacy = head.ids?.length ?? 0;
+    const pages = head.pages ?? 0;
+    if (pages > 0) {
+      const tailGot = await this.read<RegistryPage>(tenant, registryPageThread(pages - 1));
+      const tailIds = tailGot.record?.ids ?? [];
+      if (legacy + (pages - 1) * REGISTRY_PAGE_SIZE + tailIds.length >= MAX_INSTITUTIONS) {
+        throw new Error(`At most ${MAX_INSTITUTIONS} institutions can be kept`);
+      }
+      if (tailIds.length < REGISTRY_PAGE_SIZE) {
+        await this.write(tenant, registryPageThread(pages - 1), { ids: [...tailIds, institutionId] }, tailGot.version);
+        return;
+      }
+    } else if (legacy >= MAX_INSTITUTIONS) {
+      throw new Error(`At most ${MAX_INSTITUTIONS} institutions can be kept`);
+    }
+    const newPage = pages;
+    const nextGot = await this.read<RegistryPage>(tenant, registryPageThread(newPage));
+    // Bump head.pages before writing the new page so a crash between writes leaves an empty tail page that the next insert reuses.
+    await this.write(tenant, registryThread, { ...(head.ids ? { ids: head.ids } : {}), pages: newPage + 1 }, headGot.version);
+    await this.write(tenant, registryPageThread(newPage), { ids: [...(nextGot.record?.ids ?? []), institutionId] }, nextGot.version);
+  }
   private async teamOf(tenant: string, teamId: string): Promise<Institution | undefined> {
-    const ids = (await this.read<{ ids: string[] }>(tenant, registryThread)).record?.ids ?? [], tag = /^inst-([0-9a-f]{8})-team-/.exec(teamId)?.[1];
+    const ids = await this.registryIds(tenant), tag = /^inst-([0-9a-f]{8})-team-/.exec(teamId)?.[1];
     for (const id of tag ? ids.filter((x) => x.startsWith(`inst-${tag}`)) : []) { const i = (await this.read<Institution>(tenant, institutionThread(id))).record; if (i?.status === "active" && i.teamIds.includes(teamId)) return i; }
     return undefined;
   }
@@ -265,7 +314,7 @@ export class InstitutionsService {
   }
 
   private async list(ctx: HandlerContext) {
-    const ids = (await this.read<{ ids: string[] }>(ctx.tenant, registryThread)).record?.ids ?? [];
+    const ids = await this.registryIds(ctx.tenant);
     const all = await Promise.all(ids.map(async (id) => (await this.read<Institution>(ctx.tenant, institutionThread(id))).record));
     return { institutions: all.flatMap((i) => (i ? [{ institutionId: i.institutionId, title: i.title, status: i.status, revision: i.revision, worldRef: i.worldRef, cases: i.caseIds.length }] : [])) };
   }
@@ -279,16 +328,14 @@ export class InstitutionsService {
     const manifest = readManifest(input.manifest);
     const bindings = readBindings(input.bindings, manifest);
     const plan = compilePlan(manifest, bindings);
-    const registry = await this.read<{ ids: string[] }>(ctx.tenant, registryThread);
-    const ids = registry.record?.ids ?? [];
-    if (ids.length >= MAX_INSTITUTIONS) throw new Error(`At most ${MAX_INSTITUTIONS} institutions can be kept`);
+    if ((await this.registryCount(ctx.tenant)) >= MAX_INSTITUTIONS) throw new Error(`At most ${MAX_INSTITUTIONS} institutions can be kept`);
     const institutionId = `inst-${randomUUID()}`, manifestDigest = sha256(manifest);
     const record: Institution = {
       schema: 1, institutionId, title, worldRef: manifest.world_ref, manifestDigest, manifest, status: "proposed", revision: 1,
       revisions: [{ revision: 1, bindings, items: plan.stages, at: this.now(), by: ctx.actor.id }], expertIds: [], teamIds: [], caseIds: [],
     };
     await this.write(ctx.tenant, institutionThread(institutionId), record, 0);
-    await this.write(ctx.tenant, registryThread, { ids: [...ids, institutionId] }, registry.version);
+    await this.registerInstitution(ctx.tenant, institutionId);
     return { institutionId, status: record.status, revision: 1, worldRef: record.worldRef, manifestDigest, digest: digestOf(manifestDigest, bindings), plan: this.planView(record, record.revisions[0]!, plan) };
   }
 
@@ -306,7 +353,7 @@ export class InstitutionsService {
     await this.write(ctx.tenant, institutionThread(record.institutionId), record, version);
     const workGot = await this.read<Record<string, unknown>>(ctx.tenant, workThread);
     if (!workGot.record) {
-      const reg = (await this.read<{ ids: string[] }>(ctx.tenant, registryThread)).record?.ids ?? [];
+      const reg = await this.registryIds(ctx.tenant);
       if (reg.length <= 1 && (reg.length === 0 || reg[0] === record.institutionId)) {
         await this.standing.index(ctx.tenant, (w) => { w.tiedBackfilled = true; });
       }
@@ -485,11 +532,7 @@ export class InstitutionsService {
     // Once it is on record it is finished as it was written down, whatever its team looks like by then.
     const record: Institution = there.record ?? { schema: 1, institutionId: t.institutionId, title: t.title, worldRef: t.manifest.world_ref, manifestDigest: sha256(t.manifest), manifest: t.manifest, status: "proposed", revision: 1, revisions: [{ revision: 1, bindings: t.bindings, items: stages, at: this.now(), by: ctx.actor.id }], expertIds: [], teamIds: [], caseIds: [], temporary: t.temporary };
     const version = there.record ? there.version : await this.write(tenant, institutionThread(t.institutionId), record, 0);
-    await this.standing.change<{ ids: string[] }, void>(tenant, registryThread, () => ({ ids: [] }), (r) => {
-      if (r.ids.includes(t.institutionId)) return;
-      if (r.ids.length >= MAX_INSTITUTIONS) throw new Error(`At most ${MAX_INSTITUTIONS} institutions can be kept`);
-      r.ids.push(t.institutionId);
-    });
+    await this.registerInstitution(tenant, t.institutionId, true);
     // Its end is written down before it starts, so that it cannot outlive a stop.
     await this.standing.index(tenant, (w) => { (w.ends ??= {})[t.institutionId] = record.temporary!.until; });
     await this.standing.enlist(tenant, `parts\n${record.temporary!.of}`, t.institutionId, true);
