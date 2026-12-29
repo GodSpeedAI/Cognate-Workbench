@@ -160,3 +160,32 @@ test("coming from a Team an institution made, the page opens on that institution
     expect(await reads(["inst-0123abcd22", "inst-0123abcd11"])).toEqual([]);
   } finally { await GlobalRegistrator.unregister(); }
 });
+
+test("reselecting a failed institution retries institution.read and recovers instead of sticking on Loading", async () => {
+  GlobalRegistrator.register();
+  try {
+    const { act } = await import("react"), { createRoot } = await import("react-dom/client"), { CognateProvider } = await import("@godspeedai/cognate-react"), { InstitutionsView } = await import("../src/ui/experts/InstitutionsView.tsx");
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    let reads = 0;
+    const host = document.body.appendChild(document.createElement("div")), root = createRoot(host);
+    const client = {
+      invoke: async (capability: string) => {
+        if (capability === "institution.list") return { institutions: [{ institutionId: "inst-1", title: "Ops", status: "active" }] };
+        reads++;
+        if (reads === 1) throw new Error("Failed to fetch");
+        return { institution: { institutionId: "inst-1", title: "Ops", status: "active", revision: 1, digest: "d1", revisions: [] }, plan: { roles: [], stages: [], blockers: [] }, cases: [] };
+      },
+    };
+    await act(async () => { root.render(<CognateProvider client={client as never}><InstitutionsView state={undefined} workspaceId="w" onObserve={() => {}} onOpenExpert={() => {}} /></CognateProvider>); await Bun.sleep(20); });
+    const row = () => [...host.querySelectorAll("button.experts-row")].find((b) => b.textContent?.includes("Ops")) as HTMLButtonElement;
+    await act(async () => { row().click(); await Bun.sleep(20); });
+    expect(reads).toBe(1);
+    expect(host.textContent).toContain("Could not load this institution.");
+    expect(host.textContent).toContain("Try again");
+    await act(async () => { row().click(); await Bun.sleep(20); });
+    expect(reads).toBe(2);
+    expect(host.textContent).not.toContain("Loading this institution…");
+    expect(host.textContent).not.toContain("Could not load this institution.");
+    await act(async () => root.unmount());
+  } finally { await GlobalRegistrator.unregister(); }
+});

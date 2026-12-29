@@ -22,6 +22,24 @@ interface View {
 
 const HOLDER: Readonly<Record<Substrate, string>> = { person: "A person", expert: "An Expert", program: "A program", institution: "Another team", unassigned: "Nobody yet" };
 const STATUS: Readonly<Record<string, string>> = { proposed: "Not active yet", active: "Active", retired: "Retired" };
+
+/** Orders active and proposed institutions before retired ones while keeping relative order within each group. */
+export function orderInstitutions<T extends Listed>(items: readonly T[]): readonly T[] {
+  const rank = (s: string) => (s === "retired" ? 1 : 0);
+  return [...items].sort((a, b) => rank(a.status) - rank(b.status));
+}
+
+/** Formats status, appending a short id suffix when two or more institutions share the same title. */
+export function institutionStatusLabel(item: Listed, all: readonly Listed[]): string {
+  const status = STATUS[item.status] ?? item.status;
+  const dup = all.filter((x) => x.title === item.title).length > 1;
+  return dup ? `${status} · #${item.institutionId.slice(-6)}` : status;
+}
+
+/** Detail-panel loading state when reading the selected institution. */
+export function institutionDetailState(shown: boolean, loadFailed: boolean): "ready" | "failed" | "loading" {
+  return shown ? "ready" : loadFailed ? "failed" : "loading";
+}
 const CASE: Readonly<Record<Case["status"], string>> = { running: "Working", waiting: "Waiting for you", stopped: "Stopped", done: "Done" };
 const STEP: Readonly<Record<string, string>> = { pending: "Not yet", waiting: "Waiting for you", working: "Working", done: "Done", skipped: "Skipped", failed: "Did not pass" };
 const ANSWER: Readonly<Record<string, string>> = { done: "Done", refused: "Refuse", holds: "It holds", fails: "It does not hold", do: "Do this step", skip: "Skip it" };
@@ -38,7 +56,7 @@ const factsFrom = (typed: string) => Object.fromEntries(typed.split("\n").flatMa
 export function InstitutionsView({ state, workspaceId, onObserve, onOpenExpert, first, ofTeam, onStanding }: { /** Opens on the institution that made this Team. */ readonly ofTeam?: string; /** The one to open on. */ readonly first?: string; readonly onStanding?: (at: string) => void; readonly state: ExpertState | undefined; readonly workspaceId: string | undefined; readonly onObserve: (trajectoryId: string) => void; readonly onOpenExpert: (expertId: string) => void }) {
   const client = useCognate();
   const [list, setList] = useState<readonly Listed[]>(), [chosen, setChosen] = useState<string | undefined>(first), [view, setView] = useState<View>();
-  const [busy, setBusy] = useState(false), [problem, setProblem] = useState(""), [said, setSaid] = useState(""), [tick, setTick] = useState(0);
+  const [busy, setBusy] = useState(false), [problem, setProblem] = useState(""), [said, setSaid] = useState(""), [tick, setTick] = useState(0), [loadFailed, setLoadFailed] = useState(false);
   const [adding, setAdding] = useState(false), [title, setTitle] = useState(""), [manifest, setManifest] = useState("");
   const invoke = useCallback(async <T,>(capability: string, input: object): Promise<T> => (await client.invoke(capability, input as never)) as unknown as T, [client]);
   const fail = (e: unknown) => setProblem(e instanceof Error ? e.message : String(e));
@@ -48,7 +66,8 @@ export function InstitutionsView({ state, workspaceId, onObserve, onOpenExpert, 
   useEffect(() => {
     if (!chosen) return;
     let on = true;
-    invoke<View>("institution.read", { institutionId: chosen }).then((r) => on && setView(r), (e) => on && fail(e));
+    setLoadFailed(false);
+    invoke<View>("institution.read", { institutionId: chosen }).then((r) => { if (on) { setLoadFailed(false); setView(r); } }, (e) => { if (on) { setLoadFailed(true); fail(e); } });
     return () => { on = false; };
   }, [invoke, chosen, tick, state?.revision]);
 
@@ -66,12 +85,15 @@ export function InstitutionsView({ state, workspaceId, onObserve, onOpenExpert, 
   };
   const shown = view && view.institution.institutionId === chosen ? view : undefined;
 
+  const ordered = list ? orderInstitutions(list) : undefined;
+  const detailState = institutionDetailState(Boolean(shown), loadFailed);
+
   return (
     <div className="experts-layout">
       <aside className="experts-roster" aria-label="Institutions">
         <div className="experts-roster-heading"><h2>Institutions</h2><button type="button" className="global-panel-btn" aria-expanded={adding} onClick={() => setAdding(!adding)}>Add</button></div>
-        {!list ? <p className="experts-empty">Loading institutions…</p> : list.length === 0 ? <p className="experts-empty">No institutions yet. Add one from a reviewed institution.json file.</p> : (
-          <ul className="experts-list">{list.map((i) => <li key={i.institutionId}><button type="button" className={i.institutionId === chosen ? "experts-row selected" : "experts-row"} aria-pressed={i.institutionId === chosen} onClick={() => { setChosen(i.institutionId); setProblem(""); setSaid(""); setAdding(false); }}><span>{i.title}</span><small>{STATUS[i.status]}</small></button></li>)}</ul>
+        {!ordered ? <p className="experts-empty">Loading institutions…</p> : ordered.length === 0 ? <p className="experts-empty">No institutions yet. Add one from a reviewed institution.json file.</p> : (
+          <ul className="experts-list">{ordered.map((i) => <li key={i.institutionId}><button type="button" className={i.institutionId === chosen ? "experts-row selected" : "experts-row"} aria-pressed={i.institutionId === chosen} onClick={() => { if (i.institutionId === chosen) setTick((n) => n + 1); setChosen(i.institutionId); setLoadFailed(false); setProblem(""); setSaid(""); setAdding(false); }}><span>{i.title}</span><small>{institutionStatusLabel(i, ordered)}</small></button></li>)}</ul>
         )}
       </aside>
       <div className="experts-detail">
@@ -86,8 +108,9 @@ export function InstitutionsView({ state, workspaceId, onObserve, onOpenExpert, 
             <div className="experts-actions"><button type="button" className="global-panel-btn primary" disabled={busy || !title.trim() || !manifest.trim()} onClick={() => void add()}>{busy ? "Adding…" : "Add"}</button></div>
           </section>
         ) : !chosen ? <p className="experts-empty">Choose an institution to see who holds each role and how its work goes.</p>
-          : !shown ? <p className="experts-empty">Loading this institution…</p>
-          : <One {...(onStanding ? { onStanding } : {})} view={shown} state={state} workspaceId={workspaceId} busy={busy} act={act} onObserve={onObserve} onOpenExpert={onOpenExpert} />}
+          : detailState === "failed" ? <div className="experts-empty"><p>Could not load this institution.</p><button type="button" className="global-panel-btn" onClick={() => { setProblem(""); setLoadFailed(false); setTick((n) => n + 1); }}>Try again</button></div>
+          : detailState === "loading" ? <p className="experts-empty">Loading this institution…</p>
+          : <One {...(onStanding ? { onStanding } : {})} view={shown!} state={state} workspaceId={workspaceId} busy={busy} act={act} onObserve={onObserve} onOpenExpert={onOpenExpert} />}
       </div>
     </div>
   );

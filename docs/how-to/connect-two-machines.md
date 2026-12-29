@@ -7,7 +7,7 @@ SEA-Forge decides about that work, on each machine its own: before it is sent, b
 ## What you need
 
 - Workbench on both machines. From a checkout, `bun install` and then `bun src/cli.ts start` is the same as `cognate-workbench`.
-- SEA-Forge and RealityTrace switched on for both, as [SEA-Forge authority](../sea-forge-authority.md) describes: the contained posture, `COGNATE_GOVERNANCE=sea-forge` and the `COGNATE_REALITYTRACE_` settings. Without them an invitation is refused and says so. One machine by itself needs none of this.
+- SEA-Forge and RealityTrace switched on for both, as [SEA-Forge authority](../sea-forge-authority.md) describes: the contained posture, `COGNATE_LINUX_CONTAINMENT_CONFIG` (with the bubblewrap attestation JSON shown on that page), `COGNATE_GOVERNANCE=sea-forge` and the `COGNATE_REALITYTRACE_` settings. Without them an invitation is refused and says so. One machine by itself needs none of this.
 - On each machine its own SEA-Forge server, started before Workbench: `SEA_FORGE_ROOT=<cell folder> SEA_FORGE_SOCKET=<socket> sea-forge-server`. The cell folder holds `server.yaml`, `policy.yaml` and `worlds/interaction-model.sea` (from `.sea/interaction/` in Workbench). `server.yaml` needs the `realitytrace` block of that page too, with the same two folders as `COGNATE_REALITYTRACE_DATA_HOME` and `_STATE_HOME`, and `ledger_signing` (`key_dir` and `key_id`) so SEA-Forge signs verifiable MMR inclusion proofs for decisions and settlements.
 - A folder chosen in Workbench on both machines. Without one a case is refused: `Choose a folder in Workbench first. Cases are worked in it`.
 - An address the asking machine can reach over HTTPS. [Tailscale](https://tailscale.com) is the simplest way.
@@ -30,7 +30,7 @@ The asking machine can have a door too. Then it is told at once when its work wa
 
 In Horizon, open **Organization**, then **Teams on other machines**. Invite the other machine to one team, and give `https://<this machine>.<your tailnet>.ts.net:8443` as the address. Send the code to whoever runs the other machine. It works once, within the hour.
 
-Without Horizon, call these capabilities. Only a person can. Workbench has no command for this: a script has to call its API the way the browser page does, with the session token of this start, which is in the served `/app.js`. Do not set `COGNATE_DEV_AUTH` for it. The token is renewed when Workbench restarts.
+Without Horizon, call these capabilities. Only a person can. Workbench has no command for this: a script has to call its API the way the browser page does (`POST /cognate.v1.RuntimeService/Invoke` with `Authorization: Bearer <token>` and JSON body `{"capability":"...","input":{...},"idempotencyKey":"<uuid>"}`), using the session token of this start, which is in the served `/app.js`. Do not set `COGNATE_DEV_AUTH` for it. The token is renewed when Workbench restarts. Answering a waiting step with `institution.answer` requires `expectedDigest` from `institution.attention`.
 
 | Capability | What it does |
 | --- | --- |
