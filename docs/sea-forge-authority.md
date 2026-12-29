@@ -15,7 +15,24 @@ Off by default. A standalone Workbench is unchanged.
   the operator's behalf, and only containment keeps agent processes away from the SEA-Forge socket.
 - A SEA-Forge server with the `resources` policy filter, and Cognate SDK 0.6.2 or later, in which an approval
   governs only the operation it was granted for (Cognate PR #60).
-- DomainForge at the stack lockstep version (0.22.0) for the governed world.
+- DomainForge at the stack lockstep version (0.25.0) for the governed world.
+
+`COGNATE_LINUX_CONTAINMENT_CONFIG` points to a JSON file attesting a bubblewrap binary patched for
+CVE-2026-87766 (v0.12.0 or later):
+
+```json
+{
+  "executablePath": "/absolute/path/to/bwrap",
+  "provenance": {
+    "operatorVerified": true,
+    "binarySha256": "<sha256 of bwrap>",
+    "version": "bubblewrap 0.12.0",
+    "source": "https://github.com/containers/bubblewrap/releases/tag/v0.12.0",
+    "patchedCve202687766": true
+  },
+  "runtimeRoots": ["/usr/bin", "/usr/lib", "/lib", "/lib64"]
+}
+```
 
 ## Identity: one OS user, two actors
 
