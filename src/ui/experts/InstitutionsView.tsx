@@ -93,7 +93,7 @@ export function InstitutionsView({ state, workspaceId, onObserve, onOpenExpert, 
       <aside className="experts-roster" aria-label="Institutions">
         <div className="experts-roster-heading"><h2>Institutions</h2><button type="button" className="global-panel-btn" aria-expanded={adding} onClick={() => setAdding(!adding)}>Add</button></div>
         {!ordered ? <p className="experts-empty">Loading institutions…</p> : ordered.length === 0 ? <p className="experts-empty">No institutions yet. Add one from a reviewed institution.json file.</p> : (
-          <ul className="experts-list">{ordered.map((i) => <li key={i.institutionId}><button type="button" className={i.institutionId === chosen ? "experts-row selected" : "experts-row"} aria-pressed={i.institutionId === chosen} onClick={() => { setChosen(i.institutionId); setLoadFailed(false); setProblem(""); setSaid(""); setAdding(false); }}><span>{i.title}</span><small>{institutionStatusLabel(i, ordered)}</small></button></li>)}</ul>
+          <ul className="experts-list">{ordered.map((i) => <li key={i.institutionId}><button type="button" className={i.institutionId === chosen ? "experts-row selected" : "experts-row"} aria-pressed={i.institutionId === chosen} onClick={() => { if (i.institutionId === chosen) setTick((n) => n + 1); setChosen(i.institutionId); setLoadFailed(false); setProblem(""); setSaid(""); setAdding(false); }}><span>{i.title}</span><small>{institutionStatusLabel(i, ordered)}</small></button></li>)}</ul>
         )}
       </aside>
       <div className="experts-detail">

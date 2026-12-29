@@ -30,7 +30,8 @@ CVE-2026-87766 (v0.12.0 or later):
     "source": "https://github.com/containers/bubblewrap/releases/tag/v0.12.0",
     "patchedCve202687766": true
   },
-  "runtimeRoots": ["/usr/bin", "/usr/lib", "/lib", "/lib64"]
+  "runtimeRoots": ["/usr/bin", "/usr/lib", "/bin", "/lib", "/lib64"],
+  "bunExecutable": "/absolute/path/to/bun"
 }
 ```
 
