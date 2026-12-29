@@ -217,7 +217,7 @@
 
     "@godspeedai/domainforge-darwin-x64": ["@godspeedai/domainforge-darwin-x64@0.25.0", "", { "os": "darwin", "cpu": "x64" }, "sha512-Hxo9nc3utq7yj7XE438+3A8N3xnlp7WPXtwGcODAG0r1mQbggt5rXsrgGfZvliVJx5JFTlDBbxYHpdge05v8LQ=="],
 
-    "@godspeedai/domainforge-linux-arm64-gnu": ["@godspeedai/domainforge-linux-arm64-gnu@0.23.0", "", { "os": "linux", "cpu": "arm64" }, "sha512-/8kA7gaavy5iCnwZUwYATJR61y6gBsDDlVd0YsJwTd5Oa22VcrsFTY3W6Tr696pjJa9cFJuOUj/zt+GdHCE5Kw=="],
+    "@godspeedai/domainforge-linux-arm64-gnu": ["@godspeedai/domainforge-linux-arm64-gnu@0.25.0", "", { "os": "linux", "cpu": "arm64" }, "sha512-wevbMpt/CevPR9QOa0EvdaJtLEzFucTyhhW9YM3kEKt2S8fqzGn7/qtyeG7fh78msAX3BfhfRJW6sBa7YE0tfg=="],
 
     "@godspeedai/domainforge-linux-x64-gnu": ["@godspeedai/domainforge-linux-x64-gnu@0.25.0", "", { "os": "linux", "cpu": "x64" }, "sha512-X98HTr8zOXZQnzJG2j8uO3TA665xoD2RfWEw7x2xifJqXlna1TaM5wSkIJe56DghQr+U8HhKBjG4DemoFhGuag=="],
 
@@ -614,6 +614,8 @@
     "@godspeedai/cognate-domainforge/@godspeedai/domainforge/@godspeedai/domainforge-darwin-arm64": ["@godspeedai/domainforge-darwin-arm64@0.23.0", "", { "os": "darwin", "cpu": "arm64" }, "sha512-HMn2GrYtlkjVpNd8uwSpe8hv4PnashoXIVSZV9qBjwZ41UQY1XNZEAb21jxZDpvoIK4JgWtdmAn1TYvtmrXo/g=="],
 
     "@godspeedai/cognate-domainforge/@godspeedai/domainforge/@godspeedai/domainforge-darwin-x64": ["@godspeedai/domainforge-darwin-x64@0.23.0", "", { "os": "darwin", "cpu": "x64" }, "sha512-jC5xg3UxOgeVmlzb86c7BfLCuasLbmC2pdJsm7NxbGCpdiv3SMyWbDlMEArThgvoKpQfoV5toMRabNjZqP6eDw=="],
+
+    "@godspeedai/cognate-domainforge/@godspeedai/domainforge/@godspeedai/domainforge-linux-arm64-gnu": ["@godspeedai/domainforge-linux-arm64-gnu@0.23.0", "", { "os": "linux", "cpu": "arm64" }, "sha512-/8kA7gaavy5iCnwZUwYATJR61y6gBsDDlVd0YsJwTd5Oa22VcrsFTY3W6Tr696pjJa9cFJuOUj/zt+GdHCE5Kw=="],
 
     "@godspeedai/cognate-domainforge/@godspeedai/domainforge/@godspeedai/domainforge-linux-x64-gnu": ["@godspeedai/domainforge-linux-x64-gnu@0.23.0", "", { "os": "linux", "cpu": "x64" }, "sha512-DGa2r/6CoibXCMVXNdlpMEbUsnEDNsbNAlcY4zq6OaIct8vGcmJV9oABuF+mZSd/v9bKC4LKRzoAbN76vzBTNg=="],
 

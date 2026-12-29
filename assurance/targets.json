@@ -260,6 +260,19 @@
    "status": "proven"
   },
   {
+   "format": "institution",
+   "title": "Institution",
+   "family": "Run",
+   "says": "A proposed institution manifest and event map.",
+   "keeps": [
+    "units, unbound roles, @interaction steps, policies, metrics, and declared event names"
+   ],
+   "loses": [
+    "role bindings are left unbound and unsettled items are reported as gaps"
+   ],
+   "check": "none"
+  },
+  {
    "format": "dagger",
    "title": "Dagger",
    "family": "Run",

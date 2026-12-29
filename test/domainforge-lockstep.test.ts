@@ -20,7 +20,8 @@ test("a CLI at the lockstep version passes", () => {
 
 test("another version fails fast and names the fix", () => {
   const cli = fakeCli("0.22.0");
-  try { expect(() => assertDomainforgeLockstep(cli.bin)).toThrow(/need domainforge 0\.23\.0.*just setup-domainforge/); } finally { cli.done(); }
+  const expected = new RegExp(`need domainforge ${DOMAINFORGE_LOCKSTEP.replaceAll(".", "\\.")}.*just setup-domainforge`);
+  try { expect(() => assertDomainforgeLockstep(cli.bin)).toThrow(expected); } finally { cli.done(); }
 });
 
 test("a missing CLI fails fast", () => {
