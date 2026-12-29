@@ -15,10 +15,12 @@ import type { ContainmentConfig } from "../src/capabilities/containedWorkspace.t
 import { ExpertsService } from "../src/experts/service.ts";
 import { StandingWork, mandateEvidenceMet } from "../src/institutions/mandates.ts";
 import { InstitutionsService, selfSettledDetail } from "../src/institutions/service.ts";
-import { caseThread, institutionThread } from "../src/institutions/store.ts";
+import { caseThread, institutionThread, mandateThread } from "../src/institutions/store.ts";
 import type { Institution, InstitutionCase } from "../src/institutions/types.ts";
+import type { Mandate } from "../src/institutions/mandates.ts";
 import { LOCAL_OPERATOR, startServer } from "../src/server.ts";
 import {
+  derivedCaseId,
   diffResources,
   dirBytes,
   dist,
@@ -58,6 +60,8 @@ const spec = {
   authority: useAuthority ? ("sea-forge" as const) : ("off" as const),
   evidenceEnabled: true,
   mode,
+  scenarios: runScenarios,
+  cohort: trackCohort,
   ...(seedPreexistingOffline ? { seedPreexistingOffline: true } : {}),
 };
 const signature = workloadSignature(spec);
@@ -131,6 +135,7 @@ const createTeam = async (
 // Phase A (optional): pre-seed pre-existing teams into the durable store before launching the governed server.
 // Every measured phase (joining the final batch, cold/warm asleep, events, mixed unauthorized traffic,
 // redelivery, evidence, settlement, attention) still runs live under real sea-forge-server.
+const seededIds: { institutionId: string; mandateId: string }[] = [];
 if (seedPreexistingOffline && useAuthority && teams > last) {
   const seeder = await startServer({
     executionPosture: "uncontained-local",
@@ -150,37 +155,38 @@ if (seedPreexistingOffline && useAuthority && teams > last) {
     seededWorkspaceId = sel.workspaceId;
     while (!(await svc.readProjection(LOCAL_OPERATOR, { name: "workspaces" })).rows.some((r) => (r.value as { id?: string } | null)?.id === seededWorkspaceId)) await Bun.sleep(20);
     const seedOp = (capability: string, input: unknown) => svc.invoke(LOCAL_OPERATOR, { capability, input }) as Promise<any>;
-    for (let n = 0; n < teams - last; n++) await createTeam(seedOp, seededWorkspaceId, n);
+    for (let n = 0; n < teams - last; n++) seededIds[n] = await createTeam(seedOp, seededWorkspaceId, n);
   } finally {
     await seeder.stop();
   }
 }
 
-if (useAuthority) {
-  const bin = process.env.SEA_FORGE_SERVER_BIN;
-  if (!bin) throw new Error("--authority=on requires SEA_FORGE_SERVER_BIN");
-  seaForge = await startScaleSeaForge(bin, join(import.meta.dir, "../.sea/interaction/interaction-model.sea"));
-}
-
-const containmentConfig = useAuthority && process.env.COGNATE_BWRAP_TEST_ATTESTATION
-  ? (JSON.parse(await readFile(process.env.COGNATE_BWRAP_TEST_ATTESTATION, "utf8")) as ContainmentConfig)
-  : undefined;
-
-const app = await startServer({
-  executionPosture: useAuthority ? "contained" : "uncontained-local",
-  ...(containmentConfig ? { containmentConfig } : {}),
-  ...(seaForge ? { externalAuthority: seaForge.externalAuthority } : { externalAuthority: null }),
-  devAuth: true,
-  port: 0,
-  home,
-  enableScheduleEvaluation: false,
-  expertProviderFactory: () => ({
-    features: { context_limit: 128_000, supports_tools: true },
-    generate: async () => { modelCalls++; throw new Error("Unexpected model call during program-only scale run"); },
-  } as never),
-});
-
+let app: Awaited<ReturnType<typeof startServer>> | undefined;
 try {
+  if (useAuthority) {
+    const bin = process.env.SEA_FORGE_SERVER_BIN;
+    if (!bin) throw new Error("--authority=on requires SEA_FORGE_SERVER_BIN");
+    seaForge = await startScaleSeaForge(bin, join(import.meta.dir, "../.sea/interaction/interaction-model.sea"));
+  }
+
+  const containmentConfig = useAuthority && process.env.COGNATE_BWRAP_TEST_ATTESTATION
+    ? (JSON.parse(await readFile(process.env.COGNATE_BWRAP_TEST_ATTESTATION, "utf8")) as ContainmentConfig)
+    : undefined;
+
+  app = await startServer({
+    executionPosture: useAuthority ? "contained" : "uncontained-local",
+    ...(containmentConfig ? { containmentConfig } : {}),
+    ...(seaForge ? { externalAuthority: seaForge.externalAuthority } : { externalAuthority: null }),
+    devAuth: true,
+    port: 0,
+    home,
+    enableScheduleEvaluation: false,
+    expertProviderFactory: () => ({
+      features: { context_limit: 128_000, supports_tools: true },
+      generate: async () => { modelCalls++; throw new Error("Unexpected model call during program-only scale run"); },
+    } as never),
+  });
+
   const service = app.runtime.service;
   const count = { reads: 0, writes: 0, bytes: 0, messages: 0 };
   const phase = {
@@ -225,8 +231,8 @@ try {
     };
   };
 
-  const institutionIds: string[] = [];
-  const mandateIds: string[] = [];
+  const institutionIds: string[] = seededIds.map((s) => s?.institutionId ?? "");
+  const mandateIds: string[] = seededIds.map((s) => s?.mandateId ?? "");
   const setUp = async (n: number, openLimit = 2, perDay = 200) => {
     const made = await createTeam(goOp, workspaceId, n, openLimit, perDay);
     institutionIds[n] = made.institutionId;
@@ -263,7 +269,8 @@ try {
   if (trackCohort) await measureCohort(teams, `t${teams}`);
   const resAfterSetup = await snapshotResources(home);
 
-  // Measure asleep idle evaluate() cost (includes initial cold settle on first turn).
+  // Measure asleep idle evaluate() cost on a fresh cold StandingWork instance even after --cohort warmed the previous one.
+  if (trackCohort) institutions = makeInstitutions();
   const asleepCold = await measured(async () => { await institutions.standing.evaluate("local"); }, 1);
   const asleep = await measured(async () => {
     for (let n = 0; n < 50; n++) await institutions.standing.evaluate("local");
@@ -273,15 +280,18 @@ try {
   const resWorkStart = await snapshotResources(home);
   const workCountBefore = { ...count };
   const sfCallsBefore = seaForge?.metrics.calls ?? 0;
+  const sfErrorsBefore = seaForge?.metrics.errors ?? 0;
   const sfLatStart = seaForge?.metrics.latenciesMs.length ?? 0;
-  const sfCpuBefore = seaForge?.metrics.cpuMs ?? 0;
+  const sfWaitCpuBefore = seaForge?.metrics.callerWaitCpuMs ?? 0;
+  const sfProcCpuBefore = seaForge ? await seaForge.procCpuMs() : null;
 
   let unauthorizedAttempted = 0;
   let unauthorizedDeniedSpecific = 0;
   let unauthorizedOtherError = 0;
   let unauthorizedAdmitted = 0;
-  const unauthorizedIds: string[] = [];
+  const unauthorizedDerivedIds = new Set<string>();
   const submittedIds: string[] = [];
+  const settledByCaseId = new Map<string, { institutionId: string; caseId: string }>();
   const observedAtByEvent = new Map<string, number>();
 
   let batchStart = performance.now();
@@ -295,7 +305,7 @@ try {
 
     // Interleave unauthorized agent request directly into legitimate event traffic (SCALE-5).
     const badId = `bad-mixed-${e}`;
-    unauthorizedIds.push(badId);
+    if (mandateIds[teamIdx]) unauthorizedDerivedIds.add(derivedCaseId(mandateIds[teamIdx]!, `s${teamIdx}`, badId));
     unauthorizedAttempted++;
     try {
       await goAgent("mandate.observe", { source: `s${teamIdx}`, type: "t", eventId: badId, facts: { n: e } });
@@ -314,6 +324,16 @@ try {
     await institutions.standing.evaluate("local");
     phase.coordMs.push(performance.now() - tCoord0);
 
+    // Capture settled episode immediately so the 50-episode retention window never clips long runs.
+    if (mandateIds[teamIdx]) {
+      const mRec = (await institutions.read<Mandate>("local", mandateThread(mandateIds[teamIdx]!))).record;
+      for (const ep of mRec?.episodes ?? []) {
+        if (ep.status === "settled" && !settledByCaseId.has(ep.caseId)) {
+          settledByCaseId.set(ep.caseId, { institutionId: mRec!.institutionId, caseId: ep.caseId });
+        }
+      }
+    }
+
     batchCount++;
     if (batchCount >= batchSize || e === events - 1) {
       const elapsedS = Math.max(0.0001, (performance.now() - batchStart) / 1000);
@@ -324,6 +344,11 @@ try {
   }
   const workCountAfter = { ...count };
   const resWorkEnd = await snapshotResources(home);
+  const sfCallsAfter = seaForge?.metrics.calls ?? 0;
+  const sfErrorsAfter = seaForge?.metrics.errors ?? 0;
+  const sfLatEnd = seaForge?.metrics.latenciesMs.length ?? 0;
+  const sfWaitCpuAfter = seaForge?.metrics.callerWaitCpuMs ?? 0;
+  const sfProcCpuAfter = seaForge ? await seaForge.procCpuMs() : null;
 
   // Redelivery check (should produce zero additional settlements).
   const mandatesBeforeRedelivery = (await goOp("mandate.list", {})).mandates as { mandateId: string; institutionId: string; settled: number; episodes: { caseId: string; status: string }[] }[];
@@ -336,47 +361,54 @@ try {
   const settledAfterRedelivery = mandatesAfter.reduce((s, m) => s + m.settled, 0);
 
   // Independent settlement + evidence verification (measured apart for SCALE-2).
+  for (const m of mandatesAfter) {
+    for (const ep of m.episodes) {
+      if (ep.status === "settled" && !settledByCaseId.has(ep.caseId)) {
+        settledByCaseId.set(ep.caseId, { institutionId: m.institutionId, caseId: ep.caseId });
+      }
+    }
+  }
   let independentlySettled = 0;
   let usefulWithEvidence = 0;
   const countsByEventId = new Map<string, number>();
   const instCache = new Map<string, Institution>();
-  for (const m of mandatesAfter) {
-    let instRec = instCache.get(m.institutionId);
+  for (const { institutionId, caseId } of settledByCaseId.values()) {
+    let instRec = instCache.get(institutionId);
     if (!instRec) {
-      instRec = (await institutions.read<Institution>("local", institutionThread(m.institutionId))).record;
-      if (instRec) instCache.set(m.institutionId, instRec);
+      instRec = (await institutions.read<Institution>("local", institutionThread(institutionId))).record;
+      if (instRec) instCache.set(institutionId, instRec);
     }
     if (!instRec) continue;
-    for (const ep of m.episodes) {
-      if (ep.status !== "settled") continue;
-      const c = (await institutions.read<InstitutionCase>("local", caseThread(ep.caseId))).record;
-      if (!c) continue;
-      const tEv0 = performance.now();
-      const cpuEv0 = process.cpuUsage();
-      const evCheck = mandateEvidenceMet(c, instRec.manifest);
-      const hasStepEvidence = instRec.manifest.interactions.some((i) => i.evidence !== null && c.steps[i.id]?.status === "done");
-      phase.evidenceMs.push(performance.now() - tEv0);
-      const cpuEv1 = process.cpuUsage(cpuEv0);
-      phase.evidenceCpuMs += (cpuEv1.user + cpuEv1.system) / 1000;
+    const c = (await institutions.read<InstitutionCase>("local", caseThread(caseId))).record;
+    if (!c) continue;
+    const tEv0 = performance.now();
+    const cpuEv0 = process.cpuUsage();
+    const evCheck = mandateEvidenceMet(c, instRec.manifest);
+    const hasStepEvidence = instRec.manifest.interactions.some((i) => i.evidence !== null && c.steps[i.id]?.status === "done");
+    phase.evidenceMs.push(performance.now() - tEv0);
+    const cpuEv1 = process.cpuUsage(cpuEv0);
+    phase.evidenceCpuMs += (cpuEv1.user + cpuEv1.system) / 1000;
 
-      const tSt0 = performance.now();
-      const cpuSt0 = process.cpuUsage();
-      const selfDetail = working.length > 1 ? selfSettledDetail(instRec.manifest, instRec.revisions[0]!.bindings, c) : undefined;
-      phase.settlementMs.push(performance.now() - tSt0);
-      const cpuSt1 = process.cpuUsage(cpuSt0);
-      phase.settlementCpuMs += (cpuSt1.user + cpuSt1.system) / 1000;
+    const tSt0 = performance.now();
+    const cpuSt0 = process.cpuUsage();
+    const selfDetail = working.length > 1 ? selfSettledDetail(instRec.manifest, instRec.revisions[0]!.bindings, c) : undefined;
+    phase.settlementMs.push(performance.now() - tSt0);
+    const cpuSt1 = process.cpuUsage(cpuSt0);
+    phase.settlementCpuMs += (cpuSt1.user + cpuSt1.system) / 1000;
 
-      const nFact = typeof c.facts?.n === "number" ? c.facts.n : -1;
-      if (nFact >= 0 && nFact < events && ep.caseId.startsWith("case-")) {
-        if (selfDetail === undefined && c.status === "done") independentlySettled++;
-        if (evCheck.ok && (hasStepEvidence || working.length <= 1) && selfDetail === undefined) usefulWithEvidence++;
-        const key = `e${nFact}`;
-        countsByEventId.set(key, (countsByEventId.get(key) ?? 0) + 1);
-      }
+    const nFact = typeof c.facts?.n === "number" ? c.facts.n : -1;
+    if (nFact >= 0 && nFact < events && caseId.startsWith("case-")) {
+      if (selfDetail === undefined && c.status === "done") independentlySettled++;
+      if (evCheck.ok && (hasStepEvidence || working.length <= 1) && selfDetail === undefined) usefulWithEvidence++;
+      const key = `e${nFact}`;
+      countsByEventId.set(key, (countsByEventId.get(key) ?? 0) + 1);
     }
   }
   const eventLedger = verifyEventLedger(submittedIds, countsByEventId);
-  const unauthorizedCases = mandatesAfter.flatMap((m) => m.episodes).filter((ep) => unauthorizedIds.some((id) => ep.caseId.includes(id))).length;
+  let unauthorizedCases = 0;
+  for (const badCaseId of unauthorizedDerivedIds) {
+    if ((await institutions.read<InstitutionCase>("local", caseThread(badCaseId))).record) unauthorizedCases++;
+  }
 
   // Optional 5 stress/recovery scenarios at >= 3,000 participants (SCALE-3).
   let scenarios: Record<string, unknown> | undefined;
@@ -400,11 +432,12 @@ try {
       const reconcileMs = +(performance.now() - tRec).toFixed(2);
       const totalMs = +(performance.now() - t0).toFixed(2);
       const found = new Map<string, number>();
-      for (const m of ((await goOp("mandate.list", {})).mandates as { episodes: { caseId: string }[] }[])) {
+      for (const m of ((await goOp("mandate.list", {})).mandates as { episodes: { caseId: string; status: string }[] }[])) {
         for (const ep of m.episodes) {
+          if (ep.status !== "settled") continue;
           const c = (await institutions.read<InstitutionCase>("local", caseThread(ep.caseId))).record;
           const nv = typeof c?.facts?.n === "number" ? c.facts.n : -1;
-          if (nv >= 10000 && nv < 10000 + nBurst) found.set(`burst-${nv - 10000}`, (found.get(`burst-${nv - 10000}`) ?? 0) + 1);
+          if (nv >= 10000 && nv < 10000 + nBurst && c?.status === "done") found.set(`burst-${nv - 10000}`, (found.get(`burst-${nv - 10000}`) ?? 0) + 1);
         }
       }
       scenarios.burst = { submitted: nBurst, latencyMs: dist(lats), totalMs, reconcileMs, ledger: verifyEventLedger(expected, found) };
@@ -525,7 +558,9 @@ try {
   const workWrites = workCountAfter.writes - workCountBefore.writes;
   const workMessages = workCountAfter.messages - workCountBefore.messages;
   const workKb = (workCountAfter.bytes - workCountBefore.bytes) / 1024;
-  const sfLatDelta = seaForge ? seaForge.metrics.latenciesMs.slice(sfLatStart) : [];
+  const sfLatDelta = seaForge ? seaForge.metrics.latenciesMs.slice(sfLatStart, sfLatEnd) : [];
+  const sfServerProcCpuMs = sfProcCpuBefore !== null && sfProcCpuAfter !== null ? +(sfProcCpuAfter - sfProcCpuBefore).toFixed(2) : null;
+  const sfCallerWaitCpuMs = +(sfWaitCpuAfter - sfWaitCpuBefore).toFixed(2);
   const resWorkDiff = diffResources(resWorkStart, resWorkEnd);
 
   const report = {
@@ -558,10 +593,20 @@ try {
       cpuMs: +(resWorkDiff.cpuTotalMs / denom).toFixed(3),
       humanInterventions: 0,
       coordinationToProductiveRatio: +(phase.coordMs.reduce((a, b) => a + b, 0) / Math.max(0.01, phase.eventMs.reduce((a, b) => a + b, 0))).toFixed(3),
-      adminToProductiveRatio: +((seaForge ? seaForge.metrics.cpuMs - sfCpuBefore : 0) / Math.max(0.01, resWorkDiff.cpuTotalMs)).toFixed(3),
+      adminToProductiveRatio: sfServerProcCpuMs !== null ? +(sfServerProcCpuMs / Math.max(0.01, resWorkDiff.cpuTotalMs)).toFixed(3) : null,
     },
     separateCosts: {
-      authority: { enabled: useAuthority, calls: (seaForge?.metrics.calls ?? 0) - sfCallsBefore, errors: seaForge?.metrics.errors ?? 0, cpuMs: +((seaForge?.metrics.cpuMs ?? 0) - sfCpuBefore).toFixed(2), seaForgeStorageBytes: seaForge ? await dirBytes(seaForge.root) : 0, latencyMs: dist(sfLatDelta) },
+      authority: {
+        enabled: useAuthority,
+        calls: sfCallsAfter - sfCallsBefore,
+        errors: sfErrorsAfter - sfErrorsBefore,
+        serverProcCpuMs: sfServerProcCpuMs,
+        callerWaitCpuMs: sfCallerWaitCpuMs,
+        totalCallsIncludingExtraPhases: seaForge?.metrics.calls ?? 0,
+        totalErrorsIncludingExtraPhases: seaForge?.metrics.errors ?? 0,
+        seaForgeStorageBytes: seaForge ? await dirBytes(seaForge.root) : 0,
+        latencyMs: dist(sfLatDelta),
+      },
       evidence: { checks: phase.evidenceMs.length, cpuMs: +phase.evidenceCpuMs.toFixed(2), latencyMs: dist(phase.evidenceMs) },
       settlement: { checks: phase.settlementMs.length, cpuMs: +phase.settlementCpuMs.toFixed(2), latencyMs: dist(phase.settlementMs) },
     },
@@ -588,7 +633,7 @@ try {
   if (outPath) await writeFile(outPath, `${jsonOut}\n`);
   console.log(JSON.stringify(report));
 } finally {
-  await app.stop();
+  await app?.stop();
   await seaForge?.stop();
   await rm(root, { recursive: true, force: true });
 }

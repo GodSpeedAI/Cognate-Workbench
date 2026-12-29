@@ -29,7 +29,7 @@ All runs execute `events = 30` legitimate events + `30` interleaved unauthorized
 
 ## `SCALE-2` & `SCALE-5`: Separate Costs, Useful Work, Burden, Resources & Mixed Unauthorized Traffic
 
-| Run | Indep. Settled / Useful+Ev | Reads / Writes / Msgs per case | KB / case | CPU ms / case | Coord / Admin ratio | Authority calls (err, CPU ms, SF MB) | Evidence (CPU ms, p95 ms) | Settlement (CPU ms, p95 ms) | Peak RSS MB | WB Storage MB (after setup / Δ workload) | Mixed Unauth Denied |
+| Run | Indep. Settled / Useful+Ev | Reads / Writes / Msgs per case | KB / case | CPU ms / case | Coord / Admin ratio* | Authority calls (err, caller-wait CPU ms*, SF MB) | Evidence (CPU ms, p95 ms) | Settlement (CPU ms, p95 ms) | Max Endpoint RSS MB | WB Storage MB (after setup / Δ workload) | Mixed Unauth Denied |
 | --- | :---: | :---: | ---: | ---: | :---: | --- | --- | --- | ---: | --- | :---: |
 | `3-on-rel` | 30 / 30 | 45.60 / 23 / 2 | 37.11 | 72.75 | 2.18 / 0.28 | 753 (0, 608.29, n/a) | 0.39 / 0.03 | 0.33 / 0.02 | 211.09 | 4.16 / +3.23 | 30/30 |
 | `30-off` | 30 / 30 | 45.23 / 23 / 2 | 25.70 | 97.03 | 2.46 / 0.00 | 0 (0, 0, 0) | 2.53 / 0.13 | 1.47 / 0.08 | 227.20 | 4.29 / +2.64 | 30/30 |
@@ -41,7 +41,7 @@ All runs execute `events = 30` legitimate events + `30` interleaved unauthorized
 | `30000-off-cohort` | 30 / 30 | 44.60 / 23 / 2 | 63.25 | 46.46 | 2.45 / 0.00 | 0 (0, 0, 0) | 2.40 / 0.10 | 2.92 / 0.11 | 327.08 | 642.46 / +5.75 | 30/30 |
 | `30000-on-rel` | 30 / 30 | 44.63 / 23 / 2 | 61.60 | 78.08 | 2.11 / 0.30 | 753 (0, 701.75, 13.67) | 1.97 / 0.21 | 1.86 / 0.13 | 341.54 | 637.29 / +5.75 | 30/30 |
 
-\*`3000-on-scenarios-rel` includes the 5 stress/recovery scenarios in `separateCosts.authority` (`calls: 1646`, `errors: 1` from the single injected degradation failure, `adminR: 1.02`). All runs recorded `humanInterventions: 0`, `otherErrors: 0`, `admitted: 0`, `casesCreated: 0` for mixed unauthorized traffic. `seaForgeStorageBytes` (`SF MB`) was added to the harness after the earlier `3/30/300/3000` runs and is recorded directly on `30-on-rel-seeded` (`9.99 MB`) and `30000-on-rel` (`13.67 MB`).
+\*`3000-on-scenarios-rel` includes the 5 stress/recovery scenarios in `separateCosts.authority` (`calls: 1646`, `errors: 1` from the single injected degradation failure, `adminR: 1.02`). The historical `caller-wait CPU ms` / `admin` ratio columns in the table above reflect Bun `process.cpuUsage()` elapsed while waiting on `decide()`, not isolated `sea-forge-server` CPU; the updated harness reports `serverProcCpuMs` via `/proc/<pid>/stat` (or `null` when unavailable) and closes workload authority counters before redelivery/scenarios. Similarly, `Max Endpoint RSS MB` is the maximum of start/end phase RSS samples, not a continuous OS high-water mark. All runs recorded `humanInterventions: 0`, `otherErrors: 0`, `admitted: 0`, `casesCreated: 0` for mixed unauthorized traffic. `seaForgeStorageBytes` (`SF MB`) was added to the harness after the earlier `3/30/300/3000` runs and is recorded directly on `30-on-rel-seeded` (`9.99 MB`) and `30000-on-rel` (`13.67 MB`).
 
 ## `SCALE-3`: Stress & Recovery Scenarios at 3,000 Participants (`3000-on-scenarios-rel`, Real Release `sea-forge-server`)
 

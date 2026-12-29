@@ -8,9 +8,33 @@ import { existsSync } from "node:fs";
 import { copyFile, lstat, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { readFile } from "node:fs/promises";
 import { ServiceError } from "@godspeedai/cognate-runtime-api";
 import { externalAuthorityFromEnv, type ExternalAuthority } from "../src/capabilities/governance.ts";
+import { sha256 } from "../src/institutions/manifest.ts";
 import { DOMAINFORGE_BIN as DF, assertDomainforgeLockstep } from "../test/support/domainforge.ts";
+
+/** Computes the exact derived caseId that StandingWork creates for an observed event on a mandate. */
+export function derivedCaseId(mandateId: string, source: string, eventId: string): string {
+  const signalKey = sha256({ source, eventId }).slice(7, 47);
+  return `case-${sha256({ mandate: mandateId, key: signalKey }).slice(7, 47)}`;
+}
+
+/** Reads total user+system CPU ms for a child process on Linux via /proc/<pid>/stat; returns null if unavailable. */
+export async function readProcCpuMs(pid: number | undefined): Promise<number | null> {
+  if (!pid) return null;
+  try {
+    const stat = await readFile(`/proc/${pid}/stat`, "utf8");
+    const afterComm = stat.slice(stat.lastIndexOf(")") + 2).trim().split(/\s+/);
+    const utime = Number(afterComm[11]);
+    const stime = Number(afterComm[12]);
+    if (!Number.isFinite(utime) || !Number.isFinite(stime)) return null;
+    // Linux USER_HZ is 100 ticks/sec on standard x86_64/arm64 kernels (10 ms/tick).
+    return (utime + stime) * 10;
+  } catch {
+    return null;
+  }
+}
 
 export interface Dist {
   readonly count: number;
@@ -59,6 +83,8 @@ export interface WorkloadSpec {
   readonly authority: "sea-forge" | "off";
   readonly evidenceEnabled: boolean;
   readonly mode: string;
+  readonly scenarios?: boolean;
+  readonly cohort?: boolean;
   readonly seedPreexistingOffline?: boolean;
 }
 
@@ -104,7 +130,7 @@ export function diffResources(before: ResourceSnapshot, after: ResourceSnapshot)
     cpuSystemMs: +(after.cpuSystemMs - before.cpuSystemMs).toFixed(2),
     cpuTotalMs: +((after.cpuUserMs - before.cpuUserMs) + (after.cpuSystemMs - before.cpuSystemMs)).toFixed(2),
     rssDeltaMb: +(after.rssMb - before.rssMb).toFixed(2),
-    peakRssMb: +Math.max(before.rssMb, after.rssMb).toFixed(2),
+    maxEndpointRssMb: +Math.max(before.rssMb, after.rssMb).toFixed(2),
     heapUsedMb: after.heapUsedMb,
     storageBytesBefore: before.storageBytes,
     storageBytesAfter: after.storageBytes,
@@ -193,8 +219,9 @@ export interface ScaleSeaForgeHandle {
     errors: number;
     latenciesMs: number[];
     degraded: boolean;
-    cpuMs: number;
+    callerWaitCpuMs: number;
   };
+  procCpuMs(): Promise<number | null>;
   stop(): Promise<void>;
 }
 
@@ -243,7 +270,7 @@ export async function startScaleSeaForge(seaForgeBin: string, modelSeaPath: stri
   });
   if (!raw) throw new Error("Failed to construct externalAuthority for scale benchmark");
 
-  const metrics = { calls: 0, errors: 0, latenciesMs: [] as number[], degraded: false, cpuMs: 0 };
+  const metrics = { calls: 0, errors: 0, latenciesMs: [] as number[], degraded: false, callerWaitCpuMs: 0 };
   const origClient = raw.client;
   const wrappedClient = {
     ...origClient,
@@ -263,7 +290,7 @@ export async function startScaleSeaForge(seaForgeBin: string, modelSeaPath: stri
         metrics.calls++;
         metrics.latenciesMs.push(performance.now() - t0);
         const cpuAfter = process.cpuUsage(cpuBefore);
-        metrics.cpuMs += (cpuAfter.user + cpuAfter.system) / 1000;
+        metrics.callerWaitCpuMs += (cpuAfter.user + cpuAfter.system) / 1000;
       }
     },
   };
@@ -288,6 +315,7 @@ export async function startScaleSeaForge(seaForgeBin: string, modelSeaPath: stri
     worldRef,
     externalAuthority,
     metrics,
+    procCpuMs: () => readProcCpuMs(proc.pid),
     async stop() {
       try { proc.kill(); } catch { /* ignore */ }
       await proc.exited.catch(() => undefined);
