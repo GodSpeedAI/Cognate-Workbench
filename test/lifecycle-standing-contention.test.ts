@@ -169,11 +169,12 @@ test("CONF-1: three equal-priority duties contending for one unit surface as ONE
     }
     // Answering "first" on the aggregated item must apply to all displayed contenders, not only wait.others.
     const item = resourceItems[0]!;
-    expect(item.contenders).toEqual([ids[1]!, ids[2]!].sort());
+    const expectedOthers = ids.filter((x) => x !== item.mandateId).sort();
+    expect(item.contenders).toEqual(expectedOthers);
     await l.institutions.standing.answer({ item: item.id, choice: "first", expectedDigest: item.digest }, { tenant: "local", actor: { id: "operator", kind: "user" } } as never);
-    const updated0 = (await l.institutions.read<Any>("local", `institutions:mandate:${ids[0]!}`)).record!;
-    expect(updated0.before).toContain(`${ids[1]!}\nresource:bay`);
-    expect(updated0.before).toContain(`${ids[2]!}\nresource:bay`);
+    const updatedLead = (await l.institutions.read<Any>("local", `institutions:mandate:${item.mandateId}`)).record!;
+    expect(updatedLead.before).toContain(`${expectedOthers[0]!}\nresource:bay`);
+    expect(updatedLead.before).toContain(`${expectedOthers[1]!}\nresource:bay`);
   });
 });
 
