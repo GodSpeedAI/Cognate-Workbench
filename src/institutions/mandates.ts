@@ -361,7 +361,9 @@ export class StandingWork {
       const { record } = await this.institutions.institution(tenant, m.institutionId);
       if (record.status === "active") {
         for (const s of specs) {
-          await this.institutions.syncTeamTool(tenant, record, s.tool, await this.lets(tenant, m.institutionId, s.allow), asPerson(tenant, m.by), s.orchestratorOnly);
+          const on = await this.lets(tenant, m.institutionId, s.allow);
+          if (s.tool === "organization_overview") await this.institutions.mayLook(tenant, record, on, asPerson(tenant, m.by));
+          else await this.institutions.syncTeamTool(tenant, record, s.tool, on, asPerson(tenant, m.by), s.orchestratorOnly);
         }
       }
       ok = true;
