@@ -304,9 +304,10 @@ export class Cells {
     const currentId = (slot.turn ?? 1) === 1 ? asked.id : `${asked.id}-${slot.turn}`;
     const active = this.#asked.get(currentId);
     const hasWait = Boolean((await this.records()).waits?.[currentId]);
+    const isOutage = Boolean(active && !active.busy && /cannot be reached/.test(active.note));
     // When re-checking an unstarted step or unsent request, never reuse an earlier permit or delayed allow from a prior turn.
-    // Keep polling the same turn while a persisted human approval is still pending.
-    if (!reuse && !active?.busy && !hasWait && (slot.held !== undefined || knownTurn !== undefined || active !== undefined)) {
+    // Keep polling the same turn while a persisted human approval is pending or while SEA-Forge is unreachable.
+    if (!reuse && !active?.busy && !hasWait && !isOutage && (slot.held !== undefined || knownTurn !== undefined || active !== undefined)) {
       if (active) this.#asked.delete(currentId);
       const next = (slot.turn = (slot.turn ?? 1) + 1);
       await this.change((r) => { r.turns = Object.fromEntries([...Object.entries(r.turns ?? {}).filter(([id]) => id !== asked.id), [asked.id, next]].slice(-500)); });
@@ -337,7 +338,7 @@ export class Cells {
     // Asked before with something else in it. A yes to that is no yes to this.
     if (before && !same(before, q)) { await forget(); return { refused: CHANGED }; }
     let at = this.#asked.get(q.id);
-    const waitedBefore = !!at;
+    const waitedBefore = !!at && !/cannot be reached/.test(at.note);
     if (!at) this.#asked.set(q.id, at = { q, busy: false, next: 0, wait: 1_000, note: "Waiting for SEA-Forge to say whether this may go ahead", at: 0 });
     at.at = this.now();
     if (!at.said && !at.busy && this.now() >= at.next) {
