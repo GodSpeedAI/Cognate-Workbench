@@ -340,18 +340,20 @@ test("J-SENSING: what an Expert suspects is asked with how sure it is and holds 
     await run("a", thinks("letters", db)); const [later] = await owed(l, "conflict"); expect(later!.asks).toContain("letters"); await reply(l, later!, "both");
 
     // What two agents say about it is kept for the person. Giving way, or refusing to, settles and orders nothing.
-    await run("a", thinks("visits", db, { position: "insist" })); expect(await owed(l, "conflict")).toHaveLength(1);
+    await run("a", thinks("visits", db, { position: "insist" })); expect(await owed(l, "conflict")).toEqual([]);
     const heard = await run("b", thinks("visits", da, { position: "yield" }));
     expect(heard).toContain("Open between this team and another"); expect(heard).toContain("visits");
     const [still, ...rest] = await owed(l, "conflict");
     expect([still!.standing, rest]).toEqual(["inferred", []]);
     expect((await mandateOf(app, db)).against).toEqual({});
     await reply(l, still!, "both");
-    // Neither gives way: one person is asked, once.
+    // Neither gives way: deferred while negotiating below MAX_TALK, then one person is asked once at the limit.
     const cases_ = (await cases(app, a)).length + (await cases(app, b)).length;
-    await run("a", thinks("mails", db, { position: "insist" })); await run("b", thinks("mails", da, { position: "insist" })); await run("a", thinks("mails", db, { position: "insist" }));
+    await run("a", thinks("mails", db, { position: "insist", because: "Alpha turn 1" })); await run("b", thinks("mails", da, { position: "insist", because: "Beta turn 1" })); await run("a", thinks("mails", db, { position: "insist", because: "Alpha turn 2" }));
+    expect(await owed(l, "conflict")).toEqual([]);
+    await run("b", thinks("mails", da, { position: "insist", because: "Beta turn 2" }));
     expect(await owed(l, "conflict")).toHaveLength(1);
-    expect((await cases(app, a)).length + (await cases(app, b)).length).toBe(cases_ + 3); // what was asked for, and nobody extra
+    expect((await cases(app, a)).length + (await cases(app, b)).length).toBe(cases_ + 4); // what was asked for, and nobody extra
     expect((await items(app)).filter((i) => i.kind === "conflict")).toHaveLength(1);
   });
 }, T);

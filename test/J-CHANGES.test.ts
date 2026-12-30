@@ -409,9 +409,9 @@ test("J-CHANGES: a case that a permission allowed is opened under that duty or n
     expect(savedDelegated.decidedBy).toBeNull();
     await go(app, "mandate.manage", { mandateId: duty, action: "end" });
     l.again(); await l.turn(); await l.turn();
-    const all = (await read(app, id)).cases, opened = all.at(-1);
-    expect(all).toHaveLength(before + 1);
-    expect([opened.origin.id, opened.held.why, opened.doneWhen, opened.steps.map((s: Any) => s.status)]).toEqual([duty, "ended", ["The shelf was looked at"], ["pending", "pending"]]);
+    // MAND-4: after mandate termination, recovery must NOT open any new case; the case count stays unchanged.
+    const all = (await read(app, id)).cases;
+    expect(all).toHaveLength(before);
   });
 }, T);
 

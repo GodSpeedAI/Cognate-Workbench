@@ -160,7 +160,7 @@ export class Changes {
     const str = (v: unknown, max: number): string => (typeof v === "string" ? v.trim().slice(0, max) : ""), kind = raw.kind as ChangeKind;
     const c: Change = {
       schema: 1, id, kind, by: { institution: by.record.institutionId, title: by.record.title, case: by.c?.caseId ?? null, step: by.step ?? null, holder: by.holder }, reason: str(raw.reason, 2_000), shows: str(raw.shows, 200), at: this.standing.iso(),
-      evidence: [...new Set((Array.isArray(raw.evidence) ? raw.evidence : []).map((e) => String(e).slice(0, 100)))].slice(0, 50).map((caseId) => ({ caseId, at: "", status: "", shows: false })), answers: null, digest: "", status: "proposed", outcome: "none", because: "", decidedBy: null,
+      evidence: [...new Set((Array.isArray(raw.evidence) ? raw.evidence : []).map((e) => String(e).slice(0, 100)))].map((caseId) => ({ caseId, at: "", status: "", shows: false })), answers: null, digest: "", status: "proposed", outcome: "none", because: "", decidedBy: null,
       ...(raw.terms && typeof raw.terms === "object" && !Array.isArray(raw.terms) ? { terms: raw.terms as Input } : {}), ...(raw.target ? { target: { id: str(raw.target, 200), title: str(raw.target, 200) } } : {}), ...(raw.to ? { to: { id: str(raw.to, 200), title: str(raw.to, 200) } } : {}),
     };
     // Compute all five discovery answers and judge BEFORE persisting any proposal record (no null-answers record is written).
@@ -198,6 +198,7 @@ export class Changes {
       const answers = more.answers ?? await this.fallbackAnswers(tenant, { ...c, ...more }, by.record, cases, because);
       return { ...c, ...more, answers, status: "refused", outcome: "none", because };
     };
+    if (c.evidence.length > 50) return refuseWith(`At most 50 distinct citations may be given; received ${c.evidence.length}`, []);
     // 1. What it cites has to be on record and has to show what it says — no missing or mismatched citations are ignored.
     const shows = by.found ? undefined : parseCondition(c.shows);
     if (!by.found && !shows) return refuseWith("It does not say, in one comparison, what its cases show", []);
@@ -263,10 +264,27 @@ export class Changes {
   private async fallbackAnswers(tenant: string, c: Change, mine: Institution, cases: readonly InstitutionCase[], why: string): Promise<Answers> {
     const { temporaryEnough, standingCheaper } = this.caseAnswers(cases);
     const role = mine.manifest.interactions.find((x) => bindingsOf(mine).find((b) => b.role === x.performed_by)?.substrate === "person" && ["settlement", "decision"].includes(x.kind))?.performed_by ?? bindingsOf(mine).find((b) => b.substrate === "person")?.role ?? "";
-    const decides: Decider = { institution: mine.title, role, holder: holderOf(mine, role) };
+    const roleBinding = bindingsOf(mine).find((b) => b.role === role);
+    const decides: Decider = { institution: mine.title, institutionId: mine.institutionId, role, holder: roleBinding?.participant ?? "", ...(roleBinding?.actorId ? { actorId: roleBinding.actorId } : {}) };
+    // Still derive coverage & capable teams from persisted records whenever a concern can be identified.
+    let coveredBy: Answer<string | null> = yes(null, `Not covered: ${why}`);
+    let teamsAble: Answer<{ readonly id: string; readonly title: string }[]> = yes([], `Not routed to another team: ${why}`);
+    try {
+      const t = c.terms as Partial<Terms> | undefined;
+      if (c.kind === "duty.new" && t && t.serves && typeof t.serves === "object" && "kind" in t.serves && "name" in t.serves) {
+        const same = await this.standing.overlaps(tenant, mine, t as Terms);
+        if (same.length) coveredBy = yes(same[0]!.institution, `${same[0]!.institution} already looks after this (${same[0]!.title}). ${same[0]!.same}`);
+        else coveredBy = yes(null, "No standing responsibility in force serves the same purpose or acts on the same events");
+        const wanted = [...new Set([...(t.serves.kind === "step" ? [mine.manifest.interactions.find((i) => i.id === t.serves!.name)?.resource] : []), ...effectsOf(t as Terms).map((e) => e.subject), ...reliesOf(t as Terms).map((r) => r.subject)].filter((x): x is string => !!x))];
+        const able: { id: string; title: string }[] = [], what: string[] = [];
+        for (const w of wanted) for (const id of await this.standing.able(tenant, w)) { const i = id === mine.institutionId ? undefined : await this.there(tenant, id); if (i?.status === "active" && makes(i, w) && !able.some((a) => a.id === id)) { able.push({ id: i.institutionId, title: i.title }); what.push(w); } }
+        if (able.length) teamsAble = yes(able.slice(0, 5), `${able[0]!.title} makes ${what[0]} as part of its approved work, so one case there is enough`);
+        else teamsAble = yes([], wanted.length ? `No other team at work makes ${wanted.join(" or ")}` : "It names nothing another team makes");
+      }
+    } catch { /* partial terms may be unreadable on malformed proposals */ }
     return {
-      coveredBy: yes(null, `Not covered: ${why}`),
-      teamsAble: yes([], `Not routed to another team: ${why}`),
+      coveredBy,
+      teamsAble,
       temporaryEnough,
       standingCheaper,
       needsAuthority: yes(decides, `Refused before approval (${why}). ${named(decides)} would decide`),

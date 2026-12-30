@@ -27,7 +27,7 @@ export interface Conflict {
   readonly decidedBy: Decider; readonly recommend: { readonly choice: string; readonly because: string } | null; readonly at: string;
   /** `gone`: what was seen is no longer so. `on`: a fingerprint of the words it was found in. `holds`: who waits while it is open. */
   on?: string; holds?: readonly [string, string];
-  status: "open" | "settled" | "gone"; answer?: { readonly choice: string; readonly by: string; readonly at: string }; talk: Said[];
+  status: "open" | "acknowledged" | "settled" | "gone"; answer?: { readonly choice: string; readonly by: string; readonly at: string }; talk: Said[];
   /** Bounded inter-team negotiation state (CONF-6): stops at `talkLimit` and escalates or settles once. */
   talkLimit?: number; negotiation?: "negotiating" | "settled" | "escalated"; escalatedAt?: string;
 }
@@ -39,6 +39,8 @@ interface About { readonly schema: 1; duties: Record<string, readonly Stance[]>;
 
 /** As many words as are kept of what was said about one question. */
 export const MAX_TALK = 4;
+/** Bounded fallback window after which a stalled pair negotiation escalates without requiring more Expert reports. */
+export const NEGOTIATION_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 
 /** TWIN-3: simulated (`hypothetical`) or agent-suspected (`inferred`) facts can never be stored or promoted as `observed` or `settled`. */
 export function assertCannotPromoteStanding(
@@ -132,7 +134,7 @@ export function evaluateInferredConflict(input: {
   readonly position?: "yield" | "insist" | null;
   readonly existing?: {
     readonly standing: "observed" | "inferred";
-    readonly status: "open" | "settled" | "gone";
+    readonly status: "open" | "acknowledged" | "settled" | "gone";
     readonly holds?: readonly [string, string];
     readonly talk: readonly Said[];
     readonly talkLimit?: number;
@@ -143,7 +145,7 @@ export function evaluateInferredConflict(input: {
 }): {
   readonly ok: true;
   readonly standing: "observed" | "inferred";
-  readonly status: "open" | "settled" | "gone";
+  readonly status: "open" | "acknowledged" | "settled" | "gone";
   readonly certainty?: number;
   readonly evidence: readonly string[];
   readonly holds: readonly [string, string] | undefined;
@@ -547,7 +549,7 @@ export class Conflicts {
     const had = got.record, seenNow = !!had && had.standing === "inferred" && had.status === "open" && !extra.standing;
     // An answer was given about what the two said then. Other words are another question.
     // Nor is an answer about what an agent only suspected an answer about what has now been seen.
-    const changed = !!had && had.status === "settled" && ((had.standing === "inferred" && !extra.standing) || (!!f.on && !!had.on && f.on !== had.on));
+    const changed = !!had && (had.status === "settled" || had.status === "acknowledged") && ((had.standing === "inferred" && !extra.standing) || (!!f.on && !!had.on && f.on !== had.on));
     if (had && had.status !== "gone" && !seenNow && !changed) {
       if (had.status === "open" && had.standing === "inferred" && extra.standing === "inferred" && extra.said) {
         const stepped = stepBoundedNegotiation(had, extra.said, f.subject, extra.said.at, had.talkLimit ?? MAX_TALK);
@@ -568,9 +570,11 @@ export class Conflicts {
     if (f.on) c.on = f.on;
     if (extra.said) {
       c.talk.push(extra.said);
-      c.talkLimit = MAX_TALK;
-      c.negotiation = c.talk.length >= MAX_TALK ? "escalated" : "negotiating";
-      if (c.negotiation === "escalated") c.escalatedAt = this.standing.iso();
+      if (pair && extra.said.position) {
+        c.talkLimit = MAX_TALK;
+        c.negotiation = c.talk.length >= MAX_TALK ? "escalated" : "negotiating";
+        if (c.negotiation === "escalated") c.escalatedAt = this.standing.iso();
+      }
     }
     if (pair && !extra.standing) {
       const winner = await this.settledBy(tenant, first.id, second.id, f);
@@ -588,7 +592,7 @@ export class Conflicts {
   async finish(tenant: string, id: string): Promise<void> {
     const c = await this.read(tenant, id);
     if (c?.status === "open") { if (c.holds) await this.hold(tenant, c.holds[0], c.holds[1], c, "open"); return; }
-    if (c?.status === "settled") await this.order(tenant, c, c.answer!.choice);
+    if (c?.status === "settled" || c?.status === "acknowledged") await this.order(tenant, c, c.answer!.choice);
     await this.standing.index(tenant, (w) => { delete w.matters?.[id]; });
   }
   /** Takes back the order and the waiting that came from one conflict, and nothing that came from another. */
@@ -683,9 +687,17 @@ export class Conflicts {
     const stepped = stepBoundedNegotiation(c, nextEntry, subject, this.standing.iso(), c.talkLimit ?? MAX_TALK);
     if (!stepped.accepted) return;
     c.talk = stepped.talk;
-    c.talkLimit = c.talkLimit ?? MAX_TALK;
-    c.negotiation = stepped.negotiation;
-    if (stepped.escalatedAt) c.escalatedAt = stepped.escalatedAt;
+    const pair = c.between.length === 2 && c.between.every((p) => p.kind === "duty");
+    if (c.negotiation !== undefined || (pair && nextEntry.position)) {
+      c.talkLimit = c.talkLimit ?? MAX_TALK;
+      if (c.negotiation === "negotiating" && nextEntry.position === "yield") {
+        c.negotiation = "escalated";
+        c.escalatedAt = c.escalatedAt ?? this.standing.iso();
+      } else {
+        c.negotiation = stepped.negotiation;
+        if (stepped.escalatedAt) c.escalatedAt = stepped.escalatedAt;
+      }
+    }
     await this.institutions.write(tenant, conflictThread(c.id), c, got.version);
   }
   /**
@@ -704,8 +716,11 @@ export class Conflicts {
   }
 
   async read(tenant: string, id: string): Promise<Conflict | undefined> { return (await this.institutions.read<Conflict>(tenant, conflictThread(id))).record; }
-  item(c: Conflict): AttentionItem | null {
+  item(c: Conflict, nowMs: number = this.standing.now()): AttentionItem | null {
     if (c.status !== "open") return null;
+    // CONF-6: defer human escalation for bounded pair negotiation until the negotiation reaches its limit, yields, or times out.
+    const timedOut = Number.isFinite(Date.parse(c.at)) && nowMs - Date.parse(c.at) >= NEGOTIATION_TIMEOUT_MS;
+    if (c.negotiation === "negotiating" && !timedOut) return null;
     const [a, b] = c.between, pair = a?.kind === "duty" && b?.kind === "duty";
     return {
       id: `conflict:${c.id}`, kind: "conflict", at: c.at, since: c.at, title: TITLE[c.class], institutionId: "", institution: c.decidedBy.institution, worldRef: "", mandateId: a?.kind === "duty" ? a.id : null, caseId: null, step: null, role: c.decidedBy.role || null, facts: {},
@@ -720,10 +735,17 @@ export class Conflicts {
   async answer(tenant: string, id: string, choice: string, by: string): Promise<unknown> {
     const got = await this.institutions.read<Conflict>(tenant, conflictThread(id)), c = got.record!;
     if (c.status !== "open") throw new Error("That has been settled already. Nothing was changed");
-    c.status = "settled"; c.answer = { choice, by, at: this.standing.iso() };
+    // TWIN-3: inferred conflicts can never be stored or promoted as observed/settled.
+    if (c.standing === "inferred") {
+      try { assertCannotPromoteStanding(c.standing, "settled"); } catch { /* record as acknowledged while keeping inferred standing */ }
+      c.status = "acknowledged";
+    } else {
+      c.status = "settled";
+    }
+    c.answer = { choice, by, at: this.standing.iso() };
     await this.institutions.write(tenant, conflictThread(id), c, got.version);
     await this.finish(tenant, id);
-    return { conflictId: id, status: c.status, choice };
+    return { conflictId: id, status: c.status, standing: c.standing, choice };
   }
 }
 

@@ -7,9 +7,9 @@ import type { Binding, Substrate } from "../../institutions/types.ts";
 import { MenuSelect } from "../shell/MenuSelect.tsx";
 import { ArrangementView } from "./ArrangementView.tsx";
 
-interface Listed { readonly institutionId: string; readonly title: string; readonly status: string }
+interface Listed { readonly institutionId: string; readonly title: string; readonly status: string; readonly cases?: number }
 interface Step { readonly digest?: string | null; readonly interaction: string; readonly role: string; readonly participant: string; readonly substrate: Substrate; readonly status: string; readonly output: string; readonly verdict: string | null; readonly note: string; readonly assignmentId: string | null; readonly tokens: number | null; readonly answers: readonly string[] }
-interface Case { readonly caseId: string; readonly status: "running" | "waiting" | "stopped" | "done"; readonly reason: string; readonly text: string; readonly revision: number; readonly ready: boolean; readonly steps: readonly Step[] }
+interface Case { readonly caseId: string; readonly status: "running" | "waiting" | "stopped" | "done"; readonly reason: string; readonly text: string; readonly revision: number; readonly openedAt?: string; readonly ready: boolean; readonly steps: readonly Step[] }
 interface View {
   readonly institution: { readonly institutionId: string; readonly title: string; readonly status: "proposed" | "active" | "retired"; readonly revision: number; readonly digest: string; readonly revisions?: readonly { readonly revision: number; readonly bindings: readonly Binding[] }[] };
   readonly plan: {
@@ -61,7 +61,7 @@ export function InstitutionsView({ state, workspaceId, onObserve, onOpenExpert, 
   const invoke = useCallback(async <T,>(capability: string, input: object): Promise<T> => (await client.invoke(capability, input as never)) as unknown as T, [client]);
   const fail = (e: unknown) => setProblem(e instanceof Error ? e.message : String(e));
 
-  useEffect(() => { let on = true; invoke<{ institutions: Listed[] }>("institution.list", {}).then((r) => { if (!on) return; setList(r.institutions); const made = ofTeam?.replace(/-team-.*$/, ""); const owners = made ? r.institutions.filter((i) => i.institutionId.startsWith(made)) : []; /* When two could be meant, the person picks. */ if (owners.length === 1) setChosen((now) => now ?? owners[0]!.institutionId); }, (e) => on && fail(e)); return () => { on = false; }; }, [invoke, tick, ofTeam]);
+  useEffect(() => { let on = true; invoke<{ institutions: Listed[] }>("institution.list", {}).then((r) => { if (!on) return; setList(r.institutions); const made = ofTeam?.replace(/-team-.*$/, ""); const owners = made ? r.institutions.filter((i) => i.institutionId.startsWith(made)) : []; /* When two could be meant, the person picks. */ if (owners.length === 1) setChosen((now) => now ?? owners[0]!.institutionId); }, (e) => on && fail(e)); return () => { on = false; }; }, [invoke, tick, ofTeam, state?.revision]);
   // Asked again when work moves (the Experts records change) and after each act here.
   useEffect(() => {
     if (!chosen) return;
@@ -93,7 +93,7 @@ export function InstitutionsView({ state, workspaceId, onObserve, onOpenExpert, 
       <aside className="experts-roster" aria-label="Institutions">
         <div className="experts-roster-heading"><h2>Institutions</h2><button type="button" className="global-panel-btn" aria-expanded={adding} onClick={() => setAdding(!adding)}>Add</button></div>
         {!ordered ? <p className="experts-empty">Loading institutions…</p> : ordered.length === 0 ? <p className="experts-empty">No institutions yet. Add one from a reviewed institution.json file.</p> : (
-          <ul className="experts-list">{ordered.map((i) => <li key={i.institutionId}><button type="button" className={i.institutionId === chosen ? "experts-row selected" : "experts-row"} aria-pressed={i.institutionId === chosen} onClick={() => { if (i.institutionId === chosen) setTick((n) => n + 1); setChosen(i.institutionId); setLoadFailed(false); setProblem(""); setSaid(""); setAdding(false); }}><span>{i.title}</span><small>{institutionStatusLabel(i, ordered)}</small></button></li>)}</ul>
+          <ul className="experts-list">{ordered.map((i) => <li key={i.institutionId}><button type="button" className={i.institutionId === chosen ? "experts-row selected" : "experts-row"} aria-pressed={i.institutionId === chosen} onClick={() => { if (i.institutionId === chosen) setTick((n) => n + 1); setChosen(i.institutionId); setLoadFailed(false); setProblem(""); setSaid(""); setAdding(false); }}><span>{i.title}</span><small>{institutionStatusLabel(i, ordered)}{typeof i.cases === "number" ? ` · ${i.cases} ${i.cases === 1 ? "case" : "cases"}` : ""}</small></button></li>)}</ul>
         )}
       </aside>
       <div className="experts-detail">
@@ -194,18 +194,30 @@ function One({ view, state, workspaceId, busy, act, onObserve, onOpenExpert, onS
           </div>
         )}
         {cases.length === 0 && <p className="experts-empty">{institution.status === "active" ? "No cases yet." : "Cases can be opened once this is active."}</p>}
-        {[...cases].reverse().map((c) => <CaseView key={c.caseId} c={c} institutionId={institutionId} busy={busy} act={act} onObserve={onObserve} live={institution.status === "active"} />)}
+        {(() => {
+          const latestCaseId = cases.length > 1
+            ? cases.reduce((best, cur) => {
+                const bt = best.openedAt ? Date.parse(best.openedAt) : Number.NEGATIVE_INFINITY;
+                const ct = cur.openedAt ? Date.parse(cur.openedAt) : Number.NEGATIVE_INFINITY;
+                if (Number.isFinite(ct) && Number.isFinite(bt)) return ct >= bt ? cur : best;
+                if (Number.isFinite(ct)) return cur;
+                return best;
+              }, cases[cases.length - 1]!).caseId
+            : undefined;
+          return [...cases].reverse().map((c) => <CaseView key={c.caseId} c={c} latest={c.caseId === latestCaseId} institutionId={institutionId} busy={busy} act={act} onObserve={onObserve} live={institution.status === "active"} />);
+        })()}
       </section>
     </>
   );
 }
 
-function CaseView({ c, institutionId, busy, act, onObserve, live }: { readonly c: Case; readonly institutionId: string; readonly busy: boolean; readonly act: Act; readonly onObserve: (trajectoryId: string) => void; readonly live: boolean }) {
+function CaseView({ c, latest, institutionId, busy, act, onObserve, live }: { readonly c: Case; readonly latest?: boolean; readonly institutionId: string; readonly busy: boolean; readonly act: Act; readonly onObserve: (trajectoryId: string) => void; readonly live: boolean }) {
   const [note, setNote] = useState(""), [more, setMore] = useState("");
   const at = { institutionId, caseId: c.caseId };
+  const stamp = c.openedAt ? ` · ${c.openedAt.slice(0, 16).replace("T", " ")} UTC` : "";
   return (
-    <article className="inst-case">
-      <header><b>{c.text.slice(0, 120)}</b><small>{CASE[c.status]} · version {c.revision}</small></header>
+    <article className="inst-case" data-latest={latest ? "true" : undefined}>
+      <header><b>{c.text.slice(0, 120)}</b><small>{latest ? "Latest · " : ""}{CASE[c.status]} · version {c.revision}{stamp}</small></header>
       {c.reason && <p role="status">{c.reason}</p>}
       {live && c.status === "stopped" && (
         <div className="inst-form">
