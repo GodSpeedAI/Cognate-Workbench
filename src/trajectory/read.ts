@@ -23,7 +23,7 @@ import { findHarness } from "../agents/harness/catalog.ts";
 
 /** Tools in the words of what they do. */
 const TOOL: Readonly<Record<string, string>> = {
-  read: "Read", edit: "Edit", write: "Write", bash: "Run a command", run_code: "Run code", team_delegate: "Give out work", team_message: "Send a message", organization_overview: "Look at the organization", expert_return: "Return the result",
+  read: "Read", edit: "Edit", write: "Write", bash: "Run a command", run_code: "Run code", team_delegate: "Give out work", team_message: "Send a message", team_member: "Adjust team workers", team_ask: "Ask another team", organization_overview: "Look at the organization", expert_return: "Return the result",
   expert_memory_read: "Look in memory", expert_memory_write: "Keep in memory", subagent: "Start a subagent", web_fetch: "Open a web page", web_search: "Search the web",
 };
 /** A failure as a person would say it, out of the envelope the runtime puts around it. */

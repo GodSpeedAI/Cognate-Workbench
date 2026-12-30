@@ -201,8 +201,9 @@ export class InstitutionsService {
   }
 
   async command(capability: string, raw: unknown, ctx: HandlerContext): Promise<unknown> {
-    // The one thing an agent may do here is look, and only while its team was allowed to. It learns nothing it can act with.
+    // Authorized Expert runs may look at the organization or ask another active team for help — both strictly checked below.
     if (ctx.runId && capability === "organization.overview") return this.lookedAt(raw, ctx);
+    if (ctx.runId && capability === "institution.open_case") return this.askedByOrchestrator(raw, ctx);
     // Every other one is a person's own act, or a person's own reading. Nothing inside a run may do any of them.
     if (ctx.actor.kind !== "user" || ctx.runId) throw new Error("Only a person may use institutions, and never from inside an agent's run");
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Expected a command object");
@@ -244,6 +245,35 @@ export class InstitutionsService {
     const own = a.teamId ? await this.teamOf(ctx.tenant, a.teamId) : undefined;
     if (!own || !a.execution.tools.includes("organization_overview") || !(await this.standing.lets(ctx.tenant, own.institutionId, "organization.overview"))) throw new Error("Your team may not look at the organization. A person has to allow it");
     return overview(this.standing, ctx.tenant, { about: input.about, after: input.after, ...(input.suppose === undefined ? {} : { suppose: input.suppose }) }, own.institutionId);
+  }
+  /** An Orchestrator's request for help from another active team, strictly governed by team_ask and case.open allowance. */
+  private async askedByOrchestrator(raw: unknown, ctx: HandlerContext): Promise<unknown> {
+    const input = (raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {}) as Input;
+    const a = await this.experts.invocation(ctx, input.assignmentId);
+    const state = await this.experts.state(ctx.tenant);
+    const team = a.teamId ? state.teams[a.teamId] : undefined;
+    const isOrchestrator = Boolean(team && a.depth === 0 && team.members.some((m) => m.expertId === a.expertId && m.role === "orchestrator"));
+    const own = a.teamId ? await this.teamOf(ctx.tenant, a.teamId) : undefined;
+    if (!own || !isOrchestrator || !a.execution.tools.includes("team_ask") || !(await this.standing.lets(ctx.tenant, own.institutionId, "case.open"))) {
+      throw new Error("Your team may not ask another team to open a case. A person has to allow case.open");
+    }
+    const targetId = words(input.institutionId, "institutionId", 100);
+    if (targetId === own.institutionId) throw new Error("Use team_delegate for work inside your own team; team_ask is only for asking another team");
+    const target = await this.institution(ctx.tenant, targetId);
+    if (target.record.status !== "active") throw new Error("That team is not active and cannot accept help requests");
+    const workspaceId = typeof input.workspaceId === "string" && input.workspaceId.trim() ? input.workspaceId : a.workspaceId;
+    if (!workspaceId) throw new Error("workspaceId is required to ask another team");
+    const textVal = words(input.text, "text", 4_000);
+    const facts = readFacts(input.facts);
+    const doneWhen = Array.isArray(input.doneWhen) ? input.doneWhen.slice(0, 12).map((d) => words(d, "doneWhen", 500)) : [];
+    const opened = await this.open(target.record, target.version, {
+      facts,
+      text: textVal,
+      doneWhen,
+      workspaceId,
+      origin: { kind: "institution", id: own.institutionId, step: a.id, chain: [own.institutionId] },
+    }, ctx);
+    return { caseId: opened.caseId, institutionId: target.record.institutionId, status: opened.status, requestedBy: a.id };
   }
   /** Reads all registered institution IDs in insertion order across legacy inline `ids` and incremental pages. */
   async registryIds(tenant: string): Promise<string[]> {
@@ -296,21 +326,26 @@ export class InstitutionsService {
     for (const id of tag ? ids.filter((x) => x.startsWith(`inst-${tag}`)) : []) { const i = (await this.read<Institution>(tenant, institutionThread(id))).record; if (i?.status === "active" && i.teamIds.includes(teamId)) return i; }
     return undefined;
   }
-  /** Gives the Experts of a team the tool to look at the organization, or takes it from their Team again. Work under way keeps what it was given out with, and is asked again at every look. */
-  async mayLook(tenant: string, record: Institution, on: boolean, ctx: HandlerContext): Promise<void> {
-    const tool = "organization_overview", run = (capability: string, input: Input, key: string) => this.experts.command(capability, { ...input, requestId: `institution:look:${key}:${randomUUID()}` }, ctx);
+  /** Gives the Experts of a team a governed tool when a standing duty allows it, or removes it again. */
+  async syncTeamTool(tenant: string, record: Institution, tool: "organization_overview" | "team_member" | "team_ask", on: boolean, ctx: HandlerContext, orchestratorOnly = false): Promise<void> {
+    const run = (capability: string, input: Input, key: string) => this.experts.command(capability, { ...input, requestId: `institution:tool:${tool}:${key}:${randomUUID()}` }, ctx);
     for (const teamId of record.teamIds) {
       const state = await this.experts.state(tenant), t = state.teams[teamId];
       if (t?.lifecycle !== "active" || t.tools.includes(tool) === on) continue;
       if (on) for (const m of t.members) {
+        if (orchestratorOnly && m.role !== "orchestrator") continue;
         const e = state.experts[m.expertId];
-        if (!e || m.role === "orchestrator") continue;
+        if (!e) continue;
         const d = e.definition;
         if (!d.tools.includes(tool)) await run("expert.save", { expertId: e.id, name: e.name, specialization: d.specialization, instructions: d.instructions, route: d.route, contextBudget: d.contextBudget, maxSteps: d.maxSteps, budget: d.budget, tools: [...d.tools, tool] }, e.id);
         if (!m.tools.includes(tool)) await run("team.member", { teamId, expertId: e.id, tools: [...m.tools, tool] }, `${teamId}:${e.id}`);
       }
       await run("team.save", { teamId, name: t.name, limits: t.limits, tools: on ? [...t.tools, tool] : t.tools.filter((x) => x !== tool) }, teamId);
     }
+  }
+  /** Gives the Experts of a team the tool to look at the organization, or takes it from their Team again. Work under way keeps what it was given out with, and is asked again at every look. */
+  async mayLook(tenant: string, record: Institution, on: boolean, ctx: HandlerContext): Promise<void> {
+    return this.syncTeamTool(tenant, record, "organization_overview", on, ctx, false);
   }
 
   private async list(ctx: HandlerContext) {
@@ -373,8 +408,8 @@ export class InstitutionsService {
     };
     // Without a stage of Experts there is nothing to coordinate, and no reason to add to everybody's list of Experts.
     if (!revision.bindings.some((b) => b.substrate === "expert")) return;
-    const lead = await expert(`inst-${tag}-lead`, `${record.title} coordinator`.slice(0, 100), "Gives out the work of a stage in the order it is arranged",
-      "You coordinate one stage of work. Give each step to its Expert with team_delegate, in the order the Team is arranged. Do none of the work yourself. When every step has returned, say in a few lines what came back and what is still unresolved.", ["team_delegate"]);
+    const lead = await expert(`inst-${tag}-lead`, `${record.title} coordinator`.slice(0, 100), "Coordinates a stage using the configured model within its limits",
+      "You coordinate one stage of work. Split and delegate each step to its Expert with team_delegate in the order the Team is arranged. When allowed by your tools, use organization_overview to discover teams by capability, team_member to add or release specialist workers, and team_ask to ask another active team for help. If a step fails, change approach where permitted. Report unresolved dependencies or propose team.form/team.dissolve via expert_return. Do none of the specialist work yourself.", ["team_delegate"]);
     const places = new Map<string, string>();
     for (const binding of revision.bindings.filter((b) => b.substrate === "expert")) {
       const place = placeOf(binding);
@@ -466,6 +501,8 @@ export class InstitutionsService {
     await this.write(ctx.tenant, institutionThread(record.institutionId), record, version);
     if (!active) return;
     if (await this.standing.lets(ctx.tenant, record.institutionId, "organization.overview")) await this.mayLook(ctx.tenant, record, true, ctx);
+    if (await this.standing.lets(ctx.tenant, record.institutionId, "team.staff")) await this.syncTeamTool(ctx.tenant, record, "team_member", true, ctx, true);
+    if (await this.standing.lets(ctx.tenant, record.institutionId, "case.open")) await this.syncTeamTool(ctx.tenant, record, "team_ask", true, ctx, true);
     await this.standing.told(ctx.tenant, record, "team.changed");
   }
   /**

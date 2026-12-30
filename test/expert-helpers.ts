@@ -10,6 +10,7 @@ import type { RlmProviderRegistration } from "@godspeedai/cognate-runtime-bun";
 import type { AssignmentAdmission } from "@godspeedai/cognate-runtime-api";
 import type { ExpertState } from "../src/experts/types.ts";
 import { readExperts } from "../src/experts/state.ts";
+import { conduct } from "../src/institutions/conductor.ts";
 import type { ContainedStdioPortConfig } from "../src/capabilities/containedLaunch.ts";
 import { LOCAL_OPERATOR, startServer, type AppServer } from "../src/server.ts";
 import type { ModelConfig } from "../src/components/providerRegistry.ts";
@@ -48,20 +49,42 @@ export function collaborationResponder(route: ModelConfig, request: ModelRequest
   return Promise.resolve(completed(route.model, `${route.model} completed the objective.`));
 }
 
-export async function withExpertApp<T>(responder: FakeResponder, fn: (testApp: ExpertTestApp) => Promise<T>, options: { readonly cellPort?: number; readonly operatorId?: string; readonly workAuthority?: import("../src/institutions/authority.ts").WorkAuthority; readonly containmentConfig?: import("../src/capabilities/containedWorkspace.ts").ContainmentConfig; readonly realitytrace?: import("../src/settlement/realitytrace.ts").RealityTraceSettings; readonly runCapacity?: 1 | 2 | 4 | 8; readonly rlmProviders?: readonly import("../src/capabilities/rlmGoverned.ts").WorkbenchRlmProviderRegistration[]; readonly rlmContainedPort?: Omit<ContainedStdioPortConfig, "authorize">; readonly rlmProfileAuthority?: { readonly authority: import("../src/capabilities/containedProfileAuthority.ts").ProfileAuthority; readonly worldRef: string }; readonly executionPosture?: "contained" | "uncontained-local"; readonly externalAuthority?: import("../src/capabilities/governance.ts").ExternalAuthority; readonly seaAssignmentAdmission?: AssignmentAdmission | null; readonly gauntletRunner?: import("../src/capabilities/caseEscalate.ts").GauntletRunner; readonly gauntletPollMs?: number } = {}): Promise<T> {
+export async function withExpertApp<T>(responder: FakeResponder, fn: (testApp: ExpertTestApp) => Promise<T>, options: { readonly rawCoordinator?: boolean; readonly cellPort?: number; readonly operatorId?: string; readonly workAuthority?: import("../src/institutions/authority.ts").WorkAuthority; readonly containmentConfig?: import("../src/capabilities/containedWorkspace.ts").ContainmentConfig; readonly realitytrace?: import("../src/settlement/realitytrace.ts").RealityTraceSettings; readonly runCapacity?: 1 | 2 | 4 | 8; readonly rlmProviders?: readonly import("../src/capabilities/rlmGoverned.ts").WorkbenchRlmProviderRegistration[]; readonly rlmContainedPort?: Omit<ContainedStdioPortConfig, "authorize">; readonly rlmProfileAuthority?: { readonly authority: import("../src/capabilities/containedProfileAuthority.ts").ProfileAuthority; readonly worldRef: string }; readonly executionPosture?: "contained" | "uncontained-local"; readonly externalAuthority?: import("../src/capabilities/governance.ts").ExternalAuthority; readonly seaAssignmentAdmission?: AssignmentAdmission | null; readonly gauntletRunner?: import("../src/capabilities/caseEscalate.ts").GauntletRunner; readonly gauntletPollMs?: number } = {}): Promise<T> {
   const home = await mkdtemp(join(tmpdir(), "cognate-experts-test-"));
   const calls: { model: string; toolNames: readonly string[]; messages: readonly ModelMessage[] }[] = [];
+  let app: AppServer | undefined;
   const providerFactory = (route: ModelConfig): ModelProvider => ({
     id: route.providerId,
     model: route.model,
     features: { generate: true, stream: false, tool_use: true, structured_output: false, multimodal_input: false, context_limit: 32_000 },
     async generate(request, signal) {
       calls.push({ model: route.model, toolNames: (request.tools ?? []).map((tool) => tool.name), messages: request.messages });
+      const sys = typeof request.instructions === "string" ? request.instructions : "";
+      if (
+        options.rawCoordinator !== true &&
+        app &&
+        (request.tools ?? []).some((t) => t.name === "team_delegate") &&
+        (sys.includes("You coordinate one stage of work.") || request.messages.some((m) => typeof m.content === "string" && m.content.includes("You coordinate one stage of work.")))
+      ) {
+        const state = (await readExperts(app.runtime.service, { actor: { id: "system", kind: "system" }, tenant: LOCAL_OPERATOR.tenant })).state;
+        const all = Object.values(state.assignments).filter((a) => a.arrangement && /^inst-[0-9a-f]{8}-lead$/.test(a.expertId));
+        const active = all.filter((a) => a.status === "running");
+        const pool = active.length ? active : all.filter((a) => ["waiting", "queued"].includes(a.status));
+        const coord =
+          pool.find((a) => {
+            const teamName = a.teamId ? state.teams[a.teamId]?.name : undefined;
+            const expertName = state.experts[a.expertId]?.name;
+            return (teamName && sys.includes(`Team ${teamName}.`)) || (expertName && sys.includes(`You are ${expertName},`));
+          }) ?? pool[0];
+        if (coord) {
+          const scripted = conduct(state, coord.id, request.messages);
+          if (scripted) return scripted;
+        }
+      }
       return responder(route, request, signal);
     },
     async *stream() {},
   });
-  let app: AppServer | undefined;
   let client: ReturnType<typeof createClient> | undefined;
   let closed = false;
   try {

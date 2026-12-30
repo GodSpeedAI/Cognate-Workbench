@@ -125,7 +125,6 @@ import { resolveGeneralSettings } from "./settings.ts";
 import { modelInfo } from "./agents/modelWindow.ts";
 import { secretPutComponent } from "./capabilities/secretPut.ts";
 import { identityAdminComponent } from "./capabilities/identityAdmin.ts";
-import { conduct } from "./institutions/conductor.ts";
 import { connectHorizonComponent } from "./capabilities/connectHorizon.ts";
 import { aggregateContainedRegistry, CONTAINMENT_THREAD, reconcileContainmentAtBoot } from "./capabilities/aggregateContainment.ts";
 import { readCapture } from "./browser/capture.ts";
@@ -678,8 +677,8 @@ export function buildPolicy(operator: typeof LOCAL_OPERATOR = LOCAL_OPERATOR): P
   ]);
   const OPERATOR_ONLY_POLICY_IDS: ReadonlySet<string> = new Set([
     // An agent neither shapes an institution nor decides for a person in it.
-    // Looking at the organization is the one of these an Expert may do, and only where its Team allows it: the handler asks.
-    ...Object.keys(INSTITUTION_CAPABILITY_ANCHORS).filter((id) => id !== "organization.overview"),
+    // Looking at the organization and asking another team for help are allowed only for authorized Team Orchestrators; the handler enforces it.
+    ...Object.keys(INSTITUTION_CAPABILITY_ANCHORS).filter((id) => id !== "organization.overview" && id !== "institution.open_case"),
     "harness.patch.show", "harness.recovery.list", "harness.recovery.remove", "harness.recovery.settle",
     "governance.approval.resolve", "governance.approvals.list",
     "session.compact",
@@ -1853,7 +1852,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
           .find(row=>row.assignmentId===input.assignmentId);
         if(!admitted?.route || fingerprint(admitted.route)!==fingerprint(route))throw new Error("The model route is not the one frozen when this step was admitted");
         return undefined;
-      },known:async(ctx,assignmentId,request)=>conduct(await experts.state(ctx.tenant ?? "local"),assignmentId,request.messages),mandateAllowance:async(ctx,assignmentId)=>theInstitutions().standing.tokenAllowance(ctx.tenant ?? "local",assignmentId),semanticRef:expertRefs["expert.model.generate"],providerFactory:options.expertProviderFactory,release}),
+      },mandateAllowance:async(ctx,assignmentId)=>theInstitutions().standing.tokenAllowance(ctx.tenant ?? "local",assignmentId),semanticRef:expertRefs["expert.model.generate"],providerFactory:options.expertProviderFactory,release}),
       expertEffectComponent({getRuntime:()=>runtime,getExperts:()=>experts,semanticRef:expertRefs["expert.tool.invoke"],resolveSemanticRef:expertRefs["expert.effect.resolve"]}),
       ambiguousStepComponent({ getService, semanticRef: ambiguousRefs["run.invocation.reconcile"] }),
       governanceComponent({ authority: externalAuthority, pollApprovals: () => pollApprovals?.() ?? Promise.resolve(0), semanticRefs: governanceRefs }),

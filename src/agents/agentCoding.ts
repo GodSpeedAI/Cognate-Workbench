@@ -422,6 +422,16 @@ export const EXPERT_TOOL_DEFS: ToolDefinition[] = [
     inputSchema: { type: "object", properties: { scope: { type: "string", enum: ["personal", "private-team", "team"] }, text: { type: "string" }, sources: { type: "array", items: { type: "string" } }, kind: { type: "string", enum: ["observation", "assertion", "inference", "accepted"] }, pinned: { type: "boolean" } }, required: ["scope", "text", "sources", "kind"], additionalProperties: false },
   },
   {
+    name: "team_member",
+    description: "Add or remove a Specialist worker on your own Team when your Team's mandate allows team.staff. Cannot modify or remove an Orchestrator.",
+    inputSchema: { type: "object", properties: { teamId: { type: "string" }, expertId: { type: "string" }, remove: { type: "boolean" }, tools: { type: "array", items: { type: "string" } } }, required: ["teamId", "expertId"], additionalProperties: false },
+  },
+  {
+    name: "team_ask",
+    description: "Ask another active team for help by opening a case under your Team's mandate (requires case.open allowance).",
+    inputSchema: { type: "object", properties: { institutionId: { type: "string" }, text: { type: "string" }, facts: { type: "object" }, doneWhen: { type: "array", items: { type: "string" } }, workspaceId: { type: "string" } }, required: ["institutionId", "text"], additionalProperties: false },
+  },
+  {
     name: "organization_overview",
     description: "Look at the organization you work in: its teams, what they can do, who has which standing duty, limits, open conflicts, your own team's recent cases with their ids, and optional read-only `suppose` simulations. Reads only.",
     inputSchema: { type: "object", properties: { about: { type: "string", description: "Only what has these words in it." }, after: { type: "string", description: "The `more` of the page before." }, suppose: { type: "object", description: "Optional hypothetical standing responsibility change to simulate against current model and observed state without modifying live records." } }, additionalProperties: false },
@@ -1187,12 +1197,14 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
             resultText = `Error: ${error instanceof Error ? error.message : String(error)}`;
             await ctx.emit("tool.call.failed", { sessionId, toolCallId: call.id, tool: call.name, error: resultText });
           }
-        } else if (expertExecution && ["team_delegate", "team_message", "expert_memory_read", "expert_memory_write", "organization_overview", "expert_return"].includes(call.name)) {
+        } else if (expertExecution && ["team_delegate", "team_message", "team_member", "team_ask", "expert_memory_read", "expert_memory_write", "organization_overview", "expert_return"].includes(call.name)) {
           // Expert collaboration is available only through the separately authorized capabilities
           // attached to this persisted assignment. The model cannot supply/forge the run identity.
           const capability = {
             team_delegate: "team.delegate",
             team_message: "team.message",
+            team_member: "team.member",
+            team_ask: "institution.open_case",
             expert_memory_read: "expert.memory.read",
             expert_memory_write: "expert.memory.write",
             organization_overview: "organization.overview",

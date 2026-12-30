@@ -693,6 +693,14 @@ export class ExpertsService {
         case "team.member": {
           if(input.role!==undefined && input.role!=="specialist")throw new Error("A Team may have only one Orchestrator; use atomic replacement");
           const t=team(state,input.teamId);const e=expert(state,input.expertId);const existing=t.members.find(m => m.expertId===e.id);
+          if (ctx.runId) {
+            if (!invoking || !isUnfinished(invoking) || invoking.teamId !== t.id || invoking.depth !== 0 || state.conversations[invoking.conversationId]?.scope !== "team" || !invoking.execution.tools.includes("team_member")) {
+              throw new Error("Only the authorized Team Orchestrator may adjust Specialist workers on its own Team");
+            }
+            if (existing?.role === "orchestrator") {
+              throw new Error("An Orchestrator may not modify or remove its own Orchestrator membership");
+            }
+          }
           if (Object.values(state.assignments).some(a => a.teamId===t.id && a.expertId===e.id && isUnfinished(a))) throw new Error("Cancel unfinished work before changing membership");
           if (input.remove === true && t.arrangement && partsIn(t.arrangement).some(part=>part.expertId===e.id)) throw new Error(`${e.name} has a part in how this Team works. Take that part out first`);
           if (input.remove === true) t.members=t.members.filter(m => m.expertId!==e.id);

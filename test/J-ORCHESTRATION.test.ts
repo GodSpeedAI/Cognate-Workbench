@@ -504,19 +504,36 @@ test("ORCH-5: actual Expert orchestrator forms a temporary team via expert_retur
   let nextOrchestratorProposal: Record<string, unknown> | undefined;
 
   const responder: FakeResponder = async (_route, request) => {
+    const isCoordinator = (request.tools ?? []).some((t) => t.name === "team_delegate");
+    if (isCoordinator) {
+      const state = await appRef.state();
+      const coord = Object.values(state.assignments).find((a) => a.arrangement && ["queued", "running", "waiting"].includes(a.status));
+      if (coord) {
+        const open = progress(coord.arrangement!.plan, stepsGiven(state, coord)).open;
+        if (open.length > 0) {
+          return {
+            message: { role: "assistant", content: "" },
+            toolCalls: open.map((o) => ({ id: crypto.randomUUID(), name: "team_delegate", arguments: { expertId: o.expertId, purpose: coord.purpose, acceptance: ["Done"] } })),
+            finishReason: "tool_calls",
+            model: "m",
+          };
+        }
+      }
+      const proposal = nextOrchestratorProposal;
+      if (proposal && coord?.expertId.endsWith("-lead") && coord.teamId && state.teams[coord.teamId]?.name.startsWith("Origin Ops")) {
+        nextOrchestratorProposal = undefined;
+        return call("expert_return", {
+          disposition: "result",
+          output: "Coordinator reviewed completed steps and proposed organizational change.",
+          proposal: proposal as Json,
+        });
+      }
+      return say("Every step of this stage has come back.");
+    }
     if (request.messages.some((m) => m.role === "tool")) return say("Returned.");
     const promptText = JSON.stringify(request);
     if (promptText.includes("You check that work")) {
       return call("expert_return", { disposition: "result", output: "Checked and holds.", verdict: "holds" });
-    }
-    const proposal = nextOrchestratorProposal;
-    if (proposal) {
-      nextOrchestratorProposal = undefined;
-      return call("expert_return", {
-        disposition: "result",
-        output: "Inspected spill and proposed organizational change.",
-        proposal: proposal as Json,
-      });
     }
     return say("Inspected spill.");
   };
@@ -591,7 +608,7 @@ test("ORCH-5: actual Expert orchestrator forms a temporary team via expert_retur
     expect(formChange).toBeTruthy();
     expect(formChange.status).toBe("applied");
     expect(formChange.decidedBy).toBeNull();
-    expect(formChange.by.holder).toBe("Ines");
+    expect(formChange.by.holder).toBe("Origin Ops coordinator");
     const tempTeamId = formChange.effect.institutionId as string;
 
     // Temporary team did real work (and settled through its own Expert steps).
@@ -679,5 +696,5 @@ test("ORCH-5: actual Expert orchestrator forms a temporary team via expert_retur
     expect(finalTemp.cases[0].caseId).toBe(tempCaseId);
     expect(finalTemp.cases[0].status).toBe("done");
     expect(await mandateOf(app, duty)).toBeTruthy();
-  });
+  }, { rawCoordinator: true });
 }, 120_000);
