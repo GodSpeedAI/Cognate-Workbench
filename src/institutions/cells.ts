@@ -304,10 +304,10 @@ export class Cells {
     const currentId = (slot.turn ?? 1) === 1 ? asked.id : `${asked.id}-${slot.turn}`;
     const active = this.#asked.get(currentId);
     const hasWait = Boolean((await this.records()).waits?.[currentId]);
-    const isOutage = Boolean(active && !active.busy && /cannot be reached/.test(active.note));
+    const hasPendingRuling = Boolean(active && (active.busy || (active.said && !("allowed" in active.said)) || /cannot be reached/.test(active.note)));
     // When re-checking an unstarted step or unsent request, never reuse an earlier permit or delayed allow from a prior turn.
-    // Keep polling the same turn while a persisted human approval is pending or while SEA-Forge is unreachable.
-    if (!reuse && !active?.busy && !hasWait && !isOutage && (slot.held !== undefined || knownTurn !== undefined || active !== undefined)) {
+    // Keep polling the same turn while a persisted human approval is pending, a non-allow ruling is unconsumed, or SEA-Forge is unreachable.
+    if (!reuse && !hasWait && !hasPendingRuling && (slot.held !== undefined || knownTurn !== undefined || active !== undefined)) {
       if (active) this.#asked.delete(currentId);
       const next = (slot.turn = (slot.turn ?? 1) + 1);
       await this.change((r) => { r.turns = Object.fromEntries([...Object.entries(r.turns ?? {}).filter(([id]) => id !== asked.id), [asked.id, next]].slice(-500)); });
@@ -342,7 +342,6 @@ export class Cells {
     if (!at) this.#asked.set(q.id, at = { q, busy: false, next: 0, wait: 1_000, note: "Waiting for SEA-Forge to say whether this may go ahead", at: 0 });
     at.at = this.now();
     if (!at.said && !at.busy && this.now() >= at.next) {
-      await this.change((r) => { r.turns = Object.fromEntries([...Object.entries(r.turns ?? {}).filter(([id]) => id !== asked.id), [asked.id, turn]].slice(-500)); });
       const known = at; known.busy = true;
       const asking = this.ruling(port, q, wait).catch((e: unknown): Ruling => ({ silent: e instanceof Error ? e.message : String(e) })).then((said) => { known.said = said; known.busy = false; known.wait = Math.min(known.wait * 2, 15_000); known.next = this.now() + known.wait; });
       await Promise.race([asking, Bun.sleep(SOON_MS)]);
