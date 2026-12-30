@@ -290,8 +290,8 @@ export function isAuthorizedDecider(decider: Decider | null | undefined, binding
   if (binding.participant.trim().toLowerCase() !== decider.holder.trim().toLowerCase()) return false;
   const storedActor = decider.actorId?.trim().toLowerCase() || "";
   const currentActor = binding.actorId?.trim().toLowerCase() || "";
-  if (storedActor && currentActor && storedActor !== currentActor) return false;
-  const expected = (currentActor || storedActor || binding.participant.trim().toLowerCase());
+  if (storedActor && currentActor !== storedActor) return false;
+  const expected = currentActor || binding.participant.trim().toLowerCase();
   const actual = actorId.trim().toLowerCase();
   return expected !== "" && actual === expected;
 }

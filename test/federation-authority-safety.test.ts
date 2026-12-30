@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { canonicalJson } from "../src/canonicalJson.ts";
 import { startServer } from "../src/server.ts";
 import type { WorkAuthority } from "../src/institutions/authority.ts";
 import { isAuthorizedDecider } from "../src/institutions/conflicts.ts";
@@ -370,5 +372,205 @@ test("review fixes: slow valid authority (1.8s > SOON_MS) completes and persiste
     now += 5_000;
     const okRes = await cellsAppr.mayStep(c2, inst, "step1", slot2, "start");
     expect("allowed" in okRes).toBe(true);
+  });
+}, 30_000);
+
+test("follow-up review fixes: removed actorId fails closed, stale waiting change can be withdrawn, stale approval wait is forgotten, and multi-team host key wakes", async () => {
+  // 1. Removed actorId must fail closed (never fall back to storedActor or participant).
+  expect(
+    isAuthorizedDecider(
+      { role: "Manager", holder: "Alice", institution: "Ops", institutionId: "inst-1", actorId: "old-alice" },
+      [{ role: "Manager", substrate: "person", participant: "Alice", instructions: "", reason: "" }],
+      "old-alice",
+    ),
+  ).toBe(false);
+  expect(
+    isAuthorizedDecider(
+      { role: "Manager", holder: "Alice", institution: "Ops", institutionId: "inst-1", actorId: "old-alice" },
+      [{ role: "Manager", substrate: "person", participant: "Alice", instructions: "", reason: "" }],
+      "Alice",
+    ),
+  ).toBe(false);
+  // Legacy name-only binding (no actorId on either side) remains allowed.
+  expect(
+    isAuthorizedDecider(
+      { role: "Manager", holder: "Alice", institution: "Ops", institutionId: "inst-1" },
+      [{ role: "Manager", substrate: "person", participant: "Alice", instructions: "", reason: "" }],
+      "alice",
+    ),
+  ).toBe(true);
+
+  await withExpertApp(quiet, async (app) => {
+    const l = loop(app);
+    const { institutions } = l;
+
+    // 2. Stale approval in leave() forgets the persisted wait so open-limit slots are not leaked.
+    const stalePort: WorkAuthority = {
+      worldRef: "world:test@sha256:" + "d".repeat(64),
+      async rule(q, approval) {
+        if (approval) {
+          return {
+            allowed: {
+              operationId: q.id,
+              decisionId: "d-old",
+              ledgerEntry: "01ARZ3NDEKTSV4RRFFQ69G5FAY",
+              worldRef: this.worldRef,
+              at: "2020-01-01T00:00:00.000Z",
+            },
+          };
+        }
+        return { approval: "ap-stale", until: new Date(Date.now() + 60_000).toISOString() };
+      },
+      async standing() { return "approved"; },
+      async resolve() {},
+      async observe() { return {} as never; },
+      async submit() { return {} as never; },
+      async settle() { return { status: "settled" } as never; },
+    };
+    const cells = new Cells(institutions, memSecrets(), "local", stalePort);
+    const raw = await institutions.read<Record<string, unknown>>("local", "institutions:cells");
+    await institutions.write("local", "institutions:cells", {
+      schema: 1,
+      guests: {
+        g1: {
+          id: "g1", name: "Peer", cellId: "cell_peer", publicKey: "k", secretDigest: "s",
+          joinBy: new Date(Date.now() + 86_400_000).toISOString(), institutionId: "inst-1",
+          workspaceId: app.workspaceId, limits: { open: 1, perDay: 5 },
+          expiresAt: new Date(Date.now() + 86_400_000).toISOString(), by: "operator",
+          status: "active", opened: { day: "2026-12-30", count: 0 },
+        },
+      },
+      hosts: {
+        "cell_peer/second": {
+          id: "cell_peer/second", name: "Peer 2", cellId: "cell_peer", url: "http://127.0.0.1:9",
+          permission: "second", publicKey: "k", expiresAt: new Date(Date.now() + 86_400_000).toISOString(), status: "active",
+        },
+      },
+      waits: {
+        "wait-stale-1": {
+          q: {
+            id: "wait-stale-1", who: "inst-1", step: "accept", kind: "accept", worldRef: stalePort.worldRef,
+            context: { caseId: null, institution: "inst-1", revision: 1, step: "accept", kind: "accept" },
+          },
+          approval: "ap-stale",
+          until: new Date(Date.now() + 60_000).toISOString(),
+          since: new Date().toISOString(),
+          about: { kind: "accept", label: "Accept peer ask" },
+        },
+      },
+      owed: {
+        "tell multi-team": {
+          tell: { host: "cell_peer/second", body: { requestId: "r-mt", reason: "lost" } },
+          since: new Date().toISOString(),
+        },
+      },
+    }, raw.version);
+
+    const leaveRes = await (cells as unknown as {
+      leave(asked: Record<string, unknown>, turn: number, about: Record<string, unknown>): Promise<Record<string, unknown>>;
+    }).leave({
+      id: "wait-stale-1", who: "inst-1", step: "accept", kind: "accept", worldRef: stalePort.worldRef,
+      context: { caseId: null, institution: "inst-1", revision: 1, step: "accept", kind: "accept" },
+    }, 1, { kind: "accept", label: "Accept peer ask" });
+    expect(leaveRes).toEqual({ stale: true });
+    const afterLeave = await institutions.read<{ waits?: Record<string, unknown> }>("local", "institutions:cells");
+    expect(afterLeave.record?.waits?.["wait-stale-1"]).toBeUndefined();
+
+    // 3. met() wakes backed-off jobs keyed by host entry <cellId>/second when guest g1 (same cellId) contacts us.
+    const peer = handmade("multi-team-peer");
+    let online = false;
+    let delivered = 0;
+    const server = peer.serve((kind) => {
+      if (!online) return null;
+      if (kind === "ended") delivered++;
+      return { ok: true };
+    });
+    try {
+      const code = server.code("inst-p2");
+      const meta = JSON.parse(Buffer.from(code, "base64url").toString()) as Any;
+      const hostKey = `${meta.cellId}/second`;
+      let now = Date.parse("2026-12-01T00:00:00Z");
+      const wakeCells = new Cells(institutions, memSecrets(), "local", undefined, () => now);
+      const curRaw = await institutions.read<Record<string, unknown>>("local", "institutions:cells");
+      await institutions.write("local", "institutions:cells", {
+        schema: 1,
+        guests: {
+          gWake: {
+            id: "gWake", name: "Peer", cellId: meta.cellId, publicKey: meta.publicKey, secretDigest: "s",
+            joinBy: "2027-01-01T00:00:00Z", institutionId: "inst-1",
+            workspaceId: app.workspaceId, limits: { open: 1, perDay: 5 },
+            expiresAt: "2027-01-01T00:00:00Z", by: "operator",
+            status: "active", opened: { day: "2026-12-01", count: 0 },
+          },
+        },
+        hosts: {
+          [hostKey]: {
+            cellId: meta.cellId, name: "Peer 2", url: meta.url, publicKey: meta.publicKey,
+            institution: "inst-p2", worldRef: meta.worldRef,
+            expiresAt: "2027-01-01T00:00:00Z", by: "operator", status: "active",
+          },
+        },
+        owed: {
+          "tell multi-team": {
+            tell: { host: hostKey, body: { requestId: "r-mt", reason: "lost" } },
+            since: "2026-12-01T00:00:00Z",
+          },
+        },
+      }, curRaw.version);
+
+      // First turn fails and backs off the job.
+      await wakeCells.turn();
+      await Bun.sleep(40);
+      expect(delivered).toBe(0);
+
+      // Peer comes back and contacts us via met("gWake"); without advancing clock past backoff, next turn delivers.
+      online = true;
+      await (wakeCells as unknown as { met(id: string): Promise<unknown> }).met("gWake");
+      await wakeCells.turn();
+      await Bun.sleep(60);
+      expect(delivered).toBe(1);
+    } finally {
+      server.stop();
+    }
+
+    // 4. Stale waiting change after actorId rebind refuses approve/decline and allows operator withdraw releasing suppression.
+    const instId = await start(app, "Ops", office("ops"), [
+      officeHeld[0]!,
+      holds("Manager", "person", "Alice", "", "alice-old"),
+    ]);
+    const nowIso = new Date().toISOString();
+    const changeId = "change-stale-decider-1";
+    const change = {
+      schema: 1, id: changeId, kind: "resource.change",
+      by: { institution: instId, title: "Ops", case: null, step: null, holder: "Ops" },
+      target: { id: "gpu", title: "gpu" }, terms: { amount: 2 },
+      reason: "Need room", shows: "capacity", evidence: [], answers: null, digest: "d-stale-1",
+      at: nowIso, status: "waiting", outcome: "change", because: "Needs Manager",
+      decidedBy: { institution: "Ops", institutionId: instId, role: "Manager", holder: "Alice", actorId: "alice-old" },
+    };
+    const chGot = await institutions.read("local", `institutions:change:${changeId}`);
+    await institutions.write("local", `institutions:change:${changeId}`, change, chGot.version);
+    const idsGot = await institutions.read<{ ids: string[] }>("local", "institutions:changes");
+    await institutions.write("local", "institutions:changes", { ids: [...(idsGot.record?.ids ?? []), changeId] }, idsGot.version);
+
+    const rev = (await go(app, "institution.read", { institutionId: instId })).institution.revision;
+    await go(app, "institution.rebind", {
+      institutionId: instId, expectedRevision: rev, role: "Manager",
+      binding: holds("Manager", "person", "Alice", "", "alice-new"),
+    });
+
+    const asOld = { tenant: "local", actor: { id: "alice-old", kind: "user" as const } };
+    const asNew = { tenant: "local", actor: { id: "alice-new", kind: "user" as const } };
+    const asOp = { tenant: "local", actor: { id: "operator", kind: "user" as const } };
+    await expect(institutions.command("change.answer", { changeId, expectedDigest: "d-stale-1", choice: "approve" }, asOld as never)).rejects.toThrow(/not authorized/);
+    await expect(institutions.command("change.answer", { changeId, expectedDigest: "d-stale-1", choice: "approve" }, asNew as never)).rejects.toThrow(/not authorized/);
+    await expect(institutions.command("change.answer", { changeId, expectedDigest: "d-stale-1", choice: "decline" }, asNew as never)).rejects.toThrow(/not authorized/);
+
+    const withdrawn = await institutions.command("change.answer", { changeId, expectedDigest: "d-stale-1", choice: "withdraw", note: "Role holder actor changed" }, asOp as never);
+    expect(withdrawn).toEqual({ changeId, status: "withdrawn" });
+    const afterChange = await institutions.read<{ status: string }>("local", `institutions:change:${changeId}`);
+    expect(afterChange.record?.status).toBe("withdrawn");
+    const held = await institutions.read<{ id: string; how: string }>("local", `institutions:declined:${createHash("sha256").update(canonicalJson({ kind: "resource.change", target: "gpu", to: null, rest: { words: [] } })).digest("hex").slice(0, 40)}`);
+    expect(held.record?.how).toBe("over");
   });
 }, 30_000);

@@ -357,8 +357,8 @@ export class Cells {
       return { waiting: at.note = "Waiting for a person to allow this" };
     }
     if ("refused" in said) { await forget(); return said; }
-    if (mustBeFresh && hadCachedSaid) return { stale: true };
-    if (!this.fresh(said.allowed.at)) return { stale: true };
+    if (mustBeFresh && hadCachedSaid) { await forget(); return { stale: true }; }
+    if (!this.fresh(said.allowed.at)) { await forget(); return { stale: true }; }
     await forget();
     return { allowed: { ...said.allowed, question: q } };
   }
@@ -666,7 +666,7 @@ export class Cells {
     const r = await this.records(), g = r.guests[id]!;
     if (g.status === "active" && this.now() - (Date.parse(g.heard ?? "") || 0) > HEARD_MS) await this.change((x) => { x.guests[id]!.heard = this.iso(); });
     for (const [key, owed] of Object.entries(r.owed ?? {})) {
-      if ("tell" in owed && (owed.tell.guest === id || (g.cellId && owed.tell.host === g.cellId))) {
+      if ("tell" in owed && (owed.tell.guest === id || (g.cellId && (owed.tell.host === g.cellId || (owed.tell.host ? r.hosts[owed.tell.host]?.cellId === g.cellId : false))))) {
         const job = this.#jobs.get(key);
         if (job && !job.busy) job.next = 0;
       }
