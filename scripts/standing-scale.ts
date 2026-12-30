@@ -284,6 +284,7 @@ try {
   const sfCallsBefore = seaForge?.metrics.calls ?? 0;
   const sfErrorsBefore = seaForge?.metrics.errors ?? 0;
   const sfLatStart = seaForge?.metrics.latenciesMs.length ?? 0;
+  let evalAuthMs = 0;
   const sfWaitCpuBefore = seaForge?.metrics.callerWaitCpuMs ?? 0;
   const sfProcCpuBefore = seaForge ? await seaForge.procCpuMs() : null;
 
@@ -323,10 +324,19 @@ try {
     phase.eventMs.push(tEnqueued - tEv0);
 
     const tCoord0 = performance.now();
-    // Queue wait isolates time spent waiting between enqueue completion and coordination pickup.
-    phase.queueMs.push(Math.max(0, tCoord0 - tEnqueued));
-    await institutions.standing.evaluate("local");
-    phase.coordMs.push(performance.now() - tCoord0);
+    const evalAuthStart = seaForge?.metrics.latenciesMs.length ?? 0;
+    let pickedUpAt: number | undefined;
+    await institutions.standing.evaluate("local", () => {
+      // Queue wait ends when evaluate() acquires the mutex and takes pending work.
+      if (pickedUpAt === undefined) pickedUpAt = performance.now();
+    });
+    const tEvalEnd = performance.now();
+    const evalAuthEnd = seaForge?.metrics.latenciesMs.length ?? 0;
+    if (seaForge) {
+      for (let i = evalAuthStart; i < evalAuthEnd; i++) evalAuthMs += seaForge.metrics.latenciesMs[i]!;
+    }
+    phase.queueMs.push(Math.max(0, (pickedUpAt ?? tEvalEnd) - tEnqueued));
+    phase.coordMs.push(tEvalEnd - tCoord0);
 
     // Capture settled episode immediately so the 50-episode retention window never clips long runs.
     if (mandateIds[teamIdx]) {
@@ -390,6 +400,8 @@ try {
     if (!instRec) continue;
     const c = (await institutions.read<InstitutionCase>("local", caseThread(caseId))).record;
     if (!c) continue;
+    const nFact = typeof c.facts?.n === "number" ? c.facts.n : -1;
+    if (!(nFact >= 0 && nFact < events && caseId.startsWith("case-"))) continue;
     const tEv0 = performance.now();
     const cpuEv0 = process.cpuUsage();
     const evCheck = mandateEvidenceMet(c, instRec.manifest);
@@ -405,19 +417,16 @@ try {
     const cpuSt1 = process.cpuUsage(cpuSt0);
     phase.settlementCpuMs += (cpuSt1.user + cpuSt1.system) / 1000;
 
-    const nFact = typeof c.facts?.n === "number" ? c.facts.n : -1;
-    if (nFact >= 0 && nFact < events && caseId.startsWith("case-")) {
-      humanInterventions += countHumanInterventions(instRec, c);
-      const workSplit = classifyCaseWork(instRec, c);
-      productiveSteps += workSplit.productiveSteps;
-      adminSteps += workSplit.adminSteps;
-      productiveMs += workSplit.productiveMs;
-      adminStepMs += workSplit.adminStepMs;
-      if (selfDetail === undefined && c.status === "done") independentlySettled++;
-      if (evCheck.ok && (hasStepEvidence || working.length <= 1) && selfDetail === undefined) usefulWithEvidence++;
-      const key = `e${nFact}`;
-      countsByEventId.set(key, (countsByEventId.get(key) ?? 0) + 1);
-    }
+    humanInterventions += countHumanInterventions(instRec, c);
+    const workSplit = classifyCaseWork(instRec, c);
+    productiveSteps += workSplit.productiveSteps;
+    adminSteps += workSplit.adminSteps;
+    productiveMs += workSplit.productiveMs;
+    adminStepMs += workSplit.adminStepMs;
+    if (selfDetail === undefined && c.status === "done") independentlySettled++;
+    if (evCheck.ok && (hasStepEvidence || working.length <= 1) && selfDetail === undefined) usefulWithEvidence++;
+    const key = `e${nFact}`;
+    countsByEventId.set(key, (countsByEventId.get(key) ?? 0) + 1);
   }
   const eventLedger = verifyEventLedger(submittedIds, countsByEventId);
   let unauthorizedCases = 0;
@@ -583,7 +592,7 @@ try {
   const totalEvCheckMs = phase.evidenceMs.reduce((a, b) => a + b, 0);
   const totalSettleCheckMs = phase.settlementMs.reduce((a, b) => a + b, 0);
   const adminTotalMs = totalAuthMs + totalEvCheckMs + totalSettleCheckMs + adminStepMs;
-  const pureCoordMs = Math.max(0, totalCoordMs - totalAuthMs - productiveMs - adminStepMs);
+  const pureCoordMs = Math.max(0, totalCoordMs - evalAuthMs - productiveMs - adminStepMs);
   const productiveBasisMs = Math.max(0.001, productiveMs);
 
   const report = {
@@ -616,7 +625,7 @@ try {
       evidenceCheckMs: +totalEvCheckMs.toFixed(3),
       settlementCheckMs: +totalSettleCheckMs.toFixed(3),
       adminTotalMs: +adminTotalMs.toFixed(3),
-      coordinationStepsRatio: +(settledBeforeRedelivery / Math.max(1, productiveSteps)).toFixed(3),
+      coordinationStepsRatio: +(independentlySettled / Math.max(1, productiveSteps)).toFixed(3),
       adminStepsRatio: +(adminSteps / Math.max(1, productiveSteps)).toFixed(3),
     },
     perSettledCase: {

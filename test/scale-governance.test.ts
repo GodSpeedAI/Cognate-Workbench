@@ -483,6 +483,22 @@ describe("SCALE-4 O(1) duty shards & SCALE-5 intervention/work split", () => {
       expect(mAfter.settled).toBe(2);
       const dutiesCount = (await l2.institutions.standing.duties("local")).filter(([mid]) => mid === m).length;
       expect(dutiesCount).toBe(1);
+
+      // Simulate missing dueThread/work.nextDue while dutiesThread(shard) already holds the steady entry;
+      // forced reconciliation (dirtyMandates -> entered(..., true)) must repair both aggregate indexes.
+      const dueGot = await l2.institutions.read<{ schema: 1; shards: Record<string, string> }>("local", "institutions:due");
+      await l2.institutions.write("local", "institutions:due", { schema: 1, shards: {} }, dueGot.version);
+      await l2.institutions.standing.index("local", (w) => {
+        delete w.nextDue;
+        (w.dirtyMandates ??= {})[m] = true;
+      });
+      // Use a fresh StandingWork instance to model restart reconciliation without hitting l2's RECHECK_MS throttle.
+      const l3 = loop(app);
+      await l3.turn();
+      const repairedDue = (await l3.institutions.read<{ schema: 1; shards: Record<string, string> }>("local", "institutions:due")).record!;
+      const repairedWork = (await l3.institutions.read<{ nextDue?: string }>("local", workThread)).record!;
+      expect(Object.keys(repairedDue.shards).length).toBeGreaterThanOrEqual(1);
+      expect(typeof repairedWork.nextDue).toBe("string");
     });
   }, 30_000);
 });

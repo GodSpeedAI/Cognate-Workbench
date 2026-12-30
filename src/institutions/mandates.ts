@@ -304,11 +304,12 @@ export class StandingWork {
       return {
         was: prev?.status,
         changed,
-        first: changed ? Object.values(d.mandates).flatMap((x) => (x.status === "active" && x.dueAt ? [x.dueAt] : [])).sort()[0] : undefined,
+        first: changed || again ? Object.values(d.mandates).flatMap((x) => (x.status === "active" && x.dueAt ? [x.dueAt] : [])).sort()[0] : undefined,
       };
     });
+    const repairDue = updatedShard || again;
     let minDue: string | undefined;
-    if (updatedShard) {
+    if (repairDue) {
       minDue = await this.change(tenant, dueThread, emptyDue, (d) => {
         if (first) d.shards[shard] = first; else delete d.shards[shard];
         return Object.values(d.shards).sort()[0];
@@ -316,7 +317,7 @@ export class StandingWork {
     }
     const needsEnlist = again || was !== m.status;
     await this.index(tenant, (work) => {
-      if (updatedShard) {
+      if (repairDue) {
         delete work.due[shard];
         if (minDue) work.nextDue = minDue; else delete work.nextDue;
       }
@@ -1006,7 +1007,7 @@ export class StandingWork {
 
   // ── the loop's turn ──
   /** Does what is due. With nothing due it reads one record and writes none. */
-  async evaluate(tenant: string): Promise<void> {
+  async evaluate(tenant: string, onPickup?: () => void): Promise<void> {
     const { signals, ...seen } = await this.work(tenant), look = (w: Pick<Work, "open" | "due" | "nextDue" | "ready" | "ends">, now: string) => {
       const legacyShards = Object.entries(w.due).flatMap(([s, at]) => (at <= now ? [s] : []));
       return {
@@ -1030,6 +1031,7 @@ export class StandingWork {
       const shards = [...new Set([...legacyShards, ...dueIndexShards])];
       const due = shards.length ? (await this.duties(tenant, shards)).filter(([, m]) => m.status === "active" && m.dueAt !== null && m.dueAt <= now) : [];
       const dueIds = new Set([...due.map(([id]) => id), ...readyIds]);
+      onPickup?.();
       for (const [caseId, open] of cases) await this.alone(tenant, caseId, () => this.push(tenant, caseId, open));
       // Ends that cannot be passed on yet pile up, so the teams they come from start nothing more. Others go on, and so does whoever is full itself: only its work makes room.
       const stuck = new Set(Object.values((await this.work(tenant)).signals).map((s) => s.source));
