@@ -18,6 +18,7 @@ export const signalThread = (key: string): string => `${INSTITUTIONS_THREAD_PREF
 export const workThread = `${INSTITUTIONS_THREAD_PREFIX}work`;
 /** The mandates, spread over a fixed number of records, so that changing one rewrites few others. */
 export const DUTY_SHARDS = 64;
+export const dueThread = `${INSTITUTIONS_THREAD_PREFIX}due`;
 export const dutiesThread = (shard: number | string): string => `${INSTITUTIONS_THREAD_PREFIX}duties:${shard}`;
 /** Who listens for one event, or serves one purpose. */
 export const listedThread = (key: string): string => `${INSTITUTIONS_THREAD_PREFIX}listed:${key}`;

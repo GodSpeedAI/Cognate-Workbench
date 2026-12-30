@@ -20,6 +20,51 @@ export function derivedCaseId(mandateId: string, source: string, eventId: string
   return `case-${sha256({ mandate: mandateId, key: signalKey }).slice(7, 47)}`;
 }
 
+/** Counts real human-bound/person-decided steps on a settled case (plus any recorded person-resolved waits). */
+export function countHumanInterventions(
+  inst: { readonly manifest: { readonly interactions: readonly { readonly id: string; readonly performed_by: string; readonly requires_person?: boolean }[] }; readonly revisions: readonly { readonly bindings: readonly { readonly role: string; readonly substrate: string }[] }[] },
+  c: { readonly revision?: number; readonly steps: Readonly<Record<string, { readonly status?: string; readonly verdict?: string | null; readonly by?: string | null }>> },
+): number {
+  const rev = inst.revisions[(c.revision ?? 1) - 1] ?? inst.revisions[0];
+  const personRoles = new Set((rev?.bindings ?? []).filter((b) => b.substrate === "person").map((b) => b.role));
+  let count = 0;
+  for (const step of inst.manifest.interactions) {
+    const rec = c.steps[step.id];
+    if (!rec) continue;
+    const isPersonStep = step.requires_person === true || personRoles.has(step.performed_by);
+    const acted = rec.status === "done" || rec.status === "failed" || rec.verdict === "holds" || rec.verdict === "fails";
+    if (isPersonStep && acted) count++;
+  }
+  return count;
+}
+
+/** Splits step durations into productive execution vs. review/settlement/decision administration. */
+export function classifyCaseWork(
+  inst: { readonly manifest: { readonly interactions: readonly { readonly id: string; readonly kind?: string; readonly reviews?: string | null }[] } },
+  c: { readonly steps: Readonly<Record<string, { readonly status?: string; readonly startedAt?: string | null; readonly endedAt?: string | null; readonly durationMs?: number }>> },
+): { productiveSteps: number; adminSteps: number; productiveMs: number; adminStepMs: number } {
+  let productiveSteps = 0;
+  let adminSteps = 0;
+  let productiveMs = 0;
+  let adminStepMs = 0;
+  for (const step of inst.manifest.interactions) {
+    const rec = c.steps[step.id];
+    if (!rec || (rec.status !== "done" && rec.status !== "failed")) continue;
+    let dur = 0;
+    if (typeof rec.durationMs === "number" && Number.isFinite(rec.durationMs) && rec.durationMs >= 0) {
+      dur = rec.durationMs;
+    } else {
+      const t0 = rec.startedAt ? Date.parse(rec.startedAt) : NaN;
+      const t1 = rec.endedAt ? Date.parse(rec.endedAt) : NaN;
+      dur = Number.isFinite(t0) && Number.isFinite(t1) && t1 >= t0 ? t1 - t0 : 0;
+    }
+    const isAdmin = step.kind === "settlement" || step.kind === "decision" || Boolean(step.reviews);
+    if (isAdmin) { adminSteps++; adminStepMs += dur; }
+    else { productiveSteps++; productiveMs += dur; }
+  }
+  return { productiveSteps, adminSteps, productiveMs, adminStepMs };
+}
+
 /** Reads total user+system CPU ms for a child process on Linux via /proc/<pid>/stat; returns null if unavailable. */
 export async function readProcCpuMs(pid: number | undefined): Promise<number | null> {
   if (!pid) return null;

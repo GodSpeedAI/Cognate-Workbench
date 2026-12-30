@@ -20,6 +20,8 @@ import type { Institution, InstitutionCase } from "../src/institutions/types.ts"
 import type { Mandate } from "../src/institutions/mandates.ts";
 import { LOCAL_OPERATOR, startServer } from "../src/server.ts";
 import {
+  classifyCaseWork,
+  countHumanInterventions,
   derivedCaseId,
   diffResources,
   dirBytes,
@@ -282,6 +284,7 @@ try {
   const sfCallsBefore = seaForge?.metrics.calls ?? 0;
   const sfErrorsBefore = seaForge?.metrics.errors ?? 0;
   const sfLatStart = seaForge?.metrics.latenciesMs.length ?? 0;
+  let evalAuthMs = 0;
   const sfWaitCpuBefore = seaForge?.metrics.callerWaitCpuMs ?? 0;
   const sfProcCpuBefore = seaForge ? await seaForge.procCpuMs() : null;
 
@@ -317,12 +320,23 @@ try {
 
     const tEv0 = performance.now();
     await goOp("mandate.observe", { source: `s${teamIdx}`, type: "t", eventId, facts: { n: e } });
-    phase.eventMs.push(performance.now() - tEv0);
+    const tEnqueued = performance.now();
+    phase.eventMs.push(tEnqueued - tEv0);
 
     const tCoord0 = performance.now();
-    phase.queueMs.push(tCoord0 - tSubmit);
-    await institutions.standing.evaluate("local");
-    phase.coordMs.push(performance.now() - tCoord0);
+    const evalAuthStart = seaForge?.metrics.latenciesMs.length ?? 0;
+    let pickedUpAt: number | undefined;
+    await institutions.standing.evaluate("local", () => {
+      // Queue wait ends when evaluate() acquires the mutex and takes pending work.
+      if (pickedUpAt === undefined) pickedUpAt = performance.now();
+    });
+    const tEvalEnd = performance.now();
+    const evalAuthEnd = seaForge?.metrics.latenciesMs.length ?? 0;
+    if (seaForge) {
+      for (let i = evalAuthStart; i < evalAuthEnd; i++) evalAuthMs += seaForge.metrics.latenciesMs[i]!;
+    }
+    phase.queueMs.push(Math.max(0, (pickedUpAt ?? tEvalEnd) - tEnqueued));
+    phase.coordMs.push(tEvalEnd - tCoord0);
 
     // Capture settled episode immediately so the 50-episode retention window never clips long runs.
     if (mandateIds[teamIdx]) {
@@ -370,6 +384,11 @@ try {
   }
   let independentlySettled = 0;
   let usefulWithEvidence = 0;
+  let humanInterventions = 0;
+  let productiveSteps = 0;
+  let adminSteps = 0;
+  let productiveMs = 0;
+  let adminStepMs = 0;
   const countsByEventId = new Map<string, number>();
   const instCache = new Map<string, Institution>();
   for (const { institutionId, caseId } of settledByCaseId.values()) {
@@ -381,6 +400,8 @@ try {
     if (!instRec) continue;
     const c = (await institutions.read<InstitutionCase>("local", caseThread(caseId))).record;
     if (!c) continue;
+    const nFact = typeof c.facts?.n === "number" ? c.facts.n : -1;
+    if (!(nFact >= 0 && nFact < events && caseId.startsWith("case-"))) continue;
     const tEv0 = performance.now();
     const cpuEv0 = process.cpuUsage();
     const evCheck = mandateEvidenceMet(c, instRec.manifest);
@@ -396,13 +417,16 @@ try {
     const cpuSt1 = process.cpuUsage(cpuSt0);
     phase.settlementCpuMs += (cpuSt1.user + cpuSt1.system) / 1000;
 
-    const nFact = typeof c.facts?.n === "number" ? c.facts.n : -1;
-    if (nFact >= 0 && nFact < events && caseId.startsWith("case-")) {
-      if (selfDetail === undefined && c.status === "done") independentlySettled++;
-      if (evCheck.ok && (hasStepEvidence || working.length <= 1) && selfDetail === undefined) usefulWithEvidence++;
-      const key = `e${nFact}`;
-      countsByEventId.set(key, (countsByEventId.get(key) ?? 0) + 1);
-    }
+    humanInterventions += countHumanInterventions(instRec, c);
+    const workSplit = classifyCaseWork(instRec, c);
+    productiveSteps += workSplit.productiveSteps;
+    adminSteps += workSplit.adminSteps;
+    productiveMs += workSplit.productiveMs;
+    adminStepMs += workSplit.adminStepMs;
+    if (selfDetail === undefined && c.status === "done") independentlySettled++;
+    if (evCheck.ok && (hasStepEvidence || working.length <= 1) && selfDetail === undefined) usefulWithEvidence++;
+    const key = `e${nFact}`;
+    countsByEventId.set(key, (countsByEventId.get(key) ?? 0) + 1);
   }
   const eventLedger = verifyEventLedger(submittedIds, countsByEventId);
   let unauthorizedCases = 0;
@@ -563,6 +587,14 @@ try {
   const sfCallerWaitCpuMs = +(sfWaitCpuAfter - sfWaitCpuBefore).toFixed(2);
   const resWorkDiff = diffResources(resWorkStart, resWorkEnd);
 
+  const totalCoordMs = phase.coordMs.reduce((a, b) => a + b, 0);
+  const totalAuthMs = sfLatDelta.reduce((a, b) => a + b, 0);
+  const totalEvCheckMs = phase.evidenceMs.reduce((a, b) => a + b, 0);
+  const totalSettleCheckMs = phase.settlementMs.reduce((a, b) => a + b, 0);
+  const adminTotalMs = totalAuthMs + totalEvCheckMs + totalSettleCheckMs + adminStepMs;
+  const pureCoordMs = Math.max(0, totalCoordMs - evalAuthMs - productiveMs - adminStepMs);
+  const productiveBasisMs = Math.max(0.001, productiveMs);
+
   const report = {
     schemaVersion: 1,
     workloadSignature: signature,
@@ -583,6 +615,19 @@ try {
       evidence: dist(phase.evidenceMs),
       settlement: dist(phase.settlementMs),
     },
+    workBreakdown: {
+      productiveSteps,
+      adminSteps,
+      productiveMs: +productiveMs.toFixed(4),
+      coordinationMs: +pureCoordMs.toFixed(3),
+      adminStepMs: +adminStepMs.toFixed(4),
+      authorityMs: +totalAuthMs.toFixed(3),
+      evidenceCheckMs: +totalEvCheckMs.toFixed(3),
+      settlementCheckMs: +totalSettleCheckMs.toFixed(3),
+      adminTotalMs: +adminTotalMs.toFixed(3),
+      coordinationStepsRatio: +(independentlySettled / Math.max(1, productiveSteps)).toFixed(3),
+      adminStepsRatio: +(adminSteps / Math.max(1, productiveSteps)).toFixed(3),
+    },
     perSettledCase: {
       independentlySettled,
       usefulWithEvidence,
@@ -591,9 +636,10 @@ try {
       messages: +(workMessages / denom).toFixed(3),
       kb: +(workKb / denom).toFixed(3),
       cpuMs: +(resWorkDiff.cpuTotalMs / denom).toFixed(3),
-      humanInterventions: 0,
-      coordinationToProductiveRatio: +(phase.coordMs.reduce((a, b) => a + b, 0) / Math.max(0.01, phase.eventMs.reduce((a, b) => a + b, 0))).toFixed(3),
-      adminToProductiveRatio: sfServerProcCpuMs !== null ? +(sfServerProcCpuMs / Math.max(0.01, resWorkDiff.cpuTotalMs)).toFixed(3) : null,
+      humanInterventions,
+      humanInterventionsPerSettledCase: +(humanInterventions / denom).toFixed(3),
+      coordinationToProductiveRatio: +(pureCoordMs / productiveBasisMs).toFixed(3),
+      adminToProductiveRatio: +(adminTotalMs / productiveBasisMs).toFixed(3),
     },
     separateCosts: {
       authority: {
