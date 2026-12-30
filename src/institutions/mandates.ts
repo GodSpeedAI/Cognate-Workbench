@@ -145,8 +145,6 @@ export class StandingWork {
   iso(at = this.now()): string { return new Date(at).toISOString(); }
   /** Tenants whose records are known to agree, and when each was last gone over. */
   readonly #agreed = new Set<string>(); readonly #tied = new Set<string>(); readonly #doubted = new Set<string>(); readonly #checked = new Map<string, number>();
-  /** Per-tenant cache of each mandate's steady duty-shard entry (status + non-pending dueAt) to avoid O(shard) rewrites per case. */
-  readonly #steady = new Map<string, Map<string, { status: Mandate["status"]; dueAt: string | null }>>();
   readonly conflicts = new Conflicts(this); readonly changes = new Changes(this);
 
   // ── after a stop ──
@@ -231,7 +229,7 @@ export class StandingWork {
     for (const [id, kind] of Object.entries(post.matters ?? {})) if (kind === "approved") await this.alone(tenant, id, () => this.changes.resume(tenant, id, (by) => asPerson(tenant, by)));
   }
   /** The index may no longer say what the records say. */
-  doubt(tenant: string): void { this.#agreed.delete(tenant); this.#doubted.add(tenant); this.#steady.delete(tenant); }
+  doubt(tenant: string): void { this.#agreed.delete(tenant); this.#doubted.add(tenant); }
   /** One thing that cannot be done never keeps the others waiting. */
   async alone(tenant: string, what: string, fn: () => Promise<unknown>): Promise<void> {
     try { await fn(); } catch (error) { this.#agreed.delete(tenant); this.#doubted.add(tenant); console.warn(`[standing] ${what}: ${error instanceof Error ? error.message : String(error)}`); }
@@ -295,25 +293,20 @@ export class StandingWork {
   private async entered(tenant: string, m: Mandate, again = false): Promise<void> {
     const steadyDue = m.status !== "active" ? null : [...Object.values(m.next), m.expiresAt].sort()[0] ?? null;
     const readyAt = m.status === "active" && m.pending.length ? this.dueAgain(m) : null;
-    let tenantSteady = this.#steady.get(tenant);
-    if (!tenantSteady) { tenantSteady = new Map(); this.#steady.set(tenant, tenantSteady); }
-    const cached = tenantSteady.get(m.mandateId);
     const shard = shardOf(m.mandateId);
-    let was: Mandate["status"] | undefined = cached?.status;
-    let first: string | undefined;
-    let updatedShard = false;
-    if (again || !cached || cached.status !== m.status || cached.dueAt !== steadyDue) {
-      const res = await this.change(tenant, dutiesThread(shard), emptyDuties, (d) => {
-        const prev = d.mandates[m.mandateId]?.status;
-        if (m.status === "ended") delete d.mandates[m.mandateId]; else d.mandates[m.mandateId] = { institutionId: m.institutionId, status: m.status, dueAt: steadyDue };
-        return { was: prev, first: Object.values(d.mandates).flatMap((x) => (x.status === "active" && x.dueAt ? [x.dueAt] : [])).sort()[0] };
-      });
-      was = res.was;
-      first = res.first;
-      updatedShard = true;
-      if (m.status === "ended") tenantSteady.delete(m.mandateId);
-      else tenantSteady.set(m.mandateId, { status: m.status, dueAt: steadyDue });
-    }
+    const { was, first, changed: updatedShard } = await this.change(tenant, dutiesThread(shard), emptyDuties, (d) => {
+      const prev = d.mandates[m.mandateId];
+      const changed = m.status === "ended"
+        ? prev !== undefined
+        : !prev || prev.institutionId !== m.institutionId || prev.status !== m.status || prev.dueAt !== steadyDue;
+      if (m.status === "ended") delete d.mandates[m.mandateId];
+      else d.mandates[m.mandateId] = { institutionId: m.institutionId, status: m.status, dueAt: steadyDue };
+      return {
+        was: prev?.status,
+        changed,
+        first: changed ? Object.values(d.mandates).flatMap((x) => (x.status === "active" && x.dueAt ? [x.dueAt] : [])).sort()[0] : undefined,
+      };
+    });
     let minDue: string | undefined;
     if (updatedShard) {
       minDue = await this.change(tenant, dueThread, emptyDue, (d) => {
