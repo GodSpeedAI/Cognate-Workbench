@@ -1556,7 +1556,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   // Work between machines needs both: SEA-Forge to allow it, and RealityTrace to check how it ended. Without them there is none.
   if (options.workAuthority) {
     const govEnv = process.env.COGNATE_GOVERNANCE?.trim().toLowerCase();
-    const isTestRunner = process.env.NODE_ENV === "test" || (process.env.NODE_ENV !== "production" && !import.meta.url.includes("/$bunfs/") && process.argv.some((a) => /(?:^|[\\/])test[\\/].*\.test\.[tj]sx?$/.test(a)));
+    const isTestRunner = !packaged && process.env.NODE_ENV !== "production" && (process.env.NODE_ENV === "test" || process.argv.some((a) => /(?:^|[\\/])test[\\/].*\.test\.[tj]sx?$/.test(a)));
     if (govEnv === "off" || govEnv === "sea-forge" || !isTestRunner) {
       throw new Error("workAuthority override is test-only and cannot bypass configured SEA-Forge governance");
     }

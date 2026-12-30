@@ -314,7 +314,8 @@ export class Cells {
     }
     for (let n = 0; ; n++) {
       if (n > 50) return { waiting: "Waiting: by the clock here every answer of SEA-Forge is an old one. The two clocks do not agree" };
-      const said = await this.leave(asked, slot.turn ?? 1, about, !reuse);
+      const waitMs = !reuse && n > 0 ? Math.min(SOON_MS * Math.pow(2, Math.min(n, 2)), 6_000) : !reuse ? Math.min(SOON_MS * 2, 3_000) : SOON_MS;
+      const said = await this.leave(asked, slot.turn ?? 1, about, !reuse, waitMs);
       if ("stale" in said) {
         const next = (slot.turn = (slot.turn ?? 1) + 1);
         await this.change((r) => { r.turns = Object.fromEntries([...Object.entries(r.turns ?? {}).filter(([id]) => id !== asked.id), [asked.id, next]].slice(-500)); });
@@ -330,7 +331,7 @@ export class Cells {
    * One question, with one answer however often it is asked. SEA-Forge is waited for only a moment; then the work waits, says so,
    * and the next turn looks again. No answer is never a yes. What it wants a person to decide is kept until somebody has.
    */
-  private async leave(asked: Question, turn: number, about: About, mustBeFresh = false): Promise<{ readonly allowed: Held } | { readonly refused: string } | { readonly waiting: string } | { readonly stale: true }> {
+  private async leave(asked: Question, turn: number, about: About, mustBeFresh = false, waitMs = SOON_MS): Promise<{ readonly allowed: Held } | { readonly refused: string } | { readonly waiting: string } | { readonly stale: true }> {
     const port = this.authority;
     if (!port) return { waiting: "Waiting: SEA-Forge, which decides about work between machines, is switched off here" };
     const q: Question = turn === 1 ? asked : { ...asked, id: `${asked.id}-${turn}` }, wait = (await this.records()).waits?.[q.id], before = wait?.q ?? this.#asked.get(q.id)?.q;
@@ -338,13 +339,13 @@ export class Cells {
     // Asked before with something else in it. A yes to that is no yes to this.
     if (before && !same(before, q)) { await forget(); return { refused: CHANGED }; }
     let at = this.#asked.get(q.id);
-    const waitedBefore = !!at && !/cannot be reached/.test(at.note);
+    const hadCachedSaid = at?.said !== undefined;
     if (!at) this.#asked.set(q.id, at = { q, busy: false, next: 0, wait: 1_000, note: "Waiting for SEA-Forge to say whether this may go ahead", at: 0 });
     at.at = this.now();
     if (!at.said && !at.busy && this.now() >= at.next) {
       const known = at; known.busy = true;
       const asking = this.ruling(port, q, wait).catch((e: unknown): Ruling => ({ silent: e instanceof Error ? e.message : String(e) })).then((said) => { known.said = said; known.busy = false; known.wait = Math.min(known.wait * 2, 15_000); known.next = this.now() + known.wait; });
-      await Promise.race([asking, Bun.sleep(SOON_MS)]);
+      await Promise.race([asking, Bun.sleep(waitMs)]);
     }
     const said = at.said;
     at.said = undefined;
@@ -355,10 +356,11 @@ export class Cells {
       if (!wait) await this.change((r) => { for (const [id, w] of Object.entries(r.waits ??= {})) if (Date.parse(w.until ?? w.since) + TELL_MS < this.now()) delete r.waits[id]; r.waits[q.id] = { q, approval: said.approval, until: said.until, since: this.iso(), about }; });
       return { waiting: at.note = "Waiting for a person to allow this" };
     }
+    if ("refused" in said) { await forget(); return said; }
+    if (mustBeFresh && hadCachedSaid) return { stale: true };
+    if (!this.fresh(said.allowed.at)) return { stale: true };
     await forget();
-    if ("refused" in said) return said;
-    if (mustBeFresh && waitedBefore) return { stale: true };
-    return this.fresh(said.allowed.at) ? { allowed: { ...said.allowed, question: q } } : { stale: true };
+    return { allowed: { ...said.allowed, question: q } };
   }
   private async ruling(port: WorkAuthority, q: Question, wait: Wait | undefined): Promise<Ruling> {
     if (!wait) return port.rule(q);
@@ -742,9 +744,14 @@ export class Cells {
         if ((allowedUses.get(res) ?? 0) < amt) throw new Refused(`that permission does not allow ${amt} of ${res}`);
       }
     }
-    const effectiveClaims: Claim[] = requestedTotals
-      ? [...requestedTotals.entries()].map(([resource, amount]) => ({ resource, amount }))
-      : [...allowedUses.entries()].filter(([, amount]) => amount > 0).map(([resource, amount]) => ({ resource, amount }));
+    const effectiveMap = new Map<string, number>();
+    for (const [res, amt] of allowedUses) if (amt > 0) effectiveMap.set(res, amt);
+    if (requestedTotals) {
+      for (const [res, amt] of requestedTotals) {
+        if (amt > 0) effectiveMap.set(res, Math.max(effectiveMap.get(res) ?? 0, amt));
+      }
+    }
+    const effectiveClaims: Claim[] = [...effectiveMap.entries()].map(([resource, amount]) => ({ resource, amount }));
     let c = there;
     if (!c) {
       if (record.status !== "active") throw new Refused("the team that holds it is no longer at work");

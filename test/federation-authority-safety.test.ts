@@ -275,3 +275,100 @@ test("FED-11: unacknowledged ended notification is retained past 7 days while of
     }
   });
 });
+
+test("review fixes: actor-only rebind revokes former actor and empty claims cannot bypass guest.uses", async () => {
+  expect(
+    isAuthorizedDecider(
+      { role: "Manager", holder: "Alice", institution: "Ops", institutionId: "inst-1", actorId: "old-alice" },
+      [{ role: "Manager", substrate: "person", participant: "Alice", actorId: "new-alice", instructions: "", reason: "" }],
+      "old-alice",
+    ),
+  ).toBe(false);
+  expect(
+    isAuthorizedDecider(
+      { role: "Manager", holder: "Alice", institution: "Ops", institutionId: "inst-1", actorId: "old-alice" },
+      [{ role: "Manager", substrate: "person", participant: "Alice", actorId: "new-alice", instructions: "", reason: "" }],
+      "new-alice",
+    ),
+  ).toBe(false);
+
+  // Empty claims: [] must not skip a guest's configured resource reservation.
+  await host(async ({ plant, invite }) => {
+    await go(plant, "resource.set", { resource: "gpu", amount: 0, why: "no capacity" });
+    const inv = await invite({ limits: { open: 2, perDay: 5 }, uses: [{ resource: "gpu", amount: 1 }] });
+    const peer = await handmade("empty-claims-peer").join(inv.code);
+    expect(peer.joined.ok).toBe(true);
+    const res = await peer.ask("empty-claims", { claims: [] });
+    expect(res.ok).toBe(false);
+    expect(String(res.refused)).toMatch(/gpu/i);
+  });
+}, 30_000);
+
+test("review fixes: slow valid authority (1.8s > SOON_MS) completes and persisted approval poll is accepted", async () => {
+  await withExpertApp(quiet, async (app) => {
+    let calls = 0;
+    let approvalState: "pending" | "approved" = "pending";
+    const slowPort: WorkAuthority = {
+      worldRef: "world:test@sha256:" + "b".repeat(64),
+      async rule(q, approval) {
+        calls++;
+        if (approval) {
+          return { allowed: { operationId: q.id, decisionId: "d-app", ledgerEntry: "01ARZ3NDEKTSV4RRFFQ69G5FAV", worldRef: this.worldRef, at: new Date().toISOString() } };
+        }
+        await Bun.sleep(1_800);
+        return { allowed: { operationId: q.id, decisionId: "d-slow", ledgerEntry: "01ARZ3NDEKTSV4RRFFQ69G5FAW", worldRef: this.worldRef, at: new Date().toISOString() } };
+      },
+      async standing() { return approvalState; },
+      async resolve() {},
+      async observe() { return {} as never; },
+      async submit() { return {} as never; },
+      async settle() { return { status: "settled" } as never; },
+    };
+    const approvalPort: WorkAuthority = {
+      worldRef: "world:test@sha256:" + "c".repeat(64),
+      async rule(q, approval) {
+        if (approval) {
+          return { allowed: { operationId: q.id, decisionId: "d-wait-ok", ledgerEntry: "01ARZ3NDEKTSV4RRFFQ69G5FAX", worldRef: this.worldRef, at: new Date().toISOString() } };
+        }
+        return { approval: "ap-1", until: new Date(Date.now() + 60_000).toISOString() };
+      },
+      async standing() { return approvalState; },
+      async resolve() {},
+      async observe() { return {} as never; },
+      async submit() { return {} as never; },
+      async settle() { return { status: "settled" } as never; },
+    };
+    const { institutions } = loop(app);
+    const cellsSlow = new Cells(institutions, memSecrets(), "local", slowPort);
+    const raw = await institutions.read<Record<string, unknown>>("local", "institutions:cells");
+    await institutions.write("local", "institutions:cells", {
+      schema: 1,
+      guests: {
+        g1: {
+          id: "g1", name: "Peer", cellId: "cell_peer", publicKey: "k", secretDigest: "s",
+          joinBy: new Date(Date.now() + 86_400_000).toISOString(), institutionId: "inst-1",
+          workspaceId: app.workspaceId, limits: { open: 2, perDay: 5 },
+          expiresAt: new Date(Date.now() + 86_400_000).toISOString(), by: "operator",
+          status: "active", opened: { day: "2026-12-30", count: 0 },
+        },
+      },
+      hosts: {},
+    }, raw.version);
+    const c = { caseId: "case-slow", institutionId: "inst-1", text: "t", openedAt: new Date().toISOString(), request: "r-s", origin: { kind: "cell", id: "cell_peer", step: "s1", chain: [], permission: "g1" } } as never;
+    const inst = { institutionId: "inst-1", title: "T", revision: 1, worldRef: slowPort.worldRef } as never;
+    const slowRes = await cellsSlow.mayStep(c, inst, "step1", {}, "start");
+    expect("allowed" in slowRes).toBe(true);
+    expect(calls).toBe(1);
+
+    let now = Date.now();
+    const cellsAppr = new Cells(institutions, memSecrets(), "local", approvalPort, () => now);
+    const c2 = { caseId: "case-appr", institutionId: "inst-1", text: "t", openedAt: new Date(now).toISOString(), request: "r-a", origin: { kind: "cell", id: "cell_peer", step: "s1", chain: [], permission: "g1" } } as never;
+    const slot2: Record<string, unknown> = {};
+    const waitRes = await cellsAppr.mayStep(c2, inst, "step1", slot2, "start");
+    expect("waiting" in waitRes).toBe(true);
+    approvalState = "approved";
+    now += 5_000;
+    const okRes = await cellsAppr.mayStep(c2, inst, "step1", slot2, "start");
+    expect("allowed" in okRes).toBe(true);
+  });
+}, 30_000);

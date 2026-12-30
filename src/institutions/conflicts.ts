@@ -288,7 +288,10 @@ export function isAuthorizedDecider(decider: Decider | null | undefined, binding
   const binding = bindings.find((b) => b.role === decider.role);
   if (!binding || binding.substrate !== "person") return false;
   if (binding.participant.trim().toLowerCase() !== decider.holder.trim().toLowerCase()) return false;
-  const expected = (decider.actorId || binding.actorId || binding.participant).trim().toLowerCase();
+  const storedActor = decider.actorId?.trim().toLowerCase() || "";
+  const currentActor = binding.actorId?.trim().toLowerCase() || "";
+  if (storedActor && currentActor && storedActor !== currentActor) return false;
+  const expected = (currentActor || storedActor || binding.participant.trim().toLowerCase());
   const actual = actorId.trim().toLowerCase();
   return expected !== "" && actual === expected;
 }

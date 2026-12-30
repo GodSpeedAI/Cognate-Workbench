@@ -538,18 +538,23 @@ export class Changes {
       const inst = await this.there(tenant, c.decidedBy.institutionId);
       if (inst?.status === "active") deciding = inst;
     } else {
+      const matches: Institution[] = [];
       for (const id of candidates) {
         const inst = await this.there(tenant, id);
-        if (inst?.status === "active" && inst.title === c.decidedBy.institution && isAuthorizedDecider(c.decidedBy, bindingsOf(inst), actorId)) { deciding = inst; break; }
+        if (inst?.status === "active" && inst.title === c.decidedBy.institution) matches.push(inst);
       }
-      if (!deciding) {
+      if (matches.length === 0) {
         const ids = await this.institutions.registryIds(tenant);
         for (const id of ids) {
           if (candidates.has(id)) continue;
           const inst = await this.there(tenant, id);
-          if (inst?.status === "active" && inst.title === c.decidedBy.institution && isAuthorizedDecider(c.decidedBy, bindingsOf(inst), actorId)) { deciding = inst; break; }
+          if (inst?.status === "active" && inst.title === c.decidedBy.institution) matches.push(inst);
         }
       }
+      if (matches.length > 1) {
+        throw new Error(`Ambiguous decider institution ${c.decidedBy.institution}; refusing legacy approval`);
+      }
+      deciding = matches[0];
     }
     if (!deciding || !isAuthorizedDecider(c.decidedBy, bindingsOf(deciding), actorId)) {
       throw new Error(`Only ${named(c.decidedBy)} may answer this change; ${actorId} is not authorized`);
