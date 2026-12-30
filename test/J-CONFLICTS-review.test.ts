@@ -149,7 +149,9 @@ test("J-CONFLICTS review: a successor is there before the old one ends, and an e
     // Stopped after the successor was written and before the old one was ended.
     await standing.begins("local", { institutionId: b, mandateId: next, terms: {}, by: "operator", follows: old }, ctx);
     expect((await l.institutions.read<Any>("local", `institutions:mandate:${old}`)).record!.status).toBe("ended");
-    await expect(l.institutions.exclusive(() => standing.openUnder("local", old, a, "k", "Once more", { payment: 5 }, ctx))).rejects.toThrow("is to pay 5");
+    await expect(l.institutions.exclusive(() => standing.openUnder("local", old, a, "k", "Once more", { payment: 5 }, ctx))).rejects.toThrow("is not at work");
+    // An active mandate still enforces its payment ceiling.
+    await expect(l.institutions.exclusive(() => standing.openUnder("local", next, b, "k-pay", "Over limit", { payment: 5 }, ctx))).rejects.toThrow("is to pay 5");
   });
 }, T);
 

@@ -39,6 +39,8 @@ interface About { readonly schema: 1; duties: Record<string, readonly Stance[]>;
 
 /** As many words as are kept of what was said about one question. */
 export const MAX_TALK = 4;
+/** Bounded fallback window after which a stalled pair negotiation escalates without requiring more Expert reports. */
+export const NEGOTIATION_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 
 /** TWIN-3: simulated (`hypothetical`) or agent-suspected (`inferred`) facts can never be stored or promoted as `observed` or `settled`. */
 export function assertCannotPromoteStanding(
@@ -568,9 +570,11 @@ export class Conflicts {
     if (f.on) c.on = f.on;
     if (extra.said) {
       c.talk.push(extra.said);
-      c.talkLimit = MAX_TALK;
-      c.negotiation = c.talk.length >= MAX_TALK ? "escalated" : "negotiating";
-      if (c.negotiation === "escalated") c.escalatedAt = this.standing.iso();
+      if (pair && extra.said.position) {
+        c.talkLimit = MAX_TALK;
+        c.negotiation = c.talk.length >= MAX_TALK ? "escalated" : "negotiating";
+        if (c.negotiation === "escalated") c.escalatedAt = this.standing.iso();
+      }
     }
     if (pair && !extra.standing) {
       const winner = await this.settledBy(tenant, first.id, second.id, f);
@@ -683,9 +687,17 @@ export class Conflicts {
     const stepped = stepBoundedNegotiation(c, nextEntry, subject, this.standing.iso(), c.talkLimit ?? MAX_TALK);
     if (!stepped.accepted) return;
     c.talk = stepped.talk;
-    c.talkLimit = c.talkLimit ?? MAX_TALK;
-    c.negotiation = stepped.negotiation;
-    if (stepped.escalatedAt) c.escalatedAt = stepped.escalatedAt;
+    const pair = c.between.length === 2 && c.between.every((p) => p.kind === "duty");
+    if (c.negotiation !== undefined || (pair && nextEntry.position)) {
+      c.talkLimit = c.talkLimit ?? MAX_TALK;
+      if (c.negotiation === "negotiating" && nextEntry.position === "yield") {
+        c.negotiation = "escalated";
+        c.escalatedAt = c.escalatedAt ?? this.standing.iso();
+      } else {
+        c.negotiation = stepped.negotiation;
+        if (stepped.escalatedAt) c.escalatedAt = stepped.escalatedAt;
+      }
+    }
     await this.institutions.write(tenant, conflictThread(c.id), c, got.version);
   }
   /**
@@ -704,10 +716,11 @@ export class Conflicts {
   }
 
   async read(tenant: string, id: string): Promise<Conflict | undefined> { return (await this.institutions.read<Conflict>(tenant, conflictThread(id))).record; }
-  item(c: Conflict): AttentionItem | null {
+  item(c: Conflict, nowMs: number = this.standing.now()): AttentionItem | null {
     if (c.status !== "open") return null;
-    // CONF-6: defer human escalation for bounded negotiation until the negotiation reaches its limit.
-    if (c.negotiation === "negotiating") return null;
+    // CONF-6: defer human escalation for bounded pair negotiation until the negotiation reaches its limit, yields, or times out.
+    const timedOut = Number.isFinite(Date.parse(c.at)) && nowMs - Date.parse(c.at) >= NEGOTIATION_TIMEOUT_MS;
+    if (c.negotiation === "negotiating" && !timedOut) return null;
     const [a, b] = c.between, pair = a?.kind === "duty" && b?.kind === "duty";
     return {
       id: `conflict:${c.id}`, kind: "conflict", at: c.at, since: c.at, title: TITLE[c.class], institutionId: "", institution: c.decidedBy.institution, worldRef: "", mandateId: a?.kind === "duty" ? a.id : null, caseId: null, step: null, role: c.decidedBy.role || null, facts: {},

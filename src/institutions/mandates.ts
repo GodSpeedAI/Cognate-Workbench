@@ -116,6 +116,8 @@ export interface AttentionItem {
   readonly evidence: readonly { readonly step: string; readonly by: string; readonly verdict: "holds" | "fails" | null; readonly output: string; readonly assignmentId: string | null }[]; readonly digest: string;
   /** For a change: its exact words, and what the records answered. */
   readonly proposed?: Readonly<Record<string, unknown>>;
+  /** For an aggregated contested-resource matter: the exact digest-validated contender mandate IDs shown to the person. */
+  readonly contenders?: readonly string[];
 }
 
 const LOOK_BACK = 20, MAX_WATCHES = 8, HISTORY_PAGE = 20, KEEP_EPISODES = 50, KEEP_HEARD = 100, MAX_WAITING = 500, MAX_WAITING_CHARS = 400_000, MAX_UNDELIVERED = 100, MAX_BEFORE = 1_000, RECHECK_MS = 60_000, MAX_YEARS_MS = 366 * 86_400_000;
@@ -573,20 +575,22 @@ export class StandingWork {
     const archived = (await Promise.all(Array.from({ length: pages }, async (_, p) => (await this.institutions.read<{ entries: NonNullable<Mandate["history"]> }>(tenant, mandateHistoryThread(m.mandateId, p))).record?.entries ?? []))).flat();
     return [...archived, ...(m.history ?? [])];
   }
-  /** Refreshes a mandate-originated case's direction/doneWhen/evidence when the mandate has been revised, even if no step needs to re-run. */
+  private applyCaseTerms(c: InstitutionCase, m: Mandate): void {
+    const revision = m.revision ?? 1;
+    if ((c.duty ?? 1) === revision) return;
+    c.duty = revision;
+    c.doneWhen = m.terms.doneWhen;
+    c.evidence = m.terms.evidence;
+    if (m.terms.workspaceId) (c as { workspaceId: string }).workspaceId = m.terms.workspaceId;
+    const why = c.text.indexOf(WHY_NOW);
+    c.text = `${m.terms.direction}${why < 0 ? "" : c.text.slice(why)}`;
+  }
+  /** Refreshes a mandate-originated case's direction/doneWhen/evidence/workspaceId when the mandate has been revised, even if no step needs to re-run. */
   async syncCaseTerms(tenant: string, c: InstitutionCase): Promise<void> {
     if (c.origin?.kind !== "mandate") return;
     const m = (await this.institutions.read<Mandate>(tenant, mandateThread(c.origin.id))).record;
     if (!m) return;
-    const revision = m.revision ?? 1;
-    if ((c.duty ?? 1) !== revision) {
-      c.duty = revision;
-      c.doneWhen = m.terms.doneWhen;
-      c.evidence = m.terms.evidence;
-      if (m.terms.workspaceId) (c as { workspaceId: string }).workspaceId = m.terms.workspaceId;
-      const why = c.text.indexOf(WHY_NOW);
-      c.text = `${m.terms.direction}${why < 0 ? "" : c.text.slice(why)}`;
-    }
+    this.applyCaseTerms(c, m);
   }
   /** Terms changed before a stop are compared with the others now. */
   async settled(tenant: string, m: Mandate): Promise<void> {
@@ -858,7 +862,7 @@ export class StandingWork {
     if (!m) return undefined;
     const now = this.iso(), revision = m.revision ?? 1, held = (why: NonNullable<InstitutionCase["held"]>["why"], said: string) => ({ why, words: said, at: c.held?.why === why ? c.held.at : now });
     // Its next steps go by the words in force now. What was written before stays in the history of the duty.
-    if (c.origin!.kind === "mandate" && (c.duty ?? 1) !== revision) { c.duty = revision; c.doneWhen = m.terms.doneWhen; c.evidence = m.terms.evidence; const why = c.text.indexOf(WHY_NOW); c.text = `${m.terms.direction}${why < 0 ? "" : c.text.slice(why)}`; }
+    if (c.origin!.kind === "mandate") this.applyCaseTerms(c, m);
     const name = JSON.stringify(m.terms.title), pays = paymentOf(c.facts);
     const why = m.status === "ended" ? held("ended", `${name} has ended${m.over ? `: ${m.over}` : ""}`) : m.expiresAt <= now ? held("expired", `The time given for ${name} has run out`)
       : c.origin!.kind !== "mandate" ? undefined
@@ -1219,9 +1223,10 @@ export class StandingWork {
     else if (choice === "more") { m.allowed += m.terms.limits.tokens; await this.resume(ctx.tenant, m); }
     else if (choice === "renew") { m.expiresAt = this.iso(this.now() + (Date.parse(m.terms.expiresAt) - Date.parse(m.at))); await this.resume(ctx.tenant, m); }
     else if (choice === "raise") { const w = m.wait!; if (w.amount > ((await this.resources(ctx.tenant))[w.resource]?.amount ?? 0)) await this.setResource({ resource: w.resource, amount: w.amount, why: `Raised for ${m.terms.title}` }, ctx); m.wait = null; }
-    else if (choice === "first") { const w = m.wait!; m.before = [...new Set([...m.before, ...w.others.map((o) => `${o}\n${resourceScope(w.resource)}`)])].slice(-MAX_BEFORE); m.wait = null; }
+    else if (choice === "first") { const w = m.wait!, others = item.contenders ?? w.others; m.before = [...new Set([...m.before, ...others.map((o) => `${o}\n${resourceScope(w.resource)}`)])].slice(-MAX_BEFORE); m.wait = null; }
     else if (choice === "after") {
-      for (const other of m.wait!.others) { const o = await this.mandate(ctx.tenant, other); o.record.before = [...new Set([...o.record.before, `${m.mandateId}\n${resourceScope(m.wait!.resource)}`])].slice(-MAX_BEFORE); await this.keep(ctx.tenant, o.record, o.version); }
+      const others = item.contenders ?? m.wait!.others;
+      for (const other of others) { const o = await this.mandate(ctx.tenant, other); o.record.before = [...new Set([...o.record.before, `${m.mandateId}\n${resourceScope(m.wait!.resource)}`])].slice(-MAX_BEFORE); await this.keep(ctx.tenant, o.record, o.version); }
       m.wait = null;
     }
     await this.keep(ctx.tenant, m, version);
@@ -1416,9 +1421,12 @@ function mandateItem(m: Mandate, institution: Institution, all: ReadonlyMap<stri
   const have = capacity[w.resource];
   if (w.kind === "contested") {
     const rivals = w.others.flatMap((o) => all.get(o) ?? []), names = rivals.map((r) => r.terms.title).join(" and "), ratio = (x: Mandate) => (x.settled + x.stopped ? x.settled / (x.settled + x.stopped) : 0);
-    return make("resource", `Who gets ${w.resource} first?`, `${m.terms.title} needs ${w.amount}, and ${names} ${rivals.length > 1 ? "are" : "is"} ahead of it. There is ${have?.amount ?? 0} in all, and nothing says who goes first`, w.at,
-      [{ id: "first", label: `${m.terms.title} first`, then: `From now on it goes before ${names}. Work under way is finished first` }, { id: "after", label: `${names} first`, then: `From now on ${m.terms.title} waits for it` }],
-      rivals.some((r) => ratio(r) > ratio(m)) ? { choice: "after", because: `More of what ${names} started was settled` } : null);
+    return {
+      ...make("resource", `Who gets ${w.resource} first?`, `${m.terms.title} needs ${w.amount}, and ${names} ${rivals.length > 1 ? "are" : "is"} ahead of it. There is ${have?.amount ?? 0} in all, and nothing says who goes first`, w.at,
+        [{ id: "first", label: `${m.terms.title} first`, then: `From now on it goes before ${names}. Work under way is finished first` }, { id: "after", label: `${names} first`, then: `From now on ${m.terms.title} waits for it` }],
+        rivals.some((r) => ratio(r) > ratio(m)) ? { choice: "after", because: `More of what ${names} started was settled` } : null),
+      contenders: [...w.others],
+    };
   }
   return make("resource", w.kind === "unset" ? `How much ${w.resource} is there?` : `Allow ${w.amount} of ${w.resource}?`, w.kind === "unset" ? `${m.terms.title} needs ${w.amount}, and nobody has said how much there is` : `${m.terms.title} needs ${w.amount}. The limit is ${have!.amount}: ${have!.why}`, w.at,
     [{ id: "raise", label: `Allow ${w.amount}`, then: `The limit for everybody becomes ${w.amount}` }, stop], null);

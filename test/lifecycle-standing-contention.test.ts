@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { deriveTeamObservedFacts } from "../src/institutions/overview.ts";
-import { Conflicts, stepBoundedNegotiation, type Conflict } from "../src/institutions/conflicts.ts";
+import { Conflicts, NEGOTIATION_TIMEOUT_MS, stepBoundedNegotiation, type Conflict } from "../src/institutions/conflicts.ts";
 import { give, go, loop, office, officeHeld, quiet, start, type Any } from "./standing-helpers.ts";
 import { withExpertApp } from "./expert-helpers.ts";
 import { manifest, step, holds } from "./institution-fixtures.ts";
@@ -118,15 +118,18 @@ test("CONF-6: Conflicts.item suppresses human Needs You item while bounded negot
       recommend: null,
     };
     let cur = base;
+    const baseMs = Date.parse(base.at);
     for (let i = 1; i <= 3; i++) {
       const stepped = stepBoundedNegotiation(cur, { by: "A", position: "insist", words: `msg ${i}`, about: "disk", at: `2026-12-30T00:0${i}:00Z` }, "disk", `2026-12-30T00:0${i}:00Z`, 4);
       cur = { ...cur, talk: [...stepped.talk], negotiation: stepped.negotiation };
-      expect(l.institutions.standing.conflicts.item(cur)).toBeNull();
+      expect(l.institutions.standing.conflicts.item(cur, baseMs + i * 60_000)).toBeNull();
     }
+    // Bounded timeout fallback escalates a stalled negotiation without requiring more Expert reports.
+    expect(l.institutions.standing.conflicts.item(cur, baseMs + NEGOTIATION_TIMEOUT_MS)).not.toBeNull();
     const finalStep = stepBoundedNegotiation(cur, { by: "A", position: "insist", words: "msg 4", about: "disk", at: "2026-12-30T00:04:00Z" }, "disk", "2026-12-30T00:04:00Z", 4);
     cur = { ...cur, talk: [...finalStep.talk], negotiation: finalStep.negotiation, escalatedAt: finalStep.escalatedAt };
     expect(cur.negotiation).toBe("escalated");
-    expect(l.institutions.standing.conflicts.item(cur)).not.toBeNull();
+    expect(l.institutions.standing.conflicts.item(cur, baseMs + 4 * 60_000)).not.toBeNull();
   });
 });
 
@@ -150,9 +153,10 @@ test("CONF-1: three equal-priority duties contending for one unit surface as ONE
     await l.institutions.standing.index("local", (w) => {
       for (const mid of ids) w.asks[mid] = true;
     });
-    for (const mid of ids) {
+    for (const [idx, mid] of ids.entries()) {
       const raw = await l.institutions.read<Any>("local", `institutions:mandate:${mid}`);
-      const others = ids.filter((x) => x !== mid);
+      // First mandate initially recorded only the second contender; aggregation merges the third.
+      const others = idx === 0 ? [ids[1]!] : ids.filter((x) => x !== mid);
       await l.institutions.write("local", `institutions:mandate:${mid}`, {
         ...raw.record!, status: "active", wait: { kind: "contested", resource: "bay", amount: 1, others, at: new Date().toISOString() },
       }, raw.version);
@@ -163,5 +167,46 @@ test("CONF-1: three equal-priority duties contending for one unit surface as ONE
     for (const n of [1, 2, 3]) {
       expect(resourceItems[0]!.asks + " " + resourceItems[0]!.because).toContain(`Duty ${n}`);
     }
+    // Answering "first" on the aggregated item must apply to all displayed contenders, not only wait.others.
+    const item = resourceItems[0]!;
+    expect(item.contenders).toEqual([ids[1]!, ids[2]!].sort());
+    await l.institutions.standing.answer({ item: item.id, choice: "first", expectedDigest: item.digest }, { tenant: "local", actor: { id: "operator", kind: "user" } } as never);
+    const updated0 = (await l.institutions.read<Any>("local", `institutions:mandate:${ids[0]!}`)).record!;
+    expect(updated0.before).toContain(`${ids[1]!}\nresource:bay`);
+    expect(updated0.before).toContain(`${ids[2]!}\nresource:bay`);
+  });
+});
+
+test("review fixes: lone inferred conflict stays answerable and mayGo refreshes workspaceId on revision advance", async () => {
+  await withExpertApp(quiet, async (app) => {
+    const l = loop(app);
+    const instId = await start(app, "SoloOps", office("solo"), officeHeld);
+    const opened = await go(app, "institution.open_case", { institutionId: instId, facts: { shelf: "A" }, text: "Manual case" });
+    const inst = (await l.institutions.institution("local", instId)).record;
+    const c = (await l.institutions.read<Any>("local", `institutions:case:${opened.caseId}`)).record!;
+    // Lone inferred conflict without a counterpart or negotiation position must be immediately answerable.
+    await l.institutions.standing.conflicts.heard("local", {
+      class: "local-gain-global-loss",
+      subject: "cache ttl",
+      because: "Manual observation with no counterpart",
+      evidence: [opened.caseId],
+      certainty: 0.7,
+    }, { record: inst, c: c as never, step: "look", holder: "Mara" });
+    const attn = await l.institutions.standing.attention("local");
+    const conflictItems = attn.items.filter((i) => i.kind === "conflict");
+    expect(conflictItems).toHaveLength(1);
+    const ans = await l.institutions.standing.answer({ item: conflictItems[0]!.id, choice: "accept", expectedDigest: conflictItems[0]!.digest }, { tenant: "local", actor: { id: "operator", kind: "user" } } as never);
+    expect(ans).toMatchObject({ status: "acknowledged", standing: "inferred" });
+
+    // mayGo must refresh workspaceId when advancing c.duty to a newer mandate revision.
+    const mid = await give(app, instId, { title: "RevDuty", direction: "d1", owner: "Manager", watches: [{ kind: "event", source: "s", type: "t", when: null }] });
+    const mRaw = await l.institutions.read<Any>("local", `institutions:mandate:${mid}`);
+    await l.institutions.write("local", `institutions:mandate:${mid}`, {
+      ...mRaw.record!, revision: 2, terms: { ...mRaw.record!.terms, workspaceId: "ws-revised" },
+    }, mRaw.version);
+    const revCase: Any = { ...c, origin: { kind: "mandate", id: mid, chain: [mid] }, duty: 1, workspaceId: "ws-old" };
+    await l.institutions.standing.mayGo("local", revCase as never);
+    expect(revCase.duty).toBe(2);
+    expect(revCase.workspaceId).toBe("ws-revised");
   });
 });

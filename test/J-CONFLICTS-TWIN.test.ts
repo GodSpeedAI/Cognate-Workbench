@@ -5,7 +5,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { MAX_TALK, type Conflict } from "../src/institutions/conflicts.ts";
+import { idOf, MAX_TALK, type Conflict } from "../src/institutions/conflicts.ts";
 import { sha256 } from "../src/institutions/manifest.ts";
 import { institutionThread } from "../src/institutions/store.ts";
 import type { Institution, Manifest } from "../src/institutions/types.ts";
@@ -235,14 +235,28 @@ describe("CONF-6: priority replay, bounded talk limit, single escalation, and ze
     await withExpertApp(quiet, async (app) => {
       const A = await start(app, "TeamA", shop("ta", { policies: [{ name: "Purpose A" }] }), machineHeld);
       const B = await start(app, "TeamB", shop("tb", { policies: [{ name: "Purpose B" }] }), machineHeld);
-      const mA = await give(app, A, { title: "Duty A", serves: { kind: "policy", name: "Purpose A" }, watches: listens("a"), priority: 5, claims: [{ resource: "crane", amount: 1 }] });
-      const mB = await give(app, B, { title: "Duty B", serves: { kind: "policy", name: "Purpose B" }, watches: listens("b"), priority: 1, claims: [{ resource: "crane", amount: 1 }] });
-      await go(app, "resource.set", { resource: "crane", amount: 1, why: "single crane" });
+      const mA = await give(app, A, { title: "Duty A", serves: { kind: "policy", name: "Purpose A" }, watches: listens("a"), priority: 5, effects: [{ subject: "crane", change: "raise" }] });
+      const mB = await give(app, B, { title: "Duty B", serves: { kind: "policy", name: "Purpose B" }, watches: listens("b"), priority: 1, effects: [{ subject: "crane", change: "keep" }] });
 
       const svc = loop(app).institutions;
       await svc.standing.check("local", mA);
-      await svc.standing.check("local", mA);
+      await svc.standing.check("local", mB);
       expect(await conflictMatters(app)).toEqual([]);
+      const found = await svc.standing.conflicts.find("local", (await svc.standing.mandate("local", mB)).record);
+      expect(found.length).toBeGreaterThanOrEqual(1);
+      const settled = await svc.standing.conflicts.read("local", idOf(found[0]!));
+      expect(settled?.status).toBe("settled");
+      const mAAfter = (await svc.standing.mandate("local", mA)).record;
+      const mBAfter = (await svc.standing.mandate("local", mB)).record;
+      expect(mAAfter.before.some((b) => b.includes(mB))).toBe(true);
+      const againstAfter = mBAfter.against;
+
+      // Replay the actual priority-settled conflict: ordering persists and no new human matter is opened.
+      await svc.standing.check("local", mA);
+      await svc.standing.check("local", mB);
+      expect(await conflictMatters(app)).toEqual([]);
+      expect((await svc.standing.mandate("local", mA)).record.before).toEqual(mAAfter.before);
+      expect((await svc.standing.mandate("local", mB)).record.against).toEqual(againstAfter);
 
       const beforeCalls = app.providerCalls.length;
       const beforeAssignments = Object.keys((await svc.experts.state("local")).assignments).length;
@@ -273,6 +287,11 @@ describe("CONF-6: priority replay, bounded talk limit, single escalation, and ze
           },
         );
         if (c) conflictId = c.id;
+        if (i < MAX_TALK) {
+          expect(await conflictMatters(app)).toEqual([]);
+        } else {
+          expect(await conflictMatters(app)).toHaveLength(1);
+        }
       }
 
       const ov = await go(app, "organization.overview", {});

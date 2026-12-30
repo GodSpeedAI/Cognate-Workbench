@@ -61,7 +61,7 @@ export function InstitutionsView({ state, workspaceId, onObserve, onOpenExpert, 
   const invoke = useCallback(async <T,>(capability: string, input: object): Promise<T> => (await client.invoke(capability, input as never)) as unknown as T, [client]);
   const fail = (e: unknown) => setProblem(e instanceof Error ? e.message : String(e));
 
-  useEffect(() => { let on = true; invoke<{ institutions: Listed[] }>("institution.list", {}).then((r) => { if (!on) return; setList(r.institutions); const made = ofTeam?.replace(/-team-.*$/, ""); const owners = made ? r.institutions.filter((i) => i.institutionId.startsWith(made)) : []; /* When two could be meant, the person picks. */ if (owners.length === 1) setChosen((now) => now ?? owners[0]!.institutionId); }, (e) => on && fail(e)); return () => { on = false; }; }, [invoke, tick, ofTeam]);
+  useEffect(() => { let on = true; invoke<{ institutions: Listed[] }>("institution.list", {}).then((r) => { if (!on) return; setList(r.institutions); const made = ofTeam?.replace(/-team-.*$/, ""); const owners = made ? r.institutions.filter((i) => i.institutionId.startsWith(made)) : []; /* When two could be meant, the person picks. */ if (owners.length === 1) setChosen((now) => now ?? owners[0]!.institutionId); }, (e) => on && fail(e)); return () => { on = false; }; }, [invoke, tick, ofTeam, state?.revision]);
   // Asked again when work moves (the Experts records change) and after each act here.
   useEffect(() => {
     if (!chosen) return;
@@ -194,7 +194,18 @@ function One({ view, state, workspaceId, busy, act, onObserve, onOpenExpert, onS
           </div>
         )}
         {cases.length === 0 && <p className="experts-empty">{institution.status === "active" ? "No cases yet." : "Cases can be opened once this is active."}</p>}
-        {[...cases].reverse().map((c, idx) => <CaseView key={c.caseId} c={c} latest={idx === 0 && cases.length > 1} institutionId={institutionId} busy={busy} act={act} onObserve={onObserve} live={institution.status === "active"} />)}
+        {(() => {
+          const latestCaseId = cases.length > 1
+            ? cases.reduce((best, cur) => {
+                const bt = best.openedAt ? Date.parse(best.openedAt) : Number.NEGATIVE_INFINITY;
+                const ct = cur.openedAt ? Date.parse(cur.openedAt) : Number.NEGATIVE_INFINITY;
+                if (Number.isFinite(ct) && Number.isFinite(bt)) return ct >= bt ? cur : best;
+                if (Number.isFinite(ct)) return cur;
+                return best;
+              }, cases[cases.length - 1]!).caseId
+            : undefined;
+          return [...cases].reverse().map((c) => <CaseView key={c.caseId} c={c} latest={c.caseId === latestCaseId} institutionId={institutionId} busy={busy} act={act} onObserve={onObserve} live={institution.status === "active"} />);
+        })()}
       </section>
     </>
   );
