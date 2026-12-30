@@ -19,7 +19,7 @@ export interface Reliance { readonly subject: string; readonly expects: string }
 export interface Window { readonly subject: string; readonly from: string; readonly to: string; readonly use: "needs" | "blocks" }
 export interface Party { readonly kind: "duty" | "team" | "role"; readonly id: string; readonly title: string; readonly institution: string }
 /** Who may settle something, as the approved model has it. */
-export interface Decider { readonly institution: string; readonly role: string; readonly holder: string }
+export interface Decider { readonly institution: string; readonly institutionId?: string; readonly role: string; readonly holder: string; readonly actorId?: string }
 interface Said { readonly by: string; readonly position: "yield" | "insist" | null; readonly words: string; readonly at: string; /** Said later, in a report that named the matter differently. */ readonly about?: string; /** The cases that report cited. */ readonly evidence?: readonly string[] }
 export interface Conflict {
   readonly schema: 1; readonly id: string; readonly class: ConflictClass; readonly standing: "observed" | "inferred" | "hypothetical";
@@ -287,7 +287,11 @@ export function isAuthorizedDecider(decider: Decider | null | undefined, binding
   if (!decider || !decider.role || !decider.holder) return false;
   const binding = bindings.find((b) => b.role === decider.role);
   if (!binding || binding.substrate !== "person") return false;
-  const expected = (binding.actorId || binding.participant).trim().toLowerCase();
+  if (binding.participant.trim().toLowerCase() !== decider.holder.trim().toLowerCase()) return false;
+  const storedActor = decider.actorId?.trim().toLowerCase() || "";
+  const currentActor = binding.actorId?.trim().toLowerCase() || "";
+  if (storedActor && currentActor !== storedActor) return false;
+  const expected = currentActor || binding.participant.trim().toLowerCase();
   const actual = actorId.trim().toLowerCase();
   return expected !== "" && actual === expected;
 }
@@ -500,7 +504,10 @@ export class Conflicts {
   async decider(tenant: string, teams: readonly Institution[], subject: string, owners: readonly { readonly i: Institution; readonly role: string }[] = []): Promise<Decider> {
     const over = await this.above(tenant, teams), one = new Set(teams.map((t) => t.institutionId)).size === 1;
     const right = (i: Institution) => i.manifest.interactions.find((s) => s.kind === "decision" && (low(s.id) === low(subject) || low(s.resource) === low(subject)))?.performed_by;
-    const as = (x: Institution, role: string): Decider => ({ institution: x.title, role, holder: holderOf(x, role) });
+    const as = (x: Institution, role: string): Decider => {
+      const b = bindingsOf(x).find((y) => y.role === role);
+      return { institution: x.title, institutionId: x.institutionId, role, holder: b?.participant ?? "", ...(b?.actorId ? { actorId: b.actorId } : {}) };
+    };
     const i = over.find(right) ?? (one ? teams.find(right) : undefined);
     if (i) return as(i, right(i)!);
     const head = !one && over[0] && (over[0].manifest.interactions.find((s) => s.kind === "decision") ?? over[0].manifest.interactions.find((s) => s.kind === "settlement"));

@@ -76,7 +76,7 @@ export interface CaseStep {
   held?: true;
 }
 /** What opened a case when no person did. `chain` names every mandate and institution before it, so that none starts itself. */
-export interface Origin { readonly kind: "mandate" | "institution" | "cell"; readonly id: string; readonly step?: string; readonly chain: readonly string[]; /** The cell it is done for in the end, when a team here handed it on. */ readonly cell?: string; /** The very permission that cell asked under, and what its own SEA-Forge wrote down for it. */ readonly permission?: string; readonly under?: string }
+export interface Origin { readonly kind: "mandate" | "institution" | "cell"; readonly id: string; readonly step?: string; readonly chain: readonly string[]; /** The cell it is done for in the end, when a team here handed it on. */ readonly cell?: string; /** The very permission that cell asked under, and what its own SEA-Forge wrote down for it. */ readonly permission?: string; readonly under?: string; /** Resource scope inherited from the originating cell request, carried across local relays without double-booking local capacity. */ readonly claims?: readonly { readonly resource: string; readonly amount: number }[] }
 export interface InstitutionCase {
   readonly schema: 1;
   readonly caseId: string; readonly institutionId: string;

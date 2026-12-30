@@ -925,7 +925,7 @@ export class InstitutionsService {
         if (!to) return { waiting: `No connected machine offers ${participant.slice(ANY_CELL.length)} with room for this now` };
         run.cell = to; await save();
       }
-      const to = run.cell, key = sendKey(String(n), attempt), ask = { requestId, text, facts, doneWhen: c.doneWhen, chain }, slot: Slot = ((c.permits ??= {})[key] ??= {}), cells = this.cells;
+      const to = run.cell, key = sendKey(String(n), attempt), inheritedClaims = c.origin?.claims ?? c.claims, originClaims = asker ? (inheritedClaims ?? []) : undefined, ask = { requestId, text, facts, doneWhen: c.doneWhen, chain, ...(asker && c.origin?.permission ? { originPermission: c.origin.permission } : {}), ...(originClaims !== undefined ? { originClaims } : {}) }, slot: Slot = ((c.permits ??= {})[key] ??= {}), cells = this.cells;
       const gone = await cells.left(to);
       if (gone) return { failed: `${step.id} was given up: ${gone}` };
       // Every time it is sent, until the other cell has it on record. After that only its answer is asked for.
@@ -950,7 +950,8 @@ export class InstitutionsService {
       const there = await this.institution(ctx.tenant, participant).catch(() => undefined), caseId = childOf(requestId);
       if (there?.record.status !== "active") return { failed: `${step.id} is held by a team that is not at work` };
       if (!run.childId && !(await this.standing.openCases(ctx.tenant)).has(caseId) && (await this.free(ctx.tenant, [participant])).full.length && !(await this.read(ctx.tenant, caseThread(caseId))).record) return { waiting: `${there.record.title} has no room for ${step.id} now` };
-      const request = sha256({ requestId, text, facts, doneWhen: c.doneWhen, chain }), ask = { facts, text, doneWhen: c.doneWhen, workspaceId: c.workspaceId, caseId, origin: { kind: "institution" as const, id: c.caseId, step: step.id, chain, ...(asker ? { cell: asker, ...(c.origin?.permission ? { permission: c.origin.permission } : {}) } : {}) } };
+      const inheritedClaims = c.origin?.claims ?? c.claims;
+      const request = sha256({ requestId, text, facts, doneWhen: c.doneWhen, chain }), ask = { facts, text, doneWhen: c.doneWhen, workspaceId: c.workspaceId, caseId, origin: { kind: "institution" as const, id: c.caseId, step: step.id, chain, ...(asker ? { cell: asker, ...(c.origin?.permission ? { permission: c.origin.permission } : {}), ...(inheritedClaims !== undefined ? { claims: inheritedClaims } : {}) } : {}) } };
       let permit: Slot | undefined;
       // Handing it on here does not take it out of SEA-Forge's sight: it is still done for the other cell.
       if (asker && !(await this.read<InstitutionCase>(ctx.tenant, caseThread(caseId))).record) {

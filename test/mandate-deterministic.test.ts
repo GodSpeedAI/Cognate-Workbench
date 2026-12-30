@@ -395,7 +395,8 @@ describe("Standing responsibilities deterministic (service-free)", () => {
 
     // 5. needsAuthority -> waiting for Manager ("Mara") when novel, recurring, cheaper, not covered
     const novel = await propose("ch-novel", dutyRaw(dirty, {}, { title: "Sweeping", serves: { kind: "policy", name: "Keep it clean" }, watches: [{ kind: "event", source: "shop", type: "sweep", when: null }] }));
-    expect([novel.status, novel.outcome, novel.answers!.needsAuthority.value]).toEqual(["waiting", "change", { institution: "Store", role: "Manager", holder: "Mara" }]);
+    expect([novel.status, novel.outcome]).toEqual(["waiting", "change"]);
+    expect(novel.answers!.needsAuthority.value).toMatchObject({ institution: "Store", role: "Manager", holder: "Mara" });
   });
 
   test("MAND-9: wider() classification, delegated tightening & retirement persisted, wider & cross-duty changes stay unapplied", async () => {

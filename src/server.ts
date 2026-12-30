@@ -1554,6 +1554,13 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   let schedules: SchedulesService;
   let institutions: InstitutionsService | undefined;
   // Work between machines needs both: SEA-Forge to allow it, and RealityTrace to check how it ended. Without them there is none.
+  if (options.workAuthority) {
+    const govEnv = process.env.COGNATE_GOVERNANCE?.trim().toLowerCase();
+    const isTestRunner = !packaged && process.env.NODE_ENV !== "production" && (process.env.NODE_ENV === "test" || process.argv.some((a) => /(?:^|[\\/])test[\\/].*\.test\.[tj]sx?$/.test(a)));
+    if (govEnv === "off" || govEnv === "sea-forge" || !isTestRunner) {
+      throw new Error("workAuthority override is test-only and cannot bypass configured SEA-Forge governance");
+    }
+  }
   const workAuthority = options.workAuthority ?? (externalAuthority?.governance.worldRef && realitytrace ? seaForgeWork({ authority: externalAuthority, realitytrace, containment: () => containment.current(), world: containedLocalWorld(), home }) : undefined);
   const theInstitutions = (): InstitutionsService => { if (!institutions) { institutions = new InstitutionsService(experts); institutions.standing = new StandingWork(institutions, Date.now, headIn(containedLocalWorld())); institutions.cells = new Cells(institutions, secrets, operatorCaller.tenant, workAuthority); } return institutions; };
   let scheduleEvaluator: ScheduleEvaluator;

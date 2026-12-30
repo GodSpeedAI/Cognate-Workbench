@@ -404,7 +404,10 @@ export class Changes {
     const people = (i: Institution): string => (m?.institutionId === i.institutionId ? m.terms.owner : own?.institutionId === i.institutionId ? own.terms.owner : i.manifest.interactions.find((x) => bindingsOf(i).find((b) => b.role === x.performed_by)?.substrate === "person" && ["settlement", "decision"].includes(x.kind))?.performed_by ?? bindingsOf(i).find((b) => b.substrate === "person")?.role ?? "");
     let decides: Decider | undefined;
     for (const a of about) { const d = await this.standing.conflicts.decider(tenant, teams, a); if (d.role) { decides = d; break; } }
-    decides ??= { institution: teams[0]!.title, role: people(teams[0]!), holder: holderOf(teams[0]!, people(teams[0]!)) };
+    if (!decides) {
+      const t0 = teams[0]!, role0 = people(t0), b0 = bindingsOf(t0).find((y) => y.role === role0);
+      decides = { institution: t0.title, institutionId: t0.institutionId, role: role0, holder: b0?.participant ?? "", ...(b0?.actorId ? { actorId: b0.actorId } : {}) };
+    }
     return yes(decides, `${why}. ${named(decides)} decides`);
   }
 
@@ -520,29 +523,54 @@ export class Changes {
     const i = await this.there(tenant, c.target!.id);
     return !!i && c.base === (c.kind === "team.dissolve" ? sha256({ status: i.status }) : sha256({ revision: i.revision, status: i.status }));
   }
-  /** Enforces that the authenticated human caller holds the authorized deciding role selected from the approved model. */
-  private async assertAuthorized(tenant: string, c: Change, actorId: string): Promise<void> {
-    if (!c.decidedBy || !c.decidedBy.role || !c.decidedBy.holder) {
-      throw new Error("No authorized decider is bound to this change; nothing was changed");
-    }
+  private async resolveDeciding(tenant: string, c: Change): Promise<Institution | undefined> {
+    if (!c.decidedBy) return undefined;
     const candidates = new Set<string>([c.by.institution, ...(c.target?.id && !c.target.id.startsWith("mandate-") ? [c.target.id] : []), ...(c.to?.id ? [c.to.id] : [])]);
     if (c.target?.id.startsWith("mandate-")) {
       const m = await this.duty(tenant, c.target.id);
       if (m) candidates.add(m.institutionId);
     }
-    let deciding: Institution | undefined;
+    if (c.decidedBy.institutionId) {
+      const inst = await this.there(tenant, c.decidedBy.institutionId);
+      return inst?.status === "active" ? inst : undefined;
+    }
+    const matches: Institution[] = [];
     for (const id of candidates) {
       const inst = await this.there(tenant, id);
-      if (inst?.status === "active" && inst.title === c.decidedBy.institution) { deciding = inst; break; }
+      if (inst?.status === "active" && inst.title === c.decidedBy.institution) matches.push(inst);
     }
-    if (!deciding) {
+    if (matches.length === 0) {
       const ids = await this.institutions.registryIds(tenant);
       for (const id of ids) {
         if (candidates.has(id)) continue;
         const inst = await this.there(tenant, id);
-        if (inst?.status === "active" && inst.title === c.decidedBy.institution) { deciding = inst; break; }
+        if (inst?.status === "active" && inst.title === c.decidedBy.institution) matches.push(inst);
       }
     }
+    if (matches.length > 1) {
+      throw new Error(`Ambiguous decider institution ${c.decidedBy.institution}; refusing legacy approval`);
+    }
+    return matches[0];
+  }
+  private async isDeciderStale(tenant: string, c: Change): Promise<boolean> {
+    if (!c.decidedBy || !c.decidedBy.role || !c.decidedBy.holder) return true;
+    let deciding: Institution | undefined;
+    try { deciding = await this.resolveDeciding(tenant, c); }
+    catch { return true; }
+    if (!deciding) return true;
+    const binding = bindingsOf(deciding).find((b) => b.role === c.decidedBy!.role);
+    if (!binding || binding.substrate !== "person") return true;
+    if (binding.participant.trim().toLowerCase() !== c.decidedBy.holder.trim().toLowerCase()) return true;
+    const storedActor = c.decidedBy.actorId?.trim().toLowerCase() || "";
+    const currentActor = binding.actorId?.trim().toLowerCase() || "";
+    return Boolean(storedActor && currentActor !== storedActor);
+  }
+  /** Enforces that the authenticated human caller holds the authorized deciding role selected from the approved model. */
+  private async assertAuthorized(tenant: string, c: Change, actorId: string): Promise<void> {
+    if (!c.decidedBy || !c.decidedBy.role || !c.decidedBy.holder) {
+      throw new Error("No authorized decider is bound to this change; nothing was changed");
+    }
+    const deciding = await this.resolveDeciding(tenant, c);
     if (!deciding || !isAuthorizedDecider(c.decidedBy, bindingsOf(deciding), actorId)) {
       throw new Error(`Only ${named(c.decidedBy)} may answer this change; ${actorId} is not authorized`);
     }
@@ -552,6 +580,14 @@ export class Changes {
     if (choice === "leave") {
       if (c.decidedBy) await this.assertAuthorized(tenant, c, ctx.actor.id);
       await this.save(tenant, { ...c, status: "withdrawn", because: `It could not be done: ${c.stuck!.words}` }); await this.remember(tenant, c, "over");
+      await this.standing.index(tenant, (w) => { delete w.matters?.[id]; });
+      return { changeId: id, status: "withdrawn" };
+    }
+    if (choice === "withdraw") {
+      const stale = await this.isDeciderStale(tenant, c);
+      if (!stale) await this.assertAuthorized(tenant, c, ctx.actor.id);
+      await this.save(tenant, { ...c, status: "withdrawn", settled, because: note || (stale ? "Withdrawn because the role holder changed before it was answered" : "Withdrawn before it was answered") });
+      await this.remember(tenant, c, "over");
       await this.standing.index(tenant, (w) => { delete w.matters?.[id]; });
       return { changeId: id, status: "withdrawn" };
     }
@@ -579,7 +615,7 @@ export class Changes {
     const c = await this.read(ctx.tenant, words(input.changeId, "changeId", 100));
     if (!c || c.status !== "waiting") throw new Error("That has been settled already. Nothing was changed");
     if (input.expectedDigest !== c.digest) throw new Error("This has changed since it was shown to you. Look again; nothing was changed");
-    if (input.choice !== "approve" && input.choice !== "decline") throw new Error("Approve or decline it");
+    if (input.choice !== "approve" && input.choice !== "decline" && input.choice !== "withdraw") throw new Error("Approve, decline, or withdraw it");
     return this.answer(ctx.tenant, c.id, input.choice, input.note === undefined || input.note === "" ? "" : words(input.note, "note", 1_000), ctx);
   }
   async list(tenant: string, input: Input = {}): Promise<{ changes: unknown[] }> {
