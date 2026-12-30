@@ -50,7 +50,7 @@ export function evaluateTemporaryTeamAuthority(
 export const KINDS = ["duty.new", "duty.revise", "duty.reassign", "duty.retire", "team.form", "team.dissolve", "routine.change", "resource.change", "capability.need"] as const;
 export type ChangeKind = (typeof KINDS)[number];
 /** What a person may let a team do by itself. Of the changes, each only so far as it narrows or ends what is the team's own. */
-export const ALLOWS = ["duty.revise", "duty.retire", "routine.change", "team.form", "team.dissolve", "case.open", "organization.overview"] as const;
+export const ALLOWS = ["duty.revise", "duty.retire", "routine.change", "team.form", "team.dissolve", "team.staff", "case.open", "organization.overview"] as const;
 export type Allow = (typeof ALLOWS)[number];
 type Input = Record<string, unknown>;
 export interface CaseRef { readonly caseId: string; readonly at: string; readonly status: string; readonly shows: boolean }

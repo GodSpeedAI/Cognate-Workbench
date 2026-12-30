@@ -27,7 +27,7 @@ export const worldResourceKey = (worldId: string): string => `workbench:world:${
 
 const MODEL_ONLY_TOOLS = ["expert_return"] as const;
 /** Tools that cannot change a workspace's files. An allow-list: a tool that is not named here counts as one that can. */
-const LEAVES_FILES_ALONE: ReadonlySet<string> = new Set(["expert_return", "read", "team_message", "expert_memory_read", "expert_memory_write", "organization_overview"]);
+const LEAVES_FILES_ALONE: ReadonlySet<string> = new Set(["expert_return", "read", "team_message", "team_member", "team_ask", "expert_memory_read", "expert_memory_write", "organization_overview"]);
 
 /** A workspace record read from the `workspaces` projection (root, execution world, title). */
 export interface WorkspaceRecord {

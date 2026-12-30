@@ -14,6 +14,8 @@ const TOOL_LABELS: Readonly<Record<ExpertTool, string>> = {
   run_code: "Run code",
   team_delegate: "Delegate to a Specialist",
   team_message: "Send addressed messages",
+  team_member: "Take on or release a Specialist worker",
+  team_ask: "Ask another team for help by opening a case",
   expert_memory_read: "Read scoped memory",
   expert_memory_write: "Write scoped memory",
   organization_overview: "Look at the organization: its teams, standing responsibilities and limits",

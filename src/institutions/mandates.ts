@@ -347,11 +347,27 @@ export class StandingWork {
       }
     }
   }
-  /** Its Experts have the tool to look at the organization while a duty of theirs in force allows it. What they may see is asked again at every look. */
+  /** Syncs governed tools (overview for all members; team_member/team_ask for the orchestrator only) while an active duty allows them. */
   private async looks(tenant: string, m: Mandate): Promise<boolean> {
-    if (m.status === "proposed" || ![m.terms, ...(await this.historyOf(tenant, m)).map((h) => h.terms)].some((t) => t.allows?.includes("organization.overview"))) return true;
+    const terms = [m.terms, ...(await this.historyOf(tenant, m)).map((h) => h.terms)];
+    const specs = [
+      { allow: "organization.overview" as const, tool: "organization_overview" as const, orchestratorOnly: false },
+      { allow: "team.staff" as const, tool: "team_member" as const, orchestratorOnly: true },
+      { allow: "case.open" as const, tool: "team_ask" as const, orchestratorOnly: true },
+    ].filter((s) => terms.some((t) => t.allows?.includes(s.allow)));
+    if (m.status === "proposed" || specs.length === 0) return true;
     let ok = false;
-    await this.alone(tenant, m.mandateId, async () => { const { record } = await this.institutions.institution(tenant, m.institutionId); if (record.status === "active") await this.institutions.mayLook(tenant, record, await this.lets(tenant, m.institutionId, "organization.overview"), asPerson(tenant, m.by)); ok = true; });
+    await this.alone(tenant, m.mandateId, async () => {
+      const { record } = await this.institutions.institution(tenant, m.institutionId);
+      if (record.status === "active") {
+        for (const s of specs) {
+          const on = await this.lets(tenant, m.institutionId, s.allow);
+          if (s.tool === "organization_overview") await this.institutions.mayLook(tenant, record, on, asPerson(tenant, m.by));
+          else await this.institutions.syncTeamTool(tenant, record, s.tool, on, asPerson(tenant, m.by), s.orchestratorOnly);
+        }
+      }
+      ok = true;
+    });
     return ok;
   }
   async enlist(tenant: string, key: string, id: string, on: boolean): Promise<void> {

@@ -1,7 +1,7 @@
 /**
- * The coordinator of an institution's stage. Which step comes next follows from the approved arrangement alone, so no model is
- * asked: this gives out every step that is open and says when none is left. The work still goes through `team.delegate`, which
- * refuses a step whose turn has not come, and the Experts who do and check the work are asked as before.
+ * Helper for tests and arrangement-progress inspection. Production institutional coordinators always invoke the
+ * configured model via `expert.model.generate`; `ExpertsService` and `arrangement.ts` enforce step ordering,
+ * limits, and separation deterministically.
  */
 import type { ModelRequest, ModelResponse } from "@godspeedai/cognate-capabilities";
 import { progress } from "../experts/arrangement.ts";

@@ -8,7 +8,7 @@ import type { Arrangement } from "./arrangement.ts";
 
 export const EXPERTS_THREAD = "experts:registry";
 export const EXPERT_AGENT = "agent.expert";
-export const EXPERT_TOOLS = ["read", "edit", "bash", "run_code", "team_delegate", "team_message", "expert_memory_read", "expert_memory_write", "organization_overview", "expert_return"] as const;
+export const EXPERT_TOOLS = ["read", "edit", "bash", "run_code", "team_delegate", "team_message", "team_member", "team_ask", "expert_memory_read", "expert_memory_write", "organization_overview", "expert_return"] as const;
 export type ExpertTool = typeof EXPERT_TOOLS[number];
 export type AssignmentStatus = "queued" | "running" | "waiting" | "completed" | "failed" | "cancelled" | "reconciliation-required";
 export interface ExpertDefinition {
