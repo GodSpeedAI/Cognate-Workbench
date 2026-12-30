@@ -925,7 +925,7 @@ export class InstitutionsService {
         if (!to) return { waiting: `No connected machine offers ${participant.slice(ANY_CELL.length)} with room for this now` };
         run.cell = to; await save();
       }
-      const to = run.cell, key = sendKey(String(n), attempt), ask = { requestId, text, facts, doneWhen: c.doneWhen, chain }, slot: Slot = ((c.permits ??= {})[key] ??= {}), cells = this.cells;
+      const to = run.cell, key = sendKey(String(n), attempt), originClaims = asker ? (c.claims ?? []) : undefined, ask = { requestId, text, facts, doneWhen: c.doneWhen, chain, ...(asker && c.origin?.permission ? { originPermission: c.origin.permission } : {}), ...(originClaims !== undefined ? { originClaims } : {}) }, slot: Slot = ((c.permits ??= {})[key] ??= {}), cells = this.cells;
       const gone = await cells.left(to);
       if (gone) return { failed: `${step.id} was given up: ${gone}` };
       // Every time it is sent, until the other cell has it on record. After that only its answer is asked for.

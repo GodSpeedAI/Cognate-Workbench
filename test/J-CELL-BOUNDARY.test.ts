@@ -123,7 +123,7 @@ test("J-CELL-BOUNDARY: once SEA-Forge or the permission says no, the next step d
     const { institutions } = loop(plant), got = await institutions.read<Any>("local", "institutions:cells"), first = await packing("r3");
     got.record!.guests[id].expiresAt = new Date(Date.now() - 1_000).toISOString(); await institutions.write("local", "institutions:cells", got.record, got.version);
     await answer(plant, first, "done"); await turn();
-    expect(await a.ask("r3")).toMatchObject({ status: "stopped", reason: expect.stringContaining("ran out") });
+    expect(await a.ask("r3")).toMatchObject({ ok: false, refused: "the permission to ask has run out" });
     expect(await a.ask("r4")).toMatchObject({ ok: false, refused: "the permission to ask has run out" });
     await go(plant, "cell.renew", { id, expiresAt: new Date(Date.now() + DAY).toISOString() });
     await answer(plant, (await items(plant)).find((i) => i.kind === "stopped" && i.title.includes("r3"))!, "again");

@@ -1,0 +1,277 @@
+import { expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { startServer } from "../src/server.ts";
+import type { WorkAuthority } from "../src/institutions/authority.ts";
+import { isAuthorizedDecider } from "../src/institutions/conflicts.ts";
+import { Cells } from "../src/institutions/cells.ts";
+import type { SecretStore } from "../src/secrets.ts";
+import { handmade, host, line, tick, until } from "./cell-helpers.ts";
+import { seaForgeBook } from "./support/seaForgeBook.ts";
+import { go, loop, office, officeHeld, quiet, start, type Any } from "./standing-helpers.ts";
+import { holds, manifest, step } from "./institution-fixtures.ts";
+import { withExpertApp } from "./expert-helpers.ts";
+
+const memSecrets = (): SecretStore => {
+  const m = new Map<string, string>();
+  return {
+    get: async (k) => m.get(k),
+    put: async (k, v) => { m.set(k, v); },
+    delete: async (k) => { m.delete(k); },
+  };
+};
+
+test("ARCH-3: startServer rejects workAuthority override when governance is off or NODE_ENV is production", async () => {
+  const home = mkdtempSync(join(tmpdir(), "arch3-guard-"));
+  const prevGov = process.env.COGNATE_GOVERNANCE;
+  const prevEnv = process.env.NODE_ENV;
+  const fakeAuth = seaForgeBook("fake").port as WorkAuthority;
+  try {
+    process.env.COGNATE_GOVERNANCE = "off";
+    await expect(startServer({ home, port: 0, workAuthority: fakeAuth, devAuth: true })).rejects.toThrow(/workAuthority override/);
+
+    delete process.env.COGNATE_GOVERNANCE;
+    process.env.NODE_ENV = "production";
+    await expect(startServer({ home, port: 0, workAuthority: fakeAuth, devAuth: true })).rejects.toThrow(/workAuthority override/);
+  } finally {
+    if (prevGov === undefined) delete process.env.COGNATE_GOVERNANCE; else process.env.COGNATE_GOVERNANCE = prevGov;
+    if (prevEnv === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = prevEnv;
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("BUR-2: isAuthorizedDecider binds holder and actorId, and duplicate-title institution cannot approve via change.answer", async () => {
+  const decider = { institution: "Ops Team", institutionId: "inst-a", role: "Lead", holder: "Alice", actorId: "alice" };
+  expect(isAuthorizedDecider(decider, [{ role: "Lead", substrate: "person", participant: "Alice", actorId: "alice", instructions: "", reason: "" }], "alice")).toBe(true);
+  expect(isAuthorizedDecider(decider, [{ role: "Lead", substrate: "person", participant: "Bob", actorId: "alice", instructions: "", reason: "" }], "alice")).toBe(false);
+  expect(isAuthorizedDecider(decider, [{ role: "Lead", substrate: "person", participant: "Alice", actorId: "bob", instructions: "", reason: "" }], "bob")).toBe(false);
+
+  // Two distinct active institutions with the exact same title and same role held by different people.
+  await withExpertApp(quiet, async (app) => {
+    const teamA = await start(app, "Ops Team", office("ops-a"), [
+      { role: "Clerk", substrate: "program", participant: "facts.present", instructions: "shelf", reason: "" },
+      { role: "Manager", substrate: "person", participant: "Alice", actorId: "alice", instructions: "", reason: "" },
+    ] as never);
+    const teamB = await start(app, "Ops Team", office("ops-b"), [
+      { role: "Clerk", substrate: "program", participant: "facts.present", instructions: "shelf", reason: "" },
+      { role: "Manager", substrate: "person", participant: "Bob", actorId: "bob", instructions: "", reason: "" },
+    ] as never);
+    expect(teamA).not.toBe(teamB);
+    const { institutions } = loop(app);
+    const instA = (await institutions.institution("local", teamA)).record;
+    const changeId = "chg-bur2-dup";
+    await institutions.write("local", `institutions:change:${changeId}`, {
+      schema: 1,
+      id: changeId,
+      kind: "duty.new",
+      by: { institution: teamA, title: instA.title, case: null, step: null, holder: "Alice" },
+      target: { id: teamA, title: instA.title },
+      reason: "test",
+      shows: "test",
+      evidence: [],
+      answers: null,
+      digest: "d1",
+      status: "waiting",
+      outcome: "change",
+      because: "test",
+      decidedBy: { institution: "Ops Team", institutionId: teamA, role: "Manager", holder: "Alice", actorId: "alice" },
+      at: new Date().toISOString(),
+    }, 0);
+    // Bob (Manager of the OTHER "Ops Team") must be refused on both direct changes.answer and RPC change.answer.
+    await expect(
+      institutions.standing.changes.answer("local", changeId, "decline", "no", { actor: { id: "bob", kind: "human" }, tenant: "local" } as never),
+    ).rejects.toThrow(/Only .* may answer/);
+    await expect(
+      institutions.standing.changes.answerCall(
+        { changeId, choice: "decline", expectedDigest: "d1" },
+        { actor: { id: "bob", kind: "user" }, tenant: "local" } as never,
+      ),
+    ).rejects.toThrow(/Only .* may answer/);
+    // Alice (Manager of teamA) succeeds via change.answer handler.
+    const ok = await institutions.standing.changes.answerCall(
+      { changeId, choice: "decline", expectedDigest: "d1" },
+      { actor: { id: "alice", kind: "user" }, tenant: "local" } as never,
+    ) as Any;
+    expect(ok.status).toBe("declined");
+  });
+});
+
+test("FED-4: repeated same-resource claims and conflicting claims/uses are refused, and originClaims caps onward scope", async () => {
+  await host(async ({ invite }) => {
+    const inv = await invite({ limits: { open: 4, perDay: 10 }, uses: [{ resource: "gpu", amount: 3 }] });
+    const peer = await handmade("caller").join(inv.code);
+    expect(peer.joined.ok).toBe(true);
+
+    const repeated = await peer.ask("req-dup", {
+      claims: [{ resource: "gpu", amount: 2 }, { resource: "gpu", amount: 2 }],
+    });
+    expect(repeated.ok).toBe(false);
+    expect(String(repeated.refused)).toContain("does not allow 4 of gpu");
+
+    const conflicting = await peer.ask("req-conflict", {
+      claims: [{ resource: "gpu", amount: 1 }],
+      uses: [{ resource: "gpu", amount: 2 }],
+    });
+    expect(conflicting.ok).toBe(false);
+    expect(String(conflicting.refused)).toContain("conflicting");
+
+    const widened = await peer.ask("req-widen", {
+      originClaims: [{ resource: "gpu", amount: 1 }],
+      claims: [{ resource: "gpu", amount: 2 }],
+    });
+    expect(widened.ok).toBe(false);
+    expect(String(widened.refused)).toContain("does not allow 2 of gpu");
+  });
+});
+
+test("FED-4: 3-cell onward remote handoff carries originClaims and caps effective claims on Cell C", async () => {
+  const bookA = seaForgeBook("cell-a");
+  const bookB = seaForgeBook("cell-b");
+  const bookC = seaForgeBook("cell-c");
+  const day = 86_400_000;
+  const shopModel = manifest([step("deliver", "Supplier"), step("check", "Manager", { kind: "review", reviews: "deliver", after: ["deliver"] })], { namespace: "shop3" });
+  const relayModel = manifest([step("forward", "Next")], { namespace: "relay3" });
+
+  await withExpertApp(quiet, (cellC) => withExpertApp(quiet, (cellB) => withExpertApp(quiet, async (cellA) => {
+    const wireB = line(cellB.app.cellPort!);
+    const wireC = line(cellC.app.cellPort!);
+    try {
+      await go(cellB, "resource.set", { resource: "gpu", amount: 5, why: "Cell B capacity" });
+      await go(cellC, "resource.set", { resource: "gpu", amount: 5, why: "Cell C capacity" });
+      const leaf = await start(cellC, "Leaf", office("leaf"), officeHeld);
+      const invBC = await go(cellC, "cell.invite", {
+        institutionId: leaf, name: "RelayB", url: wireC.url, workspaceId: cellC.workspaceId,
+        limits: { open: 3, perDay: 10 }, uses: [{ resource: "gpu", amount: 3 }],
+        expiresAt: new Date(Date.now() + day).toISOString(),
+      });
+      const joinedBC = await go(cellB, "cell.join", { code: invBC.code, name: "CellB" });
+      const relay = await start(cellB, "Relay", relayModel, [holds("Next", "institution", joinedBC.participant)]);
+
+      const invAB = await go(cellB, "cell.invite", {
+        institutionId: relay, name: "OriginA", url: wireB.url, workspaceId: cellB.workspaceId,
+        limits: { open: 3, perDay: 10 }, uses: [{ resource: "gpu", amount: 1 }],
+        expiresAt: new Date(Date.now() + day).toISOString(),
+      });
+      const joinedAB = await go(cellA, "cell.join", { code: invAB.code, name: "CellA" });
+      const origin = await start(cellA, "Origin", shopModel, [holds("Supplier", "institution", joinedAB.participant), holds("Manager", "person", "Theo")]);
+
+      await go(cellA, "institution.open_case", { institutionId: origin, facts: { shelf: "Z" }, text: "Three-hop gpu work" });
+      const turn = async () => {
+        for (let i = 0; i < 3; i++) { await tick(cellA); await tick(cellB); await Bun.sleep(40); }
+        await tick(cellC);
+      };
+      await until(async () => ((await go(cellC, "institution.read", { institutionId: leaf })).cases as Any[]).length === 1, turn);
+      const leafCase = ((await go(cellC, "institution.read", { institutionId: leaf })).cases as Any[])[0]!;
+      const stored = (await loop(cellC).institutions.read<Any>("local", `institutions:case:${leafCase.caseId}`)).record;
+      expect(stored?.claims).toEqual([{ resource: "gpu", amount: 1 }]);
+    } finally {
+      await wireB.stop();
+      await wireC.stop();
+    }
+  }, { cellPort: 0, workAuthority: bookA.port }), { cellPort: 0, workAuthority: bookB.port }), { cellPort: 0, workAuthority: bookC.port });
+}, 30_000);
+
+test("FED-5: delayed allow from waiting turn cannot authorize unstarted step after revocation", async () => {
+  await withExpertApp(quiet, async (app) => {
+    let calls = 0;
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((r) => { releaseFirst = r; });
+    const fakePort: WorkAuthority = {
+      worldRef: "world:test@sha256:" + "a".repeat(64),
+      async rule(q) {
+        calls++;
+        if (calls === 1) {
+          await firstGate;
+          return { allowed: { operationId: q.id, decisionId: "d1", ledgerEntry: "01ARZ3NDEKTSV4RRFFQ69G5FAV", worldRef: this.worldRef, at: new Date().toISOString() } };
+        }
+        return { refused: "revoked" };
+      },
+      async standing() { return "pending"; },
+      async resolve() {},
+      async observe() { return {} as never; },
+      async submit() { return {} as never; },
+      async settle() { return { status: "settled" } as never; },
+    };
+    const { institutions } = loop(app);
+    const cells = new Cells(institutions, memSecrets(), "local", fakePort);
+    const raw = await institutions.read<Record<string, unknown>>("local", "institutions:cells");
+    await institutions.write("local", "institutions:cells", {
+      schema: 1,
+      guests: {
+        g1: {
+          id: "g1", name: "Peer", cellId: "cell_peer", publicKey: "k", secretDigest: "s",
+          joinBy: new Date(Date.now() + 86_400_000).toISOString(), institutionId: "inst-1",
+          workspaceId: app.workspaceId, limits: { open: 2, perDay: 5 },
+          expiresAt: new Date(Date.now() + 86_400_000).toISOString(), by: "operator",
+          status: "active", opened: { day: "2026-12-30", count: 0 },
+        },
+      },
+      hosts: {},
+    }, raw.version);
+
+    const slot: Record<string, unknown> = {};
+    const c = { caseId: "case-fed5", institutionId: "inst-1", text: "t", openedAt: new Date().toISOString(), request: "r1", origin: { kind: "cell", id: "cell_peer", step: "s1", chain: [], permission: "g1" } } as never;
+    const inst = { institutionId: "inst-1", title: "T", revision: 1, worldRef: fakePort.worldRef } as never;
+
+    const first = await cells.mayStep(c, inst, "step1", slot, "start");
+    expect("waiting" in first).toBe(true);
+    releaseFirst();
+    await Bun.sleep(20);
+    const second = await cells.mayStep(c, inst, "step1", slot, "start");
+    expect("refused" in second).toBe(true);
+    expect(calls).toBeGreaterThanOrEqual(2);
+  });
+});
+
+test("FED-11: unacknowledged ended notification is retained past 7 days while offline and delivered once peer returns", async () => {
+  await withExpertApp(quiet, async (app) => {
+    const { institutions } = loop(app);
+    const peer = handmade("peer");
+    let online = false;
+    let delivered = 0;
+    const server = peer.serve((kind) => {
+      if (!online) return null;
+      if (kind === "ended") delivered++;
+      return { ok: true };
+    });
+    try {
+      const code = server.code("inst-p");
+      const meta = JSON.parse(Buffer.from(code, "base64url").toString()) as Any;
+      let now = Date.parse("2026-12-01T00:00:00Z");
+      const cells = new Cells(institutions, memSecrets(), "local", undefined, () => now);
+      const raw = await institutions.read<Record<string, unknown>>("local", "institutions:cells");
+      await institutions.write("local", "institutions:cells", {
+        schema: 1,
+        guests: {},
+        hosts: {
+          [meta.cellId]: {
+            cellId: meta.cellId, name: "Peer", url: meta.url, publicKey: meta.publicKey,
+            institution: "inst-p", worldRef: meta.worldRef,
+            expiresAt: "2027-01-01T00:00:00Z", by: "operator", status: "active",
+          },
+        },
+        owed: {
+          "tell req-1": { tell: { host: meta.cellId, body: { requestId: "req-1", reason: "lost" } }, since: "2026-12-01T00:00:00Z" },
+        },
+      }, raw.version);
+
+      now += 10 * 86_400_000;
+      await cells.turn();
+      await Bun.sleep(40);
+      const afterTenDays = await institutions.read<{ owed?: Record<string, unknown> }>("local", "institutions:cells");
+      expect(afterTenDays.record?.owed?.["tell req-1"]).toBeDefined();
+      expect(delivered).toBe(0);
+
+      online = true;
+      now += 120_000;
+      await cells.turn();
+      await Bun.sleep(60);
+      expect(delivered).toBe(1);
+      const afterDelivery = await institutions.read<{ owed?: Record<string, unknown> }>("local", "institutions:cells");
+      expect(afterDelivery.record?.owed?.["tell req-1"]).toBeUndefined();
+    } finally {
+      server.stop();
+    }
+  });
+});

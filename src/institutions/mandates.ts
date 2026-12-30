@@ -1132,7 +1132,9 @@ export class StandingWork {
     const capacity = await this.resources(tenant);
     for (const m of asking) {
       const i = await at(m.institutionId), rivals = await Promise.all((m.wait?.others ?? []).map(async (o) => ({ i: await at(mandates.get(o)!.institutionId), role: mandates.get(o)!.terms.owner }))), teams = [i, ...rivals.map((r) => r.i)];
-      const item = mandateItem(m, i, mandates, capacity, m.status === "active" && m.wait ? await this.conflicts.decider(tenant, teams, m.wait.resource, [{ i, role: m.terms.owner }, ...rivals]) : { institution: i.title, role: m.terms.owner, holder: holderOf(i, m.terms.owner) });
+      const fallbackBinding = bindingsOf(i).find((b) => b.role === m.terms.owner);
+      const fallbackDecider = { institution: i.title, institutionId: i.institutionId, role: m.terms.owner, holder: fallbackBinding?.participant ?? "", ...(fallbackBinding?.actorId ? { actorId: fallbackBinding.actorId } : {}) };
+      const item = mandateItem(m, i, mandates, capacity, m.status === "active" && m.wait ? await this.conflicts.decider(tenant, teams, m.wait.resource, [{ i, role: m.terms.owner }, ...rivals]) : fallbackDecider);
       if (item) items.push(item);
     }
     for (const [id, kind] of Object.entries(work.matters ?? {})) {

@@ -81,7 +81,7 @@ test("J-CELLS: the cell that does the work sets the limits, and taking the permi
   }, { open: 1, perDay: 3 });
 }, 90_000);
 
-test("J-CELLS: what was accepted before a permission ran out still comes back; nothing new is accepted after it", async () => {
+test("J-CELLS: after a permission runs out, both existing-case answers/inquiries and new asks are strictly refused", async () => {
   await two(async ({ shop, plant, supplier, mine, turn }) => {
     const open = (shelf: string) => go(shop, "institution.open_case", { institutionId: mine, facts: { shelf }, text: `Fill ${shelf}` });
     await open("A"); await until(async () => (await items(plant)).length === 1, turn);
@@ -91,13 +91,18 @@ test("J-CELLS: what was accepted before a permission ran out still comes back; n
       for (const x of [...Object.values<Any>(got.record!.guests), ...Object.values<Any>(got.record!.hosts)]) x.expiresAt = over;
       await institutions.write("local", "institutions:cells", got.record, got.version);
     }
-    await answer(plant, (await items(plant))[0]!, "done", "Two boxes sent");
-    await until(async () => (await stepOf(shop, mine)).status === "done", turn);
-    expect((await stepOf(shop, mine)).output).toContain("Two boxes sent");
+    const answered = await answer(plant, (await items(plant))[0]!, "done", "Two boxes sent");
+    expect(answered.status).toBe("stopped");
+    const plantCaseA = (await go(plant, "institution.read", { institutionId: supplier })).cases[0] as Any;
+    const failedStep = plantCaseA.steps.find((s: Any) => s.status === "failed");
+    expect(failedStep).toBeDefined();
+    expect(failedStep.note).toContain("ran out");
     await open("B");
+    const first = async () => (await go(shop, "institution.read", { institutionId: mine })).cases.find((c: Any) => c.facts.shelf === "A").steps[0] as Any;
     const late = async () => (await go(shop, "institution.read", { institutionId: mine })).cases.find((c: Any) => c.facts.shelf === "B").steps[0] as Any;
     await until(async () => (await late()).status === "failed", turn);
-    expect((await late()).note).toContain("run out");
+    expect((await late()).note).toMatch(/r[au]n out/);
+    expect((await first()).status).not.toBe("done");
     expect((await go(plant, "institution.read", { institutionId: supplier })).cases).toHaveLength(1);
   });
 }, 60_000);

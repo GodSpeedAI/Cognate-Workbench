@@ -123,7 +123,8 @@ test("J-CHANGES: each of the five answers leads somewhere else, and only one of 
     expect([dear.status, dear.answers.standingCheaper.value]).toEqual(["refused", false]);
     // It keeps coming, a person had to do it each time, nobody has it: a matter for the person the model names.
     const real = await says(l, id, found[0]!, newDuty(found));
-    expect([real.status, real.outcome, real.answers.needsAuthority.value]).toEqual(["waiting", "change", { institution: "Store", role: "Manager", holder: "Mara" }]);
+    expect([real.status, real.outcome]).toEqual(["waiting", "change"]);
+    expect(real.answers.needsAuthority.value).toMatchObject({ institution: "Store", role: "Manager", holder: "Mara", actorId: "operator" });
     await yes();
     expect(await mandates()).toBe(2);
   });
@@ -445,11 +446,13 @@ test("J-CHANGES: who decides comes from the records, never from the proposal; a 
   await withExpertApp(quiet, async (app) => {
     const held = [...machineHeld, holds("Helper", "person", "Hal")], id = await start(app, "Press", gated("press"), held), other = await start(app, "Other", gated("other"), held), l = loop(app), found = await cases(app, id, spots), about = await cases(app, other, spots);
     const mine = await says(l, id, found[0]!, newDuty(found, {}, { owner: "Helper" }));
-    expect([mine.status, mine.decidedBy]).toEqual(["waiting", { institution: "Press", role: "Manager", holder: "Mara" }]);
+    expect(mine.status).toBe("waiting");
+    expect(mine.decidedBy).toMatchObject({ institution: "Press", role: "Manager", holder: "Mara", actorId: "operator" });
     const duty = await give(app, other, { allows: ["organization.overview"] });
     expect(await l.institutions.standing.lets("local", other, "organization.overview")).toBe(true);
     const gone = await says(l, id, found[0]!, base(about, { kind: "team.dissolve", target: other, terms: { owner: "Helper" } }));
-    expect([gone.status, gone.decidedBy, gone.terms]).toEqual(["waiting", { institution: "Other", role: "Manager", holder: "Mara" }, undefined]);
+    expect([gone.status, gone.terms]).toEqual(["waiting", undefined]);
+    expect(gone.decidedBy).toMatchObject({ institution: "Other", role: "Manager", holder: "Mara", actorId: "operator" });
     await answer(app, (await waiting(app)).find((i) => i.id === `change:${gone.id}`)!, "approve");
     expect([(await read(app, other)).institution.status, await mandateOf(app, duty), await l.institutions.standing.lets("local", other, "organization.overview")]).toEqual(["retired", undefined, false]);
   });

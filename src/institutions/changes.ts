@@ -404,7 +404,10 @@ export class Changes {
     const people = (i: Institution): string => (m?.institutionId === i.institutionId ? m.terms.owner : own?.institutionId === i.institutionId ? own.terms.owner : i.manifest.interactions.find((x) => bindingsOf(i).find((b) => b.role === x.performed_by)?.substrate === "person" && ["settlement", "decision"].includes(x.kind))?.performed_by ?? bindingsOf(i).find((b) => b.substrate === "person")?.role ?? "");
     let decides: Decider | undefined;
     for (const a of about) { const d = await this.standing.conflicts.decider(tenant, teams, a); if (d.role) { decides = d; break; } }
-    decides ??= { institution: teams[0]!.title, role: people(teams[0]!), holder: holderOf(teams[0]!, people(teams[0]!)) };
+    if (!decides) {
+      const t0 = teams[0]!, role0 = people(t0), b0 = bindingsOf(t0).find((y) => y.role === role0);
+      decides = { institution: t0.title, institutionId: t0.institutionId, role: role0, holder: b0?.participant ?? "", ...(b0?.actorId ? { actorId: b0.actorId } : {}) };
+    }
     return yes(decides, `${why}. ${named(decides)} decides`);
   }
 
@@ -531,16 +534,21 @@ export class Changes {
       if (m) candidates.add(m.institutionId);
     }
     let deciding: Institution | undefined;
-    for (const id of candidates) {
-      const inst = await this.there(tenant, id);
-      if (inst?.status === "active" && inst.title === c.decidedBy.institution) { deciding = inst; break; }
-    }
-    if (!deciding) {
-      const ids = await this.institutions.registryIds(tenant);
-      for (const id of ids) {
-        if (candidates.has(id)) continue;
+    if (c.decidedBy.institutionId) {
+      const inst = await this.there(tenant, c.decidedBy.institutionId);
+      if (inst?.status === "active") deciding = inst;
+    } else {
+      for (const id of candidates) {
         const inst = await this.there(tenant, id);
-        if (inst?.status === "active" && inst.title === c.decidedBy.institution) { deciding = inst; break; }
+        if (inst?.status === "active" && inst.title === c.decidedBy.institution && isAuthorizedDecider(c.decidedBy, bindingsOf(inst), actorId)) { deciding = inst; break; }
+      }
+      if (!deciding) {
+        const ids = await this.institutions.registryIds(tenant);
+        for (const id of ids) {
+          if (candidates.has(id)) continue;
+          const inst = await this.there(tenant, id);
+          if (inst?.status === "active" && inst.title === c.decidedBy.institution && isAuthorizedDecider(c.decidedBy, bindingsOf(inst), actorId)) { deciding = inst; break; }
+        }
       }
     }
     if (!deciding || !isAuthorizedDecider(c.decidedBy, bindingsOf(deciding), actorId)) {
