@@ -58,7 +58,7 @@ export interface Institution {
 
 export type StepStatus = "pending" | "waiting" | "working" | "done" | "skipped" | "failed";
 export interface CaseStep {
-  status: StepStatus; startedAt?: string | null; endedAt?: string | null; assignmentId?: string | null;
+  status: StepStatus; startedAt?: string | null; endedAt?: string | null; durationMs?: number; assignmentId?: string | null;
   output?: string; verdict?: "holds" | "fails" | null; tokens?: number | null; note?: string; by?: string;
   /** A person said to do a step whose condition could not be read. */
   forced?: boolean;

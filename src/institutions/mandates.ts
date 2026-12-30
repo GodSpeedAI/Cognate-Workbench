@@ -20,7 +20,7 @@ import { compare, parseCondition } from "./conditions.ts";
 import { reworded, bindingsOf, Conflicts, type Decider, goesAhead, holderOf, idOf, isTime, readable, type Effect, type Reliance, type Window } from "./conflicts.ts";
 import { readFacts, sha256, words } from "./manifest.ts";
 import { caseAcceptanceState, casePermissionState, caseSettlementState, decisionDigest, MAX_CHAIN, tokensOf, type CaseSettlementState, type InstitutionsService } from "./service.ts";
-import { caseThread, institutionThread, DUTY_SHARDS, dutiesThread, listedThread, mandateHistoryThread, mandateThread, resourcesThread, signalThread, workThread } from "./store.ts";
+import { caseThread, institutionThread, DUTY_SHARDS, dueThread, dutiesThread, listedThread, mandateHistoryThread, mandateThread, resourcesThread, signalThread, workThread } from "./store.ts";
 import type { Facts, Institution, InstitutionCase } from "./types.ts";
 
 type Input = Record<string, unknown>;
@@ -90,6 +90,8 @@ interface Signal { readonly key: string; readonly source: string; readonly type:
   readonly ended?: string }
 /** `due`: for each shard of duties the earliest time something in it is to be looked at. `asks`: mandates a person owes an answer. */
 export interface Work { readonly schema: 1; open: Record<string, OpenCase>; due: Record<string, string>; asks: Record<string, true>; signals: Record<string, Signal>;
+  /** Earliest steady dueAt across all shards (per-shard map lives in `dueThread` so `workThread` stays O(1) as teams scale). */ nextDue?: string;
+  /** Mandates with pending work ready to start (or retry tomorrow when daily limit is hit), stored separately from duty shards for O(1) writes. */ ready?: Record<string, string>;
   /** Conflicts and changes that wait for an answer, and changes that were agreed to and are not done yet. */ matters?: Record<string, "conflict" | "change" | "approved">;
   /** When teams made for a while are over. */ ends?: Record<string, string>;
   /** Mandates written before their index entry finished updating, so restart recovery reconciles only those. */ dirtyMandates?: Record<string, true>;
@@ -97,6 +99,8 @@ export interface Work { readonly schema: 1; open: Record<string, OpenCase>; due:
   /** Set once legacy duty shards and active-institution indexes have been synchronized on this store. */ dutiesSynced?: true;
   tiedBackfilled?: true }
 interface Duties { readonly schema: 1; mandates: Record<string, { institutionId: string; status: Mandate["status"]; dueAt: string | null }> }
+interface DueIndex { readonly schema: 1; shards: Record<string, string> }
+const emptyDue = (): DueIndex => ({ schema: 1, shards: {} });
 interface Listed { readonly schema: 1; ids: string[] }
 export interface Resources { readonly schema: 1; readonly capacity: Record<string, { readonly amount: number; readonly why: string; readonly by: string; readonly at: string }> }
 export interface Choice { readonly id: string; readonly label: string; readonly then: string }
@@ -141,6 +145,8 @@ export class StandingWork {
   iso(at = this.now()): string { return new Date(at).toISOString(); }
   /** Tenants whose records are known to agree, and when each was last gone over. */
   readonly #agreed = new Set<string>(); readonly #tied = new Set<string>(); readonly #doubted = new Set<string>(); readonly #checked = new Map<string, number>();
+  /** Per-tenant cache of each mandate's steady duty-shard entry (status + non-pending dueAt) to avoid O(shard) rewrites per case. */
+  readonly #steady = new Map<string, Map<string, { status: Mandate["status"]; dueAt: string | null }>>();
   readonly conflicts = new Conflicts(this); readonly changes = new Changes(this);
 
   // ── after a stop ──
@@ -225,7 +231,7 @@ export class StandingWork {
     for (const [id, kind] of Object.entries(post.matters ?? {})) if (kind === "approved") await this.alone(tenant, id, () => this.changes.resume(tenant, id, (by) => asPerson(tenant, by)));
   }
   /** The index may no longer say what the records say. */
-  doubt(tenant: string): void { this.#agreed.delete(tenant); this.#doubted.add(tenant); }
+  doubt(tenant: string): void { this.#agreed.delete(tenant); this.#doubted.add(tenant); this.#steady.delete(tenant); }
   /** One thing that cannot be done never keeps the others waiting. */
   async alone(tenant: string, what: string, fn: () => Promise<unknown>): Promise<void> {
     try { await fn(); } catch (error) { this.#agreed.delete(tenant); this.#doubted.add(tenant); console.warn(`[standing] ${what}: ${error instanceof Error ? error.message : String(error)}`); }
@@ -287,15 +293,45 @@ export class StandingWork {
     await this.entered(tenant, m);
   }
   private async entered(tenant: string, m: Mandate, again = false): Promise<void> {
-    const times = m.status !== "active" ? [] : [...Object.values(m.next), m.expiresAt, ...(m.pending.length ? [this.dueAgain(m)] : [])], shard = shardOf(m.mandateId);
-    const { was, first } = await this.change(tenant, dutiesThread(shard), emptyDuties, (d) => {
-      const was = d.mandates[m.mandateId]?.status;
-      if (m.status === "ended") delete d.mandates[m.mandateId]; else d.mandates[m.mandateId] = { institutionId: m.institutionId, status: m.status, dueAt: times.sort()[0] ?? null };
-      return { was, first: Object.values(d.mandates).flatMap((x) => (x.status === "active" && x.dueAt ? [x.dueAt] : [])).sort()[0] };
-    });
+    const steadyDue = m.status !== "active" ? null : [...Object.values(m.next), m.expiresAt].sort()[0] ?? null;
+    const readyAt = m.status === "active" && m.pending.length ? this.dueAgain(m) : null;
+    let tenantSteady = this.#steady.get(tenant);
+    if (!tenantSteady) { tenantSteady = new Map(); this.#steady.set(tenant, tenantSteady); }
+    const cached = tenantSteady.get(m.mandateId);
+    const shard = shardOf(m.mandateId);
+    let was: Mandate["status"] | undefined = cached?.status;
+    let first: string | undefined;
+    let updatedShard = false;
+    if (again || !cached || cached.status !== m.status || cached.dueAt !== steadyDue) {
+      const res = await this.change(tenant, dutiesThread(shard), emptyDuties, (d) => {
+        const prev = d.mandates[m.mandateId]?.status;
+        if (m.status === "ended") delete d.mandates[m.mandateId]; else d.mandates[m.mandateId] = { institutionId: m.institutionId, status: m.status, dueAt: steadyDue };
+        return { was: prev, first: Object.values(d.mandates).flatMap((x) => (x.status === "active" && x.dueAt ? [x.dueAt] : [])).sort()[0] };
+      });
+      was = res.was;
+      first = res.first;
+      updatedShard = true;
+      if (m.status === "ended") tenantSteady.delete(m.mandateId);
+      else tenantSteady.set(m.mandateId, { status: m.status, dueAt: steadyDue });
+    }
+    let minDue: string | undefined;
+    if (updatedShard) {
+      minDue = await this.change(tenant, dueThread, emptyDue, (d) => {
+        if (first) d.shards[shard] = first; else delete d.shards[shard];
+        return Object.values(d.shards).sort()[0];
+      });
+    }
     const needsEnlist = again || was !== m.status;
     await this.index(tenant, (work) => {
-      if (first) work.due[shard] = first; else delete work.due[shard];
+      if (updatedShard) {
+        delete work.due[shard];
+        if (minDue) work.nextDue = minDue; else delete work.nextDue;
+      }
+      if (readyAt !== null) (work.ready ??= {})[m.mandateId] = readyAt;
+      else if (work.ready) {
+        delete work.ready[m.mandateId];
+        if (Object.keys(work.ready).length === 0) delete work.ready;
+      }
       if ((m.status === "paused" && m.paused?.why !== "person") || (m.status === "active" && m.wait && m.wait.kind !== "behind" && m.wait.kind !== "conflict")) work.asks[m.mandateId] = true; else delete work.asks[m.mandateId];
       if (!needsEnlist && work.dirtyMandates) {
         delete work.dirtyMandates[m.mandateId];
@@ -978,20 +1014,34 @@ export class StandingWork {
   // ── the loop's turn ──
   /** Does what is due. With nothing due it reads one record and writes none. */
   async evaluate(tenant: string): Promise<void> {
-    const { signals, ...seen } = await this.work(tenant), look = (w: Pick<Work, "open" | "due" | "ends">, now: string) => ({ cases: Object.entries(w.open).filter(([, c]) => c.moving || (c.late !== undefined && c.late <= now)), shards: Object.entries(w.due).flatMap(([s, at]) => (at <= now ? [s] : [])), over: Object.entries(w.ends ?? {}).flatMap(([id, at]) => (at <= now ? [id] : [])) });
+    const { signals, ...seen } = await this.work(tenant), look = (w: Pick<Work, "open" | "due" | "nextDue" | "ready" | "ends">, now: string) => {
+      const legacyShards = Object.entries(w.due).flatMap(([s, at]) => (at <= now ? [s] : []));
+      return {
+        cases: Object.entries(w.open).filter(([, c]) => c.moving || (c.late !== undefined && c.late <= now)),
+        legacyShards,
+        hasDueShard: Boolean(w.nextDue && w.nextDue <= now) || legacyShards.length > 0,
+        readyIds: Object.entries(w.ready ?? {}).flatMap(([id, at]) => (at <= now ? [id] : [])),
+        over: Object.entries(w.ends ?? {}).flatMap(([id, at]) => (at <= now ? [id] : [])),
+      };
+    };
     const first = look(seen, this.iso());
-    if (this.#agreed.has(tenant) && !first.cases.length && !first.shards.length && !first.over.length && !Object.keys(signals).length && !Object.values(seen.matters ?? {}).some((k) => k !== "change")) return;
+    if (this.#agreed.has(tenant) && !first.cases.length && !first.hasDueShard && !first.readyIds.length && !first.over.length && !Object.keys(signals).length && !Object.values(seen.matters ?? {}).some((k) => k !== "change")) return;
     await this.institutions.exclusive(async () => {
       await this.settle(tenant);
       // Read again: what was just set right or passed on counts in this turn already.
-      const work = await this.work(tenant), now = this.iso(), { cases, shards, over } = look(work, now);
+      const work = await this.work(tenant), now = this.iso(), { cases, legacyShards, readyIds, over } = look(work, now);
       for (const id of over) await this.alone(tenant, id, () => this.institutions.dissolve(tenant, id, "Its time was over", asPerson(tenant, "system")));
+      const dueIndexShards = work.nextDue && work.nextDue <= now
+        ? Object.entries((await this.institutions.read<DueIndex>(tenant, dueThread)).record?.shards ?? {}).flatMap(([s, at]) => (at <= now ? [s] : []))
+        : [];
+      const shards = [...new Set([...legacyShards, ...dueIndexShards])];
       const due = shards.length ? (await this.duties(tenant, shards)).filter(([, m]) => m.status === "active" && m.dueAt !== null && m.dueAt <= now) : [];
+      const dueIds = new Set([...due.map(([id]) => id), ...readyIds]);
       for (const [caseId, open] of cases) await this.alone(tenant, caseId, () => this.push(tenant, caseId, open));
       // Ends that cannot be passed on yet pile up, so the teams they come from start nothing more. Others go on, and so does whoever is full itself: only its work makes room.
       const stuck = new Set(Object.values((await this.work(tenant)).signals).map((s) => s.source));
       const ready: Mandate[] = [];
-      for (const [id] of due) await this.alone(tenant, id, async () => { const m = await this.look(tenant, id); if (m && (full(m) || !stuck.has(`institution:${m.institutionId}`))) ready.push(m); });
+      for (const id of dueIds) await this.alone(tenant, id, async () => { const m = await this.look(tenant, id); if (m && (full(m) || !stuck.has(`institution:${m.institutionId}`))) ready.push(m); });
       // Who goes first is settled once for everything that is ready, so that nobody takes what another was promised.
       const ahead = (x: Mandate, y: Mandate): number => Number(x.terms.claims.some((c) => y.terms.claims.some((d) => d.resource === c.resource) && goesAhead(x, y.mandateId, resourceScope(c.resource))));
       ready.sort((a, b) => Number(b.mandateId in (a.against ?? {})) - Number(a.mandateId in (b.against ?? {})) || ahead(b, a) - ahead(a, b) || b.terms.priority - a.terms.priority || a.pending[0]!.since.localeCompare(b.pending[0]!.since) || a.mandateId.localeCompare(b.mandateId));

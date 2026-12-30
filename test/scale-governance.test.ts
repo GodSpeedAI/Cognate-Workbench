@@ -1,12 +1,14 @@
 import { expect, test, describe } from "bun:test";
 import { ServiceError } from "@godspeedai/cognate-runtime-api";
 import {
+  classifyCaseWork,
+  countHumanInterventions,
   derivedCaseId,
   isAuthorizationDenial,
   verifyEventLedger,
   workloadSignature,
 } from "../scripts/standing-scale-lib.ts";
-import { institutionThread, mandateThread, REGISTRY_PAGE_SIZE, registryPageThread, registryThread, workThread } from "../src/institutions/store.ts";
+import { dutiesThread, institutionThread, mandateThread, REGISTRY_PAGE_SIZE, registryPageThread, registryThread, workThread } from "../src/institutions/store.ts";
 import { invoke, withExpertApp } from "./expert-helpers.ts";
 import { step } from "./institution-fixtures.ts";
 import { give, hear, loop, machine, machineHeld, mandateOf, start } from "./standing-helpers.ts";
@@ -394,4 +396,93 @@ describe("StandingWork restart/recovery scaling & safety (SCALE-3, SCALE-5, SCAL
       expect(maxBytes).toBeLessThan(4096);
     });
   }, 60_000);
+});
+
+describe("SCALE-4 O(1) duty shards & SCALE-5 intervention/work split", () => {
+  test("countHumanInterventions distinguishes autonomous vs person-decided cases, and classifyCaseWork splits productive vs admin steps", () => {
+    const instAuto = {
+      manifest: {
+        interactions: [
+          { id: "work", performed_by: "Worker", kind: "execution", reviews: null },
+          { id: "check", performed_by: "Checker", kind: "settlement", reviews: "work" },
+        ],
+      },
+      revisions: [{ bindings: [{ role: "Worker", substrate: "program" }, { role: "Checker", substrate: "program" }] }],
+    };
+    const caseAuto = {
+      revision: 1,
+      steps: {
+        work: { status: "done", verdict: null, startedAt: "2026-12-30T00:00:00.000Z", endedAt: "2026-12-30T00:00:00.120Z" },
+        check: { status: "done", verdict: "holds", startedAt: "2026-12-30T00:00:00.120Z", endedAt: "2026-12-30T00:00:00.150Z" },
+      },
+    };
+    expect(countHumanInterventions(instAuto, caseAuto)).toBe(0);
+    expect(classifyCaseWork(instAuto, caseAuto)).toEqual({ productiveSteps: 1, adminSteps: 1, productiveMs: 120, adminStepMs: 30 });
+
+    const instHuman = {
+      manifest: {
+        interactions: [
+          { id: "work", performed_by: "Worker", kind: "execution", reviews: null },
+          { id: "approve", performed_by: "Owner", kind: "decision", reviews: "work", requires_person: true },
+        ],
+      },
+      revisions: [{ bindings: [{ role: "Worker", substrate: "program" }, { role: "Owner", substrate: "person" }] }],
+    };
+    expect(countHumanInterventions(instHuman, {
+      revision: 1,
+      steps: {
+        work: { status: "done", verdict: null },
+        approve: { status: "done", verdict: "holds" },
+      },
+    })).toBe(1);
+  });
+
+  test("running a case does not rewrite dutiesThread(shard) once steady entry is cached, and work.ready recovers across doubt/restart while asleep stays 1 read", async () => {
+    await withExpertApp(async () => { throw new Error("unexpected model call"); }, async (app) => {
+      const l = loop(app);
+      const id = await start(app, "Steady Team", machine("st"), machineHeld);
+      const m = await give(app, id, { watches: [{ kind: "event", source: "s", type: "t" }] });
+      await l.turn(); // prime initial shard write + #steady cache
+
+      const service = app.app.runtime.service;
+      const origWrite = service.updateSharedState.bind(service);
+      let shardWritesDuringCase = 0;
+      service.updateSharedState = (caller, input) => {
+        if (input.threadId.startsWith("institutions:duties:")) shardWritesDuringCase++;
+        return origWrite(caller, input);
+      };
+      try {
+        await hear(app, "ev-1", { shelf: "A", n: 1 }, { source: "s", type: "t" });
+        await l.turn();
+        await l.turn();
+      } finally {
+        service.updateSharedState = origWrite;
+      }
+      expect(shardWritesDuringCase).toBe(0);
+
+      // Verify work.ready clears after draining and idle asleep evaluate() does exactly 1 read.
+      const workRec = (await l.institutions.read<{ ready?: Record<string, string> }>("local", workThread)).record!;
+      expect(workRec.ready).toBeUndefined();
+      const origRead = service.readSharedState.bind(service);
+      let idleReads = 0;
+      service.readSharedState = (caller, input) => { idleReads++; return origRead(caller, input); };
+      try {
+        await l.turn();
+      } finally {
+        service.readSharedState = origRead;
+      }
+      expect(idleReads).toBe(1);
+
+      // Verify restart/doubt recovery: enqueue pending event, replace StandingWork instance, confirm drained & settled.
+      await hear(app, "ev-2", { shelf: "A", n: 2 }, { source: "s", type: "t" });
+      const l2 = loop(app);
+      l2.institutions.standing.doubt("local");
+      await l2.turn();
+      await l2.turn();
+      const mAfter = await mandateOf(app, m);
+      expect(mAfter.settled).toBe(2);
+      const dutiesCount = (await l2.institutions.standing.duties("local")).filter(([mid]) => mid === m).length;
+      expect(dutiesCount).toBe(1);
+    });
+  }, 30_000);
 });

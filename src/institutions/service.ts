@@ -805,9 +805,11 @@ export class InstitutionsService {
       }
       if (item.kind === "program") {
         const binding = revision.bindings.find((b) => b.role === first.performed_by)!;
+        const tProg0 = performance.now();
         const verdict = program(binding.participant)!.run(binding.instructions, c.facts);
+        const durationMs = +(performance.now() - tProg0).toFixed(4);
         const review = first.kind === "review" || first.reviews !== null;
-        c.steps[first.id] = { status: verdict.holds ? "done" : "failed", output: verdict.output, verdict: review ? (verdict.holds ? "holds" : "fails") : null, by: binding.participant, startedAt: this.now(), endedAt: this.now(), tokens: 0 };
+        c.steps[first.id] = { status: verdict.holds ? "done" : "failed", output: verdict.output, verdict: review ? (verdict.holds ? "holds" : "fails") : null, by: binding.participant, startedAt: this.now(), endedAt: this.now(), durationMs, tokens: 0 };
         if (!verdict.holds) { stop(`${first.id} did not pass: ${verdict.output}`); return save(); }
         continue;
       }
