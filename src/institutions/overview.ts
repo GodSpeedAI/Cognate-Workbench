@@ -3,7 +3,7 @@
 // Expert thinks, and `hypothetical` is what would be if. The last two are never kept or shown as either of the first.
 import { bindingsOf, type Conflict } from "./conflicts.ts";
 import type { Mandate, StandingWork } from "./mandates.ts";
-import { worked } from "./service.ts";
+import { caseSettlementState, worked } from "./service.ts";
 import { caseThread, institutionThread } from "./store.ts";
 import type { Institution, InstitutionCase } from "./types.ts";
 
@@ -80,7 +80,7 @@ export function deriveTeamObservedFacts(
   cases: readonly InstitutionCase[],
   openIndex: readonly { readonly institutionId: string; readonly status: string; readonly claims?: readonly { readonly resource: string; readonly amount: number }[] }[] = [],
 ) {
-  let openCount = 0, waitingCount = 0, stoppedCount = 0, settledCount = 0, totalTokens = 0;
+  let openCount = 0, waitingCount = 0, stoppedCount = 0, completedCount = 0, settledCount = 0, totalTokens = 0;
   const resourceTotals = new Map<string, number>();
   const commitments: { readonly caseId: string; readonly target: string; readonly status: "open" | "fulfilled" | "stopped"; readonly standing: "observed" }[] = [];
   const settlements: { readonly caseId: string; readonly interaction: string; readonly status: string; readonly settledAt: string | null; readonly standing: "observed" }[] = [];
@@ -89,8 +89,10 @@ export function deriveTeamObservedFacts(
   for (const c of cases) {
     const caseTokens = Object.values(c.steps).reduce((sum, s) => sum + (s.tokens ?? 0), c.earlierTokens ?? 0);
     totalTokens += caseTokens;
-    if (c.status === "done") settledCount++;
-    else if (c.status === "stopped" || c.closed) stoppedCount++;
+    if (c.status === "done") {
+      completedCount++;
+      if (caseSettlementState(team.manifest, c) === "settled") settledCount++;
+    } else if (c.status === "stopped" || c.closed) stoppedCount++;
     else if (c.status === "waiting") waitingCount++;
     else openCount++;
 
@@ -136,7 +138,7 @@ export function deriveTeamObservedFacts(
     standing: "observed" as const,
     team: team.institutionId,
     title: team.title,
-    observedState: { standing: "observed" as const, open: openCount, waiting: waitingCount, stopped: stoppedCount, settled: settledCount, totalCases: cases.length },
+    observedState: { standing: "observed" as const, open: openCount, waiting: waitingCount, stopped: stoppedCount, completed: completedCount, settled: settledCount, totalCases: cases.length },
     commitments,
     resourceUse: {
       standing: "observed" as const,
@@ -162,7 +164,8 @@ async function suppose(
   // TWIN-4: derive hypothetical consequences from BOTH the current model and observed execution history without mutating live state.
   const cases = teamCases?.get(record.institutionId)
     ?? (await Promise.all(record.caseIds.slice(-CASES).map(async (id) => (await standing.institutions.read<InstitutionCase>(tenant, caseThread(id))).record))).flatMap((c) => c ?? []);
-  const settledCases = cases.filter((c) => c.status === "done").length;
+  const completedCases = cases.filter((c) => c.status === "done").length;
+  const settledCases = cases.filter((c) => c.status === "done" && caseSettlementState(record.manifest, c) === "settled").length;
   const stoppedCases = cases.filter((c) => c.status === "stopped" || c.closed).length;
   const observedTokens = cases.reduce((sum, c) => sum + Object.values(c.steps).reduce((s, x) => s + (x.tokens ?? 0), c.earlierTokens ?? 0), 0);
   const avgTokensPerCase = cases.length ? Math.round(observedTokens / cases.length) : 0;
@@ -175,6 +178,7 @@ async function suppose(
     observedContext: {
       standing: "observed" as const,
       totalCases: cases.length,
+      completedCases,
       settledCases,
       stoppedCases,
       observedTokens,

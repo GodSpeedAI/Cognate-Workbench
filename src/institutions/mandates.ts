@@ -492,12 +492,10 @@ export class StandingWork {
     const { record: m, version } = await this.mandate(tenant, id);
     let fits = true;
     if (!m.episodes.some((e) => e.caseId === caseId)) {
-      const full = (await this.bar(tenant, m.status === "ended" ? { ...m, status: "active", expiresAt: "9999" } : m, facts))?.words, pays = paymentOf(facts);
-      // Of an ended one, what was agreed before is still written down as a case, within its limits: held before its first step
-      // (`mayGo`), so that a person decides. Nothing of it runs, and it takes nothing that is not free.
+      const full = (await this.bar(tenant, m, facts))?.words, pays = paymentOf(facts);
       if (full) throw new Error(full);
       fits = await this.room(tenant, m, new Map());
-      if (!fits && m.status !== "ended") throw new Error(`What ${JSON.stringify(m.terms.title)} needs is not free`);
+      if (!fits) throw new Error(`What ${JSON.stringify(m.terms.title)} needs is not free`);
       if (m.opened.day !== today) m.opened = { day: today, count: 0 };
       m.wait = null; m.opened.count++;
       this.counted(m, { caseId, why: said.split("\n")[0]!.slice(0, 200), at: this.iso(), status: "open", tokens: 0, ...(pays ? { paid: pays } : {}) });
@@ -585,6 +583,7 @@ export class StandingWork {
       c.duty = revision;
       c.doneWhen = m.terms.doneWhen;
       c.evidence = m.terms.evidence;
+      if (m.terms.workspaceId) (c as { workspaceId: string }).workspaceId = m.terms.workspaceId;
       const why = c.text.indexOf(WHY_NOW);
       c.text = `${m.terms.direction}${why < 0 ? "" : c.text.slice(why)}`;
     }
@@ -615,7 +614,7 @@ export class StandingWork {
     await this.keep(tenant, m, version);
   }
   private recordDisposition(m: Mandate, entry: PendingDisposition): void {
-    m.dispositions = [...(m.dispositions ?? []), entry].slice(-200);
+    m.dispositions = [...(m.dispositions ?? []), entry].slice(-1_000);
   }
   private endMandate(m: Mandate, why: string): void {
     const at = this.iso();
@@ -1130,11 +1129,31 @@ export class StandingWork {
       for (const other of m.wait?.others ?? []) if (!mandates.has(other)) mandates.set(other, (await this.mandate(tenant, other)).record);
     }
     const capacity = await this.resources(tenant);
+    const contestedByResource = new Map<string, Mandate[]>();
     for (const m of asking) {
+      if (m.status === "active" && m.wait?.kind === "contested") {
+        const list = contestedByResource.get(m.wait.resource) ?? [];
+        list.push(m);
+        contestedByResource.set(m.wait.resource, list);
+        continue;
+      }
       const i = await at(m.institutionId), rivals = await Promise.all((m.wait?.others ?? []).map(async (o) => ({ i: await at(mandates.get(o)!.institutionId), role: mandates.get(o)!.terms.owner }))), teams = [i, ...rivals.map((r) => r.i)];
       const fallbackBinding = bindingsOf(i).find((b) => b.role === m.terms.owner);
       const fallbackDecider = { institution: i.title, institutionId: i.institutionId, role: m.terms.owner, holder: fallbackBinding?.participant ?? "", ...(fallbackBinding?.actorId ? { actorId: fallbackBinding.actorId } : {}) };
       const item = mandateItem(m, i, mandates, capacity, m.status === "active" && m.wait ? await this.conflicts.decider(tenant, teams, m.wait.resource, [{ i, role: m.terms.owner }, ...rivals]) : fallbackDecider);
+      if (item) items.push(item);
+    }
+    // CONF-1: surface all contenders for the same resource as ONE aggregated resource matter.
+    for (const [resource, group] of contestedByResource) {
+      const m = group[0]!;
+      const allContenderIds = [...new Set([...group.map((g) => g.mandateId), ...group.flatMap((g) => g.wait?.others ?? [])])].sort();
+      for (const cid of allContenderIds) if (!mandates.has(cid)) mandates.set(cid, (await this.mandate(tenant, cid)).record);
+      const i = await at(m.institutionId);
+      const rivals = await Promise.all(allContenderIds.filter((id) => id !== m.mandateId).map(async (o) => ({ i: await at(mandates.get(o)!.institutionId), role: mandates.get(o)!.terms.owner })));
+      const teams = [i, ...rivals.map((r) => r.i)];
+      const decides = await this.conflicts.decider(tenant, teams, resource, [{ i, role: m.terms.owner }, ...rivals]);
+      const aggregated: Mandate = { ...m, wait: { ...m.wait!, others: allContenderIds.filter((id) => id !== m.mandateId) } };
+      const item = mandateItem(aggregated, i, mandates, capacity, decides);
       if (item) items.push(item);
     }
     for (const [id, kind] of Object.entries(work.matters ?? {})) {

@@ -316,11 +316,11 @@ export class InstitutionsService {
   private async list(ctx: HandlerContext) {
     const ids = await this.registryIds(ctx.tenant);
     const all = await Promise.all(ids.map(async (id) => (await this.read<Institution>(ctx.tenant, institutionThread(id))).record));
-    return { institutions: all.flatMap((i) => (i ? [{ institutionId: i.institutionId, title: i.title, status: i.status, revision: i.revision, worldRef: i.worldRef, cases: i.caseIds.length }] : [])) };
+    return { institutions: all.flatMap((i) => (i ? [{ institutionId: i.institutionId, title: i.title, status: i.status, revision: i.revision, worldRef: i.worldRef, cases: i.caseIds.length, standing: "declared" as const }] : [])) };
   }
 
   private planView(i: { manifest: Manifest }, revision: Revision, plan: Plan) {
-    return { roles: plan.roles, stages: revision.items, blockers: plan.blockers, canActivate: plan.blockers.length === 0, gaps: i.manifest.gaps };
+    return { standing: "declared" as const, roles: plan.roles, stages: revision.items, blockers: plan.blockers, canActivate: plan.blockers.length === 0, gaps: i.manifest.gaps };
   }
 
   private async propose(input: Input, ctx: HandlerContext) {

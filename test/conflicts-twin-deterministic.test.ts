@@ -307,7 +307,7 @@ describe("TWIN-2, TWIN-3, TWIN-5 deterministic: execution-derived team facts, st
       manifest: baseManifest(),
     };
     const before = deriveTeamObservedFacts(team, []);
-    expect(before.observedState).toEqual({ standing: "observed", open: 0, waiting: 0, stopped: 0, settled: 0, totalCases: 0 });
+    expect(before.observedState).toEqual({ standing: "observed", open: 0, waiting: 0, stopped: 0, completed: 0, settled: 0, totalCases: 0 });
     expect(before.commitments).toEqual([]);
     expect(before.resourceUse).toEqual({ standing: "observed", tokens: 0, resources: [] });
     expect(before.settlements).toEqual([]);
@@ -336,7 +336,7 @@ describe("TWIN-2, TWIN-3, TWIN-5 deterministic: execution-derived team facts, st
 
     const after = deriveTeamObservedFacts(team, [doneCase]);
     expect(after.standing).toBe("observed");
-    expect(after.observedState).toEqual({ standing: "observed", open: 0, waiting: 0, stopped: 0, settled: 1, totalCases: 1 });
+    expect(after.observedState).toEqual({ standing: "observed", open: 0, waiting: 0, stopped: 0, completed: 1, settled: 1, totalCases: 1 });
     expect(after.commitments).toEqual([{ caseId: "case-1", target: "inst-beta", status: "fulfilled", standing: "observed" }]);
     expect(after.resourceUse).toEqual({
       standing: "observed",
