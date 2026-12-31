@@ -95,6 +95,7 @@ export type Acceptance = "person" | "gauntlet";
 export function acceptedBy(t: Trajectory): Acceptance | undefined {
   const person = new Set(t.actors.filter((a) => a.kind === "person").map((a) => a.id));
   if (t.things.some((x) => x.kind === "settlement" && x.state === "done" && x.actor !== undefined && person.has(x.actor) && t.links.some((l) => l.kind === "settled" && l.from === x.id && l.to === t.id))) return "person";
+  if (t.things.some((x) => x.kind === "decision" && x.id.startsWith("decision:acceptance:") && x.title === "Accepted" && x.state === "done" && x.actor !== undefined && person.has(x.actor) && t.links.some((l) => l.kind === "decided" && l.from === x.id && l.to === t.id))) return "person";
   return t.terms.mode === "gauntlet" && t.state === "done" && t.things.some((x) => x.kind === "settlement") ? "gauntlet" : undefined;
 }
 

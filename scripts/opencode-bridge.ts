@@ -2,13 +2,31 @@
 // Workbench experts need an HTTP model route; the CLI holds its own sign-in, so no key is read or stored here.
 // Only free models are served. opencode gets no tools and an empty folder: when the model calls one of the caller's
 // tools, opencode refuses it, and the refused call goes back to the caller, the only one that may carry it out.
-import { mkdirSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 const PORT = Number(process.env.BRIDGE_PORT ?? 3199);
 const CWD = process.env.BRIDGE_CWD!;
 mkdirSync(CWD, { recursive: true });
+// Always allocate a clean, empty configuration root independent of caller-selected BRIDGE_CWD (PRIV-2).
+const CLEAN_CONFIG_ROOT = mkdtempSync(join(tmpdir(), "opencode-bridge-cfg-"));
+for (const at of ["exit", "SIGINT", "SIGTERM"] as const) {
+  process.once(at, () => {
+    try { rmSync(CLEAN_CONFIG_ROOT, { recursive: true, force: true }); } catch { /* ignore */ }
+    if (at !== "exit") process.exit(0);
+  });
+}
 // NVIDIA's own endpoint is free to the owner of this machine, who said so; it names its models without "free".
 const isFree = (m: string) => /^nvidia\/[\w./-]+$/.test(m) || /^opencode\/[\w.-]+-free$/.test(m) || /^openrouter\/[\w./-]+:free$/.test(m) || m === "openrouter/openrouter/free";
-const deny = JSON.stringify({ permission: { "*": "deny" }, agent: { build: { permission: { "*": "deny" } } } });
+const providerOnly = (() => {
+  const raw = process.env.BRIDGE_PROVIDER_JSON;
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw) as { provider?: unknown };
+    return parsed && typeof parsed.provider === "object" && parsed.provider !== null && !Array.isArray(parsed.provider) ? { provider: parsed.provider } : {};
+  } catch { return {}; }
+})();
+const deny = JSON.stringify({ ...providerOnly, permission: { "*": "deny" }, agent: { build: { permission: { "*": "deny" } } } });
 
 type Call = { function: { name: string; arguments: string } };
 type Msg = { role: string; content?: unknown; tool_calls?: Call[] };
@@ -45,7 +63,7 @@ const callerPaths = (input: object) =>
 // and no OPENCODE_CONFIG / OPENCODE_CONFIG_DIR override inherited from the host environment.
 // The sign-in is kept elsewhere (XDG_DATA_HOME) and still works.
 const ALONE = {
-  XDG_CONFIG_HOME: CWD,
+  XDG_CONFIG_HOME: CLEAN_CONFIG_ROOT,
   OPENCODE_DISABLE_CLAUDE_CODE: "1",
   OPENCODE_DISABLE_PROJECT_CONFIG: "1",
   OPENCODE_SERVER_PASSWORD: crypto.randomUUID(),

@@ -339,14 +339,12 @@ async function readAssignment(b: Builder, service: RuntimeService, caller: Calle
     b.thing({ id: `team:${team.id}`, kind: "team", title: team.name, note: `${team.members.length} members, ${team.lifecycle}` });
     b.link(`team:${team.id}`, "serves", purpose, "declared");
   }
-  // Work that came back waits for a person until the whole it belongs to is accepted. Then nothing about it is left to decide.
-  const settled = (a: Assignment): boolean => a.settlement?.decision === "accepted" || (root.settlement?.decision === "accepted" && a.status === "reconciliation-required" && a.handoff?.disposition === "result");
   for (const a of work) {
     const e = state.experts[a.expertId], name = a.execution.definition?.name ?? e?.name ?? a.expertId, who = b.actor({ id: `expert:${a.expertId}`, name, kind: "expert", ...(a.execution.route?.model ? { model: a.execution.route.model } : {}) });
     b.thing({ id: who, kind: "expert", title: name, ...(e ? { note: line(e.definition.specialization) } : {}) });
     if (team) b.link(`team:${team.id}`, "member", who, "declared");
     const id = b.thing({
-      id: `assignment:${a.id}`, kind: "assignment", title: line(a.purpose, 90), state: settled(a) ? "done" : WORK_STATE[a.status], actor: who, sent: cut(a.purpose), open: { kind: "assignment", ref: a.id },
+      id: `assignment:${a.id}`, kind: "assignment", title: line(a.purpose, 90), state: WORK_STATE[a.status], actor: who, sent: cut(a.purpose), open: { kind: "assignment", ref: a.id },
       ...(a.parentId ? { inside: `assignment:${a.parentId}` } : {}), ...(a.handoff ? { got: cut(a.handoff.output) } : {}),
       facts: [["Access", a.mode], ["Tools", a.execution.tools.join(", ") || "None"], ["Try", String(a.attempt)], ...(a.stepId ? [["Step", a.stepId] as const] : []), ...(a.execution.definition?.version ? [["Definition", `version ${a.execution.definition.version}`] as const] : [])],
     });
@@ -399,7 +397,8 @@ async function readAssignment(b: Builder, service: RuntimeService, caller: Calle
     for (const [key, effect] of Object.entries(a.effects ?? {})) if (/UNKNOWN|DISPATCHING/.test(effect.state)) b.gap(`${id}:effect:${key}`, `It is not known whether ${effect.tool} took effect. A person has to look before this can go on.`, id);
     const by = (who: string) => (who === "system" ? "system" : person);
     if (a.review) { const vid = b.thing({ id: `decision:review:${a.id}`, kind: "decision", title: { accept: "Reviewed: accept", revision: "Reviewed: needs changes", escalate: "Reviewed: passed on" }[a.review.verdict], state: a.review.verdict === "accept" ? "done" : "failed", actor: by(a.review.by), note: line(a.review.rationale) }); b.link(vid, "decided", id, "observed"); for (const ref of a.review.evidence) { const to = b.things.has(ref) ? ref : `run:${ref.replace(/^run:/, "")}`; if (b.things.has(to)) b.link(vid, "cites", to, "observed"); } }
-    if (a.settlement) { const sid = b.thing({ id: `settlement:${a.id}`, kind: "settlement", title: a.settlement.decision === "accepted" ? "Accepted" : "Sent back", state: a.settlement.decision === "accepted" ? "done" : "failed", actor: by(a.settlement.by), note: line(a.settlement.rationale) }); b.link(sid, "settled", id, "observed"); if (a.settlement.decision === "accepted") for (const q of reqs) b.link(sid, "settled", q, "observed"); }
+    // Human acceptance is recorded as a decision, distinct from governed settlement (EVID-3).
+    if (a.settlement) { const aid = b.thing({ id: `decision:acceptance:${a.id}`, kind: "decision", title: a.settlement.decision === "accepted" ? "Accepted" : "Sent back", state: a.settlement.decision === "accepted" ? "done" : "failed", actor: by(a.settlement.by), note: line(a.settlement.rationale) }); b.link(aid, "decided", id, "observed"); }
   }
   for (const m of Object.values(state.messages).filter((x) => work.some((a) => (x.targetAssignmentId && a.id === x.targetAssignmentId) || (x.visibility === "addressed" && x.assignmentId && a.id === x.assignmentId)))) {
     const from = m.sender.kind === "human" ? person : `expert:${m.sender.id}`;

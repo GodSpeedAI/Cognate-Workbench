@@ -64,7 +64,9 @@ export function chainOf(recorded: Trajectory, kept: readonly KeptFrom[] = [], at
   const steps = t.things.filter((x) => x.kind === "tool" || x.kind === "check"), acts = steps.filter((x) => ACTS.has(factOf(x, "Tool")));
 
   // Only the acceptance of this very work closes it. Work inside it may have been accepted on its own.
-  const settled = things.get(`settlement:${t.id.slice(t.id.indexOf(":") + 1)}`);
+  // Human acceptance is recorded as decision:acceptance:<id> (EVID-3); legacy records used settlement:<id>.
+  const rootId = t.id.slice(t.id.indexOf(":") + 1);
+  const settled = things.get(`decision:acceptance:${rootId}`) ?? things.get(`settlement:${rootId}`);
 
   const goal = ((): Omit<ChainLink, "digest" | "refs"> => {
     const missing = [...(t.terms.objective.trim() ? [] : ["It is not recorded what was wanted."]), ...(t.terms.acceptance.length ? [] : ["Nobody said how to tell that it is done."])];

@@ -378,7 +378,7 @@ export class Cells {
       const { record: i } = await this.institutions.institution(this.tenant, w.about.institutionId);
       return {
         id: `authority:${w.q.id}`, kind: "authority", at: w.since, since: w.since, who: { institution: i.title, holder: "Whoever may approve in SEA-Forge on this machine" }, stake: "Work between two machines waits for it", ifNothing: w.until ? `It is not allowed after ${w.until.slice(0, 16).replace("T", " ")} UTC` : "It goes on waiting", title: w.about.title, asks: w.about.asks, because: "SEA-Forge wants a person to decide this one", institutionId: i.institutionId, institution: i.title, worldRef: i.worldRef,
-        mandateId: null, caseId: w.about.caseId, step: null, role: null, facts: {}, evidence: [], recommend: null, digest: sha256({ q: w.q, approval: w.approval }),
+        mandateId: null, caseId: w.about.caseId, step: null, role: null, facts: {}, evidence: [], standing: "observed", recommend: null, digest: sha256({ q: w.q, approval: w.approval }),
         choices: [{ id: "allow", label: "Allow it", then: "This goes ahead, once. Nothing else is allowed by it" }, { id: "refuse", label: "Do not allow it", then: "It is not done, and whoever waits for it is told" }],
       };
     }));
@@ -629,7 +629,7 @@ export class Cells {
     let body: Input;
     try {
       const meta = { ...(this.authority ? { governs: this.authority.worldRef } : {}), ...((envelope.kind === "join" || envelope.kind === "offers") && this.authority?.ledgerTrust ? { ledgerTrust: this.authority.ledgerTrust } : {}) };
-      body = { ok: true, ...meta, ...(await this.institutions.exclusive(() => (envelope.kind === "join" ? this.joined(guest!.id, envelope) : envelope.kind === "ended" ? this.toldEnded(envelope) : envelope.kind === "offers" ? this.offered(guest!.id) : this.asked(guest!.id, envelope)))) };
+      body = { ok: true, ...meta, ...(await this.institutions.exclusive(() => (envelope.kind === "join" ? this.joined(guest!.id, envelope) : envelope.kind === "ended" ? this.toldEnded(envelope, guest?.id) : envelope.kind === "offers" ? this.offered(guest!.id) : this.asked(guest!.id, envelope)))) };
     }
     catch (error) { body = error instanceof Refused ? { ok: false, refused: error.message, later: error.later } : { ok: false, refused: "It could not be done", later: true }; if (!(error instanceof Refused)) console.warn(`[cells] ${error instanceof Error ? error.message : String(error)}`); }
     return Response.json(me.sign({ v: 1, from: me.cellId, to: envelope.from, kind: "answer", at: this.iso(), re: sha256(envelope), body: JSON.parse(JSON.stringify(body)) as Input }));
@@ -674,27 +674,45 @@ export class Cells {
     return g;
   }
   /** The other side gave a case up, or lost it. Hearing it twice changes nothing, and it decides nothing but that. */
-  private async toldEnded(e: Envelope): Promise<Input> {
+  private async toldEnded(e: Envelope, guestId?: string): Promise<Input> {
     const requestId = words(e.body.requestId, "requestId", 300), reason = String(e.body.reason ?? "").slice(0, 600), caseId = caseFor(e.from, requestId);
     const mine = (await this.institutions.read<InstitutionCase>(this.tenant, caseThread(caseId))).record;
-    if (mine) { await this.institutions.standing.close(this.tenant, caseId, `The cell that asked for this gave it up${reason ? `: ${reason}` : ""}`, asPerson(this.tenant, mine.openedBy)); return {}; }
     const [ours, n, attempt] = requestId.split(":"), got = await this.institutions.read<InstitutionCase>(this.tenant, caseThread(ours!)), c = got.record, run = c?.runs[Number(n)];
-    if (c && run && String(run.try) === attempt && run.cell?.slice("cell:".length).split("/")[0] === e.from) {
+    const isHostEnded = Boolean(c && run && String(run.try) === attempt && run.cell?.slice("cell:".length).split("/")[0] === e.from);
+    if (isHostEnded) {
+      const rec = await this.records();
+      const targetKey = run!.cell!.slice("cell:".length);
+      const host = rec.hosts[targetKey] ?? Object.values(rec.hosts).find((h) => h.cellId === e.from);
+      if (!host || host.status !== "active") throw new Refused("the cell that holds it has withdrawn the permission to ask");
+      if (host.expiresAt <= this.iso()) throw new Refused("the permission to ask has run out");
       const me = await this.key(), childId = typeof e.body.childId === "string" && e.body.childId ? e.body.childId.slice(0, 100) : caseFor(me.cellId, requestId);
-      this.#said.set(said(run.cell, requestId), { said: { childId, status: "closed", reason, output: "", tokens: 0, workers: [] }, next: 0, wait: 1_000, asking: false, shape: "", at: this.now() });
-      if (!c.closed && c.status !== "done") {
-        const { record: inst } = await this.institutions.institution(this.tenant, c.institutionId);
-        await this.institutions.advance(inst, c, got.version, asPerson(this.tenant, c.openedBy));
+      this.#said.set(said(run!.cell!, requestId), { said: { childId, status: "closed", reason, output: "", tokens: 0, workers: [] }, next: 0, wait: 1_000, asking: false, shape: "", at: this.now() });
+      if (!c!.closed && c!.status !== "done") {
+        const { record: inst } = await this.institutions.institution(this.tenant, c!.institutionId);
+        await this.institutions.advance(inst, c!, got.version, asPerson(this.tenant, c!.openedBy));
       }
+      return {};
     }
+    // Guest-initiated ended notice: enforce unqualified withdrawal and expiry refusal before closing `mine` or mutating `dropped`.
+    const rec = await this.records();
+    const g = (guestId ? rec.guests[guestId] : undefined)
+      ?? (typeof e.body.permission === "string" && e.body.permission ? rec.guests[e.body.permission] : undefined)
+      ?? (mine?.origin?.permission ? rec.guests[mine.origin.permission] : undefined)
+      ?? Object.values(rec.guests).find((x) => x.cellId === e.from && x.status === "active")
+      ?? Object.values(rec.guests).find((x) => x.cellId === e.from);
+    if (!g || g.cellId !== e.from || g.status !== "active") throw new Refused("the cell that holds it has withdrawn the permission to ask");
+    if (g.expiresAt <= this.iso()) throw new Refused("the permission to ask has run out");
+    if (mine) { await this.institutions.standing.close(this.tenant, caseId, `The cell that asked for this gave it up${reason ? `: ${reason}` : ""}`, asPerson(this.tenant, mine.openedBy)); return {}; }
     // Given up before it ever came here. Should the request still arrive, it is too late.
-    else await this.change((r) => { for (const [id, w] of Object.entries(r.waits ?? {})) if (w.q.claims.case === caseId) delete r.waits![id]; const g = Object.values(r.guests).find((x) => x.cellId === e.from && x.status === "active"); if (g && !g.dropped?.includes(requestId)) g.dropped = [...(g.dropped ?? []), requestId].slice(-100); });
+    await this.change((r) => { for (const [id, w] of Object.entries(r.waits ?? {})) if (w.q.claims.case === caseId) delete r.waits![id]; const gx = r.guests[g.id]; if (gx && gx.status === "active" && !gx.dropped?.includes(requestId)) gx.dropped = [...(gx.dropped ?? []), requestId].slice(-100); });
     return {};
   }
   private async asked(id: string, e: Envelope): Promise<Input> {
     const guest = await this.met(id), today = this.iso().slice(0, 10), requestId = words(e.body.requestId, "requestId", 300), request = requestOf(e.body), me = await this.key();
     const caseId = caseFor(e.from, requestId), there = (await this.institutions.read<InstitutionCase>(this.tenant, caseThread(caseId))).record;
+    // Strict unqualified withdrawal and expiry rules: refuse before returning any missing-case response or inspecting existing cases.
     if (guest.status !== "active") throw new Refused("the cell that holds it has withdrawn the permission to ask");
+    if (guest.expiresAt <= this.iso()) throw new Refused("the permission to ask has run out");
     if (e.body.institutionId !== undefined && e.body.institutionId !== guest.institutionId) throw new Refused("that permission is not for that team");
     if (e.body.workspaceId !== undefined && e.body.workspaceId !== guest.workspaceId) throw new Refused("that permission is not for that workspace");
     if (there?.request && there.request !== request) throw new Refused("something else was asked under the same name before");
@@ -702,8 +720,6 @@ export class Cells {
     // It was taken on once and is not on record any more. It is said, and never quietly begun again.
     if (!there && typeof e.body.had === "string") return { childId: e.body.had, status: "closed", reason: "That cell has no record of it any more", output: "", tokens: 0, workers: [] };
     if (!there && Object.values((await this.records()).guests).some((g) => g.cellId === e.from && g.dropped?.includes(requestId))) throw new Refused("it was given up by whoever asked");
-    // Strict expiry rule: once a permission has run out, both new asks and existing-case inquiries are refused.
-    if (guest.expiresAt <= this.iso()) throw new Refused("the permission to ask has run out");
     const { record, version } = await this.institutions.institution(this.tenant, guest.institutionId);
     if (e.body.institution !== undefined && e.body.institution !== record.title && e.body.institution !== guest.institutionId) throw new Refused("that permission is not for that team");
     if (e.body.team !== undefined && e.body.team !== record.title && e.body.team !== guest.institutionId) throw new Refused("that permission is not for that team");
@@ -719,18 +735,23 @@ export class Cells {
     };
     const localMandatory = new Map<string, number>();
     for (const u of guest.uses ?? []) localMandatory.set(u.resource, (localMandatory.get(u.resource) ?? 0) + u.amount);
-    const allowedUses = new Map<string, number>(localMandatory);
+    // Separate mandatory local reservations from delegated authority (FED-4):
+    // when originClaims is non-empty, only resources present in both localMandatory and originTotals may be delegated onward or explicitly requested.
+    const delegatedAllowed = new Map<string, number>();
     let originTotals: Map<string, number> | undefined;
     if (e.body.originClaims !== undefined) {
       originTotals = sumClaims(e.body.originClaims, "origin permission");
-      // Only enforce upstream ceiling when originClaims is non-empty; absent or empty origin scope must never erase local mandatory reservations (VER-1-06).
       if (originTotals.size > 0) {
-        for (const [res, amt] of allowedUses) {
+        for (const [res, amt] of localMandatory) {
           if (originTotals.has(res)) {
-            allowedUses.set(res, Math.min(amt, originTotals.get(res)!));
+            delegatedAllowed.set(res, Math.min(amt, originTotals.get(res)!));
           }
         }
+      } else {
+        for (const [res, amt] of localMandatory) delegatedAllowed.set(res, amt);
       }
+    } else {
+      for (const [res, amt] of localMandatory) delegatedAllowed.set(res, amt);
     }
     let requestedTotals: Map<string, number> | undefined;
     if (e.body.claims !== undefined && e.body.uses !== undefined) {
@@ -745,17 +766,25 @@ export class Cells {
     }
     if (requestedTotals) {
       for (const [res, amt] of requestedTotals) {
-        if ((allowedUses.get(res) ?? 0) < amt) throw new Refused(`that permission does not allow ${amt} of ${res}`);
+        if ((delegatedAllowed.get(res) ?? 0) < amt) throw new Refused(`that permission does not allow ${amt} of ${res}`);
       }
     }
-    const effectiveMap = new Map<string, number>();
-    for (const [res, amt] of allowedUses) if (amt > 0) effectiveMap.set(res, amt);
+    // Local reservation preserves mandatory local guest.uses even when omitted from originClaims (narrowing shared resources).
+    const reservationMap = new Map<string, number>(localMandatory);
+    if (originTotals && originTotals.size > 0) {
+      for (const [res, amt] of reservationMap) {
+        if (originTotals.has(res)) reservationMap.set(res, Math.min(amt, originTotals.get(res)!));
+      }
+    }
     if (requestedTotals) {
       for (const [res, amt] of requestedTotals) {
-        if (amt > 0) effectiveMap.set(res, Math.max(effectiveMap.get(res) ?? 0, amt));
+        if (amt > 0) reservationMap.set(res, Math.max(reservationMap.get(res) ?? 0, amt));
       }
     }
-    const effectiveClaims: Claim[] = [...effectiveMap.entries()].map(([resource, amount]) => ({ resource, amount }));
+    const localReservation: Claim[] = [...reservationMap.entries()].filter(([, amt]) => amt > 0).map(([resource, amount]) => ({ resource, amount }));
+    // Delegated onward claims never include a local resource absent from a non-empty upstream grant.
+    const delegatedSource = requestedTotals && requestedTotals.size > 0 ? requestedTotals : delegatedAllowed;
+    const delegatedClaims: Claim[] = [...delegatedSource.entries()].filter(([, amt]) => amt > 0).map(([resource, amount]) => ({ resource, amount }));
     let c = there;
     if (!c) {
       if (record.status !== "active") throw new Refused("the team that holds it is no longer at work");
@@ -766,7 +795,7 @@ export class Cells {
       const pending = Object.values((await this.records()).waits ?? {}).filter((w) => w.q.claims.permission === guest.id && w.about.caseId === null && w.q.claims.case !== caseId && this.open(w)).length;
       if ((await this.openFor(guest)).length + pending >= guest.limits.open) throw new Refused("it has as much open from here as it allows", true);
       if (guest.opened.day === today && guest.opened.count >= guest.limits.perDay) throw new Refused("it has taken as many cases today as it allows", true);
-      const claims = effectiveClaims, short = await this.short(claims);
+      const short = await this.short(localReservation);
       if (short) throw new Refused(short, true);
       const facts = readFacts(e.body.facts), text = words(e.body.text, "text", 4_000), doneWhen = Array.isArray(e.body.doneWhen) ? e.body.doneWhen.slice(0, 12).map((d) => words(d, "doneWhen", 500)) : [];
       const under = (e.body.decision ?? {}) as Input, { q, expected, criterion } = this.accepting(e.from, [e.from, me.cellId, requestId, request], record, caseId, request, { permission: guest.id, expires: guest.expiresAt }), slot: Slot = {};
@@ -774,7 +803,7 @@ export class Cells {
       if ("waiting" in said) throw new Refused(said.waiting, true);
       if ("refused" in said) throw new Refused(said.refused);
       await this.change((r) => { const g = r.guests[id]!; g.opened = g.opened.day === today ? { day: today, count: g.opened.count + 1 } : { day: today, count: 1 }; });
-      c = await this.institutions.open(record, version, { facts, text, doneWhen, workspaceId: guest.workspaceId, caseId, origin: { kind: "cell", id: e.from, step: requestId, chain, permission: guest.id, ...(typeof under.ledgerEntry === "string" && ULID.test(under.ledgerEntry) ? { under: under.ledgerEntry } : {}) }, request, permits: { accept: { ...slot, held: { ...said.allowed, expected, criterion } } }, ...(claims.length ? { claims } : {}) }, asPerson(this.tenant, guest.by));
+      c = await this.institutions.open(record, version, { facts, text, doneWhen, workspaceId: guest.workspaceId, caseId, origin: { kind: "cell", id: e.from, step: requestId, chain, permission: guest.id, ...((originTotals && originTotals.size > 0) || delegatedClaims.length ? { claims: delegatedClaims } : {}), ...(typeof under.ledgerEntry === "string" && ULID.test(under.ledgerEntry) ? { under: under.ledgerEntry } : {}) }, request, permits: { accept: { ...slot, held: { ...said.allowed, expected, criterion } } }, ...(localReservation.length ? { claims: localReservation } : {}) }, asPerson(this.tenant, guest.by));
     }
     const told = await this.institutions.returned(this.tenant, c), held = c.permits?.accept?.held;
     if (c.status === "done" && !held) throw new Refused("it was done before SEA-Forge decided about work between machines, so nobody can settle it");
