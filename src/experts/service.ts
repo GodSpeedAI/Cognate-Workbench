@@ -147,6 +147,8 @@ export class ExpertsService {
   caseStepGate: <T>(work: () => Promise<T>) => Promise<T> = (work) => work();
   /** Whether somebody with access stands behind new work. Without anyone, nothing is started. */
   standing: (tenant: string) => Promise<boolean> = async () => true;
+  /** Optional institution-level staffing policy check for in-run team.member changes (VER-1-01). */
+  mayStaffTeam?: (tenant: string, teamId: string) => Promise<boolean>;
   constructor(readonly service: RuntimeService, readonly systemCaller: Caller) {}
   async unfinished(tenant: string): Promise<boolean> { return Object.values((await this.state(tenant)).assignments).some(isUnfinished); }
   /** Work that is being stopped because access was withdrawn, so that its record says that and not that a person cancelled it. */
@@ -482,7 +484,7 @@ export class ExpertsService {
   }
 
   private async perform(capability: string, input: Record<string, unknown>, ctx: HandlerContext): Promise<unknown> {
-    const internal = ["expert.context","team.delegate","team.handoff","team.message","team.inbox.consume","expert.memory.read","expert.memory.write"].includes(capability) && !!ctx.runId;
+    const internal = ["expert.context","team.delegate","team.handoff","team.message","team.member","team.inbox.consume","expert.memory.read","expert.memory.write"].includes(capability) && !!ctx.runId;
     let invoking: Assignment | undefined;
     if (internal) invoking = await this.invocation(ctx,input.assignmentId);
     else if (ctx.actor.kind !== "user" && capability !== "experts.seed") throw new Error("Only the human operator may manage identities, configuration, reviews and settlement");
@@ -649,6 +651,9 @@ export class ExpertsService {
       // The runtime refuses every start that carries a case context but no approved criterion. Saying so here tells the
       // caller at once, instead of accepting an Assignment that can never run.
       if (handoffContext && !namedTaskApproved) throw new Error("A case hand-off must name a Task whose criterion the operator approved; nothing was assigned");
+    }
+    if (capability === "team.member" && ctx.runId && this.mayStaffTeam && !(await this.mayStaffTeam(ctx.tenant, String(input.teamId ?? "")))) {
+      throw new Error("Your team may not adjust specialist workers. A person has to allow team.staff");
     }
     const mutation = () => this.mutate(ctx.tenant,`${ctx.actor.id}:${capability}:${requestId}`,{capability,input},state => {
       state.audit ??= [];

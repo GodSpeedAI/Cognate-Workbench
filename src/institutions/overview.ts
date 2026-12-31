@@ -32,7 +32,7 @@ export async function overview(standing: StandingWork, tenant: string, input: Re
     if (teams.length === PAGE) { more = teams.at(-1)!.institutionId; break; }
     teams.push(i);
   }
-  const work = await standing.work(tenant), open = Object.values(work.open), capacity = await standing.resources(tenant), duties: Mandate[] = [];
+  const work = await standing.work(tenant), openEntries = Object.entries(work.open).map(([caseId, o]) => ({ caseId, ...o })), open = Object.values(work.open), capacity = await standing.resources(tenant), duties: Mandate[] = [];
   for (const i of teams) for (const id of await standing.listed(tenant, `of\n${i.institutionId}`)) duties.push((await standing.mandate(tenant, id)).record);
   const row = <T extends object>(how: Standing, x: T) => ({ ...x, standing: how }), titled = (id: string) => teams.find((i) => i.institutionId === id)?.title ?? "";
   const conflicts = (await Promise.all(Object.entries(work.matters ?? {}).filter(([, k]) => k === "conflict").slice(0, PAGE).map(([id]) => standing.conflicts.read(tenant, id)))).flatMap((c) => (c?.status === "open" ? [c] : []));
@@ -53,7 +53,7 @@ export async function overview(standing: StandingWork, tenant: string, input: Re
     allTeamCases.set(i.institutionId, list);
   }
   const facts = await standing.casesOf(cases, mine);
-  const teamDerived = teams.map((i) => deriveTeamObservedFacts(i, allTeamCases.get(i.institutionId) ?? [], open));
+  const teamDerived = teams.map((i) => deriveTeamObservedFacts(i, allTeamCases.get(i.institutionId) ?? [], openEntries));
   return {
     at: standing.iso(), team: mine?.institutionId ?? null, more,
     teams: teams.map((i) => row("declared", { id: i.institutionId, title: i.title, model: i.worldRef, for_a_while: i.temporary?.until ?? null, roles: i.manifest.roles.map((r) => { const b = bindingsOf(i).find((x) => x.role === r.name); return { role: r.name, held_by: b?.substrate ?? "unassigned", holder: b?.participant ?? "" }; }), can: worked(i).interactions.map((x) => ({ step: x.id, makes: x.resource ?? null, kind: x.kind })), measures: (i.manifest.measures ?? []).map((m) => m.name), policies: i.manifest.policies.map((p) => p.name), relations: i.manifest.relations ?? [] })),
@@ -78,10 +78,11 @@ export async function overview(standing: StandingWork, tenant: string, input: Re
 export function deriveTeamObservedFacts(
   team: Pick<Institution, "institutionId" | "title" | "manifest">,
   cases: readonly InstitutionCase[],
-  openIndex: readonly { readonly institutionId: string; readonly status: string; readonly claims?: readonly { readonly resource: string; readonly amount: number }[] }[] = [],
+  openIndex: readonly { readonly caseId?: string; readonly institutionId: string; readonly status: string; readonly claims?: readonly { readonly resource: string; readonly amount: number }[] }[] = [],
 ) {
   let openCount = 0, waitingCount = 0, stoppedCount = 0, completedCount = 0, settledCount = 0, totalTokens = 0;
   const resourceTotals = new Map<string, number>();
+  const countedCaseIds = new Set<string>();
   const commitments: { readonly caseId: string; readonly target: string; readonly status: "open" | "fulfilled" | "stopped"; readonly standing: "observed" }[] = [];
   const settlements: { readonly caseId: string; readonly interaction: string; readonly status: string; readonly settledAt: string | null; readonly standing: "observed" }[] = [];
   const history: { readonly caseId: string; readonly status: InstitutionCase["status"]; readonly openedAt: string; readonly tokens: number; readonly standing: "observed" }[] = [];
@@ -96,6 +97,7 @@ export function deriveTeamObservedFacts(
     else if (c.status === "waiting") waitingCount++;
     else openCount++;
 
+    if (c.claims?.length) countedCaseIds.add(c.caseId);
     for (const claim of c.claims ?? []) {
       resourceTotals.set(claim.resource, (resourceTotals.get(claim.resource) ?? 0) + claim.amount);
     }
@@ -129,8 +131,9 @@ export function deriveTeamObservedFacts(
 
   for (const o of openIndex) {
     if (o.institutionId !== team.institutionId || o.status === "stopped") continue;
+    if (o.caseId && countedCaseIds.has(o.caseId)) continue;
     for (const claim of o.claims ?? []) {
-      if (!resourceTotals.has(claim.resource)) resourceTotals.set(claim.resource, claim.amount);
+      resourceTotals.set(claim.resource, (resourceTotals.get(claim.resource) ?? 0) + claim.amount);
     }
   }
 

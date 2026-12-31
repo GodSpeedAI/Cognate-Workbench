@@ -9,7 +9,7 @@ const T = 280_000;
 const shop = (name: string, more: Partial<Manifest> = {}): Manifest => ({ ...machine(name), ...more });
 const listens = (type: string) => [{ kind: "event", source: "shop", type }];
 const matters = async (app: ExpertTestApp) => (await items(app)).filter((i) => i.kind === "conflict");
-const team = (app: ExpertTestApp, name: string, who = "Mara") => start(app, name, shop(name.toLowerCase(), { policies: [{ name: `Purpose of ${name}` }] }), [...machineHeld.slice(0, 2), holds("Manager", "person", who)]);
+const team = (app: ExpertTestApp, name: string, who = "Mara") => start(app, name, shop(name.toLowerCase(), { policies: [{ name: `Purpose of ${name}` }] }), [...machineHeld.slice(0, 2), holds("Manager", "person", who, "", who === "Mara" ? "operator" : who.toLowerCase())]);
 const duty = (name: string, more: Any = {}) => ({ title: name, serves: { kind: "policy", name: `Purpose of ${name}` }, watches: listens(name.toLowerCase()), ...more });
 const moves = (change: string, ...subjects: string[]) => subjects.map((subject) => ({ subject, change }));
 const revise = (app: ExpertTestApp, mandateId: string, patch: Any) => go(app, "mandate.manage", { mandateId, action: "revise", terms: patch, why: "Changed" });

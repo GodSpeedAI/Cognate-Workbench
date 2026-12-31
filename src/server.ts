@@ -2030,10 +2030,17 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
   }, SYSTEM_CALLER));
   serviceRef.current = governedService;
   pollApprovals = () => runtime.pollApprovals();
+  experts = new ExpertsService(governedService, SYSTEM_CALLER);
+  experts.caseStepGate = caseStepGate;
+  const prebootStaffPolicy = async (tenant: string, teamId: string): Promise<boolean> => {
+    const instSvc = theInstitutions();
+    // InstitutionsService's constructor replaces `experts.mayStaffTeam` with the live policy check.
+    if (instSvc.experts.mayStaffTeam === prebootStaffPolicy || !instSvc.experts.mayStaffTeam) return false;
+    return instSvc.experts.mayStaffTeam(tenant, teamId);
+  };
+  experts.mayStaffTeam = prebootStaffPolicy;
   finishServiceBoot(governedService);
   harnessHost.startReaper(async (runId) => (await governedService.getRun(SYSTEM_CALLER, { runId }).catch(() => undefined))?.status);
-  experts = new ExpertsService(governedService,SYSTEM_CALLER);
-  experts.caseStepGate = caseStepGate;
   // Capability-bundles tranche T1: the runtime exists — build the index over the store and the
   // recorder over the same store, then rebuild the index from the workbench fold (boot-time read)
   // and seed the operator root grant (idempotent).

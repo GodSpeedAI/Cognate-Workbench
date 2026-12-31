@@ -17,7 +17,7 @@ import { review } from "./burden.ts";
 import { sendKey } from "./cells.ts";
 import { Changes, ALLOWS, type Allow } from "./changes.ts";
 import { compare, parseCondition } from "./conditions.ts";
-import { reworded, bindingsOf, Conflicts, type Decider, goesAhead, holderOf, idOf, isTime, readable, type Effect, type Reliance, type Window } from "./conflicts.ts";
+import { reworded, bindingsOf, Conflicts, type Decider, goesAhead, holderOf, idOf, isAuthorizedDecider, isTime, readable, type Effect, type Reliance, type Window } from "./conflicts.ts";
 import { readFacts, sha256, words } from "./manifest.ts";
 import { caseAcceptanceState, casePermissionState, caseSettlementState, decisionDigest, MAX_CHAIN, tokensOf, type CaseSettlementState, type InstitutionsService } from "./service.ts";
 import { caseThread, institutionThread, DUTY_SHARDS, dueThread, dutiesThread, listedThread, mandateHistoryThread, mandateThread, resourcesThread, signalThread, workThread } from "./store.ts";
@@ -69,6 +69,8 @@ export interface Mandate {
   failures: number; used: number; allowed: number; expiresAt: string; opened: { day: string; count: number }; episodes: Episode[]; completed?: number; settled: number; stopped: number;
   /** Mandates a person said this one goes before. Kept, so that the same two never ask twice. */
   before: string[];
+  /** Durable multi-record resource contention resolution in progress, replayed on restart recovery (VER-1-05). */
+  pendingResolution?: { readonly kind: "after"; readonly resource: string; readonly others: readonly string[]; readonly revision?: number; readonly rivalRevisions?: Readonly<Record<string, number>> } | null;
   /** What it waits for because the two get in each other's way: the other duty, or the question itself. */
   against?: Readonly<Record<string, { readonly conflict: string; readonly how: "open" | "behind"; readonly subject: string; readonly more?: readonly { readonly conflict: string; readonly how: "open" | "behind"; readonly subject: string }[] }>>;
   /** Questions with another team it may still settle itself. */
@@ -122,6 +124,8 @@ export interface AttentionItem {
   readonly proposed?: Readonly<Record<string, unknown>>;
   /** For an aggregated contested-resource matter: the exact digest-validated contender mandate IDs shown to the person. */
   readonly contenders?: readonly string[];
+  /** Full actor-bound decider record for current-binding authorization checks (VER-1-04). */
+  readonly decider?: Decider;
 }
 
 const LOOK_BACK = 20, MAX_WATCHES = 8, HISTORY_PAGE = 20, KEEP_EPISODES = 50, KEEP_HEARD = 100, MAX_WAITING = 500, MAX_WAITING_CHARS = 400_000, MAX_UNDELIVERED = 100, MAX_BEFORE = 1_000, RECHECK_MS = 60_000, MAX_YEARS_MS = 366 * 86_400_000;
@@ -163,7 +167,12 @@ export class StandingWork {
       if (needFullDuties) {
         for (const [id] of await this.duties(tenant)) {
           let ok = false;
-          await this.alone(tenant, id, async () => { await this.entered(tenant, (await this.mandate(tenant, id)).record, true); ok = true; });
+          await this.alone(tenant, id, async () => {
+            await this.entered(tenant, (await this.mandate(tenant, id)).record, true);
+            const latest = await this.mandate(tenant, id);
+            if (latest.record.pendingResolution) await this.applyPendingResolution(tenant, latest.record, latest.version);
+            ok = true;
+          });
           if (!ok) allDutiesOk = false;
         }
       } else {
@@ -179,6 +188,8 @@ export class StandingWork {
               return;
             }
             await this.entered(tenant, got.record, true);
+            const latest = await this.institutions.read<Mandate>(tenant, mandateThread(id));
+            if (latest.record?.pendingResolution) await this.applyPendingResolution(tenant, latest.record, latest.version);
           });
         }
       }
@@ -327,7 +338,7 @@ export class StandingWork {
         if (Object.keys(work.ready).length === 0) delete work.ready;
       }
       if ((m.status === "paused" && m.paused?.why !== "person") || (m.status === "active" && m.wait && m.wait.kind !== "behind" && m.wait.kind !== "conflict")) work.asks[m.mandateId] = true; else delete work.asks[m.mandateId];
-      if (!needsEnlist && work.dirtyMandates) {
+      if (!needsEnlist && !m.pendingResolution && work.dirtyMandates) {
         delete work.dirtyMandates[m.mandateId];
         if (Object.keys(work.dirtyMandates).length === 0) delete work.dirtyMandates;
       }
@@ -339,7 +350,7 @@ export class StandingWork {
       if (m.status === "ended") { await this.enlist(tenant, ENDED, m.mandateId, true); await this.conflicts.outdated(tenant, m, new Set()); }
       if (looksOk) {
         await this.index(tenant, (work) => {
-          if (work.dirtyMandates) {
+          if (!m.pendingResolution && work.dirtyMandates) {
             delete work.dirtyMandates[m.mandateId];
             if (Object.keys(work.dirtyMandates).length === 0) delete work.dirtyMandates;
           }
@@ -551,7 +562,7 @@ export class StandingWork {
     }
     await this.index(tenant, (w) => { w.open[caseId] ??= { institutionId, status: "running", moving: true, auto: true, by: m.by, mandateId: id, ...(m.terms.claims.length && fits ? { claims: m.terms.claims } : {}) }; });
     const { record, version: at } = await this.institutions.institution(tenant, institutionId);
-    await this.institutions.open(record, at, { caseId, facts, text: said, doneWhen: m.terms.doneWhen, evidence: m.terms.evidence, workspaceId: m.terms.workspaceId, origin: { kind: "mandate", id, chain: [id] }, duty: m.revision ?? 1 }, asPerson(tenant, m.by));
+    await this.institutions.open(record, at, { caseId, facts, text: said, doneWhen: m.terms.doneWhen, evidence: m.terms.evidence, workspaceId: m.terms.workspaceId, origin: { kind: "mandate", id, chain: [id] }, duty: m.revision ?? 1, ...(m.terms.claims.length && fits ? { claims: m.terms.claims } : {}) }, asPerson(tenant, m.by));
     return caseId;
   }
   /** What a case came to pay after it started counts against what its duty may pay, once, when a person lets it finish. */
@@ -605,7 +616,7 @@ export class StandingWork {
     } else {
       m.history = nextHistory;
     }
-    m.terms = next; m.revision = (m.revision ?? 1) + 1; if (reworded(was, next)) m.before = []; m.allowed += next.limits.tokens - was.limits.tokens; m.expiresAt = next.expiresAt;
+    m.terms = next; m.revision = (m.revision ?? 1) + 1; if (reworded(was, next)) { m.before = []; m.pendingResolution = null; } m.allowed += next.limits.tokens - was.limits.tokens; m.expiresAt = next.expiresAt;
     if (canonicalJson(next.watches) !== canonicalJson(was.watches)) { m.next = {}; await this.setNext(tenant, m); }
     await this.index(tenant, (work) => { (work.dirtyMandates ??= {})[id] = true; });
     await this.institutions.write(tenant, mandateThread(id), m, version);
@@ -1134,6 +1145,7 @@ export class StandingWork {
       await this.institutions.open(institution, at, {
         facts: { ...m.terms.facts, ...p.facts }, doneWhen: m.terms.doneWhen, evidence: m.terms.evidence, workspaceId: m.terms.workspaceId, caseId, origin: { kind: "mandate", id, chain: [...p.chain, id] }, duty: m.revision ?? 1,
         text: `${m.terms.direction}${WHY_NOW}${p.why}`,
+        ...(m.terms.claims.length ? { claims: m.terms.claims } : {}),
       }, asPerson(tenant, m.by));
       const after = await this.mandate(tenant, id);
       this.recordDisposition(after.record, { key: p.key, why: p.why, outcome: "opened", at: this.iso(), caseId });
@@ -1235,6 +1247,52 @@ export class StandingWork {
     return { institution: there.title, role: m.terms.owner, holder: holderOf(there, m.terms.owner) };
   }
 
+  private appendBefore(existing: readonly string[], additions: readonly string[]): string[] {
+    const merged = [...new Set([...existing, ...additions])];
+    if (merged.length > MAX_BEFORE) {
+      throw new Error(`Too many competing duties to record precedence safely (exceeds ${MAX_BEFORE})`);
+    }
+    return merged;
+  }
+
+  private async applyPendingResolution(tenant: string, m: Mandate, version: number): Promise<void> {
+    const res = m.pendingResolution;
+    if (!res) return;
+    if (res.revision !== undefined && res.revision !== (m.revision ?? 1)) {
+      m.pendingResolution = null;
+      await this.keep(tenant, m, version);
+      return;
+    }
+    const scope = resourceScope(res.resource);
+    const entry = `${m.mandateId}\n${scope}`;
+    // Pre-validate every rival before writing any so overflow never leaves partial ordering (VER-1-05).
+    const loaded = await Promise.all(res.others.map((other) => this.mandate(tenant, other)));
+    const eligible = loaded.filter((o) => {
+      const pinned = res.rivalRevisions?.[o.record.mandateId];
+      return pinned === undefined || (o.record.revision ?? 1) === pinned;
+    });
+    const nexts = eligible.map((o) => ({ o, before: this.appendBefore(o.record.before, [entry]) }));
+    for (const { o, before } of nexts) {
+      if (o.record.before.length === before.length && o.record.before.every((x, i) => x === before[i])) continue;
+      o.record.before = before;
+      await this.keep(tenant, o.record, o.version);
+    }
+    m.wait = null;
+    m.pendingResolution = null;
+    await this.keep(tenant, m, version);
+  }
+
+  private async assertAuthorizedMandateDecider(tenant: string, decider: Decider | undefined, actorId: string, what: string): Promise<void> {
+    if (!decider || !decider.role || !decider.holder) {
+      throw new Error(`No authorized decider is bound to this ${what}; nothing was changed`);
+    }
+    const instId = decider.institutionId;
+    const inst = instId ? (await this.institutions.read<Institution>(tenant, institutionThread(instId))).record : undefined;
+    if (!inst || !isAuthorizedDecider(decider, bindingsOf(inst), actorId)) {
+      throw new Error(`Only ${decider.holder} (${decider.role}) may answer this ${what}; ${actorId} is not authorized`);
+    }
+  }
+
   async answer(input: Input, ctx: HandlerContext) {
     const id = text(input.item, "item", 300), choice = text(input.choice, "choice", 40), owed = await this.owed(ctx.tenant), item = [...together(owed), ...owed].find((i) => i.id === id);
     if (!item) throw new Error("That has been settled already. Nothing was changed");
@@ -1276,6 +1334,14 @@ export class StandingWork {
       return { caseId: c.caseId, status: "closed" };
     }
     const { record: m, version } = await this.mandate(ctx.tenant, item.mandateId);
+    // VER-1-04: enforce current-binding authorization for all resource contention decisions.
+    if (item.kind === "resource") {
+      await this.assertAuthorizedMandateDecider(ctx.tenant, item.decider, ctx.actor.id, "resource decision");
+      if (m.pendingResolution) {
+        await this.applyPendingResolution(ctx.tenant, m, version);
+        throw new Error("That has been settled already. Nothing was changed");
+      }
+    }
     if (choice === "end") { this.endMandate(m, "Ended by a person"); }
     else if (choice === "leave") { const dropped = m.pending.shift(); if (dropped) this.recordDisposition(m, { key: dropped.key, why: dropped.why, outcome: "declined_by_person", at: this.iso(), reason: "Left out by a person" }); await this.resume(ctx.tenant, m); }
     else if (choice === "more" && m.paused?.why === "payment") { m.morePay = (m.paid ?? 0) + paymentOf({ ...m.terms.facts, ...m.pending[0]?.facts }) - (m.terms.limits.payment ?? 0); await this.resume(ctx.tenant, m); }
@@ -1284,11 +1350,23 @@ export class StandingWork {
     else if (choice === "more") { m.allowed += m.terms.limits.tokens; await this.resume(ctx.tenant, m); }
     else if (choice === "renew") { m.expiresAt = this.iso(this.now() + (Date.parse(m.terms.expiresAt) - Date.parse(m.at))); await this.resume(ctx.tenant, m); }
     else if (choice === "raise") { const w = m.wait!; if (w.amount > ((await this.resources(ctx.tenant))[w.resource]?.amount ?? 0)) await this.setResource({ resource: w.resource, amount: w.amount, why: `Raised for ${m.terms.title}` }, ctx); m.wait = null; }
-    else if (choice === "first") { const w = m.wait!, others = item.contenders ?? w.others; m.before = [...new Set([...m.before, ...others.map((o) => `${o}\n${resourceScope(w.resource)}`)])].slice(-MAX_BEFORE); m.wait = null; }
+    else if (choice === "first") { const w = m.wait!, others = item.contenders ?? w.others; m.before = this.appendBefore(m.before, others.map((o) => `${o}\n${resourceScope(w.resource)}`)); m.wait = null; }
     else if (choice === "after") {
       const others = item.contenders ?? m.wait!.others;
-      for (const other of others) { const o = await this.mandate(ctx.tenant, other); o.record.before = [...new Set([...o.record.before, `${m.mandateId}\n${resourceScope(m.wait!.resource)}`])].slice(-MAX_BEFORE); await this.keep(ctx.tenant, o.record, o.version); }
-      m.wait = null;
+      const scope = resourceScope(m.wait!.resource);
+      const entry = `${m.mandateId}\n${scope}`;
+      // Validate every rival before persisting pendingResolution or mutating anything (VER-1-05).
+      const rivalSnapshots: [string, number][] = [];
+      for (const other of others) {
+        const o = await this.mandate(ctx.tenant, other);
+        this.appendBefore(o.record.before, [entry]);
+        rivalSnapshots.push([other, o.record.revision ?? 1]);
+      }
+      m.pendingResolution = { kind: "after", resource: m.wait!.resource, others: [...others], revision: m.revision ?? 1, rivalRevisions: Object.fromEntries(rivalSnapshots) };
+      await this.keep(ctx.tenant, m, version);
+      const reloaded = await this.mandate(ctx.tenant, m.mandateId);
+      await this.applyPendingResolution(ctx.tenant, reloaded.record, reloaded.version);
+      return { mandateId: m.mandateId, status: reloaded.record.status };
     }
     await this.keep(ctx.tenant, m, version);
     // Work that stood still because the time had run out goes on with the rest.
@@ -1465,7 +1543,7 @@ function caseItems(institution: Institution, c: InstitutionCase, answers?: Decid
 function mandateItem(m: Mandate, institution: Institution, all: ReadonlyMap<string, Mandate>, capacity: Resources["capacity"], decides: Decider): AttentionItem | null {
   const make = (kind: "paused" | "resource", asks: string, because: string, at: string, choices: Choice[], recommend: AttentionItem["recommend"]): AttentionItem => ({
     id: `${kind}:${m.mandateId}`, kind, at, title: m.terms.title, asks, because, institutionId: institution.institutionId, institution: institution.title, worldRef: institution.worldRef, mandateId: m.mandateId, caseId: null, step: null, role: decides.role || null, facts: {}, evidence: [], choices, recommend,
-    since: at, who: { institution: decides.institution, holder: decides.holder }, stake: m.pending.length ? `${m.pending.length} ${m.pending.length === 1 ? "piece" : "pieces"} of work ${m.pending.length === 1 ? "waits" : "wait"} for it` : "Nobody looks after this meanwhile", ifNothing: m.status === "paused" ? "It starts nothing" : `${m.terms.title} waits`,
+    since: at, who: { institution: decides.institution, holder: decides.holder }, decider: decides, stake: m.pending.length ? `${m.pending.length} ${m.pending.length === 1 ? "piece" : "pieces"} of work ${m.pending.length === 1 ? "waits" : "wait"} for it` : "Nobody looks after this meanwhile", ifNothing: m.status === "paused" ? "It starts nothing" : `${m.terms.title} waits`,
     digest: sha256({ mandate: m.mandateId, status: m.status, paused: m.paused, wait: m.wait, used: m.used, allowed: m.allowed, capacity: m.wait ? capacity[m.wait.resource] ?? null : null }),
   });
   const end: Choice = { id: "end", label: "End it", then: "Nobody looks after this any more" }, stop: Choice = { id: "pause", label: "Pause it", then: "It starts nothing until you say so" };

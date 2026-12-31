@@ -211,3 +211,182 @@ test("review fixes: lone inferred conflict stays answerable and mayGo refreshes 
     expect(revCase.workspaceId).toBe("ws-revised");
   });
 });
+
+test("VER-1-04: conflicts.answer and resource decisions enforce current-binding decider and refuse unresolved deciders", async () => {
+  await withExpertApp(quiet, async (app) => {
+    const l = loop(app);
+    await go(app, "resource.set", { resource: "bay", amount: 1, why: "One bay" });
+    const teamA = await start(app, "AuthTeam A", office("auth-a"), officeHeld);
+    const teamB = await start(app, "AuthTeam B", office("auth-b"), [holds("Clerk", "program", "facts.present", "shelf"), holds("Manager", "person", "Bess", "", "bess")]);
+    const mA = await give(app, teamA, { title: "Duty A", direction: "dA", owner: "Manager", watches: [{ kind: "event", source: "s", type: "ta", when: null }], claims: [{ resource: "bay", amount: 1 }], priority: 5 });
+    const mB = await give(app, teamB, { title: "Duty B", direction: "dB", owner: "Manager", watches: [{ kind: "event", source: "s", type: "tb", when: null }], claims: [{ resource: "bay", amount: 1 }], priority: 5 });
+    await l.institutions.standing.index("local", (w) => { w.asks[mA] = true; w.asks[mB] = true; });
+    for (const [mid, other] of [[mA, mB], [mB, mA]] as const) {
+      const raw = await l.institutions.read<Any>("local", `institutions:mandate:${mid}`);
+      await l.institutions.write("local", `institutions:mandate:${mid}`, {
+        ...raw.record!, status: "active", wait: { kind: "contested", resource: "bay", amount: 1, others: [other], at: new Date().toISOString() },
+      }, raw.version);
+    }
+    const attn = await l.institutions.standing.attention("local");
+    const resItem = attn.items.find((i) => i.kind === "resource")!;
+    expect(resItem.who.institution).toBe("No team above both");
+    // Unresolved decider must refuse all choices on the contested resource item.
+    expect(resItem.choices.map((c) => c.id)).toEqual(["first", "after"]);
+    for (const choice of ["first", "after"]) {
+      await expect(
+        l.institutions.standing.answer({ item: resItem.id, choice, expectedDigest: resItem.digest }, { tenant: "local", actor: { id: "operator", kind: "user" } } as never),
+      ).rejects.toThrow(/No authorized decider/);
+    }
+
+    // Rebind teamB Manager to Mara/operator so a common decider exists, then verify intruder and rebound former steward are refused.
+    const revB = (await go(app, "institution.read", { institutionId: teamB })).institution.revision;
+    await go(app, "institution.rebind", { institutionId: teamB, expectedRevision: revB, role: "Manager", binding: holds("Manager", "person", "Mara", "", "operator") });
+    const attn2 = await l.institutions.standing.attention("local");
+    const resItem2 = attn2.items.find((i) => i.kind === "resource")!;
+    await expect(
+      l.institutions.standing.answer({ item: resItem2.id, choice: "first", expectedDigest: resItem2.digest }, { tenant: "local", actor: { id: "intruder", kind: "user" } } as never),
+    ).rejects.toThrow(/not authorized/);
+
+    // Verify an initially unresolved ("No team above both") conflict can be answered once rebinding creates a common decider.
+    const cUnres = await l.institutions.standing.conflicts.raise("local", {
+      class: "incompatible-state",
+      between: [{ kind: "duty", id: mA, title: "Duty A", institution: "AuthTeam A" }, { kind: "duty", id: mB, title: "Duty B", institution: "AuthTeam B" }],
+      subject: "shared-gate",
+      because: "Initially no common decider",
+      evidence: [],
+    });
+    const curUnres = await l.institutions.read<Any>("local", `institutions:conflict:${cUnres!.id}`);
+    await l.institutions.write("local", `institutions:conflict:${cUnres!.id}`, {
+      ...curUnres.record!, decidedBy: { institution: "No team above both", role: "", holder: "" },
+    }, curUnres.version);
+    await expect(l.institutions.standing.conflicts.answer("local", cUnres!.id, "both", "operator")).resolves.toMatchObject({ conflictId: cUnres!.id, status: "settled" });
+
+    // Verify unset resource items also refuse unauthorized raise and pause choices.
+    const rawA = await l.institutions.read<Any>("local", `institutions:mandate:${mA}`);
+    await l.institutions.write("local", `institutions:mandate:${mA}`, {
+      ...rawA.record!, status: "active", wait: { kind: "unset", resource: "dock", amount: 1, others: [], at: new Date().toISOString() },
+    }, rawA.version);
+    const unsetItem = (await l.institutions.standing.attention("local")).items.find((i) => i.kind === "resource" && i.mandateId === mA)!;
+    for (const choice of ["raise", "pause"]) {
+      await expect(
+        l.institutions.standing.answer({ item: unsetItem.id, choice, expectedDigest: unsetItem.digest }, { tenant: "local", actor: { id: "intruder", kind: "user" } } as never),
+      ).rejects.toThrow(/not authorized/);
+    }
+
+    // Same for conflicts.answer: wrong actor and former steward after rebind are refused.
+    const opened = await go(app, "institution.open_case", { institutionId: teamA, facts: { shelf: "A" }, text: "Conflict case" });
+    const instA = (await l.institutions.institution("local", teamA)).record;
+    const cRec = (await l.institutions.read<Any>("local", `institutions:case:${opened.caseId}`)).record!;
+    await l.institutions.standing.conflicts.heard("local", {
+      class: "local-gain-global-loss", subject: "ttl", because: "Check auth", evidence: [opened.caseId], certainty: 0.6,
+    }, { record: instA, c: cRec as never, step: "look", holder: "Mara" });
+    const conflictId = (await l.institutions.standing.attention("local")).items.find((i) => i.kind === "conflict")!.id.slice("conflict:".length);
+    await expect(l.institutions.standing.conflicts.answer("local", conflictId, "accept", "intruder")).rejects.toThrow(/not authorized/);
+    const revA = (await go(app, "institution.read", { institutionId: teamA })).institution.revision;
+    await go(app, "institution.rebind", { institutionId: teamA, expectedRevision: revA, role: "Manager", binding: holds("Manager", "person", "Mara", "", "mara-new") });
+    await expect(l.institutions.standing.conflicts.answer("local", conflictId, "accept", "operator")).rejects.toThrow(/not authorized/);
+    // After rebind, the new bound successor MUST be able to answer while the former actor remains refused.
+    await expect(l.institutions.standing.conflicts.answer("local", conflictId, "accept", "mara-new")).resolves.toMatchObject({ conflictId, status: "acknowledged" });
+  });
+});
+
+test("VER-1-05: pendingResolution replays after crash and MAX_BEFORE overflow throws without truncating", async () => {
+  await withExpertApp(quiet, async (app) => {
+    const l = loop(app);
+    await go(app, "resource.set", { resource: "bay", amount: 1, why: "One bay" });
+    const t1 = await start(app, "ResTeam 1", office("res-1"), officeHeld);
+    const t2 = await start(app, "ResTeam 2", office("res-2"), officeHeld);
+    const t3 = await start(app, "ResTeam 3", office("res-3"), officeHeld);
+    const m1 = await give(app, t1, { title: "R1", direction: "d1", owner: "Manager", watches: [{ kind: "event", source: "s", type: "r1", when: null }], claims: [{ resource: "bay", amount: 1 }], priority: 5 });
+    const m2 = await give(app, t2, { title: "R2", direction: "d2", owner: "Manager", watches: [{ kind: "event", source: "s", type: "r2", when: null }], claims: [{ resource: "bay", amount: 1 }], priority: 5 });
+    const m3 = await give(app, t3, { title: "R3", direction: "d3", owner: "Manager", watches: [{ kind: "event", source: "s", type: "r3", when: null }], claims: [{ resource: "bay", amount: 1 }], priority: 5 });
+    await l.institutions.standing.index("local", (w) => { w.asks[m1] = true; w.asks[m2] = true; w.asks[m3] = true; (w.dirtyMandates ??= {})[m1] = true; });
+
+    // Simulate crash mid-"after": m1 has pendingResolution, only m2 received the entry, m3 did not.
+    const r1 = await l.institutions.read<Any>("local", `institutions:mandate:${m1}`);
+    const r2 = await l.institutions.read<Any>("local", `institutions:mandate:${m2}`);
+    await l.institutions.write("local", `institutions:mandate:${m1}`, {
+      ...r1.record!, status: "active", wait: { kind: "contested", resource: "bay", amount: 1, others: [m2, m3], at: new Date().toISOString() },
+      pendingResolution: { kind: "after", resource: "bay", others: [m2, m3] },
+    }, r1.version);
+    await l.institutions.write("local", `institutions:mandate:${m2}`, {
+      ...r2.record!, status: "active", before: [`${m1}\nresource:bay`],
+    }, r2.version);
+    // Attempting "first" while an "after" pendingResolution is interrupted must replay "after" and refuse "first" (no dual precedence).
+    const preAttn = await l.institutions.standing.attention("local");
+    const preItem = preAttn.items.find((i) => i.kind === "resource" && i.mandateId === m1)!;
+    await expect(
+      l.institutions.standing.answer({ item: preItem.id, choice: "first", expectedDigest: preItem.digest }, { tenant: "local", actor: { id: "operator", kind: "user" } } as never),
+    ).rejects.toThrow(/settled already/i);
+    const a1 = (await l.institutions.read<Any>("local", `institutions:mandate:${m1}`)).record!;
+    const a2 = (await l.institutions.read<Any>("local", `institutions:mandate:${m2}`)).record!;
+    const a3 = (await l.institutions.read<Any>("local", `institutions:mandate:${m3}`)).record!;
+    expect(a1.pendingResolution).toBeNull();
+    expect(a1.wait).toBeNull();
+    expect(a1.before).toEqual([]);
+    expect(a2.before).toEqual([`${m1}\nresource:bay`]);
+    expect(a3.before).toEqual([`${m1}\nresource:bay`]);
+
+    // MAX_BEFORE overflow on rival must refuse without mutating either mandate.
+    const fullBefore = Array.from({ length: 1_000 }, (_, i) => `mandate-old-${i}\nresource:bay`);
+    const cur1 = await l.institutions.read<Any>("local", `institutions:mandate:${m1}`);
+    const cur3 = await l.institutions.read<Any>("local", `institutions:mandate:${m3}`);
+    await l.institutions.write("local", `institutions:mandate:${m1}`, {
+      ...cur1.record!, status: "active", wait: { kind: "contested", resource: "bay", amount: 1, others: [m3], at: new Date().toISOString() },
+    }, cur1.version);
+    await l.institutions.write("local", `institutions:mandate:${m3}`, {
+      ...cur3.record!, status: "active", before: fullBefore,
+    }, cur3.version);
+    await l.institutions.standing.index("local", (w) => { w.asks[m1] = true; });
+    const attn = await l.institutions.standing.attention("local");
+    const item = attn.items.find((i) => i.kind === "resource" && i.mandateId === m1)!;
+    await expect(
+      l.institutions.standing.answer({ item: item.id, choice: "after", expectedDigest: item.digest }, { tenant: "local", actor: { id: "operator", kind: "user" } } as never),
+    ).rejects.toThrow(/Too many competing duties/);
+    expect((await l.institutions.read<Any>("local", `institutions:mandate:${m3}`)).record!.before).toHaveLength(1_000);
+    expect((await l.institutions.read<Any>("local", `institutions:mandate:${m1}`)).record!.pendingResolution).toBeNull();
+
+    // Revising m1's claims clears a stale pendingResolution so recovery never replays obsolete precedence.
+    const preRev = await l.institutions.read<Any>("local", `institutions:mandate:${m1}`);
+    await l.institutions.write("local", `institutions:mandate:${m1}`, {
+      ...preRev.record!, status: "active", pendingResolution: { kind: "after", resource: "bay", others: [m2], revision: preRev.record!.revision ?? 1, rivalRevisions: { [m2]: 1 } },
+    }, preRev.version);
+    await go(app, "mandate.manage", { mandateId: m1, action: "revise", terms: { claims: [{ resource: "bay", amount: 2 }] }, why: "Changed claim" });
+    const postRev = (await l.institutions.read<Any>("local", `institutions:mandate:${m1}`)).record!;
+    expect(postRev.pendingResolution).toBeNull();
+  });
+});
+
+test("VER-1-10: concurrent mandate cases persist claims and overview sums without double-counting", async () => {
+  await withExpertApp(quiet, async (app) => {
+    const l = loop(app);
+    await go(app, "resource.set", { resource: "van", amount: 4, why: "Fleet" });
+    const teamId = await start(app, "FleetOps", office("fleet"), officeHeld);
+    await give(app, teamId, {
+      title: "Deliver", direction: "Run deliveries", owner: "Manager",
+      watches: [{ kind: "event", source: "fleet", type: "go", when: null }],
+      claims: [{ resource: "van", amount: 1 }],
+      limits: { open: 3, perDay: 10, tokens: 100_000, payment: 0 },
+    });
+    await go(app, "mandate.observe", { source: "fleet", type: "go", eventId: "e1", facts: { shelf: "1" } });
+    await go(app, "mandate.observe", { source: "fleet", type: "go", eventId: "e2", facts: { shelf: "2" } });
+    await l.turn();
+    await l.turn();
+    const readOpen = await go(app, "institution.read", { institutionId: teamId });
+    expect(readOpen.cases).toHaveLength(2);
+    expect(readOpen.derived.resourceUse.resources).toEqual([{ resource: "van", amount: 2, standing: "observed" }]);
+    const rawInst = (await l.institutions.institution("local", teamId)).record;
+    const rawCases = await Promise.all(readOpen.cases.map(async (c: Any) => (await l.institutions.read<Any>("local", `institutions:case:${c.caseId}`)).record!));
+    for (const rc of rawCases) expect(rc.claims).toEqual([{ resource: "van", amount: 1 }]);
+    const work = await l.institutions.standing.work("local");
+    const openEntries = Object.entries(work.open).map(([caseId, o]) => ({ caseId, ...o }));
+    expect(deriveTeamObservedFacts(rawInst, rawCases, openEntries).resourceUse.resources).toEqual([{ resource: "van", amount: 2, standing: "observed" }]);
+
+    // After settlement, cases leave openIndex but persisted claims keep exact sum of 2.
+    for (const c of readOpen.cases) {
+      await go(app, "institution.decide", { institutionId: teamId, caseId: c.caseId, interaction: "settle", decision: "done", note: "done", expectedDigest: c.steps.find((s: Any) => s.interaction === "settle").digest });
+    }
+    const afterCases = await Promise.all(readOpen.cases.map(async (c: Any) => (await l.institutions.read<Any>("local", `institutions:case:${c.caseId}`)).record!));
+    expect(deriveTeamObservedFacts(rawInst, afterCases, []).resourceUse.resources).toEqual([{ resource: "van", amount: 2, standing: "observed" }]);
+  });
+});
