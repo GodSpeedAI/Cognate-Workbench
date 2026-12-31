@@ -271,6 +271,8 @@ test("VER-1-04: conflicts.answer and resource decisions enforce current-binding 
     const revA = (await go(app, "institution.read", { institutionId: teamA })).institution.revision;
     await go(app, "institution.rebind", { institutionId: teamA, expectedRevision: revA, role: "Manager", binding: holds("Manager", "person", "Mara", "", "mara-new") });
     await expect(l.institutions.standing.conflicts.answer("local", conflictId, "accept", "operator")).rejects.toThrow(/not authorized/);
+    // After rebind, the new bound successor MUST be able to answer while the former actor remains refused.
+    await expect(l.institutions.standing.conflicts.answer("local", conflictId, "accept", "mara-new")).resolves.toMatchObject({ conflictId, status: "acknowledged" });
   });
 });
 
@@ -296,13 +298,18 @@ test("VER-1-05: pendingResolution replays after crash and MAX_BEFORE overflow th
     await l.institutions.write("local", `institutions:mandate:${m2}`, {
       ...r2.record!, status: "active", before: [`${m1}\nresource:bay`],
     }, r2.version);
-    l.again();
-    await l.turn();
+    // Attempting "first" while an "after" pendingResolution is interrupted must replay "after" and refuse "first" (no dual precedence).
+    const preAttn = await l.institutions.standing.attention("local");
+    const preItem = preAttn.items.find((i) => i.kind === "resource" && i.mandateId === m1)!;
+    await expect(
+      l.institutions.standing.answer({ item: preItem.id, choice: "first", expectedDigest: preItem.digest }, { tenant: "local", actor: { id: "operator", kind: "user" } } as never),
+    ).rejects.toThrow(/settled already/i);
     const a1 = (await l.institutions.read<Any>("local", `institutions:mandate:${m1}`)).record!;
     const a2 = (await l.institutions.read<Any>("local", `institutions:mandate:${m2}`)).record!;
     const a3 = (await l.institutions.read<Any>("local", `institutions:mandate:${m3}`)).record!;
     expect(a1.pendingResolution).toBeNull();
     expect(a1.wait).toBeNull();
+    expect(a1.before).toEqual([]);
     expect(a2.before).toEqual([`${m1}\nresource:bay`]);
     expect(a3.before).toEqual([`${m1}\nresource:bay`]);
 
@@ -344,6 +351,7 @@ test("VER-1-10: concurrent mandate cases persist claims and overview sums withou
     await l.turn();
     const readOpen = await go(app, "institution.read", { institutionId: teamId });
     expect(readOpen.cases).toHaveLength(2);
+    expect(readOpen.derived.resourceUse.resources).toEqual([{ resource: "van", amount: 2, standing: "observed" }]);
     const rawInst = (await l.institutions.institution("local", teamId)).record;
     const rawCases = await Promise.all(readOpen.cases.map(async (c: Any) => (await l.institutions.read<Any>("local", `institutions:case:${c.caseId}`)).record!));
     for (const rc of rawCases) expect(rc.claims).toEqual([{ resource: "van", amount: 1 }]);

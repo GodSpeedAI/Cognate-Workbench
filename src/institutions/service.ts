@@ -290,7 +290,7 @@ export class InstitutionsService {
     }
     // Derive replay-stable caseId when requestId is supplied so retries return the existing case (VER-1-03).
     const requestId = typeof input.requestId === "string" && input.requestId.trim() ? words(input.requestId, "requestId", 200) : undefined;
-    const derivedCaseId = requestId ? `case-ask-${short({ assignmentId: a.id, targetId: target.record.institutionId, requestId })}` : undefined;
+    const derivedCaseId = requestId ? `case-ask-${short({ assignmentId: a.id, attempt: a.attempt, targetId: target.record.institutionId, requestId })}` : undefined;
     if (derivedCaseId) {
       const existing = (await this.read<InstitutionCase>(ctx.tenant, caseThread(derivedCaseId))).record;
       if (existing) {
@@ -313,7 +313,6 @@ export class InstitutionsService {
         ...(parentCase?.origin?.under ? { under: parentCase.origin.under } : {}),
         ...(inheritedClaims?.length ? { claims: inheritedClaims } : {}),
       },
-      ...(parentCase?.claims?.length ? { claims: parentCase.claims } : {}),
     }, ctx);
     return { caseId: opened.caseId, institutionId: target.record.institutionId, status: opened.status, requestedBy: a.id };
   }
@@ -750,7 +749,7 @@ export class InstitutionsService {
     if (c.status === "stopped") {
       if (c.origin?.kind === "mandate") await this.standing.again(ctx.tenant, c);
       // What a stopped case gave back may be somebody else's by now.
-      const short = c.claims && (await this.cells?.short(c.claims));
+      const short = c.origin?.kind !== "mandate" && c.claims && (await this.cells?.short(c.claims));
       if (short) throw new Error(`${short}. Try again when it is free`);
       // Trying again: what failed goes back to the start, with a new run for a stage.
       const { assignments } = await this.experts.state(ctx.tenant);
@@ -1132,7 +1131,7 @@ export class InstitutionsService {
     const plan = compilePlan(shaped(record.manifest, revision), revision.bindings);
     const rawCases = (await Promise.all(record.caseIds.map(async (id) => (await this.read<InstitutionCase>(tenant, caseThread(id))).record))).flatMap((c) => c ?? []);
     const work = await this.standing.work(tenant);
-    const derived = deriveTeamObservedFacts(record, rawCases, Object.values(work.open));
+    const derived = deriveTeamObservedFacts(record, rawCases, Object.entries(work.open).map(([caseId, o]) => ({ caseId, ...o })));
     const cases = await Promise.all(rawCases.map(async (c) => {
       const used = revisionOf(record, c.revision);
       // An answer is checked against the case as it is kept, so that is what the digest is of.

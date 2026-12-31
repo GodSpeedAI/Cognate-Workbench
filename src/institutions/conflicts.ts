@@ -740,22 +740,38 @@ export class Conflicts {
   async answer(tenant: string, id: string, choice: string, by: string): Promise<unknown> {
     const got = await this.institutions.read<Conflict>(tenant, conflictThread(id)), c = got.record!;
     if (c.status !== "open") throw new Error("That has been settled already. Nothing was changed");
-    // VER-1-04: enforce current-binding authorization against the designated deciding role; refuse unresolved deciders.
-    if (!c.decidedBy || !c.decidedBy.role || !c.decidedBy.holder) {
+    // VER-1-04: enforce current-binding authorization against the designated deciding role; refuse unresolved or ambiguous deciders.
+    if (!c.decidedBy || !c.decidedBy.role) {
       throw new Error("No authorized decider is bound to this conflict; nothing was changed");
     }
     let deciding: Institution | undefined;
     if (c.decidedBy.institutionId) {
       deciding = (await this.institutions.read<Institution>(tenant, institutionThread(c.decidedBy.institutionId))).record;
-    } else {
-      for (const p of c.between) {
-        const inst = (await this.institutions.read<Institution>(tenant, institutionThread(p.institution))).record;
-        if (inst && inst.title === c.decidedBy.institution) { deciding = inst; break; }
+    } else if (c.decidedBy.institution) {
+      // Legacy conflicts without institutionId: resolve only when exactly one registered institution matches the title.
+      const matches: Institution[] = [];
+      for (const instId of await this.institutions.registryIds(tenant)) {
+        const inst = (await this.institutions.read<Institution>(tenant, institutionThread(instId))).record;
+        if (inst && inst.title === c.decidedBy.institution) matches.push(inst);
+        if (matches.length > 1) break;
       }
+      if (matches.length === 1) deciding = matches[0];
     }
-    if (!deciding || !isAuthorizedDecider(c.decidedBy, bindingsOf(deciding), by)) {
-      throw new Error(`Only ${c.decidedBy.holder} (${c.decidedBy.role}) may answer this conflict; ${by} is not authorized`);
+    const currentBindings = deciding ? bindingsOf(deciding) : [];
+    const currentRole = currentBindings.find((b) => b.role === c.decidedBy.role);
+    const currentDecider: Decider | null = deciding && currentRole && currentRole.substrate === "person"
+      ? {
+          institution: deciding.title,
+          institutionId: deciding.institutionId,
+          role: c.decidedBy.role,
+          holder: currentRole.participant,
+          ...(currentRole.actorId ? { actorId: currentRole.actorId } : {}),
+        }
+      : null;
+    if (!currentDecider || !isAuthorizedDecider(currentDecider, currentBindings, by)) {
+      throw new Error(`Only ${currentDecider?.holder ?? c.decidedBy.holder} (${c.decidedBy.role}) may answer this conflict; ${by} is not authorized`);
     }
+    (c as { decidedBy: Decider }).decidedBy = currentDecider;
     // TWIN-3: inferred conflicts can never be stored or promoted as observed/settled.
     if (c.standing === "inferred") {
       try { assertCannotPromoteStanding(c.standing, "settled"); } catch { /* record as acknowledged while keeping inferred standing */ }

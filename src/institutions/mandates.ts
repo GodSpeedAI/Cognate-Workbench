@@ -1328,6 +1328,10 @@ export class StandingWork {
     // VER-1-04: enforce current-binding authorization for all resource contention decisions.
     if (item.kind === "resource") {
       await this.assertAuthorizedMandateDecider(ctx.tenant, item.decider, ctx.actor.id, "resource decision");
+      if (m.pendingResolution) {
+        await this.applyPendingResolution(ctx.tenant, m, version);
+        throw new Error("That has been settled already. Nothing was changed");
+      }
     }
     if (choice === "end") { this.endMandate(m, "Ended by a person"); }
     else if (choice === "leave") { const dropped = m.pending.shift(); if (dropped) this.recordDisposition(m, { key: dropped.key, why: dropped.why, outcome: "declined_by_person", at: this.iso(), reason: "Left out by a person" }); await this.resume(ctx.tenant, m); }
