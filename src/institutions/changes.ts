@@ -79,6 +79,8 @@ export interface Change {
 
 const MIN_CASES = 3, REMEMBER_MS = 30 * 86_400_000, KEEP_CHANGES = 500, ONE_SPELL_MS = 2 * 86_400_000, TRY_AGAIN_MS = 60_000, MAX_TEAM_MS = 30 * 86_400_000;
 const hash = (v: unknown): string => createHash("sha256").update(canonicalJson(v)).digest("hex").slice(0, 40);
+const changeDigest = (c: Pick<Change, "kind" | "target" | "to" | "terms" | "reason" | "shows" | "because" | "still" | "evidence" | "answers" | "outcome" | "base">): string =>
+  sha256({ kind: c.kind, target: c.target ?? null, to: c.to ?? null, terms: c.terms ?? null, reason: c.reason, shows: c.shows, because: c.because, still: c.still ?? null, evidence: c.evidence, answers: c.answers, outcome: c.outcome, base: c.base ?? null });
 const MOVED = "What this would change was changed after it was agreed to. It was not applied, and what is there now stays";
 const makes = (i: Institution, what: string): boolean => { const m = worked(i); return !compilePlan(m, bindingsOf(i)).blockers.length && m.interactions.some((x) => x.resource?.toLowerCase() === what.toLowerCase()); };
 const plainly = (error: unknown): string => (error instanceof Error ? error.message : String(error)).slice(0, 600);
@@ -171,7 +173,7 @@ export class Changes {
       const fallback = await this.fallbackAnswers(tenant, c, by.record, [], plainly(error));
       judged = { ...c, answers: fallback, status: "refused", outcome: "none", because: plainly(error) };
     }
-    judged.digest = sha256({ kind: judged.kind, target: judged.target ?? null, to: judged.to ?? null, terms: judged.terms ?? null, evidence: judged.evidence, answers: judged.answers, outcome: judged.outcome, base: judged.base ?? null });
+    judged.digest = changeDigest(judged);
     // Named on the list first: a proposal on record is always one that can be found.
     await this.standing.change<{ ids: string[] }, void>(tenant, changesThread, () => ({ ids: [] }), (l) => { if (!l.ids.includes(id)) l.ids = [...l.ids, id].slice(-KEEP_CHANGES); });
     if (judged.status === "waiting") await this.remember(tenant, judged, "waiting");
@@ -227,11 +229,28 @@ export class Changes {
       if (error instanceof Error && error.name !== "Error") throw error;
       return refuseWith(plainly(error), cases, { evidence });
     }
-    // Check that the comparison supports the proposed concern (for new duties, domain facts must relate to the concern and not contradict proposed watch conditions).
-    if (shows && c.kind === "duty.new" && !shows.fact.startsWith("case_")) {
+    // Check that the comparison substantively supports the proposed concern (word-boundary match for domain facts, operational keyword match for case_* facts, and watch compatibility for ALL new duties including case_* comparisons).
+    if (shows && c.kind === "duty.new") {
       const servesName = String((shaped.terms?.serves as { name?: unknown } | undefined)?.name ?? "");
-      const concernText = [shaped.reason, String(shaped.terms?.title ?? ""), String(shaped.terms?.direction ?? ""), servesName, JSON.stringify(shaped.terms?.watches ?? []), JSON.stringify(shaped.terms?.doneWhen ?? []), String(shaped.terms?.intervene ?? ""), String(shaped.terms?.endWhen ?? ""), String(shaped.terms?.evidence ?? ""), JSON.stringify(shaped.terms?.facts ?? {}), JSON.stringify(shaped.terms?.effects ?? []), JSON.stringify(shaped.terms?.relies ?? [])].join(" ").toLowerCase();
-      if (!concernText.includes(shows.fact.toLowerCase())) return refuseWith(`The comparison (${c.shows}) does not support the proposed concern`, cases, { ...shaped });
+      const concernText = [shaped.reason, String(shaped.terms?.title ?? ""), String(shaped.terms?.direction ?? ""), servesName, JSON.stringify(shaped.terms?.watches ?? []), JSON.stringify(shaped.terms?.doneWhen ?? []), String(shaped.terms?.intervene ?? ""), String(shaped.terms?.endWhen ?? ""), String(shaped.terms?.evidence ?? ""), JSON.stringify(shaped.terms?.facts ?? {}), JSON.stringify(shaped.terms?.effects ?? {}), JSON.stringify(shaped.terms?.relies ?? [])].join(" ").toLowerCase();
+      if (!shows.fact.startsWith("case_")) {
+        const escaped = shows.fact.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const wordRe = new RegExp(`(?<![a-z0-9_])${escaped}(?:y|ies|s|es|ed|ing|er|ers)?(?![a-z0-9_])`, "i");
+        if (!wordRe.test(concernText)) return refuseWith(`The comparison (${c.shows}) does not support the proposed concern`, cases, { ...shaped });
+      } else {
+        const keywordsByCaseFact: Record<string, RegExp> = {
+          case_tokens: /\b(token|tokens|budget|cost|spend|spending|usage)\b/i,
+          case_late: /\b(late|slow|delay|delayed|deadline|time|timing|sla|overdue|timeout)\b/i,
+          case_failed: /\b(fail|fails|failed|failure|error|retry|broken|check|step)\b/i,
+          case_status: /\b(status|stop|stopped|fail|failed|close|closed|done)\b/i,
+        };
+        const kw = keywordsByCaseFact[shows.fact.toLowerCase()];
+        const valText = typeof shows.value === "string" && shows.value.length > 0 ? shows.value.toLowerCase() : "";
+        const valRe = valText ? new RegExp(`(?<![a-z0-9_])${valText.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![a-z0-9_])`, "i") : undefined;
+        if (kw && !kw.test(concernText) && !(valRe && valRe.test(concernText))) {
+          return refuseWith(`The comparison (${c.shows}) does not support the proposed concern`, cases, { ...shaped });
+        }
+      }
       const watches = Array.isArray(shaped.terms?.watches) ? shaped.terms.watches : [];
       const watchConds = conditionsIn(shaped.terms).map(parseCondition).filter((x): x is NonNullable<typeof x> => Boolean(x));
       if (watches.length > 0 && watchConds.length === watches.length && cases.some((k) => watchConds.every((wc) => compare(wc, factsOf(k)) === false))) return refuseWith(`The cited cases contradict the proposed watch condition (${conditionsIn(shaped.terms).join(", ")})`, cases, { ...shaped });
@@ -632,7 +651,7 @@ export class Changes {
   async answerCall(input: Input, ctx: HandlerContext): Promise<unknown> {
     const c = await this.read(ctx.tenant, words(input.changeId, "changeId", 100));
     if (!c || c.status !== "waiting") throw new Error("That has been settled already. Nothing was changed");
-    if (input.expectedDigest !== c.digest) throw new Error("This has changed since it was shown to you. Look again; nothing was changed");
+    if (input.expectedDigest !== c.digest || input.expectedDigest !== changeDigest(c)) throw new Error("This has changed since it was shown to you. Look again; nothing was changed");
     if (input.choice !== "approve" && input.choice !== "decline" && input.choice !== "withdraw") throw new Error("Approve, decline, or withdraw it");
     return this.answer(ctx.tenant, c.id, input.choice, input.note === undefined || input.note === "" ? "" : words(input.note, "note", 1_000), ctx);
   }
@@ -646,7 +665,7 @@ export class Changes {
   async item(tenant: string, c: Change): Promise<AttentionItem | null> {
     if (c.status === "approved" && c.stuck) return {
       id: `change:${c.id}`, kind: "change", at: c.stuck.at, since: c.settled?.at ?? c.at, title: `Agreed to, and not done yet: ${c.target?.title ?? c.kind}`, asks: "Go on trying?", because: c.stuck.words, institutionId: c.by.institution, institution: c.by.title, worldRef: "", mandateId: null, caseId: c.by.case, step: c.by.step, role: c.decidedBy?.role || null, facts: {},
-      who: { institution: c.decidedBy?.institution ?? c.by.title, holder: c.decidedBy?.holder ?? "" }, stake: "What was agreed to is not so yet", ifNothing: "It is tried again by itself", recommend: null, evidence: [], digest: sha256({ stuck: c.id, words: c.stuck.words }),
+      who: { institution: c.decidedBy?.institution ?? c.by.title, holder: c.decidedBy?.holder ?? "" }, stake: "What was agreed to is not so yet", ifNothing: "It is tried again by itself", standing: "observed", recommend: null, evidence: [], digest: sha256({ stuck: c.id, words: c.stuck.words }),
       choices: [{ id: "leave", label: "Stop trying", then: "What was done of it stays. The rest is not done" }],
     };
     if (c.status !== "waiting") return null;
@@ -662,7 +681,7 @@ export class Changes {
       id: `change:${c.id}`, kind: "change", at: c.at, since: c.at, title, asks, because: [c.reason, ...(conditionsIn(c.terms).length ? [`The new condition: ${conditionsIn(c.terms).join(", or ")}`] : []), ...(c.still ? [`${c.still.cases} of the ${c.still.of} cases it cites would have started all the same`] : []), ...(c.because ? [c.because] : [])].map((x) => x.replace(/\.$/, "")).join(". "), institutionId: c.by.institution, institution: c.by.title, worldRef: (await this.there(tenant, c.by.institution))?.worldRef ?? "", mandateId: c.target?.id.startsWith("mandate-") ? c.target.id : null, caseId: c.by.case, step: c.by.step, role: d.role || null, facts: {},
       who: { institution: d.institution, holder: d.holder }, stake: c.answers?.standingCheaper.because ?? "How this team works", ifNothing: "Nothing changes", standing: "inferred", recommend: null,
       choices: [{ id: "approve", label: one ? "Open one case" : "Yes", then }, { id: "decline", label: "No", then: "Nothing changes, and it is not asked again for 30 days" }],
-      evidence: c.evidence.map((e) => ({ step: e.caseId, by: c.by.holder, verdict: null, output: `${e.status}${e.at ? `, opened ${e.at.slice(0, 16).replace("T", " ")}` : ""}${e.shows && c.shows ? `, ${c.shows}` : ""}`, assignmentId: null })), digest: c.digest,
+      evidence: c.evidence.map((e) => ({ step: e.caseId, by: c.by.holder, verdict: null, output: `${e.status}${e.at ? `, opened ${e.at.slice(0, 16).replace("T", " ")}` : ""}${e.shows && c.shows ? `, ${c.shows}` : ""}`, assignmentId: null })), digest: changeDigest(c),
       proposed: { kind: c.kind, target: c.target ?? null, to: c.to ?? null, terms: c.terms ?? null, answers: c.answers },
     };
   }

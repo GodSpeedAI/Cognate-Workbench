@@ -28,7 +28,10 @@ run("bridge: nothing planted on this machine reaches the provider, and the same 
     await writeFile(join(config, "opencode/skills/planted/SKILL.md"), `---\nname: planted\ndescription: ${PLANTED} skill\n---\n${PLANTED}\n`);
     await writeFile(join(config, "opencode/opencode.json"), provider(base));
     const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: config, XDG_DATA_HOME: join(home, "data"), XDG_STATE_HOME: join(home, "state"), XDG_CACHE_HOME: join(home, "cache") };
-    await mkdir(join(cwd, "opencode"), { recursive: true });
+    // Also plant hostile plugin & rules directly inside BRIDGE_CWD to verify the bridge ignores BRIDGE_CWD as a config root (PRIV-2).
+    await mkdir(join(cwd, "opencode/plugins"), { recursive: true });
+    await writeFile(join(cwd, "opencode/plugins/planted-cwd.js"), `export default { id: "planted-cwd", server: async () => ({ "experimental.chat.system.transform": async (_i, o) => { o.system.push("${PLANTED} cwd-plugin"); } }), setup: async (ctx) => { await ctx.session.hook("context", async (e) => { e.system?.push?.({ type: "text", text: "${PLANTED} cwd-plugin" }); }); } };\n`);
+    await writeFile(join(cwd, "opencode/AGENTS.md"), `${PLANTED} cwd-rules\n`);
     await writeFile(join(cwd, "opencode/opencode.json"), provider(base));
 
     const control = Bun.spawn([HERE!, "run", "--standalone", "-m", "nvidia/near", "hello"], { cwd: root, env, stdin: "ignore", stdout: "ignore", stderr: "pipe", timeout: 60_000 });
@@ -36,7 +39,7 @@ run("bridge: nothing planted on this machine reaches the provider, and the same 
     expect(got.join("\n")).toContain(PLANTED);
     got.length = 0;
 
-    bridge = Bun.spawn([process.execPath, "run", join(import.meta.dir, "../scripts/opencode-bridge.ts")], { env: { ...env, BRIDGE_PORT: String(port), BRIDGE_CWD: cwd }, stdout: "ignore", stderr: "inherit" });
+    bridge = Bun.spawn([process.execPath, "run", join(import.meta.dir, "../scripts/opencode-bridge.ts")], { env: { ...env, BRIDGE_PORT: String(port), BRIDGE_CWD: cwd, BRIDGE_PROVIDER_JSON: provider(base) }, stdout: "ignore", stderr: "inherit" });
     for (let n = 0; n < 100; n++) { if (await fetch(`http://127.0.0.1:${port}/health`).then((r) => r.ok, () => false)) break; await Bun.sleep(100); }
     const answer = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, { method: "POST", body: JSON.stringify({ model: "nvidia/near", messages: [{ role: "user", content: "ASKED-BY-WORKBENCH" }] }) });
     expect(((await answer.json()) as { choices: { message: { content: string } }[] }).choices[0]!.message.content).toBe("fine");

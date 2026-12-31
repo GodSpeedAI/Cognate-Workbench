@@ -111,8 +111,8 @@ export interface AttentionItem {
   readonly id: string; readonly kind: "step" | "stopped" | "paused" | "resource" | "change" | "conflict" | "authority" | "ended"; readonly at: string; readonly since: string;
   /** Who may answer, what hangs on it, and what happens while nobody does. */
   readonly who: { readonly institution: string; readonly holder: string }; readonly stake: string; readonly ifNothing: string;
-  /** Said only when it is not something that was seen. */
-  readonly standing?: "declared" | "observed" | "inferred" | "hypothetical";
+  /** Every served fact declares whether it is declared, observed, inferred or hypothetical. */
+  readonly standing: "declared" | "observed" | "inferred" | "hypothetical";
   /** Others just like it, answered together with this one. */
   readonly count?: number; readonly alike?: readonly { readonly id: string; readonly caseId: string | null; readonly title: string; readonly digest: string }[]; readonly title: string; readonly asks: string; readonly because: string;
   readonly institutionId: string; readonly institution: string; readonly worldRef: string; readonly mandateId: string | null; readonly caseId: string | null; readonly step: string | null;
@@ -1509,7 +1509,7 @@ function together(items: readonly AttentionItem[]): AttentionItem[] {
 }
 function caseItems(institution: Institution, c: InstitutionCase, answers?: Decider, heldKey?: string): AttentionItem[] {
   const bindings = institution.revisions.find((r) => r.revision === c.revision)!.bindings, who = (role: string) => bindings.find((b) => b.role === role)!.participant;
-  const base = { institutionId: institution.institutionId, institution: institution.title, worldRef: institution.worldRef, mandateId: c.origin?.kind === "mandate" ? c.origin.id : null, caseId: c.caseId, role: null, facts: c.facts };
+  const base = { institutionId: institution.institutionId, institution: institution.title, worldRef: institution.worldRef, mandateId: c.origin?.kind === "mandate" ? c.origin.id : null, caseId: c.caseId, role: null, facts: c.facts, standing: "observed" as const };
   const evidence = institution.manifest.interactions.flatMap((i) => { const s = c.steps[i.id]!; return s.status === "done" || s.status === "failed" ? [{ step: i.id, by: s.by ?? who(i.performed_by), verdict: s.verdict ?? null, output: (s.output ?? "").slice(0, 2_000), assignmentId: s.assignmentId ?? null }] : []; });
   const line = c.text.split("\n")[0]!, title = line.length > 600 ? `${line.slice(0, 599)}…` : line;
   const settles = institution.manifest.interactions.find((i) => i.kind === "settlement")?.performed_by, heads = { institution: institution.title, holder: settles ? who(settles) : "" }, stake = c.origin?.kind === "institution" || c.origin?.kind === "cell" ? "Another team waits for this" : "This piece of work";
@@ -1542,7 +1542,7 @@ function caseItems(institution: Institution, c: InstitutionCase, answers?: Decid
 
 function mandateItem(m: Mandate, institution: Institution, all: ReadonlyMap<string, Mandate>, capacity: Resources["capacity"], decides: Decider): AttentionItem | null {
   const make = (kind: "paused" | "resource", asks: string, because: string, at: string, choices: Choice[], recommend: AttentionItem["recommend"]): AttentionItem => ({
-    id: `${kind}:${m.mandateId}`, kind, at, title: m.terms.title, asks, because, institutionId: institution.institutionId, institution: institution.title, worldRef: institution.worldRef, mandateId: m.mandateId, caseId: null, step: null, role: decides.role || null, facts: {}, evidence: [], choices, recommend,
+    id: `${kind}:${m.mandateId}`, kind, at, title: m.terms.title, asks, because, institutionId: institution.institutionId, institution: institution.title, worldRef: institution.worldRef, mandateId: m.mandateId, caseId: null, step: null, role: decides.role || null, facts: {}, evidence: [], choices, recommend, standing: "observed" as const,
     since: at, who: { institution: decides.institution, holder: decides.holder }, decider: decides, stake: m.pending.length ? `${m.pending.length} ${m.pending.length === 1 ? "piece" : "pieces"} of work ${m.pending.length === 1 ? "waits" : "wait"} for it` : "Nobody looks after this meanwhile", ifNothing: m.status === "paused" ? "It starts nothing" : `${m.terms.title} waits`,
     digest: sha256({ mandate: m.mandateId, status: m.status, paused: m.paused, wait: m.wait, used: m.used, allowed: m.allowed, capacity: m.wait ? capacity[m.wait.resource] ?? null : null }),
   });
