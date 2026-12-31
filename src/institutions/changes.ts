@@ -79,7 +79,7 @@ export interface Change {
 
 const MIN_CASES = 3, REMEMBER_MS = 30 * 86_400_000, KEEP_CHANGES = 500, ONE_SPELL_MS = 2 * 86_400_000, TRY_AGAIN_MS = 60_000, MAX_TEAM_MS = 30 * 86_400_000;
 const hash = (v: unknown): string => createHash("sha256").update(canonicalJson(v)).digest("hex").slice(0, 40);
-const changeDigest = (c: Pick<Change, "kind" | "target" | "to" | "terms" | "reason" | "shows" | "because" | "still" | "evidence" | "answers" | "outcome" | "base">): string =>
+export const changeDigest = (c: Pick<Change, "kind" | "target" | "to" | "terms" | "reason" | "shows" | "because" | "still" | "evidence" | "answers" | "outcome" | "base">): string =>
   sha256({ kind: c.kind, target: c.target ?? null, to: c.to ?? null, terms: c.terms ?? null, reason: c.reason, shows: c.shows, because: c.because, still: c.still ?? null, evidence: c.evidence, answers: c.answers, outcome: c.outcome, base: c.base ?? null });
 const MOVED = "What this would change was changed after it was agreed to. It was not applied, and what is there now stays";
 const makes = (i: Institution, what: string): boolean => { const m = worked(i); return !compilePlan(m, bindingsOf(i)).blockers.length && m.interactions.some((x) => x.resource?.toLowerCase() === what.toLowerCase()); };
@@ -239,10 +239,10 @@ export class Changes {
         if (!wordRe.test(concernText)) return refuseWith(`The comparison (${c.shows}) does not support the proposed concern`, cases, { ...shaped });
       } else {
         const keywordsByCaseFact: Record<string, RegExp> = {
-          case_tokens: /\b(token|tokens|budget|cost|spend|spending|usage)\b/i,
-          case_late: /\b(late|slow|delay|delayed|deadline|time|timing|sla|overdue|timeout)\b/i,
-          case_failed: /\b(fail|fails|failed|failure|error|retry|broken|check|step)\b/i,
-          case_status: /\b(status|stop|stopped|fail|failed|close|closed|done)\b/i,
+          case_tokens: /\b(tokens?|budgets?|costs?|spends?|spending|usages?)\b/i,
+          case_late: /\b(late|slow(?:er|ly)?|delays?|delayed|deadlines?|times?|timing|slas?|overdue|timeouts?)\b/i,
+          case_failed: /\b(fails?|failed|failures?|errors?|retr(?:y|ies|ied)|broken|checks?|steps?)\b/i,
+          case_status: /\b(status(?:es)?|stops?|stopped|fails?|failed|close[ds]?|done)\b/i,
         };
         const kw = keywordsByCaseFact[shows.fact.toLowerCase()];
         const valText = typeof shows.value === "string" && shows.value.length > 0 ? shows.value.toLowerCase() : "";

@@ -207,6 +207,25 @@ describe("Wave 5A remediations", () => {
     });
   });
 
+  test("FED-4 disjoint: non-empty originClaims with no overlap stores explicit empty delegated origin.claims", async () => {
+    await host(async ({ plant, supplier, invite }) => {
+      await go(plant, "resource.set", { resource: "db", amount: 1, why: "One DB" });
+      const inv = await invite({
+        limits: { open: 4, perDay: 10 },
+        uses: [{ resource: "db", amount: 1 }],
+      });
+      const peer = await handmade("fed4-disjoint").join(inv.code);
+      expect(peer.joined.ok).toBe(true);
+
+      const ok = await peer.ask("fed4-disjoint-ok", { originClaims: [{ resource: "gpu", amount: 1 }] });
+      expect(ok.ok).toBe(true);
+      const cases = (await go(plant, "institution.read", { institutionId: supplier })).cases as Any[];
+      const stored = (await loop(plant).institutions.read<Any>("local", `institutions:case:${cases[0]!.caseId}`)).record;
+      expect(stored?.origin?.claims).toEqual([]);
+      expect(stored?.claims).toEqual([{ resource: "db", amount: 1 }]);
+    });
+  });
+
   test("FED-13: expired or withdrawn credentials are refused before missing-case responses and ended handling", async () => {
     await host(async ({ plant, supplier, invite }) => {
       const inv = await invite({ limits: { open: 4, perDay: 10 }, expiresAt: new Date(Date.now() + 60_000).toISOString() });
@@ -234,14 +253,15 @@ describe("Wave 5A remediations", () => {
       expect(String(endedExpired.refused)).toMatch(/run out/i);
       expect(((await go(plant, "institution.read", { institutionId: supplier })).cases as Any[])[0]!.closed).toBeFalsy();
 
-      // 3. Renew expiry but withdraw permission -> signed `ended` MUST still be refused and MUST NOT record/overwrite with guest reason.
+      // 3. Renew expiry but withdraw permission -> signed `ended` MUST still be refused and MUST NOT append to guests[inv.id].dropped.
       await setGuestExpiry(new Date(Date.now() + 60_000).toISOString());
       await go(plant, "cell.withdraw", { id: inv.id });
+      const droppedBefore = (await loop(plant).institutions.read<Any>("local", "institutions:cells")).record?.guests?.[inv.id]?.dropped ?? [];
       const endedWithdrawn = await peer.ended("fed13-live-case", "withdrawn attempt");
       expect(endedWithdrawn.ok).toBe(false);
       expect(String(endedWithdrawn.refused)).toMatch(/withdrawn/i);
-      const cellsAfter = (await loop(plant).institutions.read<Any>("local", "institutions:cells")).record;
-      expect(JSON.stringify(cellsAfter?.dropped ?? {})).not.toContain("withdrawn attempt");
+      const droppedAfter = (await loop(plant).institutions.read<Any>("local", "institutions:cells")).record?.guests?.[inv.id]?.dropped ?? [];
+      expect(droppedAfter).toEqual(droppedBefore);
       const caseAfter = ((await go(plant, "institution.read", { institutionId: supplier })).cases as Any[])[0]!;
       expect(JSON.stringify(caseAfter)).not.toContain("withdrawn attempt");
     });
@@ -323,6 +343,12 @@ describe("Wave 5A remediations", () => {
       const exported = auditEnvelope(traj, { by: "person:operator", at: "2026-12-31T00:00:00.000Z", texts: false });
       const settlements = (exported.settlements ?? []) as Record<string, unknown>[];
       expect(settlements).toEqual([]);
+
+      // chainOf must still resolve decision:acceptance:* for evidence fingerprint integrity.
+      const { chainOf } = await import("../src/trajectory/chain.ts");
+      const chBefore = chainOf(traj, [], "2026-12-31T00:00:00.000Z");
+      const evBefore = chBefore.links.find((l) => l.part === "evidence")!;
+      expect(evBefore.refs.some((r) => r.ref === `decision:acceptance:${parent.id}`)).toBe(true);
     });
   });
 });

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { canonicalJson } from "../src/canonicalJson.ts";
 import { startServer } from "../src/server.ts";
 import type { WorkAuthority } from "../src/institutions/authority.ts";
+import { changeDigest, type Change } from "../src/institutions/changes.ts";
 import { isAuthorizedDecider } from "../src/institutions/conflicts.ts";
 import { Cells } from "../src/institutions/cells.ts";
 import type { SecretStore } from "../src/secrets.ts";
@@ -63,7 +64,7 @@ test("BUR-2: isAuthorizedDecider binds holder and actorId, and duplicate-title i
     const { institutions } = loop(app);
     const instA = (await institutions.institution("local", teamA)).record;
     const changeId = "chg-bur2-dup";
-    await institutions.write("local", `institutions:change:${changeId}`, {
+    const dupChange: Change = {
       schema: 1,
       id: changeId,
       kind: "duty.new",
@@ -73,26 +74,29 @@ test("BUR-2: isAuthorizedDecider binds holder and actorId, and duplicate-title i
       shows: "test",
       evidence: [],
       answers: null,
-      digest: "d1",
+      digest: "",
       status: "waiting",
       outcome: "change",
       because: "test",
       decidedBy: { institution: "Ops Team", institutionId: teamA, role: "Manager", holder: "Alice", actorId: "alice" },
       at: new Date().toISOString(),
-    }, 0);
+    };
+    const dupDigest = changeDigest(dupChange);
+    dupChange.digest = dupDigest;
+    await institutions.write("local", `institutions:change:${changeId}`, dupChange, 0);
     // Bob (Manager of the OTHER "Ops Team") must be refused on both direct changes.answer and RPC change.answer.
     await expect(
       institutions.standing.changes.answer("local", changeId, "decline", "no", { actor: { id: "bob", kind: "human" }, tenant: "local" } as never),
     ).rejects.toThrow(/Only .* may answer/);
     await expect(
       institutions.standing.changes.answerCall(
-        { changeId, choice: "decline", expectedDigest: "d1" },
+        { changeId, choice: "decline", expectedDigest: dupDigest },
         { actor: { id: "bob", kind: "user" }, tenant: "local" } as never,
       ),
     ).rejects.toThrow(/Only .* may answer/);
     // Alice (Manager of teamA) succeeds via change.answer handler.
     const ok = await institutions.standing.changes.answerCall(
-      { changeId, choice: "decline", expectedDigest: "d1" },
+      { changeId, choice: "decline", expectedDigest: dupDigest },
       { actor: { id: "alice", kind: "user" }, tenant: "local" } as never,
     ) as Any;
     expect(ok.status).toBe("declined");
@@ -540,14 +544,16 @@ test("follow-up review fixes: removed actorId fails closed, stale waiting change
     ]);
     const nowIso = new Date().toISOString();
     const changeId = "change-stale-decider-1";
-    const change = {
+    const change: Change = {
       schema: 1, id: changeId, kind: "resource.change",
       by: { institution: instId, title: "Ops", case: null, step: null, holder: "Ops" },
       target: { id: "gpu", title: "gpu" }, terms: { amount: 2 },
-      reason: "Need room", shows: "capacity", evidence: [], answers: null, digest: "d-stale-1",
+      reason: "Need room", shows: "capacity", evidence: [], answers: null, digest: "",
       at: nowIso, status: "waiting", outcome: "change", because: "Needs Manager",
       decidedBy: { institution: "Ops", institutionId: instId, role: "Manager", holder: "Alice", actorId: "alice-old" },
     };
+    const staleDigest = changeDigest(change);
+    change.digest = staleDigest;
     const chGot = await institutions.read("local", `institutions:change:${changeId}`);
     await institutions.write("local", `institutions:change:${changeId}`, change, chGot.version);
     const idsGot = await institutions.read<{ ids: string[] }>("local", "institutions:changes");
@@ -562,11 +568,11 @@ test("follow-up review fixes: removed actorId fails closed, stale waiting change
     const asOld = { tenant: "local", actor: { id: "alice-old", kind: "user" as const } };
     const asNew = { tenant: "local", actor: { id: "alice-new", kind: "user" as const } };
     const asOp = { tenant: "local", actor: { id: "operator", kind: "user" as const } };
-    await expect(institutions.command("change.answer", { changeId, expectedDigest: "d-stale-1", choice: "approve" }, asOld as never)).rejects.toThrow(/not authorized/);
-    await expect(institutions.command("change.answer", { changeId, expectedDigest: "d-stale-1", choice: "approve" }, asNew as never)).rejects.toThrow(/not authorized/);
-    await expect(institutions.command("change.answer", { changeId, expectedDigest: "d-stale-1", choice: "decline" }, asNew as never)).rejects.toThrow(/not authorized/);
+    await expect(institutions.command("change.answer", { changeId, expectedDigest: staleDigest, choice: "approve" }, asOld as never)).rejects.toThrow(/not authorized/);
+    await expect(institutions.command("change.answer", { changeId, expectedDigest: staleDigest, choice: "approve" }, asNew as never)).rejects.toThrow(/not authorized/);
+    await expect(institutions.command("change.answer", { changeId, expectedDigest: staleDigest, choice: "decline" }, asNew as never)).rejects.toThrow(/not authorized/);
 
-    const withdrawn = await institutions.command("change.answer", { changeId, expectedDigest: "d-stale-1", choice: "withdraw", note: "Role holder actor changed" }, asOp as never);
+    const withdrawn = await institutions.command("change.answer", { changeId, expectedDigest: staleDigest, choice: "withdraw", note: "Role holder actor changed" }, asOp as never);
     expect(withdrawn).toEqual({ changeId, status: "withdrawn" });
     const afterChange = await institutions.read<{ status: string }>("local", `institutions:change:${changeId}`);
     expect(afterChange.record?.status).toBe("withdrawn");

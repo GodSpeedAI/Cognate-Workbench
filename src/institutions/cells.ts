@@ -803,7 +803,7 @@ export class Cells {
       if ("waiting" in said) throw new Refused(said.waiting, true);
       if ("refused" in said) throw new Refused(said.refused);
       await this.change((r) => { const g = r.guests[id]!; g.opened = g.opened.day === today ? { day: today, count: g.opened.count + 1 } : { day: today, count: 1 }; });
-      c = await this.institutions.open(record, version, { facts, text, doneWhen, workspaceId: guest.workspaceId, caseId, origin: { kind: "cell", id: e.from, step: requestId, chain, permission: guest.id, ...(delegatedClaims.length ? { claims: delegatedClaims } : {}), ...(typeof under.ledgerEntry === "string" && ULID.test(under.ledgerEntry) ? { under: under.ledgerEntry } : {}) }, request, permits: { accept: { ...slot, held: { ...said.allowed, expected, criterion } } }, ...(localReservation.length ? { claims: localReservation } : {}) }, asPerson(this.tenant, guest.by));
+      c = await this.institutions.open(record, version, { facts, text, doneWhen, workspaceId: guest.workspaceId, caseId, origin: { kind: "cell", id: e.from, step: requestId, chain, permission: guest.id, ...((originTotals && originTotals.size > 0) || delegatedClaims.length ? { claims: delegatedClaims } : {}), ...(typeof under.ledgerEntry === "string" && ULID.test(under.ledgerEntry) ? { under: under.ledgerEntry } : {}) }, request, permits: { accept: { ...slot, held: { ...said.allowed, expected, criterion } } }, ...(localReservation.length ? { claims: localReservation } : {}) }, asPerson(this.tenant, guest.by));
     }
     const told = await this.institutions.returned(this.tenant, c), held = c.permits?.accept?.held;
     if (c.status === "done" && !held) throw new Refused("it was done before SEA-Forge decided about work between machines, so nobody can settle it");

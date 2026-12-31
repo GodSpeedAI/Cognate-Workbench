@@ -11,7 +11,10 @@ mkdirSync(CWD, { recursive: true });
 // Always allocate a clean, empty configuration root independent of caller-selected BRIDGE_CWD (PRIV-2).
 const CLEAN_CONFIG_ROOT = mkdtempSync(join(tmpdir(), "opencode-bridge-cfg-"));
 for (const at of ["exit", "SIGINT", "SIGTERM"] as const) {
-  process.once(at, () => { try { rmSync(CLEAN_CONFIG_ROOT, { recursive: true, force: true }); } catch { /* ignore */ } });
+  process.once(at, () => {
+    try { rmSync(CLEAN_CONFIG_ROOT, { recursive: true, force: true }); } catch { /* ignore */ }
+    if (at !== "exit") process.exit(0);
+  });
 }
 // NVIDIA's own endpoint is free to the owner of this machine, who said so; it names its models without "free".
 const isFree = (m: string) => /^nvidia\/[\w./-]+$/.test(m) || /^opencode\/[\w.-]+-free$/.test(m) || /^openrouter\/[\w./-]+:free$/.test(m) || m === "openrouter/openrouter/free";
