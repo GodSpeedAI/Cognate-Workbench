@@ -70,7 +70,7 @@ export interface Mandate {
   /** Mandates a person said this one goes before. Kept, so that the same two never ask twice. */
   before: string[];
   /** Durable multi-record resource contention resolution in progress, replayed on restart recovery (VER-1-05). */
-  pendingResolution?: { readonly kind: "after"; readonly resource: string; readonly others: readonly string[] } | null;
+  pendingResolution?: { readonly kind: "after"; readonly resource: string; readonly others: readonly string[]; readonly revision?: number; readonly rivalRevisions?: Readonly<Record<string, number>> } | null;
   /** What it waits for because the two get in each other's way: the other duty, or the question itself. */
   against?: Readonly<Record<string, { readonly conflict: string; readonly how: "open" | "behind"; readonly subject: string; readonly more?: readonly { readonly conflict: string; readonly how: "open" | "behind"; readonly subject: string }[] }>>;
   /** Questions with another team it may still settle itself. */
@@ -616,7 +616,7 @@ export class StandingWork {
     } else {
       m.history = nextHistory;
     }
-    m.terms = next; m.revision = (m.revision ?? 1) + 1; if (reworded(was, next)) m.before = []; m.allowed += next.limits.tokens - was.limits.tokens; m.expiresAt = next.expiresAt;
+    m.terms = next; m.revision = (m.revision ?? 1) + 1; if (reworded(was, next)) { m.before = []; m.pendingResolution = null; } m.allowed += next.limits.tokens - was.limits.tokens; m.expiresAt = next.expiresAt;
     if (canonicalJson(next.watches) !== canonicalJson(was.watches)) { m.next = {}; await this.setNext(tenant, m); }
     await this.index(tenant, (work) => { (work.dirtyMandates ??= {})[id] = true; });
     await this.institutions.write(tenant, mandateThread(id), m, version);
@@ -1258,11 +1258,20 @@ export class StandingWork {
   private async applyPendingResolution(tenant: string, m: Mandate, version: number): Promise<void> {
     const res = m.pendingResolution;
     if (!res) return;
+    if (res.revision !== undefined && res.revision !== (m.revision ?? 1)) {
+      m.pendingResolution = null;
+      await this.keep(tenant, m, version);
+      return;
+    }
     const scope = resourceScope(res.resource);
     const entry = `${m.mandateId}\n${scope}`;
     // Pre-validate every rival before writing any so overflow never leaves partial ordering (VER-1-05).
     const loaded = await Promise.all(res.others.map((other) => this.mandate(tenant, other)));
-    const nexts = loaded.map((o) => ({ o, before: this.appendBefore(o.record.before, [entry]) }));
+    const eligible = loaded.filter((o) => {
+      const pinned = res.rivalRevisions?.[o.record.mandateId];
+      return pinned === undefined || (o.record.revision ?? 1) === pinned;
+    });
+    const nexts = eligible.map((o) => ({ o, before: this.appendBefore(o.record.before, [entry]) }));
     for (const { o, before } of nexts) {
       if (o.record.before.length === before.length && o.record.before.every((x, i) => x === before[i])) continue;
       o.record.before = before;
@@ -1347,11 +1356,13 @@ export class StandingWork {
       const scope = resourceScope(m.wait!.resource);
       const entry = `${m.mandateId}\n${scope}`;
       // Validate every rival before persisting pendingResolution or mutating anything (VER-1-05).
+      const rivalSnapshots: [string, number][] = [];
       for (const other of others) {
         const o = await this.mandate(ctx.tenant, other);
         this.appendBefore(o.record.before, [entry]);
+        rivalSnapshots.push([other, o.record.revision ?? 1]);
       }
-      m.pendingResolution = { kind: "after", resource: m.wait!.resource, others: [...others] };
+      m.pendingResolution = { kind: "after", resource: m.wait!.resource, others: [...others], revision: m.revision ?? 1, rivalRevisions: Object.fromEntries(rivalSnapshots) };
       await this.keep(ctx.tenant, m, version);
       const reloaded = await this.mandate(ctx.tenant, m.mandateId);
       await this.applyPendingResolution(ctx.tenant, reloaded.record, reloaded.version);

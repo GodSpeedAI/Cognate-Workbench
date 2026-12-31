@@ -247,6 +247,20 @@ test("VER-1-04: conflicts.answer and resource decisions enforce current-binding 
       l.institutions.standing.answer({ item: resItem2.id, choice: "first", expectedDigest: resItem2.digest }, { tenant: "local", actor: { id: "intruder", kind: "user" } } as never),
     ).rejects.toThrow(/not authorized/);
 
+    // Verify an initially unresolved ("No team above both") conflict can be answered once rebinding creates a common decider.
+    const cUnres = await l.institutions.standing.conflicts.raise("local", {
+      class: "incompatible-state",
+      between: [{ kind: "duty", id: mA, title: "Duty A", institution: "AuthTeam A" }, { kind: "duty", id: mB, title: "Duty B", institution: "AuthTeam B" }],
+      subject: "shared-gate",
+      because: "Initially no common decider",
+      evidence: [],
+    });
+    const curUnres = await l.institutions.read<Any>("local", `institutions:conflict:${cUnres!.id}`);
+    await l.institutions.write("local", `institutions:conflict:${cUnres!.id}`, {
+      ...curUnres.record!, decidedBy: { institution: "No team above both", role: "", holder: "" },
+    }, curUnres.version);
+    await expect(l.institutions.standing.conflicts.answer("local", cUnres!.id, "both", "operator")).resolves.toMatchObject({ conflictId: cUnres!.id, status: "settled" });
+
     // Verify unset resource items also refuse unauthorized raise and pause choices.
     const rawA = await l.institutions.read<Any>("local", `institutions:mandate:${mA}`);
     await l.institutions.write("local", `institutions:mandate:${mA}`, {
@@ -331,6 +345,15 @@ test("VER-1-05: pendingResolution replays after crash and MAX_BEFORE overflow th
     ).rejects.toThrow(/Too many competing duties/);
     expect((await l.institutions.read<Any>("local", `institutions:mandate:${m3}`)).record!.before).toHaveLength(1_000);
     expect((await l.institutions.read<Any>("local", `institutions:mandate:${m1}`)).record!.pendingResolution).toBeNull();
+
+    // Revising m1's claims clears a stale pendingResolution so recovery never replays obsolete precedence.
+    const preRev = await l.institutions.read<Any>("local", `institutions:mandate:${m1}`);
+    await l.institutions.write("local", `institutions:mandate:${m1}`, {
+      ...preRev.record!, status: "active", pendingResolution: { kind: "after", resource: "bay", others: [m2], revision: preRev.record!.revision ?? 1, rivalRevisions: { [m2]: 1 } },
+    }, preRev.version);
+    await go(app, "mandate.manage", { mandateId: m1, action: "revise", terms: { claims: [{ resource: "bay", amount: 2 }] }, why: "Changed claim" });
+    const postRev = (await l.institutions.read<Any>("local", `institutions:mandate:${m1}`)).record!;
+    expect(postRev.pendingResolution).toBeNull();
   });
 });
 

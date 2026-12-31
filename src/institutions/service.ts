@@ -293,11 +293,13 @@ export class InstitutionsService {
     const derivedCaseId = requestId ? `case-ask-${short({ assignmentId: a.id, attempt: a.attempt, targetId: target.record.institutionId, requestId })}` : undefined;
     if (derivedCaseId) {
       const existing = (await this.read<InstitutionCase>(ctx.tenant, caseThread(derivedCaseId))).record;
-      if (existing) {
+      // Only return replay immediately when case enrolment completed; otherwise resume open() to finish enrolment/advancement.
+      if (existing && target.record.caseIds.includes(existing.caseId)) {
         return { caseId: existing.caseId, institutionId: target.record.institutionId, status: existing.status, requestedBy: a.id, replayed: true };
       }
     }
     const inheritedClaims = parentCase?.origin?.claims ?? parentCase?.claims;
+    const parentCell = parentCase ? cellOf(parentCase) : undefined;
     const opened = await this.open(target.record, target.version, {
       ...(derivedCaseId ? { caseId: derivedCaseId } : {}),
       facts,
@@ -309,6 +311,7 @@ export class InstitutionsService {
         id: parentCase ? parentCase.caseId : own.institutionId,
         step: a.id,
         chain,
+        ...(parentCell ? { cell: parentCell } : {}),
         ...(parentCase?.origin?.permission ? { permission: parentCase.origin.permission } : {}),
         ...(parentCase?.origin?.under ? { under: parentCase.origin.under } : {}),
         ...(inheritedClaims?.length ? { claims: inheritedClaims } : {}),

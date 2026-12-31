@@ -505,20 +505,24 @@ export class Conflicts {
    */
   async decider(tenant: string, teams: readonly Institution[], subject: string, owners: readonly { readonly i: Institution; readonly role: string }[] = []): Promise<Decider> {
     const over = await this.above(tenant, teams), one = new Set(teams.map((t) => t.institutionId)).size === 1;
-    const right = (i: Institution) => i.manifest.interactions.find((s) => s.kind === "decision" && (low(s.id) === low(subject) || low(s.resource) === low(subject)))?.performed_by;
+    const personBound = (i: Institution, role: string) => bindingsOf(i).some((b) => b.role === role && b.substrate === "person");
+    const right = (i: Institution) => i.manifest.interactions.find((s) => s.kind === "decision" && (low(s.id) === low(subject) || low(s.resource) === low(subject)) && personBound(i, s.performed_by))?.performed_by;
     const as = (x: Institution, role: string): Decider => {
       const b = bindingsOf(x).find((y) => y.role === role);
       return { institution: x.title, institutionId: x.institutionId, role, holder: b?.participant ?? "", ...(b?.actorId ? { actorId: b.actorId } : {}) };
     };
     const i = over.find(right) ?? (one ? teams.find(right) : undefined);
     if (i) return as(i, right(i)!);
-    const head = !one && over[0] && (over[0].manifest.interactions.find((s) => s.kind === "decision") ?? over[0].manifest.interactions.find((s) => s.kind === "settlement"));
+    const head = !one && over[0] && (
+      over[0].manifest.interactions.find((s) => s.kind === "decision" && personBound(over[0]!, s.performed_by))
+      ?? over[0].manifest.interactions.find((s) => s.kind === "settlement" && personBound(over[0]!, s.performed_by))
+    );
     if (head) return as(over[0]!, head.performed_by);
     const sides = owners.map((o) => as(o.i, o.role));
     if (sides.length && sides.every((x) => x.holder === sides[0]!.holder) && (one || sides[0]!.holder !== "") && (one || new Set(owners.map((o) => o.i.institutionId)).size === new Set(teams.map((t) => t.institutionId)).size)) return sides[0]!;
     const ownHead = one && teams[0] && (
-      teams[0].manifest.interactions.find((s) => s.kind === "decision" && bindingsOf(teams[0]!).some((b) => b.role === s.performed_by && b.substrate === "person"))
-      ?? teams[0].manifest.interactions.find((s) => s.kind === "settlement" && bindingsOf(teams[0]!).some((b) => b.role === s.performed_by && b.substrate === "person"))
+      teams[0].manifest.interactions.find((s) => s.kind === "decision" && personBound(teams[0]!, s.performed_by))
+      ?? teams[0].manifest.interactions.find((s) => s.kind === "settlement" && personBound(teams[0]!, s.performed_by))
     );
     if (ownHead) return as(teams[0]!, ownHead.performed_by);
     return { institution: "No team above both", role: "", holder: "" };
@@ -740,36 +744,46 @@ export class Conflicts {
   async answer(tenant: string, id: string, choice: string, by: string): Promise<unknown> {
     const got = await this.institutions.read<Conflict>(tenant, conflictThread(id)), c = got.record!;
     if (c.status !== "open") throw new Error("That has been settled already. Nothing was changed");
-    // VER-1-04: enforce current-binding authorization against the designated deciding role; refuse unresolved or ambiguous deciders.
-    if (!c.decidedBy || !c.decidedBy.role) {
+    // VER-1-04: recompute unresolved or non-person deciders from current teams/bindings before failing closed.
+    const resolveDecider = async (candidate: Decider | undefined): Promise<{ deciding?: Institution; decider: Decider | null }> => {
+      if (!candidate || !candidate.role) return { decider: null };
+      let inst: Institution | undefined;
+      if (candidate.institutionId) {
+        inst = (await this.institutions.read<Institution>(tenant, institutionThread(candidate.institutionId))).record;
+      } else if (candidate.institution) {
+        const matches: Institution[] = [];
+        for (const instId of await this.institutions.registryIds(tenant)) {
+          const r = (await this.institutions.read<Institution>(tenant, institutionThread(instId))).record;
+          if (r && r.title === candidate.institution) matches.push(r);
+          if (matches.length > 1) break;
+        }
+        if (matches.length === 1) inst = matches[0];
+      }
+      if (!inst) return { decider: null };
+      const roleBinding = bindingsOf(inst).find((b) => b.role === candidate.role);
+      if (!roleBinding || roleBinding.substrate !== "person") return { deciding: inst, decider: null };
+      return {
+        deciding: inst,
+        decider: {
+          institution: inst.title,
+          institutionId: inst.institutionId,
+          role: candidate.role,
+          holder: roleBinding.participant,
+          ...(roleBinding.actorId ? { actorId: roleBinding.actorId } : {}),
+        },
+      };
+    };
+    let resolved = await resolveDecider(c.decidedBy);
+    if (!resolved.decider) {
+      const refreshed = await this.shown(tenant, { class: c.class, between: c.between, subject: c.subject, because: c.because, evidence: c.evidence }, c.standing, c.certainty);
+      if (refreshed.decidedBy.role && refreshed.decidedBy.holder) resolved = await resolveDecider(refreshed.decidedBy);
+    }
+    const { deciding, decider: currentDecider } = resolved;
+    if (!deciding || !currentDecider) {
       throw new Error("No authorized decider is bound to this conflict; nothing was changed");
     }
-    let deciding: Institution | undefined;
-    if (c.decidedBy.institutionId) {
-      deciding = (await this.institutions.read<Institution>(tenant, institutionThread(c.decidedBy.institutionId))).record;
-    } else if (c.decidedBy.institution) {
-      // Legacy conflicts without institutionId: resolve only when exactly one registered institution matches the title.
-      const matches: Institution[] = [];
-      for (const instId of await this.institutions.registryIds(tenant)) {
-        const inst = (await this.institutions.read<Institution>(tenant, institutionThread(instId))).record;
-        if (inst && inst.title === c.decidedBy.institution) matches.push(inst);
-        if (matches.length > 1) break;
-      }
-      if (matches.length === 1) deciding = matches[0];
-    }
-    const currentBindings = deciding ? bindingsOf(deciding) : [];
-    const currentRole = currentBindings.find((b) => b.role === c.decidedBy.role);
-    const currentDecider: Decider | null = deciding && currentRole && currentRole.substrate === "person"
-      ? {
-          institution: deciding.title,
-          institutionId: deciding.institutionId,
-          role: c.decidedBy.role,
-          holder: currentRole.participant,
-          ...(currentRole.actorId ? { actorId: currentRole.actorId } : {}),
-        }
-      : null;
-    if (!currentDecider || !isAuthorizedDecider(currentDecider, currentBindings, by)) {
-      throw new Error(`Only ${currentDecider?.holder ?? c.decidedBy.holder} (${c.decidedBy.role}) may answer this conflict; ${by} is not authorized`);
+    if (!isAuthorizedDecider(currentDecider, bindingsOf(deciding), by)) {
+      throw new Error(`Only ${currentDecider.holder} (${currentDecider.role}) may answer this conflict; ${by} is not authorized`);
     }
     (c as { decidedBy: Decider }).decidedBy = currentDecider;
     // TWIN-3: inferred conflicts can never be stored or promoted as observed/settled.
