@@ -4,15 +4,15 @@
   {
    "id": "domainforge",
    "title": "DomainForge",
-   "version": "0.25.0",
+   "version": "0.25.1",
    "licence": "Apache-2.0",
    "does": "Turns a model into the other forms",
    "program": "domainforge",
    "megabytes": 3,
    "from": {
     "linux-x64": {
-     "url": "https://github.com/GodSpeedAI/DomainForge/releases/download/v0.25.0/domainforge-0.25.0-x86_64-unknown-linux-gnu.tar.gz",
-     "sha256": "cacfc25cd28892262a007d3f7c10c97394ee963c44950e584f14e79a0fc3ed75",
+     "url": "https://github.com/GodSpeedAI/DomainForge/releases/download/v0.25.1/domainforge-0.25.1-x86_64-unknown-linux-gnu.tar.gz",
+     "sha256": "0593295f57855d1329cd053b8dde4a91aa36de47cd42f42dd9e96c9be2aa1047",
      "kind": "tar.gz"
     }
    }

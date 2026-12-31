@@ -19,8 +19,9 @@ import { dirname, join, resolve } from "node:path";
 import { bubblewrapRecord, defaultRun, sha256File, type BubblewrapRecord, type HostRecord } from "./run-manifest.ts";
 
 export const CGE221_MANIFEST_SCHEMA = "cge-221-run-evidence/1" as const;
-/** Mirrors SEA_FORGE_REV in scripts/setup-sea-stack.sh (unit-tested for equality with the script). */
-export const CGE221_SEA_REV = "f87f9f8fd2f97d20d555d844596fc9e3b3641130" as const;
+/** Mirrors SEA_FORGE_VERSION and SEA_FORGE_REV in scripts/setup-sea-stack.sh (unit-tested for equality with the script). */
+export const CGE221_SEA_VERSION = "0.14.3" as const;
+export const CGE221_SEA_REV = "12b97a336263d36d32aeb12991544e1fca82859d" as const;
 export const CGE221_REALITYTRACE_VERSION = "realitytrace 0.6.2" as const;
 export const CGE221_BWRAP_SOURCE_COMMIT = "2a76602a8c71f36c1527cf9fc3417d9149822e0c" as const;
 
@@ -262,8 +263,9 @@ export interface Cge221BinaryFacts {
  *  versions, bubblewrap via the shared attestation-preferring record (rehashed here so the
  *  recorded sha is the measured one, matching the attestation's own provenance sha).
  *  SEA provenance is derived from the executable path, never asserted: only the setup
- *  script's pinned-build layout (`sea-forge-<rev>/target/release/sea-forge-server`) earns
- *  the `pinned-build` label with that rev (validation refuses it unless rev == pinned);
+ *  script's pinned-build layout (`sea-forge-<rev>/target/release/sea-forge-server`) or
+ *  SHA-256-verified release asset layout (`sea-forge-<ver>-<arch>/sea-forge-<ver>-<arch>/sea-forge-server`)
+ *  earns the `pinned-build` label with that rev (validation refuses it unless rev == pinned);
  *  any other executable is recorded honestly as `local-override` tied to its measured digest. */
 export function measureCge221Binaries(env: Record<string, string | undefined> = process.env): Cge221BinaryFacts {
   const seaBin = env.SEA_FORGE_SERVER_BIN;
@@ -275,10 +277,14 @@ export function measureCge221Binaries(env: Record<string, string | undefined> = 
   const measuredBwrapSha = sha256File(record.path);
   const seaSha = sha256File(seaBin);
   const pinnedBuild = /sea-forge-([0-9a-f]{40})\/target\/release\/sea-forge-server$/.exec(seaBin);
+  const escapedSeaVer = CGE221_SEA_VERSION.replace(/\./g, "\\.");
+  const pinnedRelease = new RegExp(`sea-forge-${escapedSeaVer}-[^/]+/sea-forge-${escapedSeaVer}-[^/]+/sea-forge-server$`).test(seaBin);
   return {
     sea: pinnedBuild
       ? { rev: pinnedBuild[1]!, provenance: "pinned-build" as const, serverBinarySha256: seaSha }
-      : { rev: `override:${seaSha}`, provenance: "local-override" as const, serverBinarySha256: seaSha },
+      : pinnedRelease
+        ? { rev: CGE221_SEA_REV, provenance: "pinned-build" as const, serverBinarySha256: seaSha }
+        : { rev: `override:${seaSha}`, provenance: "local-override" as const, serverBinarySha256: seaSha },
     realitytrace: { version: rtVersionResult.stdout.trim(), sha256: sha256File(rtBin) },
     bubblewrap: { ...record, sha256: measuredBwrapSha },
   };
