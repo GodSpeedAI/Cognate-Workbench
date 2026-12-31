@@ -282,5 +282,5 @@ describe.skipIf(!ready)("real checkers", () => {
     expect(r).toMatchObject({ standing: "stopped" }); expect(r.words).toContain("ran out"); expect(given.every((s, n) => n === 0 || s < given[n - 1]!)).toBe(true); expect(given.length).toBeLessThan(3);
   }, 30_000);
   test("a check that takes too long is stopped and settles nothing", async () => { expect(await go("lean", native.example, { seconds: 0.2 })).toMatchObject({ standing: "stopped" }); }, 60_000);
-  test("what DomainForge offers and what is described here are the same", async () => { const t = await targetsOf(tools, dir); expect(t.engine).toBe("0.25.0"); expect(t.targets.filter((x) => !x.described)).toEqual([]); expect(t.targets.length).toBe(31); });
+  test("what DomainForge offers and what is described here are the same", async () => { const t = await targetsOf(tools, dir); expect(t.engine).toMatch(/^0\.25\.[1-9]\d*$/); expect(t.targets.filter((x) => !x.described)).toEqual([]); expect(t.targets.length).toBe(31); });
 });

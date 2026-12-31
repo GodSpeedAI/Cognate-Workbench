@@ -9,6 +9,7 @@ import {
   buildCge221Manifest,
   CGE221_FIXTURE_SHA256,
   CGE221_SEA_REV,
+  CGE221_SEA_VERSION,
   validateCge221Manifest,
   type Cge221Manifest,
 } from "../scripts/cge221-manifest.ts";
@@ -106,6 +107,7 @@ describe("#221 manifest builder + AC7 statement (happy paths)", () => {
   test("pinned SEA rev constant matches scripts/setup-sea-stack.sh", () => {
     const script = readFileSync(join(import.meta.dir, "../scripts/setup-sea-stack.sh"), "utf8");
     expect(script).toContain(`SEA_FORGE_REV=${CGE221_SEA_REV}`);
+    expect(script).toContain(`SEA_FORGE_VERSION=${CGE221_SEA_VERSION}`);
   });
 });
 

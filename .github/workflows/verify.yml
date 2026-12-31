@@ -36,13 +36,13 @@ jobs:
       - run: just smoke
 
   test:
-    name: test (shard ${{ matrix.shard }}/4)
+    name: test (shard ${{ matrix.shard }}/8)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     services:
       postgres:
         image: postgres:18
@@ -98,16 +98,17 @@ jobs:
           key: realitytrace-0.6.2-${{ runner.os }}
       - name: Install pinned RealityTrace CLI for integration tests
         run: '[ -x .tmp/realitytrace/bin/realitytrace ] || just setup-realitytrace'
-      - name: Cache pinned DomainForge CLI
+      - name: Cache DomainForge CLI (>=0.25.1, <0.26.0)
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .tmp/domainforge
-          key: domainforge-0.25.0-${{ runner.os }}
-      - name: Install pinned DomainForge CLI for the SEA format test
+          key: domainforge-0.25.1-${{ runner.os }}
+      - name: Install DomainForge CLI for the SEA format test
         run: |
           [ -x .tmp/domainforge/bin/domainforge ] || just setup-domainforge
           echo "$PWD/.tmp/domainforge/bin" >> "$GITHUB_PATH"
-          [ "$(.tmp/domainforge/bin/domainforge --version)" = "domainforge 0.25.0" ]
+          v="$(.tmp/domainforge/bin/domainforge --version)"
+          echo "$v" | grep -Eq '^domainforge 0\.25\.([1-9][0-9]*)$' || { echo "Expected domainforge >=0.25.1, <0.26.0 (got: $v)"; exit 1; }
       - name: Cache the pinned checkers (OPA, TLC, Lean, Alloy, Cedar)
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
@@ -121,7 +122,7 @@ jobs:
           bun scripts/assurance-tools.ts
           echo "REQUIRE_ASSURANCE_TOOLS=1" >> "$GITHUB_ENV"
       - name: Run Workbench test shard
-        run: just test-shard ${{ matrix.shard }} 4
+        run: just test-shard ${{ matrix.shard }} 8
       - name: Upload measured timings
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -269,13 +270,15 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .tmp/sea-stack/sea-forge-*
-          key: sea-forge-${{ runner.os }}-${{ hashFiles('scripts/setup-sea-stack.sh') }}
+          key: sea-forge-release-${{ runner.os }}-${{ hashFiles('scripts/setup-sea-stack.sh') }}
       - name: Cache the pinned SWE_SEED build
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .tmp/sea-stack/swe-seed-*
           key: swe-seed-${{ runner.os }}-${{ hashFiles('scripts/setup-sea-stack.sh') }}
       - name: Build the pinned SEA-Forge and SWE_SEED, and fetch the pinned RealityTrace and DomainForge
+        env:
+          SEA_STACK_NEED_SEAMS: '0'
         run: scripts/setup-sea-stack.sh >> "$GITHUB_ENV"
       # #221 Lane C/D: the browser journeys run in this job too, so Chromium joins the stack here
       # (same cache/install pattern as the containment job). Without it the E2E legs fail — never skip.
@@ -356,13 +359,15 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .tmp/sea-stack/sea-forge-*
-          key: sea-forge-${{ runner.os }}-${{ hashFiles('scripts/setup-sea-stack.sh') }}
+          key: sea-forge-seams-${{ runner.os }}-${{ hashFiles('scripts/setup-sea-stack.sh') }}
       - name: Cache the pinned SWE_SEED build
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .tmp/sea-stack/swe-seed-*
           key: swe-seed-${{ runner.os }}-${{ hashFiles('scripts/setup-sea-stack.sh') }}
       - name: Build the pinned SEA-Forge and SWE_SEED, and fetch the pinned RealityTrace and DomainForge
+        env:
+          SEA_STACK_NEED_SEAMS: '1'
         run: scripts/setup-sea-stack.sh >> "$GITHUB_ENV"
       - name: Run the joined recursive proof as a required run
         env:

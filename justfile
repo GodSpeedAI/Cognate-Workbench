@@ -77,9 +77,9 @@ setup-realitytrace:
 
 # Pinned DomainForge CLI (stack lockstep version, test/support/domainforge.ts) for the SEA format fidelity test.
 # This is its documented crates.io install, kept inside the checkout; scripts/setup-sea-stack.sh is the other
-# source of the same 0.25.0 CLI (GitHub release asset) used by the live suites.
+# source of the same 0.25.1+ CLI (GitHub release asset) used by the live suites.
 setup-domainforge:
-    cargo install domainforge-core --version 0.25.0 --features cli --locked --root .tmp/domainforge
+    cargo install domainforge-core --version 0.25.1 --features cli --locked --root .tmp/domainforge
 
 # Local pg0 installation is opt-in. Workbench also supports an external PostgreSQL URL.
 db-setup:

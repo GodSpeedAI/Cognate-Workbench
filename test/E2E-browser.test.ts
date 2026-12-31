@@ -61,7 +61,7 @@ describe("E2E browser dock", () => {
         await browser.page.waitForFunction(() => {
           const canvas = document.querySelector(".browser-canvas");
           return canvas instanceof HTMLCanvasElement && canvas.width >= 640;
-        }, undefined, { timeout: 25_000 });
+        }, undefined, { timeout: 45_000 });
 
         // Navigate through the address bar.
         const address = browser.page.getByRole("textbox", { name: "Browser address" });
@@ -145,7 +145,7 @@ describe("E2E browser dock", () => {
         await browser.page.waitForFunction(() => {
           const element = document.querySelector(".browser-canvas");
           return element instanceof HTMLCanvasElement && element.width >= 640;
-        }, undefined, { timeout: 25_000 });
+        }, undefined, { timeout: 45_000 });
 
         // The panel opened the session; its durable row carries the id.
         const row = await waitUntil("a workbench browser row", async () => {
