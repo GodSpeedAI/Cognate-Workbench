@@ -334,6 +334,11 @@ describe("Wave 5A remediations", () => {
         rationale: "Accepted by person",
         requestId: "wave5-evid3-settle",
       });
+      await waitForState(
+        testApp,
+        (candidate) => candidate.assignments[parent.id]?.settlement?.decision === "accepted",
+        "accepted settlement projection",
+      );
 
       const traj = await readTrajectory(testApp.app.runtime.service, { actor: { id: "operator", kind: "user" }, tenant: "local" }, `assignment:${parent.id}`);
       expect(traj.things.some((x) => x.kind === "settlement")).toBe(false);
