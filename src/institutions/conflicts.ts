@@ -516,6 +516,11 @@ export class Conflicts {
     if (head) return as(over[0]!, head.performed_by);
     const sides = owners.map((o) => as(o.i, o.role));
     if (sides.length && sides.every((x) => x.holder === sides[0]!.holder) && (one || sides[0]!.holder !== "") && (one || new Set(owners.map((o) => o.i.institutionId)).size === new Set(teams.map((t) => t.institutionId)).size)) return sides[0]!;
+    const ownHead = one && teams[0] && (
+      teams[0].manifest.interactions.find((s) => s.kind === "decision" && bindingsOf(teams[0]!).some((b) => b.role === s.performed_by && b.substrate === "person"))
+      ?? teams[0].manifest.interactions.find((s) => s.kind === "settlement" && bindingsOf(teams[0]!).some((b) => b.role === s.performed_by && b.substrate === "person"))
+    );
+    if (ownHead) return as(teams[0]!, ownHead.performed_by);
     return { institution: "No team above both", role: "", holder: "" };
   }
   /** Teams that give work to all of these, directly or through others, and are none of them. */
@@ -735,6 +740,22 @@ export class Conflicts {
   async answer(tenant: string, id: string, choice: string, by: string): Promise<unknown> {
     const got = await this.institutions.read<Conflict>(tenant, conflictThread(id)), c = got.record!;
     if (c.status !== "open") throw new Error("That has been settled already. Nothing was changed");
+    // VER-1-04: enforce current-binding authorization against the designated deciding role; refuse unresolved deciders.
+    if (!c.decidedBy || !c.decidedBy.role || !c.decidedBy.holder) {
+      throw new Error("No authorized decider is bound to this conflict; nothing was changed");
+    }
+    let deciding: Institution | undefined;
+    if (c.decidedBy.institutionId) {
+      deciding = (await this.institutions.read<Institution>(tenant, institutionThread(c.decidedBy.institutionId))).record;
+    } else {
+      for (const p of c.between) {
+        const inst = (await this.institutions.read<Institution>(tenant, institutionThread(p.institution))).record;
+        if (inst && inst.title === c.decidedBy.institution) { deciding = inst; break; }
+      }
+    }
+    if (!deciding || !isAuthorizedDecider(c.decidedBy, bindingsOf(deciding), by)) {
+      throw new Error(`Only ${c.decidedBy.holder} (${c.decidedBy.role}) may answer this conflict; ${by} is not authorized`);
+    }
     // TWIN-3: inferred conflicts can never be stored or promoted as observed/settled.
     if (c.standing === "inferred") {
       try { assertCannotPromoteStanding(c.standing, "settled"); } catch { /* record as acknowledged while keeping inferred standing */ }

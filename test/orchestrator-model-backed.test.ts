@@ -108,6 +108,13 @@ describe("ORCH-1 & ORCH-7: real model-backed institutional orchestrators", () =>
     const seenToolResults: { tool: string; content: string }[] = [];
     let phase = 0;
     let orchTeamId = "";
+    let intermediateExtraWorkerPresent = false;
+    let teamAskResults: string[] = [];
+    let orchRunId = "";
+    let orchAssignmentId = "";
+    let cycleAskError = "";
+    let concurrentAskResults: Any[] = [];
+    let opsInstId = "";
 
     const responder: FakeResponder = async (_route, request) => {
       for (const m of request.messages) {
@@ -119,13 +126,37 @@ describe("ORCH-1 & ORCH-7: real model-backed institutional orchestrators", () =>
         const state = await appRef.state();
         const coord = Object.values(state.assignments).find((a) => a.arrangement && ["queued", "running", "waiting"].includes(a.status));
         if (coord?.teamId) orchTeamId = coord.teamId;
+        if (coord?.runId) orchRunId = coord.runId;
+        if (coord?.id) orchAssignmentId = coord.id;
         const stepCount = request.messages.filter((m) => m.role === "tool").length;
-        // Phase 0: exercise overview -> team_member add -> team_ask -> team_member remove -> delegate (first fails, second succeeds) -> finish.
+        // Phase 0: exercise overview -> team_member add -> (verify intermediate membership) -> team_ask (incl. replay, cycle, concurrent) -> team_member remove -> delegate -> finish.
         if (phase === 0 && toolNames.includes("organization_overview") && toolNames.includes("team_member") && toolNames.includes("team_ask")) {
           if (stepCount === 0) return call("organization_overview", { about: "disk" });
           if (stepCount === 1) return call("team_member", { teamId: orchTeamId, expertId: extraWorkerId });
-          if (stepCount === 2) return call("team_ask", { institutionId: helperInstId, text: "Need disk capacity check", facts: { shelf: "A", stock: 1 } });
-          if (stepCount === 3) return call("team_member", { teamId: orchTeamId, expertId: extraWorkerId, remove: true });
+          if (stepCount === 2) {
+            intermediateExtraWorkerPresent = state.teams[orchTeamId]!.members.some((m) => m.expertId === extraWorkerId);
+            return call("team_ask", { institutionId: helperInstId, requestId: "orch7-ask-1", text: "Need disk capacity check", facts: { shelf: "A", stock: 1 } });
+          }
+          if (stepCount === 3) {
+            const lastTool = [...request.messages].reverse().find((m) => m.role === "tool");
+            if (lastTool) teamAskResults.push(String(lastTool.content));
+            // VER-1-02/03: test replay stability, cycle refusal, and concurrent serialized team_ask while run is active.
+            const runCtx = { tenant: "local", actor: { id: `wb-agent:${coord!.expertId}`, kind: "agent" as const }, runId: coord!.runId!, causationId: coord!.id };
+            const instSvc = loop(appRef).institutions;
+            const [r1, r2] = await Promise.all([
+              instSvc.command("institution.open_case", { assignmentId: coord!.id, institutionId: helperInstId, requestId: "orch7-concurrent-1", text: "Concurrent check", facts: { shelf: "B" } }, runCtx as never) as Promise<Any>,
+              instSvc.command("institution.open_case", { assignmentId: coord!.id, institutionId: helperInstId, requestId: "orch7-concurrent-1", text: "Concurrent check", facts: { shelf: "B" } }, runCtx as never) as Promise<Any>,
+            ]);
+            concurrentAskResults = [r1, r2];
+            const replay = await instSvc.command("institution.open_case", { assignmentId: coord!.id, institutionId: helperInstId, requestId: "orch7-concurrent-1", text: "Concurrent check", facts: { shelf: "B" } }, runCtx as never) as Any;
+            teamAskResults.push(JSON.stringify(replay));
+            try {
+              await instSvc.command("institution.open_case", { assignmentId: coord!.id, institutionId: opsInstId, text: "Self cycle" }, runCtx as never);
+            } catch (err) {
+              cycleAskError = err instanceof Error ? err.message : String(err);
+            }
+            return call("team_member", { teamId: orchTeamId, expertId: extraWorkerId, remove: true });
+          }
         }
         if (coord) {
           const open = progress(coord.arrangement!.plan, stepsGiven(state, coord)).open;
@@ -175,6 +206,7 @@ describe("ORCH-1 & ORCH-7: real model-backed institutional orchestrators", () =>
         step("check", "Checker", { kind: "settlement", reviews: "work", after: ["work"], requires_person: false }),
       ], { namespace: "orch7ops", world_ref: "world:orch7ops@sha256:1", roles: [{ name: "Worker" }, { name: "Checker" }, { name: "Manager" }], policies: [{ name: "Keep the shelves full", modality: "Obligation" }] });
       const opsId = await start(app, "Orch7 Ops", opsManifest, [holds("Worker", "expert", "Wren"), holds("Checker", "expert", "Cora"), holds("Manager", "person", "Mara", "", "operator")]);
+      opsInstId = opsId;
       const l = loop(app);
       await give(app, opsId, {
         allows: ["organization.overview", "team.staff", "case.open"],
@@ -192,13 +224,29 @@ describe("ORCH-1 & ORCH-7: real model-backed institutional orchestrators", () =>
 
       // Verify helper team received a case opened by the orchestrator's team_ask call.
       const helperView = (await go(app, "institution.read", { institutionId: helperInstId })) as Any;
-      expect(helperView.cases.length).toBeGreaterThanOrEqual(1);
-      expect(helperView.cases[0].origin?.id).toBe(opsId);
-      // Verify extra worker was added and then released (not left on the team).
+      expect(helperView.cases.length).toBe(2);
+      const opsCases = (await go(app, "institution.read", { institutionId: opsId })) as Any;
+      const parentCaseId = opsCases.cases[0]?.caseId;
+      expect(parentCaseId).toBeTruthy();
+      expect(helperView.cases[0].origin?.id).toBe(parentCaseId);
+      expect(helperView.cases[0].origin?.chain).toContain(opsId);
+      // VER-1-03: concurrent and replayed team_ask calls with the same requestId resolve to one case.
+      expect(concurrentAskResults).toHaveLength(2);
+      expect(concurrentAskResults[0]!.caseId).toBe(concurrentAskResults[1]!.caseId);
+      expect([concurrentAskResults[0]!.replayed, concurrentAskResults[1]!.replayed].filter(Boolean)).toHaveLength(1);
+      expect(teamAskResults.length).toBe(2);
+      expect(teamAskResults[1]).toContain("replayed");
+      // VER-1-02: cycle refusal on self-targeting team_ask.
+      expect(cycleAskError).toMatch(/circle|same team|team_delegate/i);
+      // VER-1-01: extra worker was added (visible mid-run) and then released (not left on the team).
+      expect(intermediateExtraWorkerPresent).toBe(true);
       const st = await app.state();
       expect(st.teams[orchTeamId]!.members.some((m) => m.expertId === extraWorkerId)).toBe(false);
       // Verify real model calls happened for the coordinator.
       expect(app.providerCalls.some((c) => c.toolNames.includes("organization_overview") && c.toolNames.includes("team_member") && c.toolNames.includes("team_ask"))).toBe(true);
+      // Suppress unused-var warnings if any.
+      expect(orchRunId).toBeTruthy();
+      expect(orchAssignmentId).toBeTruthy();
 
       // Phase 1: negative authority checks — unauthorized team without allowances must NOT get tools or succeed!
       phase = 1;
@@ -215,6 +263,9 @@ describe("ORCH-1 & ORCH-7: real model-backed institutional orchestrators", () =>
       expect(lockedTeam!.tools.includes("organization_overview")).toBe(false);
       expect(lockedTeam!.tools.includes("team_member")).toBe(false);
       expect(lockedTeam!.tools.includes("team_ask")).toBe(false);
+      // VER-1-01: institution-level mayStaffTeam refuses team without team.staff allowance and allows opsId.
+      expect(await l.institutions.experts.mayStaffTeam?.("local", lockedInst.teamIds[0]!)).toBe(false);
+      expect(await l.institutions.experts.mayStaffTeam?.("local", orchTeamId)).toBe(true);
 
       // Specialist / non-orchestrator cannot invoke team.member or institution.open_case directly either.
       await expect(go(app, "institution.open_case", { institutionId: helperInstId, workspaceId: app.workspaceId, facts: {}, text: "ok" })).resolves.toBeTruthy();

@@ -176,7 +176,14 @@ export class InstitutionsService {
   standing!: StandingWork;
   /** The other cells. While one cannot be reached its step waits; nothing is done here instead. */
   cells?: Cells;
-  constructor(readonly experts: ExpertsService) {}
+  constructor(readonly experts: ExpertsService) {
+    // Enforce institution-level team.staff allowance whenever an in-run orchestrator calls team.member (VER-1-01).
+    this.experts.mayStaffTeam = async (tenant, teamId) => {
+      if (!this.standing) return false;
+      const inst = await this.teamOf(tenant, teamId);
+      return Boolean(inst && await this.standing.lets(tenant, inst.institutionId, "team.staff"));
+    };
+  }
   /** One clock for a case and for whoever looks after it, so that what is late is late for both. */
   private now(): string { return this.standing.iso(); }
   exclusive<T>(fn: () => Promise<T>): Promise<T> { return this.#queue.run(fn); }
@@ -203,7 +210,7 @@ export class InstitutionsService {
   async command(capability: string, raw: unknown, ctx: HandlerContext): Promise<unknown> {
     // Authorized Expert runs may look at the organization or ask another active team for help — both strictly checked below.
     if (ctx.runId && capability === "organization.overview") return this.lookedAt(raw, ctx);
-    if (ctx.runId && capability === "institution.open_case") return this.askedByOrchestrator(raw, ctx);
+    if (ctx.runId && capability === "institution.open_case") return this.#queue.run(() => this.askedByOrchestrator(raw, ctx));
     // Every other one is a person's own act, or a person's own reading. Nothing inside a run may do any of them.
     if (ctx.actor.kind !== "user" || ctx.runId) throw new Error("Only a person may use institutions, and never from inside an agent's run");
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Expected a command object");
@@ -266,12 +273,47 @@ export class InstitutionsService {
     const textVal = words(input.text, "text", 4_000);
     const facts = readFacts(input.facts);
     const doneWhen = Array.isArray(input.doneWhen) ? input.doneWhen.slice(0, 12).map((d) => words(d, "doneWhen", 500)) : [];
+    // Resolve invoking assignment back to its parent InstitutionCase to preserve lineage, chain, permission, and claims (VER-1-02).
+    let parentCase: InstitutionCase | undefined;
+    for (const cid of own.caseIds.slice(-MAX_CASES).reverse()) {
+      const rec = (await this.read<InstitutionCase>(ctx.tenant, caseThread(cid))).record;
+      if (!rec) continue;
+      if (Object.values(rec.steps).some((s) => s.assignmentId === a.id) || Object.values(rec.runs).some((r) => r.assignmentId === a.id || r.childId === a.id)) {
+        parentCase = rec;
+        break;
+      }
+    }
+    const chain = [...(parentCase?.origin?.chain ?? []), own.institutionId];
+    const check = chainDecision(chain, target.record.institutionId);
+    if (!check.ok) {
+      throw new Error(check.reason === "cycle" ? "The teams would be handing the same work round in a circle" : "The teams would be handing the same work too far");
+    }
+    // Derive replay-stable caseId when requestId is supplied so retries return the existing case (VER-1-03).
+    const requestId = typeof input.requestId === "string" && input.requestId.trim() ? words(input.requestId, "requestId", 200) : undefined;
+    const derivedCaseId = requestId ? `case-ask-${short({ assignmentId: a.id, targetId: target.record.institutionId, requestId })}` : undefined;
+    if (derivedCaseId) {
+      const existing = (await this.read<InstitutionCase>(ctx.tenant, caseThread(derivedCaseId))).record;
+      if (existing) {
+        return { caseId: existing.caseId, institutionId: target.record.institutionId, status: existing.status, requestedBy: a.id, replayed: true };
+      }
+    }
+    const inheritedClaims = parentCase?.origin?.claims ?? parentCase?.claims;
     const opened = await this.open(target.record, target.version, {
+      ...(derivedCaseId ? { caseId: derivedCaseId } : {}),
       facts,
       text: textVal,
       doneWhen,
       workspaceId,
-      origin: { kind: "institution", id: own.institutionId, step: a.id, chain: [own.institutionId] },
+      origin: {
+        kind: "institution",
+        id: parentCase ? parentCase.caseId : own.institutionId,
+        step: a.id,
+        chain,
+        ...(parentCase?.origin?.permission ? { permission: parentCase.origin.permission } : {}),
+        ...(parentCase?.origin?.under ? { under: parentCase.origin.under } : {}),
+        ...(inheritedClaims?.length ? { claims: inheritedClaims } : {}),
+      },
+      ...(parentCase?.claims?.length ? { claims: parentCase.claims } : {}),
     }, ctx);
     return { caseId: opened.caseId, institutionId: target.record.institutionId, status: opened.status, requestedBy: a.id };
   }
@@ -964,7 +1006,7 @@ export class InstitutionsService {
         if (!to) return { waiting: `No connected machine offers ${participant.slice(ANY_CELL.length)} with room for this now` };
         run.cell = to; await save();
       }
-      const to = run.cell, key = sendKey(String(n), attempt), inheritedClaims = c.origin?.claims ?? c.claims, originClaims = asker ? (inheritedClaims ?? []) : undefined, ask = { requestId, text, facts, doneWhen: c.doneWhen, chain, ...(asker && c.origin?.permission ? { originPermission: c.origin.permission } : {}), ...(originClaims !== undefined ? { originClaims } : {}) }, slot: Slot = ((c.permits ??= {})[key] ??= {}), cells = this.cells;
+      const to = run.cell, key = sendKey(String(n), attempt), inheritedClaims = c.origin?.claims ?? c.claims, originClaims = asker && inheritedClaims?.length ? inheritedClaims : undefined, ask = { requestId, text, facts, doneWhen: c.doneWhen, chain, ...(asker && c.origin?.permission ? { originPermission: c.origin.permission } : {}), ...(originClaims !== undefined ? { originClaims } : {}) }, slot: Slot = ((c.permits ??= {})[key] ??= {}), cells = this.cells;
       const gone = await cells.left(to);
       if (gone) return { failed: `${step.id} was given up: ${gone}` };
       // Every time it is sent, until the other cell has it on record. After that only its answer is asked for.

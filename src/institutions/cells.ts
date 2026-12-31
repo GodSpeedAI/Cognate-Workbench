@@ -717,14 +717,18 @@ export class Cells {
       }
       return totals;
     };
-    const allowedUses = new Map<string, number>();
-    for (const u of guest.uses ?? []) allowedUses.set(u.resource, (allowedUses.get(u.resource) ?? 0) + u.amount);
+    const localMandatory = new Map<string, number>();
+    for (const u of guest.uses ?? []) localMandatory.set(u.resource, (localMandatory.get(u.resource) ?? 0) + u.amount);
+    const allowedUses = new Map<string, number>(localMandatory);
     let originTotals: Map<string, number> | undefined;
     if (e.body.originClaims !== undefined) {
       originTotals = sumClaims(e.body.originClaims, "origin permission");
-      for (const [res, amt] of allowedUses) {
-        if (!originTotals.has(res) || amt > originTotals.get(res)!) {
-          allowedUses.set(res, Math.min(amt, originTotals.get(res) ?? 0));
+      // Only enforce upstream ceiling when originClaims is non-empty; absent or empty origin scope must never erase local mandatory reservations (VER-1-06).
+      if (originTotals.size > 0) {
+        for (const [res, amt] of allowedUses) {
+          if (originTotals.has(res)) {
+            allowedUses.set(res, Math.min(amt, originTotals.get(res)!));
+          }
         }
       }
     }

@@ -574,3 +574,63 @@ test("follow-up review fixes: removed actorId fails closed, stale waiting change
     expect(held.record?.how).toBe("over");
   });
 }, 30_000);
+
+test("VER-1-06: absent or empty originClaims never erase Cell C local guest.uses reservation", async () => {
+  // Direct peer.ask with explicit originClaims: [] against guest.uses van:1, capacity 1.
+  await host(async ({ plant, invite }) => {
+    await go(plant, "resource.set", { resource: "van", amount: 1, why: "One van" });
+    const inv = await invite({ limits: { open: 4, perDay: 10 }, uses: [{ resource: "van", amount: 1 }] });
+    const peer = await handmade("empty-origin-peer").join(inv.code);
+    expect(peer.joined.ok).toBe(true);
+    const first = await peer.ask("van-req-1", { originClaims: [] });
+    expect(first.ok).toBe(true);
+    const second = await peer.ask("van-req-2", { originClaims: [] });
+    expect(second.ok).toBe(false);
+    expect(String(second.refused)).toMatch(/van/i);
+  });
+
+  // 3-cell handoff where Cell A -> Cell B carries NO upstream claims, and Cell C requires guest.uses van:1 (capacity 1).
+  const bookA = seaForgeBook("ver106-a");
+  const bookB = seaForgeBook("ver106-b");
+  const bookC = seaForgeBook("ver106-c");
+  const day = 86_400_000;
+  const shopModel = manifest([step("deliver", "Supplier"), step("check", "Manager", { kind: "review", reviews: "deliver", after: ["deliver"] })], { namespace: "shop106" });
+  const relayModel = manifest([step("forward", "Next")], { namespace: "relay106" });
+
+  await withExpertApp(quiet, (cellC) => withExpertApp(quiet, (cellB) => withExpertApp(quiet, async (cellA) => {
+    const wireB = line(cellB.app.cellPort!);
+    const wireC = line(cellC.app.cellPort!);
+    try {
+      await go(cellC, "resource.set", { resource: "van", amount: 1, why: "Cell C single van" });
+      const leaf = await start(cellC, "Leaf106", manifest([step("look", "Clerk"), step("settle", "Gate", { kind: "settlement", after: ["look"] })], { namespace: "leaf106", roles: [{ name: "Clerk" }, { name: "Gate" }, { name: "Manager" }] }), [holds("Clerk", "program", "facts.present", "shelf"), holds("Gate", "program", "facts.compare", "stock >= 0"), holds("Manager", "person", "Mara", "", "operator")]);
+      const invBC = await go(cellC, "cell.invite", {
+        institutionId: leaf, name: "RelayB106", url: wireC.url, workspaceId: cellC.workspaceId,
+        limits: { open: 3, perDay: 10 }, uses: [{ resource: "van", amount: 1 }],
+        expiresAt: new Date(Date.now() + day).toISOString(),
+      });
+      const joinedBC = await go(cellB, "cell.join", { code: invBC.code, name: "CellB106" });
+      const relay = await start(cellB, "Relay106", relayModel, [holds("Next", "institution", joinedBC.participant)]);
+
+      const invAB = await go(cellB, "cell.invite", {
+        institutionId: relay, name: "OriginA106", url: wireB.url, workspaceId: cellB.workspaceId,
+        limits: { open: 3, perDay: 10 },
+        expiresAt: new Date(Date.now() + day).toISOString(),
+      });
+      const joinedAB = await go(cellA, "cell.join", { code: invAB.code, name: "CellA106" });
+      const origin = await start(cellA, "Origin106", shopModel, [holds("Supplier", "institution", joinedAB.participant), holds("Manager", "person", "Theo")]);
+
+      await go(cellA, "institution.open_case", { institutionId: origin, facts: { shelf: "Z", stock: 1 }, text: "First van job" });
+      const turn = async () => {
+        for (let i = 0; i < 3; i++) { await tick(cellA); await tick(cellB); await Bun.sleep(40); }
+        await tick(cellC);
+      };
+      await until(async () => ((await go(cellC, "institution.read", { institutionId: leaf })).cases as Any[]).length === 1, turn);
+      const leafCase = ((await go(cellC, "institution.read", { institutionId: leaf })).cases as Any[])[0]!;
+      const stored = (await loop(cellC).institutions.read<Any>("local", `institutions:case:${leafCase.caseId}`)).record;
+      expect(stored?.claims).toEqual([{ resource: "van", amount: 1 }]);
+    } finally {
+      await wireB.stop();
+      await wireC.stop();
+    }
+  }, { cellPort: 0, workAuthority: bookA.port }), { cellPort: 0, workAuthority: bookB.port }), { cellPort: 0, workAuthority: bookC.port });
+}, 30_000);
