@@ -20,6 +20,7 @@ import { containedProvenance } from "../settlement/producingWorld.ts";
 import { ObservationMissingError, RealityTraceCli, type RealityTraceSettings } from "../settlement/realitytrace.ts";
 import { runGit } from "../workbench/gitOps.ts";
 import { sha256 } from "./manifest.ts";
+import { currentPermitsOf } from "../domain/workStates.ts";
 import type { InstitutionCase } from "./types.ts";
 
 export type WorkOperation = "cell.work.send" | "cell.work.accept" | "cell.work.step";
@@ -118,11 +119,23 @@ export function settledRecordAltered(held: Held, trust?: LedgerTrust): string | 
   return undefined;
 }
 
+/**
+ * A case settled before 0.7.1 kept the names of its observation and evidence, not where the ledger has them. The ledger is asked for
+ * those names, and its records must carry the very lines that were compared, so leaving the position out does not get a changed record by.
+ */
+export function settledBeforeRecorded(held: Held, rows: readonly { readonly payload: unknown }[]): string | undefined {
+  const seen = held.seen, missing = "RealityTrace has no record that matches it";
+  if (!seen?.observationId || !seen.evidenceId || !seen.targetDigest || !held.expected || !held.found) return missing;
+  const about = rows.map((r) => JSON.stringify(r.payload)).filter((t) => t.includes(`"${seen.observationId}"`) || t.includes(`"${seen.evidenceId}"`));
+  const whole = [seen.observationId, seen.evidenceId, seen.targetDigest, digestOfText(held.expected), digestOfText(held.found)].every((x) => about.some((t) => t.includes(x)));
+  return whole ? undefined : missing;
+}
+
 /** The one check of every settled record, run wherever a case is told to somebody as settled. Cases that hold nothing settled cost nothing. */
-export async function settledDoubts(cases: readonly Pick<InstitutionCase, "caseId" | "permits">[], port: WorkAuthority | undefined): Promise<Map<string, Doubt>> {
+export async function settledDoubts(cases: readonly Pick<InstitutionCase, "caseId" | "permits" | "runs">[], port: WorkAuthority | undefined): Promise<Map<string, Doubt>> {
   const doubts = new Map<string, Doubt>(), unseen: { readonly caseId: string; readonly held: Held }[] = [];
   const altered = (caseId: string, what: string) => doubts.set(caseId, { state: "rejected", reason: `The settled record no longer matches what was settled (${what})` });
-  for (const c of cases) for (const { held } of Object.values(c.permits ?? {})) {
+  for (const c of cases) for (const { held } of currentPermitsOf(c)) {
     if (held?.settlement?.status !== "settled") continue;
     const what = settledRecordAltered(held, port?.ledgerTrust);
     if (what) altered(c.caseId, what);
@@ -310,7 +323,7 @@ export function seaForgeWork(options: { readonly authority: ExternalAuthority; r
       const rows = await rt.ledger(await rt.ensureRepo(folder));
       return settled.map((held) => {
         const kept = held.seen?.recorded;
-        if (!kept?.at.length) return "nothing was retained to check it against";
+        if (!kept?.at.length) return settledBeforeRecorded(held, rows);
         const now = kept.at.map((p) => rows.find((r) => r.ledger_id === p.ledger_id && r.append_ordinal === p.append_ordinal));
         if (now.some((r) => !r)) return "RealityTrace no longer has the record";
         return digestOfText(canonicalJson(now)) === kept.digest ? undefined : "RealityTrace's record has changed";

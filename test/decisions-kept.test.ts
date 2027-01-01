@@ -9,6 +9,7 @@ import { createRuntime } from "@godspeedai/cognate-runtime-bun";
 import { prepareExpertManifest } from "../src/experts/persistence.ts";
 import { mutateExperts, readExperts, readExpertsScope } from "../src/experts/state.ts";
 import { EXPERTS_THREAD, emptyExpertState, type ExpertState } from "../src/experts/types.ts";
+import { settledDoubts } from "../src/institutions/authority.ts";
 import { wrongReferences } from "../src/institutions/cells.ts";
 import { expertsProjection } from "../src/projections/experts.ts";
 import { storeConfigFor } from "../src/store.ts";
@@ -61,4 +62,12 @@ test("a question asked ten thousand times still names the same work", () => {
   const other = why("cell.accept-xyz");
   for (const ending of ["", "-1", "-9999", "-10000", "-10000-approved", "-123456"]) expect(why(`cell.accept-abc${ending}`)).not.toBe(other);
   for (const ending of ["-0", "-01", "-1x", "-1-2", "-approved-1"]) expect(why(`cell.accept-abc${ending}`)).toBe(other);
+});
+
+test("only the attempt that counts can put a settled case in doubt", async () => {
+  // Its criterion is gone, so whenever this record is looked at, it is refused.
+  const spoiled = { held: { operationId: "o", expected: "a\n", found: "b\n", settlement: { status: "settled" } } };
+  const doubt = async (latest: number) => (await settledDoubts([{ caseId: "k", permits: { "send:deliver:1": spoiled }, runs: { deliver: { try: latest } } } as never], undefined)).get("k")?.state;
+  expect(await doubt(1)).toBe("rejected");
+  expect(await doubt(2)).toBeUndefined();
 });

@@ -7,7 +7,7 @@ import { expect, test } from "bun:test";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { RealityTraceCli } from "../src/settlement/realitytrace.ts";
-import { criterionDigest, verifyCriterionIntegrity } from "../src/institutions/authority.ts";
+import { criterionDigest, settledBeforeRecorded, verifyCriterionIntegrity } from "../src/institutions/authority.ts";
 import { caseThread } from "../src/institutions/store.ts";
 import { withExpertApp, type ExpertTestApp } from "./expert-helpers.ts";
 import { shopModel, stepOf, tick } from "./cell-helpers.ts";
@@ -204,6 +204,14 @@ liveSettlementTest("J-EVIDENCE: EVID-4 correlated pre-work CEP criterion -> Real
       await changedIs((h) => { h.seen.recorded.digest = "0".repeat(64); }, "observation: RealityTrace's record has changed");
       await changedIs((h) => { h.seen.recorded.at[0].append_ordinal = 999_999; }, "observation: RealityTrace no longer has the record");
       await changedIs((h) => { h.found = "case nothing\n"; }, "observation: what was found no longer holds");
+      // Settled before 0.7.1, without the position: the same ledger still proves it, and still refuses it once it is changed.
+      {
+        const before = JSON.parse(JSON.stringify(heldA)); delete before.seen.recorded;
+        expect(settledBeforeRecorded(before, rowsBefore)).toBeUndefined();
+        expect(settledBeforeRecorded({ ...before, found: `${before.found}more\n` }, rowsBefore)).toContain("no record that matches");
+        expect(settledBeforeRecorded({ ...before, expected: "other\n" }, rowsBefore)).toContain("no record that matches");
+        expect(settledBeforeRecorded(before, rowsBefore.filter((r) => !JSON.stringify(r.payload).includes(before.seen.observationId)))).toContain("no record that matches");
+      }
 
       // The exact RealityTrace observation: the ledger records retained at settlement, one of them the observation itself.
       const retained = heldA.seen.recorded.at as { ledger_id: string; append_ordinal: number }[];

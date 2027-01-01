@@ -19,7 +19,7 @@ export type CaseAcceptanceState = "none" | "pending" | "accepted" | "rejected";
 export type CasePermissionState = "proposed" | "allowed" | "held" | "refused";
 
 /** Filter out superseded historical send permits (`send:<stage>:<oldTry>`) while preserving current run permits for status classification. */
-function currentPermitsOf(c: Pick<InstitutionCase, "permits" | "runs">): Slot[] {
+export function currentPermitsOf(c: Pick<InstitutionCase, "permits" | "runs">): Slot[] {
   const runs = c.runs ?? {};
   const active: Slot[] = [];
   for (const [key, slot] of Object.entries(c.permits ?? {})) {

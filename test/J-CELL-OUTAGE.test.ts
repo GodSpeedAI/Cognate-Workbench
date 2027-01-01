@@ -29,7 +29,7 @@ for (const outcome of ["inside the permission", "past its expiry"] as const) {
 
       // SEA-Forge stops with the step being worked on.
       shopBook.up = plantBook.up = false;
-      const decided = plantBook.log.length;
+      const decided = plantBook.log.length, tried = plantBook.tried.length;
       if (outcome === "past its expiry") await Bun.sleep(Math.max(0, Date.parse(expiresAt) - Date.now()) + 200);
       for (let n = 0; n < 3; n++) await turn();
       if (outcome === "past its expiry") {
@@ -44,6 +44,8 @@ for (const outcome of ["inside the permission", "past its expiry"] as const) {
       for (let n = 0; n < 3; n++) await turn();
       // Nothing further began, nothing was asked of a person, and no decision was made while SEA-Forge was out.
       expect(plantBook.log.length).toBe(decided);
+      // Inside the permission the next step is asked about, once, and waits. After it nothing is asked at all.
+      expect(plantBook.tried.slice(tried)).toEqual(outcome === "past its expiry" ? [] : ["cell.work.step"]);
       expect((await theirs()).steps[1].status).not.toBe("done");
       expect(await items(plant)).toEqual(expect.not.arrayContaining([expect.objectContaining({ step: "check" })]));
       expect(calls).toBe(1);

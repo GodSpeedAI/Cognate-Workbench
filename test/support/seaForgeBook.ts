@@ -55,7 +55,7 @@ export function seaForgeBook(name: string) {
 
   const book = {
     /** What its policy says now. A test changes it as a person would change the policy file. */
-    policy: (_q: Question): Answer => "allow" as Answer, up: true, log: [] as { op: string; id: string; resource: string; claims: Question["claims"]; said: "allow" | "deny" | "ask" }[], settlements: [] as { operationId: string; status: string }[], observed: 0, submitted: evidence, now: () => Date.now(), ledgerTrust,
+    policy: (_q: Question): Answer => "allow" as Answer, up: true, tried: [] as string[], log: [] as { op: string; id: string; resource: string; claims: Question["claims"]; said: "allow" | "deny" | "ask" }[], settlements: [] as { operationId: string; status: string }[], observed: 0, submitted: evidence, now: () => Date.now(), ledgerTrust,
     /** Lets time pass for everything it has decided so far. */
     age: (ms: number) => { for (const { ruling } of decisions.values()) if ("allowed" in ruling) (ruling.allowed as { at: string }).at = new Date(Date.parse(ruling.allowed.at) - ms).toISOString(); },
     allowed: (operation: string) => book.log.filter((l) => l.op === operation && l.said === "allow"), denied: (operation: string) => book.log.filter((l) => l.op === operation && l.said === "deny"),
@@ -63,6 +63,7 @@ export function seaForgeBook(name: string) {
     port: undefined as unknown as WorkAuthority,
   };
   const rule: WorkAuthority["rule"] = async (q, approval) => {
+    book.tried.push(q.operation);
     if (!book.up) return { silent: "unreachable: no socket" };
     const id = approval ? `${q.id}-approved` : q.id, digest = sha256(q), known = decisions.get(id);
     if (known) return known.digest === digest ? known.ruling : { silent: "ledger_integrity_error: the operation was recorded with other contents" };
