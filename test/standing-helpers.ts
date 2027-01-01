@@ -39,7 +39,11 @@ export const terms = (app: ExpertTestApp, more: Any = {}): Any => ({
 });
 export async function give(app: ExpertTestApp, institutionId: string, more: Any = {}, alongside = false): Promise<string> {
   const p = await go(app, "mandate.propose", { institutionId, ...terms(app, more) });
-  await go(app, "mandate.activate", { mandateId: p.mandateId, expectedDigest: p.digest, ...(alongside ? { alongside } : {}) });
+  // A duty is started by whoever answers for it.
+  const { institution } = await go(app, "institution.read", { institutionId }), input = { mandateId: p.mandateId, expectedDigest: p.digest, ...(alongside ? { alongside } : {}) };
+  const owner = institution.revisions?.at(-1)?.bindings.find((b: Any) => b.role === terms(app, more).owner)?.actorId ?? "operator";
+  if (owner === "operator") await go(app, "mandate.activate", input);
+  else await loop(app).institutions.command("mandate.activate", input, { tenant: "local", actor: { id: owner, kind: "user" } } as never);
   return p.mandateId as string;
 }
 export function loop(app: ExpertTestApp) {

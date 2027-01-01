@@ -656,11 +656,15 @@ export class ExpertsService {
       throw new Error("Your team may not adjust specialist workers. A person has to allow team.staff");
     }
     let terms: Exclude<Dispatch, { refused: string }> | undefined;
-    if (capability === "team.delegate" && invoking?.execution.mandate) {
+    // Work for a standing duty goes by the duty's own record, when it is begun and every time a part of it is given out.
+    const begun = capability === "team.converse" && input.mandate && typeof input.mandate === "object" ? input.mandate as Record<string, unknown> : undefined;
+    const duty = begun ? { mandateId: text(begun.mandateId, "mandate.mandateId", 200), caseId: text(begun.caseId, "mandate.caseId", 200) } : capability === "team.delegate" ? invoking?.execution.mandate : undefined;
+    if (duty) {
       if (!this.mayDispatch) throw new Error("This work is for a standing duty, and its terms cannot be read. Nothing was given out");
-      const may = await this.mayDispatch(ctx.tenant, invoking.execution.mandate);
-      if (may && "refused" in may) throw new Error(may.refused);
-      terms = may;
+      const may = await this.mayDispatch(ctx.tenant, duty);
+      if (!may) throw new Error("This work names a standing duty that it does not belong to. Nothing was given out");
+      if ("refused" in may) throw new Error(may.refused);
+      if (!begun) terms = may;
     }
     const mutation = () => this.mutate(ctx.tenant,`${ctx.actor.id}:${capability}:${requestId}`,{capability,input},state => {
       state.audit ??= [];

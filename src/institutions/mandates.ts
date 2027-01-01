@@ -493,7 +493,7 @@ export class StandingWork {
     const { record: institution } = await this.institutions.institution(ctx.tenant, m.institutionId), overlaps = await this.overlaps(ctx.tenant, institution, m.terms);
     if (input.expectedDigest !== this.digest(m, institution, overlaps, await this.wouldMeet(ctx.tenant, m, overlaps))) throw new Error("This is not what you were shown: the terms, who holds the roles, or who else looks after the same thing, have changed. Look again; nothing was started");
     if (overlaps.length && input.alongside !== true) throw new Error(`${overlaps[0]!.institution} already looks after this (${overlaps[0]!.title}). Say that both should, or give it to them`);
-    this.ownerOf(institution, m.terms);
+    this.ownerActs(institution, m.terms, ctx.actor.id);
     m.status = "active";
     m.approvedBy = ctx.actor.id;
     m.approvedAt = this.iso();
@@ -720,6 +720,11 @@ export class StandingWork {
     if (b?.substrate !== "person") throw new Error(`${terms.owner} answers for this, and has to be held by a person`);
     return b.participant;
   }
+  /** Starting a duty, starting it again and changing its terms are its owner's to do. Anybody may pause or end it. An owner named without an account is vouched for by whoever named them. */
+  private ownerActs(institution: Institution, terms: Terms, actorId: string): void {
+    const who = this.ownerOf(institution, terms), account = institution.revisions.find((r) => r.revision === institution.revision)!.bindings.find((x) => x.role === terms.owner)!.actorId;
+    if (account && account.trim() !== actorId.trim()) throw new Error(`Only ${who} (actor ${account}), who holds ${terms.owner}, may do this; ${actorId} is not authorized`);
+  }
   private async setNext(tenant: string, m: Mandate): Promise<void> {
     for (const [n, w] of m.terms.watches.entries()) {
       if (w.kind === "calendar") { const at = nextOccurrenceAfter(w.recurrence, this.now()); if (at) m.next[n] = at; else delete m.next[n]; }
@@ -736,6 +741,7 @@ export class StandingWork {
   async manage(input: Input, ctx: HandlerContext) {
     const { record: m, version } = await this.mandate(ctx.tenant, input.mandateId), action = String(input.action);
     if (m.status === "ended") throw new Error("This standing responsibility has ended");
+    if (action === "revise" || action === "resume") this.ownerActs((await this.institutions.institution(ctx.tenant, m.institutionId)).record, m.terms, ctx.actor.id);
     if (action === "revise") { const now = await this.revise(ctx.tenant, m.mandateId, object(input.terms, "What changes"), ctx.actor.id, words(input.why, "why", 1_000)); return { mandateId: now.mandateId, status: now.status, revision: now.revision }; }
     if (action === "pause") { if (m.status !== "active") throw new Error("It is not at work"); this.pause(m, "person", "Paused by a person"); }
     else if (action === "resume") { if (m.status !== "paused" || m.paused?.why === "expired" || m.paused?.why === "tokens") throw new Error("Answer what it is waiting for instead"); await this.resume(ctx.tenant, m); }
@@ -949,10 +955,10 @@ export class StandingWork {
     return why && !(await this.fresh(tenant, c, holdKey(why.why, m, c))) ? why : undefined;
   }
   /** What the next piece of work for a case goes by, or why none may be given out. Undefined: no duty stands behind it. */
-  async dispatch(tenant: string, caseId: string): Promise<Dispatch | undefined> {
+  async dispatch(tenant: string, caseId: string, mandateId: string): Promise<Dispatch | undefined> {
     const c = (await this.institutions.read<InstitutionCase>(tenant, caseThread(caseId))).record;
     const id = c && mandateIdOfCase(c);
-    if (!c || !id) return undefined;
+    if (!c || !id || id !== mandateId) return undefined;
     if (c.closed) return { refused: "This case was closed. Nothing more is done for it" };
     const held = await this.mayGo(tenant, c);
     if (held) return { refused: `${held.words}. No further step is started until a person allows it` };

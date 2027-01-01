@@ -214,7 +214,7 @@ export class InstitutionsService {
       return Boolean(inst && await this.standing.lets(tenant, inst.institutionId, "team.staff"));
     };
     // A stage gives its steps out one after another. Each one is asked about as it goes, and goes by the terms in force then.
-    this.experts.mayDispatch = async (tenant, ref) => this.standing.dispatch(tenant, ref.caseId);
+    this.experts.mayDispatch = async (tenant, ref) => this.standing.dispatch(tenant, ref.caseId, ref.mandateId);
   }
   /** One clock for a case and for whoever looks after it, so that what is late is late for both. */
   private now(): string { return this.standing.iso(); }
@@ -828,7 +828,7 @@ export class InstitutionsService {
     const holderBinding = revision.bindings.find((b) => b.role === interaction.performed_by);
     // Whoever had the role before it went to somebody else, up to the revision this case is on, says nothing more about it.
     const former = formerActors(record.revisions.filter((r) => r.revision <= c.revision), interaction.performed_by, holderBinding);
-    if (held ? former.includes(ctx.actor.id.trim()) : !isAuthorizedStepDecider(holderBinding, ctx.actor.id, former)) {
+    if (!isAuthorizedStepDecider(holderBinding, ctx.actor.id, former)) {
       throw new Error(`Only ${holderBinding?.participant || "whoever is named next"}${holderBinding?.actorId ? ` (actor ${holderBinding.actorId})` : ""}, who currently holds ${interaction.performed_by}, may decide ${id}; ${ctx.actor.id} is not authorized`);
     }
     if (held) {

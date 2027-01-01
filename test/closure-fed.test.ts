@@ -11,7 +11,7 @@ import type { Question } from "../src/institutions/authority.ts";
 import { handmade, host, stepOf, tick, two } from "./cell-helpers.ts";
 import { withExpertApp, type ExpertTestApp, type FakeResponder } from "./expert-helpers.ts";
 import { holds, manifest, step } from "./institution-fixtures.ts";
-import { answer, DAY, give, go, items, loop, mandateOf, office, officeHeld, quiet, start, type Any } from "./standing-helpers.ts";
+import { answer, DAY, give, go, items, loop, mandateOf, office, officeHeld, quiet, start, terms, type Any } from "./standing-helpers.ts";
 import { seaForgeBook, type Book } from "./support/seaForgeBook.ts";
 
 const casesOf = async (app: ExpertTestApp, id: string): Promise<Any[]> => (await go(app, "institution.read", { institutionId: id })).cases;
@@ -193,4 +193,48 @@ test("FED-15: work goes only to a connected cell whose offer makes what the step
       expect(asked("bricks")).toBe(0);
     }, { cellPort: 0, workAuthority: book.port });
   } finally { for (const p of peers) p.server.stop(); }
+});
+
+const ctxOf = (actorId: string) => ({ tenant: LOCAL_OPERATOR.tenant, actor: { id: actorId, kind: "user" } }) as unknown as HandlerContext;
+
+test("MAND-1: only the person who answers for a duty starts it, starts it again or changes its terms; anybody may pause it", async () => {
+  await withExpertApp(quiet, async (app) => {
+    const id = await start(app, "Office", office(), officeHeld), l = loop(app);
+    const as = (who: string, capability: string, input: unknown) => l.institutions.command(capability, input as never, ctxOf(who)) as Promise<Any>;
+    const p = await go(app, "mandate.propose", { institutionId: id, ...terms(app) });
+    await expect(as("actor:hal", "mandate.activate", { mandateId: p.mandateId, expectedDigest: p.digest })).rejects.toThrow("actor:hal is not authorized");
+    expect((await mandateOf(app, p.mandateId)).status).toBe("proposed");
+    await as("operator", "mandate.activate", { mandateId: p.mandateId, expectedDigest: p.digest });
+    await expect(as("actor:hal", "mandate.manage", { mandateId: p.mandateId, action: "revise", terms: { direction: "Something else" }, why: "I want it" })).rejects.toThrow("actor:hal is not authorized");
+    await as("actor:hal", "mandate.manage", { mandateId: p.mandateId, action: "pause" });
+    await expect(as("actor:hal", "mandate.manage", { mandateId: p.mandateId, action: "resume" })).rejects.toThrow("actor:hal is not authorized");
+    expect((await mandateOf(app, p.mandateId)).status).toBe("paused");
+    await as("operator", "mandate.manage", { mandateId: p.mandateId, action: "resume" });
+    expect((await mandateOf(app, p.mandateId)).status).toBe("active");
+  });
+});
+
+test("ORCH-3: whether a step applies is said by its holder, not by an account that never held the role", async () => {
+  await withExpertApp(quiet, async (app) => {
+    const model = { ...manifest([step("approve", "Manager", { requires_person: true, when: "risk = high" })]), namespace: "held" };
+    const id = await start(app, "Held", model, [holds("Manager", "person", "Mara", "", "actor:mara")]);
+    await go(app, "institution.open_case", { institutionId: id, facts: {}, text: "Approve it" });
+    const c = (await casesOf(app, id))[0]!, shown = c.steps.find((s: Any) => s.interaction === "approve");
+    expect(shown.status).toBe("waiting");
+    const say = (who: string) => loop(app).institutions.command("institution.decide", { institutionId: id, caseId: c.caseId, interaction: "approve", decision: "skip", expectedDigest: shown.digest }, ctxOf(who));
+    await expect(say("actor:hal")).rejects.toThrow("actor:hal is not authorized");
+    expect((await casesOf(app, id))[0]!.steps[0].status).toBe("waiting");
+    await say("actor:mara");
+    expect((await casesOf(app, id))[0]!.steps[0].status).toBe("skipped");
+  });
+});
+
+test("MAND-4: work that names a duty it does not belong to is not begun", async () => {
+  await withExpertApp(quiet, async (app) => {
+    await app.client.invoke("model.configure", { providerId: "fake", baseURL: "https://fake-provider.invalid/v1", protocol: "openai-compatible", model: "m", apiKey: "" } as never);
+    const before = Object.keys((await app.state()).assignments).length;
+    const teamId = Object.keys((await app.state()).teams)[0]!;
+    await expect(go(app, "team.converse", { teamId, message: "Do it", commandId: crypto.randomUUID(), mandate: { mandateId: "mandate-none", caseId: "case-none" } })).rejects.toThrow("does not belong to");
+    expect(Object.keys((await app.state()).assignments)).toHaveLength(before);
+  });
 });
