@@ -23,6 +23,7 @@ import { caseAcceptanceState, casePermissionState, caseSettlementState, type Cas
 import { decisionDigest, MAX_CHAIN, tokensOf, type InstitutionsService } from "./service.ts";
 import { caseThread, institutionThread, DUTY_SHARDS, dueThread, dutiesThread, listedThread, mandateHistoryThread, mandateThread, resourcesThread, signalThread, unheardThread, dispositionThread, workThread } from "./store.ts";
 import type { Facts, Institution, InstitutionCase } from "./types.ts";
+import type { Dispatch } from "../experts/types.ts";
 
 type Input = Record<string, unknown>;
 export type Watch =
@@ -946,6 +947,17 @@ export class StandingWork {
       : m.terms.intervene && compare(parseCondition(m.terms.intervene)!, factsOf(c)) === true ? held("asks", `You asked to be asked when ${m.terms.intervene}`)
       : pays > (m.episodes.find((e) => e.caseId === c.caseId)?.paid ?? 0) ? held("payment", `It is to pay ${pays}, and that was not counted when it started`) : undefined;
     return why && !(await this.fresh(tenant, c, holdKey(why.why, m, c))) ? why : undefined;
+  }
+  /** What the next piece of work for a case goes by, or why none may be given out. Undefined: no duty stands behind it. */
+  async dispatch(tenant: string, caseId: string): Promise<Dispatch | undefined> {
+    const c = (await this.institutions.read<InstitutionCase>(tenant, caseThread(caseId))).record;
+    const id = c && mandateIdOfCase(c);
+    if (!c || !id) return undefined;
+    if (c.closed) return { refused: "This case was closed. Nothing more is done for it" };
+    const held = await this.mayGo(tenant, c);
+    if (held) return { refused: `${held.words}. No further step is started until a person allows it` };
+    const m = (await this.mandate(tenant, id)).record;
+    return { direction: m.terms.direction, doneWhen: m.terms.doneWhen, ...(m.terms.evidence ? { evidence: m.terms.evidence } : {}), ...(m.terms.workspaceId ? { workspaceId: m.terms.workspaceId } : {}) };
   }
   private async root(tenant: string, c: InstitutionCase): Promise<{ record: InstitutionCase; version: number } | undefined> {
     let at: InstitutionCase = c, version = -1;

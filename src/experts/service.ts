@@ -15,7 +15,7 @@ import type { ModelMessage } from "@godspeedai/cognate-capabilities";
 import { EXPERT_CAPABILITY_ANCHORS } from "../../domain/index.ts";
 import { parseExpertBudget, type ExpertModelBudget } from "./economics.ts";
 import { decodeExpertCursor, encodeExpertCursor, EXPERT_PAGE_DEFAULT, pageExpertRows, selectConversationPage } from "./pagination.ts";
-import { EXPERT_AGENT, EXPERT_TOOLS, isUnfinished, type Assignment, type Conversation, type Expert, type ExpertExecution, type ExpertMemory, type ExpertMessage, type ExpertState, type ExpertTool, type Handoff, type Team } from "./types.ts";
+import { EXPERT_AGENT, EXPERT_TOOLS, isUnfinished, type Assignment, type Conversation, type Dispatch, type Expert, type ExpertExecution, type ExpertMemory, type ExpertMessage, type ExpertState, type ExpertTool, type Handoff, type Team } from "./types.ts";
 import { ServiceError } from "@godspeedai/cognate-runtime-api";
 import { assertTeamInvariant, fingerprint, integer, json, mutateExperts, readExperts, readExpertsScope, readExpertRoot, restoreExperts, seedExperts, text, tools } from "./state.ts";
 import { stopAssignmentRun, stopAssignmentRuns } from "./stopRun.ts";
@@ -149,6 +149,8 @@ export class ExpertsService {
   standing: (tenant: string) => Promise<boolean> = async () => true;
   /** Optional institution-level staffing policy check for in-run team.member changes (VER-1-01). */
   mayStaffTeam?: (tenant: string, teamId: string) => Promise<boolean>;
+  /** Whether work bound to a standing duty may still be given out, and under which of its terms. Set by the institutions. */
+  mayDispatch?: (tenant: string, mandate: { readonly mandateId: string; readonly caseId: string }) => Promise<Dispatch | undefined>;
   constructor(readonly service: RuntimeService, readonly systemCaller: Caller) {}
   async unfinished(tenant: string): Promise<boolean> { return Object.values((await this.state(tenant)).assignments).some(isUnfinished); }
   /** Work that is being stopped because access was withdrawn, so that its record says that and not that a person cancelled it. */
@@ -655,6 +657,13 @@ export class ExpertsService {
     if (capability === "team.member" && ctx.runId && this.mayStaffTeam && !(await this.mayStaffTeam(ctx.tenant, String(input.teamId ?? "")))) {
       throw new Error("Your team may not adjust specialist workers. A person has to allow team.staff");
     }
+    let terms: Exclude<Dispatch, { refused: string }> | undefined;
+    if (capability === "team.delegate" && invoking?.execution.mandate) {
+      if (!this.mayDispatch) throw new Error("This work is for a standing duty, and its terms cannot be read. Nothing was given out");
+      const may = await this.mayDispatch(ctx.tenant, invoking.execution.mandate);
+      if (may && "refused" in may) throw new Error(may.refused);
+      terms = may;
+    }
     const mutation = () => this.mutate(ctx.tenant,`${ctx.actor.id}:${capability}:${requestId}`,{capability,input},state => {
       state.audit ??= [];
       state.audit.push({id:requestId,capability,by:invoking?.expertId ?? ctx.actor.id,actorKind:invoking ? "expert":ctx.actor.kind,runId:ctx.runId ?? null,causationId:ctx.causationId ?? null});
@@ -792,7 +801,11 @@ export class ExpertsService {
           // Whoever checks does not get the tool that edits files. They keep running commands under the objective's own
           // access, because a check that cannot run anything only has the word of the one who did the work.
           const checks=step?.reviews!==undefined;
-          const a=this.makeAssignment(state,{id,e,conversation:state.conversations[parent.conversationId]!,purpose:text(input.purpose,"purpose"),acceptance:strings(input.acceptance,"acceptance"),model:selectedRoute!,parent,mode:parent.mode,authorityTools:checks ? parent.authorityTools.filter(tool=>tool!=="edit"):parent.authorityTools,...(step?.reviews ? {reviews:step.reviews}:{})});
+          const a=this.makeAssignment(state,{id,e,conversation:state.conversations[parent.conversationId]!,purpose:text(input.purpose,"purpose"),acceptance:[...new Set([...strings(input.acceptance,"acceptance"),...(terms?.doneWhen ?? [])])],model:selectedRoute!,parent,mode:parent.mode,authorityTools:checks ? parent.authorityTools.filter(tool=>tool!=="edit"):parent.authorityTools,...(step?.reviews ? {reviews:step.reviews}:{})});
+          if(terms){
+            if(terms.workspaceId && terms.workspaceId!==state.conversations[parent.conversationId]!.workspaceId)throw new Error("The duty now works in another folder. Nothing more is given out for this stage");
+            a.execution.instructions+=`\nThe terms of the duty in force now, which take the place of any given earlier: ${JSON.stringify({direction:terms.direction,doneWhen:terms.doneWhen,...(terms.evidence ? {evidence:terms.evidence}:{})})}`;
+          }
           if(step){
             a.stepId=step.step;
             const before=step.after.flatMap(ref=>state.assignments[ref] ?? []);
@@ -801,9 +814,10 @@ export class ExpertsService {
             if(checks)a.execution.checks=true;
             if(checks)a.execution.instructions+=`\nYou check that work. Look at the files and run what shows whether it is true; do not go by what was said. Finish with expert_return and verdict "holds" or "fails", and name what you saw in output.`;
             // Only a check of the whole arrangement can speak for the whole objective. One inside a larger plan speaks for its part.
-            if(checks && plan!.pattern==="verify" && step.step.replace(/~\d+\//,"/")===`${plan!.id}/${plan!.parts.at(-1)!.id}` && parent.asked?.length){
+            const wantedNow=terms?.doneWhen.length ? terms.doneWhen : parent.asked;
+            if(checks && plan!.pattern==="verify" && step.step.replace(/~\d+\//,"/")===`${plan!.id}/${plan!.parts.at(-1)!.id}` && wantedNow?.length){
               a.covers=parent.id;
-              a.execution.instructions+=`\nThe person who gave this work said it is done when all of this is true. Say "holds" only if you saw each of them:\n${parent.asked.map(x=>`- ${x}`).join("\n")}`;
+              a.execution.instructions+=`\nThe person who gave this work said it is done when all of this is true. Say "holds" only if you saw each of them:\n${wantedNow.map(x=>`- ${x}`).join("\n")}`;
             }
           }
           return {assignmentId:a.id,status:a.status,...(step ? {step:step.step}:{})};

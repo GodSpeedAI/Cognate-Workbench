@@ -166,9 +166,23 @@ export function reconstructInterTeamState(
 }
 
 /** Current-holder authority check for human step decisions, independent of digest freshness (ORCH-3). */
-export function isAuthorizedStepDecider(binding: Binding | undefined, actorId: string): boolean {
-  if (!binding || binding.substrate !== "person" || !binding.actorId) return true;
+export function isAuthorizedStepDecider(binding: Binding | undefined, actorId: string, former: readonly string[] = []): boolean {
+  if (!binding || binding.substrate !== "person" || !binding.actorId) return !former.includes(actorId.trim());
   return binding.actorId.trim() === actorId.trim();
+}
+/**
+ * The accounts that held a role as somebody other than its holder now. A holder named without an account does not let them back in.
+ * Not among them: the account that gave the role away, which vouches for who has it (one account may act for both).
+ */
+export function formerActors(revisions: readonly Revision[], role: string, now: Binding | undefined): string[] {
+  const former: string[] = [];
+  let holder: string | undefined, changedBy: string | undefined;
+  for (const r of revisions) {
+    const b = r.bindings.find((x) => x.role === role);
+    if (identity(b) !== holder) { holder = identity(b); changedBy = r.by.trim(); }
+    if (b?.substrate === "person" && b.actorId && identity(b) !== identity(now)) former.push(b.actorId.trim());
+  }
+  return former.filter((a) => a !== changedBy);
 }
 const settled = (s: CaseStep): boolean => s.status === "done" || s.status === "skipped";
 
@@ -193,6 +207,8 @@ export class InstitutionsService {
       const inst = await this.teamOf(tenant, teamId);
       return Boolean(inst && await this.standing.lets(tenant, inst.institutionId, "team.staff"));
     };
+    // A stage gives its steps out one after another. Each one is asked about as it goes, and goes by the terms in force then.
+    this.experts.mayDispatch = async (tenant, ref) => this.standing.dispatch(tenant, ref.caseId);
   }
   /** One clock for a case and for whoever looks after it, so that what is late is late for both. */
   private now(): string { return this.standing.iso(); }
@@ -330,7 +346,7 @@ export class InstitutionsService {
         ...(parentCell ? { cell: parentCell } : {}),
         ...(parentCase?.origin?.permission ? { permission: parentCase.origin.permission } : {}),
         ...(parentCase?.origin?.under ? { under: parentCase.origin.under } : {}),
-        ...(inheritedClaims?.length ? { claims: inheritedClaims } : {}),
+        ...(inheritedClaims !== undefined ? { claims: inheritedClaims } : {}),
       },
     }, ctx);
     return { caseId: opened.caseId, institutionId: target.record.institutionId, status: opened.status, requestedBy: a.id };
@@ -804,8 +820,10 @@ export class InstitutionsService {
     const revision = revisionOf(record, c.revision), item = revision.items.find((x) => x.interactions.includes(id))!;
     const held = !step.forced && item.when !== null && compare(parseCondition(item.when)!, c.facts) === "unknown";
     const holderBinding = revision.bindings.find((b) => b.role === interaction.performed_by);
-    if (!held && !isAuthorizedStepDecider(holderBinding, ctx.actor.id)) {
-      throw new Error(`Only ${holderBinding!.participant} (actor ${holderBinding!.actorId}), who currently holds ${interaction.performed_by}, may decide ${id}; ${ctx.actor.id} is not authorized`);
+    // Whoever had the role before it went to somebody else, up to the revision this case is on, says nothing more about it.
+    const former = formerActors(record.revisions.filter((r) => r.revision <= c.revision), interaction.performed_by, holderBinding);
+    if (held ? former.includes(ctx.actor.id.trim()) : !isAuthorizedStepDecider(holderBinding, ctx.actor.id, former)) {
+      throw new Error(`Only ${holderBinding?.participant || "whoever is named next"}${holderBinding?.actorId ? ` (actor ${holderBinding.actorId})` : ""}, who currently holds ${interaction.performed_by}, may decide ${id}; ${ctx.actor.id} is not authorized`);
     }
     if (held) {
       if (decision !== "do" && decision !== "skip") throw new Error('Say "do" or "skip" for this step');
@@ -1020,7 +1038,7 @@ export class InstitutionsService {
       if (!this.cells) return { failed: `${step.id} is held by another cell, and this Workbench is not connected to any` };
       if (!run.cell) {
         // Any connected machine that offers this team and has room. Which one was chosen is kept, so it is never asked of two.
-        const to = participant.startsWith(ANY_CELL) ? await this.cells.place(participant.slice(ANY_CELL.length)) : participant;
+        const to = participant.startsWith(ANY_CELL) ? await this.cells.place(participant.slice(ANY_CELL.length), step.resource) : participant;
         if (!to) return { waiting: `No connected machine offers ${participant.slice(ANY_CELL.length)} with room for this now` };
         run.cell = to; await save();
       }

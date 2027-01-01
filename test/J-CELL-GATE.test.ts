@@ -265,7 +265,8 @@ test("J-CELL-GATE: which turn a question is at outlives the slot, so an old turn
     expect(await second()).toHaveProperty("waiting");
     asked.length = 0; ahead += LONG;
     expect(await second()).toHaveProperty("waiting");
-    expect(asked).toEqual([`${q.id}-2`]);
+    // A name SEA-Forge was asked about and did not answer is not used again: it may have decided it, and would repeat that.
+    expect(asked).toEqual([`${q.id}-3`]);
     await cells.stop();
   });
 }, 60_000);
