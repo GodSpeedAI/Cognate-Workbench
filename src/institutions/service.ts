@@ -20,7 +20,7 @@ import type { Slot } from "./authority.ts";
 import { ANY as ANY_CELL, cellOf, sendKey, sentUnder, type Cells } from "./cells.ts";
 import { bindingsOf } from "./conflicts.ts";
 import { mandateEvidenceMet, type Mandate, type StandingWork } from "./mandates.ts";
-import { deriveTeamObservedFacts, overview } from "./overview.ts";
+import { deriveTeamObservedFacts, canAgentReadOrganizationOverview, overview } from "./overview.ts";
 import { caseThread, institutionThread, readRecord, REGISTRY_PAGE_SIZE, registryPageThread, registryThread, workThread, writeRecord } from "./store.ts";
 import type { Binding, CaseStep, Institution, Facts, InstitutionCase, Interaction, Manifest, Origin, PlanItem, Revision } from "./types.ts";
 
@@ -250,7 +250,13 @@ export class InstitutionsService {
   private async lookedAt(raw: unknown, ctx: HandlerContext): Promise<unknown> {
     const input = (raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {}) as Input, a = await this.experts.invocation(ctx, input.assignmentId);
     const own = a.teamId ? await this.teamOf(ctx.tenant, a.teamId) : undefined;
-    if (!own || !a.execution.tools.includes("organization_overview") || !(await this.standing.lets(ctx.tenant, own.institutionId, "organization.overview"))) throw new Error("Your team may not look at the organization. A person has to allow it");
+    const granted = Boolean(own && a.execution.tools.includes("organization_overview"));
+    const decision = canAgentReadOrganizationOverview({
+      hasInstitution: Boolean(own),
+      hasToolGrant: granted,
+      mandateAllowsOverview: own && granted ? await this.standing.lets(ctx.tenant, own.institutionId, "organization.overview") : false,
+    });
+    if (!own || !decision.allowed) throw new Error(decision.reason);
     return overview(this.standing, ctx.tenant, { about: input.about, after: input.after, ...(input.suppose === undefined ? {} : { suppose: input.suppose }) }, own.institutionId);
   }
   /** An Orchestrator's request for help from another active team, strictly governed by team_ask and case.open allowance. */

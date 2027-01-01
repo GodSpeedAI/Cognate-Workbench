@@ -27,6 +27,7 @@ import {
   dirBytes,
   dist,
   isAuthorizationDenial,
+  phaseDurations,
   snapshotResources,
   startScaleSeaForge,
   verifyEventLedger,
@@ -61,6 +62,8 @@ const spec = {
   events,
   authority: useAuthority ? ("sea-forge" as const) : ("off" as const),
   evidenceEnabled: true,
+  // The first step of each case keeps evidence, so producing it can be timed apart from settling (SCALE-2).
+  evidenceOnWork: true,
   mode,
   scenarios: runScenarios,
   cohort: trackCohort,
@@ -95,7 +98,7 @@ const model = (n: number) => ({
       reviews: null,
       when: null,
       requires_person: false,
-      evidence: isSettlement ? "fact comparison recorded" : null,
+      evidence: isSettlement ? "fact comparison recorded" : k === 0 ? "fact recorded" : null,
     };
   }),
 });
@@ -199,6 +202,8 @@ try {
     evidenceCpuMs: 0,
     settlementMs: [] as number[],
     settlementCpuMs: 0,
+    evidenceProductionMs: [] as number[],
+    settlementExecutionMs: [] as number[],
     throughputEps: [] as number[],
   };
   const workspaceId = seededWorkspaceId ?? ((await service.invoke(LOCAL_OPERATOR, { capability: "workspace.select", input: { path: join(root, "work") } }) as { workspaceId: string }).workspaceId);
@@ -417,6 +422,10 @@ try {
     const cpuSt1 = process.cpuUsage(cpuSt0);
     phase.settlementCpuMs += (cpuSt1.user + cpuSt1.system) / 1000;
 
+    const ran = phaseDurations(instRec, c);
+    phase.evidenceProductionMs.push(...ran.evidenceProductionMs);
+    phase.settlementExecutionMs.push(...ran.settlementExecutionMs);
+
     humanInterventions += countHumanInterventions(instRec, c);
     const workSplit = classifyCaseWork(instRec, c);
     productiveSteps += workSplit.productiveSteps;
@@ -614,6 +623,8 @@ try {
       authority: dist(sfLatDelta),
       evidence: dist(phase.evidenceMs),
       settlement: dist(phase.settlementMs),
+      evidenceProduction: dist(phase.evidenceProductionMs),
+      settlementExecution: dist(phase.settlementExecutionMs),
     },
     workBreakdown: {
       productiveSteps,
@@ -653,8 +664,9 @@ try {
         seaForgeStorageBytes: seaForge ? await dirBytes(seaForge.root) : 0,
         latencyMs: dist(sfLatDelta),
       },
-      evidence: { checks: phase.evidenceMs.length, cpuMs: +phase.evidenceCpuMs.toFixed(2), latencyMs: dist(phase.evidenceMs) },
-      settlement: { checks: phase.settlementMs.length, cpuMs: +phase.settlementCpuMs.toFixed(2), latencyMs: dist(phase.settlementMs) },
+      // `check*` is the later verification of the records; `execution*` is the step itself running. Processor use is measured for the checks only.
+      evidence: { checks: phase.evidenceMs.length, cpuMs: +phase.evidenceCpuMs.toFixed(2), latencyMs: dist(phase.evidenceMs), executionLatencyMs: dist(phase.evidenceProductionMs), executedSteps: phase.evidenceProductionMs.length },
+      settlement: { checks: phase.settlementMs.length, cpuMs: +phase.settlementCpuMs.toFixed(2), latencyMs: dist(phase.settlementMs), executionLatencyMs: dist(phase.settlementExecutionMs), executedSteps: phase.settlementExecutionMs.length },
     },
     resources: {
       setup: diffResources(resSetupStart, resAfterSetup),

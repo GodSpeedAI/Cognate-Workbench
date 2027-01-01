@@ -5,6 +5,7 @@ import {
   countHumanInterventions,
   derivedCaseId,
   isAuthorizationDenial,
+  phaseDurations,
   verifyEventLedger,
   workloadSignature,
 } from "../scripts/standing-scale-lib.ts";
@@ -32,6 +33,18 @@ describe("standing-scale-lib contracts (SCALE-1..5)", () => {
     expect(workloadSignature({ ...base, mode: "scenarios", scenarios: true, cohort: false })).not.toBe(
       workloadSignature({ ...base, mode: "scenarios", scenarios: true, cohort: true }),
     );
+  });
+
+  test("phaseDurations times producing evidence apart from settling, and never makes up a time (SCALE-2)", () => {
+    const inst = { manifest: { interactions: [
+      { id: "look", kind: "work", evidence: "seen" }, { id: "tidy", kind: "work", evidence: null },
+      { id: "untimed", kind: "work", evidence: "seen" }, { id: "settle", kind: "settlement", evidence: "agreed" }, { id: "later", kind: "work", evidence: "seen" },
+    ] } };
+    const steps = {
+      look: { status: "done", durationMs: 7 }, tidy: { status: "done", durationMs: 100 }, untimed: { status: "done", startedAt: null, endedAt: null },
+      settle: { status: "done", startedAt: "2026-01-01T00:00:00.000Z", endedAt: "2026-01-01T00:00:00.250Z" }, later: { status: "pending" },
+    };
+    expect(phaseDurations(inst, { steps })).toEqual({ evidenceProductionMs: [7], settlementExecutionMs: [250] });
   });
 
   test("isAuthorizationDenial accepts genuine denials and rejects unrelated failures", () => {
