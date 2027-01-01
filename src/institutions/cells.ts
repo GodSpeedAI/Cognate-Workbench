@@ -859,7 +859,7 @@ export function wrongReferences(a: Input, wanted: Wanted): string | undefined {
   const r = (a.references ?? {}) as Record<string, Input | undefined>, { decision: d, evidence: e, settlement: s } = r, op = String(d?.operationId ?? "");
   if (!d || !e || !s) return "it does not say how SEA-Forge there allowed and settled it";
   /** Asked again after a while, or after a person allowed it, a question keeps its name and gets an ending. */
-  const named = (id: string, name: string) => id.startsWith(name) && /^(-[1-9]\d{0,3})?(-approved)?$/.test(id.slice(name.length));
+  const named = (id: string, name: string) => id.startsWith(name) && /^(-[1-9]\d{0,14})?(-approved)?$/.test(id.slice(name.length));
   const decided = (x: Input) => x.decisionId === `env-authority_decision-${String(x.operationId)}` && ULID.test(String(x.ledgerEntry));
   if ((r.request as unknown) !== wanted.request || a.childId !== wanted.caseId || !named(op, wanted.accept)) return "what it cites was allowed for something else";
   const entries = [d.ledgerEntry, e.ledgerEntry, s.ledgerEntry].map(String);

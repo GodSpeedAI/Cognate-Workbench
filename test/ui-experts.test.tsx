@@ -1,4 +1,5 @@
 // Presentation tests for Expert and Team setup: labels, route choices, authority text and activation guidance.
+import { registerDom, releaseDom } from "./dom-env.ts";
 import { describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ExpertEditor } from "../src/ui/experts/ExpertEditor.tsx";
@@ -117,14 +118,33 @@ describe("AssignmentSettlement", () => {
     expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Accept result<\/button>/);
   });
 
-  test("exposes settlement only after the review record supports it", () => {
+  test("exposes settlement only after the review record supports it", async () => {
     const current = assignment({ verdict: "accept", rationale: "Independent test passed", evidence: ["assignment-independent"], by: "operator" });
     const other = independent();
     const experts = { builder: { id: "builder", name: "Builder", lifecycle: "active" as const, definition: { id: "def-builder", specialization: "Build", instructions: "", route: null, tools: [], contextBudget: 8000, maxSteps: 4 } } };
     const traces = { "run-independent": [{ toolCallId: "tc-1", tool: "read", args: {}, status: "success" as const }] };
     const html = renderToStaticMarkup(<AssignmentSettlement assignment={current} assignments={[current, other]} experts={experts} traces={traces} busy={false} onReview={() => {}} onSettle={() => {}} />);
     expect(html).toContain("Human review: accept");
-    expect(html).toMatch(/<button[^>]*>Accept result<\/button>/);
+    // With no reason written down yet, it cannot be pressed.
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Accept result<\/button>/);
+    registerDom();
+    try {
+      const { cleanup, fireEvent, render } = await import("@testing-library/react/pure");
+      const said: unknown[][] = [];
+      const press = (assignments: Assignment[]) => {
+        const view = render(<AssignmentSettlement assignment={current} assignments={assignments} experts={experts} traces={traces} busy={false} onReview={() => {}} onSettle={(...a: unknown[]) => { said.push(a); }} />);
+        fireEvent.change(view.getByPlaceholderText("Record the human decision and reason"), { target: { value: "I read it" } });
+        const button = view.getByText("Accept result") as HTMLButtonElement;
+        const enabled = !button.disabled;
+        fireEvent.click(button);
+        cleanup();
+        return enabled;
+      };
+      expect(press([current])).toBe(false);
+      expect(said).toEqual([]);
+      expect(press([current, other])).toBe(true);
+      expect(said).toEqual([["accepted", "I read it"]]);
+    } finally { await releaseDom(); }
   });
 });
 

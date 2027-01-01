@@ -241,7 +241,16 @@ export async function restoreExpertSectionEntries(service: RuntimeService, calle
   if (expectedFingerprint !== undefined && sectionFingerprintOf(section, entries) !== expectedFingerprint) {
     throw new Error(`Expert section ${section} failed its manifest fingerprint verification`);
   }
+  if (section === "assignments") for (const [, value] of entries) keepDecision(value);
   return entries;
+}
+
+/** Records kept before 0.7.1 call a person's decision `settlement`. It is the same decision, so it is read under its present name. */
+export function keepDecision(assignment: unknown): void {
+  const a = assignment as { settlement?: unknown; humanDecision?: unknown } | null;
+  if (!a || typeof a !== "object" || !("settlement" in a)) return;
+  if (a.humanDecision === undefined) a.humanDecision = a.settlement ?? null;
+  delete a.settlement;
 }
 
 /** Trie-directed point reads: locate each record's leaf through the manifest's nibble trie and
@@ -268,7 +277,9 @@ export async function readExpertRecords(service: RuntimeService, caller: Caller,
       const value = payload.items[id];
       if (value === undefined) continue;
       if (!partitionIdentity(id, reference, section)) throw new Error(`Expert ${section} identity ${id} is assigned to the wrong partition path`);
-      results.set(id, structuredClone(value));
+      const copy = structuredClone(value);
+      if (section === "assignments") keepDecision(copy);
+      results.set(id, copy);
     }
   }
   return results;
