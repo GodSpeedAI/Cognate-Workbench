@@ -6,7 +6,7 @@ import { useCognate, useContinuations, useProjection } from "@godspeedai/cognate
 import { HandoffOriginBanner } from "../handoffs/Handoffs.tsx";
 import type { ModelConfig } from "../../components/providerRegistry.ts";
 import { SharedSurface } from "../SharedSurface.tsx";
-import { type Assignment, type Conversation, type Expert, type ExpertMemory, type ExpertState, type ExpertTool, type Team } from "../../experts/types.ts";
+import { isAgentToAgentMessage, type Assignment, type Conversation, type Expert, type ExpertMemory, type ExpertState, type ExpertTool, type Team } from "../../experts/types.ts";
 import { canonicalJson } from "../../canonicalJson.ts";
 import { InstitutionsView } from "./InstitutionsView.tsx";
 import { ExpertEditor } from "./ExpertEditor.tsx";
@@ -411,7 +411,7 @@ export function ConversationTranscriptView({ scope, messages, agentMessages = []
   readonly busy?: boolean;
   readonly onCancelInbox?: (messageId: string) => void;
 }) {
-  const human = messages.filter((item) => !(item.sender.kind === "expert" && item.visibility === "addressed"));
+  const human = messages.filter((item) => !isAgentToAgentMessage(item));
   return <>
     <ol className="experts-transcript" aria-label="Conversation messages">
       {human.map((item) => <li key={item.id}><strong>{item.sender.kind === "human" ? "You" : experts[item.sender.id]?.name ?? item.sender.id}</strong><span className="experts-status">Message{item.sequence === undefined ? "" : ` #${item.sequence}`} · {item.inboxStatus ?? item.delivery}</span><p>{item.text}</p>{scope === "team" && item.sender.kind === "human" && ["queued","pending"].includes(item.inboxStatus ?? item.delivery) && <button type="button" className="global-panel-btn" disabled={busy} onClick={() => onCancelInbox(item.id)}>Cancel pending update</button>}</li>)}
@@ -426,7 +426,7 @@ function AgentMessagesDrawer({ agentMessages, messages, experts }: {
   readonly messages: readonly NonNullable<ExpertState["messages"][string]>[];
   readonly experts: Readonly<Record<string, Expert>>;
 }) {
-  const internal = [...agentMessages, ...messages.filter((item) => item.sender.kind === "expert" && item.visibility === "addressed")].filter((m, idx, arr) => arr.findIndex((x) => x.id === m.id) === idx);
+  const internal = [...agentMessages, ...messages.filter(isAgentToAgentMessage)].filter((m, idx, arr) => arr.findIndex((x) => x.id === m.id) === idx);
   if (internal.length === 0) return null;
   return <details className="experts-agent-messages" data-agent-messages>
     <summary>Inspect agent-to-agent messages ({internal.length})</summary>
@@ -513,8 +513,8 @@ export function ConversationPane({ doneWhen, onDoneWhen, mayChange, onMayChange,
     {messageCursor && <button type="button" className="global-panel-btn" disabled={messageBusy} onClick={onLoadOlderMessages}>Load older messages</button>}
     {messageBusy && <p role="status" className="experts-muted">Loading conversation history…</p>}
     <ol className="experts-transcript" aria-label="Conversation messages">
-      {messages.filter((item) => !(item.sender.kind === "expert" && item.visibility === "addressed")).map((item) => <li key={item.id}><strong>{item.sender.kind === "human" ? "You" : experts[item.sender.id]?.name ?? item.sender.id}</strong><span className="experts-status">Message{item.sequence === undefined ? "" : ` #${item.sequence}`} · {item.inboxStatus ?? item.delivery}</span><p>{item.text}</p>{scope === "team" && item.sender.kind === "human" && ["queued","pending"].includes(item.inboxStatus ?? item.delivery) && <button type="button" className="global-panel-btn" disabled={busy} onClick={() => onCancelInbox(item.id)}>Cancel pending update</button>}</li>)}
-      {messages.filter((item) => !(item.sender.kind === "expert" && item.visibility === "addressed")).length === 0 && <li className="experts-empty">No messages yet. Send a task to start this conversation.</li>}
+      {messages.filter((item) => !isAgentToAgentMessage(item)).map((item) => <li key={item.id}><strong>{item.sender.kind === "human" ? "You" : experts[item.sender.id]?.name ?? item.sender.id}</strong><span className="experts-status">Message{item.sequence === undefined ? "" : ` #${item.sequence}`} · {item.inboxStatus ?? item.delivery}</span><p>{item.text}</p>{scope === "team" && item.sender.kind === "human" && ["queued","pending"].includes(item.inboxStatus ?? item.delivery) && <button type="button" className="global-panel-btn" disabled={busy} onClick={() => onCancelInbox(item.id)}>Cancel pending update</button>}</li>)}
+      {messages.filter((item) => !isAgentToAgentMessage(item)).length === 0 && <li className="experts-empty">No messages yet. Send a task to start this conversation.</li>}
     </ol>
     <AgentMessagesDrawer agentMessages={agentMessages} messages={messages} experts={experts} />
     {assignments.length > 0 && <section className="experts-assignments" aria-labelledby="experts-assignments-heading"><h3 id="experts-assignments-heading">Assignments</h3><ol>{assignments.map((assignment) => <li key={assignment.id} id={`assignment-${assignment.id}`}><div><strong>{experts[assignment.expertId]?.name ?? assignment.expertId}</strong><span className="experts-status">{isStopping(assignment) ? "Stopping" : assignmentLabel(assignment.status)}</span><p>{assignment.purpose}</p></div>

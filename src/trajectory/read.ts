@@ -1,6 +1,7 @@
 // Reads one trajectory out of the durable records: a conversation, an Expert's objective with everything delegated
 // under it, or a Task with all work done for it. This is a read. It writes nothing, starts nothing and guesses nothing
 // silently: what is not recorded becomes a gap, and what is worked out says so on its link.
+import { isAgentToAgentMessage } from "../experts/types.ts";
 import { WITHDRAWN } from "../auth/live.ts";
 import type { StoredEvent } from "@godspeedai/cognate-events";
 import type { Caller, RunView, RuntimeService } from "@godspeedai/cognate-runtime-api";
@@ -400,9 +401,9 @@ async function readAssignment(b: Builder, service: RuntimeService, caller: Calle
     // Human acceptance is recorded as a decision, distinct from governed settlement (EVID-3).
     if (a.humanDecision) { const aid = b.thing({ id: `decision:acceptance:${a.id}`, kind: "decision", title: a.humanDecision.decision === "accepted" ? "Accepted" : "Sent back", state: a.humanDecision.decision === "accepted" ? "done" : "failed", actor: by(a.humanDecision.by), note: line(a.humanDecision.rationale) }); b.link(aid, "decided", id, "observed"); }
   }
-  for (const m of Object.values(state.messages).filter((x) => work.some((a) => (x.targetAssignmentId && a.id === x.targetAssignmentId) || (x.visibility === "addressed" && x.assignmentId && a.id === x.assignmentId)))) {
+  for (const m of Object.values(state.messages).filter((x) => work.some((a) => (x.targetAssignmentId && a.id === x.targetAssignmentId) || (isAgentToAgentMessage(x) && x.assignmentId && a.id === x.assignmentId)))) {
     const from = m.sender.kind === "human" ? person : `expert:${m.sender.id}`;
-    const mid = b.thing({ id: `message:${m.id}`, kind: "message", title: line(m.text, 90), sent: cut(m.text), actor: from, state: m.inboxStatus === "incorporated" ? "done" : m.inboxStatus === "pending" || m.inboxStatus === "queued" ? "waiting" : "stopped", note: m.inboxStatus === "incorporated" ? "Read by the expert" : m.inboxStatus === "late" ? "Arrived after the work had ended" : m.visibility === "addressed" ? `Addressed to ${state.experts[m.recipientId]?.name ?? m.recipientId}` : undefined });
+    const mid = b.thing({ id: `message:${m.id}`, kind: "message", title: line(m.text, 90), sent: cut(m.text), actor: from, state: m.inboxStatus === "incorporated" || (!m.inboxStatus && m.delivery === "delivered") ? "done" : m.inboxStatus === "pending" || m.inboxStatus === "queued" ? "waiting" : "stopped", note: m.inboxStatus === "incorporated" ? "Read by the expert" : m.inboxStatus === "late" ? "Arrived after the work had ended" : isAgentToAgentMessage(m) ? `${m.visibility === "addressed" ? "Addressed" : "Handed back"} to ${state.experts[m.recipientId]?.name ?? m.recipientId}` : undefined });
     const target = m.targetAssignmentId && work.some((a) => a.id === m.targetAssignmentId) ? `assignment:${m.targetAssignmentId}` : m.assignmentId && work.some((a) => a.id === m.assignmentId) ? `assignment:${m.assignmentId}` : undefined;
     if (target) b.link(mid, "told", target, "observed");
   }

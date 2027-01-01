@@ -108,6 +108,20 @@ async function startDuty(h: ReturnType<typeof makeMemory>, institutionId: string
   return p.mandateId;
 }
 
+/** The ten kinds of the mission's section 12, each by its short name, and the finding that answers for it. */
+const SECTION_12: Readonly<Record<string, (typeof FINDINGS)[number]>> = {
+  "Contradictory instructions": "contradictory-instructions",
+  "Redundant policies": "redundant-policies",
+  "Excessive approval requirements": "excessive-approvals",
+  "Unnecessarily complex workflows": "needless-steps",
+  "Duplicated responsibilities": "duplicated-responsibilities",
+  "Low-value scheduled routines": "low-value-routine",
+  "Wasteful inter-agent communication": "wasteful-messages",
+  "Unproductive orchestration": "unproductive-orchestration",
+  "Repeated escalation of already-resolvable decisions": "repeated-escalation",
+  "Organizational structures that no longer justify their cost": "not-worth-its-cost",
+};
+
 describe("BUR-1: All 10 bureaucracy findings (positive + near-case + 1 proposal + before/after burden)", () => {
   test("all 10 FINDINGS kinds trigger on positive records, stay silent on near-cases, produce 1 supported proposal each, and applying one lowers measured burden", async () => {
     const seenPositive = new Set<string>();
@@ -365,6 +379,10 @@ describe("BUR-1: All 10 bureaucracy findings (positive + near-case + 1 proposal 
     // Confirm EVERY SINGLE ONE of the 10 FINDINGS was exercised for both positive and near-case!
     expect([...seenPositive].sort()).toEqual([...FINDINGS].sort());
     expect([...seenNear].sort()).toEqual([...FINDINGS].sort());
+    // Every section 12 kind has a finding of its own, found from records and with a near case that stayed silent.
+    expect(Object.keys(SECTION_12)).toHaveLength(10);
+    expect(Object.values(SECTION_12).sort()).toEqual([...FINDINGS].sort());
+    for (const [kind, finding] of Object.entries(SECTION_12)) expect({ kind, found: seenPositive.has(finding), near: seenNear.has(finding) }).toEqual({ kind, found: true, near: true });
   });
 });
 

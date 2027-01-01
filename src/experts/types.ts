@@ -55,6 +55,9 @@ export interface ExpertMessage {
   incorporatedAtBoundary?: string | null; terminalAtBoundary?: string | null; supersedesId?: string | null;
   visibility?: "team" | "addressed";
 }
+/** One Expert speaking to another, addressed or handing work back. It stays out of what a person reads as their conversation, and is opened by inspection. */
+export const isAgentToAgentMessage = (m: Pick<ExpertMessage, "sender" | "recipientId">): boolean =>
+  m.sender.kind === "expert" && m.recipientId !== "human";
 export interface Handoff {
   assignmentId: string; expertId: string; runId: string;
   disposition: "result" | "abstained" | "declined" | "failed";

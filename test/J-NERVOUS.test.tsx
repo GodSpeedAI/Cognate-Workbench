@@ -456,9 +456,11 @@ describe("J-NERVOUS (#325): production sensing, hard spending ceiling, depth bou
 
       // Inventory EVERY agent-to-agent message from durable state
       const state = await app.state();
-      const agentMsgs = Object.values(state.messages).filter((m) => m.sender.kind === "expert" && m.visibility === "addressed");
-      expect(agentMsgs).toHaveLength(2);
-      expect(agentMsgs.map((m) => m.text).sort()).toEqual([...sentTexts].sort());
+      // The two addressed messages, and the Builder handing its work back to the Product Manager.
+      const agentMsgs = Object.values(state.messages).filter((m) => m.sender.kind === "expert" && m.recipientId !== "human");
+      expect(agentMsgs).toHaveLength(3);
+      expect(agentMsgs.filter((m) => m.visibility === "addressed").map((m) => m.text).sort()).toEqual([...sentTexts].sort());
+      expect(agentMsgs.filter((m) => m.visibility !== "addressed").map((m) => [m.sender.id, m.recipientId])).toEqual([["builder", "product-manager"]]);
 
       // 1. Human conversation read (both paginated and unpaginated) MUST contain ZERO agent-to-agent messages
       const ctxFull = (await invoke(app, "expert.context", { conversationId: root.conversationId })) as unknown as { messages: ExpertMessage[]; agentMessages: ExpertMessage[] };

@@ -15,7 +15,7 @@ import type { ModelMessage } from "@godspeedai/cognate-capabilities";
 import { EXPERT_CAPABILITY_ANCHORS } from "../../domain/index.ts";
 import { parseExpertBudget, type ExpertModelBudget } from "./economics.ts";
 import { decodeExpertCursor, encodeExpertCursor, EXPERT_PAGE_DEFAULT, pageExpertRows, selectConversationPage } from "./pagination.ts";
-import { EXPERT_AGENT, EXPERT_TOOLS, isUnfinished, type Assignment, type Conversation, type Dispatch, type Expert, type ExpertExecution, type ExpertMemory, type ExpertMessage, type ExpertState, type ExpertTool, type Handoff, type Team } from "./types.ts";
+import { EXPERT_AGENT, EXPERT_TOOLS, isUnfinished, type Assignment, type Conversation, type Dispatch, type Expert, type ExpertExecution, type ExpertMemory, type ExpertMessage, type ExpertState, type ExpertTool, type Handoff, type Team, isAgentToAgentMessage } from "./types.ts";
 import { ServiceError } from "@godspeedai/cognate-runtime-api";
 import { assertTeamInvariant, fingerprint, integer, json, mutateExperts, readExperts, readExpertsScope, readExpertRoot, restoreExperts, seedExperts, text, tools } from "./state.ts";
 import { stopAssignmentRun, stopAssignmentRuns } from "./stopRun.ts";
@@ -56,12 +56,10 @@ function strings(raw: unknown, field: string, required = true): string[] {
   if (!Array.isArray(raw) || (required && !raw.length) || raw.length > 50) throw new Error(`${field} must be a bounded list`);
   return raw.map(v => text(v,field,4000));
 }
-/** Whether a message is internal agent-to-agent traffic that must stay out of human conversation transcripts. */
-export const isAgentToAgentMessage = (m: Pick<ExpertMessage, "sender" | "visibility">): boolean =>
-  m.sender.kind === "expert" && m.visibility === "addressed";
+export { isAgentToAgentMessage };
 
 /** Separate human-facing conversation transcript from internal agent-to-agent messages (which remain inspectable). */
-export function partitionConversationMessages<T extends Pick<ExpertMessage, "sender" | "visibility">>(
+export function partitionConversationMessages<T extends Pick<ExpertMessage, "sender" | "recipientId">>(
   messages: readonly T[],
 ): { readonly humanMessages: T[]; readonly agentMessages: T[] } {
   const humanMessages: T[] = [];
