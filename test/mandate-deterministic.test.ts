@@ -573,8 +573,27 @@ describe("who may let a duty go on, and what counts as settled", () => {
     h.now = BASE_TIME + 2 * DAY;
     await h.cmd("institution.advance", { institutionId: inst, caseId: id, facts: { grade: "good", payment: 6 } });
     expect((await one()).held).toMatchObject({ why: "expired", words: expect.stringContaining("It is also to pay 6") });
+    // A hold kept by an older version says nothing of the payment: it is shown again before anything is allowed.
+    const at = await h.institutions.read<InstitutionCase>("local", caseThread(id)), old = at.record!;
+    await h.institutions.write("local", caseThread(id), { ...old, held: { ...old.held!, words: old.held!.words.split(". It is also")[0]! } }, at.version);
+    await expect(answer("authority", "finish")).rejects.toThrow("has changed");
+    expect([(await mandate()).paid ?? 0, (await one()).held!.words]).toEqual([0, expect.stringContaining("It is also to pay 6")]);
     await answer("authority", "finish");
     expect([(await one()).status, (await mandate()).paid]).toEqual(["done", 6]);
+  });
+
+  test("an answer to a step nobody is on record as having been asked for needs the duty's leave", async () => {
+    const { h, inst, id, one } = await scene([step("look", "Manager", { when: "grade = good", requires_person: true }), step("settle", "Gate", { kind: "settlement", after: ["look"] })], { expiresAt: new Date(BASE_TIME + DAY).toISOString() });
+    // The fact came in, and the case was saved before this step was looked at again.
+    const at = await h.institutions.read<InstitutionCase>("local", caseThread(id));
+    await h.institutions.write("local", caseThread(id), { ...at.record!, facts: { ...at.record!.facts, grade: "good" } }, at.version);
+    const decide = async () => h.cmd("institution.decide", { institutionId: inst, caseId: id, interaction: "look", decision: "done", note: "Seen", expectedDigest: decisionDigest(await one(), "look") });
+    h.now = BASE_TIME + 2 * DAY;
+    await expect(decide()).rejects.toThrow("has run out");
+    expect((await one()).steps.look!.status).toBe("waiting");
+    h.now = BASE_TIME;
+    await decide();
+    expect((await one()).steps.look!.status).toBe("done");
   });
 
   test("writing the owner's name another way makes nobody else the one who answers for them", async () => {
@@ -585,6 +604,11 @@ describe("who may let a duty go on, and what counts as settled", () => {
     await h.cmd("mandate.manage", { mandateId: duty, action: "pause" });
     await expect(h.cmd("mandate.manage", { mandateId: duty, action: "resume" }, "actor:hal")).rejects.toThrow("actor:hal is not authorized");
     await h.cmd("mandate.manage", { mandateId: duty, action: "resume" });
+    // Nor does having named a program or an Expert of the same name.
+    const now = await h.institutions.institution("local", inst), as = (by: string, substrate: string) => ({ ...last, by, bindings: last.bindings.map((b) => (b.role === "Manager" ? { ...b, substrate } : b)) });
+    await h.institutions.write("local", institutionThread(inst), { ...now.record, revision: 2, revisions: [{ ...as("actor:hal", "expert"), revision: 1 }, { ...as("operator", "person"), revision: 2 }] } as never, now.version);
+    await h.cmd("mandate.manage", { mandateId: duty, action: "pause" });
+    await expect(h.cmd("mandate.manage", { mandateId: duty, action: "resume" }, "actor:hal")).rejects.toThrow("actor:hal is not authorized");
   });
 
   test("that nobody can look now does not take back a refusal, and does take back a settlement", () => {

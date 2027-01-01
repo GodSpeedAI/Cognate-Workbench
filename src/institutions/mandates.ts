@@ -730,7 +730,7 @@ export class StandingWork {
     const who = this.ownerOf(institution, terms), held = (r: Institution["revisions"][number]) => r.bindings.find((x) => x.role === terms.owner);
     const back = institution.revisions.filter((r) => r.revision <= institution.revision).sort((a, b) => b.revision - a.revision), now = held(back[0]!)!;
     const account = now.actorId?.trim() || undefined;
-    const other = back.findIndex((r) => identity(held(r)) !== identity(now) || Boolean(held(r)?.actorId?.trim())), named = back[(other < 0 ? back.length : other) - 1]?.by;
+    const other = back.findIndex((r) => held(r)?.substrate !== now.substrate || identity(held(r)) !== identity(now) || Boolean(held(r)?.actorId?.trim())), named = back[(other < 0 ? back.length : other) - 1]?.by;
     if ((account ?? named) !== actorId.trim()) throw new Error(`Only ${who} (actor ${account ?? `${named}, who named them`}), who holds ${terms.owner}, may do this; ${actorId} is not authorized`);
   }
   private async ownerAllows(tenant: string, mandateId: string, actorId: string): Promise<void> {
@@ -1379,6 +1379,13 @@ export class StandingWork {
         return { caseId: c.caseId, status: c.status };
       }
       // The whole piece of work may be finished: the case that asked for this one too, bound to this exact hold/revision/expiry/termination.
+      // What they were shown is what they allow. A hold that says something else by now is shown again first.
+      const says = await this.mayGo(ctx.tenant, structuredClone(c));
+      if (says && c.held && (says.why !== c.held.why || says.words !== c.held.words)) {
+        c.held = says; c.reason = says.words;
+        await this.institutions.write(ctx.tenant, caseThread(c.caseId), c, got.version);
+        throw new Error("What this asks has changed since it was shown to you. Look again; nothing was allowed");
+      }
       const root = await this.root(ctx.tenant, c), all = root?.record ?? c;
       // Going on after the duty ran out, ended or reached what it may pay is allowing it more: its owner's to do.
       if (all.origin?.kind === "mandate" && c.held && c.held.why !== "asks") await this.ownerAllows(ctx.tenant, all.origin.id, ctx.actor.id);

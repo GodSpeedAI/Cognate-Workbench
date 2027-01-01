@@ -831,6 +831,9 @@ export class InstitutionsService {
     if (!isAuthorizedStepDecider(holderBinding, ctx.actor.id, former)) {
       throw new Error(`Only ${holderBinding?.participant || "whoever is named next"}${holderBinding?.actorId ? ` (actor ${holderBinding.actorId})` : ""}, who currently holds ${interaction.performed_by}, may decide ${id}; ${ctx.actor.id} is not authorized`);
     }
+    // Whoever was asked while it was allowed may finish. If nothing says they were, it is asked now whether it is allowed.
+    const barred = !held && item.when !== null && !step.forced && !step.asked ? await this.standing.mayGo(ctx.tenant, c) : undefined;
+    if (barred) throw new Error(`${barred.words}. Nothing was decided: this step begins when a person allows it`);
     if (held) {
       if (decision !== "do" && decision !== "skip") throw new Error('Say "do" or "skip" for this step');
       for (const other of item.interactions) c.steps[other] = decision === "do" ? { status: "pending", forced: true, note } : { status: "skipped", note: note || "A person decided it does not apply", by: ctx.actor.id, startedAt: this.now(), endedAt: this.now() };
