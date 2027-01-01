@@ -1,27 +1,19 @@
 // TWIN-4: a person, and a Team's model orchestrator through its own tool, simulate the same change. Everything the organization
 // has on record is read whole immediately before and after each simulation, and so is every event the store took in between.
-import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { join } from "node:path";
 import { progress } from "../src/experts/arrangement.ts";
 import { stepsGiven } from "../src/experts/service.ts";
 import { LOCAL_OPERATOR } from "../src/server.ts";
 import { withExpertApp, waitForState, type ExpertTestApp, type FakeResponder } from "./expert-helpers.ts";
 import { holds, manifest, step } from "./institution-fixtures.ts";
+import { storedEvents } from "./store-events.ts";
 import { give, go, hear, loop, machine, machineHeld, start, terms, type Any } from "./standing-helpers.ts";
 
 const call = (name: string, args: Any) => ({ message: { role: "assistant" as const, content: "" }, toolCalls: [{ id: crypto.randomUUID(), name, arguments: args as never }], finishReason: "tool_calls" as const, model: "m" });
 const say = (content: string) => ({ message: { role: "assistant" as const, content }, toolCalls: [], finishReason: "stop" as const, model: "m" });
 
 async function stored(app: ExpertTestApp) {
-  const file = [...new Bun.Glob("**/*.{db,sqlite,sqlite3}").scanSync({ cwd: app.home, absolute: true, dot: true })];
-  let events: { position: number; stream_id: string; event_type: string; run_id: string | null; correlation_id: string }[] = [];
-  for (const path of file) {
-    const db = new Database(path, { readonly: true });
-    try {
-      if (db.query("SELECT 1 FROM sqlite_master WHERE name = 'events'").get()) events = db.query("SELECT position, stream_id, event_type, run_id, correlation_id FROM events ORDER BY position").all() as typeof events;
-    } finally { db.close(); }
-  }
+  const events = await storedEvents(app);
   // Every organization record there is: each institutions: thread the store has ever taken an event for, read whole.
   const threads = [...new Set(events.map((e) => e.correlation_id).filter((id) => id.startsWith("institutions:")))].sort();
   const records: Any = {};
