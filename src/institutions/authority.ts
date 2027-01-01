@@ -146,6 +146,9 @@ export function recordedSettlement(manifest: Parameters<typeof caseSettlementSta
 /** What is told of a case: a doubt comes first, but that nobody can look now does not take back a refusal. */
 export const settlementTold = (doubt: Doubt | undefined, kept: CaseSettlementState): CaseSettlementState => (!doubt || (doubt.state === "pending" && kept === "rejected") ? kept : doubt.state);
 
+/** How a case is shown. `doubt` is what `settledDoubts` found for it: there is no way to ask without having it at hand. */
+export const settlementShown = (doubt: Doubt | undefined, manifest: Parameters<typeof caseSettlementState>[0], c: Parameters<typeof caseSettlementState>[1]): CaseSettlementState => settlementTold(doubt, caseSettlementState(manifest, c));
+
 /** The one check of every settled record, run wherever a case is told to somebody as settled. Cases that hold nothing settled cost nothing. */
 export async function settledDoubts(cases: readonly Pick<InstitutionCase, "caseId" | "permits" | "runs">[], port: WorkAuthority | undefined): Promise<Map<string, Doubt>> {
   const doubts = new Map<string, Doubt>(), unseen: { readonly caseId: string; readonly held: Held }[] = [];

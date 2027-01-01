@@ -3,8 +3,7 @@
 // Expert thinks, and `hypothetical` is what would be if. The last two are never kept or shown as either of the first.
 import { bindingsOf, type Conflict } from "./conflicts.ts";
 import type { Mandate, StandingWork } from "./mandates.ts";
-import { caseSettlementState } from "../domain/workStates.ts";
-import { settledDoubts } from "./authority.ts";
+import { settledDoubts, settlementShown, type Doubt } from "./authority.ts";
 import { worked } from "./service.ts";
 import { caseThread, institutionThread } from "./store.ts";
 import type { Institution, InstitutionCase } from "./types.ts";
@@ -85,9 +84,9 @@ export function deriveTeamObservedFacts(
   cases: readonly InstitutionCase[],
   openIndex: readonly { readonly caseId?: string; readonly institutionId: string; readonly status: string; readonly claims?: readonly { readonly resource: string; readonly amount: number }[] }[] = [],
   /** Cases whose settled record no longer holds, or cannot be checked now. They are not counted as settled. */
-  doubted: ReadonlyMap<string, unknown> = new Map(),
+  doubted: ReadonlyMap<string, Doubt> = new Map(),
 ) {
-  const isSettled = (c: InstitutionCase) => !doubted.has(c.caseId) && caseSettlementState(team.manifest, c) === "settled";
+  const isSettled = (c: InstitutionCase) => settlementShown(doubted.get(c.caseId), team.manifest, c) === "settled";
   let openCount = 0, waitingCount = 0, stoppedCount = 0, completedCount = 0, settledCount = 0, totalTokens = 0;
   const resourceTotals = new Map<string, number>();
   const countedCaseIds = new Set<string>();
@@ -168,7 +167,7 @@ async function suppose(
   raw: unknown,
   shown: (c: Conflict) => object,
   teamCases?: ReadonlyMap<string, InstitutionCase[]>,
-  looked?: ReadonlyMap<string, unknown>,
+  looked?: ReadonlyMap<string, Doubt>,
 ) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Say which standing responsibility to suppose: its team and its terms");
   const { institutionId, ...terms } = raw as Record<string, unknown>, { record } = await standing.institutions.institution(tenant, institutionId), m = standing.draft(record.institutionId, standing.terms(terms, record), "nobody", "mandate-supposed");
@@ -180,7 +179,7 @@ async function suppose(
   // A team that was not among those looked at is looked at here.
   const doubted = looked && teamCases?.has(record.institutionId) ? looked : await settledDoubts(cases, standing.institutions.cells?.authority);
   const completedCases = cases.filter((c) => c.status === "done").length;
-  const settledCases = cases.filter((c) => c.status === "done" && !doubted.has(c.caseId) && caseSettlementState(record.manifest, c) === "settled").length;
+  const settledCases = cases.filter((c) => c.status === "done" && settlementShown(doubted.get(c.caseId), record.manifest, c) === "settled").length;
   const stoppedCases = cases.filter((c) => c.status === "stopped" || c.closed).length;
   const observedTokens = cases.reduce((sum, c) => sum + Object.values(c.steps).reduce((s, x) => s + (x.tokens ?? 0), c.earlierTokens ?? 0), 0);
   const avgTokensPerCase = cases.length ? Math.round(observedTokens / cases.length) : 0;

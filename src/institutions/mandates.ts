@@ -19,12 +19,13 @@ import { Changes, ALLOWS, type Allow } from "./changes.ts";
 import { compare, parseCondition } from "./conditions.ts";
 import { reworded, bindingsOf, Conflicts, type Decider, goesAhead, holderOf, idOf, isAuthorizedDecider, isTime, readable, type Effect, type Reliance, type Window } from "./conflicts.ts";
 import { identity, readFacts, sha256, words } from "./manifest.ts";
-import { caseAcceptanceState, casePermissionState, caseSettlementState, type CaseSettlementState } from "../domain/workStates.ts";
+import { caseAcceptanceState, casePermissionState, type CaseSettlementState } from "../domain/workStates.ts";
 import { decisionDigest, MAX_CHAIN, tokensOf, type InstitutionsService } from "./service.ts";
 import { caseThread, institutionThread, DUTY_SHARDS, dueThread, dutiesThread, listedThread, mandateHistoryThread, mandateThread, resourcesThread, signalThread, unheardThread, dispositionThread, workThread } from "./store.ts";
 import type { Facts, Institution, InstitutionCase } from "./types.ts";
 import type { Dispatch } from "../experts/types.ts";
-import { recordedSettlement, settlementTold, type Doubt } from "./authority.ts";
+import { recordedSettlement, settlementShown, type Doubt } from "./authority.ts";
+import { allowPayment, allowTokens, countPaid, finish, ownerLeave, ownerOf, renew, rest, rewrite, setToWork, type Leave } from "./rights.ts";
 
 type Input = Record<string, unknown>;
 export type Watch =
@@ -64,12 +65,13 @@ export interface Terms {
   readonly allows?: readonly Allow[];
 }
 export interface Mandate {
-  readonly schema: 1; readonly mandateId: string; readonly institutionId: string; terms: Terms; readonly by: string; readonly at: string;
-  status: "proposed" | "active" | "paused" | "ended"; paused: { readonly why: "failures" | "tokens" | "payment" | "expired" | "owner" | "person"; readonly words: string; readonly at: string } | null;
+  readonly schema: 1; readonly mandateId: string; readonly institutionId: string; readonly terms: Terms; readonly by: string; readonly at: string;
+  /** Changed in `rights.ts` only. */
+  readonly status: "proposed" | "active" | "paused" | "ended"; readonly paused: { readonly why: "failures" | "tokens" | "payment" | "expired" | "owner" | "person"; readonly words: string; readonly at: string } | null;
   next: Record<string, string>; commits: Record<string, string>; pending: Pending[]; heard: string[];
   /** Individual recorded dispositions for pending events that were opened, declined, or cleared on mandate end (NERV-2). */
   dispositions?: PendingDisposition[]; dispositionPages?: number;
-  failures: number; used: number; allowed: number; expiresAt: string; opened: { day: string; count: number }; episodes: Episode[]; completed?: number; settled: number; stopped: number;
+  failures: number; used: number; readonly allowed: number; readonly expiresAt: string; opened: { day: string; count: number }; episodes: Episode[]; completed?: number; settled: number; stopped: number;
   /** Mandates a person said this one goes before. Kept, so that the same two never ask twice. */
   before: string[];
   /** Durable multi-record resource contention resolution in progress, replayed on restart recovery (VER-1-05). */
@@ -83,7 +85,7 @@ export interface Mandate {
   /** The duty this one took over from, why it ended, and when it ended. */
   follows?: string; over?: string; endedAt?: string;
   /** Paid by its cases so far, and how much more than its terms a person allowed. */
-  paid?: number; morePay?: number;
+  readonly paid?: number; readonly morePay?: number;
   /** Who approved activating these exact terms, when, and under which digest (IMP-4). */
   approvedBy?: string; approvedAt?: string; approvedDigest?: string;
   wait: { readonly kind: "unset" | "too-little" | "contested" | "behind" | "conflict"; readonly resource: string; readonly amount: number; readonly others: readonly string[]; readonly at: string } | null;
@@ -494,8 +496,7 @@ export class StandingWork {
     const { record: institution } = await this.institutions.institution(ctx.tenant, m.institutionId), overlaps = await this.overlaps(ctx.tenant, institution, m.terms);
     if (input.expectedDigest !== this.digest(m, institution, overlaps, await this.wouldMeet(ctx.tenant, m, overlaps))) throw new Error("This is not what you were shown: the terms, who holds the roles, or who else looks after the same thing, have changed. Look again; nothing was started");
     if (overlaps.length && input.alongside !== true) throw new Error(`${overlaps[0]!.institution} already looks after this (${overlaps[0]!.title}). Say that both should, or give it to them`);
-    this.ownerActs(institution, m.terms, ctx.actor.id);
-    m.status = "active";
+    setToWork(m, ownerLeave(institution, m.terms, ctx.actor.id));
     m.approvedBy = ctx.actor.id;
     m.approvedAt = this.iso();
     m.approvedDigest = String(input.expectedDigest);
@@ -519,13 +520,13 @@ export class StandingWork {
     await this.institutions.write(tenant, mandateThread(id), m, version);
   }
   /** A duty a person said yes to, from a proposal whose exact words they were shown. */
-  async begins(tenant: string, d: { readonly institutionId: string; readonly mandateId: string; readonly terms: Input; readonly by: string; readonly follows?: string; readonly over?: string }, ctx: HandlerContext): Promise<void> {
+  async begins(tenant: string, d: { readonly institutionId: string; readonly mandateId: string; readonly terms: Input; readonly by: string; readonly follows?: string; readonly over?: string }, leave: Leave, ctx: HandlerContext): Promise<void> {
     const { record: institution } = await this.institutions.institution(tenant, d.institutionId), there = (await this.institutions.read<Mandate>(tenant, mandateThread(d.mandateId))).record;
     // A stop may have come between this one being written and the one before being ended.
     if (there) { if (d.follows) await this.end(tenant, d.follows, d.over ?? "Somebody else looks after this"); return this.check(tenant, d.mandateId); }
     const terms = this.terms(d.terms, institution), m = this.draft(d.institutionId, terms, d.by, d.mandateId);
     await this.folder(tenant, terms.workspaceId); this.ownerOf(institution, terms);
-    m.status = "active";
+    setToWork(m, leave);
     // What was answered about the one before was answered about its words, not these.
     if (d.follows) m.follows = d.follows;
     await this.setNext(ctx.tenant, m);
@@ -575,25 +576,29 @@ export class StandingWork {
     await this.institutions.open(record, at, { caseId, facts, text: said, doneWhen: m.terms.doneWhen, evidence: m.terms.evidence, workspaceId: m.terms.workspaceId, origin: { kind: "mandate", id, chain: [id] }, duty: m.revision ?? 1, ...(m.terms.claims.length && fits ? { claims: m.terms.claims } : {}) }, asPerson(tenant, m.by));
     return caseId;
   }
-  /** What a case came to pay after it started, and that was not counted for its duty yet. */
-  private uncounted(m: Mandate, root: InstitutionCase, c: InstitutionCase): number {
-    const e = m.episodes.find((x) => x.caseId === root.caseId), own = c.caseId === root.caseId, pays = paymentOf(c.facts);
-    return !e || (!own && e.late?.includes(c.caseId)) ? 0 : Math.max(0, pays - (own ? e.paid ?? 0 : 0));
+  /** What a case came to pay after it started, and that was not counted for its duty yet. What it was handed by the case that asked for it was counted there. */
+  private async uncounted(tenant: string, m: Mandate, root: InstitutionCase, c: InstitutionCase): Promise<number> {
+    const e = m.episodes.find((x) => x.caseId === root.caseId), pays = paymentOf(c.facts);
+    if (!e || !pays) return 0;
+    if (c.caseId === root.caseId) return Math.max(0, pays - (e.paid ?? 0));
+    if (e.late?.includes(c.caseId)) return 0;
+    const from = c.origin?.kind === "institution" ? (await this.institutions.read<InstitutionCase>(tenant, caseThread(c.origin.id))).record : undefined;
+    return from && Object.values(from.runs).some((run) => run.facts && paymentOf(run.facts) === pays) ? 0 : pays;
   }
   /** It counts against what its duty may pay, once, when a person who was shown the amount lets the case go on. */
   private async payLate(tenant: string, root: InstitutionCase, c: InstitutionCase, actorId: string): Promise<void> {
     if (root.origin?.kind !== "mandate" || !paymentOf(c.facts)) return;
-    const { record: m, version } = await this.mandate(tenant, root.origin.id), more = this.uncounted(m, root, c);
+    const { record: m, version } = await this.mandate(tenant, root.origin.id), more = await this.uncounted(tenant, m, root, c);
     if (!more) return;
     if (c.held?.pays !== more) throw new Error("What this asks has changed since it was shown to you. Look again; nothing was allowed");
     await this.ownerAllows(tenant, m.mandateId, actorId);
     const at = m.episodes.findIndex((e) => e.caseId === root.caseId), e = m.episodes[at]!, own = c.caseId === root.caseId;
     m.episodes[at] = { ...e, paid: (e.paid ?? 0) + more, ...(own ? {} : { late: [...(e.late ?? []), c.caseId] }) };
-    m.paid = (m.paid ?? 0) + more;
+    countPaid(m, more);
     await this.keep(tenant, m, version);
   }
   private counted(m: Mandate, episode: Mandate["episodes"][number]): void {
-    if (episode.paid) m.paid = (m.paid ?? 0) + episode.paid;
+    if (episode.paid) countPaid(m, episode.paid);
     m.episodes = [...m.episodes, episode];
     while (m.episodes.length > KEEP_EPISODES) { const old = m.episodes.findIndex((e) => e.status !== "open" && !(e.status === "done" && e.awaitingSettlement)); if (old < 0) break; m.episodes.splice(old, 1); }
   }
@@ -602,7 +607,7 @@ export class StandingWork {
     return cases.map((c) => ({
       id: c.caseId, opened: c.openedAt, about: c.text.split("\n")[0]!.slice(0, 200), reason: (doubts.get(c.caseId)?.reason ?? c.reason).slice(0, 300), facts: factsOf(c),
       status: c.status,
-      ...(institution ? { settlement: settlementTold(doubts.get(c.caseId), caseSettlementState(institution.manifest, c)), accepted: caseAcceptanceState(institution.manifest, c), permission: casePermissionState(institution, c) } : {}),
+      ...(institution ? { settlement: settlementShown(doubts.get(c.caseId), institution.manifest, c), accepted: caseAcceptanceState(institution.manifest, c), permission: casePermissionState(institution, c) } : {}),
     }));
   }
   /** Looks for what this team does for nothing, and proposes to stop it. What was proposed before is not proposed again. */
@@ -616,7 +621,7 @@ export class StandingWork {
     return out;
   }
   /** New terms for a duty. The old ones stay on record with who changed them and why. */
-  async revise(tenant: string, id: string, patch: Input, by: string, why: string): Promise<Mandate> {
+  async revise(tenant: string, id: string, patch: Input, by: string, why: string, leave: Leave): Promise<Mandate> {
     const { record: m, version } = await this.mandate(tenant, id), was = m.terms;
     if (m.status === "ended" || m.status === "proposed") throw new Error(m.status === "ended" ? "This standing responsibility has ended" : "It has not started yet. Propose it again with other terms");
     const { record: institution } = await this.institutions.institution(tenant, m.institutionId), next = this.revised(m, patch, institution);
@@ -632,7 +637,7 @@ export class StandingWork {
     } else {
       m.history = nextHistory;
     }
-    m.terms = next; m.revision = (m.revision ?? 1) + 1; if (reworded(was, next)) { m.before = []; m.pendingResolution = null; } m.allowed += next.limits.tokens - was.limits.tokens; m.expiresAt = next.expiresAt;
+    rewrite(m, next, leave); m.revision = (m.revision ?? 1) + 1; if (reworded(was, next)) { m.before = []; m.pendingResolution = null; }
     if (canonicalJson(next.watches) !== canonicalJson(was.watches)) { m.next = {}; await this.setNext(tenant, m); }
     await this.index(tenant, (work) => { (work.dirtyMandates ??= {})[id] = true; });
     await this.institutions.write(tenant, mandateThread(id), m, version);
@@ -701,7 +706,7 @@ export class StandingWork {
   private endMandate(m: Mandate, why: string): void {
     const at = this.iso();
     for (const p of m.pending) this.recordDisposition(m, { key: p.key, why: p.why, outcome: "cancelled_mandate_ended", at, reason: why });
-    m.status = "ended"; m.pending = []; m.wait = null; m.over = why; m.endedAt = at;
+    finish(m); m.pending = []; m.wait = null; m.over = why; m.endedAt = at;
   }
   async stopFor(tenant: string, id: string, why: string): Promise<void> { const { record: m, version } = await this.mandate(tenant, id); if (m.status === "active") { this.pause(m, "person", why); await this.keep(tenant, m, version); } }
   /** Kept on both, so that no later look finds two orders. */
@@ -722,25 +727,11 @@ export class StandingWork {
     const { record: m } = await this.mandate(tenant, c.origin.id), open = (await Promise.all((m.talks ?? []).map((id) => this.conflicts.read(tenant, id)))).filter((x) => x?.status === "open" && x.standing === "inferred");
     return open.map((x) => `- ${JSON.stringify({ class: x!.class, with: x!.between.find((p) => p.id !== m.mandateId)?.id, subject: x!.subject, said: x!.because, evidence: x!.evidence })}`);
   }
-  ownerOf(institution: Institution, terms: Terms): string {
-    const b = institution.revisions.find((r) => r.revision === institution.revision)!.bindings.find((x) => x.role === terms.owner);
-    if (b?.substrate !== "person") throw new Error(`${terms.owner} answers for this, and has to be held by a person`);
-    return b.participant;
-  }
-  /**
-   * Starting a duty, starting it again, allowing it more and changing its terms are its owner's to do. Anybody may pause or end it.
-   * An owner named without an account cannot sign in, so whoever named them answers for them, and nobody else does.
-   */
-  private ownerActs(institution: Institution, terms: Terms, actorId: string): void {
-    const who = this.ownerOf(institution, terms), held = (r: Institution["revisions"][number]) => r.bindings.find((x) => x.role === terms.owner);
-    const back = institution.revisions.filter((r) => r.revision <= institution.revision).sort((a, b) => b.revision - a.revision), now = held(back[0]!)!;
-    const account = now.actorId?.trim() || undefined;
-    const other = back.findIndex((r) => held(r)?.substrate !== now.substrate || identity(held(r)) !== identity(now) || Boolean(held(r)?.actorId?.trim())), named = back[(other < 0 ? back.length : other) - 1]?.by;
-    if ((account ?? named) !== actorId.trim()) throw new Error(`Only ${who} (actor ${account ?? `${named}, who named them`}), who holds ${terms.owner}, may do this; ${actorId} is not authorized`);
-  }
-  private async ownerAllows(tenant: string, mandateId: string, actorId: string): Promise<void> {
+  ownerOf(institution: Institution, terms: Terms): string { return ownerOf(institution, terms); }
+  /** Work that goes on past what a duty was given: its owner's leave, or an error that says whose it is. */
+  private async ownerAllows(tenant: string, mandateId: string, actorId: string): Promise<Leave> {
     const { record: m } = await this.mandate(tenant, mandateId);
-    this.ownerActs((await this.institutions.institution(tenant, m.institutionId)).record, m.terms, actorId);
+    return ownerLeave((await this.institutions.institution(tenant, m.institutionId)).record, m.terms, actorId);
   }
   private async setNext(tenant: string, m: Mandate): Promise<void> {
     for (const [n, w] of m.terms.watches.entries()) {
@@ -758,17 +749,17 @@ export class StandingWork {
   async manage(input: Input, ctx: HandlerContext) {
     const { record: m, version } = await this.mandate(ctx.tenant, input.mandateId), action = String(input.action);
     if (m.status === "ended") throw new Error("This standing responsibility has ended");
-    if (action === "revise" || action === "resume") this.ownerActs((await this.institutions.institution(ctx.tenant, m.institutionId)).record, m.terms, ctx.actor.id);
-    if (action === "revise") { const now = await this.revise(ctx.tenant, m.mandateId, object(input.terms, "What changes"), ctx.actor.id, words(input.why, "why", 1_000)); return { mandateId: now.mandateId, status: now.status, revision: now.revision }; }
+    const owner = async () => this.ownerAllows(ctx.tenant, m.mandateId, ctx.actor.id);
+    if (action === "revise") { const now = await this.revise(ctx.tenant, m.mandateId, object(input.terms, "What changes"), ctx.actor.id, words(input.why, "why", 1_000), await owner()); return { mandateId: now.mandateId, status: now.status, revision: now.revision }; }
     if (action === "pause") { if (m.status !== "active") throw new Error("It is not at work"); this.pause(m, "person", "Paused by a person"); }
-    else if (action === "resume") { if (m.status !== "paused" || m.paused?.why === "expired" || m.paused?.why === "tokens") throw new Error("Answer what it is waiting for instead"); await this.resume(ctx.tenant, m); }
+    else if (action === "resume") { if (m.status !== "paused" || m.paused?.why === "expired" || m.paused?.why === "tokens") throw new Error("Answer what it is waiting for instead"); await this.resume(ctx.tenant, m, await owner()); }
     else if (action === "end") { this.endMandate(m, "Ended by a person"); }
     else throw new Error("Pause, resume, revise or end");
     await this.keep(ctx.tenant, m, version);
     return { mandateId: m.mandateId, status: m.status };
   }
-  private pause(m: Mandate, why: NonNullable<Mandate["paused"]>["why"], said: string): void { m.status = "paused"; m.paused = { why, words: said, at: this.iso() }; m.wait = null; }
-  private async resume(tenant: string, m: Mandate): Promise<void> { m.status = "active"; m.paused = null; m.failures = 0; await this.setNext(tenant, m); }
+  private pause(m: Mandate, why: NonNullable<Mandate["paused"]>["why"], said: string): void { rest(m, { why, words: said, at: this.iso() }); m.wait = null; }
+  private async resume(tenant: string, m: Mandate, leave: Leave): Promise<void> { setToWork(m, leave); m.failures = 0; await this.setNext(tenant, m); }
 
   async setResource(input: Input, ctx: HandlerContext) {
     const resource = name(input.resource, "A resource"), amount = whole(input.amount, "The amount", 0, 1_000_000), why = words(input.why, "why", 300);
@@ -845,7 +836,7 @@ export class StandingWork {
       const c = (await this.institutions.read<InstitutionCase>(tenant, caseThread(s.ended))).record;
       if (c?.origin?.kind === "mandate") {
         const outcome = s.type === "settled" ? "settled" : s.type === "done" ? "done" : s.type === "rejected" ? "rejected" : "stopped";
-        const awaitingSettlement = outcome === "done" && caseSettlementState((await this.institutions.institution(tenant, c.institutionId)).record.manifest, c) === "pending";
+        const awaitingSettlement = outcome === "done" && recordedSettlement((await this.institutions.institution(tenant, c.institutionId)).record.manifest, c).state === "pending";
         await this.ended(tenant, c, outcome, awaitingSettlement);
       }
     }
@@ -971,12 +962,13 @@ export class StandingWork {
     const first = m.status === "ended" ? held("ended", `${name} has ended${m.over ? `: ${m.over}` : ""}`) : m.expiresAt <= now ? held("expired", `The time given for ${name} has run out`)
       : c.origin!.kind !== "mandate" ? undefined
       : m.terms.intervene && compare(parseCondition(m.terms.intervene)!, factsOf(c)) === true ? held("asks", `You asked to be asked when ${m.terms.intervene}`) : undefined;
+    // Of every case under the duty, its own or one that another team does for it.
+    const more = await this.uncounted(tenant, m, (await this.root(tenant, c))?.record ?? c, c);
     if (first && !(await this.fresh(tenant, c, holdKey(first.why, m, c)))) {
       // Going on counts what it came to pay since (`payLate`), so whoever is asked is told of it here.
-      return withPayment(first, this.uncounted(m, (await this.root(tenant, c))?.record ?? c, c));
+      return withPayment(first, more);
     }
-    const more = c.origin!.kind === "mandate" ? this.uncounted(m, c, c) : 0;
-    const late = more ? { ...held("payment", `It is to pay ${pays}, and that was not counted when it started`), pays: more } : undefined;
+        const late = more ? { ...held("payment", `It is to pay ${pays}, and that was not counted when it started`), pays: more } : undefined;
     return late && !(await this.fresh(tenant, c, holdKey(late.why, m, c))) ? late : undefined;
   }
   /** What the next piece of work for a case goes by, or why none may be given out. Undefined: no duty stands behind it. */
@@ -1014,7 +1006,7 @@ export class StandingWork {
     if (m.status === "ended" || m.expiresAt <= this.iso()) throw new Error(`${JSON.stringify(m.terms.title)} has ended, and nothing more is done under it. Open a case yourself instead`);
     const holder = (await this.institutions.institution(tenant, m.institutionId)).record;
     // While the duty rests, work under it begins again only as the duty itself would.
-    if (m.status === "active") this.ownerOf(holder, m.terms); else this.ownerActs(holder, m.terms, actorId);
+    if (m.status === "active") this.ownerOf(holder, m.terms); else ownerLeave(holder, m.terms, actorId);
     if (m.episodes.filter((x) => x.status === "open").length >= m.terms.limits.open) throw new Error(`${JSON.stringify(m.terms.title)} has as many cases open as you allowed. Try this one again when one of them has ended`);
     if ((await this.spent(tenant, m)) >= m.allowed) throw new Error(`The tokens you allowed for ${JSON.stringify(m.terms.title)} are used up. Allow more first`);
     if (!(await this.room(tenant, m, new Map()))) throw new Error(`${m.wait!.resource} is not free now. Try again when it is`);
@@ -1387,7 +1379,7 @@ export class StandingWork {
       const root = await this.root(ctx.tenant, c), all = root?.record ?? c;
       // What they were shown is what they allow. A hold that says something else by now, or nothing of a payment, is shown again first.
       const duty = all.origin?.kind === "mandate" ? (await this.mandate(ctx.tenant, all.origin.id)).record : undefined;
-      const says = (await this.mayGo(ctx.tenant, structuredClone(c))) ?? withPayment(c.held!, duty ? this.uncounted(duty, all, c) : 0);
+      const says = (await this.mayGo(ctx.tenant, structuredClone(c))) ?? withPayment(c.held!, duty ? await this.uncounted(ctx.tenant, duty, all, c) : 0);
       if (says.why !== c.held!.why || says.words !== c.held!.words || says.pays !== c.held!.pays) {
         c.held = says; c.reason = says.words;
         await this.institutions.write(ctx.tenant, caseThread(c.caseId), c, got.version);
@@ -1420,14 +1412,14 @@ export class StandingWork {
       }
     }
     // These set the duty to work again, or allow it more. That is its owner's, whether it is done on its page or in answer to its question.
-    if (["leave", "more", "resume", "renew"].includes(choice)) this.ownerActs((await this.institutions.institution(ctx.tenant, m.institutionId)).record, m.terms, ctx.actor.id);
+    const owner = async () => this.ownerAllows(ctx.tenant, m.mandateId, ctx.actor.id);
     if (choice === "end") { this.endMandate(m, "Ended by a person"); }
-    else if (choice === "leave") { const dropped = m.pending.shift(); if (dropped) this.recordDisposition(m, { key: dropped.key, why: dropped.why, outcome: "declined_by_person", at: this.iso(), reason: "Left out by a person" }); await this.resume(ctx.tenant, m); }
-    else if (choice === "more" && m.paused?.why === "payment") { m.morePay = (m.paid ?? 0) + paymentOf({ ...m.terms.facts, ...m.pending[0]?.facts }) - (m.terms.limits.payment ?? 0); await this.resume(ctx.tenant, m); }
+    else if (choice === "leave") { const dropped = m.pending.shift(); if (dropped) this.recordDisposition(m, { key: dropped.key, why: dropped.why, outcome: "declined_by_person", at: this.iso(), reason: "Left out by a person" }); await this.resume(ctx.tenant, m, await owner()); }
+    else if (choice === "more" && m.paused?.why === "payment") { allowPayment(m, (m.paid ?? 0) + paymentOf({ ...m.terms.facts, ...m.pending[0]?.facts }) - (m.terms.limits.payment ?? 0), await owner()); await this.resume(ctx.tenant, m, await owner()); }
     else if (choice === "pause") this.pause(m, "person", "Paused by a person");
-    else if (choice === "resume") await this.resume(ctx.tenant, m);
-    else if (choice === "more") { m.allowed += m.terms.limits.tokens; await this.resume(ctx.tenant, m); }
-    else if (choice === "renew") { m.expiresAt = this.iso(this.now() + (Date.parse(m.terms.expiresAt) - Date.parse(m.at))); await this.resume(ctx.tenant, m); }
+    else if (choice === "resume") await this.resume(ctx.tenant, m, await owner());
+    else if (choice === "more") { allowTokens(m, m.terms.limits.tokens, await owner()); await this.resume(ctx.tenant, m, await owner()); }
+    else if (choice === "renew") { renew(m, this.iso(this.now() + (Date.parse(m.terms.expiresAt) - Date.parse(m.at))), await owner()); await this.resume(ctx.tenant, m, await owner()); }
     else if (choice === "raise") { const w = m.wait!; if (w.amount > ((await this.resources(ctx.tenant))[w.resource]?.amount ?? 0)) await this.setResource({ resource: w.resource, amount: w.amount, why: `Raised for ${m.terms.title}` }, ctx); m.wait = null; }
     else if (choice === "first") { const w = m.wait!, others = item.contenders ?? w.others; m.before = this.appendBefore(m.before, others.map((o) => `${o}\n${resourceScope(w.resource)}`)); m.wait = null; }
     else if (choice === "after") {
@@ -1459,7 +1451,7 @@ const mandateIdOfCase = (c: InstitutionCase): string | undefined => c.origin?.ki
 /** Fingerprint of the exact hold reason and mandate state so an earlier fresh approval never silently bypasses a later expiry, termination, revision, intervention rule or higher payment. */
 /** A hold that says what letting the case go on would pay as well. Nothing more to pay: the hold as it is. */
 const withPayment = (held: NonNullable<InstitutionCase["held"]>, more: number): NonNullable<InstitutionCase["held"]> => (!more || held.pays === more ? held
-  : { ...held, pays: more, words: held.why === "payment" ? held.words : `${held.words.split(". It is also to pay ")[0]}. It is also to pay ${more} that was not counted when it started, and finishing it allows that` });
+  : { ...held, pays: more, words: held.why === "payment" ? held.words : `${(held.pays === undefined ? held.words : held.words.slice(0, held.words.lastIndexOf(". It is also to pay ")))}. It is also to pay ${more} that was not counted when it started, and finishing it allows that` });
 export function holdKey(why: NonNullable<InstitutionCase["held"]>["why"], m: Pick<Mandate, "revision" | "status" | "expiresAt" | "endedAt" | "terms">, c: Pick<InstitutionCase, "facts">): string {
   return sha256({ why, revision: m.revision ?? 1, status: m.status, expiresAt: m.expiresAt, endedAt: m.endedAt ?? null, intervene: m.terms.intervene ?? null, paid: why === "payment" ? paymentOf(c.facts) : null });
 }

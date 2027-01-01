@@ -1,4 +1,5 @@
 // What the second review of the conflicts and standing work found, one case each.
+import { changeLeave } from "../src/institutions/rights.ts";
 import { expect, test } from "bun:test";
 import type { Manifest } from "../src/institutions/types.ts";
 import { type ExpertTestApp, withExpertApp } from "./expert-helpers.ts";
@@ -147,7 +148,7 @@ test("J-CONFLICTS review: a successor is there before the old one ends, and an e
     const a = await team(app, "A"), b = await team(app, "B"), l = loop(app), standing = l.institutions.standing, ctx = { tenant: "local", actor: { id: "operator", kind: "user" } } as never;
     const old = await give(app, a, duty("A")), next = await give(app, b, duty("B"));
     // Stopped after the successor was written and before the old one was ended.
-    await standing.begins("local", { institutionId: b, mandateId: next, terms: {}, by: "operator", follows: old }, ctx);
+    await standing.begins("local", { institutionId: b, mandateId: next, terms: {}, by: "operator", follows: old }, changeLeave({ status: "approved" }), ctx);
     expect((await l.institutions.read<Any>("local", `institutions:mandate:${old}`)).record!.status).toBe("ended");
     await expect(l.institutions.exclusive(() => standing.openUnder("local", old, a, "k", "Once more", { payment: 5 }, ctx))).rejects.toThrow("is not at work");
     // An active mandate still enforces its payment ceiling.

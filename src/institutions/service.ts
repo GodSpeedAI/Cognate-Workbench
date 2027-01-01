@@ -17,9 +17,9 @@ import { assertSeparated, doer, identity, MAX_FACT_CHARS, readBindings, readFact
 import { brief, compilePlan, placeOf, waitsOn, type Plan } from "./plan.ts";
 import { program } from "./programs.ts";
 import type { Slot } from "./authority.ts";
-import { caseAcceptanceState, casePermissionState, caseSettlementState, returnedNote, type CaseSettlementState } from "../domain/workStates.ts";
+import { caseAcceptanceState, casePermissionState, returnedNote, type CaseSettlementState } from "../domain/workStates.ts";
 import { ANY as ANY_CELL, cellOf, sendKey, sentUnder, type Cells } from "./cells.ts";
-import { recordedSettlement, settledDoubts, settlementTold } from "./authority.ts";
+import { recordedSettlement, settledDoubts, settlementShown } from "./authority.ts";
 import { bindingsOf } from "./conflicts.ts";
 import { mandateEvidenceMet, type Mandate, type StandingWork } from "./mandates.ts";
 import { deriveTeamObservedFacts, canAgentReadOrganizationOverview, overview } from "./overview.ts";
@@ -1130,7 +1130,7 @@ export class InstitutionsService {
     const { record } = await this.institution(tenant, c.institutionId), bindings = revisionOf(record, c.revision).bindings;
     const made = record.manifest.interactions.filter((i) => c.steps[i.id]!.status === "done"), told = made.filter((i) => c.steps[i.id]!.output);
     return {
-      childId: c.caseId, status: c.closed ? "closed" : c.status, reason: doubt?.reason ?? c.reason, tokens: tokensOf(c), settlement: settlementTold(doubt, caseSettlementState(record.manifest, c)),
+      childId: c.caseId, status: c.closed ? "closed" : c.status, reason: doubt?.reason ?? c.reason, tokens: tokensOf(c), settlement: settlementShown(doubt, record.manifest, c),
       output: told.map((i) => `${i.id}: ${c.steps[i.id]!.output}`).join("\n").slice(0, MAX_OUTPUT),
       workers: [...new Set(made.flatMap((i) => { const who = whoDid(i, bindings, c), by = c.steps[i.id]!.by; return who.length || !by ? who : [by.startsWith("cell:") ? doer(by) : `actor:${by.trim()}`]; }))],
     };
@@ -1222,7 +1222,7 @@ export class InstitutionsService {
       return {
         standing: "observed" as const,
         origin: c.origin ?? null, held: c.held ?? null, closed: c.closed === true, caseId: c.caseId, revision: c.revision,
-        status: c.status, settlement: settlementTold(doubts.get(c.caseId), caseSettlementState(record.manifest, c)), accepted: caseAcceptanceState(record.manifest, c), permission: casePermissionState(record, c),
+        status: c.status, settlement: settlementShown(doubts.get(c.caseId), record.manifest, c), accepted: caseAcceptanceState(record.manifest, c), permission: casePermissionState(record, c),
         reason: doubts.get(c.caseId)?.reason ?? c.reason, facts: c.facts, text: c.text, doneWhen: c.doneWhen, openedAt: c.openedAt, ready, steps,
       };
     }));

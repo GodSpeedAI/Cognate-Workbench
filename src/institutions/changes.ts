@@ -2,6 +2,7 @@
 // It is held against the case records first, and five questions are answered from those records, never by whoever asks. Most
 // of them end there. What is left goes to the person the approved model names, bound to its exact words. Only a team that was
 // allowed it beforehand may narrow or end its own duty, or make a team for a while, and nothing here lets it do more to itself.
+import { changeLeave } from "./rights.ts";
 import { createHash } from "node:crypto";
 import type { HandlerContext } from "@godspeedai/cognate-kernel-api";
 import { canonicalJson } from "../canonicalJson.ts";
@@ -500,14 +501,14 @@ export class Changes {
     switch (c.kind) {
       case "duty.new": case "duty.reassign": {
         const at = c.kind === "duty.new" ? id : c.to!.id, mandateId = `mandate-${hash({ change: c.id }).slice(0, 32)}`;
-        await this.standing.begins(tenant, { institutionId: at, mandateId, terms, by: ctx.actor.id, ...(c.kind === "duty.reassign" ? { follows: id, over: `${c.to!.title} looks after this from now on` } : {}) }, ctx);
+        await this.standing.begins(tenant, { institutionId: at, mandateId, terms, by: ctx.actor.id, ...(c.kind === "duty.reassign" ? { follows: id, over: `${c.to!.title} looks after this from now on` } : {}) }, changeLeave(c), ctx);
         return { mandateId, institutionId: at };
       }
       case "duty.revise": case "routine.change": {
         if (!id.startsWith("mandate-")) { if (!(await this.mine(tenant, c, terms))) throw new Error(MOVED); await this.institutions.reshape(tenant, id, terms as { without: string[]; always: string[] }, ctx); return { institutionId: id }; }
         const m = (await this.duty(tenant, id))!;
         // Its words have moved on since. Either that was this change, before a stop, or a person changed them after it.
-        if ((m.revision ?? 1) === (c.version ?? 1)) await this.standing.revise(tenant, id, terms, ctx.actor.id, why);
+        if ((m.revision ?? 1) === (c.version ?? 1)) await this.standing.revise(tenant, id, terms, ctx.actor.id, why, changeLeave(c));
         else if ((this.standing.historyOf ? await this.standing.historyOf(tenant, m) : m.history ?? []).some((h) => h.revision === (c.version ?? 1) && h.why === why)) await this.standing.settled(tenant, m);
         else throw new Error(MOVED);
         return { mandateId: id };

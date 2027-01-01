@@ -575,7 +575,7 @@ describe("who may let a duty go on, and what counts as settled", () => {
     expect((await one()).held).toMatchObject({ why: "expired", words: expect.stringContaining("It is also to pay 6") });
     // A hold kept by an older version says nothing of the payment: it is shown again before anything is allowed.
     const at = await h.institutions.read<InstitutionCase>("local", caseThread(id)), old = at.record!;
-    await h.institutions.write("local", caseThread(id), { ...old, held: { ...old.held!, words: old.held!.words.split(". It is also")[0]! } }, at.version);
+    await h.institutions.write("local", caseThread(id), { ...old, held: { ...old.held!, words: old.held!.words.split(". It is also")[0]!, pays: undefined } } as never, at.version);
     await expect(answer("authority", "finish")).rejects.toThrow("has changed");
     expect([(await mandate()).paid ?? 0, (await one()).held!.words]).toEqual([0, expect.stringContaining("It is also to pay 6")]);
     await answer("authority", "finish");
