@@ -19,7 +19,9 @@
 // with the anchor's reason preserved, exactly like an ingest failure. Anchoring is not
 // qualification: unsigned mode still anchors, and only SXR's ingest note qualifies.
 import { createHash } from "node:crypto";
-import { realpath } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { realpath, stat } from "node:fs/promises";
+import { isAbsolute, relative, resolve, sep } from "node:path";
 import type { ContainmentShowing } from "@godspeedai/cognate-execution";
 import { REFERENCES_BINDING_KEY, signObservationCandidate, type ObservationSigner } from "./sxrSigning.ts";
 
@@ -98,6 +100,8 @@ export interface CriterionObservationInput {
   readonly exitCode: number;
   readonly timedOut: boolean;
   readonly showing?: ContainmentShowing;
+  /** SHA-256 of the measured file's bytes; omitted when no single file was measured. */
+  readonly measuredContentSha256?: string;
   readonly recordedAt: string;
   /** The real case anchor frozen on the run's `run.started`, when the run carried one (#142 R5). */
   readonly caseContext?: FrozenCaseContext;
@@ -161,6 +165,7 @@ export function buildCriterionObservationCandidate(
     invocation: binding.invocation_id,
     attempt: binding.attempt_id,
     ...(input.showing ? { showing: input.showing.id } : {}),
+    ...(input.measuredContentSha256 ? { measured_content_sha256: input.measuredContentSha256 } : {}),
   };
   const eventWithoutEmitter: Record<string, unknown> = {
     world_ref: input.worldRef,
@@ -208,6 +213,33 @@ export function buildCriterionObservationCandidate(
     observationId: predictedObservationId(system, recordId),
     recordId,
   };
+}
+
+const MATERIAL_PREFIX = "material:";
+
+/**
+ * SHA-256 of the bytes of the one file a criterion measured (SEA-Forge#293), or undefined.
+ * Only `material:<workspace-relative path>` naming a regular file that resolves inside the
+ * workspace counts. A whole revision, a directory, an abstract name or an unreadable file has
+ * no single file digest, so nothing is sent rather than a digest of something else.
+ */
+export async function measuredFileSha256(root: string, materialIdentity: string): Promise<string | undefined> {
+  if (!materialIdentity.startsWith(MATERIAL_PREFIX)) return undefined;
+  const path = materialIdentity.slice(MATERIAL_PREFIX.length);
+  if (!path || isAbsolute(path)) return undefined;
+  try {
+    const realRoot = await realpath(root);
+    const file = await realpath(resolve(realRoot, path));
+    const within = relative(realRoot, file);
+    if (within === ".." || within.startsWith(`..${sep}`) || isAbsolute(within)) return undefined;
+    // Checked before opening: reading a FIFO or device could hang the settlement queue.
+    if (!(await stat(file)).isFile()) return undefined;
+    const hash = createHash("sha256");
+    for await (const chunk of createReadStream(file)) hash.update(chunk);
+    return hash.digest("hex");
+  } catch {
+    return undefined;
+  }
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
