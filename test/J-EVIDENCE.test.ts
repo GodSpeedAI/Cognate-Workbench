@@ -192,6 +192,10 @@ liveSettlementTest("J-EVIDENCE: EVID-4 correlated pre-work CEP criterion -> Real
         expect(view.reason).toContain(said);
         // Nor does the page over all teams count it, for what is or for what is supposed.
         expect(await countedSettled()).toBe(before - 1);
+        // Nor is it shown as settled among the cases that may be cited.
+        const cited = (await go(plant, "organization.overview", { institutionId: supplier })).cases.find((c: Any) => c.id === plantCaseA.caseId);
+        expect(cited.settlement).toBe("rejected");
+        expect(cited.reason).toContain(said);
         // The same case told to another team is not told as settled either.
         // (This second reader has no RealityTrace: what the record itself shows is still reported, and nothing reads as settled.)
         expect((await loop(plant).institutions.returned("local", changed as never)).settlement).not.toBe("settled");

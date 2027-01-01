@@ -55,8 +55,8 @@ export async function overview(standing: StandingWork, tenant: string, input: Re
     allTeamCases.set(i.institutionId, list);
   }
   // One look at the ledger for all of them. What is in doubt is counted as settled nowhere.
-  const doubts = await settledDoubts([...allTeamCases.values()].flat(), s.cells?.authority);
-  const facts = await standing.casesOf(cases, mine);
+  const doubts = await settledDoubts([...new Map([...cases, ...[...allTeamCases.values()].flat()].map((c) => [c.caseId, c])).values()], s.cells?.authority);
+  const facts = await standing.casesOf(cases, doubts, mine);
   // Only the latest cases are read for each team (`CASES`), so each says how many older ones the counts leave out.
   const teamDerived = teams.map((i) => { const read = allTeamCases.get(i.institutionId) ?? []; return { ...deriveTeamObservedFacts(i, read, openEntries, doubts), notCounted: i.caseIds.length - read.length }; });
   return {

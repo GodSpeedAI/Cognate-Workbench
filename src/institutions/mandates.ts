@@ -591,12 +591,12 @@ export class StandingWork {
     m.episodes = [...m.episodes, episode];
     while (m.episodes.length > KEEP_EPISODES) { const old = m.episodes.findIndex((e) => e.status !== "open" && !(e.status === "done" && e.awaitingSettlement)); if (old < 0) break; m.episodes.splice(old, 1); }
   }
-  /** Cases as an Expert may cite them. */
-  casesOf(cases: readonly InstitutionCase[], institution?: Pick<Institution, "status" | "manifest">) {
+  /** Cases as an Expert may cite them. Whoever shows them brings what is in doubt (`settledDoubts`), so none is shown as settled unchecked. */
+  casesOf(cases: readonly InstitutionCase[], doubts: ReadonlyMap<string, { readonly state: CaseSettlementState; readonly reason: string }>, institution?: Pick<Institution, "status" | "manifest">) {
     return cases.map((c) => ({
-      id: c.caseId, opened: c.openedAt, about: c.text.split("\n")[0]!.slice(0, 200), reason: c.reason.slice(0, 300), facts: factsOf(c),
+      id: c.caseId, opened: c.openedAt, about: c.text.split("\n")[0]!.slice(0, 200), reason: (doubts.get(c.caseId)?.reason ?? c.reason).slice(0, 300), facts: factsOf(c),
       status: c.status,
-      ...(institution ? { settlement: caseSettlementState(institution.manifest, c), accepted: caseAcceptanceState(institution.manifest, c), permission: casePermissionState(institution, c) } : {}),
+      ...(institution ? { settlement: doubts.get(c.caseId)?.state ?? caseSettlementState(institution.manifest, c), accepted: caseAcceptanceState(institution.manifest, c), permission: casePermissionState(institution, c) } : {}),
     }));
   }
   /** Looks for what this team does for nothing, and proposes to stop it. What was proposed before is not proposed again. */
