@@ -136,4 +136,27 @@ describe("J-SESSION-archive", () => {
       }
     });
   });
+  test("deleting hides a conversation, keeps its record and can be undone", async () => {
+    await withTempHome(async (home) => {
+      const aimock = await bootAimock();
+      const { app, client } = await bootApp(home);
+      try {
+        const sessionId = await makeSession(app, client, aimock.port);
+        await client.invoke("session.setArchived", { sessionId, archived: true, deleted: true });
+        expect(await sessionRow(app, sessionId)).toMatchObject({ archived: true, deleted: true });
+        const history = (await client.invoke("session.history", { sessionId })) as unknown as readonly unknown[];
+        expect(history.length).toBeGreaterThan(0);
+
+        await client.invoke("session.setArchived", { sessionId, archived: false });
+        const restored = await sessionRow(app, sessionId);
+        expect(restored?.deleted).toBeUndefined();
+        expect(restored?.archived).toBe(false);
+
+        await expect(client.invoke("session.setArchived", { sessionId, archived: false, deleted: true })).rejects.toThrow(/deleted/);
+      } finally {
+        await app.stop();
+        await aimock.stop();
+      }
+    });
+  });
 });

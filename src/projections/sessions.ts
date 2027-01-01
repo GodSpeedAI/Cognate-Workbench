@@ -36,13 +36,14 @@ export const sessionsProjection: Projection = {
     // ever rewrites the row's `archived` flag — turns, runs and events are never deleted, and the
     // row itself survives so an archived conversation is fully restorable from history.
     if (event.eventType === "session.archived") {
-      const payload = event.payload as { readonly sessionId: string; readonly archived: boolean };
+      const payload = event.payload as { readonly sessionId: string; readonly deleted?: boolean; readonly archived: boolean };
       const key = `${event.tenant}/${payload.sessionId}`;
       const existing = state.get(key) as Record<string, Json> | undefined;
       // Defensive: archiving a session this projection has never seen must not invent a row with no
       // workspaceId/title. The capability validates existence first; this keeps the fold total.
       if (!existing) return [];
-      return [{ key, value: { ...existing, archived: payload.archived } }];
+      const { deleted: _deleted, ...row } = existing;
+      return [{ key, value: { ...row, archived: payload.archived, ...(payload.deleted ? { deleted: true } : {}) } }];
     }
     // J-SESSION-rename: an operator-chosen title. Like archiving, it is an `agent.config` event (not
     // "session:"-correlated); `renamed: true` stops a later first prompt from replacing it.
@@ -128,6 +129,7 @@ export const sessionsProjection: Projection = {
             // T11: this fold rebuilds the row rather than spreading it, so the durable archive flag
             // must be carried forward explicitly or a new turn would silently un-archive the session.
             ...(existing?.archived === true ? { archived: true } : {}),
+            ...(existing?.deleted === true ? { deleted: true } : {}),
             ...(existing?.pinned === true ? { pinned: true } : {}),
             ...(accessMode !== undefined ? { accessMode } : {}),
             ...(preset !== undefined ? { mode: preset } : {}),
@@ -155,6 +157,7 @@ export const sessionsProjection: Projection = {
             updatedAt: event.recordedAt,
             // T11: same carry-forward as `session.turn.started` above — this fold also rebuilds.
             ...(existing?.archived === true ? { archived: true } : {}),
+            ...(existing?.deleted === true ? { deleted: true } : {}),
             ...(existing?.pinned === true ? { pinned: true } : {}),
             ...(existing?.accessMode !== undefined ? { accessMode: existing.accessMode } : {}),
             // Usage pass U4: the folded preset (the row's `mode` badge field) persists across the

@@ -6,6 +6,7 @@
 // answer or the step budget is exhausted. All I/O goes through `ctx.invoke`/`ctx.step`/`ctx.waitFor`;
 // the only non-deterministic local state is `readFiles`, a plain `Set` rebuilt identically on every
 // replay from the same sequence of recorded `tool.read` results, so it stays deterministic.
+import type { KeepFiles } from "./agentHarness.ts";
 import { askedAs } from "../capabilities/effectAuthority.ts";
 import { proposedSurface, proposeSurfaceTool } from "../surfaceCatalog.ts";
 import { posix } from "node:path";
@@ -583,6 +584,8 @@ export interface AgentCodingDeps {
   /** The session's access choices as they are now, read outside the run's record: asked as a process starts.
    *  Absent, an ordinary turn starts none. */
   readonly accessChoices?: (tenant: string, sessionId: string) => Promise<readonly AccessChoice[]>;
+  /** Keeps a copy of the workspace's files for this turn, so that the person can rewind to it. */
+  readonly keepFiles?: KeepFiles;
 }
 
 export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinition => ({
@@ -691,6 +694,11 @@ export const createAgentCodingAgent = (deps: AgentCodingDeps = {}): AgentDefinit
       await ctx.emit("message.completed", { sessionId, workspaceId, text });
       return { text };
     }
+    await ctx.step("files-checkpoint", async () => {
+      // No copy (not a Git folder, say) never stops a turn.
+      await deps.keepFiles?.({ workspaceId, ...(effectiveTaskId ? { taskId: effectiveTaskId } : {}) }, ctx.runId).catch(() => {});
+      return null;
+    });
     await ctx.emit("session.turn.started", turnPayload as unknown as Json);
     if (resolvedHarness) await ctx.emit(resolvedHarness.assembled.type, resolvedHarness.assembled.payload as unknown as Json);
 

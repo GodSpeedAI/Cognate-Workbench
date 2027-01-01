@@ -45,7 +45,11 @@ export interface AgentHarnessInput {
   readonly accessChoice?: string;
 }
 
+export type KeepFiles = (input: { readonly workspaceId: string; readonly taskId?: string }, runId: string) => Promise<void>;
+
 export interface AgentHarnessDeps {
+  /** Keeps a copy of the workspace's files for this turn, so that the person can rewind to it. */
+  readonly keepFiles?: KeepFiles;
   /** The session's access choices as they are now. Absent, no CLI is started or sent anything. */
   readonly accessChoices?: (tenant: string, sessionId: string) => Promise<readonly AccessChoice[]>;
   /** What a new session gets. */
@@ -126,6 +130,10 @@ export const createAgentHarness = (deps: AgentHarnessDeps = {}): AgentDefinition
         return { text };
       }
     }
+    await ctx.step("files-checkpoint", async () => {
+      await deps.keepFiles?.({ workspaceId }, ctx.runId).catch(() => {});
+      return null;
+    });
     await ctx.emit("session.turn.started", {
       sessionId, workspaceId, message,
       harness: { id: binding.harnessId, label: binding.label ?? binding.harnessId, permissionMode: binding.permissionMode ?? "ask", posture: binding.posture ?? "harness-bridged-approvals" },

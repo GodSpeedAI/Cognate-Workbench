@@ -98,7 +98,7 @@ import { sweSeedFromEnv, type SweSeedSettings } from "./settlement/sweSeed.ts";
 import { expertGovernedService } from "./experts/governance.ts";
 import { AGENT_CONFIG, agentConfigAgent } from "./agents/agentConfig.ts";
 import { AGENT_CODING, createAgentCodingAgent } from "./agents/agentCoding.ts";
-import { createAgentHarness } from "./agents/agentHarness.ts";
+import { createAgentHarness, type KeepFiles } from "./agents/agentHarness.ts";
 import { withSessionAgent } from "./capabilities/sessionAgentGate.ts";
 import { LiveConnections, WITHDRAWN } from "./auth/live.ts";
 import { harnessComponent, GOVERNED_POSTURE } from "./capabilities/harness.ts";
@@ -1673,7 +1673,11 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     const rows = (await governedService.readProjection(SYSTEM_CALLER, { name: "settings" })).rows;
     return resolveGeneralSettings(rows.find((r) => r.key === "current")?.value).permission;
   };
+  // The Git component is built after the runtime; it is only asked when a turn runs.
+  let gitActs: ReturnType<typeof workspaceGitComponent> | undefined;
+  const keepFiles: KeepFiles = async (input, runId) => { await gitActs?.keepFiles(input, runId); };
   const capabilityAwareCoding = createAgentCodingAgent({
+    keepFiles,
     accessChoices: (tenant, sessionId) => readAccessChoices(getService(), SYSTEM_CALLER, tenant, sessionId),
     host: createCodingHost({
       registry: executionWorlds,
@@ -1793,6 +1797,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     agents: [agentConfigAgent, onceServing(capabilityAwareCoding), onceServing(createAgentHarness({
       accessChoices: (tenant, sessionId) => readAccessChoices(getService(), SYSTEM_CALLER, tenant, sessionId),
       defaultAccess,
+      keepFiles,
     })), onceServing(agentCognitiveAgent), onceServing(createAgentExpert(capabilityAwareCoding)), (() => {
       const agent = createRlmAgent({ registry: rlmRegistry, getService, getStore: () => getRuntime().store, ...(rlmSpawnPort ? { spawnPort: rlmSpawnPort } : {}) });
       if (!rlmSpawnPort || !rlmGuard) return agent;
@@ -1879,7 +1884,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
       harnessPatchComponent({ getService, systemCaller: SYSTEM_CALLER, governed: governedHarness, semanticRefs: harnessRefs }),
       harnessRecoveryComponent({ directory: sandboxDirectory(home), semanticRefs: harnessRefs }),
       taskCheckoutComponent({ getService, systemCaller: SYSTEM_CALLER, registry: executionWorlds, semanticRefs: checkoutRefs }),
-      workspaceGitComponent({ registry: operatorWorlds, getService, systemCaller: SYSTEM_CALLER, protectedHome: home, semanticRefs: bindWorkspaceGitCapabilities(domain, WORKSPACE_GIT_CAPABILITY_IDS) }),
+      (gitActs = workspaceGitComponent({ registry: operatorWorlds, getService, systemCaller: SYSTEM_CALLER, protectedHome: home, semanticRefs: bindWorkspaceGitCapabilities(domain, WORKSPACE_GIT_CAPABILITY_IDS) })),
       workspaceFilesComponent({ registry: executionWorlds, getService, systemCaller: SYSTEM_CALLER, protectedHome: home, listSemanticRef: redRefs["workspace.files.list"], readSemanticRef: redRefs["workspace.file.read"] }),
       workspaceSearch,
       workspaceFileEditsComponent({ registry: executionWorlds, getService, systemCaller: SYSTEM_CALLER, protectedHome: home, trashDir: join(home, "trash"), semanticRefs: redRefs, onChange: workspaceSearch.invalidate }),

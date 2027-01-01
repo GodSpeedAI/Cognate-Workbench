@@ -818,6 +818,21 @@ async function writeExact(provider: ExecutionWorldProvider, directory: string, p
 
 export interface Discarded { readonly ref: string; readonly paths: readonly string[]; readonly notes?: readonly string[] }
 
+/** Save every change as it is now, under a ref that `gitRestore` takes back, and change nothing.
+ *  No ref when there is nothing to save. */
+export async function gitSave(provider: ExecutionWorldProvider, directory: string): Promise<{ readonly head: string; readonly ref?: string }> {
+  const repo = await repository(provider, directory);
+  if (!repo.born) throw new Error("no copy can be kept before the first commit");
+  const head = mustGit(await repo.git(["rev-parse", "HEAD"]), "reading the repository").stdout.trim();
+  const { entries, truncated } = await scan(repo);
+  if (truncated || entries.some(entry => entry.folder || entry.state === "conflicted")) throw new Error("these changes cannot be copied: there are conflicts, a nested repository or too many files");
+  if (!entries.length) return { head };
+  const staged = await observe(provider, directory, repo, entries);
+  const shown = new Map(entries.map(entry => [entry.path, fingerprintOf(entry, staged)]));
+  const { ref } = await snapshot(provider, directory, repo, entries, shown);
+  return { head, ref };
+}
+
 /** Restore the chosen files to HEAD, after saving them under a ref that `gitRestore` takes back. */
 export async function gitDiscard(provider: ExecutionWorldProvider, directory: string, files: unknown): Promise<Discarded> {
   const repo = await repository(provider, directory);

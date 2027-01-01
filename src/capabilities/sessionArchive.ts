@@ -12,6 +12,8 @@ import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
 export interface SessionArchiveInput {
   readonly sessionId: string;
   readonly archived: boolean;
+  /** Deleted is archived and no longer listed. The record stays, and `archived: false` brings it back. */
+  readonly deleted?: boolean;
 }
 
 export function sessionArchiveComponent(options: {
@@ -31,6 +33,9 @@ export function sessionArchiveComponent(options: {
         if (typeof input.archived !== "boolean") {
           throw new Error("session.setArchived: archived must be a boolean");
         }
+        if (input.deleted !== undefined && (typeof input.deleted !== "boolean" || (input.deleted && !input.archived))) {
+          throw new Error("session.setArchived: a deleted session is an archived one (deleted: true needs archived: true)");
+        }
         if (typeof input.sessionId !== "string" || input.sessionId.trim().length === 0) {
           throw new Error("session.setArchived: a non-empty sessionId is required");
         }
@@ -39,8 +44,12 @@ export function sessionArchiveComponent(options: {
         if (!known.has(input.sessionId)) {
           throw new Error(`session.setArchived: unknown session ${input.sessionId}`);
         }
+        const status = (rows.find((r) => r.key.slice(r.key.indexOf("/") + 1) === input.sessionId)?.value as { readonly lastStatus?: string } | undefined)?.lastStatus;
+        if (input.deleted && (status === "running" || status === "waiting")) {
+          throw new Error("session.setArchived: this conversation is still working; stop it before deleting it");
+        }
         let behind: NotShownYet | undefined;
-        await recordFact(options.getService(), options.systemCaller, { kind: "session.archived", sessionId: input.sessionId, archived: input.archived })
+        await recordFact(options.getService(), options.systemCaller, { kind: "session.archived", sessionId: input.sessionId, archived: input.archived, ...(input.deleted ? { deleted: true } : {}) })
           .catch((error: unknown) => { if (!(error instanceof NotShownYet)) throw error; behind = error; });
         // What the session had running ends once it is on record, whether that shows already or not. That is a matter of its own:
         // when it fails, the session is archived all the same.
@@ -48,7 +57,7 @@ export function sessionArchiveComponent(options: {
           throw new Error(`The session is archived, but not everything it had running could be stopped (${error instanceof Error ? error.message : "unknown reason"}).`, { cause: error });
         });
         if (behind) throw behind;
-        return { ok: true, sessionId: input.sessionId, archived: input.archived };
+        return { ok: true, sessionId: input.sessionId, archived: input.archived, ...(input.deleted ? { deleted: true } : {}) };
       });
     },
   };

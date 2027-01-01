@@ -22,6 +22,8 @@ export interface SessionRow {
   readonly accessMode?: string;
   /** Durable archive flag (T11). Absent means not archived. */
   readonly archived?: boolean;
+  /** Deleted: listed only under "Recently deleted", from where it can be restored. */
+  readonly deleted?: boolean;
   /** Durable pin flag (F1, J-SESSION-pin). Absent means not pinned; pinned sessions float to the
    *  top of their list regardless of the active sort order. */
   readonly pinned?: boolean;
@@ -36,12 +38,13 @@ export interface WorkspaceRow {
 }
 
 /** The "Filter sessions" pair in the View options menu. `show-archived` is "All conversations". */
-export const ARCHIVE_FILTERS = ["hide-archived", "show-archived"] as const;
+export const ARCHIVE_FILTERS = ["hide-archived", "show-archived", "show-deleted"] as const;
 export type ArchiveFilter = (typeof ARCHIVE_FILTERS)[number];
 
 export const ARCHIVE_FILTER_LABELS: Readonly<Record<ArchiveFilter, string>> = {
   "hide-archived": "Hide archived",
   "show-archived": "All conversations (show archived)",
+  "show-deleted": "Recently deleted",
 };
 
 export function isArchiveFilter(value: unknown): value is ArchiveFilter {
@@ -50,7 +53,8 @@ export function isArchiveFilter(value: unknown): value is ArchiveFilter {
 
 /** Applies the archive filter. Archiving never deletes anything, so this only ever *hides*. */
 export function applyArchiveFilter(rows: readonly SessionRow[], filter: ArchiveFilter): readonly SessionRow[] {
-  if (filter === "show-archived") return rows;
+  if (filter === "show-deleted") return rows.filter((s) => s.deleted === true);
+  if (filter === "show-archived") return rows.filter((s) => s.deleted !== true);
   return rows.filter((s) => s.archived !== true);
 }
 
@@ -161,6 +165,6 @@ export function groupSessions(input: GroupInput): GroupedSessions {
 /** True when the archive filter would currently hide at least one existing session — used to give
  *  the sidebar a visible reason when the list is empty but archived conversations exist. */
 export function hiddenArchiveCount(sessions: readonly SessionRow[], filter: ArchiveFilter): number {
-  if (filter === "show-archived") return 0;
-  return sessions.filter((s) => s.archived === true).length;
+  if (filter !== "hide-archived") return 0;
+  return sessions.filter((s) => s.archived === true && s.deleted !== true).length;
 }
