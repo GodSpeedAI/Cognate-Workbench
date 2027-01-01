@@ -1,7 +1,11 @@
 // Putting the files back as they were when a message was sent. One snapshot is taken for a turn's
 // copy, for the state before a rewind and for the state before an undo: HEAD, and for each path
 // that differs from it the index entry and the exact bytes on disk. Ignored files and files
-// removed from the index ("left") are listed by name and never read, copied or written.
+// removed from the index ("left") are listed by name and never copied or written. Reading a state
+// only hashes; bytes enter Git in `save`, once every refusal has been decided.
+//
+// A file Git calls unchanged is not copied, even where its bytes differ from a checkout's: it comes
+// back with the line endings .gitattributes gives.
 import type { ExecutionWorldProvider } from "@godspeedai/cognate-execution";
 import { mustGit, runGit, type GitOutput } from "./gitOps.ts";
 import { writeExact } from "./gitReview.ts";
@@ -58,8 +62,8 @@ state() {
 `;
 const STATES = `${STATE}W=$1; shift; for p; do state "$p" || exit 1; done`;
 const SIZES = 'n=0; for p; do if [ ! -L "$p" ] && [ -f "$p" ]; then s=$(wc -c < "$p") || exit 1; n=$((n + s)); fi; done; echo $n';
-/** The bytes Git would check out for a committed file, kept so they can be written as they are. */
-const CHECKOUT = 'set -o pipefail; git cat-file --filters --path="$1" "$2" | git hash-object -w --no-filters --stdin';
+/** The id and size of the bytes Git would check out for a committed file; "-w" as $3 keeps them. */
+const CHECKOUT = 'set -o pipefail; s=$(git cat-file --filters --path="$1" "$2" | git hash-object $3 --no-filters --stdin) && n=$(git cat-file --filters --path="$1" "$2" | wc -c) && echo $s $n';
 /** The files Git is told not to look at (assume-unchanged, skip-worktree): it hides edits to them. */
 const HIDDEN = "set -o pipefail; git -c core.fsmonitor=false --literal-pathspecs ls-files -v -z -- . | tr '\\0' '\\n' | sed -n '/^[a-zS] /p'";
 const BLOB_SIZES = 'n=0; for b; do s=$(git cat-file -s "$b") || exit 1; n=$((n + s)); done; echo $n';
@@ -141,8 +145,9 @@ interface State {
   readonly removed: readonly string[];
   /** Ignored, folders collapsed to "name/". */
   readonly ignored: readonly string[];
-  /** On a way back, the paths its rewind was about to write; on how a failed one left things, the same. */
-  readonly touched?: readonly string[];
+  /** On a way back, the paths its rewind was about to write, each with the "mode sha" it was to
+   *  get (an empty file's for a removal); on how a failed one left things, the same. */
+  readonly touched?: ReadonlyMap<string, string | null>;
 }
 
 const covered = (list: readonly string[], path: string): boolean =>
@@ -150,8 +155,8 @@ const covered = (list: readonly string[], path: string): boolean =>
 
 /** The state now. `extra` paths are saved whether Git calls them changed or not, and `keep` ones
  *  even if removed from the index; changed paths covered by `skip` are left alone. With `only`,
- *  exactly `extra` is saved. Changes nothing
- *  but the object store, and throws rather than give a partial snapshot. */
+ *  exactly `extra` is saved. Changes nothing, not even the object store, and throws rather than
+ *  give a partial snapshot. */
 async function take(folder: Folder, { extra = [], keep = [], skip = [], only = false }: { readonly extra?: readonly string[]; readonly keep?: readonly string[]; readonly skip?: readonly string[]; readonly only?: boolean } = {}): Promise<State> {
   const head = (await folder.git(["rev-parse", "--verify", "HEAD"])).trim();
   const prefix = (await folder.git(["rev-parse", "--show-prefix"])).replace(/\n$/, "");
@@ -176,7 +181,7 @@ async function take(folder: Folder, { extra = [], keep = [], skip = [], only = f
   let bytes = 0;
   for (const batch of batches(paths)) bytes += Number(await folder.read(SIZES, batch));
   limit(paths.length, bytes);
-  const work = await folder.states(paths, true);
+  const work = await folder.states(paths, false);
   const odd = paths.find((_, at) => work[at] === "other");
   if (odd !== undefined) throw new Error(`'${odd}' is not a file or a link`);
   const index = await folder.versions(["ls-files", "-s"], paths);
@@ -186,6 +191,10 @@ async function take(folder: Folder, { extra = [], keep = [], skip = [], only = f
 
 /** Keep a state under `ref`: one flat tree, each entry's name saying what it holds. */
 async function save(folder: Folder, ref: string, state: State): Promise<void> {
+  const present = [...state.files].filter(([, { work }]) => work !== null);
+  const stored = await folder.states(present.map(([path]) => path), true);
+  const moved = present.find(([, { work }], at) => work !== stored[at]);
+  if (moved) throw new Error(`'${moved[0]}' changed while it was being copied`);
   const empty = (await folder.git(["hash-object", "-w", "--no-filters", "--", "/dev/null"])).trim();
   const entry = (kind: string, path: string, version = `100644 ${empty}`) => ["--cacheinfo", `${version.replace(" ", ",")},${kind}.${encodeURIComponent(path)}`];
   const entries = [
@@ -193,7 +202,7 @@ async function save(folder: Folder, ref: string, state: State): Promise<void> {
     ...state.listed.map(path => entry("l", path)),
     ...state.removed.map(path => entry("r", path)),
     ...state.ignored.map(path => entry("g", path)),
-    ...(state.touched ?? []).map(path => entry("t", path)),
+    ...[...state.touched ?? []].map(([path, version]) => entry("t", path, version ?? undefined)),
   ];
   const scratch = `${(await folder.git(["rev-parse", "--absolute-git-dir"])).replace(/\n$/, "")}/workbench-index-${Math.random().toString(36).slice(2, 10)}`;
   const env = { GIT_INDEX_FILE: scratch };
@@ -221,7 +230,7 @@ async function load(folder: Folder, ref: string): Promise<State & { readonly dir
     found[saved[0]!]!.set(path, `${mode} ${sha}`);
   }
   const files = new Map([...found.f!.keys()].map(path => [path, { work: found.w!.get(path) ?? null, index: found.i!.get(path) ?? null }]));
-  return { directory, head, files, listed: [...found.l!.keys()].sort(), removed: [...found.r!.keys()].sort(), ignored: [...found.g!.keys()].sort(), touched: [...found.t!.keys()] };
+  return { directory, head, files, listed: [...found.l!.keys()].sort(), removed: [...found.r!.keys()].sort(), ignored: [...found.g!.keys()].sort(), touched: found.t! };
 }
 
 /** Keep a copy for the message `id`. The first copy stands: a run that starts again does not replace it. */
@@ -268,14 +277,22 @@ export async function rewindTo(provider: ExecutionWorldProvider, directory: stri
 
     // A rewind that did not finish (or whose result was not recorded) may have left its paths
     // looking removed or ignored: the way back writes them all the same.
-    const begun = new Set(back ? target.touched : []);
-    const partial = back && (!after || (after.touched?.length ?? 0) > 0);
-    const keep = partial ? [...begun] : [];
+    const begun = new Map(back ? target.touched : []);
+    const partial = back && (!after || (after.touched?.size ?? 0) > 0);
+    const keep = partial ? [...begun.keys()] : [];
 
     // The state now, holding every path that may be written: this is the way back. On a way back,
     // files that were ignored when it was taken stay as they are.
     const now = await take(folder, { extra: [...new Set([...target.files.keys(), ...(after?.files.keys() ?? [])])], keep, skip: back ? target.ignored.filter(entry => !target.files.has(entry)) : [] })
       .catch((error: Error) => { throw refuse(`What is there now cannot be saved first: ${error.message}.`); });
+    // A path the rewind began is still its own while the file is missing or holds what was there
+    // before, what was to be written or what was left. Anything else is work done since.
+    const untouched = (path: string) => {
+      const work = now.files.get(path)?.work;
+      return work === null || work !== undefined && [target.files.get(path)?.work, begun.get(path), after?.files.get(path)?.work].includes(work);
+    };
+    const hiding = [...begun.keys()].find(path => now.files.has(path) && !untouched(path) && (now.removed.includes(path) || covered(now.ignored, path)));
+    if (hiding !== undefined) throw refuse(`'${hiding}' was changed since the rewind and is now ignored or removed from Git's index.`);
     const changedRemoval = [...now.removed.filter(path => !target.removed.includes(path)), ...target.removed.filter(path => !now.removed.includes(path))].filter(path => !keep.includes(path));
     if (changedRemoval.length) throw refuse(`${changedRemoval.join(", ")}: removed from Git's index or put back since then.`);
 
@@ -284,6 +301,8 @@ export async function rewindTo(provider: ExecutionWorldProvider, directory: stri
     const prefix = (await folder.git(["rev-parse", "--show-prefix"])).replace(/\n$/, "");
     const committed = await folder.versions(["ls-tree", "-r"], paths.filter(path => !target.files.has(path)));
     const wanted = new Map<string, Version>();
+    const checkouts: (readonly [string, string, string])[] = [];
+    let bytes = 0;
     for (const path of paths) {
       const saved = target.files.get(path);
       if (saved) { wanted.set(path, saved); continue; }
@@ -292,7 +311,10 @@ export async function rewindTo(provider: ExecutionWorldProvider, directory: stri
       if (index?.startsWith("100")) {
         const [mode, sha] = index.split(" ");
         // Runs the filters a checkout would.
-        work = `${mode} ${await folder.read(CHECKOUT, [`${prefix}${path}`, sha!])}`;
+        const [made, size] = (await folder.read(CHECKOUT, [`${prefix}${path}`, sha!, ""])).split(" ");
+        work = `${mode} ${made}`;
+        bytes += Number(size);
+        checkouts.push([path, sha!, made!]);
       }
       wanted.set(path, { work, index });
     }
@@ -310,15 +332,14 @@ export async function rewindTo(provider: ExecutionWorldProvider, directory: stri
     for (const [at, path] of changes.entries()) {
       const current = now.files.get(path)!;
       // What a rewind itself wrote, and nobody has touched since, may be written again.
-      const written = begun.has(path) && (partial || after?.files.get(path)?.work === current.work);
+      const written = begun.has(path) && untouched(path);
       if (!written && (covered(target.ignored, path) && !(back && target.files.has(path)) || covered(now.ignored, path))) throw refuse(`'${path}' is ignored now or was then.`);
       if (!written && current.work !== null && current.index === null && !listed.has(path)) throw refuse(`'${path}' is in the way: Git leaves it alone.`);
       const blocked = parents(path).find(parent => !["-", "dir"].includes(kind.get(parent)!) && !going.has(parent));
       if (blocked !== undefined) throw refuse(`'${blocked}' is in the way of '${path}'.`);
       if (disk[at] === "dir" && (await folder.sh(ONLY, [path, ...going])).code !== 0) throw refuse(`'${path}' is now a folder holding other files.`);
     }
-    let bytes = 0;
-    for (const batch of batches([...wanted.values()].flatMap(({ work }) => work?.startsWith("100") ? [work.split(" ")[1]!] : []))) bytes += Number(await folder.read(BLOB_SIZES, batch));
+    for (const batch of batches([...target.files].flatMap(([path, { work }]) => wanted.has(path) && work?.startsWith("100") ? [work.split(" ")[1]!] : []))) bytes += Number(await folder.read(BLOB_SIZES, batch));
     try { limit(paths.length, bytes); } catch (error) { throw refuse(`The result could not be undone: ${(error as Error).message}.`); }
 
     if (back && !confirmed) {
@@ -328,8 +349,10 @@ export async function rewindTo(provider: ExecutionWorldProvider, directory: stri
 
     const stamp = `${new Date().toISOString().replace(/[-:.]/g, "")}-${Math.random().toString(36).slice(2, 6)}`;
     const ref = `${BEFORE}${stamp}`;
-    const touched = [...new Set([...changes, ...restaged])];
-    await save(folder, ref, { ...now, touched });
+    const touched = new Map([...changes, ...restaged].map(path => [path, wanted.get(path)!.work]));
+    // Every refusal is decided: from here bytes may enter Git.
+    for (const [path, sha] of checkouts) await folder.read(CHECKOUT, [`${prefix}${path}`, sha, "-w"]);
+    await save(folder, ref, { ...now, touched }).catch((error: Error) => { throw refuse(`What is there now cannot be saved first: ${error.message}.`); });
     const verify = async () => take(folder, { extra: paths, only: true });
     /** Saves how things were left, so that the way back knows what was written. */
     const way = async (state: State | undefined, failed = false): Promise<FilesPoint> => {

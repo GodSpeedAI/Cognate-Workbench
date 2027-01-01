@@ -205,6 +205,8 @@ const noIndex: typeof world = {
   process: { ...world.process, exec: async (spec, options) => world.process.exec(spec.argv.includes("update-index") && spec.argv.includes("--replace") ? { ...spec, argv: ["false"] } : spec, options) },
 };
 
+const objects = (dir: string) => gitIn(dir, ["cat-file", "--batch-all-objects", "--batch-check"]);
+
 /** Whether these bytes are in any commit under a Workbench ref. */
 async function kept(dir: string, content: string): Promise<boolean> {
   const probe = join(dir, ".git", "probe");
@@ -359,6 +361,35 @@ describe("rewinding files, states that differ from the copy", () => {
     await rewindTo(world, dir, undo);
     expect(existsSync(join(dir, "many"))).toBe(false);
   }, 120_000);
+
+  test("a file ignored since the message refuses without its new bytes entering Git", async () => {
+    const dir = await repo();
+    await writeFile(join(dir, "data.txt"), "at the message\n");
+    await checkpointFiles(world, dir, "run-1");
+    await writeFile(join(dir, ".gitignore"), "secret\ndata.txt\n");
+    await writeFile(join(dir, "data.txt"), "private\n");
+    const before = await objects(dir);
+    await refusedUnchanged(dir, () => rewindFiles(world, dir, "run-1"));
+    expect(await objects(dir)).toBe(before);
+  });
+
+  test("undo of a failed rewind refuses a file changed and hidden since, reading none of it into Git", async () => {
+    const dir = await repo();
+    await checkpointFiles(world, dir, "run-1");
+    await writeFile(join(dir, "a.txt"), "A\n");
+    await writeFile(join(dir, "b.txt"), "B\n");
+    const error = await rewindFiles(failing("b.txt"), dir, "run-1").then(() => undefined, (e: RewindError) => e);
+    await gitIn(dir, ["rm", "--cached", "-q", "a.txt"]);
+    await writeFile(join(dir, ".gitignore"), "secret\na.txt\n");
+    await writeFile(join(dir, "a.txt"), "private\n");
+    const before = await objects(dir);
+    for (const confirmed of [false, true]) {
+      await refusedUnchanged(dir, async () => rewindTo(world, dir, error!.undo, confirmed));
+      await expect(rewindTo(world, dir, error!.undo, confirmed)).rejects.toThrow(/a\.txt/);
+    }
+    expect(await objects(dir)).toBe(before);
+    expect(await read(dir, "a.txt")).toBe("private\n");
+  });
 
   test("a locked index refuses before any write", async () => {
     const dir = await repo();
