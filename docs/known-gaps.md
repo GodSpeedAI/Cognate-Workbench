@@ -85,7 +85,7 @@ From the workbench design source:
   killed owner's effect requires reconciliation, and its stale write is fenced. The default remains
   a single Bun process and exactly-once physical effects are not claimed.
 - A provider call can delay graceful runtime shutdown in the consumed SDK line at the time this
-  finding was recorded (0.4.0; Workbench now pins 0.6.2). Upstream PR #44 fixes cooperative abort
+  finding was recorded (0.4.0; Workbench now pins 0.7.0). Upstream PR #44 fixes cooperative abort
   and acknowledged-continuation recovery with PostgreSQL regressions; its status is tracked
   separately and is not asserted here. Signal-ignoring handlers can still delay shutdown.
   Abrupt-process recovery is tested separately.

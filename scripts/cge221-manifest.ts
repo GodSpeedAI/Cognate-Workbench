@@ -22,7 +22,7 @@ export const CGE221_MANIFEST_SCHEMA = "cge-221-run-evidence/1" as const;
 /** Mirrors SEA_FORGE_VERSION and SEA_FORGE_REV in scripts/setup-sea-stack.sh (unit-tested for equality with the script). */
 export const CGE221_SEA_VERSION = "0.14.3" as const;
 export const CGE221_SEA_REV = "12b97a336263d36d32aeb12991544e1fca82859d" as const;
-export const CGE221_REALITYTRACE_VERSION = "realitytrace 0.6.2" as const;
+export const CGE221_REALITYTRACE_VERSION = "realitytrace 0.7.0" as const;
 export const CGE221_BWRAP_SOURCE_COMMIT = "2a76602a8c71f36c1527cf9fc3417d9149822e0c" as const;
 
 export type Cge221JourneyKind = "qualified" | "missing-showing";
