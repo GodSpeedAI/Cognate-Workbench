@@ -93,6 +93,10 @@ test("J-CHANGES: too few cases, cases that are not there or do not show it, a si
     expect(covered.because).toContain("Yard already looks after this (Yard cleaning)");
     expect((await go(app, "change.list", { status: "refused" })).changes.length).toBe(13);
     expect((await go(app, "change.list", { status: "refused" })).changes.every((x: Any) => x.answers !== null)).toBe(true);
+    // TWIN-3: a served change record says what it is; one that was only proposed is never observed or declared.
+    expect((await go(app, "change.list", {})).changes.every((x: Any) => x.standing === (x.status === "applied" ? "declared" : "hypothetical"))).toBe(true);
+    // MAND-7: the records satisfy the comparison, and it is the concern they contradict, under a watch with no condition.
+    expect(await no(newDuty([clean[0]!, clean[1]!, (await cases(app, id, [{ shelf: "F", dirt: "no" }]))[0]!], { shows: "dirt = no", reason: "Recurring dirt" }))).toContain("claims the opposite");
     expect((await go(app, "mandate.list", {})).mandates).toHaveLength(1);
   });
 }, T);

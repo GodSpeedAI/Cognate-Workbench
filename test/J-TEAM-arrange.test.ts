@@ -140,7 +140,7 @@ test("J-TEAM-ARRANGE: a lead that answers before the arrangement is finished can
     // A person may look at it and say it is fine. That is not enough while a step is missing.
     await invoke(app, "team.review", { assignmentId, verdict: "accept", rationale: "I looked", evidence }).catch(() => undefined);
     await expect(invoke(app, "team.settle", { assignmentId, decision: "accepted", rationale: "fine", evidence })).rejects.toThrow();
-    expect((await app.state()).assignments[assignmentId]!.settlement ?? null).toBeNull();
+    expect((await app.state()).assignments[assignmentId]!.humanDecision ?? null).toBeNull();
   });
 }, 60_000);
 

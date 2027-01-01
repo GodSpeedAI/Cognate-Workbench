@@ -52,7 +52,7 @@ Parent context: the [src/ui shell contract](../README.md) covers the shared appl
 - Human-only governance: `./ExpertsTeamsPanel.tsx:AssignmentSettlement` computes `mayAccept`
   in code — acceptance requires an affirmative review (`review?.verdict === "accept"`) citing
   independent evidence, `handoff.disposition === "result"`, and no `handoff.failures` or
-  `handoff.uncertainties`; the "Accept settlement" button is disabled unless `mayAccept`.
+  `handoff.uncertainties`; the "Accept result" button is disabled unless `mayAccept`.
   Independent evidence requires a different `expertId`, a result handoff without
   failures/uncertainties, and a successful `read`/`bash`/`run_code` tool-trace entry.
 - Effect reconciliation is operator-only and deferred: `./ExpertsTeamsPanel.tsx:AssignmentEffectResolution`

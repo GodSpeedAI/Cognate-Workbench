@@ -171,9 +171,9 @@ export class Cells {
     const offers = new Map(await Promise.all(Object.entries(r.hosts).map(async ([key, h]) => [key, h.status === "active" ? await this.offer(key, h) : null] as const)));
     return {
       cellId, ready: this.authority !== undefined, ...(this.authority ? {} : { because: OFF }),
-      mayAskUs: Object.values(r.guests).map((g) => ({ id: g.id, name: g.name, cellId: g.cellId, institutionId: g.institutionId, limits: g.limits, uses: g.uses ?? [], expiresAt: g.expiresAt, status: state(g), openedToday: g.opened.day === now.slice(0, 10) ? g.opened.count : 0 })),
+      mayAskUs: Object.values(r.guests).map((g) => ({ standing: "declared" as const, openedStanding: "observed" as const, id: g.id, name: g.name, cellId: g.cellId, institutionId: g.institutionId, limits: g.limits, uses: g.uses ?? [], expiresAt: g.expiresAt, status: state(g), openedToday: g.opened.day === now.slice(0, 10) ? g.opened.count : 0 })),
       // An offer that is old, or from a cell that takes nothing now, is not shown as one.
-      weMayAsk: Object.entries(r.hosts).map(([key, h]) => ({ participant: `cell:${key}`, cellId: h.cellId, name: h.name, institution: h.institution, worldRef: h.worldRef, url: h.url, expiresAt: h.expiresAt, status: state(h), offer: offers.get(key) ?? null })),
+      weMayAsk: Object.entries(r.hosts).map(([key, h]) => ({ standing: "declared" as const, participant: `cell:${key}`, cellId: h.cellId, name: h.name, institution: h.institution, worldRef: h.worldRef, url: h.url, expiresAt: h.expiresAt, status: state(h), offer: offers.get(key) ?? null })),
     };
   }
   /** What a cell offers now, asked for again when it is a minute old or when `fresh` is requested (e.g. before placing work). Null when it has not been heard from, refused, or takes nothing. */

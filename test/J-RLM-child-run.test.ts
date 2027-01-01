@@ -217,7 +217,7 @@ describe("J-RLM-CHILD-RUN", () => {
       expect(idx("rlm.child.completed")).toBeLessThan(idx("message.completed"));
       expect(settled.status).toBe("reconciliation-required");
       expect(settled.review).toBeNull();
-      expect(settled.settlement).toBeNull();
+      expect(settled.humanDecision).toBeNull();
 
       const done = await invoke(t, RLM_CAPABILITIES.inspect, { invocationId, parentRunId }) as { status: string; resultRef?: string; evidence: string[] };
       expect(done.status).toBe("completed");

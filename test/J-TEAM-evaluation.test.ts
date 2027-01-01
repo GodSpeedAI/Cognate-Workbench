@@ -156,7 +156,7 @@ test("J-TEAM-REVIEW: Builder, Critic, Verifier and Reviewer preserve unresolved 
       assignmentId: parent.id, decision: "accepted", rationale: "Attempt to accept despite the unresolved Critic concern.",
     })).rejects.toThrow("unresolved failures or uncertainties");
     const finalState = await testApp.state();
-    expect(finalState.assignments[parent.id]?.settlement).toBeNull();
+    expect(finalState.assignments[parent.id]?.humanDecision).toBeNull();
     expect(finalState.assignments[critic.id]?.handoff?.uncertainties.length).toBeGreaterThan(0);
   });
 }, 90_000);

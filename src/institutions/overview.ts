@@ -3,7 +3,8 @@
 // Expert thinks, and `hypothetical` is what would be if. The last two are never kept or shown as either of the first.
 import { bindingsOf, type Conflict } from "./conflicts.ts";
 import type { Mandate, StandingWork } from "./mandates.ts";
-import { caseSettlementState, worked } from "./service.ts";
+import { caseSettlementState } from "../domain/workStates.ts";
+import { worked } from "./service.ts";
 import { caseThread, institutionThread } from "./store.ts";
 import type { Institution, InstitutionCase } from "./types.ts";
 

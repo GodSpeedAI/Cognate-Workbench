@@ -22,6 +22,7 @@ import {
   MAX_CHAIN,
   reconstructInterTeamState,
 } from "../src/institutions/service.ts";
+import { caseSettlementState } from "../src/domain/workStates.ts";
 import type { Institution, InstitutionCase } from "../src/institutions/types.ts";
 import { ConversationTranscriptView } from "../src/ui/experts/ExpertsTeamsPanel.tsx";
 
@@ -357,6 +358,26 @@ describe("NERV-4 deterministic: inter-team requests, commitments, and settlement
         receipt: { id: "rcpt-1" },
       }),
     ]);
+  });
+
+  test("completed work keeps the settlement standing its own case record has: absent, pending, rejected, settled", () => {
+    const step = (id: string, kind: string) => ({ id, semantic_ref: `s::${id}`, performed_by: "Maker", kind, after: [], reviews: null, when: null, requires_person: false, evidence: null });
+    const child = (permits?: unknown, steps: Record<string, unknown> = { make: { status: "done", output: "made" } }): InstitutionCase => ({
+      schema: 1, caseId: "case-c", institutionId: "inst-c", revision: 1, facts: {}, text: "Make it", doneWhen: [], workspaceId: "ws-1",
+      openedAt: "2026-12-28T10:01:00Z", openedBy: "alice", status: "done", reason: "", runs: {}, steps,
+      origin: { kind: "institution", id: "case-p", step: "build", chain: ["inst-p"] }, ...(permits ? { permits } : {}),
+    }) as unknown as InstitutionCase;
+    const read = (kinds: string[], c: InstitutionCase) => {
+      const manifest = { interactions: kinds.map((k) => step(k === "work" ? "make" : "check", k)) } as unknown as Institution["manifest"];
+      const state = reconstructInterTeamState([c], new Map([["inst-c", { institutionId: "inst-c", manifest }]]));
+      // The reconstruction says what the providing case itself says, by the one rule.
+      expect(state.completions.map((x) => x.settlement)).toEqual([caseSettlementState(manifest, c)]);
+      return { settlement: state.completions[0]!.settlement, settlements: state.settlements.length, commitment: state.commitments[0]!.status };
+    };
+    expect(read(["work"], child())).toEqual({ settlement: "none", settlements: 0, commitment: "fulfilled" });
+    expect(read(["work"], child({ accept: { held: { expected: "x" } } }))).toEqual({ settlement: "pending", settlements: 0, commitment: "fulfilled" });
+    expect(read(["work", "settlement"], child(undefined, { make: { status: "done" }, check: { status: "failed" } }))).toEqual({ settlement: "rejected", settlements: 1, commitment: "fulfilled" });
+    expect(read(["work", "settlement"], child(undefined, { make: { status: "done" }, check: { status: "done" } }))).toEqual({ settlement: "settled", settlements: 1, commitment: "fulfilled" });
   });
 });
 

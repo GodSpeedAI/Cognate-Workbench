@@ -18,6 +18,7 @@ import {
   MAX_CHAIN,
   reconstructInterTeamState,
 } from "../src/institutions/service.ts";
+import { caseSettlementState } from "../src/domain/workStates.ts";
 import { signalDedupKey } from "../src/institutions/mandates.ts";
 import type { Institution, InstitutionCase, Manifest } from "../src/institutions/types.ts";
 import { ConversationTranscriptView } from "../src/ui/experts/ExpertsTeamsPanel.tsx";
@@ -400,6 +401,9 @@ describe("J-NERVOUS (#325): production sensing, hard spending ceiling, depth bou
         stepId: "delegate-work",
       });
       expect(finalState.settlements[0]!.output).toContain("Shelf B7 supplied");
+      // The reconstructed standing is the providing case's own, by the one rule.
+      expect(finalState.completions.map((x) => x.settlement)).toEqual([caseSettlementState(instMap.get(childId)!.manifest, (await readCases()).find((c) => c.caseId === childCaseId)!)]);
+      expect(finalState.completions[0]!.settlement).toBe("settled");
     });
   }, T);
 
