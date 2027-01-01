@@ -11,3 +11,10 @@ Keep feature changes separate from migration cleanup. Do not remove Cognate's or
 Commit often at meaningful milestones.
 
 Check and update `CURRENT_STATUS.md` and `.agents/CURRENT_STATUS.jsonl` frequently during development and before starting work.
+
+## Standing duties: two rules the code enforces
+
+- **Only `src/institutions/rights.ts` sets a duty to work, gives it more or renews it.** Those fields are `readonly` everywhere else, and the functions need a `Leave`, which comes from `ownerLeave` or `changeLeave`. Do not cast round it.
+- **Only `src/institutions/authority.ts` says whether a case is settled.** Show it with `settledDoubts` and `settlementShown`; count or pass it on with `recordedSettlement`.
+
+`test/rights-boundary.test.ts` fails when either is bypassed. `test/duty-model.test.ts` makes up histories from a seed and checks the rules after every act. When a review finds a case they miss, add the act or the rule to the model first, see it fail, then fix the code.

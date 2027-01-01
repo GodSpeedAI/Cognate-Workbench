@@ -20,7 +20,7 @@ import { containedProvenance } from "../settlement/producingWorld.ts";
 import { ObservationMissingError, RealityTraceCli, type RealityTraceSettings } from "../settlement/realitytrace.ts";
 import { runGit } from "../workbench/gitOps.ts";
 import { sha256 } from "./manifest.ts";
-import { currentPermitsOf } from "../domain/workStates.ts";
+import { caseSettlementState, currentPermitsOf, type CaseSettlementState } from "../domain/workStates.ts";
 import type { InstitutionCase } from "./types.ts";
 
 export type WorkOperation = "cell.work.send" | "cell.work.accept" | "cell.work.step";
@@ -119,6 +119,9 @@ export function settledRecordAltered(held: Held, trust?: LedgerTrust): string | 
   return undefined;
 }
 
+/** The records as text, written out once for a ledger however many cases are looked up in it. */
+const SAID = new WeakMap<readonly unknown[], readonly string[]>();
+const saidIn = (rows: readonly { readonly payload: unknown }[]): readonly string[] => { let said = SAID.get(rows); if (!said) SAID.set(rows, said = rows.map((r) => JSON.stringify(r.payload))); return said; };
 /**
  * A case settled before 0.7.1 kept the names of its observation and evidence, not where the ledger has them. The ledger is asked for
  * those names, and its records must carry the very lines that were compared, so leaving the position out does not get a changed record by.
@@ -126,10 +129,25 @@ export function settledRecordAltered(held: Held, trust?: LedgerTrust): string | 
 export function settledBeforeRecorded(held: Held, rows: readonly { readonly payload: unknown }[]): string | undefined {
   const seen = held.seen, missing = "RealityTrace has no record that matches it";
   if (!seen?.observationId || !seen.evidenceId || !seen.targetDigest || !held.expected || !held.found) return missing;
-  const about = rows.map((r) => JSON.stringify(r.payload)).filter((t) => t.includes(`"${seen.observationId}"`) || t.includes(`"${seen.evidenceId}"`));
-  const whole = [seen.observationId, seen.evidenceId, seen.targetDigest, digestOfText(held.expected), digestOfText(held.found)].every((x) => about.some((t) => t.includes(x)));
+  const about = saidIn(rows).filter((t) => t.includes(`"${seen.observationId}"`) || t.includes(`"${seen.evidenceId}"`));
+  // The observation says what was expected and what was found, in that order. Either one by itself could stand for the other.
+  const compared = `${JSON.stringify(digestOfText(held.expected))},${JSON.stringify(digestOfText(held.found))}`;
+  const whole = [seen.observationId, seen.evidenceId, seen.targetDigest].every((x) => about.some((t) => t.includes(`"${x}"`))) && about.some((t) => t.includes(`"${seen.observationId}"`) && t.includes(compared))
+    && about.some((t) => t.includes(`"${seen.evidenceId}"`) && t.includes(`observation:${seen.observationId}"`)); // and the evidence is of that observation
   return whole ? undefined : missing;
 }
+
+/** How a case was settled by what its own record shows. No ledger is read: that is `settledDoubts`, for where a case is shown. */
+export function recordedSettlement(manifest: Parameters<typeof caseSettlementState>[0], c: Parameters<typeof caseSettlementState>[1] & Pick<InstitutionCase, "permits" | "runs">, trust?: LedgerTrust): { readonly state: CaseSettlementState; readonly altered?: string } {
+  const altered = currentPermitsOf(c).flatMap(({ held }) => (held?.settlement?.status === "settled" ? settledRecordAltered(held, trust) ?? [] : []))[0];
+  return altered ? { state: "rejected", altered } : { state: caseSettlementState(manifest, c) };
+}
+
+/** What is told of a case: a doubt comes first, but that nobody can look now does not take back a refusal. */
+export const settlementTold = (doubt: Doubt | undefined, kept: CaseSettlementState): CaseSettlementState => (!doubt || (doubt.state === "pending" && kept === "rejected") ? kept : doubt.state);
+
+/** How a case is shown. `doubt` is what `settledDoubts` found for it: there is no way to ask without having it at hand. */
+export const settlementShown = (doubt: Doubt | undefined, manifest: Parameters<typeof caseSettlementState>[0], c: Parameters<typeof caseSettlementState>[1]): CaseSettlementState => settlementTold(doubt, caseSettlementState(manifest, c));
 
 /** The one check of every settled record, run wherever a case is told to somebody as settled. Cases that hold nothing settled cost nothing. */
 export async function settledDoubts(cases: readonly Pick<InstitutionCase, "caseId" | "permits" | "runs">[], port: WorkAuthority | undefined): Promise<Map<string, Doubt>> {
