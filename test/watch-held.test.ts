@@ -4,12 +4,57 @@ import { buildRunReport, evaluateAdoption, leaves, recordedAgreement, strange, t
 
 const file = (filename: string, patch: string | undefined, status = "modified"): Changed => ({ filename, status, ...(patch === undefined ? {} : { patch }) });
 const version = (name: string): Changed => file(name, '@@ -1,3 +1,3 @@\n {\n-  "version": "1.2.3",\n+  "version": "1.3.0",\n }');
-const held = (over: Partial<Held> = {}): Held => ({ repo: "o/r", number: 7, author: "github-actions[bot]", from: "o/r", branch: "release-please--branches--main", sha: "a1", newest: "a1", files: [file("CHANGELOG.md", "+## 1.3.0\n+* anything"), version("package.json")], runs: [1, 2], link: "https://example.test/7", ...over });
+const manifest = file(".release-please-manifest.json", '-  ".": "1.2.3"\n+  ".": "1.3.0"');
+const held = (over: Partial<Held> = {}): Held => ({ repo: "o/r", number: 7, author: "github-actions[bot]", from: "o/r", branch: "release-please--branches--main", sha: "a1", newest: "a1", files: [file("CHANGELOG.md", "+## 1.3.0\n+* anything"), version("package.json"), manifest], runs: [1, 2], link: "https://example.test/7", ...over });
 
 test("versions and the changelog are familiar", () => {
   expect(strange(held())).toBeNull();
-  expect(strange(held({ files: [file("Cargo.lock", '@@\n name = "a"\n-version = "0.9.0"\n+version = "0.10.0"\n@@\n name = "b"\n-version = "0.9.0"\n+version = "0.10.0"'), file(".github/release-please-manifest.json", '-{".":"0.1.0"}\n+{".":"0.1.1"}')] }))).toBeNull();
+  expect(strange(held({ files: [file("Cargo.lock", '@@\n name = "a"\n-version = "0.9.0"\n+version = "0.10.0"\n@@\n name = "b"\n-version = "0.9.0"\n+version = "0.10.0"'), file(".github/release-please-manifest.json", '-{".":"0.9.0"}\n+{".":"0.10.0"}')] }))).toBeNull();
   expect(told(held()).facts).toMatchObject({ familiar: "yes", request: 7, runs: 2 });
+});
+test("a dependency's version is not the project's", () => {
+  const released = (...files: Changed[]) => strange(held({ files: [manifest, ...files] }));
+  expect(released(file("Cargo.toml", '@@\n [package]\n-version = "1.2.3"\n+version = "1.3.0"'), file("crates/a/Cargo.toml", '-b = { path = "../b", version = "1.2.3" }\n+b = { path = "../b", version = "1.3.0" }'))).toBeNull();
+  for (const f of [
+    file("package.json", '-    "left-pad": "1.3.0",\n+    "left-pad": "9.9.9",'),
+    // The same step as the release, on someone else's package.
+    file("package.json", '-    "left-pad": "1.2.3",\n+    "left-pad": "1.3.0",'),
+    file("package.json", '-{"version":"1.2.3","dependencies":{"left-pad":"1.2.3"}}\n+{"version":"1.3.0","dependencies":{"left-pad":"1.3.0"}}'),
+    file("Cargo.toml", '-serde = "1.2.3"\n+serde = "1.3.0"'),
+    file("Cargo.toml", '-serde = { version = "1.2.3" }\n+serde = { version = "1.3.0" }'),
+    file("pyproject.toml", '-    "requests" = "2.31.0"\n+    "requests" = "2.99.0"'),
+    // A `version` key that does not take the released step, as in a dependency's own table.
+    file("Cargo.toml", '-version = "1.0.1"\n+version = "1.0.999"'),
+  ]) expect(released(f), f.patch).toContain("not the one being released");
+  expect(strange(held({ files: [version("package.json")] })), "no manifest says what is released").toContain("not the one being released");
+});
+test("the table a version sits in says whose it is", () => {
+  const released = (...files: Changed[]) => strange(held({ files: [manifest, ...files] }));
+  const toml = (table: string, indent = "") => file("Cargo.toml", `@@ -1,3 +1,3 @@\n ${table}\n-${indent}version = "1.2.3"\n+${indent}version = "1.3.0"`);
+  for (const t of ["[package]", "[workspace.package]", "[project]", "[tool.poetry]"]) expect(released(toml(t)), t).toBeNull();
+  expect(released(toml("[package]", "  "))).toBeNull();
+  // The same tables, quoted or spaced. A dot inside quotes is part of one name, not two.
+  for (const t of ['["package"]', "['project']", "[workspace . package]", '[tool."poetry"]']) expect(released(toml(t)), t).toBeNull();
+  for (const t of ['["workspace.package"]', '["tool.poetry"]', '[dependencies."package"]']) expect(released(toml(t)), t).toContain("not the one being released");
+  for (const t of ["[dependencies.serde]", "[workspace.dependencies.serde]", "[target.'cfg(unix)'.dependencies.serde]", "[dev-dependencies.serde]"]) {
+    expect(released(toml(t)), t).toContain("not the one being released");
+    expect(released(toml(t, "  ")), t).toContain("not the one being released");
+  }
+  // The table is not in sight, here or in the hunk before: whose version it is cannot be told.
+  expect(released(file("Cargo.toml", '@@ -1,2 +1,2 @@\n [package]\n name = "a"\n@@ -20,1 +20,1 @@\n-version = "1.2.3"\n+version = "1.3.0"'))).toContain("not the one being released");
+  const locked = (source: string) => file("Cargo.lock", `@@\n [[package]]\n name = "serde"\n-version = "1.2.3"\n+version = "1.3.0"${source}`);
+  expect(released(locked('\n \n [[package]]\n name = "x"\n source = "registry+https://a.test/index"'))).toBeNull();
+  expect(released(locked('\n source = "registry+https://a.test/index"'))).toContain("not the one being released");
+  expect(released(file("uv.lock", '@@\n name = "a"\n-version = "1.2.3"\n+version = "1.3.0"\n source = { editable = "." }'))).toBeNull();
+  expect(released(file("uv.lock", '@@\n name = "requests"\n-version = "1.2.3"\n+version = "1.3.0"\n source = { registry = "https://a.test/simple" }'))).toContain("not the one being released");
+  expect(released(file("package-lock.json", '@@\n     "node_modules/left-pad": {\n-      "version": "1.2.3",\n+      "version": "1.3.0",'))).toContain("not the one being released");
+});
+test("a prefixed version is the same step", () => {
+  expect(strange(held({ files: [manifest, file("version.txt", "-v1.2.3\n+v1.3.0")] }))).toBeNull();
+});
+test("a line that gains or loses a version is more than a version", () => {
+  for (const patch of ['-    "left-pad": "1.2.3"\n+    "left-pad": "0"', '-    "left-pad": "0"\n+    "left-pad": "1.3.0"'])
+    expect(strange(held({ files: [manifest, file("package.json", patch)] })), patch).toContain("more than a version");
 });
 test("anything else goes to a person, and says why", () => {
   const cases: [string, Partial<Held>][] = [

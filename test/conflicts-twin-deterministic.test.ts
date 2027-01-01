@@ -15,6 +15,8 @@ import {
 import { evaluateResourceContention, type Terms } from "../src/institutions/mandates.ts";
 import { canAgentReadOrganizationOverview, deriveTeamObservedFacts } from "../src/institutions/overview.ts";
 import type { Institution, InstitutionCase, Manifest } from "../src/institutions/types.ts";
+import { everyClass } from "./conflict-classes.ts";
+import { inMemoryApp } from "./in-memory-institutions.ts";
 
 const baseTerms = (overrides: Partial<Terms> = {}): Terms => ({
   title: "Duty A",
@@ -51,6 +53,10 @@ const baseManifest = (overrides: Partial<Manifest> = {}): Manifest => ({
   relations: [],
   gaps: [],
   ...overrides,
+});
+
+test("CONF-3: each of the fourteen classes has a detecting case and a near case, with no server or database", async () => {
+  await everyClass(inMemoryApp());
 });
 
 describe("CONF-1 deterministic: competing resource claims raise one matter identifying the exact decider", () => {

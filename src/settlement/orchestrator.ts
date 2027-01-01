@@ -47,7 +47,7 @@ import {
   type ShowingSink,
 } from "./criterionChain.ts";
 import { validateInstrumentArgv } from "../workbench/criterion.ts";
-import { buildCriterionObservationCandidate, candidateFromPersistedLine, SxrIngestCli, type CriterionObservationCandidate, type FrozenCaseContext, type SxrAnchorOutcome, type SxrIngestOutcome, type SxrIngestSettings } from "./sxrIngest.ts";
+import { buildCriterionObservationCandidate, candidateFromPersistedLine, measuredFileSha256, SxrIngestCli, type CriterionObservationCandidate, type FrozenCaseContext, type SxrAnchorOutcome, type SxrIngestOutcome, type SxrIngestSettings } from "./sxrIngest.ts";
 import type { ObservationSigner } from "./sxrSigning.ts";
 
 export { createShowingSink };
@@ -319,6 +319,8 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
           instrumentIdentity: view.instrumentId,
           exitCode: Number(prior.exitCode ?? -1), timedOut: prior.timedOut === true, showing: savedShowing,
           recordedAt: typeof prior.recordedAt === "string" ? prior.recordedAt : "",
+          // The persisted digest is the measurement of record; the file is never re-read.
+          ...(typeof prior.measuredContentSha256 === "string" ? { measuredContentSha256: prior.measuredContentSha256 } : {}),
           ...(frozenCaseContext ? { caseContext: frozenCaseContext } : {}),
           ...(frozenTraceId !== undefined ? { traceId: frozenTraceId } : {}),
         };
@@ -351,6 +353,7 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
           attemptMapping: "sha256(attempt_id)[0..4]BE mod 2^31",
           exitCode: Number(prior.exitCode ?? -1), timedOut: prior.timedOut === true,
           outputSha256: (prior.outputSha256 ?? null) as Json,
+          ...(typeof prior.measuredContentSha256 === "string" ? { measuredContentSha256: prior.measuredContentSha256 } : {}),
           showing: (savedShowing ? savedShowing : null) as unknown as Json,
           showingId: savedShowing?.id ?? null, showingEligible: savedShowing?.evidenceEligible ?? false,
           candidateFingerprint: persistedFingerprint, observationDigest: persistedFingerprint, candidateLine: rebuilt.line, recordedAt: prior.recordedAt as Json,
@@ -386,6 +389,8 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
           readOnlyWorkspace: true,
           invocation: { id: selBinding.invocation_id, attempt: attemptNumeric },
         };
+        // Hashed on both sides of the run: a file that changed meanwhile was not provably measured.
+        const digestBefore = await measuredFileSha256(root, view.materialUnderTest.identity);
         let result: ExecResult;
         try {
           result = await provider.process.exec(spec);
@@ -395,6 +400,8 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
         }
         const showing: ContainmentShowing | undefined = result.showing ?? options.showingSink?.take(selBinding.invocation_id, attemptNumeric);
         const candidateRecordedAt = new Date().toISOString();
+        const measuredContentSha256 = digestBefore !== undefined && await measuredFileSha256(root, view.materialUnderTest.identity) === digestBefore
+          ? digestBefore : undefined;
         const candidate = buildCriterionObservationCandidate({
           worldRef: open[0]!.worldRef,
           decisionId: open[0]!.decisionEnvelopeId,
@@ -402,6 +409,7 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
           instrumentIdentity: view.instrumentId,
           exitCode: result.exitCode, timedOut: result.timedOut, showing,
           recordedAt: candidateRecordedAt,
+          ...(measuredContentSha256 ? { measuredContentSha256 } : {}),
           ...(frozenCaseContext ? { caseContext: frozenCaseContext } : {}),
           ...(frozenTraceId !== undefined ? { traceId: frozenTraceId } : {}),
         }, options.signer);
@@ -411,6 +419,7 @@ export function createSettlementOrchestrator(options: SettlementOptions) {
           attemptMapping: "sha256(attempt_id)[0..4]BE mod 2^31",
           exitCode: result.exitCode, timedOut: result.timedOut,
           outputSha256: createHash("sha256").update(result.stdout ?? "").digest("hex"),
+          ...(measuredContentSha256 ? { measuredContentSha256 } : {}),
           showing: (showing ? showing : null) as unknown as Json,
           showingId: showing?.id ?? null, showingEligible: showing?.evidenceEligible ?? false,
           candidateFingerprint, observationDigest: candidateFingerprint, candidateLine: candidate.line, recordedAt: candidateRecordedAt,
