@@ -491,3 +491,76 @@ describe("Standing responsibilities deterministic (service-free)", () => {
     expect(persistedChange).toMatchObject({ status: "applied", decidedBy: null, settled: expect.objectContaining({ note: "Allowed beforehand" }) });
   });
 });
+
+describe("who may let a duty go on, and what counts as settled", () => {
+  const person = (id: string) => ({ tenant: "local", actor: { id, kind: "user" } }) as never;
+  const steps = [step("look", "Manager", { requires_person: true }), step("pack", "Clerk", { after: ["look"] }), step("settle", "Gate", { kind: "settlement", after: ["pack"] })];
+  /** A team with one duty and one case under it. Its owner, Mara, has no account: the operator named her. */
+  const scene = async (interactions = steps, more: Record<string, unknown> = {}, facts: Record<string, unknown> = {}) => {
+    const h = makeInMemoryInstitutions(), inst = await activateTeam(h, "Packing", machineManifest("going", { interactions }), machineBindings);
+    const duty = await activateMandate(h, inst, { evidence: "stock >= 0", facts: { stock: 1, shelf: "A" }, ...more });
+    await h.cmd("mandate.observe", { source: "shop", type: "shelf.empty", eventId: "e1", facts: { risk: "low", ...facts } });
+    await h.turn();
+    const mandate = async () => (await h.institutions.read<Mandate>("local", mandateThread(duty))).record!;
+    const id = (await mandate()).episodes[0]!.caseId, one = async () => (await h.institutions.read<InstitutionCase>("local", caseThread(id))).record!;
+    const answer = async (kind: string, choice: string, who = "operator") => { const i = (await h.cmd<{ items: any[] }>("institution.attention", {})).items.find((x) => x.kind === kind)!; return h.cmd("institution.answer", { item: i.id, choice, expectedDigest: i.digest }, who); };
+    return { h, inst, duty, id, mandate, one, answer };
+  };
+  /** The same case as if it had ended with a settlement that nothing on record bears out. */
+  const forged = (c: InstitutionCase): InstitutionCase => ({ ...c, status: "done", steps: Object.fromEntries(Object.entries(c.steps).map(([k, v]) => [k, { ...v, status: "done" }])), permits: { accept: { held: { question: { claims: {} }, settlement: { status: "settled" } } } } }) as never;
+
+  test("an owner without an account is answered for by whoever named them, and by nobody else", async () => {
+    const { h, duty, mandate } = await scene();
+    await h.cmd("mandate.manage", { mandateId: duty, action: "pause" }, "actor:hal");
+    await expect(h.cmd("mandate.manage", { mandateId: duty, action: "resume" }, "actor:hal")).rejects.toThrow("actor:hal is not authorized");
+    expect((await mandate()).status).toBe("paused");
+    await h.cmd("mandate.manage", { mandateId: duty, action: "resume" });
+    expect((await mandate()).status).toBe("active");
+  });
+
+  test("while a duty rests, only its owner may have a stopped case of it tried again", async () => {
+    const { h, inst, duty, id, one } = await scene([step("look", "Manager", { kind: "settlement", requires_person: true })]);
+    await h.cmd("institution.decide", { institutionId: inst, caseId: id, interaction: "look", decision: "refused", note: "Broken", expectedDigest: decisionDigest(await one(), "look") });
+    expect((await one()).status).toBe("stopped");
+    await h.cmd("mandate.manage", { mandateId: duty, action: "pause" });
+    await expect(h.cmd("institution.advance", { institutionId: inst, caseId: id }, "actor:hal")).rejects.toThrow("actor:hal is not authorized");
+    expect((await one()).status).toBe("stopped");
+    await h.cmd("institution.advance", { institutionId: inst, caseId: id });
+    expect((await one()).status).toBe("waiting");
+  });
+
+  test("allowed for one reason is not allowed for another: a payment that came later is asked about by itself", async () => {
+    const { h, inst, id, one, mandate, answer } = await scene(steps, { intervene: "risk = high" }, { risk: "high" });
+    expect((await one()).held!.why).toBe("asks");
+    await answer("authority", "finish");
+    await h.cmd("institution.advance", { institutionId: inst, caseId: id, facts: { payment: 6 } });
+    await h.cmd("institution.decide", { institutionId: inst, caseId: id, interaction: "look", decision: "done", note: "Seen", expectedDigest: decisionDigest(await one(), "look") });
+    expect([(await one()).held?.why, (await one()).steps.pack!.status, (await mandate()).paid ?? 0]).toEqual(["payment", "pending", 0]);
+    await expect(answer("authority", "finish", "actor:hal")).rejects.toThrow("actor:hal is not authorized");
+    for (let n = 0; n < 3 && (await one()).held; n++) await answer("authority", "finish");
+    expect([(await one()).status, (await mandate()).paid]).toEqual(["done", 6]);
+  });
+
+  test("a step that waited for a fact begins only if the duty still allows it", async () => {
+    const { h, inst, id, one } = await scene([step("pack", "Clerk", { when: "grade = good" }), step("settle", "Gate", { kind: "settlement", after: ["pack"] })], { expiresAt: new Date(BASE_TIME + DAY).toISOString() });
+    expect((await one()).steps.pack!.status).toBe("waiting");
+    h.now = BASE_TIME + 2 * DAY;
+    await h.cmd("institution.advance", { institutionId: inst, caseId: id, facts: { grade: "good" } }, "actor:hal");
+    expect([(await one()).steps.pack!.status, (await one()).held?.why]).toEqual(["waiting", "expired"]);
+  });
+
+  test("a case whose settlement nothing bears out is not counted for its duty", async () => {
+    const { h, inst, one, mandate } = await scene(), record = (await h.institutions.institution("local", inst)).record;
+    await h.standing.moved(record, forged(await one()), person("operator"));
+    expect([(await mandate()).settled, (await mandate()).episodes[0]!.status]).toEqual([0, "rejected"]);
+  });
+
+  test("what is supposed for a team that is not on the page is checked as well", async () => {
+    const { h, inst, id, one, mandate } = await scene(), at = await h.institutions.read<InstitutionCase>("local", caseThread(id));
+    await h.institutions.write("local", caseThread(id), forged(await one()), at.version);
+    const { terms } = await mandate();
+    const seen = await h.cmd<Record<string, any>>("organization.overview", { about: "no team is called this", suppose: { ...terms, institutionId: inst, title: "Another" } });
+    expect(seen.teams).toEqual([]);
+    expect(JSON.stringify(seen.supposed)).toContain('"settledCases":0');
+  });
+});

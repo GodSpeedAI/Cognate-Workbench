@@ -168,7 +168,7 @@ async function suppose(
   raw: unknown,
   shown: (c: Conflict) => object,
   teamCases?: ReadonlyMap<string, InstitutionCase[]>,
-  doubted: ReadonlyMap<string, unknown> = new Map(),
+  looked?: ReadonlyMap<string, unknown>,
 ) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Say which standing responsibility to suppose: its team and its terms");
   const { institutionId, ...terms } = raw as Record<string, unknown>, { record } = await standing.institutions.institution(tenant, institutionId), m = standing.draft(record.institutionId, standing.terms(terms, record), "nobody", "mandate-supposed");
@@ -177,6 +177,8 @@ async function suppose(
   // TWIN-4: derive hypothetical consequences from BOTH the current model and observed execution history without mutating live state.
   const cases = teamCases?.get(record.institutionId)
     ?? (await Promise.all(record.caseIds.slice(-CASES).map(async (id) => (await standing.institutions.read<InstitutionCase>(tenant, caseThread(id))).record))).flatMap((c) => c ?? []);
+  // A team that was not among those looked at is looked at here.
+  const doubted = looked && teamCases?.has(record.institutionId) ? looked : await settledDoubts(cases, standing.institutions.cells?.authority);
   const completedCases = cases.filter((c) => c.status === "done").length;
   const settledCases = cases.filter((c) => c.status === "done" && !doubted.has(c.caseId) && caseSettlementState(record.manifest, c) === "settled").length;
   const stoppedCases = cases.filter((c) => c.status === "stopped" || c.closed).length;

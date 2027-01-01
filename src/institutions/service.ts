@@ -17,9 +17,9 @@ import { assertSeparated, doer, identity, MAX_FACT_CHARS, readBindings, readFact
 import { brief, compilePlan, placeOf, waitsOn, type Plan } from "./plan.ts";
 import { program } from "./programs.ts";
 import type { Slot } from "./authority.ts";
-import { caseAcceptanceState, casePermissionState, caseSettlementState, currentPermitsOf, returnedNote, type CaseSettlementState } from "../domain/workStates.ts";
+import { caseAcceptanceState, casePermissionState, caseSettlementState, returnedNote, type CaseSettlementState } from "../domain/workStates.ts";
 import { ANY as ANY_CELL, cellOf, sendKey, sentUnder, type Cells } from "./cells.ts";
-import { settledDoubts, settledRecordAltered } from "./authority.ts";
+import { recordedSettlement, settledDoubts } from "./authority.ts";
 import { bindingsOf } from "./conflicts.ts";
 import { mandateEvidenceMet, type Mandate, type StandingWork } from "./mandates.ts";
 import { deriveTeamObservedFacts, canAgentReadOrganizationOverview, overview } from "./overview.ts";
@@ -151,10 +151,10 @@ export function reconstructInterTeamState(
             .map(([id, s]) => `${id}: ${s.output}`)
             .join("\n");
       // No ledger is read here: only what the record itself shows. RealityTrace is asked where a case is read or told.
-      const altered = currentPermitsOf(child).flatMap(({ held }) => (held?.settlement?.status === "settled" ? settledRecordAltered(held) ?? [] : []))[0];
+      const { state, altered } = recordedSettlement(childInst?.manifest ?? { interactions: [] } as unknown as Manifest, child);
       completions.push({
         // From the providing team's own case record, by the one rule. Without its model nothing is taken as checked.
-        settlement: altered ? "rejected" : caseSettlementState(childInst?.manifest ?? { interactions: [] } as unknown as Manifest, child),
+        settlement: state,
         ...(altered ? { altered } : {}),
         parentCaseId: child.origin.id,
         childCaseId: child.caseId,
@@ -788,7 +788,7 @@ export class InstitutionsService {
     // A person may supply a fact that was missing. What is already on record is not rewritten.
     for (const [key, value] of Object.entries(readFacts(input.facts))) if (!Object.hasOwn(c.facts, key)) c.facts[key] = value;
     if (c.status === "stopped") {
-      if (c.origin?.kind === "mandate") await this.standing.again(ctx.tenant, c);
+      if (c.origin?.kind === "mandate") await this.standing.again(ctx.tenant, c, ctx.actor.id);
       // What a stopped case gave back may be somebody else's by now.
       const short = c.origin?.kind !== "mandate" && c.claims && (await this.cells?.short(c.claims));
       if (short) throw new Error(`${short}. Try again when it is free`);
@@ -880,8 +880,8 @@ export class InstitutionsService {
     // What allowed this case may have ended since. It is asked once per look, and only when something would be started.
     const mayGo = async (): Promise<boolean> => { if (!asked) { asked = true; held = await this.standing.mayGo(ctx.tenant, c); if (held) c.held = held; else delete c.held; } return !held; };
     for (const id of revision.without ?? []) if (c.steps[id]!.status === "pending") c.steps[id] = { status: "skipped", note: "Left out: a person approved to do without it", startedAt: this.now(), endedAt: this.now() };
-    const wait = (item: PlanItem, reason: string) => {
-      for (const id of item.interactions) c.steps[id] = { ...c.steps[id]!, status: "waiting", startedAt: c.steps[id]!.startedAt ?? this.now() };
+    const wait = (item: PlanItem, reason: string, unread = false) => {
+      for (const id of item.interactions) { const { unread: _was, ...step } = c.steps[id]!; c.steps[id] = { ...step, status: "waiting", startedAt: step.startedAt ?? this.now(), ...(unread ? { unread: true as const } : {}) }; }
       waiting.push(reason);
     };
     // Teams at work for another cell were allowed no longer than that cell's permission lasts. All of them stop, not only the first.
@@ -889,7 +889,7 @@ export class InstitutionsService {
     if (lapsed) {
       const { assignments } = await this.experts.state(ctx.tenant);
       const cut = revision.items.flatMap((item, n) => { const a = assignments[c.runs[n]?.assignmentId ?? ""]; return item.kind === "team" && a && !stepsOf(item, c).every(settled) && (isUnfinished(a) || a.status === "cancelled") ? [{ item, a }] : []; });
-      if (cut.some(({ a }) => isUnfinished(a))) {
+      if (cut.length) {
         for (const { a } of cut) if (isUnfinished(a)) await this.experts.command("team.cancel", { assignmentId: a.id, attempt: a.attempt, requestId: `permission-over:${a.id}` }, ctx);
         // Nothing they made since is taken. What they were at is marked as ended, so that it can be tried again once there is permission.
         for (const { item } of cut) for (const id of item.interactions) if (!settled(c.steps[id]!)) c.steps[id] = { ...c.steps[id]!, status: "failed" };
@@ -918,10 +918,10 @@ export class InstitutionsService {
           for (const id of item.interactions) c.steps[id] = { status: "skipped", note, startedAt: this.now(), endedAt: this.now() };
           continue;
         }
-        if (condition === "unknown" && !item.interactions.some((id) => revision.always?.includes(id))) { if (stepsOf(item, c).some((s) => s.status !== "waiting") && !(await mayGo())) continue; wait(item, `Waiting for you: a fact is missing, so nobody can tell whether ${item.when} applies`); continue; }
+        if (condition === "unknown" && !item.interactions.some((id) => revision.always?.includes(id))) { if (stepsOf(item, c).some((s) => s.status !== "waiting") && !(await mayGo())) continue; wait(item, `Waiting for you: a fact is missing, so nobody can tell whether ${item.when} applies`, true); continue; }
       }
-      // A step a person was asked for, or that another team has, is under way already.
-      if (!stepsOf(item, c).some((s) => s.status === "waiting" || (s.status === "working" && !s.held)) && !(await mayGo())) continue;
+      // A step a person was asked for, or that another team has, is under way already. One that only waited for a fact has not begun.
+      if (!stepsOf(item, c).some((s) => (s.status === "waiting" && item.kind === "person" && !s.unread) || (s.status === "working" && !s.held)) && !(await mayGo())) continue;
       const may = await this.mayGoOn(record, c, item, n, ctx.tenant);
       if (may !== undefined) {
         // Nothing was started. It says what it waits for, and the loop looks again.
