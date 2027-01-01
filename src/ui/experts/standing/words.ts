@@ -115,6 +115,28 @@ export function matterWords(m: Matter): { readonly name: string; readonly more: 
   const [, name = asks, more = ""] = /^([^?]*\?)\s*(.*)$/s.exec(asks) ?? [];
   return { name, more, about: m.title };
 }
+/** The name of each matter as it stands in the list. Where two would read the same, each also says the first thing that is its
+ * own among them: the work it is about, what is known about it, its team, and when all of that is alike, its place by age. */
+export function listNames(matters: readonly Matter[]): ReadonlyMap<string, string> {
+  const named = new Map<string, Matter[]>();
+  for (const m of matters) { const { name } = matterWords(m); (named.get(name) ?? named.set(name, []).get(name)!).push(m); }
+  const out = new Map<string, string>();
+  for (const [name, all] of named) {
+    if (all.length === 1) { out.set(all[0]!.id, name); continue; }
+    // A fact every one of them shares tells nobody anything.
+    const differ = [...new Set(all.flatMap((m) => Object.keys(m.facts ?? {})))].toSorted().filter((k) => new Set(all.map((m) => String(m.facts?.[k] ?? ""))).size > 1);
+    const ways: ((m: Matter) => string)[] = [
+      (m) => (matterWords(m).about === name ? "" : matterWords(m).about),
+      (m) => differ.flatMap((k) => (m.facts?.[k] === undefined ? [] : [`${readable(k).toLowerCase()} ${String(m.facts[k])}`])).join(", "),
+      (m) => m.institution,
+    ];
+    const way = ways.find((f) => { const said = all.map(f); return said.every(Boolean) && new Set(said).size === all.length; });
+    const oldest = all.toSorted((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id));
+    for (const m of all) out.set(m.id, `${name} (${way ? way(m) : `${oldest.indexOf(m) + 1} of ${all.length}`})`);
+  }
+  return out;
+}
+
 /** Whoever did it. A program is not a name anybody knows. */
 export const doer = (by: string): string => (/^(facts|model)\.\w+$/.test(by) ? "a fixed check" : by);
 

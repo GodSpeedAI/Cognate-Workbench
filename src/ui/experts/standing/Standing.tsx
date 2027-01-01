@@ -9,7 +9,7 @@ import { changeWords, DutyView, useTeam } from "./DutyView.tsx";
 import { Form } from "./Form.tsx";
 import { Need, type Act } from "./Need.tsx";
 import { lostContact, useStanding } from "./records.ts";
-import { age, matterWords, needWords, sentence, stateOf, STATES, stateWords, when, type Duty, type Matter, type State, type Terms } from "./words.ts";
+import { age, listNames, matterWords, needWords, sentence, stateOf, STATES, stateWords, when, type Duty, type Matter, type State, type Terms } from "./words.ts";
 
 const LOST = "Workbench could not be reached, so nobody can say yet whether that arrived. It is not sent again by itself. This page reads the records again and shows what is so.";
 const DENIED = /permission|not permitted|not allowed|forbidden|unauthori[sz]ed|denied/i;
@@ -38,6 +38,8 @@ export function Standing({ at, onAt, observe, openTeam, workspaceId }: { readonl
   const called = (m: Matter): string | undefined => { const t = duties?.find((d) => d.mandateId === m.mandateId)?.terms.title; return t === m.title ? undefined : t; };
   const state = (d: Duty): State => stateOf(d, asked.has(d.mandateId));
   const needs = (matters ?? []).filter((m) => (only === "all" || only === "waiting") && has(find, matterWords(m).name, m.title, m.institution, m.asks, needWords(m), called(m)));
+  // Over everything that is open, so a name does not change with what is searched for.
+  const names = listNames(matters ?? []);
   const rank = (d: Duty): number => STATES.findIndex(([k]) => k === state(d));
   // Ended ones are kept out of the way until they are asked for.
   const shown = (duties ?? []).filter((d) => (only === "all" ? d.status !== "ended" : state(d) === only) && has(find, d.terms.title, d.institution, d.terms.direction, stateWords(d, asked.has(d.mandateId)))).toSorted((a, b) => rank(a) - rank(b) || a.terms.title.localeCompare(b.terms.title, undefined, { numeric: true }));
@@ -149,7 +151,7 @@ export function Standing({ at, onAt, observe, openTeam, workspaceId }: { readonl
             <div className="st-find"><input type="search" aria-label="Find a responsibility" placeholder="Find" value={find} onChange={(e) => { setFind(e.target.value); setAnswered(""); if (picked) onAt(undefined); }} />
               <MenuSelect variant="field" placement="down" ariaLabel="Show" value={only} options={[{ value: "all", label: "All" }, ...STATES.filter(([k]) => k === only || k === "waiting" || count(k)).map(([k, l]) => ({ value: k, label: l }))]} onPick={(k) => { setOnly(k as State | "all"); setAnswered(""); if (picked) onAt(undefined); }} /></div>
             {needs.length > 0 && <h3>Needs You <span className="as-count">{needs.length}</span></h3>}
-            {needs.map((m) => <button key={m.id} type="button" data-row tabIndex={m.id === stop ? 0 : -1} aria-current={m.id === here || undefined} onClick={() => go(m.id)}><b><i className="as-dot is-due" aria-hidden="true" /><span>{matterWords(m).name}</span></b><span>{[needWords(m), matterWords(m).about, called(m) ?? m.institution].filter(Boolean).join(" · ")}</span></button>)}
+            {needs.map((m) => <button key={m.id} type="button" data-row tabIndex={m.id === stop ? 0 : -1} aria-current={m.id === here || undefined} onClick={() => go(m.id)}><b><i className="as-dot is-due" aria-hidden="true" /><span>{names.get(m.id)}</span></b><span>{[needWords(m), matterWords(m).about, called(m) ?? m.institution].filter(Boolean).join(" · ")}</span></button>)}
             {shown.length > 0 && needs.length > 0 && <h3>Looked after</h3>}
             {shown.map((d) => <button key={d.mandateId} type="button" data-row tabIndex={d.mandateId === stop ? 0 : -1} aria-current={d.mandateId === (changing ?? here) || undefined} onClick={() => go(d.mandateId)}><b><i className={`as-dot ${DOT[state(d)]}`} aria-hidden="true" /><span>{d.terms.title}</span></b><span>{stateWords(d, asked.has(d.mandateId)).replace(" until something happens", "")} · {d.institution}</span></button>)}
             {rows.length === 0 && <p>{!find && only === "all" ? "Nothing is looked after now. Ended ones are under Show." : "Nothing here has these words."}</p>}
