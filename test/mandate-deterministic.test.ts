@@ -305,7 +305,12 @@ describe("Standing responsibilities deterministic (service-free)", () => {
       // Fresh authority lets it go on, and what is given out then is worked in the revised folder.
       await answer((await items()).find((i) => i.kind === "authority" && i.caseId === caseId), "finish");
       await h.turn(); await h.turn();
-      expect((await now()).steps.pack!.status).not.toBe("pending");
+      // That it is over is one question; the high risk, under words that changed since it was answered, is another.
+      expect([(await now()).steps.pack!.status, (await now()).held?.why]).toEqual(["pending", "asks"]);
+      await answer((await items()).find((i) => i.kind === "authority" && i.caseId === caseId), "finish");
+      await h.turn(); await h.turn();
+      // The second answer did not undo the first.
+      expect([(await now()).steps.pack!.status === "pending", (await now()).held]).toEqual([false, undefined]);
       const [asked] = await yardCases();
       expect((await h.institutions.read<InstitutionCase>("local", caseThread(asked.caseId))).record!.workspaceId).toBe("ws-2");
     });
@@ -621,6 +626,17 @@ describe("who may let a duty go on, and what counts as settled", () => {
     const { h, inst, one, mandate } = await scene(), record = (await h.institutions.institution("local", inst)).record;
     await h.standing.moved(record, forged(await one()), person("operator"));
     expect([(await mandate()).settled, (await mandate()).episodes[0]!.status]).toEqual([0, "rejected"]);
+  });
+
+  test("a settlement told before a stop is looked at again after it: changed since, it counts for nothing and starts nothing", async () => {
+    const { h, inst, id, one, mandate } = await scene(), at = await h.institutions.read<InstitutionCase>("local", caseThread(id));
+    const next = await activateMandate(h, inst, { title: "After it", watches: [{ kind: "event", source: `institution:${inst}`, type: "settled", when: null }], evidence: "stock >= 0", facts: { stock: 1, shelf: "B" } }, true);
+    await h.institutions.write("local", caseThread(id), forged(await one()), at.version);
+    await h.standing.index("local", (w) => { w.signals["told-before"] = { key: "told-before", source: `institution:${inst}`, type: "settled", at: new Date(h.now).toISOString(), facts: { shelf: "A" }, chain: [], ended: id } as never; });
+    await h.turn(); await h.turn();
+    expect([(await mandate()).settled, (await mandate()).episodes[0]!.status]).toEqual([0, "rejected"]);
+    const after = (await h.institutions.read<Mandate>("local", mandateThread(next))).record!;
+    expect([after.status, after.episodes.length, after.pending.length]).toEqual(["active", 0, 0]);
   });
 
   test("what is supposed for a team that is not on the page is checked as well", async () => {

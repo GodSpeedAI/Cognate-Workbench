@@ -50,7 +50,7 @@ export interface PendingDisposition {
   readonly caseId?: string;
   readonly reason?: string;
 }
-interface Episode { readonly caseId: string; readonly why: string; readonly at: string; status: "open" | "done" | "settled" | "stopped" | "rejected"; awaitingSettlement?: true; endedAt?: string; tokens: number; /** What it says it pays. */ late?: readonly string[]; paid?: number }
+interface Episode { readonly caseId: string; /** What was allowed to be paid, by the case that pays it: the one it was opened for, and any that another team does for it. */ each?: Record<string, number>; readonly why: string; readonly at: string; status: "open" | "done" | "settled" | "stopped" | "rejected"; awaitingSettlement?: true; endedAt?: string; tokens: number; /** What it says it pays. */ late?: readonly string[]; paid?: number }
 export interface Terms {
   readonly title: string; readonly direction: string; readonly serves: { readonly kind: "policy" | "measure" | "step"; readonly name: string }; readonly owner: string;
   readonly watches: readonly Watch[]; readonly doneWhen: readonly string[]; readonly facts: Facts; readonly workspaceId: string; readonly startNow: boolean;
@@ -576,14 +576,25 @@ export class StandingWork {
     await this.institutions.open(record, at, { caseId, facts, text: said, doneWhen: m.terms.doneWhen, evidence: m.terms.evidence, workspaceId: m.terms.workspaceId, origin: { kind: "mandate", id, chain: [id] }, duty: m.revision ?? 1, ...(m.terms.claims.length && fits ? { claims: m.terms.claims } : {}) }, asPerson(tenant, m.by));
     return caseId;
   }
-  /** What a case came to pay after it started, and that was not counted for its duty yet. What it was handed by the case that asked for it was counted there. */
+  /**
+   * What a case came to pay that nobody allowed yet. Each case has its own entry, so what was allowed for one is never taken for
+   * another, however alike the amounts are. What a case was handed when it opened was allowed to the case that asked for it.
+   */
   private async uncounted(tenant: string, m: Mandate, root: InstitutionCase, c: InstitutionCase): Promise<number> {
     const e = m.episodes.find((x) => x.caseId === root.caseId), pays = paymentOf(c.facts);
     if (!e || !pays) return 0;
-    if (c.caseId === root.caseId) return Math.max(0, pays - (e.paid ?? 0));
+    if (e.each?.[c.caseId] !== undefined) return Math.max(0, pays - e.each[c.caseId]!);
+    if (c.handed !== undefined) return Math.max(0, pays - c.handed);
+    // Kept by 0.7.0. Where it cannot be told whose a payment was, it is asked about.
+    if (c.caseId === root.caseId) {
+      // Only what is not entered to another case can have been its own.
+      const others = Object.values(e.each ?? {}).reduce((sum, x) => sum + x, 0);
+      return Math.max(0, pays - (e.late?.length ? 0 : Math.max(0, (e.paid ?? 0) - others)));
+    }
     if (e.late?.includes(c.caseId)) return 0;
     const from = c.origin?.kind === "institution" ? (await this.institutions.read<InstitutionCase>(tenant, caseThread(c.origin.id))).record : undefined;
-    return from && Object.values(from.runs).some((run) => run.facts && paymentOf(run.facts) === pays) ? 0 : pays;
+    const run = from && Object.values(from.runs).find((x) => x.childId === c.caseId);
+    return Math.max(0, pays - (run?.facts ? paymentOf(run.facts) : 0));
   }
   /** It counts against what its duty may pay, once, when a person who was shown the amount lets the case go on. */
   private async payLate(tenant: string, root: InstitutionCase, c: InstitutionCase, actorId: string): Promise<void> {
@@ -592,13 +603,13 @@ export class StandingWork {
     if (!more) return;
     if (c.held?.pays !== more) throw new Error("What this asks has changed since it was shown to you. Look again; nothing was allowed");
     await this.ownerAllows(tenant, m.mandateId, actorId);
-    const at = m.episodes.findIndex((e) => e.caseId === root.caseId), e = m.episodes[at]!, own = c.caseId === root.caseId;
-    m.episodes[at] = { ...e, paid: (e.paid ?? 0) + more, ...(own ? {} : { late: [...(e.late ?? []), c.caseId] }) };
+    const at = m.episodes.findIndex((e) => e.caseId === root.caseId), e = m.episodes[at]!;
+    m.episodes[at] = { ...e, paid: (e.paid ?? 0) + more, each: { ...e.each, [c.caseId]: paymentOf(c.facts) } };
     countPaid(m, more);
     await this.keep(tenant, m, version);
   }
   private counted(m: Mandate, episode: Mandate["episodes"][number]): void {
-    if (episode.paid) countPaid(m, episode.paid);
+    if (episode.paid) { countPaid(m, episode.paid); episode.each = { [episode.caseId]: episode.paid }; }
     m.episodes = [...m.episodes, episode];
     while (m.episodes.length > KEEP_EPISODES) { const old = m.episodes.findIndex((e) => e.status !== "open" && !(e.status === "done" && e.awaitingSettlement)); if (old < 0) break; m.episodes.splice(old, 1); }
   }
@@ -834,6 +845,13 @@ export class StandingWork {
     const at = this.iso();
     if (s.ended) {
       const c = (await this.institutions.read<InstitutionCase>(tenant, caseThread(s.ended))).record;
+      // It was settled when this was written down. That may have been before a stop, so the record is looked at again.
+      const spoiled = s.type === "settled" && c !== undefined && recordedSettlement((await this.institutions.institution(tenant, c.institutionId)).record.manifest, c, this.institutions.cells?.authority?.ledgerTrust).state !== "settled";
+      if (spoiled) {
+        if (c.origin?.kind === "mandate") await this.ended(tenant, c, "rejected");
+        await this.index(tenant, (w) => { delete w.signals[s.key]; });
+        return 0;
+      }
       if (c?.origin?.kind === "mandate") {
         const outcome = s.type === "settled" ? "settled" : s.type === "done" ? "done" : s.type === "rejected" ? "rejected" : "stopped";
         const awaitingSettlement = outcome === "done" && recordedSettlement((await this.institutions.institution(tenant, c.institutionId)).record.manifest, c).state === "pending";
@@ -959,17 +977,14 @@ export class StandingWork {
     if (c.origin!.kind === "mandate") this.applyCaseTerms(c, m);
     const name = JSON.stringify(m.terms.title), pays = paymentOf(c.facts);
     // What was allowed for one reason is not allowed for another: each stands until it is answered itself.
-    const first = m.status === "ended" ? held("ended", `${name} has ended${m.over ? `: ${m.over}` : ""}`) : m.expiresAt <= now ? held("expired", `The time given for ${name} has run out`)
-      : c.origin!.kind !== "mandate" ? undefined
-      : m.terms.intervene && compare(parseCondition(m.terms.intervene)!, factsOf(c)) === true ? held("asks", `You asked to be asked when ${m.terms.intervene}`) : undefined;
+    const over = m.status === "ended" ? held("ended", `${name} has ended${m.over ? `: ${m.over}` : ""}`) : m.expiresAt <= now ? held("expired", `The time given for ${name} has run out`) : undefined;
+    const asks = c.origin!.kind === "mandate" && m.terms.intervene && compare(parseCondition(m.terms.intervene)!, factsOf(c)) === true ? held("asks", `You asked to be asked when ${m.terms.intervene}`) : undefined;
     // Of every case under the duty, its own or one that another team does for it.
     const more = await this.uncounted(tenant, m, (await this.root(tenant, c))?.record ?? c, c);
-    if (first && !(await this.fresh(tenant, c, holdKey(first.why, m, c)))) {
-      // Going on counts what it came to pay since (`payLate`), so whoever is asked is told of it here.
-      return withPayment(first, more);
-    }
-        const late = more ? { ...held("payment", `It is to pay ${pays}, and that was not counted when it started`), pays: more } : undefined;
-    return late && !(await this.fresh(tenant, c, holdKey(late.why, m, c))) ? late : undefined;
+    // Going on counts what it came to pay since (`payLate`), so whoever is asked is told of it here.
+    for (const reason of [over, asks]) if (reason && !(await this.fresh(tenant, c, holdKey(reason.why, m, c)))) return withPayment(reason, more);
+    const late = more ? { ...held("payment", `It is to pay ${pays}, and that was not counted when it started`), pays: more } : undefined;
+    return late; // allowing it enters it for this case, so there is nothing else to look up
   }
   /** What the next piece of work for a case goes by, or why none may be given out. Undefined: no duty stands behind it. */
   async dispatch(tenant: string, caseId: string, mandateId: string): Promise<Dispatch | undefined> {
@@ -988,7 +1003,7 @@ export class StandingWork {
     return at === c ? undefined : { record: at, version };
   }
   private async fresh(tenant: string, c: InstitutionCase, key: string): Promise<boolean> {
-    const ok = (f: InstitutionCase["fresh"]) => f?.for !== undefined && f.for === key;
+    const ok = (f: InstitutionCase["fresh"]) => f?.for === key || f?.also?.includes(key) === true;
     return ok(c.fresh) || ok((await this.root(tenant, c))?.record.fresh);
   }
   /** Goes on with what was held, now that a person allowed it again. */
@@ -1390,8 +1405,12 @@ export class StandingWork {
       await this.payLate(ctx.tenant, all, c, ctx.actor.id);
       const mId = mandateIdOfCase(c), m = mId ? (await this.institutions.read<Mandate>(ctx.tenant, mandateThread(mId))).record : undefined;
       const key = m && c.held ? holdKey(c.held.why, m, c) : undefined;
-      all.fresh = { by: ctx.actor.id, at: this.iso(), ...(key ? { for: key } : {}) };
-      await this.institutions.write(ctx.tenant, caseThread(all.caseId), all, root?.version ?? got.version);
+      // A payment was entered for the case that pays it. What was allowed before for another reason stays allowed.
+      if (c.held?.why !== "payment") {
+        const before = [...(all.fresh?.also ?? []), ...(all.fresh?.for ? [all.fresh.for] : [])].filter((k) => k !== key).slice(-8);
+        all.fresh = { by: ctx.actor.id, at: this.iso(), ...(key ? { for: key } : {}), ...(before.length ? { also: before } : {}) };
+        await this.institutions.write(ctx.tenant, caseThread(all.caseId), all, root?.version ?? got.version);
+      }
       await this.release(ctx.tenant, ctx, c.caseId);
       return { caseId: c.caseId, status: "going on" };
     }
@@ -1471,7 +1490,7 @@ export function mandateEvidenceMet(c: InstitutionCase, manifest: Pick<import("./
 const emptyWork = (): Work => ({ schema: 1, open: {}, due: {}, asks: {}, signals: {}, dutiesSynced: true }), emptyDuties = (): Duties => ({ schema: 1, mandates: {} });
 const ENDED = "ended", WHY_NOW = "\n\nWhy now: ", CAN_SHARDS = 8, canKey = (what: string, shard: number): string => `can\n${what}\n${shard}`;
 const few = (facts: Facts): Facts => Object.fromEntries(Object.entries(facts).slice(0, 40)), chainOf = (c: InstitutionCase): readonly string[] => [...(c.origin?.chain ?? []), ...(c.origin?.kind === "mandate" ? [c.origin.id] : [])];
-const paymentOf = (facts: Facts): number => { const n = Number(Object.hasOwn(facts, "payment") ? facts.payment : 0); return Number.isFinite(n) && n > 0 ? n : 0; };
+export const paymentOf = (facts: Facts): number => { const n = Number(Object.hasOwn(facts, "payment") ? facts.payment : 0); return Number.isFinite(n) && n > 0 ? n : 0; };
 /** When each step that is under way has to be back, where the approved model gives it so many minutes. */
 const deadlines = (i: Institution, c: InstitutionCase): { step: string; at: string }[] => i.manifest.interactions.flatMap((x) => { const s = c.steps[x.id], from = s?.from ?? s?.startedAt; return x.within_minutes && from && (s!.status === "working" || s!.status === "waiting") ? [{ step: x.id, at: new Date(Date.parse(from) + x.within_minutes * 60_000).toISOString() }] : []; });
 const watchOf = (m: Mandate, s: Signal) => m.terms.watches.find((w) => w.kind === "event" && w.source === s.source && w.type === s.type && (w.when === null || compare(parseCondition(w.when)!, s.facts) === true));

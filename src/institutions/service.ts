@@ -21,7 +21,7 @@ import { caseAcceptanceState, casePermissionState, returnedNote, type CaseSettle
 import { ANY as ANY_CELL, cellOf, sendKey, sentUnder, type Cells } from "./cells.ts";
 import { recordedSettlement, settledDoubts, settlementShown } from "./authority.ts";
 import { bindingsOf } from "./conflicts.ts";
-import { mandateEvidenceMet, type Mandate, type StandingWork } from "./mandates.ts";
+import { paymentOf, mandateEvidenceMet, type Mandate, type StandingWork } from "./mandates.ts";
 import { deriveTeamObservedFacts, canAgentReadOrganizationOverview, overview } from "./overview.ts";
 import { caseThread, institutionThread, readRecord, REGISTRY_PAGE_SIZE, registryPageThread, registryThread, workThread, writeRecord } from "./store.ts";
 import type { Binding, CaseStep, Institution, Facts, InstitutionCase, Interaction, Manifest, Origin, PlanItem, Revision } from "./types.ts";
@@ -751,7 +751,7 @@ export class InstitutionsService {
     if (!there?.record && record.status !== "active") throw new Error(`${record.title} is not at work`);
     const c: InstitutionCase = there?.record ?? {
       schema: 1, caseId, institutionId: record.institutionId, revision: record.revision, facts: ask.facts, text: ask.text, doneWhen: [...ask.doneWhen], ...(ask.evidence ? { evidence: ask.evidence } : {}), workspaceId: ask.workspaceId,
-      openedAt: this.now(), openedBy: ctx.actor.id, status: "running", reason: "", ...(ask.origin ? { origin: ask.origin } : {}), ...(ask.request ? { request: ask.request } : {}), ...(ask.permits ? { permits: ask.permits } : {}), ...(ask.claims ? { claims: ask.claims } : {}), ...(ask.duty ? { duty: ask.duty } : {}),
+      openedAt: this.now(), openedBy: ctx.actor.id, status: "running", reason: "", ...(ask.origin ? { origin: ask.origin } : {}), ...(ask.origin?.kind === "institution" ? { handed: paymentOf(ask.facts) } : {}), ...(ask.request ? { request: ask.request } : {}), ...(ask.permits ? { permits: ask.permits } : {}), ...(ask.claims ? { claims: ask.claims } : {}), ...(ask.duty ? { duty: ask.duty } : {}),
       steps: Object.fromEntries(record.manifest.interactions.map((i) => [i.id, { status: "pending" } as CaseStep])), runs: {},
     };
     await this.room(ctx.tenant, record);

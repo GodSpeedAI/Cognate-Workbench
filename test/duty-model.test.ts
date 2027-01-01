@@ -10,7 +10,9 @@ import { BASE_TIME, DAY, makeInMemoryInstitutions } from "./in-memory-institutio
 import { holds, manifest, step } from "./institution-fixtures.ts";
 
 type Any = Record<string, any>;
-const HISTORIES = Number(process.env.DUTY_HISTORIES ?? 1500), ACTS = 22, OWNER = "operator", OTHER = "actor:hal";
+/** How often the histories came to the places where the rules are hard to keep. A model that never gets there proves nothing. */
+const reached = { "two teams at work for one case": 0, "a payment came up in work another team does": 0, "a payment was allowed there": 0, "a payment came up in the case that asked, after that": 0, "went on after the duty was over": 0, "a case was settled": 0 };
+const HISTORIES = Number(process.env.DUTY_HISTORIES ?? 900), ACTS = 34, OWNER = "operator", OTHER = "actor:hal";
 /** mulberry32: small, and the same everywhere. */
 const dice = (seed: number) => () => { seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 
@@ -23,14 +25,15 @@ async function history(seed: number): Promise<string[]> {
   const roll = dice(seed), pick = <T>(xs: readonly T[]): T => xs[Math.floor(roll() * xs.length)]!, did: string[] = [], wrong: string[] = [];
   const h = makeInMemoryInstitutions();
   const make = async (title: string, m: Any, bindings: Any[]) => { const p = await h.cmd("institution.propose", { title, manifest: m, bindings }); await h.cmd("institution.activate", { institutionId: p.institutionId, expectedDigest: p.digest }); return p.institutionId as string; };
-  const account = roll() < 0.5 ? OWNER : undefined, helper = roll() < 0.5;
+  const account = roll() < 0.5 ? OWNER : undefined, helper = roll() < 0.7;
   const other = helper ? await make("Helpers", team("help", [step("fetch", "Clerk", { when: "grade = good" }), step("sign", "Manager", { kind: "settlement", after: ["fetch"], requires_person: true })]), [holds("Clerk", "program", "facts.present", "shelf"), holds("Manager", "person", "Theo")]) : "";
   const shop = team("shop", [
     step("look", "Manager", { requires_person: true, ...(roll() < 0.5 ? { when: "grade = good" } : {}) }),
     step("pack", "Clerk", { after: ["look"], ...(roll() < 0.5 ? { when: "risk != none" } : {}) }),
-    step("settle", "Gate", { kind: "settlement", after: ["pack"] }),
+    ...(helper ? [step("wrap", "Wrapper", { after: ["look"] })] : []),
+    step("settle", "Gate", { kind: "settlement", after: helper ? ["pack", "wrap"] : ["pack"] }),
   ]), conditional = new Set([...shop.interactions.filter((i) => i.when !== null).map((i) => i.id), "fetch"]);
-  const inst = await make("Shop", shop, [holds("Manager", "person", "Mara", "", account), helper ? holds("Clerk", "institution", other) : holds("Clerk", "program", "facts.present", "shelf"), holds("Gate", "program", "facts.compare", "stock >= 0")]);
+  const inst = await make("Shop", shop, [holds("Manager", "person", "Mara", "", account), ...(helper ? [holds("Wrapper", "institution", other)] : []), helper ? holds("Clerk", "institution", other) : holds("Clerk", "program", "facts.present", "shelf"), holds("Gate", "program", "facts.compare", "stock >= 0")]);
   const p = await h.cmd("mandate.propose", { institutionId: inst, title: "Shelves", direction: "Keep full", serves: { kind: "policy", name: "Keep full" }, owner: "Manager", watches: [{ kind: "event", source: "shop", type: "empty", when: null }], doneWhen: ["Looked at"], facts: { shelf: "A", stock: 1 }, workspaceId: "ws-1", intervene: "risk = high", endWhen: "settled >= 1000", evidence: "shelf = A", expiresAt: new Date(BASE_TIME + 3 * DAY).toISOString(), limits: { open: 3, perDay: 9, tokens: 1000, payment: 10 } });
   await h.cmd("mandate.activate", { mandateId: p.mandateId, expectedDigest: p.digest });
   const duty = async () => (await h.institutions.read<Mandate>("local", mandateThread(p.mandateId))).record!;
@@ -39,20 +42,27 @@ async function history(seed: number): Promise<string[]> {
   const rootOf = async (c: InstitutionCase): Promise<InstitutionCase> => { let at = c; while (at.origin?.kind === "institution") at = (await read(at.origin.id))!; return at; };
   /** Cases the owner let go on, and when. A later end or expiry needs a new yes. */
   const allowed = new Map<string, string>();
+  /** Cases whose owner answered when the duty said to ask first. */
+  const askedFirst = new Set<string>();
+  /** The model's own book: what each case may pay. Not how the product keeps it, or both would be wrong together. */
+  const mayPay = new Map<string, number>(), opening = new Map<string, number>();
   const standing = (m: Mandate) => `${m.status === "ended" ? "ended" : m.expiresAt <= new Date(h.now).toISOString() ? "expired" : "on"}`;
 
-  for (let n = 0; n < ACTS && !wrong.length; n++) {
-    const before = await duty(), cases = await all(), who = roll() < 0.5 ? OWNER : OTHER, c = cases.length ? pick(cases) : undefined;
+  // Half of them begin where the rules are hardest to keep: one case, and two teams at work for it.
+  const far = helper && roll() < 0.7;
+  for (let n = far ? -4 : 0; n < ACTS && !wrong.length; n++) {
+    const before = await duty(), cases = await all(), who = n < 0 || roll() < 0.7 ? OWNER : OTHER, live = cases.filter((x) => !["done", "stopped"].includes(x.status) || roll() < 0.1), theirs = live.filter((x) => x.origin?.kind === "institution"), asked = live.filter((x) => theirs.some((y) => y.origin!.id === x.caseId)), c = theirs.length && roll() < 0.6 ? pick(roll() < 0.6 || !asked.length ? theirs : asked) : live.length ? pick(live) : undefined;
     let act = "";
     const run = async (name: string, go: () => Promise<unknown>) => { act = `${n}. ${who} ${name}`; try { await go(); did.push(act); } catch (e) { did.push(`${act} -> refused: ${(e as Error).message.slice(0, 90)}`); } };
-    const kind = pick(["event", "event", "turn", "advance", "advance", "decide", "decide", "answer", "answer", "answer", "pause", "resume", "late", "old", "end", "revise"]);
-    if (kind === "event") await run("event", () => h.cmd("mandate.observe", { source: "shop", type: "empty", eventId: `e${n}`, facts: { risk: pick(["low", "high"]), ...(roll() < 0.4 ? { payment: pick([3, 6]) } : {}), ...(roll() < 0.4 ? { grade: pick(["good", "bad"]) } : {}) } }, who));
+    // Mostly what people do to get work done, and now and then something else. Left to chance alone, hardly any case gets anywhere.
+    const kind = n < 0 ? ["event", "turn", "decide", "decide"][n + 4]! : !cases.length ? pick(["event", "turn"]) : pick(["event", "turn", "advance", "advance", "advance", "decide", "decide", "decide", "answer", "answer", "answer", "answer", "advance", "answer", "answer", pick(["old", "event"]), pick(["pause", "resume", "late", "end", "revise"])]);
+    if (kind === "event") await run("event", () => h.cmd("mandate.observe", { source: "shop", type: "empty", eventId: `e${n}`, facts: { risk: n < 0 ? "low" : pick(["low", "low", "high"]), ...(roll() < (n < 0 ? 0.15 : 0.3) ? { payment: pick([3, 6]) } : {}), ...(n >= 0 && roll() < 0.4 ? { grade: pick(["good", "bad"]) } : {}) } }, who));
     else if (kind === "turn") await run("turn", () => h.turn());
-    else if (kind === "advance" && c) await run(`advance ${c.caseId.slice(5, 9)}`, () => h.cmd("institution.advance", { institutionId: c.institutionId, caseId: c.caseId, facts: { ...(roll() < 0.5 ? { payment: pick([2, 7]) } : {}), ...(roll() < 0.6 ? { grade: "good" } : {}) } }, who));
-    else if (kind === "decide" && c) { const id = Object.keys(c.steps).find((k) => c.steps[k]!.status === "waiting"); if (id) await run(`decide ${id}`, () => h.cmd("institution.decide", { institutionId: c.institutionId, caseId: c.caseId, interaction: id, decision: pick(["done", "done", "refused", "do"]), note: "x", expectedDigest: decisionDigest(c, id) }, who)); }
+    else if (kind === "advance" && c) await run(`advance ${c.caseId.slice(5, 9)}`, () => h.cmd("institution.advance", { institutionId: c.institutionId, caseId: c.caseId, facts: { ...(roll() < 0.6 ? { payment: pick([3, 7]) } : {}), ...(roll() < 0.3 ? { grade: "good" } : {}) } }, who));
+    else if (kind === "decide" && c) { const id = Object.keys(c.steps).find((k) => c.steps[k]!.status === "waiting"); if (id) await run(`decide ${id}`, () => h.cmd("institution.decide", { institutionId: c.institutionId, caseId: c.caseId, interaction: id, decision: !c.steps[id]!.asked && roll() < 0.8 ? "do" : n < 0 ? "done" : pick(["done", "done", "done", "done", "refused", "do"]), note: "x", expectedDigest: decisionDigest(c, id) }, who)); }
     else if (kind === "answer") {
       const items = (await h.cmd<{ items: Any[] }>("institution.attention", {})).items.filter((i) => i.kind !== "step");
-      if (items.length) { const i = pick(items), choice = pick(i.choices as Any[]).id as string; await run(`${i.kind}: ${choice}`, async () => { await h.cmd("institution.answer", { item: i.id, choice, expectedDigest: i.digest, note: "x" }, who); if (choice === "finish" && i.caseId) allowed.set((await rootOf((await read(i.caseId))!)).caseId, standing(before)); }); }
+      if (items.length) { const i = pick(items), choice = (roll() < 0.6 && (i.choices as Any[]).find((x) => ["finish", "again", "more", "resume", "renew"].includes(x.id)) || pick(i.choices as Any[])).id as string; await run(`${i.kind}: ${choice}`, async () => { const c0 = i.caseId ? await read(i.caseId) : undefined; await h.cmd("institution.answer", { item: i.id, choice, expectedDigest: i.digest, note: "x" }, who); if (c0?.held?.why === "asks") askedFirst.add(c0.caseId); if (choice === "finish" && i.caseId) mayPay.set(i.caseId, payment((await read(i.caseId))!)); if (choice === "finish" && i.caseId) allowed.set((await rootOf((await read(i.caseId))!)).caseId, standing(before)); }); }
     } else if (kind === "pause" || kind === "resume") await run(kind, () => h.cmd("mandate.manage", { mandateId: p.mandateId, action: kind }, who));
     else if (kind === "end" && roll() < 0.3) await run("end", () => h.cmd("mandate.manage", { mandateId: p.mandateId, action: "end" }, who));
     else if (kind === "revise") await run("revise", () => h.cmd("mandate.manage", { mandateId: p.mandateId, action: "revise", terms: { limits: { open: 3, perDay: 9, tokens: 2000 + n, payment: 10 } }, why: "x" }, who));
@@ -73,26 +83,31 @@ async function history(seed: number): Promise<string[]> {
       if (before.status !== "active" && after.status === "active") say("somebody else set it to work");
     }
     if (before.status === "ended" && after.status !== "ended") say("an ended duty came back");
+    // What a case is to pay when it opens was allowed by the duty's limits, or to the case that handed it over.
+    for (const x of now) if (!mayPay.has(x.caseId)) { mayPay.set(x.caseId, payment(x)); opening.set(x.caseId, x.origin?.kind === "institution" ? payment(x) : 0); }
     for (const x of now) {
       const old = cases.find((y) => y.caseId === x.caseId), started = Object.keys(x.steps).filter((k) => begun(x, k, conditional) && !(old && (begun(old, k, conditional) || (old.steps[k]!.status === "waiting" && act.includes(`decide ${k}`) && old.steps[k]!.asked))));
       if (!started.length || x.origin === undefined) continue;
       const root = await rootOf(x), state = standing(after);
       if (root.origin?.kind !== "mandate") continue;
       if (state !== "on" && allowed.get(root.caseId) !== state) say(`${started.join(", ")} began though the duty had ${state}, and its owner had not allowed it`);
-      const e = after.episodes.find((y) => y.caseId === root.caseId), parent = x.origin.kind === "institution" ? await read(x.origin.id) : undefined;
-      const handed = parent && Object.values(parent.runs).some((r) => Number(r.facts?.payment ?? 0) === payment(x));
-      if (e && payment(x) > 0 && !handed && !(x.caseId === root.caseId ? (e.paid ?? 0) >= payment(x) : e.late?.includes(x.caseId))) say(`${started.join(", ")} began with a payment of ${payment(x)} that nobody allowed`);
+      if (x.origin.kind === "mandate" && x.facts.risk === "high" && !askedFirst.has(x.caseId)) say(`${started.join(", ")} began though nobody was asked about the high risk`);
+      if (payment(x) > mayPay.get(x.caseId)!) say(`${started.join(", ")} began with a payment of ${payment(x)} that nobody allowed`);
     }
     if ((after.paid ?? 0) > (before.paid ?? 0) && who !== OWNER && after.episodes.length === before.episodes.length) say("somebody else let a payment through");
-    // Nothing is counted twice: what a case was handed by the one that asked for it was counted there.
+    for (const x of now) {
+      const old = cases.find((y) => y.caseId === x.caseId), more = old && payment(x) > payment(old);
+      if (x.origin?.kind === "institution" && more) reached["a payment came up in work another team does"]++;
+      if (x.origin?.kind === "mandate" && more && now.some((y) => y.origin?.kind === "institution" && y.origin.id === x.caseId && mayPay.get(y.caseId)! > opening.get(y.caseId)!)) reached["a payment came up in the case that asked, after that"]++;
+      if (x.status === "done" && old && old.status !== "done") reached["a case was settled"]++;
+    }
+    for (const x of now) if (x.origin?.kind === "mandate" && now.filter((y) => y.origin?.kind === "institution" && y.origin.id === x.caseId).length > 1) { reached["two teams at work for one case"]++; break; }
+    if (act.includes(": finish") && !did.at(-1)!.includes("refused")) { if (standing(after) !== "on") reached["went on after the duty was over"]++; if (now.some((x) => x.origin?.kind === "institution" && mayPay.get(x.caseId)! > opening.get(x.caseId)!)) reached["a payment was allowed there"]++; }
+    // Nothing is counted twice, and nothing that was allowed is left out.
     for (const e of after.episodes) {
-      let most = 0;
-      for (const x of now) {
-        const root = await rootOf(x); if (root.caseId !== e.caseId) continue;
-        const from = x.origin?.kind === "institution" ? now.find((y) => y.caseId === x.origin!.id) : undefined;
-        if (!from || !Object.values(from.runs).some((run) => Number(run.facts?.payment ?? 0) === payment(x))) most += payment(x);
-      }
-      if ((e.paid ?? 0) > most) say(`${e.paid} was counted where ${most} was to be paid`);
+      let due = 0;
+      for (const x of now) if ((await rootOf(x)).caseId === e.caseId) due += mayPay.get(x.caseId)! - opening.get(x.caseId)!;
+      if ((e.paid ?? 0) !== due) say(`${e.paid ?? 0} was counted where ${due} was allowed`);
     }
   }
   return wrong.length ? [`seed ${seed}: ${wrong.join("; ")}`, ...did] : [];
@@ -101,5 +116,7 @@ async function history(seed: number): Promise<string[]> {
 test("whatever is done in whatever order, a duty goes on and pays only as its owner allowed", async () => {
   const bad: string[][] = [];
   for (let seed = 1; seed <= HISTORIES && bad.length < 3; seed++) { const out = await history(seed); if (out.length) bad.push(out); }
+  if (process.env.DUTY_REACH) console.log("REACH", JSON.stringify(reached));
   expect(bad.map((x) => x.join("\n  ")).join("\n\n")).toBe("");
+  if (HISTORIES >= 900) expect(Object.entries(reached).filter(([, n]) => n < 10)).toEqual([]);
 }, 300_000);

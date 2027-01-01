@@ -132,7 +132,7 @@ export function settledBeforeRecorded(held: Held, rows: readonly { readonly payl
   const about = saidIn(rows).filter((t) => t.includes(`"${seen.observationId}"`) || t.includes(`"${seen.evidenceId}"`));
   // The observation says what was expected and what was found, in that order. Either one by itself could stand for the other.
   const compared = `${JSON.stringify(digestOfText(held.expected))},${JSON.stringify(digestOfText(held.found))}`;
-  const whole = [seen.observationId, seen.evidenceId, seen.targetDigest].every((x) => about.some((t) => t.includes(x))) && about.some((t) => t.includes(`"${seen.observationId}"`) && t.includes(compared))
+  const whole = [seen.observationId, seen.evidenceId, seen.targetDigest].every((x) => about.some((t) => t.includes(`"${x}"`))) && about.some((t) => t.includes(`"${seen.observationId}"`) && t.includes(compared))
     && about.some((t) => t.includes(`"${seen.evidenceId}"`) && t.includes(`observation:${seen.observationId}"`)); // and the evidence is of that observation
   return whole ? undefined : missing;
 }
