@@ -316,7 +316,8 @@ test("J-CELL-BOUNDARY: given up or lost on one side is told to the other, once o
     await plant.restart(); // restart triggers standing recheck over work.open -> detects missing record -> calls cells.lost()
     wire.state.target = plant.app.cellPort!;
     await until(async () => (await stepOf(shop, mine)).status === "failed", turn);
-    expect((await stepOf(shop, mine)).note).toContain("lost its record of the case");
+    // It hears this by being told or by asking, whichever comes first.
+    expect((await stepOf(shop, mine)).note).toMatch(/lost its record of the case|has no record of it any more/);
 
     // 2. Asking side loses its accepted case record -> notifies working side -> working side durably closes and records loss.
     await fill(shop, mine, "L2");
