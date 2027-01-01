@@ -279,6 +279,7 @@ const KNOWN: Record<string, readonly [Partial<Record<"process" | "file" | "serve
   "capabilities/workspaceSearch.ts": [{ process: 2 }, OPERATOR],
   "workbench/gitPublish.ts": [{ process: 1, file: 6 }, OPERATOR],
   "workbench/gitReview.ts": [{ process: 8 }, OPERATOR],
+  "workbench/gitRewind.ts": [{ process: 1 }, OPERATOR],
   "workbench/gitSandbox.ts": [{ process: 1 }, OPERATOR],
   "containment/host.ts": [{ file: 3 }, OPERATOR],
   "containment/measure.ts": [{ process: 1, file: 1 }, OPERATOR],

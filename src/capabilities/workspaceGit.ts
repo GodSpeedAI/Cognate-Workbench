@@ -22,6 +22,7 @@ import { createHash } from "node:crypto";
 import type { SandboxedRootRow } from "../projections/sandboxedRoots.ts";
 import type { TaskCheckoutBindingRow } from "../projections/taskCheckoutBindings.ts";
 import { operatorOnly } from "../workbench/operatorGuard.ts";
+import { checkpointFiles, RewindError, rewindFiles, rewindTo } from "../workbench/gitRewind.ts";
 import { redact, runGit, worktreeExists, WORKTREE_CAPABLE_WORLD_KINDS } from "../workbench/gitOps.ts";
 import { publishPullRequest, publishPush, type Publisher } from "../workbench/gitPublish.ts";
 import { sandboxedGitProvider, SANDBOX_KIND, type Identity } from "../workbench/gitSandbox.ts";
@@ -53,6 +54,10 @@ interface Input {
   readonly head?: unknown;
   readonly message?: unknown;
   readonly undo?: unknown;
+  /** A message's id (the files as they were then), or the point a rewind gave as its way back. */
+  readonly rewind?: unknown;
+  /** The person agreed to discard what was done since that way back was given. */
+  readonly confirmed?: unknown;
   readonly title?: unknown;
   readonly body?: unknown;
   readonly draft?: unknown;
@@ -124,7 +129,7 @@ export function workspaceGitComponent(options: {
   readonly systemCaller: Caller;
   readonly protectedHome?: string;
   readonly semanticRefs: Readonly<Record<string, SemanticRef | undefined>>;
-}): Component {
+}): Component & { readonly keepFiles: (input: Record<string, unknown>, id: string) => Promise<void> } {
   const rows = async (name: string) => (await options.getService().readProjection(options.systemCaller, { name })).rows;
 
   const real = (path: string) => realpath(path).catch(() => resolve(path));
@@ -236,9 +241,18 @@ export function workspaceGitComponent(options: {
     },
     "workspace.git.discard": async (input) => {
       const at = await locate(input);
-      return serially(at.directory, () => input.undo !== undefined
-        ? gitRestore(at.provider, at.directory, input.undo)
-        : gitDiscard(at.provider, at.directory, input.files));
+      return serially(at.directory, async () => {
+        if (input.rewind !== undefined) {
+          try {
+            return await rewind(at, input.workspaceId as string, input.rewind, input.confirmed === true);
+          } catch (error) {
+            // Answered, not thrown, so the way back reaches the person with the reason.
+            if (error instanceof RewindError) return { failed: error.message, undo: error.undo };
+            throw error;
+          }
+        }
+        return input.undo !== undefined ? gitRestore(at.provider, at.directory, input.undo) : gitDiscard(at.provider, at.directory, input.files);
+      });
     },
     "workspace.git.push": async (input) => {
       const at = await locate(input);
@@ -250,9 +264,32 @@ export function workspaceGitComponent(options: {
     },
   };
 
+  /** To a message's copy, or to the point an earlier rewind gave as its way back. */
+  const rewind = async (at: Location, workspaceId: string, to: unknown, confirmed: boolean) => {
+    const working = (await rows("sessions")).some(row => {
+      const session = row.value as { readonly workspaceId?: string; readonly lastStatus?: string };
+      return session.workspaceId === workspaceId && (session.lastStatus === "running" || session.lastStatus === "waiting");
+    });
+    if (working) throw new Error("A conversation in this workspace is still working: wait for it or stop it, then rewind.");
+    if (typeof to === "string") return rewindFiles(at.provider, at.directory, to);
+    const point = to as { readonly directory?: unknown; readonly ref?: unknown; readonly after?: unknown } | null;
+    if (typeof point?.directory !== "string" || typeof point.ref !== "string" || (point.after !== undefined && typeof point.after !== "string")) throw new Error("that is not a point to rewind to");
+    return rewindTo(at.provider, at.directory, { directory: point.directory, ref: point.ref, ...(point.after !== undefined ? { after: point.after } : {}) }, confirmed);
+  };
+
+  /** Taken as a turn starts. A folder Git may not run in on its own gets none, and rewinding says so. */
+  const keepFiles = async (input: Input, id: string): Promise<void> => {
+    // Over SSH each Git command is a round trip, and a copy takes several: a turn there does not wait for one.
+    const world = ((await rows("workspaces")).find(row => row.key === `record/${input.workspaceId}`)?.value as { readonly executionWorldId: string } | undefined)?.executionWorldId;
+    if (world !== undefined && options.registry.has(world) && options.registry.get(world).kind === "ssh") return;
+    const at = await locate(input);
+    await serially(at.directory, () => checkpointFiles(at.provider, at.directory, id));
+  };
+
   const contract = (id: CapabilityId) => ({ id, version: "1.0.0", semanticRef: options.semanticRefs[id] });
   return {
     id: "workspace:git",
+    keepFiles,
     provides: WORKSPACE_GIT_CAPABILITY_IDS.map(contract),
     activate(fiber) {
       for (const id of WORKSPACE_GIT_CAPABILITY_IDS) {

@@ -513,6 +513,7 @@ export function SessionRowButton({
   harnessLabel,
   onOpen,
   onToggleArchive,
+  onDelete,
   onRename,
   onCopyPath,
   onFork,
@@ -525,6 +526,8 @@ export function SessionRowButton({
   readonly harnessLabel?: string | undefined;
   readonly onOpen: () => void;
   readonly onToggleArchive: () => void;
+  /** Opens the delete confirmation. Omitted (or already deleted): the menu has no Delete. */
+  readonly onDelete?: () => void;
   /** Opens the rename dialog (J-SESSION-rename). Omitted: the menu simply has no Rename. */
   readonly onRename?: () => void;
   /** Copies the workspace folder path (client-only). Omitted: no Copy workspace path item. */
@@ -667,15 +670,28 @@ export function SessionRowButton({
             <button
               type="button"
               role="menuitem"
-              aria-label={archived ? `Restore ${label} from the archive` : `Archive ${label}`}
+              aria-label={session.deleted ? `Restore deleted ${label}` : archived ? `Restore ${label} from the archive` : `Archive ${label}`}
               onClick={() => {
                 setMenuOpen(false);
                 onToggleArchive();
               }}
             >
               {archived ? <UndoIcon /> : <ArchiveIcon />}
-              {archived ? "Restore from archive" : "Archive"}
+              {session.deleted ? "Restore" : archived ? "Restore from archive" : "Archive"}
             </button>
+            {onDelete && !session.deleted && (
+              <button
+                type="button"
+                role="menuitem"
+                aria-label={`Delete ${label}`}
+                onClick={() => {
+                  setMenuOpen(false);
+                  onDelete();
+                }}
+              >
+                Delete…
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -3031,6 +3047,7 @@ function MessageBubble({
   currentAction,
   onRetry,
   onFork,
+  onRewind,
 }: {
   readonly message: ChatMessage;
   readonly elapsedSeconds?: number;
@@ -3039,6 +3056,8 @@ function MessageBubble({
   readonly onRetry?: () => void;
   /** Go on from before this message in a new conversation. */
   readonly onFork?: () => void;
+  /** Put the files back as they were when this message was sent. */
+  readonly onRewind?: () => void;
   readonly onOpenReview?: (summary: EditSummary, turnNumber: number) => void;
   readonly workDetails?: WorkDetailsMode;
   /** D-22: the running tool's action label (trace projection), so the streaming status names
@@ -3068,6 +3087,11 @@ function MessageBubble({
           {onFork && (
             <button type="button" className="meta-action" aria-label="Fork from before this message" title="Fork from before this message" onClick={onFork}>
               <BranchIcon />
+            </button>
+          )}
+          {onRewind && (
+            <button type="button" className="meta-action" aria-label="Rewind files to this message" title="Rewind files to this message" onClick={onRewind}>
+              <UndoIcon />
             </button>
           )}
           {message.at && <span className="meta-time">{message.at}</span>}
@@ -3311,6 +3335,106 @@ function AddWorkspaceDialog({ onClose }: { readonly onClose: () => void }) {
               <WslWorkspaceForm onAdded={onClose} />
             </>
           )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Rewinding changes files the person may care about, so it says what it will do and can be undone. */
+function RewindFilesDialog({
+  target,
+  onClose,
+}: {
+  readonly target: { readonly workspaceId: string; readonly taskId?: string | undefined; readonly runId: string };
+  readonly onClose: () => void;
+}) {
+  const client = useCognate();
+  const toast = useToast();
+  const [error, setError] = useState<string | undefined>(undefined);
+  const [busy, setBusy] = useState(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useModalFocus(dialogRef, onClose);
+  const rewind = (to: unknown, confirmed = false) =>
+    client.invoke("workspace.git.discard", { workspaceId: target.workspaceId, ...(target.taskId ? { taskId: target.taskId } : {}), rewind: to, ...(confirmed ? { confirmed } : {}) } as never) as unknown as Promise<{ readonly undo?: unknown; readonly confirm?: boolean; readonly failed?: string }>;
+  // Every rewind, an undo included, offers its own way back.
+  const offerBack = (message: string, point: unknown) =>
+    toast.show(message, { action: { label: "Undo", onAction: () => void goBack(point) } });
+  const goBack = async (point: unknown, confirmed = false): Promise<void> => {
+    try {
+      const { undo, confirm, failed } = await rewind(point, confirmed);
+      if (failed) offerBack(`Could not undo: ${failed}`, undo);
+      else if (confirm) toast.show("Files changed since then. Undoing discards that work (a copy is kept).", { action: { label: "Undo anyway", onAction: () => void goBack(point, true) } });
+      else offerBack("Rewind undone", undo);
+    } catch (err) {
+      toast.show(`Could not undo: ${capabilityErrorMessage(err)}`);
+    }
+  };
+  const confirm = async () => {
+    setBusy(true);
+    try {
+      const { undo, failed } = await rewind(target.runId);
+      offerBack(failed ?? "Files rewound", undo);
+      onClose();
+    } catch (err) {
+      setBusy(false);
+      setError(capabilityErrorMessage(err));
+    }
+  };
+  return (
+    <div className="modal-backdrop modal-backdrop-stacked">
+      <div className="modal workspace-dialog" role="dialog" aria-modal="true" aria-labelledby="rewind-files-heading" tabIndex={-1} ref={dialogRef}>
+        <DialogHeader title="Rewind files to this message?" titleId="rewind-files-heading" closeLabel="rewind files" onClose={onClose} />
+        <p className="dialog-copy">
+          Every uncommitted change in this folder goes back to how it was when you sent the message, including your own and other conversations’ changes since then. What is there now is saved first, so you can undo. The conversation itself stays; ignored files and files removed from Git’s index are not touched.
+        </p>
+        {error && <p role="alert" className="form-error">{error}</p>}
+        <div className="modal-actions">
+          <button type="button" onClick={onClose}>Cancel</button>
+          <button type="button" className="btn-danger" disabled={busy} onClick={() => void confirm()}>Rewind files</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Deleting takes a conversation off the lists. It is kept on record, and can be restored. */
+function DeleteSessionDialog({
+  session,
+  onClose,
+}: {
+  readonly session: { readonly id: string; readonly title: string };
+  readonly onClose: () => void;
+}) {
+  const client = useCognate();
+  const toast = useToast();
+  const [error, setError] = useState<string | undefined>(undefined);
+  const [busy, setBusy] = useState(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useModalFocus(dialogRef, onClose);
+  const set = (deleted: boolean) => client.invoke("session.setArchived", { sessionId: session.id, archived: deleted, ...(deleted ? { deleted } : {}) } as never);
+  const confirm = async () => {
+    setBusy(true);
+    try {
+      await set(true);
+      toast.show("Conversation deleted", { action: { label: "Undo", onAction: () => void set(false).catch((e) => console.error("restoring the conversation failed", e)) } });
+      onClose();
+    } catch (err) {
+      setBusy(false);
+      setError(capabilityErrorMessage(err));
+    }
+  };
+  return (
+    <div className="modal-backdrop modal-backdrop-stacked">
+      <div className="modal workspace-dialog" role="dialog" aria-modal="true" aria-labelledby="delete-session-heading" tabIndex={-1} ref={dialogRef}>
+        <DialogHeader title={`Delete “${session.title || "New Session"}”?`} titleId="delete-session-heading" closeLabel="delete conversation" onClose={onClose} />
+        <p className="dialog-copy">
+          It leaves your lists, and anything it is previewing is stopped. Its record of what was said and done is kept, and you can restore it from “Recently deleted” in the view options. Files are not touched.
+        </p>
+        {error && <p role="alert" className="form-error">{error}</p>}
+        <div className="modal-actions">
+          <button type="button" onClick={onClose}>Cancel</button>
+          <button type="button" className="btn-danger" disabled={busy} onClick={() => void confirm()}>Delete conversation</button>
         </div>
       </div>
     </div>
@@ -4250,6 +4374,8 @@ function AppShell() {
   const [addWorkspaceOpen, setAddWorkspaceOpen] = useState(false);
   const [deleteFor, setDeleteFor] = useState<{ readonly id: string; readonly title: string; readonly root: string; readonly sessionCount: number } | undefined>(undefined);
   const [renameFor, setRenameFor] = useState<{ readonly id: string; readonly title: string } | undefined>(undefined);
+  const [rewindTarget, setRewindTarget] = useState<{ readonly workspaceId: string; readonly taskId?: string | undefined; readonly runId: string } | undefined>(undefined);
+  const [deleteSessionFor, setDeleteSessionFor] = useState<{ readonly id: string; readonly title: string } | undefined>(undefined);
   const [renameSessionFor, setRenameSessionFor] = useState<{ readonly id: string; readonly title: string } | undefined>(undefined);
   const [chooseWsOpen, setChooseWsOpen] = useState(false);
   const chooseWsRef = useRef<HTMLDivElement>(null);
@@ -5645,6 +5771,14 @@ function AppShell() {
     await openSession(sessionId).catch(() => {}); // the page says so itself, and offers to load it again
   };
 
+  /** Offered where forking is: on the message that started a turn. */
+  const rewindBefore = (message: ChatMessage, index: number): { readonly onRewind?: () => void } => {
+    const next = transcript[index + 1];
+    const runId = message.runId ?? (next?.role === "assistant" && transcript[index - 1]?.role !== "user" ? next.runId : undefined);
+    const workspaceId = sessions.find((s) => s.id === activeSessionId)?.workspaceId;
+    if (message.role !== "user" || !runId || !workspaceId) return {};
+    return { onRewind: () => setRewindTarget({ workspaceId, taskId: activeTaskId, runId }) };
+  };
   /** A message can be left out only with its whole turn, so it is offered on the one that started the turn. */
   const forkBefore = (message: ChatMessage, index: number): { readonly onFork?: () => void } => {
     const next = transcript[index + 1];
@@ -6305,6 +6439,17 @@ function AppShell() {
                     >
                       {ARCHIVE_FILTER_LABELS["show-archived"]}
                     </button>
+                    <button
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={archiveFilter === "show-deleted"}
+                      onClick={() => {
+                        setArchiveFilter("show-deleted");
+                        setViewOptionsOpen(false);
+                      }}
+                    >
+                      {ARCHIVE_FILTER_LABELS["show-deleted"]}
+                    </button>
                   </div>
                 )}
                 <button type="button" className="icon-btn" aria-label="Add workspace" title="Add workspace" onClick={() => setAddWorkspaceOpen(true)}>
@@ -6361,6 +6506,7 @@ function AppShell() {
                           },
                         }
                       : {})}
+                    onDelete={() => setDeleteSessionFor({ id: session.id, title: session.title })}
                     onToggleArchive={() => {
                       const archived = session.archived !== true;
                       void client
@@ -6721,6 +6867,7 @@ function AppShell() {
                     onOpenReview={openReviewPanel}
                     workDetails={workDetails}
                     {...forkBefore(message, index)}
+                    {...rewindBefore(message, index)}
                     {...(message.failed && index === transcript.length - 1 && streaming.status !== "streaming"
                       ? { onRetry: () => { const prior = transcript.slice(0, index).reverse().find((m) => m.role === "user"); if (message.failureCode === "SESSION_LOST") sendNow(CONTINUE_AFTER_LOSS); else if (prior?.role === "user" && prior.sessionId === activeSessionId) sendNow(prior.content); } }
                       : {})}
@@ -6890,6 +7037,8 @@ function AppShell() {
       {addWorkspaceOpen && <AddWorkspaceDialog onClose={() => setAddWorkspaceOpen(false)} />}
       {deleteFor && <DeleteWorkspaceDialog workspace={deleteFor} onClose={() => setDeleteFor(undefined)} />}
       {renameFor && <RenameWorkspaceDialog workspace={renameFor} onClose={() => setRenameFor(undefined)} />}
+      {rewindTarget && <RewindFilesDialog target={rewindTarget} onClose={() => setRewindTarget(undefined)} />}
+      {deleteSessionFor && <DeleteSessionDialog session={deleteSessionFor} onClose={() => setDeleteSessionFor(undefined)} />}
       {renameSessionFor && <RenameSessionDialog session={renameSessionFor} onClose={() => setRenameSessionFor(undefined)} />}
     </div>
     </ComposerAssistContext.Provider>

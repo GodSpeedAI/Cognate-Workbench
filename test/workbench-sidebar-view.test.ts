@@ -41,6 +41,14 @@ describe("archive filter", () => {
     expect(applyArchiveFilter(rows, "hide-archived").map((s) => s.id)).toEqual(["s1", "s2"]);
   });
 
+  test("a deleted conversation is listed only under recently deleted, and is not counted as archived", () => {
+    const rows = [row({ id: "s1" }), row({ id: "s2", archived: true }), row({ id: "s3", archived: true, deleted: true })];
+    expect(applyArchiveFilter(rows, "hide-archived").map((s) => s.id)).toEqual(["s1"]);
+    expect(applyArchiveFilter(rows, "show-archived").map((s) => s.id)).toEqual(["s1", "s2"]);
+    expect(applyArchiveFilter(rows, "show-deleted").map((s) => s.id)).toEqual(["s3"]);
+    expect(hiddenArchiveCount(rows, "hide-archived")).toBe(1);
+  });
+
   test("labels match the view options menu copy", () => {
     expect(ARCHIVE_FILTER_LABELS["hide-archived"]).toBe("Hide archived");
     expect(ARCHIVE_FILTER_LABELS["show-archived"]).toBe("All conversations (show archived)");

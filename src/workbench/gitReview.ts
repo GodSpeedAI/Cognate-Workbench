@@ -807,7 +807,7 @@ git cat-file blob "$1" >&3 || exit 4
 [ -n "$open" ] || exit 5
 chmod +x -- "$open" || exit 5`;
 
-async function writeExact(provider: ExecutionWorldProvider, directory: string, path: string, version: string): Promise<string[]> {
+export async function writeExact(provider: ExecutionWorldProvider, directory: string, path: string, version: string): Promise<string[]> {
   const [mode, sha] = version.split(" ");
   const output = await provider.process.exec({ argv: ["bash", "-c", WRITE_EXACT, "bash", sha!, path, mode!, PROC_FD], cwd: directory, timeoutMs: 300_000 });
   if (output.exitCode === 3) return [writtenAgain(path)];
