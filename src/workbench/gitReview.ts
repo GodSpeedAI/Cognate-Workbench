@@ -405,7 +405,7 @@ async function refuseSwaps(provider: ExecutionWorldProvider, directory: string, 
   if (blocked) throw new Error(`'${blocked}' changed between a file and a folder: sort it out in the terminal before discarding`);
 }
 
-const bothSides = (entries: readonly Entry[]): string[] => [...new Set(entries.flatMap(entry => entry.orig ? [entry.orig, entry.path] : [entry.path]))];
+const bothSides = (entries: readonly Pick<Entry, "path" | "orig">[]): string[] => [...new Set(entries.flatMap(entry => entry.orig ? [entry.orig, entry.path] : [entry.path]))];
 
 export async function gitDiff(provider: ExecutionWorldProvider, directory: string, path: unknown): Promise<{ readonly path: string; readonly fingerprint: string; readonly patch: string; readonly truncated: boolean; readonly binary: boolean }> {
   const repo = await repository(provider, directory);
@@ -829,31 +829,89 @@ async function stillThere(provider: ExecutionWorldProvider, directory: string, e
 const touches = (paths: ReadonlySet<string>) => (entry: { readonly path: string; readonly orig?: string }) =>
   paths.has(entry.path) || (entry.orig !== undefined && paths.has(entry.orig));
 
-/** The paths of changes that a copy and a rewind must leave alone. */
-export async function gitLeftAlone(provider: ExecutionWorldProvider, directory: string): Promise<readonly string[]> {
-  return [...await stillThere(provider, directory, (await scan(await repository(provider, directory))).entries)].sort();
+const MAX_INDEX_BYTES = 64 * 1024 * 1024;
+
+/** The ignore rules that decide which files in the folder Git lists, as one digest. */
+async function ignoreRules(provider: ExecutionWorldProvider, directory: string, repo: Repository): Promise<string> {
+  const read = async (args: readonly string[]) => complete(await repo.git([...READ_CONFIG.filter(flag => flag !== "--literal-pathspecs"), ...args], { limitBytes: MAX_STATUS_BYTES }), "reading the ignore rules").stdout;
+  const inside = (await read(["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ":(glob)**/.gitignore"])).split("\0").filter(Boolean);
+  const above = repo.prefix.split("/").slice(1).map((_, index) => `${"../".repeat(index + 1)}.gitignore`);
+  const names = [...new Set([...above, ...inside])].sort();
+  const stats = await statMany(provider, directory, names);
+  const versions: (readonly [string, string])[] = [];
+  for (const batch of batches(names.filter((_, index) => stats[index] !== undefined))) {
+    const shas = (await read(["hash-object", "--no-filters", "--", ...batch])).trim().split("\n");
+    batch.forEach((name, at) => versions.push([name, shas[at]!]));
+  }
+  // The rules kept outside the folder; a file that is not there reads as none.
+  const outside = [(await read(["rev-parse", "--git-path", "info/exclude"])).replace(/\n$/, ""), nameLine((await repo.git(["config", "--path", "--get", "core.excludesFile"])).stdout)];
+  for (const file of outside) {
+    const answer = file ? await repo.git(["hash-object", "--no-filters", "--", file]) : undefined;
+    versions.push([file, answer?.ok ? answer.stdout.trim() : "-"]);
+  }
+  return createHash("sha256").update(JSON.stringify(versions)).digest("hex");
+}
+
+/** Everything a rewind could alter, read without changing anything. */
+export interface FolderState {
+  /** The changes a rewind may discard. */
+  readonly files: readonly ChangedFile[];
+  /** Files removed from the index and still there: never copied or written. */
+  readonly left: readonly string[];
+  /** Some change is in neither list in a form a copy can hold. */
+  readonly omitted: boolean;
+  readonly rules: string;
+  /** Of the index, the exact bytes of the changed files and which paths are handled or left. */
+  readonly digest: string;
+}
+
+export async function gitState(provider: ExecutionWorldProvider, directory: string): Promise<FolderState> {
+  const status = await gitStatus(provider, directory);
+  if (!status.repository) throw new Error(status.reason);
+  if (status.truncated) throw new Error("There are too many changed files to rewind, so nothing was changed.");
+  const repo = await repository(provider, directory);
+  const { entries } = await scan(repo);
+  const there = await stillThere(provider, directory, entries);
+  const alone = touches(there);
+  const files = status.files.filter(file => !alone(file));
+  // A rename whose old name is a file again, and a file only marked to be added, cannot be copied.
+  const omitted = entries.some(entry => entry.xy === ".A" || (entry.xy.startsWith("R") && entry.orig !== undefined && there.has(entry.orig)));
+  const index = complete(await repo.git([...READ_CONFIG, "ls-files", "-s", "-z", "--", "."], { limitBytes: MAX_INDEX_BYTES }), "reading the files").stdout;
+  const handled = entries.filter(entry => !alone(entry));
+  const staged = await observe(provider, directory, repo, handled);
+  // Line endings and filters can hide a change in the bytes, so those are read as they are.
+  const raw: string[] = [];
+  for (const batch of batches(bothSides(handled).filter(path => staged.work.get(path)?.startsWith("100")))) {
+    raw.push(complete(await repo.git(["hash-object", "--no-filters", "--", ...batch], { timeoutMs: 300_000 }), "reading the files").stdout);
+  }
+  const left = [...there].sort();
+  const digest = createHash("sha256").update(JSON.stringify([index, files.map(file => [file.path, file.orig, file.state, file.fingerprint]), raw, left])).digest("hex");
+  return { files, left, omitted, rules: await ignoreRules(provider, directory, repo), digest };
 }
 
 /** Save every change as it is now, under a ref that `gitRestore` takes back, and change nothing.
  *  Files removed from the index are not saved. No ref when there is nothing to save. */
-export async function gitSave(provider: ExecutionWorldProvider, directory: string): Promise<{ readonly head: string; readonly ref?: string }> {
+export async function gitSave(provider: ExecutionWorldProvider, directory: string): Promise<{ readonly head: string; readonly ref?: string; readonly left?: readonly string[]; readonly omitted?: true; readonly rules: string }> {
   const repo = await repository(provider, directory);
   if (!repo.born) throw new Error("no copy can be kept before the first commit");
   const head = mustGit(await repo.git(["rev-parse", "HEAD"]), "reading the repository").stdout.trim();
   const scanned = await scan(repo);
   const { truncated } = scanned;
-  const left = touches(await stillThere(provider, directory, scanned.entries));
-  const entries = scanned.entries.filter(entry => !left(entry));
+  const there = await stillThere(provider, directory, scanned.entries);
+  const alone = touches(there);
+  const entries = scanned.entries.filter(entry => !alone(entry));
+  const omitted = scanned.entries.some(entry => entry.xy === ".A" || (entry.xy.startsWith("R") && entry.orig !== undefined && there.has(entry.orig)));
+  const also = { rules: await ignoreRules(provider, directory, repo), ...(there.size ? { left: [...there].sort() } : {}), ...(omitted ? { omitted } : {}) };
   if (truncated || entries.some(entry => entry.folder || entry.state === "conflicted")) throw new Error("these changes cannot be copied: there are conflicts, a nested repository or too many files");
-  if (!entries.length) return { head };
+  if (!entries.length) return { head, ...also };
   const staged = await observe(provider, directory, repo, entries);
   const shown = new Map(entries.map(entry => [entry.path, fingerprintOf(entry, staged)]));
   const { ref } = await snapshot(provider, directory, repo, entries, shown);
-  return { head, ref };
+  return { head, ref, ...also };
 }
 
 /** Restore the chosen files to HEAD, after saving them under a ref that `gitRestore` takes back. */
-export async function gitDiscard(provider: ExecutionWorldProvider, directory: string, files: unknown): Promise<Discarded> {
+export async function gitDiscard(provider: ExecutionWorldProvider, directory: string, files: unknown, /** Told the saved copy's name before anything is changed. */ onSaved?: (ref: string) => void): Promise<Discarded> {
   const repo = await repository(provider, directory);
   const { entries, shown } = await chosenAsShown(repo, files);
   for (const entry of entries) {
@@ -863,6 +921,7 @@ export async function gitDiscard(provider: ExecutionWorldProvider, directory: st
   await refuseReusedNames(repo, entries);
   await refuseSwaps(provider, directory, bothSides(entries));
   const saved = await snapshot(provider, directory, repo, entries, shown);
+  onSaved?.(saved.ref);
   const all = bothSides(entries);
   const tracked = new Set(repo.born
     ? complete(await repo.git(["--literal-pathspecs", "ls-tree", "-r", "-z", "--name-only", "HEAD", "--", ...all], { limitBytes: MAX_STATUS_BYTES }), "reading HEAD").stdout.split("\0").filter(Boolean)
@@ -881,13 +940,8 @@ export async function gitDiscard(provider: ExecutionWorldProvider, directory: st
   return { ref: saved.ref, paths: entries.map(entry => entry.path), ...(notes.length ? { notes } : {}) };
 }
 
-/** Bring discarded work back. Refused when any of those files changed again meanwhile. */
-export async function gitRestore(provider: ExecutionWorldProvider, directory: string, ref: unknown): Promise<Discarded> {
-  if (typeof ref !== "string" || !ref.startsWith(DISCARDED) || !/^[A-Za-z0-9-]+$/.test(ref.slice(DISCARDED.length))) {
-    throw new Error("that is not a discarded change");
-  }
-  const repo = await repository(provider, directory);
-  if (!(await repo.git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`])).ok) throw new Error("that discarded change no longer exists");
+/** What a saved copy is made of, and the paths bringing it back would write. */
+async function savedCopy(repo: Repository, ref: string) {
   const names = async (args: readonly string[]) => complete(await repo.git(args, { limitBytes: MAX_STATUS_BYTES }), "reading the discarded change").stdout.split("\0").filter(Boolean);
   // The saved commit's parents: HEAD (none before the first commit), what was staged, the exact files.
   const parented = (await repo.git(["rev-parse", "--verify", "--quiet", `${ref}^3`])).ok;
@@ -898,6 +952,34 @@ export async function gitRestore(provider: ExecutionWorldProvider, directory: st
     ...await names(["diff-tree", "-r", "-z", "--no-renames", "--name-only", from, ref]),
     ...await names(["diff-tree", "-r", "-z", "--no-renames", "--name-only", from, staged]),
   ])].filter(full => full.startsWith(repo.prefix)).map(full => full.slice(repo.prefix.length));
+  return { names, staged, exact, from, touched };
+}
+
+/** A path of the saved copy `ref` that could not be written even once the changes in `handled` are
+ *  discarded: something Git would not move is there, such as an ignored file or a folder. */
+export async function gitInTheWay(provider: ExecutionWorldProvider, directory: string, ref: string, handled: readonly ChangedFile[]): Promise<string | undefined> {
+  const repo = await repository(provider, directory);
+  const { names, touched } = await savedCopy(repo, ref);
+  if (!touched.length) return undefined;
+  const tracked = await names(["--literal-pathspecs", "ls-files", "-z", "--", ...touched]);
+  const going = new Set(bothSides(handled).map(fileName));
+  const parents = (path: string) => path.split("/").slice(1).map((_, index) => path.split("/").slice(0, index + 1).join("/"));
+  const loose = touched.filter(path => !tracked.includes(path) && !tracked.some(name => name.startsWith(`${path}/`)));
+  const all = [...new Set([...loose, ...loose.flatMap(parents)])];
+  const stats = await statMany(provider, directory, all);
+  const kind = new Map(all.map((path, index) => [path, stats[index]?.kind]));
+  const taken = (path: string) => kind.get(path) !== undefined && !going.has(path);
+  return loose.find(path => taken(path) || parents(path).some(parent => kind.get(parent) !== "directory" && taken(parent)));
+}
+
+/** Bring discarded work back. Refused when any of those files changed again meanwhile. */
+export async function gitRestore(provider: ExecutionWorldProvider, directory: string, ref: unknown): Promise<Discarded> {
+  if (typeof ref !== "string" || !ref.startsWith(DISCARDED) || !/^[A-Za-z0-9-]+$/.test(ref.slice(DISCARDED.length))) {
+    throw new Error("that is not a discarded change");
+  }
+  const repo = await repository(provider, directory);
+  if (!(await repo.git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`])).ok) throw new Error("that discarded change no longer exists");
+  const { names, staged, exact, from, touched } = await savedCopy(repo, ref);
   const changed = new Set(bothSides((await scan(repo)).entries));
   // Also newer commits to these files, and an ignored file now in the way (neither shows in status).
   const committedSince = repo.born && touched.length

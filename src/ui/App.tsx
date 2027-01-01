@@ -3356,14 +3356,15 @@ function RewindFilesDialog({
   const dialogRef = useRef<HTMLDivElement>(null);
   useModalFocus(dialogRef, onClose);
   const rewind = (to: unknown, confirmed = false) =>
-    client.invoke("workspace.git.discard", { workspaceId: target.workspaceId, ...(target.taskId ? { taskId: target.taskId } : {}), rewind: to, ...(confirmed ? { confirmed } : {}) } as never) as unknown as Promise<{ readonly undo?: unknown; readonly confirm?: boolean }>;
+    client.invoke("workspace.git.discard", { workspaceId: target.workspaceId, ...(target.taskId ? { taskId: target.taskId } : {}), rewind: to, ...(confirmed ? { confirmed } : {}) } as never) as unknown as Promise<{ readonly undo?: unknown; readonly confirm?: boolean; readonly failed?: string }>;
   // Every rewind, an undo included, offers its own way back.
   const offerBack = (message: string, point: unknown) =>
     toast.show(message, { action: { label: "Undo", onAction: () => void goBack(point) } });
   const goBack = async (point: unknown, confirmed = false): Promise<void> => {
     try {
-      const { undo, confirm } = await rewind(point, confirmed);
-      if (confirm) toast.show("Files changed since then. Undoing discards that work (a copy is kept).", { action: { label: "Undo anyway", onAction: () => void goBack(point, true) } });
+      const { undo, confirm, failed } = await rewind(point, confirmed);
+      if (failed) offerBack(`Could not undo: ${failed}`, undo);
+      else if (confirm) toast.show("Files changed since then. Undoing discards that work (a copy is kept).", { action: { label: "Undo anyway", onAction: () => void goBack(point, true) } });
       else offerBack("Rewind undone", undo);
     } catch (err) {
       toast.show(`Could not undo: ${capabilityErrorMessage(err)}`);
@@ -3372,8 +3373,8 @@ function RewindFilesDialog({
   const confirm = async () => {
     setBusy(true);
     try {
-      const { undo } = await rewind(target.runId);
-      offerBack("Files rewound", undo);
+      const { undo, failed } = await rewind(target.runId);
+      offerBack(failed ?? "Files rewound", undo);
       onClose();
     } catch (err) {
       setBusy(false);
