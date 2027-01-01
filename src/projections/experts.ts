@@ -35,7 +35,7 @@ function publicStateFromManifest(manifest: ExpertStateManifest, projectionState:
 }
 
 export const expertsProjection: Projection = {
-  name:"experts",version:"3.1.0",
+  name:"experts",version:"3.2.0",
   apply(event, projectionState) {
     if (event.eventType === "erasure.recorded") {
       const eventId = (event.payload as { eventId?: unknown } | null)?.eventId;

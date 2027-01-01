@@ -14,6 +14,10 @@ export const caseThread = (id: string): string => `${INSTITUTIONS_THREAD_PREFIX}
 export const mandateThread = (id: string): string => `${INSTITUTIONS_THREAD_PREFIX}mandate:${id}`;
 export const mandateHistoryThread = (id: string, page: number): string => `${INSTITUTIONS_THREAD_PREFIX}mandate-history:${id}:${page}`;
 export const signalThread = (key: string): string => `${INSTITUTIONS_THREAD_PREFIX}signal:${key}`;
+/** An observation nobody listened for. Kept apart, so that one who listens later still gets it if it happens again. */
+export const unheardThread = (key: string): string => `${INSTITUTIONS_THREAD_PREFIX}unheard:${key}`;
+/** Older dispositions of one mandate, in fixed pages, so that none is dropped and no record grows without end. */
+export const dispositionThread = (id: string, page: number): string => `${INSTITUTIONS_THREAD_PREFIX}mandate-dispositions:${id}:${page}`;
 /** What is open, waited for or due next. It grows with the work under way, never with the number of teams. */
 export const workThread = `${INSTITUTIONS_THREAD_PREFIX}work`;
 /** The mandates, spread over a fixed number of records, so that changing one rewrites few others. */
@@ -33,6 +37,8 @@ export const changesThread = `${INSTITUTIONS_THREAD_PREFIX}changes`;
 export const declinedThread = (key: string): string => `${INSTITUTIONS_THREAD_PREFIX}declined:${key}`;
 /** The cells this one may ask, and those that may ask it. */
 export const cellsThread = `${INSTITUTIONS_THREAD_PREFIX}cells`;
+/** One name put to SEA-Forge, written before it is. */
+export const askedThread = (operation: string): string => `${INSTITUTIONS_THREAD_PREFIX}asked:${operation}`;
 export const resourcesThread = `${INSTITUTIONS_THREAD_PREFIX}resources`;
 /** Under the 1 MiB event envelope, with room for its metadata. */
 const MAX_RECORD_BYTES = 900 * 1024;

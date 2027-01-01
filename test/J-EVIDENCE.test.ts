@@ -7,7 +7,7 @@ import { expect, test } from "bun:test";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { RealityTraceCli } from "../src/settlement/realitytrace.ts";
-import { criterionDigest, verifyCriterionIntegrity, verifyObservationIntegrity } from "../src/institutions/authority.ts";
+import { criterionDigest, settledBeforeRecorded, verifyCriterionIntegrity } from "../src/institutions/authority.ts";
 import { caseThread } from "../src/institutions/store.ts";
 import { withExpertApp, type ExpertTestApp } from "./expert-helpers.ts";
 import { shopModel, stepOf, tick } from "./cell-helpers.ts";
@@ -173,41 +173,68 @@ liveSettlementTest("J-EVIDENCE: EVID-4 correlated pre-work CEP criterion -> Real
       const evItemBefore = (evRowBefore!.payload.evidence as Any[]).find((e) => e.evidence_id === heldA.seen.evidenceId);
       expect(evItemBefore).toBeDefined();
       const recordedBefore = { row: { evidence: evItemBefore, position: { ledger_id: evRowBefore!.ledger_id, append_ordinal: evRowBefore!.append_ordinal } }, question: {} };
-      const rtFiles = (await readdir(far.rtData, { recursive: true, withFileTypes: true })).filter((f) => f.isFile());
-      const rtMatch = (await Promise.all(rtFiles.map(async (f) => { const file = join(f.parentPath, f.name); return { file, buf: await readFile(file) }; }))).find((x) => x.buf.includes(heldA.seen.evidenceId));
-      expect(rtMatch).toBeDefined();
-      expect(rtMatch!.buf.includes(heldA.seen.observationId)).toBe(true);
+      // The asking cell's own settled record (the permission to send) is checked against its own ledger and holds.
+      await answer(shop, (await items(shop)).find((i) => i.step === "settle")!, "done");
+      await when(async () => (await go(shop, "institution.read", { institutionId: mine })).cases.some((c: Any) => c.facts.shelf === "E4A" && c.settlement === "settled" && c.reason === ""), "shop shows A settled");
 
-      // 2. MUTATING THE UNDERLYING REALITYTRACE OBSERVATION ON DISK AFTER SETTLEMENT IS DETECTED!
-      const originalBuf = rtMatch!.buf;
-      const idx = originalBuf.indexOf(Buffer.from('"supports"'));
-      expect(idx).toBeGreaterThanOrEqual(0);
-      const mutatedBuf = Buffer.from(originalBuf);
-      // Same-length in-place replacement (10 bytes: "supports" -> "disproves" is 11, "refuted!!" is 11; use "rejected" + padding or same-len "refutes!")
-      Buffer.from('"refuted!"').copy(mutatedBuf, idx);
-      await writeFile(rtMatch!.file, mutatedBuf);
-      try {
-        let rowsAfter: Awaited<ReturnType<typeof rt.ledger>> | null = null;
-        let ledgerError: unknown = null;
-        try {
-          rowsAfter = await rt.ledger(repoId);
-        } catch (err) {
-          // RealityTrace itself rejected the tampered underlying ledger file with an integrity/parse error.
-          ledgerError = err;
-        }
-        if (ledgerError !== null) {
-          expect(ledgerError instanceof Error ? ledgerError.message : String(ledgerError)).toMatch(/corrupt|integrity|hash|digest|invalid|json|parse|signature|tamper|mismatch|failed|exit/i);
-        } else {
-          const evRowAfter = rowsAfter!.find((r) => r.record_kind === "evidence.created" && JSON.stringify(r.payload).includes(heldA.seen.evidenceId));
-          const evItemAfter = (evRowAfter?.payload.evidence as Any[] | undefined)?.find((e) => e.evidence_id === heldA.seen.evidenceId);
-          const recordedAfter = evRowAfter && evItemAfter ? { row: { evidence: evItemAfter, position: { ledger_id: evRowAfter.ledger_id, append_ordinal: evRowAfter.append_ordinal } }, question: {} } : null;
-          const check = verifyObservationIntegrity(recordedAfter, recordedBefore, heldA.seen.targetDigest);
-          expect(check.ok).toBe(false);
-          if (!check.ok) expect(check.code).toMatch(/observation_tampered|observation_missing/);
-        }
-      } finally {
-        await writeFile(rtMatch!.file, originalBuf);
+      // 2. AFTER SETTLEMENT: the criterion and the observation of this settled case A are changed, each on its own, and the product says so.
+      const thread = caseThread(plantCaseA.caseId);
+      const shownA = async () => (await go(plant, "institution.read", { institutionId: supplier })).cases.find((c: Any) => c.caseId === plantCaseA.caseId);
+      expect(await shownA()).toMatchObject({ status: "done", settlement: "settled" });
+      const changedIs = async (change: (held: Any) => void, said: string) => {
+        const kept = (await loop(plant).institutions.read<Any>("local", thread)).record!, changed = structuredClone(kept);
+        change(changed.permits.accept.held);
+        await loop(plant).institutions.write("local", thread, changed, (await loop(plant).institutions.read<Any>("local", thread)).version);
+        const view = await shownA();
+        expect(view.settlement).toBe("rejected");
+        expect(view.reason).toContain(said);
+        // The same case told to another team is not told as settled either.
+        // (This second reader has no RealityTrace: what the record itself shows is still reported, and nothing reads as settled.)
+        expect((await loop(plant).institutions.returned("local", changed as never)).settlement).not.toBe("settled");
+        await loop(plant).institutions.write("local", thread, kept, (await loop(plant).institutions.read<Any>("local", thread)).version);
+        expect(await shownA()).toMatchObject({ settlement: "settled" });
+      };
+      // The exact criterion.
+      await changedIs((h) => { h.criterion.required_lines = h.criterion.required_lines.slice(1); }, "criterion: criterion_expected_mismatch");
+      await changedIs((h) => { h.criterion.committed_at = new Date(0).toISOString(); }, "criterion: criterion_digest_mismatch");
+      // The criterion and the digest kept beside it rewritten together: SEA-Forge's signed question still shows it.
+      await changedIs((h) => { h.criterion.revision = 99; h.question.claims.criterion_revision = 99; h.question.claims.criterion_digest = criterionDigest(h.criterion); }, "SEA-Forge signed");
+
+      // What the case keeps about the observation, against what RealityTrace's own ledger says.
+      await changedIs((h) => { h.seen.recorded.digest = "0".repeat(64); }, "observation: RealityTrace's record has changed");
+      await changedIs((h) => { h.seen.recorded.at[0].append_ordinal = 999_999; }, "observation: RealityTrace no longer has the record");
+      await changedIs((h) => { h.found = "case nothing\n"; }, "observation: what was found no longer holds");
+      // Every expected line is still there, and yet it is not what was looked at.
+      await changedIs((h) => { h.found += "and something nobody saw\n"; }, "observation: RealityTrace has no record that matches it");
+      // Settled before 0.7.1, without the position: the same ledger still proves it, and still refuses it once it is changed.
+      {
+        const before = JSON.parse(JSON.stringify(heldA)); delete before.seen.recorded;
+        expect(settledBeforeRecorded(before, rowsBefore)).toBeUndefined();
+        expect(settledBeforeRecorded({ ...before, found: `${before.found}more\n` }, rowsBefore)).toContain("no record that matches");
+        expect(settledBeforeRecorded({ ...before, expected: "other\n" }, rowsBefore)).toContain("no record that matches");
+        expect(settledBeforeRecorded(before, rowsBefore.filter((r) => !JSON.stringify(r.payload).includes(before.seen.observationId)))).toContain("no record that matches");
       }
+
+      // The exact RealityTrace observation: the ledger records retained at settlement, one of them the observation itself.
+      const retained = heldA.seen.recorded.at as { ledger_id: string; append_ordinal: number }[];
+      const observation = rowsBefore.find((r) => r.record_kind !== "evidence.created" && retained.some((p) => p.ledger_id === r.ledger_id && p.append_ordinal === r.append_ordinal) && JSON.stringify(r.payload).includes(heldA.seen.observationId));
+      expect(observation).toBeDefined();
+      expect(JSON.stringify(observation!.payload)).toContain(heldA.seen.targetDigest);
+      const rtFiles = (await readdir(far.rtData, { recursive: true, withFileTypes: true })).filter((f) => f.isFile());
+      const holding = (await Promise.all(rtFiles.map(async (f) => { const file = join(f.parentPath, f.name); return { file, buf: await readFile(file) }; }))).filter((x) => x.buf.includes(heldA.seen.observationId) && x.buf.includes(heldA.seen.targetDigest));
+      expect(holding.length).toBeGreaterThan(0);
+      const other = heldA.seen.targetDigest.replace(/[0-9a-f](?=[^0-9a-f]*$)/, (c: string) => (c === "0" ? "1" : "0"));
+      try {
+        for (const x of holding) await writeFile(x.file, Buffer.from(x.buf.toString("latin1").replaceAll(heldA.seen.targetDigest, other), "latin1"));
+        const view = await shownA();
+        // Either RealityTrace still reads its ledger and the record differs, or it refuses to read it. Neither is shown as settled.
+        expect(["rejected", "pending"]).toContain(view.settlement);
+        expect(view.reason).toMatch(/observation: RealityTrace|could not be checked/);
+        console.log(`EVID-4 observation change reported as ${view.settlement}: ${view.reason}`);
+      } finally {
+        for (const x of holding) await writeFile(x.file, x.buf);
+      }
+      expect(await shownA()).toMatchObject({ settlement: "settled" });
 
       // 3. MUTATING THE CEP CRITERION AFTER ALLOW IS EXPLICITLY DETECTED AND REFUSES SETTLEMENT!
       await go(shop, "institution.open_case", { institutionId: mine, facts: { shelf: "E4B" }, text: "Trace B" });

@@ -261,7 +261,7 @@ const KNOWN: Record<string, readonly [Partial<Record<"process" | "file" | "serve
   "capabilities/tools.ts": [{ process: 1 }, "inside the sandboxed program that run_code's one gated command runs"],
   "capabilities/lineMatcher.ts": [{ process: 2 }, "searches and changes nothing"],
   "agents/harness/hostProcess.ts": [{ process: 3 }, "the runner the CLI agent door starts"],
-  "agents/harness/detect.ts": [{ process: 1, file: 1, agent: 1 }, "asks an installed CLI its version and help"],
+  "agents/harness/detect.ts": [{ process: 1, file: 2, agent: 1 }, "asks an installed CLI its version and help, and removes at exit the empty config folder it made for an isolated CLI"],
   "agents/harness/models.ts": [{ process: 1, agent: 5 }, "a person listing a CLI's models; no message is sent"],
   "capabilities/cognitive.ts": [{ file: 2 }, "a scratch copy outside the workspace"],
   "capabilities/caseEscalate.ts": [{ process: 2, file: 5 }, PERSON],

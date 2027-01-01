@@ -292,3 +292,61 @@ liveSettlementTest("J-CELL-AUTHORITY: FED-4/FED-5/FED-9/FED-15 live scope, immed
     void me;
   }, { limits: { open: 5, perDay: 20 }, uses: [{ resource: "van", amount: 1 }], bindings: () => [holds("Supplier", "institution", "cell:any:Supplier"), holds("Manager", "person", "Theo")], model: twoStepModel, held: twoStepHeld });
 }, 280_000);
+
+liveSettlementTest("J-CELL-AUTHORITY: FED-4/FED-5/FED-6 interrupted authorisation after revocation and expiry, changed claims, and an empty grant", async () => {
+  await live(async ({ shop, plant, far, supplier, mine, allow, when }) => {
+    await allow.send(true);
+    const client = far.externalAuthority.client as Any, real = client.requestDecision.bind(client);
+    /** The real SEA-Forge commits its answer; Workbench is interrupted before it keeps the permit; then `then` happens. */
+    const interrupt = (operation: string, then: () => Promise<unknown>) => {
+      const lost: string[] = [];
+      client.requestDecision = async (envelope: Any) => {
+        const decided = await real(envelope);
+        if (lost.length || envelope.extensions["godspeed.authority_request"].operation_name !== operation) return decided;
+        lost.push(decided.disposition);
+        await then();
+        throw new Error("interrupted before the permit was kept");
+      };
+      return lost;
+    };
+    for (const how of ["revoked", "expired"] as const) {
+      const expiresAt = Date.now() + 8_000;
+      await allow.take(how === "revoked" ? "yes" : { expiresAt: new Date(expiresAt).toISOString() });
+      const lost = interrupt("cell.work.step", () => (how === "revoked" ? allow.take("no") : Bun.sleep(Math.max(0, expiresAt - Date.now()) + 500)));
+      await fill(shop, mine, how);
+      // Both sides report the stop.
+      await when(async () => String((await last(shop, mine, how)).steps[0].note).includes("SEA-Forge does not allow it"), `the asking side reports the stop when ${how}`);
+      expect(lost).toEqual(["allow"]);
+      const there = await last(plant, supplier, how);
+      expect([there.status, there.reason]).toEqual(["stopped", expect.stringContaining("SEA-Forge does not allow it")]);
+      // The unstarted step stays unstarted.
+      expect(there.steps.map((s: Any) => s.status)).toEqual(["failed", "pending"]);
+    }
+    client.requestDecision = real;
+
+    // FED-6: other claims under the same request name do not run on the approval of the first.
+    await go(plant, "resource.set", { resource: "van", amount: 5, why: "Vans" });
+    const invite = (institutionId: string, uses: Any[]) => go(plant, "cell.invite", { institutionId, name: "Direct", url: `http://127.0.0.1:${plant.app.cellPort}`, workspaceId: plant.workspaceId, limits: { open: 5, perDay: 20 }, uses, expiresAt: new Date(Date.now() + DAY).toISOString() });
+    const peer = handmade("claims"), joined = await peer.join((await invite(supplier, [{ resource: "van", amount: 2 }])).code);
+    await allow.take("no", [{ resource: `cell:${peer.cellId}/institution:${supplier}`, ask: true }]);
+    const one = { claims: [{ resource: "van", amount: 1 }] }, before = (await casesOf(plant, supplier)).length;
+    expect(await joined.ask("r", one)).toMatchObject({ ok: false, refused: "Waiting for a person to allow this" });
+    await answer(plant, (await items(plant)).find((i) => i.kind === "authority")!, "allow");
+    expect(await joined.ask("r", { claims: [{ resource: "van", amount: 2 }] })).toMatchObject({ ok: false, refused: "Waiting for a person to allow this" });
+    expect(await casesOf(plant, supplier)).toHaveLength(before);
+    await when(async () => (await joined.ask("r", one)).ok === true, "the approved request runs");
+    expect(await casesOf(plant, supplier)).toHaveLength(before + 1);
+
+    // FED-4: what is granted upstream and held here do not meet; the next receiver is handed an empty grant, not none.
+    const next = handmade("next"), served = next.serve(() => null);
+    try {
+      const to = await go(plant, "cell.join", { code: served.code("Leaf"), name: "Next" });
+      const middle = await start(plant, "Middle", { ...manifest([step("forward", "Next")]), namespace: "middle" }, [holds("Next", "institution", to.participant)]);
+      const a = handmade("upstream"), asking = await a.join((await invite(middle, [{ resource: "van", amount: 1 }])).code);
+      await allow.take("no", [{ resource: `cell:${a.cellId}/institution:${middle}` }, { resource: `cell:${next.cellId}` }]);
+      expect((await asking.ask("disjoint", { originClaims: [{ resource: "db", amount: 1 }] })).ok).toBe(true);
+      await when(async () => served.heard.some((h) => h.kind === "ask"), "handed on");
+      expect(served.heard.find((h) => h.kind === "ask")!.body.originClaims).toEqual([]);
+    } finally { served.stop(); }
+  });
+}, 280_000);

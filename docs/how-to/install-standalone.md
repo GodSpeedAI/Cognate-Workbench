@@ -106,6 +106,9 @@ history. `doctor` prints the URL with the password masked.
 
 - **Upgrade**: install the newer package over the old one. The data home and the bundled database are kept, and
   the new version reads the state the old one wrote. Stop Workbench first.
+  Before going from 0.7.0 to a later version, let work that other machines have asked this one for come to an
+  end. A request that was waiting, and that named resources or uses, is refused when it is sent again after the
+  upgrade, and has to be asked for anew.
 - **Uninstall**: `sudo dpkg -r cognate-workbench` (Linux), the Windows uninstaller in Apps, or remove
   `/usr/local/lib/cognate-workbench` and `/usr/local/bin/cognate-workbench` (macOS). Uninstall removes the program
   files only. Your data home, its database and any other PostgreSQL instance remain. Delete the data home

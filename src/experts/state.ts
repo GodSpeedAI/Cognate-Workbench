@@ -4,7 +4,7 @@ import type { Caller, RuntimeService } from "@godspeedai/cognate-runtime-api";
 import { ServiceError } from "@godspeedai/cognate-runtime-api";
 import { partsIn } from "./arrangement.ts";
 import { EXPERTS_THREAD, EXPERT_TOOLS, emptyExpertState, type Expert, type ExpertState, type Team, type ExpertTool } from "./types.ts";
-import { isExpertStateManifest, prepareExpertManifest, prepareExpertManifestUpdate, privateConversationIds, restoreExpertManifest, restoreExpertSectionEntries, stateSections, type ExpertStateManifest } from "./persistence.ts";
+import { isExpertStateManifest, keepDecision, prepareExpertManifest, prepareExpertManifestUpdate, privateConversationIds, restoreExpertManifest, restoreExpertSectionEntries, stateSections, type ExpertStateManifest } from "./persistence.ts";
 
 export type ExpertRootRead =
   | { kind: "empty"; version: 0 }
@@ -17,7 +17,7 @@ export async function readExpertRoot(service: RuntimeService, caller: Caller): P
   const result = await service.readSharedState(caller,{threadId:EXPERTS_THREAD});
   if (result.version === 0) return {kind:"empty",version:0};
   const raw = result.state as Partial<ExpertState> & {schema?: number};
-  if (raw.schema === 1) return {kind:"legacy",state:raw as ExpertState,version:result.version};
+  if (raw.schema === 1) { for (const a of Object.values((raw as unknown as ExpertState).assignments ?? {})) keepDecision(a); return {kind:"legacy",state:raw as ExpertState,version:result.version}; }
   if (isExpertStateManifest(result.state)) return {kind:"manifest",manifest:result.state,version:result.version};
   throw new Error("Unsupported Experts state schema; an explicit versioned migration is required");
 }
@@ -236,6 +236,6 @@ export function publicExperts(state: ExpertState): ExpertState {
     for (const assignmentId of conversation.assignmentIds) delete view.assignments[assignmentId];
   }
   // Do not expose personal context/memory embedded in execution snapshots.
-  for (const assignment of Object.values(view.assignments)) assignment.execution.context = [];
+  for (const assignment of Object.values(view.assignments)) { assignment.execution.context = []; keepDecision(assignment); }
   return view;
 }

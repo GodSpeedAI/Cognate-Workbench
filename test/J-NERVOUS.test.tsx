@@ -18,6 +18,7 @@ import {
   MAX_CHAIN,
   reconstructInterTeamState,
 } from "../src/institutions/service.ts";
+import { caseSettlementState } from "../src/domain/workStates.ts";
 import { signalDedupKey } from "../src/institutions/mandates.ts";
 import type { Institution, InstitutionCase, Manifest } from "../src/institutions/types.ts";
 import { ConversationTranscriptView } from "../src/ui/experts/ExpertsTeamsPanel.tsx";
@@ -400,6 +401,9 @@ describe("J-NERVOUS (#325): production sensing, hard spending ceiling, depth bou
         stepId: "delegate-work",
       });
       expect(finalState.settlements[0]!.output).toContain("Shelf B7 supplied");
+      // The reconstructed standing is the providing case's own, by the one rule.
+      expect(finalState.completions.map((x) => x.settlement)).toEqual([caseSettlementState(instMap.get(childId)!.manifest, (await readCases()).find((c) => c.caseId === childCaseId)!)]);
+      expect(finalState.completions[0]!.settlement).toBe("settled");
     });
   }, T);
 
@@ -452,9 +456,11 @@ describe("J-NERVOUS (#325): production sensing, hard spending ceiling, depth bou
 
       // Inventory EVERY agent-to-agent message from durable state
       const state = await app.state();
-      const agentMsgs = Object.values(state.messages).filter((m) => m.sender.kind === "expert" && m.visibility === "addressed");
-      expect(agentMsgs).toHaveLength(2);
-      expect(agentMsgs.map((m) => m.text).sort()).toEqual([...sentTexts].sort());
+      // The two addressed messages, and the Builder handing its work back to the Product Manager.
+      const agentMsgs = Object.values(state.messages).filter((m) => m.sender.kind === "expert" && m.recipientId !== "human");
+      expect(agentMsgs).toHaveLength(3);
+      expect(agentMsgs.filter((m) => m.visibility === "addressed").map((m) => m.text).sort()).toEqual([...sentTexts].sort());
+      expect(agentMsgs.filter((m) => m.visibility !== "addressed").map((m) => [m.sender.id, m.recipientId])).toEqual([["builder", "product-manager"]]);
 
       // 1. Human conversation read (both paginated and unpaginated) MUST contain ZERO agent-to-agent messages
       const ctxFull = (await invoke(app, "expert.context", { conversationId: root.conversationId })) as unknown as { messages: ExpertMessage[]; agentMessages: ExpertMessage[] };

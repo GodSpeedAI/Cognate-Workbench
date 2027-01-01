@@ -292,6 +292,6 @@ test("J-TEAM-EVIDENCE: Builder edits through the durable effect boundary and Ver
     await invoke(testApp,"team.settle",{assignmentId:parent.id,decision:"accepted",rationale:"The observed file and independent receipt support this objective",requestId:"evidence-settlement"});
     const accepted=(await testApp.state()).assignments[parent.id]!;
     expect(accepted.status).toBe("completed");
-    expect(accepted.settlement?.by).toBe("operator");
+    expect(accepted.humanDecision?.by).toBe("operator");
   });
 }, 60_000);

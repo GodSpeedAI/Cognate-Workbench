@@ -7,7 +7,7 @@ import { discoverModels, modelId } from "./models.ts";
 // with a 2 s timeout. It starts no model and performs no login. Results are cached for 60 s.
 // With `execute: false` (SEA-Forge governance) it runs nothing at all: a CLI is untrusted until it is
 // inside an approved sandbox.
-import { constants, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { constants, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { access, open, realpath, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
@@ -139,10 +139,17 @@ export const MODEL_PATH_INVENTORY = [
   { id: "opencode-bridge", location: "scripts/opencode-bridge.ts", loadsExternalConfig: false, contextReleaseGated: false },
 ] as const;
 
-/** Isolated, Workbench-owned config directory path so an isolated CLI never reads personal plugins, rules, or skills from ~/.config. */
+const configRoots = new Map<string, string>();
+/** The config folder of an isolated CLI: made by this process (unguessable name, owner only), never one that was already there, and
+ *  removed when the process ends. A fixed path could be filled in advance, and whatever was in it would go to the model. */
 export function isolatedConfigDir(harnessId: string): string {
-  const safe = harnessId.replace(/[^A-Za-z0-9._-]/g, "_");
-  return join(tmpdir(), "cognate-isolated-config", safe);
+  let dir = configRoots.get(harnessId);
+  if (!dir) {
+    const made = mkdtempSync(join(tmpdir(), `cognate-isolated-${harnessId.replace(/[^A-Za-z0-9._-]/g, "_")}-`));
+    process.once("exit", () => rmSync(made, { recursive: true, force: true }));
+    configRoots.set(harnessId, (dir = made));
+  }
+  return dir;
 }
 
 export function buildHarnessEnv(
@@ -160,8 +167,10 @@ export function buildHarnessEnv(
     const value = source[name];
     if (typeof value === "string") out[name] = value;
   }
-  if (entry.isolateConfig) out.XDG_CONFIG_HOME = isolatedConfigDir(entry.id);
   for (const [name, value] of Object.entries(extra)) out[name] = value;
+  // Last, so nothing above can point it elsewhere. OpenCode reads personal skills from its home folder whatever XDG_CONFIG_HOME
+  // says; OPENCODE_TEST_HOME moves only OpenCode's idea of home, so the tools it runs keep the real HOME.
+  if (entry.isolateConfig) out.XDG_CONFIG_HOME = out.OPENCODE_TEST_HOME = isolatedConfigDir(entry.id);
   return out;
 }
 

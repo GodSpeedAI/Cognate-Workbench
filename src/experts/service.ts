@@ -15,7 +15,7 @@ import type { ModelMessage } from "@godspeedai/cognate-capabilities";
 import { EXPERT_CAPABILITY_ANCHORS } from "../../domain/index.ts";
 import { parseExpertBudget, type ExpertModelBudget } from "./economics.ts";
 import { decodeExpertCursor, encodeExpertCursor, EXPERT_PAGE_DEFAULT, pageExpertRows, selectConversationPage } from "./pagination.ts";
-import { EXPERT_AGENT, EXPERT_TOOLS, isUnfinished, type Assignment, type Conversation, type Expert, type ExpertExecution, type ExpertMemory, type ExpertMessage, type ExpertState, type ExpertTool, type Handoff, type Team } from "./types.ts";
+import { EXPERT_AGENT, EXPERT_TOOLS, isUnfinished, type Assignment, type Conversation, type Dispatch, type Expert, type ExpertExecution, type ExpertMemory, type ExpertMessage, type ExpertState, type ExpertTool, type Handoff, type Team, isAgentToAgentMessage } from "./types.ts";
 import { ServiceError } from "@godspeedai/cognate-runtime-api";
 import { assertTeamInvariant, fingerprint, integer, json, mutateExperts, readExperts, readExpertsScope, readExpertRoot, restoreExperts, seedExperts, text, tools } from "./state.ts";
 import { stopAssignmentRun, stopAssignmentRuns } from "./stopRun.ts";
@@ -56,12 +56,10 @@ function strings(raw: unknown, field: string, required = true): string[] {
   if (!Array.isArray(raw) || (required && !raw.length) || raw.length > 50) throw new Error(`${field} must be a bounded list`);
   return raw.map(v => text(v,field,4000));
 }
-/** Whether a message is internal agent-to-agent traffic that must stay out of human conversation transcripts. */
-export const isAgentToAgentMessage = (m: Pick<ExpertMessage, "sender" | "visibility">): boolean =>
-  m.sender.kind === "expert" && m.visibility === "addressed";
+export { isAgentToAgentMessage };
 
 /** Separate human-facing conversation transcript from internal agent-to-agent messages (which remain inspectable). */
-export function partitionConversationMessages<T extends Pick<ExpertMessage, "sender" | "visibility">>(
+export function partitionConversationMessages<T extends Pick<ExpertMessage, "sender" | "recipientId">>(
   messages: readonly T[],
 ): { readonly humanMessages: T[]; readonly agentMessages: T[] } {
   const humanMessages: T[] = [];
@@ -149,6 +147,8 @@ export class ExpertsService {
   standing: (tenant: string) => Promise<boolean> = async () => true;
   /** Optional institution-level staffing policy check for in-run team.member changes (VER-1-01). */
   mayStaffTeam?: (tenant: string, teamId: string) => Promise<boolean>;
+  /** Whether work bound to a standing duty may still be given out, and under which of its terms. Set by the institutions. */
+  mayDispatch?: (tenant: string, mandate: { readonly mandateId: string; readonly caseId: string }) => Promise<Dispatch | undefined>;
   constructor(readonly service: RuntimeService, readonly systemCaller: Caller) {}
   async unfinished(tenant: string): Promise<boolean> { return Object.values((await this.state(tenant)).assignments).some(isUnfinished); }
   /** Work that is being stopped because access was withdrawn, so that its record says that and not that a person cancelled it. */
@@ -403,7 +403,7 @@ export class ExpertsService {
     };
     const a: Assignment = {id:input.id,expertId:e.id,conversationId:conversation.id,teamId:t?.id ?? null,parentId:parent?.id ?? null,parentAttempt:parent?.attempt ?? null,
       purpose:input.purpose,acceptance:input.acceptance,depth,attempt:1,status:"queued",workspaceId:conversation.workspaceId,mode:input.mode,
-      authorityTools:input.authorityTools,taskId,reviews:input.reviews ?? null,execution,runId:null,handoff:null,reconciled:false,review:null,settlement:null,effects:{}};
+      authorityTools:input.authorityTools,taskId,reviews:input.reviews ?? null,execution,runId:null,handoff:null,reconciled:false,review:null,humanDecision:null,effects:{}};
     state.assignments[a.id]=a;conversation.assignmentIds.push(a.id); return a;
   }
   /** How long a handed-over step is waited for before its sender is told it has arrived and is still being admitted. */
@@ -655,6 +655,17 @@ export class ExpertsService {
     if (capability === "team.member" && ctx.runId && this.mayStaffTeam && !(await this.mayStaffTeam(ctx.tenant, String(input.teamId ?? "")))) {
       throw new Error("Your team may not adjust specialist workers. A person has to allow team.staff");
     }
+    let terms: Exclude<Dispatch, { refused: string }> | undefined;
+    // Work for a standing duty goes by the duty's own record, when it is begun and every time a part of it is given out.
+    const begun = capability === "team.converse" && input.mandate && typeof input.mandate === "object" ? input.mandate as Record<string, unknown> : undefined;
+    const duty = begun ? { mandateId: text(begun.mandateId, "mandate.mandateId", 200), caseId: text(begun.caseId, "mandate.caseId", 200) } : capability === "team.delegate" ? invoking?.execution.mandate : undefined;
+    if (duty) {
+      if (!this.mayDispatch) throw new Error("This work is for a standing duty, and its terms cannot be read. Nothing was given out");
+      const may = await this.mayDispatch(ctx.tenant, duty);
+      if (!may) throw new Error("This work names a standing duty that it does not belong to. Nothing was given out");
+      if ("refused" in may) throw new Error(may.refused);
+      if (!begun) terms = may;
+    }
     const mutation = () => this.mutate(ctx.tenant,`${ctx.actor.id}:${capability}:${requestId}`,{capability,input},state => {
       state.audit ??= [];
       state.audit.push({id:requestId,capability,by:invoking?.expertId ?? ctx.actor.id,actorKind:invoking ? "expert":ctx.actor.kind,runId:ctx.runId ?? null,causationId:ctx.causationId ?? null});
@@ -792,7 +803,11 @@ export class ExpertsService {
           // Whoever checks does not get the tool that edits files. They keep running commands under the objective's own
           // access, because a check that cannot run anything only has the word of the one who did the work.
           const checks=step?.reviews!==undefined;
-          const a=this.makeAssignment(state,{id,e,conversation:state.conversations[parent.conversationId]!,purpose:text(input.purpose,"purpose"),acceptance:strings(input.acceptance,"acceptance"),model:selectedRoute!,parent,mode:parent.mode,authorityTools:checks ? parent.authorityTools.filter(tool=>tool!=="edit"):parent.authorityTools,...(step?.reviews ? {reviews:step.reviews}:{})});
+          const a=this.makeAssignment(state,{id,e,conversation:state.conversations[parent.conversationId]!,purpose:text(input.purpose,"purpose"),acceptance:[...new Set([...strings(input.acceptance,"acceptance"),...(terms?.doneWhen ?? [])])],model:selectedRoute!,parent,mode:parent.mode,authorityTools:checks ? parent.authorityTools.filter(tool=>tool!=="edit"):parent.authorityTools,...(step?.reviews ? {reviews:step.reviews}:{})});
+          if(terms){
+            if(terms.workspaceId && terms.workspaceId!==state.conversations[parent.conversationId]!.workspaceId)throw new Error("The duty now works in another folder. Nothing more is given out for this stage");
+            a.execution.instructions+=`\nThe terms of the duty in force now, which take the place of any given earlier: ${JSON.stringify({direction:terms.direction,doneWhen:terms.doneWhen,...(terms.evidence ? {evidence:terms.evidence}:{})})}`;
+          }
           if(step){
             a.stepId=step.step;
             const before=step.after.flatMap(ref=>state.assignments[ref] ?? []);
@@ -801,9 +816,10 @@ export class ExpertsService {
             if(checks)a.execution.checks=true;
             if(checks)a.execution.instructions+=`\nYou check that work. Look at the files and run what shows whether it is true; do not go by what was said. Finish with expert_return and verdict "holds" or "fails", and name what you saw in output.`;
             // Only a check of the whole arrangement can speak for the whole objective. One inside a larger plan speaks for its part.
-            if(checks && plan!.pattern==="verify" && step.step.replace(/~\d+\//,"/")===`${plan!.id}/${plan!.parts.at(-1)!.id}` && parent.asked?.length){
+            const wantedNow=terms?.doneWhen.length ? terms.doneWhen : parent.asked;
+            if(checks && plan!.pattern==="verify" && step.step.replace(/~\d+\//,"/")===`${plan!.id}/${plan!.parts.at(-1)!.id}` && wantedNow?.length){
               a.covers=parent.id;
-              a.execution.instructions+=`\nThe person who gave this work said it is done when all of this is true. Say "holds" only if you saw each of them:\n${parent.asked.map(x=>`- ${x}`).join("\n")}`;
+              a.execution.instructions+=`\nThe person who gave this work said it is done when all of this is true. Say "holds" only if you saw each of them:\n${wantedNow.map(x=>`- ${x}`).join("\n")}`;
             }
           }
           return {assignmentId:a.id,status:a.status,...(step ? {step:step.step}:{})};
@@ -916,7 +932,7 @@ export class ExpertsService {
           if(a.runId)a.follows=a.runId;
           // A retry runs the definition frozen for the step; refused when that is not the one the person was shown.
           if(input.expectedDefinition!==undefined && input.expectedDefinition!==frozenDefinition(a).digest)throw new Error(DEFINITION_CHANGED);
-          a.attempt++;a.status="queued";a.runId=null;a.handoff=null;a.reconciled=false;a.review=null;a.settlement=null;
+          a.attempt++;a.status="queued";a.runId=null;a.handoff=null;a.reconciled=false;a.review=null;a.humanDecision=null;
           // The attempt this request made, so its sender can tell its own run from a later one.
           return {assignmentId:a.id,attempt:a.attempt};
         }
@@ -931,7 +947,7 @@ export class ExpertsService {
           const a=state.assignments[text(input.assignmentId,"assignmentId",200)];if(!a?.handoff || isUnfinished(a))throw new Error("Cannot settle unfinished work");
           if(!["accepted","revision"].includes(String(input.decision)))throw new Error("Unknown human decision");
           if(input.decision==="accepted" && (!a.review || a.review.verdict!=="accept" || a.handoff.disposition!=="result" || standing(state,a).some(child=>isUnfinished(child)||child.status==="failed"||child.status==="cancelled"||child.handoff?.failures.length||child.handoff?.uncertainties.length||Object.values(child.effects ?? {}).some(effect=>["UNKNOWN_RECONCILIATION_REQUIRED","DISPATCHING"].includes(effect.state)))))throw new Error("Acceptance requires reviewed evidence without unresolved failures or uncertainties");
-          a.settlement={decision:input.decision as "accepted"|"revision",by:ctx.actor.id,rationale:text(input.rationale,"rationale")};if(input.decision==="accepted")a.status="completed";return {ok:true};
+          a.humanDecision={decision:input.decision as "accepted"|"revision",by:ctx.actor.id,rationale:text(input.rationale,"rationale")};if(input.decision==="accepted")a.status="completed";return {ok:true};
         }
         case "expert.memory.write": {
           const eId=invoking?.expertId ?? expert(state,input.expertId).id;

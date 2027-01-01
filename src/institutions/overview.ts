@@ -3,7 +3,8 @@
 // Expert thinks, and `hypothetical` is what would be if. The last two are never kept or shown as either of the first.
 import { bindingsOf, type Conflict } from "./conflicts.ts";
 import type { Mandate, StandingWork } from "./mandates.ts";
-import { caseSettlementState, worked } from "./service.ts";
+import { caseSettlementState } from "../domain/workStates.ts";
+import { worked } from "./service.ts";
 import { caseThread, institutionThread } from "./store.ts";
 import type { Institution, InstitutionCase } from "./types.ts";
 
@@ -53,7 +54,8 @@ export async function overview(standing: StandingWork, tenant: string, input: Re
     allTeamCases.set(i.institutionId, list);
   }
   const facts = await standing.casesOf(cases, mine);
-  const teamDerived = teams.map((i) => deriveTeamObservedFacts(i, allTeamCases.get(i.institutionId) ?? [], openEntries));
+  // Only the latest cases are read for each team (`CASES`), so each says how many older ones the counts leave out.
+  const teamDerived = teams.map((i) => { const read = allTeamCases.get(i.institutionId) ?? []; return { ...deriveTeamObservedFacts(i, read, openEntries), notCounted: i.caseIds.length - read.length }; });
   return {
     at: standing.iso(), team: mine?.institutionId ?? null, more,
     teams: teams.map((i) => row("declared", { id: i.institutionId, title: i.title, model: i.worldRef, for_a_while: i.temporary?.until ?? null, roles: i.manifest.roles.map((r) => { const b = bindingsOf(i).find((x) => x.role === r.name); return { role: r.name, held_by: b?.substrate ?? "unassigned", holder: b?.participant ?? "" }; }), can: worked(i).interactions.map((x) => ({ step: x.id, makes: x.resource ?? null, kind: x.kind })), measures: (i.manifest.measures ?? []).map((m) => m.name), policies: i.manifest.policies.map((p) => p.name), relations: i.manifest.relations ?? [] })),
@@ -79,7 +81,10 @@ export function deriveTeamObservedFacts(
   team: Pick<Institution, "institutionId" | "title" | "manifest">,
   cases: readonly InstitutionCase[],
   openIndex: readonly { readonly caseId?: string; readonly institutionId: string; readonly status: string; readonly claims?: readonly { readonly resource: string; readonly amount: number }[] }[] = [],
+  /** Cases whose settled record no longer holds, or cannot be checked now. They are not counted as settled. */
+  doubted: ReadonlyMap<string, unknown> = new Map(),
 ) {
+  const isSettled = (c: InstitutionCase) => !doubted.has(c.caseId) && caseSettlementState(team.manifest, c) === "settled";
   let openCount = 0, waitingCount = 0, stoppedCount = 0, completedCount = 0, settledCount = 0, totalTokens = 0;
   const resourceTotals = new Map<string, number>();
   const countedCaseIds = new Set<string>();
@@ -92,7 +97,7 @@ export function deriveTeamObservedFacts(
     totalTokens += caseTokens;
     if (c.status === "done") {
       completedCount++;
-      if (caseSettlementState(team.manifest, c) === "settled") settledCount++;
+      if (isSettled(c)) settledCount++;
     } else if (c.status === "stopped" || c.closed) stoppedCount++;
     else if (c.status === "waiting") waitingCount++;
     else openCount++;
@@ -119,8 +124,9 @@ export function deriveTeamObservedFacts(
         standing: "observed",
       });
     }
+    // A settlement step that ran is not a settlement: one that was refused or is still unanswered is not listed.
     for (const i of team.manifest.interactions) {
-      if (i.kind !== "settlement") continue;
+      if (i.kind !== "settlement" || c.status !== "done" || !isSettled(c)) continue;
       const step = c.steps[i.id];
       if (step && step.status === "done") {
         settlements.push({ caseId: c.caseId, interaction: i.id, status: step.status, settledAt: step.endedAt ?? null, standing: "observed" });

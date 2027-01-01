@@ -344,6 +344,12 @@ describe("Standing responsibilities deterministic (service-free)", () => {
     expect([mixBad.status, mixBad.answers !== null]).toEqual(["refused", true]);
     expect(mixBad.because).toContain("do not match");
 
+    // MAND-7: records that satisfy the comparison but contradict the concern claimed (value, then direction), unconditional watch.
+    const cleanOnes = [clean, await openCase({ shelf: "E", dirt: "no" }), await openCase({ shelf: "F", dirt: "no" })];
+    const opposite = await propose("ch-opposite", dutyRaw(cleanOnes, { shows: "dirt = no", reason: "Recurring dirt" }));
+    expect([opposite.status, opposite.because]).toEqual(["refused", expect.stringContaining("claims the opposite")]);
+    const agreeing = await propose("ch-agree", dutyRaw(cleanOnes, { shows: "dirt = no", reason: "Shelves keep having no dirt to remove" }));
+    expect(agreeing.because ?? "").not.toContain("does not match");
     const unrelated = await propose("ch-unrel", dutyRaw(dirty, { shows: "shelf != Z" }));
     expect([unrelated.status, unrelated.answers !== null]).toEqual(["refused", true]);
     expect(unrelated.because).toContain("does not support");

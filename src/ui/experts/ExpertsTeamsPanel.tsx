@@ -6,7 +6,7 @@ import { useCognate, useContinuations, useProjection } from "@godspeedai/cognate
 import { HandoffOriginBanner } from "../handoffs/Handoffs.tsx";
 import type { ModelConfig } from "../../components/providerRegistry.ts";
 import { SharedSurface } from "../SharedSurface.tsx";
-import { type Assignment, type Conversation, type Expert, type ExpertMemory, type ExpertState, type ExpertTool, type Team } from "../../experts/types.ts";
+import { isAgentToAgentMessage, type Assignment, type Conversation, type Expert, type ExpertMemory, type ExpertState, type ExpertTool, type Team } from "../../experts/types.ts";
 import { canonicalJson } from "../../canonicalJson.ts";
 import { InstitutionsView } from "./InstitutionsView.tsx";
 import { ExpertEditor } from "./ExpertEditor.tsx";
@@ -411,7 +411,7 @@ export function ConversationTranscriptView({ scope, messages, agentMessages = []
   readonly busy?: boolean;
   readonly onCancelInbox?: (messageId: string) => void;
 }) {
-  const human = messages.filter((item) => !(item.sender.kind === "expert" && item.visibility === "addressed"));
+  const human = messages.filter((item) => !isAgentToAgentMessage(item));
   return <>
     <ol className="experts-transcript" aria-label="Conversation messages">
       {human.map((item) => <li key={item.id}><strong>{item.sender.kind === "human" ? "You" : experts[item.sender.id]?.name ?? item.sender.id}</strong><span className="experts-status">Message{item.sequence === undefined ? "" : ` #${item.sequence}`} · {item.inboxStatus ?? item.delivery}</span><p>{item.text}</p>{scope === "team" && item.sender.kind === "human" && ["queued","pending"].includes(item.inboxStatus ?? item.delivery) && <button type="button" className="global-panel-btn" disabled={busy} onClick={() => onCancelInbox(item.id)}>Cancel pending update</button>}</li>)}
@@ -426,7 +426,7 @@ function AgentMessagesDrawer({ agentMessages, messages, experts }: {
   readonly messages: readonly NonNullable<ExpertState["messages"][string]>[];
   readonly experts: Readonly<Record<string, Expert>>;
 }) {
-  const internal = [...agentMessages, ...messages.filter((item) => item.sender.kind === "expert" && item.visibility === "addressed")].filter((m, idx, arr) => arr.findIndex((x) => x.id === m.id) === idx);
+  const internal = [...agentMessages, ...messages.filter(isAgentToAgentMessage)].filter((m, idx, arr) => arr.findIndex((x) => x.id === m.id) === idx);
   if (internal.length === 0) return null;
   return <details className="experts-agent-messages" data-agent-messages>
     <summary>Inspect agent-to-agent messages ({internal.length})</summary>
@@ -513,8 +513,8 @@ export function ConversationPane({ doneWhen, onDoneWhen, mayChange, onMayChange,
     {messageCursor && <button type="button" className="global-panel-btn" disabled={messageBusy} onClick={onLoadOlderMessages}>Load older messages</button>}
     {messageBusy && <p role="status" className="experts-muted">Loading conversation history…</p>}
     <ol className="experts-transcript" aria-label="Conversation messages">
-      {messages.filter((item) => !(item.sender.kind === "expert" && item.visibility === "addressed")).map((item) => <li key={item.id}><strong>{item.sender.kind === "human" ? "You" : experts[item.sender.id]?.name ?? item.sender.id}</strong><span className="experts-status">Message{item.sequence === undefined ? "" : ` #${item.sequence}`} · {item.inboxStatus ?? item.delivery}</span><p>{item.text}</p>{scope === "team" && item.sender.kind === "human" && ["queued","pending"].includes(item.inboxStatus ?? item.delivery) && <button type="button" className="global-panel-btn" disabled={busy} onClick={() => onCancelInbox(item.id)}>Cancel pending update</button>}</li>)}
-      {messages.filter((item) => !(item.sender.kind === "expert" && item.visibility === "addressed")).length === 0 && <li className="experts-empty">No messages yet. Send a task to start this conversation.</li>}
+      {messages.filter((item) => !isAgentToAgentMessage(item)).map((item) => <li key={item.id}><strong>{item.sender.kind === "human" ? "You" : experts[item.sender.id]?.name ?? item.sender.id}</strong><span className="experts-status">Message{item.sequence === undefined ? "" : ` #${item.sequence}`} · {item.inboxStatus ?? item.delivery}</span><p>{item.text}</p>{scope === "team" && item.sender.kind === "human" && ["queued","pending"].includes(item.inboxStatus ?? item.delivery) && <button type="button" className="global-panel-btn" disabled={busy} onClick={() => onCancelInbox(item.id)}>Cancel pending update</button>}</li>)}
+      {messages.filter((item) => !isAgentToAgentMessage(item)).length === 0 && <li className="experts-empty">No messages yet. Send a task to start this conversation.</li>}
     </ol>
     <AgentMessagesDrawer agentMessages={agentMessages} messages={messages} experts={experts} />
     {assignments.length > 0 && <section className="experts-assignments" aria-labelledby="experts-assignments-heading"><h3 id="experts-assignments-heading">Assignments</h3><ol>{assignments.map((assignment) => <li key={assignment.id} id={`assignment-${assignment.id}`}><div><strong>{experts[assignment.expertId]?.name ?? assignment.expertId}</strong><span className="experts-status">{isStopping(assignment) ? "Stopping" : assignmentLabel(assignment.status)}</span><p>{assignment.purpose}</p></div>
@@ -564,8 +564,8 @@ export function AssignmentSettlement({ assignment, assignments, experts, traces,
   const citesIndependentEvidence = Boolean(assignment.review?.evidence.some((reference) => independentEvidence.some((item) => reference === item.id || reference === item.runId || reference === `run:${item.runId}`)));
   const mayAccept = assignment.review?.verdict === "accept" && citesIndependentEvidence && handoff.disposition === "result" && handoff.failures.length === 0 && handoff.uncertainties.length === 0;
   const [selectedEvidence, setSelectedEvidence] = useState<string[]>([]);
-  return <section className="experts-review" aria-label="Human review and settlement">
-    <p>Only the human operator records review and settlement. The Orchestrator cannot accept its own result.</p>
+  return <section className="experts-review" aria-label="Human review and acceptance">
+    <p>Only the human operator records review and acceptance. The Orchestrator cannot accept its own result.</p>
     {assignment.review ? <p role="status">Human review: {assignment.review.verdict} — {assignment.review.rationale} (by {assignment.review.by})</p> : <p>A returned result is still an assertion. Review its evidence before deciding settlement.</p>}
     <form onSubmit={(event) => { event.preventDefault(); onReview(verdict, rationale.trim(), [...new Set([assignment.id, ...selectedEvidence])]); }}>
       <label>Review verdict<MenuSelect ariaLabel="Review verdict" value={verdict} variant="field" placement="down" options={[{ value: "accept", label: "Evidence supports the result" }, { value: "revision", label: "Request revision" }, { value: "escalate", label: "Escalate for attention" }]} onPick={(v) => setVerdict(v)} /></label>
@@ -576,8 +576,8 @@ export function AssignmentSettlement({ assignment, assignments, experts, traces,
       </fieldset>
       <button type="submit" className="global-panel-btn" disabled={busy || !rationale.trim() || (verdict === "accept" && selectedEvidence.length === 0)} title={verdict === "accept" && selectedEvidence.length === 0 ? "Select observable independent evidence before recording an accepting review." : undefined}>Record human review</button>
     </form>
-    {assignment.settlement && <p role="status">Human settlement: {assignment.settlement.decision} — {assignment.settlement.rationale} (by {assignment.settlement.by})</p>}
-    {!assignment.settlement && <div className="experts-actions"><label>Settlement rationale<input required value={decisionRationale} onChange={(event) => setDecisionRationale(event.currentTarget.value)} placeholder="Record the human decision and reason" /></label><button type="button" className="global-panel-btn" disabled={busy || !decisionRationale.trim()} onClick={() => onSettle("revision", decisionRationale.trim())}>Request revision</button><button type="button" className="global-panel-btn primary" disabled={busy || !decisionRationale.trim() || !mayAccept} title={mayAccept ? undefined : "Acceptance requires an affirmative review citing independent tool evidence, a result handoff and no unresolved failures or uncertainties."} onClick={() => onSettle("accepted", decisionRationale.trim())}>Accept settlement</button></div>}
+    {assignment.humanDecision && <p role="status">Your decision: {assignment.humanDecision.decision} — {assignment.humanDecision.rationale} (by {assignment.humanDecision.by})</p>}
+    {!assignment.humanDecision && <div className="experts-actions"><label>Decision rationale<input required value={decisionRationale} onChange={(event) => setDecisionRationale(event.currentTarget.value)} placeholder="Record the human decision and reason" /></label><button type="button" className="global-panel-btn" disabled={busy || !decisionRationale.trim()} onClick={() => onSettle("revision", decisionRationale.trim())}>Request revision</button><button type="button" className="global-panel-btn primary" disabled={busy || !decisionRationale.trim() || !mayAccept} title={mayAccept ? undefined : "Acceptance requires an affirmative review citing independent tool evidence, a result handoff and no unresolved failures or uncertainties."} onClick={() => onSettle("accepted", decisionRationale.trim())}>Accept result</button></div>}
     {!mayAccept && <p className="experts-blocker" role="status">Acceptance is blocked until the review cites a successful, independent Specialist check and the handoff has no unresolved uncertainty, failures or cancellation.</p>}
   </section>;
 }

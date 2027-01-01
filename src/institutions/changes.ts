@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import type { HandlerContext } from "@godspeedai/cognate-kernel-api";
 import { canonicalJson } from "../canonicalJson.ts";
 import { burden, type Burden } from "./burden.ts";
+import { offConcern } from "./concern.ts";
 import { compare, parseCondition } from "./conditions.ts";
 import { bindingsOf, effectsOf, holderOf, isAuthorizedDecider, reliesOf, type Decider } from "./conflicts.ts";
 import { sha256, words } from "./manifest.ts";
@@ -229,31 +230,19 @@ export class Changes {
       if (error instanceof Error && error.name !== "Error") throw error;
       return refuseWith(plainly(error), cases, { evidence });
     }
-    // Check that the comparison substantively supports the proposed concern (word-boundary match for domain facts, operational keyword match for case_* facts, and watch compatibility for ALL new duties including case_* comparisons).
+    // The comparison has to bear on the concern claimed (fact, value, direction: `concern.ts`) and agree with what the duty watches for.
     if (shows && c.kind === "duty.new") {
       const servesName = String((shaped.terms?.serves as { name?: unknown } | undefined)?.name ?? "");
       const concernText = [shaped.reason, String(shaped.terms?.title ?? ""), String(shaped.terms?.direction ?? ""), servesName, JSON.stringify(shaped.terms?.watches ?? []), JSON.stringify(shaped.terms?.doneWhen ?? []), String(shaped.terms?.intervene ?? ""), String(shaped.terms?.endWhen ?? ""), String(shaped.terms?.evidence ?? ""), JSON.stringify(shaped.terms?.facts ?? {}), JSON.stringify(shaped.terms?.effects ?? {}), JSON.stringify(shaped.terms?.relies ?? [])].join(" ").toLowerCase();
-      if (!shows.fact.startsWith("case_")) {
-        const escaped = shows.fact.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-        const wordRe = new RegExp(`(?<![a-z0-9_])${escaped}(?:y|ies|s|es|ed|ing|er|ers)?(?![a-z0-9_])`, "i");
-        if (!wordRe.test(concernText)) return refuseWith(`The comparison (${c.shows}) does not support the proposed concern`, cases, { ...shaped });
-      } else {
-        const keywordsByCaseFact: Record<string, RegExp> = {
-          case_tokens: /\b(tokens?|budgets?|costs?|spends?|spending|usages?)\b/i,
-          case_late: /\b(late|slow(?:er|ly)?|delays?|delayed|deadlines?|times?|timing|slas?|overdue|timeouts?)\b/i,
-          case_failed: /\b(fails?|failed|failures?|errors?|retr(?:y|ies|ied)|broken|checks?|steps?)\b/i,
-          case_status: /\b(status(?:es)?|stops?|stopped|fails?|failed|close[ds]?|done)\b/i,
-        };
-        const kw = keywordsByCaseFact[shows.fact.toLowerCase()];
-        const valText = typeof shows.value === "string" && shows.value.length > 0 ? shows.value.toLowerCase() : "";
-        const valRe = valText ? new RegExp(`(?<![a-z0-9_])${valText.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![a-z0-9_])`, "i") : undefined;
-        if (kw && !kw.test(concernText) && !(valRe && valRe.test(concernText))) {
-          return refuseWith(`The comparison (${c.shows}) does not support the proposed concern`, cases, { ...shaped });
-        }
-      }
+      const claim = [String(shaped.terms?.title ?? ""), String(shaped.terms?.direction ?? ""), servesName].join(" . ");
+      const off = offConcern(shows, String(shaped.reason ?? ""), claim, concernText);
+      if (off) return refuseWith(`The comparison (${c.shows}) does not match: ${off}`, cases, { ...shaped });
       const watches = Array.isArray(shaped.terms?.watches) ? shaped.terms.watches : [];
       const watchConds = conditionsIn(shaped.terms).map(parseCondition).filter((x): x is NonNullable<typeof x> => Boolean(x));
       if (watches.length > 0 && watchConds.length === watches.length && cases.some((k) => watchConds.every((wc) => compare(wc, factsOf(k)) === false))) return refuseWith(`The cited cases contradict the proposed watch condition (${conditionsIn(shaped.terms).join(", ")})`, cases, { ...shaped });
+      // A watch on the very fact the cases are cited for must be one they meet.
+      // Any one watch starts the duty, so another that they do meet, or that asks nothing, is enough.
+      if (watchConds.length === watches.length && cases.some((k) => watchConds.some((wc) => wc.fact === shows.fact && compare(wc, factsOf(k)) === false) && !watchConds.some((wc) => compare(wc, factsOf(k)) === true))) return refuseWith(`The cited cases contradict the proposed watch condition (${conditionsIn(shaped.terms).join(", ")})`, cases, { ...shaped });
     }
     // 2. Answer the five discovery questions from records BEFORE deciding or recording any outcome.
     const answers = await this.answers(tenant, shaped, by.record, cases, own), done = { ...shaped, answers, ...stillStarts(shaped.terms, cases) };
@@ -659,7 +648,8 @@ export class Changes {
     const ids = (await this.institutions.read<{ ids: string[] }>(tenant, changesThread)).record?.ids ?? [], all = (await Promise.all(ids.toReversed().slice(0, 200).map((id) => this.read(tenant, id)))).flatMap((c) => c ?? []);
     return { changes: await Promise.all(all.filter((c) => (input.status === undefined || c.status === input.status) && (input.institutionId === undefined || c.by.institution === input.institutionId)).map(async (c) => {
       const i = c.burden && c.settled ? await this.there(tenant, c.by.institution) : undefined;
-      return { ...c, ...(i ? { burden: { ...c.burden, after: await burden(this.institutions, tenant, i, c.settled!.at) } } : {}) };
+      // What was only proposed is not so yet; what was agreed and carried out is what the organization now declares. Burden is counted from cases.
+      return { ...c, standing: c.status === "applied" ? "declared" as const : "hypothetical" as const, ...(c.burden ? { burdenStanding: "observed" as const } : {}), ...(i ? { burden: { ...c.burden, after: await burden(this.institutions, tenant, i, c.settled!.at) } } : {}) };
     })) };
   }
   async item(tenant: string, c: Change): Promise<AttentionItem | null> {

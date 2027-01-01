@@ -17,7 +17,9 @@ import { assertSeparated, doer, identity, MAX_FACT_CHARS, readBindings, readFact
 import { brief, compilePlan, placeOf, waitsOn, type Plan } from "./plan.ts";
 import { program } from "./programs.ts";
 import type { Slot } from "./authority.ts";
+import { caseAcceptanceState, casePermissionState, caseSettlementState, currentPermitsOf, returnedNote, type CaseSettlementState } from "../domain/workStates.ts";
 import { ANY as ANY_CELL, cellOf, sendKey, sentUnder, type Cells } from "./cells.ts";
+import { settledDoubts, settledRecordAltered } from "./authority.ts";
 import { bindingsOf } from "./conflicts.ts";
 import { mandateEvidenceMet, type Mandate, type StandingWork } from "./mandates.ts";
 import { deriveTeamObservedFacts, canAgentReadOrganizationOverview, overview } from "./overview.ts";
@@ -70,18 +72,27 @@ export interface CanonicalInterTeamState {
     readonly openedAt: string;
     readonly withinMinutes: number | null;
   }[];
-  readonly settlements: readonly {
-    readonly parentCaseId: string;
-    readonly childCaseId: string;
-    readonly providerInstitutionId: string;
-    readonly stepId: string;
-    readonly output: string;
-    readonly verdict: "holds" | "fails" | null;
-    readonly workers: readonly string[];
-    readonly receipt: unknown;
-    readonly settledAt: string | null;
-  }[];
+  /** Work that ended done, each with where its settlement really stands. Done says nothing about settled. */
+  readonly completions: readonly InterTeamCompletion[];
+  /** Only the completions an outside check actually ruled on: settled, or rejected. */
+  readonly settlements: readonly InterTeamCompletion[];
 }
+
+export interface InterTeamCompletion {
+  /** What its settled record no longer says as it was settled. */
+  readonly altered?: string;
+  readonly settlement: CaseSettlementState;
+  readonly parentCaseId: string;
+  readonly childCaseId: string;
+  readonly providerInstitutionId: string;
+  readonly stepId: string;
+  readonly output: string;
+  readonly verdict: "holds" | "fails" | null;
+  readonly workers: readonly string[];
+  readonly receipt: unknown;
+  readonly completedAt: string | null;
+}
+
 
 /** Reconstruct inter-team requests, commitments, and settlements purely from InstitutionCase records with zero message reads. */
 export function reconstructInterTeamState(
@@ -91,7 +102,7 @@ export function reconstructInterTeamState(
   const byId = new Map(cases.map((c) => [c.caseId, c] as const));
   const requests: CanonicalInterTeamState["requests"][number][] = [];
   const commitments: CanonicalInterTeamState["commitments"][number][] = [];
-  const settlements: CanonicalInterTeamState["settlements"][number][] = [];
+  const completions: InterTeamCompletion[] = [];
 
   for (const child of cases) {
     if (child.origin?.kind !== "institution") continue;
@@ -139,7 +150,12 @@ export function reconstructInterTeamState(
             .filter(([, s]) => s.status === "done" && s.output)
             .map(([id, s]) => `${id}: ${s.output}`)
             .join("\n");
-      settlements.push({
+      // No ledger is read here: only what the record itself shows. RealityTrace is asked where a case is read or told.
+      const altered = currentPermitsOf(child).flatMap(({ held }) => (held?.settlement?.status === "settled" ? settledRecordAltered(held) ?? [] : []))[0];
+      completions.push({
+        // From the providing team's own case record, by the one rule. Without its model nothing is taken as checked.
+        settlement: altered ? "rejected" : caseSettlementState(childInst?.manifest ?? { interactions: [] } as unknown as Manifest, child),
+        ...(altered ? { altered } : {}),
         parentCaseId: child.origin.id,
         childCaseId: child.caseId,
         providerInstitutionId: toInstitutionId,
@@ -148,17 +164,31 @@ export function reconstructInterTeamState(
         verdict: parentStep?.verdict ?? null,
         workers: parentStep?.workers ?? [],
         receipt: parentStep?.receipt ?? null,
-        settledAt: parentStep?.endedAt ?? null,
+        completedAt: parentStep?.endedAt ?? null,
       });
     }
   }
-  return { requests, commitments, settlements };
+  return { requests, commitments, completions, settlements: completions.filter((c) => c.settlement === "settled" || c.settlement === "rejected") };
 }
 
 /** Current-holder authority check for human step decisions, independent of digest freshness (ORCH-3). */
-export function isAuthorizedStepDecider(binding: Binding | undefined, actorId: string): boolean {
-  if (!binding || binding.substrate !== "person" || !binding.actorId) return true;
+export function isAuthorizedStepDecider(binding: Binding | undefined, actorId: string, former: readonly string[] = []): boolean {
+  if (!binding || binding.substrate !== "person" || !binding.actorId) return !former.includes(actorId.trim());
   return binding.actorId.trim() === actorId.trim();
+}
+/**
+ * The accounts that held a role as somebody other than its holder now. A holder named without an account does not let them back in.
+ * Not among them: the account that gave the role away, which vouches for who has it (one account may act for both).
+ */
+export function formerActors(revisions: readonly Revision[], role: string, now: Binding | undefined): string[] {
+  const former: string[] = [];
+  let holder: string | undefined, changedBy: string | undefined;
+  for (const r of revisions) {
+    const b = r.bindings.find((x) => x.role === role);
+    if (identity(b) !== holder) { holder = identity(b); changedBy = r.by.trim(); }
+    if (b?.substrate === "person" && b.actorId && identity(b) !== identity(now)) former.push(b.actorId.trim());
+  }
+  return former.filter((a) => a !== changedBy);
 }
 const settled = (s: CaseStep): boolean => s.status === "done" || s.status === "skipped";
 
@@ -168,7 +198,7 @@ const stepPermit = (item: PlanItem): string => `step:${item.interactions[0]!}`;
 const childOf = (requestId: string): string => `case-${short(requestId)}${short({ requestId })}`;
 
 /** What another team says about the case it was given. */
-export interface Returned { readonly status: InstitutionCase["status"] | "closed"; readonly reason: string; readonly output: string; readonly tokens: number; readonly workers: readonly string[]; readonly childId: string; readonly receipt?: unknown }
+export interface Returned { readonly status: InstitutionCase["status"] | "closed"; readonly reason: string; readonly output: string; readonly tokens: number; readonly workers: readonly string[]; readonly childId: string; readonly receipt?: unknown; /** Absent when the other side did not say. */ readonly settlement?: CaseSettlementState }
 
 export class InstitutionsService {
   readonly #queue = createRuntimeMutex();
@@ -183,6 +213,8 @@ export class InstitutionsService {
       const inst = await this.teamOf(tenant, teamId);
       return Boolean(inst && await this.standing.lets(tenant, inst.institutionId, "team.staff"));
     };
+    // A stage gives its steps out one after another. Each one is asked about as it goes, and goes by the terms in force then.
+    this.experts.mayDispatch = async (tenant, ref) => this.standing.dispatch(tenant, ref.caseId, ref.mandateId);
   }
   /** One clock for a case and for whoever looks after it, so that what is late is late for both. */
   private now(): string { return this.standing.iso(); }
@@ -320,7 +352,7 @@ export class InstitutionsService {
         ...(parentCell ? { cell: parentCell } : {}),
         ...(parentCase?.origin?.permission ? { permission: parentCase.origin.permission } : {}),
         ...(parentCase?.origin?.under ? { under: parentCase.origin.under } : {}),
-        ...(inheritedClaims?.length ? { claims: inheritedClaims } : {}),
+        ...(inheritedClaims !== undefined ? { claims: inheritedClaims } : {}),
       },
     }, ctx);
     return { caseId: opened.caseId, institutionId: target.record.institutionId, status: opened.status, requestedBy: a.id };
@@ -794,8 +826,10 @@ export class InstitutionsService {
     const revision = revisionOf(record, c.revision), item = revision.items.find((x) => x.interactions.includes(id))!;
     const held = !step.forced && item.when !== null && compare(parseCondition(item.when)!, c.facts) === "unknown";
     const holderBinding = revision.bindings.find((b) => b.role === interaction.performed_by);
-    if (!held && !isAuthorizedStepDecider(holderBinding, ctx.actor.id)) {
-      throw new Error(`Only ${holderBinding!.participant} (actor ${holderBinding!.actorId}), who currently holds ${interaction.performed_by}, may decide ${id}; ${ctx.actor.id} is not authorized`);
+    // Whoever had the role before it went to somebody else, up to the revision this case is on, says nothing more about it.
+    const former = formerActors(record.revisions.filter((r) => r.revision <= c.revision), interaction.performed_by, holderBinding);
+    if (!isAuthorizedStepDecider(holderBinding, ctx.actor.id, former)) {
+      throw new Error(`Only ${holderBinding?.participant || "whoever is named next"}${holderBinding?.actorId ? ` (actor ${holderBinding.actorId})` : ""}, who currently holds ${interaction.performed_by}, may decide ${id}; ${ctx.actor.id} is not authorized`);
     }
     if (held) {
       if (decision !== "do" && decision !== "skip") throw new Error('Say "do" or "skip" for this step');
@@ -855,6 +889,14 @@ export class InstitutionsService {
       if (over(item) || !waitsOn(manifest, revision.items, n).every((j) => over(revision.items[j]!))) continue;
       const run = c.runs[n];
       if (item.kind === "team" && run?.assignmentId) {
+        // A Team at work for another cell was allowed no longer than that cell's permission lasts.
+        const lapsed = await this.cells?.lapsed(c), a = lapsed ? (await this.experts.state(ctx.tenant)).assignments[run.assignmentId] : undefined;
+        if (a && isUnfinished(a)) {
+          await this.experts.command("team.cancel", { assignmentId: a.id, attempt: a.attempt, requestId: `permission-over:${a.id}` }, ctx);
+          // Nothing it made since is taken. What it was at is marked as ended, so that it can be tried again once there is permission.
+          for (const id of item.interactions) if (!settled(c.steps[id]!)) c.steps[id] = { ...c.steps[id]!, status: "failed" };
+          stop(lapsed!); return save();
+        }
         const stuck = await this.harvest(ctx.tenant, c, item, run.assignmentId, run);
         // Between two of its steps, and before the first, none of them is being worked on. The stage is under way all the same.
         if (stuck === null) { run.out = true; working = true; continue; }
@@ -1010,7 +1052,7 @@ export class InstitutionsService {
       if (!this.cells) return { failed: `${step.id} is held by another cell, and this Workbench is not connected to any` };
       if (!run.cell) {
         // Any connected machine that offers this team and has room. Which one was chosen is kept, so it is never asked of two.
-        const to = participant.startsWith(ANY_CELL) ? await this.cells.place(participant.slice(ANY_CELL.length)) : participant;
+        const to = participant.startsWith(ANY_CELL) ? await this.cells.place(participant.slice(ANY_CELL.length), step.resource) : participant;
         if (!to) return { waiting: `No connected machine offers ${participant.slice(ANY_CELL.length)} with room for this now` };
         run.cell = to; await save();
       }
@@ -1056,7 +1098,7 @@ export class InstitutionsService {
     if (got.status === "closed") return { failed: `${step.id} was given up by the team that holds it${got.reason ? `: ${got.reason}` : ""}` };
     if (got.status !== "done") return { waiting: (got.status === "running" ? got.reason || `${participant.startsWith("cell:") ? "The other cell" : "The other team"} is working on it` : got.status === "stopped" ? `The other team has stopped: ${got.reason}` : `The other team is waiting: ${got.reason}`).slice(0, 600) };
     const review = step.kind === "review" || step.reviews !== null;
-    c.steps[step.id] = { ...c.steps[step.id]!, status: "done", note: "Settled by the team that holds it", output: got.output, verdict: review ? "holds" : null, by: run.cell ?? participant, workers: named === ANY ? [...new Set([participant.toLowerCase(), ...got.workers])] : got.workers, ...(got.receipt ? { receipt: got.receipt } : {}), tokens: got.tokens, endedAt: this.now(), startedAt: c.steps[step.id]!.startedAt ?? this.now() };
+    c.steps[step.id] = { ...c.steps[step.id]!, status: "done", note: returnedNote(got.settlement), output: got.output, verdict: review ? "holds" : null, by: run.cell ?? participant, workers: named === ANY ? [...new Set([participant.toLowerCase(), ...got.workers])] : got.workers, ...(got.receipt ? { receipt: got.receipt } : {}), tokens: got.tokens, endedAt: this.now(), startedAt: c.steps[step.id]!.startedAt ?? this.now() };
     if (ended) await ended("done", got.receipt);
     return {};
   }
@@ -1073,10 +1115,11 @@ export class InstitutionsService {
 
   /** What a case says to whoever asked for it. */
   async returned(tenant: string, c: InstitutionCase): Promise<Returned> {
+    const doubt = (await settledDoubts([c], this.cells?.authority)).get(c.caseId);
     const { record } = await this.institution(tenant, c.institutionId), bindings = revisionOf(record, c.revision).bindings;
     const made = record.manifest.interactions.filter((i) => c.steps[i.id]!.status === "done"), told = made.filter((i) => c.steps[i.id]!.output);
     return {
-      childId: c.caseId, status: c.closed ? "closed" : c.status, reason: c.reason, tokens: tokensOf(c),
+      childId: c.caseId, status: c.closed ? "closed" : c.status, reason: doubt?.reason ?? c.reason, tokens: tokensOf(c), settlement: doubt?.state ?? caseSettlementState(record.manifest, c),
       output: told.map((i) => `${i.id}: ${c.steps[i.id]!.output}`).join("\n").slice(0, MAX_OUTPUT),
       workers: [...new Set(made.flatMap((i) => { const who = whoDid(i, bindings, c), by = c.steps[i.id]!.by; return who.length || !by ? who : [by.startsWith("cell:") ? doer(by) : `actor:${by.trim()}`]; }))],
     };
@@ -1140,7 +1183,8 @@ export class InstitutionsService {
     const plan = compilePlan(shaped(record.manifest, revision), revision.bindings);
     const rawCases = (await Promise.all(record.caseIds.map(async (id) => (await this.read<InstitutionCase>(tenant, caseThread(id))).record))).flatMap((c) => c ?? []);
     const work = await this.standing.work(tenant);
-    const derived = deriveTeamObservedFacts(record, rawCases, Object.entries(work.open).map(([caseId, o]) => ({ caseId, ...o })));
+    const doubts = await settledDoubts(rawCases, this.cells?.authority);
+    const derived = deriveTeamObservedFacts(record, rawCases, Object.entries(work.open).map(([caseId, o]) => ({ caseId, ...o })), doubts);
     const cases = await Promise.all(rawCases.map(async (c) => {
       const used = revisionOf(record, c.revision);
       // An answer is checked against the case as it is kept, so that is what the digest is of.
@@ -1167,8 +1211,8 @@ export class InstitutionsService {
       return {
         standing: "observed" as const,
         origin: c.origin ?? null, held: c.held ?? null, closed: c.closed === true, caseId: c.caseId, revision: c.revision,
-        status: c.status, settlement: caseSettlementState(record.manifest, c), accepted: caseAcceptanceState(record.manifest, c), permission: casePermissionState(record, c),
-        reason: c.reason, facts: c.facts, text: c.text, doneWhen: c.doneWhen, openedAt: c.openedAt, ready, steps,
+        status: c.status, settlement: doubts.get(c.caseId)?.state ?? caseSettlementState(record.manifest, c), accepted: caseAcceptanceState(record.manifest, c), permission: casePermissionState(record, c),
+        reason: doubts.get(c.caseId)?.reason ?? c.reason, facts: c.facts, text: c.text, doneWhen: c.doneWhen, openedAt: c.openedAt, ready, steps,
       };
     }));
     return {
@@ -1241,63 +1285,6 @@ function messageFor(record: Institution, revision: Revision, c: InstitutionCase,
   ].join("\n").slice(0, 20_000);
 }
 
-/** Settlement standing of a case, kept strictly apart from work completion (`done`), acceptance, and permission. */
-export type CaseSettlementState = "none" | "pending" | "settled" | "rejected";
-/** Explicit review/decision acceptance standing of a case, independent of settlement. */
-export type CaseAcceptanceState = "none" | "pending" | "accepted" | "rejected";
-/** Authority/permission standing of a case, independent of completion, settlement, and acceptance. */
-export type CasePermissionState = "proposed" | "allowed" | "held" | "refused";
-
-/** Filter out superseded historical send permits (`send:<stage>:<oldTry>`) while preserving current run permits for status classification. */
-function currentPermitsOf(c: Pick<InstitutionCase, "permits" | "runs">): Slot[] {
-  const runs = c.runs ?? {};
-  const active: Slot[] = [];
-  for (const [key, slot] of Object.entries(c.permits ?? {})) {
-    const m = /^send:([^:#]+):(\d+)(?:#.*)?$/.exec(key);
-    if (m) {
-      const stageRun = runs[m[1]!];
-      if (stageRun !== undefined && Number(m[2]) !== stageRun.try) continue;
-    }
-    active.push(slot);
-  }
-  return active;
-}
-
-/** Whether a case's settlement actually succeeded (never assumed merely from `c.status === "done"`). */
-export function caseSettlementState(manifest: Manifest, c: Pick<InstitutionCase, "status" | "steps" | "permits"> & Partial<Pick<InstitutionCase, "runs">>): CaseSettlementState {
-  const permits = currentPermitsOf({ permits: c.permits, runs: c.runs ?? {} });
-  if (permits.some((slot) => slot.held?.settlement?.status === "rejected")) return "rejected";
-  const acceptHeld = c.permits?.accept?.held;
-  if (acceptHeld && !acceptHeld.settlement) return "pending";
-  if (permits.some((slot) => (slot.held?.found !== undefined || (c.status === "done" && slot.held?.expected !== undefined)) && !slot.held.settlement)) return "pending";
-  if (acceptHeld?.settlement?.status === "settled") return "settled";
-  const settles = manifest.interactions.filter((i) => i.kind === "settlement");
-  if (!settles.length) return "none";
-  if (settles.some((i) => c.steps[i.id]?.status === "failed")) return "rejected";
-  if (c.status === "done") return settles.some((i) => c.steps[i.id]?.status === "done") ? "settled" : "none";
-  return "pending";
-}
-
-export const isCaseSettled = (manifest: Manifest, c: Pick<InstitutionCase, "status" | "steps" | "permits"> & Partial<Pick<InstitutionCase, "runs">>): boolean =>
-  c.status === "done" && caseSettlementState(manifest, c) === "settled";
-
-export function caseAcceptanceState(manifest: Manifest, c: Pick<InstitutionCase, "steps">): CaseAcceptanceState {
-  const checks = manifest.interactions.filter((i) => i.kind === "review" || i.kind === "decision" || i.reviews !== null);
-  if (!checks.length) return "none";
-  if (checks.some((i) => c.steps[i.id]?.status === "failed" || c.steps[i.id]?.verdict === "fails")) return "rejected";
-  if (checks.some((i) => ["pending", "working", "waiting"].includes(c.steps[i.id]?.status ?? "pending"))) return "pending";
-  return checks.some((i) => c.steps[i.id]?.status === "done") ? "accepted" : "none";
-}
-
-export function casePermissionState(record: Pick<Institution, "status">, c: Pick<InstitutionCase, "held" | "permits"> & Partial<Pick<InstitutionCase, "runs">>): CasePermissionState {
-  if (record.status === "proposed") return "proposed";
-  const permits = currentPermitsOf({ permits: c.permits, runs: c.runs ?? {} });
-  if (permits.some((slot) => Boolean(slot.refused))) return "refused";
-  if (c.held) return "held";
-  if (permits.some((slot) => slot.held?.ledgerEntry)) return "allowed";
-  return record.status === "active" ? "allowed" : "refused";
-}
-
 /** Preserve exact case for opaque authenticated actor IDs (`actor:<id>` and remote `cell:<id>/actor:<id>`) while normalizing machine-local `actor:operator` to its origin cell. */
 const normalizeWorker = (worker: string, selfCellId?: string): string => {
   if (worker.startsWith("actor:")) {
@@ -1357,4 +1344,3 @@ export function institutionsComponent(options: { getInstitutions: () => Institut
   const contracts = Object.keys(INSTITUTION_CAPABILITY_ANCHORS).map((id) => ({ id, version: "1.0.0", semanticRef: options.semanticRefs[id] }));
   return { id: "institutions:native", provides: contracts, activate(fiber) { for (const contract of contracts) fiber.provide(contract, async (input, ctx) => json(await options.getInstitutions().command(contract.id, input, ctx))); } };
 }
-

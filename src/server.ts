@@ -2049,6 +2049,13 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
     return instSvc.experts.mayStaffTeam(tenant, teamId);
   };
   experts.mayStaffTeam = prebootStaffPolicy;
+  const prebootDispatch: NonNullable<ExpertsService["mayDispatch"]> = async (tenant, mandate) => {
+    // The constructor replaces it, as above.
+    const instSvc = theInstitutions();
+    if (instSvc.experts.mayDispatch === prebootDispatch) return { refused: "The terms of this standing duty cannot be read yet. Nothing was given out" };
+    return instSvc.experts.mayDispatch!(tenant, mandate);
+  };
+  experts.mayDispatch = prebootDispatch;
   finishServiceBoot(governedService);
   harnessHost.startReaper(async (runId) => (await governedService.getRun(SYSTEM_CALLER, { runId }).catch(() => undefined))?.status);
   // Capability-bundles tranche T1: the runtime exists — build the index over the store and the

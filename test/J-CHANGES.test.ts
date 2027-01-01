@@ -93,9 +93,29 @@ test("J-CHANGES: too few cases, cases that are not there or do not show it, a si
     expect(covered.because).toContain("Yard already looks after this (Yard cleaning)");
     expect((await go(app, "change.list", { status: "refused" })).changes.length).toBe(13);
     expect((await go(app, "change.list", { status: "refused" })).changes.every((x: Any) => x.answers !== null)).toBe(true);
+    // TWIN-3: a served change record says what it is; one that was only proposed is never observed or declared.
+    expect((await go(app, "change.list", {})).changes.every((x: Any) => x.standing === (x.status === "applied" ? "declared" : "hypothetical"))).toBe(true);
+    // MAND-7: the records satisfy the comparison, and it is the concern they contradict, under a watch with no condition.
+    expect(await no(newDuty([clean[0]!, clean[1]!, (await cases(app, id, [{ shelf: "F", dirt: "no" }]))[0]!], { shows: "dirt = no", reason: "Recurring dirt" }))).toContain("claims the opposite");
     expect((await go(app, "mandate.list", {})).mandates).toHaveLength(1);
   });
 }, T);
+
+test("J-CHANGES: any one watch starts a duty, so the cited cases need to meet only one of them", async () => {
+  await withExpertApp(quiet, async (app) => {
+    const id = await start(app, "Store", shop("store"), machineHeld), l = loop(app), found = await cases(app, id, spots);
+    const when = (w?: string) => ({ kind: "event", source: "shop", type: "dirty", ...(w ? { when: w } : {}) });
+    const told = async (title: string, ...watches: Any[]) => says(l, id, found[0]!, newDuty(found, {}, { title, watches }));
+    const none = await told("Cleaning", when("dirt = no"), when("dirt = maybe"));
+    expect([none.status, none.because]).toEqual(["refused", expect.stringContaining("contradict the proposed watch condition")]);
+    expect((await told("Cleaning", when("dirt = no"), when("dirt = yes"))).status).not.toBe("refused");
+  });
+  await withExpertApp(quiet, async (app) => {
+    const id = await start(app, "Store", shop("store"), machineHeld), l = loop(app), found = await cases(app, id, spots);
+    const on = (w?: string) => ({ kind: "event", source: "shop", type: "dirty", ...(w ? { when: w } : {}) });
+    expect((await says(l, id, found[0]!, newDuty(found, {}, { watches: [on("dirt = no"), on()] }))).status).not.toBe("refused");
+  });
+}, 60_000);
 
 test("J-CHANGES: each of the five answers leads somewhere else, and only one of them to a duty", async () => {
   await withExpertApp(quiet, async (app) => {

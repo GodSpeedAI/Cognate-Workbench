@@ -1,6 +1,7 @@
 // Reads one trajectory out of the durable records: a conversation, an Expert's objective with everything delegated
 // under it, or a Task with all work done for it. This is a read. It writes nothing, starts nothing and guesses nothing
 // silently: what is not recorded becomes a gap, and what is worked out says so on its link.
+import { isAgentToAgentMessage } from "../experts/types.ts";
 import { WITHDRAWN } from "../auth/live.ts";
 import type { StoredEvent } from "@godspeedai/cognate-events";
 import type { Caller, RunView, RuntimeService } from "@godspeedai/cognate-runtime-api";
@@ -277,7 +278,7 @@ export async function listTrajectories(service: RuntimeService, caller: Caller, 
     ...r.sessions.filter((s) => !s.archived).map((s): TrajectorySummary => ({ id: `session:${s.id}`, title: s.title || "Untitled conversation", state: RUN_STATE[s.lastStatus ?? ""] ?? "waiting", kind: "conversation", actors: ["Workbench"], workspace: s.workspaceId, ...(ms(s.updatedAt) ? { end: ms(s.updatedAt) } : {}) })),
     ...work.filter((a) => !a.parentId).map((a): TrajectorySummary => {
       const under = work.filter((x) => x.parentId === a.id), c = conversations[a.conversationId];
-      return { id: `assignment:${a.id}`, title: line(a.purpose, 100), state: a.settlement?.decision === "accepted" ? "done" : WORK_STATE[a.status], kind: "assignment", workspace: a.workspaceId, actors: [...new Set([a, ...under].map((x) => names[x.expertId]?.name ?? x.expertId))], ...(a.settlement ? { settled: a.settlement.decision } : {}), ...(ms(c?.createdAt) ? { start: ms(c?.createdAt) } : {}), ...(ms(c?.updatedAt) ? { end: ms(c?.updatedAt) } : {}) };
+      return { id: `assignment:${a.id}`, title: line(a.purpose, 100), state: WORK_STATE[a.status], kind: "assignment", workspace: a.workspaceId, actors: [...new Set([a, ...under].map((x) => names[x.expertId]?.name ?? x.expertId))], ...(a.humanDecision ? { humanDecision: a.humanDecision.decision } : {}), ...(ms(c?.createdAt) ? { start: ms(c?.createdAt) } : {}), ...(ms(c?.updatedAt) ? { end: ms(c?.updatedAt) } : {}) };
     }),
     ...r.checks.map((c): TrajectorySummary => { const at = ms(c.at); return { id: `check:${c.id}`, title: checkTitle(c), state: CHECK_STATE[c.standing], kind: "verification", actors: [c.tool?.name ?? "DomainForge"], ...(at === undefined ? {} : { start: at, end: at + c.ms }) }; }),
     ...r.terminals.flatMap((x): TrajectorySummary[] => {
@@ -398,11 +399,11 @@ async function readAssignment(b: Builder, service: RuntimeService, caller: Calle
     const by = (who: string) => (who === "system" ? "system" : person);
     if (a.review) { const vid = b.thing({ id: `decision:review:${a.id}`, kind: "decision", title: { accept: "Reviewed: accept", revision: "Reviewed: needs changes", escalate: "Reviewed: passed on" }[a.review.verdict], state: a.review.verdict === "accept" ? "done" : "failed", actor: by(a.review.by), note: line(a.review.rationale) }); b.link(vid, "decided", id, "observed"); for (const ref of a.review.evidence) { const to = b.things.has(ref) ? ref : `run:${ref.replace(/^run:/, "")}`; if (b.things.has(to)) b.link(vid, "cites", to, "observed"); } }
     // Human acceptance is recorded as a decision, distinct from governed settlement (EVID-3).
-    if (a.settlement) { const aid = b.thing({ id: `decision:acceptance:${a.id}`, kind: "decision", title: a.settlement.decision === "accepted" ? "Accepted" : "Sent back", state: a.settlement.decision === "accepted" ? "done" : "failed", actor: by(a.settlement.by), note: line(a.settlement.rationale) }); b.link(aid, "decided", id, "observed"); }
+    if (a.humanDecision) { const aid = b.thing({ id: `decision:acceptance:${a.id}`, kind: "decision", title: a.humanDecision.decision === "accepted" ? "Accepted" : "Sent back", state: a.humanDecision.decision === "accepted" ? "done" : "failed", actor: by(a.humanDecision.by), note: line(a.humanDecision.rationale) }); b.link(aid, "decided", id, "observed"); }
   }
-  for (const m of Object.values(state.messages).filter((x) => work.some((a) => (x.targetAssignmentId && a.id === x.targetAssignmentId) || (x.visibility === "addressed" && x.assignmentId && a.id === x.assignmentId)))) {
+  for (const m of Object.values(state.messages).filter((x) => work.some((a) => (x.targetAssignmentId && a.id === x.targetAssignmentId) || (isAgentToAgentMessage(x) && x.assignmentId && a.id === x.assignmentId)))) {
     const from = m.sender.kind === "human" ? person : `expert:${m.sender.id}`;
-    const mid = b.thing({ id: `message:${m.id}`, kind: "message", title: line(m.text, 90), sent: cut(m.text), actor: from, state: m.inboxStatus === "incorporated" ? "done" : m.inboxStatus === "pending" || m.inboxStatus === "queued" ? "waiting" : "stopped", note: m.inboxStatus === "incorporated" ? "Read by the expert" : m.inboxStatus === "late" ? "Arrived after the work had ended" : m.visibility === "addressed" ? `Addressed to ${state.experts[m.recipientId]?.name ?? m.recipientId}` : undefined });
+    const mid = b.thing({ id: `message:${m.id}`, kind: "message", title: line(m.text, 90), sent: cut(m.text), actor: from, state: m.inboxStatus === "incorporated" || (!m.inboxStatus && m.delivery === "delivered") ? "done" : m.inboxStatus === "pending" || m.inboxStatus === "queued" ? "waiting" : "stopped", note: m.inboxStatus === "incorporated" ? "Read by the expert" : m.inboxStatus === "late" ? "Arrived after the work had ended" : isAgentToAgentMessage(m) ? `${m.visibility === "addressed" ? "Addressed" : "Handed back"} to ${state.experts[m.recipientId]?.name ?? m.recipientId}` : undefined });
     const target = m.targetAssignmentId && work.some((a) => a.id === m.targetAssignmentId) ? `assignment:${m.targetAssignmentId}` : m.assignmentId && work.some((a) => a.id === m.assignmentId) ? `assignment:${m.assignmentId}` : undefined;
     if (target) b.link(mid, "told", target, "observed");
   }
@@ -492,7 +493,7 @@ export async function readTrajectory(service: RuntimeService, caller: Caller, id
   const all = [...b.things.values()], live = all.find((x) => x.state === "running" || x.state === "blocked" || x.state === "waiting"), last = all.filter((x) => x.kind === "run").sort((x, y) => (x.start ?? 0) - (y.start ?? 0)).at(-1);
   const team = root?.teamId ? state?.teams[root.teamId] : undefined;
   return finish(b, {
-    id, title, state: overall ? overall : root ? (root.settlement?.decision === "accepted" ? "done" : WORK_STATE[root.status]) : live ? live.state! : (last?.state ?? "waiting"),
+    id, title, state: overall ? overall : root ? WORK_STATE[root.status] : live ? live.state! : (last?.state ?? "waiting"),
     terms: { objective: str(b.things.get(purpose)?.sent) || title, acceptance, models: [...models].sort(), ...(workspace ? { workspace } : {}), ...(mode ? { mode } : {}), ...(team ? { team: team.name } : {}), ...(root?.arrangement ? { arrangement: root.arrangement.words } : {}) },
   }, r.corrections);
 }

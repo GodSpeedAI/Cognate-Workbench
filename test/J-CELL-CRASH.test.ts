@@ -10,6 +10,7 @@ import { createClient } from "@godspeedai/cognate-client";
 import { createRemoteRuntimeService } from "@godspeedai/cognate-protocol-connect";
 import { connectTransport, devToken } from "@godspeedai/cognate-protocol-connect-bun";
 import { LOCAL_OPERATOR } from "../src/server.ts";
+import { RealityTraceCli } from "../src/settlement/realitytrace.ts";
 import { line, shopModel } from "./cell-helpers.ts";
 import { holds } from "./institution-fixtures.ts";
 import { liveSettlementTest, startLiveCell, until, type LiveCell } from "./liveSettlement.ts";
@@ -218,8 +219,14 @@ liveSettlementTest("J-CELL-CRASH: FED-8 SIGKILL each side before start, during w
     const expectedSendOps: string[] = [];
     let completedReplays = 0;
 
+    // A finished answer of the executing cell, recorded in the scenario before: really signed, and replayed to the asking cell's own consumer.
+    let earlier: string | undefined;
     for (const sc of scenarios) {
       const target = sc.side === "shop" ? shop! : plant!;
+      // The first finished answer the asking cell gets is the recorded one, the next is lost, and only then does one arrive: sent again, twice.
+      wire.state.done = [];
+      wire.state.replay = earlier;
+      wire.state.lose = true;
       if (sc.point === "before-start") {
         wire.state.mode = "cut";
         await shop!.invoke("institution.open_case", { institutionId: mine, facts: { shelf: sc.shelf }, text: `Fill ${sc.shelf}` });
@@ -252,6 +259,17 @@ liveSettlementTest("J-CELL-CRASH: FED-8 SIGKILL each side before start, during w
         await turn();
         return (await casesOf(shop!, mine)).find((c) => c.facts.shelf === sc.shelf)?.steps[0].status === "done";
       }, Boolean, `${sc.shelf} delivered and done`);
+
+      // Both replays went through the consumer, and the result was sent again until one was taken.
+      expect(wire.state.replay).toBeUndefined();
+      expect(wire.state.lose).toBeUndefined();
+      expect(wire.state.done.length).toBeGreaterThanOrEqual(earlier ? 3 : 2);
+      // What was taken is this request's own result, not the replayed one.
+      const asked = (await casesOf(shop!, mine)).find((c) => c.facts.shelf === sc.shelf)!;
+      const done_ = (await casesOf(plant!, supplier)).filter((c) => c.facts.shelf === sc.shelf);
+      expect(done_).toHaveLength(1);
+      expect(asked.steps[0].receipt.envelope.body.childId).toBe(done_[0]!.caseId);
+      earlier = wire.state.done.at(-1);
 
       // Replay the signed `ask` request directly through plant's live HTTP endpoint.
       const replayReq = wire.state.last!;
@@ -297,11 +315,20 @@ liveSettlementTest("J-CELL-CRASH: FED-8 SIGKILL each side before start, during w
       const acceptOp = completedResult.envelope.body.references.decision.operationId as string;
       const farSettlements = (await ledger(far!)).filter((e) => e.record_kind === "settlement_packet" && e.payload?.extensions?.["godspeed.settlement_packet"]?.operation_id === acceptOp && e.payload?.extensions?.["godspeed.settlement_packet"]?.final === true);
       expect(farSettlements).toHaveLength(1);
+      // 4b. What the executing product itself did, counted in RealityTrace's own ledger: it ran the comparison for this case once.
+      const rt = new RealityTraceCli(far!.realitytrace);
+      const runs = ((await rt.run(["repo", "list"])) as { repos: { repo_id: string }[] }).repos;
+      const emitted = (await Promise.all(runs.map((r) => rt.ledger(r.repo_id)))).flat().filter((r) => JSON.stringify(r.payload).includes(`"cell:${acceptOp}"`));
+      expect(emitted).toHaveLength(1);
       // 5. Real SEA-Forge ledger executing-side evidence submissions for this request === 1.
       const farEvidence = (await ledger(far!)).filter((e) => e.record_kind === "evidence_submission" && e.payload?.extensions?.["godspeed.evidence_submission"]?.operation_id === acceptOp);
       if (farEvidence.length > 0) expect(farEvidence).toHaveLength(1);
     }
 
+    // After every replay: still one case and one act for each request, the replayed-to ones included.
+    const everyCase = await casesOf(plant!, supplier);
+    expect(everyCase).toHaveLength(scenarios.length);
+    expect((await casesOf(shop!, mine))).toHaveLength(scenarios.length);
     expect(completedReplays).toBe(scenarios.length);
     expect(expectedSendOps).toHaveLength(scenarios.length);
     expect(new Set(expectedSendOps).size).toBe(scenarios.length);

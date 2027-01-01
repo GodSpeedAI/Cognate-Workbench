@@ -1,5 +1,6 @@
 // Native Expert identities outlive Cognate runs. Canonical state is a versioned Cognate thread,
 // written through typed commands and reconstructed from state.changed events.
+import type { HumanDecision } from "../domain/workStates.ts";
 import type { ModelConfig } from "../components/providerRegistry.ts";
 import type { ModelMessage } from "@godspeedai/cognate-capabilities";
 import type { CaseContext } from "@godspeedai/cognate-runtime-api";
@@ -54,6 +55,9 @@ export interface ExpertMessage {
   incorporatedAtBoundary?: string | null; terminalAtBoundary?: string | null; supersedesId?: string | null;
   visibility?: "team" | "addressed";
 }
+/** One Expert speaking to another, addressed or handing work back. It stays out of what a person reads as their conversation, and is opened by inspection. */
+export const isAgentToAgentMessage = (m: Pick<ExpertMessage, "sender" | "recipientId">): boolean =>
+  m.sender.kind === "expert" && m.recipientId !== "human";
 export interface Handoff {
   assignmentId: string; expertId: string; runId: string;
   disposition: "result" | "abstained" | "declined" | "failed";
@@ -144,7 +148,8 @@ export interface Assignment {
   follows?: string;
   reconciled: boolean; review: { verdict: "revision" | "accept" | "escalate"; rationale: string; evidence: string[]; by: string } | null;
   effects?: Record<string,{commitmentId:string;state:string;tool:string;resolvedBy?:string}>;
-  settlement: { decision: "accepted" | "revision"; by: string; rationale: string } | null;
+  /** A person's acceptance of the returned work. Never settlement (`domain/workStates.ts`). */
+  humanDecision: HumanDecision | null;
   /** SEA-Forge#145: gauntlet spend written back when the run has no native runtime Assignment
    * for `assignment.spend` to land on (bridge-started Expert runs). One entry per gauntlet
    * reservation; `costUsd: null` is the unknown/poison marker. Absent on pre-#145 records. */
@@ -167,3 +172,6 @@ export interface ExpertState {
 }
 export const emptyExpertState = (): ExpertState => ({schema:1,experts:{},teams:{},conversations:{},assignments:{},messages:{},memory:{},receipts:{}});
 export const isUnfinished = (a: Assignment) => ["queued", "running", "waiting"].includes(a.status);
+
+/** What work for a standing duty goes by when it is given out, or why it may not be. */
+export type Dispatch = { readonly refused: string } | { readonly direction: string; readonly doneWhen: readonly string[]; readonly evidence?: string; readonly workspaceId?: string };

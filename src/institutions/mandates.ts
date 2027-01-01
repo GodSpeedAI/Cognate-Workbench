@@ -19,9 +19,11 @@ import { Changes, ALLOWS, type Allow } from "./changes.ts";
 import { compare, parseCondition } from "./conditions.ts";
 import { reworded, bindingsOf, Conflicts, type Decider, goesAhead, holderOf, idOf, isAuthorizedDecider, isTime, readable, type Effect, type Reliance, type Window } from "./conflicts.ts";
 import { readFacts, sha256, words } from "./manifest.ts";
-import { caseAcceptanceState, casePermissionState, caseSettlementState, decisionDigest, MAX_CHAIN, tokensOf, type CaseSettlementState, type InstitutionsService } from "./service.ts";
-import { caseThread, institutionThread, DUTY_SHARDS, dueThread, dutiesThread, listedThread, mandateHistoryThread, mandateThread, resourcesThread, signalThread, workThread } from "./store.ts";
+import { caseAcceptanceState, casePermissionState, caseSettlementState, type CaseSettlementState } from "../domain/workStates.ts";
+import { decisionDigest, MAX_CHAIN, tokensOf, type InstitutionsService } from "./service.ts";
+import { caseThread, institutionThread, DUTY_SHARDS, dueThread, dutiesThread, listedThread, mandateHistoryThread, mandateThread, resourcesThread, signalThread, unheardThread, dispositionThread, workThread } from "./store.ts";
 import type { Facts, Institution, InstitutionCase } from "./types.ts";
+import type { Dispatch } from "../experts/types.ts";
 
 type Input = Record<string, unknown>;
 export type Watch =
@@ -65,7 +67,7 @@ export interface Mandate {
   status: "proposed" | "active" | "paused" | "ended"; paused: { readonly why: "failures" | "tokens" | "payment" | "expired" | "owner" | "person"; readonly words: string; readonly at: string } | null;
   next: Record<string, string>; commits: Record<string, string>; pending: Pending[]; heard: string[];
   /** Individual recorded dispositions for pending events that were opened, declined, or cleared on mandate end (NERV-2). */
-  dispositions?: PendingDisposition[];
+  dispositions?: PendingDisposition[]; dispositionPages?: number;
   failures: number; used: number; allowed: number; expiresAt: string; opened: { day: string; count: number }; episodes: Episode[]; completed?: number; settled: number; stopped: number;
   /** Mandates a person said this one goes before. Kept, so that the same two never ask twice. */
   before: string[];
@@ -89,7 +91,7 @@ interface OpenCase { readonly institutionId: string; status: InstitutionCase["st
   /** The next moment a step given out runs past the time agreed for it. */ late?: string; /** One has, and nobody took that up. */ overdue?: true }
 interface Signal { readonly key: string; readonly source: string; readonly type: string; readonly facts: Facts; readonly chain: readonly string[]; readonly at: string; /** Who has it already, while others still wait for it. */ readonly had?: readonly string[];
   /** The case whose end this is. Its mandate is told before anybody else. */
-  readonly ended?: string }
+  readonly ended?: string; readonly dispositions?: readonly SignalDisposition[] }
 /** `due`: for each shard of duties the earliest time something in it is to be looked at. `asks`: mandates a person owes an answer. */
 export interface Work { readonly schema: 1; open: Record<string, OpenCase>; due: Record<string, string>; asks: Record<string, true>; signals: Record<string, Signal>;
   /** Earliest steady dueAt across all shards (per-shard map lives in `dueThread` so `workThread` stays O(1) as teams scale). */ nextDue?: string;
@@ -128,7 +130,7 @@ export interface AttentionItem {
   readonly decider?: Decider;
 }
 
-const LOOK_BACK = 20, MAX_WATCHES = 8, HISTORY_PAGE = 20, KEEP_EPISODES = 50, KEEP_HEARD = 100, MAX_WAITING = 500, MAX_WAITING_CHARS = 400_000, MAX_UNDELIVERED = 100, MAX_BEFORE = 1_000, RECHECK_MS = 60_000, MAX_YEARS_MS = 366 * 86_400_000;
+const LOOK_BACK = 20, MAX_WATCHES = 8, HISTORY_PAGE = 20, KEEP_EPISODES = 50, KEEP_HEARD = 100, MAX_WAITING = 500, MAX_WAITING_CHARS = 400_000, MAX_UNDELIVERED = 100, MAX_BEFORE = 1_000, RECHECK_MS = 60_000, KEEP_DISPOSITIONS = 1_000, DISPOSITION_PAGE = 500, MAX_YEARS_MS = 366 * 86_400_000;
 const NAME = /^[A-Za-z0-9][\w.:/-]{0,119}$/;
 const hash = (v: unknown): string => sha256(v).slice(7, 47);
 const whole = (v: unknown, what: string, min: number, max: number): number => { if (!Number.isInteger(v) || (v as number) < min || (v as number) > max) throw new Error(`${what} is a whole number from ${min} to ${max}`); return v as number; };
@@ -297,6 +299,13 @@ export class StandingWork {
   }
   /** Saves a mandate and what the index needs of it: when to look at it next, and what it listens for. */
   async keep(tenant: string, m: Mandate, version: number): Promise<void> {
+    // Past the limit the oldest move to their own page first. Entries are only ever added, so a repeat writes the same page.
+    while ((m.dispositions?.length ?? 0) > KEEP_DISPOSITIONS) {
+      const page = m.dispositionPages ?? 0, thread = dispositionThread(m.mandateId, page);
+      await this.institutions.write(tenant, thread, { entries: m.dispositions!.slice(0, DISPOSITION_PAGE) }, (await this.institutions.read(tenant, thread)).version);
+      m.dispositionPages = page + 1;
+      m.dispositions = m.dispositions!.slice(DISPOSITION_PAGE);
+    }
     await this.index(tenant, (work) => { (work.dirtyMandates ??= {})[m.mandateId] = true; });
     await this.institutions.write(tenant, mandateThread(m.mandateId), m, version);
     await this.entered(tenant, m);
@@ -484,7 +493,7 @@ export class StandingWork {
     const { record: institution } = await this.institutions.institution(ctx.tenant, m.institutionId), overlaps = await this.overlaps(ctx.tenant, institution, m.terms);
     if (input.expectedDigest !== this.digest(m, institution, overlaps, await this.wouldMeet(ctx.tenant, m, overlaps))) throw new Error("This is not what you were shown: the terms, who holds the roles, or who else looks after the same thing, have changed. Look again; nothing was started");
     if (overlaps.length && input.alongside !== true) throw new Error(`${overlaps[0]!.institution} already looks after this (${overlaps[0]!.title}). Say that both should, or give it to them`);
-    this.ownerOf(institution, m.terms);
+    this.ownerActs(institution, m.terms, ctx.actor.id);
     m.status = "active";
     m.approvedBy = ctx.actor.id;
     m.approvedAt = this.iso();
@@ -626,6 +635,11 @@ export class StandingWork {
     return (await this.mandate(tenant, id)).record;
   }
   /** Complete revision history of a mandate across archived pages and inline recent entries (oldest first). */
+  /** Every disposition ever recorded for a mandate, oldest first. For an audit; nothing that runs often reads it. */
+  async dispositionsOf(tenant: string, m: Mandate): Promise<PendingDisposition[]> {
+    const pages = await Promise.all(Array.from({ length: m.dispositionPages ?? 0 }, async (_, p) => (await this.institutions.read<{ entries: PendingDisposition[] }>(tenant, dispositionThread(m.mandateId, p))).record!.entries));
+    return [...pages.flat(), ...(m.dispositions ?? [])];
+  }
   async historyOf(tenant: string, m: Mandate): Promise<NonNullable<Mandate["history"]>> {
     const pages = m.historyPages ?? 0;
     if (pages === 0) return [...(m.history ?? [])];
@@ -675,7 +689,7 @@ export class StandingWork {
     await this.keep(tenant, m, version);
   }
   private recordDisposition(m: Mandate, entry: PendingDisposition): void {
-    m.dispositions = [...(m.dispositions ?? []), entry].slice(-1_000);
+    m.dispositions = [...(m.dispositions ?? []), entry];
   }
   private endMandate(m: Mandate, why: string): void {
     const at = this.iso();
@@ -706,6 +720,11 @@ export class StandingWork {
     if (b?.substrate !== "person") throw new Error(`${terms.owner} answers for this, and has to be held by a person`);
     return b.participant;
   }
+  /** Starting a duty, starting it again and changing its terms are its owner's to do. Anybody may pause or end it. An owner named without an account is vouched for by whoever named them. */
+  private ownerActs(institution: Institution, terms: Terms, actorId: string): void {
+    const who = this.ownerOf(institution, terms), account = institution.revisions.find((r) => r.revision === institution.revision)!.bindings.find((x) => x.role === terms.owner)!.actorId;
+    if (account && account.trim() !== actorId.trim()) throw new Error(`Only ${who} (actor ${account}), who holds ${terms.owner}, may do this; ${actorId} is not authorized`);
+  }
   private async setNext(tenant: string, m: Mandate): Promise<void> {
     for (const [n, w] of m.terms.watches.entries()) {
       if (w.kind === "calendar") { const at = nextOccurrenceAfter(w.recurrence, this.now()); if (at) m.next[n] = at; else delete m.next[n]; }
@@ -722,6 +741,7 @@ export class StandingWork {
   async manage(input: Input, ctx: HandlerContext) {
     const { record: m, version } = await this.mandate(ctx.tenant, input.mandateId), action = String(input.action);
     if (m.status === "ended") throw new Error("This standing responsibility has ended");
+    if (action === "revise" || action === "resume") this.ownerActs((await this.institutions.institution(ctx.tenant, m.institutionId)).record, m.terms, ctx.actor.id);
     if (action === "revise") { const now = await this.revise(ctx.tenant, m.mandateId, object(input.terms, "What changes"), ctx.actor.id, words(input.why, "why", 1_000)); return { mandateId: now.mandateId, status: now.status, revision: now.revision }; }
     if (action === "pause") { if (m.status !== "active") throw new Error("It is not at work"); this.pause(m, "person", "Paused by a person"); }
     else if (action === "resume") { if (m.status !== "paused" || m.paused?.why === "expired" || m.paused?.why === "tokens") throw new Error("Answer what it is waiting for instead"); await this.resume(ctx.tenant, m); }
@@ -778,7 +798,6 @@ export class StandingWork {
   async sense(tenant: string, institution: Institution, type: "commitment.missed" | "check.failed" | "authority.expired" | "resource.exhausted" | "failure.recurring" | "team.changed" | "team.retired", what: unknown, facts: Facts, chain: readonly string[] = []): Promise<boolean> {
     const s: Signal = { key: hash({ sensed: type, what }), source: `institution:${institution.institutionId}`, type, facts: { ...facts, organization: institution.title.slice(0, 200) }, chain, at: this.iso() };
     const listening = await this.listed(tenant, `${s.source}\n${type}`);
-    if (!listening.length) return false;
     await this.signal(tenant, s);
     // Taken up only where somebody at work waits for just this. Otherwise a person still has to hear of it.
     for (const id of listening) {
@@ -789,15 +808,21 @@ export class StandingWork {
   }
   /** Kept first, then passed on, then marked as seen, so that a stop in between loses nothing and repeats nothing. */
   private async signal(tenant: string, s: Signal): Promise<{ heardBy: number; repeated: boolean }> {
-    if (!(await this.listed(tenant, `${s.source}\n${s.type}`)).length) return { heardBy: 0, repeated: false };
+    if (!(await this.listed(tenant, `${s.source}\n${s.type}`)).length) {
+      if (!(await this.institutions.read(tenant, unheardThread(s.key))).record) await this.institutions.write(tenant, unheardThread(s.key), { schema: 1, ...s, heardBy: 0, dispositions: [] }, 0);
+      return { heardBy: 0, repeated: false };
+    }
     if ((await this.institutions.read(tenant, signalThread(s.key))).record) return { heardBy: 0, repeated: true };
-    await this.index(tenant, (w) => { w.signals[s.key] = s; });
-    return { heardBy: await this.deliver(tenant, s), repeated: false };
+    // One that is still waiting keeps who had it and what was said of each: the same report again does not start it over.
+    let waiting = s;
+    await this.index(tenant, (w) => { waiting = w.signals[s.key] ??= s; });
+    return { heardBy: await this.deliver(tenant, waiting), repeated: false };
   }
   private async deliver(tenant: string, s: Signal): Promise<number> {
     let count = 0, failed: unknown, held = false;
     const had: string[] = [];
-    const dispositions: SignalDisposition[] = [];
+    // What earlier attempts said of each team stays said.
+    const dispositions: SignalDisposition[] = [...(s.dispositions ?? [])];
     const at = this.iso();
     if (s.ended) {
       const c = (await this.institutions.read<InstitutionCase>(tenant, caseThread(s.ended))).record;
@@ -819,23 +844,26 @@ export class StandingWork {
       const watch = watchOf(m, s);
       // Full: it stays in the queue until there is a place. Until then the team it came from starts nothing new (`evaluate`).
       if (watch && !this.hold(m, { key: s.key, why: `${s.type} from ${s.source.startsWith("institution:") ? s.facts.organization ?? "another team" : s.source}`, facts: s.facts, chain: s.chain, since: s.at })) { held = true; continue; }
-      if (watch) { count++; dispositions.push({ mandateId: id, outcome: "queued", at }); }
-      else { dispositions.push({ mandateId: id, outcome: "skipped_no_match", at, reason: "Watch condition did not match event facts" }); }
       m.heard = [...m.heard, s.key].slice(-KEEP_HEARD);
       await this.keep(tenant, m, version);
+      // Said only once the duty has it on record.
+      if (watch) { count++; dispositions.push({ mandateId: id, outcome: "queued", at }); }
+      else { dispositions.push({ mandateId: id, outcome: "skipped_no_match", at, reason: "Watch condition did not match event facts" }); }
       had.push(id);
     } catch (error) { failed = error; }
     // It stays queued until everyone has it, with who had it: a mandate remembers only the last names it heard.
-    if ((failed !== undefined || held) && had.length) await this.index(tenant, (w) => { const kept = w.signals[s.key]; if (kept) w.signals[s.key] = { ...kept, had: [...(kept.had ?? []), ...had] }; });
+    const said = [...new Map(dispositions.map((d) => [`${d.mandateId}\n${d.outcome}`, d])).values()];
+    if ((failed !== undefined || held) && (had.length || said.length)) await this.index(tenant, (w) => { const kept = w.signals[s.key]; if (kept) w.signals[s.key] = { ...kept, had: [...(kept.had ?? []), ...had], dispositions: said }; });
     if (failed !== undefined) throw failed;
     if (held) return count;
-    await this.institutions.write(tenant, signalThread(s.key), { schema: 1, ...s, heardBy: count, dispositions }, 0);
+    await this.institutions.write(tenant, signalThread(s.key), { schema: 1, ...s, heardBy: said.filter((d) => d.outcome === "queued").length, dispositions: said }, 0);
     await this.index(tenant, (w) => { delete w.signals[s.key]; });
     return count;
   }
   /** Read the durable delivery and per-mandate disposition record for an accepted signal key (NERV-2). */
   async signalRecord(tenant: string, key: string): Promise<(Signal & { readonly heardBy: number; readonly dispositions?: readonly SignalDisposition[] }) | undefined> {
-    return (await this.institutions.read<Signal & { readonly heardBy: number; readonly dispositions?: readonly SignalDisposition[] }>(tenant, signalThread(key))).record;
+    type Kept = Signal & { readonly heardBy: number };
+    return (await this.institutions.read<Kept>(tenant, signalThread(key))).record ?? (await this.institutions.read<Kept>(tenant, unheardThread(key))).record;
   }
   /** What cannot start yet waits, each with its own facts. False when there is no place for one more. */
   private hold(m: Mandate, p: Pending): boolean {
@@ -926,6 +954,17 @@ export class StandingWork {
       : m.terms.intervene && compare(parseCondition(m.terms.intervene)!, factsOf(c)) === true ? held("asks", `You asked to be asked when ${m.terms.intervene}`)
       : pays > (m.episodes.find((e) => e.caseId === c.caseId)?.paid ?? 0) ? held("payment", `It is to pay ${pays}, and that was not counted when it started`) : undefined;
     return why && !(await this.fresh(tenant, c, holdKey(why.why, m, c))) ? why : undefined;
+  }
+  /** What the next piece of work for a case goes by, or why none may be given out. Undefined: no duty stands behind it. */
+  async dispatch(tenant: string, caseId: string, mandateId: string): Promise<Dispatch | undefined> {
+    const c = (await this.institutions.read<InstitutionCase>(tenant, caseThread(caseId))).record;
+    const id = c && mandateIdOfCase(c);
+    if (!c || !id || id !== mandateId) return undefined;
+    if (c.closed) return { refused: "This case was closed. Nothing more is done for it" };
+    const held = await this.mayGo(tenant, c);
+    if (held) return { refused: `${held.words}. No further step is started until a person allows it` };
+    const m = (await this.mandate(tenant, id)).record;
+    return { direction: m.terms.direction, doneWhen: m.terms.doneWhen, ...(m.terms.evidence ? { evidence: m.terms.evidence } : {}), ...(m.terms.workspaceId ? { workspaceId: m.terms.workspaceId } : {}) };
   }
   private async root(tenant: string, c: InstitutionCase): Promise<{ record: InstitutionCase; version: number } | undefined> {
     let at: InstitutionCase = c, version = -1;
@@ -1344,6 +1383,8 @@ export class StandingWork {
         throw new Error("That has been settled already. Nothing was changed");
       }
     }
+    // These set the duty to work again, or allow it more. That is its owner's, whether it is done on its page or in answer to its question.
+    if (["leave", "more", "resume", "renew"].includes(choice)) this.ownerActs((await this.institutions.institution(ctx.tenant, m.institutionId)).record, m.terms, ctx.actor.id);
     if (choice === "end") { this.endMandate(m, "Ended by a person"); }
     else if (choice === "leave") { const dropped = m.pending.shift(); if (dropped) this.recordDisposition(m, { key: dropped.key, why: dropped.why, outcome: "declined_by_person", at: this.iso(), reason: "Left out by a person" }); await this.resume(ctx.tenant, m); }
     else if (choice === "more" && m.paused?.why === "payment") { m.morePay = (m.paid ?? 0) + paymentOf({ ...m.terms.facts, ...m.pending[0]?.facts }) - (m.terms.limits.payment ?? 0); await this.resume(ctx.tenant, m); }

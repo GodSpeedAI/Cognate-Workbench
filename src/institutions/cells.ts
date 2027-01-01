@@ -18,7 +18,7 @@ import { buildEvaluationCriterion, criterionDigest, digestOfText, operationId, q
 import { doer, readFacts, sha256, words } from "./manifest.ts";
 import { heldOf, type AttentionItem, type Claim, type Resources, type Work } from "./mandates.ts";
 import { apart, digestOf, MAX_CHAIN, type InstitutionsService, type Returned } from "./service.ts";
-import { caseThread, cellsThread, resourcesThread, workThread } from "./store.ts";
+import { askedThread, caseThread, cellsThread, resourcesThread, workThread } from "./store.ts";
 import type { Facts, Institution, InstitutionCase } from "./types.ts";
 
 type Input = Record<string, unknown>;
@@ -41,7 +41,7 @@ interface Record_ { readonly schema: 1; guests: Record<string, Guest>; hosts: Re
 export type Said = Returned | { readonly waiting: string } | { readonly refused: string; readonly receipt?: unknown };
 interface Ask { readonly requestId: string; readonly text: string; readonly facts: Facts; readonly doneWhen: readonly string[]; readonly chain: readonly string[]; readonly originPermission?: string; readonly originClaims?: readonly Claim[] }
 /** What another cell says it can do for us now. */
-interface Offer { readonly institution: string; readonly steps: readonly { readonly id: string; readonly kind: string }[]; readonly open: number; readonly today: number; readonly free: readonly { readonly resource: string; readonly needs: number; readonly free: number }[]; readonly taking: boolean; readonly expiresAt: string }
+interface Offer { readonly institution: string; readonly steps: readonly { readonly id: string; readonly kind: string; readonly resource?: string }[]; readonly open: number; readonly today: number; readonly free: readonly { readonly resource: string; readonly needs: number; readonly free: number }[]; readonly taking: boolean; readonly expiresAt: string }
 
 const KEY = "institutions:cell-key", FRESH_MS = 5 * 60_000, MAX_BODY = 512 * 1024, JOIN_MS = 60 * 60_000, YEAR_MS = 366 * 86_400_000, MAX_WORKERS = 50, MAX_GUESTS = 500;
 /** How long an answer from SEA-Forge is waited for on the spot. After that the work waits and the rest of Workbench goes on. */
@@ -56,8 +56,8 @@ const HEARD_MS = 10 * 60_000, PER_MINUTE = 600, TELL_MS = 7 * 86_400_000;
 const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/, WORLD = /^world:[^\s@]+@sha256:[0-9a-f]{64}$/;
 const OFF = "Work for other machines needs SEA-Forge to decide about it and RealityTrace to check how it ended. Neither is switched on here. Set COGNATE_GOVERNANCE=sea-forge and the COGNATE_REALITYTRACE_ settings, as the page Connect two machines describes, and start Workbench again";
 export const ANY = "cell:any:";
-/** What a request is, whoever sends it and however often. */
-const requestOf = (b: Input): string => sha256({ requestId: b.requestId, text: b.text, facts: b.facts, doneWhen: b.doneWhen, chain: b.chain, ...(b.originPermission ? { originPermission: b.originPermission } : {}), ...(b.originClaims !== undefined ? { originClaims: b.originClaims } : {}) });
+/** What a request is, whoever sends it and however often. Every word of it that can change what is taken up is part of it, so an approval is for that and no other. */
+const requestOf = (b: Input): string => sha256({ requestId: b.requestId, text: b.text, facts: b.facts, doneWhen: b.doneWhen, chain: b.chain, ...(b.originPermission ? { originPermission: b.originPermission } : {}), ...(b.originClaims !== undefined ? { originClaims: b.originClaims } : {}), ...(b.claims !== undefined ? { claims: b.claims } : {}), ...(b.uses !== undefined ? { uses: b.uses } : {}) });
 const LEFT = "This machine is no longer connected to the one that holds it", CHANGED = "it is not what SEA-Forge was asked about before. Try it again";
 /** Where the permission to send one try of one stage is kept with its case. */
 export const sendKey = (n: string, attempt: number): string => `send:${n}:${attempt}`;
@@ -127,7 +127,7 @@ export class Cells {
   /** What the other cells said last. Lost at a restart, and then simply asked for again. */
   readonly #said = new Map<string, { said: Said; next: number; wait: number; asking: boolean; shape: string; at: number }>();
   /** What SEA-Forge has answered and nobody has read yet. It is read once: a second look gets a second answer. */
-  readonly #asked = new Map<string, { readonly q: Question; said?: Ruling; busy: boolean; next: number; wait: number; note: string; at: number }>();
+  readonly #asked = new Map<string, { readonly q: Question; said?: Ruling | { readonly spent: true }; busy: boolean; next: number; wait: number; note: string; at: number }>();
   readonly #offers = new Map<string, { offer: Offer | null; at: number; tried: number }>();
   readonly #met = new Map<string, { minute: number; count: number }>();
   /** What is being settled or told, and when what did not work is tried again. */
@@ -171,9 +171,9 @@ export class Cells {
     const offers = new Map(await Promise.all(Object.entries(r.hosts).map(async ([key, h]) => [key, h.status === "active" ? await this.offer(key, h) : null] as const)));
     return {
       cellId, ready: this.authority !== undefined, ...(this.authority ? {} : { because: OFF }),
-      mayAskUs: Object.values(r.guests).map((g) => ({ id: g.id, name: g.name, cellId: g.cellId, institutionId: g.institutionId, limits: g.limits, uses: g.uses ?? [], expiresAt: g.expiresAt, status: state(g), openedToday: g.opened.day === now.slice(0, 10) ? g.opened.count : 0 })),
+      mayAskUs: Object.values(r.guests).map((g) => ({ standing: "declared" as const, openedStanding: "observed" as const, id: g.id, name: g.name, cellId: g.cellId, institutionId: g.institutionId, limits: g.limits, uses: g.uses ?? [], expiresAt: g.expiresAt, status: state(g), openedToday: g.opened.day === now.slice(0, 10) ? g.opened.count : 0 })),
       // An offer that is old, or from a cell that takes nothing now, is not shown as one.
-      weMayAsk: Object.entries(r.hosts).map(([key, h]) => ({ participant: `cell:${key}`, cellId: h.cellId, name: h.name, institution: h.institution, worldRef: h.worldRef, url: h.url, expiresAt: h.expiresAt, status: state(h), offer: offers.get(key) ?? null })),
+      weMayAsk: Object.entries(r.hosts).map(([key, h]) => ({ standing: "declared" as const, participant: `cell:${key}`, cellId: h.cellId, name: h.name, institution: h.institution, worldRef: h.worldRef, url: h.url, expiresAt: h.expiresAt, status: state(h), offer: offers.get(key) ?? null })),
     };
   }
   /** What a cell offers now, asked for again when it is a minute old or when `fresh` is requested (e.g. before placing work). Null when it has not been heard from, refused, or takes nothing. */
@@ -200,10 +200,11 @@ export class Cells {
     }
     return at.offer?.taking && at.offer.expiresAt > this.iso() && this.now() - at.at < OFFER_MS ? at.offer : null;
   }
-  /** A connected cell that offers this team and has room for a case now, the one with the most room first. */
-  async place(institution: string): Promise<string | undefined> {
+  /** A connected cell that offers this team, makes what the step needs and has room for a case now, the one with the most room first. */
+  async place(institution: string, needs?: string): Promise<string | undefined> {
     const found = await Promise.all(Object.entries((await this.records()).hosts).filter(([, h]) => h.status === "active" && h.institution === institution).map(async ([key, h]) => ({ key, offer: await this.offer(key, h, true) })));
-    const best = found.flatMap((f) => (f.offer && Math.min(f.offer.open, f.offer.today) > 0 && f.offer.free.every((x) => x.free >= x.needs) ? [{ key: f.key, room: f.offer.open }] : [])).sort((x, y) => y.room - x.room || x.key.localeCompare(y.key))[0];
+    const makes = (o: Offer) => o.institution === institution && (needs === undefined || o.steps.some((s) => s.resource?.toLowerCase() === needs.toLowerCase()));
+    const best = found.flatMap((f) => (f.offer && makes(f.offer) && Math.min(f.offer.open, f.offer.today) > 0 && f.offer.free.every((x) => x.free >= x.needs) ? [{ key: f.key, room: f.offer.open }] : [])).sort((x, y) => y.room - x.room || x.key.localeCompare(y.key))[0];
     // One case is not given to a place that was counted for another: the next one asks again.
     if (best) this.#offers.delete(best.key);
     return best && `cell:${best.key}`;
@@ -318,6 +319,8 @@ export class Cells {
       const said = await this.leave(asked, slot.turn ?? 1, about, !reuse, waitMs);
       if ("stale" in said) {
         const next = (slot.turn = (slot.turn ?? 1) + 1);
+        // While SEA-Forge cannot be reached it is asked less and less often, under whatever name.
+        if (said.backoff) this.#asked.set(`${asked.id}-${next}`, { q: { ...asked, id: `${asked.id}-${next}` }, busy: false, next: 0, wait: said.backoff, note: "Waiting for SEA-Forge to say whether this may go ahead", at: this.now() });
         await this.change((r) => { r.turns = Object.fromEntries([...Object.entries(r.turns ?? {}).filter(([id]) => id !== asked.id), [asked.id, next]].slice(-500)); });
         continue;
       }
@@ -331,7 +334,7 @@ export class Cells {
    * One question, with one answer however often it is asked. SEA-Forge is waited for only a moment; then the work waits, says so,
    * and the next turn looks again. No answer is never a yes. What it wants a person to decide is kept until somebody has.
    */
-  private async leave(asked: Question, turn: number, about: About, mustBeFresh = false, waitMs = SOON_MS): Promise<{ readonly allowed: Held } | { readonly refused: string } | { readonly waiting: string } | { readonly stale: true }> {
+  private async leave(asked: Question, turn: number, about: About, mustBeFresh = false, waitMs = SOON_MS): Promise<{ readonly allowed: Held } | { readonly refused: string } | { readonly waiting: string } | { readonly stale: true; readonly backoff?: number }> {
     const port = this.authority;
     if (!port) return { waiting: "Waiting: SEA-Forge, which decides about work between machines, is switched off here" };
     const q: Question = turn === 1 ? asked : { ...asked, id: `${asked.id}-${turn}` }, wait = (await this.records()).waits?.[q.id], before = wait?.q ?? this.#asked.get(q.id)?.q;
@@ -350,6 +353,8 @@ export class Cells {
     const said = at.said;
     at.said = undefined;
     if (!said) return { waiting: at.note };
+    // Put to SEA-Forge before, and its answer is not here: it is asked about anew, never again under that name.
+    if ("spent" in said) { const { wait: backoff } = at; await forget(); return { stale: true, backoff }; }
     if ("silent" in said && /ledger_integrity|request_id_reused/.test(said.silent)) { await forget(); return { refused: CHANGED }; }
     if ("silent" in said) return { waiting: at.note = /unreachable/.test(said.silent) ? "Waiting: SEA-Forge cannot be reached, and nothing goes ahead without it" : `Waiting: SEA-Forge gave no answer that can be used (${said.silent})` };
     if ("approval" in said) {
@@ -362,10 +367,21 @@ export class Cells {
     await forget();
     return { allowed: { ...said.allowed, question: q } };
   }
-  private async ruling(port: WorkAuthority, q: Question, wait: Wait | undefined): Promise<Ruling> {
-    if (!wait) return port.rule(q);
+  /**
+   * SEA-Forge answers one name once and repeats that for good, whatever its policy says by then. So each name is written down before
+   * it is put to it. If Workbench stops, or the answer is lost, before the permission is kept, the name is not used again and the
+   * policy in force is asked.
+   */
+  private async firstAsk(operation: string): Promise<boolean> {
+    const thread = askedThread(operation);
+    if ((await this.institutions.read(this.tenant, thread)).version) return false;
+    await this.institutions.write(this.tenant, thread, { schema: 1, at: this.iso() }, 0);
+    return true;
+  }
+  private async ruling(port: WorkAuthority, q: Question, wait: Wait | undefined): Promise<Ruling | { readonly spent: true }> {
+    if (!wait) return (await this.firstAsk(q.id)) ? port.rule(q) : { spent: true };
     const now = await port.standing(wait.approval);
-    if (now === "approved" || now === "used") return port.rule(q, wait.approval);
+    if (now === "approved" || now === "used") return (await this.firstAsk(`${q.id}-approved`)) ? port.rule(q, wait.approval) : { spent: true };
     if (now === "rejected") return { refused: "The person SEA-Forge asked did not allow it" };
     if (now === "expired") return { refused: "Nobody answered SEA-Forge in time, so it is not allowed" };
     return now === "pending" ? { approval: wait.approval, until: wait.until } : { silent: "it does not say where the approval stands" };
@@ -406,6 +422,11 @@ export class Cells {
         expects: criterion.expected_digest, criterion_id: criterion.criterion_id, criterion_revision: criterion.revision, criterion_digest: criterionDigest(criterion),
       }),
     };
+  }
+  /** Why the permission a case came in by covers no more work, once its time is over. Known here, so it holds with SEA-Forge and the other cell both out of reach. */
+  async lapsed(c: InstitutionCase): Promise<string | undefined> {
+    const asker = cellOf(c), g = asker === undefined ? undefined : permissionOf(await this.records(), c.origin?.permission, asker, c.origin?.kind === "cell" ? c.institutionId : undefined);
+    return g && g.expiresAt <= this.iso() ? `The permission ${g.name} had to ask for this ran out on ${g.expiresAt.slice(0, 10)}. The work under way was stopped` : undefined;
   }
   /**
    * Asked before every step of a case that is for another cell, whoever takes the step, and again when a person's answer is about to
@@ -655,7 +676,7 @@ export class Cells {
     if (g.expiresAt <= this.iso()) throw new Refused("the permission to ask has run out");
     const { record } = await this.institutions.institution(this.tenant, g.institutionId);
     return {
-      institution: record.title, steps: record.manifest.interactions.map((i) => ({ id: i.id, kind: i.kind })), expiresAt: g.expiresAt,
+      institution: record.title, steps: record.manifest.interactions.map((i) => ({ id: i.id, kind: i.kind, ...(i.resource ? { resource: i.resource } : {}) })), expiresAt: g.expiresAt,
       open: Math.max(0, g.limits.open - (await this.openFor(g)).length), today: Math.max(0, g.limits.perDay - (g.opened.day === this.iso().slice(0, 10) ? g.opened.count : 0)),
       free: await Promise.all((g.uses ?? []).map(async (u) => ({ resource: u.resource, needs: u.amount, free: Math.max(0, await this.free(u.resource)) }))),
       taking: this.authority !== undefined && record.status === "active" && g.expiresAt > this.iso() && Boolean(await this.institutions.experts.standing(this.tenant)),
@@ -738,19 +759,13 @@ export class Cells {
     const localMandatory = new Map<string, number>();
     for (const u of guest.uses ?? []) localMandatory.set(u.resource, (localMandatory.get(u.resource) ?? 0) + u.amount);
     // Separate mandatory local reservations from delegated authority (FED-4):
-    // when originClaims is non-empty, only resources present in both localMandatory and originTotals may be delegated onward or explicitly requested.
+    // when a grant came with the request, even an empty one, only resources present in both localMandatory and originTotals may be delegated onward or explicitly requested.
     const delegatedAllowed = new Map<string, number>();
     let originTotals: Map<string, number> | undefined;
     if (e.body.originClaims !== undefined) {
       originTotals = sumClaims(e.body.originClaims, "origin permission");
-      if (originTotals.size > 0) {
-        for (const [res, amt] of localMandatory) {
-          if (originTotals.has(res)) {
-            delegatedAllowed.set(res, Math.min(amt, originTotals.get(res)!));
-          }
-        }
-      } else {
-        for (const [res, amt] of localMandatory) delegatedAllowed.set(res, amt);
+      for (const [res, amt] of localMandatory) {
+        if (originTotals.has(res)) delegatedAllowed.set(res, Math.min(amt, originTotals.get(res)!));
       }
     } else {
       for (const [res, amt] of localMandatory) delegatedAllowed.set(res, amt);
@@ -784,8 +799,8 @@ export class Cells {
       }
     }
     const localReservation: Claim[] = [...reservationMap.entries()].filter(([, amt]) => amt > 0).map(([resource, amount]) => ({ resource, amount }));
-    // Delegated onward claims never include a local resource absent from a non-empty upstream grant.
-    const delegatedSource = requestedTotals && requestedTotals.size > 0 ? requestedTotals : delegatedAllowed;
+    // Delegated onward claims never include a local resource absent from the upstream grant. Asking for nothing grants nothing.
+    const delegatedSource = requestedTotals ?? delegatedAllowed;
     const delegatedClaims: Claim[] = [...delegatedSource.entries()].filter(([, amt]) => amt > 0).map(([resource, amount]) => ({ resource, amount }));
     let c = there;
     if (!c) {
@@ -805,7 +820,7 @@ export class Cells {
       if ("waiting" in said) throw new Refused(said.waiting, true);
       if ("refused" in said) throw new Refused(said.refused);
       await this.change((r) => { const g = r.guests[id]!; g.opened = g.opened.day === today ? { day: today, count: g.opened.count + 1 } : { day: today, count: 1 }; });
-      c = await this.institutions.open(record, version, { facts, text, doneWhen, workspaceId: guest.workspaceId, caseId, origin: { kind: "cell", id: e.from, step: requestId, chain, permission: guest.id, ...((originTotals && originTotals.size > 0) || delegatedClaims.length ? { claims: delegatedClaims } : {}), ...(typeof under.ledgerEntry === "string" && ULID.test(under.ledgerEntry) ? { under: under.ledgerEntry } : {}) }, request, permits: { accept: { ...slot, held: { ...said.allowed, expected, criterion } } }, ...(localReservation.length ? { claims: localReservation } : {}) }, asPerson(this.tenant, guest.by));
+      c = await this.institutions.open(record, version, { facts, text, doneWhen, workspaceId: guest.workspaceId, caseId, origin: { kind: "cell", id: e.from, step: requestId, chain, permission: guest.id, claims: delegatedClaims, ...(typeof under.ledgerEntry === "string" && ULID.test(under.ledgerEntry) ? { under: under.ledgerEntry } : {}) }, request, permits: { accept: { ...slot, held: { ...said.allowed, expected, criterion } } }, ...(localReservation.length ? { claims: localReservation } : {}) }, asPerson(this.tenant, guest.by));
     }
     const told = await this.institutions.returned(this.tenant, c), held = c.permits?.accept?.held;
     if (c.status === "done" && !held) throw new Refused("it was done before SEA-Forge decided about work between machines, so nobody can settle it");
@@ -813,6 +828,11 @@ export class Cells {
     if (c.status === "done" && !held!.settlement) {
       if (held!.trouble && !(await this.records()).owed?.[`${caseId} accept`]) throw new Refused(`it was done, but SEA-Forge there could not settle it in a week: ${held!.trouble}`);
       return { ...told, status: "running", reason: "It is done, and being settled" } as unknown as Input;
+    }
+    // A settled record that no longer matches, or cannot be checked, is never told as settled.
+    if (c.status === "done" && held!.settlement!.status === "settled" && told.settlement !== "settled") {
+      if (told.settlement === "pending") return { ...told, status: "running" } as unknown as Input;
+      throw new Refused(told.reason);
     }
     if (c.status === "done" && held!.settlement!.status !== "settled") throw new Refused("it was done, but SEA-Forge did not settle it: what was found is not what was expected");
     // What the other cell may cite: who did each step, what was found, and a digest of the record kept here. The record stays.
@@ -849,7 +869,7 @@ export function wrongReferences(a: Input, wanted: Wanted): string | undefined {
   const r = (a.references ?? {}) as Record<string, Input | undefined>, { decision: d, evidence: e, settlement: s } = r, op = String(d?.operationId ?? "");
   if (!d || !e || !s) return "it does not say how SEA-Forge there allowed and settled it";
   /** Asked again after a while, or after a person allowed it, a question keeps its name and gets an ending. */
-  const named = (id: string, name: string) => id.startsWith(name) && /^(-[1-9]\d{0,3})?(-approved)?$/.test(id.slice(name.length));
+  const named = (id: string, name: string) => id.startsWith(name) && /^(-[1-9]\d{0,14})?(-approved)?$/.test(id.slice(name.length));
   const decided = (x: Input) => x.decisionId === `env-authority_decision-${String(x.operationId)}` && ULID.test(String(x.ledgerEntry));
   if ((r.request as unknown) !== wanted.request || a.childId !== wanted.caseId || !named(op, wanted.accept)) return "what it cites was allowed for something else";
   const entries = [d.ledgerEntry, e.ledgerEntry, s.ledgerEntry].map(String);
@@ -939,7 +959,7 @@ function readOffer(a: Input): Offer | null {
   const count = (v: unknown): number => (Number.isSafeInteger(v) && (v as number) >= 0 ? (v as number) : 0), rows = (v: unknown): Input[] => (Array.isArray(v) ? v.slice(0, 200).filter((x): x is Input => Boolean(x) && typeof x === "object") : []), until = Date.parse(String(a.expiresAt));
   if (typeof a.institution !== "string" || !Number.isFinite(until)) return null;
   return {
-    institution: a.institution.slice(0, 200), steps: rows(a.steps).map((x) => ({ id: String(x.id).slice(0, 100), kind: String(x.kind).slice(0, 40) })), open: count(a.open), today: count(a.today),
+    institution: a.institution.slice(0, 200), steps: rows(a.steps).map((x) => ({ id: String(x.id).slice(0, 100), kind: String(x.kind).slice(0, 40), ...(typeof x.resource === "string" ? { resource: x.resource.slice(0, 200) } : {}) })), open: count(a.open), today: count(a.today),
     free: rows(a.free).map((x) => ({ resource: String(x.resource).slice(0, 120), needs: count(x.needs), free: count(x.free) })), taking: a.taking === true, expiresAt: new Date(until).toISOString(),
   };
 }
