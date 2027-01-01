@@ -66,7 +66,7 @@ test("a question asked ten thousand times still names the same work", () => {
 
 test("only the attempt that counts can put a settled case in doubt", async () => {
   // Its criterion is gone, so whenever this record is looked at, it is refused.
-  const spoiled = { held: { operationId: "o", expected: "a\n", found: "b\n", settlement: { status: "settled" } } };
+  const spoiled = { held: { operationId: "o", question: { claims: {} }, expected: "a\n", found: "b\n", settlement: { status: "settled" } } };
   const doubt = async (latest: number) => (await settledDoubts([{ caseId: "k", permits: { "send:deliver:1": spoiled }, runs: { deliver: { try: latest } } } as never], undefined)).get("k")?.state;
   expect(await doubt(1)).toBe("rejected");
   expect(await doubt(2)).toBeUndefined();
