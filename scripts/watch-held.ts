@@ -32,6 +32,8 @@ interface Bump { readonly from: string; readonly to: string; readonly line: stri
 interface Block { table: string | null; outside: boolean }
 /** A TOML table header, or the key that opens an entry of `package-lock.json`. */
 const TABLE = /^\s*\[+\s*([^\]]+?)\s*\]+\s*(?:#.*)?$|^\s*"([^"]*)"\s*:\s*\{\s*$/;
+/** A table's name as TOML reads it: quotes and the spaces around dots change nothing. A dot inside quotes stays in quotes. */
+const named = (table: string): string => (table.match(/"[^"]*"|'[^']*'|[^.\s]+/g) ?? []).map((k) => k.replace(/^(["'])([^.]*)\1$/, "$2")).join(".");
 /** A lockfile's line saying the entry comes from a registry, a repository or an address. */
 const FETCHED = /^\s*source\s*=\s*(?:"(?:registry|sparse|git)\+|\{\s*(?:registry|git|url)\s*=)/;
 /** Each version a patch changes, or null when it changes anything besides versions. */
@@ -42,7 +44,7 @@ const bumps = (patch: string): Bump[] | null => {
     const text = l.slice(1), header = TABLE.exec(text);
     // Nothing is known across the gap between two hunks.
     if (l.startsWith("@@")) block = { table: null, outside: false };
-    else if (header) block = { table: header[1] ?? header[2]!, outside: header[2]?.includes("node_modules/") ?? false };
+    else if (header) block = { table: header[1] === undefined ? header[2]! : named(header[1]), outside: header[2]?.includes("node_modules/") ?? false };
     if (FETCHED.test(text)) block.outside = true;
     if (l.startsWith("-")) out.push(text);
     if (l.startsWith("+")) { into.push(text); blocks.push(block); }

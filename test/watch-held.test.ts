@@ -33,6 +33,9 @@ test("the table a version sits in says whose it is", () => {
   const toml = (table: string, indent = "") => file("Cargo.toml", `@@ -1,3 +1,3 @@\n ${table}\n-${indent}version = "1.2.3"\n+${indent}version = "1.3.0"`);
   for (const t of ["[package]", "[workspace.package]", "[project]", "[tool.poetry]"]) expect(released(toml(t)), t).toBeNull();
   expect(released(toml("[package]", "  "))).toBeNull();
+  // The same tables, quoted or spaced. A dot inside quotes is part of one name, not two.
+  for (const t of ['["package"]', "['project']", "[workspace . package]", '[tool."poetry"]']) expect(released(toml(t)), t).toBeNull();
+  for (const t of ['["workspace.package"]', '["tool.poetry"]', '[dependencies."package"]']) expect(released(toml(t)), t).toContain("not the one being released");
   for (const t of ["[dependencies.serde]", "[workspace.dependencies.serde]", "[target.'cfg(unix)'.dependencies.serde]", "[dev-dependencies.serde]"]) {
     expect(released(toml(t)), t).toContain("not the one being released");
     expect(released(toml(t, "  ")), t).toContain("not the one being released");
