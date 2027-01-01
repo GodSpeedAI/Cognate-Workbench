@@ -199,6 +199,12 @@ function failing(path?: string): typeof world {
   };
 }
 
+/** Fails the write of the index. */
+const noIndex: typeof world = {
+  ...world,
+  process: { ...world.process, exec: async (spec, options) => world.process.exec(spec.argv.includes("update-index") && spec.argv.includes("--replace") ? { ...spec, argv: ["false"] } : spec, options) },
+};
+
 /** Whether these bytes are in any commit under a Workbench ref. */
 async function kept(dir: string, content: string): Promise<boolean> {
   const probe = join(dir, ".git", "probe");
@@ -354,6 +360,55 @@ describe("rewinding files, states that differ from the copy", () => {
     expect(existsSync(join(dir, "many"))).toBe(false);
   }, 120_000);
 
+  test("a locked index refuses before any write", async () => {
+    const dir = await repo();
+    await checkpointFiles(world, dir, "run-1");
+    await gitIn(dir, ["rm", "-q", "a.txt"]);
+    await writeFile(join(dir, "b.txt"), "edited\n");
+    await writeFile(join(dir, ".git", "index.lock"), "");
+    await refusedUnchanged(dir, () => rewindFiles(world, dir, "run-1"));
+    expect(existsSync(join(dir, ".git", "index.lock"))).toBe(true);
+  });
+
+  test("the way back from a failed index write restores a file left looking removed", async () => {
+    const dir = await repo();
+    await checkpointFiles(world, dir, "run-1");
+    await gitIn(dir, ["rm", "-q", "a.txt"]);
+    await writeFile(join(dir, "b.txt"), "edited\n");
+    const before = await everything(dir);
+    const error = await rewindFiles(noIndex, dir, "run-1").then(() => undefined, (e: RewindError) => e);
+    expect(await read(dir, "b.txt")).toBe("bee\n");
+    await rewindTo(world, dir, error!.undo, true);
+    expect(await everything(dir)).toBe(before);
+    expect(existsSync(join(dir, ".git", "index.lock"))).toBe(false);
+  });
+
+  test("twenty thousand files shown by a removed ignore rule do not block the way back", async () => {
+    const dir = await repo();
+    await checkpointFiles(world, dir, "run-1");
+    await writeFile(join(dir, ".gitignore"), "secret\nbuild/\n");
+    await mkdir(join(dir, "build"));
+    for (let at = 0; at < 20_001; at += 500) await Promise.all(Array.from({ length: Math.min(500, 20_001 - at) }, (_, i) => writeFile(join(dir, "build", `${at + i}`), "x")));
+    await writeFile(join(dir, "a.txt"), "edited\n");
+    const { undo } = await rewindFiles(world, dir, "run-1");
+    await rewindTo(world, dir, undo);
+    expect(await read(dir, "a.txt")).toBe("edited\n");
+    expect(await read(dir, "build/20000")).toBe("x");
+  }, 120_000);
+
+  test.each(["--assume-unchanged", "--skip-worktree"])("a file marked %s takes no copy and refuses a rewind", async (flag) => {
+    const dir = await repo();
+    await gitIn(dir, ["update-index", flag, "a.txt"]);
+    await writeFile(join(dir, "a.txt"), "at the message\n");
+    await expect(checkpointFiles(world, dir, "run-1")).rejects.toThrow(/hides edits/);
+    await gitIn(dir, ["update-index", flag.replace("--", "--no-"), "a.txt"]);
+    await refusedUnchanged(dir, () => rewindFiles(world, dir, "run-1"));
+    await checkpointFiles(world, dir, "run-2");
+    await gitIn(dir, ["update-index", flag, "b.txt"]);
+    await writeFile(join(dir, "a.txt"), "since\n");
+    await refusedUnchanged(dir, () => rewindFiles(world, dir, "run-2"));
+  });
+
   test("random steps: refused with nothing changed, or there and back exactly, through failures too", async () => {
     let done = 0;
     let failed = 0;
@@ -369,7 +424,7 @@ describe("rewinding files, states that differ from the copy", () => {
       const names = ["a.txt", "b.txt", "c.txt", "d/e.txt", "d/f", "secret", "link"];
       const step = async () => {
         const name = pick(names);
-        const kind = pick(["edit", "edit", "edit", "endings", "mode", "link", "stage", "unstage", "rename", "delete", "uncache", "ignore", "hide"]);
+        const kind = pick(["edit", "edit", "edit", "endings", "mode", "link", "stage", "unstage", "rename", "delete", "uncache", "ignore", "hide", "flag", "unflag", "flood"]);
         const act = {
           edit: async () => { await mkdir(join(dir, "d"), { recursive: true }); await writeFile(join(dir, name), `${pick([1, 2, 3, 4])}\n`); },
           endings: async () => { await writeFile(join(dir, name), (await read(dir, name)).includes("\r") ? (await read(dir, name)).replaceAll("\r", "") : (await read(dir, name)).replaceAll("\n", "\r\n")); },
@@ -381,23 +436,36 @@ describe("rewinding files, states that differ from the copy", () => {
           delete: () => rm(join(dir, name)),
           uncache: () => gitIn(dir, ["rm", "--cached", "-q", "--", name]),
           ignore: () => writeFile(join(dir, ".gitignore"), pick(["secret\n", "secret\nc.txt\n"])),
+          flag: () => gitIn(dir, ["update-index", pick(["--assume-unchanged", "--skip-worktree"]), name]),
+          unflag: () => gitIn(dir, ["update-index", "--no-assume-unchanged", "--no-skip-worktree", name]),
+          // Many ignored files, which a later rule change may show.
+          flood: async () => {
+            await mkdir(join(dir, "build"), { recursive: true });
+            await Promise.all(Array.from({ length: 150 }, (_, at) => writeFile(join(dir, "build", `${at}`), "x\n")));
+            await writeFile(join(dir, ".gitignore"), "secret\nbuild/\n");
+          },
           hide: async () => { await mkdir(join(dir, "d"), { recursive: true }); await writeFile(join(dir, "d", ".gitignore"), pick([".gitignore\nf\n", ".gitignore\n"])); },
         }[kind]!;
         // A step that does not apply to this state is skipped.
         await act().catch(() => undefined);
       };
       for (let i = 0; i < pick([0, 2, 4]); i++) await step();
-      await checkpointFiles(world, dir, "run-1");
+      // A hidden edit takes no copy; the rewind then says so.
+      await checkpointFiles(world, dir, "run-1").catch((error: Error) => expect(error.message).toMatch(/hides edits/));
       for (let i = 0; i < pick([1, 2, 4]); i++) await step();
+      const locked = seed % 8 === 0;
+      if (locked) await writeFile(join(dir, ".git", "index.lock"), "");
       const before = await everything(dir);
-      const result = await rewindFiles(seed % 3 ? world : failing(), dir, "run-1").then(value => value, (error: Error & { undo?: FilesPoint }) => error);
+      const result = await rewindFiles([failing(), world, noIndex][seed % 3]!, dir, "run-1").then(value => value, (error: Error & { undo?: FilesPoint }) => error);
       if (result instanceof Error && !result.undo) {
         expect([seed, result.message]).toEqual([seed, expect.stringMatching(/nothing was changed/i)]);
         expect([seed, await everything(dir)]).toEqual([seed, before]);
         continue;
       }
+      expect([seed, locked]).toEqual([seed, false]);
       if (result instanceof Error) failed++; else done++;
-      expect([seed, await rewindTo(world, dir, result.undo!)]).toEqual([seed, expect.objectContaining({ undo: expect.anything() })]);
+      // A failed rewind may need the person's agreement to go back; it is never refused.
+      expect([seed, await rewindTo(world, dir, result.undo!, result instanceof Error)]).toEqual([seed, expect.objectContaining({ undo: expect.anything() })]);
       expect([seed, await everything(dir)]).toEqual([seed, before]);
     }
     expect(done).toBeGreaterThan(3);

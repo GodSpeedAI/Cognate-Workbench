@@ -25,11 +25,17 @@ export class RewindError extends Error {
 const CHECKPOINTS = "refs/workbench/checkpoints/";
 const BEFORE = "refs/workbench/discarded/";
 const IDENTITY = ["-c", "user.name=Workbench", "-c", "user.email=workbench@localhost", "-c", "commit.gpgsign=false"];
-/** What one snapshot may hold. Over any of these there is no snapshot, so no partial one. */
+/** What one snapshot may hold. Over either there is no snapshot, so no partial one. */
 const MAX_PATHS = 2_000;
-const MAX_NAMES = 20_000;
 const MAX_BYTES = 200 * 1024 * 1024;
-const MAX_OUTPUT = 16 * 1024 * 1024;
+const MAX_OUTPUT = 64 * 1024 * 1024;
+
+/** The one limit, on the paths a snapshot saves and the bytes of their files. Names of files that
+ *  are only listed (ignored ones above all) do not count. */
+function limit(paths: number, bytes: number): void {
+  if (paths > MAX_PATHS) throw new Error("there are too many files to keep a copy");
+  if (bytes > MAX_BYTES) throw new Error("the changed files are too large to keep a copy");
+}
 
 const name = (id: string): string => {
   if (!/^[A-Za-z0-9][A-Za-z0-9-]{0,127}$/.test(id)) throw new Error("that is not a message");
@@ -54,6 +60,8 @@ const STATES = `${STATE}W=$1; shift; for p; do state "$p" || exit 1; done`;
 const SIZES = 'n=0; for p; do if [ ! -L "$p" ] && [ -f "$p" ]; then s=$(wc -c < "$p") || exit 1; n=$((n + s)); fi; done; echo $n';
 /** The bytes Git would check out for a committed file, kept so they can be written as they are. */
 const CHECKOUT = 'set -o pipefail; git cat-file --filters --path="$1" "$2" | git hash-object -w --no-filters --stdin';
+/** The files Git is told not to look at (assume-unchanged, skip-worktree): it hides edits to them. */
+const HIDDEN = "set -o pipefail; git -c core.fsmonitor=false --literal-pathspecs ls-files -v -z -- . | tr '\\0' '\\n' | sed -n '/^[a-zS] /p'";
 const BLOB_SIZES = 'n=0; for b; do s=$(git cat-file -s "$b") || exit 1; n=$((n + s)); done; echo $n';
 /** Remove $2 only while it is still $3, and the folders that empties. */
 const REMOVE = `${STATE}W=; [ "$(state "$1")" = "$2" ] || exit 3
@@ -133,19 +141,24 @@ interface State {
   readonly removed: readonly string[];
   /** Ignored, folders collapsed to "name/". */
   readonly ignored: readonly string[];
+  /** On a way back, the paths its rewind was about to write; on how a failed one left things, the same. */
+  readonly touched?: readonly string[];
 }
 
 const covered = (list: readonly string[], path: string): boolean =>
   list.some(entry => entry === path || (entry.endsWith("/") && path.startsWith(entry)) || entry.startsWith(`${path}/`));
 
-/** The state now. `extra` paths are saved whether Git calls them changed or not; changed paths
- *  covered by `skip` are left alone. With `only`, nothing but `extra` is read. Changes nothing
+/** The state now. `extra` paths are saved whether Git calls them changed or not, and `keep` ones
+ *  even if removed from the index; changed paths covered by `skip` are left alone. With `only`,
+ *  exactly `extra` is saved. Changes nothing
  *  but the object store, and throws rather than give a partial snapshot. */
-async function take(folder: Folder, { extra = [], skip = [], only = false }: { readonly extra?: readonly string[]; readonly skip?: readonly string[]; readonly only?: boolean } = {}): Promise<State> {
+async function take(folder: Folder, { extra = [], keep = [], skip = [], only = false }: { readonly extra?: readonly string[]; readonly keep?: readonly string[]; readonly skip?: readonly string[]; readonly only?: boolean } = {}): Promise<State> {
   const head = (await folder.git(["rev-parse", "--verify", "HEAD"])).trim();
   const prefix = (await folder.git(["rev-parse", "--show-prefix"])).replace(/\n$/, "");
   const status = (await folder.git(["status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=dirty", "--", "."]))
     .split("\0").filter(Boolean).map(record => ({ xy: record.slice(0, 2), path: record.slice(3 + prefix.length) }));
+  const hidden = await folder.read(HIDDEN, []);
+  if (hidden) throw new Error(`'${hidden.split("\n")[0]!.slice(2)}' is marked assume-unchanged or skip-worktree, which hides edits to it`);
   for (const { xy, path } of status) {
     if (xy.includes("U") || xy === "AA" || xy === "DD") throw new Error(`'${path}' has an unresolved conflict: resolve it first`);
     if (xy === " A") throw new Error(`'${path}' is only marked to be added: add or unmark it first`);
@@ -158,12 +171,11 @@ async function take(folder: Folder, { extra = [], skip = [], only = false }: { r
   const listed = [...new Set(status.map(entry => entry.path))].filter(path => !alone.has(path)).sort();
   const ignored = (await folder.git(["ls-files", "-o", "-i", "--exclude-standard", "--directory", "-z"])).split("\0").filter(Boolean);
   const skipped = only ? [] : listed.filter(path => covered(skip, path));
-  const paths = [...new Set([...(only ? [] : listed.filter(path => !covered(skip, path))), ...extra])].filter(path => !alone.has(path)).sort();
+  const paths = [...new Set([...(only ? [] : listed.filter(path => !covered(skip, path))), ...extra])].filter(path => only || !alone.has(path) || keep.includes(path)).sort();
   ignored.push(...skipped);
-  if (paths.length > MAX_PATHS || listed.length > MAX_NAMES || ignored.length + removed.length > MAX_NAMES) throw new Error("there are too many files to keep a copy");
   let bytes = 0;
   for (const batch of batches(paths)) bytes += Number(await folder.read(SIZES, batch));
-  if (bytes > MAX_BYTES) throw new Error("the changed files are too large to keep a copy");
+  limit(paths.length, bytes);
   const work = await folder.states(paths, true);
   const odd = paths.find((_, at) => work[at] === "other");
   if (odd !== undefined) throw new Error(`'${odd}' is not a file or a link`);
@@ -181,6 +193,7 @@ async function save(folder: Folder, ref: string, state: State): Promise<void> {
     ...state.listed.map(path => entry("l", path)),
     ...state.removed.map(path => entry("r", path)),
     ...state.ignored.map(path => entry("g", path)),
+    ...(state.touched ?? []).map(path => entry("t", path)),
   ];
   const scratch = `${(await folder.git(["rev-parse", "--absolute-git-dir"])).replace(/\n$/, "")}/workbench-index-${Math.random().toString(36).slice(2, 10)}`;
   const env = { GIT_INDEX_FILE: scratch };
@@ -197,7 +210,7 @@ async function save(folder: Folder, ref: string, state: State): Promise<void> {
 
 async function load(folder: Folder, ref: string): Promise<State & { readonly directory: string }> {
   const { directory, head } = JSON.parse(await folder.git(["log", "-1", "--no-show-signature", "--format=%B", ref, "--"])) as { directory: string; head: string };
-  const found: Record<string, Map<string, string>> = { f: new Map(), w: new Map(), i: new Map(), l: new Map(), r: new Map(), g: new Map() };
+  const found: Record<string, Map<string, string>> = { f: new Map(), w: new Map(), i: new Map(), l: new Map(), r: new Map(), g: new Map(), t: new Map() };
   for (const record of (await folder.git(["ls-tree", "-z", "--full-tree", ref])).split("\0")) {
     const tab = record.indexOf("\t");
     if (tab < 0) continue;
@@ -208,7 +221,7 @@ async function load(folder: Folder, ref: string): Promise<State & { readonly dir
     found[saved[0]!]!.set(path, `${mode} ${sha}`);
   }
   const files = new Map([...found.f!.keys()].map(path => [path, { work: found.w!.get(path) ?? null, index: found.i!.get(path) ?? null }]));
-  return { directory, head, files, listed: [...found.l!.keys()].sort(), removed: [...found.r!.keys()].sort(), ignored: [...found.g!.keys()].sort() };
+  return { directory, head, files, listed: [...found.l!.keys()].sort(), removed: [...found.r!.keys()].sort(), ignored: [...found.g!.keys()].sort(), touched: [...found.t!.keys()] };
 }
 
 /** Keep a copy for the message `id`. The first copy stands: a run that starts again does not replace it. */
@@ -231,7 +244,8 @@ const parents = (path: string): string[] => path.split("/").slice(1).map((_, at)
 /** Go to `point`, and say how to get back. Everything that could stop it is checked before the
  *  first write, and each check refuses with nothing changed. From the first write on, success or
  *  error, the way back is returned. A way back asks first (`confirmed`) when what the rewind
- *  wrote, the index or the set of changed paths differs from how the rewind left it. */
+ *  wrote, the index or the set of changed paths differs from how the rewind left it. The way back
+ *  from a failed rewind may write every path that rewind was about to. */
 export async function rewindTo(provider: ExecutionWorldProvider, directory: string, point: FilesPoint, confirmed = false): Promise<Rewound> {
   const refuse = (why: string) => new Error(`${why} Nothing was changed.`);
   const back = point.ref.startsWith(BEFORE);
@@ -245,101 +259,122 @@ export async function rewindTo(provider: ExecutionWorldProvider, directory: stri
   const head = (await folder.git(["rev-parse", "--verify", "HEAD"])).trim();
   if (head !== target.head) throw refuse("A commit was made or the branch changed since then.");
   const after = point.after !== undefined ? await load(folder, point.after) : undefined;
-
-  // The state now, holding every path that may be written: this is the way back. On a way back,
-  // files that were ignored when it was taken stay as they are.
-  const now = await take(folder, { extra: [...new Set([...target.files.keys(), ...(after?.files.keys() ?? [])])], skip: back ? target.ignored.filter(entry => !target.files.has(entry)) : [] })
-    .catch((error: Error) => { throw refuse(`What is there now cannot be saved first: ${error.message}.`); });
-  const changedRemoval = [...now.removed.filter(path => !target.removed.includes(path)), ...target.removed.filter(path => !now.removed.includes(path))];
-  if (changedRemoval.length) throw refuse(`${changedRemoval.join(", ")}: removed from Git's index or put back since then.`);
-
-  // What each path is to become, as exact bytes.
-  const paths = [...now.files.keys()];
-  const prefix = (await folder.git(["rev-parse", "--show-prefix"])).replace(/\n$/, "");
-  const committed = await folder.versions(["ls-tree", "-r"], paths.filter(path => !target.files.has(path)));
-  const wanted = new Map<string, Version>();
-  for (const path of paths) {
-    const saved = target.files.get(path);
-    if (saved) { wanted.set(path, saved); continue; }
-    const index = committed.get(path) ?? null;
-    let work = index;
-    if (index?.startsWith("100")) {
-      const [mode, sha] = index.split(" ");
-      // Runs the filters a checkout would.
-      work = `${mode} ${await folder.read(CHECKOUT, [`${prefix}${path}`, sha!])}`;
-    }
-    wanted.set(path, { work, index });
-  }
-  // Where Git does not keep the executable bit, neither does a comparison of it.
-  const filemode = (await runGit(provider, directory, ["config", "--bool", "--get", "core.filemode"])).stdout.trim() !== "false";
-  const bits = (work: string | null) => work && !filemode ? work.replace(/^100755/, "100644") : work;
-  const changes = paths.filter(path => bits(now.files.get(path)!.work) !== bits(wanted.get(path)!.work));
-  const restaged = paths.filter(path => now.files.get(path)!.index !== wanted.get(path)!.index);
-  const going = new Set(changes.filter(path => now.files.get(path)!.work !== null));
-
-  const listed = new Set(now.listed);
-  const disk = await folder.states(changes, false);
-  const above = [...new Set(changes.flatMap(parents))];
-  const kind = new Map((await folder.states(above, false)).map((state, at) => [above[at]!, state]));
-  for (const [at, path] of changes.entries()) {
-    const current = now.files.get(path)!;
-    // What a rewind itself wrote, and nobody has touched since, may be written again.
-    const written = back && after?.files.get(path)?.work === current.work && after?.files.has(path);
-    if (!written && (covered(target.ignored, path) && !(back && target.files.has(path)) || covered(now.ignored, path))) throw refuse(`'${path}' is ignored now or was then.`);
-    if (!written && current.work !== null && current.index === null && !listed.has(path)) throw refuse(`'${path}' is in the way: Git leaves it alone.`);
-    const blocked = parents(path).find(parent => !["-", "dir"].includes(kind.get(parent)!) && !going.has(parent));
-    if (blocked !== undefined) throw refuse(`'${blocked}' is in the way of '${path}'.`);
-    if (disk[at] === "dir" && (await folder.sh(ONLY, [path, ...going])).code !== 0) throw refuse(`'${path}' is now a folder holding other files.`);
-  }
-  let bytes = 0;
-  for (const batch of batches([...wanted.values()].flatMap(({ work }) => work ? [work.split(" ")[1]!] : []))) bytes += Number(await folder.read(BLOB_SIZES, batch));
-  if (bytes > MAX_BYTES) throw refuse("The files would be too large to undo.");
-
-  if (back && !confirmed) {
-    const moved = !after || after.listed.join("\0") !== now.listed.join("\0") || [...after.files].some(([path, then]) => !now.files.has(path) || !same(then, now.files.get(path)!));
-    if (moved) return { confirm: true };
-  }
-
-  const stamp = `${new Date().toISOString().replace(/[-:.]/g, "")}-${Math.random().toString(36).slice(2, 6)}`;
-  const ref = `${BEFORE}${stamp}`;
-  await save(folder, ref, now);
-  const verify = async () => take(folder, { extra: paths, only: true });
-  /** Saves how things were left, so that the way back knows what was written. */
-  const way = async (state: State | undefined): Promise<FilesPoint> => {
-    const left = `${ref}-after`;
-    const saved = state && await save(folder, left, state).then(() => true, () => false);
-    return { directory, ref, ...(saved ? { after: left } : {}) };
-  };
+  // Held from the first look to the last write, so the index cannot change or turn out unwritable.
+  const index = (await folder.git(["rev-parse", "--git-path", "index"])).replace(/\n$/, "");
+  const lock = `${index}.lock`;
+  if ((await folder.sh('set -C; : > "$1"', [lock])).code !== 0) throw refuse("Git is busy in this repository (index.lock exists): try again.");
+  let held = true;
   try {
-    const done = (result: { readonly code: number }, path: string) => {
-      if (result.code === 3) throw new Error(`'${path}' was written again meanwhile and was left as it is.`);
-      if (result.code !== 0) throw new Error(`'${path}' could not be written: check it.`);
+
+    // A rewind that did not finish (or whose result was not recorded) may have left its paths
+    // looking removed or ignored: the way back writes them all the same.
+    const begun = new Set(back ? target.touched : []);
+    const partial = back && (!after || (after.touched?.length ?? 0) > 0);
+    const keep = partial ? [...begun] : [];
+
+    // The state now, holding every path that may be written: this is the way back. On a way back,
+    // files that were ignored when it was taken stay as they are.
+    const now = await take(folder, { extra: [...new Set([...target.files.keys(), ...(after?.files.keys() ?? [])])], keep, skip: back ? target.ignored.filter(entry => !target.files.has(entry)) : [] })
+      .catch((error: Error) => { throw refuse(`What is there now cannot be saved first: ${error.message}.`); });
+    const changedRemoval = [...now.removed.filter(path => !target.removed.includes(path)), ...target.removed.filter(path => !now.removed.includes(path))].filter(path => !keep.includes(path));
+    if (changedRemoval.length) throw refuse(`${changedRemoval.join(", ")}: removed from Git's index or put back since then.`);
+
+    // What each path is to become, as exact bytes.
+    const paths = [...now.files.keys()];
+    const prefix = (await folder.git(["rev-parse", "--show-prefix"])).replace(/\n$/, "");
+    const committed = await folder.versions(["ls-tree", "-r"], paths.filter(path => !target.files.has(path)));
+    const wanted = new Map<string, Version>();
+    for (const path of paths) {
+      const saved = target.files.get(path);
+      if (saved) { wanted.set(path, saved); continue; }
+      const index = committed.get(path) ?? null;
+      let work = index;
+      if (index?.startsWith("100")) {
+        const [mode, sha] = index.split(" ");
+        // Runs the filters a checkout would.
+        work = `${mode} ${await folder.read(CHECKOUT, [`${prefix}${path}`, sha!])}`;
+      }
+      wanted.set(path, { work, index });
+    }
+    // Where Git does not keep the executable bit, neither does a comparison of it.
+    const filemode = (await runGit(provider, directory, ["config", "--bool", "--get", "core.filemode"])).stdout.trim() !== "false";
+    const bits = (work: string | null) => work && !filemode ? work.replace(/^100755/, "100644") : work;
+    const changes = paths.filter(path => bits(now.files.get(path)!.work) !== bits(wanted.get(path)!.work));
+    const restaged = paths.filter(path => now.files.get(path)!.index !== wanted.get(path)!.index);
+    const going = new Set(changes.filter(path => now.files.get(path)!.work !== null));
+
+    const listed = new Set(now.listed);
+    const disk = await folder.states(changes, false);
+    const above = [...new Set(changes.flatMap(parents))];
+    const kind = new Map((await folder.states(above, false)).map((state, at) => [above[at]!, state]));
+    for (const [at, path] of changes.entries()) {
+      const current = now.files.get(path)!;
+      // What a rewind itself wrote, and nobody has touched since, may be written again.
+      const written = begun.has(path) && (partial || after?.files.get(path)?.work === current.work);
+      if (!written && (covered(target.ignored, path) && !(back && target.files.has(path)) || covered(now.ignored, path))) throw refuse(`'${path}' is ignored now or was then.`);
+      if (!written && current.work !== null && current.index === null && !listed.has(path)) throw refuse(`'${path}' is in the way: Git leaves it alone.`);
+      const blocked = parents(path).find(parent => !["-", "dir"].includes(kind.get(parent)!) && !going.has(parent));
+      if (blocked !== undefined) throw refuse(`'${blocked}' is in the way of '${path}'.`);
+      if (disk[at] === "dir" && (await folder.sh(ONLY, [path, ...going])).code !== 0) throw refuse(`'${path}' is now a folder holding other files.`);
+    }
+    let bytes = 0;
+    for (const batch of batches([...wanted.values()].flatMap(({ work }) => work?.startsWith("100") ? [work.split(" ")[1]!] : []))) bytes += Number(await folder.read(BLOB_SIZES, batch));
+    try { limit(paths.length, bytes); } catch (error) { throw refuse(`The result could not be undone: ${(error as Error).message}.`); }
+
+    if (back && !confirmed) {
+      const moved = !after || after.listed.join("\0") !== now.listed.join("\0") || [...after.files].some(([path, then]) => !now.files.has(path) || !same(then, now.files.get(path)!));
+      if (moved) return { confirm: true };
+    }
+
+    const stamp = `${new Date().toISOString().replace(/[-:.]/g, "")}-${Math.random().toString(36).slice(2, 6)}`;
+    const ref = `${BEFORE}${stamp}`;
+    const touched = [...new Set([...changes, ...restaged])];
+    await save(folder, ref, { ...now, touched });
+    const verify = async () => take(folder, { extra: paths, only: true });
+    /** Saves how things were left, so that the way back knows what was written. */
+    const way = async (state: State | undefined, failed = false): Promise<FilesPoint> => {
+      const left = `${ref}-after`;
+      const saved = state && await save(folder, left, failed ? { ...state, touched } : state).then(() => true, () => false);
+      return { directory, ref, ...(saved ? { after: left } : {}) };
     };
-    for (const path of changes) {
-      const current = now.files.get(path)!.work;
-      if (current !== null) done(await folder.sh(REMOVE, [path, current]), path);
+    try {
+      const done = (result: { readonly code: number }, path: string) => {
+        if (result.code === 3) throw new Error(`'${path}' was written again meanwhile and was left as it is.`);
+        if (result.code !== 0) throw new Error(`'${path}' could not be written: check it.`);
+      };
+      for (const path of changes) {
+        const current = now.files.get(path)!.work;
+        if (current !== null) done(await folder.sh(REMOVE, [path, current]), path);
+      }
+      for (const path of changes) {
+        const work = wanted.get(path)!.work;
+        if (work === null) continue;
+        const [mode, sha] = work.split(" ");
+        if (mode === "120000") { done(await folder.sh(LINK, [path, sha!]), path); continue; }
+        done(await folder.sh(CLEAR, [path]), path);
+        const notes = await writeExact(provider, directory, path, work);
+        if (notes.length && filemode) throw new Error(notes.join(" "));
+      }
+      const remove = restaged.filter(path => wanted.get(path)!.index === null);
+      const add = restaged.flatMap(path => wanted.get(path)!.index === null ? [] : ["--cacheinfo", `${wanted.get(path)!.index!.replace(" ", ",")},${prefix}${path}`]);
+      // Written into the held lock, which then becomes the index.
+      if (restaged.length) {
+        if ((await folder.sh('if [ -e "$1" ]; then cp -p -- "$1" "$2"; else rm -f -- "$2"; fi', [index, lock])).code !== 0) throw new Error("the staged list could not be read.");
+        await folder.git(["update-index", "--add", "--replace", ...add, "--force-remove", "--", ...remove], { GIT_INDEX_FILE: lock });
+        if ((await folder.sh('mv -f -- "$1" "$2"', [lock, index])).code !== 0) throw new Error("the staged list could not be written.");
+        held = false;
+      }
+      const state = await verify();
+      const wrong = paths.filter(path => {
+        const got = state.files.get(path)!, want = wanted.get(path)!;
+        return bits(got.work) !== bits(want.work) || got.index !== want.index;
+      });
+      if (wrong.length) throw new Error(`${wrong.join(", ")}: not as the copy has ${wrong.length === 1 ? "it" : "them"}.`);
+      return { undo: await way(state) };
+    } catch (error) {
+      throw new RewindError(`The rewind is incomplete: ${(error as Error).message} What was there before is saved as ${ref}.`, await way(await verify().catch(() => undefined), true));
     }
-    for (const path of changes) {
-      const work = wanted.get(path)!.work;
-      if (work === null) continue;
-      const [mode, sha] = work.split(" ");
-      if (mode === "120000") { done(await folder.sh(LINK, [path, sha!]), path); continue; }
-      done(await folder.sh(CLEAR, [path]), path);
-      const notes = await writeExact(provider, directory, path, work);
-      if (notes.length && filemode) throw new Error(notes.join(" "));
-    }
-    const remove = restaged.filter(path => wanted.get(path)!.index === null);
-    const add = restaged.flatMap(path => wanted.get(path)!.index === null ? [] : ["--cacheinfo", `${wanted.get(path)!.index!.replace(" ", ",")},${prefix}${path}`]);
-    // One command, so the index changes under Git's lock all at once.
-    if (restaged.length) await folder.git(["update-index", "--add", "--replace", ...add, "--force-remove", "--", ...remove]);
-    const state = await verify();
-    const wrong = paths.filter(path => {
-      const got = state.files.get(path)!, want = wanted.get(path)!;
-      return bits(got.work) !== bits(want.work) || got.index !== want.index;
-    });
-    if (wrong.length) throw new Error(`${wrong.join(", ")}: not as the copy has ${wrong.length === 1 ? "it" : "them"}.`);
-    return { undo: await way(state) };
-  } catch (error) {
-    throw new RewindError(`The rewind is incomplete: ${(error as Error).message} What was there before is saved as ${ref}.`, await way(await verify().catch(() => undefined)));
+  } finally {
+    if (held) await folder.sh('rm -f -- "$1"', [lock]);
   }
 }
