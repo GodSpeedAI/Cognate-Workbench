@@ -197,6 +197,7 @@ test("FED-5: delayed allow from waiting turn cannot authorize unstarted step aft
       async resolve() {},
       async observe() { return {} as never; },
       async submit() { return {} as never; },
+      async recheck() { return []; },
       async settle() { return { status: "settled" } as never; },
     };
     const { institutions } = loop(app);
@@ -328,6 +329,7 @@ test("review fixes: slow valid authority (1.8s > SOON_MS) completes and persiste
       async resolve() {},
       async observe() { return {} as never; },
       async submit() { return {} as never; },
+      async recheck() { return []; },
       async settle() { return { status: "settled" } as never; },
     };
     const approvalPort: WorkAuthority = {
@@ -342,6 +344,7 @@ test("review fixes: slow valid authority (1.8s > SOON_MS) completes and persiste
       async resolve() {},
       async observe() { return {} as never; },
       async submit() { return {} as never; },
+      async recheck() { return []; },
       async settle() { return { status: "settled" } as never; },
     };
     const { institutions } = loop(app);
@@ -429,6 +432,7 @@ test("follow-up review fixes: removed actorId fails closed, stale waiting change
       async resolve() {},
       async observe() { return {} as never; },
       async submit() { return {} as never; },
+      async recheck() { return []; },
       async settle() { return { status: "settled" } as never; },
     };
     const cells = new Cells(institutions, memSecrets(), "local", stalePort);

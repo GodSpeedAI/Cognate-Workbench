@@ -19,6 +19,7 @@ import { program } from "./programs.ts";
 import type { Slot } from "./authority.ts";
 import { caseAcceptanceState, casePermissionState, caseSettlementState, returnedNote, type CaseSettlementState } from "../domain/workStates.ts";
 import { ANY as ANY_CELL, cellOf, sendKey, sentUnder, type Cells } from "./cells.ts";
+import { settledDoubts, settledRecordAltered } from "./authority.ts";
 import { bindingsOf } from "./conflicts.ts";
 import { mandateEvidenceMet, type Mandate, type StandingWork } from "./mandates.ts";
 import { deriveTeamObservedFacts, canAgentReadOrganizationOverview, overview } from "./overview.ts";
@@ -78,6 +79,8 @@ export interface CanonicalInterTeamState {
 }
 
 export interface InterTeamCompletion {
+  /** What its settled record no longer says as it was settled. */
+  readonly altered?: string;
   readonly settlement: CaseSettlementState;
   readonly parentCaseId: string;
   readonly childCaseId: string;
@@ -147,9 +150,12 @@ export function reconstructInterTeamState(
             .filter(([, s]) => s.status === "done" && s.output)
             .map(([id, s]) => `${id}: ${s.output}`)
             .join("\n");
+      // No ledger is read here: only what the record itself shows. RealityTrace is asked where a case is read or told.
+      const altered = Object.values(child.permits ?? {}).flatMap(({ held }) => (held?.settlement?.status === "settled" ? settledRecordAltered(held) ?? [] : []))[0];
       completions.push({
         // From the providing team's own case record, by the one rule. Without its model nothing is taken as checked.
-        settlement: caseSettlementState(childInst?.manifest ?? { interactions: [] } as unknown as Manifest, child),
+        settlement: altered ? "rejected" : caseSettlementState(childInst?.manifest ?? { interactions: [] } as unknown as Manifest, child),
+        ...(altered ? { altered } : {}),
         parentCaseId: child.origin.id,
         childCaseId: child.caseId,
         providerInstitutionId: toInstitutionId,
@@ -883,6 +889,12 @@ export class InstitutionsService {
       if (over(item) || !waitsOn(manifest, revision.items, n).every((j) => over(revision.items[j]!))) continue;
       const run = c.runs[n];
       if (item.kind === "team" && run?.assignmentId) {
+        // A Team at work for another cell was allowed no longer than that cell's permission lasts.
+        const lapsed = await this.cells?.lapsed(c), a = lapsed ? (await this.experts.state(ctx.tenant)).assignments[run.assignmentId] : undefined;
+        if (a && isUnfinished(a)) {
+          await this.experts.command("team.cancel", { assignmentId: a.id, attempt: a.attempt, requestId: `permission-over:${a.id}` }, ctx);
+          stop(lapsed!); return save();
+        }
         const stuck = await this.harvest(ctx.tenant, c, item, run.assignmentId, run);
         // Between two of its steps, and before the first, none of them is being worked on. The stage is under way all the same.
         if (stuck === null) { run.out = true; working = true; continue; }
@@ -1101,10 +1113,11 @@ export class InstitutionsService {
 
   /** What a case says to whoever asked for it. */
   async returned(tenant: string, c: InstitutionCase): Promise<Returned> {
+    const doubt = (await settledDoubts([c], this.cells?.authority)).get(c.caseId);
     const { record } = await this.institution(tenant, c.institutionId), bindings = revisionOf(record, c.revision).bindings;
     const made = record.manifest.interactions.filter((i) => c.steps[i.id]!.status === "done"), told = made.filter((i) => c.steps[i.id]!.output);
     return {
-      childId: c.caseId, status: c.closed ? "closed" : c.status, reason: c.reason, tokens: tokensOf(c), settlement: caseSettlementState(record.manifest, c),
+      childId: c.caseId, status: c.closed ? "closed" : c.status, reason: doubt?.reason ?? c.reason, tokens: tokensOf(c), settlement: doubt?.state ?? caseSettlementState(record.manifest, c),
       output: told.map((i) => `${i.id}: ${c.steps[i.id]!.output}`).join("\n").slice(0, MAX_OUTPUT),
       workers: [...new Set(made.flatMap((i) => { const who = whoDid(i, bindings, c), by = c.steps[i.id]!.by; return who.length || !by ? who : [by.startsWith("cell:") ? doer(by) : `actor:${by.trim()}`]; }))],
     };
@@ -1168,6 +1181,7 @@ export class InstitutionsService {
     const plan = compilePlan(shaped(record.manifest, revision), revision.bindings);
     const rawCases = (await Promise.all(record.caseIds.map(async (id) => (await this.read<InstitutionCase>(tenant, caseThread(id))).record))).flatMap((c) => c ?? []);
     const work = await this.standing.work(tenant);
+    const doubts = await settledDoubts(rawCases, this.cells?.authority);
     const derived = deriveTeamObservedFacts(record, rawCases, Object.entries(work.open).map(([caseId, o]) => ({ caseId, ...o })));
     const cases = await Promise.all(rawCases.map(async (c) => {
       const used = revisionOf(record, c.revision);
@@ -1195,8 +1209,8 @@ export class InstitutionsService {
       return {
         standing: "observed" as const,
         origin: c.origin ?? null, held: c.held ?? null, closed: c.closed === true, caseId: c.caseId, revision: c.revision,
-        status: c.status, settlement: caseSettlementState(record.manifest, c), accepted: caseAcceptanceState(record.manifest, c), permission: casePermissionState(record, c),
-        reason: c.reason, facts: c.facts, text: c.text, doneWhen: c.doneWhen, openedAt: c.openedAt, ready, steps,
+        status: c.status, settlement: doubts.get(c.caseId)?.state ?? caseSettlementState(record.manifest, c), accepted: caseAcceptanceState(record.manifest, c), permission: casePermissionState(record, c),
+        reason: doubts.get(c.caseId)?.reason ?? c.reason, facts: c.facts, text: c.text, doneWhen: c.doneWhen, openedAt: c.openedAt, ready, steps,
       };
     }));
     return {

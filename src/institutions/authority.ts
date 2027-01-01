@@ -12,7 +12,7 @@ import { join } from "node:path";
 import type { ExecutionWorldProvider } from "@godspeedai/cognate-execution";
 import type { Json } from "@godspeedai/cognate-events";
 import { evidencePacketEnvelope, type SxrEvidenceRow } from "@godspeedai/cognate-realitytrace";
-import { buildAuthorityRequest, exchange, type ApprovalState, type AuthorityRequestEnvelope, type GovernedOperation, type LedgerTrust } from "@godspeedai/cognate-runtime-bun";
+import { buildAuthorityRequest, exchange, verifyAuthorityDecision, type ApprovalState, type AuthorityRequestEnvelope, type GovernedOperation, type LedgerTrust } from "@godspeedai/cognate-runtime-bun";
 import type { ContainmentConfig } from "../capabilities/containedWorkspace.ts";
 import type { ExternalAuthority } from "../capabilities/governance.ts";
 import { containedVerifierLauncher } from "../settlement/launcher.ts";
@@ -20,6 +20,7 @@ import { containedProvenance } from "../settlement/producingWorld.ts";
 import { ObservationMissingError, RealityTraceCli, type RealityTraceSettings } from "../settlement/realitytrace.ts";
 import { runGit } from "../workbench/gitOps.ts";
 import { sha256 } from "./manifest.ts";
+import type { InstitutionCase } from "./types.ts";
 
 export type WorkOperation = "cell.work.send" | "cell.work.accept" | "cell.work.step";
 /**
@@ -41,7 +42,8 @@ export interface Permit {
 }
 export type Ruling = { readonly allowed: Permit } | { readonly refused: string } | { readonly approval: string; readonly until: string | null } | { readonly silent: string };
 /** What RealityTrace recorded, exactly as it recorded it. */
-export interface Seen { readonly evidenceId: string; readonly observationId: string; readonly targetDigest: string; readonly exitCode: number | null; readonly at: string; readonly row?: Json; readonly question?: Json; readonly world?: Json }
+export interface Seen { readonly evidenceId: string; readonly observationId: string; readonly targetDigest: string; readonly exitCode: number | null; readonly at: string; readonly row?: Json; readonly question?: Json; readonly world?: Json; /** Where RealityTrace's own ledger has this observation, and the digest of those records. Kept after `row` is let go, so that a settled case can be checked again. */ readonly recorded?: Recorded }
+export interface Recorded { readonly at: readonly { readonly ledger_id: string; readonly append_ordinal: number }[]; readonly digest: string }
 export interface Evidence { readonly evidenceId: string; readonly envelopeId: string; readonly ledgerEntry: string }
 export interface Settlement {
   readonly status: "settled" | "rejected";
@@ -81,6 +83,8 @@ export interface WorkAuthority {
   /** Both may be done twice: SEA-Forge answers the second time as it did the first. */
   submit(held: Held, seen: Seen): Promise<Evidence>;
   settle(held: Held): Promise<Settlement>;
+  /** For each settled permission: what RealityTrace's ledger no longer says as it did at settlement. Throws when the ledger cannot be read. */
+  recheck(settled: readonly Held[]): Promise<(string | undefined)[]>;
 }
 
 /** The name of a question, from what both cells know, so that an answer given for another request or case cannot pass for this one. */
@@ -94,6 +98,47 @@ export const writtenAt = (entry: string): string => new Date([...entry.slice(0, 
 /** Set by whoever starts it, and compared line by line: every line that was expected has to be among those that were found, and the CEP criterion file must match its pre-work digest. */
 const CHECK = 'set -eu; echo "$1  expected" | sha256sum -c --status; echo "$2  found" | sha256sum -c --status; if [ -n "${3:-}" ]; then echo "$3  criterion.json" | sha256sum -c --status; fi; while IFS= read -r line; do grep -qxF -- "$line" found; done < expected';
 export const digestOfText = (text: string): string => new Bun.CryptoHasher("sha256").update(text).digest("hex");
+
+/** Why a settled case may not be shown as settled: its record no longer matches (`rejected`), or it cannot be checked now (`pending`). */
+export interface Doubt { readonly state: "rejected" | "pending"; readonly reason: string }
+
+/** What a settled record no longer says as it was settled, as far as the record itself and SEA-Forge's signed copy of the question show. */
+export function settledRecordAltered(held: Held, trust?: LedgerTrust): string | undefined {
+  const integrity = verifyCriterionIntegrity(held);
+  if (!integrity.ok) return `criterion: ${integrity.code}`;
+  const found = new Set((held.found ?? "").split("\n"));
+  if ((held.expected ?? "").split("\n").some((line) => line && !found.has(line))) return "observation: what was found no longer holds what was expected";
+  if (!trust) return undefined;
+  // The criterion and the claims beside it could both be rewritten. SEA-Forge's signed record of the question cannot.
+  const request = held.requestEnvelope, signed = asObj(asObj(request?.extensions)?.["godspeed.authority_request"]);
+  const principal = Array.isArray(request?.authority) ? asObj(request.authority[0])?.subject_actor_ref : undefined;
+  if (!held.envelope || !request || !held.proof || !signed || typeof principal !== "string") return "criterion: SEA-Forge's signed record of the question is gone";
+  const check = verifyAuthorityDecision({ ok: true, envelope: held.envelope, proof: held.proof }, { envelope: request as unknown as AuthorityRequestEnvelope, operationId: held.operationId }, trust, principal);
+  if (!check.ok || canonicalJson(signed.claims) !== canonicalJson(held.question.claims)) return "criterion: it is not what SEA-Forge signed for when it allowed the work";
+  return undefined;
+}
+
+/** The one check of every settled record, run wherever a case is told to somebody as settled. Cases that hold nothing settled cost nothing. */
+export async function settledDoubts(cases: readonly Pick<InstitutionCase, "caseId" | "permits">[], port: WorkAuthority | undefined): Promise<Map<string, Doubt>> {
+  const doubts = new Map<string, Doubt>(), unseen: { readonly caseId: string; readonly held: Held }[] = [];
+  const altered = (caseId: string, what: string) => doubts.set(caseId, { state: "rejected", reason: `The settled record no longer matches what was settled (${what})` });
+  for (const c of cases) for (const { held } of Object.values(c.permits ?? {})) {
+    if (held?.settlement?.status !== "settled") continue;
+    const what = settledRecordAltered(held, port?.ledgerTrust);
+    if (what) altered(c.caseId, what);
+    else unseen.push({ caseId: c.caseId, held });
+  }
+  if (!unseen.length) return doubts;
+  try {
+    if (!port) throw new Error("RealityTrace is switched off here");
+    const found = await port.recheck(unseen.map((x) => x.held));
+    unseen.forEach((x, n) => { if (found[n]) altered(x.caseId, `observation: ${found[n]}`); });
+  } catch (error) {
+    const reason = `The settled record could not be checked (${(error instanceof Error ? error.message : String(error)).slice(0, 200)})`;
+    for (const x of unseen) if (!doubts.has(x.caseId)) doubts.set(x.caseId, { state: "pending", reason });
+  }
+  return doubts;
+}
 
 /** Canonical SHA-256 digest of a CEP evaluation criterion. */
 export const criterionDigest = (criterion: CepEvaluationCriterion): string => digestOfText(canonicalJson(criterion));
@@ -254,10 +299,22 @@ export function seaForgeWork(options: { readonly authority: ExternalAuthority; r
         const launcher = await containedVerifierLauncher(containment, folder);
         const argv = ["/usr/bin/sh", "-c", CHECK, "check", digestOfText(held.expected), digestOfText(held.found), ...(critJson ? [digestOfText(critJson)] : [])];
         const got = await rt.verify({ root: folder, snapshot: `cell:${held.operationId}`, launcher, proof: { argv, cwd: ".", timeoutS: 60 } });
-        return { evidenceId: got.evidenceId, observationId: got.observationId, targetDigest: got.targetDigest, exitCode: got.exitCode, at: new Date().toISOString(), row: got.row as unknown as Json, question: got.question as Json, world: containedProvenance(containment, launcher, new Date().toISOString()) as unknown as Json };
+        const about = (await rt.ledger(got.repoId)).filter((r) => { const said = JSON.stringify(r.payload); return said.includes(`"${got.observationId}"`) || said.includes(`"${got.evidenceId}"`); });
+        const recorded: Recorded = { at: about.map((r) => ({ ledger_id: r.ledger_id, append_ordinal: r.append_ordinal })), digest: digestOfText(canonicalJson(about)) };
+        return { recorded, evidenceId: got.evidenceId, observationId: got.observationId, targetDigest: got.targetDigest, exitCode: got.exitCode, at: new Date().toISOString(), row: got.row as unknown as Json, question: got.question as Json, world: containedProvenance(containment, launcher, new Date().toISOString()) as unknown as Json };
       });
       one = next.catch(() => undefined);
       return next;
+    },
+    async recheck(settled) {
+      const rows = await rt.ledger(await rt.ensureRepo(folder));
+      return settled.map((held) => {
+        const kept = held.seen?.recorded;
+        if (!kept?.at.length) return "nothing was retained to check it against";
+        const now = kept.at.map((p) => rows.find((r) => r.ledger_id === p.ledger_id && r.append_ordinal === p.append_ordinal));
+        if (now.some((r) => !r)) return "RealityTrace no longer has the record";
+        return digestOfText(canonicalJson(now)) === kept.digest ? undefined : "RealityTrace's record has changed";
+      });
     },
     async submit(held, seen) {
       // Verify CEP evaluation criterion and expected text still match what was committed before work began.

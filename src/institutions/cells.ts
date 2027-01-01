@@ -423,6 +423,11 @@ export class Cells {
       }),
     };
   }
+  /** Why the permission a case came in by covers no more work, once its time is over. Known here, so it holds with SEA-Forge and the other cell both out of reach. */
+  async lapsed(c: InstitutionCase): Promise<string | undefined> {
+    const asker = cellOf(c), g = asker === undefined ? undefined : permissionOf(await this.records(), c.origin?.permission, asker, c.origin?.kind === "cell" ? c.institutionId : undefined);
+    return g && g.expiresAt <= this.iso() ? `The permission ${g.name} had to ask for this ran out on ${g.expiresAt.slice(0, 10)}. The work under way was stopped` : undefined;
+  }
   /**
    * Asked before every step of a case that is for another cell, whoever takes the step, and again when a person's answer is about to
    * move it on: they may have had it for days. It is asked under the very permission the case came in by. Once that has run out no
@@ -823,6 +828,11 @@ export class Cells {
     if (c.status === "done" && !held!.settlement) {
       if (held!.trouble && !(await this.records()).owed?.[`${caseId} accept`]) throw new Refused(`it was done, but SEA-Forge there could not settle it in a week: ${held!.trouble}`);
       return { ...told, status: "running", reason: "It is done, and being settled" } as unknown as Input;
+    }
+    // A settled record that no longer matches, or cannot be checked, is never told as settled.
+    if (c.status === "done" && held!.settlement!.status === "settled" && told.settlement !== "settled") {
+      if (told.settlement === "pending") return { ...told, status: "running" } as unknown as Input;
+      throw new Refused(told.reason);
     }
     if (c.status === "done" && held!.settlement!.status !== "settled") throw new Refused("it was done, but SEA-Forge did not settle it: what was found is not what was expected");
     // What the other cell may cite: who did each step, what was found, and a digest of the record kept here. The record stays.

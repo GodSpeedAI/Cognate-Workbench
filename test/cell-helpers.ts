@@ -10,7 +10,7 @@ import { seaForgeBook, type Book } from "./support/seaForgeBook.ts";
 export const shopModel = { ...manifest([step("deliver", "Supplier"), step("settle", "Manager", { kind: "settlement", after: ["deliver"] })]), namespace: "shop" };
 /** A line between the cells that a test can cut or meddle with. */
 export function line(target: number) {
-  const state: { mode: "open" | "cut" | "forge" | "stale"; target: number; asked: number; last?: string; first?: string } = { mode: "open", target, asked: 0 };
+  const state: { mode: "open" | "cut" | "forge" | "stale"; target: number; asked: number; last?: string; first?: string; /** Served in place of the next finished answer: a finished one recorded earlier. */ replay?: string; /** The next finished answer is sent and does not arrive. */ lose?: boolean; done: string[] } = { mode: "open", target, asked: 0, done: [] };
   const server = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(request) {
     if (state.mode === "cut") return new Response(null, { status: 502 });
     const body = await request.text(); state.asked++; if (body.includes('"kind":"ask"')) state.last = body;
@@ -19,6 +19,11 @@ export function line(target: number) {
     if (!got) return new Response(null, { status: 502 });
     const said = await got.text();
     state.first ??= said;
+    if (body.includes('"kind":"ask"') && said.includes('"status":"done"')) {
+      state.done.push(said);
+      if (state.replay) { const old = state.replay; delete state.replay; return new Response(old); }
+      if (state.lose) { delete state.lose; return new Response(null, { status: 502 }); }
+    }
     if (state.mode === "stale") return new Response(state.first);
     if (state.mode === "forge") { const m = JSON.parse(said) as Any; m.envelope.body = { ...m.envelope.body, status: "done", output: "All delivered", childId: "case-x", workers: [] }; return Response.json(m); }
     return new Response(said, { status: got.status });

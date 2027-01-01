@@ -112,6 +112,7 @@ export function seaForgeBook(name: string) {
       const ev = evidence.get(held.operationId)!;
       return { evidenceId: ev.evidenceId, envelopeId: ev.envelopeId, ledgerEntry: ev.ledgerEntry };
     },
+    recheck: async (settled) => settled.map(() => undefined),
     settle: async (held) => {
       if (!book.up) throw new Error("unreachable: no socket");
       const given = evidence.get(held.operationId);
