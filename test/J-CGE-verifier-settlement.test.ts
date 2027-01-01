@@ -243,6 +243,8 @@ describe("#215 SxrIngestCli command deadline (a hanging CLI cannot hold the sett
 // Fixture rig: fake SEA socket + stub SXR CLI + fake contained provider.
 // ---------------------------------------------------------------------------------------------
 interface RigOpts {
+  /** Changes the workspace before the run starts. */
+  readonly prepare?: (ws: string) => Promise<void>;
   readonly exitCode?: number;
   readonly timedOut?: boolean;
   readonly showing?: "eligible" | "ineligible" | "absent";
@@ -280,6 +282,7 @@ async function setupRig(opts: RigOpts = {}) {
   const { mkdir } = await import("node:fs/promises");
   await mkdir(wsRoot, { recursive: true });
   await writeFile(join(wsRoot, "config.json"), "{}\n");
+  await opts.prepare?.(wsRoot);
   const runId = "run-215-1";
   const workspaceId = "ws-215";
   const taskId = "t-215";
@@ -736,6 +739,8 @@ describe("#215 fixture: approved criterion runs contained, settles from SEA's de
     }
     const linkOut = async (ws: string) => { await symlink("../rt-stub", join(ws, "link")); };
     expect(await sentDigest({ material: "material:link", duringExec: linkOut })).toBeUndefined();
+    // A link already there when the run starts reaches the containment check itself.
+    expect(await sentDigest({ material: "material:link", prepare: linkOut })).toBeUndefined();
   });
 
   test("SEA-Forge#293: a file that changes while the verifier runs sends no digest", async () => {
