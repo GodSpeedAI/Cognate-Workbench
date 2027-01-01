@@ -1,4 +1,4 @@
-import { appendFile, writeFile } from "node:fs/promises";
+import { appendFile, writeFile, rename } from "node:fs/promises";
 import type { ModelRequest } from "@godspeedai/cognate-capabilities";
 import type { ModelConfig } from "../src/components/providerRegistry.ts";
 import { ExpertsService } from "../src/experts/service.ts";
@@ -50,5 +50,7 @@ const server=await startServer({ executionPosture: "uncontained-local",
     };
   },
 });
-await writeFile(portFile,new URL(server.url).port,"utf8");
+// Whoever waits for this file reads it as soon as it exists, so it appears with the port already in it.
+await writeFile(`${portFile}.new`, new URL(server.url).port, "utf8");
+await rename(`${portFile}.new`, portFile!);
 await new Promise<void>(()=>{});
