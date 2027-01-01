@@ -164,12 +164,12 @@ describe("standing responsibilities", () => {
   }), 90_000);
 
   test("setting one up takes six acts, more than three: what it looks after and when it went well are words only a person has, and the name starts as the first of them", () => desk(async ({ app, page }) => {
-    const acts: readonly (() => Promise<unknown>)[] = [() => entry(page).click(), () => press(page, "Propose one"), () => page.getByLabel("What it looks after").fill("Keep the lamps lit. Look at each one."), () => page.getByLabel("A case went well when").fill("Every lamp is lit"), () => press(page, "Propose it"), () => press(page, "Start it")];
+    const acts: readonly (() => Promise<unknown>)[] = [() => entry(page).click(), () => press(page, "Propose one"), () => page.getByLabel("What it looks after").fill("Keep wb.v2 lamps lit. Look at each one."), () => page.getByLabel("A case went well when").fill("Every lamp is lit"), () => press(page, "Propose it"), () => press(page, "Start it")];
     for (const a of acts.slice(0, 4)) await a();
     // The name is there to be read and changed before anything is proposed. Starting it is still said separately.
-    expect(await page.getByLabel("Short name").inputValue()).toBe("Keep the lamps lit");
+    expect(await page.getByLabel("Short name").inputValue()).toBe("Keep wb.v2 lamps lit");
     for (const a of acts.slice(4)) await a();
-    await until("set up", async () => (await mandates(app)).some((m) => m.terms.title === "Keep the lamps lit" && m.status === "active")); expect(acts.length).toBeLessThanOrEqual(6);
+    await until("set up", async () => (await mandates(app)).some((m) => m.terms.title === "Keep wb.v2 lamps lit" && m.status === "active")); expect(acts.length).toBeLessThanOrEqual(6);
   }), 60_000);
 
   test("Back and Forward move between the views a person has looked at", () => desk(async ({ page }) => {
@@ -184,6 +184,22 @@ describe("standing responsibilities", () => {
   }, async (app, id) => {
     await give(app, id);
     await go(app, "mandate.propose", { institutionId: await start(app, "Depot", machine("depot"), machineHeld), ...terms(app, { title: "Window", watches: [{ kind: "event", source: "shop", type: "window.dirty" }] }) });
+  }), 60_000);
+
+  test("every kind of view is gone back through and forward again, and it ends where it began", () => desk(async ({ app, page }) => {
+    const back = page.getByRole("button", { name: "Previous view" }), forward = page.getByRole("button", { name: "Next view" });
+    const where = async () => { await page.waitForTimeout(300); return page.evaluate(() => [...document.querySelectorAll('.view-switch-btn[aria-pressed="true"], .global-panel-btn.active')].map((e) => e.getAttribute("aria-label") ?? e.textContent!.replace(/\d+$/, "").trim()).sort().join(" + ")); };
+    const global = (name: RegExp) => page.getByRole("navigation", { name: "Global panels" }).getByRole("button", { name }), view = (name: string) => page.locator(".view-switch").getByRole("button", { name, exact: true });
+    // Experts is looked at before there is any conversation, which nothing can put back.
+    await view("Experts and Teams").click(); const seen = [await where()];
+    const { sessionId } = await go(app, "session.create", { workspaceId: app.workspaceId, requestId: "back-forward" });
+    await page.evaluate((id) => { location.hash = `sessions/${id}`; }, sessionId);
+    for (const act of [async () => {}, () => view("Canvas").click(), () => view("Trajectory").click(), () => view("Workbench").click(), () => global(/^Plugins$/).click(), () => global(/Assurance/).click(), () => entry(page).click()]) { await act(); seen.push(await where()); }
+    expect(new Set(seen).size).toBe(seen.length);
+    for (let n = seen.length - 2; n >= 0; n--) { await back.click(); expect(await where()).toBe(seen[n]!); }
+    expect(await back.isDisabled()).toBe(true);
+    for (const at of seen.slice(1)) { await forward.click(); expect(await where()).toBe(at); }
+    expect(await forward.isDisabled()).toBe(true);
   }), 60_000);
 
   test("the panel beside takes no room from the list when it has nothing to show, and comes back on leaving", () => desk(async ({ page }) => {
@@ -448,6 +464,17 @@ describe("closing Workbench", () => {
           await page.evaluate(() => setTimeout(() => location.assign("about:blank"), 0));
           await until("the window asks", async () => kind === "beforeunload");
           await page.locator(PAGE).getByText("Teams work only while Workbench is open").waitFor();
+          // Where the server outlives the window, closing it stops nothing, and nothing is asked.
+          process.env.COGNATE_CLOSE_STOPS = "0"; kind = "";
+          await page.waitForResponse((r) => r.url().endsWith("/health")); await page.waitForTimeout(200);
+          await page.goto("about:blank"); expect(kind).toBe("");
+          delete process.env.COGNATE_CLOSE_STOPS;
+          // What cannot be told is asked about, as the desktop shell does.
+          await page.route("**/health", (r) => r.fulfill({ contentType: "application/json", body: '{"ok":true}' }));
+          const told = page.waitForResponse((r) => r.url().endsWith("/health"));
+          await page.goto(app.app.url); await told; await entry(page).click(); await page.waitForTimeout(200);
+          await page.evaluate(() => setTimeout(() => location.assign("about:blank"), 0));
+          await until("the window asks when it cannot tell", async () => kind === "beforeunload");
         } finally { await browser.close(); }
       }, { enableScheduleEvaluation: true });
     } finally { if (had === undefined) delete process.env.COGNATE_SHELL; else process.env.COGNATE_SHELL = had; }

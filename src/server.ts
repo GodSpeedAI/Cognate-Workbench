@@ -1312,8 +1312,9 @@ const shellKind = ${JSON.stringify(shellKind)};
 if (shellKind === "chromium-app") {
   const wbWindow = window as unknown as { __wbInFlight?: boolean };
   // Standing work runs in the server behind this window and no session shows it, so the server is asked.
-  let standingAtWork = false;
-  const look = () => fetch(${JSON.stringify(basePath)} + "/health").then((r) => r.json()).then((h) => { standingAtWork = h.standingAtWork > 0; }).catch(() => {});
+  // As the desktop shell does, what cannot be told is asked about. Where the server outlives the window, nothing stops.
+  let standingAtWork = true;
+  const look = () => fetch(${JSON.stringify(basePath)} + "/health").then((r) => r.json()).then((h) => { standingAtWork = h.closingStops !== false && h.standingAtWork !== 0; }).catch(() => { standingAtWork = true; });
   void look(); setInterval(look, 3000);
   window.addEventListener("beforeunload", (event) => {
     if (wbWindow.__wbInFlight || standingAtWork) {
@@ -2511,7 +2512,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
             ok: true,
             semantic: { objects: domain.projection.objects.length, digest: domain.projection.source.digest },
             execution: { posture: executionPosture, linuxContainmentConfigured: await containment.ready() },
-            ...(shell ? { shell } : {}),
+            ...(shell ? { shell, closingStops: process.env.COGNATE_CLOSE_STOPS !== "0" } : {}),
             ...(runsInFlight !== undefined ? { runsInFlight } : {}),
             ...(pendingApprovals !== undefined ? { pendingApprovals } : {}),
             ...(standingAtWork !== undefined ? { standingAtWork } : {}),
