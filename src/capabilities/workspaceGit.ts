@@ -272,17 +272,9 @@ export function workspaceGitComponent(options: {
     });
     if (working) throw new Error("A conversation in this workspace is still working: wait for it or stop it, then rewind.");
     if (typeof to === "string") return rewindFiles(at.provider, at.directory, to);
-    const point = to as { readonly directory?: unknown; readonly head?: unknown; readonly ref?: unknown; readonly left?: unknown; readonly after?: unknown; readonly rules?: unknown } | null;
-    if (typeof point?.directory !== "string" || typeof point.head !== "string" || (point.ref !== undefined && typeof point.ref !== "string")
-      || (point.left !== undefined && !(Array.isArray(point.left) && point.left.every(path => typeof path === "string"))) || typeof point.after !== "string" || typeof point.rules !== "string") throw new Error("that is not a point to rewind to");
-    return rewindTo(at.provider, at.directory, {
-      directory: point.directory,
-      head: point.head,
-      after: point.after,
-      rules: point.rules,
-      ...(point.ref !== undefined ? { ref: point.ref } : {}),
-      ...(point.left !== undefined ? { left: point.left as readonly string[] } : {}),
-    }, confirmed);
+    const point = to as { readonly directory?: unknown; readonly ref?: unknown; readonly after?: unknown } | null;
+    if (typeof point?.directory !== "string" || typeof point.ref !== "string" || (point.after !== undefined && typeof point.after !== "string")) throw new Error("that is not a point to rewind to");
+    return rewindTo(at.provider, at.directory, { directory: point.directory, ref: point.ref, ...(point.after !== undefined ? { after: point.after } : {}) }, confirmed);
   };
 
   /** Taken as a turn starts. A folder Git may not run in on its own gets none, and rewinding says so. */
