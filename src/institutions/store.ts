@@ -33,6 +33,8 @@ export const changesThread = `${INSTITUTIONS_THREAD_PREFIX}changes`;
 export const declinedThread = (key: string): string => `${INSTITUTIONS_THREAD_PREFIX}declined:${key}`;
 /** The cells this one may ask, and those that may ask it. */
 export const cellsThread = `${INSTITUTIONS_THREAD_PREFIX}cells`;
+/** One name put to SEA-Forge, written before it is. */
+export const askedThread = (operation: string): string => `${INSTITUTIONS_THREAD_PREFIX}asked:${operation}`;
 export const resourcesThread = `${INSTITUTIONS_THREAD_PREFIX}resources`;
 /** Under the 1 MiB event envelope, with room for its metadata. */
 const MAX_RECORD_BYTES = 900 * 1024;

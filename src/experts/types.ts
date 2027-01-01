@@ -167,3 +167,6 @@ export interface ExpertState {
 }
 export const emptyExpertState = (): ExpertState => ({schema:1,experts:{},teams:{},conversations:{},assignments:{},messages:{},memory:{},receipts:{}});
 export const isUnfinished = (a: Assignment) => ["queued", "running", "waiting"].includes(a.status);
+
+/** What work for a standing duty goes by when it is given out, or why it may not be. */
+export type Dispatch = { readonly refused: string } | { readonly direction: string; readonly doneWhen: readonly string[]; readonly evidence?: string; readonly workspaceId?: string };
