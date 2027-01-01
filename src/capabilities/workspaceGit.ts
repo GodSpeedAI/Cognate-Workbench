@@ -279,6 +279,8 @@ export function workspaceGitComponent(options: {
   /** Taken as a turn starts. A folder Git may not run in on its own gets none, and rewinding says so. */
   const keepFiles = async (input: Input, id: string): Promise<void> => {
     const at = await locate(input);
+    // Over SSH each Git command is a round trip, and a copy takes several: a turn there does not wait for one.
+    if (at.provider.kind === "ssh") return;
     await serially(at.directory, () => checkpointFiles(at.provider, at.directory, id));
   };
 
