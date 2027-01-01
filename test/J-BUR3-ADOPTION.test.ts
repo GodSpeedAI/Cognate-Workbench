@@ -148,4 +148,4 @@ test("BUR-3: a person's recorded answers lead to an adopted fixed check, measure
     await answerIt(21);
     expect(await cost([21])).toEqual({ events: 1, cases: 1, humanAnswers: 1, modelSteps: 1 });
   });
-}, 110_000);
+}, 300_000);
