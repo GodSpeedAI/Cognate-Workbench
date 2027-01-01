@@ -5,7 +5,8 @@ import { describe, expect, test } from "bun:test";
 import { wider } from "../src/institutions/changes.ts";
 import { holdKey, mandateEvidenceMet, type Mandate, type Terms } from "../src/institutions/mandates.ts";
 import { decisionDigest } from "../src/institutions/service.ts";
-import { caseThread, mandateThread } from "../src/institutions/store.ts";
+import { caseThread, institutionThread, mandateThread } from "../src/institutions/store.ts";
+import { settlementTold } from "../src/institutions/authority.ts";
 import type { Binding, InstitutionCase, Manifest } from "../src/institutions/types.ts";
 import { BASE_TIME, DAY, makeInMemoryInstitutions } from "./in-memory-institutions.ts";
 import { holds, manifest, step } from "./institution-fixtures.ts";
@@ -546,7 +547,49 @@ describe("who may let a duty go on, and what counts as settled", () => {
     expect((await one()).steps.pack!.status).toBe("waiting");
     h.now = BASE_TIME + 2 * DAY;
     await h.cmd("institution.advance", { institutionId: inst, caseId: id, facts: { grade: "good" } }, "actor:hal");
-    expect([(await one()).steps.pack!.status, (await one()).held?.why]).toEqual(["waiting", "expired"]);
+    expect([(await one()).steps.pack!.status, (await one()).held?.why]).toEqual(["pending", "expired"]);
+  });
+
+  test("a person is not asked, and cannot answer, before the duty allows a step that waited for a fact; so for a record of 0.7.0", async () => {
+    const { h, inst, id, one } = await scene([step("look", "Manager", { when: "grade = good", requires_person: true }), step("settle", "Gate", { kind: "settlement", after: ["look"] })], { expiresAt: new Date(BASE_TIME + DAY).toISOString() });
+    // 0.7.0 kept no word of who was asked what: the step only waits.
+    expect([(await one()).steps.look!.status, (await one()).steps.look!.asked]).toEqual(["waiting", undefined]);
+    h.now = BASE_TIME + 2 * DAY;
+    await h.cmd("institution.advance", { institutionId: inst, caseId: id, facts: { grade: "good" } }, "actor:hal");
+    expect([(await one()).steps.look!.status, (await one()).held?.why]).toEqual(["pending", "expired"]);
+    await expect(h.cmd("institution.decide", { institutionId: inst, caseId: id, interaction: "look", decision: "done", note: "Seen", expectedDigest: decisionDigest(await one(), "look") })).rejects.toThrow("not waiting for you");
+  });
+
+  test("a step a person was asked for while the duty ran may still be finished after it", async () => {
+    const { h, inst, id, one } = await scene([step("look", "Manager", { when: "shelf = A", requires_person: true }), step("settle", "Gate", { kind: "settlement", after: ["look"] })], { expiresAt: new Date(BASE_TIME + DAY).toISOString() });
+    expect((await one()).steps.look!.asked).toBe(true);
+    h.now = BASE_TIME + 2 * DAY;
+    await h.cmd("institution.decide", { institutionId: inst, caseId: id, interaction: "look", decision: "done", note: "Seen", expectedDigest: decisionDigest(await one(), "look") });
+    expect([(await one()).steps.look!.status, (await one()).held?.why]).toEqual(["done", "expired"]);
+  });
+
+  test("when finishing a case also allows a payment, whoever is asked is told so", async () => {
+    const { h, inst, id, one, mandate, answer } = await scene([step("look", "Clerk", { when: "grade = good" }), step("settle", "Gate", { kind: "settlement", after: ["look"] })], { expiresAt: new Date(BASE_TIME + DAY).toISOString() });
+    h.now = BASE_TIME + 2 * DAY;
+    await h.cmd("institution.advance", { institutionId: inst, caseId: id, facts: { grade: "good", payment: 6 } });
+    expect((await one()).held).toMatchObject({ why: "expired", words: expect.stringContaining("It is also to pay 6") });
+    await answer("authority", "finish");
+    expect([(await one()).status, (await mandate()).paid]).toEqual(["done", 6]);
+  });
+
+  test("writing the owner's name another way makes nobody else the one who answers for them", async () => {
+    const { h, inst, duty } = await scene();
+    const at = await h.institutions.institution("local", inst), last = at.record.revisions.at(-1)!;
+    const renamed = { ...at.record, revision: last.revision + 1, revisions: [...at.record.revisions, { ...last, revision: last.revision + 1, by: "actor:hal", bindings: last.bindings.map((b) => (b.role === "Manager" ? { ...b, participant: "MARA" } : b)) }] };
+    await h.institutions.write("local", institutionThread(inst), renamed as never, at.version);
+    await h.cmd("mandate.manage", { mandateId: duty, action: "pause" });
+    await expect(h.cmd("mandate.manage", { mandateId: duty, action: "resume" }, "actor:hal")).rejects.toThrow("actor:hal is not authorized");
+    await h.cmd("mandate.manage", { mandateId: duty, action: "resume" });
+  });
+
+  test("that nobody can look now does not take back a refusal, and does take back a settlement", () => {
+    const out = { state: "pending", reason: "RealityTrace is off" } as const;
+    expect([settlementTold(out, "rejected"), settlementTold(out, "settled"), settlementTold({ state: "rejected", reason: "changed" }, "settled"), settlementTold(undefined, "settled")]).toEqual(["rejected", "pending", "rejected", "settled"]);
   });
 
   test("a case whose settlement nothing bears out is not counted for its duty", async () => {

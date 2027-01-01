@@ -18,13 +18,13 @@ import { sendKey } from "./cells.ts";
 import { Changes, ALLOWS, type Allow } from "./changes.ts";
 import { compare, parseCondition } from "./conditions.ts";
 import { reworded, bindingsOf, Conflicts, type Decider, goesAhead, holderOf, idOf, isAuthorizedDecider, isTime, readable, type Effect, type Reliance, type Window } from "./conflicts.ts";
-import { readFacts, sha256, words } from "./manifest.ts";
+import { identity, readFacts, sha256, words } from "./manifest.ts";
 import { caseAcceptanceState, casePermissionState, caseSettlementState, type CaseSettlementState } from "../domain/workStates.ts";
 import { decisionDigest, MAX_CHAIN, tokensOf, type InstitutionsService } from "./service.ts";
 import { caseThread, institutionThread, DUTY_SHARDS, dueThread, dutiesThread, listedThread, mandateHistoryThread, mandateThread, resourcesThread, signalThread, unheardThread, dispositionThread, workThread } from "./store.ts";
 import type { Facts, Institution, InstitutionCase } from "./types.ts";
 import type { Dispatch } from "../experts/types.ts";
-import { recordedSettlement } from "./authority.ts";
+import { recordedSettlement, settlementTold, type Doubt } from "./authority.ts";
 
 type Input = Record<string, unknown>;
 export type Watch =
@@ -593,11 +593,11 @@ export class StandingWork {
     while (m.episodes.length > KEEP_EPISODES) { const old = m.episodes.findIndex((e) => e.status !== "open" && !(e.status === "done" && e.awaitingSettlement)); if (old < 0) break; m.episodes.splice(old, 1); }
   }
   /** Cases as an Expert may cite them. Whoever shows them brings what is in doubt (`settledDoubts`), so none is shown as settled unchecked. */
-  casesOf(cases: readonly InstitutionCase[], doubts: ReadonlyMap<string, { readonly state: CaseSettlementState; readonly reason: string }>, institution?: Pick<Institution, "status" | "manifest">) {
+  casesOf(cases: readonly InstitutionCase[], doubts: ReadonlyMap<string, Doubt>, institution?: Pick<Institution, "status" | "manifest">) {
     return cases.map((c) => ({
       id: c.caseId, opened: c.openedAt, about: c.text.split("\n")[0]!.slice(0, 200), reason: (doubts.get(c.caseId)?.reason ?? c.reason).slice(0, 300), facts: factsOf(c),
       status: c.status,
-      ...(institution ? { settlement: doubts.get(c.caseId)?.state ?? caseSettlementState(institution.manifest, c), accepted: caseAcceptanceState(institution.manifest, c), permission: casePermissionState(institution, c) } : {}),
+      ...(institution ? { settlement: settlementTold(doubts.get(c.caseId), caseSettlementState(institution.manifest, c)), accepted: caseAcceptanceState(institution.manifest, c), permission: casePermissionState(institution, c) } : {}),
     }));
   }
   /** Looks for what this team does for nothing, and proposes to stop it. What was proposed before is not proposed again. */
@@ -730,7 +730,7 @@ export class StandingWork {
     const who = this.ownerOf(institution, terms), held = (r: Institution["revisions"][number]) => r.bindings.find((x) => x.role === terms.owner);
     const back = institution.revisions.filter((r) => r.revision <= institution.revision).sort((a, b) => b.revision - a.revision), now = held(back[0]!)!;
     const account = now.actorId?.trim() || undefined;
-    const other = back.findIndex((r) => held(r)?.participant !== now.participant || Boolean(held(r)?.actorId?.trim())), named = back[(other < 0 ? back.length : other) - 1]?.by;
+    const other = back.findIndex((r) => identity(held(r)) !== identity(now) || Boolean(held(r)?.actorId?.trim())), named = back[(other < 0 ? back.length : other) - 1]?.by;
     if ((account ?? named) !== actorId.trim()) throw new Error(`Only ${who} (actor ${account ?? `${named}, who named them`}), who holds ${terms.owner}, may do this; ${actorId} is not authorized`);
   }
   private async ownerAllows(tenant: string, mandateId: string, actorId: string): Promise<void> {
@@ -966,7 +966,11 @@ export class StandingWork {
     const first = m.status === "ended" ? held("ended", `${name} has ended${m.over ? `: ${m.over}` : ""}`) : m.expiresAt <= now ? held("expired", `The time given for ${name} has run out`)
       : c.origin!.kind !== "mandate" ? undefined
       : m.terms.intervene && compare(parseCondition(m.terms.intervene)!, factsOf(c)) === true ? held("asks", `You asked to be asked when ${m.terms.intervene}`) : undefined;
-    if (first && !(await this.fresh(tenant, c, holdKey(first.why, m, c)))) return first;
+    if (first && !(await this.fresh(tenant, c, holdKey(first.why, m, c)))) {
+      // Going on counts what it came to pay since (`payLate`), so whoever is asked is told of it here.
+      const root = (await this.root(tenant, c))?.record ?? c, e = m.episodes.find((x) => x.caseId === root.caseId), more = root.caseId === c.caseId ? pays - (e?.paid ?? 0) : e?.late?.includes(c.caseId) ? 0 : pays;
+      return e && more > 0 ? { ...first, words: `${first.words}. It is also to pay ${more} that was not counted when it started, and finishing it allows that` } : first;
+    }
     const late = c.origin!.kind === "mandate" && pays > (m.episodes.find((e) => e.caseId === c.caseId)?.paid ?? 0) ? held("payment", `It is to pay ${pays}, and that was not counted when it started`) : undefined;
     return late && !(await this.fresh(tenant, c, holdKey(late.why, m, c))) ? late : undefined;
   }

@@ -62,8 +62,8 @@ export interface CaseStep {
   output?: string; verdict?: "holds" | "fails" | null; tokens?: number | null; note?: string; by?: string;
   /** A person said to do a step whose condition could not be read. */
   forced?: boolean;
-  /** It waits for a fact that says whether it applies. Nobody was asked to do it yet. */
-  unread?: true;
+  /** A person was asked to do it. A step that waits without this waits for a fact that says whether it applies, and has not begun. */
+  asked?: true;
   /** Who did the work inside another team, so that nobody settles here what they did there. */
   workers?: readonly string[];
   /** What the Expert that did it wants looked at. Read once, by its name, and never acted on as it stands. */

@@ -19,7 +19,7 @@ import { program } from "./programs.ts";
 import type { Slot } from "./authority.ts";
 import { caseAcceptanceState, casePermissionState, caseSettlementState, returnedNote, type CaseSettlementState } from "../domain/workStates.ts";
 import { ANY as ANY_CELL, cellOf, sendKey, sentUnder, type Cells } from "./cells.ts";
-import { recordedSettlement, settledDoubts } from "./authority.ts";
+import { recordedSettlement, settledDoubts, settlementTold } from "./authority.ts";
 import { bindingsOf } from "./conflicts.ts";
 import { mandateEvidenceMet, type Mandate, type StandingWork } from "./mandates.ts";
 import { deriveTeamObservedFacts, canAgentReadOrganizationOverview, overview } from "./overview.ts";
@@ -880,8 +880,8 @@ export class InstitutionsService {
     // What allowed this case may have ended since. It is asked once per look, and only when something would be started.
     const mayGo = async (): Promise<boolean> => { if (!asked) { asked = true; held = await this.standing.mayGo(ctx.tenant, c); if (held) c.held = held; else delete c.held; } return !held; };
     for (const id of revision.without ?? []) if (c.steps[id]!.status === "pending") c.steps[id] = { status: "skipped", note: "Left out: a person approved to do without it", startedAt: this.now(), endedAt: this.now() };
-    const wait = (item: PlanItem, reason: string, unread = false) => {
-      for (const id of item.interactions) { const { unread: _was, ...step } = c.steps[id]!; c.steps[id] = { ...step, status: "waiting", startedAt: step.startedAt ?? this.now(), ...(unread ? { unread: true as const } : {}) }; }
+    const wait = (item: PlanItem, reason: string, asked = true) => {
+      for (const id of item.interactions) { const { asked: _was, ...step } = c.steps[id]!; c.steps[id] = { ...step, status: "waiting", startedAt: step.startedAt ?? this.now(), ...(asked ? { asked: true as const } : {}) }; }
       waiting.push(reason);
     };
     // Teams at work for another cell were allowed no longer than that cell's permission lasts. All of them stop, not only the first.
@@ -918,10 +918,12 @@ export class InstitutionsService {
           for (const id of item.interactions) c.steps[id] = { status: "skipped", note, startedAt: this.now(), endedAt: this.now() };
           continue;
         }
-        if (condition === "unknown" && !item.interactions.some((id) => revision.always?.includes(id))) { if (stepsOf(item, c).some((s) => s.status !== "waiting") && !(await mayGo())) continue; wait(item, `Waiting for you: a fact is missing, so nobody can tell whether ${item.when} applies`, true); continue; }
+        if (condition === "unknown" && !item.interactions.some((id) => revision.always?.includes(id))) { if (stepsOf(item, c).some((s) => s.status !== "waiting") && !(await mayGo())) continue; wait(item, `Waiting for you: a fact is missing, so nobody can tell whether ${item.when} applies`, false); continue; }
+        // The fact is there. What only waited for it has not begun: it starts as any other step does, if it may.
+        for (const id of item.interactions) if (c.steps[id]!.status === "waiting" && !c.steps[id]!.asked) c.steps[id] = { ...c.steps[id]!, status: "pending" };
       }
-      // A step a person was asked for, or that another team has, is under way already. One that only waited for a fact has not begun.
-      if (!stepsOf(item, c).some((s) => (s.status === "waiting" && item.kind === "person" && !s.unread) || (s.status === "working" && !s.held)) && !(await mayGo())) continue;
+      // A step a person was asked for, or that another team has, is under way already.
+      if (!stepsOf(item, c).some((s) => s.status === "waiting" || (s.status === "working" && !s.held)) && !(await mayGo())) continue;
       const may = await this.mayGoOn(record, c, item, n, ctx.tenant);
       if (may !== undefined) {
         // Nothing was started. It says what it waits for, and the loop looks again.
@@ -1123,7 +1125,7 @@ export class InstitutionsService {
     const { record } = await this.institution(tenant, c.institutionId), bindings = revisionOf(record, c.revision).bindings;
     const made = record.manifest.interactions.filter((i) => c.steps[i.id]!.status === "done"), told = made.filter((i) => c.steps[i.id]!.output);
     return {
-      childId: c.caseId, status: c.closed ? "closed" : c.status, reason: doubt?.reason ?? c.reason, tokens: tokensOf(c), settlement: doubt?.state ?? caseSettlementState(record.manifest, c),
+      childId: c.caseId, status: c.closed ? "closed" : c.status, reason: doubt?.reason ?? c.reason, tokens: tokensOf(c), settlement: settlementTold(doubt, caseSettlementState(record.manifest, c)),
       output: told.map((i) => `${i.id}: ${c.steps[i.id]!.output}`).join("\n").slice(0, MAX_OUTPUT),
       workers: [...new Set(made.flatMap((i) => { const who = whoDid(i, bindings, c), by = c.steps[i.id]!.by; return who.length || !by ? who : [by.startsWith("cell:") ? doer(by) : `actor:${by.trim()}`]; }))],
     };
@@ -1215,7 +1217,7 @@ export class InstitutionsService {
       return {
         standing: "observed" as const,
         origin: c.origin ?? null, held: c.held ?? null, closed: c.closed === true, caseId: c.caseId, revision: c.revision,
-        status: c.status, settlement: doubts.get(c.caseId)?.state ?? caseSettlementState(record.manifest, c), accepted: caseAcceptanceState(record.manifest, c), permission: casePermissionState(record, c),
+        status: c.status, settlement: settlementTold(doubts.get(c.caseId), caseSettlementState(record.manifest, c)), accepted: caseAcceptanceState(record.manifest, c), permission: casePermissionState(record, c),
         reason: doubts.get(c.caseId)?.reason ?? c.reason, facts: c.facts, text: c.text, doneWhen: c.doneWhen, openedAt: c.openedAt, ready, steps,
       };
     }));

@@ -132,7 +132,8 @@ export function settledBeforeRecorded(held: Held, rows: readonly { readonly payl
   const about = saidIn(rows).filter((t) => t.includes(`"${seen.observationId}"`) || t.includes(`"${seen.evidenceId}"`));
   // The observation says what was expected and what was found, in that order. Either one by itself could stand for the other.
   const compared = `${JSON.stringify(digestOfText(held.expected))},${JSON.stringify(digestOfText(held.found))}`;
-  const whole = [seen.observationId, seen.evidenceId, seen.targetDigest].every((x) => about.some((t) => t.includes(x))) && about.some((t) => t.includes(`"${seen.observationId}"`) && t.includes(compared));
+  const whole = [seen.observationId, seen.evidenceId, seen.targetDigest].every((x) => about.some((t) => t.includes(x))) && about.some((t) => t.includes(`"${seen.observationId}"`) && t.includes(compared))
+    && about.some((t) => t.includes(`"${seen.evidenceId}"`) && t.includes(`observation:${seen.observationId}"`)); // and the evidence is of that observation
   return whole ? undefined : missing;
 }
 
@@ -141,6 +142,9 @@ export function recordedSettlement(manifest: Parameters<typeof caseSettlementSta
   const altered = currentPermitsOf(c).flatMap(({ held }) => (held?.settlement?.status === "settled" ? settledRecordAltered(held, trust) ?? [] : []))[0];
   return altered ? { state: "rejected", altered } : { state: caseSettlementState(manifest, c) };
 }
+
+/** What is told of a case: a doubt comes first, but that nobody can look now does not take back a refusal. */
+export const settlementTold = (doubt: Doubt | undefined, kept: CaseSettlementState): CaseSettlementState => (!doubt || (doubt.state === "pending" && kept === "rejected") ? kept : doubt.state);
 
 /** The one check of every settled record, run wherever a case is told to somebody as settled. Cases that hold nothing settled cost nothing. */
 export async function settledDoubts(cases: readonly Pick<InstitutionCase, "caseId" | "permits" | "runs">[], port: WorkAuthority | undefined): Promise<Map<string, Doubt>> {

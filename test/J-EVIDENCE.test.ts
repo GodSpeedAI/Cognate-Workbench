@@ -222,6 +222,10 @@ liveSettlementTest("J-EVIDENCE: EVID-4 correlated pre-work CEP criterion -> Real
         expect(settledBeforeRecorded(before, rowsBefore)).toBeUndefined();
         expect(settledBeforeRecorded({ ...before, found: `${before.found}more\n` }, rowsBefore)).toContain("no record that matches");
         expect(settledBeforeRecorded({ ...before, expected: "other\n" }, rowsBefore)).toContain("no record that matches");
+        // Evidence of another observation does not stand for it, real as both are.
+        const foreign = rowsBefore.filter((r) => r.record_kind === "evidence.created").map((r) => ({ ...r, payload: JSON.parse(JSON.stringify(r.payload).replaceAll(before.seen.observationId, "01ANOTHEROBSERVATION000000").replaceAll(before.seen.evidenceId, "01ANOTHEREVIDENCE000000000")) }));
+        expect(settledBeforeRecorded(before, [...rowsBefore, ...foreign])).toBeUndefined();
+        expect(settledBeforeRecorded({ ...before, seen: { ...before.seen, evidenceId: "01ANOTHEREVIDENCE000000000" } }, [...rowsBefore, ...foreign])).toContain("no record that matches");
         expect(settledBeforeRecorded(before, rowsBefore.filter((r) => !JSON.stringify(r.payload).includes(before.seen.observationId)))).toContain("no record that matches");
       }
 
