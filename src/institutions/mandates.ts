@@ -585,11 +585,17 @@ export class StandingWork {
     if (!e || !pays) return 0;
     if (e.each?.[c.caseId] !== undefined) return Math.max(0, pays - e.each[c.caseId]!);
     if (c.handed !== undefined) return Math.max(0, pays - c.handed);
-    // Kept by 0.7.0. Where it cannot be told whose a payment was, it is asked about.
+    // Kept by 0.7.0: one total, and the names of the other cases counted in it. What a case is to pay does not change once it
+    // is set, so what is left after theirs was its own.
     if (c.caseId === root.caseId) {
       // Only what is not entered to another case can have been its own.
-      const others = Object.values(e.each ?? {}).reduce((sum, x) => sum + x, 0);
-      return Math.max(0, pays - (e.late?.length ? 0 : Math.max(0, (e.paid ?? 0) - others)));
+      let others = Object.values(e.each ?? {}).reduce((sum, x) => sum + x, 0);
+      for (const id of e.late ?? []) if (e.each?.[id] === undefined) {
+        const other = (await this.institutions.read<InstitutionCase>(tenant, caseThread(id))).record;
+        if (!other) return pays; // it cannot be told, so it is asked about
+        others += paymentOf(other.facts);
+      }
+      return Math.max(0, pays - Math.max(0, (e.paid ?? 0) - others));
     }
     if (e.late?.includes(c.caseId)) return 0;
     const from = c.origin?.kind === "institution" ? (await this.institutions.read<InstitutionCase>(tenant, caseThread(c.origin.id))).record : undefined;
@@ -846,9 +852,9 @@ export class StandingWork {
     if (s.ended) {
       const c = (await this.institutions.read<InstitutionCase>(tenant, caseThread(s.ended))).record;
       // It was settled when this was written down. That may have been before a stop, so the record is looked at again.
-      const spoiled = s.type === "settled" && c !== undefined && recordedSettlement((await this.institutions.institution(tenant, c.institutionId)).record.manifest, c, this.institutions.cells?.authority?.ledgerTrust).state !== "settled";
+      const spoiled = s.type === "settled" && (!c || recordedSettlement((await this.institutions.institution(tenant, c.institutionId)).record.manifest, c, this.institutions.cells?.authority?.ledgerTrust).state !== "settled");
       if (spoiled) {
-        if (c.origin?.kind === "mandate") await this.ended(tenant, c, "rejected");
+        if (c?.origin?.kind === "mandate") await this.ended(tenant, c, "rejected");
         await this.index(tenant, (w) => { delete w.signals[s.key]; });
         return 0;
       }

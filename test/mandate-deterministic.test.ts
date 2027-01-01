@@ -628,6 +628,20 @@ describe("who may let a duty go on, and what counts as settled", () => {
     expect([(await mandate()).settled, (await mandate()).episodes[0]!.status]).toEqual([0, "rejected"]);
   });
 
+  test("0.7.0 kept one total for a case and those that work for it: each one's share is still known, and only more than that is asked about", async () => {
+    const { h, id, one, mandate } = await scene(), c = await one(), helper = "case-helper", duty = (await mandate()).mandateId;
+    const put = async (thread: string, next: unknown) => h.institutions.write("local", thread, next as never, (await h.institutions.read("local", thread)).version);
+    const root = (payment: number) => ({ ...c, facts: { ...c.facts, payment } });
+    await put(caseThread(helper), { ...c, caseId: helper, facts: { ...c.facts, payment: 3 }, origin: { ...c.origin, kind: "institution", id, step: "look", chain: [duty] } });
+    const m = await mandate();
+    await put(mandateThread(duty), { ...m, paid: 10, episodes: m.episodes.map((e) => ({ ...e, paid: 10, late: [helper] })) });
+    const asked = async (x: InstitutionCase) => (await h.standing.mayGo("local", x))?.pays;
+    await put(caseThread(id), root(7));
+    expect([await asked(root(7)), await asked((await h.institutions.read<InstitutionCase>("local", caseThread(helper))).record!)]).toEqual([undefined, undefined]);
+    await put(caseThread(id), root(9));
+    expect(await asked(root(9))).toBe(2);
+  });
+
   test("a settlement told before a stop is looked at again after it: changed since, it counts for nothing and starts nothing", async () => {
     const { h, inst, id, one, mandate } = await scene(), at = await h.institutions.read<InstitutionCase>("local", caseThread(id));
     const next = await activateMandate(h, inst, { title: "After it", watches: [{ kind: "event", source: `institution:${inst}`, type: "settled", when: null }], evidence: "stock >= 0", facts: { stock: 1, shelf: "B" } }, true);
@@ -637,6 +651,10 @@ describe("who may let a duty go on, and what counts as settled", () => {
     expect([(await mandate()).settled, (await mandate()).episodes[0]!.status]).toEqual([0, "rejected"]);
     const after = (await h.institutions.read<Mandate>("local", mandateThread(next))).record!;
     expect([after.status, after.episodes.length, after.pending.length]).toEqual(["active", 0, 0]);
+    // No record of the case at all shows no settlement either.
+    await h.standing.index("local", (w) => { w.signals["told-of-none"] = { key: "told-of-none", source: `institution:${inst}`, type: "settled", at: new Date(h.now).toISOString(), facts: { shelf: "A" }, chain: [], ended: "case-gone" } as never; });
+    await h.turn(); await h.turn();
+    expect((await h.institutions.read<Mandate>("local", mandateThread(next))).record!.episodes).toHaveLength(0);
   });
 
   test("what is supposed for a team that is not on the page is checked as well", async () => {

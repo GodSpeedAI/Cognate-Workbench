@@ -11,7 +11,7 @@ import { holds, manifest, step } from "./institution-fixtures.ts";
 
 type Any = Record<string, any>;
 /** How often the histories came to the places where the rules are hard to keep. A model that never gets there proves nothing. */
-const reached = { "two teams at work for one case": 0, "a payment came up in work another team does": 0, "a payment was allowed there": 0, "a payment came up in the case that asked, after that": 0, "went on after the duty was over": 0, "a case was settled": 0 };
+const reached = { "two teams at work for one case": 0, "a payment came up in work another team does": 0, "a payment was allowed there": 0, "a payment came up in the case that asked, after that": 0, "went on after the duty was over": 0, "a case was settled": 0, "an older version kept payments of a case and of one that works for it": 0 };
 const HISTORIES = Number(process.env.DUTY_HISTORIES ?? 900), ACTS = 34, OWNER = "operator", OTHER = "actor:hal";
 /** mulberry32: small, and the same everywhere. */
 const dice = (seed: number) => () => { seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
@@ -50,28 +50,40 @@ async function history(seed: number): Promise<string[]> {
 
   // Half of them begin where the rules are hardest to keep: one case, and two teams at work for it.
   const far = helper && roll() < 0.7;
-  for (let n = far ? -4 : 0; n < ACTS && !wrong.length; n++) {
-    const before = await duty(), cases = await all(), who = n < 0 || roll() < 0.7 ? OWNER : OTHER, live = cases.filter((x) => !["done", "stopped"].includes(x.status) || roll() < 0.1), theirs = live.filter((x) => x.origin?.kind === "institution"), asked = live.filter((x) => theirs.some((y) => y.origin!.id === x.caseId)), c = theirs.length && roll() < 0.6 ? pick(roll() < 0.6 || !asked.length ? theirs : asked) : live.length ? pick(live) : undefined;
+  // A few go on until both the case and one that works for it were allowed to pay.
+  const walk = ["event", "turn", "decide", "decide", ...(far && roll() < 0.25 ? ["advance", "answer", "advance", "answer"] : [])];
+  for (let n = far ? -walk.length : 0; n < ACTS && !wrong.length; n++) {
+    const before = await duty(), cases = await all(), who = n < 0 || roll() < 0.7 ? OWNER : OTHER, live = cases.filter((x) => !["done", "stopped"].includes(x.status) || roll() < 0.1), theirs = live.filter((x) => x.origin?.kind === "institution"), asked = live.filter((x) => theirs.some((y) => y.origin!.id === x.caseId)), c = n === -4 && walk.length > 4 ? asked[0] : n === -2 && walk.length > 4 ? theirs[0] : theirs.length && roll() < 0.6 ? pick(roll() < 0.6 || !asked.length ? theirs : asked) : live.length ? pick(live) : undefined;
+    /** Payments allowed both for a case and for one that works for it. Older versions kept one total for them. */
+    const both = before.episodes.some((e: Any) => e.each?.[e.caseId] && Object.keys(e.each).length > 1);
     let act = "";
     const run = async (name: string, go: () => Promise<unknown>) => { act = `${n}. ${who} ${name}`; try { await go(); did.push(act); } catch (e) { did.push(`${act} -> refused: ${(e as Error).message.slice(0, 90)}`); } };
     // Mostly what people do to get work done, and now and then something else. Left to chance alone, hardly any case gets anywhere.
-    const kind = n < 0 ? ["event", "turn", "decide", "decide"][n + 4]! : !cases.length ? pick(["event", "turn"]) : pick(["event", "turn", "advance", "advance", "advance", "decide", "decide", "decide", "answer", "answer", "answer", "answer", "advance", "answer", "answer", pick(["old", "event"]), pick(["pause", "resume", "late", "end", "revise"])]);
+    const kind = n < 0 ? walk[n + walk.length]! : !cases.length ? pick(["event", "turn"]) : both && roll() < 0.4 ? "old" : pick(["event", "turn", "advance", "advance", "advance", "decide", "decide", "decide", "answer", "answer", "answer", "answer", "advance", "answer", "answer", pick(["old", "event"]), pick(["pause", "resume", "late", "end", "revise"])]);
     if (kind === "event") await run("event", () => h.cmd("mandate.observe", { source: "shop", type: "empty", eventId: `e${n}`, facts: { risk: n < 0 ? "low" : pick(["low", "low", "high"]), ...(roll() < (n < 0 ? 0.15 : 0.3) ? { payment: pick([3, 6]) } : {}), ...(n >= 0 && roll() < 0.4 ? { grade: pick(["good", "bad"]) } : {}) } }, who));
     else if (kind === "turn") await run("turn", () => h.turn());
-    else if (kind === "advance" && c) await run(`advance ${c.caseId.slice(5, 9)}`, () => h.cmd("institution.advance", { institutionId: c.institutionId, caseId: c.caseId, facts: { ...(roll() < 0.6 ? { payment: pick([3, 7]) } : {}), ...(roll() < 0.3 ? { grade: "good" } : {}) } }, who));
+    else if (kind === "advance" && c) await run(`advance ${c.caseId.slice(5, 9)}`, () => h.cmd("institution.advance", { institutionId: c.institutionId, caseId: c.caseId, facts: { ...(n < 0 || roll() < 0.6 ? { payment: pick([3, 7]) } : {}), ...(roll() < 0.3 ? { grade: "good" } : {}) } }, who));
     else if (kind === "decide" && c) { const id = Object.keys(c.steps).find((k) => c.steps[k]!.status === "waiting"); if (id) await run(`decide ${id}`, () => h.cmd("institution.decide", { institutionId: c.institutionId, caseId: c.caseId, interaction: id, decision: !c.steps[id]!.asked && roll() < 0.8 ? "do" : n < 0 ? "done" : pick(["done", "done", "done", "done", "refused", "do"]), note: "x", expectedDigest: decisionDigest(c, id) }, who)); }
     else if (kind === "answer") {
       const items = (await h.cmd<{ items: Any[] }>("institution.attention", {})).items.filter((i) => i.kind !== "step");
-      if (items.length) { const i = pick(items), choice = (roll() < 0.6 && (i.choices as Any[]).find((x) => ["finish", "again", "more", "resume", "renew"].includes(x.id)) || pick(i.choices as Any[])).id as string; await run(`${i.kind}: ${choice}`, async () => { const c0 = i.caseId ? await read(i.caseId) : undefined; await h.cmd("institution.answer", { item: i.id, choice, expectedDigest: i.digest, note: "x" }, who); if (c0?.held?.why === "asks") askedFirst.add(c0.caseId); if (choice === "finish" && i.caseId) mayPay.set(i.caseId, payment((await read(i.caseId))!)); if (choice === "finish" && i.caseId) allowed.set((await rootOf((await read(i.caseId))!)).caseId, standing(before)); }); }
+      if (items.length) { const i = pick(items), choice = ((n < 0 || roll() < 0.6) && (i.choices as Any[]).find((x) => ["finish", "again", "more", "resume", "renew"].includes(x.id)) || pick(i.choices as Any[])).id as string; await run(`${i.kind}: ${choice}`, async () => { const c0 = i.caseId ? await read(i.caseId) : undefined; await h.cmd("institution.answer", { item: i.id, choice, expectedDigest: i.digest, note: "x" }, who); if (c0?.held?.why === "asks") askedFirst.add(c0.caseId); if (choice === "finish" && i.caseId) mayPay.set(i.caseId, payment((await read(i.caseId))!)); if (choice === "finish" && i.caseId) allowed.set((await rootOf((await read(i.caseId))!)).caseId, standing(before)); }); }
     } else if (kind === "pause" || kind === "resume") await run(kind, () => h.cmd("mandate.manage", { mandateId: p.mandateId, action: kind }, who));
     else if (kind === "end" && roll() < 0.3) await run("end", () => h.cmd("mandate.manage", { mandateId: p.mandateId, action: "end" }, who));
     else if (kind === "revise") await run("revise", () => h.cmd("mandate.manage", { mandateId: p.mandateId, action: "revise", terms: { limits: { open: 3, perDay: 9, tokens: 2000 + n, payment: 10 } }, why: "x" }, who));
     else if (kind === "late") { h.now += pick([1, 2]) * DAY; did.push(`${n}. time passes`); }
     else if (kind === "old" && c) {
-      // As 0.7.0 would have left it: no word of who was asked, nor of an amount.
-      const at = await h.institutions.read<InstitutionCase>("local", caseThread(c.caseId)), { pays: _p, ...held } = (c.held ?? {}) as Any;
-      await h.institutions.write("local", caseThread(c.caseId), { ...c, steps: Object.fromEntries(Object.entries(c.steps).map(([k, { asked: _a, ...s }]) => [k, s])), ...(c.held ? { held: { ...held, words: String(held.words).split(". It is also to pay")[0] } } : {}) } as never, at.version);
-      did.push(`${n}. ${c.caseId.slice(5, 9)} as an older version kept it`);
+      // As 0.7.0 would have left it all: no word of who was asked, nor of an amount; one total for a case and its helpers.
+      for (const x of cases) {
+        const at = await h.institutions.read<InstitutionCase>("local", caseThread(x.caseId)), { pays: _p, ...held } = (x.held ?? {}) as Any, { handed: _h, ...rest } = x as Any;
+        await h.institutions.write("local", caseThread(x.caseId), { ...rest, steps: Object.fromEntries(Object.entries(x.steps).map(([k, { asked: _a, ...s }]) => [k, s])), ...(x.held ? { held: { ...held, words: String(held.words).split(". It is also to pay")[0] } } : {}) } as never, at.version);
+      }
+      const at = await h.institutions.read<Mandate>("local", mandateThread(p.mandateId));
+      await h.institutions.write("local", mandateThread(p.mandateId), { ...at.record!, episodes: at.record!.episodes.map(({ each, ...e }: Any) => {
+        const late = [...(e.late ?? []), ...Object.keys(each ?? {}).filter((id) => id !== e.caseId)];
+        return { ...e, ...(late.length ? { late: [...new Set(late)] } : {}) };
+      }) } as never, at.version);
+      if (both) reached["an older version kept payments of a case and of one that works for it"]++;
+      did.push(`${n}. everything as an older version kept it`);
       continue;
     }
 
