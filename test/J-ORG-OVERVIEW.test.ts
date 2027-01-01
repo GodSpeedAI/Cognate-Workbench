@@ -1,7 +1,7 @@
 // TWIN-5: what a permitted Expert is given through the real organization_overview tool, and what it gets once the
 // permission ends in the middle of its work.
 import { expect, test } from "bun:test";
-import { withExpertApp } from "./expert-helpers.ts";
+import { withExpertApp, type FakeResponder } from "./expert-helpers.ts";
 import { holds } from "./institution-fixtures.ts";
 import { crew, give, go, hear, loop, machine, machineHeld, start, type Any } from "./standing-helpers.ts";
 
@@ -11,7 +11,7 @@ const REFUSED = "Your team may not look at the organization. A person has to all
 test("TWIN-5: a permitted Expert receives teams, what they can do, duties and limits; the same work is refused when the permission ends while the Expert still holds the tool", async () => {
   const w = crew(() => ({}));
   let runsOut = 0;
-  const offered: Any = async (route: Any, request: Any) => {
+  const offered: FakeResponder = async (route, request) => {
     // The Expert was handed the tool while it was allowed. The duty runs out before the call is made.
     if (runsOut && !request.messages.some((m: Any) => m.role === "tool")) await Bun.sleep(Math.max(0, runsOut - Date.now() + 100));
     return w.responder(route, request);
