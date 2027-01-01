@@ -52,7 +52,7 @@ const until = async (what: string, condition: () => boolean | Promise<boolean>) 
   for (const end = Date.now() + 45_000; !(await condition()); await Bun.sleep(200)) if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
 };
 
-async function withApp(options: Partial<ServerOptions>, run: (context: { page: Page; model: ReturnType<typeof controlledModel>; restart: (next: Partial<ServerOptions>) => Promise<void>; answers: (on: boolean) => void; stall: (marker: string) => (outcome: "fail" | "pass" | "lost") => Promise<void>; slow: (marker: string) => void; aRunHasFailed: () => Promise<boolean> }) => Promise<void>) {
+async function withApp(options: Partial<ServerOptions>, run: (context: { page: Page; model: ReturnType<typeof controlledModel>; restart: (next: Partial<ServerOptions>) => Promise<void>; answers: (on: boolean) => void; stall: (marker: string) => ((outcome: "fail" | "pass" | "lost") => Promise<void>) & { held: () => Promise<void> }; slow: (marker: string) => void; aRunHasFailed: () => Promise<boolean> }) => Promise<void>) {
   const root = await mkdtemp(join(tmpdir(), "wb-held-"));
   const project = join(root, "project");
   const home = join(root, "data");
@@ -104,11 +104,13 @@ async function withApp(options: Partial<ServerOptions>, run: (context: { page: P
         let end = (_: "fail" | "pass" | "lost") => {};
         let held = false;
         stalled = { marker, until: new Promise((done) => (end = done)), held: () => { held = true; } };
-        return async (outcome) => {
-          await until(`a request carrying ${marker}`, () => held);
+        const arrived = () => until(`a request carrying ${marker}`, () => held);
+        const finish = async (outcome: "fail" | "pass" | "lost") => {
+          await arrived();
           stalled = undefined;
           end(outcome);
         };
+        return Object.assign(finish, { held: arrived });
       },
       // Requests carrying `marker` take a while to get here.
       slow: (marker) => { slowed = marker; },
@@ -227,6 +229,9 @@ test("a steer that fails after the person has moved on stays in its own conversa
     const end = stall("steer.put");
     await composerOf(page).fill("steer-words");
     await composerOf(page).press("Control+Enter");
+    // The words are put only after the page has asked which agent they are for; moving before that gives them back
+    // to the box instead (the next test). Here the person moves once the steer is on its way.
+    await end.held();
     await openB(page);
     await end("fail");
     model.release();
@@ -238,6 +243,22 @@ test("a steer that fails after the person has moved on stays in its own conversa
     await doubtful.getByRole("button", { name: "Send again" }).click({ timeout: 20_000 });
     await until("the steer to go, in A", () => model.sentContaining("steer-words") === 1);
     onlyInA(model, "steer-words");
+  });
+}, 150_000);
+
+test("a steer whose writer moves on before it is put goes back to its own box, unsent", async () => {
+  await withApp({}, async ({ page, model, stall }) => {
+    await twoConversations(page, model);
+    const resolved = stall("session.harness.resolve");
+    await composerOf(page).fill("steer-words");
+    await composerOf(page).press("Control+Enter");
+    await openB(page);
+    await resolved("pass");
+    await conversation(page, "alpha turn").click();
+    await until("the words back in A's box", async () => (await composerOf(page).inputValue()) === "steer-words");
+    model.release();
+    await Bun.sleep(1500);
+    expect(model.sentContaining("steer-words")).toBe(0);
   });
 }, 150_000);
 
