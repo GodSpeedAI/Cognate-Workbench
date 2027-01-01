@@ -1311,8 +1311,12 @@ setPublicBasePath(${JSON.stringify(basePath)});
 const shellKind = ${JSON.stringify(shellKind)};
 if (shellKind === "chromium-app") {
   const wbWindow = window as unknown as { __wbInFlight?: boolean };
+  // Standing work runs in the server behind this window and no session shows it, so the server is asked.
+  let standingAtWork = false;
+  const look = () => fetch(${JSON.stringify(basePath)} + "/health").then((r) => r.json()).then((h) => { standingAtWork = h.standingAtWork > 0; }).catch(() => {});
+  void look(); setInterval(look, 3000);
   window.addEventListener("beforeunload", (event) => {
-    if (wbWindow.__wbInFlight) {
+    if (wbWindow.__wbInFlight || standingAtWork) {
       event.preventDefault();
       event.returnValue = " ";
     }
@@ -2495,6 +2499,13 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
         } catch {
           // unknown counts; the close guard decides fail-closed
         }
+        // Standing work runs in this process too, and no session shows it. Closing stops it until the next start.
+        let standingAtWork: number | undefined;
+        try {
+          standingAtWork = await theInstitutions().standing.atWork(operatorCaller.tenant);
+        } catch {
+          // unknown, as above
+        }
         return Response.json(
           {
             ok: true,
@@ -2503,6 +2514,7 @@ export async function startServer(options: ServerOptions): Promise<AppServer> {
             ...(shell ? { shell } : {}),
             ...(runsInFlight !== undefined ? { runsInFlight } : {}),
             ...(pendingApprovals !== undefined ? { pendingApprovals } : {}),
+            ...(standingAtWork !== undefined ? { standingAtWork } : {}),
           },
           { headers: hardened() },
         );

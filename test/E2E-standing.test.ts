@@ -6,7 +6,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { chromium, type Page } from "playwright-core";
 import { withExpertApp, type ExpertTestApp } from "./expert-helpers.ts";
-import { answer, give, go, hear, items, loop, machine, machineHeld, mandateOf, mandates, office, officeHeld, quiet, start, terms, type Any } from "./standing-helpers.ts";
+import { holds } from "./institution-fixtures.ts";
+import { answer, crew, give, go, hear, items, loop, machine, machineHeld, mandateOf, mandates, office, officeHeld, quiet, start, terms, type Any } from "./standing-helpers.ts";
 import { matterWords } from "../src/ui/experts/standing/words.ts";
 import { assertReducedMotion, faults } from "./support/a11y.ts";
 import { shotsDir } from "./support/shots.ts";
@@ -162,11 +163,45 @@ describe("standing responsibilities", () => {
     await go(app, "mandate.propose", { institutionId: await start(app, "Depot", machine("depot"), machineHeld), ...terms(app, { title: "Window", watches: [{ kind: "event", source: "shop", type: "window.dirty" }] }) });
   }), 90_000);
 
-  test("setting one up takes seven acts, more than three: its name, what it looks after and when it went well are words only a person has", () => desk(async ({ app, page }) => {
-    const acts: readonly (() => Promise<unknown>)[] = [() => entry(page).click(), () => press(page, "Propose one"), () => page.getByLabel("Short name").fill("Lamps"), () => page.getByLabel("What it looks after").fill("Keep the lamps lit"), () => page.getByLabel("A case went well when").fill("Every lamp is lit"), () => press(page, "Propose it"), () => press(page, "Start it")];
-    for (const a of acts) await a();
-    await until("set up", async () => (await mandates(app)).some((m) => m.terms.title === "Lamps" && m.status === "active")); expect(acts.length).toBeLessThanOrEqual(7);
+  test("setting one up takes six acts, more than three: what it looks after and when it went well are words only a person has, and the name starts as the first of them", () => desk(async ({ app, page }) => {
+    const acts: readonly (() => Promise<unknown>)[] = [() => entry(page).click(), () => press(page, "Propose one"), () => page.getByLabel("What it looks after").fill("Keep the lamps lit. Look at each one."), () => page.getByLabel("A case went well when").fill("Every lamp is lit"), () => press(page, "Propose it"), () => press(page, "Start it")];
+    for (const a of acts.slice(0, 4)) await a();
+    // The name is there to be read and changed before anything is proposed. Starting it is still said separately.
+    expect(await page.getByLabel("Short name").inputValue()).toBe("Keep the lamps lit");
+    for (const a of acts.slice(4)) await a();
+    await until("set up", async () => (await mandates(app)).some((m) => m.terms.title === "Keep the lamps lit" && m.status === "active")); expect(acts.length).toBeLessThanOrEqual(6);
   }), 60_000);
+
+  test("Back and Forward move between the views a person has looked at", () => desk(async ({ page }) => {
+    const back = page.getByRole("button", { name: "Previous view" }), forward = page.getByRole("button", { name: "Next view" });
+    await entry(page).click(); await heading(page, "Window").waitFor(); expect(await forward.isDisabled()).toBe(true);
+    await row(page, "Shelves").click(); await heading(page, "Shelves").waitFor();
+    await page.getByRole("button", { name: "Experts and Teams" }).click(); await page.locator(PAGE).waitFor({ state: "detached" });
+    await back.click(); await heading(page, "Shelves").waitFor();
+    await back.click(); await heading(page, "Window").waitFor();
+    await forward.click(); await heading(page, "Shelves").waitFor();
+    await forward.click(); await page.locator(PAGE).waitFor({ state: "detached" }); expect(await forward.isDisabled()).toBe(true);
+  }, async (app, id) => {
+    await give(app, id);
+    await go(app, "mandate.propose", { institutionId: await start(app, "Depot", machine("depot"), machineHeld), ...terms(app, { title: "Window", watches: [{ kind: "event", source: "shop", type: "window.dirty" }] }) });
+  }), 60_000);
+
+  test("the panel beside takes no room from the list when it has nothing to show, and comes back on leaving", () => desk(async ({ page }) => {
+    const toggle = page.getByRole("button", { name: "Toggle inspector" });
+    if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click();
+    await entry(page).click(); await heading(page, "Shelves").waitFor();
+    expect(await toggle.getAttribute("aria-pressed")).toBe("false"); expect(await page.locator("#inspector:visible").count()).toBe(0);
+    await page.getByRole("button", { name: "Conversation", exact: true }).click(); await until("the panel is back", async () => (await toggle.getAttribute("aria-pressed")) === "true");
+  }, async (app, id) => { await give(app, id); }), 60_000);
+
+  test("what the last answer led to never stands above a matter that arrives after it", () => desk(async ({ app, page, turn }) => {
+    await hear(app, "e1"); await turn(); await entry(page).click(); await page.locator(".st-need").waitFor();
+    await press(page, "Done"); await page.locator(".st-answered").waitFor();
+    await hear(app, "e2"); await turn(); await page.locator(`.as-list [data-row] .is-due`).first().waitFor();
+    // The list and the summary name the new one; the words about the old one stay where its question was, with nothing under them.
+    expect(await page.locator(".st-head").innerText()).not.toContain("Your answer is on record"); expect(await page.locator(".st-detail .st-need").count()).toBe(0);
+    await page.getByRole("button", { name: "See what still needs you" }).click(); await page.locator(".st-need").waitFor(); expect(await page.locator(PAGE).innerText()).not.toContain("Your answer is on record");
+  }, async (app, id) => { await give(app, id); }), 60_000);
 
   test("what a person is reading stays put when something new needs them", () => desk(async ({ app, page, turn }) => {
     await entry(page).click(); await heading(page, "Window").waitFor();
@@ -387,6 +422,36 @@ describe("standing responsibilities", () => {
     expect(metrics.idleRequests8s).toBeLessThanOrEqual(8);
     expect(metrics.nonStandingIdleRequests8s).toBe(0);
   }, async (app, id) => { for (let n = 1; n <= 200; n++) await go(app, "mandate.propose", { institutionId: id, ...terms(app, { title: `Shelf ${n} in hall ${n % 9 || 9}` }) }); }), 110_000);
+});
+
+describe("closing Workbench", () => {
+  test("with a team at work, the page says what closing does and the window asks before it goes", async () => {
+    const w = crew(() => ({})), had = process.env.COGNATE_SHELL;
+    let asked = 0;
+    process.env.COGNATE_SHELL = "chromium-app@test";
+    try {
+      await withExpertApp(async (_route, _request, signal) => { asked++; return new Promise((_, no) => { signal?.addEventListener("abort", () => no(new Error("closed")), { once: true }); }); }, async (app) => {
+        await w.attach(app);
+        for (const step of ["notice", "apikey"]) await go(app, "onboarding.dismiss", { step });
+        await give(app, await start(app, "Store", machine("store"), [holds("Clerk", "expert", "Ann"), ...machineHeld.slice(1)]));
+        await hear(app, "one");
+        await until("the Expert is asked", async () => asked > 0);
+        const browser = await chromium.launch();
+        try {
+          const page = await browser.newPage(); page.setDefaultTimeout(12_000);
+          const looked = page.waitForResponse((r) => r.url().endsWith("/health"));
+          await page.goto(app.app.url); await looked;
+          await entry(page).click(); await page.locator(PAGE).getByText("Teams work only while Workbench is open").waitFor();
+          // Leaving is stopped and asked about. Staying is answered, and the page is still there.
+          let kind = "";
+          page.on("dialog", (d) => { kind = d.type(); void d.dismiss(); });
+          await page.evaluate(() => setTimeout(() => location.assign("about:blank"), 0));
+          await until("the window asks", async () => kind === "beforeunload");
+          await page.locator(PAGE).getByText("Teams work only while Workbench is open").waitFor();
+        } finally { await browser.close(); }
+      }, { enableScheduleEvaluation: true });
+    } finally { if (had === undefined) delete process.env.COGNATE_SHELL; else process.env.COGNATE_SHELL = had; }
+  }, 60_000);
 });
 
 describe("when something goes wrong", () => {

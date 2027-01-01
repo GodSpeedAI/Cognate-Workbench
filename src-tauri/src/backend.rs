@@ -386,6 +386,7 @@ pub struct HealthState {
     pub healthy: bool,
     pub runs_in_flight: Option<u32>,
     pub pending_approvals: Option<u32>,
+    pub standing_at_work: Option<u32>,
 }
 
 pub fn health_state(port: u16) -> HealthState {
@@ -394,6 +395,7 @@ pub fn health_state(port: u16) -> HealthState {
             healthy: false,
             runs_in_flight: None,
             pending_approvals: None,
+            standing_at_work: None,
         };
     };
     // The body is JSON after the blank line that ends the HTTP headers.
@@ -406,6 +408,7 @@ pub fn health_state(port: u16) -> HealthState {
         healthy,
         runs_in_flight: count("runsInFlight"),
         pending_approvals: count("pendingApprovals"),
+        standing_at_work: count("standingAtWork"),
     }
 }
 

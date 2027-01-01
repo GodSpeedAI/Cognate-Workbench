@@ -526,6 +526,7 @@
 .as.st .as-count, .st-waiting { color: var(--cg-text); }
 .as.st .st-head p { font-variant-numeric: tabular-nums; }
 .as.st .st-head p[data-said] { color: var(--cg-text); font-weight: 550; }
+.as.st .st-closing { display: block; color: var(--cg-text-muted); }
 .as.st > .as-problem { margin: 10px 20px 0 !important; }
 .as.st .as-problem button { flex: none; align-self: flex-start; color: inherit; }
 .as.st .st-split { grid-template-columns: 296px minmax(0, 1fr); }
@@ -612,7 +613,7 @@
   .as.st:not([data-open]) .as-list > button[aria-current] > span { color: var(--cg-text-muted); }
   .as.st .st-detail { display: none; }
   .as.st[data-open] .as-list, .as.st[data-open] .st-head .as-acts { display: none; }
-  .as.st[data-open] .st-head p:not([data-said]) { display: none; }
+  .as.st[data-open] .st-head p:not([data-said]), .as.st[data-open] .st-closing { display: none; }
   .as.st[data-open] .st-detail { display: block; }
   .as.st .st-back { display: block; margin-bottom: 14px; }
   .as.st .st-split { overflow: auto; flex: 1; }

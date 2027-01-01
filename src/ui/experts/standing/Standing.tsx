@@ -136,7 +136,8 @@ export function Standing({ at, onAt, observe, openTeam, workspaceId }: { readonl
   return (
     <div className="as st" ref={root} data-open={picked || answered ? "" : undefined} aria-busy={busy}>
       <header className="as-head st-head">
-        <div><h2 tabIndex={-1}>Standing responsibilities</h2>{/* What an act led to stands where the summary was, so that nothing below it moves under the pointer. */}<p role="status" data-said={said ? "" : undefined}>{busy ? "Putting it on record…" : said || summary}</p></div>
+        <div><h2 tabIndex={-1}>Standing responsibilities</h2>{/* What an act led to stands where the summary was, so that nothing below it moves under the pointer. */}<p role="status" data-said={said ? "" : undefined}>{busy ? "Putting it on record…" : said || summary}</p>
+          {duties?.some((d) => d.status === "active" || d.state === "working") && <small className="st-closing">Teams work only while Workbench is open. Closing it stops the work; it carries on when you start Workbench again.</small>}</div>
         {duties && !none && here !== "new" && <div className="as-acts"><button type="button" onClick={() => go("new")}>New</button></div>}
       </header>
       {trouble && <p className="as-problem" role="alert">{trouble}<button type="button" onClick={() => { setTrouble(""); void read(); }}>Look again</button></p>}

@@ -2,7 +2,7 @@
 // when the sidebar is hidden), breadcrumb, the view switch, the agent-mode chip and the inspector
 // toggle. The view switch is the single source of truth for which surface fills the center column.
 import type { ReactNode } from "react";
-import { PanelRightIcon, CollapseIcon } from "../icons.tsx";
+import { PanelRightIcon, CollapseIcon, ArrowLeftIcon } from "../icons.tsx";
 
 export type CenterView = "conversation" | "compose" | "trajectory" | "workbench" | "experts" | "assurance" | "standing" | "plugins";
 
@@ -21,6 +21,8 @@ export function MainHeader({
   sidebarHidden,
   onShowSidebar,
   sidebarChord,
+  onBack,
+  onForward,
   crumbs,
   view,
   views,
@@ -34,6 +36,9 @@ export function MainHeader({
   readonly sidebarHidden: boolean;
   readonly onShowSidebar: () => void;
   readonly sidebarChord: string | undefined;
+  /** Absent when there is nowhere to go. */
+  readonly onBack?: (() => void) | undefined;
+  readonly onForward?: (() => void) | undefined;
   readonly crumbs: readonly string[];
   readonly view: CenterView;
   readonly views: readonly ViewOption[];
@@ -62,6 +67,14 @@ export function MainHeader({
             <CollapseIcon className="flip-icon" />
           </button>
         )}
+        <span className="main-header-history">
+          <button type="button" className="icon-btn" aria-label="Previous view" title="Back" disabled={!onBack} onClick={onBack}>
+            <ArrowLeftIcon />
+          </button>
+          <button type="button" className="icon-btn" aria-label="Next view" title="Forward" disabled={!onForward} onClick={onForward}>
+            <ArrowLeftIcon className="flip-icon" />
+          </button>
+        </span>
         <nav aria-label="Session hierarchy" className="breadcrumb">
           <ol>
             {crumbs.map((crumb, i) => (
