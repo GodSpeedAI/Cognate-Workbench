@@ -7,7 +7,9 @@
 #     ONLY the `sea-forge-cli --features test-seams` binary is built from the pinned full commit SHA with `--locked`.
 #   - RealityTrace, DomainForge: the published GitHub release asset, accepted only if its SHA-256 equals the digest committed below.
 #   - SWE_SEED publishes no release: built from the pinned full commit SHA (the checkout is refused unless HEAD equals it) with `--locked`.
-# Prints `NAME=/absolute/path` lines (SEA_FORGE_SERVER_BIN, SEA_FORGE_RECEIPT_BIN, [SEA_FORGE_RECEIPT_SEAMS_BIN], REALITYTRACE_BIN, SWE_SEED_BIN, WB_DOMAINFORGE_BIN) on stdout; progress goes to stderr.
+# Prints `NAME=/absolute/path` lines (SEA_FORGE_SERVER_BIN, SEA_FORGE_RECEIPT_BIN, [SEA_FORGE_RECEIPT_SEAMS_BIN], REALITYTRACE_BIN, [REALITYTRACE_DIGEST_BIN], SWE_SEED_BIN, WB_DOMAINFORGE_BIN) on stdout; progress goes to stderr.
+#   - With `SEA_STACK_NEED_DIGEST_RT=1`, a second RealityTrace is built from REALITYTRACE_DIGEST_REV for J-CGE-293: no release keeps
+#     `measured_content_sha256` yet (RealityTrace#42). Drop it when REALITYTRACE_VERSION includes that change.
 # No credentials are used: the sources are public and fetched anonymously. To bump a pin, change the version and digest together.
 set -euo pipefail
 
@@ -17,6 +19,8 @@ SEA_STACK_NEED_SEAMS="${SEA_STACK_NEED_SEAMS:-1}"
 REALITYTRACE_VERSION=0.6.2
 DOMAINFORGE_VERSION=0.25.1                                                              # minimum compatible 0.25.x (>=0.25.1, <0.26.0)
 SWE_SEED_REV=a783e87525e28514d7f79257821113f6929b47fe   # SWE_SEED 0.2.0
+SEA_STACK_NEED_DIGEST_RT="${SEA_STACK_NEED_DIGEST_RT:-0}"
+REALITYTRACE_DIGEST_REV=58cad3f1f08cbb15839b816eec5435eba9baff8c   # RealityTrace#42
 
 # One digest per architecture, from the release's SHA256SUMS (SF 0.14.3, RT 0.6.2, DF 0.25.1).
 case "$(uname -m)" in
@@ -104,9 +108,27 @@ if [ ! -x "$swe" ]; then
 fi
 "$swe" --help >/dev/null 2>&1 || { say "swe-seed does not run"; exit 1; }
 
+rt_digest=""
+if [ "$SEA_STACK_NEED_DIGEST_RT" = "1" ]; then
+  rt_digest="$out/realitytrace-digest-$REALITYTRACE_DIGEST_REV/realitytrace"
+  if [ ! -x "$rt_digest" ]; then
+    src="$out/realitytrace-src"
+    rm -rf "$src"; mkdir -p "$src"
+    say "building realitytrace at $REALITYTRACE_DIGEST_REV"
+    git -C "$src" init --quiet
+    git -C "$src" fetch --quiet --depth 1 https://github.com/GodSpeedAI/RealityTrace.git "$REALITYTRACE_DIGEST_REV"
+    git -C "$src" checkout --quiet --detach FETCH_HEAD
+    [ "$(git -C "$src" rev-parse HEAD)" = "$REALITYTRACE_DIGEST_REV" ] || { say "RealityTrace checkout is not $REALITYTRACE_DIGEST_REV"; exit 1; }
+    (cd "$src" && cargo build --release --locked -p realitytrace >&2)
+    mkdir -p "$(dirname "$rt_digest")"; cp "$src/target/release/realitytrace" "$rt_digest"
+    rm -rf "$src"
+  fi
+fi
+
 echo "SEA_FORGE_SERVER_BIN=$sf"
 echo "SEA_FORGE_RECEIPT_BIN=$sf_cli"
 if [ -n "$seams" ]; then echo "SEA_FORGE_RECEIPT_SEAMS_BIN=$seams"; fi
 echo "REALITYTRACE_BIN=$rt"
+if [ -n "$rt_digest" ]; then echo "REALITYTRACE_DIGEST_BIN=$rt_digest"; fi
 echo "SWE_SEED_BIN=$swe"
 echo "WB_DOMAINFORGE_BIN=$df"

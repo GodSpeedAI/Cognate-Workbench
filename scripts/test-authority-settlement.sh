@@ -5,6 +5,7 @@
 # (test/support/bwrapGate.ts), and this script additionally asserts ZERO skips, at least the expected number of passing tests per file,
 # and that each suite's journey test is named in the output as passing. One `bun test` process per file (they share a PostgreSQL store
 # and a real network namespace). Needs the binaries (scripts/setup-sea-stack.sh), COGNATE_BWRAP_TEST_ATTESTATION and COGNATE_POSTGRES_URL.
+# J-CGE-293 also needs REALITYTRACE_DIGEST_BIN (setup-sea-stack.sh with SEA_STACK_NEED_DIGEST_RT=1).
 set -uo pipefail
 # file : minimum passing tests : the journey that must be reported as passing
 suites=(
@@ -21,6 +22,7 @@ suites=(
   "test/J-CGE-221-live-journey.test.ts:4:#221 S1 (live)"
   "test/J-CGE-221-missing-showing-scope.test.ts:2:#221 AC2 (live)"
   "test/E2E-cge221-journeys.test.ts:2:#221 Lane C (live, browser)"
+  "test/J-CGE-293-settle-registers.test.ts:1:J-CGE-293 (live)"
 )
 export COGNATE_BWRAP_TESTS=1 COGNATE_REQUIRE_BWRAP=1 COGNATE_REQUIRE_SEA_STACK=1
 mkdir -p .tmp/authority-settlement

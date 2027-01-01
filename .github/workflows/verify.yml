@@ -289,9 +289,15 @@ jobs:
         with:
           path: .tmp/sea-stack/swe-seed-*
           key: swe-seed-${{ runner.os }}-${{ hashFiles('scripts/setup-sea-stack.sh') }}
+      - name: Cache the pinned RealityTrace source build
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .tmp/sea-stack/realitytrace-digest-*
+          key: realitytrace-digest-${{ runner.os }}-${{ hashFiles('scripts/setup-sea-stack.sh') }}
       - name: Build the pinned SEA-Forge and SWE_SEED, and fetch the pinned RealityTrace and DomainForge
         env:
           SEA_STACK_NEED_SEAMS: '0'
+          SEA_STACK_NEED_DIGEST_RT: '1'
         run: scripts/setup-sea-stack.sh >> "$GITHUB_ENV"
       # #221 Lane C/D: the browser journeys run in this job too, so Chromium joins the stack here
       # (same cache/install pattern as the containment job). Without it the E2E legs fail — never skip.
