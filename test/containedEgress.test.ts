@@ -126,9 +126,12 @@ test("a rejected FD attachment closes the descriptor exactly once", async () => 
   const fd = openSync("/dev/null", "r");
   await expect(prepared.attach(fd, "01ARZ3NDEKTSV4RRFFQ69G5FAV", `sha256:${"a".repeat(64)}`)).rejects.toThrow();
   expect(() => fstatSync(fd)).toThrow();
-  const replacement = openSync("/dev/null", "r");
+  // Take the freed number again. A new descriptor gets the lowest free one, and others may have come free below it meanwhile.
+  const opened = [openSync("/dev/null", "r")];
+  while (opened.at(-1)! < fd) opened.push(openSync("/dev/null", "r"));
+  const replacement = opened.at(-1)!;
   try { expect(replacement).toBe(fd); prepared.close(); prepared.close(); expect(() => fstatSync(replacement)).not.toThrow(); }
-  finally { closeSync(replacement); }
+  finally { for (const o of opened) closeSync(o); }
 });
 
 test("lease termination aborts a dispatched egress request and retains its reservation", async () => {

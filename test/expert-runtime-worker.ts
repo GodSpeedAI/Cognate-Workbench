@@ -1,4 +1,4 @@
-import { writeFile } from "node:fs/promises";
+import { writeFile, rename } from "node:fs/promises";
 import { collaborationResponder } from "./expert-helpers.ts";
 import { startServer } from "../src/server.ts";
 import type { ModelConfig } from "../src/components/providerRegistry.ts";
@@ -32,6 +32,8 @@ const server = await startServer({ executionPosture: "uncontained-local",
     };
   },
 });
-await writeFile(portFile, new URL(server.url).port, "utf8");
+// Whoever waits for this file reads it as soon as it exists, so it appears with the port already in it.
+await writeFile(`${portFile}.new`, new URL(server.url).port, "utf8");
+await rename(`${portFile}.new`, portFile!);
 // The parent test terminates this process to model abrupt Workbench interruption.
 await new Promise<void>(() => {});

@@ -20,6 +20,14 @@ type WorkbenchClient = ReturnType<typeof createClient>;
 const callerFor = (tenant: string, actorId: string) => ({ tenant, actor: { id: actorId, kind: "user" as const } });
 const tokenService = (app: AppServer, token: string): RuntimeService =>
   createRemoteRuntimeService(connectTransport(app.url), () => token);
+// A completed run does not promise that projections have folded it: they follow the log on their own. Wait for the row.
+async function settingsOnceFolded(service: RuntimeService, caller: Parameters<RuntimeService["readProjection"]>[0]) {
+  for (let i = 0; ; i++) {
+    const settings = await service.readProjection(caller, { name: "settings" });
+    if (i === 400 || settings.rows.some(row => row.key === "current" || row.key.endsWith("/current"))) return settings;
+    await new Promise((r) => setTimeout(r, 15));
+  }
+}
 
 test("J-AUTH-TENANT-ISOLATION: a second tenant's session sees only its own partition on one shared store", async () => {
   const home = await mkdtemp(join(tmpdir(), "wb-auth-tenants-"));
@@ -51,7 +59,7 @@ test("J-AUTH-TENANT-ISOLATION: a second tenant's session sees only its own parti
     acmeClient = createClient({ service: acmeService, caller: callerFor("acme", "bob") });
 
     // Projections: the acme caller sees its own (empty) partition; the local row is invisible.
-    const localSettings = await operatorService.readProjection(LOCAL_OPERATOR, { name: "settings" });
+    const localSettings = await settingsOnceFolded(operatorService, LOCAL_OPERATOR);
     expect(localSettings.rows.some(row => row.key === "current" || row.key.endsWith("/current"))).toBe(true);
     const acmeSettings = await acmeService.readProjection(callerFor("acme", "bob"), { name: "settings" });
     expect(acmeSettings.rows.length).toBe(0);
@@ -94,7 +102,7 @@ test("J-AUTH-TENANT-ISOLATION: a second tenant's session sees only its own parti
       if (run.status === "failed" || run.status === "cancelled") throw new Error(`acme own-partition run ended ${run.status}`);
       await new Promise((r) => setTimeout(r, 15));
     }
-    const acmeSettingsAfter = await acmeService.readProjection(callerFor("acme", "bob"), { name: "settings" });
+    const acmeSettingsAfter = await settingsOnceFolded(acmeService, callerFor("acme", "bob"));
     expect(acmeSettingsAfter.rows.some(row => row.key === "current" || row.key.endsWith("/current"))).toBe(true);
     // ...and the local partition is unchanged by acme's write.
     const localSettingsAfter = await operatorService.readProjection(LOCAL_OPERATOR, { name: "settings" });

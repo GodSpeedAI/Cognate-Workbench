@@ -141,7 +141,8 @@ describe("E2E late results", () => {
         await composer.fill("/plain retain this");
         await composer.press("Home");
         for (let i = 0; i < "/plain".length; i++) await composer.press("ArrowRight");
-        await page.getByRole("option", { name: /\/plain/ }).waitFor();
+        await page.getByRole("option", { name: /\/plain/ }).waitFor()
+          .catch(async (error: Error) => { throw new Error(`${error.message}; the box has ${JSON.stringify(await composer.evaluate((t: HTMLTextAreaElement) => [t.value, t.selectionStart, document.activeElement === t]))}, the page ${JSON.stringify((await page.locator("body").innerText()).slice(-600))}`); });
         await composer.press("Enter");
         await becomes("suffix kept", "Do the plain thing.\n\nretain this");
 
