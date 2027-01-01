@@ -4,6 +4,7 @@
 import { bindingsOf, type Conflict } from "./conflicts.ts";
 import type { Mandate, StandingWork } from "./mandates.ts";
 import { caseSettlementState } from "../domain/workStates.ts";
+import { settledDoubts } from "./authority.ts";
 import { worked } from "./service.ts";
 import { caseThread, institutionThread } from "./store.ts";
 import type { Institution, InstitutionCase } from "./types.ts";
@@ -53,9 +54,11 @@ export async function overview(standing: StandingWork, tenant: string, input: Re
     const list = (await Promise.all(i.caseIds.slice(-CASES).map(async (id) => (await s.read<InstitutionCase>(tenant, caseThread(id))).record))).flatMap((c) => c ?? []);
     allTeamCases.set(i.institutionId, list);
   }
+  // One look at the ledger for all of them. What is in doubt is counted as settled nowhere.
+  const doubts = await settledDoubts([...allTeamCases.values()].flat(), s.cells?.authority);
   const facts = await standing.casesOf(cases, mine);
   // Only the latest cases are read for each team (`CASES`), so each says how many older ones the counts leave out.
-  const teamDerived = teams.map((i) => { const read = allTeamCases.get(i.institutionId) ?? []; return { ...deriveTeamObservedFacts(i, read, openEntries), notCounted: i.caseIds.length - read.length }; });
+  const teamDerived = teams.map((i) => { const read = allTeamCases.get(i.institutionId) ?? []; return { ...deriveTeamObservedFacts(i, read, openEntries, doubts), notCounted: i.caseIds.length - read.length }; });
   return {
     at: standing.iso(), team: mine?.institutionId ?? null, more,
     teams: teams.map((i) => row("declared", { id: i.institutionId, title: i.title, model: i.worldRef, for_a_while: i.temporary?.until ?? null, roles: i.manifest.roles.map((r) => { const b = bindingsOf(i).find((x) => x.role === r.name); return { role: r.name, held_by: b?.substrate ?? "unassigned", holder: b?.participant ?? "" }; }), can: worked(i).interactions.map((x) => ({ step: x.id, makes: x.resource ?? null, kind: x.kind })), measures: (i.manifest.measures ?? []).map((m) => m.name), policies: i.manifest.policies.map((p) => p.name), relations: i.manifest.relations ?? [] })),
@@ -69,7 +72,7 @@ export async function overview(standing: StandingWork, tenant: string, input: Re
     // A proposal is what an Expert thinks should be. Nothing of it is in force.
     proposals: changes.map((c) => row("inferred", { id: c.id, kind: c.kind, target: c.target ?? null, reason: c.reason, by: c.by })),
     // Worked out for the question asked and kept nowhere.
-    ...(input.suppose === undefined ? {} : { supposed: await suppose(standing, tenant, input.suppose, conflict, allTeamCases) }),
+    ...(input.suppose === undefined ? {} : { supposed: await suppose(standing, tenant, input.suppose, conflict, allTeamCases, doubts) }),
   };
 }
 
@@ -165,6 +168,7 @@ async function suppose(
   raw: unknown,
   shown: (c: Conflict) => object,
   teamCases?: ReadonlyMap<string, InstitutionCase[]>,
+  doubted: ReadonlyMap<string, unknown> = new Map(),
 ) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("Say which standing responsibility to suppose: its team and its terms");
   const { institutionId, ...terms } = raw as Record<string, unknown>, { record } = await standing.institutions.institution(tenant, institutionId), m = standing.draft(record.institutionId, standing.terms(terms, record), "nobody", "mandate-supposed");
@@ -174,7 +178,7 @@ async function suppose(
   const cases = teamCases?.get(record.institutionId)
     ?? (await Promise.all(record.caseIds.slice(-CASES).map(async (id) => (await standing.institutions.read<InstitutionCase>(tenant, caseThread(id))).record))).flatMap((c) => c ?? []);
   const completedCases = cases.filter((c) => c.status === "done").length;
-  const settledCases = cases.filter((c) => c.status === "done" && caseSettlementState(record.manifest, c) === "settled").length;
+  const settledCases = cases.filter((c) => c.status === "done" && !doubted.has(c.caseId) && caseSettlementState(record.manifest, c) === "settled").length;
   const stoppedCases = cases.filter((c) => c.status === "stopped" || c.closed).length;
   const observedTokens = cases.reduce((sum, c) => sum + Object.values(c.steps).reduce((s, x) => s + (x.tokens ?? 0), c.earlierTokens ?? 0), 0);
   const avgTokensPerCase = cases.length ? Math.round(observedTokens / cases.length) : 0;

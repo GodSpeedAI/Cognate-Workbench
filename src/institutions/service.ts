@@ -884,19 +884,23 @@ export class InstitutionsService {
       for (const id of item.interactions) c.steps[id] = { ...c.steps[id]!, status: "waiting", startedAt: c.steps[id]!.startedAt ?? this.now() };
       waiting.push(reason);
     };
+    // Teams at work for another cell were allowed no longer than that cell's permission lasts. All of them stop, not only the first.
+    const lapsed = revision.items.some((item, n) => item.kind === "team" && c.runs[n]?.assignmentId) ? await this.cells?.lapsed(c) : undefined;
+    if (lapsed) {
+      const { assignments } = await this.experts.state(ctx.tenant);
+      const cut = revision.items.flatMap((item, n) => { const a = assignments[c.runs[n]?.assignmentId ?? ""]; return item.kind === "team" && a && !stepsOf(item, c).every(settled) && (isUnfinished(a) || a.status === "cancelled") ? [{ item, a }] : []; });
+      if (cut.some(({ a }) => isUnfinished(a))) {
+        for (const { a } of cut) if (isUnfinished(a)) await this.experts.command("team.cancel", { assignmentId: a.id, attempt: a.attempt, requestId: `permission-over:${a.id}` }, ctx);
+        // Nothing they made since is taken. What they were at is marked as ended, so that it can be tried again once there is permission.
+        for (const { item } of cut) for (const id of item.interactions) if (!settled(c.steps[id]!)) c.steps[id] = { ...c.steps[id]!, status: "failed" };
+        stop(lapsed); return save();
+      }
+    }
     for (const [n, item] of revision.items.entries()) {
       const over = (at: PlanItem) => stepsOf(at, c).every(settled);
       if (over(item) || !waitsOn(manifest, revision.items, n).every((j) => over(revision.items[j]!))) continue;
       const run = c.runs[n];
       if (item.kind === "team" && run?.assignmentId) {
-        // A Team at work for another cell was allowed no longer than that cell's permission lasts.
-        const lapsed = await this.cells?.lapsed(c), a = lapsed ? (await this.experts.state(ctx.tenant)).assignments[run.assignmentId] : undefined;
-        if (a && isUnfinished(a)) {
-          await this.experts.command("team.cancel", { assignmentId: a.id, attempt: a.attempt, requestId: `permission-over:${a.id}` }, ctx);
-          // Nothing it made since is taken. What it was at is marked as ended, so that it can be tried again once there is permission.
-          for (const id of item.interactions) if (!settled(c.steps[id]!)) c.steps[id] = { ...c.steps[id]!, status: "failed" };
-          stop(lapsed!); return save();
-        }
         const stuck = await this.harvest(ctx.tenant, c, item, run.assignmentId, run);
         // Between two of its steps, and before the first, none of them is being worked on. The stage is under way all the same.
         if (stuck === null) { run.out = true; working = true; continue; }

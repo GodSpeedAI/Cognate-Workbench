@@ -154,6 +154,8 @@ test("J-SENSING: when what allowed it runs out or is ended, a case under way sta
     expect(afterExp.held.why).toBe("expired");
     // Renew and terminate instead: an earlier approval for expiry cannot bypass later termination.
     const [expAsk] = await owed(l, "authority");
+    // Letting it finish after the duty ran out is its owner's to allow.
+    await expect(reply(l, expAsk!, "finish", "", "actor:hal")).rejects.toThrow("actor:hal is not authorized");
     await reply(l, expAsk!, "finish");
     await act(l, "mandate.manage", { mandateId: governed, action: "end" });
     await l.turn();

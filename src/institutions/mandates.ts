@@ -575,12 +575,13 @@ export class StandingWork {
     return caseId;
   }
   /** What a case came to pay after it started counts against what its duty may pay, once, when a person lets it finish. */
-  private async payLate(tenant: string, root: InstitutionCase, c: InstitutionCase): Promise<void> {
+  private async payLate(tenant: string, root: InstitutionCase, c: InstitutionCase, actorId: string): Promise<void> {
     if (root.origin?.kind !== "mandate" || !paymentOf(c.facts)) return;
     const { record: m, version } = await this.mandate(tenant, root.origin.id), at = m.episodes.findIndex((e) => e.caseId === root.caseId), e = m.episodes[at];
     if (!e) return;
     const own = c.caseId === root.caseId, more = paymentOf(c.facts) - (own ? e.paid ?? 0 : 0);
     if (more <= 0 || (!own && e.late?.includes(c.caseId))) return;
+    await this.ownerAllows(tenant, m.mandateId, actorId);
     m.episodes[at] = { ...e, paid: (e.paid ?? 0) + more, ...(own ? {} : { late: [...(e.late ?? []), c.caseId] }) };
     m.paid = (m.paid ?? 0) + more;
     await this.keep(tenant, m, version);
@@ -724,6 +725,10 @@ export class StandingWork {
   private ownerActs(institution: Institution, terms: Terms, actorId: string): void {
     const who = this.ownerOf(institution, terms), account = institution.revisions.find((r) => r.revision === institution.revision)!.bindings.find((x) => x.role === terms.owner)!.actorId;
     if (account && account.trim() !== actorId.trim()) throw new Error(`Only ${who} (actor ${account}), who holds ${terms.owner}, may do this; ${actorId} is not authorized`);
+  }
+  private async ownerAllows(tenant: string, mandateId: string, actorId: string): Promise<void> {
+    const { record: m } = await this.mandate(tenant, mandateId);
+    this.ownerActs((await this.institutions.institution(tenant, m.institutionId)).record, m.terms, actorId);
   }
   private async setNext(tenant: string, m: Mandate): Promise<void> {
     for (const [n, w] of m.terms.watches.entries()) {
@@ -1359,7 +1364,9 @@ export class StandingWork {
       }
       // The whole piece of work may be finished: the case that asked for this one too, bound to this exact hold/revision/expiry/termination.
       const root = await this.root(ctx.tenant, c), all = root?.record ?? c;
-      await this.payLate(ctx.tenant, all, c);
+      // Going on after the duty ran out, ended or reached what it may pay is allowing it more: its owner's to do.
+      if (all.origin?.kind === "mandate" && c.held && c.held.why !== "asks") await this.ownerAllows(ctx.tenant, all.origin.id, ctx.actor.id);
+      await this.payLate(ctx.tenant, all, c, ctx.actor.id);
       const mId = mandateIdOfCase(c), m = mId ? (await this.institutions.read<Mandate>(ctx.tenant, mandateThread(mId))).record : undefined;
       const key = m && c.held ? holdKey(c.held.why, m, c) : undefined;
       all.fresh = { by: ctx.actor.id, at: this.iso(), ...(key ? { for: key } : {}) };

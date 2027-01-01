@@ -181,6 +181,8 @@ liveSettlementTest("J-EVIDENCE: EVID-4 correlated pre-work CEP criterion -> Real
       const thread = caseThread(plantCaseA.caseId);
       const shownA = async () => (await go(plant, "institution.read", { institutionId: supplier })).cases.find((c: Any) => c.caseId === plantCaseA.caseId);
       expect(await shownA()).toMatchObject({ status: "done", settlement: "settled" });
+      const countedSettled = async (): Promise<number> => (await go(plant, "organization.overview", {})).derived.find((t: Any) => t.team === supplier).observedState.settled;
+      const before = await countedSettled(); expect(before).toBeGreaterThan(0);
       const changedIs = async (change: (held: Any) => void, said: string) => {
         const kept = (await loop(plant).institutions.read<Any>("local", thread)).record!, changed = structuredClone(kept);
         change(changed.permits.accept.held);
@@ -188,6 +190,8 @@ liveSettlementTest("J-EVIDENCE: EVID-4 correlated pre-work CEP criterion -> Real
         const view = await shownA();
         expect(view.settlement).toBe("rejected");
         expect(view.reason).toContain(said);
+        // Nor does the page over all teams count it, for what is or for what is supposed.
+        expect(await countedSettled()).toBe(before - 1);
         // The same case told to another team is not told as settled either.
         // (This second reader has no RealityTrace: what the record itself shows is still reported, and nothing reads as settled.)
         expect((await loop(plant).institutions.returned("local", changed as never)).settlement).not.toBe("settled");
@@ -204,6 +208,8 @@ liveSettlementTest("J-EVIDENCE: EVID-4 correlated pre-work CEP criterion -> Real
       await changedIs((h) => { h.seen.recorded.digest = "0".repeat(64); }, "observation: RealityTrace's record has changed");
       await changedIs((h) => { h.seen.recorded.at[0].append_ordinal = 999_999; }, "observation: RealityTrace no longer has the record");
       await changedIs((h) => { h.found = "case nothing\n"; }, "observation: what was found no longer holds");
+      // The one line taken out that was not expected: what was found now reads like what was expected.
+      await changedIs((h) => { expect(h.found).not.toBe(h.expected); h.found = h.expected; }, "observation: RealityTrace has no record that matches it");
       // Every expected line is still there, and yet it is not what was looked at.
       await changedIs((h) => { h.found += "and something nobody saw\n"; }, "observation: RealityTrace has no record that matches it");
       // Settled before 0.7.1, without the position: the same ledger still proves it, and still refuses it once it is changed.

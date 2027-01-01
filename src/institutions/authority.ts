@@ -127,7 +127,9 @@ export function settledBeforeRecorded(held: Held, rows: readonly { readonly payl
   const seen = held.seen, missing = "RealityTrace has no record that matches it";
   if (!seen?.observationId || !seen.evidenceId || !seen.targetDigest || !held.expected || !held.found) return missing;
   const about = rows.map((r) => JSON.stringify(r.payload)).filter((t) => t.includes(`"${seen.observationId}"`) || t.includes(`"${seen.evidenceId}"`));
-  const whole = [seen.observationId, seen.evidenceId, seen.targetDigest, digestOfText(held.expected), digestOfText(held.found)].every((x) => about.some((t) => t.includes(x)));
+  // The observation says what was expected and what was found, in that order. Either one by itself could stand for the other.
+  const compared = `${JSON.stringify(digestOfText(held.expected))},${JSON.stringify(digestOfText(held.found))}`;
+  const whole = [seen.observationId, seen.evidenceId, seen.targetDigest].every((x) => about.some((t) => t.includes(x))) && about.some((t) => t.includes(`"${seen.observationId}"`) && t.includes(compared));
   return whole ? undefined : missing;
 }
 
