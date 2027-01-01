@@ -57,7 +57,7 @@ const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/, WORLD = /^world:[^\s@]+@sha256:[0-9a-f]
 const OFF = "Work for other machines needs SEA-Forge to decide about it and RealityTrace to check how it ended. Neither is switched on here. Set COGNATE_GOVERNANCE=sea-forge and the COGNATE_REALITYTRACE_ settings, as the page Connect two machines describes, and start Workbench again";
 export const ANY = "cell:any:";
 /** What a request is, whoever sends it and however often. */
-const requestOf = (b: Input): string => sha256({ requestId: b.requestId, text: b.text, facts: b.facts, doneWhen: b.doneWhen, chain: b.chain, ...(b.originPermission ? { originPermission: b.originPermission } : {}), ...(b.originClaims !== undefined ? { originClaims: b.originClaims } : {}) });
+const requestOf = (b: Input): string => sha256({ requestId: b.requestId, text: b.text, facts: b.facts, doneWhen: b.doneWhen, chain: b.chain, ...(b.originPermission ? { originPermission: b.originPermission } : {}), ...(b.originClaims !== undefined ? { originClaims: b.originClaims } : {}), ...(b.claims !== undefined ? { claims: b.claims } : {}), ...(b.uses !== undefined ? { uses: b.uses } : {}) });
 const LEFT = "This machine is no longer connected to the one that holds it", CHANGED = "it is not what SEA-Forge was asked about before. Try it again";
 /** Where the permission to send one try of one stage is kept with its case. */
 export const sendKey = (n: string, attempt: number): string => `send:${n}:${attempt}`;

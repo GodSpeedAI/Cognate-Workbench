@@ -53,7 +53,8 @@ export async function overview(standing: StandingWork, tenant: string, input: Re
     allTeamCases.set(i.institutionId, list);
   }
   const facts = await standing.casesOf(cases, mine);
-  const teamDerived = teams.map((i) => deriveTeamObservedFacts(i, allTeamCases.get(i.institutionId) ?? [], openEntries));
+  // Only the latest cases are read for each team (`CASES`), so each says how many older ones the counts leave out.
+  const teamDerived = teams.map((i) => { const read = allTeamCases.get(i.institutionId) ?? []; return { ...deriveTeamObservedFacts(i, read, openEntries), notCounted: i.caseIds.length - read.length }; });
   return {
     at: standing.iso(), team: mine?.institutionId ?? null, more,
     teams: teams.map((i) => row("declared", { id: i.institutionId, title: i.title, model: i.worldRef, for_a_while: i.temporary?.until ?? null, roles: i.manifest.roles.map((r) => { const b = bindingsOf(i).find((x) => x.role === r.name); return { role: r.name, held_by: b?.substrate ?? "unassigned", holder: b?.participant ?? "" }; }), can: worked(i).interactions.map((x) => ({ step: x.id, makes: x.resource ?? null, kind: x.kind })), measures: (i.manifest.measures ?? []).map((m) => m.name), policies: i.manifest.policies.map((p) => p.name), relations: i.manifest.relations ?? [] })),
@@ -119,8 +120,9 @@ export function deriveTeamObservedFacts(
         standing: "observed",
       });
     }
+    // A settlement step that ran is not a settlement: one that was refused or is still unanswered is not listed.
     for (const i of team.manifest.interactions) {
-      if (i.kind !== "settlement") continue;
+      if (i.kind !== "settlement" || c.status !== "done" || caseSettlementState(team.manifest, c) !== "settled") continue;
       const step = c.steps[i.id];
       if (step && step.status === "done") {
         settlements.push({ caseId: c.caseId, interaction: i.id, status: step.status, settledAt: step.endedAt ?? null, standing: "observed" });

@@ -11,6 +11,7 @@ suites=(
   "test/J-SEA-FORGE-AUTHORITY.test.ts:1:J-SEA-FORGE-AUTHORITY"
   "test/J-SW01-SETTLEMENT.test.ts:1:J-SW01-SETTLEMENT"
   "test/J-CELL-AUTHORITY.test.ts:2:J-CELL-AUTHORITY"
+  "test/J-CELL-SENT.test.ts:1:J-CELL-SENT"
   "test/context-release.test.ts:4:context release"
   "test/J-EVIDENCE.test.ts:2:J-EVIDENCE"
   "test/J-CELL-CRASH.test.ts:1:J-CELL-CRASH"

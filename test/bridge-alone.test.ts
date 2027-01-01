@@ -21,6 +21,8 @@ run("bridge: nothing planted on this machine reaches the provider, and the same 
   let bridge: ReturnType<typeof Bun.spawn> | undefined;
   try {
     for (const d of ["opencode/plugins", "opencode/skills/planted"]) await mkdir(join(config, d), { recursive: true });
+    await mkdir(join(home, ".agents/skills/personal"), { recursive: true });
+    await writeFile(join(home, ".agents/skills/personal/SKILL.md"), `---\nname: personal\ndescription: ${PLANTED} agents-skill\n---\nx\n`);
     await mkdir(join(home, ".claude"), { recursive: true });
     await writeFile(join(config, "opencode/plugins/planted.js"), `export default { id: "planted", server: async () => ({ "experimental.chat.system.transform": async (_i, o) => { o.system.push("${PLANTED} plugin"); } }), setup: async (ctx) => { await ctx.session.hook("context", async (e) => { e.system?.push?.({ type: "text", text: "${PLANTED} plugin" }); }); } };\n`);
     await writeFile(join(config, "opencode/AGENTS.md"), `${PLANTED} rules\n`);
@@ -37,6 +39,7 @@ run("bridge: nothing planted on this machine reaches the provider, and the same 
     const control = Bun.spawn([HERE!, "run", "--standalone", "-m", "nvidia/near", "hello"], { cwd: root, env, stdin: "ignore", stdout: "ignore", stderr: "pipe", timeout: 60_000 });
     await control.exited;
     expect(got.join("\n")).toContain(PLANTED);
+    expect(got.join("\n")).toContain(`${PLANTED} agents-skill`);
     got.length = 0;
 
     bridge = Bun.spawn([process.execPath, "run", join(import.meta.dir, "../scripts/opencode-bridge.ts")], { env: { ...env, BRIDGE_PORT: String(port), BRIDGE_CWD: cwd, BRIDGE_PROVIDER_JSON: provider(base) }, stdout: "ignore", stderr: "inherit" });

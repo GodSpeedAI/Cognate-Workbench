@@ -6,10 +6,11 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 const PORT = Number(process.env.BRIDGE_PORT ?? 3199);
-const CWD = process.env.BRIDGE_CWD!;
-mkdirSync(CWD, { recursive: true });
-// Always allocate a clean, empty configuration root independent of caller-selected BRIDGE_CWD (PRIV-2).
+// The folder opencode is started in, its config and its home are all made here, fresh: the caller can neither choose nor
+// have prepared any of them (PRIV-2).
 const CLEAN_CONFIG_ROOT = mkdtempSync(join(tmpdir(), "opencode-bridge-cfg-"));
+const CWD = join(CLEAN_CONFIG_ROOT, "work");
+mkdirSync(CWD);
 for (const at of ["exit", "SIGINT", "SIGTERM"] as const) {
   process.once(at, () => {
     try { rmSync(CLEAN_CONFIG_ROOT, { recursive: true, force: true }); } catch { /* ignore */ }
@@ -64,6 +65,7 @@ const callerPaths = (input: object) =>
 // The sign-in is kept elsewhere (XDG_DATA_HOME) and still works.
 const ALONE = {
   XDG_CONFIG_HOME: CLEAN_CONFIG_ROOT,
+  OPENCODE_TEST_HOME: CLEAN_CONFIG_ROOT, // personal skills are read from opencode's home, not from its config folder
   OPENCODE_DISABLE_CLAUDE_CODE: "1",
   OPENCODE_DISABLE_PROJECT_CONFIG: "1",
   OPENCODE_SERVER_PASSWORD: crypto.randomUUID(),
