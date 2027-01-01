@@ -123,6 +123,19 @@ jobs:
           echo "REQUIRE_ASSURANCE_TOOLS=1" >> "$GITHUB_ENV"
       - name: Run Workbench test shard
         run: just test-shard ${{ matrix.shard }} 8
+      # Per-test (pass)/(skip) lines and the skip inventory for this revision. Suites skipped here for want of bubblewrap or
+      # the SEA stack run with zero skips in the containment, authority-settlement and joined-proof jobs, which upload their own logs.
+      - name: Write pass lines and skip inventory
+        if: always()
+        run: just evidence-lines .tmp/evidence .tmp/evidence/junit.xml
+      - name: Upload test evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: test-evidence-${{ matrix.shard }}
+          path: .tmp/evidence
+          retention-days: 90
+          if-no-files-found: ignore
       - name: Upload measured timings
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
